@@ -276,6 +276,14 @@ fn dialog_of(check: StartCheck) -> DialogHarness {
 }
 
 fn alone(check: StartCheck, keyboard: bool) -> DialogHarness {
+    let mut h = in_quiet(check, keyboard);
+    h.state_mut().now += start_check::QUIET + Duration::from_millis(1);
+    h.run(); // run: the card alone, no workers to wait for
+    h
+}
+
+/// [`alone`], still in its quiet moment.
+fn in_quiet(check: StartCheck, keyboard: bool) -> DialogHarness {
     let mut sc = StartChecks::default();
     sc.cards.push(check);
     let mut h = Harness::builder()
@@ -298,9 +306,82 @@ fn alone(check: StartCheck, keyboard: bool) -> DialogHarness {
             },
         );
     h.run(); // run: the card alone, no workers to wait for
-    h.state_mut().now += start_check::QUIET + Duration::from_millis(1);
-    h.run(); // run: the card alone, no workers to wait for
     h
+}
+
+/// The left button goes down (`pressed`) or up at `at`.
+fn pointer(at: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// What began in the quiet moment does not count when it ends after it,
+/// on every button of the card, and what begins after it counts.
+#[test]
+fn a_press_that_began_in_the_quiet_moment_does_not_count_after_it() {
+    let card = || {
+        let mut c = next_step(ToolLine::Pen);
+        c.changed_since = vec!["The blade offset is another one.".into()];
+        StartCheck::new(JobId(7), c, None)
+    };
+    let mut wrong = Vec::new();
+    for (button, answer) in [
+        (start_check::AS_THEN, CardAnswer::Start),
+        (start_check::NOT_NOW, CardAnswer::NotNow),
+        (start_check::STOP_JOB, CardAnswer::Stop),
+        (start_check::USE_INSTEAD, CardAnswer::UseSettings),
+    ] {
+        for key in [None, Some(Key::Enter), Some(Key::Space)] {
+            // The start button lets go of the focus in the quiet moment.
+            if key.is_some() && button == start_check::AS_THEN {
+                continue;
+            }
+            let what = format!("{button}, {key:?}");
+            let mut h = in_quiet(card(), true);
+            let at = h.get_by_role_and_label(Role::Button, button).rect();
+            let at = at.center();
+            let press = |h: &mut DialogHarness, down: bool| {
+                let event = key.map_or(pointer(at, down), |k| {
+                    key_event(k, down, false, Modifiers::NONE)
+                });
+                h.input_mut().events.push(event);
+                h.step();
+            };
+            if key.is_some() {
+                h.get_by_role_and_label(Role::Button, button).focus();
+                h.step();
+            } else {
+                h.hover_at(at);
+                h.step();
+            }
+            h.state_mut().now += start_check::QUIET - Duration::from_millis(1);
+            h.step();
+            press(&mut h, true);
+            h.state_mut().now += Duration::from_millis(1);
+            // A held key repeats; the finger lifts.
+            if key.is_some() {
+                press(&mut h, true);
+                press(&mut h, true);
+            }
+            press(&mut h, false);
+            h.step();
+            let got = std::mem::take(&mut h.state_mut().answers);
+            if !got.is_empty() {
+                wrong.push(format!("{what}: begun too soon, it counts: {got:?}"));
+            }
+            press(&mut h, true);
+            press(&mut h, false);
+            let got = std::mem::take(&mut h.state_mut().answers);
+            if got != [answer] {
+                wrong.push(format!("{what}: begun after it: {got:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The check before step 2 of 2, "Cut out", with the mat kept loaded.
@@ -1601,8 +1682,24 @@ fn the_line_card_names_the_job_and_day() {
 
 #[test]
 fn use_those_sends_again_with_the_last_good_values() {
-    let (_dir, s, mut h, _clock) = recall_check();
+    let (_dir, s, mut h, clock) = recall_check();
     let old = open_job(&h);
+    // Back in Jobs the card is quiet again: a press that begins now does
+    // not count when it ends later.
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    to_jobs(&mut h);
+    h.get_by_role_and_label(Role::Button, recall::USE)
+        .scroll_to_me();
+    h.run_plan();
+    let at = h.get_by_role_and_label(Role::Button, recall::USE).rect();
+    assert!(app(&h).ui.start_check.quiet(old, *clock.lock().unwrap()));
+    h.drag_at(at.center());
+    h.step();
+    *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
+    h.drop_at(at.center());
+    h.run_plan();
+    assert_eq!(jobs(&s).len(), 1, "it sent again");
     press(&mut h, recall::USE);
     h.run_plan();
     step_until(&mut h, "the new check", |h| {
@@ -2726,6 +2823,15 @@ fn the_bar_start_follows_the_cards_guard() {
     h.get_by_role_and_label(Role::Button, bar::START).click();
     h.run_plan();
     stays_waiting(&s, first, "in the quiet moment");
+    // Nor does a press that began in it and ends after it.
+    let start = h.get_by_role_and_label(Role::Button, bar::START).rect();
+    let start = start.center();
+    h.drag_at(start);
+    h.step();
+    *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
+    h.drop_at(start);
+    h.step();
+    stays_waiting(&s, first, "a press begun in the quiet moment");
     past_quiet(&mut h, &clock);
     // Folded, the card says why Start waits.
     let open = h.query_all_by_role_and_label(Role::Button, start_check::NOT_NOW);

@@ -1284,12 +1284,19 @@ fn an_eject_mark_shows_on_the_waiting_card() {
     let id = send(&s, &ids[0]);
     runner(&s).wait_settled(id);
     card_in_jobs(&mut h, id);
-    *clock.lock().unwrap() += Duration::from_secs(1);
-    h.run_plan();
     h.get_by_label(usb_ui::EJECT_TEXT);
     h.get_by_role_and_label(Role::Button, usb_ui::EJECT_BUTTON)
         .scroll_to_me();
     h.run_plan();
+    // A press that began in the card's quiet moment does not count.
+    let button = h.get_by_role_and_label(Role::Button, usb_ui::EJECT_BUTTON);
+    let at = button.rect().center();
+    h.drag_at(at);
+    h.step();
+    *clock.lock().unwrap() += Duration::from_secs(1);
+    h.drop_at(at);
+    h.run_plan();
+    assert!(stored_one(dir.path(), &ids[0]).eject.is_some());
     h.get_by_role_and_label(Role::Button, usb_ui::EJECT_BUTTON)
         .click();
     h.run_plan();

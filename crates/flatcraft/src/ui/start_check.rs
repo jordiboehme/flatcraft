@@ -18,8 +18,9 @@
 //! Escape do nothing to a card; the start button takes a click (with
 //! "Reach the start button with the keyboard", Tab reaches the picked
 //! card's start button only, see [`super::dialog::start_button`]), and a
-//! card ignores its buttons for its first [`QUIET`] in Jobs. The Jobs
-//! bar's Start is the picked card's start, with the same guard.
+//! card ignores its buttons for its first [`QUIET`] in Jobs, also for a
+//! press that began then and ends later. The Jobs bar's Start is the
+//! picked card's start, with the same guard.
 //!
 //! The check of a job's first step (a start, or after a failure) also
 //! offers to save the person's design first ([`super::save_offer`]): a
@@ -61,6 +62,7 @@ use flatcraft_engine::save_offer::{JobOffer, job_offer};
 use flatcraft_engine::session::CommandError;
 use flatcraft_engine::session::Origin;
 
+use super::dialog::Held;
 use super::files::FileRequest;
 use super::groups::card;
 use super::inspector::blocks::{HintButton, Tone, tone_card, tone_card_with};
@@ -558,9 +560,11 @@ impl std::fmt::Debug for FolderCheck {
 }
 
 /// When a card showed.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Seen {
     at: Instant,
+    /// What went down in its quiet moment and is not up again.
+    held: Held,
     /// Part of the ids of its buttons: a press that began on the card
     /// before never ends as a click on this one.
     turn: u64,
@@ -636,6 +640,13 @@ impl StartChecks {
     /// did not show in Jobs yet, or less than [`QUIET`] ago.
     pub fn quiet(&self, job: JobId, now: Instant) -> bool {
         self.quiet_left(job, now).is_some()
+    }
+
+    /// True when a click or key of this frame does not count for the card
+    /// of job `job`: the card is quiet, or the press began while it was.
+    pub(crate) fn too_soon(&self, job: JobId, now: Instant, ctx: &egui::Context) -> bool {
+        let seen = self.card(job).and_then(|c| self.first_seen.get(&c.key()));
+        self.quiet(job, now) || seen.is_some_and(|s| s.held.acts(ctx))
     }
 
     fn quiet_left(&self, job: JobId, now: Instant) -> Option<std::time::Duration> {
@@ -768,7 +779,14 @@ pub fn card_ui(
         if reappears {
             sc.turns += 1;
             let turn = sc.turns;
-            sc.first_seen.insert(k, Seen { at: now, turn });
+            sc.first_seen.insert(
+                k,
+                Seen {
+                    at: now,
+                    held: Held::default(),
+                    turn,
+                },
+            );
             sc.armed.remove(&k);
         }
         armed = sc.armed.contains(&k);
@@ -780,6 +798,12 @@ pub fn card_ui(
     let quiet = sc.quiet_left(job, now);
     if let Some(left) = quiet.filter(|_| !folded) {
         ctx.request_repaint_after(left);
+    }
+    // Too soon after the card showed: what comes in was meant for
+    // something else.
+    let too_soon = sc.too_soon(job, now, &ctx);
+    if let Some(seen) = sc.first_seen.get_mut(&k) {
+        seen.held.follow(&ctx, quiet.is_some());
     }
     let card = &mut sc.cards[i];
     let texture = (!folded).then(|| card.texture(&ctx)).flatten();
@@ -803,7 +827,7 @@ pub fn card_ui(
                     }
                     return;
                 }
-                let (blocked, other_way) = body(ui, card, t, texture, quiet.is_some());
+                let (blocked, other_way) = body(ui, card, t, texture, too_soon);
                 if other_way {
                     answer = Some(CardAnswer::UseSettings);
                 }
@@ -869,13 +893,12 @@ pub fn card_ui(
                 }
             });
     });
-    // Too soon after the card showed: what came in was meant for
-    // something else. "Show the check" always counts.
-    if quiet.is_none() {
+    // "Show the check" always counts.
+    if !too_soon {
         sc.marks.extend(mark_ask);
     }
     if let Some(a) = answer
-        && (a == CardAnswer::Show || quiet.is_none())
+        && (a == CardAnswer::Show || !too_soon)
     {
         sc.answers.push((k, a));
     }
@@ -942,7 +965,7 @@ pub(crate) fn body(
     open: &mut StartCheck,
     t: &Tokens,
     texture: Option<egui::TextureHandle>,
-    quiet: bool,
+    too_soon: bool,
 ) -> (Option<String>, bool) {
     if open.writes_file {
         return (open.check.blocked.clone(), file_body(ui, open, t));
@@ -1112,9 +1135,7 @@ pub(crate) fn body(
     // After the area drew: a tick or a name typed in this frame counts.
     let hold = save_hold(open.offer.as_ref(), job_saving, saver_busy);
     let blocked = c.blocked.clone().or(hold.map(str::to_string));
-    // Too soon after it opened by itself: the click was meant for
-    // something else, as for the start button.
-    open.use_clicked = use_clicked && !quiet && use_why.is_none();
+    open.use_clicked = use_clicked && !too_soon && use_why.is_none();
     (blocked, other_way)
 }
 

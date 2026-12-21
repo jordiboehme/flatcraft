@@ -1058,6 +1058,78 @@ fn quit_anyway_while_working_still_asks_about_the_jobs() {
     release.send(()).unwrap();
 }
 
+/// What began in the quiet moment of the question that opened by itself
+/// does not answer it when it ends after that moment.
+#[test]
+fn a_press_begun_in_the_quiet_moment_answers_no_question() {
+    let mut w = held_window();
+    w.running_job();
+    let mut wrong = Vec::new();
+    let quiet = start_check::QUIET + std::time::Duration::from_millis(1);
+    for what in ["Keep working", "outside", "Enter", "Escape", "Quit anyway"] {
+        ask_quit(&mut w.h);
+        let key = match what {
+            "Enter" => Some(egui::Key::Enter),
+            "Escape" => Some(egui::Key::Escape),
+            _ => None,
+        };
+        let at = match what {
+            "Quit anyway" | "Keep working" => {
+                w.h.get_by_role_and_label(Role::Button, what)
+                    .rect()
+                    .center()
+            }
+            _ => egui::pos2(20.0, 450.0),
+        };
+        let press = |h: &mut common::AppHarness, pressed: bool| {
+            h.input_mut().events.push(match key {
+                Some(key) => egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                None => egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            });
+            h.step();
+        };
+        w.h.hover_at(at);
+        w.h.step();
+        // As after "Quit anyway" of the dialog before.
+        app_mut(&mut w.h).ui.jobs_question_since = Some(*w.clock.lock().unwrap());
+        w.h.step();
+        press(&mut w.h, true);
+        *w.clock.lock().unwrap() += quiet;
+        if key.is_some() {
+            press(&mut w.h, true);
+        }
+        press(&mut w.h, false);
+        w.h.step();
+        if !quit_asked(&w.h) || app(&w.h).ui.quit_after_stop.is_some() {
+            wrong.push(format!("{what}: begun too soon, it counts"));
+            continue;
+        }
+        if what == "Quit anyway" {
+            // The last one; its own click quits
+            // (quit_anyway_stops_the_running_step).
+            break;
+        }
+        press(&mut w.h, true);
+        press(&mut w.h, false);
+        w.h.step();
+        if quit_asked(&w.h) {
+            wrong.push(format!("{what}: begun after it, it does not count"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_running_knife_job_holds_the_computer_awake() {
     let mut w = held_window();
