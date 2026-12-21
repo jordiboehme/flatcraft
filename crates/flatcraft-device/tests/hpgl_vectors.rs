@@ -142,6 +142,7 @@ fn vector_paths(v: &serde_json::Value) -> Vec<EmitPath> {
                 .map(|p| Point::new(mm(&p[0]), mm(&p[1])))
                 .collect(),
             note: format!("path {i}"),
+            speeds: Vec::new(),
         })
         .collect()
 }
@@ -325,6 +326,7 @@ fn arb_paths() -> impl Strategy<Value = Vec<EmitPath>> {
             .map(|(i, points)| EmitPath {
                 points,
                 note: format!("path {i}"),
+                speeds: Vec::new(),
             })
             .collect()
     })

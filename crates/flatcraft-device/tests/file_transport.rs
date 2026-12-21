@@ -21,6 +21,7 @@ fn square_job() -> EmittedJob {
     let path = EmitPath {
         points: pts.iter().map(|&p| Point::from(p)).collect(),
         note: "object 1 'square', path 0, pass 1".into(),
+        speeds: Vec::new(),
     };
     let settings = CutSettings {
         speed: 5,

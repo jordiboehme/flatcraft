@@ -31,6 +31,7 @@ fn path(points: &[(f64, f64)]) -> EmitPath {
     EmitPath {
         points: points.iter().copied().map(Point::from).collect(),
         note: "path".into(),
+        speeds: Vec::new(),
     }
 }
 
@@ -341,6 +342,39 @@ fn only_what_the_tool_travels_down_is_drawn() {
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn facts_list_every_speed() {
+    for id in [
+        "silhouette-cameo-2",
+        "silhouette-cameo-3",
+        "silhouette-cameo-4",
+    ] {
+        let mut p = preset(id);
+        p.knife_compensation = KnifeCompensation::Host {
+            offset_mm: 0.25,
+            pivot_threshold_deg: 0.0,
+        };
+        let settings = CutSettings {
+            speed: 10,
+            force: 10,
+            track_enhancing: false,
+        };
+        let paths = [EmitPath {
+            speeds: vec![10, 10, 2, 2, 10],
+            ..path(&RECT)
+        }];
+        let geometry = GeometryKind::HostAxis { offset_mm: 0.25 };
+        let job = gpgl::emit_job(&paths, geometry, &p, "mat-12x12", &settings).unwrap();
+        let f = CheckedJob::check(job).unwrap().facts(false).unwrap();
+        assert_eq!(f.speeds, [10, 2, 10], "{id}");
+        assert_eq!(f.fc, Some(0), "{id}");
+        assert_eq!((f.x, f.y), box_of(&paths, &p, "mat-12x12"), "{id}");
+        // A speed change does not lift the tool.
+        assert_eq!(f.strokes, 1, "{id}");
+        assert_eq!(f.drawn, drawn_of(&paths, &p, "mat-12x12"), "{id}");
+    }
 }
 
 #[test]

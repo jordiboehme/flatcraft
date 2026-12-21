@@ -414,6 +414,9 @@ fn emit_error(e: EmitError, language: &str) -> CommandError {
             };
             CommandError::Refused(format!("{text}. {fix}"))
         }
+        EmitError::SpeedInPath { .. } => CommandError::Refused(format!(
+            "{text}. Build the job again, so it is planned for this plotter preset and speed."
+        )),
         EmitError::DialectNotSupported
         | EmitError::NotGpgl
         | EmitError::NotHpgl
@@ -510,6 +513,7 @@ fn emit_paths(plan: &CutPlan, objects: &[JobObject], cut: &CutGeometry) -> Vec<E
                     } else {
                         text.clone()
                     },
+                    speeds: Vec::new(),
                 })
         })
         .collect()
@@ -2651,6 +2655,7 @@ mod tests {
                 profile: "host",
                 geometry: "plain tip paths",
             },
+            EmitError::SpeedInPath { reason: "r".into() },
         ];
         for e in refused {
             assert!(matches!(emit_error(e, "GPGL"), CommandError::Refused(_)));
@@ -2722,6 +2727,16 @@ mod tests {
             panic!("{stale}")
         };
         assert!(text.ends_with("Build the job again, so it is planned for this plotter preset."));
+        let speeds = emit_error(EmitError::SpeedInPath { reason: "r".into() }, "GPGL");
+        let CommandError::Refused(text) = speeds else {
+            panic!("{speeds}")
+        };
+        assert!(
+            text.ends_with(
+                ": r. Build the job again, so it is planned for this plotter preset and speed."
+            ),
+            "{text}"
+        );
         for t in [
             dropped_short_warning(1),
             dropped_short_warning(3),

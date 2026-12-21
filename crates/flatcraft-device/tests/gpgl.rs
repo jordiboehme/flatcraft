@@ -31,6 +31,7 @@ fn path(pts: &[(f64, f64)]) -> EmitPath {
     EmitPath {
         points: pts.iter().map(|&p| Point::from(p)).collect(),
         note: "t".into(),
+        speeds: Vec::new(),
     }
 }
 
@@ -61,6 +62,7 @@ fn square_job_golden() {
         &[EmitPath {
             points: pts.map(Point::from).to_vec(),
             note: "t".into(),
+            speeds: Vec::new(),
         }],
         GeometryKind::Tip,
         &file_output(),
@@ -618,6 +620,291 @@ fn calibration_geometry_needs_host_profile() {
     .unwrap();
 }
 
+const HOST: GeometryKind = GeometryKind::HostAxis { offset_mm: 0.25 };
+
+/// Points 1 mm apart on a line, `x_mm` from the left, one per speed.
+fn run_at(x_mm: f64, speeds: &[u16]) -> EmitPath {
+    let points: Vec<(f64, f64)> = (0..speeds.len()).map(|i| (x_mm + i as f64, 10.)).collect();
+    EmitPath {
+        speeds: speeds.to_vec(),
+        ..path(&points)
+    }
+}
+
+/// `paths` on a host plotter, at the job speed `speed`.
+fn emit_speeds(paths: &[EmitPath], speed: u8) -> Result<EmittedJob, EmitError> {
+    let s = CutSettings {
+        speed,
+        ..settings()
+    };
+    emit_job(paths, HOST, &host_output(0.25, 0.0), "mat-12x12", &s)
+}
+
+/// The commands after the setup, each checked to be the bytes the job sends.
+fn cut_commands(job: &EmittedJob) -> Vec<&str> {
+    let sent: Vec<u8> = job.bytes[2..].to_vec();
+    let listed: Vec<&str> = job.listing.iter().map(|l| l.command.as_str()).collect();
+    assert_eq!(sent, frame(&listed[1..])[2..], "the listing is the job");
+    let first = listed.iter().position(|c| *c == "L0").map(|at| {
+        if listed[at + 1] == "FE0,0" {
+            at + 3
+        } else {
+            at + 1
+        }
+    });
+    listed[first.unwrap()..].to_vec()
+}
+
+fn speed_reason(r: Result<EmittedJob, EmitError>) -> String {
+    match r {
+        Err(EmitError::SpeedInPath { reason }) => reason,
+        other => panic!("not refused for its speeds: {other:?}"),
+    }
+}
+
+/// The exact bytes of gpgl.md section 9, "Speeds inside a path".
+#[test]
+fn a_speed_change_splits_the_draw() {
+    let corner = EmitPath {
+        speeds: vec![10, 10, 2, 2, 10],
+        note: "corner".into(),
+        ..path(&[(10., 10.), (20., 10.), (29., 10.), (30., 10.), (30., 20.)])
+    };
+    let next = EmitPath {
+        speeds: vec![2, 2],
+        note: "next".into(),
+        ..path(&[(40., 40.), (50., 40.)])
+    };
+    let job = emit_speeds(&[corner, next], 10).unwrap();
+    let want: &[u8] = b"\x1b\x04!10\x03FX10\x03FC0\x03FY1\x03FN0\x03TB50,0\x03\\0,0\x03Z6096,6096\x03L0\x03FE0,0\x03FF0,0,0\x03M200,200\x03D200,400\x03!2\x03D200,580,200,600\x03!10\x03D400,600\x03!2\x03M800,800\x03D800,1000\x03H\x03";
+    assert_eq!(
+        String::from_utf8_lossy(&job.bytes),
+        String::from_utf8_lossy(want)
+    );
+    assert_eq!(check_safe(&job.bytes), Ok(()));
+    // Every command of a path carries the note of the path, the speeds too.
+    let notes: Vec<&str> = job.listing[12..].iter().map(|l| l.note.as_str()).collect();
+    assert_eq!(notes[..6], ["corner"; 6]);
+    assert_eq!(notes[6..], ["next", "next", "next", "home"]);
+}
+
+#[test]
+fn the_first_speed_of_a_path_comes_before_its_move() {
+    // Also for the first path, and compared with the speed sent last, across lifts.
+    let paths = [
+        run_at(10., &[2, 2]),
+        run_at(20., &[2, 2, 10]),
+        run_at(30., &[10, 10]),
+        run_at(40., &[2, 2]),
+        // No list is the job's speed, and not the speed the path before ended with.
+        path(&[(50., 10.), (51., 10.)]),
+    ];
+    let job = emit_speeds(&paths, 10).unwrap();
+    assert_eq!(
+        cut_commands(&job),
+        [
+            "!2",
+            "M200,200",
+            "D200,220",
+            "M200,400",
+            "D200,420",
+            "!10",
+            "D200,440",
+            "M200,600",
+            "D200,620",
+            "!2",
+            "M200,800",
+            "D200,820",
+            "!10",
+            "M200,1000",
+            "D200,1020",
+            "H",
+        ]
+    );
+}
+
+#[test]
+fn the_same_speed_is_never_sent_twice() {
+    // 90 points at the job's speed: the bytes are those of a job without speeds.
+    let with = emit_speeds(&[run_at(10., &[10; 90])], 10).unwrap();
+    let mut plain = run_at(10., &[10; 90]);
+    plain.speeds.clear();
+    assert_eq!(with, emit_speeds(&[plain], 10).unwrap());
+    let speeds = |job: &EmittedJob| {
+        let all = job.listing.iter().filter(|l| l.command.starts_with('!'));
+        all.count()
+    };
+    assert_eq!(speeds(&with), 1);
+    // A path that is left out sends no speed either.
+    let dot = EmitPath {
+        speeds: vec![2, 2],
+        ..path(&[(10., 10.), (10.01, 10.)])
+    };
+    let job = emit_speeds(&[dot, run_at(20., &[10, 10])], 10).unwrap();
+    assert_eq!((speeds(&job), job.collapsed), (1, vec![0]));
+}
+
+/// The draws are cut at the speeds first, then every 16 points.
+#[test]
+fn a_long_stretch_at_one_speed_is_split_every_16_points() {
+    // 1 start point, 20 points at 10, 17 at 2, 16 at 10.
+    let speeds = [vec![10; 21], vec![2; 17], vec![10; 16]].concat();
+    let job = emit_speeds(&[run_at(10., &speeds)], 10).unwrap();
+    let shape: Vec<String> = cut_commands(&job)
+        .iter()
+        .map(|c| match c.strip_prefix('D') {
+            Some(to) => format!("D{}", to.split(',').count() / 2),
+            None => c.to_string(),
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            "M200,200", "D16", "D4", "!2", "D16", "D1", "!10", "D16", "H"
+        ]
+    );
+    let sent = moves_and_draws(&job.bytes).concat();
+    assert_eq!(sent.len(), speeds.len(), "no point is lost");
+}
+
+#[test]
+fn a_dropped_point_takes_its_speed_with_it() {
+    let of = |points: &[(f64, f64)], speeds: &[u16]| {
+        let p = EmitPath {
+            speeds: speeds.to_vec(),
+            ..path(points)
+        };
+        cut_commands(&emit_speeds(&[p], 10).unwrap()).join(" ")
+    };
+    // In the middle: the slow point lies on the unit of the one before it.
+    assert_eq!(
+        of(
+            &[(10., 10.), (20., 10.), (20.01, 10.), (30., 10.)],
+            &[10, 10, 2, 10]
+        ),
+        "M200,200 D200,400,200,600 H"
+    );
+    // The later move keeps its own speed.
+    assert_eq!(
+        of(
+            &[(10., 10.), (20., 10.), (20.01, 10.), (30., 10.)],
+            &[10, 10, 10, 2]
+        ),
+        "M200,200 D200,400 !2 D200,600 H"
+    );
+    // On the start: the first move that is left is the one to the third point.
+    assert_eq!(
+        of(&[(10., 10.), (10.01, 10.), (20., 10.)], &[2, 2, 10]),
+        "M200,200 D200,400 H"
+    );
+    assert_eq!(
+        of(&[(10., 10.), (10.01, 10.), (20., 10.)], &[10, 10, 2]),
+        "!2 M200,200 D200,400 H"
+    );
+}
+
+#[test]
+fn a_faster_or_foreign_speed_is_refused() {
+    let refused = |speeds: &[u16], points: usize| {
+        let p = EmitPath {
+            speeds: speeds.to_vec(),
+            ..run_at(20., &vec![5; points])
+        };
+        // The good path before it changes nothing.
+        speed_reason(emit_speeds(&[run_at(10., &[5, 5]), p], 5))
+    };
+    assert_eq!(
+        refused(&[5, 5, 6], 3),
+        "speed 6 in t is above the job's speed 5"
+    );
+    // 258 must not become 2 on the way to a byte.
+    assert_eq!(
+        refused(&[5, 5, 258], 3),
+        "speed 258 in t is above the job's speed 5"
+    );
+    assert_eq!(
+        refused(&[5, 0, 5], 3),
+        "speed 0 in t is below the slowest speed 1"
+    );
+    // The value of the first point is checked like the others.
+    assert_eq!(
+        refused(&[6, 5, 5], 3),
+        "speed 6 in t is above the job's speed 5"
+    );
+    assert_eq!(refused(&[5, 5], 3), "t has 3 points and 2 speeds");
+    assert_eq!(refused(&[5, 5, 5, 5], 3), "t has 3 points and 4 speeds");
+    // A path that would be left out is checked as well.
+    assert_eq!(refused(&[5], 0), "t has 0 points and 1 speeds");
+    assert_eq!(refused(&[9], 1), "speed 9 in t is above the job's speed 5");
+
+    // The machine's own range counts, not only that of the dialect.
+    let mut p = host_output(0.25, 0.0);
+    p.speed_range = [3, 10];
+    let of = |speeds: &[u16]| emit_job(&[run_at(10., speeds)], HOST, &p, "mat-12x12", &settings());
+    assert_eq!(
+        speed_reason(of(&[5, 5, 2])),
+        "speed 2 in t is below the slowest speed 3"
+    );
+    assert!(cut_commands(&of(&[5, 5, 3]).unwrap()).contains(&"!3"));
+}
+
+/// The reason of a refusal without host compensation, also for a list that changes nothing
+/// and for a pen, whose job has `FC0` but no speeds of its own.
+#[test]
+fn speeds_without_host_compensation_say_why() {
+    for k in [
+        KnifeCompensation::Firmware { fc: 18 },
+        KnifeCompensation::Firmware { fc: 0 },
+        KnifeCompensation::None,
+    ] {
+        let mut p = file_output();
+        p.knife_compensation = k;
+        for speeds in [[5, 5], [2, 2]] {
+            let r = emit_job(
+                &[run_at(10., &speeds)],
+                GeometryKind::Tip,
+                &p,
+                "mat-12x12",
+                &settings(),
+            );
+            assert_eq!(
+                speed_reason(r),
+                "t has speeds of its own, and that needs Host knife compensation",
+                "{k:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cameo_3_and_4_write_their_own_form() {
+    for (dialect, set, slow) in [
+        (GpglDialect::Cameo3Plus, 10, 2),
+        (GpglDialect::Cameo4Plus, 30, 12),
+    ] {
+        let mut p = host_output(0.25, 0.0);
+        p.protocol = Protocol::Gpgl { dialect };
+        p.speed_range = [1, 30];
+        let s = CutSettings {
+            speed: set,
+            ..settings()
+        };
+        let set = u16::from(set);
+        let paths = [run_at(10., &[set, set, slow, set]), run_at(20., &[slow; 2])];
+        let job = emit_job(&paths, HOST, &p, "mat-12x12", &s).unwrap();
+        let (set, slow) = (format!("!{set},1"), format!("!{slow},1"));
+        assert_eq!(
+            cut_commands(&job),
+            [
+                "M200,200", "D200,220", &slow, "D200,240", &set, "D200,260", &slow, "M200,400",
+                "D200,420", "H"
+            ],
+            "{dialect:?}"
+        );
+        assert_eq!(check_safe_for(&job.bytes, dialect), Ok(()));
+    }
+}
+
 /// The `y,x` pairs of every `M` and `D` command, in order.
 fn moves_and_draws(bytes: &[u8]) -> Vec<Vec<(i64, i64)>> {
     decode::decode(bytes)
@@ -747,6 +1034,7 @@ fn snapped_points_are_sent_unchanged() {
         &[EmitPath {
             points: snapped.clone(),
             note: "t".into(),
+            speeds: Vec::new(),
         }],
         GeometryKind::HostAxis { offset_mm: 0.25 },
         &p,
@@ -874,6 +1162,10 @@ fn error_messages_are_readable() {
         }
         .to_string(),
         EmitError::DialectNotSupported.to_string(),
+        EmitError::SpeedInPath {
+            reason: "speed 9 in t is above the job's speed 5".into(),
+        }
+        .to_string(),
         EmitError::OutOfRange {
             field: "force",
             value: 34,
@@ -1025,8 +1317,56 @@ fn ci_config(cases: u32) -> proptest::test_runner::Config {
     }
 }
 
+/// Paths with a speed for every point, 1 to 5.
+fn arb_speeds() -> impl Strategy<Value = Vec<EmitPath>> {
+    let point = ((0.0..=30.0f64, 0.0..=30.0f64), 1u16..=5);
+    let one = prop::collection::vec(point, 2..40).prop_map(|p| {
+        let (points, speeds): (Vec<_>, Vec<_>) = p.into_iter().unzip();
+        EmitPath {
+            speeds,
+            ..path(&points)
+        }
+    });
+    prop::collection::vec(one, 1..5)
+}
+
 proptest! {
     #![proptest_config(ci_config(256))]
+    /// No `!` after the setup unless the job says `FC0`, or the head travels to the left edge
+    /// in the middle of a cut (gpgl.md section 7).
+    #[test]
+    fn a_speed_list_needs_fc0(paths in arb_speeds(), fc in 0u16..=100, dialect in 0usize..3) {
+        let dialect = [GpglDialect::Cameo12, GpglDialect::Cameo3Plus, GpglDialect::Cameo4Plus][dialect];
+        for k in [KnifeCompensation::Firmware { fc }, KnifeCompensation::None] {
+            let mut p = file_output();
+            p.protocol = Protocol::Gpgl { dialect };
+            p.knife_compensation = k;
+            let r = emit_job(&paths, GeometryKind::Tip, &p, "mat-12x12", &settings());
+            prop_assert!(matches!(r, Err(EmitError::SpeedInPath { .. })), "{:?}: {:?}", k, r);
+        }
+        let mut p = host_output(0.25, 0.0);
+        p.protocol = Protocol::Gpgl { dialect };
+        for geometry in [HOST, GeometryKind::HostCalibration] {
+            let job = CheckedJob::check(
+                emit_job(&paths, geometry, &p, "mat-12x12", &settings()).unwrap(),
+            )
+            .unwrap();
+            let facts = job.facts(false).unwrap();
+            prop_assert_eq!(facts.fc, Some(0));
+            prop_assert_eq!(facts.speeds[0], 5);
+            prop_assert!(facts.speeds.windows(2).all(|w| w[0] != w[1]), "{:?}", facts.speeds);
+            // The speeds change neither the path nor its strokes.
+            let mut plain = paths.clone();
+            plain.iter_mut().for_each(|p| p.speeds.clear());
+            let plain = emit_job(&plain, geometry, &p, "mat-12x12", &settings()).unwrap();
+            prop_assert_eq!(&plain.collapsed, &job.collapsed);
+            let plain = CheckedJob::check(plain).unwrap().facts(false).unwrap();
+            prop_assert_eq!(plain.speeds, vec![5]);
+            prop_assert_eq!((plain.x, plain.y, plain.strokes), (facts.x, facts.y, facts.strokes));
+            prop_assert!((plain.drawn - facts.drawn).abs() < 1e-6);
+        }
+    }
+
     #[test]
     fn every_emitted_job_passes_check_safe(
         paths in arb_paths(),

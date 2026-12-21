@@ -282,6 +282,7 @@ fn every_medium_of_every_preset_emits_a_job() {
             .map(Point::from)
             .collect(),
         note: "square".into(),
+        speeds: Vec::new(),
     }];
     for p in gpgl_usb_presets() {
         let settings = CutSettings {
@@ -800,6 +801,7 @@ fn every_medium_of_every_hpgl_preset_emits_a_safe_job() {
                     .map(Point::from)
                     .collect(),
                 note: "square".into(),
+                speeds: Vec::new(),
             }];
             let job = hpgl::emit_job(&square, GeometryKind::HostAxis { offset_mm }, &p, &m.id)
                 .unwrap_or_else(|e| panic!("{id} {}: {e}", m.id));

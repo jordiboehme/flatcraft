@@ -50,6 +50,7 @@ fn line(x0: f64, x1: f64, y: f64) -> EmitPath {
     EmitPath {
         points: vec![Point::new(x0, y), Point::new(x1, y)],
         note: "line".into(),
+        speeds: Vec::new(),
     }
 }
 

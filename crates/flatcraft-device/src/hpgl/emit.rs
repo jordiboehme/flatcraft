@@ -351,6 +351,7 @@ mod tests {
         EmitPath {
             points: points.iter().copied().map(Point::from).collect(),
             note: note.into(),
+            speeds: Vec::new(),
         }
     }
 

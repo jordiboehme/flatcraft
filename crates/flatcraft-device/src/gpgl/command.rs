@@ -138,6 +138,9 @@ pub enum EmitError {
         profile: &'static str,
         geometry: &'static str,
     },
+    /// Speeds inside a path need FC0, one value per point, none above the job's.
+    #[error("the speeds inside a path cannot be sent: {reason}")]
+    SpeedInPath { reason: String },
     /// A command that the dialect does not have, for example `FY1` on a Cameo 3 or later.
     #[error("this command is not part of the GPGL dialect of the plotter")]
     DialectNotSupported,

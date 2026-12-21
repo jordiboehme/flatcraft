@@ -295,7 +295,7 @@ test cut with half units. [1] U
 | 20 | Does the time model hold? Partly answered (B2): straight lines fit it (`t1`: 200 mm at speed 1 in about 20 s, at speed 10 in about 2 s). Dense small curves do not: 50 circles of r 2 mm at 0.01 mm took 46.9 s at speed 10 and 55.8 s at speed 3, against a model cut of 6.3 s and 20.9 s. So the Cameo 2 slows down on tight curves by itself, to roughly 14 mm/s or less [I]. | `TimeModel::PROVISIONAL`: 10 mm/s per speed step on the longer axis, 0.15 s per lift | Time real jobs on the test sheet at speed 1, 5 and 10 and compare with `estimate_s`. The model needs a curve term (a slower feed on short segments or tight turns). |
 | 21 | Where does the alignment stroke go, and how long is it? | No stroke; the first heading is assumed to be +x | Test cuts with strokes of 2, 3 and 5 mm outside the grid, then the first path's corners measured |
 | 22 | Does the Cameo 2 apply a new `FX` in the middle of a job? | Unknown. If yes, a force ladder is one job with an `FX` before each force group; if no, one job per step | A capture of a Studio job with two shapes on two forces, then a FlatCraft test cut of one job with an `FX` before each group, compared with two separate jobs |
-| 23 | Why does the Cameo 2 go to the left edge of the mat after a `!` inside a run with `FC18`? Partly answered (B2): it needs `FC18`, with `FC0` there is no trip, and one `!2` / `!10` pair gave two or more trips (from memory, not counted). Still open: the cause (maybe a new blade setup), how many trips one `!` causes and after which command. | Nothing: FlatCraft sends one speed per job today | Count the trips of `t5-c-one` on a phone video and note after which command each one comes. A FlatCraft speed plan with `FC18` must not put `!` inside a run until this is known; with host compensation (`FC0`) it may. |
+| 23 | Why does the Cameo 2 go to the left edge of the mat after a `!` inside a run with `FC18`? Partly answered (B2): it needs `FC18`, with `FC0` there is no trip, and one `!2` / `!10` pair gave two or more trips (from memory, not counted). Still open: the cause (maybe a new blade setup), how many trips one `!` causes and after which command. | FlatCraft never puts a `!` inside a run with `FC18` (section 9) | Count the trips of `t5-c-one` on a phone video and note after which command each one comes. A FlatCraft speed plan with `FC18` must not put `!` inside a run until this is known; with host compensation (`FC0`) it may. |
 
 ## 9. M1 job sequence, exact bytes
 
@@ -370,10 +370,43 @@ Command 8 (`\\0,0`) is a single backslash `0x5c` followed by `0,0`. The job has 
 | Each path is one `M` to its first point, then `D` commands with the remaining points, at most 16 points per `D`. A 40-point path gives `M` plus `D` commands with 16, 16 and 7 points. | FlatCraft choice (provisional) | - |
 | Every job that is sent completely ends with `H`. After a failed or partial write or a cancel, nothing more is sent, not even `H` (section 7, failure stop). | FlatCraft rule, based on the look-ahead quirk [M] | R |
 | Valid ranges checked before emitting: speed 1-10, force 1-33, FC 0-100, coordinates 0..media (section 2). Out of range is an error, not a clamp. | speed, force [M]; FC: FlatCraft choice (provisional) | R |
+| A `!` may stand between two `D` commands of one path, and before the `M` of a path. Only a job with host compensation (`FC0`) has one after the setup: with `FC18` a `!` inside a run sends the head to the left edge of the mat in the middle of the cut (section 7). Speeds for the points of a path with a firmware or "none" profile are an error before anything is emitted. The bytes are below. | `FC0` and `FC18`: [C]; the refusal: FlatCraft rule | B2 |
+| A `!` is sent only where the speed changes, compared with the `!` sent last, also across a lift: each one costs a short hesitation, also when the speed stays the same (section 7). The setup always has the job's speed. | the hesitation: [C]; the rest: FlatCraft rule | B2 |
+| A path has one speed per point, or none (then all of it runs at the job's speed). No speed is above the job's or below the slowest one allowed. Anything else is an error before anything is emitted, not a clamp. | FlatCraft rule | - |
+| A `D` holds points of one speed only. The draws are cut at the speed changes first and then into at most 16 points. A point that is left out because it rounds to the point before it takes its speed with it. | FlatCraft rule | - |
 | Firmware compensation sends `FC<fc>`. Host compensation and "none" send `FC0`. | [M] | R, K |
 | The emitter knows what the points are: tip paths (the blade tip's own path), host-compensated axis paths with an offset, or a host calibration pattern. Tip paths need a firmware or "none" profile. Axis paths and calibration patterns need a host profile, and axis paths must use the profile's own offset (within 1e-9 mm). Any other pair is an error before anything is emitted, so the offset is never compensated twice. | FlatCraft rule | - |
 | A host profile needs an offset above 0 and at most 2 mm (a finite number) and a pivot threshold of 0 to 90 degrees. Otherwise the profile is invalid and nothing is emitted. | FlatCraft rule | - |
 | Within one path, a point that rounds to the same device `y,x` as the point before it (the `M` point included) is left out: it would only send a zero-length move. A path that has fewer than 2 points left after this is skipped and reported like any short path. Points that already lie on device units are sent unchanged. | FlatCraft rule | - |
+
+### Speeds inside a path, exact bytes
+
+The reference for the test `a_speed_change_splits_the_draw`. The commands are those of the job above; that a `!`
+works at these places is from B2 (section 7). Test input: the same device and media, speed 10, force 10, host
+compensation (`FC0`), and two paths:
+
+| Path | Points (x, y in mm) | Speed of the move to each point |
+|---|---|---|
+| 1 | (10,10), (20,10), (29,10), (30,10), (30,20) | 10, 10, 2, 2, 10 |
+| 2 | (40,40), (50,40) | 2, 2 |
+
+No cut leads to the first point of a path, so its speed is that of the move after it. The setup is as above with
+`!10` and `FC0`. Then:
+
+| Bytes (hex-escaped ASCII) | Meaning |
+|---|---|
+| `M200,200\x03` | Move to the first point of path 1. The speed is still the `!10` of the setup. |
+| `D200,400\x03` | Cut at speed 10 |
+| `!2\x03` | Speed 2 from here on |
+| `D200,580,200,600\x03` | Cut at speed 2 |
+| `!10\x03` | Speed 10 from here on |
+| `D400,600\x03` | Cut at speed 10 |
+| `!2\x03` | Path 2 begins at speed 2, so the `!` comes before its move |
+| `M800,800\x03` | Move to the first point of path 2 |
+| `D800,1000\x03` | Cut at speed 2 |
+| `H\x03` | Home |
+
+The Cameo3+ and Cameo4+ dialects send their own form of `!` at the same places (section 10).
 
 ## 10. Cameo3+ and Cameo4+ job sequences, exact bytes
 
@@ -458,6 +491,8 @@ Notes:
 - `FC0,1,1` then `FC<p>,1,1`: the second value `q` is 1 as in Studio and IS-G (S section 9 leaves it open).
   `p` is the firmware blade offset (`FC18` by default), or 0 for host compensation, "none" and a pen, as in
   section 9. With `p` = 0 the job sends `FC0,1,1` twice. [1] S 4, 9
+- A speed change inside a path follows the rules of section 9 and is sent as `!<s>,1`. The bench check of these
+  rules (B2) was on a Cameo 2, not on these machines. Source: -
 - `FY1` is never sent on Cameo3+ or Cameo4+: one sender uses it as an AutoBlade reset there. [1] S 4, 9
 - FlatCraft choice (0.3.0): a job asks for track enhancing (`FY0`) only on a Cameo12 plotter. On Cameo3+ and
   Cameo4+ nothing turns it off again (`FY1` is never sent there), so FlatCraft leaves it off there, whatever
