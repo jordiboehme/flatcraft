@@ -11,6 +11,7 @@
 //! inside the same box passes.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use flatcraft_core::document::Tool;
 use flatcraft_core::limits::MAX_HOST_OFFSET_MM;
@@ -28,7 +29,7 @@ use kurbo::Point;
 
 use super::runner::MACHINE_GONE;
 use super::state::{Again, Bounds, FrozenJob, FrozenStep, Payload, Setup, Then};
-use super::stored::{StoredJob, Unusable};
+use super::stored::{self, StoredJob, Unusable};
 use super::{drawn, freeze, send};
 use crate::cutlog::CutEntry;
 use crate::job::display_name;
@@ -659,6 +660,18 @@ pub fn rebuild(
 
 fn medium_of<'a>(profile: &'a PlotterProfile, id: &str) -> Option<&'a Media> {
     profile.media.iter().find(|m| m.id == id)
+}
+
+/// [`stored::read`] for the window: a file whose parts contradict each
+/// other never runs ([`rebuild`] refuses it), so it is damaged here too.
+/// Call it off the window's thread.
+pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
+    let stored = stored::read(config_dir, entry_id)?;
+    if is_sound(&stored) {
+        Ok(stored)
+    } else {
+        Err(Unusable::Damaged)
+    }
 }
 
 /// Whether all parts of the file say the same as its bytes. A job FlatCraft

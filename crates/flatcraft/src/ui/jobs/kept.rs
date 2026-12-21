@@ -1,7 +1,7 @@
 //! What the disk says about the jobs of Recent: whether the data of each
 //! entry is there ([`stored::look`]), and the whole job of the picked one
-//! ([`stored::read`]) for the preview, with its picture and its material
-//! colour fills.
+//! ([`engine_again::read`]) for the preview, with its picture and its
+//! material colour fills.
 //!
 //! All of it happens on a thread of its own, one at a time: a disk that
 //! hangs holds that thread and nothing else. The answer comes by channel
@@ -29,8 +29,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use flatcraft_engine::cutlog::CutLog;
-use flatcraft_engine::jobs::FrozenJob;
 use flatcraft_engine::jobs::stored::{self, StoredJob, Unusable};
+use flatcraft_engine::jobs::{FrozenJob, again as engine_again};
 use flatcraft_engine::unlocked;
 
 use super::tree::{JobRow, RowKey, Source, Thumb};
@@ -67,7 +67,7 @@ impl Default for Files {
     fn default() -> Self {
         Self {
             look: Arc::new(stored::look),
-            read: Arc::new(stored::read),
+            read: Arc::new(engine_again::read),
             fills: Arc::new(preview::fills_by_step),
             there: Arc::new(|file| file.exists()),
             run: Arc::new(unlocked::run_again),

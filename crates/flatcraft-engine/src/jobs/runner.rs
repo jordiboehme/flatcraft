@@ -329,6 +329,11 @@ impl Entry {
             origin: self.job.as_ref().map_or(self.origin, |j| j.origin),
             thumbnail: Arc::clone(&self.thumbnail),
             entry_id: self.entry_id.clone(),
+            again_of: self
+                .job
+                .as_ref()
+                .and_then(|j| j.again.as_ref())
+                .map(|a| a.of.clone()),
             cut_log_entry: self.cut_log_entry.clone(),
             cut_log_error: self.cut_log_error.clone(),
             not_stored: self.not_stored.clone(),
@@ -2257,11 +2262,7 @@ impl JobRunner {
         // X3): an HPGL job to a file or over USB, with the `VS` it sent.
         // An export or test machine job has none of its own. A job run
         // again sent what the preset of then said.
-        let protocol = match &job.again {
-            Some(again) => again.then.profile.protocol,
-            None => job.profile.protocol,
-        };
-        let (language, hpgl_speed) = match (kind, protocol) {
+        let (language, hpgl_speed) = match (kind, job.made_for().protocol) {
             (MachineKind::File | MachineKind::Usb, Protocol::Hpgl { speed, .. }) => {
                 (CutLanguage::Hpgl, speed)
             }

@@ -30,6 +30,7 @@ fn view(id: u64, state: JobState) -> JobView {
         origin: Origin::User,
         thumbnail: Arc::new(Vec::new()),
         entry_id: format!("e-{id}"),
+        again_of: None,
         cut_log_entry: None,
         cut_log_error: None,
         not_stored: None,
@@ -4092,9 +4093,8 @@ impl flatcraft_engine::jobs::TransportFactory for NoWait {
     fn profile_now(&self, machine: &MachineId) -> Option<flatcraft_device::PlotterProfile> {
         let machines = Machines::read(&self.0).ok()?;
         let preset = &machines.get(machine)?.profile_id;
-        flatcraft_device::ProfileStore::system()
-            .plotter(preset)
-            .ok()
+        let profiles = flatcraft_device::ProfileStore::load(&self.0.join("profiles")).ok()?;
+        profiles.plotter(preset).ok()
     }
 }
 
@@ -5944,4 +5944,92 @@ fn the_card_of_a_changed_job_fits_the_narrowest_jobs_panel() {
         }
     }
     assert!(wrong.is_empty(), "from {left}: {wrong:#?}");
+}
+
+/// The preset "vs-cutter": a test machine that speaks HPGL and sends
+/// `VS` `speed`. The session reads it at once.
+fn vs_preset(s: &SharedSession, speed: u16) {
+    let mut s = s.lock().unwrap();
+    let presets = s.config_dir.join("profiles").join("plotters");
+    std::fs::create_dir_all(&presets).unwrap();
+    let text = format!(
+        "id = \"vs-cutter\"\nname = \"VS cutter\"\ninherits = \"test-machine\"\nunits_per_mm = 40.0\nknife_compensation = \"None\"\nprotocol = {{ Hpgl = {{ variant = \"Plain\", speed = {speed} }} }}\n"
+    );
+    std::fs::write(presets.join("vs-cutter.toml"), text).unwrap();
+    s.profiles.reload().unwrap();
+    s.profiles.plotter("vs-cutter").unwrap();
+}
+
+/// The bytes of a repeated job carry the speed of the preset of then: the
+/// two cards beside each other both read that one, not today's.
+#[test]
+fn both_cards_of_a_repeated_hpgl_job_say_the_speed_it_sends() {
+    use flatcraft::ui::recall::HEADING;
+    for (good, line) in [(10, None), (20, Some("Speed 10 (last good: 20)"))] {
+        let mut b = Bench::with(
+            On::Plotter,
+            |s| {
+                vs_preset(s, 10);
+                let mut g = s.lock().unwrap();
+                let test = g.machines.list.iter_mut();
+                let test = test.last().unwrap();
+                assert_eq!(test.profile_id, "test-machine");
+                test.profile_id = "vs-cutter".into();
+                let dir = g.config_dir.clone();
+                g.machines.save(&dir).unwrap();
+                drop(g);
+                run(s, "job.set_plotter", json!({ "id": "vs-cutter" }));
+            },
+            |a| a,
+        );
+        let hpgl = json!({ "language": "hpgl", "hpgl_speed": good });
+        common::last_good::good_cut(b.dir.path(), "good", "vs-cutter", 14, 1, hpgl);
+        vs_preset(&b.s, 30);
+        let id = b.again(None);
+        past_quiet(&mut b.h, &b.clock);
+        let sends = "The preset's speed was 10 and is 30 now. This job still sends 10.";
+        assert_eq!(b.check(id).changed_since, [sends]);
+        b.h.get_by_label_contains(sends);
+        let speeds: Vec<String> =
+            b.h.query_all_by_label_contains("(last good: ")
+                .filter_map(|n| n.accesskit_node().label().or(n.accesskit_node().value()))
+                .collect();
+        assert!(!speeds.iter().any(|l| l.contains("30")), "{speeds:?}");
+        match line {
+            Some(line) => assert!(speeds.iter().any(|l| l.contains(line)), "{speeds:?}"),
+            None => {
+                assert!(speeds.is_empty(), "nothing differs: {speeds:?}");
+                assert!(b.h.query_by_label(HEADING).is_none());
+            }
+        }
+    }
+}
+
+/// A file that opens but does not say one thing never runs. The read of
+/// the pick finds out, so the button dims before a click is refused.
+#[test]
+fn a_file_that_contradicts_itself_dims_run_it_again() {
+    let (dir, s, h) = fox_window(|a| a);
+    drop(h);
+    let id = cutlog::read(dir.path()).entries[0].id.clone();
+    let sent = runner(&s).jobs().last().unwrap().id;
+    let mut job = (*runner(&s).frozen(sent).unwrap()).clone();
+    job.mat = "Another mat".into();
+    let logged = stored::Logged {
+        entry_id: &id,
+        machine_name: "File Output",
+        document: "Fox",
+        path: None,
+        unsaved_changes: false,
+    };
+    std::fs::remove_file(stored::path(dir.path(), &id).unwrap()).unwrap();
+    stored::write(dir.path(), &job, &logged).unwrap();
+    assert_eq!(stored::look(dir.path(), &id), Ok(()), "a look sees nothing");
+    assert!(stored::read(dir.path(), &id).is_ok(), "it can be read");
+    let mut h = next_start(&dir, Files::default());
+    to_jobs(&mut h);
+    assert_eq!(job_row(&h, "Fox").can_run, no(Unusable::Damaged));
+    assert!(bar_dimmed(&h, ra::RUN_AGAIN));
+    let why = again::whats_wrong(Unusable::Damaged);
+    assert!(card_says(&mut h, ra::RUN_AGAIN, why));
 }

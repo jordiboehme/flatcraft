@@ -638,6 +638,7 @@ mod tests {
             origin: Origin::User,
             thumbnail: Arc::new(Vec::new()),
             entry_id: format!("e-{id}"),
+            again_of: None,
             cut_log_entry: None,
             cut_log_error: None,
             not_stored: None,
