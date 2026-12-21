@@ -275,7 +275,7 @@ fn every_area_text_is_plain() {
     assert_eq!(start_check::NO_FOLDER_LINE, "Pick a folder above to start.");
     assert_eq!(
         save_failed("the disk is full", WAY_OUT_KNIFE_NEW),
-        "Could not save the design: the disk is full. Nothing started. Untick Save it before the knife moves to start without saving."
+        "Could not save the design: the disk is full. Nothing started. Untick Save it before the job starts to start without saving."
     );
     // A reason that is a sentence of its own keeps one full stop.
     assert_eq!(

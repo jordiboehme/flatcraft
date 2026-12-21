@@ -67,7 +67,7 @@ use super::theme::Tokens;
 use super::toasts::Toast;
 
 /// The lead of a first start and of a resume.
-pub const LEAD: &str = "Check that the machine is set up like this before the knife moves.";
+pub const LEAD: &str = "Check that the machine is set up like this before it starts.";
 /// The heading over what FlatCraft changes on its own (force, speed,
 /// passes, strategy).
 pub const MACHINE_CHANGES_HEADING: &str = "FlatCraft changes on its own";

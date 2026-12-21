@@ -2712,11 +2712,11 @@ fn cancelled_card_shown(later: usize) -> String {
 fn the_cancelled_card_names_later_steps_only_when_there_were_some() {
     assert_eq!(
         jb::cancelled_card(0),
-        "Someone cancelled this job on the plotter's touchscreen while it cut. There is no finished cut, so it cannot be rated."
+        "Someone cancelled this job on the plotter's touchscreen while it ran. It did not finish, so it cannot be rated."
     );
     assert_eq!(
         jb::cancelled_card(1),
-        "Someone cancelled this job on the plotter's touchscreen while it cut. The next step was not sent. There is no finished cut, so it cannot be rated."
+        "Someone cancelled this job on the plotter's touchscreen while it ran. The next step was not sent. It did not finish, so it cannot be rated."
     );
     assert_eq!(jb::not_sent_line(1), "The next step was not sent.");
     assert_eq!(jb::not_sent_line(2), "The 2 steps after it were not sent.");

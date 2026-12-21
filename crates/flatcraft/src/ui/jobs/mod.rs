@@ -43,10 +43,10 @@ pub const STOPPED: &str = "Stopped";
 /// The state of a job cancelled on the plotter's touchscreen.
 pub const CANCELLED_AT_PLOTTER: &str = "Cancelled on the plotter";
 /// The first line of the card of [`CANCELLED_AT_PLOTTER`].
-const CANCELLED_WHILE_CUT: &str =
-    "Someone cancelled this job on the plotter's touchscreen while it cut.";
+const CANCELLED_WHILE_IT_RAN: &str =
+    "Someone cancelled this job on the plotter's touchscreen while it ran.";
 /// The last line of the card of [`CANCELLED_AT_PLOTTER`].
-const CANCELLED_NO_RATING: &str = "There is no finished cut, so it cannot be rated.";
+const CANCELLED_NO_RATING: &str = "It did not finish, so it cannot be rated.";
 /// "Rate..." and its card.
 pub const RATE: &str = "Rate...";
 pub const RATE_HINT: &str = "Opens \"How did it go?\" for this cut: did it go through, and is the backing or the mat cut? On a job FlatCraft wrote for your plotter, a step that worked becomes your setting, and every answer teaches FlatCraft. An export for another app changes no setting.";
@@ -111,9 +111,9 @@ pub fn not_sent_line(n: usize) -> String {
 /// none to talk about).
 pub fn cancelled_card(not_sent: usize) -> String {
     match not_sent {
-        0 => format!("{CANCELLED_WHILE_CUT} {CANCELLED_NO_RATING}"),
+        0 => format!("{CANCELLED_WHILE_IT_RAN} {CANCELLED_NO_RATING}"),
         n => format!(
-            "{CANCELLED_WHILE_CUT} {} {CANCELLED_NO_RATING}",
+            "{CANCELLED_WHILE_IT_RAN} {} {CANCELLED_NO_RATING}",
             not_sent_line(n)
         ),
     }

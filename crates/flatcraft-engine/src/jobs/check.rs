@@ -50,7 +50,7 @@ pub const READY_HEAD_LEFT_PLAIN: &str = ready_head_left!();
 /// cannot see a job end or ask whether the cutter is ready. It is the only
 /// such line there: never [`READY_HEAD_LEFT`], [`END_NOT_SEEN`] or
 /// [`EJECT_FIRST`].
-pub const READY_AT_ORIGIN: &str = "Is the plotter ready, the media loaded and the knife at the origin? This cutter never answers FlatCraft, so check it yourself: the last job is done and the knife waits where this job starts.";
+pub const READY_AT_ORIGIN: &str = "Is the plotter ready, the media loaded and the knife or pen at the origin? This cutter never answers FlatCraft, so check it yourself: the last job is done and the knife or pen waits where this job starts.";
 
 /// The line of the check between the steps of a USB job: the job holds
 /// its connection across the steps, and a plotter switched off and on

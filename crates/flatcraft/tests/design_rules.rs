@@ -1500,6 +1500,26 @@ fn no_shared_name_is_only_for_a_knife() {
     assert!(bad.is_empty(), "names only for a knife: {bad:#?}");
 }
 
+/// The start check, the Jobs list and the agents' texts are about any
+/// job, a pen's too: they never say that a knife moves or that the job
+/// cut. (Comments may.)
+#[test]
+fn no_job_text_tells_a_pen_about_a_knife() {
+    const KNIFE: [&str; 9] = [
+        "before the knife moves",
+        "The knife moves right after",
+        "the knife moves only after",
+        "To halt the knife",
+        "the knife at the origin",
+        "touchscreen while it cut",
+        "no finished cut",
+        "has the whole job and cuts it",
+        "the plotter cuts what it already holds",
+    ];
+    let bad = lines_with(&KNIFE, |_, line| line.trim().starts_with("//"));
+    assert!(bad.is_empty(), "a pen job is told of a knife: {bad:#?}");
+}
+
 /// Every line of the sources and the design docs that holds one of
 /// `phrases`, as "file:line: phrase", but for those `allowed` lets pass.
 fn lines_with(phrases: &[&str], allowed: impl Fn(&std::path::Path, &str) -> bool) -> Vec<String> {

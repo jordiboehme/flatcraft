@@ -66,7 +66,7 @@ pub const SAVE_RUNNING: &str =
 pub const NEEDS_FOLDER: &str = "This machine asks where to save each file, and nobody picked a place, so nothing was written. Send it again from the FlatCraft window.";
 
 /// Why a job on a USB plotter cannot be paused.
-pub const PAUSE_WAITS: &str = "FlatCraft cannot pause a USB plotter yet. To halt the knife now, pause or cancel on the plotter's touchscreen.";
+pub const PAUSE_WAITS: &str = "FlatCraft cannot pause a USB plotter yet. To halt the job now, pause or cancel on the plotter's touchscreen.";
 
 /// Failure of a job whose machine was removed before it ran.
 pub const MACHINE_GONE: &str = "The machine of this job was removed, so nothing was sent.";

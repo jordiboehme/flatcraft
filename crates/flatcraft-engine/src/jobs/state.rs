@@ -78,7 +78,7 @@ pub enum CheckReason {
 pub const WAITING_FOR_FOLDER: &str = "Waiting for you: pick a folder";
 
 /// The start check: what the person (or an agent allowed to start jobs)
-/// confirms before the knife moves. The window and `jobs.get` show the
+/// confirms before the machine starts. The window and `jobs.get` show the
 /// same content.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Check {
@@ -188,7 +188,7 @@ impl Change {
 pub enum JobPhase {
     /// Bytes of the step still go out.
     Sending,
-    /// The plotter has the whole step and cuts it; FlatCraft watches for
+    /// The plotter has the whole step and works on it; FlatCraft watches for
     /// its end.
     Cutting,
     /// Someone paused the plotter on its touchscreen during the watch.
