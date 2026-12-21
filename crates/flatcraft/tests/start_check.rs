@@ -3035,7 +3035,10 @@ fn a_start_in_the_frame_a_card_shows_again_starts_nothing() {
         past_quiet(&mut h, &clock);
         app_mut(&mut h).ui.start_check.start_from_bar(key);
         h.run_plan();
-        assert!(!waits_at_start(&s, job), "{again}: then it starts");
+        // The runner's own thread takes the start, so wait for it.
+        step_until(&mut h, &format!("{again}: then it starts"), |_| {
+            !waits_at_start(&s, job)
+        });
         s.lock().unwrap().jobs.clone().stop(job);
     }
 }
