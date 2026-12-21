@@ -79,6 +79,9 @@ fn then_of(preset: &PlotterProfile, mat: &str) -> Then {
     }
 }
 
+const CORNERS_ON: &str = "Corner speed was off then and is on now.";
+const CORNERS_OFF: &str = "Corner speed was on then and is off now.";
+
 fn set_speed(p: &mut PlotterProfile, vs: Option<u16>) {
     match &mut p.protocol {
         Protocol::Hpgl { speed, .. } => *speed = vs,
@@ -90,8 +93,10 @@ type Change = fn(&mut PlotterProfile);
 
 #[test]
 fn the_same_preset_has_no_lines() {
-    let changes: [(&str, Change); 6] = [
+    let changes: [(&str, Change); 8] = [
         ("nothing", |_| {}),
+        ("detail offset", |p| p.detail_offset_mm = Some(0.2)),
+        ("blade offset under FC", |p| p.blade_offset_mm = 0.45),
         ("id and name", |p| {
             p.id = "my-cameo".into();
             p.name = "My Cameo".into();
@@ -224,7 +229,10 @@ fn every_value_that_shapes_the_bytes_has_its_line() {
                     pivot_threshold_deg: 0.0,
                 }
             },
-            compensation(FC18, "FlatCraft's (0.45 mm)"),
+            vec![
+                compensation(FC18, "FlatCraft's (0.45 mm)").remove(0),
+                s(CORNERS_ON),
+            ],
         ),
         (
             "firmware value",
@@ -238,7 +246,10 @@ fn every_value_that_shapes_the_bytes_has_its_line() {
             CAMEO,
             host,
             |p| p.knife_compensation = KnifeCompensation::None,
-            compensation("FlatCraft's (0.25 mm)", "off"),
+            vec![
+                compensation("FlatCraft's (0.25 mm)", "off").remove(0),
+                s(CORNERS_OFF),
+            ],
         ),
         (
             "host offset, and the blade offset with it",
@@ -266,17 +277,14 @@ fn every_value_that_shapes_the_bytes_has_its_line() {
             changed("blade compensation"),
         ),
         (
-            "firmware value and blade offset",
+            "firmware value, and a blade offset that is not in the bytes",
             CAMEO,
             same,
             |p| {
                 p.blade_offset_mm = 0.45;
                 p.knife_compensation = KnifeCompensation::Firmware { fc: 40 };
             },
-            vec![
-                compensation(FC18, "the plotter's own (FC 40)").remove(0),
-                changed("blade offset").remove(0),
-            ],
+            compensation(FC18, "the plotter's own (FC 40)"),
         ),
         (
             "firmware to host, which does not say the offset of then",
@@ -292,6 +300,7 @@ fn every_value_that_shapes_the_bytes_has_its_line() {
             vec![
                 compensation(FC18, "FlatCraft's (0.45 mm)").remove(0),
                 changed("blade offset").remove(0),
+                s(CORNERS_ON),
             ],
         ),
         (
@@ -329,7 +338,7 @@ fn every_value_that_shapes_the_bytes_has_its_line() {
         (
             "blade offset alone",
             CAMEO,
-            same,
+            host,
             |p| p.blade_offset_mm = 0.45,
             changed("blade offset"),
         ),
@@ -338,18 +347,20 @@ fn every_value_that_shapes_the_bytes_has_its_line() {
             "file-output-hpgl",
             same,
             |p| set_speed(p, Some(20)),
-            vec![s(
-                "The preset's speed was none and is 20 now. This job still sends none.",
-            )],
+            vec![
+                s("The preset's speed was none and is 20 now. This job still sends none."),
+                s(CORNERS_ON),
+            ],
         ),
         (
             "HPGL speed gone",
             "file-output-hpgl",
             |p| set_speed(p, Some(30)),
             |p| set_speed(p, None),
-            vec![s(
-                "The preset's speed was 30 and is none now. This job still sends 30.",
-            )],
+            vec![
+                s("The preset's speed was 30 and is none now. This job still sends 30."),
+                s(CORNERS_OFF),
+            ],
         ),
         (
             "ring direction",
@@ -380,7 +391,7 @@ fn every_value_that_shapes_the_bytes_has_its_line() {
         (
             "several: how far comes once, after what moves the job",
             CAMEO,
-            same,
+            host,
             |p| {
                 p.media[0].grid.origin_x_mm = 1.5;
                 p.media[0].height_mm = 340.0;
@@ -408,6 +419,84 @@ fn every_value_that_shapes_the_bytes_has_its_line() {
         let mat = then.media[0].id.clone();
         let got = compare(&then_of(&then, &mat), &now, &mat, 0, Some(BOX));
         if got.as_ref() != Ok(&want) {
+            bad.push((what, got, want));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The switch counts only where it can work: a job of a plotter that
+/// steers the blade itself has one speed, whatever its preset says.
+#[test]
+fn corner_speed_has_its_line_where_it_shapes_the_bytes() {
+    fn set(p: &mut PlotterProfile, knife: KnifeCompensation, on: bool) {
+        p.knife_compensation = knife;
+        p.corner_speed = on;
+    }
+    const HOST: KnifeCompensation = KnifeCompensation::Host {
+        offset_mm: 0.25,
+        pivot_threshold_deg: 0.0,
+    };
+    const HPGL: &str = "file-output-hpgl";
+    let on: Change = |p| p.corner_speed = true;
+    let off: Change = |p| p.corner_speed = false;
+    let host_on: Change = |p| set(p, HOST, true);
+    let host_off: Change = |p| set(p, HOST, false);
+    let none_on: Change = |p| set(p, KnifeCompensation::None, true);
+    let none_off: Change = |p| set(p, KnifeCompensation::None, false);
+    let vs_on: Change = |p| {
+        set_speed(p, Some(20));
+        p.corner_speed = true;
+    };
+    let vs_off: Change = |p| {
+        set_speed(p, Some(20));
+        p.corner_speed = false;
+    };
+    // Only the lines about corner speed: the others have their own test.
+    let cases: [(&str, &str, Change, Change, Option<&str>); 14] = [
+        (
+            "Host, turned on",
+            CAMEO,
+            host_off,
+            host_on,
+            Some(CORNERS_ON),
+        ),
+        (
+            "Host, turned off",
+            CAMEO,
+            host_on,
+            host_off,
+            Some(CORNERS_OFF),
+        ),
+        ("Host, on as then", CAMEO, host_on, host_on, None),
+        ("Firmware, turned on", CAMEO, off, on, None),
+        ("Firmware, turned off", CAMEO, on, off, None),
+        ("None, turned on", CAMEO, none_off, none_on, None),
+        ("Firmware to Host, on", CAMEO, on, host_on, Some(CORNERS_ON)),
+        (
+            "Host to Firmware, on",
+            CAMEO,
+            host_on,
+            on,
+            Some(CORNERS_OFF),
+        ),
+        // The job of then had one speed, and so has a new one.
+        ("Firmware on to Host off", CAMEO, on, host_off, None),
+        ("Host off to Firmware on", CAMEO, host_off, on, None),
+        ("HPGL with a speed", HPGL, vs_off, vs_on, Some(CORNERS_ON)),
+        ("HPGL without a speed", HPGL, off, on, None),
+        ("the Jinka form", JINKA, off, on, None),
+        ("an export", EXPORT, off, on, None),
+    ];
+    let mut bad = Vec::new();
+    for (what, preset, before, after, want) in cases {
+        let (mut then, mut now) = (shipped(preset), shipped(preset));
+        before(&mut then);
+        after(&mut now);
+        let mat = then.media[0].id.clone();
+        let mut got = compare(&then_of(&then, &mat), &now, &mat, 0, Some(BOX)).unwrap();
+        got.retain(|l| l.contains("Corner speed"));
+        if got != Vec::from_iter(want.map(String::from)) {
             bad.push((what, got, want));
         }
     }

@@ -26,7 +26,7 @@ pub use profile::{
     AxisMapping, Capabilities, DEFAULT_MAT_COLOR_DARK, DEFAULT_MAT_COLOR_LIGHT, GpglDialect, Grid,
     HPGL_MAX_WRITE_RANGE, HPGL_PAUSE_MS_RANGE, HPGL_SPEED_RANGE, HPGL_UNITS_PER_MM, HpglPacing,
     HpglVariant, JobLanguage, KnifeCompensation, Media, MediaError, MediaField, MediaKind,
-    PlotterProfile, Protocol, ROLL_MIN_WIDTH_MM, SIMULATOR_PREFIX, TransportSpec,
+    NoCornerSpeed, PlotterProfile, Protocol, ROLL_MIN_WIDTH_MM, SIMULATOR_PREFIX, TransportSpec,
     UNCALIBRATED_MARGIN_MM, hex_colour, imitated, imitated_or_self, parse_hex_colour, simulator_id,
 };
 pub use store::{

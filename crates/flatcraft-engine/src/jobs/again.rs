@@ -243,6 +243,7 @@ pub(super) fn differences(
         knife_compensation,
         ring_direction,
         blade_offset_mm,
+        corner_speed: _, // with what it depends on, in `slows_at_corners`
         flatten_tolerance_mm,
         capabilities:
             Capabilities {
@@ -264,6 +265,8 @@ pub(super) fn differences(
         speed_range: _,
         force_range: _,
         passes_range: _,
+        // It limits what is drawn, and a frozen job is drawn already.
+        detail_offset_mm: _,
     } = now;
     if (vendor, model, transport, holders)
         != (&was.vendor, &was.model, &was.transport, &was.holders)
@@ -354,7 +357,10 @@ pub(super) fn differences(
     let said = words_was != words_now
         && host_is(was.knife_compensation, was.blade_offset_mm)
         && host_is(*knife_compensation, *blade_offset_mm);
-    if *blade_offset_mm != was.blade_offset_mm && !said {
+    // A plotter that steers the blade itself gets no blade offset.
+    let firmware = |k: KnifeCompensation| matches!(k, KnifeCompensation::Firmware { .. });
+    let in_the_bytes = !(firmware(was.knife_compensation) && firmware(*knife_compensation));
+    if *blade_offset_mm != was.blade_offset_mm && in_the_bytes && !said {
         lines.push(changed("blade offset"));
     }
     let (speed_was, speed_now) = (hpgl_speed(was.protocol), hpgl_speed(*protocol));
@@ -364,6 +370,12 @@ pub(super) fn differences(
         lines.push(format!(
             "The preset's speed was {a} and is {b} now. This job still sends {a}."
         ));
+    }
+    let (slow_was, slow_now) = (slows_at_corners(was), slows_at_corners(now));
+    if slow_was != slow_now {
+        let word = |on: bool| if on { "on" } else { "off" };
+        let (a, b) = (word(slow_was), word(slow_now));
+        lines.push(format!("Corner speed was {a} then and is {b} now."));
     }
     for (what, differs) in [
         ("ring direction", *ring_direction != was.ring_direction),
@@ -417,6 +429,12 @@ fn same_language(was: Protocol, now: Protocol) -> bool {
         ) => (a, like_a) == (b, like_b),
         _ => false,
     }
+}
+
+/// Whether jobs of `p` slow down at corners: the switch is on and can
+/// apply. The switch alone shapes no bytes.
+fn slows_at_corners(p: &PlotterProfile) -> bool {
+    p.corner_speed && p.corner_speed_why().is_none()
 }
 
 fn hpgl_speed(p: Protocol) -> Option<u16> {

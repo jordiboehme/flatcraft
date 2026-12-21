@@ -1736,3 +1736,342 @@ fn presets_of_0_1_0_and_0_2_0_still_load() {
         assert_eq!(s.plotter(id).unwrap().protocol, want, "{id}");
     }
 }
+
+/// A whole preset without a parent, as 0.1.0 and 0.3.0 wrote it. `extra`
+/// holds what came after 0.1.0.
+fn whole_preset(id: &str, roll: &str, extra: &str) -> String {
+    format!(
+        r#"id = "{id}"
+name = "Old"
+vendor = "Silhouette"
+model = "Cameo 2"
+protocol = {{ Gpgl = {{ dialect = "Cameo12" }} }}
+transport = {{ Usb = {{ vid = 0x0b4d, pid = 0x112b }} }}
+units_per_mm = 20.0
+scale_x = 1.0
+scale_y = 1.0
+knife_compensation = {{ Host = {{ offset_mm = 0.3, pivot_threshold_deg = 0.0 }} }}
+ring_direction = "ccw"
+blade_offset_mm = 0.3
+speed_range = [1, 10]
+force_range = [1, 33]
+passes_range = [1, 20]
+flatten_tolerance_mm = 0.01
+media = [{{ id = "no-mat", name = "Roll", kind = "{roll}", width_mm = 304.8, height_mm = 3000.0 }}]
+{extra}
+[axis]
+mirror_x = false
+mirror_y = false
+[capabilities]
+track_enhancing = true
+registration_marks = false
+auto_blade = false
+"#
+    )
+}
+
+#[test]
+fn a_profile_without_the_fields_loads() {
+    let d = tempdir().unwrap();
+    let v1 = whole_preset("v1", "NoMat", "");
+    let v3 = whole_preset("v3", "Roll", "holders = 1\nnotes = \"Squeaks.\"");
+    write(d.path(), "plotters", "v1", &v1);
+    write(d.path(), "plotters", "v3", &v3);
+    let s = ProfileStore::load(d.path()).unwrap();
+    let mut bad = Vec::new();
+    for id in ["v1", "v3"] {
+        match s.plotter(id) {
+            Ok(p) => {
+                let got = (p.corner_speed, p.detail_offset_mm, p.limit_offset_mm());
+                if got != (false, None, 0.3) {
+                    bad.push(format!("{id}: {got:?}"));
+                }
+            }
+            Err(e) => bad.push(format!("{id}: {e}")),
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A saved copy holds only what differs from its parent, so a copy from
+/// before corner speed takes the switch of the shipped preset.
+#[test]
+fn a_saved_copy_takes_the_switch_of_its_preset() {
+    use NoCornerSpeed::FirmwareKnife;
+    const HOST: &str = "[knife_compensation.Host]\noffset_mm = 0.3\npivot_threshold_deg = 0.0\n";
+    const FIRMWARE: &str = "[knife_compensation.Firmware]\nfc = 20\n";
+    const CAMEO: &str = "silhouette-cameo-2";
+    const VS: &str = "[protocol.Hpgl]\nvariant = \"Plain\"\nspeed = 20\n";
+    const VEVOR_VS: &str = "[protocol.Hpgl]\nvariant = \"LinePerCommandPadded\"\nspeed = 50\nswap_xy = true\nvs_range = [20, 400]\n";
+    let v3 = |rest: &str| format!("notes = \"Squeaks.\"\nholders = 1\n{rest}");
+    // id, parent, the rest of the file, the switch, why it cannot apply
+    let cases = [
+        ("v1-host", CAMEO, HOST.to_string(), true, None),
+        (
+            "v1-firmware",
+            CAMEO,
+            FIRMWARE.to_string(),
+            true,
+            Some(FirmwareKnife),
+        ),
+        ("v3-host", CAMEO, v3(HOST), true, None),
+        (
+            "v3-firmware",
+            CAMEO,
+            v3(FIRMWARE),
+            true,
+            Some(FirmwareKnife),
+        ),
+        ("v3-untouched", CAMEO, v3(""), true, Some(FirmwareKnife)),
+        (
+            "copy-of-v1-host",
+            "v1-host",
+            "scale_x = 1.01\n".into(),
+            true,
+            None,
+        ),
+        (
+            "copy-of-v3-firmware",
+            "v3-firmware",
+            HOST.to_string(),
+            true,
+            None,
+        ),
+        ("hpgl", "file-output-hpgl", VS.to_string(), true, None),
+        ("vevor", "vevor-eh-720ts", VEVOR_VS.to_string(), false, None),
+        ("copy-of-vevor", "vevor", String::new(), false, None),
+        (
+            "switched-off",
+            CAMEO,
+            format!("corner_speed = false\n{HOST}"),
+            false,
+            None,
+        ),
+        (
+            "copy-of-switched-off",
+            "switched-off",
+            String::new(),
+            false,
+            None,
+        ),
+    ];
+    let d = tempdir().unwrap();
+    for (id, parent, rest, _, _) in &cases {
+        let text = format!("id = \"{id}\"\nname = \"{id}\"\ninherits = \"{parent}\"\n{rest}");
+        write(d.path(), "plotters", id, &text);
+    }
+    let s = ProfileStore::load(d.path()).unwrap();
+    let mut bad = Vec::new();
+    for (id, _, _, on, why) in &cases {
+        match s.plotter(id) {
+            Ok(p) => {
+                let got = (p.corner_speed, p.corner_speed_why());
+                if got != (*on, *why) {
+                    bad.push(format!("{id}: {got:?}, not {:?}", (on, why)));
+                }
+            }
+            Err(e) => bad.push(format!("{id}: {e}")),
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Every shipped preset is in one of the two lists, so a new one has to
+/// decide.
+#[test]
+fn presets_slow_down_where_a_speed_is_sent() {
+    const ON: &[&str] = &[
+        "silhouette-cameo-1",
+        "silhouette-cameo-2",
+        "silhouette-cameo-3",
+        "silhouette-cameo-4",
+        "silhouette-cameo-4-plus",
+        "silhouette-cameo-4-pro",
+        "silhouette-cameo-5",
+        "silhouette-cameo-5-alpha",
+        "silhouette-cameo-5-alpha-plus",
+        "silhouette-cameo-pro-mk2",
+        "silhouette-portrait-1",
+        "silhouette-portrait-3",
+        "silhouette-portrait-4",
+        // These two inherit from the Cameo 2.
+        "file-output-gpgl-cameo2",
+        "test-machine",
+        // HPGL forms with `VS`.
+        "file-output-hpgl",
+        "file-output-hpgl-lines",
+        "file-output-hpgl-pen-select",
+        "skycut-makercraft",
+        "uscutter-mh-mk2",
+        "vevor-sk-720t",
+    ];
+    const OFF: &[&str] = &[
+        // It writes each speed it gets to its panel setting.
+        "vevor-eh-720ts",
+        // The Jinka page form has no `VS`.
+        "jinka-xl-pro-1351",
+        "jinka-xl-pro-721",
+        // Files for other programs.
+        "brother-scanncut-svg",
+        "cricut-design-space-svg",
+        "silhouette-studio-basic-dxf",
+        "silhouette-studio-designer-svg",
+    ];
+    let s = ProfileStore::system();
+    let mut bad = Vec::new();
+    for (id, _) in flatcraft_device::presets::PLOTTERS {
+        let is = s.plotter(id).unwrap().corner_speed;
+        let want = match (ON.contains(id), OFF.contains(id)) {
+            (true, false) => Some(true),
+            (false, true) => Some(false),
+            _ => None,
+        };
+        if Some(is) != want {
+            bad.push(format!("{id}: {is}, listed as {want:?}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+    assert_eq!(
+        ON.len() + OFF.len(),
+        flatcraft_device::presets::PLOTTERS.len()
+    );
+}
+
+#[test]
+fn the_reason_fits_the_machine() {
+    use NoCornerSpeed::*;
+    let s = ProfileStore::system();
+    let host = KnifeCompensation::Host {
+        offset_mm: 0.25,
+        pivot_threshold_deg: 0.0,
+    };
+    let firmware = KnifeCompensation::Firmware { fc: 18 };
+    let none = KnifeCompensation::None;
+    let cases = [
+        ("silhouette-cameo-2", firmware, None, Some(FirmwareKnife)),
+        ("silhouette-cameo-2", none, None, Some(NoKnifeCompensation)),
+        ("silhouette-cameo-2", host, None, None),
+        ("file-output-hpgl", host, None, Some(NoSpeedSent)),
+        ("file-output-hpgl", host, Some(20), None),
+        (
+            "file-output-hpgl",
+            none,
+            Some(20),
+            Some(NoKnifeCompensation),
+        ),
+        // The switch is off there, but it can be used.
+        ("vevor-eh-720ts", host, Some(50), None),
+        ("jinka-xl-pro-721", host, None, Some(FixedSpeedForm)),
+        // Host would not help either.
+        ("jinka-xl-pro-721", none, None, Some(FixedSpeedForm)),
+        ("cricut-design-space-svg", none, None, Some(Export)),
+        ("cricut-design-space-svg", host, None, Some(Export)),
+    ];
+    let mut bad = Vec::new();
+    for (id, knife, vs, want) in cases {
+        let mut p = s.plotter(id).unwrap();
+        p.knife_compensation = knife;
+        if let Protocol::Hpgl { speed, .. } = &mut p.protocol {
+            *speed = vs;
+        }
+        for on in [false, true] {
+            p.corner_speed = on;
+            let got = p.corner_speed_why();
+            if got != want {
+                bad.push(format!("{id} {knife:?} {vs:?} {on}: {got:?}, not {want:?}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn the_switch_survives_a_change_of_compensation() {
+    let host = KnifeCompensation::Host {
+        offset_mm: 0.3,
+        pivot_threshold_deg: 0.0,
+    };
+    let mut bad = Vec::new();
+    // The Cameo 2 has the switch on, "plain" has it off.
+    for parent in ["silhouette-cameo-2", "plain"] {
+        for choice in [false, true] {
+            let d = tempdir().unwrap();
+            let plain = whole_preset("plain", "Roll", "");
+            write(d.path(), "plotters", "plain", &plain);
+            let mut s = ProfileStore::load(d.path()).unwrap();
+            let mut p = s.plotter(parent).unwrap();
+            p.id = "mine".into();
+            p.corner_speed = choice;
+            for knife in [KnifeCompensation::Firmware { fc: 18 }, host] {
+                p.knife_compensation = knife;
+                s.save_user_plotter(&p, parent).unwrap();
+                s = ProfileStore::load(d.path()).unwrap();
+                p = s.plotter("mine").unwrap();
+                if (p.corner_speed, p.knife_compensation) != (choice, knife) {
+                    bad.push(format!("{parent} {choice} {knife:?}: {}", p.corner_speed));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn a_bad_detail_offset_is_refused() {
+    use flatcraft_core::limits::MAX_HOST_OFFSET_MM;
+    let mut bad = Vec::new();
+    for id in ["silhouette-cameo-2", "cricut-design-space-svg"] {
+        for mm in [-0.1, f64::NAN, f64::INFINITY, MAX_HOST_OFFSET_MM + 0.1] {
+            let (d, mut s) = store();
+            let mut p = s.plotter(id).unwrap();
+            p.id = "mine".into();
+            p.detail_offset_mm = Some(mm);
+            match s.save_user_plotter(&p, id) {
+                Err(e) if e.to_string().contains("detail offset") => {}
+                other => bad.push(format!("save {id} {mm}: {other:?}")),
+            }
+            let text = format!(
+                "id = \"mine\"\nname = \"M\"\ninherits = \"{id}\"\ndetail_offset_mm = {}\n",
+                format!("{mm:?}").to_lowercase()
+            );
+            write(d.path(), "plotters", "mine", &text);
+            match ProfileStore::load(d.path()).unwrap().plotter("mine") {
+                Err(e) if e.to_string().contains("detail offset") => {}
+                other => bad.push(format!("load {id} {mm}: {:?}", other.map(|p| p.id))),
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+    for mm in [0.0, 0.25, MAX_HOST_OFFSET_MM] {
+        let (d, mut s) = store();
+        let mut p = s.plotter("silhouette-cameo-2").unwrap();
+        p.id = "mine".into();
+        p.detail_offset_mm = Some(mm);
+        s.save_user_plotter(&p, "silhouette-cameo-2").unwrap();
+        let s = ProfileStore::load(d.path()).unwrap();
+        assert_eq!(s.plotter("mine").unwrap().detail_offset_mm, Some(mm));
+    }
+}
+
+#[test]
+fn the_limits_count_from_the_detail_offset() {
+    let mut p = ProfileStore::system()
+        .plotter("silhouette-cameo-2")
+        .unwrap();
+    let mut bad = Vec::new();
+    for (blade, detail, want) in [
+        (0.45, None, 0.45),
+        (0.45, Some(0.25), 0.25),
+        // A tool without an offset has none for details either.
+        (0.0, None, 0.0),
+        (0.0, Some(0.25), 0.0),
+    ] {
+        p.blade_offset_mm = blade;
+        p.detail_offset_mm = detail;
+        let got = p.limit_offset_mm();
+        if got != want {
+            bad.push(format!("{blade} {detail:?}: {got}, not {want}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}

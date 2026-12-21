@@ -582,6 +582,23 @@ pub struct Capabilities {
     pub auto_blade: bool,
 }
 
+/// Why a plotter cannot slow down at corners
+/// ([`PlotterProfile::corner_speed_why`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoCornerSpeed {
+    /// The plotter steers the blade: a speed change inside a cut would
+    /// disturb it.
+    FirmwareKnife,
+    /// Nobody steers the blade.
+    NoKnifeCompensation,
+    /// The preset sends no speed (`VS`), so there is none to go back to.
+    NoSpeedSent,
+    /// The form of the job has no speed command (the Jinka page form).
+    FixedSpeedForm,
+    /// A file for another program carries no speed.
+    Export,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlotterProfile {
     pub id: String,
@@ -605,10 +622,20 @@ pub struct PlotterProfile {
     pub scale_y: f64,
     #[serde(default)]
     pub knife_compensation: KnifeCompensation,
+    /// Slow down at corners. Kept while it cannot apply
+    /// ([`Self::corner_speed_why`]). A file of 0.3 and older has no such
+    /// key: a copy takes the value of its parent, a preset without a parent
+    /// and a stored job have it off.
+    #[serde(default)]
+    pub corner_speed: bool,
     /// The direction closed shapes are cut in.
     pub ring_direction: RingDirection,
     #[serde(default)]
     pub blade_offset_mm: f64,
+    /// The offset the size limits count from; `None`: the blade offset
+    /// ([`Self::limit_offset_mm`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_offset_mm: Option<f64>,
     #[serde(default = "default_speed_range")]
     pub speed_range: [u8; 2],
     #[serde(default = "default_force_range")]
@@ -672,7 +699,7 @@ fn default_flatten_tolerance() -> f64 {
 impl PlotterProfile {
     /// Checks the values against sane limits ([`flatcraft_core::limits`]):
     /// device units per mm (above 0), the x and y scale ([`SCALE_RANGE`]),
-    /// the flatten tolerance, the number of tool holders (1 or 2), and the
+    /// the flatten tolerance, the detail offset, the number of tool holders (1 or 2), and the
     /// blade offset and pivot threshold of host knife compensation. The text says what to fix.
     ///
     /// [`SCALE_RANGE`]: flatcraft_core::limits::SCALE_RANGE
@@ -682,6 +709,13 @@ impl PlotterProfile {
             return Err(format!(
                 "the flatten tolerance must be {MIN_TOLERANCE_MM} to {MAX_TOLERANCE_MM} mm (got {})",
                 self.flatten_tolerance_mm
+            ));
+        }
+        if let Some(mm) = self.detail_offset_mm
+            && !(0.0..=MAX_HOST_OFFSET_MM).contains(&mm)
+        {
+            return Err(format!(
+                "the detail offset must be 0 to {MAX_HOST_OFFSET_MM} mm (got {mm})"
             ));
         }
         // The rest is plotter language: an export machine has none of it.
@@ -742,6 +776,36 @@ impl PlotterProfile {
             }
         }
         self.knife_compensation.validate()
+    }
+
+    /// Why corner speed cannot apply here, whatever the switch says; `None`
+    /// when it can. What the person cannot change comes first.
+    pub fn corner_speed_why(&self) -> Option<NoCornerSpeed> {
+        let sends_speed = match self.protocol {
+            Protocol::Export { .. } => return Some(NoCornerSpeed::Export),
+            Protocol::Hpgl {
+                variant: HpglVariant::JinkaPage,
+                ..
+            } => return Some(NoCornerSpeed::FixedSpeedForm),
+            Protocol::Hpgl { speed, .. } => speed.is_some(),
+            Protocol::Gpgl { .. } => true,
+        };
+        match self.knife_compensation {
+            KnifeCompensation::Firmware { .. } => Some(NoCornerSpeed::FirmwareKnife),
+            KnifeCompensation::None => Some(NoCornerSpeed::NoKnifeCompensation),
+            KnifeCompensation::Host { .. } if !sends_speed => Some(NoCornerSpeed::NoSpeedSent),
+            KnifeCompensation::Host { .. } => None,
+        }
+    }
+
+    /// The offset the size limits count from (smallest detail, narrowest
+    /// strip, shortest dash): the detail offset, else the blade offset. 0
+    /// for a tool without an offset.
+    pub fn limit_offset_mm(&self) -> f64 {
+        if self.blade_offset_mm == 0.0 {
+            return 0.0;
+        }
+        self.detail_offset_mm.unwrap_or(self.blade_offset_mm)
     }
 
     /// True for a cutter FlatCraft only sends to and never reads from: an
