@@ -3373,10 +3373,30 @@ fn fox_sent() -> (tempfile::TempDir, Vec<(String, Vec<egui::Pos2>)>) {
 /// The next start of FlatCraft on `dir`, on Home, reading the stored jobs
 /// with `files`.
 fn next_start(dir: &tempfile::TempDir, files: Files) -> AppHarness {
+    next_start_with(dir, files, |a| a)
+}
+
+/// [`next_start`] at the moment the job "Fox" ended, and time stands
+/// still: a slow computer does not make it a job of long ago.
+fn next_start_as_fox_ended(dir: &tempfile::TempDir, files: Files) -> AppHarness {
+    let log = cutlog::read(dir.path());
+    let fox = log.entries.iter().find(|e| e.document == "Fox");
+    let at: jiff::Timestamp = fox.expect("a line of Fox").date.parse().unwrap();
+    let at = Duration::from_secs(at.as_second() as u64);
+    next_start_with(dir, files, move |a| {
+        a.with_wall_clock(move || std::time::UNIX_EPOCH + at)
+    })
+}
+
+fn next_start_with(
+    dir: &tempfile::TempDir,
+    files: Files,
+    setup: impl FnOnce(flatcraft::ui::FlatCraftApp) -> flatcraft::ui::FlatCraftApp,
+) -> AppHarness {
     let s = session(dir);
     let h = harness_with(dir, s, |mut a| {
         a.ui.jobs.kept.files = files;
-        a
+        setup(a)
     });
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
@@ -3888,7 +3908,7 @@ fn late(times: usize, again_after: Duration) -> (Files, Arc<AtomicUsize>) {
 fn a_job_being_written_is_looked_at_again() {
     let (dir, _) = fox_sent();
     let (files, asked) = late(3, Duration::from_millis(20));
-    let mut h = next_start(&dir, files);
+    let mut h = next_start_as_fox_ended(&dir, files);
     show_jobs_now(&mut h);
     step_patiently(&mut h, "its data came", |h| {
         let can_run = &job_row(h, "Fox").can_run;
@@ -3908,7 +3928,7 @@ fn waiting_for_the_data_of_a_job_is_no_busy_loop() {
     log(&dir, &log_entry("old"));
     let wait = Duration::from_secs(3600);
     let (files, asked) = late(usize::MAX, wait);
-    let mut h = next_start(&dir, files);
+    let mut h = next_start_as_fox_ended(&dir, files);
     to_jobs(&mut h);
     for _ in 0..20 {
         h.step();
@@ -3927,7 +3947,7 @@ fn waiting_for_the_data_of_a_job_is_no_busy_loop() {
 fn a_job_whose_data_never_comes_says_so_in_the_end() {
     let (dir, _) = fox_sent();
     let (files, asked) = late(usize::MAX, Duration::from_millis(1));
-    let mut h = next_start(&dir, files);
+    let mut h = next_start_as_fox_ended(&dir, files);
     show_jobs_now(&mut h);
     step_patiently(&mut h, "it says so", |h| {
         job_row(h, "Fox").can_run == no(Unusable::Missing)
