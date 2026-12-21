@@ -10,15 +10,21 @@
 //!   others ask through the same path as the row buttons
 //!   ([`FlatCraftApp::act_on_job`]): the job must still be as the bar
 //!   showed it, and Stop asks first.
+//! - Again: "Run it again" of the picked job that ended, or of the picked
+//!   step of it ([`again`]).
 //! - List: Clear, Undo clear and "Open the journal".
 //!
-//! List folds first; Job goes icon-only last and never becomes a tile.
+//! List folds first, then Again; Job goes icon-only last and never becomes
+//! a tile.
 //! The Debug panel switch sits at the right end, as on the Prepare bar.
 //! What does not apply stays in place, dimmed, and its card says why.
+
+use std::borrow::Cow;
 
 use egui::{Id, Ui};
 use flatcraft_engine::jobs::state::JobState;
 
+use super::again;
 use super::panel::{self, LiveVerbs, live_verbs};
 use super::{
     Ask, CLEAR, CLEAR_CARD, JobsState, NOTHING_TO_CLEAR, NOTHING_TO_UNDO, OPEN_JOURNAL,
@@ -60,16 +66,18 @@ pub const FOLDED: &str = "The start check of the picked job is folded. Press Sho
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum JobsGroup {
     Job,
+    Again,
     List,
 }
 
 /// The groups in the bar's order.
-pub const GROUPS: [JobsGroup; 2] = [JobsGroup::Job, JobsGroup::List];
+pub const GROUPS: [JobsGroup; 3] = [JobsGroup::Job, JobsGroup::Again, JobsGroup::List];
 
 impl JobsGroup {
     pub fn title(self) -> &'static str {
         match self {
             JobsGroup::Job => "Job",
+            JobsGroup::Again => "Again",
             JobsGroup::List => "List",
         }
     }
@@ -77,6 +85,7 @@ impl JobsGroup {
     pub fn icon(self) -> Icon {
         match self {
             JobsGroup::Job => Icon::Play,
+            JobsGroup::Again => Icon::RotateLeft,
             JobsGroup::List => Icon::Jobs,
         }
     }
@@ -87,6 +96,9 @@ impl JobsGroup {
             JobsGroup::Job => {
                 "What to do with the picked job: start it at its check, pause, stop or take it out of the line."
             }
+            JobsGroup::Again => {
+                "Put a job that ended in the line once more, or only the step you picked."
+            }
             JobsGroup::List => {
                 "Tidy the list: clear what ended in this session, or open the journal with every job."
             }
@@ -94,15 +106,20 @@ impl JobsGroup {
     }
 
     /// Its place in the bar's fold order: List goes icon-only, then
-    /// becomes its tile; Job goes icon-only last and never becomes a tile.
+    /// becomes its tile, then Again the same way; Job goes icon-only last
+    /// and never becomes a tile.
     fn fold(self) -> Fold {
         match self {
             JobsGroup::List => Fold {
                 icons: 1,
                 tile: Some(2),
             },
-            JobsGroup::Job => Fold {
+            JobsGroup::Again => Fold {
                 icons: 3,
+                tile: Some(4),
+            },
+            JobsGroup::Job => Fold {
+                icons: 5,
                 tile: None,
             },
         }
@@ -115,6 +132,7 @@ impl JobsGroup {
     fn draw(self) -> fn(&mut Ui, Mode, &mut BarCx) {
         match self {
             JobsGroup::Job => |ui, m, cx| group(ui, m, JobsGroup::Job, cx),
+            JobsGroup::Again => |ui, m, cx| group(ui, m, JobsGroup::Again, cx),
             JobsGroup::List => |ui, m, cx| group(ui, m, JobsGroup::List, cx),
         }
     }
@@ -193,7 +211,7 @@ struct BarCx<'a> {
 struct Button {
     icon: Icon,
     label: &'static str,
-    card: &'static str,
+    card: Cow<'static, str>,
     why: Option<String>,
     /// Only a click presses it: the keyboard never reaches it (Start).
     click_only: bool,
@@ -225,7 +243,7 @@ fn job_buttons(cx: &BarCx) -> [Button; 4] {
         Button {
             icon: Icon::Play,
             label: START,
-            card: START_CARD,
+            card: START_CARD.into(),
             why: cx.start_why.clone(),
             click_only: true,
             ask: |cx| cx.start.map(Ask::Start),
@@ -233,7 +251,7 @@ fn job_buttons(cx: &BarCx) -> [Button; 4] {
         Button {
             icon,
             label,
-            card,
+            card: card.into(),
             why: why(|v| v.pause.1),
             click_only: false,
             ask: |cx| job_ask(cx.jobs, |v| v.pause.0),
@@ -241,7 +259,7 @@ fn job_buttons(cx: &BarCx) -> [Button; 4] {
         Button {
             icon: Icon::Stop,
             label: panel::STOP,
-            card: stop_card,
+            card: stop_card.into(),
             why: why(|v| v.stop),
             click_only: false,
             ask: |cx| job_ask(cx.jobs, |_| JobVerb::Stop),
@@ -249,7 +267,7 @@ fn job_buttons(cx: &BarCx) -> [Button; 4] {
         Button {
             icon: Icon::Error,
             label: panel::CANCEL,
-            card: mp::CANCEL_HINT,
+            card: mp::CANCEL_HINT.into(),
             why: why(|v| v.cancel),
             click_only: false,
             ask: |cx| job_ask(cx.jobs, |_| JobVerb::Cancel),
@@ -263,13 +281,26 @@ fn job_ask(st: &JobsState, verb: fn(&LiveVerbs) -> JobVerb) -> Option<Ask> {
     Some(Ask::Job(JobAsk::new(verb(&live_verbs(j)), j)))
 }
 
+/// "Run it again" for the pick: the job, or only the picked step of it.
+fn again_button(cx: &BarCx) -> Button {
+    let step = cx.jobs.picked.as_ref().is_some_and(|p| p.step.is_some());
+    Button {
+        icon: Icon::RotateLeft,
+        label: again::RUN_AGAIN,
+        card: again::run_card(cx.jobs.picked_row(), step).into(),
+        why: again::run_why(cx.jobs),
+        click_only: false,
+        ask: |cx| again::ask(cx.jobs),
+    }
+}
+
 /// The list buttons: Clear, Undo clear, "Open the journal".
 fn list_buttons(cx: &BarCx) -> [Button; 3] {
     [
         Button {
             icon: Icon::Delete,
             label: CLEAR,
-            card: CLEAR_CARD,
+            card: CLEAR_CARD.into(),
             why: (!cx.jobs.can_clear()).then(|| NOTHING_TO_CLEAR.into()),
             click_only: false,
             ask: |_| Some(Ask::Clear),
@@ -277,7 +308,7 @@ fn list_buttons(cx: &BarCx) -> [Button; 3] {
         Button {
             icon: Icon::Undo,
             label: UNDO_CLEAR,
-            card: UNDO_CLEAR_CARD,
+            card: UNDO_CLEAR_CARD.into(),
             why: (!cx.jobs.can_undo()).then(|| NOTHING_TO_UNDO.into()),
             click_only: false,
             ask: |_| Some(Ask::UndoClear),
@@ -285,7 +316,7 @@ fn list_buttons(cx: &BarCx) -> [Button; 3] {
         Button {
             icon: Icon::Jobs,
             label: OPEN_JOURNAL,
-            card: OPEN_JOURNAL_CARD,
+            card: OPEN_JOURNAL_CARD.into(),
             why: None,
             click_only: false,
             ask: |_| Some(Ask::OpenJournal),
@@ -372,7 +403,12 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
 fn signature(cx: &BarCx) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    for b in job_buttons(cx).iter().chain(&list_buttons(cx)) {
+    let again = [again_button(cx)];
+    for b in job_buttons(cx)
+        .iter()
+        .chain(&again)
+        .chain(&list_buttons(cx))
+    {
         b.label.hash(&mut h);
     }
     h.finish()
@@ -421,6 +457,7 @@ fn list_popup(resp: &egui::Response, add: impl FnOnce(&mut Ui)) {
 fn buttons(ui: &mut Ui, mode: Mode, g: JobsGroup, cx: &mut BarCx) {
     let shown: Vec<Button> = match g {
         JobsGroup::Job => job_buttons(cx).into(),
+        JobsGroup::Again => vec![again_button(cx)],
         JobsGroup::List => list_buttons(cx).into(),
     };
     for b in shown {
@@ -447,7 +484,7 @@ fn buttons(ui: &mut Ui, mode: Mode, g: JobsGroup, cx: &mut BarCx) {
                 groups::wide_button_sensing(ui, Mode::List, b.icon, b.label, enabled, sense)
             }
         };
-        groups::card(&r, b.label, b.card, b.why.as_deref(), false);
+        groups::card(&r, b.label, &b.card, b.why.as_deref(), false);
         if r.clicked()
             && enabled
             && let Some(ask) = (b.ask)(cx)

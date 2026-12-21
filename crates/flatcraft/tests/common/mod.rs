@@ -236,6 +236,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("clipboard", app.sysclip.busy()),
         ("save folder", app.ui.start_check.looking()),
         ("stored jobs", app.ui.jobs.kept.looking()),
+        ("run again", app.ui.jobs.running_again.is_some()),
     ]
     .into_iter()
     .filter_map(|(name, busy)| busy.then_some(name))

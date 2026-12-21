@@ -2098,6 +2098,50 @@ fn a_job_with_two_blade_steps_shows_only_rate() {
     assert!(rating_offered(&h).is_none());
 }
 
+/// A job run again asks how it went like any other cut, about itself: the
+/// rating of the earlier one stays.
+#[test]
+fn a_repeated_job_asks_how_it_went() {
+    use flatcraft::ui::jobs::again::RUN_AGAIN;
+    use flatcraft_materials::record::CutResult;
+    let (_dir, s, mut h, clock, _machine) = usb_job_done();
+    let first = newest_entry(&s);
+    tap(&mut h, outcome::WORKED);
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Jobs;
+    h.run_plan();
+    // Its data is written after its line.
+    step_until(&mut h, "it can run again", |h| {
+        let b = h.query_by_role_and_label(Role::Button, RUN_AGAIN);
+        b.is_some_and(|b| !b.accesskit_node().is_disabled())
+    });
+    let writes = runner(&s).jobs().len();
+    tap(&mut h, RUN_AGAIN);
+    step_until(&mut h, "the start check card", |h| {
+        !app(h).ui.start_check.cards.is_empty()
+    });
+    assert_eq!(runner(&s).jobs().len(), writes + 1);
+    *clock.lock().unwrap() += Duration::from_secs(1);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .scroll_to_me();
+    h.run_plan();
+    tap(&mut h, "Start cutting");
+    assert_eq!(ended(&mut h, &s).state, JobState::Done);
+    let new = newest_entry(&s);
+    assert_eq!(new.again_of.as_deref(), Some(first.id.as_str()));
+    match rating_offered(&h) {
+        Some(ToastAction::Rate { entry, .. }) => assert_eq!(entry, new.id),
+        other => panic!("no rating on the end note: {other:?}"),
+    }
+    tap(&mut h, outcome::MORE_TAP);
+    let d = app(&h).ui.outcome.as_ref().expect("How did it go? opens");
+    assert_eq!(d.entry, new.id);
+    let log = s.lock().unwrap().cut_log();
+    let rated = |id: &str| log.get(id).unwrap().rating.clone().map(|r| r.steps);
+    assert_eq!(rated(&first.id), Some(vec![(0, CutResult::Worked)]));
+    assert_eq!(rated(&new.id), None);
+}
+
 #[test]
 fn an_agents_job_gets_no_rating_buttons() {
     let (_dir, _bus, s, mut h, _clock, machine) = scripted_usb(&DONE_SCRIPT);

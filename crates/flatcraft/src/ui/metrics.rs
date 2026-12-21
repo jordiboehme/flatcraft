@@ -80,6 +80,10 @@ pub const MACHINES_PANEL_W: f32 = 340.0;
 /// The width the Jobs panel opens with: a start check card's label column
 /// and its mat drawing side by side.
 pub const JOBS_PANEL_W: f32 = 360.0;
+/// The narrowest a side panel gets.
+pub const PANEL_MIN_W: f32 = 96.0;
+/// The narrowest the Jobs panel gets: its widest button still fits.
+pub const JOBS_PANEL_MIN_W: f32 = 224.0;
 /// Room beside the simulation's time slider for its clock ("0:42 of 2:10").
 pub const TIMELINE_CLOCK_W: f32 = 200.0;
 /// More room beside the time slider while a send to the simulator plays,
@@ -322,6 +326,8 @@ mod tests {
             LEFT_PANEL_W,
             MACHINES_PANEL_W,
             JOBS_PANEL_W,
+            PANEL_MIN_W,
+            JOBS_PANEL_MIN_W,
         ] {
             assert_eq!(v % GRID, 0.0, "{v}");
         }

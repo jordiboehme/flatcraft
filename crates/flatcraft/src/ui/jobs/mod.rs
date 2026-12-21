@@ -10,6 +10,7 @@
 //! about their data ([`kept`]). The runner is only called with the session
 //! lock released.
 
+pub mod again;
 pub mod bar;
 pub mod kept;
 pub mod panel;
@@ -346,6 +347,13 @@ pub(crate) enum Ask {
     Start(super::start_check::Key),
     /// "Rate..." of a cut log entry.
     Rate(String),
+    /// "Run it again" of a cut log entry, or of one step of it.
+    RunAgain {
+        entry: String,
+        step: Option<usize>,
+    },
+    /// "Use these settings" of a cut log entry.
+    UseSettings(String),
     Mark(MarkAsk),
     /// The Jobs bar's Clear, Undo clear and "Open the journal".
     Clear,
@@ -384,6 +392,12 @@ pub struct JobsState {
     pub(crate) cache: Cache,
     /// What the disk says about the jobs of Recent.
     pub kept: kept::Kept,
+    /// The entry that is read to run again, and the one step of it that
+    /// was asked for.
+    pub running_again: Option<(String, Option<usize>)>,
+    reading: Option<again::Reading>,
+    /// "Run it again" rests until then, after a job went into the line.
+    rest_until: Option<std::time::Instant>,
     /// What the panel asked for this frame.
     pub(crate) asked: Vec<Ask>,
     /// The playback of a Simulator job in the preview: the run of the
@@ -654,6 +668,14 @@ impl FlatCraftApp {
     /// card opens if it was folded.
     pub(crate) fn show_job(&mut self, job: JobId) {
         self.ui.workspace = super::Workspace::Jobs;
+        self.pick_job(job);
+        // Rows for the pick, built now if they are not there yet.
+        self.pump_jobs();
+    }
+
+    /// Picks job `job` (the step it waits at, if it waits) and opens its
+    /// start check card if it was folded.
+    fn pick_job(&mut self, job: JobId) {
         let runner = Arc::clone(&lock(&self.session).jobs);
         let step = match runner.get(job).map(|j| j.state) {
             Some(JobState::Waiting(c)) => Some(c.step_index),
@@ -664,8 +686,6 @@ impl FlatCraftApp {
             step,
         });
         self.ui.start_check.show(job);
-        // Rows for the pick, built now if they are not there yet.
-        self.pump_jobs();
     }
 
     /// Shows Jobs with the pick as it is: the Machines panel's "Show in
@@ -706,6 +726,8 @@ impl FlatCraftApp {
                 Ask::Job(ask) => self.act_on_job(ask),
                 Ask::Start(key) => self.ui.start_check.start_from_bar(key),
                 Ask::Rate(entry) => self.rate(&entry),
+                Ask::RunAgain { entry, step } => self.run_again(ctx, entry, step),
+                Ask::UseSettings(entry) => self.use_settings_of(&entry),
                 Ask::Mark(MarkAsk::Reset(id)) => self.clear_reset_mark(&id),
                 Ask::Mark(MarkAsk::Eject(id)) => self.clear_eject_mark(&id),
                 Ask::Clear => {

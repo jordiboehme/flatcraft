@@ -450,7 +450,7 @@ impl FlatCraftApp {
         self.doc_job_holds_now(doc_id)
     }
 
-    pub(crate) fn make_again(&mut self, e: CutEntry) {
+    pub(crate) fn make_again(&mut self, e: CutEntry, said: String) {
         let Some(path) = e.path.clone() else {
             self.toast(Toast::warning(NEVER_SAVED));
             return;
@@ -475,13 +475,14 @@ impl FlatCraftApp {
                 }
                 // Where an open lands, also from Prepare.
                 self.ui.workspace = super::Workspace::Layout;
-                self.make_again_here(&e);
+                self.make_again_here(&e, said);
             }
             None => self.run_long(super::long::LongJob {
                 work: super::long::Work::Open(path.clone()),
                 then: super::long::Then::MakeAgain {
                     path,
                     entry: Box::new(e),
+                    said,
                 },
             }),
         }
@@ -490,7 +491,13 @@ impl FlatCraftApp {
     /// The file of the recipe `e` opened (`v`, the reply of
     /// `project.open`): the usual follow-up of an open, then its settings
     /// on the document that opened, while it is the active one.
-    pub(crate) fn made_again_opened(&mut self, path: &Path, e: &CutEntry, v: &serde_json::Value) {
+    pub(crate) fn made_again_opened(
+        &mut self,
+        path: &Path,
+        e: &CutEntry,
+        said: String,
+        v: &serde_json::Value,
+    ) {
         self.opened(path, v);
         let (opened, active) = {
             let s = lock(&self.session);
@@ -509,21 +516,21 @@ impl FlatCraftApp {
             self.toast(Toast::warning(flatcraft_engine::unlocked::NOT_ACTIVE));
             return;
         }
-        self.make_again_here(e);
+        self.make_again_here(e, said);
     }
 
     /// Puts the settings of the recipe `e` on the active document as one
-    /// undo step, then the notice: what was left out, and when the job was
-    /// sent with unsaved changes, that the file may differ. A plan that
-    /// does not fit is a warning with why; the file stays open.
-    fn make_again_here(&mut self, e: &CutEntry) {
+    /// undo step, then the notice `said` with what was left out, and when
+    /// the job was sent with unsaved changes, that the file may differ. A
+    /// plan that does not fit is a warning with why; the file stays open.
+    fn make_again_here(&mut self, e: &CutEntry, said: String) {
         match self.apply_entry(e) {
             jn::Applied::Done { detail } => {
                 let mut lines: Vec<String> = detail.into_iter().collect();
                 if e.unsaved_changes {
                     lines.push(jn::UNSAVED_CHANGES.to_string());
                 }
-                let mut toast = Toast::info(made_again(name(e)));
+                let mut toast = Toast::info(said);
                 if !lines.is_empty() {
                     toast = toast.with_detail(lines.join("\n"));
                 }

@@ -78,7 +78,9 @@ fn waits_for_folder(state: &JobState) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pending {
     pub id: JobId,
-    pub doc_id: u64,
+    /// The document it was sent from; `None` for a job run again, which
+    /// touches none.
+    pub doc_id: Option<u64>,
     /// The document's material at the click: its test cut card folds
     /// when the send went through.
     pub material: Option<String>,
@@ -156,7 +158,7 @@ impl Sends {
 
     /// True while a send of the document `doc_id` waits for its reply.
     pub fn sending(&self, doc_id: u64) -> bool {
-        self.pending.iter().any(|p| p.doc_id == doc_id)
+        self.pending.iter().any(|p| p.doc_id == Some(doc_id))
     }
 
     /// Asks `ctx` for a frame at every change of a job of `runner`. Only

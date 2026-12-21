@@ -22,7 +22,7 @@ use flatcraft_engine::cutlog::{self, CutEntry, CutLog, JobEnd, Target};
 use flatcraft_engine::jobs::state::{JobState, JobView, StepState};
 use flatcraft_engine::jobs::stored::{NotKept, Unusable, not_kept};
 use flatcraft_engine::jobs::{Bounds, FrozenJob, JobId, again};
-use flatcraft_engine::machines::MachineId;
+use flatcraft_engine::machines::{self, MachineId};
 use flatcraft_engine::prefs::JobsListLimit;
 
 use super::super::outcome;
@@ -42,8 +42,7 @@ pub const NEVER_RAN: &str =
 /// Why a job the Simulator played does not run again.
 pub const SIMULATOR_WHY: &str = "The Simulator only plays a job, so there is nothing to run again. Press Play to see it once more, or send it again from Prepare.";
 /// Why a job that has not ended does not run again yet.
-pub const NOT_ENDED: &str =
-    "This job has not ended yet. Once it has, you can run it again from the Recent list.";
+pub const NOT_ENDED: &str = "This job is still on its way. It can run again once it ended.";
 
 /// The group a row is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -163,6 +162,10 @@ pub struct JobRow {
     pub at: i64,
     /// The file a done file job wrote.
     pub file: Option<PathBuf>,
+    /// It writes files, no plotter moves.
+    pub writes_file: bool,
+    /// The project file its log entry names.
+    pub project: Option<PathBuf>,
     /// The rated cut's word and its card ([`outcome::rating_word`],
     /// [`outcome::rating_card`]).
     pub rating: Option<(&'static str, String)>,
@@ -469,6 +472,8 @@ fn entry_row(
         end,
         at: seconds(Some(&e.date)),
         file,
+        writes_file: matches!(e.target, Target::File { .. }),
+        project: e.path.clone(),
         rating: outcome::rating_word(e).map(|w| (w, outcome::rating_card(e))),
         rate: rate_of(e),
         not_rated: not_rated(e),
@@ -536,6 +541,10 @@ fn job_row(j: JobView, frozen: &dyn Fn(JobId) -> Option<Arc<FrozenJob>>, log: &C
         at: seconds(j.ended_at.as_deref()),
         end,
         file,
+        writes_file: job
+            .as_ref()
+            .is_some_and(|f| machines::saves_files(&f.profile)),
+        project: None,
         rating: None,
         rate: None,
         not_rated,

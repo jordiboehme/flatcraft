@@ -1218,7 +1218,7 @@ impl super::FlatCraftApp {
     }
 
     /// Why "Use those" of the open check `open` is dimmed now (the first
-    /// that applies): an agent's job, a one-off, a job between steps or
+    /// that applies): a job run again, an agent's job, a one-off, a job between steps or
     /// another job of the document running, the document closed, changed
     /// after Send or being saved, a blade that differs, nothing to put back
     /// (only an HPGL preset's VS differs). Never call it while holding the
@@ -1230,6 +1230,9 @@ impl super::FlatCraftApp {
         }
         let runner = Arc::clone(&super::lock(&self.session).jobs);
         let job = runner.frozen(open.job)?;
+        if job.again.is_some() {
+            return Some(r::AGAIN_WHY);
+        }
         if job.origin == Origin::Agent {
             return Some(r::AGENT_JOB_WHY);
         }
@@ -1747,7 +1750,7 @@ impl super::FlatCraftApp {
                     // whether it was a one-off matters to nobody.
                     self.sends.watch(super::sends::Pending {
                         id,
-                        doc_id,
+                        doc_id: Some(doc_id),
                         material,
                         only: false,
                     });

@@ -1474,7 +1474,7 @@ fn the_bar_acts_on_the_picked_job() {
     let h = &mut w.h;
     assert_eq!(
         bar::GROUPS.iter().map(|g| g.title()).collect::<Vec<_>>(),
-        ["Job", "List"]
+        ["Job", "Again", "List"]
     );
     // Pick the job that waits in line (Next, under the running one).
     h.query_all_by_role_and_label(Role::ListItem, "Square")
@@ -1705,7 +1705,7 @@ fn the_bar_folds_list_first() {
         h.query_by_role_and_label(Role::Button, JobsGroup::List.title())
             .is_some()
     };
-    // Every size the window can take: both groups whole, with labels.
+    // Every size the window can take: all groups whole, with labels.
     for width in [flatcraft::ui::MIN_WINDOW[0], 1000.0, 1400.0] {
         let (_d, h, level) = at(width);
         assert_eq!(level, Level::Full, "{width}");
@@ -1717,10 +1717,10 @@ fn the_bar_folds_list_first() {
         }
     }
     // Narrower, List goes icon-only first, then becomes its tile while
-    // Job keeps its labels.
-    let (_d, h, level) = at(500.0);
+    // Again and Job keep their labels.
+    let (_d, h, level) = at(600.0);
     assert_eq!(level, Level::Folded(1));
-    // List went icon-only: its buttons have no label, Job's keep theirs.
+    // List went icon-only: its buttons have no label, the others keep theirs.
     let width = |name: &str| h.get_by_role_and_label(Role::Button, name).rect().width();
     let (_d, full, _) = at(1000.0);
     let full_width = |name: &str| {
@@ -1729,13 +1729,17 @@ fn the_bar_folds_list_first() {
             .width()
     };
     assert!(width(jb::OPEN_JOURNAL) < full_width(jb::OPEN_JOURNAL));
-    assert_eq!(width(bar::START), full_width(bar::START));
+    for name in [bar::START, ra::RUN_AGAIN] {
+        assert_eq!(width(name), full_width(name), "{name}");
+    }
     assert!(!list_tile(&h));
     h.get_by_label(&bar::footer_name(JobsGroup::List));
-    let (_d, mut h, level) = at(440.0);
+    let (_d, mut h, level) = at(520.0);
     assert_eq!(level, Level::Folded(2));
     assert!(list_tile(&h));
-    h.get_by_label(&bar::footer_name(JobsGroup::Job));
+    for g in [JobsGroup::Job, JobsGroup::Again] {
+        h.get_by_label(&bar::footer_name(g));
+    }
     assert!(
         h.query_by_label(&bar::footer_name(JobsGroup::List))
             .is_none()
@@ -1745,9 +1749,22 @@ fn the_bar_folds_list_first() {
         .click();
     h.run_plan();
     h.get_by_role_and_label(Role::Button, jb::OPEN_JOURNAL);
+    // Then Again the same way: icon-only, then its tile.
+    let again_tile = |h: &AppHarness| {
+        h.query_by_role_and_label(Role::Button, JobsGroup::Again.title())
+            .is_some()
+    };
+    let (_d, h, level) = at(475.0);
+    assert_eq!(level, Level::Folded(3));
+    let again = h.get_by_role_and_label(Role::Button, ra::RUN_AGAIN);
+    assert!(again.rect().width() < full_width(ra::RUN_AGAIN));
+    assert!(!again_tile(&h));
+    let (_d, h, level) = at(460.0);
+    assert_eq!(level, Level::Folded(4));
+    assert!(again_tile(&h));
     // Even narrower, Job goes icon-only but never becomes a tile.
     let (_d, h, level) = at(380.0);
-    assert_eq!(level, Level::Folded(3));
+    assert_eq!(level, Level::Folded(5));
     assert!(
         h.query_by_role_and_label(Role::Button, JobsGroup::Job.title())
             .is_none()
@@ -3464,9 +3481,9 @@ fn an_old_entry_shows_its_picture_and_says_what_is_missing() {
     h.get_by_label(preview::NO_PLAN_LOGGED);
     h.get_by_label("Jinka · Roll");
     assert_eq!(job_row(&h, "Bee").can_run, no(Unusable::Missing));
-    assert!(row_card_says(
+    assert!(card_says(
         &mut h,
-        "Bee",
+        ra::RUN_AGAIN,
         again::unusable(Unusable::Missing)
     ));
 }
@@ -3575,11 +3592,12 @@ fn a_disk_that_hangs_keeps_the_window_going() {
         assert_eq!(job_row(&h, "Fox").can_run, can_run, "{hangs}");
         h.get_by_label(tree::LOOKING);
         if hangs == "look" {
-            row(&h, "Fox").hover();
+            assert!(bar_dimmed(&h, ra::RUN_AGAIN));
+            h.get_by_role_and_label(Role::Button, ra::RUN_AGAIN).hover();
             h.step();
             h.step();
             let said = h.query_all_by_label_contains(tree::LOOKING).count();
-            assert_eq!(said, 2, "in the preview and on the row's card");
+            assert_eq!(said, 2, "in the preview and on the button's card");
         }
         disk.answer();
         step_patiently(&mut h, "the plan", |h| {
@@ -3910,11 +3928,15 @@ fn a_job_being_written_is_looked_at_again() {
     let (files, asked) = late(3, Duration::from_millis(20));
     let mut h = next_start_as_fox_ended(&dir, files);
     show_jobs_now(&mut h);
+    assert!(bar_dimmed(&h, ra::RUN_AGAIN));
     step_patiently(&mut h, "its data came", |h| {
         let can_run = &job_row(h, "Fox").can_run;
         assert!(!matches!(can_run, CanRun::No(_)), "{can_run:?}");
         *can_run == CanRun::Yes
     });
+    // Nobody moved the pointer: the button is back by itself.
+    h.step();
+    assert!(offered(&h, ra::RUN_AGAIN));
     assert_eq!(asked.load(Ordering::SeqCst), 4);
     h.run_plan();
     assert!(matches!(job_row(&h, "Fox").source, Source::Stored(_)));
@@ -4002,4 +4024,679 @@ fn the_fills_of_a_repeated_job_do_not_hold_the_window() {
     step_patiently(&mut h, "the fill", |h| fills_in(h, red).len() == 1);
     h.run_plan();
     assert_eq!(slow.asked.load(Ordering::SeqCst), 1, "made once");
+}
+
+// ---------------------------------------------------------------- run it again
+
+use flatcraft::ui::cut::SEND_REST;
+use flatcraft::ui::jobs::again as ra;
+use flatcraft::ui::journal_window as jn;
+use flatcraft::ui::toasts::ToastKind;
+use flatcraft_engine::jobs::runner::MACHINE_GONE;
+use flatcraft_engine::unlocked;
+
+fn error_toasts(h: &AppHarness) -> Vec<String> {
+    let toasts = app(h).ui.toasts.iter();
+    toasts
+        .filter(|t| t.kind == ToastKind::Error)
+        .map(|t| t.text.clone())
+        .collect()
+}
+
+fn pick_entry(h: &mut AppHarness, entry: &str, step: Option<usize>) {
+    app_mut(h).ui.jobs.picked = Some(Pick {
+        key: RowKey::Entry(entry.into()),
+        step,
+    });
+    h.run_plan();
+}
+
+/// Where "Run it again" of the picked row can be pressed: its names.
+fn run_in_panel(what: &str) -> String {
+    panel::action_name(ra::RUN_AGAIN, what)
+}
+
+fn offered(h: &AppHarness, name: &str) -> bool {
+    h.query_by_role_and_label(Role::Button, name)
+        .is_some_and(|b| !b.accesskit_node().is_disabled())
+}
+
+/// The newest job of the runner that `known` does not have.
+fn new_job(s: &SharedSession, known: &HashSet<JobId>) -> Option<JobView> {
+    let jobs = runner_jobs(s);
+    jobs.into_iter().rfind(|j| !known.contains(&j.id))
+}
+
+fn known(s: &SharedSession) -> HashSet<JobId> {
+    runner_jobs(s).iter().map(|j| j.id).collect()
+}
+
+/// Moves the window's clock past the rest after a job went into the line.
+fn past_rest(h: &mut AppHarness, clock: &Clock) {
+    *clock.lock().unwrap() += SEND_REST + Duration::from_millis(1);
+    h.run_plan();
+}
+
+/// Sends the design to `machine`, confirms its checks and waits for its
+/// end: its log entry. Jobs shows.
+fn run_through(s: &SharedSession, h: &mut AppHarness, machine: &MachineId) -> String {
+    let id = send(s, machine);
+    step_patiently(h, "the job is done", |_| {
+        let j = runner(s).get(id).unwrap();
+        if matches!(j.state, JobState::Waiting(_)) {
+            let _ = runner(s).start(id, Origin::User, false);
+        }
+        j.state == JobState::Done && j.cut_log_entry.is_some()
+    });
+    to_jobs(h);
+    let entry = runner(s).get(id).unwrap().cut_log_entry.unwrap();
+    step_patiently(h, "its data is on disk", |h| {
+        let rows = &app(h).ui.jobs.rows;
+        let row = rows.iter().find(|r| r.key == RowKey::Entry(entry.clone()));
+        row.is_some_and(|r| r.can_run == CanRun::Yes)
+    });
+    entry
+}
+
+/// The transports of a session in the config dir it holds, but the test
+/// machine ends each step at once instead of after its estimated time.
+struct NoWait(std::path::PathBuf);
+
+struct NoSleep;
+
+impl flatcraft_device::Clock for NoSleep {
+    fn sleep(&mut self, _secs: f64) {}
+}
+
+impl flatcraft_engine::jobs::TransportFactory for NoWait {
+    fn open(
+        &self,
+        machine: &flatcraft_engine::machines::Machine,
+        profile: &flatcraft_device::PlotterProfile,
+        folder: Option<flatcraft_engine::jobs::runner::OutputFolder>,
+        estimate_s: f64,
+    ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
+        if profile.transport == flatcraft_device::TransportSpec::Test {
+            let test = flatcraft_device::TestTransport::new(estimate_s, Box::new(NoSleep));
+            return Ok(Box::new(test));
+        }
+        flatcraft_engine::jobs::runner::DeviceTransports.open(machine, profile, folder, estimate_s)
+    }
+
+    fn profile_now(&self, machine: &MachineId) -> Option<flatcraft_device::PlotterProfile> {
+        let machines = Machines::read(&self.0).ok()?;
+        let preset = &machines.get(machine)?.profile_id;
+        flatcraft_device::ProfileStore::system()
+            .plotter(preset)
+            .ok()
+    }
+}
+
+/// A design "Rect" with two steps in a window on a clock moved by hand.
+fn two_steps(
+    setup: impl FnOnce(flatcraft::ui::FlatCraftApp) -> flatcraft::ui::FlatCraftApp,
+) -> (tempfile::TempDir, SharedSession, AppHarness, Clock) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let transports = Box::new(NoWait(dir.path().into()));
+    s.lock().unwrap().use_transports(transports);
+    let svg = |x: u32| {
+        let svg = RECT_SVG.replace("x=\"20\"", &format!("x=\"{x}\""));
+        json!({ "name": "rect", "svg": svg })
+    };
+    run(&s, "object.import_svg", svg(20));
+    let other = run(&s, "object.import_svg", svg(100))["id"].clone();
+    run(&s, "steps.add", json!({ "ids": [other] }));
+    run(
+        &s,
+        "project.save",
+        json!({ "path": dir.path().join("Rect.flatcraft") }),
+    );
+    let clock: Clock = Arc::new(Mutex::new(std::time::Instant::now()));
+    let c = clock.clone();
+    let h = harness_with(&dir, s.clone(), |a| {
+        setup(a.with_clock(move || *c.lock().unwrap()))
+    });
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    (dir, s, h, clock)
+}
+
+#[test]
+fn run_it_again_queues_a_new_job_and_picks_it() {
+    let (_d, s, mut h, clock) = two_steps(|a| a);
+    let machine = test_machine(&s);
+    let entry = run_through(&s, &mut h, &machine);
+    let mut wrong = Vec::new();
+    for (what, step, button, name, steps) in [
+        ("the bar", None, ra::RUN_AGAIN.to_string(), "Rect", 2),
+        ("the row", None, run_in_panel("Rect"), "Rect", 2),
+        (
+            "a step",
+            Some(1),
+            run_in_panel("Step 2"),
+            "Rect - Step 2",
+            1,
+        ),
+        (
+            "the bar on a step",
+            Some(0),
+            ra::RUN_AGAIN.to_string(),
+            "Rect - Step 1",
+            1,
+        ),
+    ] {
+        past_rest(&mut h, &clock);
+        pick_entry(&mut h, &entry, step);
+        if !offered(&h, &button) {
+            wrong.push(format!("{what}: no button"));
+            continue;
+        }
+        let before = known(&s);
+        press_bar(&mut h, &button);
+        step_patiently(&mut h, "the new job's card", |h| {
+            new_job(&s, &before).is_some_and(|j| app(h).ui.start_check.card(j.id).is_some())
+        });
+        h.run_plan();
+        let new = new_job(&s, &before).unwrap();
+        let picked = app(&h).ui.jobs.picked.clone().unwrap();
+        let row = app(&h).ui.jobs.picked_row().expect("its row");
+        let got = (
+            picked.key,
+            tree::mark_text(row),
+            row.name.as_str(),
+            row.steps.len(),
+            matches!(new.state, JobState::Waiting(_)),
+        );
+        let want = (
+            RowKey::Job(new.id),
+            Some(tree::CUT_AGAIN_MARK),
+            name,
+            steps,
+            true,
+        );
+        if got != want {
+            wrong.push(format!("{what}: {got:?}"));
+        }
+        runner(&s).cancel(new.id);
+        h.run_plan();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// One click, one job: while the job is read the button is dimmed, and for
+/// a moment after. A file job is written so fast that its own row offers
+/// the button under the second click.
+#[test]
+fn a_double_click_makes_one_job() {
+    let slow = SlowDisk::default();
+    let asked = slow.clone();
+    let (_d, s, mut h, clock) = two_steps(move |mut a| {
+        a.ui.jobs.kept.files.run = Arc::new(move |s, entry, only| {
+            asked.wait();
+            unlocked::run_again(s, entry, only)
+        });
+        a
+    });
+    let file_output = s.lock().unwrap().machines.list[0].id.clone();
+    let entry = run_through(&s, &mut h, &file_output);
+    pick_entry(&mut h, &entry, None);
+    let at = h
+        .get_by_role_and_label(Role::Button, ra::RUN_AGAIN)
+        .rect()
+        .center();
+    common::double_click_at(&mut h, at);
+    assert_eq!(
+        app(&h).ui.jobs.running_again,
+        Some((entry.clone(), None)),
+        "it is read"
+    );
+    assert!(bar_dimmed(&h, ra::RUN_AGAIN));
+    assert_eq!(ra::run_why(&app(&h).ui.jobs).as_deref(), Some(ra::BUSY));
+    // Another job says that it is not the one being read.
+    let mut other = app(&h).ui.jobs.running_again.clone().unwrap();
+    other.0 = "other".into();
+    app_mut(&mut h).ui.jobs.running_again = Some(other);
+    assert_eq!(
+        ra::run_why(&app(&h).ui.jobs).as_deref(),
+        Some(ra::BUSY_OTHER)
+    );
+    app_mut(&mut h).ui.jobs.running_again = Some((entry, None));
+    slow.answer();
+    step_patiently(&mut h, "the new job is done and can run again", |h| {
+        let st = &app(h).ui.jobs;
+        runner_jobs(&s).len() == 2
+            && st
+                .picked_row()
+                .is_some_and(|r| r.again_of.is_some() && r.can_run == CanRun::Yes)
+    });
+    // The clock stood still: this is the second click of a double click.
+    assert_eq!(ra::run_why(&app(&h).ui.jobs).as_deref(), Some(ra::JUST_RUN));
+    common::click_at(&mut h, at);
+    assert_eq!(slow.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(runner_jobs(&s).len(), 2);
+    past_rest(&mut h, &clock);
+    assert!(offered(&h, ra::RUN_AGAIN));
+}
+
+/// A person who looks at another job while this one is read stays there.
+#[test]
+fn a_new_pick_while_a_job_is_read_stays() {
+    let slow = SlowDisk::default();
+    let asked = slow.clone();
+    let (_d, s, mut h, clock) = two_steps(move |mut a| {
+        a.ui.jobs.kept.files.run = Arc::new(move |s, entry, only| {
+            asked.wait();
+            unlocked::run_again(s, entry, only)
+        });
+        a
+    });
+    let machine = test_machine(&s);
+    let first = run_through(&s, &mut h, &machine);
+    past_rest(&mut h, &clock);
+    let second = run_through(&s, &mut h, &machine);
+    pick_entry(&mut h, &first, None);
+    let at = h.get_by_role_and_label(Role::Button, ra::RUN_AGAIN).rect();
+    common::double_click_at(&mut h, at.center());
+    assert!(app(&h).ui.jobs.running_again.is_some());
+    let other = Pick {
+        key: RowKey::Entry(second),
+        step: None,
+    };
+    app_mut(&mut h).ui.jobs.picked = Some(other.clone());
+    slow.answer();
+    step_patiently(&mut h, "the new job's card", |h| {
+        let new = runner_jobs(&s).last().cloned().unwrap();
+        runner_jobs(&s).len() == 3 && app(h).ui.start_check.card(new.id).is_some()
+    });
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.picked, Some(other));
+}
+
+#[test]
+fn run_it_again_after_a_restart() {
+    let (dir, _) = fox_sent();
+    let written = || -> HashMap<std::path::PathBuf, Vec<u8>> {
+        let files = std::fs::read_dir(dir.path().join("output")).unwrap();
+        files
+            .map(|f| f.unwrap().path())
+            .map(|f| (f.clone(), std::fs::read(f).unwrap()))
+            .collect()
+    };
+    let before = written();
+    // The same machines as before, which the next session would seed anew.
+    let machines = Machines::read(dir.path()).unwrap();
+    let mut h = next_start(&dir, Files::default());
+    machines.save(dir.path()).unwrap();
+    app(&h).session.lock().unwrap().machines = machines;
+    to_jobs(&mut h);
+    let old = job_row(&h, "Fox").key.clone();
+    assert!(offered(&h, ra::RUN_AGAIN));
+    press_bar(&mut h, ra::RUN_AGAIN);
+    step_patiently(&mut h, "the new entry", |h| {
+        let row = app(h).ui.jobs.picked_row();
+        row.is_some_and(|r| r.key != old && matches!(r.key, RowKey::Entry(_)))
+    });
+    let log = cutlog::read(dir.path());
+    let [first, new] = &log.entries[..] else {
+        panic!("{:?}", log.entries);
+    };
+    assert_eq!(new.again_of.as_ref(), Some(&first.id));
+    assert_eq!(new.end, Some(JobEnd::Done));
+    let after = written();
+    assert_eq!(after.len(), 2 * before.len(), "new files");
+    let kept = before.iter().all(|(f, bytes)| after.get(f) == Some(bytes));
+    assert!(kept, "an old file changed");
+}
+
+/// An entry of an earlier FlatCraft, "Bee", without stored data, that was
+/// sent from `path`.
+fn old_entry(dir: &tempfile::TempDir, path: Option<std::path::PathBuf>) {
+    let mut bee = log_entry("bee");
+    bee.document = "Bee".into();
+    bee.path = path;
+    bee.speed = 7;
+    bee.force = 21;
+    bee.steps[0].speed = 7;
+    bee.steps[0].force = 21;
+    log(dir, &bee);
+}
+
+/// A saved project "Bee" with one square that no window has open.
+fn bee_file(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    let s = session(dir);
+    common::import_square(&s);
+    let file = dir.path().join("Bee.flatcraft");
+    run(&s, "project.save", json!({ "path": file }));
+    file
+}
+
+#[test]
+fn a_row_that_cannot_run_says_why_and_offers_the_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = bee_file(&dir);
+    old_entry(&dir, Some(file.clone()));
+    let mut h = next_start(&dir, Files::default());
+    to_jobs(&mut h);
+    let why = again::unusable(Unusable::Missing);
+    for button in [ra::RUN_AGAIN.to_string(), run_in_panel("Bee")] {
+        assert!(bar_dimmed(&h, &button), "{button}");
+        assert!(card_says(&mut h, &button, why), "{button}");
+    }
+    // The button says it, so the row's card does not say it too.
+    assert!(!row_card_says(&mut h, "Bee", why));
+    assert!(card_says(&mut h, ra::USE, ra::USE_CARD));
+    press_bar(&mut h, ra::USE);
+    step_patiently(&mut h, "the design with its settings", |h| {
+        let s = app(h).session.lock().unwrap();
+        s.doc().path.as_deref() == Some(&*file) && s.doc().undo.undo_len() == 1
+    });
+    let s = app(&h).session.clone();
+    let step = s.lock().unwrap().doc().document.job.steps[0].clone();
+    assert_eq!((step.speed, step.force), (Some(7), Some(21)));
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
+    let used = jn::used("Bee");
+    assert!(app(&h).ui.toasts.iter().any(|t| t.text == used));
+    assert!(runner_jobs(&s).is_empty(), "nothing is sent");
+}
+
+#[test]
+fn use_these_settings_needs_the_file() {
+    let mut wrong = Vec::new();
+    for (what, saved, why) in [
+        ("never saved", false, jn::NO_FILE),
+        ("moved", true, jn::GONE),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        old_entry(&dir, saved.then(|| dir.path().join("moved/Bee.flatcraft")));
+        let mut h = next_start(&dir, Files::default());
+        to_jobs(&mut h);
+        if !bar_dimmed(&h, ra::USE) || !card_says(&mut h, ra::USE, why) {
+            wrong.push(what);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The project may be on a drive that does not answer: the look for it
+/// holds neither the window nor the job's own data.
+#[test]
+fn a_drive_that_hangs_only_holds_use_these_settings() {
+    let (dir, _) = fox_sent();
+    let drive = SlowDisk::default();
+    let slow = drive.clone();
+    let mut h = next_start(
+        &dir,
+        Files {
+            there: Arc::new(move |file| {
+                slow.wait();
+                file.exists()
+            }),
+            ..Files::default()
+        },
+    );
+    show_jobs_now(&mut h);
+    step_patiently(&mut h, "the plan", |h| {
+        matches!(job_row(h, "Fox").source, Source::Stored(_))
+    });
+    for _ in 0..20 {
+        h.step();
+    }
+    assert!(offered(&h, ra::RUN_AGAIN));
+    assert!(bar_dimmed(&h, ra::USE));
+    h.get_by_role_and_label(Role::Button, ra::USE).hover();
+    h.step();
+    h.step();
+    h.get_by_label(ra::FILE_LOOKING);
+    // Leaving and coming back asks no second time.
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    h.step();
+    show_jobs_now(&mut h);
+    assert_eq!(drive.asked.load(Ordering::SeqCst), 1);
+    assert!(!drive.late.load(Ordering::SeqCst), "the window waited");
+    drive.answer();
+    step_patiently(&mut h, "the button", |h| offered(h, ra::USE));
+}
+
+#[test]
+fn a_step_of_an_export_is_dimmed_with_why() {
+    let (_d, s, mut h, _clock) = two_steps(|a| a);
+    let out = s.lock().unwrap().config_dir.join("output");
+    let export =
+        common::held::add_machine(&s, "cricut-design-space-svg", "Design Space", Some(out));
+    let entry = run_through(&s, &mut h, &export);
+    pick_entry(&mut h, &entry, None);
+    assert!(offered(&h, ra::RUN_AGAIN), "the whole job");
+    pick_entry(&mut h, &entry, Some(1));
+    for button in [ra::RUN_AGAIN.to_string(), run_in_panel("Step 2")] {
+        assert!(bar_dimmed(&h, &button), "{button}");
+        assert!(
+            card_says(&mut h, &button, again::EXPORT_IS_ONE_FILE),
+            "{button}"
+        );
+    }
+}
+
+#[test]
+fn the_bar_is_dimmed_without_a_pick_and_on_a_live_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = next_start(&dir, Files::default());
+    to_jobs(&mut h);
+    assert!(bar_dimmed(&h, ra::RUN_AGAIN));
+    assert!(card_says(&mut h, ra::RUN_AGAIN, bar::NOTHING_PICKED));
+    let (_d, _s, mut h, _clock, _m) = waiting_window();
+    assert!(bar_dimmed(&h, ra::RUN_AGAIN));
+    assert!(card_says(&mut h, ra::RUN_AGAIN, tree::NOT_ENDED));
+    assert_eq!(
+        tree::NOT_ENDED,
+        "This job is still on its way. It can run again once it ended."
+    );
+}
+
+/// What the button does is said for a job and for a step, and for a
+/// machine that moves and one that writes a file.
+#[test]
+fn the_card_says_what_runs_and_what_comes_first() {
+    let mut wrong = Vec::new();
+    for (knife, lasts) in [
+        (true, "The start check comes first, so nothing moves yet."),
+        (false, "It writes a new file and replaces none."),
+    ] {
+        let (_d, s, mut h, _clock) = two_steps(|a| a);
+        let machine = if knife {
+            test_machine(&s)
+        } else {
+            s.lock().unwrap().machines.list[0].id.clone()
+        };
+        let entry = run_through(&s, &mut h, &machine);
+        for (step, what) in [(None, "this job"), (Some(0), "only this step")] {
+            pick_entry(&mut h, &entry, step);
+            let card = format!(
+                "Puts {what} in the line again, exactly as it was sent then: the same paths, material, speed and force. Your open design does not matter. {lasts}"
+            );
+            let row = run_in_panel(if step.is_none() { "Rect" } else { "Step 1" });
+            for button in [ra::RUN_AGAIN, &row] {
+                if !card_says(&mut h, button, &card) {
+                    wrong.push(format!("{button}: {card}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_refused_repeat_is_an_error_toast_and_no_job() {
+    let (dir, s, mut h, _clock) = two_steps(|a| a);
+    let machine = test_machine(&s);
+    let entry = run_through(&s, &mut h, &machine);
+    pick_entry(&mut h, &entry, None);
+    {
+        let mut g = s.lock().unwrap();
+        g.machines.list.retain(|m| m.id != machine);
+        g.machines.save(dir.path()).unwrap();
+    }
+    let before = known(&s);
+    press_bar(&mut h, ra::RUN_AGAIN);
+    step_patiently(&mut h, "the refusal", |h| !error_toasts(h).is_empty());
+    assert_eq!(error_toasts(&h), [MACHINE_GONE]);
+    assert_eq!(known(&s), before);
+    assert_eq!(app(&h).ui.jobs.running_again, None);
+    let picked = app(&h).ui.jobs.picked.clone().unwrap();
+    assert_eq!(picked.key, RowKey::Entry(entry), "the pick stays");
+    assert!(offered(&h, ra::RUN_AGAIN), "nothing went into the line");
+}
+
+/// A crash over a file that somebody changed is a refusal like any other.
+#[test]
+fn a_crash_while_the_job_is_read_is_a_refusal() {
+    let (_d, s, mut h, _clock) = two_steps(|mut a| {
+        a.ui.jobs.kept.files.run = Arc::new(|_, _, _| panic!("crash"));
+        a
+    });
+    let file_output = s.lock().unwrap().machines.list[0].id.clone();
+    let entry = run_through(&s, &mut h, &file_output);
+    pick_entry(&mut h, &entry, None);
+    press_bar(&mut h, ra::RUN_AGAIN);
+    step_patiently(&mut h, "the refusal", |h| !error_toasts(h).is_empty());
+    assert_eq!(error_toasts(&h), [again::DAMAGED]);
+    assert!(offered(&h, ra::RUN_AGAIN));
+}
+
+#[test]
+fn a_repeated_job_has_no_save_offer_and_leaves_the_document_alone() {
+    let (_d, s, mut h, clock) = two_steps(|a| a);
+    let machine = test_machine(&s);
+    let entry = run_through(&s, &mut h, &machine);
+    // The design has changes nobody saved, and the offer is on.
+    let offer = |p: &mut flatcraft_engine::prefs::Preferences| p.offer_save = true;
+    s.lock().unwrap().update_prefs(offer).unwrap();
+    s.lock().unwrap().prefs.developer = true;
+    run(
+        &s,
+        "steps.apply",
+        json!({ "steps": [{ "id": 1, "passes": 3 }] }),
+    );
+    let doc = || {
+        let g = s.lock().unwrap();
+        let d = g.doc();
+        (
+            serde_json::to_value(&d.document).unwrap(),
+            (d.revision(), d.dirty, d.undo.undo_len(), d.last_sent_rev()),
+        )
+    };
+    let before = doc();
+    assert!(before.1.1, "unsaved changes");
+    h.run_plan();
+    pick_entry(&mut h, &entry, None);
+    let old = known(&s);
+    press_bar(&mut h, ra::RUN_AGAIN);
+    step_patiently(&mut h, "the card", |h| {
+        new_job(&s, &old).is_some_and(|j| app(h).ui.start_check.card(j.id).is_some())
+    });
+    let id = new_job(&s, &old).unwrap().id;
+    let card = app(&h).ui.start_check.card(id).unwrap();
+    assert!(card.offer.is_none(), "it offers to save");
+    past_quiet(&mut h, &clock);
+    runner(&s).start(id, Origin::User, false).unwrap();
+    step_patiently(&mut h, "it is done", |h| {
+        if matches!(runner(&s).get(id).unwrap().state, JobState::Waiting(_)) {
+            let _ = runner(&s).start(id, Origin::User, false);
+        }
+        runner(&s).get(id).unwrap().state == JobState::Done && !app(h).sends.busy()
+    });
+    h.run_plan();
+    assert!(doc() == before, "{:?}, before {:?}", doc().1, before.1);
+    assert!(app(&h).ui.cut.sent_at.is_none(), "Send of the design rests");
+}
+
+/// "Use those" of the last good cut would change the open design, which a
+/// repeated job does not follow.
+#[test]
+fn use_those_is_dimmed_on_a_repeated_job() {
+    use flatcraft::ui::recall;
+    let (dir, s, mut h, _clock) = two_steps(|a| a);
+    let machine = test_machine(&s);
+    run(
+        &s,
+        "steps.apply",
+        json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
+    );
+    let entry = run_through(&s, &mut h, &machine);
+    common::last_good::good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
+    pick_entry(&mut h, &entry, None);
+    let old = known(&s);
+    press_bar(&mut h, ra::RUN_AGAIN);
+    step_patiently(&mut h, "the hint", |h| {
+        new_job(&s, &old).is_some_and(|j| {
+            let card = app(h).ui.start_check.card(j.id);
+            card.is_some_and(|c| !c.recall.is_empty() && c.use_why.is_some())
+        })
+    });
+    let id = new_job(&s, &old).unwrap().id;
+    let card = app(&h).ui.start_check.card(id).unwrap();
+    assert_eq!(card.use_why, Some(recall::AGAIN_WHY));
+}
+
+#[test]
+fn a_repeated_file_job_that_needs_a_folder_opens_the_picker() {
+    let (dir, s, mut h, _clock) = two_steps(|a| a);
+    let first = dir.path().join("first");
+    let picked = dir.path().join("picked");
+    for d in [&first, &picked] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let spare =
+        common::held::add_machine(&s, "file-output-gpgl-cameo2", "Spare", Some(first.clone()));
+    let entry = run_through(&s, &mut h, &spare);
+    pick_entry(&mut h, &entry, None);
+    // Its folder is gone by now.
+    std::fs::remove_dir_all(&first).unwrap();
+    let picker = common::FakePicker::answering([picked.clone()]);
+    app_mut(&mut h).files = Box::new(picker.clone());
+    press_bar(&mut h, ra::RUN_AGAIN);
+    step_patiently(&mut h, "the file is written", |h| {
+        let row = app(h).ui.jobs.picked_row();
+        row.is_some_and(|r| r.again_of.is_some() && r.end == tree::End::Done)
+    });
+    assert_eq!(*picker.kinds.lock().unwrap(), ["pick_folder"], "once");
+    let row = app(&h).ui.jobs.picked_row().unwrap();
+    assert!(row.file.as_ref().unwrap().starts_with(&picked));
+    h.run_plan();
+    assert_eq!(error_toasts(&h), [""; 0]);
+}
+
+/// The narrowest the panel gets by its edge, with every button an ended
+/// job can have.
+#[test]
+fn the_buttons_fit_the_narrowest_jobs_panel() {
+    let (_d, s, mut h, _clock) = two_steps(|a| a);
+    let file_output = s.lock().unwrap().machines.list[0].id.clone();
+    let entry = run_through(&s, &mut h, &file_output);
+    pick_entry(&mut h, &entry, Some(1));
+    let edge = |h: &AppHarness| app(h).ui.jobs.preview.rect.unwrap().right();
+    // The edge a person drags is a few points right of the view.
+    h.hover_at(egui::pos2(edge(&h) + 5.0, 500.0));
+    h.step();
+    h.drag_at(egui::pos2(edge(&h) + 5.0, 500.0));
+    h.step();
+    for x in [1200.0, 1300.0, 1395.0] {
+        h.hover_at(egui::pos2(x, 500.0));
+        h.step();
+    }
+    h.drop_at(egui::pos2(1395.0, 500.0));
+    h.run_plan();
+    let left = edge(&h);
+    let show = flatcraft::ui::files::show_in_label();
+    let mut wrong = Vec::new();
+    let mut seen: Vec<egui::Rect> = Vec::new();
+    for name in [jb::RATE, show, ra::USE, &run_in_panel("Step 2")] {
+        let r = h.get_by_role_and_label(Role::Button, name).rect();
+        if r.left() < left || r.right() > 1400.0 || seen.iter().any(|s| s.intersects(r.shrink(0.5)))
+        {
+            wrong.push(format!("{name}: {r:?}"));
+        }
+        seen.push(r);
+    }
+    assert!(wrong.is_empty(), "from {left}: {wrong:#?}");
 }

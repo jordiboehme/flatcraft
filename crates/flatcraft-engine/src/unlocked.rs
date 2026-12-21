@@ -420,12 +420,9 @@ pub fn run_again(
             return Err(refused(again::DAMAGED));
         }
         let today = again::today(&s, &stored, Origin::User)?;
-        (
-            today,
-            Arc::clone(&s.jobs),
-            entry.document.clone(),
-            entry.path.clone(),
-        )
+        let mut document = entry.document.clone();
+        stored::cut_name(&mut document);
+        (today, Arc::clone(&s.jobs), document, entry.path.clone())
     };
     // The design it names is the one of the log, not of the file.
     let job = FrozenJob {

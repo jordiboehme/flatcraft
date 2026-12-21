@@ -390,7 +390,7 @@ fn the_window_sends_only_the_selection_and_lands_the_mark() {
     .unwrap();
     let start = Instant::now();
     let sent = loop {
-        if let Some(r) = prepared_reply(&runner, id, doc_id) {
+        if let Some(r) = prepared_reply(&runner, id, Some(doc_id)) {
             break r.unwrap();
         }
         assert!(start.elapsed() < Duration::from_secs(20), "the job ends");

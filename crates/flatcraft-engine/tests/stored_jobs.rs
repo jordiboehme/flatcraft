@@ -581,6 +581,67 @@ fn numbers_that_make_no_sense_are_damaged() {
     assert_eq!(r, Err(Unusable::Damaged));
 }
 
+/// Anybody can edit the file, and a window lays its names out in every
+/// frame: a long one is cut where a character ends.
+#[test]
+fn long_names_are_cut_when_they_are_read() {
+    let d = dirs();
+    let mut s = session(&d);
+    two_steps(&mut s);
+    let job = frozen_on(&s, CAMEO, None);
+    write(d.config.path(), &job, &logged()).unwrap();
+    let mat = job.profile.media.iter().position(|m| m.id == job.mat_id);
+    let mat = mat.unwrap();
+    let long = |of: &str| of.repeat(5000);
+    let kept = after(&d, |e| {
+        edit_json(e, "job.json", |v| {
+            for (at, of) in [
+                ("/name".to_string(), "\u{fc}"),
+                ("/document".into(), "\u{1f98a}"),
+                ("/machine_name".into(), "m"),
+                ("/mat".into(), "\u{fc}"),
+                (format!("/profile/media/{mat}/name"), "\u{fc}"),
+                ("/profile/name".into(), "p"),
+                ("/steps/0/step/name".into(), "\u{1f98a}"),
+                ("/steps/0/material".into(), "v"),
+                ("/steps/0/blade".into(), "b"),
+                ("/steps/0/media/name".into(), "\u{fc}"),
+                ("/steps/0/tool/setting".into(), "s"),
+            ] {
+                let field = v.pointer_mut(&at);
+                *field.unwrap_or_else(|| panic!("no {at}")) = json!(long(of));
+            }
+        });
+    })
+    .unwrap();
+    let f = &kept.frozen;
+    let step = &f.steps[0];
+    let flatcraft_engine::jobs::ToolLine::Blade { setting } = &step.tool else {
+        panic!("{:?}", step.tool);
+    };
+    let mut wrong = Vec::new();
+    for (what, name, of) in [
+        ("job", f.name.as_str(), "\u{fc}"),
+        ("document", &f.document, "\u{1f98a}"),
+        ("machine", &kept.machine_name, "m"),
+        ("mat", &f.mat, "\u{fc}"),
+        ("mat of the preset", &f.profile.media[mat].name, "\u{fc}"),
+        ("preset", &f.profile.name, "p"),
+        ("step", &step.step.name, "\u{1f98a}"),
+        ("material", &step.material, "v"),
+        ("blade", step.blade.as_deref().unwrap_or_default(), "b"),
+        ("medium", &kept.media[0].as_ref().unwrap().name, "\u{fc}"),
+        ("setting", setting.as_deref().unwrap_or_default(), "s"),
+    ] {
+        if name != of.repeat(stored::MAX_NAME) {
+            wrong.push(format!("{what}: {} characters", name.chars().count()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // The names of a job FlatCraft wrote stay as they are.
+    assert_same(&job, &read(d.config.path(), ID).unwrap());
+}
+
 #[test]
 fn a_job_with_a_number_that_does_not_fit_is_not_written() {
     let d = dirs();

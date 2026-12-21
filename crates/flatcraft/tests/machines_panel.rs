@@ -1100,7 +1100,7 @@ fn a_knife_job_at_its_start_check_says_nothing_until_done() {
     .unwrap();
     app_mut(&mut h).sends.watch(flatcraft::ui::sends::Pending {
         id,
-        doc_id,
+        doc_id: Some(doc_id),
         material: None,
         only: false,
     });

@@ -2644,6 +2644,20 @@ fn the_whole_job_runs_again_byte_for_byte() {
     assert_eq!(e.steps, log.get(&entry).unwrap().steps);
 }
 
+/// The design is named as the log names it, which anybody can edit too.
+#[test]
+fn a_long_design_name_in_the_log_is_cut() {
+    let r = fox();
+    let entry = r.ran("Bench");
+    r.log_line(&entry, |v| {
+        v["document"] = json!("\u{1f98a}".repeat(5000));
+    });
+    let id = r.run(&entry, None).unwrap();
+    let document = r.jobs().frozen(id).unwrap().document.clone();
+    assert_eq!(document, "\u{1f98a}".repeat(stored::MAX_NAME));
+    r.jobs().cancel(id);
+}
+
 #[test]
 fn one_step_runs_alone_and_waits_at_its_start_check() {
     let r = fox();

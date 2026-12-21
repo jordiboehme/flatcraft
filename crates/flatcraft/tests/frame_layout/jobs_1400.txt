@@ -16,10 +16,12 @@ Button	Pause	167 58 207 104
 Button	Stop	211 58 251 104
 Button	Cancel	255 58 296 104
 Button	Job actions	123 115 296 129
-Button	Clear	310 58 350 104
-Button	Undo clear	354 58 416 104
-Button	Open the journal	420 58 510 104
-Button	List actions	310 115 510 129
+Button	Run it again	310 58 376 104
+Button	Again actions	310 115 376 129
+Button	Clear	390 58 430 104
+Button	Undo clear	434 58 496 104
+Button	Open the journal	500 58 590 104
+Button	List actions	390 115 590 129
 Button	Collapse the Jobs panel	1358 147 1380 169
 Splitter	Resize panel	1029 136 1035 892
 canvas.prepare	inf inf -inf -inf

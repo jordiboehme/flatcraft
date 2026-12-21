@@ -105,6 +105,8 @@ pub enum Then {
     MakeAgain {
         path: PathBuf,
         entry: Box<flatcraft_engine::cutlog::CutEntry>,
+        /// The notice once the settings are on it.
+        said: String,
     },
     /// The warnings and Layout.
     Sample,

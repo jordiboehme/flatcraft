@@ -11,6 +11,9 @@
 //! ended and has no data: its line is in the log before its data is on
 //! disk, so it is looked at a few times more ([`LOOKS_AGAIN`]).
 //!
+//! Whether the project file of the picked job is there is asked on a
+//! thread too, one for each file.
+//!
 //! The fills of a repeated job the runner still holds come from such a
 //! file too. They are made on a thread as well, one that no disk holds.
 //!
@@ -28,9 +31,10 @@ use std::time::{Duration, Instant};
 use flatcraft_engine::cutlog::CutLog;
 use flatcraft_engine::jobs::FrozenJob;
 use flatcraft_engine::jobs::stored::{self, StoredJob, Unusable};
+use flatcraft_engine::unlocked;
 
 use super::tree::{JobRow, RowKey, Source, Thumb};
-use super::{FlatCraftApp, preview};
+use super::{FlatCraftApp, again, preview};
 use crate::ui::canvas::MaterialFill;
 use crate::ui::{Workspace, lock};
 
@@ -50,6 +54,10 @@ pub struct Files {
     pub look: Look,
     pub read: ReadJob,
     pub fills: MakeFills,
+    /// Whether a job's project file is there.
+    pub there: again::There,
+    /// "Run it again".
+    pub run: again::Run,
     /// How long after a look that found no data of a job that just ended
     /// the next one comes.
     pub again_after: Duration,
@@ -61,6 +69,8 @@ impl Default for Files {
             look: Arc::new(stored::look),
             read: Arc::new(stored::read),
             fills: Arc::new(preview::fills_by_step),
+            there: Arc::new(|file| file.exists()),
+            run: Arc::new(unlocked::run_again),
             again_after: Duration::from_secs(2),
         }
     }
@@ -109,6 +119,13 @@ struct LookedAt {
     entries: Vec<(String, i64)>,
 }
 
+/// Whether a file is there, or the thread that looks. Each file has its
+/// own: a drive that hangs holds no other.
+enum There {
+    Asked(Receiver<bool>),
+    Said(bool),
+}
+
 /// The answers of the disk and the thread that asks it.
 #[derive(Default)]
 pub struct Kept {
@@ -134,6 +151,8 @@ pub struct Kept {
     /// The build of the rows `looked_at` was compared with last.
     build: Option<u64>,
     running: Option<Receiver<Answer>>,
+    /// The project files asked for this visit.
+    projects: HashMap<PathBuf, There>,
     /// Goes up with every answer that changes a row.
     pub(super) answers: u64,
 }
@@ -141,7 +160,54 @@ pub struct Kept {
 impl Kept {
     /// True while a thread is at work.
     pub fn looking(&self) -> bool {
-        self.running.is_some() || self.making.is_some()
+        let asked = |t: &There| matches!(t, There::Asked(_));
+        self.running.is_some() || self.making.is_some() || self.projects.values().any(asked)
+    }
+
+    /// Whether the project `file` is there; `None` until the disk said so.
+    pub(super) fn there(&self, file: &Path) -> Option<bool> {
+        match self.projects.get(file)? {
+            There::Asked(_) => None,
+            There::Said(there) => Some(*there),
+        }
+    }
+
+    /// Takes what the disk said about the project files and asks for
+    /// `file`, the picked job's, once per visit. While Jobs does not show
+    /// (`shown`), only the ones that still look are kept: they are not
+    /// asked twice.
+    fn look_for(&mut self, file: Option<&Path>, shown: bool, ctx: &egui::Context) {
+        for t in self.projects.values_mut() {
+            if let There::Asked(rx) = t {
+                match rx.try_recv() {
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => *t = There::Said(false),
+                    Ok(there) => *t = There::Said(there),
+                }
+            }
+        }
+        if !shown {
+            self.projects.retain(|_, t| matches!(t, There::Asked(_)));
+            return;
+        }
+        let Some(file) = file.filter(|f| !self.projects.contains_key(*f)) else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let (there, of, ctx) = (
+            Arc::clone(&self.files.there),
+            file.to_path_buf(),
+            ctx.clone(),
+        );
+        let started = std::thread::Builder::new()
+            .name("flatcraft-project-file".into())
+            .spawn(move || {
+                let _ = tx.send(there(&of));
+                ctx.request_repaint();
+            });
+        if started.is_ok() {
+            self.projects.insert(file.to_path_buf(), There::Asked(rx));
+        }
     }
 
     /// The fills made for `job`, by step.
@@ -464,6 +530,8 @@ impl FlatCraftApp {
             self.pump_jobs();
         }
         let st = &mut self.ui.jobs;
+        let project = st.picked_row().and_then(|r| r.project.clone());
+        st.kept.look_for(project.as_deref(), shown, ctx);
         let repeated = repeated_job(&st.rows, st.picked.as_ref()).filter(|_| shown);
         st.kept.make_fills(repeated, ctx);
         if !shown || st.kept.running.is_some() {

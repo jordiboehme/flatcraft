@@ -48,6 +48,8 @@ pub const WAITING_LINE_WHY: &str = "A job of this design waits in line. Its star
 pub const WAITING_FOLDER_WHY: &str = "A job of this design waits for a folder, with the values it had when you pressed Send. Stop it, then press Use those here and send again.";
 /// Why [`USE`] is dimmed: an agent's job.
 pub const AGENT_JOB_WHY: &str = "An agent sent this job. Change the values in the Plan panel and send again, or ask the agent to.";
+/// Why [`USE`] is dimmed: the job was run again from an earlier one.
+pub const AGAIN_WHY: &str = "This job runs as it did then, so other values cannot go on it. Use these settings on the earlier job takes you to its design.";
 /// Why [`USE`] is dimmed: the design of the job is being saved.
 pub const SAVING_WHY: &str = "Wait until the design is saved.";
 /// Why [`USE`] is dimmed: a blade differs, so its force and depth do not

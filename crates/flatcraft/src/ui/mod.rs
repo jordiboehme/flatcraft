@@ -2050,7 +2050,7 @@ impl FlatCraftApp {
         self.ui.cut.last_job.insert(doc_id, id);
         self.sends.watch(sends::Pending {
             id,
-            doc_id,
+            doc_id: Some(doc_id),
             material,
             only,
         });
@@ -2345,6 +2345,14 @@ impl FlatCraftApp {
         true
     }
 
+    /// A send went to the engine: Send of its document rests for a moment
+    /// ([`cut::SEND_REST`]).
+    fn just_sent(&mut self, doc_id: Option<u64>) {
+        if let Some(doc_id) = doc_id {
+            self.ui.cut.sent_at = Some((doc_id, (self.clock)()));
+        }
+    }
+
     /// Takes the replies of the sends the runner prepared (see [`sends`])
     /// and listens to the runner for repaints. Every frame calls it.
     pub fn pump_sends(&mut self, ctx: &egui::Context) {
@@ -2369,14 +2377,14 @@ impl FlatCraftApp {
                 // job, "Up next on ..." for a knife job); a knife job at its
                 // start check gets the waiting notice (`pump_wait_notices`).
                 Ok(sent) if sent.value["state"].as_str() != Some("done") => {
-                    self.ui.cut.sent_at = Some((pending.doc_id, (self.clock)()));
+                    self.just_sent(pending.doc_id);
                     if sent.value["state"].as_str() == Some("queued") {
                         self.sent(&sent.value, None);
                     }
                     self.sends.later(pending);
                 }
                 Ok(sent) => {
-                    self.ui.cut.sent_at = Some((pending.doc_id, (self.clock)()));
+                    self.just_sent(pending.doc_id);
                     let v = sent.land(&mut lock(&self.session));
                     self.sent(&v, pending.material);
                 }
@@ -2726,8 +2734,8 @@ impl FlatCraftApp {
                     }
                 }
             }
-            long::Then::MakeAgain { path, entry } => {
-                self.made_again_opened(&path, &entry, &v);
+            long::Then::MakeAgain { path, entry, said } => {
+                self.made_again_opened(&path, &entry, said, &v);
             }
             long::Then::Sample => {
                 for w in v["warnings"].as_array().into_iter().flatten() {
@@ -3878,7 +3886,10 @@ impl FlatCraftApp {
                 doc_id,
                 params,
             } => self.use_last_good(ctx, job, doc_id, params),
-            Action::MakeAgain(entry) => self.make_again(*entry),
+            Action::MakeAgain(entry) => {
+                let said = recipes::made_again(recipes::name(&entry));
+                self.make_again(*entry, said);
+            }
             Action::PutBack { doc_id } => {
                 self.run_on(doc_id, "job.put_back", json!({}));
             }
@@ -5416,6 +5427,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.ui.cut.save_busy = app.saver.busy();
     app.ui.cut.offer_on = lock(&app.session).prefs.offer_save;
     app.pump_clipboard();
+    app.pump_run_again(&ctx);
     app.pump_sends(&ctx);
     app.pump_simulator_sends();
     app.pump_machines();

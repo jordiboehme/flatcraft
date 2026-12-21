@@ -1,0 +1,236 @@
+//! "Run it again" and "Use these settings" of a job that ended: their
+//! texts, why they are dimmed and what they do. The job is read and put
+//! in the line on a thread of its own, so a click never waits for a disk
+//! or a lock; its answer comes by channel with a repaint.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
+
+use flatcraft_device::Protocol;
+use flatcraft_engine::CommandError;
+use flatcraft_engine::jobs::JobId;
+use flatcraft_engine::jobs::again::{DAMAGED, EXPORT_IS_ONE_FILE};
+use flatcraft_engine::session::Session;
+
+use super::bar::NOTHING_PICKED;
+use super::tree::{CanRun, JobRow, LOOKING, RowKey, Source};
+use super::{Ask, JobsState, person_name};
+use crate::ui::cut::SEND_REST;
+use crate::ui::sends::Pending;
+use crate::ui::toasts::Toast;
+use crate::ui::{FlatCraftApp, journal_window as jn, lock, person_text};
+
+// ---------------------------------------------------------------- texts
+
+/// The button that puts an ended job, or one step of it, in the line again.
+pub const RUN_AGAIN: &str = "Run it again";
+/// Why it is dimmed while the job is read.
+pub const BUSY: &str = "FlatCraft is reading this job. It is in the line in a moment.";
+/// Why it is dimmed while another job is read.
+pub const BUSY_OTHER: &str =
+    "FlatCraft is still reading another job. Once that one is in the line, you can run this one.";
+/// Why it is dimmed for a moment after a job went into the line.
+pub const JUST_RUN: &str =
+    "Just put in the line. This button is back in a second, so a double click makes one job.";
+/// The button that puts a job's settings back on its design.
+pub const USE: &str = jn::USE;
+/// Its card.
+pub const USE_CARD: &str = "Opens this job's project file and puts its material, speed, force and passes on it. Then change what you like and send it from Prepare.";
+/// Why it is dimmed until the disk said whether the project file is there.
+pub const FILE_LOOKING: &str = "FlatCraft is looking for this job's project file.";
+/// Why it is dimmed for a job the log does not have.
+pub const NOT_LOGGED: &str = "This job is not in the journal, so FlatCraft has no settings to put back. Send it again from Prepare.";
+
+/// What the button does, up to its last sentence, for a job or one step.
+fn puts(what: &str) -> String {
+    format!(
+        "Puts {what} in the line again, exactly as it was sent then: the same paths, material, speed and force. Your open design does not matter."
+    )
+}
+
+/// The card of [`RUN_AGAIN`] for the picked `row`, or for one `step` of it.
+pub fn run_card(row: Option<&JobRow>, step: bool) -> String {
+    let lasts = if row.is_some_and(|r| r.writes_file) {
+        "It writes a new file and replaces none."
+    } else {
+        "The start check comes first, so nothing moves yet."
+    };
+    let what = if step { "only this step" } else { "this job" };
+    format!("{} {lasts}", puts(what))
+}
+
+/// Queues the job of a log entry, or one step of it, again.
+pub type Run =
+    Arc<dyn Fn(&Mutex<Session>, &str, Option<usize>) -> Result<JobId, CommandError> + Send + Sync>;
+/// Whether a file is there.
+pub type There = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
+/// Why "Run it again" is dimmed for the pick: the first reason that fits.
+pub fn run_why(st: &JobsState) -> Option<String> {
+    let Some(row) = st.picked_row() else {
+        return Some(NOTHING_PICKED.into());
+    };
+    let why = match &row.can_run {
+        CanRun::No(why) => return Some(why.clone()),
+        CanRun::Looking => LOOKING,
+        CanRun::Yes => {
+            let step = st.picked.as_ref().and_then(|p| p.step);
+            let one_file = step.and_then(|_| one_file_why(row));
+            one_file.or(match &st.running_again {
+                Some((id, _)) if matches!(&row.key, RowKey::Entry(e) if e == id) => Some(BUSY),
+                Some(_) => Some(BUSY_OTHER),
+                None => st.rest_until.map(|_| JUST_RUN),
+            })?
+        }
+    };
+    Some(why.into())
+}
+
+/// Why one step of `row` cannot run alone: an export writes all of them
+/// into one file. The log does not say which job was an export, so a file
+/// job of several steps waits until its data is read.
+fn one_file_why(row: &JobRow) -> Option<&'static str> {
+    if !row.writes_file || row.steps.len() < 2 {
+        return None;
+    }
+    match &row.source {
+        Source::Live(job) | Source::Stored(job) => {
+            matches!(job.profile.protocol, Protocol::Export { .. }).then_some(EXPORT_IS_ONE_FILE)
+        }
+        Source::Logged => Some(LOOKING),
+    }
+}
+
+/// What a press on [`RUN_AGAIN`] asks for: the picked job, or the picked
+/// step of it.
+pub(super) fn ask(st: &JobsState) -> Option<Ask> {
+    let pick = st.picked.as_ref()?;
+    let RowKey::Entry(entry) = &pick.key else {
+        return None;
+    };
+    Some(Ask::RunAgain {
+        entry: entry.clone(),
+        step: pick.step,
+    })
+}
+
+/// Why [`USE`] is dimmed for the ended `row`; `there` is whether its
+/// project file is, `None` until the disk said so.
+pub fn use_why(row: &JobRow, there: Option<bool>) -> Option<&'static str> {
+    match (&row.key, &row.project) {
+        (RowKey::Job(_), _) => Some(NOT_LOGGED),
+        (RowKey::Entry(_), None) => Some(jn::NO_FILE),
+        (RowKey::Entry(_), Some(_)) => match there {
+            Some(true) => None,
+            Some(false) => Some(jn::GONE),
+            None => Some(FILE_LOOKING),
+        },
+    }
+}
+
+fn damaged() -> CommandError {
+    CommandError::Refused(DAMAGED.into())
+}
+
+/// The job that is read on a thread of its own.
+pub struct Reading {
+    answer: Receiver<Result<JobId, CommandError>>,
+}
+
+impl FlatCraftApp {
+    /// Starts to read the job of `entry` and to queue it again, or only its
+    /// `step`, on a thread of its own: the file, the session lock and the
+    /// runner never hold the window.
+    pub(super) fn run_again(&mut self, ctx: &egui::Context, entry: String, step: Option<usize>) {
+        // The second click of a double click, in the same frame or drawn
+        // before the job was read.
+        if self.ui.jobs.running_again.is_some() || self.ui.jobs.rest_until.is_some() {
+            return;
+        }
+        let (tx, answer) = mpsc::channel();
+        let run = Arc::clone(&self.ui.jobs.kept.files.run);
+        let session = Arc::clone(&self.session);
+        let (of, ctx) = (entry.clone(), ctx.clone());
+        let started = std::thread::Builder::new()
+            .name("flatcraft-run-again".into())
+            .spawn(move || {
+                // A crash over a file is a file that cannot be used.
+                let answer = catch_unwind(AssertUnwindSafe(|| run(&session, &of, step)));
+                let _ = tx.send(answer.unwrap_or_else(|_| Err(damaged())));
+                ctx.request_repaint();
+            });
+        match started {
+            Ok(_) => {
+                self.ui.jobs.running_again = Some((entry, step));
+                self.ui.jobs.reading = Some(Reading { answer });
+            }
+            Err(e) => self.toast(Toast::error(format!(
+                "FlatCraft cannot read this job: {e}."
+            ))),
+        }
+    }
+
+    /// Takes the answer of [`Self::run_again`]: the new job is watched like
+    /// a send of the person's, from no document, and picked while the
+    /// person did not pick another one meanwhile. A refusal is
+    /// the engine's text. After a new job the button rests for a moment: a
+    /// job that only writes a file can be over before the second click of a
+    /// double click. Call it before `pump_sends`, never while holding the
+    /// session lock.
+    pub(crate) fn pump_run_again(&mut self, ctx: &egui::Context) {
+        if let Some(until) = self.ui.jobs.rest_until {
+            let left = until.saturating_duration_since((self.clock)());
+            if left.is_zero() {
+                self.ui.jobs.rest_until = None;
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
+        let Some(reading) = &self.ui.jobs.reading else {
+            return;
+        };
+        let answer = match reading.answer.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(damaged()),
+            Ok(answer) => answer,
+        };
+        self.ui.jobs.reading = None;
+        let of = self.ui.jobs.running_again.take();
+        match answer {
+            Ok(id) => {
+                self.sends.watch(Pending {
+                    id,
+                    doc_id: None,
+                    material: None,
+                    only: false,
+                });
+                let now = (self.clock)();
+                self.ui.jobs.rest_until = Some(now + SEND_REST);
+                ctx.request_repaint_after(SEND_REST);
+                // A person who looks at another job by now stays there.
+                let picked = self.ui.jobs.picked.as_ref();
+                if picked.is_some_and(
+                    |p| matches!((&p.key, &of), (RowKey::Entry(e), Some((of, _))) if e == of),
+                ) {
+                    self.pick_job(id);
+                    // The job may be over and in the log already: new rows
+                    // take the pick to its entry.
+                    self.ui.jobs.built = None;
+                }
+            }
+            Err(e) => self.toast(Toast::error(person_text(&e))),
+        }
+    }
+
+    /// "Use these settings" of the job of `entry`: opens its project file
+    /// and puts its settings on it.
+    pub(super) fn use_settings_of(&mut self, entry: &str) {
+        let log = lock(&self.session).cut_log();
+        if let Some(e) = log.get(entry).cloned() {
+            let said = jn::used(&person_name(&e.document, e.path.is_some()));
+            self.make_again(e, said);
+        }
+    }
+}
