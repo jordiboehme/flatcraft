@@ -3231,3 +3231,35 @@ fn a_folder_wait_has_its_button_under_the_step() {
     });
     assert!(runner_jobs(&s)[0].files[0].starts_with(&out));
 }
+
+/// While a job waits for the person the Jobs panel stays open, so its fold
+/// button is dimmed, says why, and stores nothing: the panel never folds
+/// by itself once the wait ends.
+#[test]
+fn the_fold_button_is_dimmed_while_a_job_waits() {
+    use flatcraft::ui::rails::{SidePanel, collapse_name};
+    use flatcraft_engine::prefs::PanelUser;
+    let (_d, s, mut h, _clock, _m) = waiting_window();
+    let name = collapse_name(SidePanel::Jobs);
+    let user = |h: &AppHarness| app(h).ui.prepare.panels.user(SidePanel::Jobs);
+    assert_eq!(user(&h), PanelUser::None);
+    let b = h.get_by_role_and_label(Role::Button, &name);
+    assert!(b.accesskit_node().is_disabled(), "dimmed");
+    let at = b.rect().center();
+    assert!(card_says(&mut h, &name, panel::FOLD_WAITS));
+    common::click_at(&mut h, at);
+    h.run_plan();
+    assert_eq!(user(&h), PanelUser::None, "nothing is stored");
+    assert_eq!(s.lock().unwrap().prefs.panel_jobs, PanelUser::None);
+    // Once nothing waits it folds the panel again.
+    let id = runner_jobs(&s)[0].id;
+    runner(&s).cancel(id);
+    step_until(&mut h, "nothing waits", |h| {
+        !app(h).ui.prepare.panels.jobs_wait
+    });
+    h.run_plan();
+    assert!(!app(&h).ui.prepare.panels.collapsed(SidePanel::Jobs));
+    h.get_by_role_and_label(Role::Button, &name).click();
+    h.run_plan();
+    assert!(app(&h).ui.prepare.panels.collapsed(SidePanel::Jobs));
+}

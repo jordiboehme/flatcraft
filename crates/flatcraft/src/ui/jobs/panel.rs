@@ -71,6 +71,9 @@ pub const CARET_CARD: &str =
 pub const STAYS_OPEN_WAITS: &str = "This job waits for you at one of its steps, so it stays open until it goes on or you cancel it.";
 pub const STAYS_OPEN_PICKED: &str =
     "This is the picked job, so it stays open. Pick another job to close it.";
+/// Why the panel's fold button is dimmed while a job waits for the person
+/// ([`rails::Panels::jobs_wait`]).
+pub const FOLD_WAITS: &str = "A job waits for you in this panel, so it stays open. Start the job, cancel it or pick its folder, and you can fold the panel again.";
 /// The verbs of a live row's buttons ([`action_name`]).
 pub const PAUSE: &str = mp::PAUSE;
 pub const RESUME: &str = mp::RESUME;
@@ -308,7 +311,11 @@ struct Out {
 /// Draws the panel: the header with its chevron, then the rows.
 pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let t = cx.app.tokens;
-    let fold = rails::header(ui, SidePanel::Jobs, Side::Right, SidePanel::Jobs.title());
+    // A wait holds the panel open, whatever the person chose: the button
+    // would only store a fold that comes once the wait ends.
+    let held = cx.app.ui.prepare.panels.jobs_wait.then_some(FOLD_WAITS);
+    let title = SidePanel::Jobs.title();
+    let fold = rails::header_held(ui, SidePanel::Jobs, Side::Right, title, held);
     ui.add_space(metrics::SPACE_8);
     let marked = cx.app.marked_idle();
     let keyboard = crate::ui::lock(&cx.app.session).prefs.keyboard_start;

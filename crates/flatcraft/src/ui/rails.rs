@@ -741,8 +741,18 @@ pub fn collapse_card(kind: SidePanel) -> String {
 /// The button in a panel's header that collapses the panel into its
 /// rail: a compact button with the panel-close icon of its side. Returns
 /// true when clicked. Put it at the right end of the header row with
-/// [`header`].
-pub fn collapse_button(ui: &mut Ui, kind: SidePanel, side: Side) -> bool {
+/// [`header`]. `why` dims it and says why on its card.
+pub fn collapse_button(ui: &mut Ui, kind: SidePanel, side: Side, why: Option<&str>) -> bool {
+    if why.is_some() {
+        let dimmed = egui::UiBuilder::new().disabled();
+        return ui
+            .scope_builder(dimmed, |ui| collapse_button_ui(ui, kind, side, why))
+            .inner;
+    }
+    collapse_button_ui(ui, kind, side, None)
+}
+
+fn collapse_button_ui(ui: &mut Ui, kind: SidePanel, side: Side, why: Option<&str>) -> bool {
     let icon = match side {
         Side::Left => Icon::PanelLeftClose,
         Side::Right => Icon::PanelRightClose,
@@ -750,12 +760,12 @@ pub fn collapse_button(ui: &mut Ui, kind: SidePanel, side: Side) -> bool {
     let name = collapse_name(kind);
     let b = super::metrics::ICON_BUTTON;
     let (rect, resp) = ui.allocate_exact_size(vec2(b, b), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, why.is_none(), &name));
     set_name(ui, &resp, &name);
     if ui.is_rect_visible(rect) {
         // Hover is a light fill, and the icon in the text colour.
         let t = Tokens::of(ui.visuals());
-        let lit = resp.hovered() || resp.has_focus();
+        let lit = why.is_none() && (resp.hovered() || resp.has_focus());
         if lit {
             ui.painter().rect_filled(rect, t.radius, t.surface);
         }
@@ -770,8 +780,8 @@ pub fn collapse_button(ui: &mut Ui, kind: SidePanel, side: Side) -> bool {
         );
     }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    groups::card(&resp, &name, &collapse_card(kind), None, false);
-    resp.clicked()
+    groups::card(&resp, &name, &collapse_card(kind), why, false);
+    why.is_none() && resp.clicked()
 }
 
 /// A panel's heading with the collapse chevron at the right end. Returns
@@ -803,6 +813,30 @@ pub fn header_with_buttons(
     note: Option<(&str, &str)>,
     buttons: impl FnOnce(&mut Ui),
 ) -> bool {
+    header_row(ui, kind, side, heading, note, None, buttons)
+}
+
+/// [`header`] of a panel that has to stay open now: `why` dims the
+/// chevron and says so on its card. `None`: as [`header`].
+pub fn header_held(
+    ui: &mut Ui,
+    kind: SidePanel,
+    side: Side,
+    heading: &str,
+    why: Option<&str>,
+) -> bool {
+    header_row(ui, kind, side, heading, None, why, |_| {})
+}
+
+fn header_row(
+    ui: &mut Ui,
+    kind: SidePanel,
+    side: Side,
+    heading: &str,
+    note: Option<(&str, &str)>,
+    why: Option<&str>,
+    buttons: impl FnOnce(&mut Ui),
+) -> bool {
     let mut clicked = false;
     let w = ui.available_width();
     ui.allocate_ui_with_layout(
@@ -812,7 +846,7 @@ pub fn header_with_buttons(
             ui.set_min_height(super::metrics::ROW);
             ui.label(egui::RichText::new(heading).font(super::metrics::heading()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                clicked = collapse_button(ui, kind, side);
+                clicked = collapse_button(ui, kind, side, why);
                 buttons(ui);
                 if let Some((text, card)) = note {
                     let dim = Tokens::of(ui.visuals()).text_dim;
