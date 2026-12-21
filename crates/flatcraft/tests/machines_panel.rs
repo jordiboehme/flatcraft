@@ -1638,6 +1638,73 @@ fn resume_of_a_file_job_stays_in_prepare() {
     sending.join().unwrap().unwrap();
 }
 
+/// [`common::held::HoldAll`] with a preset that can go unreadable.
+struct WithPreset(
+    common::held::HoldAll,
+    Arc<Mutex<Option<flatcraft_device::PlotterProfile>>>,
+);
+
+impl flatcraft_engine::jobs::TransportFactory for WithPreset {
+    fn open(
+        &self,
+        machine: &flatcraft_engine::machines::Machine,
+        profile: &flatcraft_device::PlotterProfile,
+        folder: Option<flatcraft_engine::jobs::runner::OutputFolder>,
+        estimate_s: f64,
+    ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
+        self.0.open(machine, profile, folder, estimate_s)
+    }
+
+    fn profile_now(&self, _: &MachineId) -> Option<flatcraft_device::PlotterProfile> {
+        self.1.lock().unwrap().clone()
+    }
+}
+
+/// Resume of a repeated job whose preset cannot be read says why, and the
+/// job stays paused.
+#[test]
+fn a_resume_that_is_refused_says_why() {
+    use flatcraft_engine::jobs::again::PRESET_UNREADABLE_PAUSED;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let hold = common::held::HoldAll::default();
+    let preset = Arc::new(Mutex::new(None));
+    s.lock()
+        .unwrap()
+        .use_transports(Box::new(WithPreset(hold.clone(), Arc::clone(&preset))));
+    let _go = common::held::LetGo(hold.0.clone());
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    let r = runner(&s);
+    let id = {
+        let g = s.lock().unwrap();
+        let machine = &g.machines.list[0];
+        let mut job = flatcraft_engine::jobs::freeze(&g, g.doc().id(), machine, None, None)
+            .unwrap_or_else(|e| panic!("freeze failed: {e}"));
+        *preset.lock().unwrap() = Some(job.profile.clone());
+        job.again = Some(flatcraft_engine::jobs::Again {
+            of: "18c2f-7".into(),
+            unsaved_changes: false,
+            then: flatcraft_engine::jobs::Then {
+                profile: job.profile.clone(),
+                media: vec![job.steps[0].result.as_ref().map(|r| r.media.clone())],
+            },
+        });
+        r.submit(job)
+    };
+    step_until(&mut h, "the file job runs", |_| {
+        matches!(job(&s, id).state, JobState::Running { .. })
+    });
+    r.pause(id);
+    *preset.lock().unwrap() = None;
+    let seen = job(&s, id);
+    app_mut(&mut h).act_on_job(panel::JobAsk::new(panel::JobVerb::Resume, &seen));
+    h.run_plan();
+    h.get_by_label(PRESET_UNREADABLE_PAUSED);
+    assert!(matches!(job(&s, id).state, JobState::Paused { .. }));
+    r.stop(id);
+}
+
 // ---------------------------------------------------------------- one line per job (0.4.0)
 
 /// The buttons named `label` inside the docked panel.

@@ -89,6 +89,14 @@ pub const NOT_CONNECTED: &str = "The plotter is not connected. Plug it in and sw
 pub const SEVERAL: &str =
     "More than one plotter of this kind is connected. Pick yours in Manage machines.";
 
+/// A USB send to the machine `name`, which moved to a preset with another
+/// id since the job was made.
+pub fn other_preset(name: &str) -> String {
+    format!(
+        "The machine '{name}' now uses another plotter preset than this job, so nothing was sent. Send the job again."
+    )
+}
+
 /// The text of a plotter that could not be picked.
 fn pick_text(p: PlotterPick) -> &'static str {
     match p {
@@ -281,10 +289,7 @@ impl PlotterTransports {
         // The plotter picking reads the model from the profile the machine
         // names: never one of another machine.
         if m.profile_id != profile.id {
-            return Err(TransportError::Refused(format!(
-                "The machine '{}' now uses another plotter preset than this job, so nothing was sent. Send the job again.",
-                m.name
-            )));
+            return Err(TransportError::Refused(other_preset(&m.name)));
         }
         let found = self
             .pick(&m, profile)

@@ -1223,7 +1223,7 @@ fn the_awake_hold_stays_at_the_resume_check() {
             JobState::Paused { .. }
         )
     });
-    runner.resume(id);
+    runner.resume(id).unwrap();
     held::step_until(&mut w.h, "the resume check opens", |h| {
         matches!(
             held::job(&app(h).session, id).state,

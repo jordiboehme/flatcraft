@@ -3347,7 +3347,7 @@ fn use_those_is_dimmed_while_a_job_runs_pauses_or_waits_to_resume() {
                 });
             }
             "waiting to resume" => {
-                runner.resume(id);
+                runner.resume(id).unwrap();
                 step_until(&mut w.h, "waits to resume", |_| {
                     matches!(&common::held::job(&s, id).state,
                         JobState::Waiting(c) if c.reason == CheckReason::Resume)

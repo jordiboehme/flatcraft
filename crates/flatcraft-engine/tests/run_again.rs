@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{Dirs, dirs, import_svg, run, session};
-use flatcraft_core::document::{Step, StepId};
+use flatcraft_core::document::{Step, StepId, Tool};
 use flatcraft_core::geometry::RingDirection;
 use flatcraft_device::bytelog::ByteLog;
 use flatcraft_device::gpgl::CheckedJob;
@@ -18,15 +18,20 @@ use flatcraft_device::{
     TransportSpec,
 };
 use flatcraft_engine::cutlog;
-use flatcraft_engine::jobs::again::{OTHER_PLOTTER, PRESET_UNREADABLE, compare, mat_gone};
+use flatcraft_engine::jobs::again::{
+    OTHER_PLOTTER, OTHER_PLOTTER_LATER, OTHER_PLOTTER_PAUSED, PRESET_UNREADABLE,
+    PRESET_UNREADABLE_LATER, PRESET_UNREADABLE_PAUSED, compare, mat_gone, mat_gone_later,
+    mat_gone_paused,
+};
 use flatcraft_engine::jobs::check::END_NOT_SEEN;
 use flatcraft_engine::jobs::runner::{
     AGENT_START_REFUSAL, CHANGED_START, DeviceTransports, FOLDER_WAIT_START, NOT_WAITING,
     OTHER_CHECK, OutputFolder,
 };
+use flatcraft_engine::jobs::usb::other_preset;
 use flatcraft_engine::jobs::{
-    Again, Bounds, Check, CheckReason, FrozenJob, JobId, JobRunner, JobState, Payload, StepState,
-    Then, TransportFactory, freeze,
+    Again, Bounds, Check, CheckReason, FrozenJob, JobId, JobRunner, JobState, Payload, Setup,
+    StepState, Then, TransportFactory, freeze,
 };
 use flatcraft_engine::machines::{Machine, MachineId, Machines, SaveTo};
 use flatcraft_engine::prefs::Preferences;
@@ -254,6 +259,67 @@ fn every_value_that_shapes_the_bytes_has_its_line() {
                 }
             },
             changed("blade compensation"),
+        ),
+        (
+            "firmware value and blade offset",
+            CAMEO,
+            same,
+            |p| {
+                p.blade_offset_mm = 0.45;
+                p.knife_compensation = KnifeCompensation::Firmware { fc: 40 };
+            },
+            vec![
+                compensation(FC18, "the plotter's own (FC 40)").remove(0),
+                changed("blade offset").remove(0),
+            ],
+        ),
+        (
+            "firmware to host, which does not say the offset of then",
+            CAMEO,
+            same,
+            |p| {
+                p.blade_offset_mm = 0.45;
+                p.knife_compensation = KnifeCompensation::Host {
+                    offset_mm: 0.45,
+                    pivot_threshold_deg: 0.0,
+                };
+            },
+            vec![
+                compensation(FC18, "FlatCraft's (0.45 mm)").remove(0),
+                changed("blade offset").remove(0),
+            ],
+        ),
+        (
+            "host offset, and another blade offset",
+            CAMEO,
+            host,
+            |p| {
+                p.blade_offset_mm = 0.45;
+                p.knife_compensation = KnifeCompensation::Host {
+                    offset_mm: 0.3,
+                    pivot_threshold_deg: 0.0,
+                };
+            },
+            vec![
+                compensation("FlatCraft's (0.25 mm)", "FlatCraft's (0.30 mm)").remove(0),
+                changed("blade offset").remove(0),
+            ],
+        ),
+        (
+            "both by less than the line shows",
+            CAMEO,
+            host,
+            |p| {
+                p.blade_offset_mm = 0.251;
+                p.knife_compensation = KnifeCompensation::Host {
+                    offset_mm: 0.251,
+                    pivot_threshold_deg: 0.0,
+                };
+            },
+            vec![
+                changed("blade compensation").remove(0),
+                changed("blade offset").remove(0),
+            ],
         ),
         (
             "blade offset alone",
@@ -602,6 +668,10 @@ struct ShopState {
     sent: Vec<Vec<u8>>,
     /// Sends wait before their only checkpoint while this is set.
     hold: bool,
+    /// Sends that got past their checkpoint: the rest of the bytes.
+    passed: usize,
+    /// The next send breaks off.
+    fail: bool,
     /// The next send ends without the plotter saying that it is done.
     unconfirmed: bool,
     /// File machines write real files.
@@ -652,6 +722,10 @@ impl Transport for Shop {
         assert!(!out.timed_out(), "the send was never let go");
         if ctl.checkpoint() == Checkpoint::Stop {
             return Err(TransportError::Stopped);
+        }
+        self.with(|s| s.passed += 1);
+        if self.with(|s| std::mem::take(&mut s.fail)) {
+            return Err(TransportError::Io("cut off".into()));
         }
         Ok(SendReport {
             files: Vec::new(),
@@ -724,7 +798,11 @@ fn bench() -> Bench {
     let d = dirs();
     let out = d.out.path().to_path_buf();
     let mut m = Machines::seeded(Some(out.clone()));
-    for (id, name) in [("test-machine", "Bench"), (EXPORT, "Cricut")] {
+    for (id, name) in [
+        ("test-machine", "Bench"),
+        (EXPORT, "Cricut"),
+        (CAMEO, "Cameo"),
+    ] {
         let info = PresetInfo {
             id: id.into(),
             name: name.into(),
@@ -915,7 +993,6 @@ fn a_change_after_the_go_asks_again() {
     b.done(id);
 
     // It cannot be read any more, or is another plotter.
-    type ShopChange = fn(&mut ShopState);
     let changes: [(&str, ShopChange); 2] = [
         (PRESET_UNREADABLE, |s| s.preset = None),
         (OTHER_PLOTTER, |s| {
@@ -1117,7 +1194,7 @@ fn an_agent_never_resumes_a_changed_file_job() {
         |s| matches!(s, JobState::Running { progress, .. } if *progress > 0.0),
     );
     b.s.jobs.pause(id);
-    b.s.jobs.resume(id);
+    b.s.jobs.resume(id).unwrap();
     assert!(matches!(b.state(id), JobState::Running { .. }));
     b.shop.with(|s| s.hold = false);
     b.done(id);
@@ -1279,7 +1356,7 @@ fn an_unreadable_preset_sends_nothing() {
         s.hold = false;
     });
     b.until("failed", id, |s| {
-        *s == JobState::Failed(PRESET_UNREADABLE.into())
+        *s == JobState::Failed(PRESET_UNREADABLE_LATER.into())
     });
     assert_eq!(b.shop.sent().len(), 1);
     let steps = b.s.jobs.get(id).unwrap().steps;
@@ -1320,7 +1397,7 @@ fn a_job_that_is_no_repeat_never_asks_for_the_preset() {
     b.s.jobs.start(id, Origin::User, false).unwrap();
     b.until("running", id, |s| matches!(s, JobState::Running { .. }));
     b.s.jobs.pause(id);
-    b.s.jobs.resume(id);
+    b.s.jobs.resume(id).unwrap();
     b.s.jobs.start(id, Origin::User, false).unwrap();
     b.shop.with(|s| s.hold = false);
     b.done(id);
@@ -1410,4 +1487,326 @@ fn the_preset_is_the_one_saved_now() {
         *s == JobState::Failed(PRESET_UNREADABLE.into())
     });
     assert_eq!(b.files(), files, "nothing more was written");
+}
+
+// ------------------------------------------------------------- the pause
+
+/// Runs `f` for every case and names all that fail.
+fn each<T: std::fmt::Debug + std::panic::RefUnwindSafe>(cases: &[T], f: impl Fn(&T)) {
+    let f = std::panic::AssertUnwindSafe(f);
+    let failed: Vec<&T> = cases
+        .iter()
+        .filter(|c| std::panic::catch_unwind(|| f(c)).is_err())
+        .collect();
+    assert!(failed.is_empty(), "failed for {failed:#?}");
+}
+
+const PAUSABLE: [&str; 2] = ["Bench", "File Output"];
+
+impl Bench {
+    /// A repeat on `machine`, started on the preset `change` leaves and
+    /// paused in the middle of its step. The transport is ready to go on
+    /// the moment the pause ends.
+    fn paused(&self, machine: &str, change: impl FnOnce(&mut PlotterProfile)) -> JobId {
+        std::fs::write(
+            self.d.config.path().join("preferences.toml"),
+            "allow_agent_cuts = true\n",
+        )
+        .unwrap();
+        self.shop.with(|s| s.hold = true);
+        let id = self.submit(machine, change);
+        let mid = |s: &JobState| matches!(s, JobState::Running { progress, .. } if *progress > 0.0);
+        self.until("under way", id, |s| {
+            if let JobState::Waiting(c) = s {
+                let _ = self.as_then(id, c);
+            }
+            mid(s)
+        });
+        self.s.jobs.pause(id);
+        self.shop.with(|s| s.hold = false);
+        id
+    }
+
+    /// Over a short while no byte after the pause goes out.
+    fn holds(&self, id: JobId) {
+        let before = self.state(id);
+        let end = Instant::now() + Duration::from_millis(80);
+        while Instant::now() < end {
+            assert_eq!(self.state(id), before);
+            assert_eq!(self.shop.with(|s| s.passed), 0);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The job ended, with its bytes sent once and whole.
+    fn went_on(&self, id: JobId) {
+        self.done(id);
+        let job = self.s.jobs.frozen(id).unwrap();
+        assert_eq!(self.shop.sent(), bytes_of(&job));
+        assert_eq!(self.shop.with(|s| s.passed), 1);
+    }
+
+    fn agent_starts(&mut self, id: JobId) -> Result<(), CommandError> {
+        self.s
+            .execute("jobs.start", json!({ "id": id.0 }), Origin::Agent)
+            .map(|_| ())
+    }
+
+    fn resume_check(&self, id: JobId) -> Check {
+        self.check("the resume check", id, |c| c.reason == CheckReason::Resume)
+    }
+}
+
+#[test]
+fn a_change_during_a_pause_needs_the_person() {
+    each(&PAUSABLE, |machine| {
+        let mut b = bench();
+        let id = b.paused(machine, |_| {});
+        b.shop.change(moved);
+        assert_eq!(b.agent_starts(id), refused(CHANGED_START));
+        let c = b.resume_check(id);
+        assert_eq!(c.changed_since, moved_lines());
+        assert_eq!(b.agent_starts(id), refused(CHANGED_START));
+        b.holds(id);
+        b.as_then(id, &c).unwrap();
+        b.went_on(id);
+    });
+}
+
+#[test]
+fn a_resume_shows_what_applies_now() {
+    each(&PAUSABLE, |machine| {
+        // Accepted at the start, and moved further in the pause.
+        let b = bench();
+        let id = b.paused(machine, moved);
+        b.shop.change(moved);
+        b.s.jobs.resume(id).unwrap();
+        let c = b.resume_check(id);
+        assert_eq!(c.changed_since, [AGAIN_CALIBRATED.into(), off("3.0")]);
+        let old = Check {
+            changed_since: moved_lines(),
+            ..c.clone()
+        };
+        assert_eq!(b.as_then(id, &old), refused(OTHER_CHECK));
+        b.holds(id);
+        b.as_then(id, &c).unwrap();
+        b.went_on(id);
+
+        // Put back in the pause: nothing to decide any more.
+        let b = bench();
+        let id = b.paused(machine, moved);
+        b.shop.change(|p| p.media[0].grid.origin_x_mm = 0.0);
+        b.s.jobs.resume(id).unwrap();
+        if *machine == "Bench" {
+            assert_eq!(b.resume_check(id).changed_since, Vec::<String>::new());
+            b.holds(id);
+            b.s.jobs.start(id, Origin::User, false).unwrap();
+        }
+        b.went_on(id);
+    });
+}
+
+type ShopChange = fn(&mut ShopState);
+
+/// What does not fit any more, with its text for a later step and for a
+/// paused job.
+fn misfits() -> [(ShopChange, String, String); 3] {
+    [
+        (
+            |s| s.preset = None,
+            PRESET_UNREADABLE_LATER.into(),
+            PRESET_UNREADABLE_PAUSED.into(),
+        ),
+        (
+            |s| s.preset.as_mut().unwrap().model = "Other".into(),
+            OTHER_PLOTTER_LATER.into(),
+            OTHER_PLOTTER_PAUSED.into(),
+        ),
+        (
+            |s| s.preset.as_mut().unwrap().media.clear(),
+            mat_gone_later("Mat 12x12"),
+            mat_gone_paused("Mat 12x12"),
+        ),
+    ]
+}
+
+#[test]
+fn a_paused_job_that_does_not_fit_stays_paused() {
+    let cases: Vec<_> = PAUSABLE
+        .iter()
+        .flat_map(|m| misfits().map(|(change, _, text)| (*m, change, text)))
+        .collect();
+    each(&cases, |(machine, change, text)| {
+        let mut b = bench();
+        let id = b.paused(machine, |_| {});
+        let good = b.shop.with(|s| s.preset.clone());
+        b.shop.with(change);
+        assert_eq!(b.s.jobs.resume(id), refused(text));
+        assert_eq!(b.agent_starts(id), refused(text));
+        assert!(matches!(b.state(id), JobState::Paused { step: 0, .. }));
+        b.holds(id);
+        // The preset is put right.
+        b.shop.with(|s| s.preset = good);
+        assert_eq!(b.agent_starts(id), Ok(()));
+        b.went_on(id);
+    });
+}
+
+#[test]
+fn a_change_between_the_resume_check_and_its_go_asks_again() {
+    each(&PAUSABLE, |machine| {
+        let b = bench();
+        let id = b.paused(machine, moved);
+        b.s.jobs.resume(id).unwrap();
+        let old = b.resume_check(id);
+        b.shop.change(moved);
+        assert_eq!(b.as_then(id, &old), refused(OTHER_CHECK));
+        let new = b.resume_check(id);
+        assert_eq!(new.changed_since, [AGAIN_CALIBRATED.into(), off("3.0")]);
+        b.holds(id);
+        // The go for the old lines accepted nothing.
+        b.shop.with(|s| s.preset = None);
+        assert_eq!(b.as_then(id, &new), refused(PRESET_UNREADABLE_PAUSED));
+        assert!(matches!(b.state(id), JobState::Paused { step: 0, .. }));
+        b.holds(id);
+        let mut preset = b.s.jobs.frozen(id).unwrap().profile.clone();
+        moved(&mut preset);
+        b.shop.with(|s| s.preset = Some(preset));
+        b.s.jobs.resume(id).unwrap();
+        b.as_then(id, &b.resume_check(id)).unwrap();
+        b.went_on(id);
+    });
+
+    // A check without lines, passed by an agent and by the person.
+    each(&[Origin::Agent, Origin::User], |origin| {
+        let b = bench();
+        let id = b.paused("Bench", |_| {});
+        b.s.jobs.resume(id).unwrap();
+        assert_eq!(b.resume_check(id).changed_since, Vec::<String>::new());
+        b.shop.change(moved);
+        let got = b.s.jobs.start(id, *origin, true);
+        assert_eq!(got, refused(OTHER_CHECK));
+        assert_eq!(b.resume_check(id).changed_since, moved_lines());
+        assert_eq!(b.s.jobs.start(id, *origin, true), refused(CHANGED_START));
+        b.holds(id);
+    });
+}
+
+#[test]
+fn a_later_step_that_does_not_fit_says_what_is_done() {
+    each(&misfits(), |(change, text, _)| {
+        let mut b = bench();
+        b.add_step(false);
+        b.shop.with(|s| s.hold = true);
+        let id = b.submit("Bench", |_| {});
+        b.check("the check", id, |_| true);
+        b.s.jobs.start(id, Origin::User, false).unwrap();
+        b.until("running", id, |s| matches!(s, JobState::Running { .. }));
+        b.shop.with(|s| {
+            change(s);
+            s.hold = false;
+        });
+        let state = b.until("over", id, |s| !s.is_active());
+        assert_eq!(state, JobState::Failed(text.clone()));
+        assert_eq!(b.shop.sent().len(), 1);
+    });
+    for (_, later, paused) in misfits() {
+        for text in [&later, &paused] {
+            assert!(!text.contains("Nothing was sent"), "{text}");
+            assert!(!text.contains("run the job again"), "{text}");
+            assert!(text.contains("nothing more was sent"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_usb_machine_on_another_preset_is_refused_before_the_card() {
+    // The open would refuse it after the person decided.
+    let b = bench();
+    let id = b.submit("Cameo", |p| {
+        p.id = "mine".into();
+        moved(p);
+    });
+    let state = b.until("past the line", id, |s| *s != JobState::Queued);
+    assert_eq!(state, JobState::Failed(other_preset("Cameo")));
+
+    // Moved while the card was open.
+    let id = b.submit("Cameo", moved);
+    let c = b.changed(id, 0);
+    b.shop.change(|p| p.id = "mine".into());
+    b.as_then(id, &c).unwrap();
+    let state = b.until("over", id, |s| !s.is_active());
+    assert_eq!(state, JobState::Failed(other_preset("Cameo")));
+    assert!(b.shop.sent().is_empty());
+
+    // From the second step on the connection is open already.
+    let mut b = bench();
+    b.add_step(false);
+    let id = b.submit("Cameo", |_| {});
+    b.check("the check", id, |_| true);
+    b.shop.with(|s| s.hold = true);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.until("running", id, |s| matches!(s, JobState::Running { .. }));
+    b.shop.change(|p| p.id = "mine".into());
+    b.shop.with(|s| s.hold = false);
+    b.done(id);
+    assert_eq!(b.shop.sent().len(), 2);
+
+    // Another machine does not care about the id.
+    let b = bench();
+    let id = b.submit("File Output", |p| p.id = "mine".into());
+    b.done(id);
+}
+
+#[test]
+fn a_repeat_that_never_ran_keeps_why_the_job_before_failed() {
+    // Refused before its card, and after the go on it.
+    each(&["before", "after"], |when| {
+        let b = bench();
+        b.shop.with(|s| s.fail = true);
+        let id = b.submit("Bench", |_| {});
+        b.check("its check", id, |_| true);
+        b.s.jobs.start(id, Origin::User, false).unwrap();
+        let JobState::Failed(why) = b.until("failed", id, |s| !s.is_active()) else {
+            panic!("it did not fail");
+        };
+        let why = CheckReason::AfterFailure(why);
+
+        let id = if *when == "before" {
+            b.submit("Bench", |p| p.model = "Other".into())
+        } else {
+            let id = b.submit("Bench", |_| {});
+            assert_eq!(b.check("its check", id, |_| true).reason, why);
+            b.shop.change(|p| p.model = "Other".into());
+            b.s.jobs.start(id, Origin::User, false).unwrap();
+            id
+        };
+        let state = b.until("over", id, |s| !s.is_active());
+        assert_eq!(state, JobState::Failed(OTHER_PLOTTER.into()));
+
+        let id = b.submit("Bench", |_| {});
+        assert_eq!(b.check("its check", id, |_| true).reason, why);
+    });
+}
+
+#[test]
+fn a_changed_file_job_asks_nothing_by_hand() {
+    each(&PAUSABLE, |machine| {
+        let b = bench();
+        let mut job = again(b.frozen(machine));
+        job.previous = Setup {
+            tool: Some(Tool::Pen),
+            ..Setup::default()
+        };
+        let mut preset = job.profile.clone();
+        moved(&mut preset);
+        b.shop.with(|s| s.preset = Some(preset));
+        let id = b.s.jobs.submit(job);
+        let c = b.changed(id, 0);
+        assert_eq!(
+            c.hand_actions.is_empty(),
+            *machine == "File Output",
+            "{c:?}"
+        );
+    });
 }

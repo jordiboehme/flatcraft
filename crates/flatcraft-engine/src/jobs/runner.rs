@@ -20,7 +20,7 @@ use flatcraft_device::{
     TransportError, TransportSpec,
 };
 
-use super::again::{self, PRESET_UNREADABLE};
+use super::again::{self, Misfit, When};
 use super::check;
 use super::log::{JobMarker, LogRow, MarkerEdge, MarkerEnd, SessionLog};
 use super::state::{
@@ -265,8 +265,6 @@ struct Entry {
     /// What changed since the job this one repeats, as the person
     /// accepted it with [`JobRunner::start_as_then`], line by line.
     accepted: Vec<String>,
-    /// What had changed for the step that runs now, for its Resume check.
-    changed_since: Vec<String>,
     /// The folder the person picked for a job that waited for one.
     picked_folder: Option<PathBuf>,
     /// The file the person saved the job's document to before the job
@@ -667,7 +665,6 @@ impl JobRunner {
             pause: false,
             go: false,
             accepted: Vec::new(),
-            changed_since: Vec::new(),
             picked_folder: None,
             saved: None,
             saving: 0,
@@ -846,6 +843,11 @@ impl JobRunner {
         origin: Origin,
         allow_agent_cuts: bool,
     ) -> Result<(), CommandError> {
+        // The go of a Resume check lets the bytes run at once, so a
+        // repeated job is compared here, before the state lock: it reads
+        // files.
+        let compared = self.compared_at_resume(id);
+        let mut held = Ok(());
         {
             let mut g = self.lock();
             let e = g
@@ -887,17 +889,62 @@ impl JobRunner {
                 return Err(CommandError::Refused(SAVE_RUNNING.into()));
             }
             let resumes = check.reason == CheckReason::Resume;
-            e.accepted
-                .extend(as_then.unwrap_or_default().iter().cloned());
-            if resumes {
-                e.pause = false;
-                e.state = e.running(self.now());
-            } else {
-                e.go = true;
+            if resumes && let Some(job) = e.job.as_ref().filter(|j| j.again.is_some()) {
+                let knife = machines::kind(&job.profile).moves_a_knife();
+                match compared {
+                    Some((step, Ok(now))) if step == check.step_index => {
+                        // Without a knife and without a change there is
+                        // nothing to ask.
+                        if now != check.changed_since && (knife || !now.is_empty()) {
+                            let mut c = check.clone();
+                            c.changed_since = now;
+                            e.state = JobState::Waiting(c);
+                            held = Err(CommandError::Refused(OTHER_CHECK.into()));
+                        }
+                    }
+                    // Back to the pause, which was never lifted.
+                    Some((step, Err(why))) if step == check.step_index => {
+                        e.state = JobState::Paused {
+                            step,
+                            progress: e.progress,
+                        };
+                        held = Err(CommandError::Refused(why));
+                    }
+                    // The check came up after the look, so it was not
+                    // compared.
+                    _ => return Err(CommandError::Refused(OTHER_CHECK.into())),
+                }
+            }
+            if held.is_ok() {
+                e.accepted
+                    .extend(as_then.unwrap_or_default().iter().cloned());
+                if resumes {
+                    e.pause = false;
+                    e.state = e.running(self.now());
+                } else {
+                    e.go = true;
+                }
             }
         }
         self.changed();
-        Ok(())
+        held
+    }
+
+    /// What [`Self::compared`] says now of a repeated job that waits at its
+    /// Resume check, with the step; `None` for every other job.
+    fn compared_at_resume(&self, id: JobId) -> Option<(usize, Result<Vec<String>, String>)> {
+        let (job, step) = {
+            let g = self.lock();
+            let e = g.jobs.iter().find(|e| e.id == id)?;
+            let job = e.job.as_ref().filter(|j| j.again.is_some())?;
+            match &e.state {
+                JobState::Waiting(c) if c.reason == CheckReason::Resume => {
+                    (Arc::clone(job), c.step_index)
+                }
+                _ => return None,
+            }
+        };
+        Some((step, self.compared(&job, step, When::Paused)))
     }
 
     /// The person's answer to a job that waits for a folder: the job saves
@@ -1074,35 +1121,49 @@ impl JobRunner {
     }
 
     /// Resumes a paused job. On a knife machine the start check comes
-    /// first, since the mat may have been touched. So it does on every
-    /// machine for a repeated job whose machine changed: only the person
-    /// goes on with it.
-    pub fn resume(&self, id: JobId) {
+    /// first, since the mat may have been touched. A repeated job is
+    /// compared with its machine again: when that changed, the check comes
+    /// on every kind of machine and only the person passes it; when the
+    /// job does not fit any more, or nobody can tell, the reason comes back
+    /// and the job stays paused.
+    pub fn resume(&self, id: JobId) -> Result<(), CommandError> {
         // Whether the plotter is there is asked before the state lock: it
-        // may list the USB ports.
-        let connected = {
+        // may list the USB ports. So is what changed: it reads files.
+        let (connected, step, changed) = {
             let g = self.lock();
-            let Some(job) = g
-                .jobs
-                .iter()
-                .find(|e| e.id == id)
-                .and_then(|e| e.job.clone())
-            else {
-                return;
+            let Some((job, step, paused)) = g.jobs.iter().find(|e| e.id == id).and_then(|e| {
+                let paused = matches!(e.state, JobState::Paused { .. });
+                Some((e.job.clone()?, e.step, paused))
+            }) else {
+                return Ok(());
             };
             drop(g);
-            machines::kind(&job.profile)
+            let changed = match paused {
+                true => self.compared(&job, step, When::Paused),
+                false => Ok(Vec::new()),
+            };
+            let connected = machines::kind(&job.profile)
                 .moves_a_knife()
-                .then(|| self.transports.connected(&job.machine, &job.profile))
+                .then(|| self.transports.connected(&job.machine, &job.profile));
+            (connected, paused.then_some(step), changed)
         };
         {
             let mut g = self.lock();
-            let Some(e) = g.entry(id) else { return };
+            let Some(e) = g.entry(id) else { return Ok(()) };
             if !matches!(e.state, JobState::Paused { .. }) {
-                return;
+                return Ok(());
             }
-            let Some(job) = e.job.clone() else { return };
-            if machines::kind(&job.profile).moves_a_knife() || !e.changed_since.is_empty() {
+            let Some(job) = e.job.clone() else {
+                return Ok(());
+            };
+            // Paused only after the look, or in another step meanwhile:
+            // that was not compared.
+            if job.again.is_some() && step != Some(e.step) {
+                return Err(CommandError::Refused(OTHER_CHECK.into()));
+            }
+            let changed = changed.map_err(CommandError::Refused)?;
+            let knife = machines::kind(&job.profile).moves_a_knife();
+            if knife || !changed.is_empty() {
                 let before = job.previous.clone();
                 let name = e.machine_name.clone();
                 let i = e.step;
@@ -1112,13 +1173,13 @@ impl JobRunner {
                 // but the step's note (its first hand action) is said
                 // again, since the person may have forgotten it.
                 let note = job.steps[i].step.note.trim();
-                c.hand_actions = (!note.is_empty())
+                c.hand_actions = (knife && !note.is_empty())
                     .then(|| note.to_string())
                     .into_iter()
                     .collect();
                 c.machine_changes.clear();
                 c.info.clear();
-                c.changed_since = e.changed_since.clone();
+                c.changed_since = changed;
                 e.state = JobState::Waiting(c);
             } else {
                 e.pause = false;
@@ -1126,6 +1187,7 @@ impl JobRunner {
             }
         }
         self.changed();
+        Ok(())
     }
 
     /// Stops a job: the running step stops at its next checkpoint, a
@@ -1524,26 +1586,45 @@ impl JobRunner {
         }
     }
 
-    /// What differs on the machine for step `i` of job `id`, which runs
+    /// What differs on the machine for step `i` of `job`, which runs
     /// again, compared with the preset as saved now; no lines for a job
-    /// that repeats none, without asking. `Ok(None)`: the job was
-    /// cancelled; `Err(StepEnd::Failed)`: the job does not fit the machine
-    /// any more, or nobody can tell. A cancel or stop meanwhile wins. Never
-    /// call it with the state lock held: it reads files.
+    /// that repeats none, without asking. An error, in words that are true
+    /// at `when`: the job does not fit the machine any more, or nobody can
+    /// tell. Never call it with the state lock held: it reads files.
+    fn compared(&self, job: &FrozenJob, i: usize, when: When) -> Result<Vec<String>, String> {
+        let Some(repeat) = &job.again else {
+            return Ok(Vec::new());
+        };
+        let Some(now) = self.transports.profile_now(&job.machine) else {
+            return Err(Misfit::Unreadable.text(when));
+        };
+        let lines = again::differences(&repeat.then, &now, &job.mat_id, i, job.steps[i].bounds)
+            .map_err(|m| m.text(when))?;
+        // The plotter is opened for the first step and held from then on:
+        // that open would refuse a preset with another id after the person
+        // decided.
+        if when == When::First
+            && machines::kind(&job.profile) == MachineKind::Usb
+            && now.id != job.profile.id
+        {
+            let name = self
+                .machine(&job.machine)
+                .map_or_else(|| job.profile.name.clone(), |m| m.name);
+            return Err(super::usb::other_preset(&name));
+        }
+        Ok(lines)
+    }
+
+    /// [`Self::compared`] before step `i` of job `id`. `Ok(None)`: the job
+    /// was cancelled. A cancel or stop meanwhile wins over an error.
     fn changes(
         &self,
         id: JobId,
         job: &FrozenJob,
         i: usize,
     ) -> Result<Option<Vec<String>>, StepEnd> {
-        let Some(repeat) = &job.again else {
-            return Ok(Some(Vec::new()));
-        };
-        let compared = match self.transports.profile_now(&job.machine) {
-            Some(now) => again::compare(&repeat.then, &now, &job.mat_id, i, job.steps[i].bounds),
-            None => Err(PRESET_UNREADABLE.into()),
-        };
-        compared.map(Some).or_else(|reason| {
+        let when = if i == 0 { When::First } else { When::Later };
+        self.compared(job, i, when).map(Some).or_else(|reason| {
             let mut g = self.lock();
             match g.entry(id) {
                 None => Ok(None),
@@ -1652,6 +1733,10 @@ impl JobRunner {
             if let Some(line) = first {
                 c.hand_actions.insert(0, line.to_string());
             }
+            // Nobody swaps a tool for a file.
+            if job.again.is_some() && !machines::kind(&job.profile).moves_a_knife() {
+                c.hand_actions.clear();
+            }
             let Some(e) = g.entry(id) else {
                 return Ok(Go::Cancelled);
             };
@@ -1680,15 +1765,12 @@ impl JobRunner {
         // The preset may have changed while the check was open. The go was
         // for the check as it was: the next one asks all of it again.
         if !folder {
-            match self.changes(id, job, i)? {
-                None => return Ok(Go::Cancelled),
-                Some(now) if now != lines => {
-                    if let Some(why) = failure {
-                        self.lock().after_failure.insert(job.machine.clone(), why);
-                    }
-                    return Ok(Go::Changed(now));
+            let now = self.changes(id, job, i);
+            if !matches!(&now, Ok(Some(now)) if now == lines) {
+                if let Some(why) = failure {
+                    self.lock().after_failure.insert(job.machine.clone(), why);
                 }
-                Some(_) => {}
+                return now.map(|n| n.map_or(Go::Cancelled, Go::Changed));
             }
         }
         if unconfirmed {
@@ -1839,7 +1921,6 @@ impl JobRunner {
                         break;
                     }
                     e.step = i;
-                    e.changed_since = lines;
                     // A pause belongs to the step it was asked in.
                     e.pause = false;
                     e.progress = 0.0;
@@ -1920,9 +2001,13 @@ impl JobRunner {
         if let JobEnd::Failed { reason } = &end
             && knife
         {
-            self.lock()
-                .after_failure
-                .insert(job.machine.clone(), reason.clone());
+            let mut g = self.lock();
+            // A repeat that never ran left the machine as it was: why the
+            // job before it failed still counts.
+            let keeps = job.again.is_some() && !ran && g.after_failure.contains_key(&job.machine);
+            if !keeps {
+                g.after_failure.insert(job.machine.clone(), reason.clone());
+            }
         }
         let simulated = matches!(
             job.steps.first().map(|s| &s.payload),

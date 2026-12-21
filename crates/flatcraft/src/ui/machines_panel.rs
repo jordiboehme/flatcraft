@@ -1231,7 +1231,10 @@ impl FlatCraftApp {
         match ask.verb {
             JobVerb::Pause => runner.pause(id),
             JobVerb::Resume => {
-                runner.resume(id);
+                if let Err(e) = runner.resume(id) {
+                    self.toast(super::toasts::Toast::error(super::person_text(&e)));
+                    return;
+                }
                 // The person's own click: a Resume check shows in Jobs,
                 // unfolded. A job that goes on without one (a file job)
                 // leaves the person where they are.

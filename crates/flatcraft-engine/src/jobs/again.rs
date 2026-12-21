@@ -16,11 +16,73 @@ pub const OTHER_PLOTTER: &str = "This machine is another plotter now, so this jo
 /// The refusal when the machine's preset cannot be read.
 pub const PRESET_UNREADABLE: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the job still fits. Nothing was sent. Open the Profiles window, look at the preset, then run the job again.";
 
+/// [`PRESET_UNREADABLE`] before a step after the first.
+pub const PRESET_UNREADABLE_LATER: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the rest of the job still fits. The steps before this one are done, nothing more was sent. Open the Profiles window, look at the preset, then run only the steps that are left.";
+
+/// [`PRESET_UNREADABLE`] at a resume.
+pub const PRESET_UNREADABLE_PAUSED: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the rest of the job still fits. The job stays paused and nothing more was sent. Open the Profiles window, look at the preset, then resume.";
+
+/// [`OTHER_PLOTTER`] before a step after the first.
+pub const OTHER_PLOTTER_LATER: &str = "This machine is another plotter now, so the rest of this job does not fit it any more. The steps before this one are done, nothing more was sent. Pick the job in the journal, press Use these settings and run only the steps that are left on the plotter you have.";
+
+/// [`OTHER_PLOTTER`] at a resume.
+pub const OTHER_PLOTTER_PAUSED: &str = "This machine is another plotter now, so the rest of this job does not fit it any more. The job stays paused and nothing more was sent. Give the machine its plotter preset back, then resume, or stop the job.";
+
+/// [`mat_gone`] before a step after the first.
+pub fn mat_gone_later(mat: &str) -> String {
+    format!(
+        "This machine has no {mat} any more, and this job was made for it. The steps before this one are done, nothing more was sent. Pick the job in the journal, press Use these settings and run only the steps that are left on a mat you have."
+    )
+}
+
+/// [`mat_gone`] at a resume.
+pub fn mat_gone_paused(mat: &str) -> String {
+    format!(
+        "This machine has no {mat} any more, and this job was made for it. The job stays paused and nothing more was sent. Put the mat back into the plotter preset, then resume, or stop the job."
+    )
+}
+
 /// The refusal when the machine has no mat like `mat` (its name) any more.
 pub fn mat_gone(mat: &str) -> String {
     format!(
         "This machine has no {mat} any more, and this job was made for it. Use these settings makes it again on a mat you have."
     )
+}
+
+/// Why a job cannot go on the machine as it is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Misfit {
+    Unreadable,
+    OtherPlotter,
+    /// The mat, by name.
+    MatGone(String),
+}
+
+/// How far the job is when it does not fit: its text must stay true.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum When {
+    /// Before the first step: nothing ran.
+    First,
+    /// Before a later step.
+    Later,
+    /// In the middle of a step, at a resume.
+    Paused,
+}
+
+impl Misfit {
+    pub(super) fn text(&self, when: When) -> String {
+        match (self, when) {
+            (Self::Unreadable, When::First) => PRESET_UNREADABLE.into(),
+            (Self::Unreadable, When::Later) => PRESET_UNREADABLE_LATER.into(),
+            (Self::Unreadable, When::Paused) => PRESET_UNREADABLE_PAUSED.into(),
+            (Self::OtherPlotter, When::First) => OTHER_PLOTTER.into(),
+            (Self::OtherPlotter, When::Later) => OTHER_PLOTTER_LATER.into(),
+            (Self::OtherPlotter, When::Paused) => OTHER_PLOTTER_PAUSED.into(),
+            (Self::MatGone(mat), When::First) => mat_gone(mat),
+            (Self::MatGone(mat), When::Later) => mat_gone_later(mat),
+            (Self::MatGone(mat), When::Paused) => mat_gone_paused(mat),
+        }
+    }
 }
 
 /// How far a job lands off before a line says so, in mm.
@@ -38,6 +100,17 @@ pub fn compare(
     i: usize,
     bounds: Option<Bounds>,
 ) -> Result<Vec<String>, String> {
+    differences(then, now, mat_id, i, bounds).map_err(|m| m.text(When::First))
+}
+
+/// [`compare`], with the refusal still without its words.
+pub(super) fn differences(
+    then: &Then,
+    now: &PlotterProfile,
+    mat_id: &str,
+    i: usize,
+    bounds: Option<Bounds>,
+) -> Result<Vec<String>, Misfit> {
     let was = &then.profile;
     // Field by field and never with `..`: a new field of a preset has to
     // be sorted in here before this compiles.
@@ -84,13 +157,13 @@ pub fn compare(
         || *units_per_mm != was.units_per_mm
         || !same_language(was.protocol, *protocol)
     {
-        return Err(OTHER_PLOTTER.into());
+        return Err(Misfit::OtherPlotter);
     }
     let Some(mat_was) = was.media.iter().find(|m| m.id == mat_id) else {
-        return Err(mat_gone(mat_id));
+        return Err(Misfit::MatGone(mat_id.into()));
     };
     let Some(mat_now) = media.iter().find(|m| m.id == mat_id) else {
-        return Err(mat_gone(&mat_was.name));
+        return Err(Misfit::MatGone(mat_was.name.clone()));
     };
     let Media {
         id: _,
@@ -104,7 +177,7 @@ pub fn compare(
         calibrated,
     } = mat_now;
     if (*kind, *mat_code) != (mat_was.kind, mat_was.mat_code) {
-        return Err(mat_gone(&mat_was.name));
+        return Err(Misfit::MatGone(mat_was.name.clone()));
     }
     // The bytes of an export come from no calibration.
     if matches!(protocol, Protocol::Export { .. }) {
@@ -150,15 +223,25 @@ pub fn compare(
         ));
     }
 
-    // The host offset is the blade offset in most presets: one line then.
+    let (words_was, words_now) = (
+        compensation(was.knife_compensation),
+        compensation(*knife_compensation),
+    );
     if *knife_compensation != was.knife_compensation {
         lines.push(was_and_is(
             "blade compensation",
-            &compensation(was.knife_compensation),
-            &compensation(*knife_compensation),
+            &words_was,
+            &words_now,
             |a, b| format!("Blade compensation was {a} and is {b} now. This job keeps {a}."),
         ));
-    } else if *blade_offset_mm != was.blade_offset_mm {
+    }
+    // The host offset is the blade offset in most presets: the line above
+    // names both values then.
+    let host_is = |k: KnifeCompensation, mm: f64| matches!(k, KnifeCompensation::Host { offset_mm, .. } if offset_mm == mm);
+    let said = words_was != words_now
+        && host_is(was.knife_compensation, was.blade_offset_mm)
+        && host_is(*knife_compensation, *blade_offset_mm);
+    if *blade_offset_mm != was.blade_offset_mm && !said {
         lines.push(changed("blade offset"));
     }
     let (speed_was, speed_now) = (hpgl_speed(was.protocol), hpgl_speed(*protocol));

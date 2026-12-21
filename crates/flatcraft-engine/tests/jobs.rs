@@ -702,7 +702,7 @@ fn pause_and_resume_on_a_knife_machine_asks_again() {
     b.s.jobs.pause(id);
     assert!(matches!(b.state(id), JobState::Paused { .. }));
     b.fake.release("Bench", 1);
-    b.s.jobs.resume(id);
+    b.s.jobs.resume(id).unwrap();
     let check = b.wait_waiting(id);
     assert_eq!(check.reason, CheckReason::Resume);
     assert_eq!(
@@ -730,7 +730,7 @@ fn a_resume_check_repeats_the_steps_note() {
     b.wait_state(id, "running", |s| matches!(s, JobState::Running { .. }));
     b.s.jobs.pause(id);
     b.fake.release("Bench", 1);
-    b.s.jobs.resume(id);
+    b.s.jobs.resume(id).unwrap();
     let check = b.wait_waiting(id);
     assert_eq!(check.reason, CheckReason::Resume);
     // The note is the first hand action: it is said again at a resume,
@@ -1184,7 +1184,7 @@ fn a_knife_is_at_work_only_while_a_knife_job_runs_or_pauses() {
     assert!(b.s.jobs.knife_at_work());
     // Resume on a plotter shows its check again: the step is half done,
     // so the hold stays.
-    b.s.jobs.resume(id);
+    b.s.jobs.resume(id).unwrap();
     b.wait_state(
         id,
         "at its resume check",
@@ -1896,7 +1896,7 @@ fn a_paused_job_and_one_waiting_to_resume_count_as_started() {
         Ok(Some(OwnedNoteTarget::Job { .. }))
     ));
     b.fake.release("Bench", 1);
-    b.s.jobs.resume(id);
+    b.s.jobs.resume(id).unwrap();
     let check = b.wait_waiting(id);
     assert_eq!(check.reason, CheckReason::Resume);
     assert_eq!(target_of(b.s.note_target()), Ok((id, entry_id.clone())));

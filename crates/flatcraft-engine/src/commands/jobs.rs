@@ -90,7 +90,7 @@ pub fn control(
                         crate::jobs::runner::AGENT_START_REFUSAL.into(),
                     ));
                 }
-                runner.resume(id);
+                runner.resume(id)?;
                 if matches!(view(runner, id)?.state, JobState::Waiting(_)) {
                     runner.start(id, origin, allow_agent_cuts)?;
                 }
