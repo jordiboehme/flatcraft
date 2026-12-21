@@ -5395,6 +5395,28 @@ fn use_these_settings_instead_cancels_and_opens_the_design() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The file goes after the last look at it: the open finds out, and says
+/// it like the dimmed button does.
+#[test]
+fn a_file_that_goes_after_the_look_is_said_in_plain_words() {
+    let mut b = Bench::new(On::Plotter);
+    let doc = b.s.lock().unwrap().doc().id();
+    let close = json!({ "doc_id": doc, "discard_changes": true });
+    run(&b.s, "document.close", close);
+    let id = b.changed(None);
+    step_patiently(&mut b.h, "the disk's answer", |h| {
+        !app(h).ui.jobs.kept.looking()
+    });
+    b.h.run_plan();
+    assert!(!bar_dimmed(&b.h, start_check::USE_INSTEAD));
+    let at = b.button(start_check::USE_INSTEAD);
+    std::fs::remove_file(b.dir.path().join("Rect.flatcraft")).unwrap();
+    common::click_at(&mut b.h, at);
+    step_patiently(&mut b.h, "what came of it", |h| !error_toasts(h).is_empty());
+    assert_eq!(error_toasts(&b.h), [jn::GONE]);
+    assert_eq!(b.state(id), JobState::Cancelled);
+}
+
 /// Dimmed with the reason of "Use these settings", and a click on it does
 /// not take the job out of the line.
 #[test]
@@ -5489,6 +5511,72 @@ fn a_drive_that_hangs_only_holds_the_other_way() {
     step_patiently(&mut b.h, "the button", |h| {
         dimmed(h, start_check::USE_INSTEAD) == Some(false)
     });
+}
+
+/// At a resume the runner refuses the go in the click itself, and the
+/// window shows another card for the same check at once: the second click
+/// of a double click lands on that one, unread.
+#[test]
+fn new_lines_at_a_resume_make_a_quiet_card() {
+    let mut wrong = Vec::new();
+    for (what, before) in [("a plain card", 0.0), ("a changed card", 1.5)] {
+        let mut b = Bench::new(On::Plotter);
+        let id = b.again(None);
+        past_quiet(&mut b.h, &b.clock);
+        b.shop.hold.hold_again();
+        common::jobs::press(&mut b.h, "Start cutting");
+        step_patiently(
+            &mut b.h,
+            "step 1 runs",
+            |_| matches!(runner(&b.s).get(id).unwrap().state, JobState::Running { progress, .. } if progress > 0.4),
+        );
+        runner(&b.s).pause(id);
+        b.until("the pause", id, |s| matches!(s, JobState::Paused { .. }));
+        b.calibrate(before);
+        runner(&b.s).resume(id).unwrap();
+        step_patiently(&mut b.h, "the card", |h| {
+            app(h).ui.start_check.card(id).is_some()
+        });
+        assert_eq!(b.check(id).changed_since.is_empty(), before == 0.0);
+        past_quiet(&mut b.h, &b.clock);
+        let tick = |h: &AppHarness| {
+            h.get_by_role_and_label(Role::CheckBox, "Machine")
+                .rect()
+                .center()
+        };
+        b.h.get_by_role_and_label(Role::CheckBox, "Machine")
+            .scroll_to_me();
+        b.h.run_plan();
+        let at = tick(&b.h);
+        common::click_at(&mut b.h, at);
+        assert!(app(&b.h).ui.start_check.card(id).unwrap().ticked[0]);
+        let at = b.button(&start_check::start_label(&b.check(id)));
+        b.calibrate(2.5);
+        click_in_one_frame(&mut b.h, at);
+        b.h.step();
+        let (sc, now) = (&app(&b.h).ui.start_check, *b.clock.lock().unwrap());
+        let card = sc.card(id).unwrap();
+        if card.check.changed_since != b.check(id).changed_since {
+            wrong.push(format!("{what}: it shows {:?}", card.check.changed_since));
+        }
+        if card.ticked != [false; 4] {
+            wrong.push(format!("{what}: the ticks stay"));
+        }
+        if !sc.quiet(id, now) {
+            wrong.push(format!("{what}: it is not quiet"));
+        }
+        if b.h.query_by_label_contains(&lands_off("2.5")).is_none() {
+            wrong.push(format!("{what}: the new line is not there"));
+        }
+        let at = b.button(start_check::AS_THEN);
+        click_in_one_frame(&mut b.h, at);
+        if !b.waits_on(id) {
+            wrong.push(format!("{what}: the second click started it"));
+        }
+        b.shop.hold.release();
+        runner(&b.s).stop(id);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Before a later step and at a resume a part of the job ran, so only the
@@ -5615,11 +5703,33 @@ fn an_unchanged_repeat_has_the_usual_card() {
     });
 }
 
-/// Every button of the card stays whole in the narrowest Jobs panel.
+/// What is wrong when `lines` are not one text each, in their order, with
+/// a gap between them.
+fn lines_apart(h: &AppHarness, lines: &[String], place: &str) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let mut above = f32::MIN;
+    for line in lines {
+        let Some(text) = h.query_by_label(line) else {
+            wrong.push(format!("{place}: no line of its own: {line}"));
+            continue;
+        };
+        if text.rect().top() < above + flatcraft::ui::metrics::SPACE_8 - 0.5 {
+            wrong.push(format!("{place}: no gap above: {line}"));
+        }
+        above = text.rect().bottom();
+    }
+    wrong
+}
+
+/// Every button of the card stays whole in the narrowest Jobs panel, and
+/// what changed stands apart line by line there too.
 #[test]
 fn the_card_of_a_changed_job_fits_the_narrowest_jobs_panel() {
     let mut b = Bench::new(On::Plotter);
-    b.changed(None);
+    let id = b.changed(None);
+    let lines = b.check(id).changed_since;
+    assert!(lines.len() > 1, "{lines:?}");
+    let mut wrong = lines_apart(&b.h, &lines, "as it opens");
     let edge = |h: &AppHarness| app(h).ui.jobs.preview.rect.unwrap().right();
     let at = |x: f32| egui::pos2(x, 850.0);
     // The edge a person drags is a few points right of the view.
@@ -5636,7 +5746,7 @@ fn the_card_of_a_changed_job_fits_the_narrowest_jobs_panel() {
     b.h.run_plan();
     let left = edge(&b.h);
     assert!(left > 1150.0, "the panel is narrow: {left}");
-    let mut wrong = Vec::new();
+    wrong.extend(lines_apart(&b.h, &lines, "narrow"));
     for name in [
         start_check::USE_INSTEAD,
         start_check::NOT_NOW,

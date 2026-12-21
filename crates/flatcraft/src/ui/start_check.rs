@@ -63,7 +63,7 @@ use flatcraft_engine::session::Origin;
 
 use super::files::FileRequest;
 use super::groups::card;
-use super::inspector::blocks::{HintButton, Tone, tone_card};
+use super::inspector::blocks::{HintButton, Tone, tone_card, tone_card_with};
 use super::jobs::{again, picture_image};
 use super::metrics;
 use super::save_offer::{
@@ -908,8 +908,16 @@ fn changed_block(ui: &mut Ui, open: &StartCheck, t: &Tokens) -> bool {
         why: open.instead.as_ref().and_then(|i| i.why),
     };
     let title = Some((CHANGED, CHANGED_CARD));
-    let lines = open.check.changed_since.join("\n");
-    tone_card(ui, t, None, title, &lines, &[], None, Tone::Warn, &[other]).is_some()
+    tone_card_with(ui, t, None, title, Tone::Warn, &[other], |ui| {
+        // Each change stands alone, also where a line wraps.
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
+            for line in &open.check.changed_since {
+                ui.add(egui::Label::new(RichText::new(line).color(t.text)).wrap());
+            }
+        });
+    })
+    .is_some()
 }
 
 /// Everything between the title and the footer of a job that writes a file:
@@ -1796,7 +1804,7 @@ impl super::FlatCraftApp {
     /// The person's start of job `job` at its check `step_index`, `reason`
     /// that showed `lines` of what changed on the machine: with other lines
     /// by now nothing starts and the new card shows.
-    fn start_job(
+    pub(in crate::ui) fn start_job(
         &mut self,
         runner: &JobRunner,
         job: JobId,
