@@ -426,11 +426,21 @@ struct ShippedOffsets {
 ///
 /// - A blade offset without a detail offset is the person's: the size
 ///   limits count from it, as they did.
-/// - A host offset without a blade offset: the old default was never the
-///   person's choice, so both take the blade of the shipped preset. Any
-///   other value stays, and the blade beside it is the old default, unless
-///   the two are the same now.
-fn read_old_offsets(parent: &mut Table, own: &mut Table, shipped: Option<ShippedOffsets>) {
+/// - A host offset without a blade offset, of the old default: never the
+///   person's choice, so both take the blade of the parent. When that one
+///   only stands in for the old default (`filled_in`, see
+///   [`ProfileStore::blade_filled_in`]), they take the shipped one.
+/// - Any other host offset stays. The blade beside it is that of the
+///   parent, or the old default where the parent's moved with the preset.
+///
+/// A parent whose own limits do not count from the shipped detail offset
+/// had its blade set in an old build: 0.25 was no default below it.
+fn read_old_offsets(
+    parent: &mut Table,
+    own: &mut Table,
+    shipped: Option<ShippedOffsets>,
+    filled_in: bool,
+) {
     if own.contains_key(BLADE_KEY) {
         if !own.contains_key(DETAIL_KEY) {
             parent.remove(DETAIL_KEY);
@@ -445,24 +455,34 @@ fn read_old_offsets(parent: &mut Table, own: &mut Table, shipped: Option<Shipped
     ) else {
         return;
     };
-    // A tool without an offset has nothing to follow.
-    if blade == 0.0 {
+    // A tool without an offset has nothing to follow, and the blade of any
+    // other old parent is inherited as it is.
+    if blade == 0.0 || detail != shipped.detail_mm {
         return;
     }
-    let follows = detail == shipped.detail_mm;
-    let new_blade = if follows && host == shipped.detail_mm {
+    let new_blade = if host == shipped.detail_mm {
+        let new = if filled_in { shipped.blade_mm } else { blade };
         if let Some(Value::Table(knife)) = own.get_mut(KNIFE_KEY)
             && let Some(Value::Table(h)) = knife.get_mut("Host")
         {
-            h.insert("offset_mm".into(), Value::Float(shipped.blade_mm));
+            h.insert("offset_mm".into(), Value::Float(new));
         }
-        shipped.blade_mm
-    } else if host == blade || (follows && host == shipped.blade_mm) {
+        new
+    } else if host == shipped.blade_mm {
         host
+    } else if blade == shipped.blade_mm {
+        shipped.detail_mm
     } else {
-        detail
+        blade
     };
     own.insert(BLADE_KEY.into(), Value::Float(new_blade));
+}
+
+/// What the size limits of the preset table `t` count from, as
+/// [`PlotterProfile::limit_offset_mm`]; `None` when it has no limits.
+fn limit_of(t: &Table) -> Option<f64> {
+    let blade = mm(t, BLADE_KEY).filter(|b| *b > 0.0)?;
+    Some(mm(t, DETAIL_KEY).unwrap_or(blade))
 }
 
 #[derive(Debug, Clone)]
@@ -1013,7 +1033,11 @@ impl ProfileStore {
         let mut own = own.clone();
         if !entry.system {
             let shipped = self.shipped_offsets(kind, parent_id);
-            read_old_offsets(&mut parent, &mut own, shipped);
+            let filled_in = shipped.is_some_and(|s| {
+                mm(&parent, BLADE_KEY) == Some(s.detail_mm)
+                    && self.blade_filled_in(kind, parent_id, s.detail_mm)
+            });
+            read_old_offsets(&mut parent, &mut own, shipped, filled_in);
         }
         let mut merged = merge_tables(&parent, &own, kind.replace_keys());
         if let Some(Value::Array(o)) = own.get("media") {
@@ -1054,6 +1078,30 @@ impl ProfileStore {
             at = e.table.get("inherits").and_then(Value::as_str)?;
         }
         None
+    }
+
+    /// True when the blade offset `id` has, the old default `old_mm`, is
+    /// nobody's choice: it came from a file with another host offset, where
+    /// it stands in for what the preset had then ([`read_old_offsets`]). A
+    /// file of this build that says both on purpose looks the same.
+    fn blade_filled_in(&self, kind: Kind, id: &str, old_mm: f64) -> bool {
+        let mut at = id;
+        for _ in 0..=self.map(kind).len() {
+            let Some(e) = self.map(kind).get(at).filter(|e| !e.system) else {
+                return false;
+            };
+            if let Some(host) = host_offset(&e.table) {
+                return host != old_mm;
+            }
+            if e.table.contains_key(BLADE_KEY) {
+                return false;
+            }
+            match e.table.get("inherits").and_then(Value::as_str) {
+                Some(parent) => at = parent,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// The `tested` mark of the system preset that `id` is or inherits from, only while the
@@ -1182,38 +1230,27 @@ impl ProfileStore {
         if let Some(e) = self.map(kind).get(id).filter(|e| !e.system) {
             own_keys(&e.table, kind, &mut out);
             out.sort();
-            let only_said = self.offsets_only_said(kind, &e.table);
-            out.retain(|k| !only_said.contains(&k.as_str()));
+            let blade_only_said = self.blade_only_said(kind, &e.table);
+            out.retain(|k| k != DETAIL_KEY && !(blade_only_said && k == BLADE_KEY));
         }
         out
     }
 
-    /// The offsets in `own` that `save` wrote only so that nothing is left
-    /// to guess: the blade offset of the parent beside a host offset, and
-    /// a detail offset that is the parent's or follows the blade.
-    fn offsets_only_said(&self, kind: Kind, own: &Table) -> Vec<&'static str> {
-        let mut out = Vec::new();
-        let Some(blade) = mm(own, BLADE_KEY) else {
-            return out;
+    /// True when `own` has the blade offset of its parent beside a host
+    /// offset: `save` wrote it only so that nothing is left to guess.
+    fn blade_only_said(&self, kind: Kind, own: &Table) -> bool {
+        let (Some(_), Some(blade)) = (host_offset(own), mm(own, BLADE_KEY)) else {
+            return false;
         };
-        let parent = own
-            .get("inherits")
+        own.get("inherits")
             .and_then(Value::as_str)
             .and_then(|p| self.resolve_table(kind, p, &mut Vec::new()).ok())
-            .unwrap_or_default();
-        if host_offset(own).is_some() && mm(&parent, BLADE_KEY) == Some(blade) {
-            out.push(BLADE_KEY);
-        }
-        if let Some(detail) = mm(own, DETAIL_KEY)
-            && (detail == blade || mm(&parent, DETAIL_KEY) == Some(detail))
-        {
-            out.push(DETAIL_KEY);
-        }
-        out
+            .is_some_and(|parent| mm(&parent, BLADE_KEY) == Some(blade))
     }
 
-    /// Sorted dotted keys the user plotter preset `id` sets itself, without
-    /// an offset the file only repeats (see `offsets_only_said`).
+    /// Sorted dotted keys the user plotter preset `id` sets itself. Left
+    /// out: a blade offset the file only repeats, and the detail offset,
+    /// which the app has no field for (`save` fills it in).
     pub fn modified_plotter_fields(&self, id: &str) -> Vec<String> {
         self.modified(Kind::Plotter, id)
     }
@@ -1284,19 +1321,25 @@ impl ProfileStore {
                 })?;
         let parent_ser = Table::try_from(&parent_profile)?;
         let mut own_ser = Table::try_from(profile)?;
-        // A profile of an older build has one offset for both: it says now
-        // what its size limits count from. A tool without an offset has no
-        // such limits, so it keeps the detail offset for a later blade.
-        if !own_ser.contains_key(DETAIL_KEY)
-            && let (Some(of_parent), Some(blade)) =
-                (mm(&parent_ser, DETAIL_KEY), mm(&own_ser, BLADE_KEY))
-        {
-            let detail = if blade > 0.0 {
-                blade.min(flatcraft_core::limits::MAX_HOST_OFFSET_MM)
-            } else {
-                of_parent
-            };
-            own_ser.insert(DETAIL_KEY.into(), Value::Float(detail));
+        // A profile of an older build has one offset for both. Its size
+        // limits stay where they were before this edit, so a new blade
+        // offset moves nothing in a project. A new preset takes those of
+        // its parent, as does a pen (no limits) that may become a blade.
+        let shipped = self.shipped_offsets(kind, parent);
+        let fills = !own_ser.contains_key(DETAIL_KEY)
+            && (shipped.is_some() || parent_ser.contains_key(DETAIL_KEY));
+        if fills {
+            let stored = self.resolve_table(kind, id, &mut Vec::new()).ok();
+            let limit = stored
+                .as_ref()
+                .and_then(limit_of)
+                .or_else(|| mm(&parent_ser, DETAIL_KEY))
+                .or_else(|| limit_of(&parent_ser))
+                .or(shipped.map(|s| s.detail_mm));
+            if let Some(limit) = limit {
+                let limit = limit.min(flatcraft_core::limits::MAX_HOST_OFFSET_MM);
+                own_ser.insert(DETAIL_KEY.into(), Value::Float(limit));
+            }
         }
         if let Some(key) = find_removed("", &parent_ser, &own_ser, kind.replace_keys()) {
             return Err(ProfileError::Invalid {
@@ -1320,14 +1363,18 @@ impl ProfileStore {
         // parent has the same: a file without them is read as an old one
         // (`read_old_offsets`).
         if host_offset(&diff).is_some()
-            && self.shipped_offsets(kind, parent).is_some()
+            && shipped.is_some()
             && let Some(v) = own_ser.get(BLADE_KEY)
         {
             diff.insert(BLADE_KEY.into(), v.clone());
         }
-        if diff.contains_key(BLADE_KEY)
-            && let Some(v) = own_ser.get(DETAIL_KEY)
-        {
+        if !diff.contains_key(BLADE_KEY) {
+            // Without a detail offset above, the limits still follow the
+            // blade offset of the parent.
+            if fills && !parent_ser.contains_key(DETAIL_KEY) {
+                diff.remove(DETAIL_KEY);
+            }
+        } else if let Some(v) = own_ser.get(DETAIL_KEY) {
             diff.insert(DETAIL_KEY.into(), v.clone());
         }
         let mut table = Table::new();

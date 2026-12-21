@@ -1109,10 +1109,28 @@ fn profiles_of_older_builds_keep_their_offsets() {
             (Some(0.3), 0.3, 0.25),
         ),
         (
-            "Host .25 on both .25 of today",
+            "Host .30 on an edited blade .30",
             CAMEO,
-            vec![today(0.25, &host(0.25)), host(0.25)],
+            vec![
+                blade(0.35, "detail_offset_mm = 0.3\n"),
+                host(0.25),
+                host(0.3),
+            ],
+            (Some(0.3), 0.35, 0.3),
+        ),
+        // The .25 that stands in for the old default is nobody's choice,
+        // also with another compensation in between.
+        (
+            "Host .25 on firmware on Host .30",
+            CAMEO,
+            vec![host(0.3), FIRMWARE.into(), host(0.25)],
             (Some(0.45), 0.45, 0.25),
+        ),
+        (
+            "Host .25 on a blade .25 set below Host .30",
+            CAMEO,
+            vec![host(0.3), today(0.25, FIRMWARE), host(0.25)],
+            (Some(0.25), 0.25, 0.25),
         ),
         // Other makers: nothing moves.
         (
@@ -1390,4 +1408,166 @@ fn an_old_profile_with_a_huge_blade_offset_loads_after_a_save() {
         .unwrap();
     let s = ProfileStore::load(s.user_dir()).unwrap();
     assert_eq!(s.plotter(&id).unwrap().blade_offset_mm, 3.0);
+}
+
+/// An old copy with Host .25 never set it, so it takes the blade of its
+/// parent. Loaded, saved in both orders and loaded: nothing moves.
+#[test]
+fn an_old_copy_follows_the_blade_of_its_parent() {
+    const CAMEO: &str = "silhouette-cameo-2";
+    let old = |mm: f64| format!("blade_offset_mm = {mm:?}\n");
+    let today = |mm: f64| format!("blade_offset_mm = {mm:?}\ndetail_offset_mm = 0.25\n");
+    let own = (Some(0.25), 0.25, 0.25);
+    // The copies: Host .25; Host .25 and blade .25; no offsets.
+    let copies = [
+        host_toml(0.25),
+        format!("{}{}", old(0.25), host_toml(0.25)),
+        String::new(),
+    ];
+    let untouched = (Some(0.45), 0.45, 0.25);
+    let cases: [(&str, String, [Offsets; 3]); 7] = [
+        (
+            "untouched",
+            String::new(),
+            [untouched, own, (None, 0.45, 0.25)],
+        ),
+        (
+            ".25 set here",
+            today(0.25) + &host_toml(0.25),
+            [own, own, own],
+        ),
+        (
+            ".30 set here",
+            today(0.3) + &host_toml(0.3),
+            [(Some(0.3), 0.3, 0.25), own, (Some(0.3), 0.3, 0.25)],
+        ),
+        (
+            "blade .25 set here",
+            today(0.25),
+            [own, own, (None, 0.25, 0.25)],
+        ),
+        (
+            "blade .30 set here",
+            today(0.3),
+            [(Some(0.3), 0.3, 0.25), own, (None, 0.3, 0.25)],
+        ),
+        (
+            "old .30",
+            old(0.3),
+            [(Some(0.25), 0.3, 0.3), own, (None, 0.3, 0.3)],
+        ),
+        (
+            "old Host .30",
+            host_toml(0.3),
+            [untouched, own, (Some(0.3), 0.25, 0.25)],
+        ),
+    ];
+    let mut bad = Vec::new();
+    for (what, body, wants) in &cases {
+        for (copy, want) in copies.iter().zip(wants) {
+            for order in [["p0", "p1"], ["p1", "p0"]] {
+                let (_d, mut s, _) = chain(CAMEO, &[body.clone(), copy.clone()]);
+                let parent = offsets(&s.plotter("p0").unwrap());
+                let mut look = |s: &ProfileStore, when: &str| {
+                    let got = offsets(&s.plotter("p1").unwrap());
+                    if got != *want || offsets(&s.plotter("p0").unwrap()) != parent {
+                        bad.push(format!("{copy:?} on {what}, {when}: {got:?}, not {want:?}"));
+                    }
+                };
+                look(&s, "loaded");
+                for id in order {
+                    let p = s.plotter(id).unwrap();
+                    let above = p.inherits.clone().unwrap();
+                    s.save_user_plotter(&p, &above).unwrap();
+                    s = ProfileStore::load(s.user_dir()).unwrap();
+                    look(&s, &format!("{id} saved, order {order:?}"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Typing the new blade offset into an old profile and saving it, in one
+/// step, leaves the size limits where they were.
+#[test]
+fn a_new_blade_offset_keeps_the_limits_of_an_old_profile() {
+    const CAMEO: &str = "silhouette-cameo-2";
+    let old = |mm: f64, rest: &str| format!("blade_offset_mm = {mm:?}\n{rest}");
+    let none = String::new;
+    // The files, the blade typed into the last one, its limit after that
+    let cases: Vec<(&str, Vec<String>, f64, f64)> = vec![
+        ("blade .30", vec![old(0.3, "")], 0.45, 0.3),
+        (
+            "Host .25, blade .30",
+            vec![old(0.3, &host_toml(0.25))],
+            0.45,
+            0.3,
+        ),
+        ("blade .30 to .35", vec![old(0.3, "")], 0.35, 0.3),
+        ("a pen", vec![old(0.0, "")], 0.45, 0.25),
+        ("empty", vec![none()], 0.5, 0.25),
+        ("a copy of blade .30", vec![old(0.3, ""), none()], 0.45, 0.3),
+        (
+            "blade .35 on blade .30",
+            vec![old(0.3, ""), old(0.35, "")],
+            0.45,
+            0.35,
+        ),
+        ("a pen on a pen", vec![old(0.0, ""), none()], 0.45, 0.25),
+    ];
+    let mut bad = Vec::new();
+    for (what, bodies, typed, limit) in cases {
+        let (_d, mut s, id) = chain(CAMEO, &bodies);
+        let mut p = s.plotter(&id).unwrap();
+        let above = p.inherits.clone().unwrap();
+        p.blade_offset_mm = typed;
+        // Twice: the window may still hold the profile it loaded first.
+        for _ in 0..2 {
+            s.save_user_plotter(&p, &above).unwrap();
+            let s = ProfileStore::load(s.user_dir()).unwrap();
+            let got = offsets(&s.plotter(&id).unwrap());
+            if (got.1, got.2) != (typed, limit) {
+                bad.push(format!("{what}: {got:?}, not limit {limit}"));
+            }
+            let modified = s.modified_plotter_fields(&id);
+            if modified.iter().any(|k| k == "detail_offset_mm") {
+                bad.push(format!("{what}: modified {modified:?}"));
+            }
+        }
+    }
+    // A new copy takes the limits of the preset it is made from.
+    let (_d, mut s, id) = chain(CAMEO, &[old(0.3, "")]);
+    let mut copy = s.plotter(&id).unwrap();
+    copy.id = "copy".into();
+    copy.blade_offset_mm = 0.45;
+    s.save_user_plotter(&copy, &id).unwrap();
+    let got = offsets(&s.plotter("copy").unwrap());
+    if got != (None, 0.45, 0.3) {
+        bad.push(format!("a new copy: {got:?}"));
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The app has no field for the detail offset, so it never counts as a
+/// change of the person, whatever wrote it.
+#[test]
+fn the_detail_offset_is_never_listed_as_modified() {
+    const CAMEO: &str = "silhouette-cameo-2";
+    let (_d, mut s, id) = chain(CAMEO, &["blade_offset_mm = 0.45\n".into()]);
+    s.save_user_plotter(&s.plotter(&id).unwrap(), CAMEO)
+        .unwrap();
+    assert_eq!(offset_keys(&s, &id), (None, Some(0.45)));
+    assert_eq!(s.modified_plotter_fields(&id), [""; 0]);
+    assert_eq!(offsets(&s.plotter(&id).unwrap()), (None, 0.45, 0.45));
+}
+
+/// A copy that has nothing of its own still says nothing after a save.
+#[test]
+fn an_empty_copy_of_an_old_profile_stays_empty() {
+    let old = "blade_offset_mm = 0.3\n".to_string();
+    let (_d, mut s, id) = chain("silhouette-cameo-2", &[old, String::new()]);
+    s.save_user_plotter(&s.plotter(&id).unwrap(), "p0").unwrap();
+    assert_eq!(offset_keys(&s, &id), (None, None));
+    assert_eq!(offsets(&s.plotter(&id).unwrap()), (None, 0.3, 0.3));
 }

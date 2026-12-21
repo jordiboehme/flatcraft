@@ -428,3 +428,49 @@ fn small_details_survive_the_new_offset() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// The new blade offset typed into an old profile with a blade of 0.30 mm:
+/// details of 2.1 and 2.6 mm stay (limit 1.8 mm, 2.7 mm would drop them).
+#[test]
+fn a_new_blade_offset_in_an_old_profile_keeps_small_details() {
+    let dir = tempfile::tempdir().unwrap();
+    let picture = dir.path().join("picture.png");
+    let mut img = image::GrayImage::from_pixel(300, 300, image::Luma([255]));
+    for (x0, y0, size) in [(20, 20, 120), (200, 40, 25), (200, 100, 31)] {
+        for y in y0..y0 + size {
+            for x in x0..x0 + size {
+                img.put_pixel(x, y, image::Luma([0]));
+            }
+        }
+    }
+    img.save(&picture).unwrap();
+    let mut s = session_on_copy(dir.path(), "blade_offset_mm = 0.3\n");
+    run(&mut s, "job.set_plotter", json!({ "id": "mine" }));
+    let id = run(&mut s, "object.import", json!({ "path": picture }))["id"].clone();
+    let project = dir.path().join("p.flatcraft");
+    run(&mut s, "project.save", json!({ "path": project }));
+    let before = seen(&mut s);
+
+    let mut mine = s.profiles.plotter("mine").unwrap();
+    mine.blade_offset_mm = 0.45;
+    s.profiles
+        .save_user_plotter(&mine, "file-output-gpgl-cameo2")
+        .unwrap();
+    let mut s = session(dir.path());
+    assert_eq!(s.profiles.plotter("mine").unwrap().blade_offset_mm, 0.45);
+    run(&mut s, "project.open", json!({ "path": project }));
+    let shapes = |s: &Session| {
+        let id = ObjectId(id.as_u64().unwrap());
+        s.doc().document.get(id).unwrap().geometry.len()
+    };
+    assert_eq!(shapes(&s), 3);
+    for ((what, a), (_, b)) in before.iter().zip(seen(&mut s)) {
+        assert!(*a == b, "{what} changed");
+    }
+    run(
+        &mut s,
+        "object.retrace",
+        json!({ "id": id, "settings": {} }),
+    );
+    assert_eq!(shapes(&s), 3, "traced again");
+}
