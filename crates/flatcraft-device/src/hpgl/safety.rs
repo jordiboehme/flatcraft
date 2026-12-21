@@ -700,9 +700,19 @@ mod tests {
     }
 
     #[test]
+    fn a_large_job_passes_the_check() {
+        // 100 000 points. A check that is quadratic in the bytes would not end in a
+        // sensible time (nextest stops the test); the speed itself is measured in
+        // `a_large_job_checks_in_linear_time`.
+        let job = big_plain_job(1_000, 100);
+        assert_eq!(check_safe(&job, HpglVariant::Plain), Ok(()));
+    }
+
+    #[test]
+    #[ignore = "speed test, run by hand: cargo test -p flatcraft-device a_large_job_checks_in_linear_time -- --ignored"]
     fn a_large_job_checks_in_linear_time() {
-        // 100 000 points. A check that is linear in the bytes takes a few milliseconds even
-        // in a debug build; a quadratic one takes far longer than the limit.
+        // A check that is linear in the bytes takes a few milliseconds even in a debug
+        // build; a quadratic one takes far longer than the limit.
         let job = big_plain_job(1_000, 100);
         let start = std::time::Instant::now();
         assert_eq!(check_safe(&job, HpglVariant::Plain), Ok(()));

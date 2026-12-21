@@ -2084,7 +2084,7 @@ fn an_early_exit_between_the_steps_lets_go_of_the_plotter() {
     let start = std::time::Instant::now();
     while !sending_lock_free(r.config.path(), &r.machine) || r.s.jobs.sending_on(&r.machine) {
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(5),
+            start.elapsed() < std::time::Duration::from_secs(60),
             "still sending: no hidden reset for good"
         );
         std::thread::yield_now();

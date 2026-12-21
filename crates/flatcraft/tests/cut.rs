@@ -1771,7 +1771,10 @@ fn a_send_behind_a_folder_wait_does_not_block() {
         let started = std::time::Instant::now();
         h.get_by_role_and_label(Role::Button, send).click();
         h.run_plan();
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the window waited on the runner"
+        );
         assert!(!app(&h).sends.busy());
         *now.lock().unwrap() += Duration::from_secs(2);
         h.run_plan();

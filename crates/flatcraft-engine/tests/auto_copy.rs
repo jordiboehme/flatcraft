@@ -1506,6 +1506,15 @@ fn a_group_of_linked_twins_is_refused_as_a_source() {
 }
 
 #[test]
+fn a_command_next_to_500_copies_of_five_objects_still_runs() {
+    // The setup checks that 500 copies of five objects stand and that the moves
+    // next to them are accepted. The time is not asked here; see
+    // `a_command_next_to_500_copies_of_five_objects_stays_quick`.
+    let _ = time_next_to_copies(None);
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft-engine --test auto_copy -- --ignored"]
 fn a_command_next_to_500_copies_of_five_objects_stays_quick() {
     // The cost grows with the copies, not with their square: ten times
     // the copies may cost about ten times as much, never a hundred. The

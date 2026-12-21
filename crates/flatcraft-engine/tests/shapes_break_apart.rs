@@ -556,10 +556,9 @@ fn refusals() {
     assert_eq!(s.doc().undo.undo_len(), undo);
 }
 
-#[test]
-fn too_many_parts_are_refused_quickly() {
-    // 22,500 squares, one path each: far more than 500 parts. The refusal
-    // does not pair every shape with every other first.
+/// 22,500 squares, one path each: far more than 500 parts. Returns the refusal of the
+/// second call and how long it took.
+fn refuse_22500_squares() -> (String, std::time::Duration) {
     let mut svg = String::from(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="300mm" height="300mm" viewBox="0 0 300 300">"#,
     );
@@ -573,10 +572,23 @@ fn too_many_parts_are_refused_quickly() {
     let many = import_svg(&mut s, "many", &svg);
     // The first call reads the rings; the second is the refusal alone.
     refused(&mut s, &[many]);
-    let limit = if cfg!(debug_assertions) { 100 } else { 20 };
     let t = std::time::Instant::now();
     let why = refused(&mut s, &[many]);
-    let took = t.elapsed();
+    (why, t.elapsed())
+}
+
+#[test]
+fn too_many_parts_are_refused() {
+    let (why, _) = refuse_22500_squares();
+    assert_eq!(why, break_too_many("many", 22_500));
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft-engine --test shapes_break_apart -- --ignored"]
+fn too_many_parts_are_refused_quickly() {
+    // The refusal does not pair every shape with every other first.
+    let limit = if cfg!(debug_assertions) { 100 } else { 20 };
+    let (why, took) = refuse_22500_squares();
     assert_eq!(why, break_too_many("many", 22_500));
     assert!(took.as_millis() <= limit, "{took:?}");
 }

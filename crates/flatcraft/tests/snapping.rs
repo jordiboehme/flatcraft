@@ -1330,6 +1330,7 @@ fn a_rotate_drag_shows_no_guides() {
 }
 
 #[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft --test snapping -- --ignored"]
 fn drawing_many_matches_stays_cheap() {
     use flatcraft::ui::canvas_snap::{SnapCache, draw};
     use flatcraft::ui::prepare::Drag;

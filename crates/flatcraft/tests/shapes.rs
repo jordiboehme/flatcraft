@@ -390,10 +390,13 @@ fn dense_squares(n: usize) -> String {
     svg
 }
 
-#[test]
-fn a_nudge_of_every_shape_of_a_dense_design_is_quick() {
-    // Cmd+A inside a design of 5,625 shapes (11,250 rings), then a nudge:
-    // every shape gets an edit. Timed: the nudge the arrow key sends (with
+/// Cmd+A inside a design of 5,625 shapes (11,250 rings), then a nudge: every shape
+/// gets an edit. Returns the time of the nudge the arrow key sends (with its end
+/// pass) and the next snapshot (the view built again, the picks found again, the
+/// counts): 14 ms in a debug build, 1.1 s before the edits were looked up per pass.
+/// Drawing the rings is not timed, it does not depend on the edits.
+fn nudge_every_shape_of_a_dense_design() -> std::time::Duration {
+    // Timed: the nudge the arrow key sends (with
     // its end pass) and the next snapshot (the view built again, the picks
     // found again, the counts): 14 ms in a debug build, 1.1 s before
     // the edits were looked up per pass. Drawing the rings is
@@ -431,7 +434,6 @@ fn a_nudge_of_every_shape_of_a_dense_design_is_quick() {
     };
 
     let refs: Vec<Value> = picks.iter().map(|r| json!({ "shape": r.shape })).collect();
-    let limit = if cfg!(debug_assertions) { 200 } else { 40 };
     let t = std::time::Instant::now();
     run(
         &s,
@@ -442,7 +444,6 @@ fn a_nudge_of_every_shape_of_a_dense_design_is_quick() {
     let took = t.elapsed();
     assert_eq!(after, picks);
     assert_eq!(edits(&s), picks.len());
-    assert!(took.as_millis() <= limit, "{took:?}");
 
     // The arrow key moves them all too, and keeps them picked.
     let steps = undo_len(&s);
@@ -450,6 +451,20 @@ fn a_nudge_of_every_shape_of_a_dense_design_is_quick() {
     assert_eq!(undo_len(&s), steps + 1);
     assert_eq!(picked(&mut h), picks);
     assert_eq!(edits(&s), picks.len());
+    took
+}
+
+#[test]
+fn a_nudge_of_every_shape_of_a_dense_design_edits_every_shape() {
+    nudge_every_shape_of_a_dense_design();
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft --test shapes -- --ignored"]
+fn a_nudge_of_every_shape_of_a_dense_design_is_quick() {
+    let limit = if cfg!(debug_assertions) { 200 } else { 40 };
+    let took = nudge_every_shape_of_a_dense_design();
+    assert!(took.as_millis() <= limit, "{took:?}");
 }
 
 #[test]

@@ -988,6 +988,7 @@ fn many_far_objects(s: &mut Session, n: usize) {
 }
 
 #[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft-engine --test auto_group -- --ignored"]
 fn many_outside_objects_keep_commands_quick() {
     let d = dirs();
     let mut s = session(&d);

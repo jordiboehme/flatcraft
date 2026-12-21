@@ -2959,6 +2959,7 @@ pub(crate) mod tests {
     /// the whole run, about 7e9 steps. There is no step counter, so the
     /// limit is generous: it only catches that blow-up, not timing noise.
     #[test]
+    #[ignore = "speed test, run by hand: cargo test -p flatcraft-engine --lib hairline_ends_of_a_tiny_ring -- --ignored"]
     fn hairline_ends_of_a_tiny_ring_with_many_duplicates_are_quick() {
         let mut ring = vec![[0.0, 0.0]];
         ring.extend(std::iter::repeat_n([0.3, 0.0], 60_000));

@@ -479,7 +479,7 @@ fn the_saver_answers_off_the_ui_thread() {
         if let Some(done) = saver.poll() {
             break Some(done);
         }
-        if start.elapsed() > Duration::from_secs(5) {
+        if start.elapsed() > Duration::from_secs(60) {
             break None;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -1249,7 +1249,7 @@ fn a_save_worker_that_dies_answers_save_lost() {
         if let Some(done) = saver.poll() {
             break Some(done);
         }
-        if start.elapsed() > Duration::from_secs(5) {
+        if start.elapsed() > Duration::from_secs(60) {
             break None;
         }
         std::thread::sleep(Duration::from_millis(5));

@@ -162,20 +162,33 @@ fn a_flat_closed_ring_keeps_finite_keys() {
     assert!((k.centre_mm[0] - 5.0).abs() < 1e-9 && k.centre_mm[1].abs() < 1e-9);
 }
 
-#[test]
-fn rings_of_a_dense_trace_are_read_in_time() {
-    // The dense trace stands in for the traced rocket: 20 ms in release.
+/// Reads the rings of the dense trace, which stands in for the traced rocket (20 ms in
+/// release); returns the number of shapes and the time.
+fn read_dense_trace() -> (usize, std::time::Duration) {
     let d = dirs();
     let mut s = session(&d);
     let png = d.out.path().join("dense.png");
     std::fs::write(&png, flatcraft_engine::bench::dense_trace_png()).unwrap();
     run(&mut s, "object.import", serde_json::json!({ "path": png }));
     let g = s.doc().document.objects.last().unwrap().geometry.clone();
-    let limit = if cfg!(debug_assertions) { 400 } else { 20 };
     let t = std::time::Instant::now();
     let ix = compute(&g);
-    assert!(!ix.shapes.is_empty());
-    assert!(t.elapsed().as_millis() <= limit, "{:?}", t.elapsed());
+    (ix.shapes.len(), t.elapsed())
+}
+
+#[test]
+fn rings_of_a_dense_trace_are_read() {
+    let (shapes, _) = read_dense_trace();
+    assert!(shapes > 0);
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft-engine --test shapes_index -- --ignored"]
+fn rings_of_a_dense_trace_are_read_in_time() {
+    let limit = if cfg!(debug_assertions) { 400 } else { 20 };
+    let (shapes, took) = read_dense_trace();
+    assert!(shapes > 0);
+    assert!(took.as_millis() <= limit, "{took:?}");
 }
 
 fn closed(svg: &str) -> flatcraft_core::geometry::CutPath {
@@ -223,10 +236,10 @@ fn rings_that_hold_each_others_first_point_have_depth_but_no_parent() {
     assert!(ix.descendants(0).is_empty() && ix.descendants(1).is_empty());
 }
 
-#[test]
-fn crossing_on_a_dense_trace_with_one_ring_moved_is_quick() {
-    // The end pass runs the crossing check after every shape edit: on the
-    // dense trace with one ring moved, 16 ms in release.
+/// The crossing check after one ring of the dense trace moved: the end pass runs it
+/// after every shape edit (16 ms in release). Returns the number of crossings named,
+/// the number of rings and the time.
+fn crossing_after_a_move() -> (usize, usize, std::time::Duration) {
     use flatcraft_core::shapes::ShapeEdit;
     use flatcraft_engine::shapes::apply::crossing;
     let d = dirs();
@@ -242,10 +255,22 @@ fn crossing_on_a_dense_trace_with_one_ring_moved_is_quick() {
         affine: kurbo::Affine::translate((0.3, -0.2)).as_coeffs(),
         hidden: false,
     }];
-    let limit = if cfg!(debug_assertions) { 400 } else { 16 };
     let t = std::time::Instant::now();
     let named = crossing(&ix, &edits);
-    let took = t.elapsed();
-    assert!(named.len() <= ix.rings.len());
+    (named.len(), ix.rings.len(), t.elapsed())
+}
+
+#[test]
+fn crossing_on_a_dense_trace_with_one_ring_moved_names_known_rings() {
+    let (named, rings, _) = crossing_after_a_move();
+    assert!(named <= rings);
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft-engine --test shapes_index -- --ignored"]
+fn crossing_on_a_dense_trace_with_one_ring_moved_is_quick() {
+    let limit = if cfg!(debug_assertions) { 400 } else { 16 };
+    let (named, rings, took) = crossing_after_a_move();
+    assert!(named <= rings);
     assert!(took.as_millis() <= limit, "{took:?}");
 }

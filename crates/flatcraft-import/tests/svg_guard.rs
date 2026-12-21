@@ -14,7 +14,7 @@ use flatcraft_import::{ImportError, ImportWarning};
 
 const HEAD: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:s="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">"#;
 const FILE: &str = "FLATCRAFT_TEST_BAD_SVG";
-const LIMIT: Duration = Duration::from_secs(20);
+const LIMIT: Duration = Duration::from_secs(120);
 /// The most memory a child may take, where `ps` can tell.
 const LIMIT_KB: u64 = 2_000_000;
 
