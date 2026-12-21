@@ -263,6 +263,34 @@ pub fn render_document_png_cut(
     draw(plotter, doc, View::Canvas(cut), max_px, mat_light)
 }
 
+/// The larger side of the picture whose lines [`render_job_png`] draws as
+/// wide as [`render_document_png_cut`]: a larger one has wider lines.
+const JOB_LINES_PX: u32 = 320;
+
+/// The picture of a job: [`render_document_png_cut`] with lines that keep
+/// their share of the picture. It is made large to be seen in a large
+/// window, and drawn small in a list: lines of a fixed width would be
+/// hair-thin in one and gone in the other. The grid stays thin, so the
+/// design stands out.
+pub fn render_job_png(
+    plotter: &flatcraft_device::PlotterProfile,
+    doc: &flatcraft_core::document::Document,
+    cut: &crate::cutgeom::CutGeometry,
+    max_px: u32,
+    mat_light: [u8; 3],
+) -> Result<Vec<u8>, CommandError> {
+    check_px(max_px)?;
+    let thicker = f64::from(max_px) / f64::from(JOB_LINES_PX);
+    draw_lines(
+        plotter,
+        doc,
+        View::Canvas(cut),
+        max_px,
+        mat_light,
+        thicker as f32,
+    )
+}
+
 /// The cut geometry of `doc`'s objects for `plotter`, with the same
 /// tolerance and narrowest feature as a job input
 /// (`JobInput::tolerance_mm`, `JobInput::min_width_mm`), from `seed`
@@ -332,6 +360,18 @@ fn draw(
     view: View<'_>,
     max_px: u32,
     mat_light: [u8; 3],
+) -> Result<Vec<u8>, CommandError> {
+    draw_lines(plotter, doc, view, max_px, mat_light, 1.0)
+}
+
+/// [`draw`] with the lines of the objects `thicker` times as wide.
+fn draw_lines(
+    plotter: &flatcraft_device::PlotterProfile,
+    doc: &flatcraft_core::document::Document,
+    view: View<'_>,
+    max_px: u32,
+    mat_light: [u8; 3],
+    thicker: f32,
 ) -> Result<Vec<u8>, CommandError> {
     let (media, _) = crate::commands::effective_media(plotter, &doc.job)?;
     let media = &shown_media(plotter, doc, media);
@@ -429,11 +469,14 @@ fn draw(
                         } else {
                             (
                                 155,
-                                StrokeDash::new(vec![px(5.0) as f32, px(4.0) as f32], 0.0),
+                                StrokeDash::new(
+                                    vec![px(5.0 * thicker) as f32, px(4.0 * thicker) as f32],
+                                    0.0,
+                                ),
                             )
                         };
                         let stroke = Stroke {
-                            width: px(1.5) as f32,
+                            width: px(1.5 * thicker) as f32,
                             line_join: LineJoin::Round,
                             line_cap: LineCap::Round,
                             dash,

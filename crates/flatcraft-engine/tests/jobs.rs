@@ -1144,6 +1144,48 @@ fn the_cut_log_entry_names_the_job_picture() {
     assert_eq!(png, *b.s.jobs.get(id).unwrap().thumbnail);
 }
 
+/// The share of the pixels of `png` that are in the ink of a design
+/// without a colour (the grid and the edge are lighter), and its size.
+fn ink_share(png: &[u8]) -> (f64, [u32; 2]) {
+    let p = tiny_skia::Pixmap::decode_png(png).unwrap();
+    let ink = p
+        .pixels()
+        .iter()
+        .filter(|c| c.red().max(c.green()).max(c.blue()) < 0x40)
+        .count();
+    (
+        ink as f64 / p.pixels().len() as f64,
+        [p.width(), p.height()],
+    )
+}
+
+/// A person has to know the job by its picture, also in a large window:
+/// 1024 pixels, with lines as thick for their picture as the 320 pixels
+/// of earlier versions had them, not hair-thin.
+#[test]
+fn the_job_picture_is_large_and_its_lines_keep_their_share() {
+    let b = bench();
+    let id = b.submit("File Output", "tags");
+    b.wait_done(id);
+    let (large, size) = ink_share(&b.s.jobs.get(id).unwrap().thumbnail);
+    assert_eq!(size[0].max(size[1]), 1024);
+    let doc = &b.s.doc().document;
+    let plotter = b.s.profiles.plotter(&doc.job.plotter_id).unwrap();
+    let small = flatcraft_engine::preview::render_document_png(
+        &plotter,
+        doc,
+        320,
+        b.s.prefs.mat_color_light,
+    )
+    .unwrap();
+    let (small, _) = ink_share(&small);
+    assert!(small > 0.0);
+    assert!(
+        (0.8..1.3).contains(&(large / small)),
+        "{large} of the large picture, {small} of the small one"
+    );
+}
+
 #[test]
 fn stop_all_stops_the_running_step_and_drops_the_queue() {
     let b = bench();

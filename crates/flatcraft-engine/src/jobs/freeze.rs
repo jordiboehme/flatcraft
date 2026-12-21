@@ -23,9 +23,12 @@ use crate::machines::{Machine, SaveTo};
 use crate::session::{CommandError, JobSummary, Origin, Session};
 use crate::unlocked::Planned;
 
-/// The larger side of a job's thumbnail, in pixels: the start check
-/// draws it at 160 points, sharp on a screen with two pixels per point.
-pub const THUMBNAIL_PX: u32 = 320;
+/// The larger side of a job's picture, in pixels: a person knows the job
+/// by it in the main view of Jobs, also in a large window. Up to 0.3.0 it
+/// was 320. Its lines are as thick for the picture as they were then
+/// ([`crate::preview::render_job_png`]). Who draws it small makes a small
+/// one of it.
+pub const THUMBNAIL_PX: u32 = 1024;
 
 /// A private session with a twin of the open document `doc_id`, taken at
 /// the click, for [`freeze`] on a worker: the window or an agent snapshots
@@ -184,7 +187,7 @@ pub fn freeze(
     let mut layers = Vec::new();
     let mut thumbnail = None;
     if let Some(whole) = &whole {
-        thumbnail = crate::preview::render_document_png_cut(
+        thumbnail = crate::preview::render_job_png(
             &profile,
             &doc,
             whole,
@@ -337,7 +340,7 @@ pub fn freeze(
         if let Some(drawing) = drawing {
             let mut one = doc.clone();
             one.job.steps = vec![step.clone()];
-            thumbnail = crate::preview::render_document_png_cut(
+            thumbnail = crate::preview::render_job_png(
                 &profile,
                 &one,
                 &drawing.cut_geometry(),
