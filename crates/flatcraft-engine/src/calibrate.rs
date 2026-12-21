@@ -324,6 +324,7 @@ fn merge(tiles: &[Tile], area: Rect) -> CutPlan {
         order_work: tiles
             .iter()
             .fold(Default::default(), |w, t| w.merge(t.plan.order_work)),
+        speed_work: tiles.iter().map(|t| t.plan.speed_work).sum(),
     }
 }
 

@@ -528,6 +528,7 @@ pub fn round_runs(
             *run = AxisRun {
                 points: r.out.iter().map(|k| k.at).collect(),
                 seg: r.out.iter().map(|k| k.seg).collect(),
+                speed: Vec::new(),
             };
         }
     }
@@ -575,7 +576,11 @@ mod tests {
         );
         let mut seg = vec![WASTE_SEG];
         seg.extend(0..points.len() as u32 - 1);
-        t.axis = Some(vec![AxisRun { points, seg }]);
+        t.axis = Some(vec![AxisRun {
+            points,
+            seg,
+            speed: Vec::new(),
+        }]);
         t
     }
 

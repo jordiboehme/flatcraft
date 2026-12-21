@@ -164,6 +164,7 @@ pub fn apply_rounded(
             ToolpathKind::Alignment => vec![AxisRun {
                 points: t.points.clone(),
                 seg: vec![WASTE_SEG; t.points.len()],
+                speed: Vec::new(),
             }],
             ToolpathKind::Cut | ToolpathKind::Weed => knife.runs(t, heading),
         };
@@ -442,7 +443,7 @@ fn unit_or(v: Vec2, fallback: Vec2) -> Vec2 {
 /// The signed turn in radians from `a` to `b`, in (-pi, pi]. An exact
 /// reversal turns -pi: counter-clockwise as seen on the canvas (y down),
 /// the sense of `RingDirection::Ccw`.
-fn signed_turn(a: Vec2, b: Vec2) -> f64 {
+pub(crate) fn signed_turn(a: Vec2, b: Vec2) -> f64 {
     let t = a.cross(b).atan2(a.dot(b));
     if t.abs() == std::f64::consts::PI {
         -std::f64::consts::PI
@@ -485,6 +486,7 @@ impl Run {
         AxisRun {
             points: self.points,
             seg: self.seg,
+            speed: Vec::new(),
         }
     }
 }

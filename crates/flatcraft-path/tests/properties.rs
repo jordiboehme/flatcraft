@@ -590,7 +590,7 @@ proptest! {
         let source = PathRef { object: ObjectId(1), path_index: 0 };
         let mut t = Toolpath::new(points.clone(), false, source);
         let seg = std::iter::once(WASTE_SEG).chain(0..points.len() as u32 - 1).collect();
-        t.axis = Some(vec![AxisRun { points: points.clone(), seg }]);
+        t.axis = Some(vec![AxisRun { points: points.clone(), seg, speed: Vec::new() }]);
         let mut paths = [t];
         let kept = KeptMaterial::from_toolpaths(&[], |_| KeepMode::Pieces, area());
         let start = Vec2::from_angle(std::f64::consts::FRAC_PI_4 * f64::from(heading));

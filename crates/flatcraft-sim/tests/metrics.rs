@@ -43,7 +43,11 @@ fn open(points: Vec<Point>) -> Toolpath {
 fn with_runs(mut t: Toolpath, runs: Vec<(Vec<Point>, Vec<u32>)>) -> Toolpath {
     t.axis = Some(
         runs.into_iter()
-            .map(|(points, seg)| AxisRun { points, seg })
+            .map(|(points, seg)| AxisRun {
+                points,
+                seg,
+                speed: Vec::new(),
+            })
             .collect(),
     );
     t

@@ -2,7 +2,7 @@
 //!
 //! The pipeline is a chain of small pure functions, one per module, in
 //! pipeline order: `flatten`, `clean`, `order`, `overcut`, `passes`,
-//! `knife`. `plan` wires them together. `feed` holds the feed bands the
+//! `knife`, `speed`. `plan` wires them together. `feed` holds the feed bands the
 //! order can work in. `containment` holds the ring geometry they share: the
 //! containment tree, the kept side of each ring and the job's kept
 //! material. `weed` adds the weed box and weed lines after the design.
@@ -23,6 +23,7 @@ pub mod plan;
 pub mod quantize;
 pub mod rings;
 pub mod skeleton;
+pub mod speed;
 pub mod strategy;
 pub mod weed;
 
@@ -35,4 +36,5 @@ pub use plan::{
     ToolpathKind, WASTE_SEG, plan, plan_with_regions, shape_lines,
 };
 pub use quantize::DeviceGrid;
+pub use speed::{CornerFeel, CornerSpeed};
 pub use strategy::StrategySettings;

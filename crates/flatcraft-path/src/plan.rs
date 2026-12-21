@@ -14,8 +14,9 @@ use flatcraft_core::geometry::RingDirection;
 
 use crate::containment::{self, KeepMode, KeptMaterial, Regions};
 use crate::knife::{self, Compensation, CornerMode};
+use crate::speed::CornerSpeed;
 use crate::strategy::StrategySettings;
-use crate::{clean, flatten, order, passes, weed};
+use crate::{clean, flatten, order, passes, speed, weed};
 
 /// Which path of which object a toolpath came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +91,9 @@ pub struct PipelineSettings {
     /// [`PathRef`] of the piece), mm. A piece listed here takes this
     /// value whatever its object's overcut is.
     pub piece_overcuts: std::collections::BTreeMap<(ObjectId, usize), f64>,
+    /// Slow down round corners ([`crate::speed`]). `None` keeps the step's
+    /// speed everywhere. Only host-compensated runs get speeds.
+    pub corner_speed: Option<CornerSpeed>,
 }
 
 /// The default flatten and join tolerance, in millimetres.
@@ -126,7 +130,7 @@ impl PipelineSettings {
     /// tolerances, 0.5 mm overcut, one pass, chained closed passes,
     /// counter-clockwise rings, no feed bands, the Quality strategy, a
     /// 0.025 mm shortest cut, tip compensation, arcs at corners, no
-    /// alignment stroke and no weeding.
+    /// alignment stroke, no weeding and one speed.
     pub fn with_defaults(cutting_area: Rect, home: Point) -> Self {
         Self {
             cutting_area,
@@ -151,6 +155,7 @@ impl PipelineSettings {
             keep_modes: Default::default(),
             overcuts: Default::default(),
             piece_overcuts: Default::default(),
+            corner_speed: None,
         }
     }
 }
@@ -210,6 +215,9 @@ pub struct AxisRun {
     /// at its vertex. [`WASTE_SEG`] marks deliberate waste moves only;
     /// `seg[0]` is always `WASTE_SEG` (the drop point).
     pub seg: Vec<u32>,
+    /// The speed of the move to `points[j]`; `speed[0]` equals `speed[1]`.
+    /// Empty: the step's speed everywhere.
+    pub speed: Vec<u16>,
 }
 
 /// The blade is down along `points`; a travel move lies between consecutive toolpaths.
@@ -264,6 +272,7 @@ impl Toolpath {
                 vec![AxisRun {
                     points: self.points.clone(),
                     seg,
+                    speed: Vec::new(),
                 }]
             }
         }
@@ -332,6 +341,9 @@ pub struct CutPlan {
     pub rounding: crate::quantize::RoundReport,
     /// How much work the cut order took (see [`order::OrderWork`]).
     pub order_work: order::OrderWork,
+    /// How much work the corner speeds took: pieces of the runs times
+    /// speeds weighed ([`speed::apply`]). 0 without corner speed.
+    pub speed_work: u64,
 }
 
 /// The pipeline setting an [`PlanError::InvalidSettings`] is about.
@@ -575,6 +587,8 @@ fn lines_of_flat(
 /// 10. knife: the alignment stroke and host compensation ([`knife::apply`]),
 ///     with the job's kept material built from the first lap of each
 ///     ordered `Cut` ring (Ruling F3)
+/// 11. corner speed, when it is on: the speed of every move of the axis
+///     runs ([`speed::apply`])
 pub fn plan(input: &[PlacedPath], s: &PipelineSettings) -> Result<CutPlan, PlanError> {
     plan_with_regions(input, s, &Regions::new())
 }
@@ -685,6 +699,13 @@ pub fn plan_with_regions(
     let kept =
         KeptMaterial::from_toolpaths_and_regions(&toolpaths, regions, mode_of, s.cutting_area);
     let (compensation, rounding) = knife::apply_rounded(&mut toolpaths, s, &kept, s.start_heading);
+    let grid = match s.compensation {
+        Compensation::Host(h) => h.device_grid,
+        Compensation::Tip => None,
+    };
+    let speed_work = s
+        .corner_speed
+        .map_or(0, |c| speed::apply(&mut toolpaths, &c, grid.as_ref()));
     let (end, end_heading) = knife::end_state(&toolpaths, s.home, s.start_heading);
 
     // Blade-down axis length: the points themselves without host
@@ -710,6 +731,7 @@ pub fn plan_with_regions(
         kept: std::sync::Arc::new(kept),
         rounding,
         order_work,
+        speed_work,
     })
 }
 
@@ -752,10 +774,12 @@ mod tests {
             AxisRun {
                 points: vec![p(19.0, 0.0), p(24.0, 0.0)],
                 seg: vec![WASTE_SEG, 0],
+                speed: Vec::new(),
             },
             AxisRun {
                 points: vec![p(26.0, 0.0), p(31.0, 0.0)],
                 seg: vec![WASTE_SEG, 0],
+                speed: Vec::new(),
             },
         ]);
         let travel = travel_mm(&[plain, split], p(0.0, -5.0));
