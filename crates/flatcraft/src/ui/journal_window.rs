@@ -139,7 +139,7 @@ pub const PARTLY_READ: &str = "Some of the journal could not be read.";
 pub const PARTLY_READ_LEAD: &str = "These parts were skipped:";
 /// The button that removes the picked jobs, and its card.
 pub const REMOVE: &str = "Remove";
-pub const REMOVE_CARD: &str = "Takes the picked jobs out of the journal and out of Jobs. Their ratings stop counting for your settings. The notice that follows has Undo while the journal is open.";
+pub const REMOVE_CARD: &str = "Takes the picked jobs out of the journal and out of Jobs. Their ratings stop counting for your settings. FlatCraft also deletes the data it needs to run them again, for good. Undo, in the notice that follows while the journal is open, and Put back bring the jobs back, but not that data.";
 /// Why Remove and Put back are dimmed.
 pub const NOTHING_PICKED: &str = "Pick one or more jobs first: click a row, Shift-click for a range, Cmd-click or Ctrl-click to add one.";
 /// The toggle that lists the removed jobs, and its card.
@@ -147,8 +147,7 @@ pub const REMOVED: &str = "Show removed";
 pub const REMOVED_CARD: &str = "Shows the jobs you removed from the journal, so you can put one back. Their ratings do not count for your settings while they are removed.";
 /// The button that brings the picked removed jobs back, and its card.
 pub const PUT_BACK: &str = "Put back";
-pub const PUT_BACK_CARD: &str =
-    "Brings the picked jobs back into the journal and into Jobs, with their ratings.";
+pub const PUT_BACK_CARD: &str = "Brings the picked jobs back into the journal and into Jobs, with their settings and ratings. The data to run them again was deleted when you removed them and stays gone.";
 /// Why the detail area's actions are dimmed for a removed job (Task 11).
 pub const REMOVED_WHY: &str = "This job is removed. Put it back first.";
 /// What the table says when the Show removed toggle is on and no job is

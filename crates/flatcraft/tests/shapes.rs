@@ -396,11 +396,6 @@ fn dense_squares(n: usize) -> String {
 /// counts): 14 ms in a debug build, 1.1 s before the edits were looked up per pass.
 /// Drawing the rings is not timed, it does not depend on the edits.
 fn nudge_every_shape_of_a_dense_design() -> std::time::Duration {
-    // Timed: the nudge the arrow key sends (with
-    // its end pass) and the next snapshot (the view built again, the picks
-    // found again, the counts): 14 ms in a debug build, 1.1 s before
-    // the edits were looked up per pass. Drawing the rings is
-    // not timed, it does not depend on the edits.
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let id = run(

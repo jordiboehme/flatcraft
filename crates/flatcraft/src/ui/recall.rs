@@ -37,15 +37,16 @@ pub const ONE_OFF_WHY: &str = "This job cuts only part of the design. Change the
 pub const RUNNING_WHY: &str =
     "A job of this document is running. Change the values once it is done.";
 /// Why the Plan panel's [`USE`] is dimmed: the person's own job of the
-/// document waits at its first start check or after a failure. Its check
-/// puts the values on that job; the panel would only change the design.
-pub const WAITING_CHECK_WHY: &str = "A job of this design waits at its start check in Jobs. Press Use those there, so that job runs with these values.";
+/// document waits at its first start check or after a failure, and the
+/// panel would only change the design. "Use these settings" and "Make it
+/// again" show this text and the next two too, so they fit every button.
+pub const WAITING_CHECK_WHY: &str = "A job of this design waits at its start check in Jobs, with the values it had when you pressed Send. New values would not reach it. Let it run or cancel it there, then try again.";
 /// Why the Plan panel's [`USE`] is dimmed: the person's own job of the
 /// document waits in the machine's line; its start check comes later.
-pub const WAITING_LINE_WHY: &str = "A job of this design waits in line. Its start check shows in Jobs when its turn comes: press Use those there, so that job runs with these values.";
+pub const WAITING_LINE_WHY: &str = "A job of this design waits in line, with the values it had when you pressed Send. New values would not reach it. Let it run or cancel it in Jobs, then try again.";
 /// Why the Plan panel's [`USE`] is dimmed: the person's own job of the
 /// document waits for a folder; that wait has no start check.
-pub const WAITING_FOLDER_WHY: &str = "A job of this design waits for a folder, with the values it had when you pressed Send. Stop it, then press Use those here and send again.";
+pub const WAITING_FOLDER_WHY: &str = "A job of this design waits for a folder, with the values it had when you pressed Send. New values would not reach it. Pick its folder or cancel it in Jobs, then try again.";
 /// Why [`USE`] is dimmed: an agent's job.
 pub const AGENT_JOB_WHY: &str = "An agent sent this job. Change the values in the Plan panel and send again, or ask the agent to.";
 /// Why [`USE`] is dimmed: the job was run again from an earlier one.

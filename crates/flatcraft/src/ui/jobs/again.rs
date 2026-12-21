@@ -43,7 +43,7 @@ pub const JUST_RUN: &str =
 /// The button that puts a job's settings back on its design.
 pub const USE: &str = jn::USE;
 /// Its card.
-pub const USE_CARD: &str = "Opens this job's project file and puts its material, speed, force and passes on it. Then change what you like and send it from Prepare.";
+pub const USE_CARD: &str = "Opens this job's project file and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Then change what you like and send it from Prepare.";
 /// Why it is dimmed until the disk said whether the project file is there.
 pub const FILE_LOOKING: &str = "FlatCraft is looking for this job's project file.";
 /// Why it is dimmed for a job the log does not have.
@@ -60,7 +60,7 @@ pub const USE_IN_JOURNAL: &str = "To get its settings back, open a design in Lay
 /// What the button does, up to its last sentence, for a job or one step.
 fn puts(what: &str) -> String {
     format!(
-        "Puts {what} in the line again, exactly as it was sent then: the same paths, material, speed and force. Your open design does not matter."
+        "Puts {what} in the line again, exactly as it was sent then, with the same paths and settings. Use it to make one more of the same. It does not use or change your open design."
     )
 }
 
@@ -89,7 +89,10 @@ pub fn run_why(st: &JobsState) -> Option<String> {
     let why = match &row.can_run {
         CanRun::No(why) => {
             return Some(match row.key {
-                RowKey::Entry(_) => format!("{why} {}", way_out(st, row)),
+                RowKey::Entry(_) => match way_out(st, row) {
+                    Some(way) => format!("{why} {way}"),
+                    None => why.clone(),
+                },
                 RowKey::Job(_) => why.clone(),
             });
         }
@@ -157,12 +160,14 @@ fn file_why(st: &JobsState, file: Option<&Path>) -> Option<&'static str> {
 }
 
 /// What works for the picked `row`, a log entry that cannot run again.
-fn way_out(st: &JobsState, row: &JobRow) -> &'static str {
+/// `None` until the disk said whether its project file is there.
+fn way_out(st: &JobsState, row: &JobRow) -> Option<&'static str> {
     let held = st.held.as_ref().and_then(|h| h.why);
     match use_why(st, row) {
-        None => USE_WORKS,
-        why if why == held => USE_LATER,
-        Some(_) => USE_IN_JOURNAL,
+        None => Some(USE_WORKS),
+        Some(FILE_LOOKING) => None,
+        why if why == held => Some(USE_LATER),
+        Some(_) => Some(USE_IN_JOURNAL),
     }
 }
 

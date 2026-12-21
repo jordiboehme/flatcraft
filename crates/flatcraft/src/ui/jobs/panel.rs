@@ -52,7 +52,7 @@ pub const NOW_CARD: &str = "Jobs on a machine right now: running, paused, or wai
 pub const NEXT_TITLE: &str = "NEXT";
 pub const NEXT_CARD: &str = "Jobs that wait their turn behind another job on the same machine.";
 pub const RECENT_TITLE: &str = "RECENT";
-pub const RECENT_CARD: &str = "The latest jobs that ended, as many as Settings > Jobs > Recent jobs says. The journal keeps every job.";
+pub const RECENT_CARD: &str = "The latest jobs that ended, as many as Settings > Jobs > Recent jobs says. FlatCraft keeps the data to run them again and deletes it for older jobs. The journal keeps every job with its settings.";
 /// The state words of a row.
 pub const WAITS: &str = "Waits for you";
 pub const PICK_FOLDER: &str = "Pick a folder";

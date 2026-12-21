@@ -45,8 +45,9 @@ use crate::ui::{fonts, lock, metrics};
 pub const EMPTY: &str = "Pick a job or a step on the right to see it here.";
 /// The accessible name of the picture of a job without a plan.
 pub const PICTURE_NAME: &str = "Picture of the job";
-/// Why a job from the cut log shows its picture.
-pub const NO_PLAN_LOGGED: &str = "This job is from the cut log. FlatCraft keeps its picture, not its plan, so here is how it looked when it was sent.";
+/// Why a job whose plan was never kept, or was deleted since, shows its
+/// picture.
+pub const NO_PLAN_LOGGED: &str = "FlatCraft did not keep the plan of this job or does not have it any more. Here is the picture of what was sent.";
 /// Why a job whose plan was kept and cannot be used shows its picture.
 pub const NO_PLAN_USABLE: &str =
     "FlatCraft has no plan it can draw for this job, so here is the picture of what was sent.";

@@ -1135,6 +1135,31 @@ fn the_recent_jobs_setting_keeps_its_key() {
     assert_eq!(hits.first().map(|r| r.id), Some("jobs_list"));
 }
 
+/// The setting also says how many jobs keep their data on this computer,
+/// what that is, that a job loses it with its place in the list and that a
+/// bigger number brings nothing back.
+#[test]
+fn the_recent_jobs_card_says_what_is_kept_and_where() {
+    let card = settings_window::JOBS_LIST_CARD;
+    let mut wrong = Vec::new();
+    for fact in [
+        "Recent",
+        "run these jobs again",
+        "the lines of your design",
+        "stays on this computer",
+        "debug report",
+        "smaller number deletes",
+        "bigger one helps only from now on",
+        "stays in the journal",
+    ] {
+        if !card.contains(fact) {
+            wrong.push(fact);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?} is not in {card:?}");
+    assert!(!card.contains('\u{2014}'), "{card}");
+}
+
 /// The count beside "Recent jobs" names its unit, dimmed: "jobs" or
 /// "days", as the choice says.
 #[test]

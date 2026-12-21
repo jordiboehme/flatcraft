@@ -421,11 +421,6 @@ impl FlatCraftApp {
         self.ui.journal.only_recipes();
     }
 
-    /// "Make it again" of the recipe `e`: its file's tab becomes the
-    /// active one, in Layout as after an open, and the settings go on it
-    /// at once; a file that is not open opens first (off the session
-    /// lock), and the settings follow ([`super::long::Then::MakeAgain`],
-    /// [`Self::made_again_opened`]).
     /// The open document of the file `path`, if any, and whether it is
     /// the active one.
     pub(crate) fn open_doc_of(&self, path: &std::path::Path) -> Option<(u64, bool)> {
@@ -450,6 +445,11 @@ impl FlatCraftApp {
         self.doc_job_holds_now(doc_id)
     }
 
+    /// "Make it again" of the recipe `e`: its file's tab becomes the
+    /// active one, in Layout as after an open, and the settings go on it
+    /// at once; a file that is not open opens first (off the session
+    /// lock), and the settings follow ([`super::long::Then::MakeAgain`],
+    /// [`Self::made_again_opened`]).
     pub(crate) fn make_again(&mut self, e: CutEntry, said: String) {
         let Some(path) = e.path.clone() else {
             self.toast(Toast::warning(NEVER_SAVED));

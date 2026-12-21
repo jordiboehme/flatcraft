@@ -120,15 +120,15 @@ pub const TICK_HINT: &str = "Tick it once this is right on your machine. Ticking
 /// again ran ([`Check::changed_since`]).
 pub const CHANGED: &str = "Changed since then";
 /// The hover card of [`CHANGED`].
-pub const CHANGED_CARD: &str = "The plotter preset or the mat is not the way it was when this job ran. It would run with the old values. Fine if that is what you want.";
+pub const CHANGED_CARD: &str = "The settings of your plotter or its mat are not the way they were when this job ran. Run it as then keeps the old ones, which is fine if that is what you want. To have the job planned for the machine as it is now, press Use these settings instead.";
 /// The start button of a job on a changed machine.
 pub const AS_THEN: &str = "Run it as then";
 /// The hover card of [`AS_THEN`].
-pub const AS_THEN_CARD: &str = "Runs the job with exactly the bytes from then, old calibration and all. On a plotter it moves right away.";
+pub const AS_THEN_CARD: &str = "Runs the job exactly as it was sent then, with the old settings of the plotter and its mat. On a plotter it moves right away.";
 /// The other way for such a job.
 pub const USE_INSTEAD: &str = "Use these settings instead";
 /// The hover card of [`USE_INSTEAD`].
-pub const USE_INSTEAD_CARD: &str = "Takes this job out of the line, opens its project file and puts the settings on it, so it is planned for the machine as it is now.";
+pub const USE_INSTEAD_CARD: &str = "Takes this job out of the line, opens its project file and puts the job's settings back on it. Then send it from Prepare, and FlatCraft plans it for the machine as it is now.";
 /// Why [`USE_INSTEAD`] is dimmed once a part of the job ran.
 pub const USE_LATE_WHY: &str =
     "A part of this job ran already. Run the rest as then, or stop the job.";

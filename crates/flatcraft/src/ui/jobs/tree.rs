@@ -42,7 +42,7 @@ pub const NEVER_RAN: &str =
 /// Why a job the Simulator played does not run again.
 pub const SIMULATOR_WHY: &str = "The Simulator only plays a job, so there is nothing to run again. Press Play to see it once more, or send it again from Prepare.";
 /// Why a job that has not ended does not run again yet.
-pub const NOT_ENDED: &str = "This job is still on its way. It can run again once it ended.";
+pub const NOT_ENDED: &str = "This job is still on its way. Only a job that ended can run again.";
 
 /// The group a row is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -71,8 +71,9 @@ pub enum Source {
     /// The job as its data on disk says: a cut log entry of an earlier run
     /// that is picked, once it is read.
     Stored(Arc<FrozenJob>),
-    /// Nothing to draw from: a cut log entry of an earlier run, or a job of
-    /// this run that is still being prepared.
+    /// Nothing to draw from: a cut log entry of an earlier run without data
+    /// on disk, or whose data is not read (yet), or a job of this run that
+    /// is still being prepared.
     Logged,
 }
 

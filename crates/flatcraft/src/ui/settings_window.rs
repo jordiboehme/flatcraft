@@ -56,7 +56,7 @@ pub const KEYBOARD_START: &str = "Reach the start button with the keyboard";
 pub const OFFER_SAVE: &str = "Offer to save before sending";
 
 /// The card of how many jobs Recent shows in Jobs.
-pub const JOBS_LIST_CARD: &str = "How many jobs that ended show under Recent in Jobs: the last few jobs, or the jobs of the last few days. Every job stays in the journal either way.";
+pub const JOBS_LIST_CARD: &str = "How many jobs that ended show under Recent in Jobs: the last few jobs, or the jobs of the last few days. FlatCraft also keeps the data to run these jobs again: the lines of your design and the settings. It stays on this computer and is in no debug report. A job too old for the list loses this data for good, so a smaller number deletes it and a bigger one helps only from now on. Every job stays in the journal either way.";
 
 /// The accessible name of the × at the top right.
 pub const CLOSE_NAME: &str = "Close settings";

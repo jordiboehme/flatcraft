@@ -3802,8 +3802,8 @@ fn repaint_delay(h: &AppHarness) -> Duration {
         .map_or(Duration::MAX, |v| v.repaint_delay)
 }
 
-/// "FlatCraft keeps its picture, not its plan" is only said where it is
-/// true: where there is no data.
+/// That FlatCraft has no plan of the job is only said where it is true:
+/// where there is no data.
 #[test]
 fn the_preview_says_no_plan_was_kept_only_when_none_was() {
     let (dir, _) = fox_sent();
@@ -4536,6 +4536,160 @@ fn a_dimmed_run_it_again_never_points_to_a_dimmed_button() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// While the disk did not say whether the project file is there, nobody
+/// knows which way works: the card says only what is wrong.
+#[test]
+fn a_dimmed_run_it_again_names_no_way_while_the_file_is_looked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    old_entry(&dir, Some(bee_file(&dir)));
+    let drive = SlowDisk::default();
+    let slow = drive.clone();
+    let mut h = next_start(
+        &dir,
+        Files {
+            there: Arc::new(move |file| {
+                slow.wait();
+                file.exists()
+            }),
+            ..Files::default()
+        },
+    );
+    show_jobs_now(&mut h);
+    let missing = again::whats_wrong(Unusable::Missing);
+    let why = |h: &AppHarness| ra::run_why(&app(h).ui.jobs);
+    step_patiently(&mut h, "the reason", |h| {
+        why(h).is_some_and(|w| w.starts_with(missing))
+    });
+    let looking = why(&h);
+    drive.answer();
+    step_patiently(&mut h, "the button beside it", |h| offered(h, ra::USE));
+    assert_eq!(why(&h), Some(format!("{missing} {}", ra::USE_WORKS)));
+    assert_eq!(looking.as_deref(), Some(missing));
+}
+
+/// The texts around running a job again are read for a pen plotter and an
+/// export too: a knife is named only where the plotter's compensation for
+/// it changed. "Test cut" is the name of a thing in FlatCraft.
+#[test]
+fn no_text_of_running_again_talks_only_of_knives() {
+    use flatcraft::ui::settings_window::JOBS_LIST_CARD;
+    let mut texts: Vec<String> = [
+        ra::RUN_AGAIN,
+        ra::BUSY,
+        ra::BUSY_OTHER,
+        ra::JUST_RUN,
+        ra::USE,
+        ra::USE_CARD,
+        ra::FILE_LOOKING,
+        ra::NOT_LOGGED,
+        ra::USE_WORKS,
+        ra::USE_LATER,
+        ra::USE_IN_JOURNAL,
+        tree::CUT_AGAIN_MARK,
+        tree::LOOKING,
+        tree::LADDER_WHY,
+        tree::TEST_CUT_WHY,
+        tree::NEVER_RAN,
+        tree::SIMULATOR_WHY,
+        tree::NOT_ENDED,
+        bar::CHANGED_BAR,
+        start_check::CHANGED,
+        start_check::CHANGED_CARD,
+        start_check::AS_THEN,
+        start_check::AS_THEN_CARD,
+        start_check::USE_INSTEAD,
+        start_check::USE_INSTEAD_CARD,
+        start_check::USE_LATE_WHY,
+        recall::AGAIN_WHY,
+        recall::WAITING_CHECK_WHY,
+        recall::WAITING_LINE_WHY,
+        recall::WAITING_FOLDER_WHY,
+        preview::NO_PLAN_LOGGED,
+        preview::NO_PLAN_USABLE,
+        preview::NO_PLAN_BIG,
+        panel::RECENT_CARD,
+        jb::CLEAR_CARD,
+        jb::OPEN_JOURNAL_CARD,
+        jn::REMOVE_CARD,
+        jn::PUT_BACK_CARD,
+        JOBS_LIST_CARD,
+        again::OTHER_PLOTTER,
+        again::OTHER_PLOTTER_LATER,
+        again::OTHER_PLOTTER_PAUSED,
+        again::PRESET_UNREADABLE,
+        again::PRESET_UNREADABLE_LATER,
+        again::PRESET_UNREADABLE_PAUSED,
+        again::OUT_OF_RANGE,
+        again::OUT_OF_RANGE_LATER,
+        again::OUT_OF_RANGE_PAUSED,
+        again::DAMAGED,
+        again::EXPORT_IS_ONE_FILE,
+    ]
+    .map(Into::into)
+    .into();
+    texts.extend([ra::run_card(None, false), ra::run_card(None, true)]);
+    for of in [
+        again::mat_gone,
+        again::mat_gone_later,
+        again::mat_gone_paused,
+        again::past_the_mat,
+        again::past_the_mat_later,
+        again::past_the_mat_paused,
+    ] {
+        texts.push(of("Mat 12 x 12 inch"));
+    }
+    for why in [
+        Unusable::Missing,
+        Unusable::Newer,
+        Unusable::Damaged,
+        Unusable::TooBig,
+    ] {
+        texts.push(again::whats_wrong(why).into());
+        texts.push(again::unusable(why).into());
+    }
+    texts.retain(|t| {
+        let plain = t.to_lowercase().replace("test cut", "");
+        let knife = plain
+            .split(|c: char| !c.is_alphabetic())
+            .any(|w| ["cut", "cuts", "cutting", "knife", "knives", "blade"].contains(&w));
+        knife || t.contains('\u{2014}')
+    });
+    assert!(texts.is_empty(), "{texts:#?}");
+}
+
+/// Clear only hides rows; what a job loses when it gets too old for
+/// Recent is said where Recent is explained.
+#[test]
+fn the_list_cards_say_what_stays_on_disk() {
+    let mut wrong = Vec::new();
+    let missing = again::whats_wrong(Unusable::Missing);
+    for (text, facts) in [
+        (
+            jb::CLEAR_CARD,
+            &["Nothing is deleted", "run these jobs again", jb::UNDO_CLEAR][..],
+        ),
+        (
+            panel::RECENT_CARD,
+            &["run them again", "older jobs", "journal"][..],
+        ),
+        (
+            missing,
+            &["0.4.0", "Recent", "removed from the journal"][..],
+        ),
+        (
+            preview::NO_PLAN_LOGGED,
+            &["does not have it any more", "picture"][..],
+        ),
+    ] {
+        for fact in facts {
+            if !text.contains(fact) {
+                wrong.push(format!("{fact:?} is not in {text:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Like Make it again on Home and in the Journal: the settings of a design
 /// do not change under a job of it that waits or runs.
 #[test]
@@ -4667,7 +4821,7 @@ fn the_bar_is_dimmed_without_a_pick_and_on_a_live_job() {
     assert!(card_says(&mut h, ra::RUN_AGAIN, tree::NOT_ENDED));
     assert_eq!(
         tree::NOT_ENDED,
-        "This job is still on its way. It can run again once it ended."
+        "This job is still on its way. Only a job that ended can run again."
     );
 }
 
@@ -4690,7 +4844,7 @@ fn the_card_says_what_runs_and_what_comes_first() {
         for (step, what) in [(None, "this job"), (Some(0), "only this step")] {
             pick_entry(&mut h, &entry, step);
             let card = format!(
-                "Puts {what} in the line again, exactly as it was sent then: the same paths, material, speed and force. Your open design does not matter. {lasts}"
+                "Puts {what} in the line again, exactly as it was sent then, with the same paths and settings. Use it to make one more of the same. It does not use or change your open design. {lasts}"
             );
             let row = run_in_panel(if step.is_none() { "Rect" } else { "Step 1" });
             for button in [ra::RUN_AGAIN, &row] {

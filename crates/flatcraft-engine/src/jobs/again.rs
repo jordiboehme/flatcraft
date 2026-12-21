@@ -122,7 +122,7 @@ pub const EXPORT_IS_ONE_FILE: &str = "An export writes all steps into one file, 
 pub fn whats_wrong(why: Unusable) -> &'static str {
     match why {
         Unusable::Missing => {
-            "FlatCraft has no stored data of this job. Jobs from before 0.4.0 have none, and jobs that left the Recent list lose theirs."
+            "FlatCraft has no stored data of this job. Jobs from before 0.4.0 have none. Jobs too old for the Recent list lose theirs, and so do jobs you removed from the journal."
         }
         Unusable::Newer => "A newer FlatCraft kept this job. Update FlatCraft to run it again.",
         Unusable::Damaged => "The kept data of this job is damaged.",
@@ -135,7 +135,7 @@ pub fn whats_wrong(why: Unusable) -> &'static str {
 pub fn unusable(why: Unusable) -> &'static str {
     match why {
         Unusable::Missing => {
-            "FlatCraft has no stored data of this job. Jobs from before 0.4.0 have none, and jobs that left the Recent list lose theirs. Use these settings still works."
+            "FlatCraft has no stored data of this job. Jobs from before 0.4.0 have none. Jobs too old for the Recent list lose theirs, and so do jobs you removed from the journal. Use these settings still works."
         }
         Unusable::Newer => {
             "A newer FlatCraft kept this job. Update FlatCraft to run it again, or press Use these settings."
