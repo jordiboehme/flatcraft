@@ -36,6 +36,8 @@ Button	Run it again Untitled 1	1067 437 1151 462
 Button	Use these settings	1159 437 1283 462
 ListItem	Step 1	1045 466 1380 508
 Splitter	Resize panel	1029 136 1035 892
+Button	Zoom to the job	990 144 1024 170
+Button	Zoom to fit	952 144 986 170
 canvas.prepare	inf inf -inf -inf
 canvas.cut	inf inf -inf -inf
 canvas.jobs	8 136 1032 892

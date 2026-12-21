@@ -37,6 +37,8 @@ CheckBox	Blade	670 661 722 681
 Button	Not now	670 754 735 779
 Button	Start cutting	743 754 831 779
 Splitter	Resize panel	629 136 635 892
+Button	Zoom to the job	590 144 624 170
+Button	Zoom to fit	552 144 586 170
 canvas.prepare	inf inf -inf -inf
 canvas.cut	inf inf -inf -inf
 canvas.jobs	8 136 632 892

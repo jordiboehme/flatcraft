@@ -29,6 +29,7 @@ use flatcraft_engine::machines::{self, MachineId, MachineKind};
 use flatcraft_engine::prefs::JobsListLimit;
 
 use self::tree::{Group, JobRow, RowKey, TreeInput};
+use super::job_picture::{Picture, picture_name};
 use super::machines_panel::{JobAsk, MarkAsk};
 use super::metrics;
 use super::outcome;
@@ -73,8 +74,6 @@ pub const NOTHING_TO_UNDO: &str =
 /// "Open the journal" and its card.
 pub const OPEN_JOURNAL: &str = "Open the journal";
 pub const OPEN_JOURNAL_CARD: &str = "Opens the journal: every job you ever sent, with its settings and where its project file is. Use it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again.";
-/// The accessible name of a row's picture.
-pub const PICTURE_NAME: &str = "Job picture";
 /// What a job of a design without a file reads as once its tab is
 /// closed: never the engine's own name for it.
 pub const UNSAVED: &str = "Unsaved design";
@@ -149,8 +148,9 @@ pub const THUMB: f32 = metrics::ROW;
 /// The largest side of a row picture's texture: twice its drawn size,
 /// sharp on a Retina screen.
 pub const THUMB_TEXTURE_PX: usize = 2 * metrics::ROW as usize;
-/// The largest job picture FlatCraft decodes. Its own have 320 pixels on
-/// the longer side; anybody can put another file in their place.
+/// The largest job picture FlatCraft decodes. Its own have 1024 pixels on
+/// the longer side (320 up to 0.3.0); anybody can put another file in
+/// their place.
 const MAX_PICTURE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PICTURE_PIXELS: u64 = 2048 * 2048;
 
@@ -158,26 +158,14 @@ const MAX_PICTURE_PIXELS: u64 = 2048 * 2048;
 
 /// Decodes a job picture (a PNG) and uploads it as the texture `name`,
 /// shrunk so its larger side is at most [`THUMB_TEXTURE_PX`]: a row draws
-/// it at [`metrics::ROW`], and a full-size picture would hold about 400 KB
+/// it at [`metrics::ROW`], and a full-size picture would hold about 4 MB
 /// per row. `None` when the bytes are not a PNG.
 pub(crate) fn decode_thumbnail(
     ctx: &egui::Context,
     png: &[u8],
     name: String,
 ) -> Option<egui::TextureHandle> {
-    decode_picture(ctx, png, name, THUMB_TEXTURE_PX as u32)
-}
-
-/// Decodes a job picture (a PNG) and uploads it as the texture `name`,
-/// shrunk so its larger side is at most `max` pixels. `None` for one
-/// [`picture_image`] leaves out.
-pub(crate) fn decode_picture(
-    ctx: &egui::Context,
-    png: &[u8],
-    name: String,
-    max: u32,
-) -> Option<egui::TextureHandle> {
-    let image = picture_image(png, max)?;
+    let image = picture_image(png, THUMB_TEXTURE_PX as u32)?;
     Some(ctx.load_texture(name, image, egui::TextureOptions::LINEAR))
 }
 
@@ -198,7 +186,7 @@ pub(crate) fn picture_image(png: &[u8], max: u32) -> Option<egui::ColorImage> {
 }
 
 /// The width and height in the head of a PNG, always its first chunk.
-fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     let head = png.strip_prefix(b"\x89PNG\r\n\x1a\n")?.get(4..16)?;
     let side = |at: usize| Some(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?));
     head.starts_with(b"IHDR")
@@ -226,45 +214,56 @@ pub(crate) fn read_picture(file: &Path) -> Option<Vec<u8>> {
 }
 
 /// `p` scaled down so its larger side is at most `max` pixels; as it is
-/// when it is that small already.
-fn shrink(p: tiny_skia::Pixmap, max: u32) -> tiny_skia::Pixmap {
-    let side = p.width().max(p.height());
-    if side <= max {
-        return p;
+/// when it is that small already. By halves first: scaled in one go to a
+/// small part of its size, a picture loses whole lines.
+fn shrink(mut p: tiny_skia::Pixmap, max: u32) -> tiny_skia::Pixmap {
+    loop {
+        let side = p.width().max(p.height());
+        if side <= max {
+            return p;
+        }
+        let (scale, quality) = if side / 2 >= max {
+            (0.5, tiny_skia::FilterQuality::Bilinear)
+        } else {
+            let scale = max as f32 / side as f32;
+            (scale, tiny_skia::FilterQuality::Bicubic)
+        };
+        let w = ((p.width() as f32 * scale).round() as u32).max(1);
+        let h = ((p.height() as f32 * scale).round() as u32).max(1);
+        let Some(mut out) = tiny_skia::Pixmap::new(w, h) else {
+            return p;
+        };
+        let paint = tiny_skia::PixmapPaint {
+            quality,
+            ..tiny_skia::PixmapPaint::default()
+        };
+        let scale = tiny_skia::Transform::from_scale(
+            w as f32 / p.width() as f32,
+            h as f32 / p.height() as f32,
+        );
+        out.draw_pixmap(0, 0, p.as_ref(), &paint, scale, None);
+        p = out;
     }
-    let scale = max as f32 / side as f32;
-    let w = ((p.width() as f32 * scale).round() as u32).max(1);
-    let h = ((p.height() as f32 * scale).round() as u32).max(1);
-    let Some(mut out) = tiny_skia::Pixmap::new(w, h) else {
-        return p;
-    };
-    let paint = tiny_skia::PixmapPaint {
-        quality: tiny_skia::FilterQuality::Bicubic,
-        ..tiny_skia::PixmapPaint::default()
-    };
-    out.draw_pixmap(
-        0,
-        0,
-        p.as_ref(),
-        &paint,
-        tiny_skia::Transform::from_scale(w as f32 / p.width() as f32, h as f32 / p.height() as f32),
-        None,
-    );
-    out
 }
 
-/// A row's picture; without one, the square with the file icon in it
-/// (small and dimmed, like Home's recipe rows).
-pub(crate) fn picture(ui: &mut Ui, t: &Tokens, tex: Option<egui::TextureHandle>) {
-    let size = Vec2::splat(THUMB);
-    let r = match tex {
-        Some(tex) => ui.add(
-            egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), size))
-                .fit_to_exact_size(size)
-                .corner_radius(t.radius),
-        ),
+/// A row's picture in its square, named `name`; without one, the square
+/// with the file icon in it (small and dimmed, like Home's recipe rows).
+/// Returns the square.
+pub(crate) fn picture(
+    ui: &mut Ui,
+    t: &Tokens,
+    picture: Option<&Picture>,
+    name: &str,
+) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(THUMB), Sense::hover());
+    match picture {
+        Some(picture) => {
+            let size = picture.fitted(rect.size());
+            egui::Image::from_texture(egui::load::SizedTexture::new(picture.tex.id(), size))
+                .corner_radius(t.radius)
+                .paint_at(ui, egui::Rect::from_center_size(rect.center(), size));
+        }
         None => {
-            let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
             ui.painter().rect_filled(rect, t.radius, t.surface);
             let icon = super::icons::texture_colored(
                 ui.ctx(),
@@ -280,10 +279,10 @@ pub(crate) fn picture(ui: &mut Ui, t: &Tokens, tex: Option<egui::TextureHandle>)
                 ui,
                 egui::Rect::from_center_size(rect.center(), Vec2::splat(metrics::ICON_SMALL)),
             );
-            r
         }
-    };
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, PICTURE_NAME));
+    }
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, picture_name(name)));
+    r
 }
 
 // ---------------------------------------------------------------- state
@@ -914,6 +913,27 @@ mod tests {
             "a small picture stays as it is"
         );
         assert!(decode_thumbnail(&ctx, b"not a png", "x".into()).is_none());
+    }
+
+    /// A line of a new picture, 5 of its 1024 pixels wide, is there in the
+    /// row's small one wherever it lies: taken in one go it falls between
+    /// the pixels that are looked at.
+    #[test]
+    fn a_small_picture_keeps_the_lines() {
+        let mut gone = Vec::new();
+        for x in (100..900).step_by(7) {
+            let mut p = tiny_skia::Pixmap::new(1024, 1024).unwrap();
+            p.fill(tiny_skia::Color::WHITE);
+            let line = tiny_skia::Rect::from_xywh(x as f32, 0.0, 5.0, 1024.0).unwrap();
+            let ink = tiny_skia::Paint::default();
+            p.fill_rect(line, &ink, tiny_skia::Transform::identity(), None);
+            let small = shrink(p, THUMB_TEXTURE_PX as u32);
+            let row = &small.pixels()[..small.width() as usize];
+            if row.iter().all(|c| c.red() > 230) {
+                gone.push(x);
+            }
+        }
+        assert!(gone.is_empty(), "no line of {gone:?}");
     }
 
     /// Reading a pipe nobody writes to never ends, so a picture that is

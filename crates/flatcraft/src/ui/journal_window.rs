@@ -19,8 +19,9 @@
 //! send, a rating, a Remove, a pin or a note) while it is open. The table says
 //! [`LOADING`] until the first read is in, or [`FAILED_READ`] when the
 //! read failed; a read that ends after a newer one started is dropped.
-//! Row pictures are decoded small, a few a frame, and only those of rows
-//! near the visible ones stay held. What was read is kept while the window is
+//! Row pictures are read and decoded small on a thread, a few in one go,
+//! and only those of rows near the visible ones stay held; the mouse on
+//! one shows it large ([`job_picture`]). What was read is kept while the window is
 //! open and dropped when it closes.
 //!
 //! It opens from the Jobs bar's "Open the journal" and from Window >
@@ -28,7 +29,7 @@
 //! Escape closes it when no other dialog, text field or menu has the
 //! keys. Test machine jobs show only with the Developer switch on.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
@@ -38,6 +39,7 @@ use flatcraft_engine::journal::{self, EndKind, Filter, Kind, RatingKind, Sort, S
 
 use super::groups::card;
 use super::icons::Icon;
+use super::job_picture::{self, OnePicture, Picture, RowPictures};
 use super::jobs;
 use super::metrics;
 use super::outcome;
@@ -63,9 +65,6 @@ pub const EMPTY: &str =
 pub const FAILED_READ: &str = "The journal could not be read. Close it and open it again.";
 /// How many row pictures the window holds at most.
 pub const THUMBS_KEPT: usize = 96;
-/// How many row pictures a frame decodes at most; the rest come in the
-/// next frames.
-pub const DECODES_PER_FRAME: usize = 8;
 /// The rows above and below the visible ones whose pictures stay held.
 /// The window shows at most 21 rows (720 pt), so 21 + 2 × 32 stays under
 /// [`THUMBS_KEPT`].
@@ -540,10 +539,10 @@ pub struct JournalWindow {
     ids: Vec<String>,
     /// The config dir the last read was made in, for the thumbnails.
     config_dir: PathBuf,
-    /// The decoded thumbnails, by entry id; `None` when there is none.
-    thumbs: HashMap<String, Option<egui::TextureHandle>>,
-    /// How many pictures this frame may still decode.
-    decodes_left: usize,
+    /// The thumbnails of the rows, by entry id.
+    thumbs: RowPictures,
+    /// The large picture of the thumbnail the mouse rests on.
+    large: OnePicture,
     /// The last read failed (the reader panicked or no thread started):
     /// no read is tried again until the cut log changes or the window
     /// opens again.
@@ -614,8 +613,8 @@ impl Default for JournalWindow {
             shown: Vec::new(),
             ids: Vec::new(),
             config_dir: PathBuf::new(),
-            thumbs: HashMap::new(),
-            decodes_left: DECODES_PER_FRAME,
+            thumbs: RowPictures::default(),
+            large: OnePicture::new(job_picture::HOVER_PX),
             failed: false,
             picked: BTreeSet::new(),
             anchor: None,
@@ -667,13 +666,24 @@ impl JournalWindow {
         self
     }
 
+    /// Reads the pictures of the jobs with `f` in place of the disk
+    /// (tests).
+    #[doc(hidden)]
+    pub fn with_picture_reader(mut self, f: job_picture::Reader) -> Self {
+        self.thumbs.reader = Arc::clone(&f);
+        self.large.reader = f;
+        self
+    }
+
     /// Closes the window and drops what was read.
     pub(crate) fn close(&mut self) {
+        let pictures = Arc::clone(&self.thumbs.reader);
         let reader = Arc::clone(&self.reader);
         let file_check = Arc::clone(&self.file_check);
         *self = JournalWindow::default()
             .with_reader(reader)
-            .with_file_check(file_check);
+            .with_file_check(file_check)
+            .with_picture_reader(pictures);
     }
 
     /// The ids of the listed entries, in order.
@@ -826,7 +836,7 @@ impl JournalWindow {
         self.ids = self.shown.iter().map(|&i| list[i].id.clone()).collect();
         self.built = Some((Arc::clone(&log), developer, self.filters.clone(), today));
         let ids: std::collections::HashSet<&String> = self.ids.iter().collect();
-        self.thumbs.retain(|k, _| ids.contains(k));
+        self.thumbs.retain(|k| ids.contains(k));
     }
 
     /// Lists the machines and materials of the `entries` that can be
@@ -883,44 +893,31 @@ impl JournalWindow {
         let from = rows.start.saturating_sub(THUMB_MARGIN);
         let to = (rows.end + THUMB_MARGIN).min(self.ids.len());
         let near: std::collections::HashSet<&String> = self.ids[from..to].iter().collect();
-        self.thumbs.retain(|k, _| near.contains(k));
+        self.thumbs.retain(|k| near.contains(k));
     }
 
     /// How many row pictures are held (tests).
     #[doc(hidden)]
     pub fn thumbs_held(&self) -> usize {
-        self.thumbs.values().filter(|t| t.is_some()).count()
+        self.thumbs.count()
     }
 
     /// The size in pixels of the held picture of the row `id` (tests).
     #[doc(hidden)]
     pub fn thumb_size(&self, id: &str) -> Option<[usize; 2]> {
-        self.thumbs
-            .get(id)?
-            .as_ref()
-            .map(egui::TextureHandle::resolution)
+        self.thumbs.size(id)
     }
 
-    /// The thumbnail of `e`, decoded once while its row is near the
-    /// visible ones, at most [`DECODES_PER_FRAME`] a frame.
-    fn thumb(&mut self, ctx: &egui::Context, e: &CutEntry) -> Option<egui::TextureHandle> {
-        if let Some(t) = self.thumbs.get(&e.id) {
-            return t.clone();
-        }
-        let file = cutlog::thumbnail_path(&self.config_dir, e);
-        if file.is_some() {
-            if self.decodes_left == 0 {
-                // Its turn comes in a next frame.
-                ctx.request_repaint();
-                return None;
-            }
-            self.decodes_left -= 1;
-        }
-        let tex = file.and_then(|p| jobs::read_picture(&p)).and_then(|b| {
-            jobs::decode_thumbnail(ctx, &b, format!("flatcraft-journal-entry-{}", e.id))
-        });
-        self.thumbs.insert(e.id.clone(), tex.clone());
-        tex
+    /// The large picture held: the file it is of and its size in pixels
+    /// (tests).
+    #[doc(hidden)]
+    pub fn large_held(&self) -> Option<(&str, [usize; 2])> {
+        self.large.held()
+    }
+
+    /// Pictures are being read.
+    pub fn reads_pictures(&self) -> bool {
+        self.thumbs.busy() || self.large.busy()
     }
 }
 
@@ -1294,10 +1291,13 @@ fn tool_row(
 
 /// One row of the list. A `picked` row stands on the selection fill:
 /// its dimmed and amber texts draw in `text` there, so they keep 4.5:1.
+/// The mouse on its `picture` shows it large, read into `large`.
+#[expect(clippy::too_many_arguments, reason = "the parts of a row")]
 fn row_ui(
     ui: &mut Ui,
     t: &Tokens,
-    tex: Option<egui::TextureHandle>,
+    (picture, large): (Option<Picture>, &mut OnePicture),
+    config_dir: &Path,
     e: &CutEntry,
     cols: Cols,
     tz: &jiff::tz::TimeZone,
@@ -1310,7 +1310,17 @@ fn row_ui(
         ui.allocate_ui_with_layout(
             vec2(THUMB, ROW_H),
             Layout::left_to_right(Align::Center),
-            |ui| jobs::picture(ui, t, tex),
+            |ui| {
+                let r = jobs::picture(ui, t, picture.as_ref(), &e.document);
+                if let (Some(small), Some(file)) = (&picture, cutlog::thumbnail_path(config_dir, e))
+                {
+                    let row = Rect::from_center_size(r.rect.center(), vec2(THUMB, ROW_H));
+                    let key = file.to_string_lossy().into_owned();
+                    let source = || job_picture::Source::File(file);
+                    let large = (large, key.as_str());
+                    job_picture::hover_card(&r, row, large, small, source, &e.document, t);
+                }
+            },
         );
         cell(ui, WHEN_W, |ui| {
             text(ui, RichText::new(list_when(&e.date, tz)).color(dim));
@@ -2063,7 +2073,9 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                     let shown_area = area.show_rows(ui, ROW_H, shown.len(), |ui, range| {
                         for &i in &shown[range.clone()] {
                             let e = &list[i];
-                            let tex = st.thumb(ui.ctx(), e);
+                            let dir = &st.config_dir;
+                            let small = st.thumbs.get(&e.id, || cutlog::thumbnail_path(dir, e));
+                            let pictures = (small, &mut st.large);
                             let mut picks = Picks {
                                 selected: &mut st.picked,
                                 anchor: &mut st.anchor,
@@ -2076,10 +2088,11 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                                     &mut picks,
                                     &order,
                                     None,
-                                    |ui, on| row_ui(ui, &t, tex, e, cols, tz, on),
+                                    |ui, on| row_ui(ui, &t, pictures, dir, e, cols, tz, on),
                                 );
                             });
                         }
+                        st.thumbs.pump(ui.ctx());
                         st.keep_thumbs_near(range);
                     });
                     st.view = Some((
@@ -2417,7 +2430,6 @@ impl FlatCraftApp {
             w.start_read(ctx, config_dir);
         }
         w.take_read();
-        w.decodes_left = DECODES_PER_FRAME;
         w.build(developer, now, tz);
     }
 

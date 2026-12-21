@@ -66,7 +66,8 @@ use super::dialog::Held;
 use super::files::FileRequest;
 use super::groups::card;
 use super::inspector::blocks::{HintButton, Tone, tone_card, tone_card_with};
-use super::jobs::{again, picture_image};
+use super::job_picture::{self, OnePicture, Picture, Source};
+use super::jobs::{again, png_size};
 use super::metrics;
 use super::save_offer::{
     After, OfferState, PICKER_TITLE, SAVE_BUSY, SAVING_WHY, SaveWork, Saved, WAY_OUT_FILE_CHANGES,
@@ -338,7 +339,7 @@ pub struct StartCheck {
     pub(crate) instead: Option<again::Instead>,
     /// The job's thumbnail (PNG): the mat with the sheet and the shapes.
     drawing: Option<Arc<Vec<u8>>>,
-    texture: Option<egui::TextureHandle>,
+    picture: OnePicture,
 }
 
 /// What the save area of a start check is about.
@@ -427,7 +428,7 @@ impl StartCheck {
             writes_file: false,
             instead: None,
             drawing: drawing.filter(|d| !d.is_empty()),
-            texture: None,
+            picture: OnePicture::new(DRAWING_PX),
         }
     }
 
@@ -494,19 +495,19 @@ impl StartCheck {
         key(self.job, &self.check)
     }
 
-    fn texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
-        if self.texture.is_none()
-            && let Some(png) = self.drawing.take()
-        {
-            // Of a job run again it comes from a file anybody can edit.
-            let image = picture_image(&png, DRAWING_PX)?;
-            self.texture = Some(ctx.load_texture(
-                format!("flatcraft-start-check-{}", self.job.0),
-                image,
-                egui::TextureOptions::LINEAR,
-            ));
+    /// The mat drawing and its size on the card, which it has from the
+    /// start; the picture comes once it is decoded. Of a job run again it
+    /// comes from a file anybody can edit.
+    fn drawing(&mut self, ctx: &egui::Context) -> Option<(egui::Vec2, Option<Picture>)> {
+        let png = self.drawing.as_ref()?;
+        let (w, h) = png_size(png)?;
+        let key = format!("start-check-{}", self.job.0);
+        let picture = self.picture.get(ctx, &key, || Source::Png(Arc::clone(png)));
+        if picture.is_none() && !self.picture.waits_for(&key) {
+            return None;
         }
-        self.texture.clone()
+        let size = job_picture::fitted(egui::vec2(w as f32, h as f32), egui::Vec2::splat(DRAWING));
+        Some((size, picture))
     }
 }
 
@@ -623,6 +624,11 @@ impl StartChecks {
     /// folder is there.
     pub fn looking(&self) -> bool {
         self.cards.iter().any(|c| c.look.is_some())
+    }
+
+    /// The mat drawing of a card is being decoded.
+    pub fn draws(&self) -> bool {
+        self.cards.iter().any(|c| c.picture.busy())
     }
 
     /// Opens the folded card of job `job` again.
@@ -807,7 +813,7 @@ pub fn card_ui(
         seen.held.follow(&ctx, quiet.is_some());
     }
     let card = &mut sc.cards[i];
-    let texture = (!folded).then(|| card.texture(&ctx)).flatten();
+    let drawing = (!folded).then(|| card.drawing(&ctx)).flatten();
     let mut answer = None;
     let mut mark_ask = None;
     ui.push_id(("flatcraft-start-card", k, turn), |ui| {
@@ -828,7 +834,7 @@ pub fn card_ui(
                     }
                     return;
                 }
-                let (blocked, other_way) = body(ui, card, t, texture, too_soon);
+                let (blocked, other_way) = body(ui, card, t, drawing, too_soon);
                 if other_way {
                     answer = Some(CardAnswer::UseSettings);
                 }
@@ -965,7 +971,7 @@ pub(crate) fn body(
     ui: &mut Ui,
     open: &mut StartCheck,
     t: &Tokens,
-    texture: Option<egui::TextureHandle>,
+    drawing: Option<(egui::Vec2, Option<Picture>)>,
     too_soon: bool,
 ) -> (Option<String>, bool) {
     if open.writes_file {
@@ -1083,12 +1089,15 @@ pub(crate) fn body(
             );
             let stays = c.mat_stays_loaded.then_some(MAT_STAYS);
             line(ui, t, mat, "Mat", &c.mat, stays, |ui| {
-                if let Some(tex) = &texture {
-                    let image =
-                        egui::Image::from_texture(egui::load::SizedTexture::from_handle(tex))
-                            .max_size(egui::Vec2::splat(DRAWING))
-                            .alt_text(DRAWING_NAME);
-                    ui.add(image);
+                if let Some((size, picture)) = &drawing {
+                    let (rect, r) = ui.allocate_exact_size(*size, egui::Sense::hover());
+                    if let Some(picture) = picture {
+                        let tex = egui::load::SizedTexture::new(picture.tex.id(), *size);
+                        egui::Image::from_texture(tex).paint_at(ui, rect);
+                    }
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Image, true, DRAWING_NAME)
+                    });
                 }
             });
             // The values and where they come from ("speed 5, force 10,

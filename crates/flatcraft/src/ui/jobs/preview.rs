@@ -37,8 +37,10 @@ use super::tree::{JobRow, LOOKING, RowKey, Source, Thumb};
 use crate::ui::canvas::{self, CanvasView, FillBudget, MaterialFill, MediaDraw};
 use crate::ui::cut::{self, CutShow, LabelCache};
 use crate::ui::frame::FrameCx;
+use crate::ui::icons::Icon;
+use crate::ui::job_picture::{OnePicture, Source as PictureSource};
 use crate::ui::theme::Tokens;
-use crate::ui::{fonts, lock, metrics};
+use crate::ui::{IconLook, fonts, icon_button, icon_button_width, lock, metrics};
 
 /// What the view says while nothing is picked.
 pub const EMPTY: &str = "Pick a job or a step on the right to see it here.";
@@ -61,6 +63,20 @@ pub const NO_PLAN_YET: &str =
 /// picture.
 pub const NO_PLAN_MAT: &str = "The machine no longer has the mat this job was cut on, so FlatCraft cannot draw its plan. Here is the picture of what was sent.";
 
+/// Fits the whole mat into the view again: the name of the ribbon's
+/// button in Layout that does the same.
+pub const ZOOM_TO_FIT: &str = "Zoom to fit";
+pub const ZOOM_TO_FIT_CARD: &str = "Shows the whole mat again. A double-click on the preview goes back and forth between the job and the mat.";
+pub const ZOOM_TO_FIT_PICTURE_CARD: &str =
+    "Shows the whole picture again. A double-click on the picture does the same.";
+/// Fits what the picked job or step cuts into the view.
+pub const ZOOM_TO_JOB: &str = "Zoom to the job";
+pub const ZOOM_TO_JOB_CARD: &str = "Shows what the picked job or step cuts as large as it fits, so you see its details. A double-click on the preview does the same, and one more shows the whole mat again.";
+/// Why Zoom to the job is dimmed.
+pub const ONLY_A_PICTURE: &str =
+    "There is only a picture of this job. Scroll with the mouse wheel to zoom in on a part of it.";
+pub const CUTS_NOTHING: &str = "What you picked cuts nothing, so there is nothing to zoom to.";
+
 /// Why a job with too much to draw shows its picture.
 pub const NO_PLAN_BIG: &str =
     "This job has more lines than FlatCraft can draw here. Here is the picture of what was sent.";
@@ -76,16 +92,23 @@ const FILLS: FillBudget = FillBudget {
     looks: 50_000_000,
     quads: 500_000,
 };
+/// The larger side of a picture, in the mm of the view: about a mat, which
+/// is what it shows. So it zooms as far as a plan, however many pixels it
+/// has.
+const PICTURE_MM: f64 = 320.0;
+/// The room beside a fitted job for its arrows and their texts: above it
+/// and right of it.
+const ARROWS: Vec2 = vec2(3.0 * metrics::SPACE_24, 2.0 * metrics::SPACE_24);
 /// The longest mat name drawn, in characters.
 const MAX_MAT_NAME: usize = 100;
 
 /// The view of the preview and what it keeps between frames.
-#[derive(Default)]
 pub struct PreviewState {
-    /// Pan and zoom; fitted again when the pick changes.
+    /// Pan and zoom; fitted again when the pick changes, and when the
+    /// room changes while the person has not moved it.
     pub view: CanvasView,
-    /// The pick the view was last fitted for.
-    pub fit_for: Option<Pick>,
+    /// What the view was last fitted for.
+    fit: Option<Fit>,
     /// Where the view was drawn in the last frame it showed; the notices
     /// stand over it.
     pub rect: Option<Rect>,
@@ -94,17 +117,78 @@ pub struct PreviewState {
     fills: Option<(Arc<FrozenJob>, Option<usize>, Vec<MaterialFill>)>,
     /// Those fills as they were painted last.
     painted: canvas::PaintedFills,
-    /// The picture of the row drawn last, decoded for this view.
-    /// Kept by row and by why it shows, so a job whose picture comes
-    /// once it is planned decodes it then.
-    picture: Option<((RowKey, &'static str), Option<egui::TextureHandle>)>,
+    /// The picture of the row drawn last.
+    picture: OnePicture,
+}
+
+/// What the view was fitted to.
+#[derive(Debug, Clone, PartialEq)]
+struct Fit {
+    pick: Option<Pick>,
+    to: FitTo,
+    /// The box shown, in the mm of the view.
+    what: kurbo::Rect,
+    /// The part of the screen it was fitted into.
+    room: Rect,
+    /// The view that came of it: the person moved a view that is another.
+    view: CanvasView,
+}
+
+/// What the view shows as large as fits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FitTo {
+    /// The whole mat, or the part of the roll the job uses.
+    Mat,
+    /// What the picked job or step cuts.
+    Job,
+    /// The picture of a job without a plan.
+    Picture,
+}
+
+impl Default for PreviewState {
+    fn default() -> Self {
+        Self {
+            view: CanvasView::default(),
+            fit: None,
+            rect: None,
+            fills: None,
+            painted: canvas::PaintedFills::default(),
+            picture: OnePicture::new(PICTURE_PX),
+        }
+    }
+}
+
+impl PreviewState {
+    /// The picture is being read.
+    pub fn busy(&self) -> bool {
+        self.picture.busy()
+    }
+
+    /// Fits the view to `what` in `room`.
+    fn fit_to(&mut self, pick: Option<&Pick>, to: FitTo, what: kurbo::Rect, room: Rect) {
+        self.view = CanvasView::fit(what, room);
+        self.fit = Some(Fit {
+            pick: pick.cloned(),
+            to,
+            what,
+            room,
+            view: self.view,
+        });
+    }
+
+    /// What the view was fitted to for `pick`, and whether the person has
+    /// moved it since.
+    fn fitted_to(&self, pick: Option<&Pick>) -> Option<(FitTo, bool)> {
+        let fit = self.fit.as_ref().filter(|f| f.pick.as_ref() == pick)?;
+        Some((fit.to, fit.view != self.view))
+    }
 }
 
 impl std::fmt::Debug for PreviewState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PreviewState")
             .field("view", &self.view)
-            .field("fit_for", &self.fit_for)
+            .field("fit", &self.fit)
             .field("rect", &self.rect)
             .finish_non_exhaustive()
     }
@@ -469,14 +553,8 @@ enum Shown {
     },
 }
 
-/// The picture of a job without a plan.
-enum JobPicture {
-    None,
-    /// Still to decode.
-    Png(Arc<Vec<u8>>),
-    /// Decoded where its file was read.
-    Read(Arc<egui::ColorImage>),
-}
+/// The picture of a job without a plan, when there is one.
+type JobPicture = Option<PictureSource>;
 
 /// What the row `row` shows for step `only`. `mat` is the cut log's mat
 /// name of a logged row, and `read` what the disk has of its entry, once
@@ -487,10 +565,12 @@ fn shown_of(
     mat: Option<String>,
     read: Option<&Picked>,
 ) -> Shown {
-    let read_picture = || match read.and_then(|r| r.picture.as_ref()) {
-        Some(image) => JobPicture::Read(Arc::clone(image)),
-        None => JobPicture::None,
+    let read_picture = || {
+        let image = read.and_then(|r| r.picture.as_ref())?;
+        Some(PictureSource::Image(Arc::clone(image)))
     };
+    // A job still being prepared has none yet.
+    let png = |png: &Arc<Vec<u8>>| (!png.is_empty()).then(|| PictureSource::Png(Arc::clone(png)));
     match &row.source {
         Source::Live(frozen) | Source::Stored(frozen) => match no_plan_reason(frozen, only) {
             None => Shown::Plan {
@@ -501,7 +581,7 @@ fn shown_of(
             Some(why) => Shown::Picture {
                 key: row.key.clone(),
                 picture: match &row.source {
-                    Source::Live(_) => JobPicture::Png(Arc::clone(&frozen.thumbnail)),
+                    Source::Live(_) => png(&frozen.thumbnail),
                     _ => read_picture(),
                 },
                 why,
@@ -523,7 +603,7 @@ fn shown_of(
             Shown::Picture {
                 key: row.key.clone(),
                 picture: match &row.thumb {
-                    Thumb::Png(png) => JobPicture::Png(Arc::clone(png)),
+                    Thumb::Png(bytes) => png(bytes),
                     Thumb::File(_) | Thumb::None => read_picture(),
                 },
                 why,
@@ -604,7 +684,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
         .frame(egui::Frame::new().fill(t.bg))
         .show(ui, |ui| match shown {
             Shown::Nothing => {
-                st.fit_for = None;
+                st.fit = None;
                 ui.centered_and_justified(|ui| {
                     ui.add(
                         egui::Label::new(
@@ -641,18 +721,16 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
                 why,
                 label,
             } => {
-                // The plan may come for the same pick: it is fitted then.
-                st.fit_for = None;
-                picture_view(ui, st, key, &picture, why, label, &t);
+                picture_view(ui, st, picked.as_ref(), &key, picture, why, label, &t);
             }
         });
     app.ui.jobs.preview.rect = Some(out.response.rect);
 }
 
 /// The frozen job's media, fills, toolpaths, label and arrows, panned and
-/// zoomed like the Prepare canvas; fitted again when the pick changes.
-/// The fills of a job from a file ([`from_file`]) are made on a thread and
-/// come with it, by step; until then its lines show without them.
+/// zoomed like the Prepare canvas ([`navigate`]). The fills of a job from
+/// a file ([`from_file`]) are made on a thread and come with it, by step;
+/// until then its lines show without them.
 /// With `sim` (a Simulator step's run and the playback's head travel in
 /// mm) the simulation stands in for the toolpaths.
 #[allow(
@@ -675,16 +753,12 @@ fn plan_view(
         return;
     };
     m.mat_rgb = mat_rgb;
-    if st.fit_for.as_ref() != picked {
-        st.view = CanvasView::fit(fit, canvas::fit_rect(rect));
-        st.fit_for = picked.cloned();
-    }
-    let resp = ui.interact(
-        rect,
-        ui.scope_id().with("flatcraft-jobs-preview"),
-        Sense::drag(),
-    );
-    canvas::navigate(ui, &resp, &mut st.view);
+    let bounds = picked_bounds(frozen, only);
+    let fits = [
+        Some((FitTo::Mat, fit, canvas::fit_rect(rect))),
+        bounds.map(|b| (FitTo::Job, b, job_room(rect))),
+    ];
+    navigate(ui, st, picked, rect, fits);
     let view = st.view;
     let painter = ui.painter_at(rect);
     let (mat_rgb, contrast) = canvas::draw_media(&painter, rect, &view, m, true, t);
@@ -770,7 +844,7 @@ fn plan_view(
             show,
         );
     }
-    let mut texts: Vec<(Rect, String)> = picked_bounds(frozen, only)
+    let mut texts: Vec<(Rect, String)> = bounds
         .map(|b| dimension_arrows(&painter, &view, b, t).to_vec())
         .unwrap_or_default();
     // The machine and mat above the media, inside the canvas.
@@ -791,45 +865,139 @@ fn plan_view(
         0,
         (Rect::from_min_size(at, galley.size()), label.to_string()),
     );
+    // Over the mat (the view is closer than the whole mat) it stands on a
+    // plate, readable on any mat.
+    let on = Rect::from_min_size(at, galley.size()).expand(metrics::SPACE_2);
+    if on.intersects(top) {
+        painter.rect_filled(on, t.radius, t.panel);
+    }
     painter.galley(at, galley, t.text_dim);
     canvas::draw_rulers(&painter, rect, &view, t);
     readable(ui, texts);
+    let why = bounds.is_none().then_some(CUTS_NOTHING);
+    zoom_buttons(ui, st, picked, rect, fits, (ZOOM_TO_FIT_CARD, why));
 }
 
-/// The picture of a job without a plan, centred, with `why` under it and
-/// the machine and mat above it when known.
+/// The part of the preview `rect` a job is fitted into: with room for the
+/// arrows around it and the machine and mat above them.
+fn job_room(rect: Rect) -> Rect {
+    let r = canvas::fit_rect(rect);
+    Rect::from_min_max(r.min + vec2(0.0, ARROWS.y), r.max - vec2(ARROWS.x, 0.0))
+}
+
+/// What the preview can be fitted to: the whole mat or picture, and what
+/// the pick cuts. Each with its box in the mm of the view and its room on
+/// the screen.
+type Fits = [Option<(FitTo, kurbo::Rect, Rect)>; 2];
+
+/// Pans and zooms the view in `rect` like the Prepare canvas. A new pick
+/// shows the whole mat or picture; the view follows its room as long as
+/// the person has not moved it.
+fn navigate(ui: &Ui, st: &mut PreviewState, picked: Option<&Pick>, rect: Rect, fits: Fits) {
+    let was = st.fitted_to(picked);
+    // What it shows, else the whole (a new pick, or its plan just came).
+    let now = was.and_then(|(to, moved)| {
+        let (_, what, room) = fits.into_iter().flatten().find(|f| f.0 == to)?;
+        Some((to, what, room, moved))
+    });
+    match now {
+        Some((_, _, _, true)) => {}
+        Some((to, what, room, false)) => {
+            let same = |f: &Fit| f.what == what && f.room == room;
+            if !st.fit.as_ref().is_some_and(same) {
+                st.fit_to(picked, to, what, room);
+            }
+        }
+        None => {
+            if let Some((to, what, room)) = fits[0] {
+                st.fit_to(picked, to, what, room);
+            }
+        }
+    }
+    let resp = ui.interact(
+        rect,
+        ui.scope_id().with("flatcraft-jobs-preview"),
+        // For the double-click; Tab goes past it to the buttons.
+        Sense::CLICK | Sense::DRAG,
+    );
+    canvas::navigate(ui, &resp, &mut st.view);
+    if resp.double_clicked() {
+        let at_job = st.fitted_to(picked) == Some((FitTo::Job, false));
+        let next = if at_job { fits[0] } else { fits[1].or(fits[0]) };
+        if let Some((to, what, room)) = next {
+            st.fit_to(picked, to, what, room);
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// The two buttons in the top right corner of the preview `rect`: Zoom to
+/// fit, with its card, and Zoom to the job, dimmed with the reason.
+fn zoom_buttons(
+    ui: &mut Ui,
+    st: &mut PreviewState,
+    picked: Option<&Pick>,
+    rect: Rect,
+    fits: Fits,
+    (card, why): (&str, Option<&str>),
+) {
+    let inside = rect.shrink(metrics::SPACE_8);
+    let mut go = None;
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(inside)
+            .layout(egui::Layout::right_to_left(egui::Align::Min)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = metrics::SPACE_4;
+            for (i, icon, name, card, why) in [
+                (1, Icon::ZoomIn, ZOOM_TO_JOB, ZOOM_TO_JOB_CARD, why),
+                (0, Icon::ZoomFit, ZOOM_TO_FIT, card, None),
+            ] {
+                if icon_button(ui, icon, IconLook::Boxed, name, card, why).clicked() {
+                    go = fits[i];
+                }
+            }
+        },
+    );
+    if let Some((to, what, room)) = go {
+        st.fit_to(picked, to, what, room);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The picture of a job without a plan: as large as fits between the
+/// machine and mat (when known) at the top and `why` at the bottom, panned
+/// and zoomed there like a plan. Without a picture `why` stands alone in
+/// the middle.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is one input of the drawing"
+)]
 fn picture_view(
     ui: &mut Ui,
     st: &mut PreviewState,
-    key: RowKey,
-    picture: &JobPicture,
+    picked: Option<&Pick>,
+    key: &RowKey,
+    source: JobPicture,
     why: &'static str,
     label: Option<String>,
     t: &Tokens,
 ) {
     let rect = ui.max_rect();
-    let kept = (key, why);
-    if st.picture.as_ref().is_none_or(|(k, _)| *k != kept) {
-        let name = match &kept.0 {
-            RowKey::Job(id) => format!("flatcraft-jobs-preview-job-{}", id.0),
-            RowKey::Entry(e) => format!("flatcraft-jobs-preview-entry-{e}"),
-        };
-        // Decoded once per row, never per frame.
-        let tex = match picture {
-            JobPicture::None => None,
-            JobPicture::Png(png) => super::decode_picture(ui.ctx(), png, name, PICTURE_PX),
-            JobPicture::Read(image) => {
-                let image = Arc::clone(image);
-                let look = egui::TextureOptions::LINEAR;
-                Some(ui.ctx().load_texture(name, image, look))
-            }
-        };
-        st.picture = Some((kept, tex));
-    }
-    let tex = st.picture.as_ref().and_then(|(_, t)| t.clone());
+    let key = match key {
+        RowKey::Job(id) => format!("job-{}", id.0),
+        RowKey::Entry(e) => format!("entry-{e}"),
+    };
+    let (picture, coming) = match source {
+        Some(source) => {
+            let picture = st.picture.get(ui.ctx(), &key, || source);
+            (picture, st.picture.waits_for(&key))
+        }
+        None => (None, false),
+    };
     let painter = ui.painter_at(rect);
     let wrap = (rect.width() - 2.0 * metrics::SPACE_24).max(metrics::LABEL_MAX);
-    // Centred line by line under the picture.
+    // Centred line by line.
     let mut job = egui::text::LayoutJob::simple(
         why.to_string(),
         metrics::secondary(),
@@ -838,48 +1006,69 @@ fn picture_view(
     );
     job.halign = egui::Align::Center;
     let note = painter.layout_job(job);
-    let room = rect.shrink(metrics::SPACE_24);
-    let image_room = vec2(
-        room.width(),
-        (room.height() - note.size().y - 3.0 * metrics::SPACE_12).max(0.0),
-    );
-    let size = tex.as_ref().map_or(Vec2::ZERO, |tex| {
-        let s = tex.resolution_vec2();
-        s * (image_room.x / s.x).min(image_room.y / s.y).min(1.0)
-    });
-    let block_h = size.y + metrics::SPACE_12 + note.size().y;
-    let mut y = rect.center().y - block_h / 2.0;
-    let mut texts = Vec::new();
-    if let Some(label) = label {
-        let g = painter.layout_no_wrap(
+    // The label keeps clear of the buttons in the corner.
+    let buttons = 2.0 * icon_button_width(ui, IconLook::Boxed) + 3.0 * metrics::SPACE_8;
+    let label = label.map(|label| {
+        let mut job = egui::text::LayoutJob::simple_singleline(
             label.clone(),
             fonts::medium(metrics::TEXT_SECONDARY),
             t.text_dim,
         );
-        let at = pos2(
-            rect.center().x - g.size().x / 2.0,
-            y - metrics::SPACE_8 - g.size().y,
+        job.wrap = egui::text::TextWrapping::truncate_at_width(
+            (rect.width() - 2.0 * buttons).max(metrics::LABEL_MIN),
         );
-        texts.push((Rect::from_min_size(at, g.size()), label));
-        painter.galley(at, g, t.text_dim);
-    }
-    if let Some(tex) = tex {
-        let r = Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, y), size);
-        ui.put(
-            r,
-            egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), size))
-                .fit_to_exact_size(size)
-                .corner_radius(t.radius),
+        (painter.layout_job(job), label)
+    });
+    let label_h = label.as_ref().map_or(0.0, |(g, _)| g.size().y);
+    let shows = picture.is_some() || coming;
+    let (label_y, note_y) = if shows {
+        (
+            rect.top() + metrics::SPACE_12,
+            rect.bottom() - metrics::SPACE_12 - note.size().y,
         )
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, PICTURE_NAME));
-        y += size.y + metrics::SPACE_12;
+    } else {
+        let y = rect.center().y - (metrics::SPACE_12 + note.size().y) / 2.0;
+        (y - metrics::SPACE_8 - label_h, y + metrics::SPACE_12)
+    };
+    // The picture's part of the view: it is never drawn outside.
+    let top = rect.top() + (2.0 * metrics::SPACE_12 + label_h).max(ARROWS.y);
+    let room = Rect::from_min_max(
+        pos2(rect.left(), top),
+        pos2(rect.right(), (note_y - metrics::SPACE_12).max(top)),
+    );
+    if let Some(picture) = &picture {
+        let mm = picture.fitted(Vec2::splat(PICTURE_MM as f32));
+        let whole = kurbo::Rect::new(0.0, 0.0, f64::from(mm.x), f64::from(mm.y));
+        let inside = room.shrink2(vec2(metrics::SPACE_24, 0.0));
+        let fits = [Some((FitTo::Picture, whole, inside)), None];
+        navigate(ui, st, picked, rect, fits);
+        let at = st.view.rect_to_screen(whole);
+        painter.with_clip_rect(room).image(
+            picture.tex.id(),
+            at,
+            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+        let shows = at.intersect(room);
+        // Nothing to name while it is moved out of the room.
+        if shows.is_positive() {
+            let id = ui.scope_id().with("flatcraft-jobs-preview-picture");
+            ui.interact(shows, id, Sense::hover())
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, PICTURE_NAME));
+        }
+        let texts = (ZOOM_TO_FIT_PICTURE_CARD, Some(ONLY_A_PICTURE));
+        zoom_buttons(ui, st, picked, rect, fits, texts);
+    }
+    let mut texts = Vec::new();
+    if let Some((galley, label)) = label {
+        let at = pos2(rect.center().x - galley.size().x / 2.0, label_y);
+        texts.push((Rect::from_min_size(at, galley.size()), label));
+        painter.galley(at, galley, t.text_dim);
     }
     // Centred: the galley's rect is around the x it is drawn at.
-    texts.push((
-        note.rect.translate(vec2(rect.center().x, y)),
-        why.to_string(),
-    ));
-    painter.galley(pos2(rect.center().x, y), note, t.text_dim);
+    let at = pos2(rect.center().x, note_y);
+    texts.push((note.rect.translate(at.to_vec2()), why.to_string()));
+    painter.galley(at, note, t.text_dim);
     readable(ui, texts);
 }
 

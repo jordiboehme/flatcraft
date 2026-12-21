@@ -565,30 +565,20 @@ fn thumbnails_are_small_and_the_cache_stays_bounded() {
 }
 
 #[test]
-fn a_frame_decodes_only_a_few_pictures() {
+fn a_frame_takes_only_a_few_pictures() {
+    use flatcraft::ui::job_picture::ROWS_AT_ONCE;
     let dir = tempfile::tempdir().unwrap();
     log_pictured(&dir, 60);
     let (_s, mut h) = window(&dir);
     app_mut(&mut h).ui.journal.show();
-    let mut before = 0;
-    let start = Instant::now();
-    // From the first frame with rows on: no frame decodes more than a few.
-    let mut after_load = 0;
-    while after_load < 6 {
-        assert!(start.elapsed() < Duration::from_secs(10));
-        h.step();
-        let now = app(&h).ui.journal.thumbs_held();
-        assert!(
-            now.saturating_sub(before) <= jn::DECODES_PER_FRAME,
-            "{before} -> {now}"
-        );
-        before = now;
-        if !app(&h).ui.journal.loading() {
-            after_load += 1;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    assert!(before > jn::DECODES_PER_FRAME, "the pictures still come");
+    let before = std::cell::Cell::new(0);
+    // From the first frame on: no frame uploads more than a few.
+    step_until(&mut h, "the pictures come", |h| {
+        let now = app(h).ui.journal.thumbs_held();
+        let was = before.replace(now);
+        assert!(now.saturating_sub(was) <= ROWS_AT_ONCE, "{was} -> {now}");
+        now > ROWS_AT_ONCE
+    });
 }
 
 #[test]
@@ -4119,7 +4109,7 @@ fn a_row_without_a_picture_shows_the_file_icon() {
     );
     let t = app(&h).tokens;
     let tex = icons::texture_colored(&h.ctx, Icon::SvgFile, metrics::ICON_SMALL, t.text_dim).id();
-    let square = node(&h, Role::Image, jb::PICTURE_NAME).rect();
+    let square = node(&h, Role::Image, "Picture of Fox").rect();
     let icons = meshes_of(&h, tex);
     assert!(
         icons.iter().any(|(r, _)| {

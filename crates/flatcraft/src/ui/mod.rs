@@ -32,6 +32,7 @@ pub mod icons;
 pub mod import_dialog;
 pub mod inside;
 pub mod inspector;
+pub mod job_picture;
 pub mod jobs;
 pub mod journal_window;
 pub mod keep_pick;

@@ -237,6 +237,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("save folder", app.ui.start_check.looking()),
         ("stored jobs", app.ui.jobs.kept.looking()),
         ("run again", app.ui.jobs.running_again.is_some()),
+        ("job pictures", reads_job_pictures(app)),
     ]
     .into_iter()
     .filter_map(|(name, busy)| busy.then_some(name))
@@ -263,6 +264,13 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.sysclip.busy()
         || app.ui.start_check.looking()
         || app.ui.jobs.kept.looking()
+        || reads_job_pictures(app)
+}
+
+/// A picture of a job is on its way: in the journal, the preview in Jobs
+/// or a start check.
+fn reads_job_pictures(app: &FlatCraftApp) -> bool {
+    app.ui.journal.reads_pictures() || app.ui.jobs.preview.busy() || app.ui.start_check.draws()
 }
 
 /// Which workers run and why the last frame was painted, for a timeout.
