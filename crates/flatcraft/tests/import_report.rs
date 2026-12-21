@@ -216,7 +216,8 @@ fn cut_names_why_nothing_cuts_and_fixes_it() {
     assert!(h.query_by_label("Nothing to send").is_some());
     let text = "'square' is set to Skip, so the job leaves it out.";
     assert!(h.query_by_label(text).is_some());
-    h.get_by_role_and_label(Role::Button, "Cut it").click();
+    h.get_by_role_and_label(Role::Button, "Include it again")
+        .click();
     h.run_plan();
     assert!(s.lock().unwrap().doc().document.objects[0].cut_enabled);
     assert!(matches!(app(&h).ui.cut.plan, Some(Ok(_))));
@@ -246,7 +247,10 @@ fn every_reason_shows_with_its_own_fix() {
         .collect();
     assert_eq!(codes, ["hidden", "skipped"]);
     assert!(h.query_by_role_and_label(Role::Button, "Show it").is_some());
-    assert!(h.query_by_role_and_label(Role::Button, "Cut it").is_some());
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Include it again")
+            .is_some()
+    );
 }
 
 #[test]

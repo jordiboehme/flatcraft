@@ -170,7 +170,7 @@ pub const RESET_HINT: &str = "Have you tried turning it off and on again? The ol
 pub const RESET_BUSY: &str =
     "A job is going to this plotter right now, so FlatCraft leaves it alone.";
 /// The card of a plotter that another FlatCraft process sends to.
-pub const SENDING_ELSEWHERE_CARD: &str = "Another FlatCraft window, or the FlatCraft an agent runs, is cutting with this plotter right now. This window leaves the plotter alone until that job ends. Like two DJs on one deck: one at a time.";
+pub const SENDING_ELSEWHERE_CARD: &str = "Another FlatCraft window, or the FlatCraft an agent runs, is running a job on this plotter right now. This window leaves the plotter alone until that job ends. Like two DJs on one deck: one at a time.";
 
 /// A click on [`RESET_BUTTON`] while another FlatCraft window or an agent
 /// sends to the plotter: the mark is that job's own guard, nothing changes.
@@ -184,7 +184,7 @@ pub const BACK_AGAIN: &str =
     "FlatCraft saw the plotter go away and come back. If you switched it off and on, say so below.";
 
 /// The line the Stop question adds for a plotter over USB.
-pub const STOP_PLOTTER: &str = "The plotter cuts on until its buffer is empty, maybe the whole job. Only its touchscreen or its power switch stops the knife.";
+pub const STOP_PLOTTER: &str = "The plotter goes on until its buffer is empty, maybe the whole job. Only its touchscreen or its power switch stops it.";
 
 /// The line of a machine with an Eject mark: a job was cancelled or
 /// stopped before its end, so the head is not at home.

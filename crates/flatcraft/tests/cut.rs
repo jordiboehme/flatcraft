@@ -2610,7 +2610,8 @@ fn a_skipped_object_gets_its_own_note() {
             .is_none()
     );
     assert!(h.query_by_label("Skipped objects").is_some());
-    h.get_by_role_and_label(Role::Button, "Cut it").click();
+    h.get_by_role_and_label(Role::Button, "Include it again")
+        .click();
     h.run_plan();
     let lock = s.lock().unwrap();
     let o = lock

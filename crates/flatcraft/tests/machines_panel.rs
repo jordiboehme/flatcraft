@@ -626,7 +626,7 @@ fn stop_asks_first() {
     assert_eq!(title, format!("Stop {name}?"));
     h.get_by_label(&title);
     h.get_by_label(panel::STOP_BODY);
-    assert_eq!(panel::STOP_BODY, "The cut stays unfinished.");
+    assert_eq!(panel::STOP_BODY, "The job stays unfinished.");
     // A dialog: it owns the keys, and nothing stopped yet.
     assert!(flatcraft::ui::modal_open(app(&h)));
     assert!(matches!(job(&s, id).state, JobState::Running { .. }));

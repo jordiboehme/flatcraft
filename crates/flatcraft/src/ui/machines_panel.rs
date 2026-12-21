@@ -75,18 +75,18 @@ pub const SHOW_IN_JOBS_HINT: &str = "Opens Jobs with this job picked: its steps,
 pub const SHOW_ALL_HINT: &str = "Opens Jobs: every job going on now, the ones that wait their turn, and the latest ones that ended.";
 pub const PAUSE: &str = "Pause";
 /// The card of Pause.
-pub const PAUSE_HINT: &str = "Pause stops sending. The plotter still cuts what it already has, and that can be the whole job.";
+pub const PAUSE_HINT: &str = "Pause stops sending. The plotter still finishes what it already has, and that can be the whole job.";
 pub const RESUME: &str = "Resume";
 pub(crate) const RESUME_HINT: &str = "Goes on with the paused job. On a machine with a knife, the start check comes first, since the mat may have been touched.";
 pub const STOP: &str = "Stop";
-pub(crate) const STOP_HINT: &str = "Ends this job here. FlatCraft asks first. The steps that did not run are dropped, and the cut stays unfinished.";
+pub(crate) const STOP_HINT: &str = "Ends this job here. FlatCraft asks first. The steps that did not run are dropped, and the job stays unfinished.";
 /// The card of Stop on a job to a plotter over USB: what Stop reaches.
-pub const STOP_USB_HINT: &str = "Stop ends the sending. What the plotter already holds is cut unless you cancel on its touchscreen. Only the touchscreen or the power switch stops the knife.";
+pub const STOP_USB_HINT: &str = "Stop ends the sending. The plotter still finishes what it already holds unless you cancel on its touchscreen. Only the touchscreen or the power switch stops it.";
 pub const CANCEL: &str = "Cancel";
 pub(crate) const CANCEL_HINT: &str =
     "Takes this job out of the queue. Nothing of it was sent, so nothing is lost on the mat.";
 /// The question of Stop.
-pub const STOP_BODY: &str = "The cut stays unfinished.";
+pub const STOP_BODY: &str = "The job stays unfinished.";
 pub const STOP_CONFIRM: &str = "Stop the job";
 pub const KEEP_GOING: &str = "Keep going";
 const STOP_CONFIRM_HINT: &str =

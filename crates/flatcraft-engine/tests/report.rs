@@ -2222,8 +2222,8 @@ fn nothing_to_cut_fixes_are_the_shared_ones() {
     assert_eq!(skipped.fixes, vec![cut_fix(&[b])]);
     assert_eq!(show_fix(&[1]).label, "Show it");
     assert_eq!(show_fix(&[1, 2]).label, "Show them");
-    assert_eq!(cut_fix(&[1]).label, "Cut it");
-    assert_eq!(cut_fix(&[1, 2]).label, "Cut them");
+    assert_eq!(cut_fix(&[1]).label, "Include it again");
+    assert_eq!(cut_fix(&[1, 2]).label, "Include them again");
     assert_eq!(show_fix(&[1, 2]).command, "object.set_visible");
     assert_eq!(
         show_fix(&[1, 2]).args,

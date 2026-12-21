@@ -216,13 +216,13 @@ pub const AGENT_GONE: &str = "The agent disconnected. The window stays open and 
 pub fn agent_card(status: &str) -> &'static str {
     match status {
         AGENT_CONNECTED => {
-            "An AI agent is working in this window through MCP (the Model Context Protocol, how agents use apps). It did something in the last minute. It cannot start a job on its own: you confirm every job."
+            "An AI agent is working in this window through MCP (the Model Context Protocol, how agents use apps). It did something in the last minute. It cannot start a plotter on its own unless you allow it in Settings."
         }
         AGENT_DISCONNECTED => {
             "The agent's connection closed, so it cannot do anything here any more. The window is yours: keep working, save, and close it when you are done. Start the agent again to connect a new one."
         }
         _ => {
-            "An AI agent is connected through MCP (the Model Context Protocol, how agents use apps), but it did nothing in the last minute. It cannot start a job on its own: you confirm every job."
+            "An AI agent is connected through MCP (the Model Context Protocol, how agents use apps), but it did nothing in the last minute. It cannot start a plotter on its own unless you allow it in Settings."
         }
     }
 }

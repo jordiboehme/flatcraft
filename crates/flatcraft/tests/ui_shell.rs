@@ -128,6 +128,15 @@ fn the_window_says_when_the_agent_disconnected() {
         );
         assert!(!card.contains('\u{2014}'));
     }
+    // An agent may write files and play the Simulator by itself, and start
+    // a plotter once the person allowed it: the card promises no more.
+    for status in [flatcraft::ui::AGENT_CONNECTED, flatcraft::ui::AGENT_IDLE] {
+        let card = flatcraft::ui::agent_card(status);
+        assert!(
+            card.ends_with("It cannot start a plotter on its own unless you allow it in Settings."),
+            "{card}"
+        );
+    }
     assert!(!flatcraft::ui::AGENT_GONE.contains('\u{2014}'));
 }
 

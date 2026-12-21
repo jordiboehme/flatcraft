@@ -158,7 +158,7 @@ fn a_vanished_outline_keeps_its_original_uncut() {
         doc,
         doc.get(ObjectId(a)).unwrap()
     ));
-    // Not a "skipped" issue: its "Cut it" fix would change nothing, as the
+    // Not a "skipped" issue: its "Include it again" fix would change nothing, as the
     // person's switch is on.
     let r = run(&mut s, "job.preview", json!({}));
     let issues = r["issues"].as_array().unwrap();

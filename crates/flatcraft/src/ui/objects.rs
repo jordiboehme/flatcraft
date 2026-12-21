@@ -1262,7 +1262,7 @@ pub const GROUP_MEMBER_HINT: &str = "Double-click a member on the mat to change 
 pub const SOURCE_CHANGED_CARD: &str = "Source file changed: the file has changed since the import. Use Reload source in the context menu or in Source in the inspector to bring the change in.";
 
 /// The card of an object row.
-pub const OBJECT_ROW_HINT: &str = "An object on the mat. Click to select it. Double-click to rename. Drag it above or below another row to change which lies in front: lower rows lie in front. The eye hides it, the scissors skip it when cutting.";
+pub const OBJECT_ROW_HINT: &str = "An object on the mat. Click to select it. Double-click to rename. Drag it above or below another row to change which lies in front: lower rows lie in front. The eye hides it, the scissors set it to Skip, so the job leaves it out.";
 
 /// The rows of the children of `parent` (the top level for `None`), in
 /// order, with the members of open groups under their group. With `step`,

@@ -738,7 +738,7 @@ fn a_machine_without_its_preset_can_be_reset_in_manage_machines() {
 fn pause_and_stop_say_the_plotter_may_go_on() {
     assert_eq!(
         panel::PAUSE_HINT,
-        "Pause stops sending. The plotter still cuts what it already has, and that can be the whole job."
+        "Pause stops sending. The plotter still finishes what it already has, and that can be the whole job."
     );
     // Pause is dimmed on USB, and its card points at the plotter, not at
     // Stop: Stop does not halt the knife there.
@@ -764,7 +764,7 @@ fn pause_and_stop_say_the_plotter_may_go_on() {
     h.get_by_label(usb_ui::STOP_PLOTTER);
     assert_eq!(
         usb_ui::STOP_PLOTTER,
-        "The plotter cuts on until its buffer is empty, maybe the whole job. Only its touchscreen or its power switch stops the knife."
+        "The plotter goes on until its buffer is empty, maybe the whole job. Only its touchscreen or its power switch stops it."
     );
     h.get_by_role_and_label(Role::Button, panel::KEEP_GOING)
         .click();

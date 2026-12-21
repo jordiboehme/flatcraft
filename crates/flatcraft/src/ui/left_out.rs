@@ -35,7 +35,7 @@ pub const HIDE_EACH_CARD: &str =
 /// The title card of the note on hidden objects.
 pub const HIDDEN_CARD: &str = "Hidden objects stay in your project, the knife just skips them. Show them to cut them, or select them to see which ones they are.";
 /// The title card of the note on skipped objects.
-pub const SKIPPED_CARD: &str = "Skipped objects stay visible, but they are set to Skip. Cut them takes them back into the job.";
+pub const SKIPPED_CARD: &str = "Skipped objects stay on the mat, but the job leaves them out. Include them again takes them back.";
 /// The title card of the card on objects outside the cutting area.
 pub const OUTSIDE_CARD: &str = "These objects reach past the cutting area, so the cut cannot start. Move each one onto the mat, or pick a bigger mat.";
 

@@ -807,7 +807,7 @@ fn cut_order(input: &JobInput) -> Item {
         it.fixes.push(Fix {
             label: label.into(),
             description: format!(
-                "Sets the strategy of this document to Outlines last: on a mat every outline comes after every hole and inner piece; without a mat, per 50 mm feed band. It was {}. New documents still start with the strategy in Settings, Cutting. Undo takes it back.",
+                "Sets the strategy of this document to Outlines last: on a mat every outline comes after every hole and inner piece; without a mat, per 50 mm feed band. It was {}. New documents still start with the strategy in Settings, Jobs. Undo takes it back.",
                 strategy_name(strategy)
             ),
             command: "job.set_strategy".into(),

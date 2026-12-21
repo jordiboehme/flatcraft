@@ -67,8 +67,8 @@ pub const SUBTITLE_LINES: [&str; 2] = ["nothing selected", "Esc goes back"];
 
 /// The cards of the heading "Job", in the order of [`SUBTITLE_LINES`].
 pub const SUBTITLES: [&str; 2] = [
-    "Nothing selected: what this cut uses. Select objects to choose what is cut of them.",
-    "What this cut uses, over your selection. Click the job line or press Esc to go back to the selection.",
+    "Nothing selected: what this job uses. Select objects to choose what is cut of them.",
+    "What this job uses, over your selection. Click the job line or press Esc to go back to the selection.",
 ];
 
 /// The line under "Job" and its card.

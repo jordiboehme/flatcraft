@@ -58,7 +58,7 @@ pub fn job_line_card(s: &JobSummary) -> String {
         "Nothing is selected, so the Job panel is right below. Select objects to choose what is cut of them; then a click here shows the job over them."
     };
     format!(
-        "What this cut uses: {}. {}. The job is the plotter, the mat, the material and its cut values, and the order of the cut. {back}",
+        "What this job uses: {}. {}. The job is the plotter, the mat, the material and its cut values, and the order of the cut. {back}",
         s.text(),
         s.dot.label()
     )

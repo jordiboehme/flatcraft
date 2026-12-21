@@ -3658,16 +3658,16 @@ pub fn show_fix(ids: &[u64]) -> Fix {
     }
 }
 
-/// The fix that turns cutting back on for skipped objects: "Cut it" or
-/// "Cut them".
+/// The fix that takes skipped objects back into the job: "Include it
+/// again" or "Include them again".
 pub fn cut_fix(ids: &[u64]) -> Fix {
     Fix {
         label: if ids.len() == 1 {
-            "Cut it".into()
+            "Include it again".into()
         } else {
-            "Cut them".into()
+            "Include them again".into()
         },
-        description: "Turns cutting back on for the skipped objects.".into(),
+        description: "Takes the skipped objects back into the job.".into(),
         command: "object.set_cut".into(),
         args: json!({ "ids": ids_value(ids), "cut": true }),
     }

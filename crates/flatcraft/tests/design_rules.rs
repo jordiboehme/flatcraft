@@ -1425,7 +1425,7 @@ fn no_text_names_the_jobs_list_window_or_the_start_check_dialog() {
 #[test]
 fn no_shared_name_is_only_for_a_knife() {
     // The longer names: nowhere, comments included.
-    const OLD: [&str; 24] = [
+    const OLD: [&str; 26] = [
         "Cut selected only",
         "Cut Selected Only",
         "Skip cutting",
@@ -1447,6 +1447,8 @@ fn no_shared_name_is_only_for_a_knife() {
         "agents to start cuts",
         "agents may not start cuts",
         "Settings > Cutting",
+        "Settings, Cutting",
+        "starts as Cut",
         "{n} cutting",
         "Your cutting plotter",
         "set it to Cut.",
@@ -1458,8 +1460,11 @@ fn no_shared_name_is_only_for_a_knife() {
     // allowed lines: the clipboard's Cut, the words of a blade (through or
     // kiss cut, the log's kinds), the shared tool word itself, and what
     // saved files hold.
-    const SHORT: [&str; 6] = [
+    const SHORT: [&str; 8] = [
         "\"Cut\"",
+        // Skipped objects come back with "Include it again".
+        "\"Cut it\"",
+        "\"Cut them\"",
         "\"cut again\"",
         "\"Cutting\"",
         "\"Cutting, ",
