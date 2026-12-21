@@ -418,6 +418,14 @@ pub const JOBS: &[Spec] = &[
         "One tile with the sharpest corners and no hook: that offset fits the blade.",
         "Corners: too small an offset rounds them, too large one makes small loops or hooks.",
     )))),
+    vinyl_3(with_fc0(fixed_tool(spec(
+        "t10-offsets-row3",
+        "T10 offsets",
+        "a third row under t10-offsets: three tiles, blade offset 0.45 to 0.55 mm, all at !10",
+        B,
+        "The best tile of all nine: that offset fits the blade.",
+        "Same vinyl, same place on the mat. Corners as in t10-offsets.",
+    )))),
     spec(
         "t6-r2-s10",
         "T6",
@@ -884,7 +892,9 @@ fn t9_squares(y0: f64, slow_arcs: bool) -> Option<Vec<Cmd>> {
 pub const T10_OFFSETS: [f64; 6] = [0.15, 0.20, 0.25, 0.30, 0.35, 0.40];
 pub const T10_SIDE: f64 = 15.0;
 const T10_X: [f64; 3] = [15.0, 37.0, 59.0];
-const T10_Y: [f64; 2] = [15.0, 37.0];
+/// The third row, a job of its own: 0.40 mm was the best of the first six.
+pub const T10_ROW3_OFFSETS: [f64; 3] = [0.45, 0.50, 0.55];
+const T10_Y: [f64; 3] = [15.0, 37.0, 59.0];
 
 /// One tile of `t10-offsets`: its place in the map and on the vinyl.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -899,9 +909,18 @@ pub struct Tile {
 
 /// The tiles in offset order: 2 rows of 3, left to right, top to bottom.
 pub fn t10_tiles() -> Vec<Tile> {
-    T10_OFFSETS
-        .iter()
-        .enumerate()
+    tiles(&T10_OFFSETS, 0)
+}
+
+/// The tiles of `t10-offsets-row3`, under the first six.
+pub fn t10_row3_tiles() -> Vec<Tile> {
+    tiles(&T10_ROW3_OFFSETS, T10_OFFSETS.len())
+}
+
+/// `offsets` in map order; the first `skip` places stay free.
+fn tiles(offsets: &[f64], skip: usize) -> Vec<Tile> {
+    (skip..)
+        .zip(offsets)
         .map(|(i, &offset_mm)| Tile {
             row: i / 3 + 1,
             col: i % 3 + 1,
@@ -914,25 +933,27 @@ pub fn t10_tiles() -> Vec<Tile> {
 
 /// Each tile planned on its own with its own offset, in map order. Every
 /// tile is planned in the place of the first one and moved by whole mm to
-/// its own place, so all six start at the same corner and run the same way
+/// its own place, so all start at the same corner and run the same way
 /// (the planner's start point depends on where the head starts).
-fn t10_body() -> Option<Vec<Cmd>> {
+fn t10_body(tiles: &[Tile]) -> Option<Vec<Cmd>> {
     let mut out = Vec::new();
     let first = (T10_X[0], T10_Y[0], T10_SIDE);
-    for t in t10_tiles() {
+    for t in tiles {
         let shift = (t.x - first.0, t.y - first.1);
         out.extend(host_squares(&[first], t.offset_mm, shift, false)?);
     }
     Some(out)
 }
 
-/// The lines `print` shows for a job: the tile map of `t10-offsets`.
+/// The lines `print` shows for a job: the tile map of the T10 jobs.
 fn notes(name: &str) -> Vec<String> {
-    if name != "t10-offsets" {
-        return vec![];
-    }
+    let tiles = match name {
+        "t10-offsets" => t10_tiles(),
+        "t10-offsets-row3" => t10_row3_tiles(),
+        _ => return vec![],
+    };
     let mut out = vec!["Tile map (no numbers are cut, so keep this map):".to_string()];
-    out.extend(t10_tiles().iter().map(|t| {
+    out.extend(tiles.iter().map(|t| {
         format!(
             "  row {}, column {} (top-left corner x {}, y {} mm): offset {:.2} mm",
             t.row, t.col, t.x, t.y, t.offset_mm
@@ -1241,12 +1262,23 @@ fn plan(name: &str) -> Option<Plan> {
         "t10-offsets" => Plan {
             speed: 10,
             force: None,
-            body: t10_body()?,
+            body: t10_body(&t10_tiles())?,
             area: area(
                 T10_X[0] - 2.0,
                 T10_X[2] + T10_SIDE + 2.0,
                 T10_Y[0] - 2.0,
                 T10_Y[1] + T10_SIDE + 2.0,
+            ),
+        },
+        "t10-offsets-row3" => Plan {
+            speed: 10,
+            force: None,
+            body: t10_body(&t10_row3_tiles())?,
+            area: area(
+                T10_X[0] - 2.0,
+                T10_X[2] + T10_SIDE + 2.0,
+                T10_Y[2] - 2.0,
+                T10_Y[2] + T10_SIDE + 2.0,
             ),
         },
         "t8" => t8(5, 20, T8_Y[0]),

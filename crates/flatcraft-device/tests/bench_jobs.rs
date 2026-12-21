@@ -6,7 +6,8 @@ mod bench;
 
 use bench::{
     Area, BIG_PASSES, BIG_QUARTERS, BIG_R, BIG_TOL, Cmd, HOST_OFFSET_MM, Header, JOBS, Options,
-    Sheet, T9_ROWS, T9_X, T10_OFFSETS, T10_SIDE, Tool, big_circle_points, build, emit, t10_tiles,
+    Sheet, T9_ROWS, T9_X, T10_OFFSETS, T10_SIDE, Tool, big_circle_points, build, emit,
+    t10_row3_tiles, t10_tiles,
 };
 use flatcraft_device::gpgl::check_safe;
 
@@ -760,4 +761,35 @@ fn t10_offset_tiles_each_have_their_own_offset() {
     assert_eq!(job.notes.len(), 7);
     assert!(job.notes[1].contains("row 1, column 1") && job.notes[1].contains("0.15 mm"));
     assert!(job.notes[6].contains("row 2, column 3") && job.notes[6].contains("0.40 mm"));
+}
+
+/// The third row lies under the six tiles that are cut already: nothing of
+/// it touches them.
+#[test]
+fn t10_row3_leaves_the_first_six_tiles_alone() {
+    let first = build("t10-offsets", &default()).unwrap();
+    let job = build("t10-offsets-row3", &default()).unwrap();
+    let c = commands(&job.bytes);
+    assert_eq!(c[2], "FC0");
+    assert_eq!(c.iter().filter(|c| c.starts_with('M')).count(), 3);
+    assert_eq!(job.spec.sheet, first.spec.sheet);
+    let tiles = t10_row3_tiles();
+    assert_eq!(
+        tiles.iter().map(|t| t.offset_mm).collect::<Vec<_>>(),
+        [0.45, 0.50, 0.55]
+    );
+    for (t, above) in tiles.iter().zip(&t10_tiles()[3..]) {
+        assert_eq!((t.row, t.col, t.x), (3, above.col, above.x));
+        assert!(t.y - (above.y + T10_SIDE) >= 5.0);
+    }
+    let low = first.points_mm.iter().map(|p| p.1).fold(f64::MIN, f64::max);
+    let high = job.points_mm.iter().map(|p| p.1).fold(f64::MAX, f64::min);
+    assert!(high - low >= 5.0, "{low} to {high}");
+    let (p, _) = motion(&job.bytes);
+    let units = |mm: f64| (mm * 20.0).round() as i64;
+    for t in &tiles {
+        let end = (units(t.y + 0.5 + t.offset_mm), units(t.x));
+        assert!(p.contains(&end), "tile {t:?}: no overcut end {end:?}");
+    }
+    assert!(job.notes[3].contains("row 3, column 3") && job.notes[3].contains("0.55 mm"));
 }

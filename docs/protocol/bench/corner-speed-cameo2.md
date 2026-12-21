@@ -437,7 +437,8 @@ cargo run -p flatcraft-device --example cameo_bench -- send t10-offsets --force 
 
 | Job | Total time (tool) | Best tile (row, column, offset) | Corners of the other tiles | Notes |
 |---|---|---|---|---|
-| `t10-offsets` | | | | |
+| `t10-offsets` | | row 2, column 3: 0.40 mm | | 2026-12-21, the largest of the six, so a third row follows. |
+| `t10-offsets-row3` | | | | Same vinyl, row 3 (y 59): 0.45, 0.50 and 0.55 mm. |
 
 ## T7: intake per write (left out)
 
