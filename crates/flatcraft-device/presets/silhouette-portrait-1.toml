@@ -12,7 +12,9 @@ knife_compensation = { Firmware = { fc = 18 } }
 corner_speed = true
 # Closed shapes are cut counter-clockwise, as seen on the canvas.
 ring_direction = "ccw"
-blade_offset_mm = 0.25
+# The blade trails by 0.45 mm; how small a detail may be counts from 0.25 mm.
+blade_offset_mm = 0.45
+detail_offset_mm = 0.25
 speed_range = [1, 10]
 force_range = [1, 33]
 passes_range = [1, 20]

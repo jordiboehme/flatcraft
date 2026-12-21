@@ -1064,7 +1064,7 @@ impl JobInput {
     /// The minimum feature width of the cut geometry, mm (see
     /// [`report::min_width_mm`]).
     pub fn min_width_mm(&self) -> f64 {
-        report::min_width_mm(self.plotter.blade_offset_mm)
+        report::min_width_mm(self.plotter.limit_offset_mm())
     }
 
     /// What the cut geometry is built with, for a box of what is cut.
@@ -2074,8 +2074,9 @@ pub(crate) fn build_planned_with(
         warnings.push(collapsed_warning(not_cut));
     }
     // Every mode: the blade rounds tight curves with or without host
-    // compensation.
-    let min_radius_mm = material.min_radius_mm.unwrap_or(plotter.blade_offset_mm);
+    // compensation. Without a radius of the material the warning counts from
+    // the same offset as the size limits.
+    let min_radius_mm = material.min_radius_mm.unwrap_or(plotter.limit_offset_mm());
     let tight = if input.pen() {
         0
     } else {
@@ -2086,7 +2087,7 @@ pub(crate) fn build_planned_with(
     }
     // Plan decision (spec 8.5 vs 9): host compensation steers with the
     // profile's offset, the value the offset series tunes; the simulator
-    // and the radius warning use the physical blade offset.
+    // uses the physical blade offset.
     if let KnifeCompensation::Host { offset_mm, .. } = plotter.knife_compensation
         && !input.pen()
         && (offset_mm - plotter.blade_offset_mm).abs() > OFFSET_SAME_MM

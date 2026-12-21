@@ -634,6 +634,8 @@ pub struct PlotterProfile {
     pub corner_speed: bool,
     /// The direction closed shapes are cut in.
     pub ring_direction: RingDirection,
+    /// How far the blade tip trails behind the middle of its holder. What
+    /// compensates, simulates or shows the blade takes this one.
     #[serde(default)]
     pub blade_offset_mm: f64,
     /// The offset the size limits count from; `None`: the blade offset

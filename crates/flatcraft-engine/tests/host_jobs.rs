@@ -655,3 +655,73 @@ fn rounded_corners_warn_at_any_flatten_tolerance() {
         );
     }
 }
+
+/// The bytes of [`SQUARE`] on the plain preset, whose plotter steers the
+/// blade, as 0.3.0 sent them (blade offset 0.25 then, 0.45 now).
+const FIRMWARE_SQUARE: &str = r"\u{1b}\u{4}!5\u{3}FX10\u{3}FC18\u{3}FY1\u{3}FN0\u{3}TB50,0\u{3}\\0,0\u{3}Z6604,6096\u{3}L0\u{3}FE0,0\u{3}FF0,0,0\u{3}M400,400\u{3}D1000,400,1000,1000,400,1000,400,400,410,400\u{3}H\u{3}";
+
+#[test]
+fn a_firmware_job_is_unchanged() {
+    let d = dirs();
+    user_plotter(d.config.path(), "old", "blade_offset_mm = 0.25\n");
+    let mut s = session(&d);
+    import(&mut s, SQUARE, "square");
+    for id in ["file-output-gpgl-cameo2", "old"] {
+        run(&mut s, "job.set_plotter", json!({ "id": id }));
+        let result = job::build_input(&JobInput::of(&s).unwrap()).unwrap();
+        let sent = String::from_utf8(result.job.bytes.clone()).unwrap();
+        assert_eq!(sent.escape_debug().to_string(), FIRMWARE_SQUARE, "{id}");
+    }
+}
+
+/// A Host offset of 0.45 is the blade offset of the preset, and the old
+/// default 0.25 follows it: neither job warns that the two differ.
+#[test]
+fn an_equal_offset_does_not_warn() {
+    let d = dirs();
+    for (id, offset) in [("typed", 0.45), ("default", 0.25), ("own", 0.3)] {
+        let host = format!(
+            "knife_compensation = {{ Host = {{ offset_mm = {offset:?}, pivot_threshold_deg = 0.0 }} }}\n"
+        );
+        user_plotter(d.config.path(), id, &host);
+    }
+    let mut s = session(&d);
+    import(&mut s, SQUARE, "square");
+    let mut bad = Vec::new();
+    for (id, want) in [
+        ("typed", None),
+        ("default", None),
+        (
+            "own",
+            Some(
+                "Host compensation uses 0.3 mm, the blade offset is 0.25 mm. The simulator uses the blade offset.",
+            ),
+        ),
+    ] {
+        run(&mut s, "job.set_plotter", json!({ "id": id }));
+        let w = warnings(&run(&mut s, "job.preview", json!({})));
+        let got = w.iter().find(|w| w.contains("Host compensation uses"));
+        if got.map(String::as_str) != want {
+            bad.push(format!("{id}: {got:?}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The simulator shows the real blade, and the comparison with FlatCraft's
+/// own correction steers with it.
+#[test]
+fn the_simulator_uses_the_blade_of_the_preset() {
+    use flatcraft_engine::simulate::{SimGrid, snapshot, with_host_compensation};
+    let d = dirs();
+    let mut s = session(&d);
+    import(&mut s, SQUARE, "square");
+    let input = with_host_compensation(snapshot(&s, None, SimGrid::Device).unwrap());
+    assert_eq!(
+        input.input.plotter.knife_compensation,
+        flatcraft_device::KnifeCompensation::Host {
+            offset_mm: 0.45,
+            pivot_threshold_deg: 0.0
+        }
+    );
+}

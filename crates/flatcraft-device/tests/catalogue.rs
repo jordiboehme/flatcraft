@@ -863,3 +863,531 @@ fn summaries_list_every_system_preset_once() {
     assert!(test.developer);
     assert_eq!(all.iter().filter(|s| s.developer).count(), 1);
 }
+
+// ---------------------------------------------------------------- blade offsets
+
+/// The host offset, the blade offset and the offset the size limits count
+/// from.
+type Offsets = (Option<f64>, f64, f64);
+
+/// The blade and the detail offset a preset file has.
+type InFile = (Option<f64>, Option<f64>);
+
+fn offsets(p: &PlotterProfile) -> Offsets {
+    let host = match p.knife_compensation {
+        KnifeCompensation::Host { offset_mm, .. } => Some(offset_mm),
+        _ => None,
+    };
+    (host, p.blade_offset_mm, p.limit_offset_mm())
+}
+
+/// The host compensation as a preset file has it.
+fn host_toml(mm: f64) -> String {
+    format!("[knife_compensation.Host]\noffset_mm = {mm:?}\npivot_threshold_deg = 0.0\n")
+}
+
+/// Files `p0.toml`, `p1.toml` and so on: the first inherits `parent`, each
+/// later one the file before it. Gives the id of the last one.
+fn chain(parent: &str, bodies: &[String]) -> (tempfile::TempDir, ProfileStore, String) {
+    let files: Vec<(String, String)> = bodies
+        .iter()
+        .enumerate()
+        .map(|(i, body)| {
+            let parent = match i {
+                0 => parent.to_string(),
+                _ => format!("p{}", i - 1),
+            };
+            (
+                format!("p{i}.toml"),
+                format!("id = \"p{i}\"\nname = \"P{i}\"\ninherits = \"{parent}\"\n{body}"),
+            )
+        })
+        .collect();
+    let files: Vec<(&str, String)> = files.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
+    let (d, s) = store_with(&files);
+    assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
+    (d, s, format!("p{}", bodies.len() - 1))
+}
+
+#[test]
+fn silhouette_blades_trail_by_0_45() {
+    let mut bad = Vec::new();
+    let mut check = |p: &PlotterProfile, want: (f64, Option<f64>, f64)| {
+        let got = (p.blade_offset_mm, p.detail_offset_mm, p.limit_offset_mm());
+        if got != want {
+            bad.push(format!("{}: {got:?}, not {want:?}", p.id));
+        }
+    };
+    let silhouette = gpgl_usb_presets();
+    assert_eq!(silhouette.len(), 13);
+    for p in &silhouette {
+        check(p, (0.45, Some(0.25), 0.25));
+    }
+    for id in ["file-output-gpgl-cameo2", "test-machine"] {
+        check(&system().plotter(id).unwrap(), (0.45, Some(0.25), 0.25));
+    }
+    for p in usb_presets().iter().filter(|p| p.is_send_only()) {
+        let mm = if p.id.starts_with("jinka-") {
+            0.23
+        } else {
+            0.25
+        };
+        check(p, (mm, None, mm));
+    }
+    for id in [
+        "file-output-hpgl",
+        "file-output-hpgl-lines",
+        "file-output-hpgl-pen-select",
+    ] {
+        check(&system().plotter(id).unwrap(), (0.25, None, 0.25));
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Files as 0.1.0 to 0.3.x wrote them, without `detail_offset_mm`. A Host
+/// offset of 0.25 without an own blade offset was the default of its time,
+/// so it moves with the preset; every other number is the person's.
+#[test]
+fn profiles_of_older_builds_keep_their_offsets() {
+    const CAMEO: &str = "silhouette-cameo-2";
+    const FIRMWARE: &str = "[knife_compensation.Firmware]\nfc = 20\n";
+    let none = String::new;
+    let host = host_toml;
+    // Top-level keys come before the table.
+    let blade = |mm: f64, rest: &str| format!("blade_offset_mm = {mm:?}\n{rest}");
+    let today = |mm: f64, rest: &str| blade(mm, &format!("detail_offset_mm = 0.25\n{rest}"));
+    let cases: Vec<(&str, &str, Vec<String>, Offsets)> = vec![
+        ("empty", CAMEO, vec![none()], (None, 0.45, 0.25)),
+        ("firmware", CAMEO, vec![FIRMWARE.into()], (None, 0.45, 0.25)),
+        (
+            "no compensation",
+            CAMEO,
+            vec!["knife_compensation = \"None\"\n".into()],
+            (None, 0.45, 0.25),
+        ),
+        (
+            "Host .25",
+            CAMEO,
+            vec![host(0.25)],
+            (Some(0.45), 0.45, 0.25),
+        ),
+        ("Host .30", CAMEO, vec![host(0.3)], (Some(0.3), 0.25, 0.25)),
+        (
+            "Host .45",
+            CAMEO,
+            vec![host(0.45)],
+            (Some(0.45), 0.45, 0.25),
+        ),
+        ("blade .30", CAMEO, vec![blade(0.3, "")], (None, 0.3, 0.3)),
+        (
+            "Host .30, blade .30",
+            CAMEO,
+            vec![blade(0.3, &host(0.3))],
+            (Some(0.3), 0.3, 0.3),
+        ),
+        (
+            "Host .25, blade .25",
+            CAMEO,
+            vec![blade(0.25, &host(0.25))],
+            (Some(0.25), 0.25, 0.25),
+        ),
+        (
+            "Host .25, blade .30",
+            CAMEO,
+            vec![blade(0.3, &host(0.25))],
+            (Some(0.25), 0.3, 0.3),
+        ),
+        (
+            "a pen: blade 0",
+            CAMEO,
+            vec![blade(0.0, "knife_compensation = \"None\"\n")],
+            (None, 0.0, 0.0),
+        ),
+        (
+            "another Silhouette, Host .25",
+            "silhouette-portrait-4",
+            vec![host(0.25)],
+            (Some(0.45), 0.45, 0.25),
+        ),
+        (
+            "File Output, Host .25",
+            "file-output-gpgl-cameo2",
+            vec![host(0.25)],
+            (Some(0.45), 0.45, 0.25),
+        ),
+        (
+            "File Output, Host .30",
+            "file-output-gpgl-cameo2",
+            vec![host(0.3)],
+            (Some(0.3), 0.25, 0.25),
+        ),
+        // Copies of copies.
+        (
+            "copy of an empty copy",
+            CAMEO,
+            vec![none(), none()],
+            (None, 0.45, 0.25),
+        ),
+        (
+            "copy of Host .25",
+            CAMEO,
+            vec![host(0.25), none()],
+            (Some(0.45), 0.45, 0.25),
+        ),
+        (
+            "copy of Host .30",
+            CAMEO,
+            vec![host(0.3), none()],
+            (Some(0.3), 0.25, 0.25),
+        ),
+        (
+            "copy of blade .30",
+            CAMEO,
+            vec![blade(0.3, ""), none()],
+            (None, 0.3, 0.3),
+        ),
+        (
+            "Host .25 on an empty copy",
+            CAMEO,
+            vec![none(), host(0.25)],
+            (Some(0.45), 0.45, 0.25),
+        ),
+        (
+            "Host .25 on Host .30",
+            CAMEO,
+            vec![host(0.3), host(0.25)],
+            (Some(0.45), 0.45, 0.25),
+        ),
+        (
+            "Host .30 on Host .25",
+            CAMEO,
+            vec![host(0.25), host(0.3)],
+            (Some(0.3), 0.25, 0.25),
+        ),
+        (
+            "Host .45 on Host .30",
+            CAMEO,
+            vec![host(0.3), host(0.45)],
+            (Some(0.45), 0.45, 0.25),
+        ),
+        // The blade above is the person's: .25 was never its default.
+        (
+            "Host .25 on blade .30",
+            CAMEO,
+            vec![blade(0.3, ""), host(0.25)],
+            (Some(0.25), 0.3, 0.3),
+        ),
+        (
+            "Host .30 on blade .30",
+            CAMEO,
+            vec![blade(0.3, ""), host(0.3)],
+            (Some(0.3), 0.3, 0.3),
+        ),
+        (
+            "Host .25 on a pen",
+            CAMEO,
+            vec![blade(0.0, ""), host(0.25)],
+            (Some(0.25), 0.0, 0.0),
+        ),
+        (
+            "blade .30 on Host .25",
+            CAMEO,
+            vec![host(0.25), blade(0.3, "")],
+            (Some(0.45), 0.3, 0.3),
+        ),
+        (
+            "three levels down",
+            CAMEO,
+            vec![none(), host(0.3), none(), host(0.25)],
+            (Some(0.45), 0.45, 0.25),
+        ),
+        // The copy above was saved again by this build, this one was not.
+        (
+            "Host .30 on both .30 of today",
+            CAMEO,
+            vec![today(0.3, &host(0.3)), host(0.3)],
+            (Some(0.3), 0.3, 0.25),
+        ),
+        (
+            "Host .25 on both .25 of today",
+            CAMEO,
+            vec![today(0.25, &host(0.25)), host(0.25)],
+            (Some(0.45), 0.45, 0.25),
+        ),
+        // Other makers: nothing moves.
+        (
+            "HPGL, Host .30",
+            "file-output-hpgl",
+            vec![host(0.3)],
+            (Some(0.3), 0.25, 0.25),
+        ),
+        (
+            "HPGL, Host .25 on Host .30",
+            "file-output-hpgl",
+            vec![host(0.3), host(0.25)],
+            (Some(0.25), 0.25, 0.25),
+        ),
+        (
+            "HPGL, blade .30",
+            "skycut-makercraft",
+            vec![blade(0.3, "")],
+            (Some(0.25), 0.3, 0.3),
+        ),
+        (
+            "Jinka, untouched",
+            "jinka-xl-pro-721",
+            vec![none()],
+            (Some(0.23), 0.23, 0.23),
+        ),
+        (
+            "Jinka, Host .25",
+            "jinka-xl-pro-721",
+            vec![host(0.25)],
+            (Some(0.25), 0.23, 0.23),
+        ),
+    ];
+    let mut bad = Vec::new();
+    for (what, parent, bodies, want) in cases {
+        let (_d, s, id) = chain(parent, &bodies);
+        match s.plotter(&id) {
+            Ok(p) if offsets(&p) == want => {}
+            Ok(p) => bad.push(format!("{what}: {:?}, not {want:?}", offsets(&p))),
+            Err(e) => bad.push(format!("{what}: {e}")),
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The old default moves, the rest of the compensation is the person's.
+#[test]
+fn an_old_host_offset_keeps_its_pivot_threshold() {
+    let body = "[knife_compensation.Host]\noffset_mm = 0.25\npivot_threshold_deg = 7.0\n";
+    let (_d, s, id) = chain("silhouette-cameo-2", &[body.into()]);
+    assert_eq!(
+        s.plotter(&id).unwrap().knife_compensation,
+        KnifeCompensation::Host {
+            offset_mm: 0.45,
+            pivot_threshold_deg: 7.0
+        }
+    );
+}
+
+/// The keys of the offsets in the file of `id`.
+fn offset_keys(s: &ProfileStore, id: &str) -> InFile {
+    let path = s.user_dir().join("plotters").join(format!("{id}.toml"));
+    let t: toml::Table = std::fs::read_to_string(path).unwrap().parse().unwrap();
+    let mm = |k: &str| t.get(k).map(|v| v.as_float().unwrap());
+    (mm("blade_offset_mm"), mm("detail_offset_mm"))
+}
+
+/// Saves a copy of `parent` with these offsets as `id`, and gives what was
+/// saved and what a fresh start loads.
+fn save_offsets(
+    s: &mut ProfileStore,
+    id: &str,
+    parent: &str,
+    host: Option<f64>,
+    blade: f64,
+) -> (PlotterProfile, PlotterProfile) {
+    let mut p = s.plotter(parent).unwrap();
+    p.id = id.into();
+    p.name = id.into();
+    p.blade_offset_mm = blade;
+    if let Some(offset_mm) = host {
+        p.knife_compensation = KnifeCompensation::Host {
+            offset_mm,
+            pivot_threshold_deg: 0.0,
+        };
+    }
+    s.save_user_plotter(&p, parent).unwrap();
+    let fresh = ProfileStore::load(s.user_dir()).unwrap();
+    let loaded = fresh.plotter(id).unwrap();
+    assert_eq!(loaded, s.plotter(id).unwrap(), "{id}: as in memory");
+    (p, loaded)
+}
+
+#[test]
+fn a_saved_profile_says_both_offsets() {
+    const CAMEO: &str = "silhouette-cameo-2";
+    // host, blade, the blade and the detail offset in the file, modified
+    let cases: [(Option<f64>, f64, InFile, &[&str]); 7] = [
+        (None, 0.45, (None, None), &[]),
+        (
+            Some(0.45),
+            0.45,
+            (Some(0.45), Some(0.25)),
+            &["knife_compensation"],
+        ),
+        // On purpose: both stay.
+        (
+            Some(0.25),
+            0.25,
+            (Some(0.25), Some(0.25)),
+            &["blade_offset_mm", "knife_compensation"],
+        ),
+        (
+            Some(0.25),
+            0.45,
+            (Some(0.45), Some(0.25)),
+            &["knife_compensation"],
+        ),
+        (
+            Some(0.3),
+            0.45,
+            (Some(0.45), Some(0.25)),
+            &["knife_compensation"],
+        ),
+        (None, 0.3, (Some(0.3), Some(0.25)), &["blade_offset_mm"]),
+        (None, 0.0, (Some(0.0), Some(0.25)), &["blade_offset_mm"]),
+    ];
+    let mut bad = Vec::new();
+    for (host, blade, keys, modified) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = ProfileStore::load(d.path()).unwrap();
+        let what = format!("Host {host:?}, blade {blade}");
+        let (mut saved, loaded) = save_offsets(&mut s, "mine", CAMEO, host, blade);
+        saved.inherits = loaded.inherits.clone();
+        if loaded != saved {
+            bad.push(format!("{what}: loads as {:?}", offsets(&loaded)));
+        }
+        if offset_keys(&s, "mine") != keys {
+            bad.push(format!("{what}: file has {:?}", offset_keys(&s, "mine")));
+        }
+        if s.modified_plotter_fields("mine") != modified {
+            bad.push(format!(
+                "{what}: modified {:?}",
+                s.modified_plotter_fields("mine")
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Saving a profile of an older build writes down what it loaded as: its
+/// numbers and those of its copies stay, and nothing new looks changed.
+#[test]
+fn saving_an_old_profile_again_keeps_its_offsets() {
+    const CAMEO: &str = "silhouette-cameo-2";
+    let blade = |mm: f64, rest: &str| format!("blade_offset_mm = {mm:?}\n{rest}");
+    let both: &[&str] = &["blade_offset_mm", "knife_compensation"];
+    let cases: Vec<(&str, String, &[&str])> = vec![
+        ("empty", String::new(), &[]),
+        ("Host .25", host_toml(0.25), &["knife_compensation"]),
+        ("Host .30", host_toml(0.3), both),
+        ("Host .45", host_toml(0.45), &["knife_compensation"]),
+        ("blade .30", blade(0.3, ""), &["blade_offset_mm"]),
+        ("both .30", blade(0.3, &host_toml(0.3)), both),
+        ("a pen", blade(0.0, ""), &["blade_offset_mm"]),
+    ];
+    let children = [
+        ("empty", String::new()),
+        ("Host .25", host_toml(0.25)),
+        ("Host .30", host_toml(0.3)),
+        ("Host .45", host_toml(0.45)),
+    ];
+    let mut bad = Vec::new();
+    for (what, body, modified) in &cases {
+        for (child, child_body) in &children {
+            let what = format!("{child} on {what}");
+            let (_d, mut s, id) = chain(CAMEO, &[body.clone(), child_body.clone()]);
+            let before = (
+                offsets(&s.plotter("p0").unwrap()),
+                offsets(&s.plotter(&id).unwrap()),
+            );
+            let p = s.plotter("p0").unwrap();
+            if let Err(e) = s.save_user_plotter(&p, CAMEO) {
+                bad.push(format!("{what}: {e}"));
+                continue;
+            }
+            let s = ProfileStore::load(s.user_dir()).unwrap();
+            let after = (
+                offsets(&s.plotter("p0").unwrap()),
+                offsets(&s.plotter(&id).unwrap()),
+            );
+            if after != before {
+                bad.push(format!("{what}: {before:?} became {after:?}"));
+            }
+            if s.modified_plotter_fields("p0") != *modified {
+                bad.push(format!(
+                    "{what}: modified {:?}",
+                    s.modified_plotter_fields("p0")
+                ));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A pen has no size limits. Saved again and turned into a blade, it gets
+/// those of the preset, not none.
+#[test]
+fn a_pen_that_becomes_a_blade_has_size_limits() {
+    const CAMEO: &str = "silhouette-cameo-2";
+    let (_d, mut s, id) = chain(CAMEO, &["blade_offset_mm = 0.0\n".into()]);
+    s.save_user_plotter(&s.plotter(&id).unwrap(), CAMEO)
+        .unwrap();
+    let mut p = s.plotter(&id).unwrap();
+    assert_eq!(offsets(&p), (None, 0.0, 0.0));
+    p.blade_offset_mm = 0.3;
+    s.save_user_plotter(&p, CAMEO).unwrap();
+    assert_eq!(offsets(&s.plotter(&id).unwrap()), (None, 0.3, 0.25));
+}
+
+/// A copy saved by this build keeps its offsets whatever its parent is,
+/// also when it says the old default.
+#[test]
+fn a_copy_of_a_copy_saved_now_keeps_its_offsets() {
+    let mut bad = Vec::new();
+    for (parent_host, parent_blade) in [
+        (None, 0.45),
+        (Some(0.25), 0.25),
+        (Some(0.3), 0.3),
+        (Some(0.45), 0.45),
+        (None, 0.0),
+    ] {
+        for (host, blade) in [
+            (None, 0.45),
+            (None, 0.3),
+            (Some(0.25), 0.25),
+            (Some(0.25), 0.45),
+            (Some(0.3), 0.25),
+            (Some(0.45), 0.45),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let mut s = ProfileStore::load(d.path()).unwrap();
+            save_offsets(&mut s, "a", "silhouette-cameo-2", parent_host, parent_blade);
+            let (saved, loaded) = save_offsets(&mut s, "b", "a", host, blade);
+            if offsets(&loaded) != offsets(&saved) {
+                bad.push(format!(
+                    "{:?} on {parent_host:?}, {parent_blade}: loads as {:?}",
+                    offsets(&saved),
+                    offsets(&loaded)
+                ));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A copy of an HPGL preset gets no key it did not have before.
+#[test]
+fn an_hpgl_copy_is_saved_as_before() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = ProfileStore::load(d.path()).unwrap();
+    save_offsets(&mut s, "steered", "file-output-hpgl", Some(0.3), 0.25);
+    assert_eq!(offset_keys(&s, "steered"), (None, None));
+    save_offsets(&mut s, "blade", "file-output-hpgl", None, 0.3);
+    assert_eq!(offset_keys(&s, "blade"), (Some(0.3), None));
+}
+
+/// Nothing checks a blade offset for its size, but the detail offset has a
+/// most: such a preset must still load after a save.
+#[test]
+fn an_old_profile_with_a_huge_blade_offset_loads_after_a_save() {
+    const CAMEO: &str = "silhouette-cameo-2";
+    let (_d, mut s, id) = chain(CAMEO, &["blade_offset_mm = 3.0\n".into()]);
+    s.save_user_plotter(&s.plotter(&id).unwrap(), CAMEO)
+        .unwrap();
+    let s = ProfileStore::load(s.user_dir()).unwrap();
+    assert_eq!(s.plotter(&id).unwrap().blade_offset_mm, 3.0);
+}

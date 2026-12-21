@@ -4489,8 +4489,8 @@ impl FlatCraftApp {
                                 settings: trace.clone(),
                                 rev: import_dialog::SourceRev::of(bytes, trace, &o.geometry),
                                 shapes: o.shapes.clone(),
-                                blade_offset_mm:
-                                    flatcraft_engine::commands::object::blade_offset_mm(&s),
+                                limit_offset_mm:
+                                    flatcraft_engine::commands::object::limit_offset_mm(&s),
                             })
                         }
                         _ => None,

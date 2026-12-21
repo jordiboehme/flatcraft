@@ -96,7 +96,7 @@ fn the_same_preset_has_no_lines() {
     let changes: [(&str, Change); 8] = [
         ("nothing", |_| {}),
         ("detail offset", |p| p.detail_offset_mm = Some(0.2)),
-        ("blade offset under FC", |p| p.blade_offset_mm = 0.45),
+        ("blade offset under FC", |p| p.blade_offset_mm = 0.25),
         ("id and name", |p| {
             p.id = "my-cameo".into();
             p.name = "My Cameo".into();
@@ -265,6 +265,19 @@ fn every_value_that_shapes_the_bytes_has_its_line() {
             compensation("FlatCraft's (0.25 mm)", "FlatCraft's (0.30 mm)"),
         ),
         (
+            "the old default, and the one of today",
+            CAMEO,
+            host,
+            |p| {
+                p.blade_offset_mm = 0.45;
+                p.knife_compensation = KnifeCompensation::Host {
+                    offset_mm: 0.45,
+                    pivot_threshold_deg: 0.0,
+                }
+            },
+            compensation("FlatCraft's (0.25 mm)", "FlatCraft's (0.45 mm)"),
+        ),
+        (
             "host pivot threshold",
             CAMEO,
             host,
@@ -413,6 +426,10 @@ fn every_value_that_shapes_the_bytes_has_its_line() {
     let mut bad = Vec::new();
     for (what, preset, before, after, want) in cases {
         let mut then = shipped(preset);
+        if preset == CAMEO {
+            // A job of 0.3, when the preset had this blade offset.
+            then.blade_offset_mm = 0.25;
+        }
         before(&mut then);
         let mut now = then.clone();
         after(&mut now);
@@ -674,6 +691,7 @@ fn the_blade_offset_has_its_line_only_with_host() {
         let (mut then, mut now) = (shipped(CAMEO), shipped(CAMEO));
         then.knife_compensation = was;
         now.knife_compensation = is;
+        then.blade_offset_mm = 0.25;
         now.blade_offset_mm = 0.45;
         let lines = compare(&then_of(&then, MAT), &now, MAT, 0, Some(BOX)).unwrap();
         if lines.iter().any(|l| l.contains("blade offset")) != want {

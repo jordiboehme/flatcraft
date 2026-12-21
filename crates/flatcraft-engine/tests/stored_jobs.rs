@@ -1014,9 +1014,16 @@ fn an_unknown_field_does_not_stop_a_read() {
 /// Such a job was cut at one speed, whatever its preset says today.
 #[test]
 fn a_job_stored_before_corner_speed_loads() {
+    use flatcraft_device::KnifeCompensation;
     let d = dirs();
     let mut job = small(&d);
     job.profile.corner_speed = true;
+    // The offsets of its time, which no preset of today changes.
+    job.profile.knife_compensation = KnifeCompensation::Host {
+        offset_mm: 0.25,
+        pivot_threshold_deg: 0.0,
+    };
+    job.profile.blade_offset_mm = 0.25;
     job.profile.detail_offset_mm = Some(0.25);
     let kept = there_and_back(&d, &job);
     assert_eq!(kept.frozen.profile, job.profile);

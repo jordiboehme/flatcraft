@@ -84,23 +84,24 @@ impl Bytes {
     }
 }
 
-/// Blade offset of the active document's plotter, mm. 0.25 if the plotter
-/// cannot be resolved.
-pub fn blade_offset_mm(s: &Session) -> f64 {
+/// The offset the size limits of the active document's plotter count from
+/// (`PlotterProfile::limit_offset_mm`), mm. 0.25 if the plotter cannot be
+/// resolved.
+pub fn limit_offset_mm(s: &Session) -> f64 {
     let id = &s.doc().document.job.plotter_id;
-    blade_offset_for(s, id)
+    limit_offset_for(s, id)
 }
 
-pub(crate) fn blade_offset_for(s: &Session, plotter_id: &str) -> f64 {
-    blade_offset_in(&s.profiles, plotter_id)
+pub(crate) fn limit_offset_for(s: &Session, plotter_id: &str) -> f64 {
+    limit_offset_in(&s.profiles, plotter_id)
 }
 
-/// Blade offset of the plotter `plotter_id` in `profiles`, mm. 0.25 if
+/// The limit offset of the plotter `plotter_id` in `profiles`, mm. 0.25 if
 /// the plotter cannot be resolved.
-pub(crate) fn blade_offset_in(profiles: &flatcraft_device::ProfileStore, plotter_id: &str) -> f64 {
+pub(crate) fn limit_offset_in(profiles: &flatcraft_device::ProfileStore, plotter_id: &str) -> f64 {
     profiles
         .plotter(plotter_id)
-        .map(|p| p.blade_offset_mm)
+        .map(|p| p.limit_offset_mm())
         .unwrap_or(0.25)
 }
 
@@ -352,7 +353,7 @@ pub(crate) fn add_raster(
 ) -> Result<(ObjectId, Value), CommandError> {
     let settings = TraceSettings::default();
     let (t, paths) =
-        crate::memo::trace(&bytes, &settings, blade_offset_mm(s)).map_err(|e| from.error(e))?;
+        crate::memo::trace(&bytes, &settings, limit_offset_mm(s)).map_err(|e| from.error(e))?;
     let (warnings, numbers) = trace_report(&t, settings.invert);
     let findings = trace_findings(&t, settings.invert);
     let id = add_object(
@@ -740,7 +741,7 @@ fn run_retrace(s: &mut Session, p: RetraceParams, origin: Origin) -> Result<Valu
 fn run_retrace_here(s: &mut Session, p: RetraceParams, _: Origin) -> Result<Value, CommandError> {
     let id = ObjectId(p.id);
     let settings = p.settings.into_trace()?;
-    let blade = blade_offset_mm(s);
+    let blade = limit_offset_mm(s);
     let mw = knife_of(s);
     check_exists(&s.doc().document, id)?;
     let o = s

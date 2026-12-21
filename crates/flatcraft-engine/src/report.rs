@@ -358,11 +358,15 @@ pub fn issues_json(issues: &[Issue]) -> Value {
 
 // ---------------------------------------------------------------- thresholds
 
+// "Blade offset" below is the one the size limits count from
+// (`PlotterProfile::limit_offset_mm`), not always the one the blade really
+// trails by.
+
 /// The smallest shape the knife cuts cleanly, mm: the tracer's default
 /// minimum feature size for this blade offset. Every size check of the
 /// report uses it.
-pub fn min_feature_mm(blade_offset_mm: f64) -> f64 {
-    flatcraft_import::trace::MIN_FEATURE_BLADE_OFFSETS * blade_offset(blade_offset_mm)
+pub fn min_feature_mm(limit_offset_mm: f64) -> f64 {
+    flatcraft_import::trace::MIN_FEATURE_BLADE_OFFSETS * good_offset(limit_offset_mm)
 }
 
 /// The narrowest filled shape the knife cuts, mm: half the blade offset.
@@ -370,21 +374,21 @@ pub fn min_feature_mm(blade_offset_mm: f64) -> f64 {
 /// cut cannot follow them; the cut geometry drops such slivers. Every
 /// width limit follows from the blade offset like this one and
 /// [`min_feature_mm`].
-pub fn min_width_mm(blade_offset_mm: f64) -> f64 {
-    if blade_offset_mm == 0.0 {
+pub fn min_width_mm(limit_offset_mm: f64) -> f64 {
+    if limit_offset_mm == 0.0 {
         // No blade (a pen): nothing swings, so only shapes thinner than
         // the flatten tolerance are left out.
         return PEN_MIN_WIDTH_MM;
     }
-    MIN_WIDTH_BLADE_OFFSETS * blade_offset(blade_offset_mm)
+    MIN_WIDTH_BLADE_OFFSETS * good_offset(limit_offset_mm)
 }
 
 /// The shortest dash the knife cuts cleanly, mm: 4 times the blade
 /// offset (0.2 mm for a pen). A shorter cut of a line style is made this
 /// long when it is cut, so this is the length `dash_too_short` checks
 /// against and its fix sets.
-pub fn min_dash_mm(blade_offset_mm: f64) -> f64 {
-    cutgeom::dashes::min_dash_mm(min_width_mm(blade_offset_mm))
+pub fn min_dash_mm(limit_offset_mm: f64) -> f64 {
+    cutgeom::dashes::min_dash_mm(min_width_mm(limit_offset_mm))
 }
 
 /// [`min_width_mm`] for a blade offset of exactly 0 (a pen): the default
@@ -397,9 +401,9 @@ pub const MIN_WIDTH_BLADE_OFFSETS: f64 = 0.5;
 /// The blade offset, or the default 0.25 mm for a broken value (negative or
 /// not finite; 0, a pen, is handled where it matters, see
 /// [`min_width_mm`]).
-fn blade_offset(blade_offset_mm: f64) -> f64 {
-    if blade_offset_mm.is_finite() && blade_offset_mm > 0.0 {
-        blade_offset_mm
+fn good_offset(limit_offset_mm: f64) -> f64 {
+    if limit_offset_mm.is_finite() && limit_offset_mm > 0.0 {
+        limit_offset_mm
     } else {
         0.25
     }
@@ -907,7 +911,7 @@ impl Limits {
         Self {
             area,
             tolerance_mm: input.plotter.flatten_tolerance_mm,
-            min_feature_mm: min_feature_mm(input.plotter.blade_offset_mm),
+            min_feature_mm: min_feature_mm(input.plotter.limit_offset_mm()),
             min_width_mm: input.min_width_mm(),
         }
     }
@@ -1386,7 +1390,7 @@ fn has_exceptions(o: &JobObject) -> bool {
 /// style; a style of single lines or a pattern is the person's to change.
 fn dash_too_short(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Issue> {
     let styles = o.line_styles.as_deref()?;
-    let min = min_dash_mm(input.plotter.blade_offset_mm);
+    let min = min_dash_mm(input.plotter.limit_offset_mm());
     let scale = (o.transform.scale_x * o.transform.scale_y).abs().sqrt();
     let cut_of = |style: &flatcraft_core::line_style::LineStyle| {
         let v = style.shortest_cut_mm()?;
@@ -1416,7 +1420,7 @@ fn dash_too_short(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Iss
                 description: format!(
                     "Sets the cut length to {}, {}.{}",
                     mm(min),
-                    if input.plotter.blade_offset_mm == 0.0 {
+                    if input.plotter.limit_offset_mm() == 0.0 {
                         "the shortest dash a pen draws"
                     } else {
                         "4 times the blade offset"

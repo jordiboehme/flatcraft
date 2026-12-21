@@ -1371,7 +1371,7 @@ impl Session {
             plotter_id: plotter.id.clone(),
             material_id: material_id.to_string(),
             tol: plotter.flatten_tolerance_mm,
-            min_width_mm: crate::report::min_width_mm(plotter.blade_offset_mm),
+            min_width_mm: crate::report::min_width_mm(plotter.limit_offset_mm()),
         }
     }
 
