@@ -67,19 +67,25 @@ pub fn plan_colour(look: PlanLook, (contrast, cut, weed): (Color32, Color32, Col
     }
 }
 
-/// Weed paths that would take more dashes than this are drawn as plain
-/// lines. A design's own never get there; a file somebody edited can hold
-/// lines of any length.
+/// The most dashes of weed paths in one drawing; with more, all of them
+/// are plain lines. Each dash is a shape in every frame, also outside the
+/// canvas, and a file somebody edited can hold lines of any length. A
+/// design's own weed paths can get here too, on a long roll zoomed in far.
 const MAX_DASHES: f64 = 500_000.0;
 
-/// How the weed paths of `paths` are drawn: `look` as it is, solid when
-/// its dashes were more than [`MAX_DASHES`] at `view`'s zoom.
-fn weed_look(paths: &[Toolpath], view: &CanvasView, look: PlanLook) -> PlanLook {
+/// How the weed paths of all `plans` that are drawn together look at
+/// `view`'s zoom: dashed, or plain when that were more than
+/// [`MAX_DASHES`].
+pub(crate) fn weed_look<'a>(
+    plans: impl Iterator<Item = &'a [Toolpath]>,
+    view: &CanvasView,
+) -> PlanLook {
+    let look = plan_look(PlanLine::Weed);
     let LinePattern::Dashed { dash, gap } = look.pattern else {
         return look;
     };
-    let long: f64 = paths
-        .iter()
+    let long: f64 = plans
+        .flatten()
         .filter(|tp| tp.kind == flatcraft_path::ToolpathKind::Weed)
         .flat_map(|tp| tp.points.windows(2))
         .map(|w| w[0].distance(w[1]))
@@ -3611,7 +3617,10 @@ fn cut_canvas(
             (
                 contrast,
                 canvas::rgb(canvas::cut_colour(mat_rgb)),
-                canvas::weed_rgb(mat_rgb, t),
+                (
+                    canvas::weed_rgb(mat_rgb, t),
+                    weed_look(std::iter::once(&job.plan.toolpaths[..]), &view),
+                ),
             ),
             &step_inks(snap, t, mat_rgb),
             &mut st.labels,
@@ -3732,7 +3741,7 @@ pub(crate) fn draw_toolpaths(
     rect: Rect,
     (paths, home): (&[Toolpath], kurbo::Point),
     visible: usize,
-    (contrast, cut, weed): (Color32, Color32, Color32),
+    (contrast, cut, (weed, weed_line)): (Color32, Color32, (Color32, PlanLook)),
     steps: &HashMap<u64, (Color32, bool)>,
     cache: &mut LabelCache,
     show: CutShow,
@@ -3741,7 +3750,6 @@ pub(crate) fn draw_toolpaths(
     let travel_look = plan_look(PlanLine::Travel);
     let travel = plan_colour(travel_look, inks);
     let font = fonts::medium(10.0);
-    let weed_line = weed_look(paths, view, plan_look(PlanLine::Weed));
     let mut at = home;
     // On-screen starts with their order number and direction.
     let mut starts: Vec<(usize, Pos2)> = Vec::new();
@@ -4071,7 +4079,11 @@ mod tests {
                 rect,
                 (&job.plan.toolpaths, job.plan.home),
                 job.plan.toolpaths.len(),
-                (contrast, Color32::RED, Color32::BLUE),
+                (
+                    contrast,
+                    Color32::RED,
+                    (Color32::BLUE, plan_look(PlanLine::Weed)),
+                ),
                 &HashMap::new(),
                 &mut LabelCache::default(),
                 show,
@@ -4146,7 +4158,7 @@ mod tests {
                 rect,
                 (&job.plan.toolpaths, job.plan.home),
                 job.plan.toolpaths.len(),
-                (contrast, cut, weed_ink),
+                (contrast, cut, (weed_ink, plan_look(PlanLine::Weed))),
                 &HashMap::new(),
                 &mut LabelCache::default(),
                 CutShow::default(),
@@ -4215,7 +4227,14 @@ mod tests {
                     Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0)),
                     (std::slice::from_ref(&weed), kurbo::Point::ZERO),
                     1,
-                    (Color32::WHITE, Color32::RED, Color32::BLUE),
+                    (
+                        Color32::WHITE,
+                        Color32::RED,
+                        (
+                            Color32::BLUE,
+                            weed_look(std::iter::once(std::slice::from_ref(&weed)), &view),
+                        ),
+                    ),
                     &HashMap::new(),
                     &mut LabelCache::default(),
                     CutShow {

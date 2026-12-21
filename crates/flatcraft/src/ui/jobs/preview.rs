@@ -25,6 +25,7 @@ use std::sync::Arc;
 use egui::{Align2, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use flatcraft_core::geometry::{CutPath, FillRule};
 use flatcraft_device::PlotterProfile;
+use flatcraft_engine::jobs::stored::Unusable;
 use flatcraft_engine::jobs::{Bounds, FrozenJob, FrozenStep};
 use flatcraft_engine::lasso::OUTLINE_TOLERANCE_MM;
 use flatcraft_engine::roll::{self, RollExtent};
@@ -46,6 +47,9 @@ pub const EMPTY: &str = "Pick a job or a step on the right to see it here.";
 pub const PICTURE_NAME: &str = "Picture of the job";
 /// Why a job from the cut log shows its picture.
 pub const NO_PLAN_LOGGED: &str = "This job is from the cut log. FlatCraft keeps its picture, not its plan, so here is how it looked when it was sent.";
+/// Why a job whose plan was kept and cannot be used shows its picture.
+pub const NO_PLAN_USABLE: &str =
+    "FlatCraft has no plan it can draw for this job, so here is the picture of what was sent.";
 /// Why an export shows its picture.
 pub const NO_PLAN_EXPORT: &str =
     "An export has no cut plan: the other app plans the cut. Here is the picture of what was sent.";
@@ -516,8 +520,13 @@ fn shown_of(
             // A job of this run without a frozen job is still prepared.
             let why = match &row.key {
                 RowKey::Job(_) => NO_PLAN_YET,
-                RowKey::Entry(_) if read.is_none() => LOOKING,
-                RowKey::Entry(_) => NO_PLAN_LOGGED,
+                RowKey::Entry(_) => match read.map(|r| r.unusable) {
+                    None => LOOKING,
+                    Some(None | Some(Unusable::Missing)) => NO_PLAN_LOGGED,
+                    Some(Some(Unusable::Damaged | Unusable::Newer | Unusable::TooBig)) => {
+                        NO_PLAN_USABLE
+                    }
+                },
             };
             Shown::Picture {
                 key: row.key.clone(),
@@ -593,8 +602,8 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
             });
     }
     let t_mm = app.ui.jobs.sim.clock.t_mm;
-    let read = match &shown {
-        Shown::Plan { frozen, .. } => app.ui.jobs.kept.picked.as_ref().filter(|p| p.is_of(frozen)),
+    let made = match &shown {
+        Shown::Plan { frozen, .. } => app.ui.jobs.kept.fills_of(frozen),
         _ => None,
     };
     let st = &mut app.ui.jobs.preview;
@@ -625,7 +634,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
                     st,
                     picked.as_ref(),
                     rect,
-                    (&frozen, read),
+                    (&frozen, made),
                     only,
                     &label,
                     mat_rgb.unwrap_or([0xFF; 3]),
@@ -649,8 +658,8 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
 
 /// The frozen job's media, fills, toolpaths, label and arrows, panned and
 /// zoomed like the Prepare canvas; fitted again when the pick changes.
-/// The fills of a job read from disk were made there (the second part of
-/// `frozen`).
+/// The fills of a job from a file ([`from_file`]) are made on a thread and
+/// come with it, by step; until then its lines show without them.
 /// With `sim` (a Simulator step's run and the playback's head travel in
 /// mm) the simulation stands in for the toolpaths.
 #[allow(
@@ -662,7 +671,7 @@ fn plan_view(
     st: &mut PreviewState,
     picked: Option<&Pick>,
     rect: Rect,
-    (frozen, read): (&Arc<FrozenJob>, Option<&Picked>),
+    (frozen, made): (&Arc<FrozenJob>, Option<&[Vec<MaterialFill>]>),
     only: Option<usize>,
     label: &str,
     mat_rgb: [u8; 3],
@@ -692,17 +701,18 @@ fn plan_view(
         .as_ref()
         .is_some_and(|(f, o, _)| Arc::ptr_eq(f, frozen) && *o == only);
     if fresh {
-        let fills = match read {
-            Some(read) => {
-                let steps = read.fills.iter().enumerate();
-                steps
+        let fills = match made {
+            Some(made) => {
+                let steps = made.iter().enumerate();
+                let fills = steps
                     .filter(|(i, _)| only.is_none_or(|o| o == *i))
-                    .flat_map(|(_, fills)| fills.iter().cloned())
-                    .collect()
+                    .flat_map(|(_, fills)| fills.iter().cloned());
+                Some(fills.collect())
             }
-            None => material_fills(frozen, only),
+            None if from_file(frozen) => None,
+            None => Some(material_fills(frozen, only)),
         };
-        st.fills = Some((Arc::clone(frozen), only, fills));
+        st.fills = fills.map(|fills| (Arc::clone(frozen), only, fills));
     }
     if let Some((_, _, fills)) = &st.fills {
         canvas::draw_material_fills(&painter, &view, fills, &mut st.painted);
@@ -741,13 +751,19 @@ fn plan_view(
     } else {
         &frozen.steps[..]
     };
-    for (i, fs) in steps.iter().enumerate() {
-        if only.is_some_and(|o| o != i) {
-            continue;
-        }
-        let Some((toolpaths, home)) = fs.toolpaths() else {
-            continue;
-        };
+    let drawn = || {
+        steps
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| only.is_none_or(|o| o == *i))
+            .filter_map(|(_, fs)| Some((fs, fs.toolpaths()?)))
+    };
+    // One answer for all steps: each dash is a shape.
+    let weed = (
+        weed,
+        cut::weed_look(drawn().map(|(_, (paths, _))| paths), &view),
+    );
+    for (fs, (toolpaths, home)) in drawn() {
         let ink = canvas::step_rgb(t, fs.step.colour.0, mat_rgb);
         cut::draw_toolpaths(
             &painter,

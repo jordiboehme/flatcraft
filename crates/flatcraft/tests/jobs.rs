@@ -3333,9 +3333,11 @@ fn drawn_in_preview(h: &AppHarness) -> Vec<(String, Vec<egui::Pos2>)> {
         .collect()
 }
 
-/// A done job of a file "Fox" with a red 40 x 30 mm rectangle: the config
-/// dir, and what the preview drew while the runner still held the job.
-fn fox_sent() -> (tempfile::TempDir, Vec<(String, Vec<egui::Pos2>)>) {
+/// A done job of a file "Fox" with a red 40 x 30 mm rectangle, in the
+/// window that sent it.
+fn fox_window(
+    setup: impl FnOnce(flatcraft::ui::FlatCraftApp) -> flatcraft::ui::FlatCraftApp,
+) -> (tempfile::TempDir, SharedSession, AppHarness) {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     run(
@@ -3353,8 +3355,15 @@ fn fox_sent() -> (tempfile::TempDir, Vec<(String, Vec<egui::Pos2>)>) {
         "project.save",
         json!({ "path": dir.path().join("Fox.flatcraft") }),
     );
-    let mut h = harness_with(&dir, s.clone(), |a| a);
+    let mut h = harness_with(&dir, s.clone(), setup);
     file_job(&s, &mut h);
+    (dir, s, h)
+}
+
+/// The config dir of [`fox_window`], and what the preview drew while the
+/// runner still held the job.
+fn fox_sent() -> (tempfile::TempDir, Vec<(String, Vec<egui::Pos2>)>) {
+    let (dir, _s, mut h) = fox_window(|a| a);
     to_jobs(&mut h);
     assert!(matches!(job_row(&h, "Fox").source, Source::Live(_)));
     let drawn = drawn_in_preview(&h);
@@ -3522,6 +3531,7 @@ fn a_disk_that_hangs_keeps_the_window_going() {
                     }
                     stored::read(dir, id)
                 }),
+                ..Files::default()
             },
         );
         show_jobs_now(&mut h);
@@ -3576,14 +3586,17 @@ fn idle_frames_read_no_files() {
                 r.fetch_add(1, Ordering::SeqCst);
                 stored::read(dir, id)
             }),
+            ..Files::default()
         },
     );
     let asked = || (looks.load(Ordering::SeqCst), reads.load(Ordering::SeqCst));
+    let quiet = Duration::MAX;
     let idle = |h: &mut AppHarness, want: (usize, usize), what: &str| {
         for _ in 0..20 {
             h.step();
         }
         assert_eq!(asked(), want, "{what}");
+        assert_eq!(repaint_delay(h), quiet, "{what}: it asks for frames");
     };
     idle(&mut h, (0, 0), "Home asks nothing");
     to_jobs(&mut h);
@@ -3633,12 +3646,13 @@ fn a_damaged_file_found_on_the_pick_changes_the_reason() {
                 }
                 stored::read(dir, id)
             }),
+            ..Files::default()
         },
     );
     to_jobs(&mut h);
     assert_eq!(job_row(&h, "Fox").can_run, no(Unusable::Damaged));
     assert_eq!(job_row(&h, "Bee").can_run, CanRun::Yes, "not read yet");
-    h.get_by_label(preview::NO_PLAN_LOGGED);
+    h.get_by_label(preview::NO_PLAN_USABLE);
     h.get_by_role_and_label(Role::Image, preview::PICTURE_NAME);
     // From then on: with another pick, and after a new look at all.
     pick(&mut h, "Bee");
@@ -3773,4 +3787,199 @@ fn a_long_mat_name_is_cut() {
     job.mat = "\u{e4}".repeat(1_000_000);
     let label = preview::label(&job, "File Output");
     assert_eq!(label, format!("File Output · {}...", "\u{e4}".repeat(100)));
+}
+
+/// When the window wants its next frame, as the last one said.
+fn repaint_delay(h: &AppHarness) -> Duration {
+    // output: the repaint delay is the last frame's state
+    let out = &h.output().viewport_output;
+    out.get(&egui::ViewportId::ROOT)
+        .map_or(Duration::MAX, |v| v.repaint_delay)
+}
+
+/// "FlatCraft keeps its picture, not its plan" is only said where it is
+/// true: where there is no data.
+#[test]
+fn the_preview_says_no_plan_was_kept_only_when_none_was() {
+    let (dir, _) = fox_sent();
+    let mut wrong = Vec::new();
+    for (why, says) in [
+        (Unusable::Missing, preview::NO_PLAN_LOGGED),
+        (Unusable::Damaged, preview::NO_PLAN_USABLE),
+        (Unusable::Newer, preview::NO_PLAN_USABLE),
+        (Unusable::TooBig, preview::NO_PLAN_USABLE),
+    ] {
+        let mut h = next_start(
+            &dir,
+            Files {
+                read: Arc::new(move |_, _| Err(why)),
+                ..Files::default()
+            },
+        );
+        to_jobs(&mut h);
+        h.get_by_role_and_label(Role::Image, preview::PICTURE_NAME);
+        if h.query_by_label(says).is_none() {
+            wrong.push(why);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// A dash is a shape of its own. The limit holds for all steps of a job
+/// together: many steps, each under it, are not many times its shapes.
+#[test]
+fn the_dash_limit_holds_for_all_steps_together() {
+    let (dir, _) = fox_sent();
+    let mut h = next_start(
+        &dir,
+        edited(|job| {
+            let mut plan = (**job.steps[0].stored.as_ref().expect("a plan")).clone();
+            plan.toolpaths.truncate(1);
+            let weed = &mut plan.toolpaths[0];
+            weed.kind = flatcraft_path::ToolpathKind::Weed;
+            let at = |i: usize| kurbo::Point::new((i % 2 * 300) as f64, i as f64 * 0.1);
+            weed.points = (0..3_000).map(at).collect();
+            weed.lap_range = 0..3_000;
+            job.steps[0].stored = Some(Arc::new(plan));
+            job.steps = vec![job.steps[0].clone(); 4];
+        }),
+    );
+    to_jobs(&mut h);
+    let shapes = |h: &AppHarness| {
+        let area = app(h).ui.jobs.preview.rect.expect("the preview shows");
+        common::painted_in(h, area).len()
+    };
+    let all = shapes(&h);
+    app_mut(&mut h)
+        .ui
+        .jobs
+        .picked
+        .as_mut()
+        .expect("a pick")
+        .step = Some(0);
+    h.run_plan();
+    let one = shapes(&h);
+    assert!(one > 100_000, "one step alone is under it: {one} shapes");
+    assert!(all < 2_000, "all four are plain lines: {all} shapes");
+}
+
+/// Files whose look says there is no data the first `times` times it is
+/// asked for each entry, and how often it was asked.
+fn late(times: usize, again_after: Duration) -> (Files, Arc<AtomicUsize>) {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let files = Files {
+        look: Arc::new(move |dir, id| {
+            if count.fetch_add(1, Ordering::SeqCst) < times {
+                return Err(Unusable::Missing);
+            }
+            stored::look(dir, id)
+        }),
+        again_after,
+        ..Files::default()
+    };
+    (files, asked)
+}
+
+/// The line of a job is in the log before its data is on disk, also when
+/// another FlatCraft writes both: a job that just ended is looked at
+/// again before its row says that there is nothing.
+#[test]
+fn a_job_being_written_is_looked_at_again() {
+    let (dir, _) = fox_sent();
+    let (files, asked) = late(3, Duration::from_millis(20));
+    let mut h = next_start(&dir, files);
+    show_jobs_now(&mut h);
+    step_patiently(&mut h, "its data came", |h| {
+        let can_run = &job_row(h, "Fox").can_run;
+        assert!(!matches!(can_run, CanRun::No(_)), "{can_run:?}");
+        *can_run == CanRun::Yes
+    });
+    assert_eq!(asked.load(Ordering::SeqCst), 4);
+    h.run_plan();
+    assert!(matches!(job_row(&h, "Fox").source, Source::Stored(_)));
+}
+
+/// Waiting for the data asks for one frame when the next look is due, and
+/// only the job that just ended is looked at again.
+#[test]
+fn waiting_for_the_data_of_a_job_is_no_busy_loop() {
+    let (dir, _) = fox_sent();
+    log(&dir, &log_entry("old"));
+    let wait = Duration::from_secs(3600);
+    let (files, asked) = late(usize::MAX, wait);
+    let mut h = next_start(&dir, files);
+    to_jobs(&mut h);
+    for _ in 0..20 {
+        h.step();
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 2, "one look at each row");
+    assert_eq!(job_row(&h, "Kept sticker").can_run, no(Unusable::Missing));
+    assert_eq!(job_row(&h, "Fox").can_run, CanRun::Looking);
+    h.get_by_label(tree::LOOKING);
+    let next = repaint_delay(&h);
+    assert!(next > Duration::from_secs(60) && next <= wait, "{next:?}");
+}
+
+/// A job whose data never comes is looked at a few times, then its row
+/// says so and nothing is asked any more.
+#[test]
+fn a_job_whose_data_never_comes_says_so_in_the_end() {
+    let (dir, _) = fox_sent();
+    let (files, asked) = late(usize::MAX, Duration::from_millis(1));
+    let mut h = next_start(&dir, files);
+    show_jobs_now(&mut h);
+    step_patiently(&mut h, "it says so", |h| {
+        job_row(h, "Fox").can_run == no(Unusable::Missing)
+    });
+    h.run_plan();
+    let looks = asked.load(Ordering::SeqCst);
+    assert!((2..=20).contains(&looks), "{looks} looks");
+    for _ in 0..20 {
+        h.step();
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), looks);
+    assert_eq!(repaint_delay(&h), Duration::MAX, "it asks for frames");
+}
+
+/// The shapes of a job run again come from the file too: its fills are
+/// made on a thread, and its lines show meanwhile.
+#[test]
+fn the_fills_of_a_repeated_job_do_not_hold_the_window() {
+    let red = egui::Color32::from_rgb(0xD6, 0x28, 0x28);
+    let slow = SlowDisk::default();
+    let wait = slow.clone();
+    let (dir, s, mut h) = fox_window(|mut a| {
+        a.ui.jobs.kept.files.fills = Arc::new(move |job| {
+            wait.wait();
+            vec![preview::material_fills(job, None)]
+        });
+        a
+    });
+    let id = cutlog::read(dir.path()).entries[0].id.clone();
+    let again = flatcraft_engine::unlocked::run_again(&s, &id, None).unwrap();
+    step_until(&mut h, "the repeated job is done", |_| {
+        runner(&s)
+            .get(again)
+            .is_some_and(|j| j.state == JobState::Done && j.cut_log_entry.is_some())
+    });
+    let key = runner(&s).get(again).unwrap().cut_log_entry.unwrap();
+    app_mut(&mut h).ui.jobs.picked = Some(Pick {
+        key: RowKey::Entry(key),
+        step: None,
+    });
+    show_jobs_now(&mut h);
+    step_patiently(&mut h, "the fills are asked for", |_| {
+        slow.asked.load(Ordering::SeqCst) == 1
+    });
+    for _ in 0..20 {
+        h.step();
+    }
+    assert!(!slow.late.load(Ordering::SeqCst), "the window waited");
+    assert!(fills_in(&h, red).is_empty());
+    h.get_by_label("40 mm");
+    slow.answer();
+    step_patiently(&mut h, "the fill", |h| fills_in(h, red).len() == 1);
+    h.run_plan();
+    assert_eq!(slow.asked.load(Ordering::SeqCst), 1, "made once");
 }

@@ -7,7 +7,12 @@
 //! hangs holds that thread and nothing else. The answer comes by channel
 //! with a repaint. Nothing is asked again while nothing changed: the look
 //! only when the cut log changed, a job ended or Jobs is shown again, the
-//! read only when the pick changed.
+//! read only when the pick changed. The one exception is a job that just
+//! ended and has no data: its line is in the log before its data is on
+//! disk, so it is looked at a few times more ([`LOOKS_AGAIN`]).
+//!
+//! The fills of a repeated job the runner still holds come from such a
+//! file too. They are made on a thread as well, one that no disk holds.
 //!
 //! Anybody can edit the files, so what the window draws of them is made
 //! or measured here first ([`preview::material_fills`],
@@ -18,6 +23,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 use flatcraft_engine::cutlog::CutLog;
 use flatcraft_engine::jobs::FrozenJob;
@@ -33,11 +39,20 @@ pub type Look = Arc<dyn Fn(&Path, &str) -> Result<(), Unusable> + Send + Sync>;
 /// The whole job of an entry.
 pub type ReadJob = Arc<dyn Fn(&Path, &str) -> Result<StoredJob, Unusable> + Send + Sync>;
 
-/// How the files are read; tests replace it.
+/// The material colour fills of a job, by step.
+type StepFills = Vec<Vec<MaterialFill>>;
+/// Makes the fills of a job from a file.
+pub type MakeFills = Arc<dyn Fn(&FrozenJob) -> StepFills + Send + Sync>;
+
+/// How the files are read and what comes of them; tests replace it.
 #[derive(Clone)]
 pub struct Files {
     pub look: Look,
     pub read: ReadJob,
+    pub fills: MakeFills,
+    /// How long after a look that found no data of a job that just ended
+    /// the next one comes.
+    pub again_after: Duration,
 }
 
 impl Default for Files {
@@ -45,6 +60,8 @@ impl Default for Files {
         Self {
             look: Arc::new(stored::look),
             read: Arc::new(stored::read),
+            fills: Arc::new(preview::fills_by_step),
+            again_after: Duration::from_secs(2),
         }
     }
 }
@@ -55,17 +72,21 @@ pub(super) struct Picked {
     /// `None` when there is no job to read: the picture is all there is.
     job: Option<Arc<FrozenJob>>,
     /// The material colour fills of each step of `job`.
-    pub fills: Vec<Vec<MaterialFill>>,
+    pub fills: StepFills,
     /// The picture, when `job` has no plan to draw.
     pub picture: Option<Arc<egui::ColorImage>>,
+    /// Why there is no `job`.
+    pub unusable: Option<Unusable>,
 }
 
-impl Picked {
-    /// Whether `job` is the one read.
-    pub fn is_of(&self, job: &Arc<FrozenJob>) -> bool {
-        self.job.as_ref().is_some_and(|j| Arc::ptr_eq(j, job))
-    }
-}
+/// How many seconds after its end a job without data may still be about
+/// to get it.
+const JUST_ENDED_S: u64 = 20;
+/// How often such a job is looked at again at most.
+const LOOKS_AGAIN: u32 = 10;
+
+/// The fills of a job of this run, by step.
+type JobFills = (Arc<FrozenJob>, StepFills);
 
 /// What to do on the thread.
 enum Task {
@@ -84,7 +105,8 @@ struct LookedAt {
     /// Held, so another log never has its address.
     log: Arc<CutLog>,
     finished: HashSet<RowKey>,
-    entries: Vec<String>,
+    /// Each with when it ended, in seconds since 1970.
+    entries: Vec<(String, i64)>,
 }
 
 /// The answers of the disk and the thread that asks it.
@@ -100,6 +122,15 @@ pub struct Kept {
     /// The entry whose read runs or was asked for last.
     asked: Option<String>,
     looked_at: Option<LookedAt>,
+    /// The entries that just ended and have no data yet.
+    waiting: HashSet<String>,
+    /// When they are looked at again.
+    due: Option<Instant>,
+    /// How often each was looked at for that.
+    tries: HashMap<String, u32>,
+    /// The fills of the picked job of this run, when it came from a file.
+    made: Option<JobFills>,
+    making: Option<(Arc<FrozenJob>, Receiver<StepFills>)>,
     /// The build of the rows `looked_at` was compared with last.
     build: Option<u64>,
     running: Option<Receiver<Answer>>,
@@ -108,9 +139,92 @@ pub struct Kept {
 }
 
 impl Kept {
-    /// True while the thread is at work.
+    /// True while a thread is at work.
     pub fn looking(&self) -> bool {
-        self.running.is_some()
+        self.running.is_some() || self.making.is_some()
+    }
+
+    /// The fills made for `job`, by step.
+    pub(super) fn fills_of(&self, job: &Arc<FrozenJob>) -> Option<&[Vec<MaterialFill>]> {
+        let read = self.picked.as_ref();
+        let read = read.and_then(|p| Some((p.job.as_ref()?, &p.fills)));
+        let made = self.made.as_ref().map(|(j, fills)| (j, fills));
+        let of = read.into_iter().chain(made);
+        of.into_iter()
+            .find(|(j, _)| Arc::ptr_eq(j, job))
+            .map(|(_, fills)| &fills[..])
+    }
+
+    /// Keeps the fills of `job`, the picked job of this run that came from
+    /// a file: takes them from the thread, or starts one. One at a time.
+    fn make_fills(&mut self, job: Option<&Arc<FrozenJob>>, ctx: &egui::Context) {
+        if let Some((of, making)) = &self.making {
+            let fills = match making.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => Vec::new(),
+                Ok(fills) => fills,
+            };
+            self.made = Some((Arc::clone(of), fills));
+            self.making = None;
+        }
+        let Some(job) = job else {
+            self.made = None;
+            return;
+        };
+        if self.made.as_ref().is_some_and(|(j, _)| Arc::ptr_eq(j, job)) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let (make, of, ctx) = (Arc::clone(&self.files.fills), Arc::clone(job), ctx.clone());
+        let started = std::thread::Builder::new()
+            .name("flatcraft-job-fills".into())
+            .spawn(move || {
+                // A crash leaves the job without fills.
+                let fills = catch_unwind(AssertUnwindSafe(|| make(&of)));
+                let _ = tx.send(fills.unwrap_or_default());
+                ctx.request_repaint();
+            });
+        (self.made, self.making) = match started {
+            Ok(_) => (None, Some((Arc::clone(job), rx))),
+            Err(_) => (Some((Arc::clone(job), Vec::new())), None),
+        };
+    }
+
+    /// Takes what a look said at `now`; true when a row changes.
+    fn take_looks(&mut self, looks: HashMap<String, Result<(), Unusable>>, now: i64) -> bool {
+        let mut changed = false;
+        // The ones whose data may still come.
+        let entries = self.looked_at.iter().flat_map(|l| &l.entries);
+        let just_ended: HashSet<String> = entries
+            .filter(|(_, at)| at.abs_diff(now) <= JUST_ENDED_S)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for (id, mut look) in looks {
+            let tried = self.tries.get(&id).copied().unwrap_or(0);
+            let may_come = just_ended.contains(&id) && tried < LOOKS_AGAIN;
+            if look == Err(Unusable::Missing) && may_come {
+                self.tries.insert(id.clone(), tried + 1);
+                changed |= self.looks.remove(&id).is_some();
+                self.waiting.insert(id);
+                continue;
+            }
+            self.waiting.remove(&id);
+            if look.is_ok() {
+                if let Some(why) = self.found.get(&id) {
+                    look = Err(*why);
+                }
+                // Its data came after the read: read it now.
+                let gone = |p: &Picked| p.id == id && p.unusable == Some(Unusable::Missing);
+                if self.picked.as_ref().is_some_and(gone) {
+                    self.picked = None;
+                    self.asked = None;
+                }
+            }
+            changed |= self.looks.get(&id) != Some(&look);
+            self.looks.insert(id, look);
+        }
+        self.due = (!self.waiting.is_empty()).then(|| Instant::now() + self.files.again_after);
+        changed
     }
 
     /// The job of the picked entry, once it is read.
@@ -126,8 +240,8 @@ impl Kept {
 
     /// Takes the answer of the thread, if there is one. `pick` is the
     /// entry that is picked now: a job read for another one is dropped,
-    /// and so is the one held.
-    fn take(&mut self, pick: Option<&str>) {
+    /// and so is the one held. `now` is in seconds since 1970.
+    fn take(&mut self, pick: Option<&str>, now: i64) {
         if self.picked.as_ref().is_some_and(|p| pick != Some(&p.id)) {
             self.picked = None;
             self.asked = None;
@@ -139,15 +253,8 @@ impl Kept {
         match running.try_recv() {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => {}
-            Ok(Answer::Looked(mut looks)) => {
-                self.found.retain(|id, _| looks.contains_key(id));
-                for (id, why) in &self.found {
-                    if let Some(look) = looks.get_mut(id).filter(|l| l.is_ok()) {
-                        *look = Err(*why);
-                    }
-                }
-                if self.looks != looks {
-                    self.looks = looks;
+            Ok(Answer::Looked(looks)) => {
+                if self.take_looks(looks, now) {
                     self.answers += 1;
                 }
             }
@@ -185,7 +292,14 @@ impl Kept {
                 return Some(look);
             }
         }
+        if self.due.is_some_and(|due| due <= Instant::now()) {
+            self.due = None;
+            return Some(Task::Look(self.waiting.iter().cloned().collect()));
+        }
         let (id, picture) = pick?;
+        if self.waiting.contains(id) {
+            return None;
+        }
         if self.read_of(id).is_some() || self.asked.as_deref() == Some(id) {
             return None;
         }
@@ -202,10 +316,10 @@ impl Kept {
         rows: &[JobRow],
         finished: &HashSet<RowKey>,
     ) -> Option<Task> {
-        let entries: Vec<String> = rows
+        let entries: Vec<(String, i64)> = rows
             .iter()
             .filter_map(|r| match &r.key {
-                RowKey::Entry(id) => Some(id.clone()),
+                RowKey::Entry(id) => Some((id.clone(), r.at)),
                 RowKey::Job(_) => None,
             })
             .collect();
@@ -215,12 +329,18 @@ impl Kept {
         if same {
             return None;
         }
+        let ids: HashSet<String> = entries.iter().map(|(id, _)| id.clone()).collect();
+        self.looks.retain(|id, _| ids.contains(id));
+        self.found.retain(|id, _| ids.contains(id));
+        self.tries.retain(|id, _| ids.contains(id));
+        self.waiting.retain(|id| ids.contains(id));
+        self.due = None;
         self.looked_at = Some(LookedAt {
             log: Arc::clone(log),
             finished: finished.clone(),
-            entries: entries.clone(),
+            entries,
         });
-        (!entries.is_empty()).then_some(Task::Look(entries))
+        (!ids.is_empty()).then(|| Task::Look(ids.into_iter().collect()))
     }
 
     /// Starts `task` on a thread of its own. Without a thread there is no
@@ -243,6 +363,8 @@ impl Kept {
     fn away(&mut self) {
         self.looked_at = None;
         self.build = None;
+        self.waiting.clear();
+        self.due = None;
         if self.picked.as_ref().is_some_and(|p| p.job.is_none()) {
             self.picked = None;
             self.asked = None;
@@ -265,7 +387,7 @@ fn work(files: &Files, task: Task, config_dir: &Path) -> Answer {
         Task::Read(id, picture) => {
             let read = catch_unwind(AssertUnwindSafe(|| {
                 let frozen = (files.read)(config_dir, &id)?.frozen;
-                Ok((preview::fills_by_step(&frozen), frozen))
+                Ok(((files.fills)(&frozen), frozen))
             }));
             let (said, job, fills) = match read.unwrap_or(Err(Unusable::Damaged)) {
                 Ok((fills, job)) => (Ok(()), Some(job), fills),
@@ -280,6 +402,7 @@ fn work(files: &Files, task: Task, config_dir: &Path) -> Answer {
                     job,
                     fills,
                     picture: picture.ok().flatten().map(Arc::new),
+                    unusable: said.err(),
                 },
                 said,
             )
@@ -312,16 +435,27 @@ fn picked_entry(rows: &[JobRow], pick: Option<&super::Pick>) -> Option<(String, 
     Some((id.clone(), picture))
 }
 
+/// The job of the picked row when this run ran it again: its shapes came
+/// from a file.
+fn repeated_job<'a>(rows: &'a [JobRow], pick: Option<&super::Pick>) -> Option<&'a Arc<FrozenJob>> {
+    let row = rows.iter().find(|r| pick.is_some_and(|p| p.key == r.key))?;
+    match &row.source {
+        Source::Live(job) if job.again.is_some() => Some(job),
+        _ => None,
+    }
+}
+
 impl FlatCraftApp {
     /// Takes what the disk said about the jobs of Recent and asks it what
     /// is new, on a thread of its own ([`Kept`]). Reads no file itself.
     /// Call it after [`FlatCraftApp::pump_jobs`], never while holding the
     /// session lock.
     pub(crate) fn pump_kept_jobs(&mut self, ctx: &egui::Context) {
+        let now = self.now_seconds();
         let st = &mut self.ui.jobs;
         let before = st.kept.answers;
         let pick = picked_entry(&st.rows, st.picked.as_ref());
-        st.kept.take(pick.as_ref().map(|(id, _)| id.as_str()));
+        st.kept.take(pick.as_ref().map(|(id, _)| id.as_str()), now);
         let shown = self.ui.workspace == Workspace::Jobs;
         if !shown {
             st.kept.away();
@@ -330,7 +464,9 @@ impl FlatCraftApp {
             self.pump_jobs();
         }
         let st = &mut self.ui.jobs;
-        if !shown || st.kept.looking() {
+        let repeated = repeated_job(&st.rows, st.picked.as_ref()).filter(|_| shown);
+        st.kept.make_fills(repeated, ctx);
+        if !shown || st.kept.running.is_some() {
             return;
         }
         let Some(log) = st.built.as_ref().map(|b| Arc::clone(&b.log)) else {
@@ -343,6 +479,9 @@ impl FlatCraftApp {
             .kept
             .next(&log, (st.builds, &st.rows), &st.finished, pick)
         else {
+            if let Some(due) = st.kept.due {
+                ctx.request_repaint_after(due.saturating_duration_since(Instant::now()));
+            }
             return;
         };
         let config_dir = lock(&self.session).config_dir.clone();
@@ -411,6 +550,7 @@ mod tests {
         let files = Files {
             look: Arc::new(|_, id| if id == "bad" { panic!("look") } else { Ok(()) }),
             read: Arc::new(|_, _| panic!("read")),
+            ..Files::default()
         };
         let ids = vec!["bad".to_string(), "good".to_string()];
         let Answer::Looked(looks) = work(&files, Task::Look(ids), dir.path()) else {

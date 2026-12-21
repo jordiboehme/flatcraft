@@ -722,6 +722,13 @@ impl FlatCraftApp {
         ctx.request_repaint();
     }
 
+    /// The time of the wall clock, in seconds since 1970.
+    fn now_seconds(&self) -> i64 {
+        (self.wall_clock)()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+    }
+
     /// Builds the rows again when the runner, the cut log, the Developer
     /// switch or the limit of Recent changed, or the disk said something
     /// new, while Jobs shows or the Machines panel (its "Show in Jobs (n)")
@@ -806,9 +813,7 @@ impl FlatCraftApp {
                 tests.insert(j.machine.clone());
             }
         }
-        let now = (self.wall_clock)()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        let now = self.now_seconds();
         let frozen = |id: JobId| runner.frozen(id);
         // Taken out while the rows are built from it.
         let kept = std::mem::take(&mut self.ui.jobs.kept);
@@ -858,6 +863,21 @@ mod tests {
             "a small picture stays as it is"
         );
         assert!(decode_thumbnail(&ctx, b"not a png", "x".into()).is_none());
+    }
+
+    /// Reading a pipe nobody writes to never ends, so a picture that is
+    /// one is not opened.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_no_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("p.png");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(read_picture(&pipe)));
+        let patience = std::time::Duration::from_secs(60);
+        assert_eq!(rx.recv_timeout(patience), Ok(None), "it reads the pipe");
     }
 
     /// The size in the head of a picture is read before it is decoded, and
