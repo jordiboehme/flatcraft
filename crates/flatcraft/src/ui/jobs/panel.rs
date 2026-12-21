@@ -49,7 +49,7 @@ pub const NOW_CARD: &str = "Jobs on a machine right now: cutting, paused, or wai
 pub const NEXT_TITLE: &str = "NEXT";
 pub const NEXT_CARD: &str = "Jobs that wait their turn behind another job on the same machine.";
 pub const RECENT_TITLE: &str = "RECENT";
-pub const RECENT_CARD: &str = "The latest jobs that ended, as many as Settings > Cutting > Recent jobs says. The journal keeps every job.";
+pub const RECENT_CARD: &str = "The latest jobs that ended, as many as Settings > Cutting > Jobs > Recent jobs says. The journal keeps every job.";
 /// The state words of a row.
 pub const WAITS: &str = "Waits for you";
 pub const PICK_FOLDER: &str = "Pick a folder";
@@ -153,15 +153,15 @@ pub fn step_line(s: &StepRow) -> String {
 /// (a check, a folder, a pause, here or on the plotter's touchscreen). A
 /// job's line in the Machines panel shows it too.
 pub(crate) fn live_word(j: &JobView) -> (String, bool) {
+    if mp::paused_on_plotter(j) {
+        return (PAUSED.into(), true);
+    }
     match &j.state {
         JobState::Waiting(c) if c.reason == CheckReason::Folder => (PICK_FOLDER.into(), true),
         JobState::Waiting(_) => (WAITS.into(), true),
         JobState::Running {
             progress, phase, ..
         } => {
-            if j.usb && *phase == JobPhase::PausedOnPlotter {
-                return (PAUSED.into(), true);
-            }
             // A plotter over USB that has every byte cuts on its own.
             if (j.usb && *phase != JobPhase::Sending) || *progress <= 0.0 {
                 (CUTTING.into(), false)
@@ -213,6 +213,16 @@ pub fn step_word(row: &JobRow, s: &StepRow) -> (String, bool) {
     (word.into(), false)
 }
 
+/// The state of a live job as the lines of its card: the word, and under
+/// it where to go on when someone paused the job on the plotter itself.
+fn state_lines(live: Option<&JobView>, word: &str) -> String {
+    if live.is_some_and(mp::paused_on_plotter) {
+        format!("State: {word}\n{}", mp::PAUSED_ON_PLOTTER)
+    } else {
+        format!("State: {word}")
+    }
+}
+
 /// The card of a job row: its machine, every material with its values,
 /// its size, its state, when it ended and its rating.
 pub fn job_card(row: &JobRow, tz: &jiff::tz::TimeZone) -> String {
@@ -238,7 +248,7 @@ pub fn job_card(row: &JobRow, tz: &jiff::tz::TimeZone) -> String {
         None => {}
     }
     let (word, _) = state_word(row);
-    lines.push(format!("State: {word}"));
+    lines.push(state_lines(row.live.as_ref(), &word));
     match &row.end {
         End::Failed(why) => lines.push(why.clone()),
         End::CancelledAtPlotter => lines.push(cancelled_card(row.not_sent)),
@@ -276,7 +286,12 @@ pub fn step_card(row: &JobRow, s: &StepRow) -> String {
         None => {}
     }
     let (word, _) = step_word(row, s);
-    lines.push(format!("State: {word}"));
+    // Only the step the job is at is paused.
+    let here = row
+        .live
+        .as_ref()
+        .filter(|j| matches!(&j.state, JobState::Running { step, .. } if *step == s.index));
+    lines.push(state_lines(here, &word));
     lines.join("\n")
 }
 
@@ -898,14 +913,14 @@ fn machine_row(ui: &mut Ui, t: &Tokens, m: &Marked, out: &mut Out) {
 
 /// The rail's text: how many jobs the list holds, with an amber dot while
 /// a row waits for the person (a job at a check or a folder, a paused
-/// job, a machine with a mark) and the cut colour while one cuts.
+/// job, a machine with a mark) and the cut colour while one cuts, by the
+/// indicator's own rule ([`mp::waits_for_you`], [`mp::cuts`]).
 pub fn summary(cx: &FrameCx<'_>) -> Summary {
     let st = &cx.app.ui.jobs;
     let n = st.count();
     let live = || st.rows.iter().filter_map(|r| r.live.as_ref());
-    let waits = live().any(|j| matches!(j.state, JobState::Waiting(_) | JobState::Paused { .. }))
-        || !cx.app.marked_idle().is_empty();
-    let cuts = live().any(|j| matches!(j.state, JobState::Running { .. }));
+    let waits = live().any(mp::waits_for_you) || !cx.app.marked_idle().is_empty();
+    let cuts = live().any(mp::cuts);
     Summary {
         parts: vec![format!("{n} {}", if n == 1 { "job" } else { "jobs" })],
         dot: if waits {

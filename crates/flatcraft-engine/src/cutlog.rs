@@ -265,7 +265,7 @@ pub struct CutEntry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<LoggedStep>,
     /// The job's picture: a PNG file name in [`THUMBNAIL_DIR`] (see
-    /// [`thumbnail_path`]), for the jobs list after a restart.
+    /// [`thumbnail_path`]), for the rows of Jobs after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<String>,
     /// The blade id of the first step, as resolved.

@@ -1376,7 +1376,7 @@ fn cancel_on_a_job_that_ran_a_step_asks_like_stop() {
 }
 
 #[test]
-fn turning_developer_off_keeps_a_queued_test_job_in_the_jobs_list() {
+fn turning_developer_off_keeps_a_queued_test_job_in_jobs() {
     let (_d, s, mut h, _clock, machine, _go) = held_window();
     let running = running_job(&mut h, &s, &machine);
     let queued = send(&s, &machine, Origin::User);

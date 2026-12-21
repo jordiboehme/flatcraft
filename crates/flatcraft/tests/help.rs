@@ -84,6 +84,12 @@ fn report_a_problem_fills_in_version_build_and_system() {
     let form = include_str!("../../../.github/ISSUE_TEMPLATE/bug_report.yml");
     assert!(form.contains("id: version") && form.contains("id: system"));
     assert!(HelpItem::ReportProblem.hint().contains("debug report"));
+    assert!(
+        HelpItem::ReportProblem
+            .hint()
+            .contains("the Prepare bar or the Jobs bar"),
+        "where the Debug panel is"
+    );
 }
 
 #[test]

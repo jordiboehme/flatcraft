@@ -1214,4 +1214,4 @@ fn test_cut(input: &JobInput) -> Option<Item> {
 
 /// The card of the "Last good cut" item: where it comes from, and where
 /// a cut is rated.
-pub const LAST_GOOD_CARD: &str = "From the cut log on this computer: the newest cut with this material that you rated as good. Rate a cut with Rate this cut in Prepare, under Cut values in Layout or in All jobs.";
+pub const LAST_GOOD_CARD: &str = "From the cut log on this computer: the newest cut with this material that you rated as good. Rate a cut with Rate this cut in Prepare, under Cut values in Layout or with Rate... in Jobs.";

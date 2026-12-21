@@ -43,8 +43,8 @@ use std::sync::Arc;
 use egui::{RichText, Ui};
 use flatcraft_device::Protocol;
 use flatcraft_device::profile::ExportFile;
-use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
+use flatcraft_engine::jobs::{JobId, JobPhase};
 use flatcraft_engine::machines::{
     self, EjectReason, Machine, MachineId, MachineKind, MarkKind, SaveTo,
 };
@@ -62,7 +62,7 @@ use super::{Action, FlatCraftApp, IconLook, icon_toggle, lock};
 /// The panel's title, and the indicator's name while nothing is going on.
 pub const TITLE: &str = "Machines";
 /// The indicator's hover card.
-pub const INDICATOR_HINT: &str = "See what each machine is doing, find its job and manage your machines. While jobs are going, it counts the machines that cut right now and the jobs that wait for you (a start check, a folder to pick, a pause). Click to open or fold the panel.";
+pub const INDICATOR_HINT: &str = "See what each machine is doing, find its job and manage your machines. While jobs are going, it counts the jobs that run right now and the jobs that wait for you (a start check, a folder to pick, a pause here or on the plotter). Click to open or fold the panel.";
 pub const MANAGE: &str = super::manage_machines::OPEN;
 const MANAGE_HINT: &str = super::manage_machines::OPEN_HINT;
 /// Why the indicator is dimmed in Jobs.
@@ -97,7 +97,7 @@ const SHOW_HINT: &str =
 const SHOWS_WHY: &str = super::jobs::MISSING;
 /// The meta line of a job's machine that is no longer in the list.
 pub const GONE: &str = "This machine is no longer in your list. Its job can still be stopped.";
-const DOT_HINT: &str = "Magenta: cutting. Amber: waiting for you, also a plotter that needs a reset or waits for Eject. Green: ready. An empty ring: not connected.";
+const DOT_HINT: &str = "Magenta: cutting. Amber: waiting for you, also a paused job and a plotter that needs a reset or waits for Eject. Green: ready. An empty ring: not connected.";
 
 /// The indicator's name and text for `c`: the title while nothing is
 /// going on, else what cuts and what waits.
@@ -226,10 +226,37 @@ pub fn stop_title(job: &str) -> String {
 /// How many jobs cut right now and how many wait for the person.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
-    /// Running jobs.
+    /// Running jobs ([`cuts`]).
     pub cutting: usize,
-    /// Jobs at a start check, waiting for a folder, or paused.
+    /// Jobs at a start check, waiting for a folder, or paused, here or on
+    /// the plotter's touchscreen ([`waits_for_you`]).
     pub waiting: usize,
+}
+
+/// True for a running job someone paused on the plotter's touchscreen: it
+/// goes on only there.
+pub(crate) fn paused_on_plotter(j: &JobView) -> bool {
+    j.usb
+        && matches!(
+            j.state,
+            JobState::Running {
+                phase: JobPhase::PausedOnPlotter,
+                ..
+            }
+        )
+}
+
+/// True for a job that goes on only when the person does something: a
+/// start check, a folder to pick, a pause here or on the plotter. The one
+/// rule of the indicator, the machine dots, the rails and the switcher's
+/// marker; the state words of the rows follow it too.
+pub(crate) fn waits_for_you(j: &JobView) -> bool {
+    matches!(j.state, JobState::Waiting(_) | JobState::Paused { .. }) || paused_on_plotter(j)
+}
+
+/// True for a job that runs right now and waits for nobody.
+pub(crate) fn cuts(j: &JobView) -> bool {
+    matches!(j.state, JobState::Running { .. }) && !waits_for_you(j)
 }
 
 /// The job Stop asks about.
@@ -282,11 +309,8 @@ impl MachinesPanel {
     pub fn counts(&self) -> Counts {
         let mut c = Counts::default();
         for j in &self.jobs {
-            match j.state {
-                JobState::Running { .. } => c.cutting += 1,
-                JobState::Waiting(_) | JobState::Paused { .. } => c.waiting += 1,
-                _ => {}
-            }
+            c.cutting += usize::from(cuts(j));
+            c.waiting += usize::from(waits_for_you(j));
         }
         c
     }
@@ -628,15 +652,9 @@ fn active_of(mine: &[&JobView]) -> Vec<JobView> {
 /// The status of a machine with the jobs `active`; `idle` while it has no
 /// job that runs or waits (a plotter over USB: by its [`Plug`]).
 pub(crate) fn status_of(active: &[JobView], idle: Status) -> Status {
-    if active
-        .iter()
-        .any(|j| matches!(j.state, JobState::Running { .. }))
-    {
+    if active.iter().any(cuts) {
         Status::Cutting
-    } else if active
-        .iter()
-        .any(|j| matches!(j.state, JobState::Waiting(_) | JobState::Paused { .. }))
-    {
+    } else if active.iter().any(waits_for_you) {
         Status::Waiting
     } else {
         idle
@@ -795,8 +813,14 @@ fn job_line_ui(ui: &mut Ui, t: &Tokens, name: &str, j: &JobView, out: &mut Vec<D
                         .truncate()
                         .sense(egui::Sense::hover()),
                 );
-                // The whole line, also when it is cut short.
-                card(&r, &line, SHOW_IN_JOBS_HINT, None, false);
+                // The whole line, also when it is cut short, and where a
+                // job paused on the plotter goes on.
+                if paused_on_plotter(j) {
+                    let text = format!("{PAUSED_ON_PLOTTER}\n{SHOW_IN_JOBS_HINT}");
+                    card(&r, &line, &text, None, false);
+                } else {
+                    card(&r, &line, SHOW_IN_JOBS_HINT, None, false);
+                }
             });
         },
     );

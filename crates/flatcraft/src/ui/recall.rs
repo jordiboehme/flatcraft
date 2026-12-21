@@ -39,10 +39,10 @@ pub const RUNNING_WHY: &str =
 /// Why the Cut panel's [`USE`] is dimmed: the person's own job of the
 /// document waits at its first start check or after a failure. Its check
 /// puts the values on that job; the panel would only change the design.
-pub const WAITING_CHECK_WHY: &str = "A job of this design waits at its start check. Open it and press Use those there, so that job cuts with these values.";
+pub const WAITING_CHECK_WHY: &str = "A job of this design waits at its start check in Jobs. Press Use those there, so that job runs with these values.";
 /// Why the Cut panel's [`USE`] is dimmed: the person's own job of the
 /// document waits in the machine's line; its start check comes later.
-pub const WAITING_LINE_WHY: &str = "A job of this design waits in line. Its start check opens when its turn comes: press Use those there, so that job cuts with these values.";
+pub const WAITING_LINE_WHY: &str = "A job of this design waits in line. Its start check shows in Jobs when its turn comes: press Use those there, so that job runs with these values.";
 /// Why the Cut panel's [`USE`] is dimmed: the person's own job of the
 /// document waits for a folder; that wait has no start check.
 pub const WAITING_FOLDER_WHY: &str = "A job of this design waits for a folder, with the values it had when you pressed Send. Stop it, then press Use those here and send again.";

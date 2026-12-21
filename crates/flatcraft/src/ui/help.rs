@@ -57,7 +57,7 @@ impl HelpItem {
             }
             HelpItem::Troubleshoot => super::troubleshoot::OPEN_HINT,
             HelpItem::ReportProblem => {
-                "Opens the bug form on GitHub in your browser, with the FlatCraft version and your system filled in. Say what you did and what went wrong. Attach a debug report from the Debug panel: the bug button at the right end of the Prepare bar."
+                "Opens the bug form on GitHub in your browser, with the FlatCraft version and your system filled in. Say what you did and what went wrong. Attach a debug report from the Debug panel: the bug button at the right end of the Prepare bar or the Jobs bar."
             }
             HelpItem::AskPlotter => {
                 "Opens a form on GitHub in your browser to ask for support of your cutting plotter. Name the maker and model."

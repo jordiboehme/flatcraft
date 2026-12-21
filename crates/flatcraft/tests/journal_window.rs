@@ -1288,7 +1288,7 @@ fn the_remove_texts_are_as_written() {
     assert_eq!(jn::REMOVE, "Remove");
     assert_eq!(
         jn::REMOVE_CARD,
-        "Takes the picked jobs out of the journal and the jobs list. Their ratings stop counting for your settings. The notice that follows has Undo while the journal is open."
+        "Takes the picked jobs out of the journal and out of Jobs. Their ratings stop counting for your settings. The notice that follows has Undo while the journal is open."
     );
     assert_eq!(
         jn::NOTHING_PICKED,
@@ -1304,14 +1304,14 @@ fn the_remove_texts_are_as_written() {
     assert_eq!(jn::PUT_BACK, "Put back");
     assert_eq!(
         jn::PUT_BACK_CARD,
-        "Brings the picked jobs back into the journal and the jobs list, with their ratings."
+        "Brings the picked jobs back into the journal and into Jobs, with their ratings."
     );
     assert_eq!(jn::put_back(1), "Put 1 job back into the journal.");
     assert_eq!(jn::put_back(2), "Put 2 jobs back into the journal.");
     assert_eq!(jn::REMOVED_WHY, "This job is removed. Put it back first.");
     assert_eq!(
         toasts::RESTORE_CARD,
-        "Puts the removed jobs back into the journal and the jobs list, with their ratings."
+        "Puts the removed jobs back into the journal and into Jobs, with their ratings."
     );
     let undo = toasts::ToastAction::RestoreEntries {
         ids: vec!["a".into()],

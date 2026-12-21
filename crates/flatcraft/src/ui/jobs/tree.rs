@@ -999,7 +999,7 @@ mod tests {
         assert_eq!(CUT_AGAIN_MARK, "cut again");
     }
 
-    // ------------------------------------------------ moved from the old jobs list window
+    // ------------------------------------------------ the ended rows and the limit
 
     #[test]
     fn cleared_rows_leave_after_the_limit_with_their_log_entry() {

@@ -96,8 +96,8 @@ pub struct Panels {
     /// the Cut and Job panel shows while it is open, whatever the width
     /// and the person's choice. Never stored: the choice stays as it was.
     pub card_open: bool,
-    /// A start check waits in Jobs: the Jobs panel shows whatever the
-    /// width and the person's choice, so the wait is never missed. Never
+    /// A start check or a folder to pick waits in Jobs: the Jobs panel
+    /// shows whatever the width and the person's choice, so the wait is never missed. Never
     /// stored: the choice stays as it was.
     pub jobs_wait: bool,
 }

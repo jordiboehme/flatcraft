@@ -3104,7 +3104,7 @@ fn the_line_follows_the_cut_log_and_the_step() {
 fn the_recall_texts_of_the_review_are_as_written() {
     assert_eq!(
         recall::WAITING_CHECK_WHY,
-        "A job of this design waits at its start check. Open it and press Use those there, so that job cuts with these values."
+        "A job of this design waits at its start check in Jobs. Press Use those there, so that job runs with these values."
     );
     assert_eq!(
         recall::USE_CARD_HPGL,
@@ -3539,7 +3539,7 @@ fn use_those_is_dimmed_while_a_job_of_the_document_waits_for_a_folder() {
 fn the_waiting_texts_are_as_written() {
     assert_eq!(
         recall::WAITING_LINE_WHY,
-        "A job of this design waits in line. Its start check opens when its turn comes: press Use those there, so that job cuts with these values."
+        "A job of this design waits in line. Its start check shows in Jobs when its turn comes: press Use those there, so that job runs with these values."
     );
     assert_eq!(
         recall::WAITING_FOLDER_WHY,

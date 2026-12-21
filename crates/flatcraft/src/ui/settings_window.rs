@@ -55,8 +55,8 @@ pub const KEYBOARD_START: &str = "Reach the start button with the keyboard";
 /// The switch that offers to save a design with changes before a send.
 pub const OFFER_SAVE: &str = "Offer to save before sending";
 
-/// The card of the jobs list's limit.
-pub const JOBS_LIST_CARD: &str = "How many finished jobs the jobs list shows under the ones going on now: the last few jobs, or the jobs of the last few days. Every job stays in the journal either way.";
+/// The card of how many jobs Recent shows in Jobs.
+pub const JOBS_LIST_CARD: &str = "How many jobs that ended show under Recent in Jobs: the last few jobs, or the jobs of the last few days. Every job stays in the journal either way.";
 
 /// The accessible name of the × at the top right.
 pub const CLOSE_NAME: &str = "Close settings";
@@ -429,15 +429,15 @@ pub const ROWS: [Row; 33] = [
     pref(
         "jobs_list",
         Page::Cutting,
-        "Machines",
-        "Jobs list shows",
+        "Jobs",
+        "Recent jobs",
         Card::Text(JOBS_LIST_CARD),
-        "jobs list history latest recent days count limit journal",
+        "jobs recent list history latest days count limit journal",
     ),
     pref(
         "offer_save",
         Page::Cutting,
-        "Machines",
+        "Jobs",
         "Save offer",
         Card::Text(
             "On: before a job starts, FlatCraft offers to save a design that has no file yet or has unsaved changes, so the journal always points to the file you cut from. Off: jobs go without the offer, as before.",
@@ -1821,7 +1821,6 @@ fn cutting(
         });
     });
     section(ui, cx, "Machines", |ui, cx| {
-        let t = *cx.t;
         row_ui(ui, cx, "machines", |ui| {
             let r = ui.button(super::manage_machines::OPEN);
             if r.clicked() {
@@ -1839,6 +1838,9 @@ fn cutting(
         row_ui(ui, cx, "keyboard_start", |ui| {
             Some(ui.checkbox(&mut d.keyboard_start, KEYBOARD_START))
         });
+    });
+    section(ui, cx, "Jobs", |ui, cx| {
+        let t = *cx.t;
         row_ui(ui, cx, "jobs_list", |ui| {
             ui.horizontal(|ui| {
                 // The segments pick the kind and keep the count; the
@@ -1860,12 +1862,12 @@ fn cutting(
                     ));
                 let (field, _) = calc::number(
                     ui,
-                    ("flatcraft-settings", "Jobs list count"),
+                    ("flatcraft-settings", "Recent jobs count"),
                     true,
                     &mut count,
                     &spec,
                 );
-                set_name(ui, &field, "Jobs list count");
+                set_name(ui, &field, "Recent jobs count");
                 // The count's unit follows the choice.
                 ui.label(RichText::new(if days { "days" } else { "jobs" }).color(t.text_dim));
                 d.jobs_list = if days {

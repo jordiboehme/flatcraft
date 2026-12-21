@@ -1341,7 +1341,7 @@ fn the_release_texts_say_what_is_true() {
     // The troubleshooter's Last good card names the places to rate.
     let last_good = flatcraft_engine::troubleshoot::LAST_GOOD_CARD;
     assert!(!last_good.contains("job settings"), "{last_good}");
-    assert!(last_good.contains("Rate this cut") && last_good.contains("All jobs"));
+    assert!(last_good.contains("Rate this cut") && last_good.contains("in Jobs"));
     for t in [
         mat,
         device,
@@ -1390,6 +1390,37 @@ fn no_text_names_the_old_workspaces() {
         "Cmd+2 Prepare",
         "Prepare and Cut",
     ];
+    let bad = lines_with(&OLD, |_, _| false);
+    assert!(bad.is_empty(), "texts name the old workspaces: {bad:#?}");
+}
+
+/// The jobs live in Jobs, and a start check is a card there: no text and
+/// no doc comment names the jobs list window or the start check dialog
+/// that 0.3 had. The Job list of the Debug panel keeps its "All jobs"
+/// entry: it shows the bytes of every job and names no window.
+#[test]
+fn no_text_names_the_jobs_list_window_or_the_start_check_dialog() {
+    const OLD: [&str; 5] = [
+        "Jobs list",
+        "jobs list",
+        "All jobs",
+        "start check dialog",
+        "Jobs window",
+    ];
+    let bad = lines_with(&OLD, |file, line| {
+        file.ends_with("flatcraft/src/ui/debug.rs")
+            && matches!(
+                line.trim(),
+                "/// The \"All jobs\" entry of the Job list."
+                    | "pub const ALL_JOBS: &str = \"All jobs\";"
+            )
+    });
+    assert!(bad.is_empty(), "texts name the old jobs list: {bad:#?}");
+}
+
+/// Every line of the sources and the design docs that holds one of
+/// `phrases`, as "file:line: phrase", but for those `allowed` lets pass.
+fn lines_with(phrases: &[&str], allowed: impl Fn(&std::path::Path, &str) -> bool) -> Vec<String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     ui_sources(&root.join("crates/flatcraft/src"), &mut files);
@@ -1417,12 +1448,12 @@ fn no_text_names_the_old_workspaces() {
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
         for (n, line) in text.lines().enumerate() {
-            for old in OLD {
-                if line.contains(old) {
-                    bad.push(format!("{}:{}: {old}", f.display(), n + 1));
+            for p in phrases {
+                if line.contains(p) && !allowed(f, line) {
+                    bad.push(format!("{}:{}: {p}", f.display(), n + 1));
                 }
             }
         }
     }
-    assert!(bad.is_empty(), "texts name the old workspaces: {bad:#?}");
+    bad
 }

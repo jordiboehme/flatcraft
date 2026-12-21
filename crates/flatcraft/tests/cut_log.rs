@@ -206,6 +206,7 @@ fn the_rate_offer_waits_for_the_job_to_end() {
     assert!(card.contains(&outcome::cut_text(&log.entries[0])), "{card}");
     assert!(!card.contains('\u{2014}'));
     assert!(!outcome::CANCEL_HINT.contains("job settings"));
+    assert!(outcome::CANCEL_HINT.contains("Rate... in Jobs"));
     assert!(!outcome::CANCEL_HINT.contains('\u{2014}'));
 }
 

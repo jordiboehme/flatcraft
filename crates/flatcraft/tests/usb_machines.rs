@@ -1536,11 +1536,33 @@ fn the_card_shows_sent_and_cutting_apart() {
     h.run_plan();
     h.get_by_label(panel::PAUSED_ON_PLOTTER);
     h.get_by_label(panel::SENT_ALL);
-    assert_eq!(
-        app(&h).ui.machines.counts().cutting,
-        1,
-        "paused on the plotter, the job still counts as cutting"
-    );
+    // It waits for the person, as its row says: the counts, the rail, the
+    // switcher's marker and the machine's dot agree.
+    let waits = panel::Counts {
+        cutting: 0,
+        waiting: 1,
+    };
+    assert_eq!(app(&h).ui.machines.counts(), waits);
+    assert_eq!(app(&h).indicator_counts(), waits);
+    assert_eq!(flatcraft::ui::frame::jobs_marker(app(&h)), 1);
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .panels
+        .set_collapsed(flatcraft::ui::rails::SidePanel::Jobs, true);
+    h.run_plan();
+    h.get_by_label("Open the Jobs panel. 1 job \u{b7} A job waits for you");
+    back_to_prepare(&mut h);
+    open_panel(&mut h);
+    let dot = |h: &mut AppHarness, name: &str| {
+        let title = h.get_by_label("Cameo").rect();
+        h.hover_at(egui::pos2(title.left() - 10.0, title.center().y));
+        h.run_plan();
+        h.run_plan();
+        h.query_all_by_label(name).next().is_some()
+    };
+    assert!(dot(&mut h, "Waiting for you"), "the machine's dot");
+    assert!(!dot(&mut h, "Cutting"));
     drop(go);
     assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
 }
@@ -2382,7 +2404,12 @@ fn the_dock_line_follows_the_plotter() {
     go.send(()).unwrap();
     until_phase(&s, id, &inside, &go, JobPhase::PausedOnPlotter);
     h.run_plan();
-    h.get_by_label(&panel::job_line("Untitled 1", "Paused"));
+    let paused = panel::job_line("Untitled 1", "Paused");
+    assert!(
+        card_says(&mut h, &paused, panel::PAUSED_ON_PLOTTER),
+        "the line's card says where it is paused"
+    );
+    assert!(card_says(&mut h, &paused, panel::SHOW_IN_JOBS_HINT));
     drop(go);
     assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
 }

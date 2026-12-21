@@ -71,7 +71,7 @@ pub const UNDO_PLAIN_CARD: &str =
 /// The hover card of [`UNDO`] on the notice of jobs removed from the
 /// journal.
 pub const RESTORE_CARD: &str =
-    "Puts the removed jobs back into the journal and the jobs list, with their ratings.";
+    "Puts the removed jobs back into the journal and into Jobs, with their ratings.";
 
 /// The button of a notice about a job: it shows the job in Jobs.
 pub const SHOW_JOB: &str = "Show in Jobs";

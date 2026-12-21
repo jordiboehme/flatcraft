@@ -98,9 +98,9 @@ const REACHABLE: [(&str, &[&str]); 33] = [
     (
         "jobs_list",
         &[
-            "Jobs list shows: Last jobs",
-            "Jobs list shows: Last days",
-            "Jobs list count",
+            "Recent jobs: Last jobs",
+            "Recent jobs: Last days",
+            "Recent jobs count",
         ],
     ),
     ("offer_save", &[settings_window::OFFER_SAVE]),
@@ -1006,17 +1006,17 @@ fn search_finds_the_hpgl_rows() {
 }
 
 #[test]
-fn the_jobs_list_choice_is_stored_on_ok() {
+fn the_recent_jobs_choice_is_stored_on_ok() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
     open(&mut h, "Cutting");
-    click(&mut h, "Jobs list shows: Last days");
-    h.get_by_label("Jobs list count").click();
+    click(&mut h, "Recent jobs: Last days");
+    h.get_by_label("Recent jobs count").click();
     h.run_plan();
     h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
     h.run_plan();
-    h.get_by_label("Jobs list count").type_text("14");
+    h.get_by_label("Recent jobs count").type_text("14");
     h.key_press(egui::Key::Enter);
     h.run_plan();
     click(&mut h, "OK");
@@ -1025,20 +1025,40 @@ fn the_jobs_list_choice_is_stored_on_ok() {
 }
 
 #[test]
-fn the_save_offer_row_follows_the_jobs_list_row() {
+fn the_save_offer_row_follows_the_recent_jobs_row() {
     let at = |id: &str| ROWS.iter().position(|r| r.id == id).unwrap();
     assert_eq!(at("offer_save"), at("jobs_list") + 1);
 }
 
-/// The count beside "Jobs list shows" names its unit, dimmed: "jobs" or
+/// The setting changed its name, not its key: what people stored keeps
+/// counting. The card of Recent in Jobs says where it is.
+#[test]
+fn the_recent_jobs_setting_keeps_its_key() {
+    assert!(settings_window::has_pref("jobs_list"));
+    let row = settings_window::row("jobs_list");
+    assert_eq!((row.section, row.label), ("Jobs", "Recent jobs"));
+    assert_eq!(row.card.text(), settings_window::JOBS_LIST_CARD);
+    let path = format!(
+        "Settings > {} > {} > {}",
+        row.page.name(),
+        row.section,
+        row.label
+    );
+    let card = flatcraft::ui::jobs::panel::RECENT_CARD;
+    assert!(card.contains(&path), "{card} names {path}");
+    let hits = settings_window::search("recent jobs");
+    assert_eq!(hits.first().map(|r| r.id), Some("jobs_list"));
+}
+
+/// The count beside "Recent jobs" names its unit, dimmed: "jobs" or
 /// "days", as the choice says.
 #[test]
-fn the_jobs_list_count_names_its_unit() {
+fn the_recent_jobs_count_names_its_unit() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
     open(&mut h, "Cutting");
-    let field = h.get_by_label("Jobs list count").rect();
+    let field = h.get_by_label("Recent jobs count").rect();
     let unit = |h: &AppHarness, word: &str| {
         h.query_all_by_label(word)
             .map(|n| n.rect())
@@ -1055,7 +1075,7 @@ fn the_jobs_list_count_names_its_unit() {
         )),
         "dimmed"
     );
-    click(&mut h, "Jobs list shows: Last days");
+    click(&mut h, "Recent jobs: Last days");
     assert!(unit(&h, "days").is_some(), "days after the count");
     assert!(unit(&h, "jobs").is_none());
 }

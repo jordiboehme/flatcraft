@@ -3068,6 +3068,91 @@ fn an_ended_rows_card_has_the_date() {
     ));
 }
 
+/// The Jobs bar sends the person to "Pick a folder" under the step, so a
+/// folder wait holds the panel open as a start check does: also in a
+/// narrow window and when the person folded it.
+#[test]
+fn a_folder_wait_holds_the_jobs_panel_open() {
+    use flatcraft::ui::rails::SidePanel;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    common::import_square(&s);
+    let spare = common::held::add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let mut h = common::harness_sized(&dir, s.clone(), [1000.0, 760.0], 8, |a| a);
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .panels
+        .set_collapsed(SidePanel::Jobs, true);
+    to_jobs(&mut h);
+    assert!(app(&h).ui.prepare.panels.collapsed(SidePanel::Jobs));
+    // An agent's send: the person's own would open the picker at once.
+    let m = spare.0.clone();
+    let s2 = s.clone();
+    std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "job.send",
+            json!({ "machine_id": m }),
+            Origin::Agent,
+        )
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    h.run_plan();
+    let j = runner_jobs(&s)[0].clone();
+    assert!(
+        matches!(&j.state, JobState::Waiting(c) if c.reason == CheckReason::Folder),
+        "{:?}",
+        j.state
+    );
+    assert!(app(&h).ui.start_check.cards.is_empty(), "no start check");
+    assert!(!app(&h).ui.prepare.panels.collapsed(SidePanel::Jobs));
+    app_mut(&mut h).ui.toasts.clear();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, toasts::PICK_FOLDER);
+    // Once nothing waits, the person's choice holds again.
+    runner(&s).cancel(j.id);
+    step_until(&mut h, "the panel folds again", |h| {
+        app(h).ui.prepare.panels.collapsed(SidePanel::Jobs)
+    });
+}
+
+/// The card of a job row and of its step says where a job is paused: on
+/// the plotter's touchscreen the word "Paused" alone does not help.
+#[test]
+fn the_card_of_a_job_paused_on_the_plotter_says_why() {
+    use flatcraft_engine::jobs::JobPhase;
+    let tz = jiff::tz::TimeZone::UTC;
+    let cards = |phase| {
+        let mut v = view(
+            1,
+            JobState::Running {
+                step: 0,
+                progress: 1.0,
+                left_s: 60.0,
+                phase,
+            },
+        );
+        v.usb = true;
+        let row = rows_of(vec![v]).remove(0);
+        [
+            panel::job_card(&row, &tz),
+            panel::step_card(&row, &row.steps[0]),
+        ]
+    };
+    for c in cards(JobPhase::PausedOnPlotter) {
+        assert!(
+            c.contains(&format!("State: Paused\n{}", mp::PAUSED_ON_PLOTTER)),
+            "{c}"
+        );
+    }
+    for c in cards(JobPhase::Cutting) {
+        assert!(!c.contains(mp::PAUSED_ON_PLOTTER), "{c}");
+    }
+}
+
 /// "Pick a folder" stands under the step of a job that waits for one,
 /// with its card, also once the message that offered it is closed.
 #[test]

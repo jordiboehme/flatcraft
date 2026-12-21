@@ -13,7 +13,7 @@ fn lenient_strategy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<CutStrateg
     Ok(CutStrategy::deserialize(value).unwrap_or_default())
 }
 
-/// A jobs list limit this version knows, held inside [`JOBS_LIST_RANGE`],
+/// A limit of Recent in Jobs this version knows, held inside [`JOBS_LIST_RANGE`],
 /// else the default: one unknown or broken value never resets every other
 /// preference.
 fn lenient_jobs_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<JobsListLimit, D::Error> {
@@ -23,12 +23,12 @@ fn lenient_jobs_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<JobsListL
         .unwrap_or_default())
 }
 
-/// The counts the jobs list's limit takes: jobs or days.
+/// The counts the limit of Recent in Jobs takes: jobs or days.
 pub const JOBS_LIST_RANGE: std::ops::RangeInclusive<u32> = 1..=365;
 
-/// How many finished jobs the jobs list shows under the ones going on
-/// now: the last `n` jobs, or the jobs of the last `n` days. Every job
-/// stays in the journal either way.
+/// How many jobs that ended the Recent group of Jobs shows: the last `n`
+/// jobs, or the jobs of the last `n` days. Every job stays in the journal
+/// either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobsListLimit {
@@ -211,9 +211,9 @@ pub struct Preferences {
     /// Only the window writes it (a UI preference); no registry command reads
     /// or changes it.
     pub snap: SnapPrefs,
-    /// How many finished jobs the jobs list shows. Only the Settings
-    /// window writes it (a UI preference); no registry command reads or
-    /// changes it. A file without the key (0.1.0 and 0.2.0) gets the last
+    /// How many jobs that ended the Recent group of Jobs shows ("Recent
+    /// jobs" in Settings). Only the Settings window writes it (a UI
+    /// preference); no registry command reads or changes it. A file without the key (0.1.0 and 0.2.0) gets the last
     /// 7 jobs.
     #[serde(deserialize_with = "lenient_jobs_list")]
     pub jobs_list: JobsListLimit,

@@ -441,6 +441,9 @@ pub struct StartChecks {
     /// Every key that was down when the card showed is up again: a key
     /// press may count on its start button.
     armed: HashSet<Key>,
+    /// A job waits for a folder to save into: it has no card, but its
+    /// button stands under its step.
+    folder_waits: bool,
     /// The runner's revision at the last look.
     scanned: Option<u64>,
     /// What the person did on the cards and the Jobs bar in this frame.
@@ -1279,14 +1282,18 @@ impl super::FlatCraftApp {
         };
         if !has_ui {
             self.ui.start_check.cards.clear();
+            self.ui.start_check.folder_waits = false;
             self.ui.prepare.panels.jobs_wait = false;
             return;
         }
         let revision = runner.revision();
         if self.ui.start_check.scanned != Some(revision) {
             self.ui.start_check.scanned = Some(revision);
-            let waits: Vec<(JobId, Check)> = runner
-                .jobs()
+            let jobs = runner.jobs();
+            self.ui.start_check.folder_waits = jobs
+                .iter()
+                .any(|j| matches!(&j.state, JobState::Waiting(c) if !is_start_check(c)));
+            let waits: Vec<(JobId, Check)> = jobs
                 .into_iter()
                 .filter_map(|j| match j.state {
                     JobState::Waiting(c) if is_start_check(&c) => Some((j.id, c)),
@@ -1307,7 +1314,10 @@ impl super::FlatCraftApp {
             self.ui.start_check.cards = cards;
             self.ui.start_check.prune();
         }
-        self.ui.prepare.panels.jobs_wait = !self.ui.start_check.cards.is_empty();
+        // What the person has to press (a card, or "Pick a folder") is in the
+        // Jobs panel.
+        let sc = &self.ui.start_check;
+        self.ui.prepare.panels.jobs_wait = !sc.cards.is_empty() || sc.folder_waits;
         // A simulated job's next step waits until the Jobs preview played
         // the step before, or nobody watched it (`pump_sim_jobs`).
         for i in 0..self.ui.start_check.cards.len() {
