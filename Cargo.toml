@@ -28,6 +28,9 @@ serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 base64 = "=0.23.1"
 thiserror = "=2.0.21"
 usvg = "=0.51.0"
+# The parser usvg reads path data with: the import checks a file with it
+# first. It moves together with usvg.
+svgtypes = "=0.16.2"
 # Text shaping, glyph outlines and right-to-left lines. They move together
 # with usvg, which uses the same versions.
 harfrust = "=0.16.2"
