@@ -53,6 +53,8 @@ way FlatCraft uses it is our choice.
 - B: bench check on Jordi's Cameo 2 (serial `805061H`), 2026-12-17, macOS 27.2.1, direct cable,
   `docs/capture.md` Part 10.1 items 1 and 2 (Crystalline
   `projects/flatcraft/flatcraft-cameo-2-usb-bench-check-2026-12`).
+- B2: corner speed bench on the same Cameo 2, 2026-12-19, jobs `circle-passes`, `circle-quarters`, `t1`, `t3`, `t4`, `t5` and `t6` of
+  `docs/protocol/bench/corner-speed-cameo2.md`, results in `docs/protocol/research/corner-speed-cutters.md` section 3.
 - J: Jordi's statement about his Cameo 2 (2026-12-18). Not seen in a capture or a bench check.
 
 ### Notation
@@ -236,6 +238,8 @@ Rules for FlatCraft (FlatCraft rule, not provisional):
 | Quirk | What to do | Conf. | Source |
 |---|---|---|---|
 | One command of look-ahead | The device holds back the last command until the next one arrives (it needs it for the blade offset). The last `D` of a job is not cut until another command follows. Every job that was sent completely ends with `H` (FlatCraft rule). | [M] | R |
+| Speed change in a job | On the Cameo 2 (firmware 1.60) a new `!` takes effect at its place in the stream: between paths and between two `D` commands of one pen-down run. The head does not stop or lift at the change, and the new speed does not come one command early. Each `!` costs a short hesitation, also when the speed stays the same (100 `!10` in one line stuttered, the same line without them was smooth). So send `!` only when the speed changes. Not yet known for `FX`. | [C] | B2 |
+| `!` inside a run with `FC18` | With firmware compensation on (`FC18`), a `!2` before the 1 mm `D` to a corner and `!10` after it sent the head to the left edge of the mat after each edge. It came back to the same spot and the corners still cut correctly, so the trip costs time and wear but not accuracy. With `FC0` a `!` inside a run caused no trip: the same squares with `FC0` (`t5-c-fc0`) kept the head on the squares. One square with `FC18` and a single `!2` / `!10` pair (`t5-c-one`) still sent the head to the left edge two or more times (from memory, not counted on video); the job has two `!`. `t5-a` with `FC18` and no `!` made no trip. So the trips come from `!` together with `FC18`. Why, and why several trips for one pair, is open question 23. | [C] | B2 |
 | Never resend | After a timeout or a partial write, part of the data may already be in the device. Sending it again cuts twice. | [M] | R |
 | Failure stop | After a write timeout, a partial write or a user cancel, FlatCraft sends nothing more on that connection: no `H`, no retry, no status poll (`ESC 0x05`). This lasts until the user has reset the machine with its own button and reconnects (a new transport session). Reason: a half-sent command plus any new bytes can merge into a different command. | FlatCraft rule, based on "Never resend" above [M] | R |
 | Head parked left | A Cameo 2 does not start a job unless the head is parked on the left. There is no command to check it. When the pre-send check (section 4) says not ready, the message tells the user to check that the head is parked left. | [1] | R |
@@ -260,7 +264,7 @@ normalized to (direction, endpoint, hex) lines for replay tests. [1] U
 | 1 | Is the PID `0x112b`? What are the descriptors, endpoints, wMaxPacketSize and the `FG` string? Answered in part: yes, `0b4d:112b`; full speed, one configuration, one printer class interface (7/1/2) with 2 endpoints; `FG` answers `CAMEO 2 V1.60    `. Still open: the wMaxPacketSize of each endpoint (macOS does not show it). | Transport setup | [C] | B |
 | 2 | Does CUPS or a Silhouette helper hold interface 0 on macOS? | Claiming the device | [1] | R |
 | 3 | Does Studio send `FC18`, or `FC0` with its own geometry correction? | Knife compensation mode | [M] (FC18 seen in other senders) | R, K |
-| 4 | What does FC18 mean physically? What range does the Cameo 2 accept? | FC limit (now 0-100) | [1] | R, K |
+| 4 | What does FC18 mean physically? One hint: 18 units are 0.9 mm, twice the best host offset we found (question 19) [I]. What range does the Cameo 2 accept? | FC limit (now 0-100) | [1] | R, K |
 | 5 | Does Studio send `TB50,0` on a Cameo 2, and is it needed? | Section 9 keeps it | [M] | R |
 | 6 | How does Studio start and end a job (`H`, or `M<end>,0` + `SO0`)? Does it send `FG` or `FW`? | Job start and end bytes | [M] | R |
 | 7 | How many points does Studio put in one `D`? Does it use decimals? | Draw chunking (FlatCraft uses 16) | [1] | R |
@@ -287,10 +291,11 @@ test cut with half units. [1] U
 | 16 | What is the swivel cut-off angle per material? | 90 deg for every material (`SWIVEL_MAX_DEG`, provisional) | Test cuts with swivels of 45, 60, 90 and 120 deg on paper, cardstock and vinyl |
 | 17 | What does `FC` do with many short segments? | Nothing special: firmware compensation treats each vertex alike | A capture and a test cut of a finely flattened circle with `FC18`, compared with host mode (`FC0`) |
 | 18 | Can force change inside a job? | One force per job | A capture of a Studio job with two materials or two force settings |
-| 19 | What is the real blade offset? | `blade_offset_mm = 0.25` (0.3 in the host preset) | `tools.offset_series` on the target material: the tile with the cleanest corners and circles names the offset |
-| 20 | Does the time model hold? | `TimeModel::PROVISIONAL`: 10 mm/s per speed step on the longer axis, 0.15 s per lift | Time real jobs on the test sheet at speed 1, 5 and 10 and compare with `estimate_s` |
+| 19 | What is the real blade offset? Partly answered (B2, `t10-offsets`, 2026-12-21): 0.45 mm gave the best corners of 0.15 to 0.55 mm on one Cameo 2 with one blade, judged by eye. That is half of the 0.9 mm "blade diameter" of `FC18`, so `FC` may be twice the offset [I]. | `blade_offset_mm = 0.25` (0.3 in the host preset) | `tools.offset_series` on the target material: the tile with the cleanest corners and circles names the offset |
+| 20 | Does the time model hold? Partly answered (B2): straight lines fit it (`t1`: 200 mm at speed 1 in about 20 s, at speed 10 in about 2 s). Dense small curves do not: 50 circles of r 2 mm at 0.01 mm took 46.9 s at speed 10 and 55.8 s at speed 3, against a model cut of 6.3 s and 20.9 s. So the Cameo 2 slows down on tight curves by itself, to roughly 14 mm/s or less [I]. | `TimeModel::PROVISIONAL`: 10 mm/s per speed step on the longer axis, 0.15 s per lift | Time real jobs on the test sheet at speed 1, 5 and 10 and compare with `estimate_s`. The model needs a curve term (a slower feed on short segments or tight turns). |
 | 21 | Where does the alignment stroke go, and how long is it? | No stroke; the first heading is assumed to be +x | Test cuts with strokes of 2, 3 and 5 mm outside the grid, then the first path's corners measured |
 | 22 | Does the Cameo 2 apply a new `FX` in the middle of a job? | Unknown. If yes, a force ladder is one job with an `FX` before each force group; if no, one job per step | A capture of a Studio job with two shapes on two forces, then a FlatCraft test cut of one job with an `FX` before each group, compared with two separate jobs |
+| 23 | Why does the Cameo 2 go to the left edge of the mat after a `!` inside a run with `FC18`? Partly answered (B2): it needs `FC18`, with `FC0` there is no trip, and one `!2` / `!10` pair gave two or more trips (from memory, not counted). Still open: the cause (maybe a new blade setup), how many trips one `!` causes and after which command. | Nothing: FlatCraft sends one speed per job today | Count the trips of `t5-c-one` on a phone video and note after which command each one comes. A FlatCraft speed plan with `FC18` must not put `!` inside a run until this is known; with host compensation (`FC0`) it may. |
 
 ## 9. M1 job sequence, exact bytes
 

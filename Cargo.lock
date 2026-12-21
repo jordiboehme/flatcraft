@@ -1559,6 +1559,7 @@ name = "flatcraft-device"
 version = "0.3.1"
 dependencies = [
  "flatcraft-core",
+ "flatcraft-path",
  "kurbo",
  "nusb",
  "proptest",
