@@ -20,6 +20,7 @@
 
 use std::collections::VecDeque;
 use std::f64::consts::{PI, SQRT_2};
+use std::ops::Range;
 
 use kurbo::{Point, Vec2};
 
@@ -133,6 +134,11 @@ impl CornerSpeed {
 /// is everything when `s` holds a number nobody can plan with (a speed of
 /// 0, NaN, a negative length). Call it once per plan: it takes the points
 /// of a run for those of the knife stage.
+///
+/// An added point beside the line turns the move by a hair, and at blade
+/// offsets of 0.25 mm and less that can push the blade once more, by a tiny
+/// bit. [`crate::quantize::RoundReport::pushes_kept`] was counted before and
+/// does not have it.
 pub fn apply(paths: &mut [Toolpath], s: &CornerSpeed, grid: Option<&DeviceGrid>) -> u64 {
     if !s.usable() {
         return 0;
@@ -142,22 +148,51 @@ pub fn apply(paths: &mut [Toolpath], s: &CornerSpeed, grid: Option<&DeviceGrid>)
     let mut work = 0;
     for t in paths {
         let runs = t.axis.as_mut().map_or(&mut [][..], |r| &mut r[..]);
-        let count = runs.len();
-        for (i, run) in runs.iter_mut().enumerate() {
-            let ends = i + 1 == count;
-            work += plan_run(run, &t.points, ends, s, &levels, from, grid);
+        let covered = covered(runs, t.points.len().saturating_sub(1));
+        for (run, segs) in runs.iter_mut().zip(covered) {
+            work += plan_run(run, &t.points, segs, s, &levels, from, grid);
             from = run.speed.last().copied().unwrap_or(from);
         }
     }
     work
 }
 
-/// [`apply`] for one run that starts at the speed `from`. `ends`: the drawn
-/// path `tip` ends with this run.
+/// The segments of the drawn path that `run` still has moves for, in order.
+fn drawn(run: &AxisRun) -> impl DoubleEndedIterator<Item = usize> {
+    let seg = run.seg.iter().filter(|&&i| i != WASTE_SEG);
+    seg.map(|&i| i as usize)
+}
+
+/// The segments each of `runs` stands for, of a drawn path with `count` of
+/// them: from after the last one the runs before have moves for to before
+/// the first one of the runs after. So a segment that rounding dropped
+/// beside a lift belongs to the runs on both sides, since nothing says
+/// where the lift was: each then keeps the lower limit, and only there the
+/// corner with the lift counts as well.
+fn covered(runs: &[AxisRun], count: usize) -> Vec<Range<usize>> {
+    let mut next = 0;
+    let mut out: Vec<Range<usize>> = runs
+        .iter()
+        .map(|run| {
+            let start = next;
+            next = drawn(run).next_back().map_or(next, |last| last + 1);
+            start..count
+        })
+        .collect();
+    let mut end = count;
+    for (segs, run) in out.iter_mut().zip(runs).rev() {
+        segs.end = end;
+        end = drawn(run).next().unwrap_or(end);
+    }
+    out
+}
+
+/// [`apply`] for one run that starts at the speed `from` and stands for the
+/// segments `segs` of the drawn path `tip` ([`covered`]).
 fn plan_run(
     run: &mut AxisRun,
     tip: &[Point],
-    ends: bool,
+    segs: Range<usize>,
     s: &CornerSpeed,
     levels: &[u16],
     from: u16,
@@ -171,7 +206,7 @@ fn plan_run(
         run.speed = vec![from; run.points.len()];
         return 0;
     }
-    let slow = slow_stretches(run, tip, ends, &along, s);
+    let slow = slow_stretches(run, tip, segs, &along, s);
     let (cuts, pieces) = pieces(run, &along, &slow, grid);
     let speeds = cheapest(&pieces, levels, from, s.mm_s, s.feel.change_s);
     write_back(run, &along, &cuts, &speeds);
@@ -288,43 +323,33 @@ struct Stretch {
 /// round each corner of the drawn path `tip` its pivot arc, widened by
 /// [`CornerFeel::ease_mm`] on both sides. A corner lies where the run goes
 /// on from one drawn segment to a later one; its arc are the moves of the
-/// segment before it, from the point where the line itself ended. Rounding
-/// may have dropped whole segments in between: their corners lie there too.
-/// So do the corners before segments dropped at the end of the path
-/// (`ends`: this run is its last one), where only the arc is left. A corner
-/// with a lift has no stretch, its two segments lie in two runs, and the
-/// alignment stroke has none: it is waste.
+/// segment before it, from the point where the line itself ended.
+///
+/// `segs` are the segments the run stands for ([`covered`]). Rounding may
+/// have dropped some of them with all their moves. Their corners lie where
+/// the run passes them: between two moves, before the first drawn move, or
+/// on the arc of the last one. A corner with a lift has no stretch, its two
+/// segments lie in two runs, and the alignment stroke has none: it is waste.
 fn slow_stretches(
     run: &AxisRun,
     tip: &[Point],
-    ends: bool,
+    segs: Range<usize>,
     along: &[f64],
     s: &CornerSpeed,
 ) -> Vec<Stretch> {
-    let drawn = || run.seg.iter().filter(|&&i| i != WASTE_SEG);
-    let (Some(&first), Some(&last)) = (drawn().next(), drawn().next_back()) else {
-        return Vec::new();
-    };
-    let first = first as usize;
-    let last = if ends {
-        tip.len().saturating_sub(2)
-    } else {
-        last as usize
-    };
-    if last <= first || last + 1 >= tip.len() {
+    if drawn(run).next().is_none() || segs.len() < 2 {
         return Vec::new();
     }
-    let turns = turns(tip, first, last);
+    let turns = turns(tip, segs.start, segs.end - 1);
     let set = f64::from(s.set) * s.mm_s;
     let mut out = Vec::new();
-    // The corners between the segments `a` and `b`, with the run on `a`
-    // from point `begin` to point `end`.
-    let mut corner = |a: u32, b: usize, begin: usize, end: usize| {
-        let a = a as usize;
-        if a >= b || b > last {
+    // The corners from the segment `a` on to the segment `b`, which the run
+    // passes between its points `begin` and `end`.
+    let mut corners = |a: usize, b: usize, begin: usize, end: usize| {
+        if a >= b || a < segs.start || b >= segs.end {
             return;
         }
-        let turn = turns[a - first..b - first]
+        let turn = turns[a - segs.start..b - segs.start]
             .iter()
             .fold(0.0, |m: f64, t| m.max(*t));
         let limit = limit(turn, s.feel.v90_mm_s);
@@ -336,21 +361,25 @@ fn slow_stretches(
             });
         }
     };
-    // The first point of the segment the run is on.
-    let mut begin = 0;
-    for j in 1..run.seg.len() {
-        let (a, b) = (run.seg[j - 1], run.seg[j]);
-        if a == b {
+    // The segment the run is on, with its first and last point.
+    let mut on: Option<(usize, usize, usize)> = None;
+    for (j, &seg) in run.seg.iter().enumerate() {
+        if seg == WASTE_SEG {
             continue;
         }
-        if a != WASTE_SEG && b != WASTE_SEG {
-            corner(a, b as usize, begin, j - 1);
+        let b = seg as usize;
+        match &mut on {
+            Some((a, _, end)) if *a == b => *end = j,
+            _ => {
+                let before = j.saturating_sub(1);
+                let (a, begin, end) = on.unwrap_or((segs.start, before, before));
+                corners(a, b, begin, end);
+                on = Some((b, j, j));
+            }
         }
-        begin = j;
     }
-    let end = run.seg.len() - 1;
-    if ends && run.seg[end] != WASTE_SEG {
-        corner(run.seg[end], last, begin, end);
+    if let Some((a, begin, end)) = on {
+        corners(a, segs.end - 1, begin, end);
     }
     out
 }
@@ -1260,21 +1289,136 @@ mod tests {
         assert_eq!(changes(&runs, 10), 1);
     }
 
+    /// The segment between a corner and one with a lift is shorter than a
+    /// device unit and gone after the rounding. The arc of the first corner
+    /// is still there, before the lift or after it, and it is slow.
+    #[test]
+    fn a_corner_beside_a_lifted_one_is_slow() {
+        let mut s = settings(Some(S10));
+        s.corner_mode = CornerMode::LiftOvershoot { overshoot_mm: 0.1 };
+        for step in [0.022, 0.03, 0.2] {
+            // A step in the side of a square: an inner corner, then a lifted one.
+            let y = 70.0 + step;
+            let ring = [
+                p(20.0, 20.0),
+                p(120.0, 20.0),
+                p(120.0, y),
+                p(70.0, y),
+                p(70.0, 70.0),
+                p(20.0, 70.0),
+                p(20.0, 20.0),
+            ];
+            let runs = runs(&planned(&[line(&ring)], &s));
+            assert!(runs.len() > 3, "{}", runs.len());
+            let mut arcs = 0;
+            for r in &runs {
+                let near = |q: &Point| q.distance(p(70.0, 70.0)) < 0.7;
+                for j in 1..r.points.len() {
+                    if r.seg[j] != WASTE_SEG && near(&r.points[j]) && near(&r.points[j - 1]) {
+                        arcs += 1;
+                        assert_eq!(r.speed[j], 2, "step {step}: {:?}", r.points[j]);
+                    }
+                }
+            }
+            assert!(arcs > 3, "step {step}: {arcs}");
+        }
+    }
+
+    /// The same after a lift, with all moves of the first segment gone: the
+    /// first drawn move begins at the corner.
+    #[test]
+    fn a_corner_before_the_first_move_left_is_slow() {
+        let tip = vec![p(0.0, 0.0), p(40.0, 0.0), p(40.0, 0.02), p(80.0, 0.02)];
+        let run = |points: Vec<Point>, seg: Vec<u32>| AxisRun {
+            points,
+            seg,
+            speed: Vec::new(),
+        };
+        let mut t = Toolpath::new(tip, false, source(1));
+        t.axis = Some(vec![
+            run(vec![p(0.0, 0.0), p(40.0, 0.0)], vec![WASTE_SEG, 0]),
+            run(vec![p(40.0, 0.0), p(80.0, 0.0)], vec![WASTE_SEG, 2]),
+        ]);
+        let mut paths = [t];
+        apply(&mut paths, &S10, Some(&grid()));
+        let runs = paths[0].runs();
+        assert_eq!(runs[1].speed, [2, 2, 10]);
+        // The lift is one of the two corners, nobody can tell which: the
+        // end of the first run is slow as well.
+        assert_eq!(runs[0].speed, [10, 10, 2]);
+    }
+
+    #[test]
+    fn the_feel_of_the_machine_counts() {
+        let path = [square(20.0, 20.0, 50.0)];
+        let speeds = |feel| {
+            let r = runs(&with_speed(&path, CornerSpeed { feel, ..S10 })).remove(0);
+            let slow = r
+                .points
+                .windows(2)
+                .zip(&r.speed[1..])
+                .filter(|(_, v)| **v < 10)
+                .map(|(w, _)| w[0].distance(w[1]))
+                .sum::<f64>();
+            let mut all = r.speed;
+            all.sort_unstable();
+            all.dedup();
+            (all, slow)
+        };
+        let feel = CornerFeel::default();
+        let (all, slow) = speeds(feel);
+        assert_eq!(all, [2, 10]);
+        let faster = CornerFeel {
+            v90_mm_s: 40.0,
+            ..feel
+        };
+        assert_eq!(speeds(faster).0, [4, 10]);
+        // 2 mm more on both sides of three corners, and before the last one
+        // (the overcut ends after 0.5 mm). A whole unit lies on every spot
+        // of these lines, so the ends are exact.
+        let longer = CornerFeel {
+            ease_mm: 3.0,
+            ..feel
+        };
+        let (all, wide) = speeds(longer);
+        assert_eq!(all, [2, 10]);
+        assert!((wide - slow - 7.0 * 2.0).abs() < 0.2, "{slow} and {wide}");
+    }
+
     /// Every move near a corner keeps that corner's limit, no speed is out
-    /// of range, and the cut stays where it was, on any path.
+    /// of range, and the cut stays where it was, on any path, open or
+    /// closed, with lifts and without.
     #[test]
     fn no_move_near_a_corner_is_too_fast() {
         let mut next = noise(3);
-        let mut slow_moves = 0;
-        for n in 0..400 {
-            let path = line(&walk(&mut next));
+        // An added point beside the line makes the run longer by about a
+        // thousandth of a millimetre.
+        const SLIVER: f64 = 0.005;
+        let (mut slow_moves, mut lifts) = (0, 0);
+        for n in 0..1_600 {
+            let mut path = line(&walk(&mut next));
+            let mut s = settings(None);
+            if n % 4 > 0 {
+                path.close_path();
+            }
+            if n % 4 > 1 {
+                s.corner_mode = CornerMode::LiftOvershoot { overshoot_mm: 0.1 };
+            }
             let mut c = S10;
             if n % 3 == 0 {
                 c.feel.change_s = 0.0;
             }
-            let without = planned(std::slice::from_ref(&path), &settings(None));
-            let with = with_speed(&[path], c);
-            let (a, b) = (runs(&without), runs(&with));
+            let paths = [path];
+            let a = runs(&planned(&paths, &s));
+            s.corner_speed = Some(c);
+            let with = planned(&paths, &s);
+            let b = runs(&with);
+            // The runs before the rounding hold every segment.
+            s.compensation = Compensation::Host(HostSettings::new(D, 0.0));
+            s.corner_speed = None;
+            let exact = runs(&planned(&paths, &s));
+            assert_eq!(exact.len(), b.len());
+            lifts += b.len() - with.toolpaths.len();
             for (r, k) in added(&a, &b) {
                 // Between the points the run had on both sides of it.
                 let old = |q: &Point| a[r].points.contains(q);
@@ -1284,12 +1428,20 @@ mod tests {
                 assert!(beside(q, *before, *after).0 <= 0.025 + 1e-9, "{n}: {q:?}");
                 assert!(grid().snap(q).distance(q) < 1e-9, "{n}: {q:?}");
             }
-            for (t, r) in with.toolpaths.iter().zip(&b) {
+            let of_run = with
+                .toolpaths
+                .iter()
+                .flat_map(|t| std::iter::repeat_n(t, t.runs().len()));
+            for ((t, r), e) in of_run.zip(&b).zip(&exact) {
                 assert!(r.speed.iter().all(|v| (1..=10).contains(v)));
                 assert_eq!(r.speed[0], r.speed[1]);
-                let turns = slow_turns(&t.points);
+                let drawn = || e.seg.iter().filter(|i| **i != WASTE_SEG);
+                let first_seg = *drawn().next().unwrap() as usize;
+                let last_seg = *drawn().next_back().unwrap() as usize;
+                let turns = slow_turns(&t.points[first_seg..=last_seg + 1]);
                 let at = distances(&r.points);
                 for (v, turn) in turns.iter().enumerate().skip(1) {
+                    let v = v + first_seg;
                     let top = limit(*turn, V90_MM_S);
                     // The pivot arc of vertex v: the points round it.
                     let arc: Vec<usize> = (1..r.points.len())
@@ -1301,7 +1453,8 @@ mod tests {
                     };
                     let (from, to) = (at[first] - EASE_MM, at[last] + EASE_MM);
                     for j in 1..r.points.len() {
-                        if at[j] <= from + 1e-6 || at[j - 1] >= to - 1e-6 || at[j] == at[j - 1] {
+                        if at[j] <= from + SLIVER || at[j - 1] >= to - SLIVER || at[j] == at[j - 1]
+                        {
                             continue;
                         }
                         let mm_s = f64::from(r.speed[j]) * 10.0;
@@ -1315,6 +1468,7 @@ mod tests {
             }
         }
         assert!(slow_moves > 5_000, "{slow_moves}");
+        assert!(lifts > 500, "{lifts}");
     }
 
     /// A path of tiny steps, so many of them lie in one window.
