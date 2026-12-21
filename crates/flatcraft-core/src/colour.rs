@@ -174,6 +174,146 @@ pub fn object_colour(own: Option<[u8; 3]>, mat: [u8; 3]) -> [u8; 3] {
     }
 }
 
+/// A colour in CIELAB as [L*, a*, b*], white point D65.
+fn lab(c: [u8; 3]) -> [f64; 3] {
+    let [r, g, b] = c.map(linear);
+    // X and Z relative to the white of the same matrix, so every grey has
+    // a* = b* = 0. Y is the luminance, 1 for white.
+    let x = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.9505;
+    let z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.0890;
+    let f = |t: f64| {
+        const D: f64 = 6.0 / 29.0;
+        if t > D * D * D {
+            t.cbrt()
+        } else {
+            t / (3.0 * D * D) + 4.0 / 29.0
+        }
+    };
+    let (fx, fy, fz) = (f(x), f(luminance(c)), f(z));
+    [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+}
+
+/// The CIEDE2000 difference of two CIELAB colours with kL = kC = kH = 1,
+/// from the definition in Sharma, Wu and Dalal, "The CIEDE2000
+/// Color-Difference Formula" (2005). Angles are in degrees.
+fn ciede2000(a: [f64; 3], b: [f64; 3]) -> f64 {
+    // sqrt(C^7 / (C^7 + 25^7)): how strongly a chroma counts as vivid.
+    let vivid = |c: f64| {
+        let c7 = c.powi(7);
+        (c7 / (c7 + 25f64.powi(7))).sqrt()
+    };
+    let cos = |degrees: f64| degrees.to_radians().cos();
+
+    // Chroma and hue, with a* stretched for colours close to grey.
+    let g = 0.5 * (1.0 - vivid((a[1].hypot(a[2]) + b[1].hypot(b[2])) / 2.0));
+    let polar = |lab: [f64; 3]| {
+        let a = lab[1] * (1.0 + g);
+        // atan2(0, 0) is 0, the hue the definition gives a grey.
+        let hue = lab[2].atan2(a).to_degrees().rem_euclid(360.0);
+        (a.hypot(lab[2]), hue)
+    };
+    let ((c1, h1), (c2, h2)) = (polar(a), polar(b));
+
+    // The hue step goes the short way round, and the mean hue lies on that
+    // way. A grey has no hue: no step, and the mean is the other's hue.
+    let (hue_step, hue) = if c1 * c2 == 0.0 {
+        (0.0, h1 + h2)
+    } else if (h1 - h2).abs() <= 180.0 {
+        (h2 - h1, (h1 + h2) / 2.0)
+    } else {
+        let step = if h2 > h1 { -360.0 } else { 360.0 };
+        let turn = if h1 + h2 < 360.0 { 360.0 } else { -360.0 };
+        (h2 - h1 + step, (h1 + h2 + turn) / 2.0)
+    };
+    let dl = b[0] - a[0];
+    let dc = c2 - c1;
+    let dh = 2.0 * (c1 * c2).sqrt() * (hue_step / 2.0).to_radians().sin();
+    let l = (a[0] + b[0]) / 2.0;
+    let c = (c1 + c2) / 2.0;
+
+    // The weights of lightness, chroma and hue, and the turn for blues.
+    let t = 1.0 - 0.17 * cos(hue - 30.0) + 0.24 * cos(2.0 * hue) + 0.32 * cos(3.0 * hue + 6.0)
+        - 0.20 * cos(4.0 * hue - 63.0);
+    let off = (l - 50.0).powi(2);
+    let dl = dl / (1.0 + 0.015 * off / (20.0 + off).sqrt());
+    let dc = dc / (1.0 + 0.045 * c);
+    let dh = dh / (1.0 + 0.015 * c * t);
+    let turn = 60.0 * (-((hue - 275.0) / 25.0).powi(2)).exp();
+    let rt = -turn.to_radians().sin() * 2.0 * vivid(c);
+    (dl * dl + dc * dc + dh * dh + rt * dc * dh).sqrt()
+}
+
+/// How different two colours look: CIEDE2000 (kL = kC = kH = 1) of the sRGB
+/// colours in CIELAB, white point D65.
+pub fn difference(a: [u8; 3], b: [u8; 3]) -> f64 {
+    ciede2000(lab(a), lab(b))
+}
+
+/// Two colours nobody would load two sheets for: [`difference`] <= 6.0, or
+/// both nearly black (L* <= 16 and chroma <= 8).
+pub fn same(a: [u8; 3], b: [u8; 3]) -> bool {
+    let (a, b) = (lab(a), lab(b));
+    let nearly_black = |c: [f64; 3]| c[0] <= 16.0 && c[1].hypot(c[2]) <= 8.0;
+    (nearly_black(a) && nearly_black(b)) || ciede2000(a, b) <= 6.0
+}
+
+/// FlatCraft's own Gold and Silver swatches. Only these exact colours have
+/// the names of metals.
+const GOLD: [u8; 3] = [0xC9, 0xA4, 0x3A];
+const SILVER: [u8; 3] = [0xA8, 0xAD, 0xB4];
+
+/// The everyday names and the colours that stand for each (see [`name`]).
+#[rustfmt::skip]
+const NAMES: [(&str, &[[u8; 3]]); 26] = [
+    ("Black", &[[0x00, 0x00, 0x00], [0x1C, 0x1C, 0x1C]]),
+    ("Dark grey", &[[0x4D, 0x4D, 0x4D]]),
+    ("Grey", &[[0x80, 0x80, 0x80], [0x99, 0x99, 0x99]]),
+    ("Light grey", &[[0xCC, 0xCC, 0xCC]]),
+    ("White", &[[0xFF, 0xFF, 0xFF], [0xF5, 0xF5, 0xF2]]),
+    ("Red", &[[0xFF, 0x00, 0x00], [0xD6, 0x28, 0x28]]),
+    ("Dark red", &[[0x8B, 0x00, 0x00]]),
+    ("Orange", &[[0xFF, 0x80, 0x00], [0xFF, 0xA5, 0x00], [0xFF, 0x7F, 0x50]]),
+    ("Yellow", &[[0xFF, 0xFF, 0x00], [0xF4, 0xC4, 0x30]]),
+    ("Light yellow", &[[0xFF, 0xF9, 0xB0]]),
+    ("Beige", &[[0xE8, 0xD5, 0xB0], [0xF5, 0xF5, 0xDC]]),
+    ("Brown", &[[0x8B, 0x45, 0x13], [0x6B, 0x44, 0x23]]),
+    ("Light brown", &[[0xC1, 0x9A, 0x6B]]),
+    ("Dark green", &[[0x0B, 0x4F, 0x1E]]),
+    ("Olive", &[[0x80, 0x80, 0x00], [0x55, 0x6B, 0x2F]]),
+    ("Turquoise", &[[0x40, 0xE0, 0xD0], [0x00, 0xB5, 0xB5]]),
+    ("Teal", &[[0x00, 0x70, 0x70]]),
+    ("Light blue", &[[0x87, 0xCE, 0xEB], [0x5A, 0xA9, 0xE6]]),
+    ("Blue", &[[0x00, 0x00, 0xFF], [0x25, 0x63, 0xC9], [0x1E, 0x90, 0xFF]]),
+    ("Dark blue", &[[0x00, 0x00, 0x80], [0x1B, 0x2A, 0x5C]]),
+    ("Purple", &[[0x80, 0x00, 0x80], [0x7B, 0x2F, 0xBE]]),
+    ("Lilac", &[[0xC8, 0xA2, 0xC8], [0xB9, 0x9A, 0xE0], [0xE6, 0xE6, 0xFA]]),
+    ("Pink", &[[0xFF, 0x69, 0xB4], [0xFF, 0xC0, 0xCB], [0xFA, 0x80, 0x72]]),
+    ("Magenta", &[[0xFF, 0x00, 0xFF], [0xE6, 0x00, 0x7E]]),
+    ("Green", &[[0x00, 0xA0, 0x00], [0x2A, 0x9D, 0x4B], [0x00, 0xFF, 0x00]]),
+    ("Light green", &[[0x90, 0xEE, 0x90], [0x66, 0xDD, 0x66], [0xA4, 0xD6, 0x5E]]),
+];
+
+/// The everyday name of a colour: "Red", "Dark blue". The name of the
+/// nearest colour in the table by [`difference`], the first one on a tie.
+pub fn name(c: [u8; 3]) -> &'static str {
+    match c {
+        GOLD => return "Gold",
+        SILVER => return "Silver",
+        _ => {}
+    }
+    let c = lab(c);
+    let mut nearest = (f64::INFINITY, "");
+    for (name, anchors) in NAMES {
+        for &anchor in anchors {
+            let d = ciede2000(c, lab(anchor));
+            if d < nearest.0 {
+                nearest = (d, name);
+            }
+        }
+    }
+    nearest.1
+}
+
 /// A colour from `#RRGGBB` (upper or lower case digits), or `None` for
 /// anything else.
 pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
@@ -365,5 +505,96 @@ mod tests {
             [0xC0, 0x10, 0x10]
         );
         assert_eq!(object_colour(None, mat), contrast_colour(mat));
+    }
+
+    /// A colour from its six hex digits.
+    fn rgb(hex: &str) -> [u8; 3] {
+        parse_hex(&format!("#{hex}")).expect("six hex digits")
+    }
+
+    /// Test pairs published with the formula (Sharma, Wu and Dalal 2005).
+    #[test]
+    fn ciede2000_matches_the_published_pairs() {
+        for (a, b, want) in [
+            ([50.0, 2.6772, -79.7751], [50.0, 0.0, -82.7485], 2.0425),
+            ([50.0, 2.5, 0.0], [73.0, 25.0, -18.0], 27.1492),
+            ([50.0, 2.49, -0.001], [50.0, -2.49, 0.0009], 7.1792),
+            (
+                [2.0776, 0.0795, -1.1350],
+                [0.9033, -0.0636, -0.5514],
+                0.9082,
+            ),
+            (
+                [60.2574, -34.0099, 36.2677],
+                [60.4626, -34.1751, 39.4387],
+                1.2644,
+            ),
+        ] {
+            let got = ciede2000(a, b);
+            assert!((got - want).abs() < 1e-4, "{a:?} {b:?}: {got} not {want}");
+        }
+    }
+
+    #[test]
+    fn the_difference_of_known_colours() {
+        for (a, b, want) in [
+            ("FF0000", "ED1C24", 5.49),
+            ("000000", "231F20", 7.98),
+            ("ADD8E6", "87CEEB", 6.40),
+            ("EEEEEE", "FFFFFF", 3.47),
+            ("FF0000", "D62828", 9.19),
+            ("2563C9", "0000FF", 19.80),
+        ] {
+            for (a, b) in [(a, b), (b, a)] {
+                let got = difference(rgb(a), rgb(b));
+                assert!((got - want).abs() < 0.01, "{a} {b}: {got} not {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn colours_that_look_the_same() {
+        for (a, b, want) in [
+            ("FF0000", "ED1C24", true),
+            ("000000", "231F20", true),
+            ("000000", "1C1C1C", true),
+            ("FFFFFF", "F5F5F2", true),
+            ("FFFFFF", "EEEEEE", true),
+            ("ADD8E6", "87CEEB", false),
+            ("000000", "333333", false),
+            ("000000", "000040", false),
+            ("FF0000", "D40000", false),
+            ("FF0000", "D62828", false),
+            ("0000FF", "000080", false),
+        ] {
+            assert_eq!(same(rgb(a), rgb(b)), want, "{a} {b}");
+            assert_eq!(same(rgb(b), rgb(a)), want, "{b} {a}");
+        }
+    }
+
+    #[test]
+    fn colours_have_everyday_names() {
+        for (c, want) in [
+            ("ED1C24", "Red"),
+            ("800000", "Dark red"),
+            ("F7931E", "Orange"),
+            ("FFCC00", "Yellow"),
+            ("231F20", "Black"),
+            ("333333", "Black"),
+            ("666666", "Dark grey"),
+            ("C0C0C0", "Light grey"),
+            ("EEEEEE", "White"),
+            ("39B54A", "Green"),
+            ("006400", "Dark green"),
+            ("00AEEF", "Light blue"),
+            ("0071BC", "Blue"),
+            ("003366", "Dark blue"),
+            ("662D91", "Purple"),
+            ("EC008C", "Magenta"),
+            ("C9A43A", "Gold"),
+            ("A8ADB4", "Silver"),
+        ] {
+            assert_eq!(name(rgb(c)), want, "{c}");
+        }
     }
 }

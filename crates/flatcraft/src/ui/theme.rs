@@ -791,6 +791,17 @@ mod tests {
         }
     }
 
+    /// The swatches in Manage materials and the steps of a split design call
+    /// the same colour by the same name.
+    #[test]
+    fn the_swatches_have_the_names_of_the_colours() {
+        for t in [Tokens::dark(), Tokens::light()] {
+            for (c, want) in t.material_colours.into_iter().zip(MATERIAL_COLOUR_NAMES) {
+                assert_eq!(flatcraft_core::colour::name(c), want, "{c:?}");
+            }
+        }
+    }
+
     /// The material colours are the ones DESIGN.md lists, with their
     /// names, in both themes.
     #[test]
