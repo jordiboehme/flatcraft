@@ -246,7 +246,7 @@ fn more_is_folded_and_prefilled_with_the_depth() {
     assert_eq!(d.blocks[0].blade_depth, Some(4));
 }
 
-/// The jobs list's word is the worst result of the design steps: a cut
+/// The rating word in Jobs is the worst result of the design steps: a cut
 /// with one step that worked and one too deep reads "Too deep", and the
 /// card lists both. A rated ladder alone reads "Rated".
 #[test]

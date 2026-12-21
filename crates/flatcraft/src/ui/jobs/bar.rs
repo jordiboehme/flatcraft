@@ -131,7 +131,7 @@ pub fn footer_name(g: JobsGroup) -> String {
 }
 
 /// Why Start is dimmed on a job that waits for a folder to save into.
-pub const WAITS_FOR_FOLDER: &str = "The picked job waits for a folder to save its file into, not for Start. Use \"Pick a folder\" in its message at the bottom of the window, and it goes on.";
+pub const WAITS_FOR_FOLDER: &str = "The picked job waits for a folder to save its file into, not for Start. Press \"Pick a folder\" under its step on the right, and it goes on.";
 
 /// Why Start is dimmed: nothing picked, the picked job waits for a
 /// folder or does not wait at all, its card is not there yet or folded,

@@ -514,22 +514,6 @@ impl MenuModel {
         }
     }
 
-    /// Enables the item `cmd` wherever it is.
-    pub(crate) fn enable(&mut self, cmd: &Cmd) {
-        fn walk(entries: &mut [Entry], cmd: &Cmd) {
-            for e in entries {
-                match e {
-                    Entry::Item(l) if &l.cmd == cmd => l.enabled = true,
-                    Entry::Sub(s) => walk(&mut s.entries, cmd),
-                    _ => {}
-                }
-            }
-        }
-        for m in &mut self.menus {
-            walk(&mut m.entries, cmd);
-        }
-    }
-
     /// Every clickable item, in menu order.
     pub fn leaves(&self) -> Vec<&Leaf> {
         let mut out = Vec::new();

@@ -5,27 +5,29 @@
 //! " · <m> waiting for you" (in `warn_text`). A click opens or folds the
 //! panel, and it looks pressed while the panel is open.
 //!
-//! The panel is docked (`machines_dock` in [`super::frame::WorkspaceRow`]):
-//! left of the right panel (or its rail) in Prepare and Layout, at the
-//! window's right edge on Home, under the ribbon, [`metrics::MACHINES_PANEL_W`] wide when it opens; the canvas
+//! The panel is docked (`machines_dock` in
+//! [`super::frame::WorkspaceRow`]): left of the right panel (or its rail)
+//! in Prepare and Layout, at the window's right edge on Home, under the
+//! ribbon, [`metrics::MACHINES_PANEL_W`] wide when it opens; the canvas
 //! makes room, so nothing covers Send. It is in the rails system
-//! ([`super::rails`]): its chevron folds it to a rail with a state dot and
-//! the indicator's words, it folds first below
+//! ([`super::rails`]): its chevron folds it to a rail with a state dot
+//! and the indicator's words, it folds first below
 //! [`super::rails::MACHINES_BELOW`], and the choice is kept in the
-//! preferences. Escape does not fold it. One card per machine: a
-//! status dot, the name, a tag for the kind and a meta line; the current
-//! job with its progress, its steps and Pause, Resume or Stop; the queue
-//! with Cancel; after a file job, the button that shows the file. A job
-//! that waits for the person offers the way back to its question: the
-//! start check, or the folder picker. Stop asks first. A plotter over USB
-//! says whether it is connected (by the window's last poll, see
-//! [`super::devices`]), an untested model says "Untested", and one that
-//! needs a reset says so under the connection line and offers "I turned it
-//! off and on again"; one with an Eject mark asks for Eject ("I pressed
-//! Eject") or whether the last job is done ("It is done"). Never while its
-//! job is being sent: that job saves a mark of its own, see
-//! [`shown_mark`]. A job to a plotter over USB shows what was sent and
-//! what the plotter cuts apart ([`sent_line`], [`cut_left`]).
+//! preferences. Escape does not fold it. One card per machine: a status
+//! dot, the name, a tag for the kind and a meta line; each job in one
+//! line, its name and its state word as in Jobs, with "Show in Jobs",
+//! which switches there and picks it; after a file job, the button that
+//! shows the file. Everything else about a job (its steps, its start
+//! check, Pause, Stop and Cancel) is in Jobs, and so is what waits for
+//! the person. The footer's "Show in Jobs (n)" goes there too. In Jobs
+//! the panel does not dock, and the indicator is dimmed with why
+//! ([`NO_DOCK`]). A plotter over USB says whether it is connected (by the
+//! window's last poll, see [`super::devices`]), an untested model says
+//! "Untested", and one that needs a reset says so under the connection
+//! line and offers "I turned it off and on again"; one with an Eject mark
+//! asks for Eject ("I pressed Eject") or whether the last job is done
+//! ("It is done"). Never while its job is being sent: that job saves a
+//! mark of its own, see [`shown_mark`].
 //!
 //! The jobs are read from the runner only when it changed
 //! ([`JobRunner::revision`]); a job that ended makes the window read
@@ -42,7 +44,7 @@ use egui::{RichText, Ui};
 use flatcraft_device::Protocol;
 use flatcraft_device::profile::ExportFile;
 use flatcraft_engine::jobs::JobId;
-use flatcraft_engine::jobs::state::{CheckReason, JobPhase, JobState, JobView, StepState};
+use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
 use flatcraft_engine::machines::{
     self, EjectReason, Machine, MachineId, MachineKind, MarkKind, SaveTo,
 };
@@ -60,10 +62,16 @@ use super::{Action, FlatCraftApp, IconLook, icon_toggle, lock};
 /// The panel's title, and the indicator's name while nothing is going on.
 pub const TITLE: &str = "Machines";
 /// The indicator's hover card.
-pub const INDICATOR_HINT: &str = "See what each machine is doing, pause or stop a job and manage your machines. While jobs are going, it counts the machines that cut right now and the jobs that wait for you (a start check, a folder to pick, a pause). Click to open or fold the panel.";
+pub const INDICATOR_HINT: &str = "See what each machine is doing, find its job and manage your machines. While jobs are going, it counts the machines that cut right now and the jobs that wait for you (a start check, a folder to pick, a pause). Click to open or fold the panel.";
 pub const MANAGE: &str = super::manage_machines::OPEN;
 const MANAGE_HINT: &str = super::manage_machines::OPEN_HINT;
-const ALL_JOBS_HINT: &str = "Opens the jobs list: the jobs going on now and the latest ones that ended, with their files and ratings. Every job is in the journal there.";
+/// Why the indicator is dimmed in Jobs.
+pub const NO_DOCK: &str = "Jobs has no Machines panel: every job and every machine that needs you is in the list on the right.";
+/// The button of a job's line, and its card.
+pub const SHOW_IN_JOBS: &str = super::toasts::SHOW_JOB;
+pub const SHOW_IN_JOBS_HINT: &str = "Opens Jobs with this job picked: its steps, its start check and the buttons to pause or stop it.";
+/// The card of the footer's button to Jobs.
+pub const SHOW_ALL_HINT: &str = "Opens Jobs: every job going on now, the ones that wait their turn, and the latest ones that ended.";
 pub const PAUSE: &str = "Pause";
 /// The card of Pause.
 pub const PAUSE_HINT: &str = "Pause stops sending. The plotter still cuts what it already has, and that can be the whole job.";
@@ -76,8 +84,6 @@ pub const STOP_USB_HINT: &str = "Stop ends the sending. What the plotter already
 pub const CANCEL: &str = "Cancel";
 pub(crate) const CANCEL_HINT: &str =
     "Takes this job out of the queue. Nothing of it was sent, so nothing is lost on the mat.";
-pub const CONTINUE: &str = "Continue...";
-const CONTINUE_HINT: &str = "Opens the check before the next step: what to change on the machine, and the button that starts the step.";
 /// The question of Stop.
 pub const STOP_BODY: &str = "The cut stays unfinished.";
 pub const STOP_CONFIRM: &str = "Stop the job";
@@ -85,16 +91,6 @@ pub const KEEP_GOING: &str = "Keep going";
 const STOP_CONFIRM_HINT: &str =
     "Stops the job at the next safe point. The steps that did not run are dropped.";
 const KEEP_GOING_HINT: &str = "Closes this question. The job goes on as it was.";
-/// A job that waits at its start check.
-pub const WAITING_CHECK: &str = "Waiting for you: the start check";
-/// A job that waits between its steps.
-pub const WAITING_STEP: &str = "Waiting for you: the next step";
-/// A job that waits for a folder.
-pub const WAITING_FOLDER: &str = flatcraft_engine::jobs::state::WAITING_FOR_FOLDER;
-pub(crate) const PREPARING: &str = "Getting ready...";
-pub(crate) const QUEUED: &str = "Next in line";
-/// The heading of a machine's queue.
-pub const QUEUE: &str = "Up next";
 const NO_JOB: &str = "Nothing to do. Send a job from Prepare.";
 const SHOW_HINT: &str =
     "Opens the folder of the file this machine wrote last, with the file selected.";
@@ -123,9 +119,14 @@ pub fn waiting_part(m: usize) -> String {
     format!(" \u{b7} {m} waiting for you")
 }
 
-/// The footer's button to the jobs list.
-pub fn all_jobs(n: usize) -> String {
-    format!("All jobs ({n})")
+/// The footer's button to Jobs, with how many jobs its list holds.
+pub fn show_in_jobs(n: usize) -> String {
+    format!("{SHOW_IN_JOBS} ({n})")
+}
+
+/// The line of a job: its name and its state word in Jobs.
+pub fn job_line(name: &str, word: &str) -> String {
+    format!("{name}: {word}")
 }
 
 /// The meta line of a plotter that is not connected, with when it was
@@ -144,11 +145,6 @@ pub fn connected(last_used: Option<&str>) -> String {
         Some(when) => format!("Connected, last used {when}"),
         None => "Connected, never used".to_string(),
     }
-}
-
-/// The line of a running step of a job with several: "step 1 of 2 · 42%".
-pub fn step_line(step: usize, count: usize, progress: f64) -> String {
-    of_step(step, count, &percent(progress))
 }
 
 /// `text` about step `step` of a job with `count` steps: "step 1 of 2 ·
@@ -220,15 +216,6 @@ pub fn cut_left(seconds: f64) -> String {
     }
 }
 
-/// The time left of a running job, rounded up to minutes.
-pub fn time_left(seconds: f64) -> String {
-    if seconds < 60.0 {
-        "less than a minute left".to_string()
-    } else {
-        format!("about {} min left", (seconds / 60.0).ceil() as u64)
-    }
-}
-
 /// The title of Stop's question.
 pub fn stop_title(job: &str) -> String {
     format!("Stop {job}?")
@@ -274,8 +261,6 @@ pub struct MachinesPanel {
     jobs: Vec<JobView>,
     /// The jobs that had ended at the last read.
     ended: HashSet<JobId>,
-    /// The thumbnails of the jobs shown, by job.
-    thumbs: HashMap<JobId, egui::TextureHandle>,
     /// Whether each file shown is still there, checked once per opening
     /// of the panel, not every frame.
     exists: HashMap<PathBuf, bool>,
@@ -310,27 +295,6 @@ impl MachinesPanel {
     pub(crate) fn jobs(&self) -> Vec<JobView> {
         self.jobs.clone()
     }
-
-    fn thumb(&mut self, ctx: &egui::Context, job: &JobView) -> Option<egui::TextureHandle> {
-        if let Some(t) = self.thumbs.get(&job.id) {
-            return Some(t.clone());
-        }
-        if job.thumbnail.is_empty() {
-            return None;
-        }
-        let p = tiny_skia::Pixmap::decode_png(&job.thumbnail).ok()?;
-        let image = egui::ColorImage::from_rgba_premultiplied(
-            [p.width() as usize, p.height() as usize],
-            p.data(),
-        );
-        let tex = ctx.load_texture(
-            format!("flatcraft-machines-job-{}", job.id.0),
-            image,
-            egui::TextureOptions::LINEAR,
-        );
-        self.thumbs.insert(job.id, tex.clone());
-        Some(tex)
-    }
 }
 
 /// A plotter over USB without an active job that shows a mark
@@ -348,10 +312,12 @@ pub(crate) struct Marked {
 /// What the person asked for in the panel this frame.
 #[derive(Debug, Clone, PartialEq)]
 enum Do {
-    Job(JobAsk),
+    /// "Show in Jobs" of this job.
+    ShowJob(JobId),
     Reveal(PathBuf),
     Manage,
-    AllJobs,
+    /// The footer's "Show in Jobs (n)".
+    ShowJobs,
     /// "I turned it off and on again" for this machine.
     Reset(MachineId),
     /// "I pressed Eject" or "It is done" for this machine.
@@ -367,8 +333,7 @@ pub enum JobVerb {
     Stop,
     /// A job that ran a step already goes through Stop's question.
     Cancel,
-    /// The start check, or the check before the next step.
-    OpenCheck,
+    /// Opens the picker for a job that waits for a folder.
     PickFolder,
 }
 
@@ -525,8 +490,9 @@ struct Card {
     /// plotter go away and come back: the card says so above the button
     /// ([`super::devices::BACK_AGAIN`]).
     back_again: bool,
-    /// The active jobs, oldest first: the first is the current one.
-    jobs: Vec<JobView>,
+    /// The active jobs, oldest first, each with the name its row in Jobs
+    /// shows.
+    jobs: Vec<(String, JobView)>,
     /// The file the machine's newest done job wrote, if that is its
     /// newest ended job.
     file: Option<PathBuf>,
@@ -557,6 +523,18 @@ fn ago(last_used: &str, now: std::time::SystemTime) -> Option<String> {
 /// The cards of the session's machines, with the jobs `jobs`.
 fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
     let now = (app.wall_clock)();
+    // The name each job's row shows (every active job has one): a design
+    // without a file goes by its tab.
+    let named = |active: Vec<JobView>| -> Vec<(String, JobView)> {
+        active
+            .into_iter()
+            .map(|j| {
+                let key = super::jobs::tree::RowKey::Job(j.id);
+                let row = app.ui.jobs.rows.iter().find(|r| r.key == key);
+                (row.map_or(&j.name, |r| &r.name).clone(), j)
+            })
+            .collect()
+    };
     let s = lock(&app.session);
     // Lock order: session, watch. Only the last listing is read here.
     let watch = flatcraft_engine::devices::lock(&s.devices);
@@ -607,7 +585,7 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             untested: (kind == MachineKind::Usb && !profile.tested)
                 .then(|| super::devices::untested_card(profile.is_send_only())),
             back_again: reset && watch.seen_away_and_back(m),
-            jobs: active,
+            jobs: named(active),
             file,
         });
     }
@@ -632,7 +610,7 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             mark: None,
             untested: None,
             back_again: false,
-            jobs: active,
+            jobs: named(active),
             file: None,
         });
     }
@@ -797,249 +775,31 @@ fn button(ui: &mut Ui, label: &str, hint: &str, why: Option<&str>) -> bool {
     r.clicked()
 }
 
-/// A job's thumbnail, [`metrics::CONTROL`] square.
-fn thumb(ui: &mut Ui, t: &Tokens, tex: Option<egui::TextureHandle>) {
-    let size = egui::Vec2::splat(metrics::CONTROL);
-    match tex {
-        Some(tex) => {
-            ui.add(
-                egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), size))
-                    .fit_to_exact_size(size)
-                    .corner_radius(t.radius),
-            );
-        }
-        None => {
-            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            ui.painter().rect_filled(rect, t.radius, t.surface);
-        }
-    }
-}
-
-/// The current job of a card: its name, state, progress, steps and
-/// buttons.
-fn current(
-    ui: &mut Ui,
-    t: &Tokens,
-    tex: Option<egui::TextureHandle>,
-    j: &JobView,
-    out: &mut Vec<Do>,
-) {
-    ui.horizontal(|ui| {
-        thumb(ui, t, tex);
-        ui.label(RichText::new(&j.name).color(t.text).strong());
-    });
-    let count = j.steps.len();
-    let progress = match j.state {
-        JobState::Running { progress, .. } | JobState::Paused { progress, .. } => Some(progress),
-        _ => None,
-    };
-    if let Some(p) = progress {
-        ui.add(
-            egui::ProgressBar::new(p.clamp(0.0, 1.0) as f32)
-                .desired_height(metrics::SPACE_4)
-                .fill(t.accent_cut),
-        );
-    }
-    match &j.state {
-        JobState::Running {
-            step,
-            progress,
-            left_s,
-            phase,
-        } if j.usb => {
-            watch_lines(ui, t, *step, count, *progress, *left_s, *phase);
-        }
-        JobState::Running {
-            step,
-            progress,
-            left_s,
-            ..
-        } => {
-            ui.horizontal(|ui| {
-                let line = if count > 1 {
-                    step_line(*step, count, *progress)
-                } else {
-                    percent(*progress)
-                };
-                ui.label(RichText::new(line).color(t.text));
-                ui.label(RichText::new(time_left(*left_s)).color(t.text_dim));
+/// One job of a machine in one line: its name and state word (amber
+/// while it waits for the person), cut short when they do not fit, and
+/// "Show in Jobs" at the right end.
+fn job_line_ui(ui: &mut Ui, t: &Tokens, name: &str, j: &JobView, out: &mut Vec<Do>) {
+    let (word, waits) = super::jobs::panel::live_word(j);
+    let line = job_line(name, &word);
+    let ink = if waits { t.warn_text } else { t.text };
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), metrics::CONTROL),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            if button(ui, SHOW_IN_JOBS, SHOW_IN_JOBS_HINT, None) {
+                out.push(Do::ShowJob(j.id));
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let r = ui.add(
+                    egui::Label::new(RichText::new(&line).color(ink))
+                        .truncate()
+                        .sense(egui::Sense::hover()),
+                );
+                // The whole line, also when it is cut short.
+                card(&r, &line, SHOW_IN_JOBS_HINT, None, false);
             });
-        }
-        JobState::Paused { step, progress } => {
-            let line = if count > 1 {
-                format!("Paused at {}", step_line(*step, count, *progress))
-            } else {
-                format!("Paused at {}", percent(*progress))
-            };
-            ui.label(RichText::new(line).color(t.warn_text));
-        }
-        JobState::Waiting(c) => {
-            let text = match c.reason {
-                CheckReason::Folder => WAITING_FOLDER,
-                CheckReason::NextStep => WAITING_STEP,
-                _ => WAITING_CHECK,
-            };
-            ui.label(RichText::new(text).color(t.warn_text));
-        }
-        JobState::Preparing => {
-            ui.label(RichText::new(PREPARING).color(t.text_dim));
-        }
-        JobState::Queued => {
-            ui.label(RichText::new(QUEUED).color(t.text_dim));
-        }
-        _ => {}
-    }
-    if count > 1 {
-        steps(ui, t, j);
-    }
-    for ask in job_buttons(ui, j) {
-        out.push(Do::Job(ask));
-    }
-}
-
-/// The two lines of a running job to a plotter over USB: what was sent
-/// ("Sent 45%", or [`SENT_ALL`]) and what the plotter does (the time left
-/// by the estimate, or [`PAUSED_ON_PLOTTER`]), both with
-/// [`WATCH_CARD`].
-fn watch_lines(
-    ui: &mut Ui,
-    t: &Tokens,
-    step: usize,
-    count: usize,
-    progress: f64,
-    left_s: f64,
-    phase: JobPhase,
-) {
-    let sent = sent_of_step(step, count, progress);
-    let (cut, ink) = match phase {
-        JobPhase::PausedOnPlotter => (PAUSED_ON_PLOTTER.to_string(), t.warn_text),
-        JobPhase::Sending | JobPhase::Cutting => (cut_left(left_s), t.text_dim),
-    };
-    for (line, color) in [(sent, t.text), (cut, ink)] {
-        let r = ui.add(
-            egui::Label::new(RichText::new(&line).color(color))
-                .wrap()
-                .sense(egui::Sense::hover()),
-        );
-        card(&r, &line, WATCH_CARD, None, false);
-    }
-}
-
-/// The buttons of a job that is not finished, in a row: Pause or Resume
-/// and Stop while it runs; the way back to a wait (the start check, the
-/// next step's check, the folder picker) with Stop or Cancel; Cancel
-/// while it is in line. Returns what was clicked. The Machines panel and
-/// the jobs list share them.
-pub(crate) fn job_buttons(ui: &mut Ui, j: &JobView) -> Vec<JobAsk> {
-    let mut out = Vec::new();
-    let mut ask = |verb| out.push(JobAsk::new(verb, j));
-    // Stop cannot halt a plotter over USB: its card says what it reaches.
-    let stop_hint = if j.usb { STOP_USB_HINT } else { STOP_HINT };
-    ui.horizontal(|ui| match &j.state {
-        JobState::Running { .. } => {
-            if button(ui, PAUSE, PAUSE_HINT, j.pause_refused) {
-                ask(JobVerb::Pause);
-            }
-            if button(ui, STOP, stop_hint, None) {
-                ask(JobVerb::Stop);
-            }
-        }
-        JobState::Paused { .. } => {
-            if button(ui, RESUME, RESUME_HINT, None) {
-                ask(JobVerb::Resume);
-            }
-            if button(ui, STOP, stop_hint, None) {
-                ask(JobVerb::Stop);
-            }
-        }
-        JobState::Waiting(c) => {
-            match c.reason {
-                CheckReason::Folder => {
-                    if button(
-                        ui,
-                        super::toasts::PICK_FOLDER,
-                        super::toasts::PICK_FOLDER_CARD,
-                        None,
-                    ) {
-                        ask(JobVerb::PickFolder);
-                    }
-                }
-                CheckReason::NextStep => {
-                    if button(ui, CONTINUE, CONTINUE_HINT, None) {
-                        ask(JobVerb::OpenCheck);
-                    }
-                }
-                _ => {
-                    if button(
-                        ui,
-                        super::start_check::OPEN_AGAIN,
-                        super::start_check::OPEN_AGAIN_CARD,
-                        None,
-                    ) {
-                        ask(JobVerb::OpenCheck);
-                    }
-                }
-            }
-            if ran(j) {
-                if button(ui, STOP, stop_hint, None) {
-                    ask(JobVerb::Stop);
-                }
-            } else if button(ui, CANCEL, CANCEL_HINT, None) {
-                ask(JobVerb::Cancel);
-            }
-        }
-        JobState::Preparing | JobState::Queued if button(ui, CANCEL, CANCEL_HINT, None) => {
-            ask(JobVerb::Cancel);
-        }
-        _ => {}
-    });
-    out
-}
-
-/// The steps of a job with several: done ones struck through, the
-/// running one strong.
-fn steps(ui: &mut Ui, t: &Tokens, j: &JobView) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = metrics::SPACE_2;
-        for (name, state) in &j.steps {
-            let text = RichText::new(name);
-            let text = match state {
-                StepState::Done => text.strikethrough().color(t.text_dim),
-                StepState::Running => text.strong().color(t.text),
-                StepState::Failed | StepState::Stopped => text.color(t.warn_text),
-                StepState::Pending => text.color(t.text),
-            };
-            ui.label(text);
-        }
-    });
-}
-
-/// One row of a machine's queue: thumbnail, name and, on hover, Cancel.
-fn queued(
-    ui: &mut Ui,
-    t: &Tokens,
-    tex: Option<egui::TextureHandle>,
-    j: &JobView,
-    out: &mut Vec<Do>,
-) {
-    let id = egui::Id::unique(("flatcraft-machines-queued", j.id.0));
-    let hovered = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    let row = ui.horizontal(|ui| {
-        thumb(ui, t, tex);
-        ui.label(RichText::new(&j.name).color(t.text));
-        if hovered {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if button(ui, CANCEL, CANCEL_HINT, None) {
-                    out.push(Do::Job(JobAsk::new(JobVerb::Cancel, j)));
-                }
-            });
-        }
-    });
-    let now = ui.rect_contains_pointer(row.response.rect);
-    if now != hovered {
-        ui.ctx().data_mut(|d| d.insert_temp(id, now));
-        ui.ctx().request_repaint();
-    }
+        },
+    );
 }
 
 /// The "Untested" caption of a plotter model nobody has cut with in
@@ -1116,7 +876,13 @@ pub(crate) fn mark_lines(
 }
 
 /// One machine's card.
-fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, out: &mut Vec<Do>) {
+fn machine_card(
+    ui: &mut Ui,
+    t: &Tokens,
+    exists: &mut HashMap<PathBuf, bool>,
+    c: &Card,
+    out: &mut Vec<Do>,
+) {
     let dim = c.status == Status::NotConnected;
     let ink = if dim { t.text_dim } else { t.text };
     egui::Frame::new()
@@ -1158,32 +924,14 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
                 Some(MarkAsk::Eject(id)) => out.push(Do::Eject(id)),
                 None => {}
             }
-            match c.jobs.split_first() {
-                Some((head, rest)) => {
-                    let tex = panel.thumb(ui.ctx(), head);
-                    current(ui, t, tex, head, out);
-                    if !rest.is_empty() {
-                        ui.label(
-                            RichText::new(QUEUE)
-                                .font(metrics::caption())
-                                .color(t.text_dim),
-                        );
-                        for j in rest {
-                            let tex = panel.thumb(ui.ctx(), j);
-                            queued(ui, t, tex, j, out);
-                        }
-                    }
-                }
-                None if !dim && c.mark.is_none() => {
-                    ui.label(RichText::new(NO_JOB).color(t.text_dim));
-                }
-                None => {}
+            for (name, j) in &c.jobs {
+                job_line_ui(ui, t, name, j, out);
+            }
+            if c.jobs.is_empty() && !dim && c.mark.is_none() {
+                ui.label(RichText::new(NO_JOB).color(t.text_dim));
             }
             if let Some(file) = &c.file {
-                let there = *panel
-                    .exists
-                    .entry(file.clone())
-                    .or_insert_with(|| file.exists());
+                let there = *exists.entry(file.clone()).or_insert_with(|| file.exists());
                 let why = (!there).then_some(SHOWS_WHY);
                 if button(ui, super::files::show_in_label(), SHOW_HINT, why) {
                     out.push(Do::Reveal(file.clone()));
@@ -1197,7 +945,7 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
 /// holding the session lock.
 pub(crate) fn content(ui: &mut Ui, app: &mut FlatCraftApp) {
     let t = app.tokens;
-    // "All jobs (n)" counts the rows as they are now, also in the frame
+    // "Show in Jobs (n)" counts the rows as they are now, also in the frame
     // the panel opened.
     app.pump_jobs();
     let jobs = app.ui.machines.jobs.clone();
@@ -1226,7 +974,9 @@ pub(crate) fn content(ui: &mut Ui, app: &mut FlatCraftApp) {
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
             for c in &cards {
-                ui.push_id(&c.id.0, |ui| machine_card(ui, &t, panel, c, &mut out));
+                ui.push_id(&c.id.0, |ui| {
+                    machine_card(ui, &t, &mut panel.exists, c, &mut out)
+                });
             }
         });
     let mut footer = ui.new_child(
@@ -1235,20 +985,14 @@ pub(crate) fn content(ui: &mut Ui, app: &mut FlatCraftApp) {
             .max_rect(foot)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    if button(&mut footer, &all_jobs(count), ALL_JOBS_HINT, None) {
-        out.push(Do::AllJobs);
+    if button(&mut footer, &show_in_jobs(count), SHOW_ALL_HINT, None) {
+        out.push(Do::ShowJobs);
     }
     if button(&mut footer, MANAGE, MANAGE_HINT, None) {
         out.push(Do::Manage);
     }
     ui.advance_cursor_after_rect(foot);
     panel.asked.extend(out);
-    // Forget the thumbnails of jobs no longer shown.
-    let shown_ids: HashSet<JobId> = cards
-        .iter()
-        .flat_map(|c| c.jobs.iter().map(|j| j.id))
-        .collect();
-    panel.thumbs.retain(|id, _| shown_ids.contains(id));
     if fold {
         app.set_machines_open(false);
     }
@@ -1386,12 +1130,10 @@ impl FlatCraftApp {
         }
         for a in asked {
             match a {
-                Do::Job(ask) => self.act_on_job(ask),
+                Do::ShowJob(id) => self.show_job(id),
                 Do::Reveal(file) => self.apply(ctx, vec![Action::Reveal(file)]),
                 Do::Manage => self.ui.manage.show(),
-                // The list opens over the workspace; the panel stays as
-                // it is.
-                Do::AllJobs => self.ui.jobs_list.show(),
+                Do::ShowJobs => self.show_jobs(),
                 Do::Reset(id) => self.clear_reset_mark(&id),
                 Do::Eject(id) => self.clear_eject_mark(&id),
             }
@@ -1399,14 +1141,14 @@ impl FlatCraftApp {
         ctx.request_repaint();
     }
 
-    /// Does what a job's button asked for, in the Machines panel or the
-    /// jobs list. The job is read again first (the session lock only to
+    /// Does what a job's button in Jobs asked for (its row's or the
+    /// bar's). The job is read again first (the session lock only to
     /// reach the runner): when it moved on since the button was drawn,
     /// nothing happens and the next frame shows its new buttons. Stop
     /// asks first, and so does Cancel of a job that ran a step; a
-    /// question never opens over another dialog. Resume and the way back
-    /// to a check show the job in Jobs ([`FlatCraftApp::show_job`]). Cancel forgets a watched send
-    /// only when the job really ended Cancelled.
+    /// question never opens over another dialog. Resume shows the job's
+    /// check in Jobs ([`FlatCraftApp::show_job`]). Cancel forgets a
+    /// watched send only when the job really ended Cancelled.
     pub fn act_on_job(&mut self, ask: JobAsk) {
         let runner = Arc::clone(&lock(&self.session).jobs);
         let Some(now) = runner.get(ask.job) else {
@@ -1427,7 +1169,7 @@ impl FlatCraftApp {
         // after its tab.
         let name = self.shown_job_name(runner.frozen(id).as_deref(), &now.name);
         let ask_stop = |app: &mut Self| {
-            if !super::dialog_open(app) {
+            if !super::modal_open(app) {
                 app.ui.machines.stop = Some(StopAsk {
                     job: id,
                     name: name.clone(),
@@ -1462,7 +1204,6 @@ impl FlatCraftApp {
                     self.sends.forget(id);
                 }
             }
-            JobVerb::OpenCheck => self.show_job(id),
             JobVerb::PickFolder => self.sends.ask_first(id),
         }
     }
@@ -1504,8 +1245,15 @@ impl FlatCraftApp {
 
 /// The indicator in the app bar: the machines icon while nothing is
 /// going on, else what cuts and what waits. It looks pressed while the
-/// panel is `open`. Returns its response.
-pub fn indicator(ui: &mut Ui, t: &Tokens, counts: Counts, open: bool) -> egui::Response {
+/// panel is `open`. Dimmed with `why` where the panel does not dock
+/// ([`NO_DOCK`]); it still shows its counts. Returns its response.
+pub fn indicator(
+    ui: &mut Ui,
+    t: &Tokens,
+    counts: Counts,
+    open: bool,
+    why: Option<&str>,
+) -> egui::Response {
     let label = indicator_label(&counts);
     if counts == Counts::default() {
         return icon_toggle(
@@ -1515,6 +1263,7 @@ pub fn indicator(ui: &mut Ui, t: &Tokens, counts: Counts, open: bool) -> egui::R
             TITLE,
             INDICATOR_HINT,
             open,
+            why,
         );
     }
     let tex = super::icons::texture(ui.ctx(), Icon::Machines, super::ICON_SIZE);
@@ -1541,14 +1290,15 @@ pub fn indicator(ui: &mut Ui, t: &Tokens, counts: Counts, open: bool) -> egui::R
         }
     }
     // Flat until the pointer is on it, framed while the panel is open.
-    let r = ui.add(
+    let r = ui.add_enabled(
+        why.is_none(),
         egui::Button::image_and_text(image, job)
             .frame_when_inactive(open)
             .selected(open),
     );
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, &label));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, why.is_none(), open, &label));
     set_name(ui, &r, &label);
-    card(&r, TITLE, INDICATOR_HINT, None, false);
+    card(&r, TITLE, INDICATOR_HINT, why, false);
     r
 }
 

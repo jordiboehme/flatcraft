@@ -153,28 +153,13 @@ fn the_texts_are_as_written() {
 }
 
 #[test]
-fn open_the_journal_from_the_jobs_list() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_s, mut h) = window(&dir);
-    app_mut(&mut h).ui.jobs_list.show();
-    h.run_plan();
-    assert!(!shown(&h, jn::TITLE));
-    h.get_by_role_and_label(Role::Button, jb::OPEN_JOURNAL)
-        .click();
-    h.run_plan();
-    assert!(app(&h).ui.journal.open, "the journal opens");
-    assert!(!app(&h).ui.jobs_list.open, "the jobs list closes");
-    assert!(shown(&h, jn::TITLE));
-}
-
-#[test]
 fn open_the_journal_from_the_window_menu() {
     assert_eq!(Cmd::Journal.action(0, &[]), Some(Action::OpenJournal));
     assert_eq!(Cmd::parse(&Cmd::Journal.id()), Some(Cmd::Journal));
     let dir = tempfile::tempdir().unwrap();
     let (_s, mut h) = window(&dir);
-    // The menu works while only the jobs list is open, and closes it.
-    app_mut(&mut h).ui.jobs_list.show();
+    // Over Jobs it opens the journal, and Jobs stays behind it.
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Jobs;
     h.run_plan();
     let asked = app(&h).menu_gate(vec![Action::OpenJournal]);
     assert_eq!(asked, vec![Action::OpenJournal]);
@@ -182,7 +167,7 @@ fn open_the_journal_from_the_window_menu() {
     app_mut(&mut h).apply(&ctx, asked);
     h.run_plan();
     assert!(app(&h).ui.journal.open);
-    assert!(!app(&h).ui.jobs_list.open, "the jobs list closed first");
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Jobs);
     assert!(shown(&h, jn::TITLE));
     // Another dialog keeps the menu away.
     h.key_press(egui::Key::Escape);
@@ -204,16 +189,14 @@ fn menu_enabled(h: &AppHarness, cmd: &Cmd) -> bool {
 }
 
 #[test]
-fn window_journal_stays_enabled_over_the_jobs_list_only() {
+fn window_journal_is_enabled_in_jobs_and_dimmed_over_a_dialog() {
     let dir = tempfile::tempdir().unwrap();
     let (_s, mut h) = window(&dir);
     assert!(menu_enabled(&h, &Cmd::Journal));
-    app_mut(&mut h).ui.jobs_list.show();
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Jobs;
     h.run_plan();
-    assert!(menu_enabled(&h, &Cmd::Journal), "over the jobs list");
-    assert!(!menu_enabled(&h, &Cmd::Materials), "the rest stays dimmed");
-    h.key_press(egui::Key::Escape);
-    h.run_plan();
+    assert!(menu_enabled(&h, &Cmd::Journal), "in Jobs");
+    assert!(menu_enabled(&h, &Cmd::Materials), "Jobs is no dialog");
     app_mut(&mut h).ui.show_settings = true;
     h.run_plan();
     assert!(!menu_enabled(&h, &Cmd::Journal), "over another dialog");
@@ -464,7 +447,7 @@ fn the_window_controls_have_cards() {
     assert!(card_shows(&mut h, jn::CLOSE_NAME, jn::CLOSE_HINT));
     h.key_press(egui::Key::Escape);
     h.run_plan();
-    app_mut(&mut h).ui.jobs_list.show();
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Jobs;
     h.run_plan();
     assert!(card_shows(&mut h, jb::OPEN_JOURNAL, jb::OPEN_JOURNAL_CARD));
 }
@@ -4117,7 +4100,7 @@ fn a_row_without_a_picture_shows_the_file_icon() {
 }
 
 /// Recipes and Show removed are framed buttons also while they are off,
-/// like the jobs list's filters, and say when they are on.
+/// and say when they are on.
 #[test]
 fn the_toggles_are_framed_while_off() {
     let dir = tempfile::tempdir().unwrap();

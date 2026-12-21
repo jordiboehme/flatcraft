@@ -10,6 +10,7 @@ use egui::{RichText, Ui};
 
 use super::groups::card;
 use super::icons::{self, Icon};
+use super::machines_panel;
 use super::settings::set_name;
 use super::theme::Tokens;
 use super::{
@@ -197,7 +198,10 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
     };
     let agent = app.agent_status((app.clock)());
     let counts = app.indicator_counts();
-    let machines_open = app.machines_open();
+    // Jobs has no Machines panel: the indicator has nothing to open there.
+    let docks = super::frame::row(app.ui.workspace).machines_dock;
+    let machines_open = docks && app.machines_open();
+    let no_dock = (!docks).then_some(machines_panel::NO_DOCK);
     let inset = left_inset(app.title_bar, ui.ctx());
     // The two sides are separate closures; the right one collects here.
     let mut right_actions = Vec::new();
@@ -320,7 +324,7 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                     if settings.clicked() {
                         actions.push(Action::ShowSettings);
                     }
-                    let machines = super::machines_panel::indicator(ui, &t, counts, machines_open);
+                    let machines = machines_panel::indicator(ui, &t, counts, machines_open, no_dock);
                     hot_right.push(machines.rect);
                     if machines.clicked() {
                         actions.push(Action::ToggleMachines);

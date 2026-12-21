@@ -326,7 +326,7 @@ impl super::FlatCraftApp {
         }
         // The picker is a dialog too: one at a time. The job keeps its
         // place and is asked about once the open dialog closes.
-        if super::dialog_open(self) {
+        if super::modal_open(self) {
             return;
         }
         if let Some(id) = self.sends.next_ask() {

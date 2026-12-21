@@ -3,7 +3,7 @@
 //! wait for you (a start check or a folder), run or are paused. Next
 //! holds the jobs being prepared or waiting in line. Recent holds the
 //! jobs that ended, newest first: this run's ended jobs and the cut log's
-//! entries, as many as the jobs list's limit keeps ([`JobsListLimit`]),
+//! entries, as many as the person's limit keeps ([`JobsListLimit`]),
 //! less the rows Clear took off and the entries removed in the journal.
 //!
 //! A row has its steps, with the material of each, its colour swatch
@@ -999,7 +999,7 @@ mod tests {
         assert_eq!(CUT_AGAIN_MARK, "cut again");
     }
 
-    // ------------------------------------------------ moved from the jobs list
+    // ------------------------------------------------ moved from the old jobs list window
 
     #[test]
     fn cleared_rows_leave_after_the_limit_with_their_log_entry() {

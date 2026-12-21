@@ -9,7 +9,7 @@
 //!
 //! The question opens from the Job card's "Rate the cut of ..." button,
 //! for the newest cut with the material that nobody rated yet, and from a
-//! row's "Rate..." in the jobs list ([`can_rate`]). It never opens by
+//! row's "Rate..." in Jobs ([`can_rate`]). It never opens by
 //! itself: the end note of a USB job the window sent carries a one-tap
 //! rating instead ([`toast_rating`]), never after File Output, which cut
 //! nothing yet ([`cutlog::asks_after`]). Rating stays the person's: no
@@ -509,7 +509,7 @@ pub fn cut_text(e: &CutEntry) -> String {
     )
 }
 
-/// The word of a rated cut, for the jobs list and the Job card: the worst
+/// The word of a rated cut, for Jobs and the Job card: the worst
 /// result of its design steps (too deep, then too shallow, then other,
 /// then worked); "Rated" for a rated force ladder alone, whose squares
 /// are tries on purpose.
@@ -587,7 +587,7 @@ pub fn last_time_text(e: &CutEntry) -> String {
 /// `machines.toml`, "end not seen" after a send-only link) is not asked
 /// about either: the plotter may still cut. A job on a send-only cutter is
 /// not asked about either: FlatCraft never sees it end (controller ruling
-/// X2, 2026-12-18). Both stay rateable later in the jobs list
+/// X2, 2026-12-18). Both stay rateable later in Jobs
 /// ([`can_rate`]). A job cancelled on the plotter is never rated
 /// (`CutEntry::rateable`).
 pub fn after_send(entry: &CutEntry, s: &Session) -> Option<RatingDialog> {
@@ -659,7 +659,7 @@ pub fn one_tap_answer(step: u32, result: CutResult) -> StepAnswer {
     }
 }
 
-/// Whether "Rate..." is offered for `entry` (in the jobs list and on the
+/// Whether "Rate..." is offered for `entry` (in Jobs and on the
 /// Prepare screen): a cut that can be rated ([`why_not_rated`]: never the
 /// test machine) and that nobody rated yet. File Output counts too: the
 /// person may cut the file by other means. Only the question right after

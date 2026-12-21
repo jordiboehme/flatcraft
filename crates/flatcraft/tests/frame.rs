@@ -422,8 +422,8 @@ fn being_in_jobs_never_writes_the_recent_workspace() {
 /// A cut log line as 0.1.0 wrote it.
 const LOGGED: &str = r#"{"kind":"cut","id":"c-0001","date":"2026-12-10T10:00:00Z","document":"Fox","plotter_id":"file-output-gpgl-cameo2","plotter":"File Output (GPGL, Cameo 2)","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","mat_id":"cameo-12x12","mat":"Cameo 12 x 12 in","speed":5,"force":14,"passes":1,"strategy":"quality","keep_mode":"pieces","size":{"bytes":1200,"toolpaths":3,"cut_mm":400.0,"travel_mm":120.0},"target":{"kind":"file","files":["/tmp/out/Fox.gpgl"]},"machine_id":"m-0123456789abcdef","machine":"File Output","end":{"state":"done"}}"#;
 
-/// The rows stay fresh in Jobs: with the Machines panel folded and the
-/// jobs list closed, a logged job still reaches the Jobs panel.
+/// The rows stay fresh in Jobs: with the Machines panel folded, a
+/// logged job still reaches the Jobs panel.
 #[test]
 fn jobs_reads_the_rows_while_it_shows() {
     use egui_kittest::kittest::Queryable as _;

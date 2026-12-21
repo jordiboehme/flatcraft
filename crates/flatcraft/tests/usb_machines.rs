@@ -157,6 +157,13 @@ fn card_in_jobs(h: &mut AppHarness, job: flatcraft_engine::jobs::JobId) {
     }
 }
 
+/// Shows Jobs, where a job's lines and its buttons are.
+fn show_jobs(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = flatcraft::ui::Workspace::Jobs;
+    h.run_plan();
+    h.run_plan();
+}
+
 /// Leaves Jobs for the design, where the Machines panel and Manage
 /// machines are.
 fn back_to_prepare(h: &mut AppHarness) {
@@ -741,7 +748,7 @@ fn pause_and_stop_say_the_plotter_may_go_on() {
         flatcraft_engine::jobs::runner::PAUSE_WAITS
     );
     let (_dir, s, mut h, _machine, id, go) = held_usb_job();
-    open_panel(&mut h);
+    show_jobs(&mut h);
     let pause = h.get_by_role_and_label(Role::Button, panel::PAUSE);
     assert!(pause.accesskit_node().is_disabled());
     assert!(card_says(
@@ -1495,7 +1502,7 @@ fn the_card_shows_sent_and_cutting_apart() {
     let (_dir, bus, s, mut h, _clock, machine) = scripted_usb(&["0", "1", "3", "1", "0"]);
     let (inside, go) = hold_writes(&bus);
     let id = started(&s, &machine);
-    open_panel(&mut h);
+    show_jobs(&mut h);
     // The job write: still sending, the share sent so far.
     until_phase(&s, id, &inside, &go, JobPhase::Sending);
     let progress = match runner(&s).get(id).unwrap().state {
@@ -1564,7 +1571,7 @@ fn the_cutting_line_counts_down() {
 #[test]
 fn stop_on_a_usb_job_says_what_it_reaches() {
     let (_dir, s, mut h, _machine, id, go) = held_usb_job();
-    open_panel(&mut h);
+    show_jobs(&mut h);
     assert!(card_says(&mut h, panel::STOP, panel::STOP_USB_HINT));
     h.get_by_role_and_label(Role::Button, panel::STOP).click();
     h.run_plan();
@@ -2134,13 +2141,12 @@ fn a_send_only_hpgl_job_gets_no_rating_buttons() {
     assert!(app(&h).ui.outcome_next.is_empty(), "none queued either");
     let stored = stored_one(dir.path(), &ids[0]);
     assert!(!stored.has_mark(), "{stored:?}");
-    // Rateable later, in the jobs list.
+    // Rateable later, in Jobs.
     let entry = job.cut_log_entry.expect("in the cut log");
     let log = flatcraft_engine::cutlog::read(dir.path());
     let logged = log.entries.iter().find(|e| e.id == entry).unwrap();
     assert!(flatcraft::ui::outcome::can_rate(logged));
-    app_mut(&mut h).ui.jobs_list.show();
-    h.run_plan();
+    show_jobs(&mut h);
     h.get_by_role_and_label(Role::Button, jb::RATE);
 }
 
@@ -2161,15 +2167,13 @@ fn no_rating_question_while_the_end_was_not_seen() {
         "no rating while the plotter may cut"
     );
     assert!(app(&h).ui.outcome.is_none() && app(&h).ui.outcome_next.is_empty());
-    // The person says it is done; the jobs list offers Rate.
+    // The person says it is done; Jobs offers Rate.
     open_panel(&mut h);
     h.get_by_role_and_label(Role::Button, usb_ui::END_SEEN_BUTTON)
         .click();
     h.run_plan();
     assert_eq!(stored_one(dir.path(), &machine).eject, None);
-    app_mut(&mut h).set_machines_open(false);
-    app_mut(&mut h).ui.jobs_list.show();
-    h.run_plan();
+    show_jobs(&mut h);
     h.get_by_role_and_label(Role::Button, jb::RATE);
     // The next start check takes the person's word: it does not ask again.
     let next = send(&s, &machine);
@@ -2196,14 +2200,14 @@ fn a_job_cancelled_on_the_plotter_is_never_rated() {
     assert!(rating_offered(&h).is_none());
     assert!(app(&h).ui.outcome.is_none() && app(&h).ui.outcome_next.is_empty());
     let list = |h: &mut AppHarness| {
-        app_mut(h).set_machines_open(false);
-        app_mut(h).ui.jobs_list.show();
-        h.run_plan();
-        h.run_plan();
-        h.get_by_label(jb::CANCELLED_AT_PLOTTER);
+        show_jobs(h);
+        assert!(
+            h.query_all_by_label_contains(jb::CANCELLED_AT_PLOTTER)
+                .next()
+                .is_some()
+        );
         assert!(h.query_by_label(jb::RATE).is_none(), "no Rate...");
-        app_mut(h).ui.jobs_list.open = false;
-        h.run_plan();
+        back_to_prepare(h);
     };
     list(&mut h);
     // The Eject mark cleared: still not.
@@ -2225,11 +2229,11 @@ fn a_job_cancelled_on_the_plotter_is_never_rated() {
     )));
     let (mut h, _clock) = window(&dir, &s2);
     list(&mut h);
-    app_mut(&mut h).ui.jobs_list.show();
-    h.run_plan();
+    show_jobs(&mut h);
+    let name = app(&h).ui.jobs.rows[0].name.clone();
     assert!(card_says(
         &mut h,
-        jb::NOT_RATED,
+        &name,
         flatcraft_engine::cutlog::CANCELLED_NOT_RATED
     ));
 }
@@ -2347,46 +2351,38 @@ fn second_step(s: &SharedSession) {
     );
 }
 
-/// Opens the jobs list over a closed Machines panel.
-fn open_jobs_list(h: &mut AppHarness) {
-    app_mut(h).set_machines_open(false);
-    app_mut(h).ui.jobs_list.show();
-    h.run_plan();
-    h.run_plan();
-}
-
+/// The dock's one line follows the plotter in the words of Jobs: the
+/// share sent, "Cutting", and "Paused" once someone paused it on its
+/// touchscreen.
 #[test]
-fn the_jobs_list_shows_sending_and_cutting() {
+fn the_dock_line_follows_the_plotter() {
     use flatcraft_engine::jobs::JobPhase;
     let (_dir, bus, s, mut h, _clock, machine) = scripted_usb(&["0", "1", "3", "1", "0"]);
     let (inside, go) = hold_writes(&bus);
     let id = started(&s, &machine);
-    open_jobs_list(&mut h);
+    open_panel(&mut h);
     until_phase(&s, id, &inside, &go, JobPhase::Sending);
     let progress = match runner(&s).get(id).unwrap().state {
         JobState::Running { progress, .. } => progress,
         other => panic!("{other:?}"),
     };
     h.run_plan();
-    h.get_by_label(&format!(
-        "Sending {}",
-        panel::sent_line(progress).trim_start_matches("Sent ")
-    ));
+    let word = if progress > 0.0 {
+        panel::sent_line(progress)
+            .trim_start_matches("Sent ")
+            .to_string()
+    } else {
+        "Cutting".into()
+    };
+    h.get_by_label(&panel::job_line("Untitled 1", &word));
     go.send(()).unwrap();
     until_phase(&s, id, &inside, &go, JobPhase::Cutting);
     h.run_plan();
-    let cutting = lines_starting(&h, "Cutting, ");
-    assert!(
-        !cutting.is_empty()
-            && cutting
-                .iter()
-                .all(|l| l == panel::SOON || l.ends_with("(estimate)")),
-        "{cutting:?}"
-    );
+    h.get_by_label(&panel::job_line("Untitled 1", "Cutting"));
     go.send(()).unwrap();
     until_phase(&s, id, &inside, &go, JobPhase::PausedOnPlotter);
     h.run_plan();
-    h.get_by_label(panel::PAUSED_ON_PLOTTER);
+    h.get_by_label(&panel::job_line("Untitled 1", "Paused"));
     drop(go);
     assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
 }
@@ -2400,8 +2396,7 @@ fn a_step_of_two_says_the_plotter_has_this_step() {
     let id = started(&s, &machine);
     assert_eq!(runner(&s).get(id).unwrap().steps.len(), 2);
     until_phase(&s, id, &inside, &go, JobPhase::Cutting);
-    open_panel(&mut h);
-    h.run_plan();
+    show_jobs(&mut h);
     let sent = panel::of_step(0, 2, panel::SENT_STEP_ALL);
     assert_eq!(
         sent,
@@ -2412,9 +2407,8 @@ fn a_step_of_two_says_the_plotter_has_this_step() {
         h.query_by_label_contains(panel::SENT_ALL).is_none(),
         "not the whole job"
     );
-    // The jobs list says which step the plotter cuts.
-    open_jobs_list(&mut h);
-    let cutting = lines_starting(&h, "step 1 of 2 \u{b7} Cutting, ");
+    // Under step 1, what the plotter cuts, once.
+    let cutting = lines_starting(&h, "Cutting, ");
     assert_eq!(cutting.len(), 1, "{cutting:?}");
     drop(go);
     runner(&s).stop(id);
@@ -3179,7 +3173,7 @@ fn two_cutters_of_the_shared_id_are_told_apart_by_serial() {
 }
 
 /// A cut rated another way ("Rate this cut" on the Cut screen, Rate... in
-/// the jobs list or the Journal) is not asked about again: the note loses
+/// Jobs or the Journal) is not asked about again: the note loses
 /// its buttons and fades.
 #[test]
 fn a_cut_rated_elsewhere_takes_the_buttons_off_the_note() {

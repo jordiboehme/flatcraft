@@ -70,14 +70,6 @@ pub struct PreviewState {
     picture: Option<((RowKey, &'static str), Option<egui::TextureHandle>)>,
 }
 
-impl PreviewState {
-    /// Lets go of the kept fills and picture (the view closed).
-    pub(crate) fn forget(&mut self) {
-        self.fills = None;
-        self.picture = None;
-    }
-}
-
 impl std::fmt::Debug for PreviewState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PreviewState")

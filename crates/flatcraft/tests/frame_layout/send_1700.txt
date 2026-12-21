@@ -46,8 +46,8 @@ Button	Details	1409 286 1680 314
 Button	It didn't cut right...	1409 547 1533 571
 Splitter	Resize panel	1393 136 1399 892
 Button	Collapse the Machines panel	1362 147 1384 169
-Button	All jobs (0)	1069 858 1147 883
-Button	Manage machines...	1155 858 1287 883
+Button	Show in Jobs (0)	1069 858 1181 883
+Button	Manage machines...	1189 858 1321 883
 Splitter	Resize panel	1053 136 1059 892
 Button	Play	16 858 50 884
 Button	Simulate	980 859 1048 884

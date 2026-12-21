@@ -33,7 +33,6 @@ pub mod import_dialog;
 pub mod inside;
 pub mod inspector;
 pub mod jobs;
-pub mod jobs_window;
 pub mod journal_window;
 pub mod keep_pick;
 pub mod kept;
@@ -356,8 +355,6 @@ pub struct UiState {
     pub manage: manage_machines::ManageState,
     /// The jobs and their rows (Now, Next, Recent).
     pub jobs: jobs::JobsState,
-    /// The jobs list window.
-    pub jobs_list: jobs_window::JobsWindow,
     /// The Journal window.
     pub journal: journal_window::JournalWindow,
     /// The "It didn't cut right..." helper.
@@ -755,8 +752,8 @@ pub enum Action {
     OpenMaterials {
         select: Option<String>,
     },
-    /// Open the Journal (Window menu, the jobs list's "Open the
-    /// journal"); the jobs list closes.
+    /// Open the Journal (Window menu, the Jobs bar's "Open the
+    /// journal").
     OpenJournal,
     /// "Save as my setting" on the Job card: `values` become the person's
     /// setting for `material` (named `name`) on `machine`. Not a command:
@@ -1246,7 +1243,7 @@ impl FlatCraftApp {
                 s.prefs.recent_projects.clone(),
             )
         };
-        let mut model = menu_model::MenuModel::build(&menu_model::MenuInput {
+        menu_model::MenuModel::build(&menu_model::MenuInput {
             workspace: self.ui.workspace,
             snap,
             prepare: &self.ui.prepare,
@@ -1258,13 +1255,7 @@ impl FlatCraftApp {
             selected_ready: snap.is_some_and(|sn| cut::selected_gate(&self.ui.cut, sn).is_ok()),
             recent: &recent,
             modal: modal_open(self),
-        });
-        // Window > Journal works over the jobs list: it closes the list
-        // and opens the Journal (see `menu_gate_with`).
-        if modal_open(self) && !dialog_open(self) {
-            model.enable(&menu_model::Cmd::Journal);
-        }
-        model
+        })
     }
 
     /// Updates the menu bar to the state of this frame. Only a model that
@@ -1581,9 +1572,10 @@ impl FlatCraftApp {
 
     /// An agent's send to the simulator played as the job `id` of the
     /// document `doc_id`: while Jobs shows and the pick is free
-    /// ([`Self::pick_is_free`]), the job is picked and `run` plays (the
-    /// holodeck toast at its end); else, or with nothing to play, a
-    /// notice names the document and shows the job in Jobs.
+    /// ([`Self::pick_is_free`]) or on this job already, the job is picked
+    /// and `run` plays (the holodeck toast at its end); else, or with
+    /// nothing to play, a notice names the document and shows the job in
+    /// Jobs.
     fn agent_simulated(
         &mut self,
         id: flatcraft_engine::jobs::JobId,
@@ -1593,7 +1585,12 @@ impl FlatCraftApp {
         let run = self.keep_sent_run(id, run);
         let jobs = std::sync::Arc::clone(&lock(&self.session).jobs).jobs();
         match run {
-            Some(run) if self.ui.workspace == Workspace::Jobs && self.pick_is_free(&jobs) => {
+            // Also when the list picked the job by itself already, while
+            // it is still live.
+            Some(run)
+                if self.ui.workspace == Workspace::Jobs
+                    && (self.ui.jobs.picks(id) || self.pick_is_free(&jobs)) =>
+            {
                 self.show_job(id);
                 self.ui.jobs.sim.play_step(id, 0, run);
             }
@@ -4832,9 +4829,9 @@ impl FlatCraftApp {
         }
     }
 
-    /// A rating note whose cut was rated another way ("Rate this cut", the
-    /// jobs list, the Journal) or left the journal asks no more: it loses
-    /// its buttons and fades from `now` like a plain note.
+    /// A rating note whose cut was rated another way ("Rate this cut",
+    /// Jobs, the Journal) or left the journal asks no more: it loses its
+    /// buttons and fades from `now` like a plain note.
     fn drop_stale_ratings(&mut self, now: std::time::Instant) {
         if !self
             .ui
@@ -5221,7 +5218,7 @@ pub fn icon_button(
 }
 
 /// [`icon_button`] for an icon that opens a panel: it looks pressed
-/// while the panel is `on`, and says so to a screen reader.
+/// while the panel is `on`, and says so to a screen reader. `why` dims it.
 pub fn icon_toggle(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -5229,8 +5226,9 @@ pub fn icon_toggle(
     name: &str,
     card: &str,
     on: bool,
+    why: Option<&str>,
 ) -> egui::Response {
-    icon_button_sized(ui, icon, false, look, name, card, None, Some(on))
+    icon_button_sized(ui, icon, false, look, name, card, why, Some(on))
 }
 
 /// [`icon_button`] with a [`metrics::ICON_SMALL`] icon in a square of
@@ -5370,10 +5368,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_machines();
     app.pump_devices(&ctx);
     app.pump_jobs();
-    // A cut's "How did it go?" waits until no other dialog is open (the
-    // jobs list is a window it may show over); held-back questions come
-    // one after another.
-    if !app.ui.outcome_next.is_empty() && !dialog_open(app) {
+    // A cut's "How did it go?" waits until no other dialog is open;
+    // held-back questions come one after another.
+    if !app.ui.outcome_next.is_empty() && !modal_open(app) {
         app.ui.outcome = app.ui.outcome_next.pop_front();
         ctx.request_repaint();
     }
@@ -5749,10 +5746,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     }
     // Over the Settings window when it opened from there.
     app.manage_machines(&ctx);
-    // Under the dialogs it opens: the Stop question, "How did it go?"
-    // and the start check.
-    app.jobs_window(&ctx);
-    // Opened from the jobs list in this frame, it shows at once.
+    // Opened from the Jobs bar in this frame, it shows at once.
     app.journal_window(&ctx);
     let now = (app.clock)();
     let t = app.tokens;
@@ -5961,14 +5955,10 @@ impl FlatCraftApp {
         if !modal_open(self) {
             return actions;
         }
-        // Window > Journal goes through while only the jobs list is open:
-        // it closes the list and opens the Journal.
-        let only_jobs = !dialog_open(self);
         actions
             .into_iter()
             .filter(|a| match a {
                 Action::Quit => true,
-                Action::OpenJournal => only_jobs,
                 Action::Menu(cmd) => text_focused && cmd.edits_text(),
                 _ => false,
             })
@@ -5977,17 +5967,10 @@ impl FlatCraftApp {
 }
 
 /// A dialog that owns the keyboard is open: About, Settings, Materials, Trace, Rename, Export, unsaved changes,
-/// the "How did it go?" question, the Journal or the jobs list. The tool
-/// cards and the start check cards in Jobs are not dialogs.
+/// the "How did it go?" question or the Journal: while one is open, "How
+/// did it go?" after a cut, the Stop question and the folder picker wait.
+/// The tool cards and the start check cards in Jobs are not dialogs.
 pub fn modal_open(app: &FlatCraftApp) -> bool {
-    dialog_open(app) || app.ui.jobs_list.open
-}
-
-/// [`modal_open`] without the jobs list: the dialogs the jobs list opens
-/// (the Stop question, "How did it go?") show over it, one at a time. The
-/// Journal counts: while it is open, "How did it go?" after a cut, the
-/// Stop question and the folder picker wait.
-pub(crate) fn dialog_open(app: &FlatCraftApp) -> bool {
     other_modal_open(&app.ui) || app.ui.journal.open
 }
 

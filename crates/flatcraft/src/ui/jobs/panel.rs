@@ -12,9 +12,12 @@
 //! button that shows its file in one line under it. Open rows show their
 //! steps, indented: the waiting one with an amber dot and "Waits for
 //! you", and under it the job's start check card
-//! ([`crate::ui::start_check::card_ui`]). A click picks a row ([`super::Pick`]); the caret opens or closes
-//! a job, but a job that waits for the person and the picked job stay
-//! open ([`super::is_open`]). Every row, group and button has a hover
+//! ([`crate::ui::start_check::card_ui`]) or, for a folder wait, "Pick a
+//! folder". Under the step a plotter over USB runs, what was sent and what
+//! the plotter cuts apart, or that it is paused on its touchscreen
+//! ([`watch_lines`]). A click picks a row ([`super::Pick`]); the caret
+//! opens or closes a job, but a job that waits for the person and the
+//! picked job stay open ([`super::is_open`]). Every row, group and button has a hover
 //! card. What a click asks for is done after drawing
 //! ([`FlatCraftApp::jobs_panel`](super::super::FlatCraftApp)).
 
@@ -34,7 +37,7 @@ use crate::ui::metrics;
 use crate::ui::rails::{self, Dot, Side, SidePanel, Summary};
 use crate::ui::start_check::{self, StartChecks};
 use crate::ui::theme::Tokens;
-use crate::ui::{Action, IconLook, small_icon_button};
+use crate::ui::{Action, IconLook, small_icon_button, toasts};
 
 // ---------------------------------------------------------------- texts
 
@@ -147,14 +150,18 @@ pub fn step_line(s: &StepRow) -> String {
 }
 
 /// The state word of a live job, and whether it waits for the person
-/// (a check, a folder, a pause).
-fn live_word(j: &JobView) -> (String, bool) {
+/// (a check, a folder, a pause, here or on the plotter's touchscreen). A
+/// job's line in the Machines panel shows it too.
+pub(crate) fn live_word(j: &JobView) -> (String, bool) {
     match &j.state {
         JobState::Waiting(c) if c.reason == CheckReason::Folder => (PICK_FOLDER.into(), true),
         JobState::Waiting(_) => (WAITS.into(), true),
         JobState::Running {
             progress, phase, ..
         } => {
+            if j.usb && *phase == JobPhase::PausedOnPlotter {
+                return (PAUSED.into(), true);
+            }
             // A plotter over USB that has every byte cuts on its own.
             if (j.usb && *phase != JobPhase::Sending) || *progress <= 0.0 {
                 (CUTTING.into(), false)
@@ -406,6 +413,9 @@ fn tree(
                 if open {
                     for s in &row.steps {
                         step_row(ui, t, row, s, step_picked == Some(s.index), out);
+                        if let Some(j) = &row.live {
+                            under_step(ui, t, j, s, spacing, out);
+                        }
                         if let Some(j) = row.live.as_ref().filter(|_| s.waits) {
                             check_card(ui, t, cards, j.id, picked_job == Some(j.id), spacing);
                         }
@@ -430,6 +440,86 @@ fn check_card(
     if cards.sc.card(job).is_none() {
         return;
     }
+    indented(ui, spacing, |ui| {
+        start_check::card_ui(ui, cards.sc, job, t, cards.keyboard && picked, cards.now);
+    });
+}
+
+/// The two lines of a running job to a plotter over USB: what was sent
+/// ("Sent 45%", or [`mp::SENT_ALL`]) and what the plotter does (the time
+/// left by the estimate, or [`mp::PAUSED_ON_PLOTTER`]), both with
+/// [`mp::WATCH_CARD`].
+fn watch_lines(
+    ui: &mut Ui,
+    t: &Tokens,
+    step: usize,
+    count: usize,
+    progress: f64,
+    left_s: f64,
+    phase: JobPhase,
+) {
+    let sent = mp::sent_of_step(step, count, progress);
+    let (cut, ink) = match phase {
+        JobPhase::PausedOnPlotter => (mp::PAUSED_ON_PLOTTER.to_string(), t.warn_text),
+        JobPhase::Sending | JobPhase::Cutting => (mp::cut_left(left_s), t.text_dim),
+    };
+    for (line, color) in [(sent, t.text), (cut, ink)] {
+        let r = ui.add(
+            egui::Label::new(RichText::new(&line).color(color))
+                .wrap()
+                .sense(egui::Sense::hover()),
+        );
+        card(&r, &line, mp::WATCH_CARD, None, false);
+    }
+}
+
+/// "Pick a folder" under the step a job waits at for a folder to save
+/// into: the way back to the picker once its message is gone.
+fn folder_button(ui: &mut Ui, j: &JobView, out: &mut Out) {
+    let r = ui.button(toasts::PICK_FOLDER);
+    card(
+        &r,
+        toasts::PICK_FOLDER,
+        toasts::PICK_FOLDER_CARD,
+        None,
+        false,
+    );
+    if r.clicked() {
+        out.asks.push(Ask::Job(JobAsk::new(JobVerb::PickFolder, j)));
+    }
+}
+
+/// What stands under step `s` of a live job, indented like the step's
+/// text in the panel's usual spacing `spacing`: how far the step of a
+/// plotter over USB is, or the folder button.
+fn under_step(ui: &mut Ui, t: &Tokens, j: &JobView, s: &StepRow, spacing: f32, out: &mut Out) {
+    let watched = match &j.state {
+        JobState::Running {
+            step,
+            progress,
+            left_s,
+            phase,
+        } if j.usb && *step == s.index => Some((*progress, *left_s, *phase)),
+        _ => None,
+    };
+    let folder = matches!(&j.state, JobState::Waiting(c)
+        if c.reason == CheckReason::Folder && c.step_index == s.index);
+    if watched.is_none() && !folder {
+        return;
+    }
+    indented(ui, spacing, |ui| {
+        if let Some((progress, left_s, phase)) = watched {
+            watch_lines(ui, t, s.index, j.steps.len(), progress, left_s, phase);
+        }
+        if folder {
+            folder_button(ui, j, out);
+        }
+    });
+}
+
+/// `add` under a step row, indented like the step's text, in the panel's
+/// usual spacing `spacing`.
+fn indented(ui: &mut Ui, spacing: f32, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .inner_margin(egui::Margin {
             left: metrics::INDENT as i8,
@@ -439,7 +529,7 @@ fn check_card(
         })
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = spacing;
-            start_check::card_ui(ui, cards.sc, job, t, cards.keyboard && picked, cards.now);
+            add(ui);
         });
 }
 

@@ -113,7 +113,7 @@ fn dialog_open(h: &AppHarness) -> bool {
 }
 
 /// A File Output cut is never asked about on its own, but it can be
-/// rated: the person may have cut the file by other means. The jobs list
+/// rated: the person may have cut the file by other means. Jobs
 /// offers it like the Job card does.
 #[test]
 fn a_file_output_cut_can_be_rated_but_is_not_asked_about() {
@@ -550,7 +550,7 @@ fn the_question_owns_the_delete_key() {
 
 /// B4: the end note of a File Output job stays as it was. It offers no
 /// rating, it fades after its lifetime, and a click on it shows the file.
-/// The jobs list still offers "Rate...".
+/// Jobs still offers "Rate...".
 #[test]
 fn file_output_end_note_stays_as_it_was() {
     use flatcraft::ui::jobs as jb;
@@ -610,8 +610,9 @@ fn file_output_end_note_stays_as_it_was() {
     *now.lock().unwrap() += LIFETIME + std::time::Duration::from_millis(100);
     settle(&mut h);
     assert!(!app(&h).ui.toasts.iter().any(|t| t.id == note.id));
-    // The jobs list still offers Rate...
-    app_mut(&mut h).ui.jobs_list.show();
+    // Jobs still offers Rate...
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    settle(&mut h);
     settle(&mut h);
     h.get_by_role_and_label(Role::Button, jb::RATE);
 }

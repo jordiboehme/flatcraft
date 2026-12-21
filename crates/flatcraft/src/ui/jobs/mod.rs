@@ -1,13 +1,12 @@
 //! Jobs: every job FlatCraft knows of, as rows of [`tree`] (Now, Next and
 //! Recent), with the state that keeps them: what Clear took off, which
-//! row is picked and which are open, and the pictures decoded for them.
+//! row is picked and which are open.
 //! The texts and helpers every view of a job row shares live here too
-//! (the jobs list window, the journal, the Machines panel, Home's
-//! recipes).
+//! (the journal, the Machines panel, Home's recipes).
 //!
 //! Rows are built again only when the jobs changed (not their progress,
 //! which the live rows take as it comes), the cut log, the Developer
-//! switch or the jobs list's limit changed. The runner is only called
+//! switch or the limit of Recent changed. The runner is only called
 //! with the session lock released.
 
 pub mod bar;
@@ -26,9 +25,10 @@ use flatcraft_engine::jobs::{FrozenJob, JobId};
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
 use flatcraft_engine::prefs::JobsListLimit;
 
-use self::tree::{Group, JobRow, RowKey, Thumb, TreeInput};
+use self::tree::{Group, JobRow, RowKey, TreeInput};
 use super::machines_panel::{JobAsk, MarkAsk};
 use super::metrics;
+use super::outcome;
 use super::theme::Tokens;
 use super::{FlatCraftApp, lock};
 
@@ -72,8 +72,6 @@ pub const OPEN_JOURNAL: &str = "Open the journal";
 pub const OPEN_JOURNAL_CARD: &str = "Opens the journal: every job you ever sent, with its file and settings, so you can find it and make it again. This list shows only the latest ones.";
 /// The accessible name of a row's picture.
 pub const PICTURE_NAME: &str = "Job picture";
-/// The title of the card of a job of several steps.
-pub const STEPS_CARD: &str = "Steps of this job";
 /// What a job of a design without a file reads as once its tab is
 /// closed: never the engine's own name for it.
 pub const UNSAVED: &str = "Unsaved design";
@@ -119,28 +117,6 @@ pub fn cancelled_card(not_sent: usize) -> String {
             not_sent_line(n)
         ),
     }
-}
-
-/// The steps of a live job of several steps, one per line with how far
-/// each got, for its state's card; `None` for a job of one step.
-pub fn steps_text(steps: &[(String, StepState)]) -> Option<String> {
-    (steps.len() > 1).then(|| {
-        steps
-            .iter()
-            .enumerate()
-            .map(|(i, (name, st))| {
-                let how = match st {
-                    StepState::Pending => "to come",
-                    StepState::Running => "running",
-                    StepState::Done => "done",
-                    StepState::Failed => "failed",
-                    StepState::Stopped => "stopped",
-                };
-                format!("{}. {name} - {how}", i + 1)
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    })
 }
 
 /// How many steps of a logged job were never sent (a job cancelled on
@@ -367,12 +343,10 @@ pub struct JobsState {
     pub played: HashMap<JobId, usize>,
 }
 
-/// What the rows look up once per opening.
+/// What the rows look up once per visit.
 #[derive(Default)]
 pub(crate) struct Cache {
-    /// The decoded thumbnails, by row; `None` when there is none.
-    thumbs: HashMap<RowKey, Option<egui::TextureHandle>>,
-    /// Whether each file shown is still there, checked once per opening.
+    /// Whether each file shown is still there, checked once per visit.
     exists: HashMap<PathBuf, bool>,
 }
 
@@ -393,7 +367,7 @@ impl JobsState {
         self.builds
     }
 
-    /// How many rows there are: the panel's "All jobs (n)".
+    /// How many rows there are: the Machines panel's "Show in Jobs (n)".
     pub fn count(&self) -> usize {
         self.rows.len()
     }
@@ -483,23 +457,6 @@ impl JobsState {
             .filter(|k| keys.contains(k))
             .collect();
         self.picked = pick_after_change(&self.rows, self.picked.as_ref());
-        // Forget the pictures of rows no longer listed.
-        self.cache.thumbs.retain(|k, _| keys.contains(k));
-    }
-
-    /// Files and pictures are looked at again, and the rows built again.
-    pub(crate) fn refresh(&mut self) {
-        self.cache = Cache::default();
-        self.built = None;
-        self.read_at = None;
-    }
-
-    /// The view that showed the rows closed: the undo and the pictures
-    /// go, the preview's too.
-    pub(crate) fn closed(&mut self) {
-        self.undo = None;
-        self.cache = Cache::default();
-        self.preview.forget();
     }
 }
 
@@ -515,33 +472,6 @@ fn finished_keys(jobs: &[JobView]) -> HashSet<RowKey> {
 }
 
 impl Cache {
-    pub(crate) fn thumb(
-        &mut self,
-        ctx: &egui::Context,
-        row: &JobRow,
-    ) -> Option<egui::TextureHandle> {
-        if let Some(t) = self.thumbs.get(&row.key) {
-            return t.clone();
-        }
-        // A job that is still prepared has no picture yet: not kept, so
-        // it shows once the job is planned.
-        if matches!(&row.thumb, Thumb::Png(b) if b.is_empty()) {
-            return None;
-        }
-        let bytes = match &row.thumb {
-            Thumb::None => None,
-            Thumb::Png(b) => Some(b.as_ref().clone()),
-            Thumb::File(p) => std::fs::read(p).ok(),
-        };
-        let name = match &row.key {
-            RowKey::Job(id) => format!("flatcraft-jobs-job-{}", id.0),
-            RowKey::Entry(e) => format!("flatcraft-jobs-entry-{e}"),
-        };
-        let tex = bytes.and_then(|b| decode_thumbnail(ctx, &b, name));
-        self.thumbs.insert(row.key.clone(), tex.clone());
-        tex
-    }
-
     pub(crate) fn there(&mut self, file: &Path) -> bool {
         *self
             .exists
@@ -666,12 +596,8 @@ impl FlatCraftApp {
 
     /// Shows job `job` in Jobs: the workspace switches to Jobs, the job
     /// is picked (the step it waits at, if it waits) and its start check
-    /// card opens if it was folded. The jobs list window closes: Jobs
-    /// stands in its place.
+    /// card opens if it was folded.
     pub(crate) fn show_job(&mut self, job: JobId) {
-        if self.ui.jobs_list.open {
-            self.close_jobs_list();
-        }
         self.ui.workspace = super::Workspace::Jobs;
         let runner = Arc::clone(&lock(&self.session).jobs);
         let step = match runner.get(job).map(|j| j.state) {
@@ -685,6 +611,31 @@ impl FlatCraftApp {
         self.ui.start_check.show(job);
         // Rows for the pick, built now if they are not there yet.
         self.pump_jobs();
+    }
+
+    /// Shows Jobs with the pick as it is: the Machines panel's "Show in
+    /// Jobs (n)".
+    pub(crate) fn show_jobs(&mut self) {
+        self.ui.workspace = super::Workspace::Jobs;
+    }
+
+    /// "Rate..." of a row: opens "How did it go?" for the cut log entry
+    /// `entry`, read again, when it can still be rated and no other dialog
+    /// is open.
+    pub(crate) fn rate(&mut self, entry: &str) {
+        if super::modal_open(self) {
+            return;
+        }
+        let s = lock(&self.session);
+        let log = s.cut_log();
+        let asked = log
+            .get(entry)
+            .filter(|e| outcome::can_rate(e))
+            .and_then(|e| outcome::RatingDialog::about(e, &s));
+        drop(s);
+        if let Some(d) = asked {
+            self.ui.outcome = Some(d);
+        }
     }
 
     /// Does what the person asked for in the Jobs panel or the Jobs bar
@@ -717,23 +668,17 @@ impl FlatCraftApp {
     }
 
     /// Builds the rows again when the runner, the cut log, the Developer
-    /// switch or the jobs list's limit changed, while the jobs list or
-    /// the Machines panel (its "All jobs (n)") is open. Never call it
-    /// while holding the session lock.
+    /// switch or the limit of Recent changed, while Jobs shows or the
+    /// Machines panel (its "Show in Jobs (n)") is open. Never call it while
+    /// holding the session lock.
     pub(crate) fn pump_jobs(&mut self) {
-        if std::mem::take(&mut self.ui.jobs_list.fresh) {
-            self.ui.jobs.refresh();
-        }
-        // Away from every view that shows the files, the next one looks
-        // at them again: a file moved meanwhile dims its button.
-        if !self.ui.jobs_list.open && self.ui.workspace != super::Workspace::Jobs {
+        // Away from Jobs, which shows the files, the next visit looks at
+        // them again: a file moved meanwhile dims its button.
+        if self.ui.workspace != super::Workspace::Jobs {
             self.ui.jobs.cache.exists.clear();
-        }
-        if !self.ui.jobs_list.open
-            && !self.machines_open()
-            && self.ui.workspace != super::Workspace::Jobs
-        {
-            return;
+            if !self.machines_open() {
+                return;
+            }
         }
         let (runner, log, developer, limit) = {
             let s = lock(&self.session);

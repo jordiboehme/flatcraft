@@ -23,7 +23,7 @@
 //! near the visible ones stay held. What was read is kept while the window is
 //! open and dropped when it closes.
 //!
-//! It opens from the jobs list's "Open the journal" and from Window >
+//! It opens from the Jobs bar's "Open the journal" and from Window >
 //! Journal, and counts as a dialog for the document's keys and the menus.
 //! Escape closes it when no other dialog, text field or menu has the
 //! keys. Test machine jobs show only with the Developer switch on.
@@ -363,7 +363,7 @@ const END_W: f32 = 136.0;
 const RATING_W: f32 = 88.0;
 /// The thumbnail, a square.
 const THUMB: f32 = metrics::ROW;
-/// A row is as high as a row of the jobs list.
+/// The height of a row.
 const ROW_H: f32 = jobs::ROW_H;
 /// The room before a column's text.
 const GAP: f32 = metrics::SPACE_8;
@@ -943,7 +943,7 @@ pub fn list_when(date: &str, tz: &jiff::tz::TimeZone) -> String {
     )
 }
 
-/// How the job ended, in the jobs list's words.
+/// How the job ended, in the words of Jobs.
 fn end_word(kind: EndKind) -> &'static str {
     match kind {
         EndKind::Done => jobs::DONE,
@@ -1010,9 +1010,8 @@ enum Do {
     },
 }
 
-/// A cell of `w` points in a row, drawn like the jobs list's cells: it
-/// keeps its whole width whatever its content, so the heads and the
-/// cells of every row line up. Its content starts [`GAP`] in.
+/// A cell of `w` points in a row: it keeps its whole width whatever its
+/// content, so the heads and the cells of every row line up. Its content starts [`GAP`] in.
 fn cell<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.allocate_ui_with_layout(vec2(w, ROW_H), Layout::left_to_right(Align::Center), |ui| {
         ui.set_width(w);
@@ -1180,7 +1179,7 @@ fn tool_row(
         );
         super::settings::set_name(ui, &r, SEARCH_NAME);
         card(&r, SEARCH_NAME, SEARCH_CARD, None, false);
-        // Framed also while off, like the jobs list's filters.
+        // Framed also while off.
         let r = ui.add(egui::Button::new(RECIPES).selected(f.recipes));
         card(&r, RECIPES, RECIPES_CARD, None, false);
         if r.clicked() {
@@ -2137,14 +2136,10 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
 // ---------------------------------------------------------------- app
 
 impl FlatCraftApp {
-    /// Opens the journal (the jobs list's and the Jobs bar's "Open the
-    /// journal", Window > Journal). An open jobs list closes: one window
-    /// at a time. Jobs stays behind the journal as it is, its Undo clear
+    /// Opens the journal (the Jobs bar's "Open the journal", Window >
+    /// Journal). Jobs stays behind the journal as it is, its Undo clear
     /// too.
     pub(crate) fn open_journal(&mut self) {
-        if self.ui.jobs_list.open {
-            self.close_jobs_list();
-        }
         self.ui.journal.show();
     }
 

@@ -2023,3 +2023,1096 @@ fn the_marker_and_the_indicator_agree() {
     common::held::runner(&s).stop(paused);
     common::held::runner(&s).stop(waiting);
 }
+
+// ---------------------------------------------------------------- the rows, their buttons and what Clear keeps
+
+use flatcraft::ui::machines_panel as mp;
+use flatcraft::ui::{outcome, start_check};
+use flatcraft_engine::jobs::JobRunner;
+
+/// The tab of the unsaved design these tests send.
+const UNSAVED_TAB: &str = "Untitled 1";
+
+fn runner(s: &SharedSession) -> Arc<JobRunner> {
+    s.lock().unwrap().jobs.clone()
+}
+
+/// A cut log entry of the job `document`, ended `end` on `target` at
+/// `date`.
+fn entry(id: &str, document: &str, target: Target, end: JobEnd, date: &str) -> CutEntry {
+    let mut e = file_entry(id, target);
+    e.document = document.into();
+    e.end = Some(end);
+    e.date = date.into();
+    e
+}
+
+fn log(dir: &tempfile::TempDir, e: &CutEntry) {
+    cutlog::append(dir.path(), e).unwrap();
+}
+
+/// A window on a session without jobs of this run, its hover cards shown
+/// at once.
+fn plain_window(
+    dir: &tempfile::TempDir,
+    setup: impl FnOnce(flatcraft::ui::FlatCraftApp) -> flatcraft::ui::FlatCraftApp,
+) -> (SharedSession, AppHarness) {
+    let s = session(dir);
+    let mut h = harness_with(dir, s.clone(), setup);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.run_plan();
+    (s, h)
+}
+
+/// The job rows named `label`, top to bottom.
+fn rows<'a>(h: &'a AppHarness, label: &'a str) -> Vec<egui_kittest::Node<'a>> {
+    let mut found: Vec<_> = h
+        .query_all_by_role_and_label(Role::ListItem, label)
+        .collect();
+    found.sort_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    found
+}
+
+fn top_of(h: &AppHarness, label: &str) -> f32 {
+    rows(h, label)
+        .first()
+        .unwrap_or_else(|| panic!("{label} is in the list"))
+        .rect()
+        .top()
+}
+
+/// Picks the row named `label`: what it offers shows under it.
+fn pick(h: &mut AppHarness, label: &str) {
+    row(h, label).click();
+    h.run_plan();
+}
+
+/// Whether the picked row offers "Rate...".
+fn rate_offered(h: &AppHarness) -> bool {
+    h.query_by_role_and_label(Role::Button, jb::RATE).is_some()
+}
+
+fn press_bar(h: &mut AppHarness, label: &str) {
+    h.get_by_role_and_label(Role::Button, label).click();
+    h.run_plan();
+}
+
+/// A File Output send of this session, done; its held back "How did it
+/// go?" is not part of these tests.
+fn file_job(s: &SharedSession, h: &mut AppHarness) -> JobId {
+    let file_output = s
+        .lock()
+        .unwrap()
+        .machines
+        .list
+        .iter()
+        .find(|m| m.name == "File Output")
+        .unwrap()
+        .id
+        .clone();
+    let id = send(s, &file_output);
+    step_until(h, "the file job is done", |_| {
+        runner(s)
+            .get(id)
+            .is_some_and(|j| j.state == JobState::Done && j.cut_log_entry.is_some())
+    });
+    h.run_plan();
+    app_mut(h).ui.outcome = None;
+    app_mut(h).ui.outcome_next.clear();
+    h.run_plan();
+    id
+}
+
+#[test]
+fn the_live_rows_stand_above_history() {
+    let (mut w, first, second) = running_and_queued();
+    // History, newer than both: still below them.
+    log(
+        &w.dir,
+        &entry(
+            "h1",
+            "Old birthday card",
+            Target::File { files: vec![] },
+            JobEnd::Done,
+            "2099-01-01T00:00:00Z",
+        ),
+    );
+    w.h.run_plan();
+    let h = &mut w.h;
+    let live = rows(h, "Square");
+    assert_eq!(live.len(), 2, "the running and the queued job");
+    let history = top_of(h, "Old birthday card");
+    assert!(live.iter().all(|r| r.rect().top() < history));
+    // Each row's card names its machine and its state.
+    assert!(row_card_says(h, "Square", "Machine: Workbench test"));
+    assert!(row_card_says(
+        h,
+        "Old birthday card",
+        "Machine: Cameo in the attic"
+    ));
+    assert!(row_card_says(h, "Old birthday card", "State: Done"));
+    // Cancel takes the queued job out; its row leaves the line.
+    let cancel = panel::action_name(panel::CANCEL, "Square");
+    h.query_all_by_role_and_label(Role::Button, &cancel)
+        .find(|n| !n.accesskit_node().is_disabled())
+        .expect("the queued job's Cancel")
+        .click();
+    h.run_plan();
+    assert_eq!(common::held::job(&w.s, second).state, JobState::Cancelled);
+    assert!(common::held::job(&w.s, first).state.is_active());
+    assert_eq!(rows(&w.h, "Square").len(), 1);
+}
+
+/// Rates the one step of `entry`: all the way through, a clean backing.
+fn rate_worked(s: &SharedSession, entry: &str, note: &str) {
+    let block = flatcraft_engine::materials::StepAnswer {
+        step: 0,
+        through: flatcraft_engine::materials::Through::Yes,
+        backing: Some(flatcraft_engine::materials::Backing::No),
+        something_else: false,
+        blade_depth: None,
+    };
+    s.lock()
+        .unwrap()
+        .record_rating(entry, &[block], note, false)
+        .unwrap();
+}
+
+#[test]
+fn rate_opens_the_outcome_dialog_for_that_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = plain_window(&dir, |a| a);
+    let failed = JobEnd::Failed {
+        reason: "Jam.".into(),
+    };
+    let file = Target::File {
+        files: vec![dir.path().join("output/x.gpgl")],
+    };
+    for (id, name, target, end, day) in [
+        ("u1", "First cut", Target::Usb, JobEnd::Done, 1),
+        ("u2", "Second cut", Target::Usb, JobEnd::Done, 2),
+        ("u3", "Rated cut", Target::Usb, JobEnd::Done, 3),
+        ("u4", "Torn cut", Target::Usb, failed, 4),
+        ("u5", "File job", file, JobEnd::Done, 5),
+    ] {
+        let date = format!("2026-11-0{day}T10:00:00Z");
+        log(&dir, &entry(id, name, target, end, &date));
+    }
+    rate_worked(&s, "u3", "clean");
+    to_jobs(&mut h);
+    // Newest first.
+    assert!(top_of(&h, "File job") < top_of(&h, "Second cut"));
+    assert!(top_of(&h, "Second cut") < top_of(&h, "First cut"));
+    // The unrated done cuts offer Rate, a File Output job too; a rated
+    // and a failed one do not (`outcome::can_rate`).
+    for (name, offers) in [
+        ("File job", true),
+        ("Torn cut", false),
+        ("Rated cut", false),
+        ("Second cut", true),
+        ("First cut", true),
+    ] {
+        pick(&mut h, name);
+        assert_eq!(rate_offered(&h), offers, "{name}");
+    }
+    // The rated one says its result in a word.
+    assert!(row_card_says(&mut h, "Rated cut", "Rating: Worked"));
+    press_bar(&mut h, jb::RATE);
+    let open = app(&h).ui.outcome.as_ref().expect("How did it go? opens");
+    assert_eq!(open.entry, "u1");
+    h.get_by_label(outcome::THROUGH_Q);
+    // Escape closes the question; Jobs stays with its pick.
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    // Saving a rating takes the Rate button away.
+    pick(&mut h, "File job");
+    press_bar(&mut h, jb::RATE);
+    assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, "u5");
+    h.get_by_role_and_label(Role::RadioButton, outcome::THROUGH_NO)
+        .click();
+    h.run_plan();
+    h.root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == Role::Dialog)
+        .find(|d| d.query_by_label(outcome::THROUGH_Q).is_some())
+        .expect("the question is open")
+        .get_by_role_and_label(Role::Button, outcome::SAVE)
+        .click();
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+    pick(&mut h, "File job");
+    assert!(!rate_offered(&h));
+    // A Rate click never opens over another dialog.
+    pick(&mut h, "Second cut");
+    app_mut(&mut h).ui.machines.stop = Some(mp::StopAsk {
+        job: JobId(999),
+        name: "Elsewhere".into(),
+        plotter: false,
+    });
+    press_bar(&mut h, jb::RATE);
+    assert!(app(&h).ui.outcome.is_none(), "not over another dialog");
+    app_mut(&mut h).ui.machines.stop = None;
+    h.run_plan();
+}
+
+/// An entry that does not say how its job ended is no Done job: no Rate
+/// and no rating, as the rating itself sees it.
+#[test]
+fn an_entry_without_its_end_is_not_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    let mut e = entry(
+        "n1",
+        "Unknown end",
+        Target::Usb,
+        JobEnd::Done,
+        "2026-11-01T10:00:00Z",
+    );
+    e.end = None;
+    log(&dir, &e);
+    to_jobs(&mut h);
+    pick(&mut h, "Unknown end");
+    assert!(!rate_offered(&h));
+    assert!(row_card_says(&mut h, "Unknown end", "State: Failed"));
+    assert!(row_card_says(&mut h, "Unknown end", jb::NO_END));
+    assert!(!row_card_says(&mut h, "Unknown end", jb::NOT_RATED));
+}
+
+#[test]
+fn test_jobs_have_no_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = plain_window(&dir, |a| a);
+    s.lock().unwrap().prefs.developer = true;
+    let mut fake = entry(
+        "t1",
+        "Pretend cut",
+        Target::Test,
+        JobEnd::Done,
+        "2026-11-01T10:00:00Z",
+    );
+    fake.machine = Some("Workbench test".into());
+    log(&dir, &fake);
+    log(
+        &dir,
+        &entry(
+            "u1",
+            "Real cut",
+            Target::Usb,
+            JobEnd::Done,
+            "2026-11-02T10:00:00Z",
+        ),
+    );
+    to_jobs(&mut h);
+    // Shown with the developer switch on; only the real cut has Rate,
+    // and the other says why not.
+    pick(&mut h, "Real cut");
+    assert!(rate_offered(&h));
+    pick(&mut h, "Pretend cut");
+    assert!(!rate_offered(&h));
+    assert!(row_card_says(&mut h, "Pretend cut", cutlog::TEST_NOT_RATED));
+    // With the switch off, finished test jobs leave the list.
+    s.lock().unwrap().prefs.developer = false;
+    h.run_plan();
+    assert!(rows(&h, "Pretend cut").is_empty());
+    assert_eq!(rows(&h, "Real cut").len(), 1);
+}
+
+/// A cut on a plotter that only drew with the pen offers no Rate, and its
+/// card says why. A force ladder offers Rate (its grid rates it), and
+/// once rated it reads "Rated".
+#[test]
+fn a_pen_job_says_why_it_is_not_rated_and_a_ladder_is_rated() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = plain_window(&dir, |a| a);
+    let mut pen = entry(
+        "p1",
+        "Pen drawing",
+        Target::Usb,
+        JobEnd::Done,
+        "2026-11-01T10:00:00Z",
+    );
+    pen.steps[0].tool = flatcraft_core::document::Tool::Pen;
+    log(&dir, &pen);
+    let mut ladder = entry(
+        "l1",
+        "Force ladder",
+        Target::Usb,
+        JobEnd::Done,
+        "2026-11-02T10:00:00Z",
+    );
+    ladder.steps[0].ladder = Some(flatcraft_core::test_pattern::Ladder {
+        start_force: 8,
+        step: 2,
+        count: 3,
+    });
+    log(&dir, &ladder);
+    to_jobs(&mut h);
+    pick(&mut h, "Force ladder");
+    assert!(rate_offered(&h));
+    pick(&mut h, "Pen drawing");
+    assert!(!rate_offered(&h));
+    assert!(row_card_says(&mut h, "Pen drawing", cutlog::PEN_NOT_RATED));
+    s.lock()
+        .unwrap()
+        .record_ladder(
+            "l1",
+            0,
+            &[(10, Some(flatcraft_materials::record::CutResult::Worked))],
+            "",
+        )
+        .unwrap();
+    h.run_plan();
+    pick(&mut h, "Force ladder");
+    assert!(!rate_offered(&h));
+    assert!(row_card_says(&mut h, "Force ladder", "Rating: Rated"));
+}
+
+/// Stop in a row asks first; Escape keeps the job going.
+#[test]
+fn stop_in_a_row_asks_first() {
+    let mut w = common::held::held_window();
+    let id = w.running_job();
+    to_jobs(&mut w.h);
+    let stop = panel::action_name(panel::STOP, "Square");
+    press_bar(&mut w.h, &stop);
+    w.h.get_by_label(&mp::stop_title("Square"));
+    w.h.key_press(egui::Key::Escape);
+    w.h.run_plan();
+    assert!(app(&w.h).ui.machines.stop.is_none());
+    assert_eq!(app(&w.h).ui.workspace, Workspace::Jobs);
+    assert!(common::held::job(&w.s, id).state.is_active());
+    // Asked again, a click stops it.
+    press_bar(&mut w.h, &stop);
+    press_bar(&mut w.h, mp::STOP_CONFIRM);
+    let s = w.s.clone();
+    step_until(&mut w.h, "the job stops", |_| {
+        common::held::job(&s, id).state == JobState::Stopped
+    });
+}
+
+#[test]
+fn a_row_acts_only_on_the_state_it_showed() {
+    let (mut w, running, next) = running_and_queued();
+    let s = w.s.clone();
+    let now = |id| common::held::job(&s, id);
+    // The row showed the job queued.
+    let seen = now(next);
+    assert_eq!(seen.state, JobState::Queued);
+    // Meanwhile it moved on: the job before it stopped, and it started.
+    runner(&s).stop(running);
+    step_until(&mut w.h, "the next job waits at its check", |_| {
+        matches!(now(next).state, JobState::Waiting(_))
+    });
+    runner(&s).start(next, Origin::User, false).unwrap();
+    step_until(&mut w.h, "the next job runs", |_| {
+        matches!(now(next).state, JobState::Running { .. })
+    });
+    // The row's Cancel lands now: it does nothing, it does not ask to
+    // stop a job that runs.
+    app_mut(&mut w.h).act_on_job(mp::JobAsk::new(mp::JobVerb::Cancel, &seen));
+    assert!(app(&w.h).ui.machines.stop.is_none());
+    assert!(matches!(now(next).state, JobState::Running { .. }));
+    // Stop of a job that ended meanwhile asks nothing either.
+    let shown = now(next);
+    runner(&s).stop(next);
+    step_until(&mut w.h, "it stops", |_| !now(next).state.is_active());
+    app_mut(&mut w.h).act_on_job(mp::JobAsk::new(mp::JobVerb::Stop, &shown));
+    assert!(app(&w.h).ui.machines.stop.is_none());
+}
+
+/// Resume in a row opens the job's check under its step; after the quiet
+/// moment its start button lets the job go on.
+#[test]
+fn resume_in_a_row_shows_the_start_check() {
+    let mut w = common::held::held_window();
+    let id = w.running_job();
+    let s = w.s.clone();
+    let now = move || common::held::job(&s, id).state;
+    to_jobs(&mut w.h);
+    press_bar(&mut w.h, &panel::action_name(panel::PAUSE, "Square"));
+    step_until(&mut w.h, "the job pauses", |_| {
+        matches!(now(), JobState::Paused { .. })
+    });
+    w.h.run_plan();
+    press_bar(&mut w.h, &panel::action_name(panel::RESUME, "Square"));
+    let card = app(&w.h).ui.start_check.card(id).expect("the check's card");
+    assert_eq!(card.check.reason, CheckReason::Resume);
+    let start = start_check::start_label(&card.check);
+    past_quiet(&mut w.h, &w.clock);
+    w.h.get_by_role_and_label(Role::Button, &start)
+        .scroll_to_me();
+    w.h.run_plan();
+    press_bar(&mut w.h, &start);
+    step_until(&mut w.h, "the job runs again", |_| {
+        matches!(now(), JobState::Running { .. })
+    });
+    assert!(app(&w.h).ui.start_check.card(id).is_none());
+}
+
+/// In the smallest window the buttons of a row stay whole.
+#[test]
+fn a_narrow_window_keeps_the_row_buttons_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    common::import_square(&s);
+    let machine = test_machine(&s);
+    let mut h = common::harness_sized(&dir, s.clone(), [900.0, 600.0], 4, |a| a);
+    let id = send(&s, &machine);
+    step_until(&mut h, "the start check card", |h| {
+        app(h).ui.start_check.card(id).is_some()
+    });
+    app_mut(&mut h).ui.toasts.clear();
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .panels
+        .set_collapsed(flatcraft::ui::rails::SidePanel::Jobs, false);
+    to_jobs(&mut h);
+    let window = h.ctx.content_rect();
+    for verb in [panel::PAUSE, panel::STOP, panel::CANCEL] {
+        let r = h
+            .get_by_role_and_label(Role::Button, &panel::action_name(verb, UNSAVED_TAB))
+            .rect();
+        assert!(window.contains_rect(r), "{verb}: {r:?} in {window:?}");
+    }
+    runner(&s).cancel(id);
+}
+
+/// Holds a test machine step and reports one more point of progress for
+/// each count of the shared number, until it is stopped.
+struct Ticking(Arc<std::sync::atomic::AtomicU64>);
+
+struct TickingTransport(Arc<std::sync::atomic::AtomicU64>);
+
+impl flatcraft_device::Transport for TickingTransport {
+    fn send_job(
+        &mut self,
+        _job: &flatcraft_device::gpgl::CheckedJob,
+        _name: &str,
+        _log: &mut flatcraft_device::bytelog::ByteLog,
+        ctl: &mut dyn flatcraft_device::RunControl,
+    ) -> Result<flatcraft_device::SendReport, flatcraft_device::TransportError> {
+        let mut told = None;
+        loop {
+            let ticks = self.0.load(std::sync::atomic::Ordering::SeqCst);
+            if told != Some(ticks) {
+                told = Some(ticks);
+                ctl.progress((42.5 + ticks as f64) / 100.0);
+            }
+            if ctl.checkpoint() == flatcraft_device::Checkpoint::Stop {
+                return Err(flatcraft_device::TransportError::Stopped);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+}
+
+impl flatcraft_engine::jobs::TransportFactory for Ticking {
+    fn open(
+        &self,
+        _machine: &flatcraft_engine::machines::Machine,
+        _profile: &flatcraft_device::PlotterProfile,
+        _folder: Option<flatcraft_engine::jobs::runner::OutputFolder>,
+        _estimate_s: f64,
+    ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
+        Ok(Box::new(TickingTransport(self.0.clone())))
+    }
+}
+
+#[test]
+fn progress_ticks_do_not_rebuild_the_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    common::import_square(&s);
+    let machine = test_machine(&s);
+    let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    s.lock()
+        .unwrap()
+        .use_transports(Box::new(Ticking(ticks.clone())));
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    h.run_plan();
+    let id = send(&s, &machine);
+    runner(&s).start(id, Origin::User, false).unwrap();
+    let at = |want: f64| {
+        matches!(runner(&s).get(id).unwrap().state,
+            JobState::Running { progress, .. } if progress > want)
+    };
+    step_until(&mut h, "the job runs", |_| at(0.42));
+    to_jobs(&mut h);
+    let builds = app(&h).ui.jobs.builds();
+    assert!(h.query_all_by_label("42%").next().is_some());
+    for n in 1..=5u64 {
+        ticks.store(n, std::sync::atomic::Ordering::SeqCst);
+        step_until(&mut h, "the tick lands", |_| at((42 + n) as f64 / 100.0));
+        h.run_plan();
+        let want = format!("{}%", 42 + n);
+        assert!(h.query_all_by_label(&want).next().is_some(), "{want}");
+    }
+    assert_eq!(
+        app(&h).ui.jobs.builds(),
+        builds,
+        "progress alone builds nothing"
+    );
+    // A change of state does build them again.
+    runner(&s).stop(id);
+    step_until(&mut h, "it stops", |_| {
+        !runner(&s).get(id).unwrap().state.is_active()
+    });
+    h.run_plan();
+    assert!(app(&h).ui.jobs.builds() > builds);
+}
+
+/// A held back "How did it go?" opens in Jobs, but never over another
+/// dialog.
+#[test]
+fn a_held_back_question_waits_for_manage_or_stop_in_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = plain_window(&dir, |a| a);
+    let e = entry(
+        "q1",
+        "Held back cut",
+        Target::Usb,
+        JobEnd::Done,
+        "2026-11-01T10:00:00Z",
+    );
+    log(&dir, &e);
+    let q = outcome::RatingDialog::about(&e, &s.lock().unwrap()).unwrap();
+    to_jobs(&mut h);
+    app_mut(&mut h).ui.manage.show();
+    h.run_plan();
+    app_mut(&mut h).ui.outcome_next.push_back(q.clone());
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none(), "not over Manage machines");
+    app_mut(&mut h).ui.manage.open = false;
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_some(), "once Manage closed");
+    app_mut(&mut h).ui.outcome = None;
+    // The same with Stop's question.
+    app_mut(&mut h).ui.machines.stop = Some(mp::StopAsk {
+        job: JobId(999),
+        name: "Elsewhere".into(),
+        plotter: false,
+    });
+    app_mut(&mut h).ui.outcome_next.push_back(q);
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none(), "not over the Stop question");
+    app_mut(&mut h).ui.machines.stop = None;
+    h.run_plan();
+    assert!(
+        app(&h).ui.outcome.is_some(),
+        "once the Stop question closed"
+    );
+    h.get_by_label(outcome::THROUGH_Q);
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+}
+
+#[test]
+fn a_job_cancelled_on_the_plotter_says_so_and_cannot_be_rated() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    let e = entry(
+        "c1",
+        "Cancelled star",
+        Target::Usb,
+        JobEnd::CancelledAtPlotter,
+        "2026-11-03T10:00:00Z",
+    );
+    log(&dir, &e);
+    assert!(!outcome::can_rate(&e));
+    to_jobs(&mut h);
+    pick(&mut h, "Cancelled star");
+    assert_eq!(jb::CANCELLED_AT_PLOTTER, "Cancelled on the plotter");
+    assert!(
+        h.query_all_by_label(jb::CANCELLED_AT_PLOTTER)
+            .next()
+            .is_some()
+    );
+    assert!(!rate_offered(&h));
+    assert!(row_card_says(
+        &mut h,
+        "Cancelled star",
+        cutlog::CANCELLED_NOT_RATED
+    ));
+}
+
+/// The card of the row `name` of a job cancelled on the plotter.
+fn cancelled_card_of(h: &mut AppHarness, name: &str) -> String {
+    to_jobs(h);
+    row(h, name).hover();
+    h.run_plan();
+    h.run_plan();
+    h.query_all_by_label_contains("cancelled this job")
+        .map(|n| {
+            let a = n.accesskit_node();
+            a.value().or(a.label()).unwrap_or_default().to_string()
+        })
+        .next()
+        .expect("the row's card")
+}
+
+/// The card for a cut log entry with `later` steps after the cancelled
+/// one, which were not sent.
+fn cancelled_card_shown(later: usize) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    let mut e = entry(
+        "c1",
+        "Cancelled star",
+        Target::Usb,
+        JobEnd::CancelledAtPlotter,
+        "2026-11-03T10:00:00Z",
+    );
+    e.steps[0].state = StepState::Stopped;
+    for n in 0..later {
+        let mut s = e.steps[0].clone();
+        s.name = format!("Step {}", n + 2);
+        s.state = StepState::Pending;
+        e.steps.push(s);
+    }
+    log(&dir, &e);
+    cancelled_card_of(&mut h, "Cancelled star")
+}
+
+/// A job of one step has no later step to talk about; a job of several
+/// says how many of its steps were not sent.
+#[test]
+fn the_cancelled_card_names_later_steps_only_when_there_were_some() {
+    assert_eq!(
+        jb::cancelled_card(0),
+        "Someone cancelled this job on the plotter's touchscreen while it cut. There is no finished cut, so it cannot be rated."
+    );
+    assert_eq!(
+        jb::cancelled_card(1),
+        "Someone cancelled this job on the plotter's touchscreen while it cut. The next step was not sent. There is no finished cut, so it cannot be rated."
+    );
+    assert_eq!(jb::not_sent_line(1), "The next step was not sent.");
+    assert_eq!(jb::not_sent_line(2), "The 2 steps after it were not sent.");
+    let one = cancelled_card_shown(0);
+    assert!(one.contains(&jb::cancelled_card(0)), "{one}");
+    assert!(!one.contains("not sent"), "{one}");
+    let two = cancelled_card_shown(1);
+    assert!(two.contains(&jb::cancelled_card(1)), "{two}");
+}
+
+/// Cancels the first job as if on the plotter's touchscreen; every later
+/// job gets the real transports.
+#[derive(Default)]
+struct CancelFirst(std::sync::atomic::AtomicBool);
+
+struct CancelledTransport;
+
+impl flatcraft_device::Transport for CancelledTransport {
+    fn send_job(
+        &mut self,
+        _job: &flatcraft_device::gpgl::CheckedJob,
+        _name: &str,
+        _log: &mut flatcraft_device::bytelog::ByteLog,
+        _ctl: &mut dyn flatcraft_device::RunControl,
+    ) -> Result<flatcraft_device::SendReport, flatcraft_device::TransportError> {
+        Err(flatcraft_device::TransportError::CancelledAtPlotter)
+    }
+}
+
+impl flatcraft_engine::jobs::TransportFactory for CancelFirst {
+    fn open(
+        &self,
+        machine: &flatcraft_engine::machines::Machine,
+        profile: &flatcraft_device::PlotterProfile,
+        folder: Option<flatcraft_engine::jobs::runner::OutputFolder>,
+        estimate_s: f64,
+    ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
+        if !self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Ok(Box::new(CancelledTransport));
+        }
+        flatcraft_engine::jobs::runner::DeviceTransports.open(machine, profile, folder, estimate_s)
+    }
+}
+
+/// A job of this run cancelled on the plotter in its first of two steps,
+/// whose cut log entry could not be written: its row comes from the
+/// runner, and its card says the next step was not sent.
+#[test]
+fn a_live_job_cancelled_on_the_plotter_names_the_step_not_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    common::import_square(&s);
+    let machine = test_machine(&s);
+    {
+        let mut g = s.lock().unwrap();
+        let step = g.execute("steps.add", json!({}), Origin::User).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        common::square_in_step(&mut g, u32::try_from(step).unwrap());
+    }
+    // The cut log cannot be written: a folder stands in its place.
+    std::fs::create_dir(cutlog::path(dir.path())).unwrap();
+    s.lock()
+        .unwrap()
+        .use_transports(Box::new(CancelFirst::default()));
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.run_plan();
+    let id = send(&s, &machine);
+    runner(&s).start(id, Origin::User, false).unwrap();
+    step_until(&mut h, "the job is cancelled on the plotter", |_| {
+        runner(&s).get(id).unwrap().state == JobState::CancelledAtPlotter
+    });
+    let j = runner(&s).get(id).unwrap();
+    assert_eq!(j.cut_log_entry, None, "the runner's own row shows");
+    assert_eq!(
+        j.steps.iter().map(|(_, st)| *st).collect::<Vec<_>>(),
+        [StepState::Stopped, StepState::Pending]
+    );
+    let card = cancelled_card_of(&mut h, UNSAVED_TAB);
+    assert!(card.contains(&jb::cancelled_card(1)), "{card}");
+}
+
+#[test]
+fn clear_hides_finished_jobs_of_this_session_only() {
+    let (mut w, running, queued) = running_and_queued();
+    // History from before this session.
+    log(
+        &w.dir,
+        &entry(
+            "old1",
+            "Old birthday card",
+            Target::Usb,
+            JobEnd::Done,
+            "2026-11-01T10:00:00Z",
+        ),
+    );
+    // A job of this session that ended: File Output, logged.
+    run(
+        &w.s,
+        "job.set_plotter",
+        json!({ "id": "silhouette-cameo-2" }),
+    );
+    file_job(&w.s, &mut w.h);
+    let h = &mut w.h;
+    assert_eq!(rows(h, "Square").len(), 3, "running, in line and ended");
+    assert_eq!(rows(h, "Old birthday card").len(), 1);
+    let count = app(h).ui.jobs.count();
+    let prefs = w.s.lock().unwrap().prefs.clone();
+    let log_bytes = std::fs::read(cutlog::path(w.dir.path())).unwrap();
+    let jobs = runner(&w.s).jobs().len();
+    press_bar(h, jb::CLEAR);
+    assert_eq!(
+        rows(h, "Square").len(),
+        2,
+        "the running job and the one in line stay"
+    );
+    assert_eq!(common::held::job(&w.s, queued).state, JobState::Queued);
+    assert!(common::held::job(&w.s, running).state.is_active());
+    assert_eq!(rows(h, "Old birthday card").len(), 1, "older rows stay");
+    assert_eq!(app(h).ui.jobs.count(), count - 1);
+    // Nothing is deleted.
+    assert_eq!(w.s.lock().unwrap().prefs, prefs);
+    assert_eq!(
+        std::fs::read(cutlog::path(w.dir.path())).unwrap(),
+        log_bytes
+    );
+    assert_eq!(runner(&w.s).jobs().len(), jobs);
+    press_bar(h, jb::UNDO_CLEAR);
+    assert_eq!(rows(h, "Square").len(), 3);
+    assert_eq!(app(h).ui.jobs.count(), count);
+    for text in [jb::CLEAR_CARD, jb::UNDO_CLEAR_CARD, jb::NOTHING_TO_CLEAR] {
+        assert!(!text.contains('\u{2014}'));
+    }
+}
+
+/// Clear and Undo clear never change what a row offers: a job of this
+/// session cancelled on the plotter comes back without "Rate...", a done
+/// blade cut beside it with one.
+#[test]
+fn undo_clear_brings_a_cancelled_job_back_without_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    common::import_square(&s);
+    s.lock()
+        .unwrap()
+        .use_transports(Box::new(CancelFirst::default()));
+    let m = s.lock().unwrap().machines.list[0].id.0.clone();
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    h.run_plan();
+    // A send to File Output runs at once; this one says it was cancelled.
+    let s2 = s.clone();
+    std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "job.send",
+            json!({ "machine_id": m }),
+            Origin::User,
+        )
+    })
+    .join()
+    .unwrap()
+    .unwrap_err();
+    let cancelled = runner(&s).jobs().last().unwrap().id;
+    step_until(&mut h, "the job is cancelled on the plotter", |_| {
+        let j = runner(&s).get(cancelled).unwrap();
+        j.state == JobState::CancelledAtPlotter && j.cut_log_entry.is_some()
+    });
+    let done = file_job(&s, &mut h);
+    to_jobs(&mut h);
+    let entry_of = |id| RowKey::Entry(runner(&s).get(id).unwrap().cut_log_entry.unwrap());
+    let (cancelled, done) = (entry_of(cancelled), entry_of(done));
+    let check = |h: &mut AppHarness| {
+        assert_eq!(app(h).ui.jobs.count(), 2);
+        for (key, offers) in [(&cancelled, false), (&done, true)] {
+            app_mut(h).ui.jobs.picked = Some(Pick {
+                key: key.clone(),
+                step: None,
+            });
+            h.run_plan();
+            assert_eq!(rate_offered(h), offers, "{key:?}");
+        }
+        assert!(
+            h.query_all_by_label(jb::CANCELLED_AT_PLOTTER)
+                .next()
+                .is_some()
+        );
+    };
+    check(&mut h);
+    press_bar(&mut h, jb::CLEAR);
+    assert_eq!(app(&h).ui.jobs.count(), 0);
+    assert!(!rate_offered(&h));
+    press_bar(&mut h, jb::UNDO_CLEAR);
+    check(&mut h);
+}
+
+#[test]
+fn clear_is_dimmed_with_nothing_finished_in_this_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    // Only history from before this session.
+    log(
+        &dir,
+        &entry(
+            "old1",
+            "Old birthday card",
+            Target::Usb,
+            JobEnd::Done,
+            "2026-11-01T10:00:00Z",
+        ),
+    );
+    to_jobs(&mut h);
+    row(&h, "Old birthday card");
+    assert!(bar_dimmed(&h, jb::CLEAR));
+    assert!(card_says(&mut h, jb::CLEAR, jb::NOTHING_TO_CLEAR));
+}
+
+/// With a cleared job and a new finished one, the bar offers both, and
+/// the second Clear replaces what Undo clear brings back.
+#[test]
+fn the_bar_offers_clear_again_for_a_new_finished_job() {
+    let (_dir, s, mut h) = one_done_job();
+    press_bar(&mut h, jb::CLEAR);
+    assert_eq!(app(&h).ui.jobs.count(), 0);
+    assert!(bar_dimmed(&h, jb::CLEAR));
+    file_job(&s, &mut h);
+    assert_eq!(app(&h).ui.jobs.count(), 1);
+    assert!(!bar_dimmed(&h, jb::CLEAR) && !bar_dimmed(&h, jb::UNDO_CLEAR));
+    press_bar(&mut h, jb::CLEAR);
+    assert_eq!(app(&h).ui.jobs.count(), 0);
+    press_bar(&mut h, jb::UNDO_CLEAR);
+    assert_eq!(app(&h).ui.jobs.count(), 1);
+    assert!(bar_dimmed(&h, jb::UNDO_CLEAR));
+}
+
+/// Test machine jobs the list does not show (Developer off) are not
+/// cleared behind the person's back.
+#[test]
+fn clear_leaves_hidden_test_jobs_alone() {
+    let mut w = common::held::held_window();
+    let id = w.running_job();
+    runner(&w.s).stop(id);
+    let s = w.s.clone();
+    step_until(&mut w.h, "the test job ends", |_| {
+        !common::held::job(&s, id).state.is_active()
+    });
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    file_job(&s, &mut w.h);
+    s.lock().unwrap().prefs.developer = false;
+    to_jobs(&mut w.h);
+    assert_eq!(app(&w.h).ui.jobs.count(), 1, "the test job is hidden");
+    press_bar(&mut w.h, jb::CLEAR);
+    assert_eq!(app(&w.h).ui.jobs.count(), 0);
+    // With Developer on, the test job is still listed.
+    s.lock().unwrap().prefs.developer = true;
+    w.h.run_plan();
+    assert_eq!(app(&w.h).ui.jobs.count(), 1);
+}
+
+/// `n` logged USB cuts named "Old job <i>", one a minute, the newest
+/// first in `0..n`.
+fn log_old_jobs(dir: &tempfile::TempDir, n: usize) {
+    for i in 0..n {
+        let date = format!("2026-11-01T10:{:02}:00Z", 59 - i);
+        let name = format!("Old job {i}");
+        log(
+            dir,
+            &entry(&format!("old{i}"), &name, Target::Usb, JobEnd::Done, &date),
+        );
+    }
+}
+
+/// The preference that kept the old jobs list short keeps Recent short,
+/// and the Machines panel's footer counts what is left.
+#[test]
+fn the_list_shows_only_the_last_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = plain_window(&dir, |a| a);
+    assert_eq!(s.lock().unwrap().prefs.jobs_list, JobsListLimit::Last(7));
+    log_old_jobs(&dir, 9);
+    to_jobs(&mut h);
+    assert_eq!(app(&h).ui.jobs.count(), 7);
+    let listed: Vec<&str> = app(&h)
+        .ui
+        .jobs
+        .rows
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(listed.first(), Some(&"Old job 0"), "the newest first");
+    assert_eq!(listed.last(), Some(&"Old job 6"));
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).set_machines_open(true);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, &mp::show_in_jobs(7));
+}
+
+#[test]
+fn the_list_shows_the_jobs_of_the_last_days() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = "2026-12-18T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
+    let wall = std::time::SystemTime::try_from(now).unwrap();
+    let (s, mut h) = plain_window(&dir, move |a| a.with_wall_clock(move || wall));
+    s.lock().unwrap().prefs.jobs_list = JobsListLimit::Days(2);
+    for (days, name) in [
+        (1, "One day old"),
+        (3, "Three days old"),
+        (5, "Five days old"),
+    ] {
+        let date = now
+            .checked_sub(jiff::SignedDuration::from_hours(24 * days))
+            .unwrap()
+            .to_string();
+        log(&dir, &entry(name, name, Target::Usb, JobEnd::Done, &date));
+    }
+    to_jobs(&mut h);
+    assert_eq!(app(&h).ui.jobs.count(), 1);
+    row(&h, "One day old");
+}
+
+#[test]
+fn running_jobs_always_show() {
+    let mut w = common::held::held_window();
+    w.running_job();
+    w.s.lock().unwrap().prefs.jobs_list = JobsListLimit::Last(1);
+    log_old_jobs(&w.dir, 3);
+    to_jobs(&mut w.h);
+    assert_eq!(app(&w.h).ui.jobs.count(), 2, "the running job and one more");
+    row(&w.h, "Square");
+    row(&w.h, "Old job 0");
+}
+
+#[test]
+fn a_removed_job_of_this_session_leaves_the_list() {
+    let (_dir, s, mut h) = one_done_job();
+    assert_eq!(app(&h).ui.jobs.count(), 1);
+    let entry = runner_jobs(&s)[0].cut_log_entry.clone().unwrap();
+    s.lock().unwrap().remove_cut_entries(&[entry]).unwrap();
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.count(), 0, "no row for the removed job");
+}
+
+#[test]
+fn clear_does_not_fill_the_list_from_older_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    common::import_square(&s);
+    s.lock().unwrap().prefs.jobs_list = JobsListLimit::Last(2);
+    log_old_jobs(&dir, 2);
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    h.run_plan();
+    file_job(&s, &mut h);
+    file_job(&s, &mut h);
+    to_jobs(&mut h);
+    assert_eq!(app(&h).ui.jobs.count(), 2);
+    assert!(rows(&h, "Old job 0").is_empty());
+    press_bar(&mut h, jb::CLEAR);
+    assert_eq!(app(&h).ui.jobs.count(), 0, "no history rows");
+}
+
+/// The card of a finished row has the date it ended.
+#[test]
+fn an_ended_rows_card_has_the_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let date = "2026-11-28T16:30:00Z";
+    let file = Target::File { files: vec![] };
+    log(
+        &dir,
+        &entry("h1", "Old birthday card", file, JobEnd::Done, date),
+    );
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    to_jobs(&mut h);
+    let full = flatcraft::ui::journal_window::sent_text(date, &jiff::tz::TimeZone::system());
+    assert!(row_card_says(
+        &mut h,
+        "Old birthday card",
+        &format!("Ended: {full}")
+    ));
+}
+
+/// "Pick a folder" stands under the step of a job that waits for one,
+/// with its card, also once the message that offered it is closed.
+#[test]
+fn a_folder_wait_has_its_button_under_the_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    common::import_square(&s);
+    let spare = common::held::add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let out = dir.path().join("picked");
+    std::fs::create_dir_all(&out).unwrap();
+    let picker = common::FakePicker::answering([out.clone()]);
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.run_plan();
+    let m = spare.0.clone();
+    let s2 = s.clone();
+    std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "job.send",
+            json!({ "machine_id": m }),
+            Origin::Agent,
+        )
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    to_jobs(&mut h);
+    app_mut(&mut h).ui.toasts.clear();
+    h.run_plan();
+    let button = h.get_by_role_and_label(Role::Button, toasts::PICK_FOLDER);
+    assert!(button.rect().top() >= top_of(&h, "Step 1"));
+    // The state word reads the same: hover the button.
+    button.hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(toasts::PICK_FOLDER_CARD)
+            .next()
+            .is_some()
+    );
+    press_bar(&mut h, toasts::PICK_FOLDER);
+    step_until(&mut h, "the job is written", |_| {
+        runner_jobs(&s)[0].state == JobState::Done
+    });
+    assert!(runner_jobs(&s)[0].files[0].starts_with(&out));
+}

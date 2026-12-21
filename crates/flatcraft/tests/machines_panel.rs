@@ -1,6 +1,6 @@
 //! The Machines panel and its indicator in the app bar: what each machine
-//! is doing, its job and queue, and the way back to a job that waits for
-//! the person.
+//! is doing, its jobs in a line each with the way to Jobs, and what a
+//! job's buttons in Jobs do.
 
 mod common;
 use common::RunPlan;
@@ -66,11 +66,11 @@ fn add_machine(s: &SharedSession, profile: &str, name: &str, folder: Option<Path
     id.unwrap()
 }
 
-/// The test machine "Workbench test", with the developer switch on and
-/// the document on its preset (cardstock).
 /// The tab of the unsaved design these tests send.
 const UNSAVED_TAB: &str = "Untitled 1";
 
+/// The test machine "Workbench test", with the developer switch on and
+/// the document on its preset (cardstock).
 fn test_machine(s: &SharedSession) -> MachineId {
     s.lock().unwrap().prefs.developer = true;
     let id = add_machine(s, "test-machine", "Workbench test", None);
@@ -255,6 +255,13 @@ fn open_panel(h: &mut AppHarness) {
     h.get_by_role_and_label(Role::Button, &chevron());
 }
 
+/// Shows Jobs, where a job's buttons are; with one job, it is the pick.
+fn show_jobs(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    h.run_plan();
+}
+
 fn panel_shown(h: &AppHarness) -> bool {
     h.query_by_role_and_label(Role::Button, &chevron())
         .is_some()
@@ -402,7 +409,7 @@ fn the_panel_docks_and_the_canvas_makes_room() {
     );
     // One card per machine, and the footer.
     h.get_by_label("File Output");
-    h.get_by_role_and_label(Role::Button, &panel::all_jobs(0));
+    h.get_by_role_and_label(Role::Button, &panel::show_in_jobs(0));
     h.get_by_role_and_label(Role::Button, panel::MANAGE);
     // The chevron folds it.
     h.get_by_role_and_label(Role::Button, &chevron()).click();
@@ -567,15 +574,15 @@ fn a_multi_step_job_lists_its_steps() {
         common::square_in_step(&mut g, 2);
     }
     let id = running_job(&mut h, &s, &machine);
-    open_panel(&mut h);
-    let first = job(&s, id).steps[0].0.clone();
-    h.get_by_label(&first);
-    h.get_by_label("Draw");
-    let line = panel::step_line(0, 2, 0.42);
-    assert_eq!(line, "step 1 of 2 \u{b7} 42%");
-    h.get_by_label(&line);
-    // Step 1 ends: the job waits between its steps, and step 1 is struck
-    // through.
+    show_jobs(&mut h);
+    let first = "Step 1".to_string();
+    assert_eq!(job(&s, id).steps[0].0, first);
+    let has = |h: &AppHarness, want: &str| texts(h).iter().any(|(text, _, _)| text == want);
+    assert!(has(&h, &first), "{:?}", texts(&h));
+    assert!(has(&h, "Step 2 Draw"));
+    assert!(has(&h, "42%"));
+    // Step 1 ends: the job waits between its steps, step 2 for the
+    // person.
     go.0.release();
     step_until(
         &mut h,
@@ -583,19 +590,9 @@ fn a_multi_step_job_lists_its_steps() {
         |_| matches!(&job(&s, id).state, JobState::Waiting(c) if c.reason == CheckReason::NextStep),
     );
     past_quiet(&mut h, &clock);
-    let shown = texts(&h);
-    assert!(
-        shown
-            .iter()
-            .any(|(text, _, struck)| text == &first && *struck),
-        "{shown:?}"
-    );
-    assert!(
-        shown
-            .iter()
-            .any(|(text, _, struck)| text == "Draw" && !*struck),
-        "{shown:?}"
-    );
+    assert!(has(&h, &first));
+    assert!(has(&h, "Step 2 Draw"));
+    assert!(has(&h, "Waits for you"), "{:?}", texts(&h));
     runner(&s).stop(id);
 }
 
@@ -603,7 +600,7 @@ fn a_multi_step_job_lists_its_steps() {
 fn stop_asks_first() {
     let (_d, s, mut h, _clock, machine, _go) = held_window();
     let id = running_job(&mut h, &s, &machine);
-    open_panel(&mut h);
+    show_jobs(&mut h);
     // A design without a file: the question names its tab, not the
     // runner's name for the job.
     assert_eq!(job(&s, id).name, flatcraft_engine::job::DEFAULT_NAME);
@@ -639,7 +636,7 @@ fn stop_asks_first() {
 fn pause_and_resume_on_a_knife_machine_lead_to_the_start_check() {
     let (_d, s, mut h, _clock, machine, _go) = held_window();
     let id = running_job(&mut h, &s, &machine);
-    open_panel(&mut h);
+    show_jobs(&mut h);
     h.get_by_role_and_label(Role::Button, panel::PAUSE).click();
     h.run_plan();
     assert!(matches!(job(&s, id).state, JobState::Paused { .. }));
@@ -708,10 +705,16 @@ fn turning_developer_off_keeps_a_running_test_job_counted() {
     assert!(matches!(job(&s, id).state, JobState::Running { .. }));
     h.get_by_role_and_label(Role::Button, "1 cutting");
     // The panel still shows its machine while the job is not finished,
-    // so it can be stopped.
+    // with the way to its Stop.
     open_panel(&mut h);
     h.get_by_label("Workbench test");
+    h.get_by_role_and_label(Role::Button, panel::SHOW_IN_JOBS)
+        .click();
+    h.run_plan();
     h.get_by_role_and_label(Role::Button, panel::STOP);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    h.get_by_label("Workbench test");
     runner(&s).stop(id);
     step_until(&mut h, "the job stops", |_| {
         job(&s, id).state == JobState::Stopped
@@ -730,10 +733,13 @@ fn a_waiting_knife_job_offers_the_start_check() {
         app(h).ui.start_check.card(id).is_some()
     });
     past_quiet(&mut h, &clock);
-    // The panel is a way to the card: Show the check switches to Jobs.
+    // The panel is a way to the card: it says the job waits, and Show in
+    // Jobs leads to the check.
+    app_mut(&mut h).ui.toasts.clear();
+    h.run_plan();
     open_panel(&mut h);
-    h.get_by_label(panel::WAITING_CHECK);
-    h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
+    h.get_by_label(&panel::job_line(UNSAVED_TAB, "Waits for you"));
+    h.get_by_role_and_label(Role::Button, panel::SHOW_IN_JOBS)
         .click();
     h.run_plan();
     assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
@@ -769,13 +775,13 @@ fn a_folder_wait_offers_pick_a_folder() {
         h.query_by_role_and_label(Role::Button, toasts::PICK_FOLDER)
             .is_none()
     );
-    open_panel(&mut h);
-    h.get_by_label(panel::WAITING_FOLDER);
+    // Jobs has the way back: the button under the step that waits.
+    show_jobs(&mut h);
     h.get_by_role_and_label(Role::Button, toasts::PICK_FOLDER)
         .click();
     h.run_plan();
     // The picker answered a folder that is not there: the job still
-    // waits, and the panel still offers the picker.
+    // waits, and Jobs still offers the picker.
     step_until(&mut h, "the failed pick", |_| {
         picker.kinds.lock().unwrap().len() == 1
     });
@@ -793,7 +799,7 @@ fn a_folder_wait_offers_pick_a_folder() {
     });
     assert!(job(&s, agents).files[0].starts_with(&out));
     // The person's own job on a machine that always asks: the picker
-    // opens at once; a failed pick leaves it waiting, and the panel
+    // opens at once; a failed pick leaves it waiting, and Jobs
     // offers the picker again.
     {
         let mut g = s.lock().unwrap();
@@ -999,7 +1005,7 @@ fn as_usb_cut(s: &SharedSession) {
 fn the_outcome_question_waits_for_the_stop_question() {
     let (_d, s, mut h, _clock, machine, _go) = held_window();
     let id = running_job(&mut h, &s, &machine);
-    open_panel(&mut h);
+    show_jobs(&mut h);
     h.get_by_role_and_label(Role::Button, panel::STOP).click();
     h.run_plan();
     let title = panel::stop_title(UNSAVED_TAB);
@@ -1039,7 +1045,7 @@ fn the_outcome_question_waits_for_the_stop_question() {
 fn enter_does_not_stop_the_job() {
     let (_d, s, mut h, _clock, machine, _go) = held_window();
     let id = running_job(&mut h, &s, &machine);
-    open_panel(&mut h);
+    show_jobs(&mut h);
     let title = panel::stop_title(UNSAVED_TAB);
     for key in [egui::Key::Enter, egui::Key::Escape] {
         h.get_by_role_and_label(Role::Button, panel::STOP).click();
@@ -1115,7 +1121,7 @@ fn a_knife_job_at_its_start_check_says_nothing_until_done() {
 fn two_held_back_questions_are_both_asked() {
     let (_d, s, mut h, _clock, machine, _go) = held_window();
     let id = running_job(&mut h, &s, &machine);
-    open_panel(&mut h);
+    show_jobs(&mut h);
     h.get_by_role_and_label(Role::Button, panel::STOP).click();
     h.run_plan();
     // Two cuts end while Stop's question is open.
@@ -1312,6 +1318,9 @@ fn a_job_whose_machine_is_gone_keeps_a_card() {
     open_panel(&mut h);
     h.get_by_label(panel::GONE);
     h.get_by_label("Workbench test");
+    h.get_by_role_and_label(Role::Button, panel::SHOW_IN_JOBS)
+        .click();
+    h.run_plan();
     h.get_by_role_and_label(Role::Button, panel::STOP).click();
     h.run_plan();
     h.get_by_role_and_label(Role::Button, panel::STOP_CONFIRM)
@@ -1349,13 +1358,12 @@ fn cancel_on_a_job_that_ran_a_step_asks_like_stop() {
         |_| matches!(&job(&s, id).state, JobState::Waiting(c) if c.reason == CheckReason::NextStep),
     );
     check_waits(&mut h);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
-    h.run_plan();
-    open_panel(&mut h);
-    // A job that ran a step offers Stop, which asks.
+    show_jobs(&mut h);
+    // A job that ran a step offers Stop, which asks; Cancel is dimmed.
     assert!(
-        h.query_by_role_and_label(Role::Button, panel::CANCEL)
-            .is_none()
+        h.get_by_role_and_label(Role::Button, panel::CANCEL)
+            .accesskit_node()
+            .is_disabled()
     );
     h.get_by_role_and_label(Role::Button, panel::STOP).click();
     h.run_plan();
@@ -1374,7 +1382,7 @@ fn turning_developer_off_keeps_a_queued_test_job_in_the_jobs_list() {
     let queued = send(&s, &machine, Origin::User);
     assert_eq!(job(&s, queued).state, JobState::Queued);
     s.lock().unwrap().prefs.developer = false;
-    app_mut(&mut h).ui.jobs_list.show();
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
     for _ in 0..3 {
         h.step();
     }
@@ -1383,7 +1391,8 @@ fn turning_developer_off_keeps_a_queued_test_job_in_the_jobs_list() {
     // stopped or cancelled. A design without a file: the rows say its
     // tab's name.
     assert_eq!(
-        h.query_all_by_label(UNSAVED_TAB).count(),
+        h.query_all_by_role_and_label(Role::ListItem, UNSAVED_TAB)
+            .count(),
         2,
         "the running and the queued job"
     );
@@ -1463,7 +1472,7 @@ fn pause_is_dimmed_for_a_usb_job() {
     inside.recv().unwrap();
     h.run_plan();
     assert!(matches!(job(&s, id).state, JobState::Running { .. }));
-    open_panel(&mut h);
+    show_jobs(&mut h);
     let pause = h.get_by_role_and_label(Role::Button, panel::PAUSE);
     assert!(pause.accesskit_node().is_disabled(), "dimmed, still shown");
     // Its card says why and what to do.
@@ -1511,7 +1520,7 @@ fn the_footer_buttons_stay_inside_the_window() {
     // margin of egui's central panel.
     let margin = egui::Frame::central_panel(&h.ctx.global_style()).inner_margin;
     let bottom = h.ctx.content_rect().bottom() - f32::from(margin.bottom);
-    for label in [panel::MANAGE.to_string(), panel::all_jobs(0)] {
+    for label in [panel::MANAGE.to_string(), panel::show_in_jobs(0)] {
         let r = h.get_by_role_and_label(Role::Button, &label).rect();
         assert!(
             r.bottom() <= bottom - metrics::PANEL_PAD_BOTTOM + 0.5,
@@ -1612,4 +1621,225 @@ fn resume_of_a_file_job_stays_in_prepare() {
         job(&s, id).state == JobState::Done
     });
     sending.join().unwrap().unwrap();
+}
+
+// ---------------------------------------------------------------- one line per job (0.4.0)
+
+/// The buttons named `label` inside the docked panel.
+fn in_dock<'a>(h: &'a AppHarness, label: &'a str) -> Vec<egui_kittest::Node<'a>> {
+    let dock = app(h).ui.machines.rect.expect("the panel is docked");
+    h.query_all_by_role_and_label(Role::Button, label)
+        .filter(|n| dock.contains(n.rect().center()))
+        .collect()
+}
+
+/// A job that runs and one in line behind it on the test machine, seen
+/// from Prepare with the panel open.
+fn two_jobs() -> (
+    tempfile::TempDir,
+    SharedSession,
+    AppHarness,
+    JobId,
+    JobId,
+    LetGo,
+) {
+    let (d, s, mut h, _clock, machine, go) = held_window();
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    let running = running_job(&mut h, &s, &machine);
+    let queued = send(&s, &machine, Origin::User);
+    step_until(&mut h, "the second job waits in line", |_| {
+        job(&s, queued).state == JobState::Queued
+    });
+    open_panel(&mut h);
+    app_mut(&mut h).ui.toasts.clear();
+    h.run_plan();
+    (d, s, h, running, queued, go)
+}
+
+#[test]
+fn the_dock_shows_each_job_in_one_line_with_a_way_to_jobs() {
+    let (_d, s, mut h, running, queued, _go) = two_jobs();
+    // The name and the state word its row in Jobs has: a design without
+    // a file goes by its tab.
+    let first = h.get_by_label("Untitled 1: 42%").rect();
+    let second = h.get_by_label("Untitled 1: Up next").rect();
+    let buttons: Vec<_> = in_dock(&h, "Show in Jobs")
+        .iter()
+        .map(|n| n.rect())
+        .collect();
+    assert_eq!(buttons.len(), 2, "one per job");
+    for (line, button) in [(first, buttons[0]), (second, buttons[1])] {
+        assert!(
+            (line.center().y - button.center().y).abs() < 1.0,
+            "{line:?} and {button:?} in one line"
+        );
+        assert!(line.right() <= button.left(), "{line:?} {button:?}");
+    }
+    // The footer counts the rows of the tree.
+    assert_eq!(app(&h).ui.jobs.count(), 2);
+    assert_eq!(in_dock(&h, "Show in Jobs (2)").len(), 1);
+    // A job that waits for the person says so in amber.
+    runner(&s).pause(running);
+    step_until(&mut h, "it pauses", |_| {
+        matches!(job(&s, running).state, JobState::Paused { .. })
+    });
+    h.run_plan();
+    let t = app(&h).tokens;
+    assert!(
+        texts(&h)
+            .iter()
+            .any(|(text, c, _)| text == "Untitled 1: Paused" && *c == t.warn_text)
+    );
+    runner(&s).cancel(queued);
+    runner(&s).stop(running);
+}
+
+#[test]
+fn the_dock_has_no_job_controls() {
+    let (_d, s, h, running, queued, _go) = two_jobs();
+    let none = |h: &AppHarness| {
+        for label in [
+            "Pause",
+            "Resume",
+            "Stop",
+            "Cancel",
+            "Continue...",
+            start_check::OPEN_AGAIN,
+            toasts::PICK_FOLDER,
+        ] {
+            assert!(in_dock(h, label).is_empty(), "{label} is in the dock");
+        }
+    };
+    none(&h);
+    // Neither for a job that waits at its start check.
+    let mut h = h;
+    runner(&s).stop(running);
+    step_until(&mut h, "the second waits at its check", |_| {
+        matches!(job(&s, queued).state, JobState::Waiting(_))
+    });
+    h.run_plan();
+    h.get_by_label("Untitled 1: Waits for you");
+    none(&h);
+    runner(&s).cancel(queued);
+}
+
+#[test]
+fn show_in_jobs_from_the_dock_picks_that_job() {
+    use flatcraft::ui::jobs::tree::RowKey;
+    let (_d, s, mut h, running, queued, _go) = two_jobs();
+    let picked = |h: &AppHarness| app(h).ui.jobs.picked.clone().map(|p| p.key);
+    in_dock(&h, "Show in Jobs")[1].click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    assert_eq!(picked(&h), Some(RowKey::Job(queued)));
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    in_dock(&h, "Show in Jobs")[0].click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    assert_eq!(picked(&h), Some(RowKey::Job(running)));
+    // The footer switches and leaves the pick as it is.
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    h.run_plan();
+    in_dock(&h, "Show in Jobs (2)")[0].click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    assert_eq!(picked(&h), Some(RowKey::Job(running)));
+    assert!(app(&h).machines_open(), "the panel's choice stays");
+    runner(&s).cancel(queued);
+    runner(&s).stop(running);
+}
+
+#[test]
+fn an_idle_machine_keeps_its_eject_mark_in_the_dock() {
+    use flatcraft::ui::devices;
+    let (dir, s, mut h, machine, _inside, _go) = usb_window();
+    Machines::read(dir.path())
+        .unwrap()
+        .set_marks(
+            dir.path(),
+            &machine,
+            false,
+            Some(flatcraft_engine::machines::EjectReason::CancelledAtPlotter),
+        )
+        .unwrap();
+    s.lock().unwrap().machines = Machines::read(dir.path()).unwrap();
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    app_mut(&mut h).set_machines_open(true);
+    h.run_plan();
+    h.get_by_label(devices::EJECT_TEXT);
+    in_dock(&h, devices::EJECT_BUTTON)[0].click();
+    h.run_plan();
+    assert!(!s.lock().unwrap().machines.get(&machine).unwrap().has_mark());
+    assert!(h.query_by_label(devices::EJECT_TEXT).is_none());
+}
+
+/// Jobs has no Machines panel, so the indicator has nothing to open or
+/// fold there: dimmed, not pressed, with the reason on its card.
+#[test]
+fn jobs_has_no_dock_and_the_indicator_says_why() {
+    const WHY: &str = "Jobs has no Machines panel: every job and every machine that needs you is in the list on the right.";
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    app_mut(&mut h).set_machines_open(true);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    assert!(app(&h).ui.machines.rect.is_none(), "no dock");
+    assert!(app(&h).ui.machines.rail.is_none(), "no rail");
+    let check = |h: &mut AppHarness, label: &str| {
+        let n = h.get_by_role_and_label(Role::Button, label);
+        let node = n.accesskit_node();
+        assert!(node.is_disabled(), "{label} is dimmed");
+        assert_eq!(node.toggled(), Some(Toggled::False), "{label}");
+        let r = n.rect();
+        assert!(!framed(h, r), "{label} does not look pressed");
+        assert!(common::last_good::card_says(h, label, WHY), "{label}");
+        h.get_by_role_and_label(Role::Button, label).click();
+        h.run_plan();
+        assert!(app(h).machines_open(), "a click folds nothing");
+    };
+    check(&mut h, panel::TITLE);
+    // With a job it still shows its counts.
+    let id = running_job(&mut h, &s, &machine);
+    check(&mut h, "1 cutting");
+    runner(&s).stop(id);
+    // Back in Prepare it works as before.
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    let label = indicator(&h);
+    let n = h.get_by_role_and_label(Role::Button, &label);
+    assert!(!n.accesskit_node().is_disabled());
+    assert_eq!(n.accesskit_node().toggled(), Some(Toggled::True));
+}
+
+/// A long name is cut short in its line: "Show in Jobs" stays whole, and
+/// the line's card has the whole of it.
+#[test]
+fn a_long_job_name_leaves_show_in_jobs_whole() {
+    const NAME: &str = "A birthday card with far too many balloons and one more line of text";
+    let (d, s, mut h, _clock, machine, _go) = held_window();
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    let path = d.path().join(format!("{NAME}.flatcraft"));
+    run(&s, "project.save", json!({ "path": path }));
+    let id = running_job(&mut h, &s, &machine);
+    open_panel(&mut h);
+    app_mut(&mut h).ui.toasts.clear();
+    h.run_plan();
+    let dock = app(&h).ui.machines.rect.unwrap();
+    let button = in_dock(&h, "Show in Jobs")[0].rect();
+    assert!(dock.contains_rect(button), "{button:?} in {dock:?}");
+    let line = panel::job_line(NAME, "42%");
+    let label = h.get_by_label(&line).rect();
+    assert!(label.right() <= button.left(), "{label:?} {button:?}");
+    assert!(label.height() < metrics::CONTROL, "one line");
+    assert!(common::last_good::card_says(
+        &mut h,
+        &line,
+        panel::SHOW_IN_JOBS_HINT
+    ));
+    runner(&s).stop(id);
 }

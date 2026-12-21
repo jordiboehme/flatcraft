@@ -1938,6 +1938,54 @@ fn an_agents_simulator_job_leaves_the_pick_on_a_live_job() {
     }
 }
 
+/// An agent's one-step simulation in an empty list plays in Jobs, also
+/// when the list picked the job by itself before its note was read: the
+/// job may land between the two reads of one frame, and is still live in
+/// the next one.
+#[test]
+fn an_agents_one_step_simulation_plays_when_the_list_picked_it() {
+    use flatcraft_engine::jobs::state::JobState;
+    let dir = tempfile::tempdir().unwrap();
+    let s = simulator_session(&dir, HOST);
+    common::import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.count(), 0);
+    slow_motion(&mut h);
+    // The job stays in line until the test lets it go.
+    let runner = s.lock().unwrap().jobs.clone();
+    let (go, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    runner.set_pick_hook(move |_, _| {
+        let _ = held.lock().unwrap().recv();
+    });
+    let s2 = s.clone();
+    let sending = std::thread::spawn(move || agent_send(&s2));
+    let start = Instant::now();
+    let id = loop {
+        if let Some(j) = runner.jobs().first()
+            && j.state == JobState::Queued
+        {
+            break j.id;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "the job is sent");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    // The list's own pick: the only job there is.
+    app_mut(&mut h).ui.jobs.picked = Some(flatcraft::ui::jobs::Pick {
+        key: flatcraft::ui::jobs::tree::RowKey::Job(id),
+        step: None,
+    });
+    h.step();
+    h.step();
+    assert_eq!(runner.get(id).unwrap().state, JobState::Queued);
+    assert_eq!(jobs_sim(&h).playing_job(), Some((id, 0)));
+    assert_eq!(picked_job(&h), Some(id));
+    drop(go);
+    assert_eq!(sending.join().unwrap(), id);
+}
+
 /// Two agent sends with an edit between them, seen in one frame: a job
 /// only gets the run of the design it was sent with.
 #[test]
