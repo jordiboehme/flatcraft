@@ -20,6 +20,7 @@ use flatcraft_device::{
     TransportError, TransportSpec,
 };
 
+use super::again::{self, PRESET_UNREADABLE};
 use super::check;
 use super::log::{JobMarker, LogRow, MarkerEdge, MarkerEnd, SessionLog};
 use super::state::{
@@ -41,6 +42,11 @@ pub const NOT_WAITING: &str = "This job is not waiting for a start.";
 /// than the one that was shown.
 pub const OTHER_CHECK: &str =
     "This job now waits at another check. Look at it again before you start.";
+
+/// Refusal of a plain start while [`super::state::Check::changed_since`]
+/// has lines, whoever asks, and of [`JobRunner::start_as_then`] from an
+/// agent.
+pub const CHANGED_START: &str = "This machine changed since that job ran. Only the person can decide to run it as then, on its card in Jobs.";
 
 /// `jobs.start` on a job that waits for a folder.
 pub const FOLDER_WAIT_START: &str =
@@ -122,6 +128,13 @@ pub trait TransportFactory: Send + Sync {
     /// The Eject mark of `machine` as saved now, without listing the USB
     /// ports. By default there is none.
     fn eject_mark(&self, _machine: &MachineId) -> Option<machines::EjectReason> {
+        None
+    }
+
+    /// The preset `machine` uses now, as saved. `None`: cannot be read.
+    /// It reads files, so the runner asks without holding its state lock,
+    /// and only for a job that runs again ([`FrozenJob::again`]).
+    fn profile_now(&self, _machine: &MachineId) -> Option<PlotterProfile> {
         None
     }
 }
@@ -249,6 +262,11 @@ struct Entry {
     pause: bool,
     /// The start check that waits now was confirmed.
     go: bool,
+    /// What changed since the job this one repeats, as the person
+    /// accepted it with [`JobRunner::start_as_then`], line by line.
+    accepted: Vec<String>,
+    /// What had changed for the step that runs now, for its Resume check.
+    changed_since: Vec<String>,
     /// The folder the person picked for a job that waited for one.
     picked_folder: Option<PathBuf>,
     /// The file the person saved the job's document to before the job
@@ -480,6 +498,16 @@ enum StepEnd {
     Failed(String),
 }
 
+/// How a wait for the person ended ([`JobRunner::wait_for_start`]).
+enum Go {
+    Yes,
+    /// The job was cancelled.
+    Cancelled,
+    /// The machine changed while the check was open: these lines are what
+    /// differs now. Nothing the check asked counts as confirmed.
+    Changed(Vec<String>),
+}
+
 /// The text of a command error without its kind.
 fn plain(e: &CommandError) -> String {
     match e {
@@ -638,6 +666,8 @@ impl JobRunner {
             stop: false,
             pause: false,
             go: false,
+            accepted: Vec::new(),
+            changed_since: Vec::new(),
             picked_folder: None,
             saved: None,
             saving: 0,
@@ -770,7 +800,7 @@ impl JobRunner {
         origin: Origin,
         allow_agent_cuts: bool,
     ) -> Result<(), CommandError> {
-        self.start_checked(id, None, origin, allow_agent_cuts)
+        self.start_checked(id, None, None, origin, allow_agent_cuts)
     }
 
     /// [`Self::start`], only while job `id` still waits at the check of
@@ -785,13 +815,34 @@ impl JobRunner {
         origin: Origin,
         allow_agent_cuts: bool,
     ) -> Result<(), CommandError> {
-        self.start_checked(id, Some((step, reason)), origin, allow_agent_cuts)
+        self.start_checked(id, Some((step, reason)), None, origin, allow_agent_cuts)
     }
 
+    /// The person's "Run it as then" on the check that showed `lines`
+    /// ([`super::state::Check::changed_since`]) for step `step` (0-based)
+    /// and `reason`.
+    pub fn start_as_then(
+        &self,
+        id: JobId,
+        step: usize,
+        reason: &CheckReason,
+        lines: &[String],
+        origin: Origin,
+    ) -> Result<(), CommandError> {
+        if origin == Origin::Agent {
+            return Err(CommandError::Refused(CHANGED_START.into()));
+        }
+        self.start_checked(id, Some((step, reason)), Some(lines), origin, false)
+    }
+
+    /// The one way past a check. `as_then` are the lines the person
+    /// decided to run the job in spite of; without them a check with
+    /// lines is refused, whoever asks.
     fn start_checked(
         &self,
         id: JobId,
         shown: Option<(usize, &CheckReason)>,
+        as_then: Option<&[String]>,
         origin: Origin,
         allow_agent_cuts: bool,
     ) -> Result<(), CommandError> {
@@ -811,6 +862,15 @@ impl JobRunner {
             if check.reason == CheckReason::Folder {
                 return Err(CommandError::Refused(FOLDER_WAIT_START.into()));
             }
+            match as_then {
+                Some(lines) if lines != check.changed_since => {
+                    return Err(CommandError::Refused(OTHER_CHECK.into()));
+                }
+                None if !check.changed_since.is_empty() => {
+                    return Err(CommandError::Refused(CHANGED_START.into()));
+                }
+                _ => {}
+            }
             // The Simulator cuts nothing: an agent may play it on.
             let plays = e.job.as_ref().is_some_and(|j| {
                 matches!(
@@ -826,7 +886,10 @@ impl JobRunner {
             if origin == Origin::Agent && e.saving > 0 {
                 return Err(CommandError::Refused(SAVE_RUNNING.into()));
             }
-            if check.reason == CheckReason::Resume {
+            let resumes = check.reason == CheckReason::Resume;
+            e.accepted
+                .extend(as_then.unwrap_or_default().iter().cloned());
+            if resumes {
                 e.pause = false;
                 e.state = e.running(self.now());
             } else {
@@ -1011,7 +1074,9 @@ impl JobRunner {
     }
 
     /// Resumes a paused job. On a knife machine the start check comes
-    /// first, since the mat may have been touched.
+    /// first, since the mat may have been touched. So it does on every
+    /// machine for a repeated job whose machine changed: only the person
+    /// goes on with it.
     pub fn resume(&self, id: JobId) {
         // Whether the plotter is there is asked before the state lock: it
         // may list the USB ports.
@@ -1037,7 +1102,7 @@ impl JobRunner {
                 return;
             }
             let Some(job) = e.job.clone() else { return };
-            if machines::kind(&job.profile).moves_a_knife() {
+            if machines::kind(&job.profile).moves_a_knife() || !e.changed_since.is_empty() {
                 let before = job.previous.clone();
                 let name = e.machine_name.clone();
                 let i = e.step;
@@ -1053,6 +1118,7 @@ impl JobRunner {
                     .collect();
                 c.machine_changes.clear();
                 c.info.clear();
+                c.changed_since = e.changed_since.clone();
                 e.state = JobState::Waiting(c);
             } else {
                 e.pause = false;
@@ -1458,18 +1524,52 @@ impl JobRunner {
         }
     }
 
+    /// What differs on the machine for step `i` of job `id`, which runs
+    /// again, compared with the preset as saved now; no lines for a job
+    /// that repeats none, without asking. `Ok(None)`: the job was
+    /// cancelled; `Err(StepEnd::Failed)`: the job does not fit the machine
+    /// any more, or nobody can tell. A cancel or stop meanwhile wins. Never
+    /// call it with the state lock held: it reads files.
+    fn changes(
+        &self,
+        id: JobId,
+        job: &FrozenJob,
+        i: usize,
+    ) -> Result<Option<Vec<String>>, StepEnd> {
+        let Some(repeat) = &job.again else {
+            return Ok(Some(Vec::new()));
+        };
+        let compared = match self.transports.profile_now(&job.machine) {
+            Some(now) => again::compare(&repeat.then, &now, &job.mat_id, i, job.steps[i].bounds),
+            None => Err(PRESET_UNREADABLE.into()),
+        };
+        compared.map(Some).or_else(|reason| {
+            let mut g = self.lock();
+            match g.entry(id) {
+                None => Ok(None),
+                Some(e) if e.state == JobState::Cancelled => Ok(None),
+                Some(e) if e.stop => Err(StepEnd::Stopped),
+                Some(_) => Err(StepEnd::Failed(reason)),
+            }
+        })
+    }
+
     /// Waits for the start check of step `i` of job `id`, or with
-    /// `folder` for the person to pick a folder. `Ok(true)`: go;
-    /// `Ok(false)`: the job was cancelled; `Err(StepEnd::Stopped)`: it was
-    /// stopped; `Err(StepEnd::Failed)`: the Eject marks the person
-    /// confirmed could not be cleared, so nothing is sent.
+    /// `folder` for the person to pick a folder. The check shows `lines`,
+    /// what [`Self::changes`] found; after the go it is asked again, and
+    /// with another answer the go does not count ([`Go::Changed`]).
+    /// `Err(StepEnd::Stopped)`: the job was stopped;
+    /// `Err(StepEnd::Failed)`: the Eject marks the person confirmed could
+    /// not be cleared, or the job does not fit the machine any more, so
+    /// nothing is sent.
     fn wait_for_start(
         &self,
         id: JobId,
         job: &FrozenJob,
         i: usize,
         folder: bool,
-    ) -> Result<bool, StepEnd> {
+        lines: &[String],
+    ) -> Result<Go, StepEnd> {
         // Asked before the state lock: it may list the USB ports.
         let plotter = if folder {
             PlotterState::default()
@@ -1489,6 +1589,7 @@ impl JobRunner {
             && machines::kind(&job.profile) == MachineKind::Usb
             && self.transports.eject_mark(&job.machine).is_some();
         let unconfirmed;
+        let failure;
         {
             let mut g = self.lock();
             let reason = if folder {
@@ -1500,23 +1601,28 @@ impl JobRunner {
             } else {
                 CheckReason::NextStep
             };
+            failure = match &reason {
+                CheckReason::AfterFailure(why) => Some(why.clone()),
+                _ => None,
+            };
             let before = g
                 .setups
                 .get(&job.machine)
                 .cloned()
                 .unwrap_or_else(|| job.previous.clone());
             let Some(e) = g.entry(id) else {
-                return Ok(false);
+                return Ok(Go::Cancelled);
             };
             // A cancel or stop since the job was picked wins.
             if e.state == JobState::Cancelled {
-                return Ok(false);
+                return Ok(Go::Cancelled);
             }
             if e.stop {
                 return Err(StepEnd::Stopped);
             }
             let mut c = check::build(reason, job, &e.machine_name, plotter.connected, i, &before);
             c.blocked = plotter.blocked.clone();
+            c.changed_since = lines.to_vec();
             e.go = false;
             unconfirmed = !folder && g.unconfirmed.contains(&job.machine);
             // What the plotter may still do or hold from the job before
@@ -1547,7 +1653,7 @@ impl JobRunner {
                 c.hand_actions.insert(0, line.to_string());
             }
             let Some(e) = g.entry(id) else {
-                return Ok(false);
+                return Ok(Go::Cancelled);
             };
             e.state = JobState::Waiting(c);
         }
@@ -1556,24 +1662,38 @@ impl JobRunner {
             let mut g = self.lock();
             loop {
                 let Some(e) = g.entry(id) else {
-                    return Ok(false);
+                    return Ok(Go::Cancelled);
                 };
                 if e.state == JobState::Cancelled {
-                    return Ok(false);
+                    return Ok(Go::Cancelled);
                 }
                 if e.stop {
                     return Err(StepEnd::Stopped);
                 }
                 if e.go {
                     e.go = false;
-                    if unconfirmed {
-                        // The person said it is done.
-                        g.unconfirmed.remove(&job.machine);
-                    }
                     break;
                 }
                 g = self.wait(g);
             }
+        }
+        // The preset may have changed while the check was open. The go was
+        // for the check as it was: the next one asks all of it again.
+        if !folder {
+            match self.changes(id, job, i)? {
+                None => return Ok(Go::Cancelled),
+                Some(now) if now != lines => {
+                    if let Some(why) = failure {
+                        self.lock().after_failure.insert(job.machine.clone(), why);
+                    }
+                    return Ok(Go::Changed(now));
+                }
+                Some(_) => {}
+            }
+        }
+        if unconfirmed {
+            // The person said it is done.
+            self.lock().unconfirmed.remove(&job.machine);
         }
         // The person confirmed the Eject marks the check asked for. Saved
         // outside the state lock: it writes the machines file. The list was
@@ -1595,7 +1715,17 @@ impl JobRunner {
                 .confirm_eject(&confirmed)
                 .map_err(StepEnd::Failed)?;
         }
-        Ok(true)
+        Ok(Go::Yes)
+    }
+
+    /// Whether the person accepted every one of `lines` for job `id`
+    /// ([`Self::start_as_then`]); true without lines.
+    fn accepted(&self, id: JobId, lines: &[String]) -> bool {
+        lines.is_empty()
+            || self
+                .lock()
+                .entry(id)
+                .is_some_and(|e| lines.iter().all(|l| e.accepted.contains(l)))
     }
 
     /// Runs job `id` step by step on this worker.
@@ -1636,40 +1766,63 @@ impl JobRunner {
                 e.start_folder = folder.clone();
             }
             if needs_folder(job, folder.as_ref())
-                && let Ok(false) = self.wait_for_start(id, job, 0, true)
+                && let Ok(Go::Cancelled) = self.wait_for_start(id, job, 0, true, &[])
             {
                 self.changed();
                 return;
             }
             for i in 0..job.steps.len() {
-                // The Simulator plays a job of several steps with the
-                // check between its steps, as a knife machine shows it. A
-                // later step whose pause is off and that asks nothing of
-                // the person starts by itself.
-                // A step never starts by itself while the plotter may
-                // still move from the step before, or holds an Eject mark
-                // (saved by this process or another).
-                // A send-only cutter never says when a step ended: every
-                // step waits.
-                let waits = !check::starts_by_itself(job, i)
-                    || job.profile.is_send_only()
-                    || self.lock().unconfirmed.contains(&job.machine)
-                    || self.transports.eject_mark(&job.machine).is_some();
-                if (knife || (plays && i > 0)) && waits {
-                    match self.wait_for_start(id, job, i, false) {
-                        Ok(true) => {}
-                        Ok(false) => {
+                let mut lines = match self.changes(id, job, i) {
+                    Ok(Some(lines)) => lines,
+                    Ok(None) => {
+                        self.changed();
+                        return;
+                    }
+                    Err(StepEnd::Failed(reason)) => {
+                        end = JobEnd::Failed { reason };
+                        break 'steps;
+                    }
+                    Err(_) => {
+                        end = JobEnd::Stopped;
+                        break 'steps;
+                    }
+                };
+                loop {
+                    // A repeated job on a machine that changed waits on
+                    // every kind of machine, until the person accepted
+                    // each line.
+                    let asks = !self.accepted(id, &lines);
+                    // The Simulator plays a job of several steps with the
+                    // check between its steps, as a knife machine shows it. A
+                    // later step whose pause is off and that asks nothing of
+                    // the person starts by itself.
+                    // A step never starts by itself while the plotter may
+                    // still move from the step before, or holds an Eject mark
+                    // (saved by this process or another).
+                    // A send-only cutter never says when a step ended: every
+                    // step waits.
+                    let waits = !check::starts_by_itself(job, i)
+                        || job.profile.is_send_only()
+                        || self.lock().unconfirmed.contains(&job.machine)
+                        || self.transports.eject_mark(&job.machine).is_some();
+                    if !(asks || (knife || (plays && i > 0)) && waits) {
+                        break;
+                    }
+                    match self.wait_for_start(id, job, i, false, &lines) {
+                        Ok(Go::Yes) => break,
+                        Ok(Go::Changed(now)) => lines = now,
+                        Ok(Go::Cancelled) => {
                             self.changed();
                             return;
                         }
                         Err(StepEnd::Failed(reason)) => {
                             // Nothing of this step was sent.
                             end = JobEnd::Failed { reason };
-                            break;
+                            break 'steps;
                         }
                         Err(_) => {
                             end = JobEnd::Stopped;
-                            break;
+                            break 'steps;
                         }
                     }
                 }
@@ -1686,6 +1839,7 @@ impl JobRunner {
                         break;
                     }
                     e.step = i;
+                    e.changed_since = lines;
                     // A pause belongs to the step it was asked in.
                     e.pause = false;
                     e.progress = 0.0;

@@ -140,6 +140,11 @@ pub struct Check {
     /// for the right way round. The material line says it
     /// ([`crate::mirror::line`]).
     pub mirror: Option<flatcraft_core::document::Mirror>,
+    /// What changed on the machine since the job this one repeats
+    /// ([`super::again::compare`]). Not empty: only the person starts it,
+    /// at the window ([`super::runner::JobRunner::start_as_then`]). Always
+    /// empty for a job that repeats none.
+    pub changed_since: Vec<String>,
 }
 
 /// A setting FlatCraft changes on its own between steps.

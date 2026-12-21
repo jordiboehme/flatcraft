@@ -250,6 +250,7 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
         hidden: false,
         info: Vec::new(),
         mirror: None,
+        changed_since: Vec::new(),
     }
 }
 

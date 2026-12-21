@@ -660,6 +660,18 @@ impl TransportFactory for PlotterTransports {
         Machines::read(&self.config_dir).ok()?.get(machine)?.eject
     }
 
+    /// The preset `machines.toml` names for `machine`, from the preset
+    /// files as they are now: another process may have saved either.
+    fn profile_now(&self, machine: &MachineId) -> Option<PlotterProfile> {
+        let id = Machines::read(&self.config_dir)
+            .ok()?
+            .get(machine)?
+            .profile_id
+            .clone();
+        let store = ProfileStore::load(&self.profiles_dir).ok()?;
+        store.plotter(&id).ok()
+    }
+
     /// For a USB machine: whether its plotter is there, what mark stands
     /// in the way (of this machine, or of another machine that reaches the
     /// same plotter), whether the finder's links may be send-only, and

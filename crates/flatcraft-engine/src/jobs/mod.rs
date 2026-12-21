@@ -2,6 +2,7 @@
 //! each machine, with a start check before every knife step. Shared by
 //! the window and agents, outside the session lock.
 
+pub mod again;
 pub mod check;
 pub mod freeze;
 pub mod log;

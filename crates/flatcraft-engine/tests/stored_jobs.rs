@@ -30,7 +30,7 @@ use flatcraft_engine::jobs::stored::{
 use flatcraft_engine::jobs::{
     FrozenJob, FrozenStep, JobId, JobState, JobView, Payload, TransportFactory, freeze,
 };
-use flatcraft_engine::machines::{Machine, Machines, SaveTo};
+use flatcraft_engine::machines::{Machine, MachineId, Machines, SaveTo};
 use flatcraft_engine::prefs::{JobsListLimit, Preferences};
 use flatcraft_engine::session::{Origin, Session};
 use flatcraft_path::Toolpath;
@@ -1540,9 +1540,12 @@ fn a_job_run_again_is_kept_with_the_preset_and_media_of_then() {
 // ------------------------------------------------------ what a run leaves
 
 /// Transports that end each step as told, in order; done when nothing is
-/// left to tell.
+/// left to tell. The second is the preset the machines use now.
 #[derive(Clone, Default)]
-struct Ends(Arc<Mutex<Vec<Result<(), TransportError>>>>);
+struct Ends(
+    Arc<Mutex<Vec<Result<(), TransportError>>>>,
+    Arc<Mutex<Option<PlotterProfile>>>,
+);
 
 impl Ends {
     fn next(&self, ends: impl IntoIterator<Item = Result<(), TransportError>>) {
@@ -1579,6 +1582,10 @@ impl TransportFactory for Ends {
         _estimate_s: f64,
     ) -> Result<Box<dyn Transport + Send>, TransportError> {
         Ok(Box::new(self.clone()))
+    }
+
+    fn profile_now(&self, _machine: &MachineId) -> Option<PlotterProfile> {
+        self.1.lock().unwrap().clone()
     }
 }
 
@@ -1792,7 +1799,8 @@ fn a_job_that_cannot_be_stored_ends_as_it_ended() {
 fn a_job_run_again_logs_where_it_came_from() {
     let d = dirs();
     let mut s = session(&d);
-    s.use_transports(Box::new(Ends::default()));
+    let ends = Ends::default();
+    s.use_transports(Box::new(ends.clone()));
     import_svg(&mut s, "square", SQUARE);
     let mut job = frozen_on(&s, "file-output-hpgl", None);
     let speed = |p: &mut PlotterProfile, vs: Option<u16>| match &mut p.protocol {
@@ -1813,7 +1821,21 @@ fn a_job_run_again_logs_where_it_came_from() {
     });
     // Today's document says nothing about the file of then.
     job.at_click = None;
-    let view = finished(&s, s.jobs.submit(job.clone()));
+    *ends.1.lock().unwrap() = Some(job.profile.clone());
+    // The speed changed since: the person runs it as then.
+    let as_then = |id: JobId| {
+        until("the check with the new speed", || {
+            let Some(JobState::Waiting(c)) = s.jobs.get(id).map(|j| j.state) else {
+                return false;
+            };
+            s.jobs
+                .start_as_then(id, 0, &c.reason, &c.changed_since, Origin::User)
+                .unwrap();
+            true
+        });
+        finished(&s, id)
+    };
+    let view = as_then(s.jobs.submit(job.clone()));
     assert_eq!((&view.state, &view.not_stored), (&JobState::Done, &None));
     let log = cutlog::read(d.config.path());
     let e = log.get(&view.entry_id).unwrap();
@@ -1835,7 +1857,7 @@ fn a_job_run_again_logs_where_it_came_from() {
         revision: 1,
         dirty: true,
     });
-    let view = finished(&s, s.jobs.submit(job));
+    let view = as_then(s.jobs.submit(job));
     let log = cutlog::read(d.config.path());
     assert!(!log.get(&view.entry_id).unwrap().unsaved_changes);
 }

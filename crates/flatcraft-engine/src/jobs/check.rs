@@ -412,5 +412,6 @@ pub fn build(
         // An export is written the right way round: its line says how to
         // mirror it in the other app instead.
         mirror: step.mirror.filter(|m| m.flips() && !export),
+        changed_since: Vec::new(),
     }
 }
