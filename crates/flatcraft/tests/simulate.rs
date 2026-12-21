@@ -1686,10 +1686,7 @@ fn a_two_step_simulator_job_plays_each_step_in_jobs() {
     let (s, mut h, id) = two_step_send(&dir);
     let runner = s.lock().unwrap().jobs.clone();
     let frozen = runner.frozen(id).unwrap();
-    let pick = |step| Pick {
-        key: RowKey::Job(id),
-        step: Some(step),
-    };
+    let pick = |step| Pick::new(RowKey::Job(id), Some(step));
     assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
     assert_eq!(app(&h).ui.jobs.picked, Some(pick(0)));
     let shown = |h: &AppHarness| jobs_sim(h).job_current().cloned().unwrap().unwrap().run;
@@ -1973,10 +1970,10 @@ fn an_agents_one_step_simulation_plays_when_the_list_picked_it() {
         std::thread::sleep(Duration::from_millis(2));
     };
     // The list's own pick: the only job there is.
-    app_mut(&mut h).ui.jobs.picked = Some(flatcraft::ui::jobs::Pick {
-        key: flatcraft::ui::jobs::tree::RowKey::Job(id),
-        step: None,
-    });
+    app_mut(&mut h).ui.jobs.picked = Some(flatcraft::ui::jobs::Pick::new(
+        flatcraft::ui::jobs::tree::RowKey::Job(id),
+        None,
+    ));
     h.step();
     h.step();
     assert_eq!(runner.get(id).unwrap().state, JobState::Queued);

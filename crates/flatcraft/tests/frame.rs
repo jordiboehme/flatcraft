@@ -251,7 +251,7 @@ fn jobs_is_the_fourth_workspace() {
         switcher::purpose(W::Jobs),
         "What runs now, what waits next, and what ran lately."
     );
-    assert_eq!(switcher::holds(W::Jobs), "Job \u{b7} List");
+    assert_eq!(switcher::holds(W::Jobs), "Job \u{b7} Again \u{b7} List");
     assert_eq!(
         switcher::FOOTER,
         "Layout and Prepare work on the open document. Jobs follows what your machines do."

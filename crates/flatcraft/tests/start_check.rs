@@ -2701,10 +2701,7 @@ fn two_waits_show_two_open_cards_and_start_acts_on_the_picked_one() {
         2
     );
     // Pick the second job's waiting step; the bar's Start starts it.
-    app_mut(&mut h).ui.jobs.picked = Some(Pick {
-        key: RowKey::Job(second),
-        step: Some(0),
-    });
+    app_mut(&mut h).ui.jobs.picked = Some(Pick::new(RowKey::Job(second), Some(0)));
     past_quiet(&mut h, &clock);
     h.get_by_role_and_label(Role::Button, bar::START).click();
     h.run_plan();
@@ -2722,10 +2719,7 @@ fn two_waits_show_two_open_cards_and_start_acts_on_the_picked_one() {
 #[test]
 fn the_bar_start_follows_the_cards_guard() {
     let (_d, s, mut h, clock, [first, _second]) = two_waits(false);
-    app_mut(&mut h).ui.jobs.picked = Some(Pick {
-        key: RowKey::Job(first),
-        step: Some(0),
-    });
+    app_mut(&mut h).ui.jobs.picked = Some(Pick::new(RowKey::Job(first), Some(0)));
     app_mut(&mut h).ui.workspace = Workspace::Jobs;
     h.run_plan();
     // In the card's quiet moment the bar's Start does nothing either.
@@ -2853,10 +2847,7 @@ fn enter_alone_starts_nothing() {
 fn with_the_preference_tab_reaches_only_the_picked_cards_start() {
     let (_d, s, mut h, clock, [first, second]) = two_waits(false);
     keyboard_start(&s);
-    app_mut(&mut h).ui.jobs.picked = Some(Pick {
-        key: RowKey::Job(first),
-        step: Some(0),
-    });
+    app_mut(&mut h).ui.jobs.picked = Some(Pick::new(RowKey::Job(first), Some(0)));
     app_mut(&mut h).ui.workspace = Workspace::Jobs;
     h.run_plan();
     past_quiet(&mut h, &clock);
@@ -3015,10 +3006,7 @@ fn click_in_one_frame(h: &mut AppHarness, at: egui::Pos2) {
 /// of the bar's Start, which is ready.
 fn bar_start_ready(h: &mut AppHarness) -> (JobId, egui::Pos2) {
     let job = app(h).ui.start_check.cards[0].job;
-    app_mut(h).ui.jobs.picked = Some(Pick {
-        key: RowKey::Job(job),
-        step: Some(0),
-    });
+    app_mut(h).ui.jobs.picked = Some(Pick::new(RowKey::Job(job), Some(0)));
     h.run_plan();
     let start = h.get_by_role_and_label(Role::Button, bar::START);
     assert!(
@@ -3097,4 +3085,87 @@ fn a_start_in_the_frame_a_card_shows_again_starts_nothing() {
         });
         s.lock().unwrap().jobs.clone().stop(job);
     }
+}
+
+// ------------------------------------------- a job on a changed machine
+
+/// What changed stands above what the person does, whatever the check is
+/// for, and its start button never reads like a plain start.
+#[test]
+fn what_changed_stands_first_on_every_kind_of_check() {
+    let mut wrong = Vec::new();
+    let blade = || ToolLine::Blade {
+        setting: Some("3".into()),
+    };
+    for (what, reason, tool) in [
+        ("start", CheckReason::Start, blade()),
+        ("next step", CheckReason::NextStep, blade()),
+        ("resume", CheckReason::Resume, blade()),
+        (
+            "after a failure",
+            CheckReason::AfterFailure("Jam.".into()),
+            blade(),
+        ),
+        ("pen", CheckReason::Start, ToolLine::Pen),
+    ] {
+        let mut c = check(reason, tool);
+        c.hand_actions = vec!["Load the mat again.".into()];
+        c.changed_since = vec!["The mat was calibrated again.".into(), "Off.".into()];
+        let plain = start_check::start_label(&check(c.reason.clone(), c.tool.clone()));
+        let mut h = dialog(c);
+        let changed = h.query_by_label(start_check::CHANGED).map(|n| n.rect());
+        let todo = h.get_by_label(start_check::DO_THIS_NOW).rect();
+        if changed.is_none_or(|r| r.bottom() > todo.top()) {
+            wrong.push(format!("{what}: {changed:?}, then {todo:?}"));
+        }
+        if h.query_by_role_and_label(Role::Button, &plain).is_some() {
+            wrong.push(format!("{what}: {plain}"));
+        }
+        for (button, answer) in [
+            (start_check::USE_INSTEAD, CardAnswer::UseSettings),
+            (start_check::AS_THEN, CardAnswer::Start),
+        ] {
+            match h.query_by_role_and_label(Role::Button, button) {
+                None => wrong.push(format!("{what}: no {button}")),
+                Some(b) => {
+                    b.click();
+                    h.run(); // run: the card alone, no workers to wait for
+                    let answers = std::mem::take(&mut h.state_mut().answers);
+                    if answers != [answer] {
+                        wrong.push(format!("{what}: {button} is {answers:?}"));
+                    }
+                }
+            }
+        }
+    }
+    for text in [
+        start_check::CHANGED,
+        start_check::CHANGED_CARD,
+        start_check::AS_THEN,
+        start_check::AS_THEN_CARD,
+        start_check::USE_INSTEAD,
+        start_check::USE_INSTEAD_CARD,
+        start_check::USE_LATE_WHY,
+        bar::CHANGED_BAR,
+    ] {
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The picture of a job run again comes from a file anybody can edit.
+#[test]
+fn a_picture_over_the_limits_is_not_drawn() {
+    let png = |side: u32| {
+        let p = tiny_skia::Pixmap::new(side, side).unwrap();
+        Some(Arc::new(p.encode_png().unwrap()))
+    };
+    let shows = |side| {
+        let c = check(CheckReason::Start, ToolLine::Pen);
+        let h = dialog_of(StartCheck::new(JobId(7), c, png(side)));
+        h.query_by_role_and_label(Role::Image, start_check::DRAWING_NAME)
+            .is_some()
+    };
+    assert!(shows(320));
+    assert!(!shows(2049));
 }

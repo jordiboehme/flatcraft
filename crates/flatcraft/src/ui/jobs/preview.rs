@@ -6,9 +6,14 @@
 //! or roll, the toolpaths of the picked step (or of every step) in their
 //! step colours, each step with a material colour filling its closed
 //! shapes under its lines (D24), the machine and mat above the media and
-//! arrows with the width and height of what is cut. A job from the cut
-//! log, an export and a job still being prepared have no plan to draw:
-//! their picture shows, with a line that says why.
+//! arrows with the width and height of what is cut. A job of an earlier
+//! run is drawn the same way from its data on disk, once [`super::kept`]
+//! read it. A job from the cut log without data, an export and a job still
+//! being prepared have no plan to draw: their picture shows, with a line
+//! that says why.
+//!
+//! A job run again is drawn on the preset its bytes were made for, where
+//! they go.
 //!
 //! A step of a Simulator job with a run (`app.ui.jobs.sim`) shows the
 //! simulation instead of its toolpaths, up to the time of the playback
@@ -18,14 +23,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use egui::{Align2, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
-use flatcraft_core::geometry::FillRule;
-use flatcraft_engine::jobs::{Bounds, FrozenJob};
+use flatcraft_core::geometry::{CutPath, FillRule};
+use flatcraft_device::PlotterProfile;
+use flatcraft_engine::jobs::stored::Unusable;
+use flatcraft_engine::jobs::{Bounds, FrozenJob, FrozenStep};
+use flatcraft_engine::lasso::OUTLINE_TOLERANCE_MM;
 use flatcraft_engine::roll::{self, RollExtent};
 use flatcraft_path::ToolpathKind;
+use kurbo::PathEl;
 
 use super::Pick;
-use super::tree::{JobRow, RowKey, Source, Thumb};
-use crate::ui::canvas::{self, CanvasView, MaterialFill, MediaDraw};
+use super::kept::Picked;
+use super::tree::{JobRow, LOOKING, RowKey, Source, Thumb};
+use crate::ui::canvas::{self, CanvasView, FillBudget, MaterialFill, MediaDraw};
 use crate::ui::cut::{self, CutShow, LabelCache};
 use crate::ui::frame::FrameCx;
 use crate::ui::theme::Tokens;
@@ -37,6 +47,9 @@ pub const EMPTY: &str = "Pick a job or a step on the right to see it here.";
 pub const PICTURE_NAME: &str = "Picture of the job";
 /// Why a job from the cut log shows its picture.
 pub const NO_PLAN_LOGGED: &str = "This job is from the cut log. FlatCraft keeps its picture, not its plan, so here is how it looked when it was sent.";
+/// Why a job whose plan was kept and cannot be used shows its picture.
+pub const NO_PLAN_USABLE: &str =
+    "FlatCraft has no plan it can draw for this job, so here is the picture of what was sent.";
 /// Why an export shows its picture.
 pub const NO_PLAN_EXPORT: &str =
     "An export has no cut plan: the other app plans the cut. Here is the picture of what was sent.";
@@ -48,8 +61,23 @@ pub const NO_PLAN_YET: &str =
 /// picture.
 pub const NO_PLAN_MAT: &str = "The machine no longer has the mat this job was cut on, so FlatCraft cannot draw its plan. Here is the picture of what was sent.";
 
+/// Why a job with too much to draw shows its picture.
+pub const NO_PLAN_BIG: &str =
+    "This job has more lines than FlatCraft can draw here. Here is the picture of what was sent.";
+
 /// The largest side of the preview picture's texture, in pixels.
-const PICTURE_PX: u32 = 1024;
+pub(super) const PICTURE_PX: u32 = 1024;
+/// The most points (and lines) of a job from a file that are drawn. A
+/// dense job has some ten thousand; somebody can edit the file.
+const MAX_DRAWN: usize = 500_000;
+/// The most work for the fills of such a job.
+const FILLS: FillBudget = FillBudget {
+    points: 4_000_000,
+    looks: 50_000_000,
+    quads: 500_000,
+};
+/// The longest mat name drawn, in characters.
+const MAX_MAT_NAME: usize = 100;
 
 /// The view of the preview and what it keeps between frames.
 #[derive(Default)]
@@ -84,12 +112,27 @@ impl std::fmt::Debug for PreviewState {
 
 // ---------------------------------------------------------------- pure
 
+/// The preset the lines of `frozen` were made for: the one of then for a
+/// job run again.
+fn made_for(frozen: &FrozenJob) -> &PlotterProfile {
+    frozen
+        .again
+        .as_ref()
+        .map_or(&frozen.profile, |a| &a.then.profile)
+}
+
+/// Whether `frozen` came from a file, itself or the job it was run again
+/// from: then what it holds is measured before it is drawn.
+fn from_file(frozen: &FrozenJob) -> bool {
+    frozen.again.is_some() || frozen.steps.iter().any(|s| s.stored.is_some())
+}
+
 /// The media of `frozen` as the preview draws it, without its colour, and
 /// the rect a fit shows: the mat, or the part of the roll the job uses
 /// with the roll's band around it. `None` when the profile no longer
 /// knows the mat.
 fn media(frozen: &FrozenJob) -> Option<(MediaDraw, kurbo::Rect)> {
-    let p = &frozen.profile;
+    let p = made_for(frozen);
     let m = p.media.iter().find(|m| m.id == frozen.mat_id)?;
     if m.is_roll() {
         let r = roll_extent(frozen, m)?;
@@ -124,12 +167,27 @@ pub fn media_rect(frozen: &FrozenJob) -> Option<kurbo::Rect> {
 /// Why the preview shows the picture of `frozen` (step `only`, or the
 /// whole job) instead of its plan; `None` when it draws the plan.
 pub fn no_plan_reason(frozen: &FrozenJob, only: Option<usize>) -> Option<&'static str> {
-    let has_plan = frozen
-        .steps
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| only.is_none_or(|o| o == *i))
-        .any(|(_, s)| s.result.is_some());
+    let plans = || {
+        frozen
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| only.is_none_or(|o| o == *i))
+            .filter_map(|(_, s)| s.toolpaths())
+    };
+    let has_plan = plans().next().is_some();
+    let too_big = || {
+        let mut left = MAX_DRAWN;
+        plans()
+            .flat_map(|(paths, _)| paths)
+            .any(|tp| match left.checked_sub(tp.points.len() + 1) {
+                Some(l) => {
+                    left = l;
+                    false
+                }
+                None => true,
+            })
+    };
     let export = frozen
         .steps
         .iter()
@@ -138,6 +196,8 @@ pub fn no_plan_reason(frozen: &FrozenJob, only: Option<usize>) -> Option<&'stati
         Some(NO_PLAN_EXPORT)
     } else if !has_plan || media(frozen).is_none() {
         Some(NO_PLAN_MAT)
+    } else if from_file(frozen) && too_big() {
+        Some(NO_PLAN_BIG)
     } else {
         None
     }
@@ -147,7 +207,7 @@ pub fn no_plan_reason(frozen: &FrozenJob, only: Option<usize>) -> Option<&'stati
 /// all its steps plus the feed out.
 fn roll_extent(frozen: &FrozenJob, m: &flatcraft_device::Media) -> Option<RollExtent> {
     let width = frozen.roll_width_mm;
-    let limit = frozen.profile.cutting_area_for(&m.id, width)?;
+    let limit = made_for(frozen).cutting_area_for(&m.id, width)?;
     let bottom = picked_bounds(frozen, None).map(|b| b.y1);
     Some(RollExtent {
         width_mm: limit.x1 + limit.x0,
@@ -161,8 +221,7 @@ fn roll_extent(frozen: &FrozenJob, m: &flatcraft_device::Media) -> Option<RollEx
 /// what stands above the media. `machine` is the machine's name as the
 /// person sees it (the row's).
 pub fn label(frozen: &FrozenJob, machine: &str) -> String {
-    let roll = frozen
-        .profile
+    let roll = made_for(frozen)
         .media
         .iter()
         .find(|m| m.id == frozen.mat_id)
@@ -170,7 +229,11 @@ pub fn label(frozen: &FrozenJob, machine: &str) -> String {
         .and_then(|m| roll_extent(frozen, m));
     match roll {
         Some(r) => format!("{machine} · Roll {} mm wide", r.width_mm.round() as i64),
-        None => format!("{machine} · {}", frozen.mat),
+        // A file can hold any name.
+        None => match frozen.mat.char_indices().nth(MAX_MAT_NAME) {
+            Some((end, _)) => format!("{machine} · {}...", &frozen.mat[..end]),
+            None => format!("{machine} · {}", frozen.mat),
+        },
     }
 }
 
@@ -194,25 +257,76 @@ pub fn picked_bounds(frozen: &FrozenJob, only: Option<usize>) -> Option<kurbo::R
 /// calibration series are no objects: their closed cut toolpaths (the
 /// first pass, the first lap of each ring) are filled even-odd. Open
 /// paths, weed paths and steps without a material colour or a plan get
-/// none.
+/// none. A job from a file gets no more fills once they are too much work
+/// ([`FILLS`]): its lines show all the same.
 pub fn material_fills(frozen: &FrozenJob, only: Option<usize>) -> Vec<MaterialFill> {
-    let mut out = Vec::new();
-    for (i, fs) in frozen.steps.iter().enumerate() {
-        if only.is_some_and(|o| o != i) {
-            continue;
-        }
-        let (Some(rgb), Some(result)) = (fs.step.material_colour, fs.result.as_ref()) else {
-            continue;
+    let mut budget = fill_budget(frozen);
+    frozen
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| only.is_none_or(|o| o == *i))
+        .flat_map(|(_, fs)| step_fills(fs, &mut budget))
+        .collect()
+}
+
+/// [`material_fills`] of each step of `frozen`.
+pub(super) fn fills_by_step(frozen: &FrozenJob) -> Vec<Vec<MaterialFill>> {
+    let mut budget = fill_budget(frozen);
+    frozen
+        .steps
+        .iter()
+        .map(|fs| step_fills(fs, &mut budget))
+        .collect()
+}
+
+fn fill_budget(frozen: &FrozenJob) -> FillBudget {
+    if from_file(frozen) {
+        FILLS
+    } else {
+        FillBudget::unlimited()
+    }
+}
+
+/// How many points the flattened `paths` have at most, placed by `place`.
+/// A curve gets about the square root of its length over the tolerance.
+fn points_at_most(paths: &[CutPath], place: kurbo::Affine) -> usize {
+    let [a, b, c, d, _, _] = place.as_coeffs();
+    let grows = a.abs().max(b.abs()) + c.abs().max(d.abs());
+    let curve = |points: &[kurbo::Point]| {
+        let long: f64 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
+        2 + (4.0 * (long * grows / OUTLINE_TOLERANCE_MM).sqrt()) as usize
+    };
+    let mut at = kurbo::Point::ZERO;
+    let mut points = 0usize;
+    for el in paths.iter().flat_map(|p| p.path.elements()) {
+        let n = match *el {
+            PathEl::QuadTo(p, q) => curve(&[at, p, q]),
+            PathEl::CurveTo(p, q, r) => curve(&[at, p, q, r]),
+            _ => 1,
         };
-        if result.calibration.is_none() {
-            out.extend(fs.shapes.iter().map(|sh| {
-                let lines = crate::ui::prepare::placed_lines(&sh.paths, sh.place);
-                fill(rgb, &canvas::closed_paths(&lines))
-            }));
-            continue;
-        }
+        points = points.saturating_add(n);
+        at = el.end_point().unwrap_or(at);
+    }
+    points
+}
+
+/// The fills of the step `fs` within `budget`; without the ones after it
+/// is used up.
+fn step_fills(fs: &FrozenStep, budget: &mut FillBudget) -> Vec<MaterialFill> {
+    let mut out = Vec::new();
+    let (Some(rgb), Some((toolpaths, _))) = (fs.step.material_colour, fs.toolpaths()) else {
+        return out;
+    };
+    if fs.calibration().is_none() {
+        out.extend(fs.shapes.iter().map_while(|sh| {
+            FillBudget::take(&mut budget.points, points_at_most(&sh.paths, sh.place))?;
+            let lines = crate::ui::prepare::placed_lines(&sh.paths, sh.place);
+            fill(rgb, &canvas::closed_paths(&lines), budget)
+        }));
+    } else {
         let mut by_object: BTreeMap<u64, Vec<Vec<kurbo::Point>>> = BTreeMap::new();
-        for tp in &result.plan.toolpaths {
+        for tp in toolpaths {
             if tp.kind != ToolpathKind::Cut || !tp.closed || tp.pass != 1 {
                 continue;
             }
@@ -228,7 +342,7 @@ pub fn material_fills(frozen: &FrozenJob, only: Option<usize>) -> Vec<MaterialFi
         out.extend(
             by_object
                 .into_values()
-                .map(|rings| fill(rgb, &[(FillRule::EvenOdd, rings)])),
+                .map_while(|rings| fill(rgb, &[(FillRule::EvenOdd, rings)], budget)),
         );
     }
     // An object of open lines only has nothing to fill.
@@ -236,16 +350,21 @@ pub fn material_fills(frozen: &FrozenJob, only: Option<usize>) -> Vec<MaterialFi
     out
 }
 
-/// The fill of `paths`, in mat mm, in the colour `rgb`.
-fn fill(rgb: [u8; 3], paths: &[(FillRule, Vec<Vec<kurbo::Point>>)]) -> MaterialFill {
-    let mesh = canvas::mm_fill_mesh(paths);
-    MaterialFill {
+/// The fill of `paths`, in mat mm, in the colour `rgb`; `None` when
+/// `budget` is used up.
+fn fill(
+    rgb: [u8; 3],
+    paths: &[(FillRule, Vec<Vec<kurbo::Point>>)],
+    budget: &mut FillBudget,
+) -> Option<MaterialFill> {
+    let mesh = canvas::mm_fill_mesh_within(paths, budget)?;
+    Some(MaterialFill {
         rgb,
         alpha: 1.0,
         bounds: canvas::mesh_bounds(&mesh),
         mesh: Arc::new(mesh),
         place: kurbo::Affine::IDENTITY,
-    }
+    })
 }
 
 // ---------------------------------------------------------------- drawing
@@ -352,17 +471,36 @@ enum Shown {
     /// A job without a plan to draw: its picture and why.
     Picture {
         key: RowKey,
-        thumb: Thumb,
+        picture: JobPicture,
         why: &'static str,
         label: Option<String>,
     },
 }
 
+/// The picture of a job without a plan.
+enum JobPicture {
+    None,
+    /// Still to decode.
+    Png(Arc<Vec<u8>>),
+    /// Decoded where its file was read.
+    Read(Arc<egui::ColorImage>),
+}
+
 /// What the row `row` shows for step `only`. `mat` is the cut log's mat
-/// name of a logged row.
-fn shown_of(row: &JobRow, only: Option<usize>, mat: Option<String>) -> Shown {
+/// name of a logged row, and `read` what the disk has of its entry, once
+/// it is read.
+fn shown_of(
+    row: &JobRow,
+    only: Option<usize>,
+    mat: Option<String>,
+    read: Option<&Picked>,
+) -> Shown {
+    let read_picture = || match read.and_then(|r| r.picture.as_ref()) {
+        Some(image) => JobPicture::Read(Arc::clone(image)),
+        None => JobPicture::None,
+    };
     match &row.source {
-        Source::Live(frozen) => match no_plan_reason(frozen, only) {
+        Source::Live(frozen) | Source::Stored(frozen) => match no_plan_reason(frozen, only) {
             None => Shown::Plan {
                 frozen: Arc::clone(frozen),
                 only,
@@ -370,7 +508,10 @@ fn shown_of(row: &JobRow, only: Option<usize>, mat: Option<String>) -> Shown {
             },
             Some(why) => Shown::Picture {
                 key: row.key.clone(),
-                thumb: Thumb::Png(Arc::clone(&frozen.thumbnail)),
+                picture: match &row.source {
+                    Source::Live(_) => JobPicture::Png(Arc::clone(&frozen.thumbnail)),
+                    _ => read_picture(),
+                },
                 why,
                 label: Some(label(frozen, &row.machine)),
             },
@@ -379,11 +520,20 @@ fn shown_of(row: &JobRow, only: Option<usize>, mat: Option<String>) -> Shown {
             // A job of this run without a frozen job is still prepared.
             let why = match &row.key {
                 RowKey::Job(_) => NO_PLAN_YET,
-                RowKey::Entry(_) => NO_PLAN_LOGGED,
+                RowKey::Entry(_) => match read.map(|r| r.unusable) {
+                    None => LOOKING,
+                    Some(None | Some(Unusable::Missing)) => NO_PLAN_LOGGED,
+                    Some(Some(Unusable::Damaged | Unusable::Newer | Unusable::TooBig)) => {
+                        NO_PLAN_USABLE
+                    }
+                },
             };
             Shown::Picture {
                 key: row.key.clone(),
-                thumb: row.thumb.clone(),
+                picture: match &row.thumb {
+                    Thumb::Png(png) => JobPicture::Png(Arc::clone(png)),
+                    Thumb::File(_) | Thumb::None => read_picture(),
+                },
                 why,
                 label: mat.map(|m| format!("{} · {m}", row.machine)),
             }
@@ -400,22 +550,21 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let row = picked
         .as_ref()
         .and_then(|p| app.ui.jobs.rows.iter().find(|r| r.key == p.key));
-    // The cut log's mat of a logged row, read in a short lock.
-    let mat = match row.map(|r| (&r.source, &r.key)) {
-        Some((Source::Logged, RowKey::Entry(e))) => {
-            let log = lock(&app.session).cut_log();
-            log.get(e).map(|e| e.mat.clone())
-        }
+    // The cut log's mat of a logged row, and what was read of its job.
+    let entry = match row.map(|r| &r.key) {
+        Some(RowKey::Entry(e)) => Some(e.as_str()),
         _ => None,
     };
+    let mat = app.ui.jobs.built.as_ref().zip(entry);
+    let mat = mat.and_then(|(b, e)| Some(b.log.get(e)?.mat.clone()));
+    let read = entry.and_then(|e| app.ui.jobs.kept.read_of(e));
     let shown = match (row, &picked) {
-        (Some(row), Some(p)) => shown_of(row, p.step, mat),
+        (Some(row), Some(p)) => shown_of(row, p.step, mat, read),
         _ => Shown::Nothing,
     };
     let dark = ui.visuals().dark_mode;
     let mat_rgb = match &shown {
-        Shown::Plan { frozen, .. } => frozen
-            .profile
+        Shown::Plan { frozen, .. } => made_for(frozen)
             .media
             .iter()
             .find(|m| m.id == frozen.mat_id)
@@ -453,6 +602,10 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
             });
     }
     let t_mm = app.ui.jobs.sim.clock.t_mm;
+    let made = match &shown {
+        Shown::Plan { frozen, .. } => app.ui.jobs.kept.fills_of(frozen),
+        _ => None,
+    };
     let st = &mut app.ui.jobs.preview;
     let out = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(t.bg))
@@ -481,7 +634,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
                     st,
                     picked.as_ref(),
                     rect,
-                    &frozen,
+                    (&frozen, made),
                     only,
                     &label,
                     mat_rgb.unwrap_or([0xFF; 3]),
@@ -491,12 +644,13 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
             }
             Shown::Picture {
                 key,
-                thumb,
+                picture,
                 why,
                 label,
             } => {
-                st.fit_for = picked.clone();
-                picture_view(ui, st, key, &thumb, why, label, &t);
+                // The plan may come for the same pick: it is fitted then.
+                st.fit_for = None;
+                picture_view(ui, st, key, &picture, why, label, &t);
             }
         });
     app.ui.jobs.preview.rect = Some(out.response.rect);
@@ -504,6 +658,8 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
 
 /// The frozen job's media, fills, toolpaths, label and arrows, panned and
 /// zoomed like the Prepare canvas; fitted again when the pick changes.
+/// The fills of a job from a file ([`from_file`]) are made on a thread and
+/// come with it, by step; until then its lines show without them.
 /// With `sim` (a Simulator step's run and the playback's head travel in
 /// mm) the simulation stands in for the toolpaths.
 #[allow(
@@ -515,7 +671,7 @@ fn plan_view(
     st: &mut PreviewState,
     picked: Option<&Pick>,
     rect: Rect,
-    frozen: &Arc<FrozenJob>,
+    (frozen, made): (&Arc<FrozenJob>, Option<&[Vec<MaterialFill>]>),
     only: Option<usize>,
     label: &str,
     mat_rgb: [u8; 3],
@@ -545,7 +701,18 @@ fn plan_view(
         .as_ref()
         .is_some_and(|(f, o, _)| Arc::ptr_eq(f, frozen) && *o == only);
     if fresh {
-        st.fills = Some((Arc::clone(frozen), only, material_fills(frozen, only)));
+        let fills = match made {
+            Some(made) => {
+                let steps = made.iter().enumerate();
+                let fills = steps
+                    .filter(|(i, _)| only.is_none_or(|o| o == *i))
+                    .flat_map(|(_, fills)| fills.iter().cloned());
+                Some(fills.collect())
+            }
+            None if from_file(frozen) => None,
+            None => Some(material_fills(frozen, only)),
+        };
+        st.fills = fills.map(|fills| (Arc::clone(frozen), only, fills));
     }
     if let Some((_, _, fills)) = &st.fills {
         canvas::draw_material_fills(&painter, &view, fills, &mut st.painted);
@@ -584,20 +751,26 @@ fn plan_view(
     } else {
         &frozen.steps[..]
     };
-    for (i, fs) in steps.iter().enumerate() {
-        if only.is_some_and(|o| o != i) {
-            continue;
-        }
-        let Some(result) = &fs.result else {
-            continue;
-        };
+    let drawn = || {
+        steps
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| only.is_none_or(|o| o == *i))
+            .filter_map(|(_, fs)| Some((fs, fs.toolpaths()?)))
+    };
+    // One answer for all steps: each dash is a shape.
+    let weed = (
+        weed,
+        cut::weed_look(drawn().map(|(_, (paths, _))| paths), &view),
+    );
+    for (fs, (toolpaths, home)) in drawn() {
         let ink = canvas::step_rgb(t, fs.step.colour.0, mat_rgb);
         cut::draw_toolpaths(
             &painter,
             &view,
             rect,
-            result,
-            result.plan.toolpaths.len(),
+            (toolpaths, home),
+            toolpaths.len(),
             (contrast, ink, weed),
             &none,
             &mut labels,
@@ -636,7 +809,7 @@ fn picture_view(
     ui: &mut Ui,
     st: &mut PreviewState,
     key: RowKey,
-    thumb: &Thumb,
+    picture: &JobPicture,
     why: &'static str,
     label: Option<String>,
     t: &Tokens,
@@ -648,15 +821,16 @@ fn picture_view(
             RowKey::Job(id) => format!("flatcraft-jobs-preview-job-{}", id.0),
             RowKey::Entry(e) => format!("flatcraft-jobs-preview-entry-{e}"),
         };
-        // Read and decoded once per row, never per frame.
-        let bytes = match thumb {
-            Thumb::None => None,
-            Thumb::Png(b) => Some(b.as_ref().clone()),
-            Thumb::File(p) => std::fs::read(p).ok(),
+        // Decoded once per row, never per frame.
+        let tex = match picture {
+            JobPicture::None => None,
+            JobPicture::Png(png) => super::decode_picture(ui.ctx(), png, name, PICTURE_PX),
+            JobPicture::Read(image) => {
+                let image = Arc::clone(image);
+                let look = egui::TextureOptions::LINEAR;
+                Some(ui.ctx().load_texture(name, image, look))
+            }
         };
-        let tex = bytes
-            .filter(|b| !b.is_empty())
-            .and_then(|b| super::decode_picture(ui.ctx(), &b, name, PICTURE_PX));
         st.picture = Some((kept, tex));
     }
     let tex = st.picture.as_ref().and_then(|(_, t)| t.clone());
@@ -714,4 +888,49 @@ fn picture_view(
     ));
     painter.galley(pos2(rect.center().x, y), note, t.text_dim);
     readable(ui, texts);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flatcraft_core::geometry::Paint;
+    use kurbo::{Affine, BezPath, Point};
+
+    /// The estimate that keeps a fill from being flattened is never below
+    /// what the flattening makes, however large or odd the curve.
+    #[test]
+    fn no_shape_has_more_points_than_estimated() {
+        let mut wrong = Vec::new();
+        for size in [0.01, 1.0, 50.0, 5_000.0, 100_000.0] {
+            for (name, place) in [
+                ("as it is", Affine::IDENTITY),
+                ("ten times", Affine::scale(10.0)),
+                ("skewed", Affine::new([0.1, 3.0, -2.0, 0.5, 7.0, 9.0])),
+            ] {
+                let at = |x: f64, y: f64| Point::new(x * size, y * size);
+                let mut path = BezPath::new();
+                path.move_to(at(0.0, 0.0));
+                path.quad_to(at(1.0, 0.0), at(1.0, 1.0));
+                // A cusp, a loop and one that goes there and back.
+                path.curve_to(at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+                path.curve_to(at(3.0, -3.0), at(-3.0, -3.0), at(0.1, 1.0));
+                path.curve_to(at(1.0, 1.0), at(-1.0, 1.0), at(0.0, 1.0));
+                path.close_path();
+                let path = CutPath {
+                    path,
+                    color: None,
+                    label: None,
+                    paint: Paint::default(),
+                };
+                let paths = [path];
+                let lines = crate::ui::prepare::placed_lines(&paths, place);
+                let made: usize = lines.iter().map(|l| l.points.len()).sum();
+                let most = points_at_most(&paths, place);
+                if made > most {
+                    wrong.push(format!("{size} {name}: {made} > {most}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }

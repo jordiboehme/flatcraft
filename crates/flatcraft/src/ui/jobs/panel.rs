@@ -8,8 +8,10 @@
 //! with a thin edge), its name and, right-aligned, its state word, with
 //! "<machine> · <size>" under it. A live job (Now and Next) has Pause or
 //! Resume, Stop and Cancel at its right end, each dimmed with its reason
-//! when it does not apply. A picked job that ended shows Rate... and the
-//! button that shows its file in one line under it. Open rows show their
+//! when it does not apply. A picked job that ended shows Rate..., the
+//! button that shows its file, "Run it again" and "Use these settings"
+//! under it; while one of its steps is picked, "Run it again" stands under
+//! that step. Open rows show their
 //! steps, indented: the waiting one with an amber dot and "Waits for
 //! you", and under it the job's start check card
 //! ([`crate::ui::start_check::card_ui`]) or, for a folder wait, "Pick a
@@ -24,10 +26,10 @@
 use egui::{RichText, Ui};
 use flatcraft_engine::jobs::state::{CheckReason, JobPhase, JobState, JobView, StepState};
 
-use super::tree::{End, Group, JobRow, RowKey, StepRow, Swatch, mark_text, size_text};
+use super::tree::{Earlier, End, Group, JobRow, RowKey, StepRow, Swatch, mark_text, size_text};
 use super::{
     Ask, CANCELLED_AT_PLOTTER, DONE, FAILED, JobsState, MISSING, NOT_QUEUED, NOT_RATED, Pick, RATE,
-    RATE_HINT, STOPPED, cancelled_card, is_open,
+    RATE_HINT, STOPPED, again, cancelled_card, is_open,
 };
 use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
@@ -35,6 +37,7 @@ use crate::ui::icons::Icon;
 use crate::ui::machines_panel::{self as mp, JobAsk, JobVerb, Marked, Status};
 use crate::ui::metrics;
 use crate::ui::rails::{self, Dot, Side, SidePanel, Summary};
+use crate::ui::settings::set_name;
 use crate::ui::start_check::{self, StartChecks};
 use crate::ui::theme::Tokens;
 use crate::ui::{Action, IconLook, small_icon_button, toasts};
@@ -225,8 +228,21 @@ fn state_lines(live: Option<&JobView>, word: &str) -> String {
     }
 }
 
+/// The line that names the job a row was run again from, with its day
+/// while the log has it: "Run again from Fox, 20 Dec 2026."
+pub fn earlier_line(of: &Earlier, tz: &jiff::tz::TimeZone) -> String {
+    let day = of
+        .at
+        .and_then(|at| jiff::Timestamp::from_second(at).ok())
+        .map_or(String::new(), |at| {
+            tz.to_datetime(at).strftime(", %-d %b %Y").to_string()
+        });
+    format!("Run again from {}{day}.", of.name)
+}
+
 /// The card of a job row: its machine, every material with its values,
-/// its size, its state, when it ended and its rating.
+/// its size, its state, when it ended, the job it was run again from and
+/// its rating.
 pub fn job_card(row: &JobRow, tz: &jiff::tz::TimeZone) -> String {
     let mut lines = vec![format!("Machine: {}", row.machine)];
     let mut seen: Vec<String> = Vec::new();
@@ -264,6 +280,9 @@ pub fn job_card(row: &JobRow, tz: &jiff::tz::TimeZone) -> String {
             "Ended: {}",
             crate::ui::journal_window::sent_at(ts, tz)
         ));
+    }
+    if let Some(of) = &row.earlier {
+        lines.push(earlier_line(of, tz));
     }
     if let Some((word, what)) = &row.rating {
         lines.push(format!("Rating: {word}. {what}"));
@@ -351,6 +370,8 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     st.asked.extend(out.asks);
     if let Some(p) = out.pick {
         st.picked = Some(p);
+        // The next frame reads the job of the pick.
+        ui.ctx().request_repaint();
     }
     if let Some(key) = out.toggle
         && !st.open.remove(&key)
@@ -425,15 +446,27 @@ fn tree(
             let step_picked = picked.and_then(|p| p.step);
             let file_there = row.file.as_ref().map(|f| st.cache.there(f));
             let row = &st.rows[i];
+            let ended = picked.filter(|_| row.live.is_none()).map(|p| Ended {
+                step: p.step,
+                file_there,
+                run_why: again::run_why(st),
+                use_why: again::use_why(st, row),
+                run: again::ask(st),
+            });
             ui.push_id(("flatcraft-jobs-row", &row.key), |ui| {
                 job_row(ui, t, row, open, stays, job_picked, tz, out);
                 // Also while one of its steps is picked.
-                if picked.is_some() && row.live.is_none() {
-                    ended_actions(ui, row, file_there, out);
+                if let Some(e) = &ended {
+                    ended_actions(ui, row, e, out);
                 }
                 if open {
                     for s in &row.steps {
                         step_row(ui, t, row, s, step_picked == Some(s.index), out);
+                        if let Some(e) = ended.as_ref().filter(|e| e.step == Some(s.index)) {
+                            indented(ui, spacing, |ui| {
+                                run_button(ui, row, &step_name(s), e, out);
+                            });
+                        }
                         if let Some(j) = &row.live {
                             under_step(ui, t, j, s, spacing, out);
                         }
@@ -643,10 +676,7 @@ fn job_row(
 ) {
     let (r, line, below) = row_area(ui, &row.name, picked);
     if r.clicked() {
-        out.pick = Some(Pick {
-            key: row.key.clone(),
-            step: None,
-        });
+        out.pick = Some(Pick::new(row.key.clone(), None));
     }
     let dim = if picked { t.text } else { t.text_dim };
     let (word, waits) = state_word(row);
@@ -806,33 +836,78 @@ fn live_buttons(ui: &mut Ui, j: &JobView, name: &str, out: &mut Out) {
     }
 }
 
-/// Rate... and the button that shows the file, in one line under a
-/// picked job that ended.
-fn ended_actions(ui: &mut Ui, row: &JobRow, there: Option<bool>, out: &mut Out) {
-    if row.rate.is_none() && row.file.is_none() {
-        return;
-    }
-    ui.add_space(metrics::SPACE_4);
-    ui.horizontal(|ui| {
-        ui.add_space(metrics::ICON_BUTTON);
-        if let Some(entry) = &row.rate {
-            let r = ui.add(egui::Button::new(RATE));
-            card(&r, RATE, RATE_HINT, None, false);
-            if r.clicked() {
-                out.asks.push(Ask::Rate(entry.clone()));
+/// What the buttons of the picked job that ended show this frame.
+struct Ended {
+    /// The picked step, `None` for the job itself.
+    step: Option<usize>,
+    /// Whether the file it wrote is there.
+    file_there: Option<bool>,
+    /// Why "Run it again" and "Use these settings" are dimmed.
+    run_why: Option<String>,
+    use_why: Option<&'static str>,
+    /// What "Run it again" asks for.
+    run: Option<Ask>,
+}
+
+/// Rate..., the button that shows the file, "Run it again" and "Use these
+/// settings" under a picked job that ended, in as many lines as they need.
+/// While a step is picked, "Run it again" stands under the step.
+fn ended_actions(ui: &mut Ui, row: &JobRow, e: &Ended, out: &mut Out) {
+    let margin = egui::Margin {
+        left: metrics::ICON_BUTTON as i8,
+        right: 0,
+        top: metrics::SPACE_4 as i8,
+        bottom: metrics::SPACE_4 as i8,
+    };
+    egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
+        ui.horizontal_wrapped(|ui| {
+            if let Some(entry) = &row.rate {
+                let r = line_button(ui, RATE, true);
+                card(&r, RATE, RATE_HINT, None, false);
+                if r.clicked() {
+                    out.asks.push(Ask::Rate(entry.clone()));
+                }
             }
-        }
-        if let Some(file) = &row.file {
-            let label = crate::ui::files::show_in_label();
-            let why = (there == Some(false)).then_some(MISSING);
-            let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
-            card(&r, label, SHOW_HINT, why, false);
-            if r.clicked() {
-                out.reveal = Some(file.clone());
+            if let Some(file) = &row.file {
+                let label = crate::ui::files::show_in_label();
+                let why = (e.file_there == Some(false)).then_some(MISSING);
+                let r = line_button(ui, label, why.is_none());
+                card(&r, label, SHOW_HINT, why, false);
+                if r.clicked() {
+                    out.reveal = Some(file.clone());
+                }
             }
-        }
+            if e.step.is_none() {
+                run_button(ui, row, &row.name, e, out);
+            }
+            let r = line_button(ui, again::USE, e.use_why.is_none());
+            card(&r, again::USE, again::USE_CARD, e.use_why, false);
+            if r.clicked()
+                && let RowKey::Entry(entry) = &row.key
+            {
+                out.asks.push(Ask::UseSettings(entry.clone()));
+            }
+        });
     });
-    ui.add_space(metrics::SPACE_4);
+}
+
+/// A button of a line that wraps: it goes to the next line as a whole.
+fn line_button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
+    let button = egui::Button::new(label).wrap_mode(egui::TextWrapMode::Extend);
+    ui.add_enabled(enabled, button)
+}
+
+/// "Run it again" of the picked job `row` or its picked step; `name` is
+/// what it runs, for its accessible name.
+fn run_button(ui: &mut Ui, row: &JobRow, name: &str, e: &Ended, out: &mut Out) {
+    let r = line_button(ui, again::RUN_AGAIN, e.run_why.is_none());
+    set_name(ui, &r, &action_name(again::RUN_AGAIN, name));
+    let what = again::run_card(Some(row), e.step.is_some());
+    card(&r, again::RUN_AGAIN, &what, e.run_why.as_deref(), false);
+    if r.clicked() {
+        out.asks.extend(e.run.clone());
+    }
 }
 
 /// One step row of an open job, indented: the amber dot of a waiting
@@ -842,10 +917,7 @@ fn step_row(ui: &mut Ui, t: &Tokens, row: &JobRow, s: &StepRow, picked: bool, ou
     let name = step_name(s);
     let (r, line, below) = row_area(ui, &name, picked);
     if r.clicked() {
-        out.pick = Some(Pick {
-            key: row.key.clone(),
-            step: Some(s.index),
-        });
+        out.pick = Some(Pick::clicked(row.key.clone(), s.index));
     }
     card(&r, &name, &step_card(row, s), None, true);
     let dim = if picked { t.text } else { t.text_dim };

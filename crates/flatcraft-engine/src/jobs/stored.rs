@@ -54,6 +54,7 @@ use super::state::{
     Bounds, FrozenJob, FrozenStep, Payload, Setup, StepShape, StoredPlan, ToolLine,
 };
 use crate::commands::sources::sha256_hex;
+use crate::commands::steps::MAX_NOTE_CHARS;
 use crate::cutlog::{self, Calibration, CutEntry, CutLog};
 use crate::machines::MachineId;
 use crate::prefs::{JobsListLimit, Preferences};
@@ -556,6 +557,54 @@ impl JobFile {
                 .steps
                 .iter()
                 .all(|s| s.payload == payload && s.is_good())
+    }
+}
+
+/// The longest name read from a file, in characters: longer than any a
+/// person can give a job.
+pub const MAX_NAME: usize = 255;
+
+/// Cuts a `name` longer than [`MAX_NAME`] where a character ends.
+pub fn cut_name(name: &mut String) {
+    cut_text(name, MAX_NAME);
+}
+
+/// Cuts a `text` longer than `max` characters where a character ends.
+fn cut_text(text: &mut String, max: usize) {
+    if let Some((at, _)) = text.char_indices().nth(max) {
+        text.truncate(at);
+    }
+}
+
+impl JobFile {
+    /// Cuts every name and note a window shows: anybody can edit the file,
+    /// and a name is laid out in every frame. A note may be as long as a
+    /// person can write one. The mat's name and the media's are cut alike,
+    /// so they still match.
+    fn cut_names(&mut self) {
+        let of_job = [
+            &mut self.name,
+            &mut self.document,
+            &mut self.machine_name,
+            &mut self.mat,
+            &mut self.profile.name,
+        ];
+        of_job.into_iter().for_each(cut_name);
+        for m in &mut self.profile.media {
+            cut_name(&mut m.name);
+        }
+        self.left_out.truncate(MAX_STEPS);
+        self.left_out.iter_mut().for_each(cut_name);
+        for s in &mut self.steps {
+            cut_name(&mut s.step.name);
+            cut_text(&mut s.step.note, MAX_NOTE_CHARS);
+            cut_name(&mut s.material);
+            s.blade.iter_mut().for_each(cut_name);
+            s.media.iter_mut().for_each(|m| cut_name(&mut m.name));
+            if let ToolFile::Blade { setting: Some(s) } = &mut s.tool {
+                cut_name(s);
+            }
+        }
     }
 }
 
@@ -1134,10 +1183,11 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
     let mut z = open_zip(Cursor::new(bytes), len)?;
     let mut budget = Budget::new();
     check_head(&mut z, &mut budget, entry_id)?;
-    let job: JobFile = from_json(&entry(&mut z, &mut budget, JOB, MAX_JOB)?)?;
+    let mut job: JobFile = from_json(&entry(&mut z, &mut budget, JOB, MAX_JOB)?)?;
     if !job.is_good() {
         return Err(Unusable::Damaged);
     }
+    job.cut_names();
 
     // The entries are exactly the ones a job of these steps has, in the
     // zip and in the list of sums.

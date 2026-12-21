@@ -304,6 +304,7 @@ fn jobs_two_jobs_1400() {
         ));
         app_mut(h).ui.toasts.clear();
         app_mut(h).ui.outcome = None;
+        h.run_plan();
     });
 }
 

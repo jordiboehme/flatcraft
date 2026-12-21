@@ -50,6 +50,8 @@ pub struct Panel {
     /// The egui id of the rail.
     pub rail_id: &'static str,
     pub default_width: f32,
+    /// The narrowest its edge drags it.
+    pub min_width: f32,
     /// The panel folds on its own below this window width.
     pub auto_below: f32,
     pub margin: fn() -> egui::Margin,
@@ -71,6 +73,7 @@ pub static PANELS: [Panel; 5] = [
         egui_id: "flatcraft-objects",
         rail_id: "flatcraft-objects-rail",
         default_width: metrics::LEFT_PANEL_W,
+        min_width: metrics::PANEL_MIN_W,
         auto_below: rails::LEFT_BELOW,
         margin: metrics::panel_margin,
         summary: objects_summary,
@@ -86,6 +89,7 @@ pub static PANELS: [Panel; 5] = [
         egui_id: "flatcraft-settings",
         rail_id: "flatcraft-settings-rail",
         default_width: metrics::RIGHT_PANEL_W,
+        min_width: metrics::PANEL_MIN_W,
         auto_below: rails::RIGHT_BELOW,
         margin: settings_margin,
         summary: settings_summary,
@@ -101,6 +105,7 @@ pub static PANELS: [Panel; 5] = [
         egui_id: "flatcraft-cut-panel",
         rail_id: "flatcraft-cut-panel-rail",
         default_width: metrics::RIGHT_PANEL_W,
+        min_width: metrics::PANEL_MIN_W,
         auto_below: rails::RIGHT_BELOW,
         margin: metrics::panel_margin,
         summary: cut_summary,
@@ -116,6 +121,7 @@ pub static PANELS: [Panel; 5] = [
         egui_id: "flatcraft-machines-panel",
         rail_id: "flatcraft-machines-rail",
         default_width: metrics::MACHINES_PANEL_W,
+        min_width: metrics::PANEL_MIN_W,
         auto_below: rails::MACHINES_BELOW,
         margin: metrics::panel_margin,
         summary: machines_summary,
@@ -131,6 +137,7 @@ pub static PANELS: [Panel; 5] = [
         egui_id: "flatcraft-jobs-panel",
         rail_id: "flatcraft-jobs-rail",
         default_width: metrics::JOBS_PANEL_W,
+        min_width: metrics::JOBS_PANEL_MIN_W,
         auto_below: rails::RIGHT_BELOW,
         margin: metrics::panel_margin,
         summary: super::jobs::panel::summary,
@@ -168,6 +175,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>, id: SidePanel) {
         let shown = frame
             .resizable(true)
             .default_size(p.default_width)
+            .min_size(p.min_width)
             .frame(egui::Frame::new().fill(t.panel).inner_margin((p.margin)()))
             .show(ui, |ui| {
                 rails::panel_body(ui, |ui| (p.content)(ui, cx));

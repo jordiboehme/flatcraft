@@ -81,7 +81,7 @@ fn the_list_has_a_heading_rows_a_badge_and_a_footer() {
         "Choose plotter and material, see the cut and send it.",
         "Machine \u{b7} Material \u{b7} Mirror \u{b7} Cut order \u{b7} Weeding \u{b7} Show",
         "What runs now, what waits next, and what ran lately.",
-        "Job \u{b7} List",
+        "Job \u{b7} Again \u{b7} List",
     ] {
         assert!(t.iter().any(|s| s == want), "missing {want:?} in {t:?}");
     }

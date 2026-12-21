@@ -448,7 +448,9 @@ pub struct Sent {
     pub value: Value,
     /// The job the document sent last, once it is queued.
     last: Option<Arc<JobResult>>,
-    doc_id: u64,
+    /// The document it was sent from; `None` for a job run again, which
+    /// no open document knows of.
+    doc_id: Option<u64>,
     /// The test patterns a one-off send cut ([`FrozenJob::tests_alone`]).
     tests_alone: Vec<ObjectId>,
 }
@@ -489,7 +491,15 @@ impl Ready {
             runner.wait_placed(id)
         }
         .ok_or_else(lost)?;
-        reply(instant, numbers, last, tests, &view, doc_id, &plotter_id)
+        reply(
+            instant,
+            numbers,
+            last,
+            tests,
+            &view,
+            Some(doc_id),
+            &plotter_id,
+        )
     }
 }
 
@@ -514,7 +524,7 @@ fn reply(
     last: Option<Arc<JobResult>>,
     tests_alone: Vec<ObjectId>,
     view: &JobView,
-    doc_id: u64,
+    doc_id: Option<u64>,
     plotter_id: &str,
 ) -> Result<Sent, CommandError> {
     // A knife job answers once placed; a file job without a folder to
@@ -568,11 +578,12 @@ fn reply(
 /// The reply of a job queued with [`Click::queue_preparing`], once it is
 /// as far as [`Ready::send`] waits for: `None` while it is still prepared
 /// (or, on an instant machine, still runs). A plan that failed is the
-/// error. Never call it while holding the session lock.
+/// error. `doc_id` is the document it was sent from, `None` for a job run
+/// again. Never call it while holding the session lock.
 pub fn prepared_reply(
     runner: &JobRunner,
     id: JobId,
-    doc_id: u64,
+    doc_id: Option<u64>,
 ) -> Option<Result<Sent, CommandError>> {
     let Some(view) = runner.get(id) else {
         return Some(Err(CommandError::Failed(format!(
@@ -613,7 +624,7 @@ pub fn prepared_reply(
 pub fn finished_reply(
     runner: &JobRunner,
     id: JobId,
-    doc_id: u64,
+    doc_id: Option<u64>,
 ) -> Option<Result<Sent, CommandError>> {
     let view = runner.get(id)?;
     if view.state.is_active() {
@@ -638,10 +649,10 @@ impl Sent {
     /// while the document is open. A one-off send that is done marks the
     /// test patterns it cut that are still in the document as cut alone
     /// (`Object::cut_alone`): not an undo step, but a change to save, so a
-    /// reopened project keeps the test out of the full send. Returns the
-    /// reply.
+    /// reopened project keeps the test out of the full send. A job run
+    /// again touches no document. Returns the reply.
     pub fn land(self, s: &mut Session) -> Value {
-        let Ok(index) = s.doc_index(self.doc_id) else {
+        let Some(index) = self.doc_id.and_then(|id| s.doc_index(id).ok()) else {
             return self.value;
         };
         let st = &mut s.docs[index];

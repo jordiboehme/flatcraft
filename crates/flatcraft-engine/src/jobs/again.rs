@@ -117,8 +117,21 @@ const DAMAGED_LATER: &str = "The kept data of this job is damaged, so nothing mo
 /// The refusal of one step of an export of several.
 pub const EXPORT_IS_ONE_FILE: &str = "An export writes all steps into one file, so one step cannot run alone. Run the whole job again.";
 
-/// Why the job of a log entry cannot run again, for its row and for a
-/// try: true before anything is sent.
+/// Why the job of a log entry cannot run again, for its row, which adds
+/// what works instead. [`unusable`] is the same for a try.
+pub fn whats_wrong(why: Unusable) -> &'static str {
+    match why {
+        Unusable::Missing => {
+            "FlatCraft has no stored data of this job. Jobs from before 0.4.0 have none, and jobs that left the Recent list lose theirs."
+        }
+        Unusable::Newer => "A newer FlatCraft kept this job. Update FlatCraft to run it again.",
+        Unusable::Damaged => "The kept data of this job is damaged.",
+        Unusable::TooBig => "The kept data of this job is larger than FlatCraft reads.",
+    }
+}
+
+/// The refusal of a try to run such a job again: true before anything is
+/// sent.
 pub fn unusable(why: Unusable) -> &'static str {
     match why {
         Unusable::Missing => {
