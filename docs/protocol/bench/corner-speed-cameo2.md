@@ -438,13 +438,24 @@ cargo run -p flatcraft-device --example cameo_bench -- send t10-offsets --force 
 | Job | Total time (tool) | Best tile (row, column, offset) | Corners of the other tiles | Notes |
 |---|---|---|---|---|
 | `t10-offsets` | | row 2, column 3: 0.40 mm | | 2026-12-21, the largest of the six, so a third row follows. |
-| `t10-offsets-row3` | | row 3, column 1: 0.45 mm, the best of all nine | | 2026-12-21, same vinyl, row 3 (y 59): 0.45, 0.50 and 0.55 mm. The neighbours 0.40 and 0.50 look worse, so the best is bracketed to about 0.05 mm. Judged by eye by Jordi; blade brand not noted yet. |
+| `t10-offsets-row3` | | row 3, column 1: 0.45 mm, the best of all nine | | 2026-12-21, same vinyl, row 3 (y 59): 0.45, 0.50 and 0.55 mm. The neighbours 0.40 and 0.50 look worse, so the best is bracketed to about 0.05 mm. Judged by eye by Jordi, original Silhouette blade. A photo shows a sharp top-right corner at 0.45 mm. |
+
+### The tail at the start corner
+
+A photo of the 0.45 mm tile shows the tail: a spur about one offset above and to the right of the
+start corner, from where the cut curves into the left edge. That is what the bytes give when the
+blade points down (+y) at the start instead of to the right (+x). The knife stage assumes +x for the
+first path of a job, and the bench plans every tile as a first path. But every tile, and every job
+before it, ends with its overcut downwards, so the blade really points to +y [I]. In a FlatCraft job
+only the first path has this problem, the later ones know the direction of the one before.
 
 ## T11: where the cut starts (vinyl 3, blade)
 
 `t11-start` cuts a fourth row (y 81) with the best offset of T10, 0.45 mm. Column 1 starts at the
 top-left corner as FlatCraft does today. Columns 2 and 3 start in the middle of the top edge and
-run 0.5 and 1.0 mm past their start. T9 and T10 left a small tail at the start corner; this shows
+run 0.5 and 1.0 mm past their start. Each tile is planned with the blade pointing to +x: true
+only for column 3, since column 2 ends to the right. If the reading above is right, columns 1 and 2
+have a spur at their start and column 3 has none. T9 and T10 left a small tail at the start corner; this shows
 whether a start on a straight edge avoids it.
 
 | Job | Column 1: corner start | Column 2: mid-edge, 0.5 mm | Column 3: mid-edge, 1.0 mm | Notes |
