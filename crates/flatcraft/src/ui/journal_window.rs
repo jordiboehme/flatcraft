@@ -917,7 +917,7 @@ impl JournalWindow {
             }
             self.decodes_left -= 1;
         }
-        let tex = file.and_then(|p| std::fs::read(p).ok()).and_then(|b| {
+        let tex = file.and_then(|p| jobs::read_picture(&p)).and_then(|b| {
             jobs::decode_thumbnail(ctx, &b, format!("flatcraft-journal-entry-{}", e.id))
         });
         self.thumbs.insert(e.id.clone(), tex.clone());

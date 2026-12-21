@@ -1,7 +1,7 @@
 //! Jobs: the state behind the rows (Clear, Undo clear and what they
 //! keep), without a window.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -66,6 +66,8 @@ fn rebuild(st: &mut JobsState, jobs: Vec<JobView>) {
         config_dir: Path::new("/nowhere"),
         limit: JobsListLimit::Last(7),
         now: 1_797_768_000,
+        kept: &HashMap::new(),
+        stored: None,
     });
 }
 
@@ -526,6 +528,8 @@ fn a_picked_job_that_ends_keeps_the_pick_on_its_log_row() {
         config_dir: Path::new("/nowhere"),
         limit: JobsListLimit::Last(7),
         now: 1_797_768_000,
+        kept: &HashMap::new(),
+        stored: None,
     });
     assert_eq!(
         st.picked,
@@ -989,7 +993,7 @@ fn live_frozen(h: &AppHarness) -> Arc<FrozenJob> {
         .iter()
         .find_map(|r| match &r.source {
             Source::Live(f) => Some(Arc::clone(f)),
-            Source::Logged => None,
+            Source::Stored(_) | Source::Logged => None,
         })
         .expect("a live row")
 }
@@ -1099,7 +1103,7 @@ fn a_coloured_step_fills_its_shapes() {
     h.run_plan();
     let frozen = match &app(&h).ui.jobs.rows[1].source {
         Source::Live(f) => Arc::clone(f),
-        Source::Logged => panic!("live"),
+        Source::Stored(_) | Source::Logged => panic!("live"),
     };
     let fills = preview::material_fills(&frozen, None);
     assert_eq!(fills.len(), 1, "one object, one fill");
@@ -1131,7 +1135,7 @@ fn two_passes_fill_once() {
     h.run_plan();
     let frozen = match &app(&h).ui.jobs.rows[1].source {
         Source::Live(f) => Arc::clone(f),
-        Source::Logged => panic!("live"),
+        Source::Stored(_) | Source::Logged => panic!("live"),
     };
     assert_eq!(frozen.steps[0].passes, 2);
     let fills = preview::material_fills(&frozen, None);
@@ -3264,4 +3268,509 @@ fn the_fold_button_is_dimmed_while_a_job_waits() {
     h.get_by_role_and_label(Role::Button, &name).click();
     h.run_plan();
     assert!(app(&h).ui.prepare.panels.collapsed(SidePanel::Jobs));
+}
+
+// ---------------------------------------------------------------- the stored jobs of Recent
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
+use flatcraft::ui::jobs::kept::Files;
+use flatcraft::ui::jobs::tree::{self, CanRun};
+use flatcraft_engine::jobs::again;
+use flatcraft_engine::jobs::stored::{self, StoredJob, Unusable};
+
+/// How long these tests wait for an answer that comes.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Steps frames until `done` holds.
+fn step_patiently(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool) {
+    let start = std::time::Instant::now();
+    while !done(h) {
+        assert!(start.elapsed() < PATIENCE, "{what}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Shows Jobs without waiting for the disk.
+fn show_jobs_now(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = Workspace::Jobs;
+    h.step();
+    h.step();
+}
+
+fn job_row<'a>(h: &'a AppHarness, name: &str) -> &'a tree::JobRow {
+    let rows = &app(h).ui.jobs.rows;
+    let row = rows.iter().find(|r| r.name == name);
+    row.unwrap_or_else(|| panic!("no row {name}"))
+}
+
+fn no(why: Unusable) -> CanRun {
+    CanRun::No(again::unusable(why).into())
+}
+
+/// Everything drawn in the preview, with where: the lines, the fills, the
+/// texts and the mat.
+fn drawn_in_preview(h: &AppHarness) -> Vec<(String, Vec<egui::Pos2>)> {
+    let area = app(h).ui.jobs.preview.rect.expect("the preview shows");
+    common::painted_in(h, area)
+        .into_iter()
+        .map(|s| match s {
+            egui::Shape::Path(p) => (format!("path {:?} {:?}", p.fill, p.stroke), p.points),
+            egui::Shape::LineSegment { points, stroke } => {
+                (format!("line {stroke:?}"), points.to_vec())
+            }
+            egui::Shape::Rect(r) => (format!("rect {:?}", r.fill), vec![r.rect.min, r.rect.max]),
+            egui::Shape::Mesh(m) => (
+                format!("mesh {:?}", m.vertices.first().map(|v| v.color)),
+                m.vertices.iter().map(|v| v.pos).collect(),
+            ),
+            egui::Shape::Text(t) => (format!("text {}", t.galley.text()), vec![t.pos]),
+            other => (format!("{other:?}"), Vec::new()),
+        })
+        .collect()
+}
+
+/// A done job of a file "Fox" with a red 40 x 30 mm rectangle: the config
+/// dir, and what the preview drew while the runner still held the job.
+fn fox_sent() -> (tempfile::TempDir, Vec<(String, Vec<egui::Pos2>)>) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": RECT_SVG, "name": "rect" }),
+    );
+    run(
+        &s,
+        "steps.set",
+        json!({ "id": 1, "material_colour": "#D62828" }),
+    );
+    run(
+        &s,
+        "project.save",
+        json!({ "path": dir.path().join("Fox.flatcraft") }),
+    );
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    file_job(&s, &mut h);
+    to_jobs(&mut h);
+    assert!(matches!(job_row(&h, "Fox").source, Source::Live(_)));
+    let drawn = drawn_in_preview(&h);
+    (dir, drawn)
+}
+
+/// The next start of FlatCraft on `dir`, on Home, reading the stored jobs
+/// with `files`.
+fn next_start(dir: &tempfile::TempDir, files: Files) -> AppHarness {
+    let s = session(dir);
+    let h = harness_with(dir, s, |mut a| {
+        a.ui.jobs.kept.files = files;
+        a
+    });
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h
+}
+
+#[test]
+fn after_a_restart_a_recent_job_shows_its_plan() {
+    let (dir, before) = fox_sent();
+    let red = egui::Color32::from_rgb(0xD6, 0x28, 0x28);
+    let mut h = next_start(&dir, Files::default());
+    to_jobs(&mut h);
+    let fox = job_row(&h, "Fox");
+    assert!(matches!(fox.source, Source::Stored(_)), "{:?}", fox.source);
+    assert_eq!(fox.can_run, CanRun::Yes);
+    // The plan, not the picture.
+    assert!(
+        h.query_by_role_and_label(Role::Image, preview::PICTURE_NAME)
+            .is_none()
+    );
+    assert_eq!(fills_in(&h, red).len(), 1, "the fill in the sheet colour");
+    h.get_by_label("File Output · Mat 12x12");
+    h.get_by_label("40 mm");
+    h.get_by_label("30 mm");
+    // Each line, fill and text is where it was: the file has whole
+    // micrometres.
+    let after = drawn_in_preview(&h);
+    let names = |d: &[(String, Vec<egui::Pos2>)]| -> Vec<(String, usize)> {
+        d.iter().map(|(n, p)| (n.clone(), p.len())).collect()
+    };
+    assert_eq!(names(&after), names(&before));
+    assert!(after.iter().any(|(n, _)| n.starts_with("path")));
+    for ((name, a), (_, b)) in after.iter().zip(&before) {
+        for (a, b) in a.iter().zip(b) {
+            assert!(a.distance(*b) < 0.05, "{name}: {a:?}, before {b:?}");
+        }
+    }
+    // Its step shows alone too, and the view was fitted for the plan.
+    let view = app(&h).ui.jobs.preview.view;
+    let step = h
+        .query_all_by_role(Role::ListItem)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with("Step 1"))
+        })
+        .expect("the picked job is open");
+    step.click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.preview.view, view);
+    assert_eq!(fills_in(&h, red).len(), 1);
+}
+
+/// A cut log of 0.3.0: no data on disk and none of the later fields.
+#[test]
+fn an_old_entry_shows_its_picture_and_says_what_is_missing() {
+    const LINE_0_3_0: &str = r#"{"kind":"cut","id":"c-0003","date":"2026-12-19T10:00:00.250000000Z","document":"Bee","path":"/designs/Bee.flatcraft","plotter_id":"jinka-xl-pro-1351","plotter":"Jinka XL Pro 1351","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","mat_id":"roll","mat":"Roll","speed":5,"force":12,"passes":1,"strategy":"quality","keep_mode":"pieces","size":{"bytes":900,"toolpaths":2,"cut_mm":300.0,"travel_mm":80.0},"target":{"kind":"usb"},"machine_id":"m-fedcba9876543210","machine":"Jinka","end":{"state":"done"},"steps":[{"name":"Cut","tool":"blade","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","speed":5,"force":12,"passes":1,"state":"done","step_id":1,"material_type":"vinyl"}],"thumbnail":"c-0003.png","unsaved_changes":true,"language":"hpgl","hpgl_speed":20}"#;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(cutlog::FILE), format!("{LINE_0_3_0}\n")).unwrap();
+    let png = tiny_skia::Pixmap::new(64, 48).unwrap();
+    cutlog::write_thumbnail(dir.path(), "c-0003", &png.encode_png().unwrap()).unwrap();
+    let mut h = next_start(&dir, Files::default());
+    to_jobs(&mut h);
+    h.get_by_role_and_label(Role::Image, preview::PICTURE_NAME);
+    h.get_by_label(preview::NO_PLAN_LOGGED);
+    h.get_by_label("Jinka · Roll");
+    assert_eq!(job_row(&h, "Bee").can_run, no(Unusable::Missing));
+    assert!(row_card_says(
+        &mut h,
+        "Bee",
+        again::unusable(Unusable::Missing)
+    ));
+}
+
+#[test]
+fn the_card_of_a_repeated_job_names_the_earlier_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = || Target::File { files: vec![] };
+    let at = |time: &str| format!("2026-12-20T{time}:00Z");
+    let mut fox = entry("fox", "Fox", file(), JobEnd::Done, &at("11:00"));
+    fox.path = Some("/designs/Fox.flatcraft".into());
+    let mut again = entry("again", "Fox, later", file(), JobEnd::Done, &at("12:00"));
+    again.path = fox.path.clone();
+    again.again_of = Some("fox".into());
+    let mut lost = entry("lost", "Bee", file(), JobEnd::Done, &at("12:30"));
+    lost.again_of = Some("gone".into());
+    for e in [&fox, &again, &lost] {
+        log(&dir, e);
+    }
+    let mut h = next_start(&dir, Files::default());
+    to_jobs(&mut h);
+    let marks = common::painted_texts(&h);
+    let marks = marks.iter().filter(|t| *t == tree::CUT_AGAIN_MARK);
+    assert_eq!(marks.count(), 2, "on the two that were run again");
+    let mut wrong = Vec::new();
+    for (row, text) in [
+        ("Fox, later", "Run again from Fox, 20 Dec 2026."),
+        ("Bee", "Run again from Bee."),
+    ] {
+        if !row_card_says(&mut h, row, text) {
+            wrong.push(text);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert!(!row_card_says(&mut h, "Fox", "Run again from"));
+}
+
+/// A disk that answers only when the test lets it.
+#[derive(Clone, Default)]
+struct SlowDisk {
+    open: Arc<(Mutex<bool>, Condvar)>,
+    /// How often it was asked, and whether it was given up on: on the
+    /// window's own thread the wait runs out.
+    asked: Arc<AtomicUsize>,
+    late: Arc<AtomicBool>,
+}
+
+impl SlowDisk {
+    fn wait(&self) {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let (open, bell) = &*self.open;
+        let wait = bell.wait_timeout_while(open.lock().unwrap(), PATIENCE, |open| !*open);
+        if wait.unwrap().1.timed_out() {
+            self.late.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn answer(&self) {
+        *self.open.0.lock().unwrap() = true;
+        self.open.1.notify_all();
+    }
+}
+
+#[test]
+fn a_disk_that_hangs_keeps_the_window_going() {
+    let (dir, _) = fox_sent();
+    for hangs in ["look", "read"] {
+        let disk = SlowDisk::default();
+        let (look, read) = (disk.clone(), disk.clone());
+        let mut h = next_start(
+            &dir,
+            Files {
+                look: Arc::new(move |dir, id| {
+                    if hangs == "look" {
+                        look.wait();
+                    }
+                    stored::look(dir, id)
+                }),
+                read: Arc::new(move |dir, id| {
+                    if hangs == "read" {
+                        read.wait();
+                    }
+                    stored::read(dir, id)
+                }),
+            },
+        );
+        show_jobs_now(&mut h);
+        step_patiently(&mut h, "the disk is asked", |_| {
+            disk.asked.load(Ordering::SeqCst) == 1
+        });
+        for _ in 0..20 {
+            h.step();
+        }
+        // Leaving and coming back starts no second one behind it.
+        app_mut(&mut h).ui.workspace = Workspace::Home;
+        h.step();
+        show_jobs_now(&mut h);
+        assert_eq!(disk.asked.load(Ordering::SeqCst), 1, "{hangs}");
+        assert!(!disk.late.load(Ordering::SeqCst), "{hangs}: it waited");
+        let can_run = if hangs == "look" {
+            CanRun::Looking
+        } else {
+            CanRun::Yes
+        };
+        assert_eq!(job_row(&h, "Fox").can_run, can_run, "{hangs}");
+        h.get_by_label(tree::LOOKING);
+        if hangs == "look" {
+            row(&h, "Fox").hover();
+            h.step();
+            h.step();
+            let said = h.query_all_by_label_contains(tree::LOOKING).count();
+            assert_eq!(said, 2, "in the preview and on the row's card");
+        }
+        disk.answer();
+        step_patiently(&mut h, "the plan", |h| {
+            matches!(job_row(h, "Fox").source, Source::Stored(_))
+        });
+        assert_eq!(job_row(&h, "Fox").can_run, CanRun::Yes);
+    }
+}
+
+#[test]
+fn idle_frames_read_no_files() {
+    let (dir, _) = fox_sent();
+    let looks = Arc::new(AtomicUsize::new(0));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (l, r) = (looks.clone(), reads.clone());
+    let mut h = next_start(
+        &dir,
+        Files {
+            look: Arc::new(move |dir, id| {
+                l.fetch_add(1, Ordering::SeqCst);
+                stored::look(dir, id)
+            }),
+            read: Arc::new(move |dir, id| {
+                r.fetch_add(1, Ordering::SeqCst);
+                stored::read(dir, id)
+            }),
+        },
+    );
+    let asked = || (looks.load(Ordering::SeqCst), reads.load(Ordering::SeqCst));
+    let idle = |h: &mut AppHarness, want: (usize, usize), what: &str| {
+        for _ in 0..20 {
+            h.step();
+        }
+        assert_eq!(asked(), want, "{what}");
+    };
+    idle(&mut h, (0, 0), "Home asks nothing");
+    to_jobs(&mut h);
+    idle(&mut h, (1, 1), "one row, picked");
+    // A new line in the log: both rows are looked at, the pick stays.
+    log(
+        &dir,
+        &entry(
+            "bee",
+            "Bee",
+            Target::File { files: vec![] },
+            JobEnd::Done,
+            "2026-12-01T10:00:00Z",
+        ),
+    );
+    step_patiently(&mut h, "the new row", |h| app(h).ui.jobs.count() == 2);
+    h.run_plan();
+    idle(&mut h, (3, 1), "after a new line");
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    h.run_plan();
+    idle(&mut h, (3, 1), "Home again");
+    to_jobs(&mut h);
+    idle(&mut h, (5, 1), "shown again");
+    // Another pick and back: read each time, never looked at.
+    pick(&mut h, "Bee");
+    idle(&mut h, (5, 2), "another pick");
+    pick(&mut h, "Fox");
+    idle(&mut h, (5, 3), "the first again");
+}
+
+#[test]
+fn a_damaged_file_found_on_the_pick_changes_the_reason() {
+    let (dir, _) = fox_sent();
+    let mut bee = log_entry("bee");
+    bee.document = "Bee".into();
+    log(&dir, &bee);
+    // The look finds nothing wrong with either; the read does with Fox.
+    let whole = Arc::new(AtomicBool::new(false));
+    let good = whole.clone();
+    let mut h = next_start(
+        &dir,
+        Files {
+            look: Arc::new(|_, _| Ok(())),
+            read: Arc::new(move |dir, id| {
+                if id != "bee" && !good.load(Ordering::SeqCst) {
+                    return Err(Unusable::Damaged);
+                }
+                stored::read(dir, id)
+            }),
+        },
+    );
+    to_jobs(&mut h);
+    assert_eq!(job_row(&h, "Fox").can_run, no(Unusable::Damaged));
+    assert_eq!(job_row(&h, "Bee").can_run, CanRun::Yes, "not read yet");
+    h.get_by_label(preview::NO_PLAN_LOGGED);
+    h.get_by_role_and_label(Role::Image, preview::PICTURE_NAME);
+    // From then on: with another pick, and after a new look at all.
+    pick(&mut h, "Bee");
+    assert_eq!(job_row(&h, "Bee").can_run, no(Unusable::Missing));
+    assert_eq!(job_row(&h, "Fox").can_run, no(Unusable::Damaged));
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    h.run_plan();
+    to_jobs(&mut h);
+    assert_eq!(job_row(&h, "Fox").can_run, no(Unusable::Damaged));
+    // A read that works says otherwise.
+    whole.store(true, Ordering::SeqCst);
+    pick(&mut h, "Fox");
+    assert_eq!(job_row(&h, "Fox").can_run, CanRun::Yes);
+    assert!(matches!(job_row(&h, "Fox").source, Source::Stored(_)));
+}
+
+/// A job that ends while Jobs shows: its line is in the log before its
+/// data is on disk, so the look comes again when it ended.
+#[test]
+fn a_job_that_just_ended_can_run_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    common::import_square(&s);
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    to_jobs(&mut h);
+    file_job(&s, &mut h);
+    to_jobs(&mut h);
+    let rows = &app(&h).ui.jobs.rows;
+    assert_eq!(rows.len(), 1);
+    assert!(matches!(rows[0].source, Source::Live(_)));
+    assert_eq!(rows[0].can_run, CanRun::Yes);
+}
+
+/// [`stored::read`] with the job changed by `change`, as somebody could
+/// change the file.
+fn edited(change: impl Fn(&mut FrozenJob) + Send + Sync + 'static) -> Files {
+    Files {
+        read: Arc::new(move |dir, id| {
+            let job = stored::read(dir, id)?;
+            let mut frozen = (*job.frozen).clone();
+            change(&mut frozen);
+            Ok(StoredJob {
+                frozen: Arc::new(frozen),
+                ..job
+            })
+        }),
+        ..Files::default()
+    }
+}
+
+/// Gives the first step of `job` lines with `points` points in all.
+fn with_points(job: &mut FrozenJob, points: usize) {
+    let mut plan = (**job.steps[0].stored.as_ref().expect("a plan from disk")).clone();
+    let at = |i: usize| kurbo::Point::new((i % 200) as f64, (i / 200 % 200) as f64);
+    plan.toolpaths[0].points = (0..points).map(at).collect();
+    plan.toolpaths[0].lap_range = 0..points;
+    plan.toolpaths.truncate(1);
+    job.steps[0].stored = Some(Arc::new(plan));
+}
+
+#[test]
+fn a_stored_job_with_too_many_lines_shows_its_picture() {
+    let (dir, _) = fox_sent();
+    let mut h = next_start(&dir, edited(|job| with_points(job, 500_000)));
+    to_jobs(&mut h);
+    h.get_by_label(preview::NO_PLAN_BIG);
+    h.get_by_role_and_label(Role::Image, preview::PICTURE_NAME);
+    assert_eq!(job_row(&h, "Fox").can_run, CanRun::Yes, "it may still run");
+    let mut h = next_start(&dir, edited(|job| with_points(job, 1_000)));
+    to_jobs(&mut h);
+    assert!(h.query_by_label(preview::NO_PLAN_BIG).is_none());
+}
+
+/// A shape with more work than its fill may take has none, whether the
+/// job is read from disk or was run again from it; its lines show.
+#[test]
+fn a_fill_that_never_ends_is_left_out() {
+    let (dir, _) = fox_sent();
+    let id = cutlog::read(dir.path()).entries[0].id.clone();
+    let stored = stored::read(dir.path(), &id).unwrap();
+    let mut job = (*stored.frozen).clone();
+    assert_eq!(preview::material_fills(&job, None).len(), 1);
+    // Twelve thousand edges side by side, each from top to bottom and
+    // each with an end at a height of its own.
+    let mut path = kurbo::BezPath::new();
+    path.move_to((0.0, 0.0));
+    for i in 1..12_000 {
+        let (x, off) = (f64::from(i) * 0.02, f64::from(i) * 0.005);
+        path.line_to((x, if i % 2 == 0 { off } else { 200.0 - off }));
+    }
+    path.close_path();
+    let mut paths = (*job.steps[0].shapes[0].paths).clone();
+    paths[0].path = path;
+    job.steps[0].shapes[0].paths = Arc::new(paths);
+    assert!(preview::material_fills(&job, None).is_empty());
+    assert_eq!(preview::no_plan_reason(&job, None), None);
+}
+
+/// A job run again is drawn where its bytes go: on the preset and the mat
+/// of then, not on today's.
+#[test]
+fn a_repeated_job_is_drawn_on_the_mat_of_then() {
+    let (dir, _) = fox_sent();
+    let id = cutlog::read(dir.path()).entries[0].id.clone();
+    let stored = stored::read(dir.path(), &id).unwrap();
+    let then = (*stored.frozen).clone();
+    let mut again = then.clone();
+    again.again = Some(flatcraft_engine::jobs::Again {
+        of: id,
+        unsaved_changes: false,
+        then: flatcraft_engine::jobs::Then {
+            profile: then.profile.clone(),
+            media: stored.media.clone(),
+        },
+    });
+    for m in &mut again.profile.media {
+        m.grid.origin_x_mm += 7.0;
+    }
+    assert!(preview::media_rect(&then).is_some());
+    assert_eq!(preview::media_rect(&again), preview::media_rect(&then));
+    // The mat gone today does not take the plan away.
+    again.profile.media.clear();
+    assert_eq!(preview::no_plan_reason(&again, None), None);
+}
+
+/// The name of the mat comes from the file: a long one is cut.
+#[test]
+fn a_long_mat_name_is_cut() {
+    let (dir, _) = fox_sent();
+    let id = cutlog::read(dir.path()).entries[0].id.clone();
+    let mut job = (*stored::read(dir.path(), &id).unwrap().frozen).clone();
+    job.mat = "\u{e4}".repeat(1_000_000);
+    let label = preview::label(&job, "File Output");
+    assert_eq!(label, format!("File Output · {}...", "\u{e4}".repeat(100)));
 }

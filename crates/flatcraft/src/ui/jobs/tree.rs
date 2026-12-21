@@ -9,8 +9,9 @@
 //! A row has its steps, with the material of each, its colour swatch
 //! (only a step with a material colour has one) and the box it cuts. A
 //! row also says where its preview comes from ([`Source`]): the frozen
-//! job while the runner still holds it, else the cut log. Pure: no
-//! window, no session, no files read.
+//! job while the runner still holds it, else its data on disk once it is
+//! read, else the cut log; and whether it can run again ([`CanRun`]).
+//! Pure: no window, no session, no files read.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -19,15 +20,30 @@ use std::sync::Arc;
 use flatcraft_core::document::Tool;
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, JobEnd, Target};
 use flatcraft_engine::jobs::state::{JobState, JobView, StepState};
-use flatcraft_engine::jobs::{Bounds, FrozenJob, JobId};
+use flatcraft_engine::jobs::stored::{NotKept, Unusable, not_kept};
+use flatcraft_engine::jobs::{Bounds, FrozenJob, JobId, again};
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::prefs::JobsListLimit;
 
 use super::super::outcome;
-use super::NO_END;
+use super::{NO_END, person_name};
 
 /// The small mark of a job run again from an earlier one.
 pub const CUT_AGAIN_MARK: &str = "run again";
+/// What a row says until the disk said whether the job's data is there.
+pub const LOOKING: &str = "FlatCraft is looking for this job's data.";
+/// Why a job with a force ladder does not run again.
+pub const LADDER_WHY: &str = "A force ladder writes its own test series, so it does not run again from here. Open the journal and press Use these settings, or send the test pattern again from Prepare.";
+/// Why a test cut of "Send selected" does not run again.
+pub const TEST_CUT_WHY: &str = "A test cut writes its own test series, so it does not run again from here. Open the journal and press Use these settings, or send the test pattern again from Prepare.";
+/// Why a job that never started has nothing to run again.
+pub const NEVER_RAN: &str =
+    "Nothing of this job was sent, so there is nothing to run again. Send it again from Prepare.";
+/// Why a job the Simulator played does not run again.
+pub const SIMULATOR_WHY: &str = "The Simulator only plays a job, so there is nothing to run again. Press Play to see it once more, or send it again from Prepare.";
+/// Why a job that has not ended does not run again yet.
+pub const NOT_ENDED: &str =
+    "This job has not ended yet. Once it has, you can run it again from the Recent list.";
 
 /// The group a row is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -53,9 +69,31 @@ pub enum Source {
     /// The runner still holds the frozen job: also for a cut log entry
     /// whose job ran in this run.
     Live(Arc<FrozenJob>),
-    /// Nothing frozen to draw from: a cut log entry of an earlier run, or
-    /// a job of this run that is still being prepared.
+    /// The job as its data on disk says: a cut log entry of an earlier run
+    /// that is picked, once it is read.
+    Stored(Arc<FrozenJob>),
+    /// Nothing to draw from: a cut log entry of an earlier run, or a job of
+    /// this run that is still being prepared.
     Logged,
+}
+
+/// Whether a row can run again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CanRun {
+    Yes,
+    /// The disk did not answer yet ([`LOOKING`]).
+    Looking,
+    /// Why not, and what to do instead.
+    No(String),
+}
+
+/// The job a row was run again from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Earlier {
+    pub name: String,
+    /// When it ended, in seconds since 1970; `None` when the log does not
+    /// have it any more.
+    pub at: Option<i64>,
 }
 
 /// Where a row's job is.
@@ -142,9 +180,11 @@ pub struct JobRow {
     pub swatches: Vec<Swatch>,
     /// The union of the steps' boxes when every step has one.
     pub bounds: Option<Bounds>,
-    /// The cut log entry this job was cut again from. Part 2 never fills
-    /// it.
+    /// The cut log entry this job was run again from.
     pub again_of: Option<String>,
+    /// That job, for the card.
+    pub earlier: Option<Earlier>,
+    pub can_run: CanRun,
 }
 
 /// What the rows are built from.
@@ -162,6 +202,11 @@ pub struct TreeInput<'a> {
     pub limit: JobsListLimit,
     /// Seconds since 1970.
     pub now: i64,
+    /// Whether the data of an entry is on disk, as far as it was looked
+    /// at.
+    pub kept: &'a HashMap<String, Result<(), Unusable>>,
+    /// The picked entry with its job read from disk.
+    pub stored: Option<(&'a str, &'a Arc<FrozenJob>)>,
 }
 
 /// A job's size: the whole millimetres of its width and height,
@@ -177,6 +222,64 @@ pub fn size_text(b: Bounds) -> String {
 /// The mark of a row: [`CUT_AGAIN_MARK`] for a job run again.
 pub fn mark_text(row: &JobRow) -> Option<&'static str> {
     row.again_of.as_ref().map(|_| CUT_AGAIN_MARK)
+}
+
+/// Whether the job of the log entry `e` can run again: the first reason
+/// that fits, else yes. `kept` is what the disk said about its data, and
+/// `not_stored` why this run could not save it.
+pub fn can_run(
+    e: &CutEntry,
+    kept: Option<&Result<(), Unusable>>,
+    not_stored: Option<&str>,
+) -> CanRun {
+    let why = if e.test_cut {
+        TEST_CUT_WHY.to_string()
+    } else if e.steps.iter().any(|s| s.ladder.is_some()) {
+        LADDER_WHY.to_string()
+    } else if let Some(why) = not_stored {
+        format!("{why}. Use these settings still works.")
+    } else {
+        match kept {
+            None => return CanRun::Looking,
+            Some(Ok(())) => return CanRun::Yes,
+            Some(Err(why)) => again::unusable(*why).to_string(),
+        }
+    };
+    CanRun::No(why)
+}
+
+/// [`can_run`] of the job `j` of this run, which has no log entry (yet).
+/// `job` is its frozen job, when the runner has it.
+fn can_run_unlogged(j: &JobView, job: Option<&FrozenJob>) -> CanRun {
+    let why = if j.state.is_active() {
+        NOT_ENDED.to_string()
+    } else if let Some(why) = j.not_stored.as_ref().or(j.cut_log_error.as_ref()) {
+        // The journal does not have it either.
+        format!("{why}. Send it again from Prepare.")
+    } else if j.state == JobState::Done
+        && job.is_none_or(|job| not_kept(job) == Some(NotKept::Simulator))
+    {
+        SIMULATOR_WHY.to_string()
+    } else {
+        NEVER_RAN.to_string()
+    };
+    CanRun::No(why)
+}
+
+/// The job of the entry `of`, for a job of the design `document` that was
+/// run again from it. Without the entry the design's name is what is left:
+/// both jobs are of the same one.
+fn earlier(log: &CutLog, of: &str, document: &str, path: Option<&Path>) -> Earlier {
+    match log.get(of) {
+        Some(e) => Earlier {
+            name: person_name(&e.document, e.path.is_some()),
+            at: Some(seconds(Some(&e.date))).filter(|at| *at > 0),
+        },
+        None => Earlier {
+            name: person_name(document, path.is_some()),
+            at: None,
+        },
+    }
 }
 
 /// The rows: Now, then Next, each in the runner's order, then Recent,
@@ -198,15 +301,17 @@ pub fn build(input: TreeInput<'_>, cleared: &HashSet<RowKey>) -> Vec<JobRow> {
         config_dir,
         limit,
         now,
+        kept,
+        stored,
     } = input;
     let in_log: HashSet<&str> = log.entries.iter().map(|e| e.id.as_str()).collect();
     let mut cleared = cleared.clone();
     // The jobs of this run by their cut log entry, for the preview of an
-    // entry row.
-    let mut by_entry: HashMap<String, JobId> = HashMap::new();
+    // entry row, with why their data could not be saved.
+    let mut by_entry: HashMap<String, (JobId, Option<String>)> = HashMap::new();
     for j in &jobs {
         if let Some(e) = &j.cut_log_entry {
-            by_entry.insert(e.clone(), j.id);
+            by_entry.insert(e.clone(), (j.id, j.not_stored.clone()));
             if cleared.contains(&RowKey::Job(j.id)) {
                 cleared.insert(RowKey::Entry(e.clone()));
             }
@@ -217,7 +322,7 @@ pub fn build(input: TreeInput<'_>, cleared: &HashSet<RowKey>) -> Vec<JobRow> {
     let mut ended = Vec::new();
     for j in jobs {
         if j.state.is_active() {
-            let row = job_row(j, frozen);
+            let row = job_row(j, frozen, log);
             if row.group == Group::Now {
                 now_rows.push(row);
             } else {
@@ -232,17 +337,23 @@ pub fn build(input: TreeInput<'_>, cleared: &HashSet<RowKey>) -> Vec<JobRow> {
         if j.state == JobState::Cancelled || logged || (tests.contains(&j.machine) && !developer) {
             continue;
         }
-        ended.push(job_row(j, frozen));
+        ended.push(job_row(j, frozen, log));
     }
     for e in log.entries.iter().rev() {
         if e.is_test() && !developer {
             continue;
         }
-        let source = by_entry
-            .get(&e.id)
-            .and_then(|id| frozen(*id))
-            .map_or(Source::Logged, Source::Live);
-        ended.push(entry_row(e, config_dir, source));
+        let of_this_run = by_entry.get(&e.id);
+        let source = if let Some(job) = of_this_run.and_then(|(id, _)| frozen(*id)) {
+            Source::Live(job)
+        } else if let Some((_, job)) = stored.filter(|(id, _)| *id == e.id) {
+            Source::Stored(Arc::clone(job))
+        } else {
+            Source::Logged
+        };
+        let not_stored = of_this_run.and_then(|(_, why)| why.as_deref());
+        let can_run = can_run(e, kept.get(&e.id), not_stored);
+        ended.push(entry_row(e, log, config_dir, source, can_run));
     }
     ended.sort_by_key(|r| std::cmp::Reverse(r.at));
     match limit.clamped() {
@@ -313,7 +424,13 @@ fn not_rated(e: &CutEntry) -> Option<&'static str> {
     outcome::why_not_rated(e)
 }
 
-fn entry_row(e: &CutEntry, config_dir: &Path, source: Source) -> JobRow {
+fn entry_row(
+    e: &CutEntry,
+    log: &CutLog,
+    config_dir: &Path,
+    source: Source,
+    can_run: CanRun,
+) -> JobRow {
     let end = match &e.end {
         Some(JobEnd::Done) => End::Done,
         Some(JobEnd::Failed { reason }) => End::Failed(reason.clone()),
@@ -361,11 +478,16 @@ fn entry_row(e: &CutEntry, config_dir: &Path, source: Source) -> JobRow {
         swatches: swatches_of(&steps),
         bounds: bounds_of(&steps),
         steps,
-        again_of: None,
+        again_of: e.again_of.clone(),
+        earlier: e
+            .again_of
+            .as_deref()
+            .map(|of| earlier(log, of, &e.document, e.path.as_deref())),
+        can_run,
     }
 }
 
-fn job_row(j: JobView, frozen: &dyn Fn(JobId) -> Option<Arc<FrozenJob>>) -> JobRow {
+fn job_row(j: JobView, frozen: &dyn Fn(JobId) -> Option<Arc<FrozenJob>>, log: &CutLog) -> JobRow {
     let end = match &j.state {
         JobState::Done => End::Done,
         JobState::Failed(why) => End::Failed(why.clone()),
@@ -403,6 +525,9 @@ fn job_row(j: JobView, frozen: &dyn Fn(JobId) -> Option<Arc<FrozenJob>>) -> JobR
             }
         })
         .collect();
+    let again = job
+        .as_ref()
+        .and_then(|f| Some((f, f.again.as_ref()?.of.as_str())));
     JobRow {
         key: RowKey::Job(j.id),
         group: group_of(&j.state),
@@ -420,11 +545,13 @@ fn job_row(j: JobView, frozen: &dyn Fn(JobId) -> Option<Arc<FrozenJob>>) -> JobR
             .filter(|(_, s)| *s == StepState::Pending)
             .count(),
         thumb: Thumb::Png(Arc::clone(&j.thumbnail)),
+        again_of: again.map(|(_, of)| of.to_string()),
+        earlier: again.map(|(f, of)| earlier(log, of, &f.document, f.path.as_deref())),
+        can_run: can_run_unlogged(&j, job.as_deref()),
         source: job.map_or(Source::Logged, Source::Live),
         swatches: swatches_of(&steps),
         bounds: bounds_of(&steps),
         steps,
-        again_of: None,
         live: j.state.is_active().then_some(j),
     }
 }
@@ -596,6 +723,8 @@ mod tests {
             config_dir: Path::new("/nowhere"),
             limit,
             now: NOW,
+            kept: &HashMap::new(),
+            stored: None,
         };
         build(input, &HashSet::new())
     }
@@ -993,16 +1122,292 @@ mod tests {
     }
 
     #[test]
-    fn only_a_job_cut_again_has_a_mark() {
-        let log = log_of(vec![entry("one", 60, Vec::new())]);
-        let mut row = rows_of(Vec::new(), &no_frozen, &log, JobsListLimit::Last(7))
-            .pop()
-            .unwrap();
-        assert_eq!(row.again_of, None, "part 2 never fills it");
-        assert_eq!(mark_text(&row), None);
-        row.again_of = Some("zero".into());
-        assert_eq!(mark_text(&row), Some(CUT_AGAIN_MARK));
+    fn the_mark_comes_from_the_live_job_and_from_the_log() {
         assert_eq!(CUT_AGAIN_MARK, "run again");
+        let fresh = Arc::new(frozen_job(None));
+        let mut again = (*fresh).clone();
+        again.document = "Fox".into();
+        again.path = Some("/designs/Fox.flatcraft".into());
+        again.again = Some(flatcraft_engine::jobs::Again {
+            of: "first".into(),
+            unsaved_changes: false,
+            then: flatcraft_engine::jobs::Then {
+                profile: again.profile.clone(),
+                media: Vec::new(),
+            },
+        });
+        let again = Arc::new(again);
+        // The odd jobs are run again: running, queued and failed without
+        // an entry; the even ones are not.
+        let frozen = move |id: JobId| Some(Arc::clone(if id.0 % 2 == 1 { &again } else { &fresh }));
+        let jobs = vec![
+            one(1, running()),
+            one(2, running()),
+            one(3, JobState::Queued),
+            one(4, JobState::Queued),
+            one(5, JobState::Failed("cable".into())),
+            one(6, JobState::Failed("cable".into())),
+        ];
+        let mut first = entry("first", 7200, Vec::new());
+        first.document = "Fox at first".into();
+        let mut second = entry("second", 3600, Vec::new());
+        second.again_of = Some("first".into());
+        // A repeat of a repeat names the one it was run from.
+        let mut third = entry("third", 1800, Vec::new());
+        third.again_of = Some("second".into());
+        let mut lost = entry("lost", 900, Vec::new());
+        lost.document = flatcraft_engine::job::DEFAULT_NAME.into();
+        lost.again_of = Some("gone".into());
+        let log = log_of(vec![first, second, third, lost]);
+        let rows = rows_of(jobs, &frozen, &log, JobsListLimit::Last(20));
+        let first = Earlier {
+            name: "Fox at first".into(),
+            at: Some(NOW - 7200),
+        };
+        let job = |id| RowKey::Job(JobId(id));
+        let e = |id: &str| RowKey::Entry(id.into());
+        let cases = [
+            (job(1), Group::Now, Some(first.clone())),
+            (job(2), Group::Now, None),
+            (job(3), Group::Next, Some(first.clone())),
+            (job(4), Group::Next, None),
+            (job(5), Group::Recent, Some(first.clone())),
+            (job(6), Group::Recent, None),
+            (e("first"), Group::Recent, None),
+            (e("second"), Group::Recent, Some(first)),
+            (
+                e("third"),
+                Group::Recent,
+                Some(Earlier {
+                    name: "Doc second".into(),
+                    at: Some(NOW - 3600),
+                }),
+            ),
+            (
+                e("lost"),
+                Group::Recent,
+                Some(Earlier {
+                    name: "Unsaved design".into(),
+                    at: None,
+                }),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (key, group, earlier) in cases {
+            let row = rows.iter().find(|r| r.key == key).expect("a row");
+            let mark = earlier.is_some().then_some(CUT_AGAIN_MARK);
+            if (row.group, mark_text(row), &row.earlier) != (group, mark, &earlier) {
+                wrong.push(format!("{key:?}: {:?} {:?}", mark_text(row), row.earlier));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn can_run_says_the_first_reason_that_fits() {
+        const NOT_STORED: &str = "The data to run this job again could not be saved: disk full";
+        let plain = entry("e", 60, vec![logged_step("Outline", "Vinyl", None)]);
+        let mut ladder = plain.clone();
+        ladder.steps.push(LoggedStep {
+            ladder: Some(flatcraft_core::test_pattern::Ladder {
+                start_force: 5,
+                step: 2,
+                count: 3,
+            }),
+            ..logged_step("Force 5", "Vinyl", None)
+        });
+        let mut test = plain.clone();
+        test.test_cut = true;
+        let mut both = ladder.clone();
+        both.test_cut = true;
+        let no = |t: &str| CanRun::No(t.into());
+        let not_stored = no(&format!("{NOT_STORED}. Use these settings still works."));
+        let missing = Err(Unusable::Missing);
+        let cases = [
+            ("fine", &plain, Some(Ok(())), None, CanRun::Yes),
+            ("not looked at", &plain, None, None, CanRun::Looking),
+            (
+                "missing",
+                &plain,
+                Some(missing),
+                None,
+                no(again::unusable(Unusable::Missing)),
+            ),
+            (
+                "newer",
+                &plain,
+                Some(Err(Unusable::Newer)),
+                None,
+                no(again::unusable(Unusable::Newer)),
+            ),
+            (
+                "damaged",
+                &plain,
+                Some(Err(Unusable::Damaged)),
+                None,
+                no(again::unusable(Unusable::Damaged)),
+            ),
+            (
+                "too big",
+                &plain,
+                Some(Err(Unusable::TooBig)),
+                None,
+                no(again::unusable(Unusable::TooBig)),
+            ),
+            (
+                "not stored",
+                &plain,
+                Some(missing),
+                Some(NOT_STORED),
+                not_stored.clone(),
+            ),
+            (
+                "not stored, not looked at",
+                &plain,
+                None,
+                Some(NOT_STORED),
+                not_stored,
+            ),
+            ("ladder", &ladder, None, Some(NOT_STORED), no(LADDER_WHY)),
+            ("test cut", &test, Some(missing), None, no(TEST_CUT_WHY)),
+            ("a test cut first", &both, None, None, no(TEST_CUT_WHY)),
+        ];
+        let mut wrong = Vec::new();
+        for (name, e, kept, not_stored, want) in cases {
+            let got = can_run(e, kept.as_ref(), not_stored);
+            if got != want {
+                wrong.push(format!("{name}: {got:?}"));
+            }
+            if let CanRun::No(why) = want
+                && !why.contains("Use these settings")
+            {
+                wrong.push(format!("{name}: no way out in {why}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The row of a job of this run: what the disk said about its entry,
+    /// why the runner could not save it, and for a job without an entry
+    /// why there is none.
+    #[test]
+    fn a_row_says_whether_its_job_can_run_again() {
+        let plain = Arc::new(frozen_job(None));
+        let mut sim = (*plain).clone();
+        sim.profile.transport = flatcraft_device::TransportSpec::Simulator;
+        let sim = Arc::new(sim);
+        let frozen = move |id: JobId| Some(Arc::clone(if id.0 == 7 { &sim } else { &plain }));
+        let mut fine = one(1, JobState::Done);
+        fine.cut_log_entry = Some("fine".into());
+        let mut full = one(2, JobState::Done);
+        full.cut_log_entry = Some("full".into());
+        full.not_stored = Some("Not saved: disk full".into());
+        let mut lost = one(3, JobState::Done);
+        lost.not_stored = Some("Not saved: no log".into());
+        lost.cut_log_error = Some("No log".into());
+        let mut unlogged = one(4, JobState::Done);
+        unlogged.cut_log_error = Some("No log".into());
+        let jobs = vec![
+            fine,
+            full,
+            lost,
+            unlogged,
+            one(5, JobState::Failed("plan".into())),
+            one(6, running()),
+            one(7, JobState::Done),
+            one(8, JobState::Queued),
+        ];
+        let step = || vec![logged_step("Outline", "Vinyl", None)];
+        let log = log_of(vec![
+            entry("fine", 60, step()),
+            entry("full", 60, step()),
+            entry("old", 90, step()),
+            entry("new", 95, step()),
+        ]);
+        let kept = HashMap::from([
+            ("fine".to_string(), Ok(())),
+            ("full".to_string(), Err(Unusable::Missing)),
+            ("old".to_string(), Err(Unusable::Missing)),
+        ]);
+        let input = TreeInput {
+            jobs,
+            frozen: &frozen,
+            log: &log,
+            developer: false,
+            tests: &HashSet::new(),
+            config_dir: Path::new("/nowhere"),
+            limit: JobsListLimit::Last(20),
+            now: NOW,
+            kept: &kept,
+            stored: None,
+        };
+        let rows = build(input, &HashSet::new());
+        let job = |id| RowKey::Job(JobId(id));
+        let e = |id: &str| RowKey::Entry(id.into());
+        let no = |t: &str| CanRun::No(t.into());
+        let cases = [
+            (e("fine"), CanRun::Yes),
+            (
+                e("full"),
+                no("Not saved: disk full. Use these settings still works."),
+            ),
+            (e("old"), no(again::unusable(Unusable::Missing))),
+            (e("new"), CanRun::Looking),
+            (job(3), no("Not saved: no log. Send it again from Prepare.")),
+            (job(4), no("No log. Send it again from Prepare.")),
+            (job(5), no(NEVER_RAN)),
+            (job(6), no(NOT_ENDED)),
+            (job(7), no(SIMULATOR_WHY)),
+            (job(8), no(NOT_ENDED)),
+        ];
+        let wrong: Vec<_> = cases
+            .iter()
+            .filter_map(|(key, want)| {
+                let got = &rows.iter().find(|r| r.key == *key).expect("a row").can_run;
+                (got != want).then(|| format!("{key:?}: {got:?}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_picked_entry_shows_from_its_data_on_disk() {
+        let job = Arc::new(frozen_job(None));
+        let mut done = one(1, JobState::Done);
+        done.cut_log_entry = Some("live".into());
+        let log = log_of(vec![
+            entry("live", 60, Vec::new()),
+            entry("picked", 90, Vec::new()),
+            entry("other", 95, Vec::new()),
+        ]);
+        let source = |stored: &str| {
+            let live = Arc::clone(&job);
+            let frozen = move |_| Some(Arc::clone(&live));
+            let rows = build(
+                TreeInput {
+                    jobs: vec![done.clone()],
+                    frozen: &frozen,
+                    log: &log,
+                    developer: false,
+                    tests: &HashSet::new(),
+                    config_dir: Path::new("/nowhere"),
+                    limit: JobsListLimit::Last(7),
+                    now: NOW,
+                    kept: &HashMap::new(),
+                    stored: Some((stored, &job)),
+                },
+                &HashSet::new(),
+            );
+            rows.iter()
+                .map(|r| match r.source {
+                    Source::Live(_) => "live",
+                    Source::Stored(_) => "stored",
+                    Source::Logged => "logged",
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(source("picked"), ["live", "stored", "logged"]);
+        assert_eq!(source("live"), ["live", "logged", "logged"]);
     }
 
     // ------------------------------------------------ the ended rows and the limit
@@ -1028,6 +1433,8 @@ mod tests {
             // move up into their place.
             limit: JobsListLimit::Last(2),
             now: NOW,
+            kept: &HashMap::new(),
+            stored: None,
         };
         let rows = build(input, &cleared);
         let keys: Vec<RowKey> = rows.into_iter().map(|r| r.key).collect();
@@ -1055,6 +1462,8 @@ mod tests {
                 config_dir: Path::new("/nowhere"),
                 limit: JobsListLimit::Last(7),
                 now: NOW,
+                kept: &HashMap::new(),
+                stored: None,
             };
             build(input, &HashSet::new()).len()
         };

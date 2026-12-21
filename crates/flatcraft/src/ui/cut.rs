@@ -26,6 +26,7 @@ use flatcraft_device::TransportSpec;
 use flatcraft_engine::CommandError;
 use flatcraft_engine::job::{BuildFailure, JobInput, JobResult, build_classified};
 use flatcraft_engine::preview::{LinePattern, PlanInk, PlanLine, PlanLook, plan_look};
+use flatcraft_path::Toolpath;
 
 use super::canvas::{self, CanvasView};
 use super::inspector::blocks;
@@ -63,6 +64,32 @@ pub fn plan_colour(look: PlanLook, (contrast, cut, weed): (Color32, Color32, Col
         base.gamma_multiply(look.alpha)
     } else {
         base
+    }
+}
+
+/// Weed paths that would take more dashes than this are drawn as plain
+/// lines. A design's own never get there; a file somebody edited can hold
+/// lines of any length.
+const MAX_DASHES: f64 = 500_000.0;
+
+/// How the weed paths of `paths` are drawn: `look` as it is, solid when
+/// its dashes were more than [`MAX_DASHES`] at `view`'s zoom.
+fn weed_look(paths: &[Toolpath], view: &CanvasView, look: PlanLook) -> PlanLook {
+    let LinePattern::Dashed { dash, gap } = look.pattern else {
+        return look;
+    };
+    let long: f64 = paths
+        .iter()
+        .filter(|tp| tp.kind == flatcraft_path::ToolpathKind::Weed)
+        .flat_map(|tp| tp.points.windows(2))
+        .map(|w| w[0].distance(w[1]))
+        .sum();
+    if long * f64::from(view.px_per_mm) / f64::from(dash + gap) <= MAX_DASHES {
+        return look;
+    }
+    PlanLook {
+        pattern: LinePattern::Solid,
+        ..look
     }
 }
 
@@ -3579,7 +3606,7 @@ fn cut_canvas(
             &painter,
             &view,
             rect,
-            job,
+            (&job.plan.toolpaths, job.plan.home),
             visible,
             (
                 contrast,
@@ -3688,8 +3715,8 @@ fn step_inks(snap: &Snapshot, t: &Tokens, mat_rgb: [u8; 3]) -> HashMap<u64, (Col
         .collect()
 }
 
-/// Draws the first `visible` toolpaths: the cut lines, dotted travel moves
-/// from the device home, a start dot, a direction arrow and the order
+/// Draws the first `visible` of the toolpaths `paths`: the cut lines, dotted
+/// travel moves from the device's `home`, a start dot, a direction arrow and the order
 /// number. `show` leaves out the order (numbers, dots and arrows), the
 /// travel and the weed paths. Returns true when the order numbers are
 /// left out because too many starts are on screen.
@@ -3703,19 +3730,19 @@ pub(crate) fn draw_toolpaths(
     painter: &egui::Painter,
     view: &CanvasView,
     rect: Rect,
-    job: &Arc<JobResult>,
+    (paths, home): (&[Toolpath], kurbo::Point),
     visible: usize,
     (contrast, cut, weed): (Color32, Color32, Color32),
     steps: &HashMap<u64, (Color32, bool)>,
     cache: &mut LabelCache,
     show: CutShow,
 ) -> bool {
-    let paths = &job.plan.toolpaths;
     let inks = (contrast, cut, weed);
     let travel_look = plan_look(PlanLine::Travel);
     let travel = plan_colour(travel_look, inks);
     let font = fonts::medium(10.0);
-    let mut at = job.plan.home;
+    let weed_line = weed_look(paths, view, plan_look(PlanLine::Weed));
+    let mut at = home;
     // On-screen starts with their order number and direction.
     let mut starts: Vec<(usize, Pos2)> = Vec::new();
     let mut arrows: Vec<(Pos2, Vec2)> = Vec::new();
@@ -3742,7 +3769,11 @@ pub(crate) fn draw_toolpaths(
             plan_stroke(painter, &[a, start], travel_look, travel, travel_look.width);
         }
         let pts = screen_polyline(view, &tp.points);
-        let look = plan_look(flatcraft_engine::preview::plan_line(tp.kind));
+        let look = if weed_path {
+            weed_line
+        } else {
+            plan_look(flatcraft_engine::preview::plan_line(tp.kind))
+        };
         // The newest drawn path stands out while the timeline is scrubbed.
         let width = if i + 1 == visible && visible < paths.len() {
             look.width + 1.0
@@ -3786,13 +3817,7 @@ pub(crate) fn draw_toolpaths(
     if !show.order {
         return false;
     }
-    let key = LabelKey {
-        plan: job.clone(),
-        visible,
-        view: *view,
-        rect,
-    };
-    let Some(labels) = cache.get(key, &starts) else {
+    let Some(labels) = cache.get(&starts) else {
         return true;
     };
     for (start, dir) in arrows {
@@ -3871,47 +3896,29 @@ pub fn place_labels(starts: &[(usize, Pos2)]) -> Vec<Label> {
     out
 }
 
-/// What the placed labels were made for: the plan, how many toolpaths are
-/// drawn, the view and the canvas.
-#[derive(Debug, Clone)]
-pub struct LabelKey {
-    /// The plan. Holding it keeps its address from being reused, and keys
-    /// compare it with `Arc::ptr_eq`, never by content.
-    pub plan: Arc<JobResult>,
-    pub visible: usize,
-    pub view: CanvasView,
-    pub rect: Rect,
-}
-
-impl PartialEq for LabelKey {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.plan, &other.plan)
-            && self.visible == other.visible
-            && self.view == other.view
-            && self.rect == other.rect
-    }
-}
-
-/// The order numbers of the last frame, reused while nothing moved.
+/// The order numbers of the last frame, reused while nothing moved: they
+/// follow from the starts on screen alone, whatever plan and view those
+/// come from.
 #[derive(Debug, Clone, Default)]
 pub struct LabelCache {
-    key: Option<LabelKey>,
+    /// The on-screen starts the labels were placed for.
+    starts: Vec<(usize, Pos2)>,
     labels: Option<Arc<Vec<Label>>>,
     /// How often labels were placed (tests).
     pub placed: usize,
 }
 
 impl LabelCache {
-    /// The labels for `key`, placing them from `starts` (on-screen starts
-    /// only) when the key changed. `None` when there are more than
-    /// [`MAX_LABELS`] starts.
-    pub fn get(&mut self, key: LabelKey, starts: &[(usize, Pos2)]) -> Option<Arc<Vec<Label>>> {
-        if self.key.as_ref() != Some(&key) {
-            self.key = Some(key);
-            self.labels = (starts.len() <= MAX_LABELS).then(|| {
-                self.placed += 1;
-                Arc::new(place_labels(starts))
-            });
+    /// The labels of `starts` (on-screen starts only), placed when they
+    /// changed. `None` when there are more than [`MAX_LABELS`].
+    pub fn get(&mut self, starts: &[(usize, Pos2)]) -> Option<Arc<Vec<Label>>> {
+        if starts.len() > MAX_LABELS {
+            return None;
+        }
+        if self.labels.is_none() || self.starts != starts {
+            self.placed += 1;
+            self.starts = starts.to_vec();
+            self.labels = Some(Arc::new(place_labels(starts)));
         }
         self.labels.clone()
     }
@@ -4019,43 +4026,20 @@ mod tests {
         static PLAN: Arc<JobResult> = plan();
     }
 
-    fn key(visible: usize, px: f32) -> LabelKey {
-        LabelKey {
-            plan: PLAN.with(Arc::clone),
-            visible,
-            view: CanvasView {
-                offset: Vec2::ZERO,
-                px_per_mm: px,
-            },
-            rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(500.0)),
-        }
-    }
-
     #[test]
-    fn labels_are_placed_once_per_view() {
+    fn labels_are_placed_once_while_the_starts_stay() {
         let mut cache = LabelCache::default();
         let starts = [(1, Pos2::new(10.0, 10.0)), (2, Pos2::new(50.0, 10.0))];
-        let a = cache.get(key(2, 2.0), &starts).unwrap();
-        let b = cache.get(key(2, 2.0), &starts).unwrap();
+        let a = cache.get(&starts).unwrap();
+        let b = cache.get(&starts).unwrap();
         assert!(Arc::ptr_eq(&a, &b));
         assert_eq!(cache.placed, 1);
-        cache.get(key(2, 3.0), &starts);
-        cache.get(key(1, 3.0), &starts[..1]);
-        assert_eq!(cache.placed, 3);
-    }
-
-    #[test]
-    fn an_equal_but_new_plan_places_labels_again() {
-        let mut cache = LabelCache::default();
-        let starts = [(1, Pos2::new(10.0, 10.0))];
-        cache.get(key(1, 2.0), &starts);
-        let mut other = key(1, 2.0);
-        other.plan = Arc::new((*other.plan).clone());
-        assert_eq!(*other.plan, *key(1, 2.0).plan);
-        cache.get(other.clone(), &starts);
-        assert_eq!(cache.placed, 2);
-        cache.get(other, &starts);
-        assert_eq!(cache.placed, 2);
+        // Another place, another number, one less: each is placed again.
+        cache.get(&[(1, Pos2::new(10.0, 10.0)), (2, Pos2::new(60.0, 10.0))]);
+        cache.get(&[(1, Pos2::new(10.0, 10.0)), (3, Pos2::new(60.0, 10.0))]);
+        let one = cache.get(&starts[..1]).unwrap();
+        assert_eq!(cache.placed, 4);
+        assert_eq!(one.len(), 1);
     }
 
     #[test]
@@ -4064,12 +4048,8 @@ mod tests {
         let many: Vec<(usize, Pos2)> = (0..=MAX_LABELS)
             .map(|i| (i + 1, Pos2::new(i as f32, 0.0)))
             .collect();
-        assert!(cache.get(key(many.len(), 2.0), &many).is_none());
-        assert!(
-            cache
-                .get(key(MAX_LABELS, 2.0), &many[..MAX_LABELS])
-                .is_some()
-        );
+        assert!(cache.get(&many).is_none());
+        assert!(cache.get(&many[..MAX_LABELS]).is_some());
     }
 
     /// The travel dots drawn for `job` with `show`: the centres of the
@@ -4089,7 +4069,7 @@ mod tests {
                 &painter,
                 &view,
                 rect,
-                job,
+                (&job.plan.toolpaths, job.plan.home),
                 job.plan.toolpaths.len(),
                 (contrast, Color32::RED, Color32::BLUE),
                 &HashMap::new(),
@@ -4164,7 +4144,7 @@ mod tests {
                 &painter,
                 &view,
                 rect,
-                &job,
+                (&job.plan.toolpaths, job.plan.home),
                 job.plan.toolpaths.len(),
                 (contrast, cut, weed_ink),
                 &HashMap::new(),
@@ -4209,6 +4189,47 @@ mod tests {
             canvas::rgb(canvas::cut_colour(mat)),
             canvas::rgb(flatcraft_engine::preview::picture_ink(PlanInk::Cut, mat))
         );
+    }
+
+    /// Dashes cost by their length on screen, whatever the number of
+    /// points: weed paths of a file somebody edited that are kilometres
+    /// long are drawn as plain lines.
+    #[test]
+    fn weed_paths_too_long_for_dashes_are_plain_lines() {
+        let far = 100_000.0;
+        let lines = |turns: usize| {
+            let points = (0..=turns)
+                .map(|i| kurbo::Point::new(if i % 2 == 0 { 0.0 } else { far }, i as f64))
+                .collect();
+            let mut weed = Toolpath::new(points, false, PLAN.with(|p| p.plan.toolpaths[0].source));
+            weed.kind = flatcraft_path::ToolpathKind::Weed;
+            let ctx = egui::Context::default();
+            let view = CanvasView {
+                offset: Vec2::ZERO,
+                px_per_mm: 2.0,
+            };
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                draw_toolpaths(
+                    &ui.painter().clone(),
+                    &view,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0)),
+                    (std::slice::from_ref(&weed), kurbo::Point::ZERO),
+                    1,
+                    (Color32::WHITE, Color32::RED, Color32::BLUE),
+                    &HashMap::new(),
+                    &mut LabelCache::default(),
+                    CutShow {
+                        travel: false,
+                        order: false,
+                        ..CutShow::default()
+                    },
+                );
+            });
+            out.textures_delta.clear();
+            out.shapes.len()
+        };
+        assert!(lines(1) > 1000, "a long one is still dashed");
+        assert_eq!(lines(40), 1, "one plain line");
     }
 
     #[test]

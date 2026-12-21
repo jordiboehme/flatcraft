@@ -24,7 +24,9 @@
 use egui::{RichText, Ui};
 use flatcraft_engine::jobs::state::{CheckReason, JobPhase, JobState, JobView, StepState};
 
-use super::tree::{End, Group, JobRow, RowKey, StepRow, Swatch, mark_text, size_text};
+use super::tree::{
+    CanRun, Earlier, End, Group, JobRow, LOOKING, RowKey, StepRow, Swatch, mark_text, size_text,
+};
 use super::{
     Ask, CANCELLED_AT_PLOTTER, DONE, FAILED, JobsState, MISSING, NOT_QUEUED, NOT_RATED, Pick, RATE,
     RATE_HINT, STOPPED, cancelled_card, is_open,
@@ -225,8 +227,21 @@ fn state_lines(live: Option<&JobView>, word: &str) -> String {
     }
 }
 
+/// The line that names the job a row was run again from, with its day
+/// while the log has it: "Run again from Fox, 20 Dec 2026."
+pub fn earlier_line(of: &Earlier, tz: &jiff::tz::TimeZone) -> String {
+    let day = of
+        .at
+        .and_then(|at| jiff::Timestamp::from_second(at).ok())
+        .map_or(String::new(), |at| {
+            tz.to_datetime(at).strftime(", %-d %b %Y").to_string()
+        });
+    format!("Run again from {}{day}.", of.name)
+}
+
 /// The card of a job row: its machine, every material with its values,
-/// its size, its state, when it ended and its rating.
+/// its size, its state, when it ended, the job it was run again from, its
+/// rating, and why an ended job cannot run again.
 pub fn job_card(row: &JobRow, tz: &jiff::tz::TimeZone) -> String {
     let mut lines = vec![format!("Machine: {}", row.machine)];
     let mut seen: Vec<String> = Vec::new();
@@ -265,10 +280,20 @@ pub fn job_card(row: &JobRow, tz: &jiff::tz::TimeZone) -> String {
             crate::ui::journal_window::sent_at(ts, tz)
         ));
     }
+    if let Some(of) = &row.earlier {
+        lines.push(earlier_line(of, tz));
+    }
     if let Some((word, what)) = &row.rating {
         lines.push(format!("Rating: {word}. {what}"));
     } else if let Some(why) = row.not_rated {
         lines.push(format!("{NOT_RATED}: {why}"));
+    }
+    if row.live.is_none() {
+        match &row.can_run {
+            CanRun::Yes => {}
+            CanRun::Looking => lines.push(LOOKING.into()),
+            CanRun::No(why) => lines.push(why.clone()),
+        }
     }
     lines.join("\n")
 }
@@ -351,6 +376,8 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     st.asked.extend(out.asks);
     if let Some(p) = out.pick {
         st.picked = Some(p);
+        // The next frame reads the job of the pick.
+        ui.ctx().request_repaint();
     }
     if let Some(key) = out.toggle
         && !st.open.remove(&key)

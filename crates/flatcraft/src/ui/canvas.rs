@@ -2361,15 +2361,52 @@ pub(crate) fn material_fills_of(
 pub(crate) fn mm_fill_mesh(
     paths: &[(flatcraft_core::geometry::FillRule, Vec<Vec<kurbo::Point>>)],
 ) -> egui::Mesh {
+    mm_fill_mesh_within(paths, &mut FillBudget::unlimited()).unwrap_or_default()
+}
+
+/// How much work fills may still be. A design's own shapes have no limit;
+/// those of a job read back from disk do: somebody can edit the file so
+/// that its fill never ends or takes all memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FillBudget {
+    /// Points of the flattened shapes.
+    pub points: u64,
+    /// Edges looked at, over all slabs.
+    pub looks: u64,
+    /// Trapezoids made.
+    pub quads: u64,
+}
+
+impl FillBudget {
+    pub fn unlimited() -> Self {
+        Self {
+            points: u64::MAX,
+            looks: u64::MAX,
+            quads: u64::MAX,
+        }
+    }
+
+    /// Takes `n` from `left`; `None` when there is not that much.
+    pub fn take(left: &mut u64, n: usize) -> Option<()> {
+        *left = left.checked_sub(n as u64)?;
+        Some(())
+    }
+}
+
+/// [`mm_fill_mesh`] within `budget`; `None` when that is used up.
+pub(crate) fn mm_fill_mesh_within(
+    paths: &[(flatcraft_core::geometry::FillRule, Vec<Vec<kurbo::Point>>)],
+    budget: &mut FillBudget,
+) -> Option<egui::Mesh> {
     let mut mesh = egui::Mesh::default();
     for (rule, rings) in paths {
         let rings: Vec<Vec<Pos2>> = rings
             .iter()
             .map(|r| r.iter().map(|p| pos2(p.x as f32, p.y as f32)).collect())
             .collect();
-        mesh.append(fill_mesh(&rings, *rule, Color32::WHITE));
+        mesh.append(fill_mesh_within(&rings, *rule, Color32::WHITE, budget)?);
     }
-    mesh
+    Some(mesh)
 }
 
 /// A mesh that fills `rings` by `rule`: the area cut in horizontal slabs
@@ -2387,6 +2424,16 @@ pub(crate) fn fill_mesh(
     rule: flatcraft_core::geometry::FillRule,
     colour: Color32,
 ) -> egui::Mesh {
+    fill_mesh_within(rings, rule, colour, &mut FillBudget::unlimited()).unwrap_or_default()
+}
+
+/// [`fill_mesh`] within `budget`; `None` when that is used up.
+fn fill_mesh_within(
+    rings: &[Vec<Pos2>],
+    rule: flatcraft_core::geometry::FillRule,
+    colour: Color32,
+    budget: &mut FillBudget,
+) -> Option<egui::Mesh> {
     use flatcraft_core::geometry::FillRule;
     // Each edge top down, with its direction.
     let mut edges: Vec<(Pos2, Pos2, i32)> = Vec::new();
@@ -2417,7 +2464,9 @@ pub(crate) fn fill_mesh(
     // edge and their top. `spans` are the ones of the slab at hand.
     let mut open: Vec<(usize, usize, f32)> = Vec::new();
     let mut spans: Vec<(usize, usize, f32)> = Vec::new();
+    let mut quads = budget.quads;
     let mut close = |(s, e, y0): (usize, usize, f32), y1: f32| {
+        FillBudget::take(&mut quads, 1)?;
         let (s, e) = (&edges[s], &edges[e]);
         let base = mesh.vertices.len() as u32;
         for p in [
@@ -2430,6 +2479,7 @@ pub(crate) fn fill_mesh(
         }
         mesh.add_triangle(base, base + 1, base + 2);
         mesh.add_triangle(base, base + 2, base + 3);
+        Some(())
     };
     // Two edges cross in a slab when they swap sides by more than this;
     // closer to an end of the slab a crossing does not show.
@@ -2451,6 +2501,7 @@ pub(crate) fn fill_mesh(
             active.push(next);
             next += 1;
         }
+        FillBudget::take(&mut budget.looks, active.len() + 1)?;
         active.retain(|&i| mid < edges[i].1.y);
         cross.clear();
         cross.extend(active.iter().map(|&i| (x_at(&edges[i], mid), i)));
@@ -2490,21 +2541,23 @@ pub(crate) fn fill_mesh(
             let same = above
                 .iter()
                 .position(|(s, e, _)| (*s, *e) == (span.0, span.1));
+            FillBudget::take(&mut budget.looks, same.unwrap_or(above.len()))?;
             if let Some(n) = same {
-                above[..n].iter().for_each(|gone| close(*gone, y0));
+                above[..n].iter().try_for_each(|gone| close(*gone, y0))?;
                 span.2 = above[n].2;
                 above = &above[n + 1..];
             }
         }
-        above.iter().for_each(|gone| close(*gone, y0));
+        above.iter().try_for_each(|gone| close(*gone, y0))?;
         std::mem::swap(&mut open, &mut spans);
     }
     if let Some(&bottom) = ys.last() {
         for rest in open {
-            close(rest, bottom);
+            close(rest, bottom)?;
         }
     }
-    mesh
+    budget.quads = quads;
+    Some(mesh)
 }
 
 /// A roll: no printed grid. The part the design uses in the mat colour
@@ -4656,6 +4709,32 @@ fn scale_action(d: &Drag) -> Option<Action> {
 mod tests {
     use super::*;
     use flatcraft_core::geometry::FillRule;
+
+    /// A fill ends as soon as one of its limits is reached, and makes the
+    /// same mesh as without limits when none is.
+    #[test]
+    fn a_fill_stops_at_its_budget() {
+        // A comb: every tooth is a quad of its own, and all its edges span
+        // the middle.
+        let ring: Vec<Pos2> = (0..40)
+            .map(|i| Pos2::new(i as f32, if i % 2 == 0 { 0.0 } else { 10.0 + i as f32 }))
+            .collect();
+        let fill = |looks, quads| {
+            let mut budget = FillBudget {
+                looks,
+                quads,
+                ..FillBudget::unlimited()
+            };
+            let rings = std::slice::from_ref(&ring);
+            let rule = flatcraft_core::geometry::FillRule::NonZero;
+            fill_mesh_within(rings, rule, Color32::RED, &mut budget)
+        };
+        let whole = fill(u64::MAX, u64::MAX).expect("no limit");
+        assert!(whole.vertices.len() / 4 > 20, "{}", whole.vertices.len());
+        assert_eq!(fill(100_000, 100_000).as_ref(), Some(&whole));
+        assert!(fill(100, u64::MAX).is_none(), "too many looks");
+        assert!(fill(u64::MAX, 20).is_none(), "too many quads");
+    }
 
     #[test]
     fn a_square_fills_as_one_slab() {

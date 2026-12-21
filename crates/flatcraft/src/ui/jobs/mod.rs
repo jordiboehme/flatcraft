@@ -6,10 +6,12 @@
 //!
 //! Rows are built again only when the jobs changed (not their progress,
 //! which the live rows take as it comes), the cut log, the Developer
-//! switch or the limit of Recent changed. The runner is only called
-//! with the session lock released.
+//! switch or the limit of Recent changed, or the disk said something new
+//! about their data ([`kept`]). The runner is only called with the session
+//! lock released.
 
 pub mod bar;
+pub mod kept;
 pub mod panel;
 pub mod preview;
 pub mod tree;
@@ -93,6 +95,15 @@ fn unsaved_name(rest: &str) -> String {
     }
 }
 
+/// The name a person sees for a job of the design `name`: [`UNSAVED`] for
+/// the engine's own name of a design without a file, else `name`.
+fn person_name(name: &str, has_file: bool) -> String {
+    match default_rest(name) {
+        Some(rest) if !has_file => unsaved_name(rest),
+        _ => name.to_string(),
+    }
+}
+
 /// Why Cancel is dimmed on a job that ran already.
 pub const NOT_QUEUED: &str =
     "Cancel takes a job out of the line before it runs. This one runs already: use Stop.";
@@ -137,6 +148,10 @@ pub const THUMB: f32 = metrics::ROW;
 /// The largest side of a row picture's texture: twice its drawn size,
 /// sharp on a Retina screen.
 pub const THUMB_TEXTURE_PX: usize = 2 * metrics::ROW as usize;
+/// The largest job picture FlatCraft decodes. Its own have 320 pixels on
+/// the longer side; anybody can put another file in their place.
+const MAX_PICTURE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_PICTURE_PIXELS: u64 = 2048 * 2048;
 
 // ---------------------------------------------------------------- pictures
 
@@ -153,20 +168,60 @@ pub(crate) fn decode_thumbnail(
 }
 
 /// Decodes a job picture (a PNG) and uploads it as the texture `name`,
-/// shrunk so its larger side is at most `max` pixels. `None` when the
-/// bytes are not a PNG.
+/// shrunk so its larger side is at most `max` pixels. `None` for one
+/// [`picture_image`] leaves out.
 pub(crate) fn decode_picture(
     ctx: &egui::Context,
     png: &[u8],
     name: String,
     max: u32,
 ) -> Option<egui::TextureHandle> {
+    let image = picture_image(png, max)?;
+    Some(ctx.load_texture(name, image, egui::TextureOptions::LINEAR))
+}
+
+/// Decodes a job picture (a PNG), shrunk so its larger side is at most
+/// `max` pixels. `None` when the bytes are not a PNG, and for one over
+/// [`MAX_PICTURE_BYTES`] or [`MAX_PICTURE_PIXELS`]: its size is read
+/// before it is decoded.
+pub(crate) fn picture_image(png: &[u8], max: u32) -> Option<egui::ColorImage> {
+    let (w, h) = png_size(png)?;
+    if png.len() as u64 > MAX_PICTURE_BYTES || u64::from(w) * u64::from(h) > MAX_PICTURE_PIXELS {
+        return None;
+    }
     let p = shrink(tiny_skia::Pixmap::decode_png(png).ok()?, max);
-    let image = egui::ColorImage::from_rgba_premultiplied(
+    Some(egui::ColorImage::from_rgba_premultiplied(
         [p.width() as usize, p.height() as usize],
         p.data(),
-    );
-    Some(ctx.load_texture(name, image, egui::TextureOptions::LINEAR))
+    ))
+}
+
+/// The width and height in the head of a PNG, always its first chunk.
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    let head = png.strip_prefix(b"\x89PNG\r\n\x1a\n")?.get(4..16)?;
+    let side = |at: usize| Some(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?));
+    head.starts_with(b"IHDR")
+        .then(|| Some((side(4)?, side(8)?)))
+        .flatten()
+}
+
+/// The bytes of the job picture `file`; `None` when it cannot be read, is
+/// no plain file (reading a pipe would wait forever) or is over
+/// [`MAX_PICTURE_BYTES`].
+pub(crate) fn read_picture(file: &Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let small = |len: u64| len <= MAX_PICTURE_BYTES;
+    let meta = std::fs::metadata(file).ok()?;
+    if !meta.is_file() || !small(meta.len()) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .ok()?
+        .take(MAX_PICTURE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    small(bytes.len() as u64).then_some(bytes)
 }
 
 /// `p` scaled down so its larger side is at most `max` pixels; as it is
@@ -327,6 +382,8 @@ pub struct JobsState {
     /// How often the rows were built, for tests.
     builds: u64,
     pub(crate) cache: Cache,
+    /// What the disk says about the jobs of Recent.
+    pub kept: kept::Kept,
     /// What the panel asked for this frame.
     pub(crate) asked: Vec<Ask>,
     /// The playback of a Simulator job in the preview: the run of the
@@ -482,6 +539,8 @@ struct Built {
     log: Arc<cutlog::CutLog>,
     developer: bool,
     limit: JobsListLimit,
+    /// The answers of the disk ([`kept::Kept`]).
+    answers: u64,
 }
 
 /// The shape of the jobs: which jobs there are, their states (a wait with
@@ -507,6 +566,7 @@ fn shape(jobs: &[JobView]) -> u64 {
             std::mem::discriminant(st).hash(&mut h);
         }
         j.cut_log_entry.hash(&mut h);
+        j.not_stored.hash(&mut h);
         j.files.hash(&mut h);
         j.thumbnail.len().hash(&mut h);
         j.name.hash(&mut h);
@@ -567,17 +627,17 @@ impl FlatCraftApp {
                 let rest = default_rest(&row.name)?;
                 let has_file = match (&row.source, &row.key) {
                     (tree::Source::Live(f), _) => f.path.is_some(),
-                    (tree::Source::Logged, RowKey::Entry(e)) => {
+                    (tree::Source::Stored(_) | tree::Source::Logged, RowKey::Entry(e)) => {
                         log.get(e).is_some_and(|e| e.path.is_some())
                     }
-                    (tree::Source::Logged, RowKey::Job(_)) => false,
+                    (_, RowKey::Job(_)) => false,
                 };
                 if has_file {
                     return None;
                 }
                 let tab = match &row.source {
                     tree::Source::Live(f) => self.tab_name_of(f, &row.name),
-                    tree::Source::Logged => None,
+                    tree::Source::Stored(_) | tree::Source::Logged => None,
                 };
                 Some(tab.unwrap_or_else(|| unsaved_name(rest)))
             })
@@ -663,9 +723,9 @@ impl FlatCraftApp {
     }
 
     /// Builds the rows again when the runner, the cut log, the Developer
-    /// switch or the limit of Recent changed, while Jobs shows or the
-    /// Machines panel (its "Show in Jobs (n)") is open. Never call it while
-    /// holding the session lock.
+    /// switch or the limit of Recent changed, or the disk said something
+    /// new, while Jobs shows or the Machines panel (its "Show in Jobs (n)")
+    /// is open. Never call it while holding the session lock.
     pub(crate) fn pump_jobs(&mut self) {
         // Away from Jobs, which shows the files, the next visit looks at
         // them again: a file moved meanwhile dims its button.
@@ -690,6 +750,7 @@ impl FlatCraftApp {
                 && Arc::ptr_eq(&b.log, &log)
                 && b.developer == developer
                 && b.limit == limit
+                && b.answers == self.ui.jobs.kept.answers
         });
         if same_rest && self.ui.jobs.read_at == Some(at) {
             return;
@@ -749,6 +810,8 @@ impl FlatCraftApp {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
         let frozen = |id: JobId| runner.frozen(id);
+        // Taken out while the rows are built from it.
+        let kept = std::mem::take(&mut self.ui.jobs.kept);
         self.ui.jobs.rebuild(TreeInput {
             jobs,
             frozen: &frozen,
@@ -758,7 +821,11 @@ impl FlatCraftApp {
             config_dir: &config_dir,
             limit,
             now,
+            kept: &kept.looks,
+            stored: kept.stored(),
         });
+        let answers = kept.answers;
+        self.ui.jobs.kept = kept;
         self.name_rows(&log);
         self.ui.jobs.built = Some(Built {
             runner: at.0,
@@ -766,6 +833,7 @@ impl FlatCraftApp {
             log,
             developer,
             limit,
+            answers,
         });
     }
 }
@@ -790,5 +858,36 @@ mod tests {
             "a small picture stays as it is"
         );
         assert!(decode_thumbnail(&ctx, b"not a png", "x".into()).is_none());
+    }
+
+    /// The size in the head of a picture is read before it is decoded, and
+    /// the size of its file before it is read.
+    #[test]
+    fn a_picture_over_the_limits_is_left_out() {
+        let fits = png(2048, 2048);
+        assert!(picture_image(&fits, 64).is_some());
+        let mut wrong = Vec::new();
+        for (name, w, h) in [("wide", 2049, 2048), ("tall", 1, 4_194_305)] {
+            if picture_image(&png(w, h), 64).is_some() {
+                wrong.push(name);
+            }
+        }
+        let mut long = png(20, 10);
+        long.resize(MAX_PICTURE_BYTES as usize + 1, 0);
+        if picture_image(&long, 64).is_some() {
+            wrong.push("many bytes");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("p.png");
+        std::fs::write(&file, &long).unwrap();
+        if read_picture(&file).is_some() {
+            wrong.push("a large file");
+        }
+        if read_picture(dir.path()).is_some() {
+            wrong.push("a folder");
+        }
+        std::fs::write(&file, &fits).unwrap();
+        assert_eq!(read_picture(&file), Some(fits));
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 }
