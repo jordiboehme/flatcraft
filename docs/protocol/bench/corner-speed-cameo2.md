@@ -460,7 +460,13 @@ whether a start on a straight edge avoids it.
 
 | Job | Column 1: corner start | Column 2: mid-edge, 0.5 mm | Column 3: mid-edge, 1.0 mm | Notes |
 |---|---|---|---|---|
-| `t11-start` | | | | |
+| `t11-start` | spur at the corner, as in T10 | spur above the start, curves into the edge; the outline does not close there | no spur, four sharp corners | 2026-12-21, original Silhouette blade, 0.45 mm, judged from photos and by Jordi |
+
+The result is what the blade direction predicts: only column 3, where the blade really pointed to +x
+at the start, is clean. So the tail comes from a wrong assumed direction at the first cut, not from
+the offset and not from starting at a corner. It is more than a blemish: in column 2 the start of
+the cut misses the line, so the shape stays open at its seam. The lap of columns 2 and 3 differs
+too (0.5 and 1.0 mm), but the lap comes at the end of the cut and cannot make the spur at its start.
 
 ## T7: intake per write (left out)
 
