@@ -568,21 +568,6 @@ pub fn colour_swatches(
     picked
 }
 
-/// The material colours as swatches: "None" first, the colours of
-/// `Tokens::material_colours` named by `theme::MATERIAL_COLOUR_NAMES`,
-/// then [`MATERIAL_COLOUR_OTHER`], which opens a colour picker. `current`
-/// is marked (a colour not in the list marks "Other colour..."). Returns the
-/// pick, `Some(None)` for None. A colour from the picker is returned once,
-/// when the picker closes, so a drag in it is one change.
-pub fn material_colour_swatches(
-    ui: &mut Ui,
-    t: &Tokens,
-    current: Option<[u8; 3]>,
-) -> Option<Option<[u8; 3]>> {
-    let key = ui.scope_id().with("flatcraft-material-colour");
-    material_colour_swatches_of(ui, t, current, key)
-}
-
 /// The key of the material colour row of step `step` in document
 /// `doc_id`: the row's picker and the colour it keeps aside belong to
 /// that step alone.
@@ -597,15 +582,23 @@ pub fn material_colour_pending_id(key: egui::Id) -> egui::Id {
     key.with("pending")
 }
 
-/// [`material_colour_swatches`] for the row `key`
-/// ([`material_colour_key`]).
-pub fn material_colour_swatches_of(
+/// The material colours as swatches: "None" first, the colours of
+/// `Tokens::material_colours` named by `theme::MATERIAL_COLOUR_NAMES`,
+/// then [`MATERIAL_COLOUR_OTHER`], which opens a colour picker. `current`
+/// is marked (a colour not in the list marks "Other colour..."), `key` is
+/// the row's ([`material_colour_key`]). Returns the pick, `Some(None)` for
+/// None. A colour from the picker is returned once, when the picker
+/// closes, so a drag in it is one change; a click on a swatch wins over
+/// it.
+pub fn material_colour_swatches(
     ui: &mut Ui,
     t: &Tokens,
     current: Option<[u8; 3]>,
     key: egui::Id,
 ) -> Option<Option<[u8; 3]>> {
     let mut picked = None;
+    // A swatch was clicked, also the marked one.
+    let mut swatch_clicked = false;
     let b = metrics::ICON_BUTTON;
     let radius = metrics::ICON_COMPACT / 2.0 - 1.0;
     let choices = std::iter::once(("None", None)).chain(
@@ -654,12 +647,17 @@ pub fn material_colour_swatches_of(
             MATERIAL_COLOUR_CARD
         };
         super::groups::card(&resp, &name, card, None, false);
-        if resp.clicked() && !on {
-            picked = Some(colour);
+        if resp.clicked() {
+            swatch_clicked = true;
+            if !on {
+                picked = Some(colour);
+            }
         }
     }
     // Any colour: the picker's colour is kept aside while it is open and
     // handed out once it closes. Both belong to `key`, so to one step.
+    // A click on a swatch closes the picker too, and is the newer choice:
+    // the picker's colour is dropped then.
     let other = current.filter(|c| !t.material_colours.contains(c));
     ui.push_id(key, |ui| {
         ui.spacing_mut().interact_size = egui::vec2(b, b);
@@ -670,7 +668,9 @@ pub fn material_colour_swatches_of(
         // Only a colour seen with its picker open in the pass before (or
         // in this one) counts: a picker that went away unseen (the step
         // changed, the row was hidden) never writes later.
-        let pending = stored.filter(|(_, seen)| seen + 1 >= pass).map(|(c, _)| c);
+        let pending = stored
+            .filter(|(_, seen)| seen + 1 >= pass && !swatch_clicked)
+            .map(|(c, _)| c);
         let mut rgb = pending.or(current).unwrap_or(t.material_colours[0]);
         let resp = ui.color_edit_button_srgb(&mut rgb);
         super::settings::set_name(ui, &resp, MATERIAL_COLOUR_OTHER);
@@ -690,9 +690,14 @@ pub fn material_colour_swatches_of(
         );
         let pending = if resp.changed() { Some(rgb) } else { pending };
         if egui::Popup::is_id_open(ui.ctx(), popup_id) {
-            if let Some(p) = pending {
-                ui.data_mut(|d| d.insert_temp(pending_id, (p, pass)));
-            }
+            ui.data_mut(|d| match pending {
+                Some(p) => {
+                    d.insert_temp(pending_id, (p, pass));
+                }
+                None => {
+                    d.remove::<([u8; 3], u64)>(pending_id);
+                }
+            });
         } else {
             ui.data_mut(|d| d.remove::<([u8; 3], u64)>(pending_id));
             if let Some(p) = pending.filter(|p| Some(*p) != current) {

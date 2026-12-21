@@ -909,3 +909,49 @@ fn a_kept_picker_colour_never_lands_on_another_step_or_later() {
     }
     assert_eq!(undo_len(&s), undo, "no undo step");
 }
+
+/// A click on a swatch closes the open picker of "Other colour..." in the
+/// same frame: the swatch is the newer choice, so it wins over the colour
+/// the picker kept aside, also when it is the colour the step has.
+#[test]
+fn a_swatch_click_wins_over_the_open_picker() {
+    use flatcraft::ui::objects::{
+        material_colour_key, material_colour_name, material_colour_pending_id,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    two_steps(&s);
+    let mut h = prepare(&dir, &s);
+    let doc = s.lock().unwrap().doc().id();
+    let picker = material_colour_pending_id(material_colour_key(doc, 2));
+    for (name, want, steps) in [
+        ("Red", json!("#D62828"), 1),
+        ("Red", json!("#D62828"), 0),
+        ("None", Value::Null, 1),
+    ] {
+        let undo = undo_len(&s);
+        let at = h
+            .get_by_role_and_label(Role::Button, &material_colour_name(name))
+            .rect()
+            .center();
+        h.hover_at(at);
+        h.step();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.input_mut().events.push(button(true));
+        h.step();
+        // The picker was open until now with another colour in it.
+        let pass = h.ctx.cumulative_pass_nr();
+        let colour: [u8; 3] = [0x12, 0x34, 0x56];
+        h.ctx.data_mut(|d| d.insert_temp(picker, (colour, pass)));
+        h.input_mut().events.push(button(false));
+        h.step();
+        h.run_plan();
+        assert_eq!(listed_material_colour(&s, 2), want, "{name}");
+        assert_eq!(undo_len(&s), undo + steps, "{name}");
+    }
+}
