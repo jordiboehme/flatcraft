@@ -15,6 +15,8 @@ use flatcraft_import::{ImportError, ImportWarning};
 const HEAD: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:s="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">"#;
 const FILE: &str = "FLATCRAFT_TEST_BAD_SVG";
 const LIMIT: Duration = Duration::from_secs(20);
+/// The most memory a child may take, where `ps` can tell.
+const LIMIT_KB: u64 = 2_000_000;
 
 /// An arc that would become more curves than a computer can hold.
 const ENDLESS_ARC: &str = "M0 0A1e36 1e36 0 1 1 1e32 0";
@@ -57,6 +59,16 @@ fn child() {
     }
 }
 
+/// The memory the process `pid` holds, in KB; 0 where `ps` cannot tell.
+fn memory_kb(pid: u32) -> u64 {
+    let ps = Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output();
+    ps.ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
+        .unwrap_or(0)
+}
+
 /// How the import of `bytes` went in a process of its own: "ok <paths>
 /// <warnings>" or "error <text>". Fails when it crashes or takes too long.
 fn outcome(what: &str, bytes: &[u8]) -> String {
@@ -75,10 +87,11 @@ fn outcome(what: &str, bytes: &[u8]) -> String {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if start.elapsed() > LIMIT {
+        let kb = memory_kb(child.id());
+        if start.elapsed() > LIMIT || kb > LIMIT_KB {
             child.kill().unwrap();
             child.wait().unwrap();
-            panic!("{what}: not finished after {LIMIT:?}");
+            panic!("{what}: stopped after {:?} with {kb} KB", start.elapsed());
         }
         std::thread::sleep(Duration::from_millis(5));
     };
@@ -95,6 +108,7 @@ fn an_arc_without_end_is_refused() {
     let text = "error The file has a curve with a radius";
     let arc = format!(r#"<path d="{ENDLESS_ARC}"/>"#);
     let nested = data_uri("image/svg+xml", svg(&arc).as_bytes());
+    let picture = "error A picture in the file is too large or too detailed";
     let cases = [
         ("path", svg(&arc)),
         ("prefix", svg(&format!(r#"<s:path s:d="{ENDLESS_ARC}"/>"#))),
@@ -119,6 +133,11 @@ fn an_arc_without_end_is_refused() {
     ];
     for (what, s) in &cases {
         let got = outcome(what, s.as_bytes());
+        let text = if what.starts_with("picture") {
+            picture
+        } else {
+            text
+        };
         assert!(got.starts_with(text), "{what}: {got}");
     }
     let got = outcome("svgz", &gz(cases[0].1.as_bytes()));
@@ -298,7 +317,7 @@ fn a_picture_that_unpacks_to_too_much_is_refused() {
     let big = format!("{HEAD}{}</svg>", " ".repeat(60 * 1024 * 1024));
     let s = svg(&data_uri("image/svg+xml", &gz(big.as_bytes())));
     let got = outcome("picture", s.as_bytes());
-    assert!(got.contains("more than 50 MB"), "{got}");
+    assert!(got.starts_with("error A picture in the file"), "{got}");
 }
 
 /// A picture that is no SVG, or a broken one, is as before.
@@ -321,4 +340,180 @@ fn pictures_are_counted_as_before() {
             .contains(&ImportWarning::ImagesSkipped { count: 1 });
         assert_eq!(has, counted, "{mime} {:?}", i.warnings);
     }
+}
+
+/// `n` circles inside `open` and `close`.
+fn circles(open: &str, circle: &str, n: usize) -> String {
+    svg(&format!("{open}{}</g>", circle.repeat(n)))
+}
+
+/// A radius in the size of the font is as large as the font, wherever its
+/// size is set.
+#[test]
+fn a_radius_in_a_huge_font_is_refused() {
+    let em = r#"<circle r="1em"/>"#;
+    let sheet = |css: &str| format!("<style>{css}</style><g>");
+    for (open, circle) in [
+        (r#"<g font-size="1e38">"#.to_string(), em),
+        (r#"<g style="fill:red;font-size:1e38px">"#.into(), em),
+        (r#"<g style="font:1e38px a">"#.into(), em),
+        (sheet("g{font-size:1e38px}"), em),
+        (sheet("g{font-size:/*;*/1e38px}"), em),
+        (r#"<g font-size="1e38">"#.into(), r#"<circle r="2ex"/>"#),
+    ] {
+        let s = circles(&open, circle, 300);
+        let got = outcome(&open, s.as_bytes());
+        assert!(
+            got.starts_with("error The file has a curve"),
+            "{open}: {got}"
+        );
+    }
+    let grown = r#"<g font-size="1e19em">"#;
+    let s = circles(&grown.repeat(2), em, 300).replace("</g>", "</g></g>");
+    let got = outcome("grown", s.as_bytes());
+    assert!(got.starts_with("error The file has a curve"), "{got}");
+    // Plain sizes, in fonts and in a page of percentages.
+    for open in [
+        r##"<g font-size="2em" style="fill:#1e90ff;line-height:125%">"##,
+        r#"<g font-size="larger">"#,
+        "<style>g{font-size:16px;stroke:#1e38aa}</style><g>",
+    ] {
+        let i = import(&circles(open, em, 2)).unwrap();
+        assert_eq!(i.paths.len(), 2, "{open}");
+    }
+}
+
+/// Percentages of percentages grow without a large number in the file.
+#[test]
+fn a_radius_of_a_grown_viewport_is_refused() {
+    let page = r#"<svg width="1e19%" height="1e19%">"#;
+    let s = svg(&format!(r#"{page}{page}<circle r="50%"/></svg></svg>"#));
+    assert!(matches!(import(&s), Err(ImportError::CurveTooLarge)));
+}
+
+/// usvg skips attributes of a foreign namespace, so they hide nothing and
+/// harm nothing.
+#[test]
+fn attributes_of_other_apps_do_not_count() {
+    let with = |body: &str| svg(&format!(r#"<g xmlns:x="urn:x">{body}</g>"#));
+    let bad = with(&r#"<circle x:r="1" r="1e38"/>"#.repeat(300));
+    let got = outcome("circle", bad.as_bytes());
+    assert!(got.starts_with("error The file has a curve"), "{got}");
+    let line = "1 2 3 4 ".repeat(20_000);
+    let bad = with(&format!(
+        r##"<polyline id="p" x:points="1 2" points="{line}"/>{}"##,
+        r##"<use href="#p"/>"##.repeat(2000)
+    ));
+    let got = outcome("points", bad.as_bytes());
+    assert!(got.starts_with("error The file draws more"), "{got}");
+    let fine = with(&format!(
+        r#"<circle x:r="1e38" r="1"/><path x:d="{ENDLESS_ARC}" d="M0 0H9V9"/>"#
+    ));
+    assert_eq!(import(&fine).unwrap().paths.len(), 2);
+}
+
+/// Letters become outlines, so copies of a text count like copies of a
+/// path.
+#[test]
+fn copies_of_text_count() {
+    let text = |n: usize| {
+        format!(
+            r#"<text id="t" font-family="IBM Plex Sans">{}</text>"#,
+            "a".repeat(n)
+        )
+    };
+    let uses = r##"<use href="#t"/>"##;
+    let refs = r##"<text><tref xlink:href="#t"/></text>"##;
+    let inner = text(300_000).replace(
+        "</text>",
+        &format!("{}</text>", r##"<tref xlink:href="#t"/>"##.repeat(3000)),
+    );
+    for (what, body) in [
+        ("use", text(10_000) + &uses.repeat(300)),
+        ("tref", text(1_000_000) + &refs.repeat(3000)),
+        ("tref in its own text", inner),
+        (
+            "tref to no text",
+            format!(
+                r#"<desc id="t">{}</desc>{}"#,
+                "a".repeat(1_000_000),
+                refs.repeat(3000)
+            ),
+        ),
+    ] {
+        let got = outcome(what, svg(&body).as_bytes());
+        assert!(
+            got.starts_with("error The file draws more"),
+            "{what}: {got}"
+        );
+    }
+    let i = import(&svg(&(text(500) + &uses.repeat(3) + refs))).unwrap();
+    assert!(!i.paths.is_empty());
+}
+
+/// A marker is drawn on every point of a line.
+#[test]
+fn markers_count_on_every_point() {
+    let marker = |id: &str, n: usize, more: &str| {
+        format!(
+            r#"<marker id="{id}" overflow="visible"><path {more} d="M0 0{}"/></marker>"#,
+            "h1".repeat(n)
+        )
+    };
+    let line = |more: &str, n: usize| format!(r#"<path {more} d="M0 0{}"/>"#, "h1".repeat(n));
+    let mid = r##"marker-mid="url(#m)""##;
+    let style = r##"style="marker : url(#m)""##;
+    let m = marker("m", 3000, "");
+    let nested = marker("n", 100, "")
+        + &marker("m", 100, r##"marker-mid="url(#n)""##)
+        + &marker("o", 100, mid);
+    for (what, body) in [
+        ("attribute", format!("{m}{}", line(mid, 30_000))),
+        ("style", format!("{m}{}", line(style, 30_000))),
+        ("group", format!("{m}<g {mid}>{}</g>", line("", 30_000))),
+        (
+            "sheet",
+            format!(
+                "<style>path{{marker-mid:url(#m)}}</style>{m}{}",
+                line("", 30_000)
+            ),
+        ),
+        (
+            "nested",
+            format!(r##"{nested}{}"##, line(r##"marker-mid="url(#o)""##, 100)),
+        ),
+        (
+            "ends",
+            format!(
+                r##"{m}<g marker-end="url(#m)">{}</g>"##,
+                line("", 1).repeat(30_000)
+            ),
+        ),
+    ] {
+        let got = outcome(what, svg(&body).as_bytes());
+        assert!(
+            got.starts_with("error The file draws more"),
+            "{what}: {got}"
+        );
+    }
+    // An arrow at the end of a long line is drawn once.
+    let arrow = r##"marker-end="url(#m)""##;
+    let i = import(&svg(&format!("{m}{}", line(arrow, 30_000)))).unwrap();
+    assert_eq!(i.paths.len(), 2);
+}
+
+/// The same picture placed often is read once.
+#[test]
+fn a_picture_placed_often_counts_once() {
+    let big = format!("{HEAD}{}</svg>", " ".repeat(5 * 1024 * 1024));
+    let image =
+        data_uri("image/svg+xml", &gz(big.as_bytes())).replacen("<image", r#"<image id="i""#, 1);
+    let s = svg(&format!("{image}{}", r##"<use href="#i"/>"##.repeat(20)));
+    let i = import(&s).unwrap();
+    assert!(
+        i.warnings
+            .contains(&ImportWarning::ImagesSkipped { count: 21 }),
+        "{:?}",
+        i.warnings
+    );
 }

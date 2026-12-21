@@ -1,31 +1,45 @@
 //! Keeps a bad SVG from hanging or ending FlatCraft. usvg turns arcs into
 //! curves without a limit, calls itself for every extra `z` of a path and
-//! copies what `use` names as often as it is named. These checks run on
-//! the parsed XML, so entities, quotes and gzip hide nothing.
+//! draws what `use`, `tref` and markers name as often as it is named. These
+//! checks run on the parsed XML, so entities, quotes and gzip hide nothing.
 //!
 //! usvg 0.51 reads path data from two attributes only: `d` of `path` and
 //! `path` of `textPath`. It takes neither from `style` nor from a style
-//! sheet. Clips, masks, markers, patterns and `use` all name such elements.
+//! sheet.
+//!
+//! Not checked: masks, clips and patterns used many times over many levels,
+//! long chains of patterns, very large style sheets, and entities that
+//! unpack to a lot, which the XML parser does before.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::FRAC_PI_2;
 use std::str::FromStr;
 
 use kurbo::{Arc, PathEl, Point, SvgArc, Vec2};
-use svgtypes::{IRI, Length, LengthUnit, PathParser, PathSegment, PointsParser, ViewBox};
+use svgtypes::{
+    FuncIRI, IRI, Length, LengthListParser, LengthUnit, PathParser, PathSegment, PointsParser,
+    ViewBox,
+};
 use usvg::roxmltree::{self, Attribute, Document, Node};
 
 use crate::ImportError;
 
-/// The most lines and curves a file may draw, copies made by `use`
-/// included. The largest benchmark drawing has about 1600, and a file of
-/// 50 MB made of plain points about this many.
+/// The most lines and curves a file may draw, counting the copies made by
+/// `use`, `tref` and markers, and text at [`LETTER_SEGMENTS`] a letter. It
+/// is an estimate, not a promise: what is only defined counts too, and some
+/// fonts have far heavier letters. The largest benchmark drawing has about
+/// 1600, and a file of 50 MB made of plain points about this many.
 pub const MAX_SEGMENTS: usize = 5_000_000;
 
 /// The most curves one arc may become. The number grows with the sixth
 /// root of the radius: a full turn needs about 50 at a radius of 1e9 px,
 /// and this many at about 1e17 px.
 pub const MAX_ARC_CURVES: usize = 1000;
+
+/// What one letter counts as. Of 414 font families on a Mac, 95 in 100 have
+/// about 52 segments or fewer in a Latin letter, half have 25 or fewer; a
+/// few rough or ornate ones have up to 900.
+const LETTER_SEGMENTS: usize = 50;
 
 /// From this many on, closes in a row are cut down to one. Fewer are left
 /// to usvg, which reads them as one.
@@ -40,6 +54,7 @@ const ARC_TOLERANCE: f64 = 0.1;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// The name of an SVG element; `None` for text and foreign elements, which
 /// usvg skips.
@@ -48,16 +63,30 @@ fn svg_name<'a>(node: Node<'a, '_>) -> Option<&'a str> {
     (node.is_element() && matches!(tag.namespace(), None | Some(SVG_NS))).then(|| tag.name())
 }
 
-/// The attributes of `node` that hold path data.
-fn path_data<'a, 'input>(
+/// The attributes `name` of `node` that usvg reads: it skips those of a
+/// foreign namespace.
+fn attributes<'a, 'input>(
     node: Node<'a, 'input>,
-) -> impl Iterator<Item = Attribute<'a, 'input>> + use<'a, 'input> {
+    name: &str,
+) -> impl Iterator<Item = Attribute<'a, 'input>> {
+    node.attributes().filter(move |a| {
+        a.name() == name
+            && matches!(
+                a.namespace(),
+                None | Some(SVG_NS) | Some(XLINK_NS) | Some(XML_NS)
+            )
+    })
+}
+
+/// The attributes of `node` that hold path data.
+fn path_data<'a, 'input>(node: Node<'a, 'input>) -> impl Iterator<Item = Attribute<'a, 'input>> {
     let name = match svg_name(node) {
         Some("path") => Some("d"),
         Some("textPath") => Some("path"),
         _ => None,
     };
-    node.attributes().filter(move |a| Some(a.name()) == name)
+    name.into_iter()
+        .flat_map(move |name| attributes(node, name))
 }
 
 /// White space in path data, as svgtypes knows it.
@@ -141,61 +170,225 @@ pub(super) fn check_text_depth(xml: &Document) -> Result<(), roxmltree::Error> {
     Ok(())
 }
 
-/// The lines and curves the document draws, each `use` counted as a copy.
-/// What is only defined counts too. More than `max` is an error, and so is
-/// an arc that would become too many curves.
-pub(super) fn drawn_segments(xml: &Document, max: usize) -> Result<usize, ImportError> {
-    let mut ids = std::collections::HashMap::new();
-    let mut nodes = 0;
-    for node in xml.descendants() {
-        nodes += 1;
-        if let Some(id) = node.attribute("id") {
-            ids.entry(id).or_insert(node);
-        }
-    }
-    let viewport = largest_viewport(xml);
-    // Children and the target of a `use` first, without recursion. A `use`
-    // that names itself through others finds a 0 here; usvg drops or
-    // refuses it.
-    let mut counts = vec![0usize; nodes];
-    let mut seen = vec![false; nodes];
-    let mut stack = vec![(xml.root(), false)];
-    while let Some((node, inner_done)) = stack.pop() {
-        let at = node.id().get_usize();
-        let target = used(node).and_then(|id| ids.get(id).copied());
-        if inner_done {
-            let inner = node.children().chain(target);
-            let n = inner.fold(own_segments(node, viewport)?, |n, c| {
-                n.saturating_add(counts[c.id().get_usize()])
-            });
-            if n > max {
-                return Err(ImportError::TooManySegments);
-            }
-            counts[at] = n;
-        } else if !std::mem::replace(&mut seen[at], true) {
-            stack.push((node, true));
-            stack.extend(node.children().chain(target).map(|c| (c, false)));
-        }
-    }
-    Ok(counts[xml.root().id().get_usize()])
+/// What a node and all in it draw.
+#[derive(Default, Clone, Copy)]
+struct Drawn {
+    segments: usize,
+    /// The shapes and their points outside of markers, for the markers set
+    /// further up.
+    shapes: usize,
+    points: usize,
 }
 
-/// The id a `use` names. An `href` without a prefix wins, as in usvg.
-fn used<'a>(node: Node<'a, '_>) -> Option<&'a str> {
-    if svg_name(node) != Some("use") {
-        return None;
+impl Drawn {
+    fn add(&mut self, other: Drawn) {
+        self.segments = self.segments.saturating_add(other.segments);
+        self.shapes = self.shapes.saturating_add(other.shapes);
+        self.points = self.points.saturating_add(other.points);
     }
-    let href = |ns| {
-        node.attributes()
-            .find(|a| a.name() == "href" && a.namespace() == ns)
+}
+
+/// The document with what its references name.
+struct Refs<'a, 'input> {
+    root: Node<'a, 'input>,
+    nodes: usize,
+    ids: HashMap<&'a str, Node<'a, 'input>>,
+    markers: HashMap<&'a str, Vec<Node<'a, 'input>>>,
+    /// The text of all style sheets.
+    sheets: String,
+}
+
+impl<'a, 'input> Refs<'a, 'input> {
+    fn new(xml: &'a Document<'input>) -> Self {
+        let mut refs = Self {
+            root: xml.root(),
+            nodes: 0,
+            ids: HashMap::new(),
+            markers: HashMap::new(),
+            sheets: String::new(),
+        };
+        for node in xml.descendants() {
+            refs.nodes += 1;
+            if let Some(id) = node.attribute("id") {
+                refs.ids.entry(id).or_insert(node);
+            }
+            if svg_name(node) == Some("marker") {
+                for id in attributes(node, "id") {
+                    refs.markers.entry(id.value()).or_default().push(node);
+                }
+            }
+            if node.is_element() && node.tag_name().name() == "style" {
+                refs.sheets.extend(node.children().filter_map(|c| c.text()));
+                refs.sheets.push('}');
+            }
+        }
+        refs
+    }
+
+    /// The elements that `node` copies when it is a `name` (`use` or
+    /// `tref`). For `use` the `href` without a prefix wins, as in usvg.
+    fn copied(&self, node: Node<'a, 'input>, name: &str) -> Vec<Node<'a, 'input>> {
+        if svg_name(node) != Some(name) {
+            return Vec::new();
+        }
+        let plain = attributes(node, "href").any(|a| a.namespace().is_none());
+        attributes(node, "href")
+            .filter(|a| name != "use" || !plain || a.namespace().is_none())
+            .filter_map(|a| IRI::from_str(a.value()).ok())
+            .filter_map(|iri| self.ids.get(iri.0).copied())
+            .collect()
+    }
+
+    /// The markers `node` sets for the shapes in it, each with whether it
+    /// goes on every point. A style sheet counts for the whole document.
+    fn markers_of(&self, node: Node<'a, 'input>) -> Vec<(Node<'a, 'input>, bool)> {
+        let mut out = Vec::new();
+        if self.markers.is_empty() {
+            return out;
+        }
+        let mut find = |css: &str, on_points: bool| {
+            for part in css.split("url").skip(1) {
+                let id = part.split(')').next().unwrap_or_default();
+                let id = FuncIRI::from_str(&format!("url{id})")).map(|i| i.0.to_owned());
+                let named = id.ok().and_then(|id| self.markers.get(id.as_str()));
+                out.extend(named.into_iter().flatten().map(|m| (*m, on_points)));
+            }
+        };
+        for (name, on_points) in [
+            ("marker-start", false),
+            ("marker-mid", true),
+            ("marker-end", false),
+        ] {
+            attributes(node, name).for_each(|a| find(a.value(), on_points));
+        }
+        let mut find_css = |css: &str| {
+            // A comment can hold a `;`, so such a text is taken as a whole.
+            let ends: &[char] = if css.contains("/*") {
+                &[]
+            } else {
+                &[';', '{', '}']
+            };
+            for part in css.split(ends).filter(|p| p.contains("marker")) {
+                let ends_only = !ends.is_empty()
+                    && (part.contains("marker-start") || part.contains("marker-end"));
+                find(part, !ends_only);
+            }
+        };
+        attributes(node, "style").for_each(|a| find_css(a.value()));
+        if node == self.root {
+            find_css(&self.sheets);
+        }
+        out
+    }
+
+    /// Goes through the document without recursion and gives `each` a node
+    /// when its children and all that `named` gives for it are done, with
+    /// the results so far by node id. A node that names itself through
+    /// others finds a default there; usvg drops or refuses it.
+    fn fold<T: Default + Clone>(
+        &self,
+        named: impl Fn(Node<'a, 'input>) -> Vec<Node<'a, 'input>>,
+        mut each: impl FnMut(Node<'a, 'input>, &[T]) -> Result<T, ImportError>,
+    ) -> Result<T, ImportError> {
+        let mut done = vec![T::default(); self.nodes];
+        let mut seen = vec![false; self.nodes];
+        let mut stack = vec![(self.root, false)];
+        while let Some((node, inner_done)) = stack.pop() {
+            let at = node.id().get_usize();
+            if inner_done {
+                done[at] = each(node, &done)?;
+            } else if !std::mem::replace(&mut seen[at], true) {
+                stack.push((node, true));
+                stack.extend(node.children().chain(named(node)).map(|n| (n, false)));
+            }
+        }
+        Ok(std::mem::take(&mut done[self.root.id().get_usize()]))
+    }
+}
+
+/// The lines and curves the document draws, as [`MAX_SEGMENTS`] counts
+/// them. More than `max` is an error, and so is an arc that would become
+/// too many curves.
+pub(super) fn drawn_segments(xml: &Document, max: usize) -> Result<usize, ImportError> {
+    let refs = Refs::new(xml);
+    let used = |node| refs.copied(node, "use");
+    let levels = refs.fold(used, |node, done: &[usize]| {
+        let inner = node.children().chain(used(node));
+        Ok(1 + inner.map(|n| done[n.id().get_usize()]).max().unwrap_or(0))
+    })?;
+    let sizes = Sizes::new(xml, &refs.sheets, levels);
+    let letters = letter_segments(xml);
+
+    let named = |node| {
+        let markers = refs.markers_of(node).into_iter().map(|(m, _)| m);
+        used(node).into_iter().chain(markers).collect::<Vec<_>>()
     };
-    let link = href(None).or_else(|| href(Some(XLINK_NS)))?;
-    IRI::from_str(link.value()).ok().map(|iri| iri.0)
+    let drawn = refs.fold(named, |node, done: &[Drawn]| {
+        let own = own_segments(node, &sizes)?;
+        let is_shape = own > 0 && svg_name(node) != Some("textPath");
+        let mut drawn = Drawn {
+            segments: own,
+            shapes: usize::from(is_shape),
+            points: if is_shape { own } else { 0 },
+        };
+        for inner in node.children().chain(used(node)) {
+            let mut d = done[inner.id().get_usize()];
+            if svg_name(inner) == Some("marker") {
+                (d.shapes, d.points) = (0, 0);
+            }
+            drawn.add(d);
+        }
+        let mut text = 0;
+        if svg_name(node) == Some("text") {
+            text = letters[node.id().get_usize()];
+        }
+        for target in refs.copied(node, "tref") {
+            text += letters[target.id().get_usize()];
+        }
+        drawn.segments = drawn.segments.saturating_add(text);
+        let on = drawn;
+        for (marker, on_points) in refs.markers_of(node) {
+            let times = if on_points { on.points } else { on.shapes };
+            let one = done[marker.id().get_usize()].segments;
+            drawn.segments = drawn.segments.saturating_add(times.saturating_mul(one));
+        }
+        if drawn.segments > max {
+            return Err(ImportError::TooManySegments);
+        }
+        Ok(drawn)
+    })?;
+    Ok(drawn.segments)
+}
+
+/// What the text in each node counts as, by node id. White space draws
+/// nothing, but takes time.
+fn letter_segments(xml: &Document) -> Vec<usize> {
+    let nodes: Vec<_> = xml.descendants().collect();
+    let mut out = vec![0usize; nodes.len()];
+    // Children come after their parent.
+    for node in nodes.iter().rev() {
+        let at = node.id().get_usize();
+        if node.is_text() {
+            let text = node.text().unwrap_or_default();
+            let count = |c: char| {
+                if c.is_whitespace() {
+                    1
+                } else {
+                    LETTER_SEGMENTS
+                }
+            };
+            out[at] = text.chars().map(count).sum();
+        }
+        if let Some(parent) = node.parent() {
+            out[parent.id().get_usize()] += out[at];
+        }
+    }
+    out
 }
 
 /// The lines and curves of `node` alone.
-fn own_segments(node: Node, viewport: f64) -> Result<usize, ImportError> {
-    let px = |name| length_px(node, name, viewport);
+fn own_segments(node: Node, sizes: &Sizes) -> Result<usize, ImportError> {
+    let px = |name| sizes.px(node, name);
     let radius = || px("rx").max(px("ry"));
     match svg_name(node) {
         Some("path" | "textPath") => {
@@ -205,9 +398,10 @@ fn own_segments(node: Node, viewport: f64) -> Result<usize, ImportError> {
             }
             Ok(n)
         }
-        Some("polyline" | "polygon") => Ok(node
-            .attribute("points")
-            .map_or(0, |p| PointsParser::from(p).count())),
+        Some("polyline" | "polygon") => Ok(attributes(node, "points")
+            .map(|a| PointsParser::from(a.value()).count())
+            .sum()),
+        Some("line") => Ok(2),
         Some("circle") => ellipse_segments(px("r")),
         Some("ellipse") => ellipse_segments(radius()),
         // usvg cuts a corner radius down to half of the side.
@@ -299,35 +493,131 @@ fn path_segments(d: &str) -> Result<usize, ImportError> {
     Ok(n)
 }
 
-/// The length `name` of `node` in px, only to tell a sane size from one
-/// that is not: a percentage is of the largest viewport in the file, and a
-/// font is taken as one inch high.
-fn length_px(node: Node, name: &str, viewport: f64) -> f64 {
-    let length = node.attribute(name).and_then(|v| Length::from_str(v).ok());
-    length.map_or(0.0, |l| {
-        l.number
-            * match l.unit {
-                LengthUnit::Percent => viewport / 100.0,
-                LengthUnit::None | LengthUnit::Px => 1.0,
-                _ => 96.0,
+/// The most the relative units in a document can stand for, in px. Only to
+/// tell a sane size from one that is not: nobody needs the exact one.
+struct Sizes {
+    font: f64,
+    viewport: f64,
+}
+
+impl Sizes {
+    /// For a document with the style sheets `sheets` that is `levels` deep
+    /// with all its copies.
+    fn new(xml: &Document, sheets: &str, levels: usize) -> Self {
+        // The largest plain size, and the most one level can make it grow.
+        // usvg starts with 12 px.
+        let (mut plain, mut grow) = (12.0f64, 1.0f64);
+        let mut css = |text: &str| {
+            if !text.contains("font") {
+                return;
             }
+            // "large", "larger" and so on: three steps of 1.2 at most.
+            if text.contains("large") {
+                grow = grow.max(1.728);
+            }
+            for l in lengths(text) {
+                match l.unit {
+                    LengthUnit::Em | LengthUnit::Ex => grow = grow.max(l.number),
+                    LengthUnit::Percent => grow = grow.max(l.number / 100.0),
+                    _ => plain = plain.max(plain_px(l)),
+                }
+            }
+        };
+        css(sheets);
+        for node in xml.descendants() {
+            attributes(node, "style").for_each(|a| css(a.value()));
+            attributes(node, "font-size").for_each(|a| css(&format!("font {}", a.value())));
+        }
+        let levels = i32::try_from(levels).unwrap_or(i32::MAX);
+        let mut sizes = Self {
+            font: plain * grow.powi(levels),
+            viewport: 100.0,
+        };
+
+        // The same for the viewport; usvg's page has 100 px when the file
+        // names no size.
+        let (mut plain, mut grow) = (100.0f64, 1.0f64);
+        for node in xml.descendants().filter(Node::is_element) {
+            for a in attributes(node, "viewBox") {
+                if let Ok(v) = ViewBox::from_str(a.value()) {
+                    plain = plain.max(v.w).max(v.h);
+                }
+            }
+            if matches!(svg_name(node), Some("svg" | "symbol" | "use")) {
+                for a in attributes(node, "width").chain(attributes(node, "height")) {
+                    match Length::from_str(a.value()) {
+                        Ok(l) if l.unit == LengthUnit::Percent => grow = grow.max(l.number / 100.0),
+                        Ok(l) => plain = plain.max(sizes.length_px(l)),
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+        sizes.viewport = plain * grow.powi(levels);
+        sizes
+    }
+
+    fn length_px(&self, l: Length) -> f64 {
+        // Keeps zero times a size without end from being no number.
+        if l.number <= 0.0 {
+            return 0.0;
+        }
+        match l.unit {
+            LengthUnit::Percent => l.number / 100.0 * self.viewport,
+            LengthUnit::Em | LengthUnit::Ex => l.number * self.font,
+            _ => plain_px(l),
+        }
+    }
+
+    /// The largest length `name` of `node`.
+    fn px(&self, node: Node, name: &str) -> f64 {
+        attributes(node, name)
+            .filter_map(|a| Length::from_str(a.value()).ok())
+            .map(|l| self.length_px(l))
+            .fold(0.0, f64::max)
+    }
+}
+
+/// A length that is not relative, in px; at least that much for other
+/// units.
+fn plain_px(l: Length) -> f64 {
+    match l.unit {
+        LengthUnit::None | LengthUnit::Px => l.number,
+        _ => l.number * 96.0,
+    }
+}
+
+/// Every number in the style text `css` with its unit. Names and colours
+/// (`h1`, `#1e90ff`) are left out.
+fn lengths(css: &str) -> impl Iterator<Item = Length> + '_ {
+    let bytes = css.as_bytes();
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while at < bytes.len() {
+            let start = at;
+            if is_name(bytes[at]) || bytes[at] == b'.' {
+                // The whole word, its sign and its digits after the point.
+                while at < bytes.len()
+                    && (is_name(bytes[at]) || matches!(bytes[at], b'.' | b'+' | b'-' | b'%'))
+                {
+                    at += 1;
+                }
+                let word = &css[start..at];
+                let named = start > 0 && matches!(bytes[start - 1], b'#');
+                if !named
+                    && word.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+                    && let Some(Ok(l)) = LengthListParser::from(word).next()
+                {
+                    return Some(l);
+                }
+            } else {
+                at += 1;
+            }
+        }
+        None
     })
 }
 
-/// The largest side a percentage in the document can be of, in px.
-fn largest_viewport(xml: &Document) -> f64 {
-    // usvg's page size when the file names none.
-    let mut largest: f64 = 100.0;
-    for node in xml.descendants() {
-        if matches!(svg_name(node), Some("svg" | "symbol" | "use")) {
-            let view = node.attribute("viewBox");
-            if let Some(v) = view.and_then(|v| ViewBox::from_str(v).ok()) {
-                largest = largest.max(v.w).max(v.h);
-            }
-            for side in ["width", "height"] {
-                largest = largest.max(length_px(node, side, 100.0));
-            }
-        }
-    }
-    largest
+fn is_name(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }

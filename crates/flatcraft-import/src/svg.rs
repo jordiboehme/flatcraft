@@ -2,6 +2,7 @@
 
 mod guard;
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use flatcraft_core::geometry::{Cap, CutPath, FillRule, Join, Paint, StrokeInfo};
@@ -134,13 +135,16 @@ impl usvg::FontResolver for MissingFont {
 }
 
 /// What an SVG and the SVG pictures in it may still use.
+#[derive(Default)]
 struct Budget {
     segments: usize,
     /// Bytes of SVG pictures, unpacked.
     picture_bytes: usize,
-    /// Why a picture was refused. usvg only skips it, so the reason waits
-    /// here.
-    refused: Option<ImportError>,
+    /// The size of each picture read so far, by its data; `None` for one
+    /// usvg cannot read. A picture that is placed often counts once.
+    pictures: HashMap<Arc<Vec<u8>>, Option<usvg::Size>>,
+    /// Whether a picture was refused. usvg only skips it, so it waits here.
+    refused: bool,
 }
 
 fn lock(budget: &Mutex<Budget>) -> std::sync::MutexGuard<'_, Budget> {
@@ -186,35 +190,48 @@ fn read_tree(
 }
 
 /// An SVG picture in the file (`<image href="data:...">`). It is never cut,
-/// but its size counts, so usvg reads it too.
+/// but its size counts, so usvg reads it once; what is kept of it is an
+/// empty page of that size.
 fn read_picture(
-    data: &[u8],
+    data: Arc<Vec<u8>>,
     resolvers: &usvg::Resolvers,
     budget: &Mutex<Budget>,
 ) -> Option<usvg::ImageKind> {
-    let left = {
+    let (left, known) = {
         let b = lock(budget);
-        if b.refused.is_some() {
+        if b.refused {
             return None;
         }
-        b.picture_bytes
+        (b.picture_bytes, b.pictures.get(&data).copied())
     };
-    let tree = plain_bytes(data, left).and_then(|bytes| {
-        lock(budget).picture_bytes = left - bytes.len();
-        read_tree(&bytes, resolvers, budget)
-    });
-    match tree {
-        Ok(tree) => Some(usvg::ImageKind::SVG(tree)),
-        // usvg skips a picture it cannot read.
-        Err(ImportError::Parse(_)) => None,
-        Err(e) => {
-            lock(budget).refused = Some(match e {
-                ImportError::TooLarge => ImportError::UnpacksTooLarge,
-                e => e,
+    let size = match known {
+        Some(size) => size,
+        None => {
+            let tree = plain_bytes(&data, left).and_then(|bytes| {
+                lock(budget).picture_bytes = left - bytes.len();
+                read_tree(&bytes, resolvers, budget)
             });
-            None
+            let size = match tree {
+                Ok(tree) => Some(tree.size()),
+                // usvg skips a picture it cannot read.
+                Err(ImportError::Parse(_)) => None,
+                Err(_) => {
+                    lock(budget).refused = true;
+                    return None;
+                }
+            };
+            lock(budget).pictures.insert(data, size);
+            size
         }
-    }
+    }?;
+    let page = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}"/>"#,
+        size.width(),
+        size.height()
+    );
+    usvg::Tree::from_str(&page, &usvg::Options::default(), resolvers)
+        .ok()
+        .map(usvg::ImageKind::SVG)
 }
 
 /// Whether usvg would read the data of a picture as SVG: by its type, or
@@ -260,7 +277,7 @@ fn import_here(
     let budget = Mutex::new(Budget {
         segments: MAX_SEGMENTS,
         picture_bytes: cap,
-        refused: None,
+        ..Budget::default()
     });
     let other = usvg::ImageHrefResolver::default_data_resolver();
     let resolvers = usvg::Resolvers {
@@ -268,7 +285,7 @@ fn import_here(
         image_href: usvg::ImageHrefResolver {
             resolve_data: Box::new(|mime, data, opt, resolvers| {
                 if is_svg_picture(mime, &data) {
-                    read_picture(&data, resolvers, &budget)
+                    read_picture(data, resolvers, &budget)
                 } else {
                     other(mime, data, opt, resolvers)
                 }
@@ -278,8 +295,8 @@ fn import_here(
         },
     };
     let tree = read_tree(&bytes, &resolvers, &budget)?;
-    if let Some(e) = lock(&budget).refused.take() {
-        return Err(e);
+    if lock(&budget).refused {
+        return Err(ImportError::SvgPictureTooLarge);
     }
     let missing_font = fonts.missed.load(std::sync::atomic::Ordering::Relaxed);
 
