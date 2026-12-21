@@ -2596,6 +2596,25 @@ fn waits_at_start(s: &SharedSession, id: JobId) -> bool {
         Some(JobState::Waiting(c)) if c.reason == CheckReason::Start)
 }
 
+/// How long [`stays_waiting`] looks for a stray start. The runner takes
+/// a start within a few milliseconds; a loaded computer needs longer.
+const STRAY_START: Duration = Duration::from_millis(400);
+
+/// Job `id` waits at its first start and goes on waiting: the runner's
+/// own thread takes a start a little after the click, so one look right
+/// after it would miss a start that should not be there.
+#[track_caller]
+fn stays_waiting(s: &SharedSession, id: JobId, what: &str) {
+    let until = Instant::now() + STRAY_START;
+    loop {
+        assert!(waits_at_start(s, id), "{what}: started");
+        if Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// The title of the card of job `id`.
 fn card_title(h: &AppHarness, id: JobId) -> String {
     app(h).ui.start_check.card(id).expect("a card").title()
@@ -2988,7 +3007,7 @@ fn the_bar_start_is_quiet_in_the_first_frame_back_in_jobs() {
     // frame on the bar's Start starts nothing.
     app_mut(&mut h).ui.workspace = Workspace::Jobs;
     click_in_one_frame(&mut h, at);
-    assert!(waits_at_start(&s, job));
+    stays_waiting(&s, job, "back in Jobs");
     s.lock().unwrap().jobs.clone().stop(job);
 }
 
@@ -3004,7 +3023,7 @@ fn the_bar_start_is_quiet_when_a_folded_card_shows_again() {
     app_mut(&mut h).ui.start_check.show(job);
     click_in_one_frame(&mut h, at);
     assert!(!app(&h).ui.start_check.folded(job));
-    assert!(waits_at_start(&s, job));
+    stays_waiting(&s, job, "shown again");
     s.lock().unwrap().jobs.clone().stop(job);
 }
 
@@ -3030,7 +3049,7 @@ fn a_start_in_the_frame_a_card_shows_again_starts_nothing() {
         app_mut(&mut h).ui.start_check.start_from_bar(key);
         h.step();
         h.run_plan();
-        assert!(waits_at_start(&s, job), "{again}");
+        stays_waiting(&s, job, again);
         // Past its quiet moment the same Start starts it.
         past_quiet(&mut h, &clock);
         app_mut(&mut h).ui.start_check.start_from_bar(key);
