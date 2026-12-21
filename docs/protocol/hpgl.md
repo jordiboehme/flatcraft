@@ -223,7 +223,8 @@ JI-T3). Controller ruling, 2026-12-18. The `!PG;` form stays a contradiction (H 
 
 ### Speed inside a job
 
-What the manuals say. No cutter has confirmed a `VS` inside a job (section 9, question 12).
+What the manuals say. No cutter has confirmed a changed `VS` inside a job, or one between two draws (section 9,
+question 12).
 
 | Fact | Conf. | Source |
 |---|---|---|
@@ -241,7 +242,7 @@ What FlatCraft makes of it:
 | A `VS` may stand before the `PU;` of a path and between two draws, nowhere else after the setup. | FlatCraft rule, based on the buffer order | H corner 2.1 |
 | Only a job that began with a `VS` has a later one. Without the first one the cutter runs at the speed of its panel, which FlatCraft does not know and could not go back to. | FlatCraft rule | - |
 | No later `VS` is above the first one, the speed the preset sets. | FlatCraft rule | - |
-| A `VS` always has a value. The bare `VS;` is never written: on the HP 7475A it goes back to the default speed and acceleration of the plotter, and not to the speed of the job. | the 7475A: [1]; never written: FlatCraft rule | `docs/protocol/research/corner-speed-planners.md` section 13.4 (HP75) |
+| A `VS` always has a value. The bare `VS;` is never written: on the HP 7475A it goes back to the default speed and acceleration of the plotter, and not to the speed of the job. | the 7475A: [1]; never written: FlatCraft rule | `docs/protocol/research/corner-speed-planners.md` section 11 (HP75 p. 3-3) |
 | The value is in the cutter's own unit, like the first one. FlatCraft only compares it with the first one and never converts it. | FlatCraft rule | - |
 | Not in the Jinka page form, which has no `VS` at all. | FlatCraft rule | "Speed" above |
 
@@ -594,7 +595,7 @@ Grammar of each new form for the check, in short (the full grammar is section 5)
 | 9 | Jinka speed and force: the 1351 (2019) takes them only from its panel, the 720 (2025) from the software. | No `VS` in the Jinka page form; panel values rule. | Find out which commands SignMaster sends for speed on the 720 (print to file). | [1] | I53-SM, H 9 questions 17 and 21 |
 | 10 | Vevor SK-720T: one tool sends a prelude `PU;PU0,0;PU;IN;PA;PU;` and a trailer. | FlatCraft sends neither: the CR LF form starts with `IN;` (section 5). | Send the CR LF golden without the prelude and see whether it cuts. | [1] | H 5 (TRF), H 9 question 22 |
 | 11 | Write size and pauses on `0483:5750` boards. | 64 bytes with no pause by default, 16 bytes with 10 ms on the SK-720T (section 10). | Send a long job and watch for lost data or stalls. | [1] each | H 8 row "Write size on 0483:5750 boards", H 9 question 19 |
-| 12 | Does a cutter take a `VS` inside a job, and does the head stop at one between two draws? HP's manual says that a `VS` works at its place in the job, and no manual says anything about a stop (section 5, "Speed inside a job"). No cutter has confirmed a `VS` inside a job. | A later `VS` is written only when the preset sets a speed, and only where the speed changes. | Set the panel so that the cutter takes the speed from the computer. Then run the jobs H1 to H4 of the research note: time the lines, and look and listen for a stop at each `VS`. | [1] for the order, [M] for lasting; unknown on a cutter | H corner 2.1, 6.2 |
+| 12 | Does a cutter take a `VS` inside a job, and does the head stop at one between two draws? HP's manual says that a `VS` works at its place in the job, and no manual says anything about a stop (section 5, "Speed inside a job"). One tool for the Vevor EH-720TS sends `SP2;VS80;` and later `SP1;VS80;` in one job, and that works on its author's machine: the same value, at a tool change with the pen up. No cutter has confirmed a changed `VS`, or one between two draws. | A later `VS` is written only when the preset sets a speed, and only where the speed changes. | Set the panel so that the cutter takes the speed from the computer. Then run the jobs H1 to H4 of the research note: time the lines, and look and listen for a stop at each `VS`. | [1] for the order and for the Vevor job, [M] for lasting; a changed `VS` is unknown on a cutter | H corner 2.1, 2.3 (VEV-EH), 6.2 |
 | 13 | Does `VS` also change the speed with the knife up? The HP manuals say that `VS` is the speed with the pen down and that the speed with the pen up depends on the device. Mimaki cutters have an own command for that speed (`ZA`). For the other cutters our notes say nothing. | A path that ends slow leaves its speed active for the next `PU;` and `PA`, and for `PU0,0;`. The cut stays right; if the answer is yes, those moves take longer. | One job with a low and one with a high `VS`, each with short cuts far apart. Compare the time of the moves between the cuts. | [M] for HP and Mimaki, unknown for the others | H corner 2.1 (HP2D, HP75), H 4 (MIM-FX) |
 | 14 | Vevor EH-720TS: the speed that is sent is written to the panel. Nothing says whether that wears out a memory when a job has many `VS`. | Nothing special: a `VS` only where the speed changes. | Watch whether the speed on the panel changes during a job. | [1]; the wear: [I] | H corner 2.2 (VEV-EH) |
 
