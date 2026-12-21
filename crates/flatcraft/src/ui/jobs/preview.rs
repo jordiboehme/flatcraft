@@ -64,6 +64,8 @@ pub struct PreviewState {
     /// The fills of the frozen job drawn last, for the step drawn (held,
     /// so the address is never another job's).
     fills: Option<(Arc<FrozenJob>, Option<usize>, Vec<MaterialFill>)>,
+    /// Those fills as they were painted last.
+    painted: canvas::PaintedFills,
     /// The picture of the row drawn last, decoded for this view.
     /// Kept by row and by why it shows, so a job whose picture comes
     /// once it is planned decodes it then.
@@ -187,8 +189,10 @@ pub fn picked_bounds(frozen: &FrozenJob, only: Option<usize>) -> Option<kurbo::R
 
 /// The material colour fills of `frozen` (D24), of step `only` or of
 /// every step, in step order: per object of each step with a material
-/// colour, its closed cut toolpaths (the first pass, the first lap of
-/// each ring), filled even-odd (toolpaths carry no fill rule). Open
+/// colour, its closed shapes as they were at the click, by the same rule
+/// as Layout and Prepare (`canvas::closed_paths`). The tiles of a
+/// calibration series are no objects: their closed cut toolpaths (the
+/// first pass, the first lap of each ring) are filled even-odd. Open
 /// paths, weed paths and steps without a material colour or a plan get
 /// none.
 pub fn material_fills(frozen: &FrozenJob, only: Option<usize>) -> Vec<MaterialFill> {
@@ -200,6 +204,13 @@ pub fn material_fills(frozen: &FrozenJob, only: Option<usize>) -> Vec<MaterialFi
         let (Some(rgb), Some(result)) = (fs.step.material_colour, fs.result.as_ref()) else {
             continue;
         };
+        if result.calibration.is_none() {
+            out.extend(fs.shapes.iter().map(|sh| {
+                let lines = crate::ui::prepare::placed_lines(&sh.paths, sh.place);
+                fill(rgb, &canvas::closed_paths(&lines))
+            }));
+            continue;
+        }
         let mut by_object: BTreeMap<u64, Vec<Vec<kurbo::Point>>> = BTreeMap::new();
         for tp in &result.plan.toolpaths {
             if tp.kind != ToolpathKind::Cut || !tp.closed || tp.pass != 1 {
@@ -214,14 +225,27 @@ pub fn material_fills(frozen: &FrozenJob, only: Option<usize>) -> Vec<MaterialFi
                 .or_default()
                 .push(ring.to_vec());
         }
-        out.extend(by_object.into_values().map(|rings| MaterialFill {
-            rgb,
-            alpha: 1.0,
-            mesh: Arc::new(canvas::mm_fill_mesh(&[(FillRule::EvenOdd, rings)])),
-            place: kurbo::Affine::IDENTITY,
-        }));
+        out.extend(
+            by_object
+                .into_values()
+                .map(|rings| fill(rgb, &[(FillRule::EvenOdd, rings)])),
+        );
     }
+    // An object of open lines only has nothing to fill.
+    out.retain(|f| !f.mesh.vertices.is_empty());
     out
+}
+
+/// The fill of `paths`, in mat mm, in the colour `rgb`.
+fn fill(rgb: [u8; 3], paths: &[(FillRule, Vec<Vec<kurbo::Point>>)]) -> MaterialFill {
+    let mesh = canvas::mm_fill_mesh(paths);
+    MaterialFill {
+        rgb,
+        alpha: 1.0,
+        bounds: canvas::mesh_bounds(&mesh),
+        mesh: Arc::new(mesh),
+        place: kurbo::Affine::IDENTITY,
+    }
 }
 
 // ---------------------------------------------------------------- drawing
@@ -524,7 +548,7 @@ fn plan_view(
         st.fills = Some((Arc::clone(frozen), only, material_fills(frozen, only)));
     }
     if let Some((_, _, fills)) = &st.fills {
-        canvas::draw_material_fills(&painter, &view, fills);
+        canvas::draw_material_fills(&painter, &view, fills, &mut st.painted);
     }
     let weed = canvas::weed_rgb(mat_rgb, t);
     let show = CutShow {

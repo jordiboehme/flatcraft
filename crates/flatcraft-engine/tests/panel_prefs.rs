@@ -204,3 +204,42 @@ fn the_jobs_panel_choice_round_trips() {
         PanelUser::Collapsed
     );
 }
+
+/// Files from before the switch (0.1.0 and 0.3.0) show the material
+/// colours, and keep every pin as it was.
+#[test]
+fn a_0_1_0_and_0_3_0_preferences_file_shows_material_colours() {
+    let v010 = load(
+        "theme = \"Dark\"\npanel_objects = \"collapsed\"\npanel_settings = \"open\"\npanel_cut = \"open\"\nrotate_each = true\n",
+    );
+    assert!(v010.show_material_colours);
+    assert!(v010.rotate_each);
+    assert_eq!(v010.theme, Theme::Dark);
+    let v030 = load(
+        "theme = \"Light\"\npanel_machines = \"collapsed\"\njobs_list = { last = 20 }\nribbon_pins = [\"zoom.fit\"]\n",
+    );
+    assert!(v030.show_material_colours);
+    assert_eq!(v030.jobs_list, JobsListLimit::Last(20));
+    assert_eq!(v030.panel_machines, PanelUser::Collapsed);
+}
+
+#[test]
+fn the_material_colours_switch_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Preferences {
+        show_material_colours: false,
+        ..Preferences::default()
+    };
+    p.save(dir.path()).unwrap();
+    assert!(!Preferences::load(dir.path()).show_material_colours);
+}
+
+#[test]
+fn a_saved_pin_list_does_not_gain_the_new_pin() {
+    let p = load("theme = \"Dark\"\nribbon_pins = [\"zoom.fit\"]\n");
+    assert_eq!(p.ribbon_pins, ["zoom.fit"]);
+    let pins = flatcraft_engine::prefs::default_ribbon_pins();
+    let at = |id: &str| pins.iter().position(|p| p == id);
+    assert_eq!(at("view.material_colours"), at("view.kept").map(|i| i + 1));
+    assert!(at("view.kept").is_some());
+}

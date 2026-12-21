@@ -175,6 +175,15 @@ fn each_action_is_in_its_group_in_order() {
         .map(|g| g.id.tools().count())
         .sum();
     assert_eq!(layout + view, tools::TOOLS.len());
+    assert_eq!(
+        ids(GroupId::Show),
+        [
+            "view.grid",
+            "view.rulers",
+            "view.kept",
+            "view.material_colours"
+        ]
+    );
 }
 
 #[test]

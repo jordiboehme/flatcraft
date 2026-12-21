@@ -144,6 +144,11 @@ pub struct Preferences {
     /// group. Only the window writes it (a UI preference, ruling R16); no
     /// registry command reads or changes it. Off by default.
     pub rotate_each: bool,
+    /// The window's "Material colours" switch: Layout and Prepare fill the
+    /// shapes of a step that has a material colour in it. Only the window
+    /// writes it (a UI preference); no registry command reads or changes
+    /// it. On by default, also for a file without the key (0.1.0 to 0.3.x).
+    pub show_material_colours: bool,
     /// The ribbon actions pinned as buttons, by id (see
     /// [`RIBBON_PIN_IDS`]), for every group on every tab. Only the window
     /// writes it (a UI preference); no registry command reads or changes it.
@@ -322,7 +327,7 @@ impl Preferences {
 /// Every id `ribbon_pins` can hold, in the order of the ribbon's table
 /// (`flatcraft::ui::tools::TOOLS`). An Align id carries what it lines up
 /// with: `align.left.selection` and `align.left.area` are two pins.
-pub const RIBBON_PIN_IDS: [&str; 68] = [
+pub const RIBBON_PIN_IDS: [&str; 69] = [
     "import",
     "trace",
     "reload",
@@ -389,6 +394,7 @@ pub const RIBBON_PIN_IDS: [&str; 68] = [
     "view.grid",
     "view.rulers",
     "view.kept",
+    "view.material_colours",
     "panel.objects",
     "panel.settings",
 ];
@@ -399,7 +405,7 @@ pub const RIBBON_PIN_IDS: [&str; 68] = [
 /// for the Arrange group. The Files group shows Import, Trace and Reload;
 /// Export waits in its list. The Create group shows Text, the Shapes
 /// split button, Test pattern and Bridge; the six shapes wait in its list.
-const DEFAULT_PINS: [&str; 26] = [
+const DEFAULT_PINS: [&str; 27] = [
     "import",
     "trace",
     "reload",
@@ -424,6 +430,7 @@ const DEFAULT_PINS: [&str; 26] = [
     "view.grid",
     "view.rulers",
     "view.kept",
+    "view.material_colours",
     "panel.objects",
     "panel.settings",
 ];
@@ -475,6 +482,7 @@ impl Default for Preferences {
             keyboard_start: false,
             auto_reload: false,
             rotate_each: false,
+            show_material_colours: true,
             ribbon_pins: default_ribbon_pins(),
             tool_cards: std::collections::BTreeMap::new(),
             panel_objects: PanelUser::None,

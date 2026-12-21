@@ -413,6 +413,12 @@ pub struct PrepareState {
     /// The kept and waste overlay on the Layout canvas (View, Show). Off
     /// until switched on; the Prepare workspace has its own switch (`CutShow`).
     pub show_kept_waste: bool,
+    /// The shapes of a step with a material colour are filled in it, in
+    /// Layout and in Prepare (one switch for both). Mirrors
+    /// `Preferences::show_material_colours`.
+    pub show_material_colours: bool,
+    /// The meshes of those fills on the Layout canvas.
+    pub fills: super::canvas::FillMeshes,
     /// The shared sheet is kept (see `cut::sheet_kept_now`), for the
     /// Weeding section. Set each frame.
     pub sheet_kept: bool,
@@ -750,6 +756,8 @@ impl Default for PrepareState {
             show_grid: true,
             show_rulers: true,
             show_kept_waste: false,
+            show_material_colours: true,
+            fills: Default::default(),
             keep_pick: None,
             sheet_kept: false,
             stencil_told: Default::default(),
@@ -1278,19 +1286,13 @@ impl ShapeCache {
     }
 }
 
-/// The shape of an object, built from the engine's placed paths and bounds
-/// with the object's centre moved to 0,0.
-pub fn build_shape(input: &ShapeInput) -> Shape {
-    let mut o = input.object();
-    o.transform.center_mm = kurbo::Point::ORIGIN;
+/// The lines of `paths` placed by `affine`, flattened as the canvas draws
+/// and fills them.
+pub(crate) fn placed_lines(paths: &[CutPath], affine: kurbo::Affine) -> Vec<Line> {
     let mut lines = Vec::new();
-    let scale = o
-        .transform
-        .affine(o.local_bounds)
-        .determinant()
-        .abs()
-        .sqrt();
-    for (index, p) in o.placed_paths().into_iter().enumerate() {
+    let scale = affine.determinant().abs().sqrt();
+    for (index, p) in paths.iter().enumerate() {
+        let path = affine * &p.path;
         let start_line = |pt: kurbo::Point, ring: usize| Line {
             points: vec![pt],
             closed: false,
@@ -1313,7 +1315,7 @@ pub fn build_shape(input: &ShapeInput) -> Shape {
             rings
         };
         kurbo::flatten(
-            p.path.elements().iter().copied(),
+            path.elements().iter().copied(),
             DRAW_TOLERANCE_MM,
             |el| match el {
                 kurbo::PathEl::MoveTo(pt) => {
@@ -1359,6 +1361,15 @@ pub fn build_shape(input: &ShapeInput) -> Shape {
             lines.push(l);
         }
     }
+    lines
+}
+
+/// The shape of an object, built from the engine's placed paths and bounds
+/// with the object's centre moved to 0,0.
+pub fn build_shape(input: &ShapeInput) -> Shape {
+    let mut o = input.object();
+    o.transform.center_mm = kurbo::Point::ORIGIN;
+    let lines = placed_lines(&o.geometry, o.transform.affine(o.local_bounds));
     let (counts, ring_map) = match &input.counted {
         _ if !input.editable => (None, None),
         Some((counts, map)) => (Some(*counts), Some(map.clone())),
@@ -1626,6 +1637,9 @@ pub struct StepRow {
     pub name: String,
     /// The index of its colour (`Tokens::step_colours`).
     pub colour: u8,
+    /// The colour of the sheet it is made from, when the step names one
+    /// (`flatcraft_core::document::Step::material_colour`).
+    pub material_colour: Option<[u8; 3]>,
     pub tool: flatcraft_core::document::Tool,
     /// How many objects belong to it (groups not counted).
     pub objects: usize,
@@ -1987,6 +2001,12 @@ impl Snapshot {
             .iter()
             .find(|r| r.id == step)
             .map_or(0, |r| r.colour)
+    }
+
+    /// The material colour of step `step`; `None` without one, and for a
+    /// step it does not know.
+    pub fn step_material_colour(&self, step: u32) -> Option<[u8; 3]> {
+        self.steps.iter().find(|r| r.id == step)?.material_colour
     }
 
     /// The physical mat in app coordinates (the grid's 0,0 is the origin).
@@ -3031,6 +3051,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     id: step.id.0,
                     name: step.name.clone(),
                     colour: step.colour.0,
+                    material_colour: step.material_colour,
                     tool: step.tool,
                     objects: st
                         .document

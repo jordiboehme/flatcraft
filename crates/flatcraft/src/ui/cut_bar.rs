@@ -1520,15 +1520,16 @@ struct Switch {
 }
 
 /// The Show switches, in the bar's order.
-pub const SHOW_NAMES: [&str; 5] = [
+pub const SHOW_NAMES: [&str; 6] = [
     "Grid",
     "Order numbers",
     "Travel",
     "Weed paths",
     "Kept and waste",
+    "Material colours",
 ];
 
-const SWITCHES: [Switch; 5] = [
+const SWITCHES: [Switch; 6] = [
     Switch {
         name: SHOW_NAMES[0],
         icon: Icon::Grid,
@@ -1554,6 +1555,11 @@ const SWITCHES: [Switch; 5] = [
         icon: Icon::Layers,
         card: "Shows what you keep after cutting as plain paper and the waste, the part you throw away, with a light hatch. Each object's Keep setting in Layout decides it.",
     },
+    Switch {
+        name: SHOW_NAMES[5],
+        icon: Icon::Palette,
+        card: "Shows each step's shapes in the colour of the sheet it is made from. It is the same switch as Material colours in Layout.",
+    },
 ];
 
 /// Why the Show switches of the plan are dimmed while there is none.
@@ -1578,6 +1584,7 @@ fn switch_value<'a>(cx: &'a mut BarCx, i: usize) -> &'a mut bool {
         1 => &mut cx.cut.show.order,
         2 => &mut cx.cut.show.travel,
         3 => &mut cx.cut.show.weed,
+        5 => &mut cx.prepare.show_material_colours,
         _ => &mut cx.cut.show.kept,
     }
 }
@@ -1596,7 +1603,8 @@ fn show_switches(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     let one = |ui: &mut Ui, i: usize, cx: &mut BarCx| {
         let s = &SWITCHES[i];
         let why = match i {
-            0 => None,
+            // They need no plan: the grid and the design's own shapes.
+            0 | 5 => None,
             _ if sim => Some(IN_SIMULATION),
             _ if !planned && cx.cut.planning() => Some(super::cut::PLANNING_SEND),
             _ if !planned && cx.cut.export_only(cx.snap) => Some(super::cut::EXPORT_NO_PLAN),
@@ -1610,6 +1618,10 @@ fn show_switches(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         if r.clicked() {
             let v = switch_value(cx, i);
             *v = !*v;
+            if i == 5 {
+                let on = *v;
+                cx.actions.push(Action::RememberMaterialColours(on));
+            }
         }
     };
     if mode == Mode::List {

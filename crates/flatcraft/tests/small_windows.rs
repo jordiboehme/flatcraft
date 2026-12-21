@@ -262,6 +262,7 @@ fn the_default_pins_are_the_buttons_the_ribbon_had() {
                 "Grid",
                 "Rulers",
                 "Show kept and waste",
+                "Material colours",
                 "Objects panel",
                 "Settings panel",
             ][..],

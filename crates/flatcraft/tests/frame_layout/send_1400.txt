@@ -34,6 +34,7 @@ CheckBox	Order numbers	1232 57 1252 79
 CheckBox	Travel	1256 57 1276 79
 CheckBox	Weed paths	1208 83 1228 105
 CheckBox	Kept and waste	1232 83 1252 105
+CheckBox	Material colours	1256 83 1276 105
 Button	Show list	1208 115 1276 129
 Button	Collapse the Plan panel	1358 147 1380 169
 Label	Ready. Send writes the plotter's commands to a file. Nothing is cut. To cut today, pick your cutter's app under Machine.	1109 836 1380 884

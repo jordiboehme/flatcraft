@@ -1791,6 +1791,18 @@ pub fn show(
             t.text_dim,
         );
     }
+    // The steps' material colours, over the mat and the overlay and under
+    // every line.
+    let sized = match &st.drag {
+        Some(Drag::PatternSize { id, .. }) => Some(*id),
+        _ => None,
+    };
+    if st.show_material_colours {
+        let fills = material_fills_of(snap, t, true, sized, &mut st.fills, |id| {
+            drag_preview(st.drag.as_ref(), snap, id)
+        });
+        draw_material_fills(&painter, &view, &fills, &mut st.fills.painted);
+    }
     // The Offset card's last preview for this document and selection,
     // and the originals it leaves uncut, drawn faint as they will be.
     let offset_rings = st
@@ -1824,10 +1836,7 @@ pub fn show(
         mat_rgb,
         1.0,
         ObjectLayer::Prepare(snap.cut.as_deref()),
-        match &st.drag {
-            Some(Drag::PatternSize { id, .. }) => Some(*id),
-            _ => None,
-        },
+        sized,
         &uncut,
         |id| drag_preview(st.drag.as_ref(), snap, id),
         shape_drag.as_ref(),
@@ -2135,31 +2144,212 @@ pub struct MaterialFill {
     pub rgb: [u8; 3],
     pub alpha: f32,
     pub mesh: std::sync::Arc<egui::Mesh>,
+    /// The box of `mesh`, in its own mm: a fill outside the canvas is
+    /// left out by it, without a look at the mesh.
+    pub bounds: kurbo::Rect,
     pub place: kurbo::Affine,
+}
+
+/// The box of `mesh` as [`MaterialFill::bounds`] takes it.
+pub(crate) fn mesh_bounds(mesh: &egui::Mesh) -> kurbo::Rect {
+    let r = mesh.calc_bounds();
+    if !r.is_finite() {
+        return kurbo::Rect::ZERO;
+    }
+    kurbo::Rect::new(
+        f64::from(r.min.x),
+        f64::from(r.min.y),
+        f64::from(r.max.x),
+        f64::from(r.max.y),
+    )
+}
+
+/// The fills of a canvas as they were painted last, on screen. A fill
+/// whose mesh, colour, place and view did not change is painted from
+/// here, so an idle canvas (a hover, a blinking cursor) maps no vertex.
+#[derive(Debug, Clone, Default)]
+pub struct PaintedFills {
+    /// By place in the list of fills; `None` for one outside the canvas.
+    kept: Vec<Option<PaintedFill>>,
+}
+
+#[derive(Debug, Clone)]
+struct PaintedFill {
+    /// The fill it was painted from. It holds the mesh, so the mesh's
+    /// address is never another one's.
+    of: MaterialFill,
+    view: CanvasView,
+    screen: std::sync::Arc<egui::Mesh>,
+}
+
+impl PaintedFill {
+    fn fits(&self, f: &MaterialFill, view: &CanvasView) -> bool {
+        std::sync::Arc::ptr_eq(&self.of.mesh, &f.mesh)
+            && self.of.rgb == f.rgb
+            && self.of.alpha == f.alpha
+            && self.of.place == f.place
+            && self.view == *view
+    }
 }
 
 /// Draws `fills` in slice order (step order: a later step lies on top,
 /// like vinyl layers), each vertex mapped by its `place` and the view
 /// and coloured in its `rgb` at its `alpha`. Draw them over the mat and
-/// under every line.
+/// under every line. A fill outside the painter's clip is left out, and
+/// `painted` keeps the others for the next frame.
 pub(crate) fn draw_material_fills(
     painter: &egui::Painter,
     view: &CanvasView,
     fills: &[MaterialFill],
+    painted: &mut PaintedFills,
 ) {
-    for f in fills {
-        if f.mesh.vertices.is_empty() {
+    painted.kept.resize_with(fills.len(), || None);
+    for (f, kept) in fills.iter().zip(&mut painted.kept) {
+        let on_screen = view.rect_to_screen(f.place.transform_rect_bbox(f.bounds));
+        if f.mesh.vertices.is_empty() || !painter.clip_rect().intersects(on_screen) {
+            *kept = None;
             continue;
         }
-        let colour = rgb(f.rgb).gamma_multiply(f.alpha);
-        let mut mesh = (*f.mesh).clone();
-        for v in &mut mesh.vertices {
-            let mm = f.place * kurbo::Point::new(f64::from(v.pos.x), f64::from(v.pos.y));
-            v.pos = view.mm_to_screen(mm);
-            v.color = colour;
-        }
-        painter.add(egui::Shape::mesh(mesh));
+        let screen = match kept {
+            Some(k) if k.fits(f, view) => std::sync::Arc::clone(&k.screen),
+            _ => {
+                let colour = rgb(f.rgb).gamma_multiply(f.alpha);
+                let mut mesh = (*f.mesh).clone();
+                for v in &mut mesh.vertices {
+                    let mm = f.place * kurbo::Point::new(f64::from(v.pos.x), f64::from(v.pos.y));
+                    v.pos = view.mm_to_screen(mm);
+                    v.color = colour;
+                }
+                let screen = std::sync::Arc::new(mesh);
+                *kept = Some(PaintedFill {
+                    of: f.clone(),
+                    view: *view,
+                    screen: std::sync::Arc::clone(&screen),
+                });
+                screen
+            }
+        };
+        painter.add(egui::Shape::Mesh(screen));
     }
+}
+
+/// The closed lines of one object, path by path, each with the rule it
+/// is filled by: its own, even-odd for a path that is not filled. Open
+/// lines fill nothing. The one rule for what a material colour covers:
+/// Layout, Prepare and Jobs all fill by it.
+pub(crate) fn closed_paths(
+    lines: &[super::prepare::Line],
+) -> Vec<(flatcraft_core::geometry::FillRule, Vec<Vec<kurbo::Point>>)> {
+    use flatcraft_core::geometry::FillRule;
+    let mut paths: std::collections::BTreeMap<usize, (FillRule, Vec<Vec<kurbo::Point>>)> =
+        Default::default();
+    for l in lines.iter().filter(|l| l.closed && l.points.len() > 2) {
+        paths
+            .entry(l.path)
+            .or_insert_with(|| (l.fill.unwrap_or(FillRule::EvenOdd), Vec::new()))
+            .1
+            .push(l.points.clone());
+    }
+    paths.into_values().collect()
+}
+
+/// The material colour meshes of a canvas: one per object, in the
+/// object's own mm, kept while its shape stays the same one. A move, the
+/// mirror, the active step, "All steps" and a hidden step change no
+/// shape, so they build no mesh. Not kept by the document's revision: a
+/// big shape lands from its worker without a new one.
+#[derive(Debug, Clone, Default)]
+pub struct FillMeshes {
+    /// The document and revision whose gone objects were dropped last.
+    rev: Option<(u64, u64)>,
+    by_object: std::collections::HashMap<u64, ObjectMesh>,
+    built: usize,
+    /// The fills as painted last.
+    pub(crate) painted: PaintedFills,
+}
+
+#[derive(Debug, Clone)]
+struct ObjectMesh {
+    /// The shape it fills, held so its address is never another's.
+    shape: std::sync::Arc<super::prepare::Shape>,
+    mesh: std::sync::Arc<egui::Mesh>,
+    bounds: kurbo::Rect,
+}
+
+impl FillMeshes {
+    /// How many meshes were built so far.
+    pub fn built(&self) -> usize {
+        self.built
+    }
+
+    fn of(&mut self, o: &ObjView) -> &ObjectMesh {
+        let fresh = self
+            .by_object
+            .get(&o.id)
+            .is_some_and(|m| std::sync::Arc::ptr_eq(&m.shape, &o.shape));
+        if !fresh {
+            let mesh = mm_fill_mesh(&closed_paths(&o.shape.lines));
+            self.built += 1;
+            self.by_object.insert(
+                o.id,
+                ObjectMesh {
+                    shape: std::sync::Arc::clone(&o.shape),
+                    bounds: mesh_bounds(&mesh),
+                    mesh: std::sync::Arc::new(mesh),
+                },
+            );
+        }
+        &self.by_object[&o.id]
+    }
+}
+
+/// The material colour fills of the design: every visible object that is
+/// cut, in a step with a material colour, one fill each. In step order
+/// whichever step is active, so a later step lies on top like the
+/// finished piece; in document order within a step. `extra` places them
+/// like [`draw_objects`] does. With `layout` a hidden step is left out
+/// and the other steps are dimmed ([`step_alpha`]); without it (Prepare)
+/// every step is filled in full. `hidden` is left out, as there.
+pub(crate) fn material_fills_of(
+    snap: &Snapshot,
+    t: &Tokens,
+    layout: bool,
+    hidden: Option<u64>,
+    meshes: &mut FillMeshes,
+    extra: impl Fn(u64) -> Option<kurbo::Affine>,
+) -> Vec<MaterialFill> {
+    let rev = Some((snap.doc_id, snap.doc_rev));
+    if meshes.rev != rev {
+        meshes.rev = rev;
+        let ids: std::collections::HashSet<u64> = snap.objects.iter().map(|o| o.id).collect();
+        meshes.by_object.retain(|id, _| ids.contains(id));
+    }
+    let mut out = Vec::new();
+    for step in &snap.steps {
+        let Some(rgb) = snap.step_material_colour(step.id) else {
+            continue;
+        };
+        for o in snap
+            .objects
+            .iter()
+            .filter(|o| o.step == step.id && o.is_cut() && !o.is_bridge())
+            .filter(|o| Some(o.id) != hidden && !(layout && o.step_hidden))
+        {
+            let m = meshes.of(o);
+            if m.mesh.vertices.is_empty() {
+                continue;
+            }
+            let base = kurbo::Affine::translate(o.transform.center_mm.to_vec2());
+            out.push(MaterialFill {
+                rgb,
+                alpha: if layout { step_alpha(snap, t, o) } else { 1.0 },
+                mesh: std::sync::Arc::clone(&m.mesh),
+                bounds: m.bounds,
+                place: extra(o.id).map_or(base, |p| p * base),
+            });
+        }
+    }
+    out
 }
 
 /// One mesh, in white, of several closed paths in mm, each filled by
@@ -2184,7 +2374,11 @@ pub(crate) fn mm_fill_mesh(
 /// where the inside starts and ends. egui fills only convex polygons,
 /// and a shape can bend around a letter. The slabs are swept top down
 /// with the edges sorted by their top: only the edges that span a slab
-/// are looked at.
+/// are looked at. A trapezoid goes on through the slabs below while its
+/// two edges stay the same, so a corner elsewhere does not split it and
+/// a big trace gives about as many trapezoids as it has points. A slab in
+/// which two edges cross is cut there, so a path that crosses itself is
+/// filled up to the crossing.
 pub(crate) fn fill_mesh(
     rings: &[Vec<Pos2>],
     rule: flatcraft_core::geometry::FillRule,
@@ -2216,8 +2410,39 @@ pub(crate) fn fill_mesh(
     let mut next = 0;
     let mut active: Vec<usize> = Vec::new();
     let mut cross: Vec<(f32, usize)> = Vec::new();
-    for slab in ys.windows(2) {
-        let (y0, y1) = (slab[0], slab[1]);
+    // The trapezoids still growing, left to right: their left and right
+    // edge and their top. `spans` are the ones of the slab at hand.
+    let mut open: Vec<(usize, usize, f32)> = Vec::new();
+    let mut spans: Vec<(usize, usize, f32)> = Vec::new();
+    let mut close = |(s, e, y0): (usize, usize, f32), y1: f32| {
+        let (s, e) = (&edges[s], &edges[e]);
+        let base = mesh.vertices.len() as u32;
+        for p in [
+            Pos2::new(x_at(s, y0), y0),
+            Pos2::new(x_at(e, y0), y0),
+            Pos2::new(x_at(e, y1), y1),
+            Pos2::new(x_at(s, y1), y1),
+        ] {
+            mesh.colored_vertex(p, colour);
+        }
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base, base + 2, base + 3);
+    };
+    // Two edges cross in a slab when they swap sides by more than this;
+    // closer to an end of the slab a crossing does not show.
+    const APART: f32 = 1e-3;
+    let crossing = |a: usize, b: usize, y0: f32, y1: f32| -> Option<f32> {
+        let gap = |y| x_at(&edges[b], y) - x_at(&edges[a], y);
+        let (top, bottom) = (gap(y0), gap(y1));
+        if top >= -APART && bottom >= -APART {
+            return None;
+        }
+        let y = y0 + (y1 - y0) * top / (top - bottom);
+        (y > y0 + APART && y < y1 - APART).then_some(y)
+    };
+    // The slabs still to sweep, the next one last.
+    let mut slabs: Vec<(f32, f32)> = ys.windows(2).rev().map(|y| (y[0], y[1])).collect();
+    while let Some((y0, y1)) = slabs.pop() {
         let mid = (y0 + y1) / 2.0;
         while next < edges.len() && edges[next].0.y <= mid {
             active.push(next);
@@ -2227,6 +2452,19 @@ pub(crate) fn fill_mesh(
         cross.clear();
         cross.extend(active.iter().map(|&i| (x_at(&edges[i], mid), i)));
         cross.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Kept left to right, so the next slab is nearly sorted already.
+        active.clear();
+        active.extend(cross.iter().map(|&(_, i)| i));
+        let first = active
+            .windows(2)
+            .filter_map(|w| crossing(w[0], w[1], y0, y1))
+            .min_by(f32::total_cmp);
+        if let Some(y) = first {
+            slabs.push((y, y1));
+            slabs.push((y0, y));
+            continue;
+        }
+        spans.clear();
         let mut winding = 0;
         let mut start: Option<usize> = None;
         for &(_, i) in &cross {
@@ -2239,19 +2477,28 @@ pub(crate) fn fill_mesh(
                 && !inside(winding)
                 && let Some(s) = start.take()
             {
-                let s = &edges[s];
-                let base = mesh.vertices.len() as u32;
-                for p in [
-                    Pos2::new(x_at(s, y0), y0),
-                    Pos2::new(x_at(e, y0), y0),
-                    Pos2::new(x_at(e, y1), y1),
-                    Pos2::new(x_at(s, y1), y1),
-                ] {
-                    mesh.colored_vertex(p, colour);
-                }
-                mesh.add_triangle(base, base + 1, base + 2);
-                mesh.add_triangle(base, base + 2, base + 3);
+                spans.push((s, i, y0));
             }
+        }
+        // Both lists run left to right: a span of the slab above with the
+        // same edges goes on, any other ends here.
+        let mut above = open.as_slice();
+        for span in &mut spans {
+            let same = above
+                .iter()
+                .position(|(s, e, _)| (*s, *e) == (span.0, span.1));
+            if let Some(n) = same {
+                above[..n].iter().for_each(|gone| close(*gone, y0));
+                span.2 = above[n].2;
+                above = &above[n + 1..];
+            }
+        }
+        above.iter().for_each(|gone| close(*gone, y0));
+        std::mem::swap(&mut open, &mut spans);
+    }
+    if let Some(&bottom) = ys.last() {
+        for rest in open {
+            close(rest, bottom);
         }
     }
     mesh
@@ -4418,6 +4665,129 @@ mod tests {
         assert!((tri_area(&nonzero) - 900.0).abs() < 1e-3);
     }
 
+    /// A corner beside a shape does not cut the shape in two: the number
+    /// of trapezoids grows with the corners, not with corners times
+    /// shapes.
+    #[test]
+    fn a_corner_elsewhere_does_not_split_a_trapezoid() {
+        // Side by side, each a little lower than the one before.
+        let rings: Vec<Vec<Pos2>> = (0..20u8)
+            .map(|i| square(f32::from(i) * 20.0, f32::from(i) * 0.1, 10.0))
+            .collect();
+        let m = fill_mesh(&rings, FillRule::EvenOdd, Color32::RED);
+        assert_eq!(m.vertices.len(), 20 * 4);
+        assert!((tri_area(&m) - 2000.0).abs() < 1e-2, "{}", tri_area(&m));
+    }
+
+    /// Edges that cross between two corners: the shape is filled up to
+    /// the crossing, as its line is drawn.
+    #[test]
+    fn a_path_that_crosses_itself_fills_by_its_rule() {
+        // A bow tie: two triangles of 25 that meet in the middle.
+        let bow = vec![
+            Pos2::new(0.0, 0.0),
+            Pos2::new(10.0, 10.0),
+            Pos2::new(10.0, 0.0),
+            Pos2::new(0.0, 10.0),
+        ];
+        for rule in [FillRule::EvenOdd, FillRule::NonZero] {
+            let m = fill_mesh(std::slice::from_ref(&bow), rule, Color32::RED);
+            assert!((tri_area(&m) - 50.0).abs() < 1e-2, "{}", tri_area(&m));
+        }
+        // A star drawn in one line: its middle is a hole under even-odd
+        // only.
+        let star: Vec<Pos2> = (0..5u8)
+            .map(|i| {
+                let a = f32::from(i) * 0.8 * std::f32::consts::PI;
+                Pos2::new(50.0 + 40.0 * a.sin(), 50.0 - 40.0 * a.cos())
+            })
+            .collect();
+        let area = |rule| tri_area(&fill_mesh(std::slice::from_ref(&star), rule, Color32::RED));
+        // The five points and the pentagon between them, for a radius of 1.
+        let (all, middle) = (1.122_57 * 1600.0, 0.346_89 * 1600.0);
+        assert!(
+            (area(FillRule::NonZero) - all).abs() < 0.5,
+            "{}",
+            area(FillRule::NonZero)
+        );
+        let even = area(FillRule::EvenOdd);
+        assert!((even - (all - middle)).abs() < 0.5, "{even}");
+    }
+
+    #[test]
+    fn a_fill_is_mapped_again_only_when_something_changed() {
+        let mesh = fill_mesh(&[square(0.0, 0.0, 10.0)], FillRule::NonZero, Color32::WHITE);
+        let fill = MaterialFill {
+            rgb: [1, 2, 3],
+            alpha: 1.0,
+            bounds: mesh_bounds(&mesh),
+            mesh: std::sync::Arc::new(mesh),
+            place: kurbo::Affine::IDENTITY,
+        };
+        let view = CanvasView {
+            offset: vec2(100.0, 50.0),
+            px_per_mm: 2.0,
+        };
+        let mut painted = PaintedFills::default();
+        let mut draw = |f: &MaterialFill, view: CanvasView| {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                draw_material_fills(ui.painter(), &view, std::slice::from_ref(f), &mut painted);
+            });
+            out.textures_delta.clear();
+            painted.kept[0].as_ref().map(|k| k.screen.clone())
+        };
+        let first = draw(&fill, view).expect("on the canvas");
+        let again = draw(&fill, view).expect("on the canvas");
+        assert!(std::sync::Arc::ptr_eq(&first, &again), "kept");
+        // Another colour, place or view maps it again.
+        let mut last = first;
+        for (f, v) in [
+            (
+                MaterialFill {
+                    rgb: [9, 2, 3],
+                    ..fill.clone()
+                },
+                view,
+            ),
+            (
+                MaterialFill {
+                    alpha: 0.5,
+                    ..fill.clone()
+                },
+                view,
+            ),
+            (
+                MaterialFill {
+                    place: kurbo::Affine::translate((1.0, 0.0)),
+                    ..fill.clone()
+                },
+                view,
+            ),
+            (
+                fill.clone(),
+                CanvasView {
+                    px_per_mm: 3.0,
+                    ..view
+                },
+            ),
+        ] {
+            let now = draw(&f, v).expect("on the canvas");
+            assert_ne!(*now, *last);
+            last = now;
+        }
+        // Outside the canvas nothing is mapped or kept.
+        let away = CanvasView {
+            offset: vec2(5000.0, 0.0),
+            ..view
+        };
+        assert!(draw(&fill, away).is_none());
+    }
+
     #[test]
     fn a_mm_mesh_fills_each_path_by_its_rule() {
         let pt = |p: &Pos2| kurbo::Point::new(f64::from(p.x), f64::from(p.y));
@@ -4448,9 +4818,11 @@ mod tests {
                 &[MaterialFill {
                     rgb: [0xD6, 0x28, 0x28],
                     alpha: 1.0,
+                    bounds: mesh_bounds(&mesh),
                     mesh: std::sync::Arc::new(mesh),
                     place: kurbo::Affine::translate((5.0, 0.0)),
                 }],
+                &mut PaintedFills::default(),
             );
         });
         out.textures_delta.clear();

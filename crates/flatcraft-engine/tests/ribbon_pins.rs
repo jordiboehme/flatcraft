@@ -18,7 +18,7 @@ fn write(dir: &tempfile::TempDir, text: &str) {
 /// turns and both mirrors in Transform), Offset in Edit, Arrange once and
 /// Group for Arrange. The Files group shows Import, Trace and Reload; the
 /// Create group Text, Shapes, Test pattern and Bridge.
-const NEW_INSTALL: [&str; 26] = [
+const NEW_INSTALL: [&str; 27] = [
     "import",
     "trace",
     "reload",
@@ -43,6 +43,7 @@ const NEW_INSTALL: [&str; 26] = [
     "view.grid",
     "view.rulers",
     "view.kept",
+    "view.material_colours",
     "panel.objects",
     "panel.settings",
 ];
@@ -191,7 +192,7 @@ fn the_auto_copy_and_normal_group_rows_follow_auto_arrange_and_are_not_pinned() 
 #[test]
 fn convert_to_paths_follows_break_apart_and_is_not_pinned() {
     let at = |id: &str| RIBBON_PIN_IDS.iter().position(|p| *p == id).unwrap();
-    assert_eq!(RIBBON_PIN_IDS.len(), 68);
+    assert_eq!(RIBBON_PIN_IDS.len(), 69);
     assert_eq!(at("convert_to_paths"), at("break_apart") + 1);
     assert!(
         !default_ribbon_pins()
@@ -204,7 +205,7 @@ fn convert_to_paths_follows_break_apart_and_is_not_pinned() {
 
 #[test]
 fn pin_ids_follow_the_table() {
-    assert_eq!(RIBBON_PIN_IDS.len(), 68);
+    assert_eq!(RIBBON_PIN_IDS.len(), 69);
     let at = |id: &str| RIBBON_PIN_IDS.iter().position(|p| *p == id).unwrap();
     // The Shapes split button and its six shapes come right after Text.
     let shapes = [

@@ -521,6 +521,8 @@ pub struct CutState {
     pub labels: LabelCache,
     /// The kept and waste overlay of the plan, for Prepare and Layout.
     pub kept: super::kept::KeptCache,
+    /// The meshes of the material colour fills on the Prepare canvas.
+    pub fills: canvas::FillMeshes,
     /// The simulation view: the simulation, its timeline and the
     /// strategy comparison.
     pub sim: super::simulate::SimState,
@@ -735,6 +737,7 @@ impl Default for CutState {
             transport: None,
             labels: LabelCache::default(),
             kept: super::kept::KeptCache::default(),
+            fills: Default::default(),
             sim: super::simulate::SimState::default(),
             sent_at: None,
             machine_pick: HashMap::new(),
@@ -1145,6 +1148,7 @@ pub fn main_view(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: 
                 &mut app.ui.cut,
                 &t,
                 app.ui.prepare.show_grid,
+                app.ui.prepare.show_material_colours,
             );
             // The main action stays in sight at every window size: with
             // the panel folded to its rail, a compact Send sits in the
@@ -3466,6 +3470,7 @@ fn cut_canvas(
     st: &mut CutState,
     t: &Tokens,
     show_grid: bool,
+    show_material_colours: bool,
 ) {
     st.canvas_rect = rect;
     if st.view_doc != Some(snap.doc_id) {
@@ -3494,6 +3499,13 @@ fn cut_canvas(
     if let (Some(job), Some(area), true) = (st.job(), snap.area, st.show.kept || sim_view) {
         st.kept
             .draw(ui.ctx(), &painter, &view, &job, area, mat_rgb, t);
+    }
+    // The steps' material colours, where the cut puts the shapes.
+    if show_material_colours {
+        let fills = canvas::material_fills_of(snap, t, false, None, &mut st.fills, |id| {
+            flipped_at(snap, id)
+        });
+        canvas::draw_material_fills(&painter, &view, &fills, &mut st.fills.painted);
     }
     let job = st.job();
     // While the plan of the latest change is built, the last plan shows

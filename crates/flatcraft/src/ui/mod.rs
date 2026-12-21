@@ -489,6 +489,9 @@ pub enum Action {
     /// Store the "Each object" switch of the Transform group in the
     /// preferences, so the next start has it as it was.
     RememberEach(bool),
+    /// Store the "Material colours" switch of Layout and Prepare in the
+    /// preferences, so the next start has it as it was.
+    RememberMaterialColours(bool),
     /// Store the ribbon's Snap switch and its targets in the preferences
     /// (`Preferences::snap`; the snap distance stays as it is).
     RememberSnap(flatcraft_engine::prefs::SnapPrefs),
@@ -932,11 +935,12 @@ pub struct FlatCraftApp {
 impl FlatCraftApp {
     /// Installs the fonts and the theme of the preferences on `ctx`.
     pub fn new(ctx: &egui::Context, session: SharedSession, config_dir: PathBuf) -> Self {
-        let (theme, rotate_each, snapping, cards, panels, sections, tips, seen) = {
+        let (theme, rotate_each, colours, snapping, cards, panels, sections, tips, seen) = {
             let s = lock(&session);
             (
                 s.prefs.theme,
                 s.prefs.rotate_each,
+                s.prefs.show_material_colours,
                 s.prefs.snap,
                 arrange::memory_from_prefs(&s.prefs.tool_cards),
                 rails::Panels::from_prefs(&s.prefs),
@@ -956,6 +960,7 @@ impl FlatCraftApp {
         ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(3).expect("3 > 0"));
         let mut ui = UiState::default();
         ui.prepare.fields.each = rotate_each;
+        ui.prepare.show_material_colours = colours;
         ui.prepare.snapping = snapping;
         ui.prepare.panel_last = cards;
         ui.prepare.panels = panels;
@@ -3958,6 +3963,14 @@ impl FlatCraftApp {
                 if let Err(e) = result {
                     self.toast(Toast::error(format!(
                         "Cannot store the Each object setting: {e}"
+                    )));
+                }
+            }
+            Action::RememberMaterialColours(on) => {
+                let result = lock(&self.session).update_prefs(|p| p.show_material_colours = on);
+                if let Err(e) = result {
+                    self.toast(Toast::error(format!(
+                        "Cannot store the Material colours setting: {e}"
                     )));
                 }
             }

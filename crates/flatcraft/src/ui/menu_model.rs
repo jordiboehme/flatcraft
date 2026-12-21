@@ -611,7 +611,12 @@ fn tool_item(id: &'static str, inp: &MenuInput) -> Entry {
         checked: t.selected(inp.prepare).filter(|_| {
             matches!(
                 t.act,
-                Act::Grid | Act::Rulers | Act::KeptWaste | Act::ObjectsPanel | Act::SettingsPanel
+                Act::Grid
+                    | Act::Rulers
+                    | Act::KeptWaste
+                    | Act::MaterialColours
+                    | Act::ObjectsPanel
+                    | Act::SettingsPanel
             )
         }),
         accel: tool_accel(t),
@@ -1089,6 +1094,7 @@ fn view_menu(inp: &MenuInput) -> Sub {
                 tool_item("view.grid", inp),
                 tool_item("view.rulers", inp),
                 tool_item("view.kept", inp),
+                tool_item("view.material_colours", inp),
                 Entry::Separator,
                 tool_item("panel.objects", inp),
                 tool_item("panel.settings", inp),

@@ -48,7 +48,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 33] = [
+const REACHABLE: [(&str, &[&str]); 34] = [
     ("hidden_tips", &["Show hidden tips again"]),
     (
         "snap_distance_px",
@@ -62,6 +62,10 @@ const REACHABLE: [(&str, &[&str]); 33] = [
     ("theme", &["Theme: Dark", "Theme: Light", "Theme: System"]),
     ("mat_color_light", &["Mat colour, light theme"]),
     ("mat_color_dark", &["Mat colour, dark theme"]),
+    (
+        "show_material_colours",
+        &["Fill each step's shapes with its material colour"],
+    ),
     (
         "panel_objects",
         &[

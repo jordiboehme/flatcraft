@@ -407,6 +407,7 @@ fn frozen(tool: Tool, ladder: Option<u8>) -> FrozenStep {
         sim_error: None,
         mirror: None,
         bounds: None,
+        shapes: Vec::new(),
     }
 }
 

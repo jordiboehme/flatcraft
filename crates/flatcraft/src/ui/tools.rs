@@ -295,6 +295,7 @@ pub enum Act {
     Grid,
     Rulers,
     KeptWaste,
+    MaterialColours,
     ObjectsPanel,
     SettingsPanel,
 }
@@ -441,7 +442,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 68] = [
+pub const TOOLS: [Tool; 69] = [
     tool(
         "import",
         Act::Import,
@@ -1074,6 +1075,18 @@ pub const TOOLS: [Tool; 68] = [
     ),
     labelled(
         tool(
+            "view.material_colours",
+            Act::MaterialColours,
+            "Material colours",
+            Icon::Palette,
+            G::Show,
+            Big,
+            MATERIAL_COLOURS_CARD,
+        ),
+        "Colours",
+    ),
+    labelled(
+        tool(
             "panel.objects",
             Act::ObjectsPanel,
             "Objects panel",
@@ -1104,7 +1117,7 @@ pub const TOOLS: [Tool; 68] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 82] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 83] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -1140,6 +1153,7 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 82] = [
     (Icon::Ruler, &[0], &[1, 2, 3, 4]),
     // The top sheet is the paper you keep, the ones below the rest.
     (Icon::Layers, &[0], &[1, 2]),
+    (Icon::Palette, &[0], &[1, 2, 3, 4]),
     (Icon::PanelLeft, &[0], &[1]),
     (Icon::PanelRight, &[0], &[1]),
     (Icon::Debug, &[], &[0]),
@@ -1492,6 +1506,7 @@ impl Tool {
             | Act::Zoom100
             | Act::Grid
             | Act::Rulers
+            | Act::MaterialColours
             | Act::ObjectsPanel
             | Act::SettingsPanel => None,
             Act::KeptWaste => kept_waste_blocked(snap),
@@ -1625,6 +1640,7 @@ impl Tool {
             Act::Grid => st.show_grid,
             Act::Rulers => st.show_rulers,
             Act::KeptWaste => st.show_kept_waste,
+            Act::MaterialColours => st.show_material_colours,
             Act::ObjectsPanel => !st.panels.collapsed(SidePanel::Objects),
             Act::SettingsPanel => !st.panels.collapsed(SidePanel::Settings),
             _ => return None,
@@ -1771,6 +1787,13 @@ impl Tool {
             Act::Grid => st.show_grid = !st.show_grid,
             Act::Rulers => st.show_rulers = !st.show_rulers,
             Act::KeptWaste => st.show_kept_waste = !st.show_kept_waste,
+            Act::MaterialColours => {
+                st.show_material_colours = !st.show_material_colours;
+                push(
+                    actions,
+                    Action::RememberMaterialColours(st.show_material_colours),
+                );
+            }
             Act::ObjectsPanel => st.panels.toggle(SidePanel::Objects),
             Act::SettingsPanel => {
                 // An open tool card holds the panel open: hiding the
@@ -1816,6 +1839,10 @@ fn offset_blocked(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
         None
     }
 }
+
+/// The card of the "Material colours" switch, in the ribbon and in
+/// Settings.
+pub const MATERIAL_COLOURS_CARD: &str = "Shows each step's shapes in the colour of the sheet it is made from, so a design made of several coloured sheets looks like the finished piece. Handy for multicolour designs. Turn it off when a fill hides shapes under it, or when a light sheet is hard to see on a light mat. Set a step's colour in the Object and Job panel, or in the Material list in Prepare; a step without one stays as it is. It never changes the job.";
 
 /// Why an action on the selection is dimmed with nothing selected.
 pub const SELECT_FIRST: &str = "Select something first.";

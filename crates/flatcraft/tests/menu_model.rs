@@ -242,6 +242,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Grid",
             "Rulers",
             "Show kept and waste",
+            "Material colours",
             "-",
             "Objects panel",
             "Settings panel"
@@ -1168,6 +1169,7 @@ fn effects(f: &Fixture) -> String {
             p.show_grid,
             p.show_rulers,
             p.show_kept_waste,
+            p.show_material_colours,
             p.panels.clone()
         ),
         a.ui.about.open,

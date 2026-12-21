@@ -12,7 +12,9 @@ use flatcraft_device::{PlotterProfile, Protocol, TransportError, TransportSpec};
 use flatcraft_path::Toolpath;
 use flatcraft_sim::{TimeModel, estimate_seconds};
 
-use super::state::{Bounds, DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay, ToolLine};
+use super::state::{
+    Bounds, DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay, StepShape, ToolLine,
+};
 use crate::commands::{effective_media, profile_error};
 use crate::cutgeom::Knife;
 use crate::export::{ExportLayer, collect, layer_colour, layer_name, write_layers};
@@ -366,6 +368,7 @@ pub fn freeze(
             sim_error,
             mirror,
             bounds,
+            shapes: StepShape::of_step(step, &input.objects),
         });
     }
     if let (Protocol::Export { format, flavour }, Some(first)) =
@@ -671,6 +674,21 @@ pub fn freeze_built(
         &profile,
         Some(&machine.id),
     )?;
+    // What its material colour fills, placed as the result cuts it. A
+    // calibration series cuts its own tiles, never the document.
+    let shapes = if result.calibration.is_some() || step.material_colour.is_none() {
+        Vec::new()
+    } else {
+        let input = JobInput::from_parts(&doc, profile.clone(), &material);
+        let input = match result.cut_mirror {
+            Some(_) => {
+                let facts = crate::mirror::MirrorFacts::from_session(&doc, s);
+                input.for_cut(&doc, &facts)
+            }
+            None => input,
+        };
+        StepShape::of_step(&step, &input.objects)
+    };
     let source = crate::materials::source_against(&step, &material, &plain);
     let blade_on = step.tool == Tool::Blade;
     let summary = job::summary(&result);
@@ -731,6 +749,7 @@ pub fn freeze_built(
             // A job built already (an offset series, a played
             // simulation) was built with its own flip.
             mirror,
+            shapes,
         }],
         origin: Origin::User,
         folder: match &machine.saving() {

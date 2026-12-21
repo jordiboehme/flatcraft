@@ -25,6 +25,7 @@ flatcraft-engine/src/cutgeom.rs | cut_enabled: bool, | 1 | The cut geometry cach
 flatcraft-engine/src/cutgeom.rs | cut_enabled: o.cut_enabled, | 1 | The cut geometry cache key reads the derived JobObject value.
 flatcraft-engine/src/cutgeom/cross.rs | o.cut.mode == CutMode::MergedOutline && o.visible && o.cut_enabled | 1 | Merged outline welds only cut objects: reads the derived JobObject value.
 flatcraft-engine/src/cutgeom/cross.rs | let region = (o.visible && o.cut_enabled && !region.is_empty()).then_some(region); | 1 | Visible outline region of a cut object: reads the derived JobObject value.
+flatcraft-engine/src/jobs/state.rs | .filter(|o| o.cut_enabled) | 1 | The shapes a material colour fills in Jobs are the cut ones: reads the derived JobObject value.
 flatcraft-engine/src/cutgeom/cross.rs | if !(a.visible && a.cut_enabled && b.visible && b.cut_enabled) || a.keep != b.keep { | 1 | would_weld reads the derived JobObject values.
 flatcraft-engine/src/export/mod.rs | if is_exported(o.visible, o.cut_enabled, include_skipped, kept_out) { | 1 | is_exported gets the derived JobObject value (and greyed_by or overflow_of on its own).
 flatcraft-engine/src/report.rs | .filter(|o| o.visible && o.cut_enabled) | 1 | Pair hints between cut objects: reads the derived JobObject value.

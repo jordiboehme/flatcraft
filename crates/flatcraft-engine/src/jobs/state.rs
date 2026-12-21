@@ -385,6 +385,41 @@ pub struct FrozenStep {
     /// weed paths of a plotter step, the shapes of an export step; `None`
     /// for a step with nothing to cut.
     pub bounds: Option<Bounds>,
+    /// The shapes its material colour fills in the Jobs preview, placed
+    /// as the step cuts them. Empty for a step without a material colour
+    /// and for the tiles of a calibration series, which are no objects of
+    /// the document.
+    pub shapes: Vec<StepShape>,
+}
+
+/// One object a frozen step cuts: its paths, shared with the document as
+/// it was at the click, and where the cut puts them (mirrored like the
+/// cut). `place` maps the paths' own mm onto the mat.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepShape {
+    pub object: ObjectId,
+    pub paths: Arc<Vec<flatcraft_core::geometry::CutPath>>,
+    pub place: kurbo::Affine,
+}
+
+impl StepShape {
+    /// The shapes of `objects` that `step` cuts, for its material colour;
+    /// none without one.
+    pub(crate) fn of_step(step: &Step, objects: &[crate::job::JobObject]) -> Vec<Self> {
+        if step.material_colour.is_none() {
+            return Vec::new();
+        }
+        objects
+            .iter()
+            .filter(|o| o.step == step.id && o.bridge.is_none())
+            .filter(|o| o.cut_enabled)
+            .map(|o| Self {
+                object: o.id,
+                paths: Arc::clone(&o.geometry),
+                place: o.transform.affine(o.local_bounds),
+            })
+            .collect()
+    }
 }
 
 /// A step's simulation, frozen with the job. Two are equal only when

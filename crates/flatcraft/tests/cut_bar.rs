@@ -268,6 +268,7 @@ fn show_switches_are_dimmed_without_a_plan() {
             .is_disabled()
     };
     assert!(!dimmed(&h, "Grid"));
+    assert!(!dimmed(&h, "Material colours"), "it needs no plan");
     for name in ["Order numbers", "Travel", "Weed paths", "Kept and waste"] {
         assert!(dimmed(&h, name), "{name}");
     }
@@ -1058,11 +1059,10 @@ fn the_simulation_view_closes_on_leaving_cut_or_the_document() {
         let n = h.get_by_role_and_label(Role::CheckBox, name);
         assert!(n.accesskit_node().is_disabled(), "{name}");
     }
-    assert!(
-        !h.get_by_role_and_label(Role::CheckBox, "Grid")
-            .accesskit_node()
-            .is_disabled()
-    );
+    for name in ["Grid", "Material colours"] {
+        let n = h.get_by_role_and_label(Role::CheckBox, name);
+        assert!(!n.accesskit_node().is_disabled(), "{name}");
+    }
     // Prepare and back: closed.
     app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
@@ -1383,6 +1383,7 @@ fn the_show_group_is_icon_toggles() {
         "Travel",
         "Weed paths",
         "Kept and waste",
+        "Material colours",
     ] {
         // The switch is there (its name is its accessible name) ...
         h.get_by_role_and_label(Role::CheckBox, name);
@@ -1392,6 +1393,18 @@ fn the_show_group_is_icon_toggles() {
             "{name} is written in the bar"
         );
     }
+    // Two rows of three.
+    let rects: Vec<egui::Rect> = cut_bar::SHOW_NAMES
+        .iter()
+        .map(|n| h.get_by_role_and_label(Role::CheckBox, n).rect())
+        .collect();
+    assert_eq!(rects.len(), 6);
+    for i in 0..3 {
+        assert_eq!(rects[i].top(), rects[0].top(), "first row");
+        assert_eq!(rects[i + 3].top(), rects[3].top(), "second row");
+        assert_eq!(rects[i].left(), rects[i + 3].left(), "one under the other");
+    }
+    assert!(rects[3].top() >= rects[0].bottom());
 }
 
 /// Inside Cut the active states are the cut magenta, never the Prepare

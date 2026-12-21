@@ -253,7 +253,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 33] = [
+pub const ROWS: [Row; 34] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -311,6 +311,14 @@ pub const ROWS: [Row; 33] = [
             "The colour of the cutting mat on the canvas while the Dark theme is on. It is a light grey by default, a little dimmed so it does not glare in a dim workshop. Make it brighter for contrast or darker if your eyes tire. It only changes how the canvas looks, never the cut.",
         ),
         "mat colour color canvas grey gray dim glare swatch night",
+    ),
+    pref(
+        "show_material_colours",
+        Page::Appearance,
+        "Mat",
+        "Material colours",
+        Card::Text(super::tools::MATERIAL_COLOURS_CARD),
+        "material colour color sheet vinyl fill layer multicolour preview",
     ),
     pref(
         "panel_objects",
@@ -608,6 +616,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "theme" => to.theme = from.theme,
         "auto_reload" => to.auto_reload = from.auto_reload,
         "rotate_each" => to.rotate_each = from.rotate_each,
+        "show_material_colours" => to.show_material_colours = from.show_material_colours,
         "developer" => to.developer = from.developer,
         "keyboard_start" => to.keyboard_start = from.keyboard_start,
         "jobs_list" => to.jobs_list = from.jobs_list,
@@ -944,6 +953,7 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) {
     st.base = Some(fresh.clone());
     st.preview_theme = None;
     app.ui.prepare.fields.each = fresh.rotate_each;
+    app.ui.prepare.show_material_colours = fresh.show_material_colours;
     app.ui.prepare.snapping = fresh.snap;
     app.ui.prepare.panels.adopt(&fresh);
     super::inspector::blocks::seed_tips(ctx, fresh.hidden_tips.clone());
@@ -1629,6 +1639,12 @@ fn appearance(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
                 .inner
             });
         }
+        row_ui(ui, cx, "show_material_colours", |ui| {
+            Some(ui.checkbox(
+                &mut d.show_material_colours,
+                "Fill each step's shapes with its material colour",
+            ))
+        });
         page_note(
             ui,
             &t,
@@ -2174,6 +2190,7 @@ mod tests {
             keyboard_start: true,
             auto_reload: true,
             rotate_each: true,
+            show_material_colours: false,
             ribbon_pins: Vec::new(),
             tool_cards: Default::default(),
             panel_objects: PanelUser::Open,
