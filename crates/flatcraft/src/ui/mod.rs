@@ -2695,7 +2695,7 @@ impl FlatCraftApp {
             }
             // The project file went after the last look at it.
             Err(CommandError::NotFound(_)) if matches!(job.then, long::Then::MakeAgain { .. }) => {
-                self.toast(Toast::error(journal_window::GONE));
+                self.toast(Toast::error(jobs::again::FILE_GONE));
                 return;
             }
             Err(e) => {

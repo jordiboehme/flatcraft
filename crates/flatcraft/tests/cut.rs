@@ -3394,14 +3394,14 @@ fn stale_use_click(w: &mut common::held::Held, why: &str, what: &str) {
 
 /// A job of the document waits at its start check, but the check's own
 /// Use those cannot act on it (an agent sent it, or it cuts only part of
-/// the design): the panel names the check's own reason, not "press Use
-/// those there".
+/// the design): the panel names that job, and not as "this job": the text shows on
+/// "Use these settings" of other jobs too.
 #[test]
 fn the_panel_names_why_an_agents_or_a_one_off_waiting_job_holds() {
     use flatcraft_engine::jobs::state::{CheckReason, JobState};
     for (who, why) in [
-        ("agent", recall::AGENT_JOB_WHY),
-        ("one-off", recall::ONE_OFF_WHY),
+        ("agent", recall::WAITING_AGENT_WHY),
+        ("one-off", recall::WAITING_PART_WHY),
     ] {
         let mut w = common::held::held_window();
         run(
@@ -3548,8 +3548,14 @@ fn the_waiting_texts_fit_every_button_that_shows_them() {
         recall::WAITING_CHECK_WHY,
         recall::WAITING_LINE_WHY,
         recall::WAITING_FOLDER_WHY,
+        recall::WAITING_AGENT_WHY,
+        recall::WAITING_PART_WHY,
     ] {
-        if text.contains(recall::USE) || !text.contains("cancel it") || text.contains('\u{2014}') {
+        if text.contains(recall::USE)
+            || text.contains("This job")
+            || !text.contains("cancel it")
+            || text.contains('\u{2014}')
+        {
             wrong.push(text);
         }
     }

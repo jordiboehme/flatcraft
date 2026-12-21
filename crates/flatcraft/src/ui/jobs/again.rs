@@ -46,6 +46,12 @@ pub const USE: &str = jn::USE;
 pub const USE_CARD: &str = "Opens this job's project file and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Then change what you like and send it from Prepare.";
 /// Why it is dimmed until the disk said whether the project file is there.
 pub const FILE_LOOKING: &str = "FlatCraft is looking for this job's project file.";
+/// Why it is dimmed for a job of a design that was never saved. The Journal
+/// puts settings on the open design, so it needs no file.
+pub const NEVER_SAVED: &str = "The design of this job was never saved, so there is no project file to open. To get its settings back, open a design in Layout, then the Journal, pick the job there and press Use these settings.";
+/// Why it is dimmed when the project file is gone, and what an open of it
+/// that finds no file says.
+pub const FILE_GONE: &str = "The project file of this job is not there any more. To get its settings back, open a design in Layout, then the Journal, pick the job there and press Use these settings.";
 /// Why it is dimmed for a job the log does not have.
 pub const NOT_LOGGED: &str = "This job is not in the journal, so FlatCraft has no settings to put back. Send it again from Prepare.";
 
@@ -150,11 +156,11 @@ pub fn use_why(st: &JobsState, row: &JobRow) -> Option<&'static str> {
 /// Why the project `file` of a log entry cannot be opened.
 fn file_why(st: &JobsState, file: Option<&Path>) -> Option<&'static str> {
     let Some(file) = file else {
-        return Some(jn::NO_FILE);
+        return Some(NEVER_SAVED);
     };
     match st.kept.there(file) {
         Some(true) => None,
-        Some(false) => Some(jn::GONE),
+        Some(false) => Some(FILE_GONE),
         None => Some(FILE_LOOKING),
     }
 }

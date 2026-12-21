@@ -1145,8 +1145,10 @@ fn the_recent_jobs_card_says_what_is_kept_and_where() {
     for fact in [
         "Recent",
         "run these jobs again",
-        "the lines of your design",
-        "stays on this computer",
+        "the lines",
+        "picture",
+        "where its project file is on this computer",
+        "never leaves your computer",
         "debug report",
         "smaller number deletes",
         "bigger one helps only from now on",

@@ -1665,7 +1665,7 @@ fn the_recall_texts_are_plain() {
     );
     assert_eq!(
         recall::ONE_OFF_WHY,
-        "This job cuts only part of the design. Change the values in the Plan panel, then send that part again."
+        "This job has only part of the design. Change the values in the Plan panel, then send that part again."
     );
     assert_eq!(
         recall::RUNNING_WHY,

@@ -1413,8 +1413,7 @@ impl super::FlatCraftApp {
     /// Why the Plan panel's "Use those" for the document `doc_id` is dimmed
     /// now (the first that applies): a job of the document runs, pauses or
     /// waits between steps; a job of the document was frozen at its click
-    /// and has not started (with the reason its own check gives, see
-    /// [`Self::doc_job_holds`]); a blade differs; nothing to put back (only an
+    /// and has not started (see [`Self::doc_job_holds`]); a blade differs; nothing to put back (only an
     /// HPGL preset's VS differs). Never call it while holding the session
     /// lock.
     pub(crate) fn recall_use_why(
@@ -2033,9 +2032,9 @@ impl super::FlatCraftApp {
     /// ([`super::recall::RUNNING_WHY`]); or a job of it was frozen at its
     /// click and has not started: in line, waiting for a folder, or at the
     /// check of its first step (a start or after a failure). For such a
-    /// job the reason is the one its own check gives: an agent's job
-    /// ([`super::recall::AGENT_JOB_WHY`]), a one-off
-    /// ([`super::recall::ONE_OFF_WHY`]), else the person's own job: at its
+    /// job the reason says whose it is or where it waits: an agent's job
+    /// ([`super::recall::WAITING_AGENT_WHY`]), a one-off
+    /// ([`super::recall::WAITING_PART_WHY`]), else the person's own job: at its
     /// check ([`super::recall::WAITING_CHECK_WHY`]), in line
     /// ([`super::recall::WAITING_LINE_WHY`]) or waiting for a folder
     /// ([`super::recall::WAITING_FOLDER_WHY`]).
@@ -2065,9 +2064,9 @@ impl super::FlatCraftApp {
                 continue;
             }
             if frozen.origin == Origin::Agent {
-                why = why.or(Some(r::AGENT_JOB_WHY));
+                why = why.or(Some(r::WAITING_AGENT_WHY));
             } else if !frozen.tests_alone.is_empty() || self.sends.one_off(j.id) {
-                why = why.or(Some(r::ONE_OFF_WHY));
+                why = why.or(Some(r::WAITING_PART_WHY));
             } else {
                 return Some(own);
             }

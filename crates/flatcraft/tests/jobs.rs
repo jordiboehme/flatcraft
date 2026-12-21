@@ -4473,8 +4473,8 @@ fn a_row_that_cannot_run_says_why_and_offers_the_settings() {
 fn use_these_settings_needs_the_file() {
     let mut wrong = Vec::new();
     for (what, saved, why) in [
-        ("never saved", false, jn::NO_FILE),
-        ("moved", true, jn::GONE),
+        ("never saved", false, ra::NEVER_SAVED),
+        ("moved", true, ra::FILE_GONE),
     ] {
         let dir = tempfile::tempdir().unwrap();
         old_entry(&dir, saved.then(|| dir.path().join("moved/Bee.flatcraft")));
@@ -4483,6 +4483,34 @@ fn use_these_settings_needs_the_file() {
         if !bar_dimmed(&h, ra::USE) || !card_says(&mut h, ra::USE, why) {
             wrong.push(what);
         }
+        // What to do, too, and it works: the Journal needs no file.
+        for way in ["Layout", "Journal", ra::USE] {
+            assert!(why.contains(way), "{way:?} is not in {why:?}");
+        }
+        let s = app(&h).session.clone();
+        common::import_square(&s);
+        app_mut(&mut h).ui.workspace = Workspace::Layout;
+        h.run_plan();
+        let ctx = h.ctx.clone();
+        app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::OpenJournal]);
+        step_patiently(&mut h, "the job in the Journal", |h| {
+            h.query_all_by_label("Bee").next().is_some()
+        });
+        h.get_all_by_label("Bee").next().unwrap().click();
+        h.run_plan();
+        step_patiently(&mut h, "the button in the Journal", |h| offered(h, jn::USE));
+        // It can stand below the end of the detail area.
+        h.get_by_role_and_label(Role::Button, jn::USE)
+            .scroll_to_me();
+        h.run_plan();
+        press_bar(&mut h, jn::USE);
+        let step = s.lock().unwrap().doc().document.job.steps[0].clone();
+        assert_eq!(
+            (step.speed, step.force),
+            (Some(7), Some(21)),
+            "{what}: {:?}",
+            app(&h).ui.toasts
+        );
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
@@ -4581,6 +4609,8 @@ fn no_text_of_running_again_talks_only_of_knives() {
         ra::USE,
         ra::USE_CARD,
         ra::FILE_LOOKING,
+        ra::NEVER_SAVED,
+        ra::FILE_GONE,
         ra::NOT_LOGGED,
         ra::USE_WORKS,
         ra::USE_LATER,
@@ -4604,6 +4634,8 @@ fn no_text_of_running_again_talks_only_of_knives() {
         recall::WAITING_CHECK_WHY,
         recall::WAITING_LINE_WHY,
         recall::WAITING_FOLDER_WHY,
+        recall::WAITING_AGENT_WHY,
+        recall::WAITING_PART_WHY,
         preview::NO_PLAN_LOGGED,
         preview::NO_PLAN_USABLE,
         preview::NO_PLAN_BIG,
@@ -5567,7 +5599,7 @@ fn a_file_that_goes_after_the_look_is_said_in_plain_words() {
     std::fs::remove_file(b.dir.path().join("Rect.flatcraft")).unwrap();
     common::click_at(&mut b.h, at);
     step_patiently(&mut b.h, "what came of it", |h| !error_toasts(h).is_empty());
-    assert_eq!(error_toasts(&b.h), [jn::GONE]);
+    assert_eq!(error_toasts(&b.h), [ra::FILE_GONE]);
     assert_eq!(b.state(id), JobState::Cancelled);
 }
 
@@ -5577,8 +5609,8 @@ fn a_file_that_goes_after_the_look_is_said_in_plain_words() {
 fn without_a_file_the_other_way_is_dimmed_with_why() {
     let mut wrong = Vec::new();
     for (what, why) in [
-        ("never saved", jn::NO_FILE),
-        ("moved", jn::GONE),
+        ("never saved", ra::NEVER_SAVED),
+        ("moved", ra::FILE_GONE),
         ("removed from the journal", ra::NOT_LOGGED),
         ("a job of the design waits", recall::WAITING_CHECK_WHY),
     ] {
