@@ -618,7 +618,7 @@ fn every_job_lies_on_its_paper_or_vinyl() {
                 spec.name
             );
         }
-        let vinyl = ["t5", "t8", "t9", "t10"]
+        let vinyl = ["t5", "t8", "t9", "t10", "t11"]
             .iter()
             .any(|p| spec.name.starts_with(p));
         assert_eq!(
@@ -792,4 +792,34 @@ fn t10_row3_leaves_the_first_six_tiles_alone() {
         assert!(p.contains(&end), "tile {t:?}: no overcut end {end:?}");
     }
     assert!(job.notes[3].contains("row 3, column 3") && job.notes[3].contains("0.55 mm"));
+}
+
+/// Column 1 is a square as FlatCraft cuts it today; columns 2 and 3 start
+/// and end in the middle of the top edge, away from every corner.
+#[test]
+fn t11_tiles_start_at_a_corner_and_in_the_middle_of_an_edge() {
+    let row3 = build("t10-offsets-row3", &default()).unwrap();
+    let job = build("t11-start", &default()).unwrap();
+    let c = commands(&job.bytes);
+    assert_eq!(c[2], "FC0");
+    assert_eq!(job.spec.sheet, row3.spec.sheet);
+    let low = row3.points_mm.iter().map(|p| p.1).fold(f64::MIN, f64::max);
+    let high = job.points_mm.iter().map(|p| p.1).fold(f64::MAX, f64::min);
+    assert!(high - low >= 5.0, "{low} to {high}");
+    let moves: Vec<(i64, i64)> = c
+        .iter()
+        .filter_map(|c| c.strip_prefix('M'))
+        .map(|m| {
+            let (y, x) = m.split_once(',').unwrap();
+            (y.parse().unwrap(), x.parse().unwrap())
+        })
+        .collect();
+    let units = |mm: f64| (mm * 20.0).round() as i64;
+    assert_eq!(moves.len(), 3);
+    // The axis runs the offset ahead of the blade, to the right here.
+    for (i, x0) in [37.0, 59.0].into_iter().enumerate() {
+        assert_eq!(moves[i + 1], (units(81.0), units(x0 + 7.5 + 0.45)));
+        let end = (units(81.0), units(x0 + 7.5 + [0.5, 1.0][i] + 0.45));
+        assert!(motion(&job.bytes).0.contains(&end), "no end {end:?}");
+    }
 }

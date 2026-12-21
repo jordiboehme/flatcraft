@@ -426,6 +426,14 @@ pub const JOBS: &[Spec] = &[
         "The best tile of all nine: that offset fits the blade.",
         "Same vinyl, same place on the mat. Corners as in t10-offsets.",
     )))),
+    vinyl_3(with_fc0(fixed_tool(spec(
+        "t11-start",
+        "T11 start point",
+        "a fourth row: three tiles at offset 0.45 mm, one starts at a corner, two in the middle of an edge",
+        B,
+        "Columns 2 and 3 have four clean corners and no tail; their start is hard to see.",
+        "The top-left corner of column 1, the middle of the top edge of columns 2 and 3.",
+    )))),
     spec(
         "t6-r2-s10",
         "T6",
@@ -800,30 +808,44 @@ fn host_squares(
     shift: Mm,
     slow_arcs: bool,
 ) -> Option<Vec<Cmd>> {
-    use flatcraft_core::device_grid::DeviceGrid;
-    use flatcraft_core::document::ObjectId;
-    use flatcraft_path::{
-        Compensation, CornerMode, HostSettings, PathRef, PipelineSettings, PlacedPath, WASTE_SEG,
-    };
-    use kurbo::{BezPath, Point, Rect, Size};
-
-    let placed: Vec<PlacedPath> = squares
+    let paths = squares
         .iter()
-        .enumerate()
-        .map(|(i, &(x, y, side))| {
-            let mut p = BezPath::new();
+        .map(|&(x, y, side)| {
+            let mut p = kurbo::BezPath::new();
             p.move_to((x, y));
             p.line_to((x + side, y));
             p.line_to((x + side, y + side));
             p.line_to((x, y + side));
             p.close_path();
-            PlacedPath {
-                path: p,
-                source: PathRef {
-                    object: ObjectId(i as u64 + 1),
-                    path_index: 0,
-                },
-            }
+            p
+        })
+        .collect();
+    host_paths(paths, offset_mm, shift, slow_arcs)
+}
+
+/// The same for any paths; see [`host_squares`].
+fn host_paths(
+    paths: Vec<kurbo::BezPath>,
+    offset_mm: f64,
+    shift: Mm,
+    slow_arcs: bool,
+) -> Option<Vec<Cmd>> {
+    use flatcraft_core::device_grid::DeviceGrid;
+    use flatcraft_core::document::ObjectId;
+    use flatcraft_path::{
+        Compensation, CornerMode, HostSettings, PathRef, PipelineSettings, PlacedPath, WASTE_SEG,
+    };
+    use kurbo::{Point, Rect, Size};
+
+    let placed: Vec<PlacedPath> = paths
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| PlacedPath {
+            path: p,
+            source: PathRef {
+                object: ObjectId(i as u64 + 1),
+                path_index: 0,
+            },
         })
         .collect();
     let mut grid = DeviceGrid::new(20.0, Point::ZERO);
@@ -945,8 +967,49 @@ fn t10_body(tiles: &[Tile]) -> Option<Vec<Cmd>> {
     Some(out)
 }
 
-/// The lines `print` shows for a job: the tile map of the T10 jobs.
+/// `t11-start`: the best offset of T10, and where the cut starts.
+pub const T11_OFFSET: f64 = 0.45;
+const T11_Y: f64 = 81.0;
+/// How far a tile that starts in the middle of its top edge runs on past
+/// its start; `None` starts at the top-left corner like every job today.
+pub const T11_TILES: [Option<f64>; 3] = [None, Some(0.5), Some(1.0)];
+
+/// A mid-edge start is an open path that ends `lap` mm past its start, on
+/// the same line: the overcut of a closed path, laid by hand.
+fn t11_body() -> Option<Vec<Cmd>> {
+    let (x, y, side) = (T10_X[0], T10_Y[0], T10_SIDE);
+    let mut out = Vec::new();
+    for (i, lap) in T11_TILES.iter().enumerate() {
+        let shift = (T10_X[i] - x, T11_Y - y);
+        out.extend(match lap {
+            None => host_squares(&[(x, y, side)], T11_OFFSET, shift, false)?,
+            Some(lap) => {
+                let mut p = kurbo::BezPath::new();
+                p.move_to((x + side / 2.0, y));
+                p.line_to((x + side, y));
+                p.line_to((x + side, y + side));
+                p.line_to((x, y + side));
+                p.line_to((x, y));
+                p.line_to((x + side / 2.0 + lap, y));
+                host_paths(vec![p], T11_OFFSET, shift, false)?
+            }
+        });
+    }
+    Some(out)
+}
+
+/// The lines `print` shows for a job: the tile map of the T10 and T11 jobs.
 fn notes(name: &str) -> Vec<String> {
+    if name == "t11-start" {
+        return vec![
+            "Tile map (row 4, y 81 mm):".to_string(),
+            "  column 1 (x 15): starts at the top-left corner, as today".to_string(),
+            "  column 2 (x 37): starts in the middle of the top edge, runs 0.5 mm past it"
+                .to_string(),
+            "  column 3 (x 59): starts in the middle of the top edge, runs 1.0 mm past it"
+                .to_string(),
+        ];
+    }
     let tiles = match name {
         "t10-offsets" => t10_tiles(),
         "t10-offsets-row3" => t10_row3_tiles(),
@@ -1279,6 +1342,17 @@ fn plan(name: &str) -> Option<Plan> {
                 T10_X[2] + T10_SIDE + 2.0,
                 T10_Y[2] - 2.0,
                 T10_Y[2] + T10_SIDE + 2.0,
+            ),
+        },
+        "t11-start" => Plan {
+            speed: 10,
+            force: None,
+            body: t11_body()?,
+            area: area(
+                T10_X[0] - 2.0,
+                T10_X[2] + T10_SIDE + 2.0,
+                T11_Y - 2.0,
+                T11_Y + T10_SIDE + 2.0,
             ),
         },
         "t8" => t8(5, 20, T8_Y[0]),
