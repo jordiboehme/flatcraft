@@ -831,10 +831,19 @@ fn a_faster_or_foreign_speed_is_refused() {
         refused(&[6, 5, 5], 3),
         "speed 6 in t is above the job's speed 5"
     );
-    assert_eq!(refused(&[5, 5], 3), "t has 3 points and 2 speeds");
-    assert_eq!(refused(&[5, 5, 5, 5], 3), "t has 3 points and 4 speeds");
+    assert_eq!(
+        refused(&[5, 5], 3),
+        "t has 3 points but a list of 2 for the speeds"
+    );
+    assert_eq!(
+        refused(&[5, 5, 5, 5], 3),
+        "t has 3 points but a list of 4 for the speeds"
+    );
     // A path that would be left out is checked as well.
-    assert_eq!(refused(&[5], 0), "t has 0 points and 1 speeds");
+    assert_eq!(
+        refused(&[5], 0),
+        "t has 0 points but a list of 1 for the speeds"
+    );
     assert_eq!(refused(&[9], 1), "speed 9 in t is above the job's speed 5");
 
     // The machine's own range counts, not only that of the dialect.

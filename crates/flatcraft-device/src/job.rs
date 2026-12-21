@@ -41,7 +41,9 @@ impl EmitPath {
         }
         let (points, speeds) = (self.points.len(), self.speeds.len());
         if points != speeds {
-            return refuse(format!("{note} has {points} points and {speeds} speeds"));
+            return refuse(format!(
+                "{note} has {points} points but a list of {speeds} for the speeds"
+            ));
         }
         if let Some(v) = self.speeds.iter().find(|v| **v > set) {
             return refuse(format!(
