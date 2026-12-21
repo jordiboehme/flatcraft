@@ -2023,7 +2023,7 @@ impl JobRunner {
             },
             // A calibration series tested blade offsets: never a cut of
             // the material.
-            calibration: first.result.as_ref().and_then(|r| r.calibration.clone()),
+            calibration: first.calibration().cloned(),
             machine_id: Some(job.machine.clone()),
             machine: Some(machine_name),
             end: Some(end.clone()),

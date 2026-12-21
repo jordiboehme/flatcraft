@@ -6,8 +6,10 @@ use std::sync::Arc;
 use flatcraft_core::document::{CutStrategy, ObjectId, Step, Tool};
 use flatcraft_device::PlotterProfile;
 use flatcraft_device::gpgl::CheckedJob;
+use flatcraft_path::Toolpath;
 use serde::{Deserialize, Serialize};
 
+use crate::cutlog::Calibration;
 use crate::job::JobResult;
 use crate::machines::MachineId;
 use crate::session::{JobSummary, Origin};
@@ -360,6 +362,9 @@ pub struct FrozenStep {
     /// plotter, the Simulator): the document's last sent job, and the
     /// calibration a series tested.
     pub result: Option<Arc<JobResult>>,
+    /// The plan of a step read back from disk ([`super::stored`]), in
+    /// place of `result`; `None` for a step frozen at a click.
+    pub stored: Option<Arc<StoredPlan>>,
     /// The step was hidden in the window at the click (it is cut all the
     /// same).
     pub hidden: bool,
@@ -390,6 +395,37 @@ pub struct FrozenStep {
     /// and for the tiles of a calibration series, which are no objects of
     /// the document.
     pub shapes: Vec<StepShape>,
+}
+
+/// The plan of a step read back from disk, for the preview and the log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredPlan {
+    /// Points in whole micrometres, without axis runs.
+    pub toolpaths: Vec<Toolpath>,
+    /// Where the first travel move starts.
+    pub home: kurbo::Point,
+    /// What a calibration job tested.
+    pub calibration: Option<Calibration>,
+}
+
+impl FrozenStep {
+    /// The step's toolpaths and where the first travel move starts, from
+    /// the built job or the plan read back from disk; `None` for an
+    /// export.
+    pub fn toolpaths(&self) -> Option<(&[Toolpath], kurbo::Point)> {
+        if let Some(r) = &self.result {
+            return Some((&r.plan.toolpaths, r.plan.home));
+        }
+        self.stored.as_ref().map(|p| (&p.toolpaths[..], p.home))
+    }
+
+    /// What a calibration step tested, from the same place.
+    pub fn calibration(&self) -> Option<&Calibration> {
+        if let Some(r) = &self.result {
+            return r.calibration.as_ref();
+        }
+        self.stored.as_ref().and_then(|p| p.calibration.as_ref())
+    }
 }
 
 /// One object a frozen step cuts: its paths, shared with the document as

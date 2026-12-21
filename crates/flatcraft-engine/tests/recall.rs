@@ -400,6 +400,7 @@ fn frozen(tool: Tool, ladder: Option<u8>) -> FrozenStep {
         },
         estimate_s: 1.0,
         result: None::<Arc<_>>,
+        stored: None,
         hidden: false,
         ladder,
         ladder_of: None,
