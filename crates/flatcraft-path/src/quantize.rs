@@ -206,9 +206,10 @@ impl Rounding<'_> {
             .fold(0.0, f64::max)
     }
 
-    /// Move on to `b`: first keep the oldest pending points until every
-    /// other one lies within [`MAX_DROP_MM`] of the new step.
-    fn accept(&mut self, planned: Point, b: Point, seg: u32) {
+    /// Settle the pending points before the step to `b`: keep the oldest
+    /// ones until every other one lies within [`MAX_DROP_MM`] of that step,
+    /// and drop the rest for good. `b` itself is not kept.
+    fn settle(&mut self, b: Point) {
         while !self.pending.is_empty() && self.pending_error(b) > MAX_DROP_MM + DROP_EPS {
             let (p, q, s) = self.pending.remove(0);
             self.report.dropped -= 1;
@@ -217,6 +218,12 @@ impl Rounding<'_> {
         let err = self.pending_error(b);
         self.report.max_drop_mm = self.report.max_drop_mm.max(err);
         self.pending.clear();
+    }
+
+    /// Move on to `b`, once the pending points are settled
+    /// ([`Self::settle`]).
+    fn accept(&mut self, planned: Point, b: Point, seg: u32) {
+        self.settle(b);
         self.keep(planned, b, seg);
     }
 }
@@ -408,9 +415,12 @@ pub fn round_runs(
                 }
                 if b == r.last().at {
                     // The end rounds onto the point before it: that point
-                    // is the end now.
-                    r.report.max_drop_mm = r.report.max_drop_mm.max(r.pending_error(b));
-                    r.pending.clear();
+                    // is the end now, unless points dropped in between have
+                    // to come back.
+                    r.settle(b);
+                    if b != r.last().at {
+                        r.keep(p, b, seg);
+                    }
                     continue;
                 }
                 r.accept(p, b, seg);
@@ -627,5 +637,44 @@ mod tests {
             tip = drag(w[0], w[1], tip, 0.25);
         }
         assert_eq!(report.pushes_kept, pushes, "{:?}", run.points);
+    }
+
+    /// The blade points to +x, so the way out pushes it and waits in
+    /// `pending`. The run ends on its own start: all of it was dropped.
+    #[test]
+    fn a_way_out_and_back_is_not_lost() {
+        let mut t = vec![toolpath(vec![
+            Point::new(10.0, 10.0),
+            Point::new(5.0, 10.0),
+            Point::new(10.0, 10.0),
+        ])];
+        let grid = DeviceGrid::new(20.0, Point::ZERO);
+        let report = round_runs(&mut t, &grid, 0.01, Vec2::new(1.0, 0.0), &nothing_kept());
+        assert!(report.max_drop_mm <= MAX_DROP_MM + DROP_EPS);
+        let points = &t[0].axis.as_ref().unwrap()[0].points;
+        assert!(points.contains(&Point::new(5.0, 10.0)), "{points:?}");
+        assert_eq!(points.last(), Some(&Point::new(10.0, 10.0)));
+        assert!(report.pushes_kept > 0);
+    }
+
+    /// A way out and back of one unit is within the bound: it is still
+    /// dropped, and the run ends on the point it already has.
+    #[test]
+    fn a_way_out_and_back_within_the_bound_is_dropped() {
+        let mut t = vec![toolpath(vec![
+            Point::new(8.0, 10.0),
+            Point::new(10.0, 10.0),
+            Point::new(9.95, 10.0),
+            Point::new(10.0, 10.0),
+        ])];
+        let grid = DeviceGrid::new(20.0, Point::ZERO);
+        let report = round_runs(&mut t, &grid, 0.25, Vec2::new(1.0, 0.0), &nothing_kept());
+        let run = &t[0].axis.as_ref().unwrap()[0];
+        assert_eq!(
+            run.points,
+            vec![Point::new(8.0, 10.0), Point::new(10.0, 10.0)]
+        );
+        assert_eq!((report.dropped, report.pushes_kept), (1, 0));
+        assert!(report.max_drop_mm > 0.04 && report.max_drop_mm <= MAX_DROP_MM + DROP_EPS);
     }
 }

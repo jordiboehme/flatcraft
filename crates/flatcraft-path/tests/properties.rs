@@ -8,12 +8,13 @@
 #[path = "support/shapes.rs"]
 mod shapes;
 
-use flatcraft_core::document::CutStrategy;
+use flatcraft_core::document::{CutStrategy, ObjectId};
 use flatcraft_path::clean::length;
 use flatcraft_path::containment::signed_area;
+use flatcraft_path::quantize::MAX_DROP_MM;
 use flatcraft_path::{
-    Compensation, CutPlan, HostSettings, PathRef, PipelineSettings, StrategySettings, Toolpath,
-    ToolpathKind, WASTE_SEG, plan,
+    Compensation, CutPlan, DeviceGrid, HostSettings, PathRef, PipelineSettings, PlacedPath,
+    StrategySettings, Toolpath, ToolpathKind, WASTE_SEG, plan,
 };
 use kurbo::{Point, Rect, Vec2};
 use proptest::prelude::*;
@@ -122,6 +123,88 @@ fn cuts(out: &CutPlan) -> impl Iterator<Item = &Toolpath> {
 
 fn of(out: &CutPlan, source: PathRef) -> impl Iterator<Item = &Toolpath> {
     cuts(out).filter(move |t| t.source == source)
+}
+
+/// Paths whose rounded runs end where they began, or nearly.
+#[derive(Debug, Clone, Copy)]
+enum Tricky {
+    /// Out and back on the same line, ending `gap` mm before its start.
+    OutAndBack { gap: f64 },
+    /// A closed ring 0.02 mm high.
+    Sliver,
+    /// An open square whose end lies `gap` mm from its start.
+    NearlyClosed { gap: f64 },
+    /// An open line with a corner.
+    Open,
+    /// A closed triangle.
+    Closed,
+}
+
+/// The path along +x from the origin, `len` mm long, and whether it closes.
+fn tricky_points(t: Tricky, len: f64) -> (Vec<Point>, bool) {
+    let p = Point::new;
+    match t {
+        Tricky::OutAndBack { gap } => (vec![p(0.0, 0.0), p(len, 0.0), p(gap, 0.0)], false),
+        Tricky::Sliver => (
+            vec![p(0.0, 0.0), p(len, 0.0), p(len, 0.02), p(0.0, 0.02)],
+            true,
+        ),
+        Tricky::NearlyClosed { gap } => (
+            vec![
+                p(0.0, 0.0),
+                p(len, 0.0),
+                p(len, len),
+                p(0.0, len),
+                p(0.0, gap),
+            ],
+            false,
+        ),
+        Tricky::Open => (vec![p(0.0, 0.0), p(len, 0.0), p(len / 2.0, len)], false),
+        Tricky::Closed => (vec![p(0.0, 0.0), p(len, 0.0), p(len / 2.0, len)], true),
+    }
+}
+
+/// A tricky path, its length, its direction in degrees and its start.
+type Placement = (Tricky, f64, f64, (f64, f64));
+
+fn tricky() -> impl Strategy<Value = Placement> {
+    let gap = || prop_oneof![Just(0.0), 0.0f64..0.12];
+    let kind = prop_oneof![
+        3 => gap().prop_map(|gap| Tricky::OutAndBack { gap }),
+        2 => Just(Tricky::Sliver),
+        2 => gap().prop_map(|gap| Tricky::NearlyClosed { gap }),
+        1 => Just(Tricky::Open),
+        1 => Just(Tricky::Closed),
+    ];
+    // Half of them along an axis: there the way back lies on the way out
+    // on the device units as well.
+    let deg = prop_oneof![(0u32..4).prop_map(|q| 90.0 * f64::from(q)), 0.0f64..360.0,];
+    (kind, 0.1f64..10.0, deg, (0.0f64..1.0, 0.0f64..1.0))
+}
+
+/// One path per cell, 40 mm apart.
+fn place_tricky(paths: &[Placement]) -> Vec<PlacedPath> {
+    paths
+        .iter()
+        .enumerate()
+        .map(|(k, &(kind, len, deg, (x, y)))| {
+            let start = Point::new(40.0 * (k as f64 + 1.0) + x, 40.0 + y);
+            let turn = kurbo::Affine::rotate(deg.to_radians()).then_translate(start.to_vec2());
+            let (pts, closed) = tricky_points(kind, len);
+            let pts: Vec<Point> = pts.into_iter().map(|q| turn * q).collect();
+            PlacedPath {
+                path: if closed {
+                    shapes::polygon(&pts)
+                } else {
+                    shapes::polyline(&pts)
+                },
+                source: PathRef {
+                    object: ObjectId(k as u64 + 1),
+                    path_index: 0,
+                },
+            }
+        })
+        .collect()
 }
 
 proptest! {
@@ -271,5 +354,47 @@ proptest! {
             }
         }
         prop_assert!(on_straights > 0);
+    }
+
+    /// Structural: whatever the blade offset and the device units, the
+    /// rounding never drops a planned point farther than `MAX_DROP_MM`
+    /// from the rounded run, and no planned axis point is lost: each lies
+    /// within that bound of its rounded run, or within the one unit on
+    /// each axis a kept point may move.
+    #[test]
+    fn no_offset_drops_more_than_the_bound(paths in proptest::collection::vec(tricky(), 1..=5)) {
+        let placed = place_tricky(&paths);
+        for units in [20.0, 40.0] {
+            for d in [0.005, 0.01, 0.02, 0.03, 0.05, 0.25, 0.45] {
+                let planned = |device_grid| {
+                    let host = HostSettings { device_grid, ..HostSettings::new(d, 0.0) };
+                    let s = PipelineSettings {
+                        compensation: Compensation::Host(host),
+                        ..PipelineSettings::with_defaults(area(), Point::ZERO)
+                    };
+                    plan(&placed, &s).expect("the paths plan")
+                };
+                let exact = planned(None);
+                let rounded = planned(Some(DeviceGrid::new(units, Point::ZERO)));
+                let drop = rounded.rounding.max_drop_mm;
+                prop_assert!(drop <= MAX_DROP_MM + 1e-9, "d {d}, {units} units: dropped {drop} mm");
+                let bound = MAX_DROP_MM.max(std::f64::consts::SQRT_2 / units) + 1e-9;
+                prop_assert_eq!(exact.toolpaths.len(), rounded.toolpaths.len());
+                for (e, r) in exact.toolpaths.iter().zip(&rounded.toolpaths) {
+                    let (e, r) = (e.runs(), r.runs());
+                    prop_assert_eq!(e.len(), r.len());
+                    for (e, r) in e.iter().zip(&r) {
+                        for &q in &e.points {
+                            let off = r.points.iter().map(|&a| a.distance(q))
+                                .fold(polyline_distance(q, &r.points), f64::min);
+                            prop_assert!(
+                                off <= bound,
+                                "d {d}, {units} units: {q:?} is {off} mm off {:?}", r.points
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
