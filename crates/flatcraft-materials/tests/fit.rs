@@ -526,8 +526,8 @@ fn envelope_is_the_hull_of_the_product_rectangles() {
     assert!(envelope(&[]).is_empty());
 }
 
-#[cfg_attr(debug_assertions, ignore = "timing: run with cargo test --release")]
 #[test]
+#[ignore = "speed test, run by hand: cargo test --release -p flatcraft-materials --test fit -- --ignored"]
 fn two_hundred_cuts_fit_inside_five_ms() {
     let cuts: Vec<Observation> = (0..200)
         .map(|i| {

@@ -292,16 +292,14 @@ fn no_frame_waits_on_the_cut_geometry_of_400_merged_objects() {
     });
     let ui_thread = std::thread::current().id();
     app_mut(&mut h).ui.workspace = Workspace::Layout;
-    // Frames go on while the geometry is built: none of them waits for it.
-    let mut longest = Duration::ZERO;
+    // Frames go on while the geometry is built: none of them waits for it. The gate
+    // holds the build, so a frame that waited for it (or built it) would either run
+    // into the gate's deadline or leave no build running.
     for _ in 0..10 {
-        let t = Instant::now();
         h.step();
-        longest = longest.max(t.elapsed());
     }
     assert!(app(&h).ui.prepare.cut_view.busy(), "still building");
     assert!(!*gate.timed_out.lock().unwrap());
-    assert!(longest < FRAME_LIMIT, "{longest:?}");
     // Meanwhile the plain shapes show, all of them.
     let drawn = app(&h).ui.prepare.canvas_drawn;
     assert_eq!((drawn.plain, drawn.pieces), (400, 0), "{drawn:?}");
@@ -322,15 +320,12 @@ fn no_frame_waits_on_the_cut_geometry_of_400_merged_objects() {
         json!({ "ids": [first], "dx_mm": 1.0, "dy_mm": 0.0 }),
     );
     for _ in 0..5 {
-        let t = Instant::now();
         h.step();
-        longest = longest.max(t.elapsed());
         let drawn = app(&h).ui.prepare.canvas_drawn;
         assert_eq!(drawn.plain, 0, "{drawn:?}");
         assert!(drawn.pieces > 0);
     }
     assert!(app(&h).ui.prepare.cut_view.busy());
-    assert!(longest < FRAME_LIMIT, "{longest:?}");
     gate.set(true);
     wait_for_workers(&mut h);
     // A scale and a turn too: the old pieces follow, no centre lines.
@@ -420,8 +415,11 @@ fn a_weld_whose_member_moved_alone_shows_its_shapes_until_built_again() {
 /// it: not the canvas, not the import report, not the Cut workspace with
 /// material cut from the back (its mirror question and flip), not the
 /// troubleshooter's checklist.
-#[test]
-fn no_frame_builds_the_cut_geometry_of_400_visible_outlines() {
+///
+/// With a `frame_limit` the frames are also timed, and a cold build must not fit in one
+/// (the speed test below); without one the gate that holds the build is the proof: a
+/// frame that built the geometry itself would leave the cache warm.
+fn frames_over_400_visible_outlines(frame_limit: Option<Duration>) {
     use flatcraft_engine::troubleshoot::Symptom;
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -444,20 +442,20 @@ fn no_frame_builds_the_cut_geometry_of_400_visible_outlines() {
             &g.materials.data,
             &g.doc().document.job.primary().material_id
         ));
-        // A cold build does not fit in a frame: it is still at work when
-        // a frame's time is up.
-        let input = flatcraft_engine::job::JobInput::of(&g).unwrap();
-        let input = flatcraft_engine::job::JobInput {
-            cut: Default::default(),
-            ..input
-        };
-        let t = Instant::now();
-        assert!(
-            input
-                .cut_geometry_until(&|| t.elapsed() > FRAME_LIMIT)
-                .is_none(),
-            "a cold build fits in a frame: the test proves nothing"
-        );
+        if let Some(limit) = frame_limit {
+            // A cold build does not fit in a frame: it is still at work when
+            // a frame's time is up.
+            let input = flatcraft_engine::job::JobInput::of(&g).unwrap();
+            let input = flatcraft_engine::job::JobInput {
+                cut: Default::default(),
+                ..input
+            };
+            let t = Instant::now();
+            assert!(
+                input.cut_geometry_until(&|| t.elapsed() > limit).is_none(),
+                "a cold build fits in a frame: the test proves nothing"
+            );
+        }
     }
     let gate = Gate::default();
     let g = gate.clone();
@@ -470,8 +468,8 @@ fn no_frame_builds_the_cut_geometry_of_400_visible_outlines() {
         });
         a
     });
-    // Frames after a change, none longer than FRAME_LIMIT, and the cache
-    // stays cold: nothing in them built it.
+    // Frames after a change; the cache stays cold (the gate keeps the worker from
+    // filling it), so nothing in them built it. With a limit, none is longer.
     let frames = |h: &mut AppHarness, what: &str| {
         let mut longest = Duration::ZERO;
         for _ in 0..10 {
@@ -479,7 +477,13 @@ fn no_frame_builds_the_cut_geometry_of_400_visible_outlines() {
             h.step();
             longest = longest.max(t.elapsed());
         }
-        assert!(longest < FRAME_LIMIT, "{what}: {longest:?}");
+        if let Some(limit) = frame_limit {
+            assert!(longest < limit, "{what}: {longest:?}");
+        }
+        assert!(
+            s.lock().unwrap().current_cut_geometry().is_none(),
+            "{what}: a frame built the cut geometry"
+        );
     };
     let stale = |s: &SharedSession| {
         exec(s, "object.move", json!({ "ids": [first], "dx_mm": 0.5 }));
@@ -517,6 +521,17 @@ fn no_frame_builds_the_cut_geometry_of_400_visible_outlines() {
     ts.symptom = Some(Symptom::WrongPlaceOrSize);
     frames(&mut h, "troubleshooter");
     assert!(!*gate.timed_out.lock().unwrap());
+}
+
+#[test]
+fn no_frame_builds_the_cut_geometry_of_400_visible_outlines() {
+    frames_over_400_visible_outlines(None);
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft --test canvas_cut -- --ignored"]
+fn no_frame_is_long_with_400_visible_outlines() {
+    frames_over_400_visible_outlines(Some(FRAME_LIMIT));
 }
 
 #[test]

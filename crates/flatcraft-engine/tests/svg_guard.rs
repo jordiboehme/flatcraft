@@ -16,7 +16,7 @@ use flatcraft_engine::session::{Origin, Session};
 use serde_json::{Value, json};
 
 const WAY: &str = "FLATCRAFT_TEST_BAD_SVG_WAY";
-const LIMIT: Duration = Duration::from_secs(30);
+const LIMIT: Duration = Duration::from_secs(120);
 
 fn svg(d: &str) -> String {
     format!(

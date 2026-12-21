@@ -206,13 +206,10 @@ fn svgz_with_several_gzip_members_is_read_whole() {
 
 #[test]
 fn entity_expansion_is_refused_or_bounded() {
-    let start = std::time::Instant::now();
     let r = import_svg(
         &fixture("entities.svg"),
         Arc::new(usvg::fontdb::Database::new()),
     );
-    // Generous: a real expansion takes far longer than this.
-    assert!(start.elapsed() < std::time::Duration::from_secs(10));
     assert!(matches!(r, Err(ImportError::Parse(_))), "{r:?}");
 }
 

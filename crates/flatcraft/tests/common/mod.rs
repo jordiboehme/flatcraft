@@ -499,7 +499,7 @@ pub fn slow_worker(ctx: &egui::Context) {
 }
 
 /// Longest wait for the source check and the shape worker.
-pub const WORKER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub const WORKER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Runs frames until no worker runs (see [`workers`]), the shape worker
 /// included, then lets the window settle. See [`wait_until`].

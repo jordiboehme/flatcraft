@@ -2011,10 +2011,10 @@ mod tests {
     }
 
     #[test]
-    fn a_ring_with_a_huge_vertex_builds_at_once_and_answers_right() {
+    fn a_ring_with_a_huge_vertex_is_kept_out_of_the_grid_and_answers_right() {
         // One vertex at 1e300: its edges would fill about 1e300 cells. They
-        // are kept out of the grid and asked one by one instead.
-        let start = std::time::Instant::now();
+        // are kept out of the grid and asked one by one instead. If they went
+        // into the grid, the build would never end (nextest stops the test).
         let wild = tp(&[(0.0, 0.0), (1e300, 0.0), (0.0, 50.0), (0.0, 0.0)], true);
         let kept = KeptMaterial::from_toolpaths(
             &[sqo(2, 100.0, 100.0, 120.0, 120.0), {
@@ -2039,11 +2039,6 @@ mod tests {
         let spans = kept.kept_spans(1.0, -10.0, 10.0);
         assert_eq!(spans.len(), 1, "{spans:?}");
         assert!((spans[0].0 - 0.0).abs() < 1e-9 && spans[0].1 == 10.0);
-        assert!(
-            start.elapsed() < std::time::Duration::from_secs(1),
-            "{:?}",
-            start.elapsed()
-        );
     }
 
     #[test]

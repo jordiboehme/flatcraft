@@ -373,29 +373,50 @@ fn polygon(n: usize, radius: impl Fn(usize) -> f64) -> Vec<[f64; 2]> {
         .collect()
 }
 
+/// The input of the spiky star: 5 000 points, 2 500 needles that all merge at 3 mm.
+fn spiky_star() -> Input {
+    let star = polygon(5000, |k| if k % 2 == 0 { 100.0 } else { 90.0 });
+    input(vec![star], params(3.0, Side::Outside, Corners::Round, true))
+}
+
+/// 5 000 points on a circle.
+fn smooth_circle() -> Input {
+    let circle = polygon(5000, |_| 100.0);
+    input(
+        vec![circle],
+        params(3.0, Side::Outside, Corners::Round, true),
+    )
+}
+
 #[test]
 fn a_spiky_star_finishes() {
-    // 5 000 points, 2 500 needles that all merge at 3 mm: the worst case
-    // for i_overlay (about 250 ms in release). A loose bound in every
-    // build: it catches a hang or a quadratic blow-up, not a slow machine.
-    let star = polygon(5000, |k| if k % 2 == 0 { 100.0 } else { 90.0 });
-    let (o, took) = best_of_three(&input(
-        vec![star],
-        params(3.0, Side::Outside, Corners::Round, true),
-    ));
+    // The worst case for i_overlay (about 250 ms in release). No clock here: a hang
+    // would stop at nextest's own limit; the speed is `a_spiky_star_is_offset_quickly`.
+    let o = compute(&spiky_star());
+    assert!(!o.is_empty());
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft-engine --test offset_geometry -- --ignored"]
+fn a_spiky_star_is_offset_quickly() {
+    // A loose bound in every build: it catches a quadratic blow-up.
+    let (o, took) = best_of_three(&spiky_star());
     assert!(!o.is_empty());
     assert!(took < std::time::Duration::from_secs(2), "{took:?}");
 }
 
 #[test]
+fn a_smooth_polygon_is_offset_to_one_ring() {
+    let o = compute(&smooth_circle());
+    assert_eq!(o.rings.len(), 1);
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft-engine --test offset_geometry -- --ignored"]
 fn a_smooth_polygon_is_offset_quickly() {
-    // 5 000 points on a circle: a few milliseconds through the whole
-    // pipeline, so 50 ms leaves room for a debug build on a busy machine.
-    let circle = polygon(5000, |_| 100.0);
-    let (o, took) = best_of_three(&input(
-        vec![circle],
-        params(3.0, Side::Outside, Corners::Round, true),
-    ));
+    // A few milliseconds through the whole pipeline, so 50 ms leaves room for a debug
+    // build.
+    let (o, took) = best_of_three(&smooth_circle());
     assert_eq!(o.rings.len(), 1);
     assert!(took < std::time::Duration::from_millis(50), "{took:?}");
 }

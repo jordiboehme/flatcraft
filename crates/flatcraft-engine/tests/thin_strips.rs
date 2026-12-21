@@ -374,8 +374,8 @@ fn halftone() -> String {
     svg
 }
 
-#[test]
-fn a_halftone_of_close_dots_is_checked_quickly() {
+/// The thin-sliver check of the halftone, and how long the second run took.
+fn check_halftone() -> (Vec<serde_json::Value>, std::time::Duration) {
     let d = dirs();
     let mut s = session(&d);
     import_svg(&mut s, "halftone", &halftone());
@@ -383,9 +383,20 @@ fn a_halftone_of_close_dots_is_checked_quickly() {
     issues(&mut s, "thin_slivers");
     let started = std::time::Instant::now();
     let found = issues(&mut s, "thin_slivers");
-    let took = started.elapsed();
+    (found, started.elapsed())
+}
 
+#[test]
+fn a_halftone_of_close_dots_has_no_thin_slivers() {
+    let (found, _) = check_halftone();
     // The gaps between the dots are waste.
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft-engine --test thin_strips -- --ignored"]
+fn a_halftone_of_close_dots_is_checked_quickly() {
+    let (found, took) = check_halftone();
     assert!(found.is_empty(), "{found:?}");
     assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
 }

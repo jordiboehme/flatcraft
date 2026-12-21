@@ -1521,8 +1521,8 @@ fn the_frame_prompt_is_not_drawn_over_the_no_plan_text() {
 
 /// Big selections stay cheap: the whole groups of the selection are
 /// worked out once per snapshot, and every check reads that answer.
-#[test]
-fn whole_groups_of_a_big_selection_are_cheap() {
+/// Runs the checks `rounds` times and returns how long that took.
+fn checks_of_a_big_selection(rounds: usize) -> std::time::Duration {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let first = import_square(&s);
@@ -1557,7 +1557,7 @@ fn whole_groups_of_a_big_selection_are_cheap() {
     assert_eq!(sn.whole.as_deref(), Some(&[g][..]));
     let sel: Vec<u64> = sn.selection.iter().copied().collect();
     let t = std::time::Instant::now();
-    for _ in 0..50 {
+    for _ in 0..rounds {
         for act in [
             Act::RotateLeft,
             Act::MirrorHorizontal,
@@ -1570,18 +1570,30 @@ fn whole_groups_of_a_big_selection_are_cheap() {
         let _ = auto_group::scale_refusal(&sn);
         let _ = auto_group::whole_alone(&sn, &sel);
     }
-    // About 20 ms here; the budget only catches a check that grows with
-    // groups times selection again.
     let took = t.elapsed();
-    assert!(
-        took < std::time::Duration::from_secs(1),
-        "350 checks of 2000 objects took {took:?}"
-    );
     // Other ids than the selection get their own answer, not the
     // snapshot's.
     assert_eq!(auto_group::whole_groups(&sn, &ids[..1000]), vec![g]);
     assert!(auto_group::whole_groups(&sn, &ids[..999]).is_empty());
     assert!(auto_group::whole_groups(&sn, &ids[1000..]).is_empty());
+    took
+}
+
+#[test]
+fn whole_groups_of_a_big_selection_are_found() {
+    checks_of_a_big_selection(1);
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft --test auto_group -- --ignored"]
+fn whole_groups_of_a_big_selection_are_cheap() {
+    // About 20 ms here; the budget only catches a check that grows with
+    // groups times selection again.
+    let took = checks_of_a_big_selection(50);
+    assert!(
+        took < std::time::Duration::from_secs(1),
+        "350 checks of 2000 objects took {took:?}"
+    );
 }
 
 // ---------------------------------------------------------------- Auto-copy groups

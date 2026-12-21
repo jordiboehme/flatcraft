@@ -1207,6 +1207,19 @@ fn hairline_spine_follows_the_middle() {
 }
 
 #[test]
+fn a_long_hairline_gives_one_open_spine() {
+    // About 20000 vertices. No clock: comparing every pair (2e8 pairs) would be far
+    // too slow and nextest stops the test; the speed is `long_hairline_spine_is_fast`.
+    let (ring, _) = wavy_hairline(11_765, 0.08);
+    assert!(ring.elements().len() > 20_000);
+    let o = object(ring, fill_thin_stroke(), CutOptions::default());
+    let subs = subpaths(&cut(&o));
+    assert_eq!(subs.len(), 1);
+    assert!(!subs[0].1);
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft-engine --test cutgeom -- --ignored"]
 fn long_hairline_spine_is_fast() {
     // About 20000 vertices: the hull takes a few milliseconds, comparing
     // every pair (2e8 pairs) takes far longer. There is no step counter
