@@ -285,6 +285,52 @@ impl SegmentGrid {
         best
     }
 
+    /// Whether a segment lies within `r` of `p`, for callers that bound
+    /// their work: `spend` is told how many cells and segments are looked
+    /// at next, and `None` from it ends the search with `None`. The search
+    /// stops at the first segment that near. A point or radius that is not
+    /// finite counts as near.
+    pub fn is_near(
+        &self,
+        p: Point,
+        r: f64,
+        mut spend: impl FnMut(u64) -> Option<()>,
+    ) -> Option<bool> {
+        if !(p.is_finite() && r.is_finite() && r >= 0.0) {
+            return Some(true);
+        }
+        let mut look = |ids: &[u32]| {
+            for &id in ids {
+                spend(1)?;
+                let (a, b, _) = self.segs[id as usize];
+                if segment_distance(p, a, b) <= r {
+                    return Some(true);
+                }
+            }
+            // The cell itself, so that empty cells are not free.
+            spend(1)?;
+            Some(false)
+        };
+        if look(&self.far)? {
+            return Some(true);
+        }
+        let Some((c0, r0, c1, r1)) = self.extent else {
+            return Some(false);
+        };
+        // Clamped as numbers, so a point far off never overflows a cell.
+        let reach = r + EPS;
+        let low = |v: f64, first: i64| (v / CELL_MM).floor().max(first as f64) as i64;
+        let high = |v: f64, last: i64| (v / CELL_MM).floor().min(last as f64) as i64;
+        for row in low(p.y - reach, r0)..=high(p.y + reach, r1) {
+            for col in low(p.x - reach, c0)..=high(p.x + reach, c1) {
+                if look(self.cell_ids(col, row))? {
+                    return Some(true);
+                }
+            }
+        }
+        Some(false)
+    }
+
     /// The tags of every segment within `r` of `p`, sorted, each once.
     /// Empty when `p` or `r` is not finite.
     pub fn tags_within(&self, p: Point, r: f64) -> Vec<usize> {
@@ -423,6 +469,8 @@ mod tests {
                     brute.sort_unstable();
                     brute.dedup();
                     assert_eq!(g.tags_within(p, r), brute, "{p:?} r {r}");
+                    let near = g.is_near(p, r, |_| Some(()));
+                    assert_eq!(near, Some(!brute.is_empty()), "{p:?} r {r}");
                 }
             }
         }
@@ -430,6 +478,32 @@ mod tests {
         assert_eq!(g.tags_within(Point::new(4.0, -6.0), 0.0), vec![1]);
         assert!(g.tags_within(Point::new(1e300, 1e300), 1.0).is_empty());
         assert!(g.tags_within(Point::new(f64::NAN, 0.0), 1.0).is_empty());
+        let near = |p, r| g.is_near(p, r, |_| Some(()));
+        assert_eq!(near(Point::new(4.0, -6.0), 0.0), Some(true));
+        assert_eq!(near(Point::new(1e300, 1e300), 1.0), Some(false));
+        assert_eq!(near(Point::new(f64::NAN, 0.0), 1.0), Some(true));
+    }
+
+    /// The search ends as soon as the caller has no work left, and tells
+    /// about every segment before it looks at it.
+    #[test]
+    fn is_near_stops_when_the_work_is_used_up() {
+        let mut g = SegmentGrid::default();
+        for _ in 0..100 {
+            g.insert(Point::new(0.1, 0.1), Point::new(0.2, 0.1), 0);
+        }
+        let look = |bound: u64| {
+            let mut left = bound;
+            let near = g.is_near(Point::new(0.9, 0.9), 0.1, |n| {
+                left = left.checked_sub(n)?;
+                Some(())
+            });
+            (near, bound - left)
+        };
+        assert_eq!(look(50), (None, 50));
+        let (near, work) = look(1000);
+        assert_eq!(near, Some(false));
+        assert!(work > 100, "{work}");
     }
 
     #[test]

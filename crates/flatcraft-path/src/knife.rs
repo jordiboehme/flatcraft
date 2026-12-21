@@ -431,7 +431,8 @@ fn heading_after(t: &Toolpath, before: Vec2) -> Vec2 {
         .map_or(before, Vec2::normalize)
 }
 
-fn unit_or(v: Vec2, fallback: Vec2) -> Vec2 {
+/// `v` with length 1, or `fallback` when it has no direction.
+pub(crate) fn unit_or(v: Vec2, fallback: Vec2) -> Vec2 {
     let len = v.hypot();
     if len > 0.0 && len.is_finite() {
         v / len
@@ -453,7 +454,7 @@ pub(crate) fn signed_turn(a: Vec2, b: Vec2) -> f64 {
 }
 
 /// `v` turned by `angle` radians (positive turns +x towards +y).
-fn rotate(v: Vec2, angle: f64) -> Vec2 {
+pub(crate) fn rotate(v: Vec2, angle: f64) -> Vec2 {
     let (sin, cos) = angle.sin_cos();
     Vec2::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos)
 }

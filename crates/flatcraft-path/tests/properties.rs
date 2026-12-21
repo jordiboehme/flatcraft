@@ -8,9 +8,13 @@
 #[path = "support/shapes.rs"]
 mod shapes;
 
-use flatcraft_core::document::{CutStrategy, ObjectId};
+use std::collections::BTreeMap;
+
+use flatcraft_core::document::{CutStrategy, ObjectId, WeedLines, WeedSettings};
+use flatcraft_path::align::{ALIGN_CLEAR_MM, ALIGN_MM, ALIGN_REACH_MM, Alignment, OtherStep};
 use flatcraft_path::clean::length;
 use flatcraft_path::containment::signed_area;
+use flatcraft_path::model::drag;
 use flatcraft_path::quantize::{MAX_DROP_MM, round_runs};
 use flatcraft_path::{
     AxisRun, Compensation, CutPlan, DeviceGrid, HostSettings, KeepMode, KeptMaterial, PathRef,
@@ -199,6 +203,175 @@ fn tricky() -> impl Strategy<Value = Placement> {
     // on the device units as well.
     let deg = prop_oneof![(0u32..4).prop_map(|q| 90.0 * f64::from(q)), 0.0f64..360.0,];
     (kind, 0.1f64..10.0, deg, (0.0f64..1.0, 0.0f64..1.0))
+}
+
+/// A step of one object per shape, crowded so that the shapes overlap and
+/// the free waste is small.
+#[derive(Debug, Clone)]
+struct Crowd {
+    shapes: Vec<CrowdShape>,
+    weed: WeedSettings,
+}
+
+#[derive(Debug, Clone)]
+struct CrowdShape {
+    /// The rings of one object, one inside the other, or one open line.
+    lines: Vec<Vec<Point>>,
+    closed: bool,
+    mode: KeepMode,
+}
+
+/// The cutting area of the crowded sheets.
+fn small_area() -> Rect {
+    Rect::new(5.0, 5.0, 75.0, 75.0)
+}
+
+fn crowd_shape() -> impl Strategy<Value = CrowdShape> {
+    let ring = (shapes::star(), 1.0f64..25.0, 1usize..=2);
+    let line = proptest::collection::vec((-10.0f64..10.0, -10.0f64..10.0), 2..=4);
+    let kind = prop_oneof![
+        3 => ring.prop_map(|(star, size, rings)| {
+            let nested = |k| star.points(Point::ZERO, size * [1.0, 0.4][k]);
+            ((0..rings).map(nested).collect(), true)
+        }),
+        1 => line.prop_map(|l| (vec![l.into_iter().map(Point::from).collect()], false)),
+    ];
+    let mode = prop_oneof![
+        8 => Just(KeepMode::Pieces),
+        2 => Just(KeepMode::Stencil),
+        1 => Just(KeepMode::Both),
+    ];
+    let centre = (5.0f64..75.0, 5.0f64..75.0);
+    (kind, mode, centre).prop_map(|((lines, closed), mode, c): ((Vec<Vec<Point>>, _), _, _)| {
+        let a = small_area();
+        let place = |q: &Point| {
+            let q = *q + kurbo::Vec2::from(c);
+            Point::new(q.x.clamp(a.x0, a.x1), q.y.clamp(a.y0, a.y1))
+        };
+        let mut lines: Vec<Vec<Point>> = lines
+            .iter()
+            .map(|l| l.iter().map(place).collect())
+            .collect();
+        if closed {
+            lines.iter_mut().for_each(|l| l.push(l[0]));
+        }
+        CrowdShape {
+            lines,
+            closed,
+            mode,
+        }
+    })
+}
+
+fn crowd(max: usize) -> impl Strategy<Value = Crowd> {
+    let shapes = proptest::collection::vec(crowd_shape(), 1..=max);
+    (shapes, any::<bool>(), any::<bool>()).prop_map(|(shapes, weed_box, lines)| Crowd {
+        shapes,
+        weed: WeedSettings {
+            weed_box,
+            lines: if lines {
+                WeedLines::Both
+            } else {
+                WeedLines::Off
+            },
+            ..WeedSettings::default()
+        },
+    })
+}
+
+impl Crowd {
+    fn plan(&self, s: PipelineSettings) -> Option<CutPlan> {
+        let mut placed = Vec::new();
+        let mut modes = BTreeMap::new();
+        for (k, shape) in self.shapes.iter().enumerate() {
+            let object = ObjectId(k as u64 + 1);
+            modes.insert(object, shape.mode);
+            for (path_index, line) in shape.lines.iter().enumerate() {
+                placed.push(PlacedPath {
+                    path: if shape.closed {
+                        shapes::polygon(&line[..line.len() - 1])
+                    } else {
+                        shapes::polyline(line)
+                    },
+                    source: PathRef { object, path_index },
+                });
+            }
+        }
+        // Shapes squeezed flat at the edge of the area may leave nothing.
+        plan(
+            &placed,
+            &PipelineSettings {
+                keep_modes: modes,
+                weed: self.weed,
+                ..s
+            },
+        )
+        .ok()
+    }
+
+    /// Whether `p` is kept, counted ring by ring from the drawn shapes.
+    fn keeps(&self, p: Point) -> bool {
+        let sheet = |m| m != KeepMode::Pieces;
+        let mut on_sheet = self.shapes.iter().any(|s| sheet(s.mode));
+        for s in &self.shapes {
+            if !s.closed {
+                // The sheet round a slit has no end.
+                if sheet(s.mode) {
+                    return true;
+                }
+                continue;
+            }
+            let depth = s.lines.iter().filter(|l| encloses(l, p)).count();
+            let inside = depth % 2 == 1;
+            match s.mode {
+                KeepMode::Pieces | KeepMode::Both if inside => return true,
+                KeepMode::Pieces if depth > 0 => on_sheet = false,
+                KeepMode::Stencil if inside => on_sheet = false,
+                _ => {}
+            }
+        }
+        on_sheet
+    }
+}
+
+/// Whether the closed line `ring` goes round `p` (even-odd).
+fn encloses(ring: &[Point], p: Point) -> bool {
+    let crossings = ring.windows(2).filter(|w| {
+        let (a, b) = (w[0], w[1]);
+        (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x)
+    });
+    crossings.count() % 2 == 1
+}
+
+/// How far `p` may lie in the waste of all `steps`, by the slow way: the
+/// distance to the nearest cut line, drawn line and edge of the area.
+fn room_at(p: Point, steps: &[(&Crowd, &CutPlan)]) -> f64 {
+    let a = small_area();
+    let mut room = (p.x - a.x0).min(a.x1 - p.x).min(p.y - a.y0).min(a.y1 - p.y);
+    for (crowd, out) in steps {
+        if crowd.keeps(p) {
+            return 0.0;
+        }
+        for s in &crowd.shapes {
+            for l in &s.lines {
+                room = room.min(polyline_distance(p, l));
+            }
+        }
+        for t in &out.toolpaths {
+            if t.kind != ToolpathKind::Alignment {
+                room = room.min(polyline_distance(p, &t.points));
+            }
+        }
+    }
+    room
+}
+
+/// The least room along the line `a`-`b`, checked every 0.1 mm.
+fn room_along(a: Point, b: Point, steps: &[(&Crowd, &CutPlan)]) -> f64 {
+    let n = (a.distance(b) / 0.1).ceil() as usize;
+    (0..=n)
+        .map(|k| room_at(a.lerp(b, k as f64 / n as f64), steps))
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// The part of the segment `a`-`b` within `eps` of `p`, as parameters
@@ -601,5 +774,85 @@ proptest! {
             same_way(&points, run, rounded_bound(units)),
             "{points:?} went {run:?}"
         );
+    }
+    /// Structural: wherever the blade points at first, the holder and the
+    /// tip of the alignment cut stay in free waste of every step, and no
+    /// spot is missed that would have been better.
+    #[test]
+    fn the_cut_stays_in_free_waste(
+        step in crowd(12),
+        other in proptest::option::of(crowd(4)),
+        d in prop_oneof![Just(0.45), 0.1f64..1.0],
+        units in prop_oneof![Just(20.0), Just(40.0)],
+        wrong in proptest::collection::vec(-179.0f64..179.0, 4),
+    ) {
+        let settings = PipelineSettings {
+            compensation: Compensation::Host(HostSettings {
+                device_grid: Some(DeviceGrid::new(units, Point::ZERO)),
+                ..HostSettings::new(d, 0.0)
+            }),
+            ..PipelineSettings::with_defaults(small_area(), Point::ZERO)
+        };
+        let other = other.and_then(|o| Some((o.plan(settings.clone())?, o)));
+        let aligned = PipelineSettings {
+            align: true,
+            other_steps: other.iter().map(|(out, _)| OtherStep::from(out)).collect(),
+            ..settings
+        };
+        let out = step.plan(aligned);
+        prop_assume!(out.is_some());
+        let out = out.unwrap();
+        let mut steps = vec![(&step, &out)];
+        steps.extend(other.iter().map(|(out, crowd)| (crowd, out)));
+
+        let found = out.alignment == Alignment::Cut;
+        prop_assert!(found || out.alignment == Alignment::NoRoom);
+        let first = out.toolpaths.iter().find(|t| t.kind != ToolpathKind::Alignment).unwrap();
+        let (start, along) = (first.points[0], (first.points[1] - first.points[0]).normalize());
+        let eighth = std::f64::consts::FRAC_PI_4;
+        let turn_of = |v: Vec2| along.cross(v).atan2(along.dot(v)).abs() / eighth;
+        let mut cost = f64::INFINITY;
+        if found {
+            prop_assert_eq!(out.toolpaths[0].kind, ToolpathKind::Alignment);
+            let planned = &out.toolpaths[0].points;
+            cost = planned[1].distance(start) + 2.0 * turn_of(planned[1] - planned[0]);
+            prop_assert!(planned[1].distance(start) <= ALIGN_REACH_MM + 1e-9);
+            // As it is sent, with the blade pointing anywhere.
+            let sent = out.toolpaths[0].runs()[0].points.clone();
+            prop_assert_eq!(sent.len(), 2);
+            for deg in wrong {
+                let n = (sent[0].distance(sent[1]) / 0.1).ceil() as usize;
+                let mut at = sent[0];
+                let mut tip = at - d * Vec2::from_angle(deg.to_radians());
+                for k in 0..=n {
+                    let next = sent[0].lerp(sent[1], k as f64 / n as f64);
+                    tip = drag(at, next, tip, d);
+                    at = next;
+                    for q in [at, tip] {
+                        let room = room_at(q, &steps);
+                        prop_assert!(room >= ALIGN_CLEAR_MM, "{:?} has {} mm", q, room);
+                    }
+                }
+            }
+        }
+        // Every spot that would have been better, with a hair more room
+        // than the search asks for.
+        let enough = ALIGN_CLEAR_MM + d + 0.05 + 0.02;
+        for ring in 2..=20 {
+            for k in 0..16 {
+                let round = Vec2::from_angle(std::f64::consts::TAU * f64::from(k) / 16.0);
+                let end = start + f64::from(ring) * round;
+                for turn in -2..=2 {
+                    let dir = Vec2::from_angle(along.atan2() + eighth * f64::from(turn));
+                    let better = f64::from(ring) + 2.0 * f64::from(turn).abs() < cost - 1e-6;
+                    let pushes = dir.x < (135.0f64 - 1e-6).to_radians().cos();
+                    if !better || pushes || room_at(end, &steps) < enough {
+                        continue;
+                    }
+                    let room = room_along(end - ALIGN_MM * dir, end, &steps);
+                    prop_assert!(room < enough, "missed {:?} going {:?}", end, dir);
+                }
+            }
+        }
     }
 }

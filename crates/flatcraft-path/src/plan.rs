@@ -12,6 +12,7 @@ use kurbo::{BezPath, PathEl, Point, Rect, Vec2};
 
 use flatcraft_core::geometry::RingDirection;
 
+use crate::align::{self, Alignment, OtherStep};
 use crate::containment::{self, KeepMode, KeptMaterial, Regions};
 use crate::knife::{self, Compensation, CornerMode};
 use crate::speed::CornerSpeed;
@@ -72,9 +73,16 @@ pub struct PipelineSettings {
     pub compensation: Compensation,
     /// What host compensation does at a corner ([`knife::apply`]).
     pub corner_mode: CornerMode,
-    /// A stroke cut first to turn the blade to a known heading. The engine
-    /// never sets it yet.
+    /// A stroke cut first to turn the blade to a known heading. Set by
+    /// hand it is cut as it is, whatever [`PipelineSettings::align`] says.
     pub alignment_stroke: Option<AlignmentStroke>,
+    /// Find a free spot in the waste for an alignment stroke
+    /// ([`align::place`]). Only a host-compensated blade gets one. What
+    /// came of it is in [`CutPlan::alignment`].
+    pub align: bool,
+    /// The other steps on the same sheet: the spot for the alignment
+    /// stroke keeps clear of them. Read by nothing else.
+    pub other_steps: std::sync::Arc<[OtherStep]>,
     /// The weed box and weed lines cut after the design ([`crate::weed`]).
     pub weed: WeedSettings,
     /// What each object counts as for the weed box per object: the
@@ -130,7 +138,7 @@ impl PipelineSettings {
     /// tolerances, 0.5 mm overcut, one pass, chained closed passes,
     /// counter-clockwise rings, no feed bands, the Quality strategy, a
     /// 0.025 mm shortest cut, tip compensation, arcs at corners, no
-    /// alignment stroke, no weeding and one speed.
+    /// alignment stroke, no other steps, no weeding and one speed.
     pub fn with_defaults(cutting_area: Rect, home: Point) -> Self {
         Self {
             cutting_area,
@@ -150,6 +158,8 @@ impl PipelineSettings {
             compensation: Compensation::Tip,
             corner_mode: CornerMode::Arc,
             alignment_stroke: None,
+            align: false,
+            other_steps: Default::default(),
             weed: WeedSettings::default(),
             weed_units: Default::default(),
             keep_modes: Default::default(),
@@ -319,6 +329,8 @@ pub struct CutPlan {
     /// `start_heading`.
     pub end_heading: Vec2,
     pub compensation: AppliedCompensation,
+    /// Whether the plan starts with an alignment stroke, and if not, why.
+    pub alignment: Alignment,
     /// Paths left out because they are shorter than
     /// `PipelineSettings::min_cut_mm`.
     pub dropped_short: usize,
@@ -584,10 +596,13 @@ fn lines_of_flat(
 ///    ([`weed::generate`], [`weed::sequence`])
 /// 9. passes and overcut: chained laps on closed rings, the overcut after
 ///    the last lap ([`passes::chain`])
-/// 10. knife: the alignment stroke and host compensation ([`knife::apply`]),
-///     with the job's kept material built from the first lap of each
-///     ordered `Cut` ring (Ruling F3)
-/// 11. corner speed, when it is on: the speed of every move of the axis
+/// 10. alignment, when it is asked for: a free spot in the waste for the
+///     alignment stroke ([`align::place`]), judged against the job's kept
+///     material, which is built from the first lap of each ordered `Cut`
+///     ring (Ruling F3)
+/// 11. knife: the alignment stroke and host compensation
+///     ([`knife::apply`]), with the same kept material
+/// 12. corner speed, when it is on: the speed of every move of the axis
 ///     runs ([`speed::apply`])
 pub fn plan(input: &[PlacedPath], s: &PipelineSettings) -> Result<CutPlan, PlanError> {
     plan_with_regions(input, s, &Regions::new())
@@ -698,7 +713,13 @@ pub fn plan_with_regions(
     // so chained laps and passes never cancel a ring.
     let kept =
         KeptMaterial::from_toolpaths_and_regions(&toolpaths, regions, mode_of, s.cutting_area);
-    let (compensation, rounding) = knife::apply_rounded(&mut toolpaths, s, &kept, s.start_heading);
+    let (stroke, alignment) = align::stroke_for(&toolpaths, &kept, s);
+    let with_stroke = PipelineSettings {
+        alignment_stroke: stroke,
+        ..s.clone()
+    };
+    let (compensation, rounding) =
+        knife::apply_rounded(&mut toolpaths, &with_stroke, &kept, s.start_heading);
     let grid = match s.compensation {
         Compensation::Host(h) => h.device_grid,
         Compensation::Tip => None,
@@ -724,6 +745,7 @@ pub fn plan_with_regions(
         end,
         end_heading,
         compensation,
+        alignment,
         dropped_short,
         dropped_weed_boxes: weeds.dropped_boxes,
         blocked_weed_boxes: weeds.blocked_boxes,

@@ -313,6 +313,7 @@ fn merge(tiles: &[Tile], area: Rect) -> CutPlan {
         end: last.end,
         end_heading: last.end_heading,
         compensation: AppliedCompensation::HostCalibration,
+        alignment: first.alignment,
         dropped_short: tiles.iter().map(|t| t.plan.dropped_short).sum(),
         dropped_weed_boxes: 0,
         blocked_weed_boxes: 0,

@@ -754,6 +754,8 @@ pub struct KeptMaterial {
     sheets: usize,
     /// The shared sheet: the whole cutting area, boundary included.
     sheet: Rect,
+    /// See [`KeptMaterial::keeps_sheet_without_shape`].
+    sheet_without_shape: bool,
 }
 
 impl KeptMaterial {
@@ -810,7 +812,15 @@ impl KeptMaterial {
                 .rings
                 .extend(rings.iter().filter(|r| r.len() >= 3).map(Vec::as_slice));
         }
-        Self::with_modes(&objects, cutting_area)
+        let sheet_without_shape = toolpaths
+            .iter()
+            .filter(|t| t.kind == ToolpathKind::Cut)
+            .map(|t| t.source.object)
+            .any(|o| !index.contains_key(&o) && keeps_sheet(mode_of(o)));
+        Self {
+            sheet_without_shape,
+            ..Self::with_modes(&objects, cutting_area)
+        }
     }
 
     /// One object of `rings` in `mode`, for tests.
@@ -844,6 +854,7 @@ impl KeptMaterial {
             ids: objects.iter().map(|o| o.id).collect(),
             sheets: objects.iter().filter(|o| keeps_sheet(o.mode)).count(),
             sheet: cutting_area,
+            sheet_without_shape: false,
         };
         for (o, object) in objects.iter().enumerate() {
             for ring in &object.rings {
@@ -930,6 +941,33 @@ impl KeptMaterial {
     /// The sheet a [`KeepMode::Stencil`] keeps: the cutting area.
     pub fn sheet(&self) -> Rect {
         self.sheet
+    }
+
+    /// True when an object of only open lines is [`KeepMode::Stencil`] or
+    /// [`KeepMode::Both`]. Its sheet should stay, but without a ring there
+    /// is no shape to tell the sheet from, and [`Self::is_kept`] does not
+    /// know about it. Who cuts beside the design has to ask here as well.
+    pub fn keeps_sheet_without_shape(&self) -> bool {
+        self.sheet_without_shape
+    }
+
+    /// Every ring edge.
+    pub(crate) fn edges(&self) -> impl Iterator<Item = (Point, Point)> + '_ {
+        self.grid.segments().map(|(a, b, _)| (a, b))
+    }
+
+    /// How much work [`Self::is_kept`] is for `p`: the cells of its row,
+    /// the edges in them, the edges outside the cells and the objects.
+    pub(crate) fn work_of_is_kept(&self, p: Point) -> u64 {
+        let g = &self.grid;
+        let row = cell(p.y);
+        let in_row: usize = match (g.row_end(row), g.extent()) {
+            (Some(end), Some((c0, ..))) => (cell(p.x).max(c0)..=end)
+                .map(|col| 1 + g.cell_ids(col, row).len())
+                .sum(),
+            _ => 0,
+        };
+        (1 + in_row + g.far_ids().len() + self.modes.len()) as u64
     }
 
     /// True when an object other than `of` keeps the shared sheet (it is
@@ -1021,6 +1059,7 @@ impl KeptMaterial {
             ids: Vec::new(),
             sheets: 0,
             sheet: self.sheet,
+            sheet_without_shape: false,
         };
         let mut objects: HashMap<usize, usize> = HashMap::new();
         let mut rings: HashMap<usize, usize> = HashMap::new();
