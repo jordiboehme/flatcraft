@@ -105,10 +105,46 @@ impl Attention {
         (self.scanned == Some(revision)).then_some(self.waits.as_slice())
     }
 
+    /// The waits as read last ([`Self::scanned`]).
+    pub(crate) fn waits(&self) -> &[WaitKey] {
+        &self.waits
+    }
+
     /// Keeps `waits` as read at the runner's `revision`.
     pub(crate) fn scanned(&mut self, revision: u64, waits: Vec<WaitKey>) {
         self.scanned = Some(revision);
         self.waits = waits;
+    }
+}
+
+/// The notices that lead to Jobs: one per start check that began while
+/// the person was outside Jobs ([`crate::ui::toasts::waits_notice`]), and
+/// one per send of the person to a plotter that waits in line behind
+/// another job ([`crate::ui::toasts::up_next_notice`]). Each goes when
+/// what it says is over, and all go once the person is in Jobs, where the
+/// rows say it.
+#[derive(Debug, Default)]
+pub struct Notices {
+    /// The start checks seen so far, in Jobs or elsewhere, while they
+    /// last: each gets one notice at most.
+    seen: HashSet<WaitKey>,
+    /// The notices shown: the toast's id and what it is about.
+    shown: Vec<(u64, Notice)>,
+}
+
+/// What a notice is about.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Notice {
+    /// This start check.
+    Waits(WaitKey),
+    /// This job, while it waits in line.
+    UpNext(flatcraft_engine::jobs::JobId),
+}
+
+impl Notices {
+    /// Keeps the toast `id` as the up-next notice of `job`.
+    pub(crate) fn up_next(&mut self, id: u64, job: flatcraft_engine::jobs::JobId) {
+        self.shown.push((id, Notice::UpNext(job)));
     }
 }
 
@@ -164,6 +200,75 @@ impl super::FlatCraftApp {
         }
         if let Some(d) = step.repaint_in {
             ctx.request_repaint_after(d);
+        }
+    }
+}
+
+impl super::FlatCraftApp {
+    /// Shows a notice for each start check that began while the person
+    /// was outside Jobs (D13), and takes notices away whose wait ended,
+    /// whose job left the line, or all of them in Jobs. A notice never
+    /// switches the workspace and never takes the keyboard. Folder waits
+    /// have their own picker and toast ([`super::sends`]). Runs after
+    /// [`Self::pump_attention`], which reads the waits. Never call it while
+    /// holding the session lock.
+    pub(crate) fn pump_wait_notices(&mut self) {
+        let checks: Vec<WaitKey> = self
+            .attention
+            .waits()
+            .iter()
+            .copied()
+            .filter(|k| k.2 != "folder")
+            .collect();
+        let fresh: Vec<WaitKey> = checks
+            .iter()
+            .copied()
+            .filter(|k| !self.notices.seen.contains(k))
+            .collect();
+        if fresh.is_empty() && self.notices.shown.is_empty() {
+            self.notices.seen.retain(|k| checks.contains(k));
+            return;
+        }
+        let in_jobs = self.ui.workspace == super::Workspace::Jobs;
+        let runner = std::sync::Arc::clone(&super::lock(&self.session).jobs);
+        // The toasts closed by the person, or gone otherwise, are no
+        // notices any more.
+        let toasts: HashSet<u64> = self.ui.toasts.iter().map(|t| t.id).collect();
+        let over: HashSet<u64> = self
+            .notices
+            .shown
+            .iter()
+            .filter(|(id, about)| {
+                in_jobs
+                    || !toasts.contains(id)
+                    || match about {
+                        Notice::Waits(k) => !checks.contains(k),
+                        Notice::UpNext(job) => runner.get(*job).is_none_or(|j| {
+                            j.state != flatcraft_engine::jobs::state::JobState::Queued
+                        }),
+                    }
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        if !over.is_empty() {
+            self.ui.toasts.retain(|t| !over.contains(&t.id));
+            self.notices.shown.retain(|(id, _)| !over.contains(id));
+        }
+        self.notices.seen.retain(|k| checks.contains(k));
+        for k in fresh {
+            self.notices.seen.insert(k);
+            if in_jobs {
+                continue;
+            }
+            let Some(view) = runner.get(k.0) else {
+                continue;
+            };
+            let frozen = runner.frozen(k.0);
+            let name = self.shown_job_name(frozen.as_deref(), &view.name);
+            let toast = super::Toast::info(super::toasts::waits_notice(&name, &view.machine_name))
+                .with_action(super::toasts::ToastAction::ShowJob(k.0));
+            self.notices.shown.push((toast.id, Notice::Waits(k)));
+            self.toast(toast);
         }
     }
 }

@@ -793,6 +793,8 @@ pub struct FlatCraftApp {
     pub clock: Clock,
     /// The window title and the attention request of waiting jobs.
     pub attention: attention::Attention,
+    /// The notices of waits and of sends up next, that lead to Jobs.
+    pub(crate) notices: attention::Notices,
     /// The window has the focus, as the last `WindowFocused` event said
     /// (true until one says otherwise). eframe's `ViewportInfo::focused`
     /// wins when it is filled.
@@ -919,6 +921,7 @@ impl FlatCraftApp {
             revealer: Box::new(files::NativeRevealer::default()),
             clock: std::sync::Arc::new(Instant::now),
             attention: attention::Attention::default(),
+            notices: attention::Notices::default(),
             focused: true,
             source_check: std::sync::Arc::new(flatcraft_engine::commands::sources::check_unlocked),
             source_check_job: None,
@@ -2139,15 +2142,13 @@ impl FlatCraftApp {
                 // Not done yet: queued behind another job, or a knife job
                 // at its start check. Nothing went out yet. The toast (with
                 // its one-tap rating after a USB job) and the last sent job
-                // come once, when it is done (`take_finished`). A file job queued behind
-                // another says "Queued." now; a knife job says nothing,
-                // its start check speaks for it.
+                // come once, when it is done (`take_finished`). A job queued
+                // behind another says so now (`sent`: "Queued." for a file
+                // job, "Up next on ..." for a knife job); a knife job at its
+                // start check gets the waiting notice (`pump_wait_notices`).
                 Ok(sent) if sent.value["state"].as_str() != Some("done") => {
                     self.ui.cut.sent_at = Some((pending.doc_id, (self.clock)()));
-                    let knife = runner.frozen(pending.id).is_some_and(|j| {
-                        flatcraft_engine::machines::kind(&j.profile).moves_a_knife()
-                    });
-                    if !knife && sent.value["state"].as_str() == Some("queued") {
+                    if sent.value["state"].as_str() == Some("queued") {
                         self.sent(&sent.value, None);
                     }
                     self.sends.later(pending);
@@ -4455,6 +4456,19 @@ impl FlatCraftApp {
             .any(|j| j.machine == me.machine && j.id < me.id && j.state.is_active())
     }
 
+    /// The job of the send reply `result` and its machine's name, when
+    /// the job goes to a plotter (USB or the test machine), not to a file.
+    /// Never call it while holding the session lock.
+    fn plotter_job(&self, result: &Value) -> Option<(flatcraft_engine::jobs::JobId, String)> {
+        let id = flatcraft_engine::jobs::JobId(result["job_id"].as_u64()?);
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        let frozen = runner.frozen(id)?;
+        if !flatcraft_engine::machines::kind(&frozen.profile).moves_a_knife() {
+            return None;
+        }
+        Some((id, runner.get(id)?.machine_name))
+    }
+
     /// The toast of a finished send: the written files and a link that
     /// shows them in the file manager.
     /// `material` is the material of the send: its test cut card folds.
@@ -4464,7 +4478,16 @@ impl FlatCraftApp {
         // check, not for its turn: the check says so.
         if result["state"].as_str() == Some("queued") {
             if self.waits_its_turn(result) {
-                self.toast(Toast::info(QUEUED));
+                match self.plotter_job(result) {
+                    // A plotter's job: where it is next, and the way there.
+                    Some((job, machine)) => {
+                        let toast = Toast::info(toasts::up_next_notice(&machine))
+                            .with_action(toasts::ToastAction::ShowJob(job));
+                        self.notices.up_next(toast.id, job);
+                        self.toast(toast);
+                    }
+                    None => self.toast(Toast::info(QUEUED)),
+                }
             }
             return;
         }
@@ -5234,6 +5257,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // After the focus events: a waiting job in the title, and its one
     // attention request.
     app.pump_attention(&ctx);
+    // A notice for a wait the person would miss outside Jobs.
+    app.pump_wait_notices();
     // A copy in another app takes the focus away, so a look when it comes
     // back (and when a right-click menu opens) keeps Paste's dims and
     // Paste as... current without a timer.

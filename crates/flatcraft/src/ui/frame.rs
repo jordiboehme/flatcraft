@@ -329,10 +329,11 @@ fn no_marker(_: &FlatCraftApp) -> usize {
     0
 }
 
-/// What waits for the person in Jobs. None yet: the count comes with the
-/// start check cards.
-fn jobs_marker(_: &FlatCraftApp) -> usize {
-    0
+/// What waits for the person in Jobs: what the app bar's indicator counts
+/// as waiting (jobs at a start check or a folder pick, paused jobs, and
+/// USB machines with a mark and no active job), so the two never disagree.
+pub fn jobs_marker(app: &FlatCraftApp) -> usize {
+    app.indicator_counts().waiting
 }
 
 /// The row of the workspace `w`.

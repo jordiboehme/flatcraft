@@ -38,6 +38,27 @@ pub fn holds(w: Workspace) -> String {
     frame::row(w).toolbar.group_names().join(" \u{b7} ")
 }
 
+/// What a workspace's marker says in its row of the list: how many
+/// things wait for the person there.
+pub fn marker_line(n: usize) -> String {
+    if n == 1 {
+        "1 waits for you".to_string()
+    } else {
+        format!("{n} wait for you")
+    }
+}
+
+/// The hover card of a workspace's marker: how many wait there, what
+/// counts, and the way there.
+pub fn marker_card(w: Workspace, n: usize) -> String {
+    format!(
+        "{} in {}. A job at its start check or waiting for a folder, a paused job, or a machine with a mark counts. Pick {} to see them and go on.",
+        marker_line(n),
+        w.name(),
+        w.name(),
+    )
+}
+
 /// The note under the list.
 pub const FOOTER: &str =
     "Layout and Prepare work on the open document. Jobs follows what your machines do.";
@@ -106,8 +127,20 @@ pub(crate) fn home_band(ui: &mut Ui, t: &Tokens) {
 fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
     let t = app.tokens;
     let current = app.ui.workspace;
-    let resp = tile(ui, &t, current);
-    let hint = match current {
+    // What waits in each workspace; the tile counts the other ones.
+    let markers: Vec<(Workspace, usize)> = frame::WORKSPACES
+        .iter()
+        .filter(|r| r.in_switcher)
+        .map(|r| (r.workspace, (r.marker)(app)))
+        .collect();
+    let elsewhere: Vec<(Workspace, usize)> = markers
+        .iter()
+        .copied()
+        .filter(|(w, n)| *w != current && *n > 0)
+        .collect();
+    let badge: usize = elsewhere.iter().map(|(_, n)| n).sum();
+    let resp = tile(ui, &t, current, badge);
+    let mut hint = match current {
         Workspace::Home => {
             format!("You are on Home. Pick Layout or Prepare to start working. {KEYS}")
         }
@@ -116,6 +149,9 @@ fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
             w.name()
         ),
     };
+    for (w, n) in &elsewhere {
+        hint.push_str(&format!(" {}", marker_card(*w, *n)));
+    }
     groups::card(&resp, "Workspace", &hint, None, false);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Workspace"));
 
@@ -170,8 +206,18 @@ fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
             }
         }
         for (i, w) in choices.into_iter().enumerate() {
-            let r = row(ui, &t, w, w == current, i == cursor);
+            let marker = markers.iter().find(|(m, _)| *m == w).map_or(0, |(_, n)| *n);
+            let r = row(ui, &t, w, w == current, i == cursor, marker);
             r.widget_info(|| WidgetInfo::selected(Role::Button, true, w == current, w.name()));
+            if marker > 0 {
+                groups::card(
+                    &r,
+                    &marker_line(marker),
+                    &marker_card(w, marker),
+                    None,
+                    false,
+                );
+            }
             if r.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
                 cursor = i;
             }
@@ -242,8 +288,10 @@ pub fn bottom_line_top(ui: &Ui, top: f32) -> f32 {
 
 /// The closed switcher: a colour bar on top, the icon and the name in the
 /// middle, and "Workspace" with a chevron at the foot, on the line of the
-/// group footers beside it and drawn like them.
-fn tile(ui: &mut Ui, t: &Tokens, w: Workspace) -> egui::Response {
+/// group footers beside it and drawn like them. `badge` > 0: an amber
+/// badge with that count at the top right, what waits in the other
+/// workspaces.
+fn tile(ui: &mut Ui, t: &Tokens, w: Workspace, badge: usize) -> egui::Response {
     let size = Vec2::new(tile_width(ui, w), TILE_HEIGHT);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if !ui.is_rect_visible(rect) {
@@ -324,12 +372,53 @@ fn tile(ui: &mut Ui, t: &Tokens, w: Workspace) -> egui::Response {
             Vec2::splat(chevron),
         ),
     );
+    if badge > 0 {
+        amber_badge(ui, t, rect, bar, badge);
+    }
     resp
+}
+
+/// The amber count at the top right of the tile `rect`, under its colour
+/// bar of height `bar`: a pill in the warning colour, its number in the
+/// warning text colour.
+fn amber_badge(ui: &Ui, t: &Tokens, rect: Rect, bar: f32, n: usize) {
+    let painter = ui.painter();
+    let text = painter.layout_no_wrap(n.to_string(), metrics::caption(), t.warn_text);
+    let pad = Vec2::new(metrics::SPACE_4, 1.0);
+    let size = Vec2::new(
+        (text.size().x + 2.0 * pad.x).max(text.size().y + 2.0 * pad.y),
+        text.size().y + 2.0 * pad.y,
+    );
+    let b = Rect::from_min_size(
+        egui::pos2(
+            rect.right() - metrics::SPACE_4 - size.x,
+            rect.top() + bar + metrics::SPACE_4,
+        ),
+        size,
+    );
+    let round = (size.y / 2.0) as u8;
+    painter.rect(
+        b,
+        round,
+        t.warn.gamma_multiply(0.2),
+        egui::Stroke::new(metrics::HAIRLINE, t.warn),
+        egui::StrokeKind::Inside,
+    );
+    let at = b.center() - text.size() / 2.0;
+    painter.galley(at, text, t.warn_text);
 }
 
 /// One row of the list: a colour bar, the icon in a tile, the name with a
 /// badge when it is the current one, what it is for and what it holds.
-fn row(ui: &mut Ui, t: &Tokens, w: Workspace, current: bool, cursor: bool) -> egui::Response {
+/// `marker` > 0: [`marker_line`] in amber at the right of the name's line.
+fn row(
+    ui: &mut Ui,
+    t: &Tokens,
+    w: Workspace,
+    current: bool,
+    cursor: bool,
+    marker: usize,
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(LIST_WIDTH, ROW_HEIGHT), Sense::click());
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -398,6 +487,15 @@ fn row(ui: &mut Ui, t: &Tokens, w: Workspace, current: bool, cursor: bool) -> eg
         );
         painter.rect_filled(b, r, accent.gamma_multiply(0.2));
         painter.galley(b.min + pad, badge, ink);
+    }
+    if marker > 0 {
+        painter.text(
+            egui::pos2(rect.right() - 12.0, name.center().y),
+            Align2::RIGHT_CENTER,
+            marker_line(marker),
+            metrics::secondary(),
+            t.warn_text,
+        );
     }
     painter.text(
         egui::pos2(x, rect.top() + 31.0),

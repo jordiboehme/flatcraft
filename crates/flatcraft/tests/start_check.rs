@@ -2011,7 +2011,14 @@ fn use_those_does_nothing_for_an_agents_job() {
     assert_eq!(step_force(&s), 18, "the values stay");
     assert_eq!(jobs(&s).len(), count, "no new job");
     assert!(waiting(&s), "the agent's job still waits");
-    assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
+    // Only the notice of the wait itself (the window is on Home).
+    let said: Vec<_> = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .filter(|t| t.action != Some(flatcraft::ui::toasts::ToastAction::ShowJob(id)))
+        .collect();
+    assert!(said.is_empty(), "{said:?}");
 }
 
 #[test]

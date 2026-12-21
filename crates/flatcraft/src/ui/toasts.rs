@@ -79,6 +79,18 @@ pub const SHOW_JOB: &str = "Show in Jobs";
 /// The hover card of [`SHOW_JOB`].
 pub const SHOW_JOB_CARD: &str = "Switches to Jobs and picks this job, so you see what it waits for and the button that goes on.";
 
+/// The notice of a job that waits for the person at a start check while
+/// they are outside Jobs. Its button is [`SHOW_JOB`].
+pub fn waits_notice(job: &str, machine: &str) -> String {
+    format!("{job} waits for you on {machine}.")
+}
+
+/// The notice of the person's send to a plotter that waits in line
+/// behind another job of its machine. Its button is [`SHOW_JOB`].
+pub fn up_next_notice(machine: &str) -> String {
+    format!("Up next on {machine}.")
+}
+
 /// What the button of a toast does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToastAction {

@@ -201,6 +201,21 @@ fn waiting_window() -> (
     Clock,
     MachineId,
 ) {
+    let (dir, s, mut h, clock, machine) = sent_in_prepare();
+    to_jobs(&mut h);
+    past_quiet(&mut h, &clock);
+    (dir, s, h, clock, machine)
+}
+
+/// Like [`waiting_window`], but the person stays in Prepare, where they
+/// pressed Send.
+fn sent_in_prepare() -> (
+    tempfile::TempDir,
+    SharedSession,
+    AppHarness,
+    Clock,
+    MachineId,
+) {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     run(
@@ -222,8 +237,6 @@ fn waiting_window() -> (
     step_until(&mut h, "the start check", |h| {
         !app(h).ui.start_check.cards.is_empty()
     });
-    to_jobs(&mut h);
-    past_quiet(&mut h, &clock);
     (dir, s, h, clock, machine)
 }
 
@@ -1704,4 +1717,309 @@ fn the_bar_folds_list_first() {
             .is_none()
     );
     h.get_by_role_and_label(Role::Button, bar::START);
+}
+
+// ---------------------------------------------------------------- notices
+
+use flatcraft::ui::frame;
+use flatcraft::ui::toasts::{self, ToastAction};
+
+/// The notices that lead to Jobs: their text and their job.
+fn show_job_notices(h: &AppHarness) -> Vec<(String, JobId)> {
+    app(h)
+        .ui
+        .toasts
+        .iter()
+        .filter_map(|t| match &t.action {
+            Some(ToastAction::ShowJob(id)) => Some((t.text.clone(), *id)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn titles(cmds: &[egui::ViewportCommand]) -> Vec<String> {
+    cmds.iter()
+        .filter_map(|c| match c {
+            egui::ViewportCommand::Title(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_wait_elsewhere_gives_one_notice_and_no_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": RECT_SVG, "name": "rect" }),
+    );
+    test_machine(&s);
+    run(
+        &s,
+        "project.save",
+        json!({ "path": dir.path().join("Rect.flatcraft") }),
+    );
+    let (mut h, _clock) = harness_with_clock(&dir, s.clone());
+    let sent = common::capture(&mut h, |h| {
+        send_to(h, "Workbench test");
+        step_until(h, "the start check", |h| {
+            !app(h).ui.start_check.cards.is_empty()
+        });
+        for _ in 0..3 {
+            h.step();
+        }
+    })
+    .viewport;
+    assert_eq!(titles(&sent), ["Waiting: FlatCraft"], "{sent:?}");
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare, "no switch");
+    let id = waiting_id(&s);
+    assert_eq!(
+        show_job_notices(&h),
+        vec![(toasts::waits_notice("Rect", "Workbench test"), id)]
+    );
+    assert_eq!(
+        toasts::waits_notice("Rect", "Workbench test"),
+        "Rect waits for you on Workbench test."
+    );
+    // More frames bring no second notice for the same wait.
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(show_job_notices(&h).len(), 1);
+    // Nothing took the keyboard: no widget has the focus.
+    assert!(h.ctx.memory(|m| m.focused()).is_none());
+    // The notice's button leads to Jobs, the waiting step picked.
+    h.get_by_role_and_label(Role::Button, toasts::SHOW_JOB)
+        .click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    assert_eq!(
+        app(&h).ui.jobs.picked,
+        Some(Pick {
+            key: RowKey::Job(id),
+            step: Some(0)
+        })
+    );
+    h.run_plan();
+    assert!(show_job_notices(&h).is_empty(), "the notice did its job");
+    common::held::runner(&s).stop(id);
+}
+
+#[test]
+fn the_notice_goes_when_the_wait_ends() {
+    let (_d, s, mut h, _clock, _m) = sent_in_prepare();
+    h.run_plan();
+    assert_eq!(show_job_notices(&h).len(), 1);
+    let id = waiting_id(&s);
+    common::held::runner(&s).stop(id);
+    step_until(&mut h, "the notice goes", |h| {
+        show_job_notices(h).is_empty()
+    });
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+}
+
+#[test]
+fn no_notice_while_in_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": RECT_SVG, "name": "rect" }),
+    );
+    let machine = test_machine(&s);
+    let (mut h, _clock) = harness_with_clock(&dir, s.clone());
+    to_jobs(&mut h);
+    send(&s, &machine);
+    step_until(&mut h, "the start check", |h| {
+        !app(h).ui.start_check.cards.is_empty()
+    });
+    h.run_plan();
+    assert!(show_job_notices(&h).is_empty());
+    // The wait was seen in Jobs: leaving brings no notice for it.
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
+    h.run_plan();
+    h.run_plan();
+    assert!(show_job_notices(&h).is_empty());
+    common::held::runner(&s).stop(waiting_id(&s));
+}
+
+#[test]
+fn a_job_behind_another_says_up_next_with_a_way_to_jobs() {
+    let mut w = common::held::held_window();
+    let first = w.running_job();
+    send_to(&mut w.h, "Workbench test");
+    let s = w.s.clone();
+    let second = || {
+        common::held::runner(&s)
+            .jobs()
+            .into_iter()
+            .find(|j| j.state == JobState::Queued)
+            .map(|j| j.id)
+    };
+    step_until(&mut w.h, "the second job waits in line", |_| {
+        second().is_some()
+    });
+    let second = second().unwrap();
+    step_until(&mut w.h, "the notice", |h| !show_job_notices(h).is_empty());
+    assert_eq!(
+        show_job_notices(&w.h),
+        vec![(toasts::up_next_notice("Workbench test"), second)]
+    );
+    assert_eq!(
+        toasts::up_next_notice("Workbench test"),
+        "Up next on Workbench test."
+    );
+    assert!(
+        !app(&w.h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == flatcraft::ui::QUEUED),
+        "a plotter job says where it is next"
+    );
+    assert_eq!(app(&w.h).ui.workspace, Workspace::Prepare);
+    // Its turn comes: the notice says it waits for you now.
+    w.hold.release();
+    let want = vec![(toasts::waits_notice("Square", "Workbench test"), second)];
+    step_until(&mut w.h, "the waiting notice replaces it", |h| {
+        show_job_notices(h) == want
+    });
+    assert_eq!(app(&w.h).ui.workspace, Workspace::Prepare);
+    w.h.get_by_role_and_label(Role::Button, toasts::SHOW_JOB)
+        .click();
+    w.h.run_plan();
+    assert_eq!(app(&w.h).ui.workspace, Workspace::Jobs);
+    assert_eq!(
+        app(&w.h).ui.jobs.picked,
+        Some(Pick {
+            key: RowKey::Job(second),
+            step: Some(0)
+        })
+    );
+    assert_eq!(common::held::job(&w.s, first).state, JobState::Done);
+    common::held::runner(&w.s).stop(second);
+}
+
+#[test]
+fn up_next_shows_its_job_in_jobs() {
+    let mut w = common::held::held_window();
+    let first = w.running_job();
+    send_to(&mut w.h, "Workbench test");
+    step_until(&mut w.h, "the notice", |h| !show_job_notices(h).is_empty());
+    let second = show_job_notices(&w.h)[0].1;
+    w.h.get_by_role_and_label(Role::Button, toasts::SHOW_JOB)
+        .click();
+    w.h.run_plan();
+    assert_eq!(app(&w.h).ui.workspace, Workspace::Jobs);
+    assert_eq!(
+        app(&w.h).ui.jobs.picked.as_ref().map(|p| p.key.clone()),
+        Some(RowKey::Job(second))
+    );
+    w.h.run_plan();
+    assert!(show_job_notices(&w.h).is_empty());
+    common::held::runner(&w.s).stop(first);
+    common::held::runner(&w.s).cancel(second);
+}
+
+#[test]
+fn a_paused_job_counts_in_the_marker() {
+    let mut w = common::held::held_window();
+    let first = w.running_job();
+    let marker = |h: &AppHarness| (frame::row(Workspace::Jobs).marker)(app(h));
+    assert_eq!(marker(&w.h), 0, "a running job waits for nobody");
+    common::held::runner(&w.s).pause(first);
+    let s = w.s.clone();
+    step_until(&mut w.h, "it pauses", |_| {
+        matches!(common::held::job(&s, first).state, JobState::Paused { .. })
+    });
+    w.h.run_plan();
+    assert_eq!(marker(&w.h), 1);
+    assert_eq!(marker(&w.h), app(&w.h).indicator_counts().waiting);
+    to_jobs(&mut w.h);
+    let row = app(&w.h)
+        .ui
+        .jobs
+        .rows
+        .iter()
+        .find(|r| r.key == RowKey::Job(first))
+        .expect("the paused job's row")
+        .group;
+    assert_eq!(row, Group::Now);
+    common::held::runner(&w.s).stop(first);
+}
+
+#[test]
+fn the_marker_and_the_indicator_agree() {
+    let dir = tempfile::tempdir().unwrap();
+    let bus = Arc::new(FakeFinder::new(vec![(
+        Found {
+            strings: Default::default(),
+            vid: 0x0b4d,
+            pid: 0x112b,
+            serial: Some("SER1".into()),
+            port: "usb-1".into(),
+        },
+        vec![FakeEvent::status("0"); 4],
+    )]));
+    std::fs::create_dir_all(dir.path().join("output")).unwrap();
+    let mut machines = Machines::seeded(Some(dir.path().join("output")));
+    let info = PresetInfo {
+        id: "silhouette-cameo-2".into(),
+        name: "Cameo".into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: false,
+        import_hint: None,
+    };
+    let cameo = machines.add_with_serial(&info, false, Some("SER1".into()));
+    machines.save(dir.path()).unwrap();
+    Machines::read(dir.path())
+        .unwrap()
+        .mark_needs_reset(dir.path(), &cameo)
+        .unwrap();
+    let profiles = flatcraft_device::ProfileStore::load(&dir.path().join("profiles")).unwrap();
+    let s: SharedSession = Arc::new(std::sync::Mutex::new(Session::with_finder(
+        profiles,
+        flatcraft_engine::prefs::Preferences::default(),
+        true,
+        dir.path().to_path_buf(),
+        Arc::clone(&bus) as Arc<dyn Finder>,
+    )));
+    common::import_square(&s);
+    let hold = common::held::Hold::default();
+    let _go = common::held::LetGo(hold.clone());
+    s.lock().unwrap().use_transports(Box::new(hold.clone()));
+    let one = common::held::test_machine(&s);
+    let two = common::held::add_machine(&s, "test-machine", "Workbench test 2", None);
+    let mut h = harness_with(&dir, s.clone(), |a| {
+        a.with_device_polling(flatcraft::ui::devices::Polling::Inline)
+    });
+    // A paused job on one test machine.
+    let paused = common::held::send(&s, &one);
+    common::held::runner(&s)
+        .start(paused, Origin::User, false)
+        .unwrap();
+    step_until(
+        &mut h,
+        "it runs",
+        |_| matches!(common::held::job(&s, paused).state, JobState::Running { progress, .. } if progress > 0.4),
+    );
+    common::held::runner(&s).pause(paused);
+    step_until(&mut h, "it pauses", |_| {
+        matches!(common::held::job(&s, paused).state, JobState::Paused { .. })
+    });
+    // A job at its start check on the other.
+    let waiting = common::held::send(&s, &two);
+    step_until(&mut h, "it waits", |_| {
+        matches!(common::held::job(&s, waiting).state, JobState::Waiting(_))
+    });
+    h.run_plan();
+    assert_eq!(app(&h).indicator_counts().waiting, 3);
+    assert_eq!((frame::row(Workspace::Jobs).marker)(app(&h)), 3);
+    common::held::runner(&s).stop(paused);
+    common::held::runner(&s).stop(waiting);
 }

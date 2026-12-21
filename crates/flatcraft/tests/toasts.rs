@@ -762,3 +762,27 @@ fn the_rating_note_asks_and_keeps_its_buttons_in_one_row() {
         "{first:?} under {question:?}"
     );
 }
+
+#[test]
+fn the_notices_that_lead_to_jobs_read_plainly_and_wait_for_the_person() {
+    use flatcraft::ui::toasts::{SHOW_JOB, ToastAction, up_next_notice, waits_notice};
+    assert_eq!(
+        waits_notice("Robot", "Cameo"),
+        "Robot waits for you on Cameo."
+    );
+    assert_eq!(up_next_notice("Cameo"), "Up next on Cameo.");
+    let card = flatcraft::ui::switcher::marker_card(flatcraft::ui::Workspace::Jobs, 2);
+    assert!(card.starts_with("2 wait for you in Jobs."), "{card}");
+    for t in [waits_notice("a", "b"), up_next_notice("b"), card] {
+        assert!(!t.contains('\u{2014}'), "{t}");
+    }
+    // With its Show in Jobs, a notice stays until it is answered.
+    let mut r = rig(false);
+    let job = flatcraft_engine::jobs::JobId(7);
+    app_mut(&mut r.h)
+        .toast(Toast::info(up_next_notice("Cameo")).with_action(ToastAction::ShowJob(job)));
+    r.h.run_plan();
+    *r.now.lock().unwrap() += LIFETIME * 3;
+    r.h.run_plan();
+    r.h.get_by_role_and_label(Role::Button, SHOW_JOB);
+}

@@ -63,7 +63,7 @@ use super::save_offer::{
 };
 use super::settings::set_name;
 use super::theme::Tokens;
-use super::toasts::{Toast, ToastAction};
+use super::toasts::Toast;
 
 /// The lead of a first start and of a resume.
 pub const LEAD: &str = "Check that the machine is set up like this before the knife moves.";
@@ -1304,13 +1304,8 @@ impl super::FlatCraftApp {
                         .unwrap_or_else(|| self.build_check(&runner, id, c))
                 })
                 .collect();
-            let waiting: HashSet<JobId> = cards.iter().map(|c| c.job).collect();
             self.ui.start_check.cards = cards;
             self.ui.start_check.prune();
-            self.ui.toasts.retain(|t| match &t.action {
-                Some(ToastAction::ShowJob(id)) => waiting.contains(id),
-                _ => true,
-            });
         }
         self.ui.prepare.panels.jobs_wait = !self.ui.start_check.cards.is_empty();
         // A simulated job's next step waits until Simulate played the step

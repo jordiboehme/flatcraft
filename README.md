@@ -133,7 +133,7 @@ Built with ADHD and other neurodivergent makers in mind: in hyperfocus nobody ta
 - **One-tap rating:** after a cut on a USB plotter with one blade step, the end note has Too shallow, Worked, Too deep and More... One tap and FlatCraft knows. A cutter that only takes a file, like an HPGL cutter, gets no buttons.
 - **Recipes:** keep a job as a recipe. It sits on Home under "Make it again", and one click opens the file with the settings back in place.
 - **Notes:** write what to change next time on any job. An agent can add a note too, by voice or by text.
-- **Waiting:** a job that waits for you puts "Waiting:" in the window title. After ten minutes in the background the Dock icon bounces once, or the taskbar button flashes once. Then it stays quiet.
+- **Waiting:** a job that waits for you puts "Waiting:" in the window title. Outside Jobs a short notice says so, with "Show in Jobs", and the workspace tile shows an amber count of what waits for you. After ten minutes in the background the Dock icon bounces once, or the taskbar button flashes once. Then it stays quiet.
 
 ## Status
 

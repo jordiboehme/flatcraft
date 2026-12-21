@@ -304,3 +304,64 @@ fn in_cut_the_stage_panel_is_flush_with_the_tile() {
     assert!((panel.top() - tile.top()).abs() < 0.5, "{panel:?} {tile:?}");
     assert!((panel.bottom() - tile.bottom()).abs() < 0.5);
 }
+
+#[test]
+fn the_switcher_marks_jobs_while_something_waits() {
+    assert_eq!(switcher::marker_line(1), "1 waits for you");
+    assert_eq!(switcher::marker_line(3), "3 wait for you");
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let machine = common::held::test_machine(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    let tile = h.get_by_role_and_label(Role::Button, "Workspace").rect();
+    let in_tile = |h: &AppHarness, want: &str| {
+        painted(h).iter().any(|sh| match sh {
+            egui::Shape::Text(t) => t.galley.text() == want && tile.contains(t.pos),
+            _ => false,
+        })
+    };
+    assert!(!in_tile(&h, "1"), "nothing waits: no badge");
+    let job = common::held::send(&s, &machine);
+    common::held::step_until(&mut h, "the start check", |h| {
+        !app(h).ui.start_check.cards.is_empty()
+    });
+    h.run_plan();
+    assert!(in_tile(&h, "1"), "the tile's badge");
+    // The tile's card says what the badge counts.
+    h.get_by_role_and_label(Role::Button, "Workspace").hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains("1 waits for you in Jobs.")
+            .next()
+            .is_some()
+    );
+    open_list(&mut h);
+    let jobs_row = h.get_by_role_and_label(Role::Button, "Jobs").rect();
+    let line = painted(&h)
+        .iter()
+        .find_map(|sh| match sh {
+            egui::Shape::Text(t) if t.galley.text() == "1 waits for you" => Some(t.pos),
+            _ => None,
+        })
+        .expect("the Jobs row says it");
+    assert!(jobs_row.contains(line), "{line:?} not in {jobs_row:?}");
+    // In Jobs itself the tile shows no badge: its own marker counts not.
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    h.run_plan();
+    let tile = h.get_by_role_and_label(Role::Button, "Workspace").rect();
+    let badge = painted(&h).iter().any(|sh| match sh {
+        egui::Shape::Text(t) => t.galley.text() == "1" && tile.contains(t.pos),
+        _ => false,
+    });
+    assert!(!badge, "no badge on the Jobs tile");
+    common::held::runner(&s).stop(job);
+}
