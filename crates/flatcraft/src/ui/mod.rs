@@ -130,6 +130,49 @@ fn simulated(job: &flatcraft_engine::jobs::FrozenJob) -> bool {
         .any(|st| st.sim.is_some() || st.sim_error.is_some())
 }
 
+/// True for a job of one step sent to the Simulator: it played at the
+/// send, and the window keeps the run of its reply
+/// (`app.ui.jobs.sent_runs`).
+fn one_step_sim(job: &flatcraft_engine::jobs::FrozenJob) -> bool {
+    job.steps.len() == 1
+        && matches!(
+            job.steps[0].payload,
+            flatcraft_engine::jobs::Payload::Simulate(_)
+        )
+        && !simulated(job)
+}
+
+/// How long an agent's send to the simulator waits for its job to show
+/// on the runner (the job is queued right after the send is noted).
+const AGENT_SIM_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// An agent's send to the simulator of the document `doc_id`, with the
+/// run it played when that is still the document's (`None` after an edit),
+/// waiting for its job since `at`.
+#[derive(Debug, Clone)]
+struct AgentSim {
+    doc_id: u64,
+    run: Option<std::sync::Arc<flatcraft_engine::simulate::SimRun>>,
+    at: Instant,
+}
+
+/// The stored simulation of the document `doc_id` while it is still valid
+/// (as [`flatcraft_engine::session::Session::last_sim`] for any tab).
+fn valid_sim(
+    s: &flatcraft_engine::session::Session,
+    doc_id: u64,
+) -> Option<std::sync::Arc<flatcraft_engine::simulate::SimRun>> {
+    let d = &s.docs[s.doc_index(doc_id).ok()?];
+    d.stored_sim()
+        .filter(|r| {
+            r.key.doc_id == doc_id
+                && r.key.doc_revision == d.revision()
+                && r.key.profiles_revision == s.profiles.revision()
+                && r.key.materials_revision == s.materials_revision()
+        })
+        .cloned()
+}
+
 /// [`SIMULATED`] for a send that finished while another tab was active.
 pub fn simulated_in(name: &str) -> String {
     format!("Holodeck cut of {name} complete. No real material was harmed.")
@@ -814,9 +857,9 @@ pub struct FlatCraftApp {
     /// The count of the newest send to the simulator the window has seen
     /// (`Session::last_simulator_send`): a higher one is new.
     simulator_sends_seen: u64,
-    /// For each simulated job of several steps: how many of its steps
-    /// Simulate took to play (see [`FlatCraftApp::pump_sim_jobs`]).
-    sim_played: std::collections::HashMap<flatcraft_engine::jobs::JobId, usize>,
+    /// An agent's sends to the simulator whose job the runner does not
+    /// list yet (see [`FlatCraftApp::pump_simulator_sends`]).
+    agent_sims: Vec<AgentSim>,
     /// The person's Documents folder, where the folder picker of a
     /// machine without a folder starts. Handed in by `main`
     /// ([`Self::with_documents_dir`]); `None` lets the system choose.
@@ -929,7 +972,7 @@ impl FlatCraftApp {
             saver: save_offer::Saver::default(),
             sends: sends::Sends::default(),
             simulator_sends_seen: seen,
-            sim_played: std::collections::HashMap::new(),
+            agent_sims: Vec::new(),
             documents_dir: None,
             frame_deadline: None,
             rng: rng::XorShift::default(),
@@ -1470,78 +1513,127 @@ impl FlatCraftApp {
     }
 
     /// The sends to the simulator the window did not start itself (an
-    /// agent's), every one since the last frame, oldest first: one of the
-    /// active tab plays like a window send, one of another tab gets a
-    /// toast that names its document at once. The window's own sends play
-    /// from their reply (`sent`, `landed_elsewhere`).
+    /// agent's), every one since the last frame, oldest first. Each waits
+    /// for its job on the runner: while Jobs shows, the job is picked and
+    /// its run plays there; elsewhere a notice names its document and
+    /// shows the job in Jobs. The window's own sends play from their reply
+    /// (`sent`, `landed_elsewhere`).
     fn pump_simulator_sends(&mut self) {
-        let (notes, active, key) = {
+        use flatcraft_engine::session::Origin;
+        let now = (self.clock)();
+        {
             let s = lock(&self.session);
-            (
-                s.simulator_sends_since(self.simulator_sends_seen),
-                s.doc().id(),
-                s.last_sim().map(|r| r.key.clone()),
-            )
-        };
-        for note in notes {
-            self.simulator_sends_seen = note.count;
-            if note.origin == flatcraft_engine::session::Origin::User {
-                continue;
+            for note in s.simulator_sends_since(self.simulator_sends_seen) {
+                self.simulator_sends_seen = note.count;
+                if note.origin != Origin::User {
+                    self.agent_sims.push(AgentSim {
+                        doc_id: note.doc_id,
+                        run: valid_sim(&s, note.doc_id),
+                        at: now,
+                    });
+                }
             }
-            if note.doc_id == active {
-                self.show_simulation();
-                self.ui.cut.sim.play_send(key.clone());
-            } else {
-                let name = self.doc_name(note.doc_id);
-                self.toast(Toast::info(simulated_in(&name)));
+        }
+        if self.agent_sims.is_empty() {
+            return;
+        }
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        let jobs = runner.jobs();
+        for send in std::mem::take(&mut self.agent_sims) {
+            // The oldest agent's one-step Simulator job of its document
+            // that no send took yet.
+            let job = jobs
+                .iter()
+                .filter(|j| !self.ui.jobs.played.contains_key(&j.id))
+                .find(|j| {
+                    runner.frozen(j.id).is_some_and(|f| {
+                        one_step_sim(&f)
+                            && f.origin != Origin::User
+                            && f.at_click.as_ref().is_some_and(|c| c.doc_id == send.doc_id)
+                    })
+                })
+                .map(|j| j.id);
+            match job {
+                Some(id) => self.agent_simulated(id, send.doc_id, send.run),
+                None if now.saturating_duration_since(send.at) < AGENT_SIM_WAIT => {
+                    self.agent_sims.push(send);
+                }
+                None => {
+                    let name = self.doc_name(send.doc_id);
+                    self.toast(Toast::info(simulated_in(&name)));
+                }
             }
         }
     }
 
-    /// Plays the steps of a simulated job of several steps in Simulate,
-    /// one after the other, each once it ran: the run the step froze at
-    /// the click. One step plays at a time; a job of another tab plays
-    /// nothing. While a job's step waits to play or plays, its next check
-    /// waits too ([`Self::sim_holds`]), so the pause card comes between
-    /// the steps as on a plotter.
+    /// An agent's send to the simulator played as the job `id` of the
+    /// document `doc_id`: while Jobs shows, the job is picked and `run`
+    /// plays (the holodeck toast at its end); elsewhere, or with nothing
+    /// to play, a notice names the document and shows the job in Jobs.
+    fn agent_simulated(
+        &mut self,
+        id: flatcraft_engine::jobs::JobId,
+        doc_id: u64,
+        run: Option<std::sync::Arc<flatcraft_engine::simulate::SimRun>>,
+    ) {
+        self.ui.jobs.played.insert(id, 1);
+        if let Some(run) = &run {
+            self.ui
+                .jobs
+                .sent_runs
+                .insert(id, std::sync::Arc::clone(run));
+        }
+        match run {
+            Some(run) if self.ui.workspace == Workspace::Jobs => {
+                self.show_job(id);
+                self.ui.jobs.sim.play_step(id, 0, run);
+            }
+            _ => {
+                let name = self.doc_name(doc_id);
+                self.toast(
+                    Toast::info(simulated_in(&name)).with_action(toasts::ToastAction::ShowJob(id)),
+                );
+            }
+        }
+    }
+
+    /// Plays the steps of a Simulator job of several steps in the Jobs
+    /// preview, one after the other, each once it ran: the run the step
+    /// froze at the click. One step plays at a time. The first step plays
+    /// while Jobs shows (its job is picked), a later one only while its
+    /// job is still picked; a step nobody watches counts as played at
+    /// once, so the job never waits for a playback nobody sees. While a
+    /// job's step waits to play or plays, its next check waits too
+    /// ([`Self::sim_holds`]), so the pause card comes between the steps as
+    /// on a plotter.
     fn pump_sim_jobs(&mut self) {
         use flatcraft_engine::jobs::state::JobState;
-        let (runner, active) = {
-            let s = lock(&self.session);
-            (std::sync::Arc::clone(&s.jobs), s.doc().id())
-        };
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
         let jobs = runner.jobs();
-        self.sim_played
-            .retain(|id, _| jobs.iter().any(|j| j.id == *id));
-        // The run of a job that ended is handed back to the document's own
-        // simulation: at once for a job stopped, failed or cancelled, and
-        // once its last step played for a job that is done.
-        if let Some((id, _)) = self.ui.cut.sim.job_step() {
-            let state = jobs.iter().find(|j| j.id == id).map(|j| j.state.clone());
-            match state {
+        let listed = |id: &flatcraft_engine::jobs::JobId| jobs.iter().any(|j| j.id == *id);
+        self.ui.jobs.played.retain(|id, _| listed(id));
+        self.ui.jobs.sent_runs.retain(|id, _| listed(id));
+        // A job stopped, failed or cancelled while its step plays ends the
+        // playback quietly: its end is no news.
+        if let Some((id, _)) = self.ui.jobs.sim.playing_job() {
+            let ended = match jobs.iter().find(|j| j.id == id).map(|j| &j.state) {
                 None
                 | Some(
                     JobState::Stopped
                     | JobState::CancelledAtPlotter
                     | JobState::Failed(_)
                     | JobState::Cancelled,
-                ) => {
-                    // Quietly: its end is no news.
-                    self.ui.cut.sim.end_job_play();
-                    self.ui.cut.sim.clock.send = None;
-                }
-                // After the toast of its end (`take_send_done`).
-                Some(JobState::Done)
-                    if self.ui.cut.sim.clock.send.is_none() && !self.sim_holds(id) =>
-                {
-                    self.ui.cut.sim.end_job_play();
-                }
-                Some(_) => {}
+                ) => true,
+                Some(_) => false,
+            };
+            if ended {
+                self.ui.jobs.sim.end_job_play();
             }
         }
-        if self.ui.cut.sim.playing_job().is_some() {
+        if self.ui.jobs.sim.playing_job().is_some() {
             return;
         }
+        let in_jobs = self.ui.workspace == Workspace::Jobs;
         for j in &jobs {
             let Some(frozen) = runner.frozen(j.id) else {
                 continue;
@@ -1549,46 +1641,105 @@ impl FlatCraftApp {
             if !simulated(&frozen) {
                 continue;
             }
+            // The person's own send whose reply the window did not take
+            // yet: its reply shows the job in Jobs first (`sent`).
+            let replying = frozen.origin == flatcraft_engine::session::Origin::User
+                && frozen
+                    .at_click
+                    .as_ref()
+                    .is_some_and(|c| self.long.sending(c.doc_id));
+            if replying {
+                continue;
+            }
             let done = j
                 .steps
                 .iter()
                 .take_while(|(_, st)| *st == flatcraft_engine::jobs::StepState::Done)
                 .count();
-            let played = self.sim_played.entry(j.id).or_insert(0);
-            if *played >= done {
-                continue;
+            loop {
+                let played = self.ui.jobs.played.entry(j.id).or_insert(0);
+                if *played >= done {
+                    break;
+                }
+                let i = *played;
+                *played += 1;
+                let Some(step) = frozen.steps.get(i) else {
+                    continue;
+                };
+                if let Some(why) = &step.sim_error {
+                    self.toast(Toast::info(sim_skipped_text(i + 1, why)));
+                    continue;
+                }
+                let Some(sim) = &step.sim else {
+                    continue;
+                };
+                let picked = self
+                    .ui
+                    .jobs
+                    .picked
+                    .as_ref()
+                    .is_some_and(|p| p.key == jobs::tree::RowKey::Job(j.id));
+                if !in_jobs || (i > 0 && !picked) {
+                    continue;
+                }
+                if !picked {
+                    self.show_job(j.id);
+                }
+                self.ui.jobs.picked = Some(jobs::Pick {
+                    key: jobs::tree::RowKey::Job(j.id),
+                    step: Some(i),
+                });
+                self.ui
+                    .jobs
+                    .sim
+                    .play_step(j.id, i, std::sync::Arc::clone(&sim.0));
+                return;
             }
-            let i = *played;
-            *played += 1;
-            let Some(step) = frozen.steps.get(i) else {
-                continue;
-            };
-            if let Some(why) = &step.sim_error {
-                self.toast(Toast::info(sim_skipped_text(i + 1, why)));
-                continue;
-            }
-            let Some(sim) = step.sim.as_ref().filter(|s| s.0.key.doc_id == active) else {
-                continue;
-            };
-            // The first step opens Simulate; a person who left it since
-            // is not pulled back for a later step.
-            let watching = self.ui.workspace == Workspace::Prepare && self.ui.cut.sim_view;
-            if i > 0 && !watching {
-                continue;
-            }
-            self.show_simulation();
-            self.ui
-                .cut
-                .sim
-                .play_step(j.id, i, active, std::sync::Arc::clone(&sim.0));
-            return;
         }
     }
 
-    /// True while a step of the simulated job `id` waits to play or plays
-    /// in Simulate: its next check waits for it.
-    pub(crate) fn sim_holds(&self, id: flatcraft_engine::jobs::JobId) -> bool {
-        if self.ui.cut.sim.playing_job().is_some_and(|(j, _)| j == id) {
+    /// The run the Jobs preview shows for the pick: a step of a Simulator
+    /// job with a run (a one-step send's, or what the step froze at the
+    /// click). A job of several steps picked as a whole keeps the step
+    /// that shows. Anything else shows no run, and a playback ends
+    /// quietly. Never call it while holding the session lock.
+    pub(crate) fn follow_sim_pick(&mut self) {
+        let want = self.ui.jobs.picked.as_ref().and_then(|p| {
+            let jobs::tree::RowKey::Job(id) = p.key else {
+                return None;
+            };
+            let shown = self.ui.jobs.sim.job_step();
+            if let Some(run) = self.ui.jobs.sent_runs.get(&id) {
+                return p
+                    .step
+                    .is_none_or(|i| i == 0)
+                    .then(|| (id, 0, Some(std::sync::Arc::clone(run))));
+            }
+            match p.step {
+                None => shown.filter(|(j, _)| *j == id).map(|(j, i)| (j, i, None)),
+                Some(i) if shown == Some((id, i)) => Some((id, i, None)),
+                Some(i) => {
+                    let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+                    let frozen = runner.frozen(id)?;
+                    let run = std::sync::Arc::clone(&frozen.steps.get(i)?.sim.as_ref()?.0);
+                    Some((id, i, Some(run)))
+                }
+            }
+        });
+        let sim = &mut self.ui.jobs.sim;
+        match want {
+            None => sim.end_job_play(),
+            Some((id, i, Some(run))) if sim.job_step() != Some((id, i)) => {
+                sim.show_step(id, i, run);
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// True while a step of the Simulator job `id` waits to play or plays
+    /// in the Jobs preview: its next check waits for it.
+    pub fn sim_holds(&self, id: flatcraft_engine::jobs::JobId) -> bool {
+        if self.ui.jobs.sim.playing_job().is_some_and(|(j, _)| j == id) {
             return true;
         }
         let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
@@ -1601,16 +1752,16 @@ impl FlatCraftApp {
             .take_while(|(_, st)| *st == flatcraft_engine::jobs::StepState::Done)
             .count();
         runner.frozen(id).is_some_and(|f| simulated(&f))
-            && self.sim_played.get(&id).copied().unwrap_or(0) < done
+            && self.ui.jobs.played.get(&id).copied().unwrap_or(0) < done
     }
 
-    /// True when the end of the playback that just ended is news: the
-    /// document's own simulation, or the last step of a simulated job
-    /// that is done. A job stopped meanwhile, or one with steps still to
-    /// come, says nothing.
+    /// True when the end of the playback that just ended is news: the last
+    /// step of a Simulator job that is done (a one-step send's run too). A
+    /// job stopped meanwhile, or one with steps still to come, says
+    /// nothing.
     fn sim_end_is_news(&self) -> bool {
-        let Some((id, step)) = self.ui.cut.sim.job_step() else {
-            return true;
+        let Some((id, step)) = self.ui.jobs.sim.job_step() else {
+            return false;
         };
         let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
         runner.frozen(id).is_some_and(|f| step + 1 == f.steps.len())
@@ -2526,8 +2677,19 @@ impl FlatCraftApp {
     /// the active document.
     fn landed_elsewhere(&mut self, command: &str, doc_id: u64, v: &Value) {
         let name = self.doc_name(doc_id);
+        // A send to the simulator of a tab no longer active: its job's
+        // run is kept, and the notice shows it in Jobs.
         if command == "job.send" && v["simulated"].as_bool() == Some(true) {
-            self.toast(Toast::info(simulated_in(&name)));
+            let mut toast = Toast::info(simulated_in(&name));
+            if let Some(id) = v["job_id"].as_u64() {
+                let id = flatcraft_engine::jobs::JobId(id);
+                self.ui.jobs.played.insert(id, 1);
+                if let Some(run) = valid_sim(&lock(&self.session), doc_id) {
+                    self.ui.jobs.sent_runs.insert(id, run);
+                }
+                toast = toast.with_action(toasts::ToastAction::ShowJob(id));
+            }
+            self.toast(toast);
             return;
         }
         let count = |n: usize, one: &str, many: &str| {
@@ -4494,31 +4656,40 @@ impl FlatCraftApp {
         if let Some(m) = material {
             self.ui.sent_materials.push(m);
         }
-        // A project of several steps sent to the simulator waits at its
-        // start check: Simulate plays each step once it ran
-        // (`pump_sim_jobs`). Nothing went out yet.
+        // A project of several steps sent to the simulator shows in Jobs:
+        // the preview plays each step once it ran (`pump_sim_jobs`).
         if let Some(id) = result["job_id"].as_u64()
             && result["simulated"].is_null()
         {
+            let id = flatcraft_engine::jobs::JobId(id);
             let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
-            let simulated = runner
-                .frozen(flatcraft_engine::jobs::JobId(id))
-                .is_some_and(|f| {
-                    f.steps.iter().any(|st| {
-                        matches!(st.payload, flatcraft_engine::jobs::Payload::Simulate(_))
-                    })
-                });
+            let simulated = runner.frozen(id).is_some_and(|f| {
+                f.steps
+                    .iter()
+                    .any(|st| matches!(st.payload, flatcraft_engine::jobs::Payload::Simulate(_)))
+            });
             if simulated {
+                self.show_job(id);
                 return;
             }
         }
-        // A send to the simulator writes and cuts nothing: it opens the
-        // simulation view, which plays the run the send stored from 0 at
-        // the plotter's speed. The toast comes when it reaches the end.
+        // A send to the simulator writes and cuts nothing: Jobs shows its
+        // job and plays the run the send stored, from 0 at the plotter's
+        // speed. The toast comes when it reaches the end.
         if result["simulated"].as_bool() == Some(true) {
-            self.show_simulation();
-            let key = lock(&self.session).last_sim().map(|r| r.key.clone());
-            self.ui.cut.sim.play_send(key);
+            let run = lock(&self.session).last_sim().cloned();
+            if let Some(id) = result["job_id"].as_u64() {
+                let id = flatcraft_engine::jobs::JobId(id);
+                self.ui.jobs.played.insert(id, 1);
+                self.show_job(id);
+                if let Some(run) = run {
+                    self.ui
+                        .jobs
+                        .sent_runs
+                        .insert(id, std::sync::Arc::clone(&run));
+                    self.ui.jobs.sim.play_step(id, 0, run);
+                }
+            }
             return;
         }
         if let Some(e) = result["cut_log_error"].as_str() {
@@ -5179,6 +5350,12 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         ctx.request_repaint();
     }
     app.pump_sim_jobs();
+    // The Jobs preview shows the run of the pick; away from Jobs nobody
+    // watches, and a playback ends quietly (after its end, if it reached
+    // it, said so below).
+    if app.ui.workspace == Workspace::Jobs {
+        app.follow_sim_pick();
+    }
     app.pump_start_checks(&ctx);
     // A simulator send ends on a worker: its fold comes here.
     app.fold_sent(&ctx);
@@ -5355,12 +5532,15 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         workspace == Workspace::Prepare,
         snap.as_ref().map(|s| s.doc_id),
     );
-    // A send's playback reached its end in the last frame: now it is done,
-    // also when the person left the view right after (the end was watched;
-    // leaving before the end drops it, see `keep_sim_view`).
-    // A simulated job of several steps says so once, after its last step.
-    if app.ui.cut.sim.clock.take_send_done() && app.sim_end_is_news() {
+    // A Simulator job's playback reached its end in the last frame: now
+    // it is done, also when the person left Jobs right after (the end was
+    // watched; leaving before the end drops it). A job of several steps
+    // says so once, after its last step.
+    if app.ui.jobs.sim.clock.take_send_done() && app.sim_end_is_news() {
         app.toast(Toast::info(SIMULATED));
+    }
+    if workspace != Workspace::Jobs {
+        app.ui.jobs.sim.end_job_play();
     }
     if let Some(snap) = &snap {
         // A plan that landed this frame was built on the worker; its cut

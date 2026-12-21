@@ -1308,8 +1308,8 @@ impl super::FlatCraftApp {
             self.ui.start_check.prune();
         }
         self.ui.prepare.panels.jobs_wait = !self.ui.start_check.cards.is_empty();
-        // A simulated job's next step waits until Simulate played the step
-        // before (`pump_sim_jobs`), wherever the person is.
+        // A simulated job's next step waits until the Jobs preview played
+        // the step before, or nobody watched it (`pump_sim_jobs`).
         for i in 0..self.ui.start_check.cards.len() {
             let job = self.ui.start_check.cards[i].job;
             self.ui.start_check.cards[i].hold = self.sim_holds(job).then_some(SIM_HOLD);

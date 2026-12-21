@@ -832,39 +832,45 @@ fn wait_for_send(h: &mut AppHarness) {
     h.run_plan();
 }
 
+/// The Jobs preview's playback of a Simulator job.
+fn jobs_sim(h: &AppHarness) -> &sim::SimState {
+    &app(h).ui.jobs.sim
+}
+
+/// A send to the Simulator switches to Jobs, picks its job and plays it
+/// in the preview with the playback bar under it; Prepare's simulation
+/// view stays closed. A send from the menu does the same.
 #[test]
-fn sending_to_the_simulator_opens_the_simulation_view() {
-    for (knife, status) in [
-        (HOST, "Good · 100 % on target"),
-        ("{ Firmware = { fc = 18 } }", "Not graded"),
-    ] {
+fn a_simulator_send_plays_in_jobs() {
+    use flatcraft::ui::jobs::tree::RowKey;
+    for knife in [HOST, "{ Firmware = { fc = 18 } }"] {
         let dir = tempfile::tempdir().unwrap();
         let s = simulator_session(&dir, knife);
         common::import_square(&s);
         let mut h = harness(&dir, s.clone(), false);
         app_mut(&mut h).ui.workspace = Workspace::Prepare;
         h.run_plan();
-        assert!(!app(&h).ui.cut.sim_view);
+        slow_motion(&mut h);
         h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
-        wait_for_send(&mut h);
-        assert!(app(&h).ui.cut.sim_view, "{knife}");
-        assert_eq!(simulate_status(&mut h), status, "{knife}");
-        assert!(h.query_by_label(flatcraft::ui::cut::BACK_TO_JOB).is_some());
-        // The canvas and the playback bar play the simulation.
-        assert!(app(&h).ui.cut.sim.clock.total_mm > 0.0);
-        assert!(!h.get_by_label("Play").accesskit_node().is_disabled());
-        // The Cut bar stays.
-        assert!(h.query_by_label("Strategy").is_some());
-        if knife == HOST {
-            assert!(h.query_by_label(sim::COMPARE).is_some());
-        } else {
-            assert!(h.query_by_label(sim::FIRMWARE_TEACH).is_some());
-        }
-        // A send from the File menu while Prepare shows goes to Cut and
-        // opens the view there.
-        h.get_by_label(flatcraft::ui::cut::BACK_TO_JOB).click();
+        until_the_send_plays(&mut h);
+        assert_eq!(app(&h).ui.workspace, Workspace::Jobs, "{knife}");
+        assert!(!app(&h).ui.cut.sim_view, "{knife}");
+        let (id, step) = jobs_sim(&h).playing_job().expect("it plays");
+        assert_eq!(step, 0);
+        let picked = app(&h).ui.jobs.picked.clone().unwrap();
+        assert_eq!(picked.key, RowKey::Job(id), "{knife}");
+        // The preview and its playback bar play the simulation.
+        assert!(jobs_sim(&h).clock.total_mm > 0.0);
+        assert!(h.query_by_label("Play").is_none(), "it plays: Stop shows");
+        assert!(
+            h.query_by_label(flatcraft::ui::timeline::HOLODECK)
+                .is_some()
+        );
+        let run = jobs_sim(&h).job_current().cloned().unwrap().unwrap().run;
+        assert!(Arc::ptr_eq(&run, &app(&h).ui.jobs.sent_runs[&id]));
+        // A send from the File menu while Layout shows plays in Jobs too.
+        fast_forward(&mut h);
         h.run_plan();
-        assert!(!app(&h).ui.cut.sim_view);
         app_mut(&mut h).ui.workspace = Workspace::Layout;
         // Send rests a second after a send; this one comes later on
         // purpose.
@@ -879,10 +885,46 @@ fn sending_to_the_simulator_opens_the_simulation_view() {
                 plotter_id: "simulator:usb-host".into(),
             }],
         );
-        wait_for_send(&mut h);
-        assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
-        assert!(app(&h).ui.cut.sim_view, "{knife}: from the menu");
+        slow_motion(&mut h);
+        frames_until(&mut h, "the second send plays", |h| {
+            jobs_sim(h).playing_job().is_some_and(|(j, _)| j != id)
+        });
+        assert_eq!(app(&h).ui.workspace, Workspace::Jobs, "{knife}: menu");
+        assert!(!app(&h).ui.cut.sim_view, "{knife}: from the menu");
     }
+}
+
+/// "Show in Simulator" and Simulate in Prepare keep simulating the plan
+/// before it is sent, in Prepare, and a Simulator job played in Jobs
+/// never shows there.
+#[test]
+fn prepare_still_shows_the_plan_in_the_simulator() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = simulator_session(&dir, HOST);
+    common::import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    to_simulate(&mut h);
+    common::wait_for_workers(&mut h);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(simulate_status(&mut h), "Good · 100 % on target");
+    assert!(app(&h).ui.cut.sim.clock.total_mm > 0.0);
+    assert!(!h.get_by_label("Play").accesskit_node().is_disabled());
+    assert!(jobs_sim(&h).job_step().is_none());
+    // After a send played in Jobs, Prepare's view shows the plan's own
+    // simulation, not the job's run.
+    h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
+    wait_for_send(&mut h);
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    assert!(jobs_sim(&h).job_step().is_some());
+    to_simulate(&mut h);
+    common::wait_for_workers(&mut h);
+    assert!(jobs_sim(&h).job_step().is_none(), "nobody watches it");
+    assert_eq!(simulate_status(&mut h), "Good · 100 % on target");
+    assert!(!app(&h).ui.cut.sim.clock.sending());
+    assert!(
+        h.query_by_label(flatcraft::ui::timeline::HOLODECK)
+            .is_none()
+    );
 }
 
 /// A send to the simulator only plays the job: no "How did it go?"
@@ -898,7 +940,7 @@ fn a_simulator_send_asks_nothing_and_logs_nothing() {
     h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
     // Played to the end: the toast says it was only the holodeck.
     wait_for_send(&mut h);
-    assert!(app(&h).ui.cut.sim_view);
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
     assert!(app(&h).ui.outcome.is_none(), "no outcome dialog");
     assert_eq!(simulated_toasts(&h), 1);
     let g = s.lock().unwrap();
@@ -927,7 +969,7 @@ fn until_the_send_plays(h: &mut AppHarness) {
     let start = Instant::now();
     loop {
         h.step();
-        if !app(h).long.busy() && app(h).ui.cut.sim.clock.playing.is_some() {
+        if !app(h).long.busy() && app(h).ui.jobs.sim.clock.playing.is_some() {
             return;
         }
         assert!(
@@ -938,8 +980,8 @@ fn until_the_send_plays(h: &mut AppHarness) {
     }
 }
 
-/// A send to the simulator plays the cut like a plotter would: Simulate
-/// opens, the clock starts at 0 and plays, and the toast comes only at
+/// A send to the simulator plays the cut like a plotter would: Jobs
+/// shows it, the clock starts at 0 and plays, and the toast comes only at
 /// the end, once.
 #[test]
 fn a_simulator_send_plays_the_cut_and_toasts_at_the_end() {
@@ -951,8 +993,8 @@ fn a_simulator_send_plays_the_cut_and_toasts_at_the_end() {
     h.run_plan();
     h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
     until_the_send_plays(&mut h);
-    assert!(app(&h).ui.cut.sim_view);
-    let clock = app(&h).ui.cut.sim.clock;
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    let clock = app(&h).ui.jobs.sim.clock;
     assert_eq!(clock.playing.map(|p| p.1), Some(0.0), "from the start");
     assert!(clock.t_mm < clock.total_mm);
     assert!(clock.sending());
@@ -964,25 +1006,15 @@ fn a_simulator_send_plays_the_cut_and_toasts_at_the_end() {
     );
     // The note fits in the playback bar, beside the clock.
     let note = h.get_by_label(flatcraft::ui::timeline::HOLODECK).rect();
-    let canvas = app(&h).ui.cut.canvas_rect;
+    let canvas = app(&h).ui.jobs.preview.rect.unwrap();
     assert!(note.right() <= canvas.right() + 1.0, "{note:?} {canvas:?}");
     // The clock reads in the plotter's time: the whole run is its estimate.
-    let ctx = h.ctx.clone();
-    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
-    let run = app(&h)
-        .ui
-        .cut
-        .sim
-        .current(&snap)
-        .cloned()
-        .unwrap()
-        .unwrap()
-        .run;
+    let run = jobs_sim(&h).job_current().cloned().unwrap().unwrap().run;
     assert!(run.estimate_s > 0.0);
-    assert!((app(&h).ui.cut.sim.clock.total_s() - run.estimate_s).abs() < 1e-6);
+    assert!((app(&h).ui.jobs.sim.clock.total_s() - run.estimate_s).abs() < 1e-6);
     // Played to the end: one toast, and the note is gone.
     wait_for_send(&mut h);
-    let clock = app(&h).ui.cut.sim.clock;
+    let clock = app(&h).ui.jobs.sim.clock;
     assert!(clock.playing.is_none());
     assert_eq!(clock.t_mm, clock.total_mm);
     assert_eq!(simulated_toasts(&h), 1);
@@ -1008,18 +1040,18 @@ fn frames_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bo
 
 /// Plays the step that plays now to its end at once.
 fn fast_forward(h: &mut AppHarness) {
-    app_mut(h).ui.cut.sim.clock.speed = 1.0e6;
+    app_mut(h).ui.jobs.sim.clock.speed = 1.0e6;
 }
 
 /// Plays so slowly that a step's playback never ends by itself in a test.
 fn slow_motion(h: &mut AppHarness) {
-    app_mut(h).ui.cut.sim.clock.speed = 1.0e-9;
+    app_mut(h).ui.jobs.sim.clock.speed = 1.0e-9;
 }
 
 /// A project of two steps sent to the simulator plays the simulation each
-/// step froze at the click, one after the other in Simulate, with the
-/// pause card between them, like a plotter; the toast comes once, at the
-/// end.
+/// step froze at the click, one after the other in the Jobs preview,
+/// with the pause card between them, like a plotter; the toast comes
+/// once, at the end.
 #[test]
 fn a_simulator_send_of_two_steps_plays_each_step_with_the_pause_card_between() {
     use flatcraft_engine::jobs::state::{CheckReason, JobState};
@@ -1040,31 +1072,20 @@ fn a_simulator_send_of_two_steps_plays_each_step_with_the_pause_card_between() {
     h.run_plan();
     slow_motion(&mut h);
     h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
-    // The Simulator moves no knife: step 1 runs at once, and Simulate
-    // opens and plays what step 1 froze at the click.
+    // The Simulator moves no knife: step 1 runs at once, and Jobs shows
+    // the job and plays what step 1 froze at the click.
     frames_until(&mut h, "step 1 plays", |h| {
-        app(h).ui.cut.sim.playing_job().is_some_and(|(_, i)| i == 0)
+        jobs_sim(h).playing_job().is_some_and(|(_, i)| i == 0)
     });
-    let (id, _) = app(&h).ui.cut.sim.playing_job().unwrap();
+    let (id, _) = jobs_sim(&h).playing_job().unwrap();
     let runner = s.lock().unwrap().jobs.clone();
-    assert!(app(&h).ui.cut.sim_view);
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    assert!(!app(&h).ui.cut.sim_view);
     assert!(
         !app(&h).ui.toasts.iter().any(|t| t.text.starts_with("Sent")),
         "nothing was sent"
     );
-    let ctx = h.ctx.clone();
-    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
-    let shown = |h: &AppHarness| {
-        app(h)
-            .ui
-            .cut
-            .sim
-            .current(&snap)
-            .cloned()
-            .unwrap()
-            .unwrap()
-            .run
-    };
+    let shown = |h: &AppHarness| jobs_sim(h).job_current().cloned().unwrap().unwrap().run;
     let frozen = runner.frozen(id).unwrap();
     let first = frozen.steps[0].sim.clone().expect("step 1 simulated");
     assert!(Arc::ptr_eq(&shown(&h), &first.0));
@@ -1106,15 +1127,14 @@ fn a_simulator_send_of_two_steps_plays_each_step_with_the_pause_card_between() {
     slow_motion(&mut h);
     runner.start(id, Origin::User, false).unwrap();
     frames_until(&mut h, "step 2 plays", |h| {
-        app(h).ui.cut.sim.playing_job() == Some((id, 1))
+        jobs_sim(h).playing_job() == Some((id, 1))
     });
     let second = frozen.steps[1].sim.clone().expect("step 2 simulated");
     assert!(Arc::ptr_eq(&shown(&h), &second.0));
     assert_eq!(second.0.key.step, flatcraft_core::document::StepId(2));
     fast_forward(&mut h);
     frames_until(&mut h, "the job is done", |h| {
-        runner.get(id).is_some_and(|j| j.state == JobState::Done)
-            && !app(h).ui.cut.sim.clock.sending()
+        runner.get(id).is_some_and(|j| j.state == JobState::Done) && !jobs_sim(h).clock.sending()
     });
     for _ in 0..3 {
         h.step();
@@ -1134,12 +1154,12 @@ fn stop_drops_the_simulator_sends_toast() {
     h.run_plan();
     h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
     until_the_send_plays(&mut h);
-    h.get_by_label("Stop").click();
+    playback_stop(&h).click();
     h.step();
     h.step();
-    assert!(app(&h).ui.cut.sim.clock.playing.is_none());
-    assert!(!app(&h).ui.cut.sim.clock.sending());
-    let total_s = app(&h).ui.cut.sim.clock.total_s();
+    assert!(app(&h).ui.jobs.sim.clock.playing.is_none());
+    assert!(!app(&h).ui.jobs.sim.clock.sending());
+    let total_s = app(&h).ui.jobs.sim.clock.total_s();
     // Far past the end of the run (kittest steps 0.25 s).
     for _ in 0..(total_s * 4.0) as usize + 40 {
         h.step();
@@ -1147,12 +1167,21 @@ fn stop_drops_the_simulator_sends_toast() {
     assert_eq!(simulated_toasts(&h), 0);
     h.get_by_label("Play").click();
     h.run_plan();
-    let clock = app(&h).ui.cut.sim.clock;
+    let clock = app(&h).ui.jobs.sim.clock;
     assert_eq!(clock.t_mm, clock.total_mm);
     assert_eq!(simulated_toasts(&h), 0, "Play is no send");
 }
 
-/// Leaving the simulation view during a send's playback drops its toast.
+/// The playback bar's Stop under the Jobs preview (the Jobs bar has a
+/// Stop of its own, for the job).
+fn playback_stop(h: &AppHarness) -> egui_kittest::Node<'_> {
+    let preview = app(h).ui.jobs.preview.rect.unwrap();
+    h.get_all_by_label("Stop")
+        .find(|n| n.rect().top() >= preview.bottom() - 1.0)
+        .expect("the playback bar's Stop")
+}
+
+/// Leaving Jobs during a send's playback drops its toast.
 #[test]
 fn leaving_the_view_drops_the_simulator_sends_toast() {
     let dir = tempfile::tempdir().unwrap();
@@ -1163,10 +1192,11 @@ fn leaving_the_view_drops_the_simulator_sends_toast() {
     h.run_plan();
     h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
     until_the_send_plays(&mut h);
-    h.get_by_label(flatcraft::ui::cut::BACK_TO_JOB).click();
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     assert!(!app(&h).ui.cut.sim_view);
-    assert!(!app(&h).ui.cut.sim.clock.sending());
+    assert!(!app(&h).ui.jobs.sim.clock.sending());
+    assert!(app(&h).ui.jobs.sim.job_step().is_none());
     assert_eq!(simulated_toasts(&h), 0);
 }
 
@@ -1648,10 +1678,118 @@ fn two_step_send(
     slow_motion(&mut h);
     h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
     frames_until(&mut h, "step 1 plays", |h| {
-        app(h).ui.cut.sim.playing_job().is_some_and(|(_, i)| i == 0)
+        jobs_sim(h).playing_job().is_some_and(|(_, i)| i == 0)
     });
-    let (id, _) = app(&h).ui.cut.sim.playing_job().unwrap();
+    let (id, _) = jobs_sim(&h).playing_job().unwrap();
     (s, h, id)
+}
+
+/// A Simulator job of two steps plays each step in the Jobs preview: the
+/// pick follows the step that plays, the preview's playback bar plays its
+/// run, and Prepare never shows it.
+#[test]
+fn a_two_step_simulator_job_plays_each_step_in_jobs() {
+    use flatcraft::ui::jobs::{Pick, tree::RowKey};
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = two_step_send(&dir);
+    let runner = s.lock().unwrap().jobs.clone();
+    let frozen = runner.frozen(id).unwrap();
+    let pick = |step| Pick {
+        key: RowKey::Job(id),
+        step: Some(step),
+    };
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    assert_eq!(app(&h).ui.jobs.picked, Some(pick(0)));
+    let shown = |h: &AppHarness| jobs_sim(h).job_current().cloned().unwrap().unwrap().run;
+    assert!(Arc::ptr_eq(
+        &shown(&h),
+        &frozen.steps[0].sim.as_ref().unwrap().0
+    ));
+    assert!(h.query_by_label("Speed 1x").is_some(), "the playback bar");
+    assert!(
+        h.query_by_label(flatcraft::ui::timeline::HOLODECK)
+            .is_some()
+    );
+    to_the_pause_card(&mut h);
+    runner.start(id, Origin::User, false).unwrap();
+    slow_motion(&mut h);
+    frames_until(&mut h, "step 2 plays", |h| {
+        jobs_sim(h).playing_job() == Some((id, 1))
+    });
+    assert_eq!(app(&h).ui.jobs.picked, Some(pick(1)));
+    assert!(Arc::ptr_eq(
+        &shown(&h),
+        &frozen.steps[1].sim.as_ref().unwrap().0
+    ));
+    // Picking step 1 shows its run at its end, without a send.
+    app_mut(&mut h).ui.jobs.picked = Some(pick(0));
+    h.run_plan();
+    assert!(Arc::ptr_eq(
+        &shown(&h),
+        &frozen.steps[0].sim.as_ref().unwrap().0
+    ));
+    assert!(!jobs_sim(&h).clock.sending(), "step 2's playback ended");
+    let clock = jobs_sim(&h).clock;
+    assert_eq!(clock.t_mm, clock.total_mm);
+    assert!(!app(&h).ui.cut.sim_view);
+    assert!(app(&h).ui.cut.sim.job_step().is_none());
+}
+
+/// An agent's Simulator job of two steps while the person stays in
+/// Prepare: nobody watches, so each step counts as played at once and
+/// the job ends Done with the agent starting each check. Prepare's
+/// playback bar never shows a job.
+#[test]
+fn a_simulator_job_nobody_watches_does_not_stall() {
+    use flatcraft_engine::jobs::state::JobState;
+    let dir = tempfile::tempdir().unwrap();
+    let s = simulator_session(&dir, HOST);
+    common::import_square(&s);
+    run(&s, "steps.add", json!({}));
+    let b = common::import_square(&s);
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [b], "dx_mm": 80.0, "dy_mm": 0.0 }),
+    );
+    run(&s, "object.set_step", json!({ "ids": [b], "step": 2 }));
+    s.lock()
+        .unwrap()
+        .update_prefs(|p| p.allow_agent_cuts = true)
+        .unwrap();
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    let agent = |cmd: &'static str, params: Value| {
+        let s2 = s.clone();
+        std::thread::spawn(move || {
+            flatcraft_engine::unlocked::execute(&s2, cmd, params, Origin::Agent)
+        })
+        .join()
+        .unwrap()
+    };
+    let r = agent("job.send", json!({})).unwrap();
+    let id = flatcraft_engine::jobs::JobId(r["job_id"].as_u64().unwrap());
+    let runner = s.lock().unwrap().jobs.clone();
+    frames_until(&mut h, "the job is done", |h| {
+        let state = runner.get(id).map(|j| j.state);
+        if matches!(state, Some(JobState::Waiting(_))) {
+            agent("jobs.start", json!({ "id": id.0 })).unwrap();
+        }
+        assert_eq!(app(h).ui.workspace, Workspace::Prepare);
+        assert!(app(h).ui.cut.sim.job_step().is_none());
+        assert!(!app(h).ui.cut.sim.clock.sending());
+        assert!(jobs_sim(h).job_step().is_none());
+        state == Some(JobState::Done)
+    });
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(!app(&h).sim_holds(id));
+    assert!(
+        h.query_by_label(flatcraft::ui::timeline::HOLODECK)
+            .is_none()
+    );
 }
 
 /// Plays step 1 to its end and waits for the card before step 2.
@@ -1662,8 +1800,9 @@ fn to_the_pause_card(h: &mut AppHarness) {
     });
 }
 
-/// Once a simulated job of several steps played its last step, Simulate
-/// shows the document's own simulation again, so Compare works.
+/// Once a simulated job of several steps played its last step in Jobs,
+/// Prepare's Simulate shows the document's own simulation, so Compare
+/// works.
 #[test]
 fn after_a_simulated_job_compare_strategies_works() {
     use flatcraft_engine::jobs::state::JobState;
@@ -1673,15 +1812,15 @@ fn after_a_simulated_job_compare_strategies_works() {
     to_the_pause_card(&mut h);
     runner.start(id, Origin::User, false).unwrap();
     frames_until(&mut h, "step 2 plays", |h| {
-        app(h).ui.cut.sim.playing_job() == Some((id, 1))
+        jobs_sim(h).playing_job() == Some((id, 1))
     });
     fast_forward(&mut h);
-    frames_until(&mut h, "the job's run is gone", |h| {
-        runner.get(id).is_some_and(|j| j.state == JobState::Done)
-            && app(h).ui.cut.sim.job_step().is_none()
+    frames_until(&mut h, "the job is done", |h| {
+        runner.get(id).is_some_and(|j| j.state == JobState::Done) && !jobs_sim(h).clock.sending()
     });
+    h.step();
     assert_eq!(simulated_toasts(&h), 1);
-    h.run_plan();
+    to_simulate(&mut h);
     h.get_by_label(sim::COMPARE).click();
     h.run_plan();
     assert!(h.query_by_label("Quality").is_some(), "the compare table");
@@ -1696,7 +1835,7 @@ fn a_simulated_job_stopped_while_a_step_plays_says_nothing() {
     let runner = s.lock().unwrap().jobs.clone();
     runner.stop(id);
     frames_until(&mut h, "the playback ends", |h| {
-        app(h).ui.cut.sim.job_step().is_none()
+        jobs_sim(h).playing_job().is_none()
     });
     for _ in 0..5 {
         h.step();
@@ -1704,8 +1843,8 @@ fn a_simulated_job_stopped_while_a_step_plays_says_nothing() {
     assert_eq!(simulated_toasts(&h), 0);
 }
 
-/// A person who left Simulate during the pause card is not pulled back
-/// for the next step.
+/// A person who left Jobs during the pause card is not pulled back for
+/// the next step: it counts as played, and the job goes on.
 #[test]
 fn a_later_step_does_not_pull_the_person_back_into_simulate() {
     let dir = tempfile::tempdir().unwrap();
@@ -1715,11 +1854,17 @@ fn a_later_step_does_not_pull_the_person_back_into_simulate() {
     app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     runner.start(id, Origin::User, false).unwrap();
-    for _ in 0..20 {
+    frames_until(&mut h, "the job is done", |_| {
+        runner
+            .get(id)
+            .is_some_and(|j| j.state == flatcraft_engine::jobs::state::JobState::Done)
+    });
+    for _ in 0..5 {
         h.step();
-        std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(app(&h).ui.workspace, Workspace::Layout);
+    assert!(jobs_sim(&h).job_step().is_none());
+    assert!(!app(&h).sim_holds(id));
 }
 
 /// A step that could not be simulated at the click still runs; the window

@@ -353,6 +353,18 @@ pub struct JobsState {
     pub(crate) cache: Cache,
     /// What the panel asked for this frame.
     pub(crate) asked: Vec<Ask>,
+    /// The playback of a Simulator job in the preview: the run of the
+    /// picked step, played after a send. Its document workers stay
+    /// unused; Prepare's simulation is `app.ui.cut.sim`.
+    pub sim: super::simulate::SimState,
+    /// The run of each one-step Simulator send, kept at its reply: the
+    /// runner's job holds only its plan.
+    pub sent_runs: HashMap<JobId, Arc<flatcraft_engine::simulate::SimRun>>,
+    /// For each Simulator job: how many of its steps were played, or
+    /// counted as played because nobody watched (see
+    /// `FlatCraftApp::pump_sim_jobs`). A one-step send counts once its
+    /// reply or its agent's note was taken.
+    pub played: HashMap<JobId, usize>,
 }
 
 /// What the rows look up once per opening.

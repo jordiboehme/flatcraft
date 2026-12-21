@@ -766,8 +766,8 @@ impl CutState {
 
     /// Keeps the simulation view open only in Prepare (`in_cut`) and for the
     /// document it was opened for; the first frame it shows takes the
-    /// active document `doc` as its own. A closed view drops the toast of
-    /// a send's playback.
+    /// active document `doc` as its own. A Simulator job plays in Jobs
+    /// (`app.ui.jobs.sim`), never here.
     pub fn keep_sim_view(&mut self, in_cut: bool, doc: Option<u64>) {
         if !in_cut || doc.is_none() {
             self.sim_view = false;
@@ -781,8 +781,6 @@ impl CutState {
         }
         if !self.sim_view {
             self.sim_doc = None;
-            // Nobody watches: a send's playback ends quietly.
-            self.sim.clock.drop_send();
         }
     }
 

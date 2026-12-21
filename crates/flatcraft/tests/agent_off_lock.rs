@@ -782,11 +782,22 @@ fn a_simulator_send_that_lands_in_another_tab_names_it() {
     // Its toast comes at once: nothing plays in the tab that is active.
     let app = common::app(&h);
     assert!(!app.ui.cut.sim_view);
-    assert!(!app.ui.cut.sim.clock.sending());
+    assert!(!app.ui.jobs.sim.clock.sending());
+    // Its "Show in Jobs" shows the job, with the run it played.
+    let notice = app
+        .ui
+        .toasts
+        .iter()
+        .find(|t| t.text == flatcraft::ui::simulated_in(&name))
+        .unwrap();
+    let Some(flatcraft::ui::toasts::ToastAction::ShowJob(id)) = notice.action else {
+        panic!("{:?}", notice.action);
+    };
+    assert!(app.ui.jobs.sent_runs.contains_key(&id));
 }
 
 /// A send to the simulator that lands in the active tab plays like a
-/// window send: Simulate opens, the cut plays from 0, and the toast
+/// window send: Jobs shows its job, the cut plays from 0, and the toast
 /// comes at the end.
 #[test]
 fn a_simulator_send_that_lands_in_the_active_tab_plays() {
@@ -825,14 +836,14 @@ fn a_simulator_send_that_lands_in_the_active_tab_plays() {
     loop {
         h.step();
         let app = common::app(&h);
-        if !app.long.busy() && app.ui.cut.sim.clock.playing.is_some() {
+        if !app.long.busy() && app.ui.jobs.sim.clock.playing.is_some() {
             break;
         }
         assert!(start.elapsed() < WORKER_TIMEOUT, "it never played");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let clock = common::app(&h).ui.cut.sim.clock;
-    assert!(common::app(&h).ui.cut.sim_view);
+    let clock = common::app(&h).ui.jobs.sim.clock;
+    assert_eq!(common::app(&h).ui.workspace, flatcraft::ui::Workspace::Jobs);
     assert_eq!(clock.playing.map(|p| p.1), Some(0.0));
     assert_eq!(simulated(&h), 0);
     common::settle(&mut h);
@@ -844,7 +855,7 @@ fn until_it_plays(h: &mut common::AppHarness) {
     let start = std::time::Instant::now();
     loop {
         h.step();
-        if common::app(h).ui.cut.sim.clock.playing.is_some() {
+        if common::app(h).ui.jobs.sim.clock.playing.is_some() {
             return;
         }
         assert!(start.elapsed() < WORKER_TIMEOUT, "it never played");
@@ -862,9 +873,15 @@ fn simulated_toasts(h: &common::AppHarness) -> usize {
         .count()
 }
 
+/// Shows Jobs, where an agent's send to the simulator plays.
+fn to_jobs(h: &mut common::AppHarness) {
+    common::app_mut(h).ui.workspace = flatcraft::ui::Workspace::Jobs;
+    common::settle(h);
+}
+
 /// An agent's `job.send` to the simulator (through the MCP server's path)
-/// plays in the window when its document is the active tab: Simulate
-/// opens, the cut plays from 0, the toast comes at the end, once.
+/// plays in the window while Jobs shows: its job is picked, the cut plays
+/// from 0, the toast comes at the end, once.
 #[test]
 fn an_agents_simulator_send_plays_in_the_active_tab() {
     let dir = tempfile::tempdir().unwrap();
@@ -879,15 +896,19 @@ fn an_agents_simulator_send_plays_in_the_active_tab() {
             Origin::User,
         )
         .unwrap();
-    common::settle(&mut h);
-    assert!(!common::app(&h).ui.cut.sim_view);
+    to_jobs(&mut h);
     let r = agent(&s, "job.send", json!({})).join().unwrap().unwrap();
     assert_eq!(r["simulated"], json!(true), "{r}");
     until_it_plays(&mut h);
     let app = common::app(&h);
-    assert_eq!(app.ui.workspace, flatcraft::ui::Workspace::Prepare);
-    assert!(app.ui.cut.sim_view);
-    assert_eq!(app.ui.cut.sim.clock.playing.map(|p| p.1), Some(0.0));
+    assert_eq!(app.ui.workspace, flatcraft::ui::Workspace::Jobs);
+    assert!(!app.ui.cut.sim_view);
+    let id = flatcraft_engine::jobs::JobId(r["job_id"].as_u64().unwrap());
+    assert_eq!(
+        app.ui.jobs.picked.as_ref().map(|p| &p.key),
+        Some(&flatcraft::ui::jobs::tree::RowKey::Job(id))
+    );
+    assert_eq!(app.ui.jobs.sim.clock.playing.map(|p| p.1), Some(0.0));
     assert_eq!(simulated_toasts(&h), 0);
     common::settle(&mut h);
     assert_eq!(simulated_toasts(&h), 1);
@@ -895,6 +916,49 @@ fn an_agents_simulator_send_plays_in_the_active_tab() {
         h.step();
     }
     assert_eq!(simulated_toasts(&h), 1, "once");
+}
+
+/// An agent's send to the simulator while Jobs does not show plays
+/// nothing: a notice names its document, and its "Show in Jobs" picks
+/// the job, whose run shows there with the playback bar.
+#[test]
+fn an_agents_simulator_send_outside_jobs_is_a_notice() {
+    use egui_kittest::kittest::Queryable as _;
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    let mut h = common::harness(&dir, s.clone(), true);
+    let doc_id = simulator_doc(&s);
+    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
+    common::settle(&mut h);
+    let name = common::app(&h).doc_name(doc_id);
+    let r = agent(&s, "job.send", json!({})).join().unwrap().unwrap();
+    let id = flatcraft_engine::jobs::JobId(r["job_id"].as_u64().unwrap());
+    common::settle(&mut h);
+    let app = common::app(&h);
+    assert_eq!(app.ui.workspace, flatcraft::ui::Workspace::Prepare);
+    assert!(!app.ui.cut.sim_view);
+    assert!(app.ui.jobs.sim.job_step().is_none());
+    assert_eq!(simulated_toasts(&h), 0);
+    let notice = app
+        .ui
+        .toasts
+        .iter()
+        .find(|t| t.text == flatcraft::ui::simulated_in(&name))
+        .expect("the notice");
+    assert_eq!(
+        notice.action,
+        Some(flatcraft::ui::toasts::ToastAction::ShowJob(id))
+    );
+    h.get_by_label(flatcraft::ui::toasts::SHOW_JOB).click();
+    common::settle(&mut h);
+    let app = common::app(&h);
+    assert_eq!(app.ui.workspace, flatcraft::ui::Workspace::Jobs);
+    assert_eq!(app.ui.jobs.sim.job_step(), Some((id, 0)));
+    assert!(
+        !app.ui.jobs.sim.clock.sending(),
+        "it shows, it does not play"
+    );
+    assert!(h.query_by_label("Play").is_some());
 }
 
 /// An agent's send to the simulator whose tab is no longer active when
@@ -935,7 +999,7 @@ fn an_agents_simulator_send_into_another_tab_names_it() {
         "{texts:?}"
     );
     assert!(!app.ui.cut.sim_view);
-    assert!(!app.ui.cut.sim.clock.sending());
+    assert!(!app.ui.jobs.sim.clock.sending());
 }
 
 /// A session with a square in a simulator document; returns its id.
@@ -961,7 +1025,7 @@ fn an_edit_right_after_an_agents_send_plays_nothing_as_the_send() {
     let s = common::session(&dir);
     let mut h = common::harness(&dir, s.clone(), true);
     simulator_doc(&s);
-    common::settle(&mut h);
+    to_jobs(&mut h);
     let r = agent(&s, "job.send", json!({})).join().unwrap().unwrap();
     assert_eq!(r["simulated"], json!(true), "{r}");
     let id = common::import_square(&s);
@@ -978,8 +1042,8 @@ fn an_edit_right_after_an_agents_send_plays_nothing_as_the_send() {
         h.step();
     }
     let app = common::app(&h);
-    assert!(!app.ui.cut.sim.clock.sending());
-    assert!(app.ui.cut.sim.clock.playing.is_none());
+    assert!(!app.ui.jobs.sim.clock.sending());
+    assert!(app.ui.jobs.sim.clock.playing.is_none());
     assert_eq!(simulated_toasts(&h), 0);
 }
 
@@ -1032,11 +1096,11 @@ fn a_send_that_ends_before_going_home_still_toasts() {
     let s = common::session(&dir);
     let mut h = common::harness(&dir, s.clone(), true);
     simulator_doc(&s);
-    common::settle(&mut h);
+    to_jobs(&mut h);
     agent(&s, "job.send", json!({})).join().unwrap().unwrap();
     until_it_plays(&mut h);
     let start = std::time::Instant::now();
-    while common::app(&h).ui.cut.sim.clock.send != Some(SendPlay::Done) {
+    while common::app(&h).ui.jobs.sim.clock.send != Some(SendPlay::Done) {
         assert!(start.elapsed() < WORKER_TIMEOUT, "it never ended");
         h.step();
     }
@@ -1074,11 +1138,11 @@ fn a_window_simulator_send_plays_once() {
         }],
     );
     until_it_plays(&mut h);
-    let started = common::app(&h).ui.cut.sim.clock.playing;
+    let started = common::app(&h).ui.jobs.sim.clock.playing;
     // Later frames never restart it.
     for _ in 0..6 {
         h.step();
-        assert_eq!(common::app(&h).ui.cut.sim.clock.playing, started);
+        assert_eq!(common::app(&h).ui.jobs.sim.clock.playing, started);
     }
     common::settle(&mut h);
     assert_eq!(simulated_toasts(&h), 1);

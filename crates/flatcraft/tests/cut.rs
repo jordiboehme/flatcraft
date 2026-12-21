@@ -1012,8 +1012,8 @@ fn send_to_the_simulator_writes_nothing() {
             .map(|t| &t.text)
             .collect::<Vec<_>>()
     );
-    // The toast came when the playback reached the end.
-    let clock = app(&h).ui.cut.sim.clock;
+    // The toast came when the playback in Jobs reached the end.
+    let clock = app(&h).ui.jobs.sim.clock;
     assert!(clock.playing.is_none() && clock.t_mm == clock.total_mm);
     assert!(files_in(&dir.path().join("output")).is_empty());
     let g = s.lock().unwrap();
@@ -1217,7 +1217,7 @@ fn a_simulator_send_leaves_the_test_cut_card_whole() {
     // The send plays the cut; its toast comes at the end.
     common::wait_for_long(&mut h);
     h.run_plan();
-    assert!(app(&h).ui.cut.sim.clock.playing.is_none());
+    assert!(app(&h).ui.jobs.sim.clock.playing.is_none());
     assert!(
         app(&h)
             .ui
@@ -1230,10 +1230,9 @@ fn a_simulator_send_leaves_the_test_cut_card_whole() {
         "copy-paper"
     ));
     common::select_none(&s);
-    // The send left the Cut screen in the simulation: back to the job,
-    // where the card is.
-    h.get_by_label(flatcraft::ui::cut::BACK_TO_JOB).click();
-    h.run_plan();
+    // The send played in Jobs: back to Prepare, where the card is.
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Jobs);
+    to_cut(&mut h);
     h.get_by_label(TEST_CUT_TITLE);
     assert!(
         h.query_by_label(&flatcraft::ui::materials::test_cut_line("Copy paper"))

@@ -9,6 +9,10 @@
 //! arrows with the width and height of what is cut. A job from the cut
 //! log, an export and a job still being prepared have no plan to draw:
 //! their picture shows, with a line that says why.
+//!
+//! A step of a Simulator job with a run (`app.ui.jobs.sim`) shows the
+//! simulation instead of its toolpaths, up to the time of the playback
+//! bar under the view: a send plays it from 0, Play plays it again.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -405,6 +409,34 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
             }),
         _ => None,
     };
+    // The run of a Simulator job's step, when it is the pick's (the pick
+    // may have changed in this frame's panel: then it shows next frame).
+    let run = match (&shown, &picked, app.ui.jobs.sim.job_step()) {
+        (Shown::Plan { .. }, Some(p), Some((id, i)))
+            if p.key == RowKey::Job(id) && p.step.is_none_or(|s| s == i) =>
+        {
+            match app.ui.jobs.sim.job_current() {
+                Some(Ok(c)) => Some(Arc::clone(&c.run)),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some(run) = &run {
+        let clock = &mut app.ui.jobs.sim.clock;
+        // The same playback bar as Prepare's simulation view.
+        egui::Panel::bottom("flatcraft-timeline")
+            .frame(
+                egui::Frame::new()
+                    .fill(t.panel)
+                    .inner_margin(metrics::SPACE_8),
+            )
+            .show(ui, |ui| {
+                let has = clock.total_mm > 0.0;
+                crate::ui::timeline::show_sim(ui, clock, has, run.result.is_none(), &t);
+            });
+    }
+    let t_mm = app.ui.jobs.sim.clock.t_mm;
     let st = &mut app.ui.jobs.preview;
     let out = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(t.bg))
@@ -437,6 +469,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
                     only,
                     &label,
                     mat_rgb.unwrap_or([0xFF; 3]),
+                    run.as_ref().map(|r| (r, t_mm)),
                     &t,
                 );
             }
@@ -455,6 +488,8 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
 
 /// The frozen job's media, fills, toolpaths, label and arrows, panned and
 /// zoomed like the Prepare canvas; fitted again when the pick changes.
+/// With `sim` (a Simulator step's run and the playback's head travel in
+/// mm) the simulation stands in for the toolpaths.
 #[allow(
     clippy::too_many_arguments,
     reason = "each is one input of the drawing"
@@ -468,6 +503,7 @@ fn plan_view(
     only: Option<usize>,
     label: &str,
     mat_rgb: [u8; 3],
+    sim: Option<(&Arc<flatcraft_engine::simulate::SimRun>, f64)>,
     t: &Tokens,
 ) {
     let Some((mut m, fit)) = media(frozen) else {
@@ -507,7 +543,32 @@ fn plan_view(
     };
     let mut labels = LabelCache::default();
     let none = std::collections::HashMap::new();
-    for (i, fs) in frozen.steps.iter().enumerate() {
+    if let Some((run, t_mm)) = sim {
+        let input = crate::ui::simulate::DrawInput {
+            view: &view,
+            mat: mat_rgb,
+            contrast,
+            t,
+            t_mm,
+            faded: false,
+        };
+        crate::ui::simulate::draw(&painter, run, &input);
+        if run.result.is_none() {
+            crate::ui::simulate::canvas_note(
+                &painter,
+                rect,
+                crate::ui::simulate::FIRMWARE_CANVAS,
+                t,
+            );
+        }
+    }
+    // The toolpaths, unless the simulation stands in for them.
+    let steps = if sim.is_some() {
+        &[][..]
+    } else {
+        &frozen.steps[..]
+    };
+    for (i, fs) in steps.iter().enumerate() {
         if only.is_some_and(|o| o != i) {
             continue;
         }

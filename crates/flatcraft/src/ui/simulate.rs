@@ -26,7 +26,7 @@ use flatcraft_sim::{DisplaySample, END_TO_END_LIMIT_MM, Grade, is_cut_move};
 use super::canvas::{self, CanvasView};
 use super::prepare::Snapshot;
 use super::theme::Tokens;
-use super::timeline::{SendPlay, SimClock};
+use super::timeline::SimClock;
 use super::{Action, fonts, lock};
 
 /// The note on the canvas and in the panel while a simulation runs.
@@ -216,21 +216,22 @@ struct HostCompare {
 /// A finished host run with the state it is of.
 type HostRun = (CompareKey, Result<SimRun, CommandError>);
 
-/// A step of a simulated job of several steps, played in Simulate: the
-/// run the step froze at the click (`FrozenStep::sim`).
+/// A step of a Simulator job, shown or played in the Jobs preview: the
+/// run the step froze at the click (`FrozenStep::sim`), or the run of a
+/// one-step send.
 #[derive(Clone)]
 struct JobPlay {
     job: flatcraft_engine::jobs::JobId,
     /// 0-based.
     step: usize,
-    doc_id: u64,
     current: Result<Current, CommandError>,
 }
 
 /// Everything Simulate remembers between frames.
 pub struct SimState {
-    /// The step of a simulated job that plays now, or played last: shown
-    /// instead of the simulation of the document's state.
+    /// The step of a Simulator job that plays now, or shows: only the
+    /// Jobs preview's copy has one (`app.ui.jobs.sim`); Prepare's
+    /// simulates the document.
     job_play: Option<JobPlay>,
     computer: SimComputer,
     /// The key of the newest request.
@@ -249,9 +250,6 @@ pub struct SimState {
     faded: Option<Current>,
     /// The timeline of the simulation.
     pub clock: SimClock,
-    /// The state the run of a send that waits for its playback was made
-    /// of ([`SimState::play_send`]).
-    send_key: Option<SimKey>,
     /// How many simulations finished, for tests.
     pub computed: usize,
     /// Blade-down samples drawn in the last frame, and of the whole run,
@@ -273,7 +271,6 @@ impl Default for SimState {
             host: HostCompare::default(),
             faded: None,
             clock: SimClock::default(),
-            send_key: None,
             computed: 0,
             drawn_down: (0, 0),
         }
@@ -403,28 +400,34 @@ impl SimState {
         self.compare.running.is_some() || self.compare.requested
     }
 
-    /// Plays `run`, the simulation step `step` (0-based) of the simulated
-    /// job `job` of the document `doc_id` froze at the click, from 0, in
-    /// place of the simulation of the document's state.
-    pub fn play_step(
-        &mut self,
-        job: flatcraft_engine::jobs::JobId,
-        step: usize,
-        doc_id: u64,
-        run: Arc<SimRun>,
-    ) {
+    /// Plays `run`, the simulation step `step` (0-based) of the Simulator
+    /// job `job` froze at the click (or the run of a one-step send), from
+    /// 0, as the job's playback: its end is the holodeck toast.
+    pub fn play_step(&mut self, job: flatcraft_engine::jobs::JobId, step: usize, run: Arc<SimRun>) {
+        self.show_step(job, step, run);
+        self.clock.play_send();
+    }
+
+    /// Shows `run`, step `step` (0-based) of the Simulator job `job`, at
+    /// its end, without playing it: Play plays it again, and its end says
+    /// nothing. A playback of a step before ends quietly.
+    pub fn show_step(&mut self, job: flatcraft_engine::jobs::JobId, step: usize, run: Arc<SimRun>) {
+        self.clock.drop_send();
         self.clock.reset(total_mm(&run), run.estimate_s);
         self.job_play = Some(JobPlay {
             job,
             step,
-            doc_id,
             current: Ok(Current::new(run)),
         });
-        self.clock.play_send();
     }
 
-    /// The job and the step (0-based) whose run Simulate shows, while one
-    /// waits to play or plays.
+    /// The run of the Simulator job's step that shows, if one does.
+    pub fn job_current(&self) -> Option<&Result<Current, CommandError>> {
+        self.job_play.as_ref().map(|p| &p.current)
+    }
+
+    /// The job and the step (0-based) whose run shows, while one waits to
+    /// play or plays.
     pub fn playing_job(&self) -> Option<(flatcraft_engine::jobs::JobId, usize)> {
         self.job_play
             .as_ref()
@@ -432,27 +435,24 @@ impl SimState {
             .map(|p| (p.job, p.step))
     }
 
-    /// The job and the step (0-based) of the run Simulate shows from a
-    /// simulated job, also once it played.
+    /// The job and the step (0-based) of the run that shows from a
+    /// Simulator job, also once it played.
     pub fn job_step(&self) -> Option<(flatcraft_engine::jobs::JobId, usize)> {
         self.job_play.as_ref().map(|p| (p.job, p.step))
     }
 
-    /// Shows the document's own simulation again instead of a job's step.
+    /// Shows no job's step any more; a playback that goes ends quietly.
     pub fn end_job_play(&mut self) {
         if self.job_play.take().is_some() {
             self.clock.drop_send();
-            self.current = None;
+            self.clock.reset(0.0, 0.0);
         }
     }
 
-    /// The simulation Simulate shows for `snap`: the step of a simulated
-    /// job that plays (or played last) in this document, else the
-    /// simulation of `snap`'s state, if it finished.
+    /// The simulation Simulate shows for `snap`: the simulation of
+    /// `snap`'s state, if it finished. A Simulator job's step never shows
+    /// here: it plays in Jobs ([`Self::job_current`]).
     pub fn current(&self, snap: &Snapshot) -> Option<&Result<Current, CommandError>> {
-        if let Some(p) = self.job_play.as_ref().filter(|p| p.doc_id == snap.doc_id) {
-            return Some(&p.current);
-        }
         let key = key_of(snap);
         self.current
             .as_ref()
@@ -484,19 +484,6 @@ impl SimState {
         self.faded.clone()
     }
 
-    /// A send to the simulator of the state `key` landed: its run plays
-    /// from 0 once it shows, and only while the document is still in that
-    /// state. `None` (the document changed since the send) plays nothing.
-    pub fn play_send(&mut self, key: Option<SimKey>) {
-        match key {
-            Some(k) => {
-                self.send_key = Some(k);
-                self.clock.play_send();
-            }
-            None => self.clock.drop_send(),
-        }
-    }
-
     /// Asks for the strategy comparison of the current state.
     pub fn request_compare(&mut self) {
         self.compare.requested = true;
@@ -507,10 +494,7 @@ impl SimState {
         let (total, estimate) = run
             .as_ref()
             .map_or((0.0, 0.0), |r| (total_mm(r), r.estimate_s));
-        // A job's step that shows keeps the clock.
-        if self.job_play.is_none() {
-            self.clock.reset(total, estimate);
-        }
+        self.clock.reset(total, estimate);
         // A queued copy of the same state would only run again for nothing.
         if self.queued.as_ref().is_some_and(|q| q.key == key) {
             self.queued = None;
@@ -556,19 +540,6 @@ impl SimState {
         active: bool,
         view: bool,
     ) {
-        // A job's step shows while Simulate is open on its document, and
-        // once it played until the document changes; it owns the clock,
-        // and nothing of the document is simulated meanwhile.
-        if let Some(p) = &self.job_play {
-            let unchanged = p
-                .current
-                .as_ref()
-                .is_ok_and(|c| c.run.key.doc_revision == snap.doc_rev);
-            if view && p.doc_id == snap.doc_id && (self.clock.sending() || unchanged) {
-                return;
-            }
-            self.end_job_play();
-        }
         let key = key_of(snap);
         // A run of an older state is never the current one.
         if self.current.as_ref().is_some_and(|(k, _)| *k != key) {
@@ -576,17 +547,6 @@ impl SimState {
                 self.previous = Some(c.run);
             }
             self.clock.playing = None;
-            // A send's playback ends with the state it played; a send
-            // that waits for its run keeps waiting while the state is the
-            // one it sent (below).
-            if self.clock.send == Some(SendPlay::Playing) {
-                self.clock.send = None;
-            }
-        }
-        // A send waits only for the run of the state it sent: after a
-        // change it never plays (or toasts) as the send.
-        if self.clock.send == Some(SendPlay::Waiting) && self.send_key.as_ref() != Some(&key) {
-            self.clock.send = None;
         }
         // Another document: its runs are never drawn, not even faded.
         if self
@@ -670,11 +630,6 @@ impl SimState {
             if let Some(run) = run {
                 self.clock.reset(total_mm(&run), run.estimate_s);
             }
-        }
-        // A send whose run cannot be simulated has nothing to play.
-        if self.clock.send == Some(SendPlay::Waiting) && matches!(self.current(snap), Some(Err(_)))
-        {
-            self.clock.send = None;
         }
     }
 
