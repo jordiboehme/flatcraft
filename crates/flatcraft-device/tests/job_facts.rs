@@ -391,6 +391,14 @@ fn a_second_speed_is_listed_in_order() {
     assert_eq!((f.speeds, f.forces), (vec![5, 30, 2], vec![10, 40, 1]));
 }
 
+/// A speed change inside a path does not lift the tool (hpgl.md section 5).
+#[test]
+fn hpgl_facts_list_every_speed() {
+    let job = b"IN;VS20;PU;PA0,0;PD;PA40,0;VS5;PA80,0;VS20;PA80,40;PU0,0; ";
+    let f = hpgl_facts(job, HpglVariant::Plain, false).unwrap();
+    assert_eq!((f.speeds, f.strokes), (vec![20, 5, 20], 1));
+}
+
 #[test]
 fn a_job_that_moves_nowhere_has_no_facts() {
     for d in DIALECTS {

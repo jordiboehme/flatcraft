@@ -12,15 +12,16 @@
 //!
 //!    ```text
 //!    job  = "IN;" [ "SP1;" ] [ "VS" v ";" ] { path } "PU0,0;" [ "SP0;" ] trailer
-//!    path = "PU;" "PA" point ";" "PD;" draw { draw }
+//!    path = [ "VS" v ";" ] "PU;" "PA" point ";" "PD;" draw { [ "VS" v ";" ] draw }
 //!    draw = "PA" point { "," point } ";"
 //!    ```
 //!
 //!    `SP1;` and `SP0;` belong to the pen select form only, and there both must be. A `PA` of
 //!    a draw holds 1 to [`MAX_PA_POINTS`] points (exactly 1 in the line forms). Numbers are 1
-//!    to [`MAX_DIGITS`] ASCII digits. `VS` is 1 to 1000. In the line forms every `;` is
-//!    followed by the form's line end (LF, or CR LF in the CR LF form); in the other forms
-//!    there is no line end. The trailer is one space, or the Vevor padding in the padded form.
+//!    to [`MAX_DIGITS`] ASCII digits. `VS` is 1 to 1000. A path has a `VS` only when the setup
+//!    has one, and never above it. In the line forms every `;` is followed by the form's line
+//!    end (LF, or CR LF in the CR LF form); in the other forms there is no line end. The
+//!    trailer is one space, or the Vevor padding in the padded form.
 //!
 //!    The Jinka page form:
 //!
@@ -136,7 +137,8 @@ enum Cmd {
     In,
     Sp1,
     Sp0,
-    Vs,
+    /// `VS` with this speed.
+    Vs(u32),
     Pu,
     Pd,
     /// `PU0,0`, the job end of the PA forms.
@@ -184,9 +186,7 @@ fn command(body: &[u8], jinka: bool) -> Option<Cmd> {
     }
     if let Some(v) = body.strip_prefix(b"VS") {
         let [min, max] = HPGL_SPEED_RANGE.map(u32::from);
-        return number(v)
-            .filter(|v| (min..=max).contains(v))
-            .map(|_| Cmd::Vs);
+        return number(v).filter(|v| (min..=max).contains(v)).map(Cmd::Vs);
     }
     if let Some(r) = body.strip_prefix(b"PA") {
         return points(r).map(Cmd::Pa);
@@ -208,7 +208,11 @@ enum At {
     Start,
     AfterIn,
     AfterSp1,
+    /// After the `VS` of the setup.
     AfterVs,
+    /// After the `VS` of the first path, right behind the one of the setup: only its `PU;`
+    /// may come.
+    AfterFirstPathVs,
     /// After a path's `PU;`, or in the Jinka page form after a `PU<x>,<y>`.
     AfterPu,
     /// After the `PA` of a path's first point.
@@ -216,6 +220,8 @@ enum At {
     AfterPd,
     /// After at least one draw `PA`, or in the Jinka page form a `PD<x>,<y>`.
     InDraw,
+    /// After a `VS` that follows a draw: the next draw or the next path's `PU;` may come.
+    AfterPathVs,
     AfterEnd,
     AfterSp0,
     /// After the Jinka page form's `PG;`.
@@ -223,8 +229,8 @@ enum At {
 }
 
 /// The next position after `cmd` in the PA forms, or `None` when the grammar has no place
-/// for it.
-fn step_pa(at: At, cmd: Cmd, variant: HpglVariant) -> Option<At> {
+/// for it. `job_speed` is the `VS` of the setup: a path may only have one that is not above it.
+fn step_pa(at: At, cmd: Cmd, variant: HpglVariant, job_speed: Option<u32>) -> Option<At> {
     let pen = variant == HpglVariant::PenSelect;
     let max_points = points_per_command(variant);
     // Where the setup is complete and a path or the end may come.
@@ -233,16 +239,24 @@ fn step_pa(at: At, cmd: Cmd, variant: HpglVariant) -> Option<At> {
         At::AfterSp1 | At::AfterVs | At::InDraw => true,
         _ => false,
     };
+    let in_job = |v: u32| job_speed.is_some_and(|job| v <= job);
     let next = match (at, cmd) {
         (At::Start, Cmd::In) => At::AfterIn,
         (At::AfterIn, Cmd::Sp1) if pen => At::AfterSp1,
-        (At::AfterIn, Cmd::Vs) if !pen => At::AfterVs,
-        (At::AfterSp1, Cmd::Vs) => At::AfterVs,
+        (At::AfterIn, Cmd::Vs(_)) if !pen => At::AfterVs,
+        (At::AfterSp1, Cmd::Vs(_)) => At::AfterVs,
+        (At::AfterVs, Cmd::Vs(v)) if in_job(v) => At::AfterFirstPathVs,
+        (At::InDraw, Cmd::Vs(v)) if in_job(v) => At::AfterPathVs,
+        (At::AfterFirstPathVs | At::AfterPathVs, Cmd::Pu) => At::AfterPu,
         (at, Cmd::Pu) if setup_done(at) => At::AfterPu,
         (at, Cmd::End) if setup_done(at) => At::AfterEnd,
         (At::AfterPu, Cmd::Pa(1)) => At::AfterMove,
         (At::AfterMove, Cmd::Pd) => At::AfterPd,
-        (At::AfterPd | At::InDraw, Cmd::Pa(n)) if (1..=max_points).contains(&n) => At::InDraw,
+        (At::AfterPd | At::InDraw | At::AfterPathVs, Cmd::Pa(n))
+            if (1..=max_points).contains(&n) =>
+        {
+            At::InDraw
+        }
         (At::AfterEnd, Cmd::Sp0) if pen => At::AfterSp0,
         _ => return None,
     };
@@ -263,11 +277,11 @@ fn step_jinka(at: At, cmd: Cmd) -> Option<At> {
     Some(next)
 }
 
-fn step(at: At, cmd: Cmd, variant: HpglVariant) -> Option<At> {
+fn step(at: At, cmd: Cmd, variant: HpglVariant, job_speed: Option<u32>) -> Option<At> {
     if variant == HpglVariant::JinkaPage {
         step_jinka(at, cmd)
     } else {
-        step_pa(at, cmd, variant)
+        step_pa(at, cmd, variant, job_speed)
     }
 }
 
@@ -293,6 +307,8 @@ pub fn check_safe(bytes: &[u8], variant: HpglVariant) -> Result<(), SafetyError>
     let trailer = trailer(variant);
     let jinka = variant == HpglVariant::JinkaPage;
     let mut at = At::Start;
+    // The `VS` of the setup.
+    let mut job_speed = None;
     let mut offset = 0;
     loop {
         let rest = &bytes[offset..];
@@ -319,10 +335,15 @@ pub fn check_safe(bytes: &[u8], variant: HpglVariant) -> Result<(), SafetyError>
         if !rest[semi + 1..].starts_with(line_end) {
             return Err(unrecognised(offset, piece));
         }
-        match command(&rest[..semi], jinka).and_then(|cmd| step(at, cmd, variant)) {
-            Some(n) => at = n,
-            None => return Err(unrecognised(offset, piece)),
+        let next = command(&rest[..semi], jinka)
+            .and_then(|cmd| Some((cmd, step(at, cmd, variant, job_speed)?)));
+        let Some((cmd, next)) = next else {
+            return Err(unrecognised(offset, piece));
+        };
+        if let (Cmd::Vs(v), At::AfterVs) = (cmd, next) {
+            job_speed = Some(v);
         }
+        at = next;
         offset += len;
     }
 }
@@ -636,15 +657,19 @@ mod tests {
     }
 
     #[test]
-    fn speed_comes_once_right_after_the_setup() {
+    fn the_first_speed_comes_right_after_the_setup() {
         let p = HpglVariant::Plain;
         assert_eq!(check_safe(b"IN;VS1;PU0,0; ", p), Ok(()));
         assert_eq!(check_safe(b"IN;VS1000;PU0,0; ", p), Ok(()));
         assert!(is_unrecognised(check_safe(b"IN;VS1;VS2;PU0,0; ", p)));
-        assert!(is_unrecognised(check_safe(
+        // One later needs a first one, and never stands before the job end.
+        for bad in [
+            &b"IN;PU;PA0,0;PD;PA1,1;VS5;PA2,2;PU0,0; "[..],
             b"IN;PU;PA0,0;PD;PA1,1;VS5;PU0,0; ",
-            p
-        )));
+            b"IN;VS5;PU;PA0,0;PD;PA1,1;VS5;PU0,0; ",
+        ] {
+            assert!(is_unrecognised(check_safe(bad, p)), "{}", show(bad));
+        }
         let pen = HpglVariant::PenSelect;
         assert_eq!(check_safe(b"IN;SP1;VS20;PU0,0;SP0; ", pen), Ok(()));
         assert!(is_unrecognised(check_safe(b"IN;VS20;SP1;PU0,0;SP0; ", pen)));
@@ -736,6 +761,7 @@ mod tests {
             Just(b"PA1,2;".to_vec()),
             Just(b"PA1,2,3,4;".to_vec()),
             Just(b"VS20;".to_vec()),
+            Just(b"VS5;".to_vec()),
             Just(b"\n".to_vec()),
             Just(b" ".to_vec()),
             Just(b"PU1,2;".to_vec()),
