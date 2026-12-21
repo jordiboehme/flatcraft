@@ -11,10 +11,10 @@ mod shapes;
 use flatcraft_core::document::{CutStrategy, ObjectId};
 use flatcraft_path::clean::length;
 use flatcraft_path::containment::signed_area;
-use flatcraft_path::quantize::MAX_DROP_MM;
+use flatcraft_path::quantize::{MAX_DROP_MM, round_runs};
 use flatcraft_path::{
-    Compensation, CutPlan, DeviceGrid, HostSettings, PathRef, PipelineSettings, PlacedPath,
-    StrategySettings, Toolpath, ToolpathKind, WASTE_SEG, plan,
+    AxisRun, Compensation, CutPlan, DeviceGrid, HostSettings, KeepMode, KeptMaterial, PathRef,
+    PipelineSettings, PlacedPath, StrategySettings, Toolpath, ToolpathKind, WASTE_SEG, plan,
 };
 use kurbo::{Point, Rect, Vec2};
 use proptest::prelude::*;
@@ -134,6 +134,10 @@ enum Tricky {
     Sliver,
     /// An open square whose end lies `gap` mm from its start.
     NearlyClosed { gap: f64 },
+    /// Out, back to `gap` mm before the start, and on to the side.
+    BackAndOn { gap: f64 },
+    /// Out, most of the way back, and on past the first turn.
+    ZigZag { back: f64 },
     /// An open line with a corner.
     Open,
     /// A closed triangle.
@@ -159,6 +163,19 @@ fn tricky_points(t: Tricky, len: f64) -> (Vec<Point>, bool) {
             ],
             false,
         ),
+        Tricky::BackAndOn { gap } => (
+            vec![p(0.0, 0.0), p(len, 0.0), p(gap, 0.0), p(gap, len)],
+            false,
+        ),
+        Tricky::ZigZag { back } => (
+            vec![
+                p(0.0, 0.0),
+                p(len, 0.0),
+                p(back * len, 0.0),
+                p(2.0 * len, 0.0),
+            ],
+            false,
+        ),
         Tricky::Open => (vec![p(0.0, 0.0), p(len, 0.0), p(len / 2.0, len)], false),
         Tricky::Closed => (vec![p(0.0, 0.0), p(len, 0.0), p(len / 2.0, len)], true),
     }
@@ -173,6 +190,8 @@ fn tricky() -> impl Strategy<Value = Placement> {
         3 => gap().prop_map(|gap| Tricky::OutAndBack { gap }),
         2 => Just(Tricky::Sliver),
         2 => gap().prop_map(|gap| Tricky::NearlyClosed { gap }),
+        3 => gap().prop_map(|gap| Tricky::BackAndOn { gap }),
+        2 => (0.0f64..1.0).prop_map(|back| Tricky::ZigZag { back }),
         1 => Just(Tricky::Open),
         1 => Just(Tricky::Closed),
     ];
@@ -180,6 +199,126 @@ fn tricky() -> impl Strategy<Value = Placement> {
     // on the device units as well.
     let deg = prop_oneof![(0u32..4).prop_map(|q| 90.0 * f64::from(q)), 0.0f64..360.0,];
     (kind, 0.1f64..10.0, deg, (0.0f64..1.0, 0.0f64..1.0))
+}
+
+/// The part of the segment `a`-`b` within `eps` of `p`, as parameters
+/// from 0 to 1.
+fn free_part(p: Point, a: Point, b: Point, eps: f64) -> Option<(f64, f64)> {
+    let ab = b - a;
+    let len = ab.hypot();
+    if len == 0.0 {
+        return (p.distance(a) <= eps).then_some((0.0, 1.0));
+    }
+    let along = (p - a).dot(ab) / len;
+    let off = (p - a).cross(ab) / len;
+    let half = (eps * eps - off * off).max(0.0).sqrt();
+    let (lo, hi) = ((along - half) / len, (along + half) / len);
+    (off.abs() <= eps && hi >= 0.0 && lo <= 1.0).then_some((lo.max(0.0), hi.min(1.0)))
+}
+
+/// Whether the Frechet distance of `a` and `b` is at most `eps`: both can
+/// be walked from start to end, never backwards, at most `eps` apart. A
+/// way that is missing or cut in another order fails it, also where every
+/// point of it lies near the other line (Alt and Godau's free space
+/// diagram, exact but for rounding).
+fn same_way(a: &[Point], b: &[Point], eps: f64) -> bool {
+    // A run rounded to one point is that point, twice.
+    let line = |l: &[Point]| {
+        if l.len() == 1 {
+            vec![l[0], l[0]]
+        } else {
+            l.to_vec()
+        }
+    };
+    let (a, b) = (line(a), line(b));
+    let (n, m) = (a.len() - 1, b.len() - 1);
+    if a[0].distance(b[0]) > eps || a[n].distance(b[m]) > eps {
+        return false;
+    }
+    // What can be reached on the left side (a[i] against segment j of b)
+    // and on the bottom side (b[j] against segment i of a) of each cell.
+    let mut left = vec![vec![None; m]; n + 1];
+    let mut bottom = vec![vec![None; m + 1]; n];
+    let from_start = |part: Option<(f64, f64)>| part.filter(|r| r.0 <= 0.0);
+    for j in 0..m {
+        if j > 0 && left[0][j - 1].is_none_or(|r: (f64, f64)| r.1 < 1.0) {
+            break;
+        }
+        left[0][j] = from_start(free_part(a[0], b[j], b[j + 1], eps));
+    }
+    for i in 0..n {
+        if i > 0 && bottom[i - 1][0].is_none_or(|r: (f64, f64)| r.1 < 1.0) {
+            break;
+        }
+        bottom[i][0] = from_start(free_part(b[0], a[i], a[i + 1], eps));
+    }
+    // A side opposite the entry is reached only from the entry point on.
+    let after = |free: Option<(f64, f64)>, from: Option<(f64, f64)>, any: bool| {
+        let (lo, hi) = free?;
+        if any {
+            return Some((lo, hi));
+        }
+        let lo = lo.max(from?.0);
+        (lo <= hi).then_some((lo, hi))
+    };
+    for i in 0..n {
+        for j in 0..m {
+            let (l, d) = (left[i][j], bottom[i][j]);
+            left[i + 1][j] = after(free_part(a[i + 1], b[j], b[j + 1], eps), l, d.is_some());
+            bottom[i][j + 1] = after(free_part(b[j + 1], a[i], a[i + 1], eps), d, l.is_some());
+        }
+    }
+    left[n][m - 1].is_some_and(|r| r.1 >= 1.0) || bottom[n - 1][m].is_some_and(|r| r.1 >= 1.0)
+}
+
+/// How far the rounded run may lie from the planned one, both walked in
+/// step. A kept point goes to one of the four unit points round it, at
+/// most the diagonal of a unit away; a dropped one lies within
+/// `MAX_DROP_MM` of the step that replaces it. Between two points both
+/// runs are straight, so nothing on the way is farther apart than its ends.
+fn rounded_bound(units: f64) -> f64 {
+    MAX_DROP_MM.max(std::f64::consts::SQRT_2 / units) + 1e-6
+}
+
+/// The walk of the comparison itself: it sees a way back that is gone,
+/// although every point lies on the other line.
+#[test]
+fn same_way_sees_a_lost_way_back() {
+    let p = Point::new;
+    let line = [p(0.0, 0.0), p(4.0, 0.0)];
+    assert!(same_way(
+        &line,
+        &[p(0.0, 0.1), p(2.0, 0.1), p(4.0, 0.1)],
+        0.101
+    ));
+    assert!(!same_way(
+        &line,
+        &[p(0.0, 0.1), p(2.0, 0.1), p(4.0, 0.1)],
+        0.099
+    ));
+    // 1 mm back on the way: 0.5 mm apart at best.
+    let zigzag = [p(0.0, 0.0), p(2.0, 0.0), p(1.0, 0.0), p(4.0, 0.0)];
+    assert!(same_way(&line, &zigzag, 0.501) && same_way(&zigzag, &line, 0.501));
+    assert!(!same_way(&line, &zigzag, 0.499) && !same_way(&zigzag, &line, 0.499));
+}
+
+/// A walk of small steps, most of them along one axis: many points on few
+/// device units, with ways back of every size.
+fn walk() -> impl Strategy<Value = Vec<Point>> {
+    let step = (-0.3f64..0.3, prop_oneof![3 => Just(0.0), 1 => -0.1f64..0.1]);
+    (proptest::collection::vec(step, 1..12), any::<bool>()).prop_map(|(steps, swap)| {
+        let mut at = Point::new(10.0, 10.0);
+        let mut out = vec![at];
+        for (x, y) in steps {
+            at += if swap {
+                Vec2::new(y, x)
+            } else {
+                Vec2::new(x, y)
+            };
+            out.push(at);
+        }
+        out
+    })
 }
 
 /// One path per cell, 40 mm apart.
@@ -396,5 +535,59 @@ proptest! {
                 }
             }
         }
+    }
+
+    /// Structural: the rounded run goes the way of the planned one, in the
+    /// same order and with every way back, whatever the blade offset and
+    /// the device units ([`rounded_bound`]).
+    #[test]
+    fn no_offset_loses_a_way_back(paths in proptest::collection::vec(tricky(), 1..=5)) {
+        let placed = place_tricky(&paths);
+        for units in [20.0, 40.0] {
+            for d in [0.005, 0.01, 0.02, 0.03, 0.05, 0.25, 0.45] {
+                let planned = |device_grid| {
+                    let host = HostSettings { device_grid, ..HostSettings::new(d, 0.0) };
+                    let s = PipelineSettings {
+                        compensation: Compensation::Host(host),
+                        ..PipelineSettings::with_defaults(area(), Point::ZERO)
+                    };
+                    plan(&placed, &s).expect("the paths plan")
+                };
+                let exact = planned(None);
+                let rounded = planned(Some(DeviceGrid::new(units, Point::ZERO)));
+                for (e, r) in exact.toolpaths.iter().zip(&rounded.toolpaths) {
+                    for (e, r) in e.runs().iter().zip(&r.runs()) {
+                        prop_assert!(
+                            same_way(&e.points, &r.points, rounded_bound(units)),
+                            "d {d}, {units} units: {:?} went {:?}", e.points, r.points
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Structural: the same for any run, on its own.
+    #[test]
+    fn rounding_keeps_the_way_of_any_run(
+        points in walk(),
+        d in prop_oneof![0.005f64..0.05, 0.05f64..0.5],
+        units in prop_oneof![Just(20.0), Just(40.0)],
+        heading in 0u32..8,
+    ) {
+        let source = PathRef { object: ObjectId(1), path_index: 0 };
+        let mut t = Toolpath::new(points.clone(), false, source);
+        let seg = std::iter::once(WASTE_SEG).chain(0..points.len() as u32 - 1).collect();
+        t.axis = Some(vec![AxisRun { points: points.clone(), seg }]);
+        let mut paths = [t];
+        let kept = KeptMaterial::from_toolpaths(&[], |_| KeepMode::Pieces, area());
+        let start = Vec2::from_angle(std::f64::consts::FRAC_PI_4 * f64::from(heading));
+        let report = round_runs(&mut paths, &DeviceGrid::new(units, Point::ZERO), d, start, &kept);
+        let run = &paths[0].runs()[0].points;
+        prop_assert!(report.max_drop_mm <= MAX_DROP_MM + 1e-9);
+        prop_assert!(
+            same_way(&points, run, rounded_bound(units)),
+            "{points:?} went {run:?}"
+        );
     }
 }

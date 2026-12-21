@@ -78,7 +78,7 @@ impl RoundReport {
 }
 
 /// One point of a rounded run: where it was planned and where it went.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Kept {
     planned: Point,
     at: Point,
@@ -90,6 +90,22 @@ struct Kept {
     /// A waste move here takes the tip too deep into kept material
     /// (counted in `kept_left`).
     deep: bool,
+    /// The planned points between the kept point before this one and this
+    /// one. They are checked again when the end of the run takes this
+    /// point back.
+    before: Vec<Pending>,
+}
+
+/// A planned point after the last kept one that has no point of its own in
+/// the rounded run so far.
+#[derive(Clone, Copy)]
+struct Pending {
+    planned: Point,
+    at: Point,
+    seg: u32,
+    /// Its move would push the blade (counted in `dropped`). Else it
+    /// rounds onto the last kept point.
+    dropped: bool,
 }
 
 /// A run being rounded.
@@ -97,14 +113,16 @@ struct Rounding<'a> {
     d: f64,
     kept: &'a KeptMaterial,
     out: Vec<Kept>,
-    /// Planned points dropped since the last kept one, oldest first.
-    pending: Vec<(Point, Point, u32)>,
+    /// The planned points since the last kept one, oldest first: the
+    /// dropped ones and those that round onto the last kept point. A way
+    /// back to that point is one of them, so it is not lost.
+    pending: Vec<Pending>,
     report: &'a mut RoundReport,
 }
 
 impl Rounding<'_> {
-    fn last(&self) -> Kept {
-        self.out[self.out.len() - 1]
+    fn last(&self) -> &Kept {
+        &self.out[self.out.len() - 1]
     }
 
     fn pushes_to(&self, b: Point) -> bool {
@@ -117,23 +135,25 @@ impl Rounding<'_> {
     /// ([`tip_depth`] above [`KEPT_TOLERANCE_MM`]). Only points really kept
     /// are counted, and a point dropped later takes its counts with it.
     fn keep(&mut self, planned: Point, b: Point, seg: u32) {
-        let a = self.last();
-        let pushed = push_angle_deg(a.at, b, a.tip) > PUSHED_DEG;
+        let (from, tip) = (self.last().at, self.last().tip);
+        let pushed = push_angle_deg(from, b, tip) > PUSHED_DEG;
         if pushed {
             self.report.pushes_kept += 1;
         }
         let deep =
-            seg == WASTE_SEG && tip_depth(self.kept, a.at, b, a.tip, self.d) > KEPT_TOLERANCE_MM;
+            seg == WASTE_SEG && tip_depth(self.kept, from, b, tip, self.d) > KEPT_TOLERANCE_MM;
         if deep {
             self.report.kept_left += 1;
         }
+        let end_tip = drag(from, b, tip, self.d);
         self.out.push(Kept {
             planned,
             at: b,
             seg,
-            tip: drag(a.at, b, a.tip, self.d),
+            tip: end_tip,
             pushed,
             deep,
+            before: Vec::new(),
         });
     }
 
@@ -197,27 +217,55 @@ impl Rounding<'_> {
         c
     }
 
-    /// The farthest pending point from the step from the last point to `b`.
-    fn pending_error(&self, b: Point) -> f64 {
+    /// Whether the step from the last point to `b` can stand for the way
+    /// through all pending points: walked in their order and never
+    /// backwards, it comes within [`MAX_DROP_MM`] of each. A distance per
+    /// point is not enough: a way out and back lies on the step, and is
+    /// lost all the same.
+    fn step_covers_pending(&self, b: Point) -> bool {
         let a = self.last().at;
-        self.pending
-            .iter()
-            .map(|&(p, _, _)| distance_to_segment(p, a, b))
-            .fold(0.0, f64::max)
+        let mut walked = 0.0f64;
+        self.pending.iter().all(|p| {
+            let Some((from, to)) = near_on_segment(p.planned, a, b, MAX_DROP_MM + DROP_EPS) else {
+                return false;
+            };
+            walked = walked.max(from);
+            walked <= to + DROP_EPS
+        })
     }
 
     /// Settle the pending points before the step to `b`: keep the oldest
-    /// ones until every other one lies within [`MAX_DROP_MM`] of that step,
-    /// and drop the rest for good. `b` itself is not kept.
+    /// ones until the step covers the way through the others
+    /// ([`Self::step_covers_pending`]), and drop those. `b` itself is not
+    /// kept.
     fn settle(&mut self, b: Point) {
-        while !self.pending.is_empty() && self.pending_error(b) > MAX_DROP_MM + DROP_EPS {
-            let (p, q, s) = self.pending.remove(0);
-            self.report.dropped -= 1;
-            self.keep(p, q, s);
+        // The points that are replaced by the step before the next kept one.
+        let mut before = Vec::new();
+        while !self.step_covers_pending(b) {
+            let p = self.pending.remove(0);
+            if p.dropped {
+                self.report.dropped -= 1;
+            } else if p.at == self.last().at {
+                // The last kept point stands for it.
+                before.push(p);
+                continue;
+            }
+            self.keep(p.planned, p.at, p.seg);
+            self.set_before(std::mem::take(&mut before));
         }
-        let err = self.pending_error(b);
-        self.report.max_drop_mm = self.report.max_drop_mm.max(err);
-        self.pending.clear();
+        let a = self.last().at;
+        for p in self.pending.iter().filter(|p| p.dropped) {
+            let err = distance_to_segment(p.planned, a, b);
+            self.report.max_drop_mm = self.report.max_drop_mm.max(err);
+        }
+        before.append(&mut self.pending);
+        self.pending = before;
+    }
+
+    /// Hand `before` to the last kept point ([`Kept::before`]).
+    fn set_before(&mut self, before: Vec<Pending>) {
+        let last = self.out.len() - 1;
+        self.out[last].before = before;
     }
 
     /// Move on to `b`, once the pending points are settled
@@ -225,7 +273,57 @@ impl Rounding<'_> {
     fn accept(&mut self, planned: Point, b: Point, seg: u32) {
         self.settle(b);
         self.keep(planned, b, seg);
+        let before = std::mem::take(&mut self.pending);
+        self.set_before(before);
     }
+
+    /// Take the last kept point back, when the step from the one before it
+    /// to `b` covers the way through it and through the points it replaced.
+    /// Its counts go with it. False when it has to stay.
+    fn take_back(&mut self, b: Point) -> bool {
+        let Some(k) = self.out.pop() else {
+            return false;
+        };
+        let since = std::mem::take(&mut self.pending);
+        self.pending.extend_from_slice(&k.before);
+        self.pending.push(Pending {
+            planned: k.planned,
+            at: k.at,
+            seg: k.seg,
+            dropped: true,
+        });
+        self.pending.extend_from_slice(&since);
+        if !self.step_covers_pending(b) {
+            self.out.push(k);
+            self.pending = since;
+            return false;
+        }
+        self.report.dropped += 1;
+        if k.pushed {
+            // That push is gone with its point.
+            self.report.pushes_kept -= 1;
+        }
+        if k.deep {
+            self.report.kept_left -= 1;
+        }
+        true
+    }
+}
+
+/// The part of the segment `a`-`b` within `eps` of `p`, as distances from
+/// `a`. `None` when all of it is farther away.
+fn near_on_segment(p: Point, a: Point, b: Point, eps: f64) -> Option<(f64, f64)> {
+    if distance_to_segment(p, a, b) > eps {
+        return None;
+    }
+    let len = a.distance(b);
+    if len == 0.0 {
+        return Some((0.0, 0.0));
+    }
+    let u = (b - a) / len;
+    let (along, off) = ((p - a).dot(u), (p - a).cross(u));
+    let half = (eps * eps - off * off).max(0.0).sqrt();
+    Some(((along - half).max(0.0), (along + half).min(len)))
 }
 
 fn distance_to_segment(p: Point, a: Point, b: Point) -> f64 {
@@ -328,9 +426,12 @@ fn drop_point(
 ///   ([`RoundReport::kept_moved`], [`RoundReport::kept_left`]). Task 16's
 ///   property found a hole start rounded 0.057 mm into its piece.
 /// - A dropped point never lies farther than [`MAX_DROP_MM`] from the
-///   rounded run that replaces it. Where a push cannot be avoided within
-///   that bound, the point stays and the push is counted
-///   ([`RoundReport::pushes_kept`]); the simulator reports it too.
+///   rounded run that replaces it, and the run goes the way of the planned
+///   one in the same order: a way back longer than that bound allows is
+///   never dropped, also when it leads to the last kept point. Where a
+///   push cannot be avoided within that bound, the point stays and the
+///   push is counted ([`RoundReport::pushes_kept`]); the simulator reports
+///   it too.
 ///
 /// The tip is followed across runs as the simulator does: blade-up travel
 /// keeps the tip's offset from the axis. Toolpaths without axis runs are
@@ -369,6 +470,7 @@ pub fn round_runs(
                     tip: at - offset,
                     pushed: false,
                     deep: false,
+                    before: Vec::new(),
                 }],
                 pending: Vec::new(),
                 report: &mut report,
@@ -381,47 +483,34 @@ pub fn round_runs(
                 prev = p;
                 let b = r.choose(grid, p, planned_tip, seg == WASTE_SEG);
                 if k < last {
-                    if b == r.last().at {
-                        continue;
-                    }
-                    if r.pushes_to(b) {
-                        r.pending.push((p, b, seg));
-                        r.report.dropped += 1;
+                    let pushes = b != r.last().at && r.pushes_to(b);
+                    if pushes || b == r.last().at {
+                        r.pending.push(Pending {
+                            planned: p,
+                            at: b,
+                            seg,
+                            dropped: pushes,
+                        });
+                        if pushes {
+                            r.report.dropped += 1;
+                        }
                         continue;
                     }
                     r.accept(p, b, seg);
                     continue;
                 }
                 // The end of the run stays: drop the points before it,
-                // newest first, while the step onto it pushes and every
-                // dropped point stays within the bound.
-                while r.out.len() > 1 && r.pushes_to(b) {
-                    let k = r.last();
-                    r.out.pop();
-                    r.pending.insert(0, (k.planned, k.at, k.seg));
-                    if r.pending_error(b) > MAX_DROP_MM + DROP_EPS {
-                        r.pending.remove(0);
-                        r.out.push(k);
-                        break;
-                    }
-                    r.report.dropped += 1;
-                    if k.pushed {
-                        // That push is gone with its point.
-                        r.report.pushes_kept -= 1;
-                    }
-                    if k.deep {
-                        r.report.kept_left -= 1;
-                    }
-                }
+                // newest first, while the step onto it pushes and covers
+                // the way through every dropped point.
+                while r.out.len() > 1 && r.pushes_to(b) && r.take_back(b) {}
                 if b == r.last().at {
                     // The end rounds onto the point before it: that point
                     // is the end now, unless points dropped in between have
                     // to come back.
                     r.settle(b);
-                    if b != r.last().at {
-                        r.keep(p, b, seg);
+                    if b == r.last().at {
+                        continue;
                     }
-                    continue;
                 }
                 r.accept(p, b, seg);
             }
@@ -676,5 +765,64 @@ mod tests {
         );
         assert_eq!((report.dropped, report.pushes_kept), (1, 0));
         assert!(report.max_drop_mm > 0.04 && report.max_drop_mm <= MAX_DROP_MM + DROP_EPS);
+    }
+
+    /// Round one run of `points` on whole units of 0.05 mm, the blade
+    /// pointing to +x.
+    fn rounded(points: &[(f64, f64)], d: f64) -> (Vec<Point>, RoundReport) {
+        let points = points.iter().map(|&(x, y)| Point::new(x, y)).collect();
+        let mut t = vec![toolpath(points)];
+        let grid = DeviceGrid::new(20.0, Point::ZERO);
+        let report = round_runs(&mut t, &grid, d, Vec2::new(1.0, 0.0), &nothing_kept());
+        (t[0].axis.as_ref().unwrap()[0].points.clone(), report)
+    }
+
+    /// Out against the blade, back to the last kept point and on to the
+    /// side: the way back stays, the cut does not go straight from the far
+    /// end to the side.
+    #[test]
+    fn a_way_back_in_the_middle_of_a_run_is_not_lost() {
+        let way = [(10.0, 10.0), (5.0, 10.0), (10.0, 10.0), (10.0, 15.0)];
+        let (points, report) = rounded(&way, 0.01);
+        let want: Vec<Point> = way.iter().map(|&(x, y)| Point::new(x, y)).collect();
+        assert_eq!(points, want);
+        assert_eq!(report.dropped, 0);
+        assert!(report.pushes_kept > 0);
+    }
+
+    /// Every point of a zigzag lies on the straight step to its end. The
+    /// way back stays all the same.
+    #[test]
+    fn a_zigzag_on_one_line_is_not_lost() {
+        let way = [(10.0, 10.0), (7.0, 10.0), (9.0, 10.0), (5.0, 10.0)];
+        let (points, _) = rounded(&way, 0.01);
+        let want: Vec<Point> = way.iter().map(|&(x, y)| Point::new(x, y)).collect();
+        assert_eq!(points, want);
+    }
+
+    /// The end of the run takes back a kept point, and with it the step
+    /// that stood for a dropped one: that one is checked against the new
+    /// step as well.
+    #[test]
+    fn a_point_taken_back_does_not_forget_the_dropped_ones() {
+        let points = vec![
+            Point::new(10.0, 10.0),
+            Point::new(10.045045516962402, 9.885410568930482),
+            Point::new(10.045045516962402, 9.912630673425081),
+            Point::new(9.964319260775618, 9.706530507923276),
+            Point::new(9.964319260775618, 9.538266938641176),
+        ];
+        let mut t = vec![toolpath(points.clone())];
+        let grid = DeviceGrid::new(40.0, Point::ZERO);
+        let up = Vec2::new(0.0, 1.0);
+        round_runs(&mut t, &grid, 0.17920046812350393, up, &nothing_kept());
+        let run = &t[0].axis.as_ref().unwrap()[0].points;
+        for p in points {
+            let off = run
+                .windows(2)
+                .map(|w| distance_to_segment(p, w[0], w[1]))
+                .fold(f64::INFINITY, f64::min);
+            assert!(off <= MAX_DROP_MM, "{p:?} is {off} mm off {run:?}");
+        }
     }
 }
