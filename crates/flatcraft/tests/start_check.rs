@@ -107,6 +107,38 @@ fn waiting(s: &SharedSession) -> bool {
         .any(|j| matches!(&j.state, JobState::Waiting(c) if c.reason == CheckReason::Start))
 }
 
+/// How long [`holds`] looks for a stray start. The runner takes a start
+/// within a few milliseconds; a loaded computer needs longer.
+const STRAY_START: Duration = Duration::from_millis(400);
+
+/// `check` holds now and goes on holding: the runner's own thread takes a
+/// start a little after the click or the key, so one look right after it
+/// would miss a start that should not be there. Every "this starts
+/// nothing" ends with it; after a row of keys once is enough.
+#[track_caller]
+fn holds(what: &str, check: impl Fn() -> bool) {
+    let until = Instant::now() + STRAY_START;
+    loop {
+        assert!(check(), "{what}: started");
+        if Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// [`holds`] for the one job of a session, [`waiting`].
+#[track_caller]
+fn keeps_waiting(s: &SharedSession, what: &str) {
+    holds(what, || waiting(s));
+}
+
+/// [`holds`] for job `id`, [`waits_at_start`].
+#[track_caller]
+fn stays_waiting(s: &SharedSession, id: JobId, what: &str) {
+    holds(what, || waits_at_start(s, id));
+}
+
 #[test]
 fn the_check_lists_machine_mat_material_and_blade() {
     let (_d, _s, h) = waiting_check();
@@ -558,7 +590,7 @@ fn not_now_folds_the_card_and_the_job_keeps_waiting() {
     assert!(!app(&h).ui.start_check.folded(job));
     let now = *clock.lock().unwrap();
     assert!(app(&h).ui.start_check.quiet(job, now));
-    assert!(waiting(&s));
+    keeps_waiting(&s, "folded and shown again");
     // Nothing is shown in a session without a window.
     let dir = tempfile::tempdir().unwrap();
     let headless = session(&dir);
@@ -649,7 +681,7 @@ fn enter_does_not_start_the_knife() {
     h.key_press(Key::Enter);
     h.run_plan();
     reopen(&mut h, &title);
-    assert!(waiting(&s));
+    keeps_waiting(&s, "Enter");
     // The start button never takes the keyboard focus, so neither Tab
     // and Enter nor Tab and Space start the knife.
     for key in [Key::Enter, Key::Space] {
@@ -662,7 +694,7 @@ fn enter_does_not_start_the_knife() {
         }
         h.key_press(key);
         h.run_plan();
-        assert!(!started(&s), "{key:?}");
+        holds(&format!("Tab and {key:?}"), || !started(&s));
     }
     // Only a click starts it.
     press(&mut h, "Start cutting");
@@ -695,7 +727,7 @@ fn a_check_that_opens_by_itself_ignores_a_click_in_the_first_moment() {
     h.run_plan();
     h.get_by_label(&title);
     h.get_by_label(start_check::LEAD);
-    assert!(waiting(&s));
+    keeps_waiting(&s, "in the first moment");
     // After the moment, the click counts.
     past_quiet(&mut h, &clock);
     press(&mut h, start_check::NOT_NOW);
@@ -706,7 +738,7 @@ fn a_check_that_opens_by_itself_ignores_a_click_in_the_first_moment() {
     h.run_plan();
     press(&mut h, "Start cutting");
     h.run_plan();
-    assert!(waiting(&s));
+    keeps_waiting(&s, "shown again");
     past_quiet(&mut h, &clock);
     press(&mut h, "Start cutting");
     h.run_plan();
@@ -756,15 +788,21 @@ fn started(s: &SharedSession) -> bool {
 /// key may press another button the Tabs reached, Not now or a row's
 /// Cancel: each place gets a card of its own.)
 fn tab_and(key: Key) {
+    let mut all = Vec::new();
     for before in 0..12 {
-        let (_d, s, mut h) = waiting_check();
+        let (d, s, mut h) = waiting_check();
         for _ in 0..before {
             one_frame(&mut h, &[Key::Tab]);
         }
         one_frame(&mut h, &[Key::Tab, key]);
         h.run_plan();
         assert!(!started(&s), "{key:?} after {before} tabs");
+        all.push((d, s));
     }
+    // One wait for all the cards.
+    holds(&format!("Tab and {key:?}"), || {
+        all.iter().all(|(_d, s)| !started(s))
+    });
 }
 
 #[test]
@@ -793,7 +831,7 @@ fn a_click_on_a_stale_check_does_not_start_the_next_step() {
     past_quiet(&mut h, &clock);
     press(&mut h, "Start step 2");
     h.run_plan();
-    assert!(waiting(&s));
+    keeps_waiting(&s, "the stale check");
     // The check the job waits at is shown again, quietly.
     let open = first_check(&h);
     assert_eq!(open.reason, CheckReason::Start);
@@ -802,7 +840,7 @@ fn a_click_on_a_stale_check_does_not_start_the_next_step() {
     assert!(app(&h).ui.start_check.quiet(job, *clock.lock().unwrap()));
     press(&mut h, "Start cutting");
     h.run_plan();
-    assert!(waiting(&s), "the quiet moment of the rebuilt check");
+    keeps_waiting(&s, "the quiet moment of the rebuilt check");
 }
 
 #[test]
@@ -1040,8 +1078,9 @@ fn with_the_preference_space_on_the_start_button_starts() {
 /// Like [`tab_and`], with the preference on: Tab and `key` in one frame
 /// never press the start button, wherever the focus was.
 fn tab_and_with_the_preference(key: Key) {
+    let mut all = Vec::new();
     for before in 0..30 {
-        let (_d, s, mut h) = waiting_check();
+        let (d, s, mut h) = waiting_check();
         keyboard_start(&s);
         h.run_plan();
         for _ in 0..before {
@@ -1050,7 +1089,12 @@ fn tab_and_with_the_preference(key: Key) {
         one_frame(&mut h, &[Key::Tab, key]);
         h.run_plan();
         assert!(!started(&s), "{key:?} after {before} tabs");
+        all.push((d, s));
     }
+    // One wait for all the cards.
+    holds(&format!("Tab and {key:?}"), || {
+        all.iter().all(|(_d, s)| !started(s))
+    });
 }
 
 #[test]
@@ -1076,6 +1120,7 @@ fn with_the_preference_enter_alone_starts_nothing() {
         reopen(&mut h, &title);
         assert!(waiting(&s), "{key:?}");
     }
+    keeps_waiting(&s, "Enter, Escape and Space");
     assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
 }
 
@@ -1092,7 +1137,7 @@ fn with_the_preference_tabs_in_the_quiet_moment_do_not_reach_the_start_button() 
     assert!(!start_focused(&h));
     one_frame(&mut h, &[Key::Enter]);
     h.run_plan();
-    assert!(waiting(&s));
+    keeps_waiting(&s, "Enter after the quiet Tabs");
 }
 
 // ------------------------------------------------------- fix round 1 (T12)
@@ -1167,7 +1212,7 @@ fn with_the_preference_a_held_enter_after_tab_does_not_start() {
     }
     h.step();
     h.run_plan();
-    assert!(waiting(&s));
+    keeps_waiting(&s, "a held Enter");
 }
 
 #[test]
@@ -1190,6 +1235,7 @@ fn with_the_preference_arrow_and_enter_in_one_frame_do_not_start() {
         h.run_plan();
         assert!(waiting(&s), "{arrow:?}");
     }
+    keeps_waiting(&s, "an arrow and Enter");
 }
 
 #[test]
@@ -1210,7 +1256,7 @@ fn with_the_preference_shift_tab_and_enter_in_one_frame_do_not_start() {
     }
     h.step();
     h.run_plan();
-    assert!(waiting(&s));
+    keeps_waiting(&s, "Shift+Tab and Enter");
 }
 
 #[test]
@@ -1230,7 +1276,7 @@ fn with_the_preference_focus_from_assistive_tech_and_enter_in_one_frame_do_not_s
     }
     h.step();
     h.run_plan();
-    assert!(waiting(&s));
+    keeps_waiting(&s, "focus and Enter");
 }
 
 #[test]
@@ -1876,7 +1922,7 @@ fn use_those_ignores_a_click_in_the_first_moment() {
     press(&mut h, recall::USE);
     h.run_plan();
     assert_eq!(open_job(&h), old, "the same check");
-    assert!(waiting(&s));
+    stays_waiting(&s, old, "a click on Use those");
     assert_eq!(step_force(&s), 18, "nothing put back");
 }
 
@@ -2596,25 +2642,6 @@ fn waits_at_start(s: &SharedSession, id: JobId) -> bool {
         Some(JobState::Waiting(c)) if c.reason == CheckReason::Start)
 }
 
-/// How long [`stays_waiting`] looks for a stray start. The runner takes
-/// a start within a few milliseconds; a loaded computer needs longer.
-const STRAY_START: Duration = Duration::from_millis(400);
-
-/// Job `id` waits at its first start and goes on waiting: the runner's
-/// own thread takes a start a little after the click, so one look right
-/// after it would miss a start that should not be there.
-#[track_caller]
-fn stays_waiting(s: &SharedSession, id: JobId, what: &str) {
-    let until = Instant::now() + STRAY_START;
-    loop {
-        assert!(waits_at_start(s, id), "{what}: started");
-        if Instant::now() >= until {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
 /// The title of the card of job `id`.
 fn card_title(h: &AppHarness, id: JobId) -> String {
     app(h).ui.start_check.card(id).expect("a card").title()
@@ -2683,7 +2710,7 @@ fn two_waits_show_two_open_cards_and_start_acts_on_the_picked_one() {
     step_until(&mut h, "the second job starts", |_| {
         !waits_at_start(&s, second)
     });
-    assert!(waits_at_start(&s, first), "the first still waits");
+    stays_waiting(&s, first, "the card not picked");
     assert!(app(&h).ui.start_check.card(first).is_some());
     let runner = s.lock().unwrap().jobs.clone();
     for j in runner.jobs() {
@@ -2703,7 +2730,7 @@ fn the_bar_start_follows_the_cards_guard() {
     // In the card's quiet moment the bar's Start does nothing either.
     h.get_by_role_and_label(Role::Button, bar::START).click();
     h.run_plan();
-    assert!(waits_at_start(&s, first));
+    stays_waiting(&s, first, "in the quiet moment");
     past_quiet(&mut h, &clock);
     // Folded, the card says why Start waits.
     let open = h.query_all_by_role_and_label(Role::Button, start_check::NOT_NOW);
@@ -2734,7 +2761,7 @@ fn the_bar_start_follows_the_cards_guard() {
                 .is_focused()
         );
     }
-    assert!(waits_at_start(&s, first));
+    stays_waiting(&s, first, "40 Tabs");
     for text in [bar::FOLDED, bar::NO_CARD, start_check::SIM_HOLD] {
         assert!(!text.contains('\u{2014}'), "{text}");
     }
@@ -2766,8 +2793,9 @@ fn typing_in_one_card_starts_nothing() {
     h.run_plan();
     one_frame(&mut h, &[Key::Tab, Key::Space]);
     h.run_plan();
-    assert!(waits_at_start(&s, first));
-    assert!(waits_at_start(&s, second));
+    holds("typing", || {
+        waits_at_start(&s, first) && waits_at_start(&s, second)
+    });
 }
 
 #[test]
@@ -2790,7 +2818,7 @@ fn a_card_first_seen_is_quiet_for_its_first_moment() {
     assert!(app(&h).ui.start_check.quiet(job, *clock.lock().unwrap()));
     press(&mut h, "Start cutting");
     h.run_plan();
-    assert!(waiting(&s));
+    keeps_waiting(&s, "the first moment in Jobs");
     past_quiet(&mut h, &clock);
     press(&mut h, "Start cutting");
     h.run_plan();
@@ -2811,6 +2839,7 @@ fn enter_alone_starts_nothing() {
         reopen(&mut h, &title);
         assert!(waiting(&s), "{key:?}");
     }
+    keeps_waiting(&s, "Enter, Space and Escape");
     assert!(
         !app(&h)
             .ui
@@ -2856,8 +2885,9 @@ fn with_the_preference_tab_reaches_only_the_picked_cards_start() {
         }
     }
     assert!(reached, "Tab never reaches the picked card's Start");
-    assert!(waits_at_start(&s, first));
-    assert!(waits_at_start(&s, second));
+    holds("60 Tabs", || {
+        waits_at_start(&s, first) && waits_at_start(&s, second)
+    });
 }
 
 #[test]
@@ -2997,8 +3027,12 @@ fn bar_start_ready(h: &mut AppHarness) -> (JobId, egui::Pos2) {
     (job, start.rect().center())
 }
 
+/// A real click on the bar's Start in the very frame Jobs opens again
+/// starts nothing, whatever stops it: this passes without the quiet check
+/// too. That one is held by
+/// `a_start_in_the_frame_a_card_shows_again_starts_nothing`.
 #[test]
-fn the_bar_start_is_quiet_in_the_first_frame_back_in_jobs() {
+fn a_click_on_the_bar_start_in_the_first_frame_back_in_jobs_starts_nothing() {
     let (_d, s, mut h, _clock) = waiting_check_clock();
     let (job, at) = bar_start_ready(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
@@ -3011,8 +3045,10 @@ fn the_bar_start_is_quiet_in_the_first_frame_back_in_jobs() {
     s.lock().unwrap().jobs.clone().stop(job);
 }
 
+/// The same for the frame a folded card shows again. The quiet check is
+/// held by `a_start_in_the_frame_a_card_shows_again_starts_nothing`.
 #[test]
-fn the_bar_start_is_quiet_when_a_folded_card_shows_again() {
+fn a_click_on_the_bar_start_in_the_frame_a_folded_card_shows_again_starts_nothing() {
     let (_d, s, mut h, clock) = waiting_check_clock();
     let (job, at) = bar_start_ready(&mut h);
     press(&mut h, start_check::NOT_NOW);
