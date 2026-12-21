@@ -463,10 +463,11 @@ fn one_flipped_byte_anywhere_is_damaged() {
     let job = small(&d);
     let kept = there_and_back(&d, &job);
     let good = std::fs::read(file(&d)).unwrap();
-    let mut refused = 0;
+    let (mut refused, mut flipped) = (0, 0);
     for i in (0..good.len()).step_by(7) {
         let mut bad = good.clone();
         bad[i] ^= 0xff;
+        flipped += 1;
         std::fs::write(file(&d), &bad).unwrap();
         match read(d.config.path(), ID) {
             Err(_) => refused += 1,
@@ -474,7 +475,8 @@ fn one_flipped_byte_anywhere_is_damaged() {
         }
         let _ = look(d.config.path(), ID);
     }
-    assert!(refused > 0);
+    // What is let through is only what the zip does not use, like a date.
+    assert!(refused * 10 > flipped * 9, "{refused} of {flipped}");
 }
 
 #[test]
@@ -779,5 +781,667 @@ fn ladder_test_cut_and_simulator_jobs_are_not_kept() {
             Err(WriteError::Io(_))
         ));
         assert!(!file(&d).exists());
+    }
+}
+
+/// Refused, and long before a path that never ends would be.
+#[test]
+fn svg_path_text_is_never_parsed() {
+    let d = dirs();
+    let mut s = session(&d);
+    two_steps(&mut s);
+    write(d.config.path(), &frozen_on(&s, CAMEO, None), &logged()).unwrap();
+    // The first gives over a million elements in kurbo, the second two.
+    let arc = "M0 0A1e36 1e36 0 1 1 1e32 0".to_string();
+    let closes = format!("M0 0{}", "z".repeat(1024 * 1024));
+    for text in [arc, closes] {
+        for key in ["path", "ops"] {
+            let r = after(&d, |e| {
+                edit_json(e, "steps/0.plan.json", |v| {
+                    v["shapes"][0]["paths"][0][key] = json!(text);
+                });
+            });
+            // An unknown key beside the real ones is no path of this file.
+            match (key, r) {
+                ("path", Ok(kept)) => assert_eq!(kept, read(d.config.path(), ID).unwrap()),
+                (_, r) => assert_eq!(r, Err(Unusable::Damaged), "{key}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shape_path_that_is_none_is_damaged() {
+    let d = dirs();
+    let mut s = session(&d);
+    two_steps(&mut s);
+    write(d.config.path(), &frozen_on(&s, CAMEO, None), &logged()).unwrap();
+    let with = |ops: &str, points: Value| {
+        after(&d, |e| {
+            edit_json(e, "steps/0.plan.json", |v| {
+                v["shapes"][0]["paths"][0]["ops"] = json!(ops);
+                v["shapes"][0]["paths"][0]["points"] = points;
+            });
+        })
+    };
+    let p = json!([1.0, 2.0]);
+    assert!(with("MLZ", json!([p, p])).is_ok());
+    assert!(with("MQC", json!([p, p, p, p, p, p])).is_ok());
+    for (ops, n) in [
+        ("L", 1),
+        ("Z", 0),
+        ("MZZ", 1),
+        ("MA", 2),
+        ("ML", 1),
+        ("ML", 3),
+        ("mL", 2),
+        ("MC", 3),
+    ] {
+        let r = with(ops, json!(vec![p.clone(); n]));
+        assert_eq!(r, Err(Unusable::Damaged), "{ops} with {n} points");
+    }
+    let far = with("ML", json!([p, [1e8, 0.0]]));
+    assert_eq!(far, Err(Unusable::Damaged), "off every mat");
+}
+
+#[test]
+fn a_shape_with_an_odd_path_is_not_written() {
+    use kurbo::BezPath;
+    let d = dirs();
+    let mut s = session(&d);
+    two_steps(&mut s);
+    let job = frozen_on(&s, CAMEO, None);
+    let with = |path: BezPath| {
+        let mut j = job.clone();
+        let shape = &mut j.steps[0].shapes[0];
+        let mut paths = (*shape.paths).clone();
+        paths[0].path = path;
+        shape.paths = Arc::new(paths);
+        write(d.config.path(), &j, &logged())
+    };
+    let mut twice = BezPath::new();
+    twice.move_to((0.0, 0.0));
+    twice.close_path();
+    twice.close_path();
+    assert!(matches!(with(twice), Err(WriteError::Io(_))));
+    let mut nan = BezPath::new();
+    nan.move_to((f64::NAN, 0.0));
+    assert!(matches!(with(nan), Err(WriteError::Io(_))));
+    // More elements than a step may have.
+    let mut long = BezPath::new();
+    long.move_to((0.0, 0.0));
+    for i in 0..1_000_000 {
+        long.line_to((f64::from(i % 7), 1.0));
+    }
+    assert!(matches!(with(long), Err(WriteError::TooBig)));
+    assert!(!file(&d).exists());
+}
+
+#[test]
+fn more_listing_lines_than_bytes_are_damaged() {
+    let d = dirs();
+    let job = small(&d);
+    write(d.config.path(), &job, &logged()).unwrap();
+    let Payload::Commands(c) = &job.steps[0].payload else {
+        panic!("no commands");
+    };
+    let lines = |n: usize| {
+        after(&d, |e| {
+            *entry(e, "steps/0.listing.json") = serde_json::to_vec(&vec![["", ""]; n]).unwrap();
+        })
+    };
+    assert!(lines(c.bytes.len()).is_ok());
+    assert_eq!(lines(c.bytes.len() + 1), Err(Unusable::Damaged));
+}
+
+#[test]
+fn numbers_no_real_job_has_are_damaged() {
+    let d = dirs();
+    let mut s = session(&d);
+    two_steps(&mut s);
+    write(d.config.path(), &frozen_on(&s, CAMEO, None), &logged()).unwrap();
+    for (name, at, value) in [
+        ("job.json", "/roll_width_mm", json!(1e6)),
+        ("job.json", "/roll_width_mm", json!(-1.0)),
+        ("job.json", "/steps/0/bounds/x1", json!(1e6)),
+        ("job.json", "/steps/0/bounds/y0", json!(-1e6)),
+        ("job.json", "/steps/0/estimate_s", json!(1e12)),
+        ("job.json", "/steps/0/passes", json!(1_000_000)),
+        ("job.json", "/steps/0/summary/passes", json!(1_000_000)),
+        ("steps/0.plan.json", "/cut/home/0", json!(1e6)),
+        (
+            "steps/0.plan.json",
+            "/cut/toolpaths/0/laps",
+            json!(1_000_000),
+        ),
+        (
+            "steps/0.plan.json",
+            "/cut/toolpaths/0/pass",
+            json!(1_000_000),
+        ),
+        (
+            "steps/0.plan.json",
+            "/cut/toolpaths/0/points/0/0",
+            json!(1_000_000_000),
+        ),
+        ("steps/0.plan.json", "/shapes/0/place/0", json!(1e12)),
+        ("steps/0.plan.json", "/shapes/0/place/4", json!(1e6)),
+    ] {
+        let r = after(&d, |e| {
+            edit_json(e, name, |v| {
+                *v.pointer_mut(at).unwrap_or_else(|| panic!("no {at}")) = value.clone();
+            });
+        });
+        assert_eq!(r, Err(Unusable::Damaged), "{at} {value}");
+    }
+}
+
+#[test]
+fn a_job_of_every_preset_is_kept() {
+    let d = dirs();
+    let mut s = session(&d);
+    two_steps(&mut s);
+    let presets: Vec<String> = s.profiles.plotters().into_iter().map(|p| p.id).collect();
+    assert!(presets.len() > 20);
+    for preset in presets.iter().filter(|p| !p.starts_with("simulator:")) {
+        let job = frozen_on(&s, preset, None);
+        let kept = there_and_back(&d, &job);
+        assert_same(&job, &kept);
+    }
+}
+
+#[test]
+fn the_same_job_gives_the_same_bytes() {
+    let d = dirs();
+    let mut s = session(&d);
+    two_steps(&mut s);
+    let job = frozen_on(&s, CAMEO, None);
+    write(d.config.path(), &job, &logged()).unwrap();
+    let first = std::fs::read(file(&d)).unwrap();
+    std::fs::remove_file(file(&d)).unwrap();
+    write(d.config.path(), &job, &logged()).unwrap();
+    assert_eq!(std::fs::read(file(&d)).unwrap(), first);
+}
+
+#[test]
+fn an_unknown_field_does_not_stop_a_read() {
+    let d = dirs();
+    let job = small(&d);
+    let kept = there_and_back(&d, &job);
+    let r = after(&d, |e| {
+        edit_json(e, "job.json", |v| {
+            v["later"] = json!({ "a": [1, 2] });
+            v["steps"][0]["later"] = json!("x");
+        });
+        edit_json(e, "steps/0.plan.json", |v| v["later"] = json!(1));
+    });
+    assert_eq!(r, Ok(kept));
+}
+
+// -------------------------------------------------------------- version 1
+
+/// `job.json` of version 1 as 0.4.0 writes it. Never change this text: it
+/// stands for the files on people's disks. `rehash` fills in `entries`.
+const V1_JOB: &str = r##"{
+  "entries": {},
+  "name": "Fox - Kiss",
+  "document": "Fox",
+  "path": "/designs/Fox.flatcraft",
+  "unsaved_changes": true,
+  "machine": "m-0011223344556677",
+  "machine_name": "The big one",
+  "profile": {
+    "id": "my-cameo", "name": "My Cameo", "vendor": "Silhouette", "model": "Cameo 2",
+    "protocol": { "Gpgl": { "dialect": "Cameo12" } },
+    "transport": { "Usb": { "vid": 2915, "pid": 4395 } },
+    "media": [],
+    "units_per_mm": 20.0,
+    "axis": { "mirror_x": true, "mirror_y": false },
+    "scale_x": 1.01, "scale_y": 0.99,
+    "knife_compensation": { "Host": { "offset_mm": 0.4, "pivot_threshold_deg": 5.0 } },
+    "ring_direction": "cw",
+    "blade_offset_mm": 0.4,
+    "speed_range": [1, 10], "force_range": [1, 33], "holders": 1, "passes_range": [1, 20],
+    "capabilities": { "track_enhancing": true, "registration_marks": false, "auto_blade": false },
+    "flatten_tolerance_mm": 0.02
+  },
+  "mat_id": "roll", "mat": "Roll",
+  "roll_width_mm": 200.5,
+  "keep_mode": "pieces",
+  "mirrored_twice": 3,
+  "left_out": ["Empty step"],
+  "steps": [{
+    "payload": "commands",
+    "step": {
+      "id": 7, "name": "Kiss", "tool": "blade", "material_id": "vinyl",
+      "speed": 5, "force": 12, "passes": 2, "strategy": "outlines_last",
+      "note": "Mind the cat.", "blade_setting": 3
+    },
+    "material": "Vinyl (permanent)",
+    "speed": 5, "force": 12, "passes": 2,
+    "source": "setting",
+    "blade": "std", "blade_depth": 4, "cut_intent": "kiss",
+    "tool": { "kind": "blade", "setting": "3" },
+    "summary": { "toolpaths": 9, "cut_mm": 80.5, "travel_mm": 14.25,
+                 "warnings": ["Mind the edge."], "speed": 6, "force": 13, "passes": 3 },
+    "estimate_s": 12.5,
+    "hidden": true,
+    "mirror": "layout",
+    "bounds": { "x0": 1.0, "y0": 2.0, "x1": 21.0, "y1": 22.0 },
+    "media": { "id": "roll", "name": "Roll", "kind": "Roll", "width_mm": 200.0, "height_mm": 95.0,
+               "grid": { "origin_x_mm": 1.5, "origin_y_mm": 2.5, "width_mm": 190.0, "height_mm": 90.0 },
+               "calibrated": true },
+    "calibration": { "kind": "offset_series", "offsets_mm": [0.2, 0.3] }
+  }]
+}"##;
+
+const V1_LISTING: &str = r#"[["<ESC><0x04>", "start"], ["H", "home"]]"#;
+
+const V1_PLAN: &str = r#"{
+  "cut": {
+    "home": [-1.5, -2.5],
+    "toolpaths": [
+      { "points": [[1000, 2000], [21000, 2000], [21000, 22001], [1000, 2000]], "closed": true,
+        "kind": "cut", "pass": 2, "laps": 3, "lap_range": [1, 4], "object": 42, "path_index": 5 },
+      { "points": [], "closed": false,
+        "kind": "alignment", "pass": 1, "laps": 1, "lap_range": [0, 0], "object": 0, "path_index": 0 },
+      { "points": [], "closed": false,
+        "kind": "weed", "pass": 1, "laps": 1, "lap_range": [0, 0], "object": 0, "path_index": 0 }
+    ]
+  },
+  "shapes": [{
+    "object": 42,
+    "paths": [{
+      "ops": "MLQCZ",
+      "points": [[0.0, 0.0], [1.0, 0.125], [2.0, 0.0], [3.0, 0.0],
+                 [4.0, 0.0], [5.0, 0.0], [6.0, -0.5]],
+      "color": [255, 0, 16], "label": "fox",
+      "paint": { "fill": "even_odd",
+                 "stroke": { "width_mm": 0.5, "join": { "miter": { "limit": 4.0 } }, "cap": "round" } }
+    }],
+    "place": [1.0, 0.0, 0.0, -1.0, 10.0, 20.0]
+  }]
+}"#;
+
+/// The entries of a version 1 file with the job text `job` and, for each
+/// step, `bin`, `listing` and `plan`.
+fn v1(job: &Value, bin: &[u8], listing: &str, plan: &str) -> Entries {
+    let head = format!(r#"{{"kind":"flatcraft-recent-job","format_version":1,"entry_id":"{ID}"}}"#);
+    let mut e = vec![
+        ("head.json".to_string(), head.into_bytes()),
+        ("job.json".to_string(), job.to_string().into_bytes()),
+    ];
+    for i in 0..job["steps"].as_array().unwrap().len() {
+        e.push((format!("steps/{i}.bin"), bin.to_vec()));
+        e.push((format!("steps/{i}.listing.json"), listing.into()));
+        e.push((format!("steps/{i}.plan.json"), plan.into()));
+    }
+    e.push(("thumbnail.png".into(), b"a picture".to_vec()));
+    rehash(&mut e);
+    e
+}
+
+fn read_v1(d: &Dirs, entries: &Entries) -> StoredJob {
+    std::fs::create_dir_all(d.config.path().join(stored::DIR)).unwrap();
+    std::fs::write(file(d), pack(entries)).unwrap();
+    assert_eq!(look(d.config.path(), ID), Ok(()));
+    read(d.config.path(), ID).unwrap()
+}
+
+#[test]
+fn a_version_1_file_reads_to_the_same_values_forever() {
+    use flatcraft_core::document::{CutStrategy, Step, StepId, Tool};
+    use flatcraft_core::geometry::{Cap, CutPath, FillRule, Join, Paint, StrokeInfo};
+    use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
+    use flatcraft_device::job::ListingLine;
+    use flatcraft_device::profile::{AxisMapping, Capabilities, Grid, MediaKind};
+    use flatcraft_device::{
+        GpglDialect, JobLanguage, KnifeCompensation, Media, PlotterProfile, RingDirection,
+        TransportSpec,
+    };
+    use flatcraft_engine::jobs::state::StepShape;
+    use flatcraft_engine::jobs::{Bounds, StoredPlan, ToolLine};
+    use flatcraft_engine::machines::MachineId;
+    use flatcraft_engine::session::JobSummary;
+    use flatcraft_materials::ValueSource;
+    use flatcraft_materials::facts::CutIntent;
+    use flatcraft_path::{PathRef, ToolpathKind};
+
+    let d = dirs();
+    let mut text: Value = serde_json::from_str(V1_JOB).unwrap();
+    // The first step is the text as it is; one more for every other name.
+    let first = text["steps"][0].clone();
+    for (source, tool, intent, mirror) in [
+        ("suggestion", "blade", "through", "each_group"),
+        ("override", "pen", "kiss", "off"),
+        ("no_machine", "blade", "kiss", "off"),
+        ("no_data", "blade", "kiss", "off"),
+    ] {
+        let mut step = first.clone();
+        step["source"] = json!(source);
+        step["cut_intent"] = json!(intent);
+        step["mirror"] = json!(mirror);
+        step["step"]["tool"] = json!(tool);
+        step["tool"] = json!({ "kind": tool });
+        if tool == "blade" {
+            step["tool"]["setting"] = json!(null);
+        }
+        text["steps"].as_array_mut().unwrap().push(step);
+    }
+    let bin = b"\x1b\x04H\x03";
+    let kept = read_v1(&d, &v1(&text, bin, V1_LISTING, V1_PLAN));
+
+    assert_eq!(kept.entry_id, ID);
+    assert_eq!(kept.machine_name, "The big one");
+    assert!(kept.unsaved_changes);
+    let media = Media {
+        id: "roll".into(),
+        name: "Roll".into(),
+        kind: MediaKind::Roll,
+        width_mm: 200.0,
+        height_mm: 95.0,
+        grid: Grid {
+            origin_x_mm: 1.5,
+            origin_y_mm: 2.5,
+            width_mm: 190.0,
+            height_mm: 90.0,
+        },
+        calibrated: true,
+        color: None,
+        mat_code: None,
+    };
+    assert_eq!(kept.media, vec![Some(media); 5]);
+    let job = &kept.frozen;
+    assert_eq!(
+        (&*job.name, &*job.document, &*job.mat_id, &*job.mat),
+        ("Fox - Kiss", "Fox", "roll", "Roll")
+    );
+    assert_eq!(
+        job.path.as_deref(),
+        Some(Path::new("/designs/Fox.flatcraft"))
+    );
+    assert_eq!(job.machine, MachineId("m-0011223344556677".into()));
+    assert_eq!(*job.thumbnail, b"a picture");
+    assert_eq!(job.roll_width_mm, Some(200.5));
+    assert_eq!(job.keep_mode.as_deref(), Some("pieces"));
+    assert_eq!(job.mirrored_twice, 3);
+    assert_eq!(job.left_out, ["Empty step"]);
+    assert_eq!(
+        job.profile,
+        PlotterProfile {
+            id: "my-cameo".into(),
+            name: "My Cameo".into(),
+            vendor: "Silhouette".into(),
+            model: "Cameo 2".into(),
+            inherits: None,
+            protocol: Protocol::Gpgl {
+                dialect: GpglDialect::Cameo12
+            },
+            transport: TransportSpec::Usb {
+                vid: 2915,
+                pid: 4395
+            },
+            media: vec![],
+            units_per_mm: 20.0,
+            axis: AxisMapping {
+                mirror_x: true,
+                mirror_y: false
+            },
+            scale_x: 1.01,
+            scale_y: 0.99,
+            knife_compensation: KnifeCompensation::Host {
+                offset_mm: 0.4,
+                pivot_threshold_deg: 5.0
+            },
+            ring_direction: RingDirection::Cw,
+            blade_offset_mm: 0.4,
+            speed_range: [1, 10],
+            force_range: [1, 33],
+            tested: false,
+            holders: 1,
+            passes_range: [1, 20],
+            capabilities: Capabilities {
+                track_enhancing: true,
+                ..Capabilities::default()
+            },
+            flatten_tolerance_mm: 0.02,
+            import_hint: None,
+            material_machine: None,
+            notes: None,
+        }
+    );
+
+    let mut step = Step::new(StepId(7), "Kiss", "vinyl");
+    step.speed = Some(5);
+    step.force = Some(12);
+    step.passes = Some(2);
+    step.strategy = CutStrategy::OutlinesLast;
+    step.note = "Mind the cat.".into();
+    step.blade_setting = Some(3);
+    let line = |command: &str, note: &str| ListingLine {
+        command: command.into(),
+        note: note.into(),
+    };
+    let payload = CheckedJob::check(EmittedJob {
+        bytes: bin.to_vec(),
+        listing: vec![line("<ESC><0x04>", "start"), line("H", "home")],
+        collapsed: vec![],
+        language: JobLanguage::Gpgl(GpglDialect::Cameo12),
+    })
+    .unwrap();
+    let toolpath = |points, kind| {
+        let source = PathRef {
+            object: ObjectId(0),
+            path_index: 0,
+        };
+        Toolpath {
+            kind,
+            ..Toolpath::new(points, false, source)
+        }
+    };
+    let ring = Toolpath {
+        closed: true,
+        source: PathRef {
+            object: ObjectId(42),
+            path_index: 5,
+        },
+        pass: 2,
+        laps: 3,
+        lap_range: 1..4,
+        ..toolpath(
+            vec![
+                Point::new(1.0, 2.0),
+                Point::new(21.0, 2.0),
+                Point::new(21.0, 22.001),
+                Point::new(1.0, 2.0),
+            ],
+            ToolpathKind::Cut,
+        )
+    };
+    let mut path = kurbo::BezPath::new();
+    path.move_to((0.0, 0.0));
+    path.line_to((1.0, 0.125));
+    path.quad_to((2.0, 0.0), (3.0, 0.0));
+    path.curve_to((4.0, 0.0), (5.0, 0.0), (6.0, -0.5));
+    path.close_path();
+    let expected = FrozenStep {
+        step,
+        material: "Vinyl (permanent)".into(),
+        speed: 5,
+        force: 12,
+        passes: 2,
+        source: ValueSource::Setting,
+        blade: Some("std".into()),
+        blade_depth: Some(4),
+        cut_intent: Some(CutIntent::Kiss),
+        tool: ToolLine::Blade {
+            setting: Some("3".into()),
+        },
+        payload: Payload::Commands(payload),
+        summary: JobSummary {
+            toolpaths: 9,
+            cut_mm: 80.5,
+            travel_mm: 14.25,
+            warnings: vec!["Mind the edge.".into()],
+            speed: 6,
+            force: 13,
+            passes: 3,
+        },
+        estimate_s: 12.5,
+        result: None,
+        stored: Some(Arc::new(StoredPlan {
+            toolpaths: vec![
+                ring,
+                toolpath(vec![], ToolpathKind::Alignment),
+                toolpath(vec![], ToolpathKind::Weed),
+            ],
+            home: Point::new(-1.5, -2.5),
+            calibration: Some(Calibration::OffsetSeries {
+                offsets_mm: vec![0.2, 0.3],
+            }),
+        })),
+        hidden: true,
+        ladder: None,
+        ladder_of: None,
+        sim: None,
+        sim_error: None,
+        mirror: Some(Mirror::Layout),
+        bounds: Some(Bounds {
+            x0: 1.0,
+            y0: 2.0,
+            x1: 21.0,
+            y1: 22.0,
+        }),
+        shapes: vec![StepShape {
+            object: ObjectId(42),
+            paths: Arc::new(vec![CutPath {
+                path,
+                color: Some([255, 0, 16]),
+                label: Some("fox".into()),
+                paint: Paint {
+                    fill: Some(FillRule::EvenOdd),
+                    stroke: Some(StrokeInfo {
+                        width_mm: 0.5,
+                        join: Join::Miter { limit: 4.0 },
+                        cap: Cap::Round,
+                    }),
+                },
+            }]),
+            place: kurbo::Affine::new([1.0, 0.0, 0.0, -1.0, 10.0, 20.0]),
+        }],
+    };
+    assert_eq!(job.steps[0], expected);
+    let rest: Vec<_> = job.steps[1..]
+        .iter()
+        .map(|s| {
+            (
+                s.source,
+                s.step.tool,
+                s.cut_intent.unwrap(),
+                s.mirror.unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rest,
+        [
+            (
+                ValueSource::Suggestion,
+                Tool::Blade,
+                CutIntent::Through,
+                Mirror::EachGroup
+            ),
+            (
+                ValueSource::Override,
+                Tool::Pen,
+                CutIntent::Kiss,
+                Mirror::Off
+            ),
+            (
+                ValueSource::NoMachine,
+                Tool::Blade,
+                CutIntent::Kiss,
+                Mirror::Off
+            ),
+            (
+                ValueSource::NoData,
+                Tool::Blade,
+                CutIntent::Kiss,
+                Mirror::Off
+            ),
+        ]
+    );
+    assert_eq!(job.steps[1].tool, ToolLine::Blade { setting: None });
+    assert_eq!(job.steps[2].tool, ToolLine::Pen);
+}
+
+#[test]
+fn a_version_1_export_reads_forever() {
+    let d = dirs();
+    let mut text: Value = serde_json::from_str(V1_JOB).unwrap();
+    text["profile"]["protocol"] =
+        json!({ "Export": { "format": "Svg", "flavour": "FilledShapes" } });
+    text["profile"]["transport"] = json!({ "File": { "extension": "svg" } });
+    text["steps"][0]["payload"] = json!("export");
+    text["steps"][0]["media"] = json!(null);
+    text["steps"][0]["calibration"] = json!(null);
+    let kept = read_v1(
+        &d,
+        &v1(&text, b"<svg/>", "[]", r#"{ "cut": null, "shapes": [] }"#),
+    );
+    assert_eq!(kept.media, [None]);
+    let step = &kept.frozen.steps[0];
+    assert_eq!(step.payload, Payload::Export(b"<svg/>".to_vec()));
+    assert_eq!(step.stored, None);
+    assert_eq!(step.shapes, []);
+}
+
+/// What is written today has the names the version 1 text has, so a name
+/// that changes on both sides at once is seen from here too.
+#[test]
+fn a_written_file_has_the_names_of_version_1() {
+    fn names(v: &Value, at: &str, out: &mut BTreeSet<String>) {
+        match v {
+            Value::Object(m) => {
+                for (k, v) in m {
+                    out.insert(format!("{at}/{k}"));
+                    names(v, &format!("{at}/{k}"), out);
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|v| names(v, at, out)),
+            _ => {}
+        }
+    }
+    let d = dirs();
+    let mut s = session(&d);
+    two_steps(&mut s);
+    write(d.config.path(), &frozen_on(&s, CAMEO, None), &logged()).unwrap();
+    let mut entries = unpack(&std::fs::read(file(&d)).unwrap());
+    for (name, text) in [("job.json", V1_JOB), ("steps/0.plan.json", V1_PLAN)] {
+        let mut old: Value = serde_json::from_str(text).unwrap();
+        let mut new: Value = serde_json::from_slice(entry(&mut entries, name)).unwrap();
+        // These are other files' shapes, and these vary from job to job.
+        for v in [&mut old, &mut new] {
+            if name == "job.json" {
+                for key in ["entries", "profile"] {
+                    v[key] = json!(null);
+                }
+                for step in v["steps"].as_array_mut().unwrap() {
+                    for key in ["step", "media", "calibration", "mirror"] {
+                        step[key] = json!(null);
+                    }
+                }
+            } else {
+                for shape in v["shapes"].as_array_mut().unwrap() {
+                    for path in shape["paths"].as_array_mut().unwrap() {
+                        path["paint"] = json!(null);
+                    }
+                }
+            }
+        }
+        let (mut a, mut b) = (BTreeSet::new(), BTreeSet::new());
+        names(&old, "", &mut a);
+        names(&new, "", &mut b);
+        assert_eq!(a, b, "{name}");
     }
 }

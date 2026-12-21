@@ -18,18 +18,19 @@
 //! find damage, not intent.
 //!
 //! The types here are the file's own; what they take from elsewhere
-//! (`Step`, `PlotterProfile`, `Media`, `CutPath`, `Bounds`, `Calibration`)
+//! (`Step`, `PlotterProfile`, `Media`, `Paint`, `Bounds`, `Calibration`)
 //! is saved in other files too and keeps loading there.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs::File;
 use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use flatcraft_core::document::{Mirror, ObjectId, Step, Tool};
-use flatcraft_core::geometry::CutPath;
+use flatcraft_core::geometry::{CutPath, Join, Paint};
 use flatcraft_device::fsio;
 use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
 use flatcraft_device::job::ListingLine;
@@ -37,9 +38,9 @@ use flatcraft_device::{KnifeCompensation, Media, PlotterProfile, TransportSpec};
 use flatcraft_materials::ValueSource;
 use flatcraft_materials::facts::CutIntent;
 use flatcraft_path::{PathRef, Toolpath, ToolpathKind};
-use kurbo::{Affine, Point};
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use kurbo::{Affine, BezPath, PathEl, Point};
+use serde::de::{DeserializeOwned, DeserializeSeed, Error as _, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use zip::ZipArchive;
 
 use super::state::{
@@ -53,6 +54,16 @@ use crate::session::{JobSummary, Origin};
 /// The folder in the config dir.
 pub const DIR: &str = "recent-jobs";
 pub const EXTENSION: &str = "fcjob";
+/// Goes up with every change an older FlatCraft cannot read, so it says
+/// [`Unusable::Newer`] and not `Damaged`. A new optional field needs
+/// nothing: a field nobody knows is passed over. These need a new version
+/// and a way to read every earlier one:
+///
+/// - a field renamed, dropped or with another meaning
+/// - a new name in any enum of the file, those of the preset and the step
+///   included (a protocol, a tool, a cut strategy)
+/// - any new field of [`TransportSpec`], optional or not: it refuses the
+///   fields it does not know
 pub const FORMAT_VERSION: u32 = 1;
 
 const KIND: &str = "flatcraft-recent-job";
@@ -72,6 +83,20 @@ const MAX_ENTRIES: u16 = 3 * MAX_STEPS as u16 + 3;
 /// The file itself: deflate never makes data much larger, and the zip's
 /// own headers are small.
 const MAX_FILE: u64 = MAX_TOTAL + 4 * MIB;
+/// The path elements of the shapes to fill, in one step and in a job. A
+/// dense trace has some ten thousand.
+const MAX_STEP_ELEMENTS: usize = 1_000_000;
+const MAX_JOB_ELEMENTS: usize = 2_000_000;
+/// The farthest anything lies from the mat's 0,0: ten times the largest
+/// mat ([`flatcraft_device::profile::MAX_SIZE_MM`]).
+const MAX_MM: f64 = 100_000.0;
+/// The largest number of a shape's placement. Where it puts the shape is
+/// held to [`MAX_MM`].
+const MAX_PLACE: f64 = 1e9;
+/// About four months.
+const MAX_ESTIMATE_S: f64 = 1e7;
+/// Passes and laps. The presets allow 20.
+const MAX_PASSES: u32 = 1000;
 /// The longest entry id. The log's own ids are about 20 characters.
 const MAX_ID: usize = 128;
 
@@ -323,10 +348,10 @@ struct SummaryFile {
 
 /// `steps/<n>.plan.json`.
 #[derive(Serialize, Deserialize)]
-struct PlanFile<'a> {
+struct PlanFile {
     /// `None` for an export.
     cut: Option<CutFile>,
-    shapes: Vec<ShapeFile<'a>>,
+    shapes: Vec<ShapeFile>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -358,16 +383,112 @@ enum PathKind {
 }
 
 #[derive(Serialize, Deserialize)]
-struct ShapeFile<'a> {
+struct ShapeFile {
     object: u64,
-    paths: Cow<'a, [CutPath]>,
+    paths: Vec<DrawnFile>,
     place: [f64; 6],
+}
+
+/// A path to fill. Not the SVG text a [`CutPath`] is saved as elsewhere:
+/// a few characters of that (an arc with a huge radius) can take a parser
+/// all the memory there is.
+#[derive(Serialize, Deserialize)]
+struct DrawnFile {
+    /// One letter an element: `M`ove, `L`ine, `Q`uad, `C`ubic, close (`Z`).
+    ops: String,
+    /// The points of all elements in their order, in the path's own mm.
+    points: Vec<[f64; 2]>,
+    color: Option<[u8; 3]>,
+    label: Option<String>,
+    paint: Paint,
+}
+
+impl DrawnFile {
+    fn of(p: &CutPath) -> Self {
+        let mut ops = String::with_capacity(p.path.elements().len());
+        let mut points = Vec::new();
+        let mut add = |op, pts: &[Point]| {
+            ops.push(op);
+            points.extend(pts.iter().map(|p| [p.x, p.y]));
+        };
+        for el in p.path.elements() {
+            match *el {
+                PathEl::MoveTo(a) => add('M', &[a]),
+                PathEl::LineTo(a) => add('L', &[a]),
+                PathEl::QuadTo(a, b) => add('Q', &[a, b]),
+                PathEl::CurveTo(a, b, c) => add('C', &[a, b, c]),
+                PathEl::ClosePath => add('Z', &[]),
+            }
+        }
+        Self {
+            ops,
+            points,
+            color: p.color,
+            label: p.label.clone(),
+            paint: p.paint,
+        }
+    }
+
+    /// The known letters with as many points as they take, a move first,
+    /// and no close straight after a close.
+    fn is_good(&self) -> bool {
+        let mut need = 0;
+        let mut last = b'Z';
+        for (i, op) in self.ops.bytes().enumerate() {
+            need += match op {
+                b'M' | b'L' => 1,
+                b'Q' => 2,
+                b'C' => 3,
+                b'Z' if last != b'Z' => 0,
+                _ => return false,
+            };
+            if i == 0 && op != b'M' {
+                return false;
+            }
+            last = op;
+        }
+        let stroke = self.paint.stroke.is_none_or(|s| {
+            let limit = match s.join {
+                Join::Miter { limit } => limit,
+                Join::Round | Join::Bevel => 0.0,
+            };
+            within(&[s.width_mm, limit], MAX_MM)
+        });
+        need == self.points.len() && stroke
+    }
+
+    /// The path of a good one ([`Self::is_good`]).
+    fn path(self) -> CutPath {
+        let mut path = BezPath::with_capacity(self.ops.len());
+        let mut points = self.points.into_iter().map(|[x, y]| Point::new(x, y));
+        let mut next = || points.next().unwrap_or_default();
+        for op in self.ops.bytes() {
+            path.push(match op {
+                b'M' => PathEl::MoveTo(next()),
+                b'L' => PathEl::LineTo(next()),
+                b'Q' => PathEl::QuadTo(next(), next()),
+                b'C' => PathEl::CurveTo(next(), next(), next()),
+                _ => PathEl::ClosePath,
+            });
+        }
+        CutPath {
+            path,
+            color: self.color,
+            label: self.label,
+            paint: self.paint,
+        }
+    }
 }
 
 // ------------------------------------------------------- what both sides check
 
 fn finite(numbers: &[f64]) -> bool {
     numbers.iter().all(|n| n.is_finite())
+}
+
+/// Every number from `-max` to `max`; false for one that is not finite.
+fn within(numbers: &[f64], max: f64) -> bool {
+    numbers.iter().all(|n| n.abs() <= max)
 }
 
 fn good_profile(p: &PlotterProfile) -> bool {
@@ -400,7 +521,9 @@ impl JobFile {
         };
         (1..=MAX_STEPS).contains(&self.steps.len())
             && good_profile(&self.profile)
-            && self.roll_width_mm.is_none_or(f64::is_finite)
+            && self
+                .roll_width_mm
+                .is_none_or(|w| (0.0..=MAX_MM).contains(&w))
             && self
                 .steps
                 .iter()
@@ -425,12 +548,18 @@ impl StepFile {
                 self.step.weed.spacing_mm,
                 self.summary.cut_mm,
                 self.summary.travel_mm,
-                self.estimate_s,
             ])
-            && self.estimate_s >= 0.0
-            && self
-                .bounds
-                .is_none_or(|b| finite(&[b.x0, b.y0, b.x1, b.y1]) && b.x0 <= b.x1 && b.y0 <= b.y1)
+            && (0.0..=MAX_ESTIMATE_S).contains(&self.estimate_s)
+            && [
+                self.passes,
+                self.summary.passes,
+                self.step.passes.unwrap_or(0),
+            ]
+            .iter()
+            .all(|p| *p <= MAX_PASSES)
+            && self.bounds.is_none_or(|b| {
+                within(&[b.x0, b.y0, b.x1, b.y1], MAX_MM) && b.x0 <= b.x1 && b.y0 <= b.y1
+            })
             && match &self.calibration {
                 Some(Calibration::OffsetSeries { offsets_mm }) => finite(offsets_mm),
                 None => true,
@@ -438,21 +567,63 @@ impl StepFile {
     }
 }
 
-impl PlanFile<'_> {
+impl PathFile {
+    fn is_good(&self) -> bool {
+        let [from, to] = self.lap_range;
+        let passes = 1..=MAX_PASSES;
+        from <= to
+            && to <= self.points.len()
+            && passes.contains(&self.pass)
+            && passes.contains(&self.laps)
+            && self
+                .points
+                .iter()
+                .flatten()
+                .all(|um| f64::from(*um).abs() <= MAX_MM * 1000.0)
+    }
+}
+
+impl ShapeFile {
+    fn is_good(&self) -> bool {
+        let place = Affine::new(self.place);
+        within(&self.place, MAX_PLACE)
+            && self.paths.iter().all(|p| {
+                p.is_good()
+                    && p.points.iter().all(|[x, y]| {
+                        let on_mat = place * Point::new(*x, *y);
+                        within(&[on_mat.x, on_mat.y], MAX_MM)
+                    })
+            })
+    }
+}
+
+impl PlanFile {
     fn is_good(&self, payload: PayloadKind) -> bool {
         self.cut.is_some() == (payload == PayloadKind::Commands)
             && self.cut.as_ref().is_none_or(|c| {
-                finite(&c.home)
-                    && c.toolpaths.iter().all(|t| {
-                        let [from, to] = t.lap_range;
-                        from <= to && to <= t.points.len() && t.pass >= 1 && t.laps >= 1
-                    })
+                within(&c.home, MAX_MM) && c.toolpaths.iter().all(PathFile::is_good)
             })
-            && self
-                .shapes
-                .iter()
-                .all(|s| finite(&s.place) && s.paths.iter().all(|p| p.path.is_finite()))
+            && self.shapes.iter().all(ShapeFile::is_good)
     }
+
+    /// The path elements of its shapes.
+    fn elements(&self) -> usize {
+        self.shapes
+            .iter()
+            .flat_map(|s| &s.paths)
+            .map(|p| p.ops.len())
+            .sum()
+    }
+}
+
+/// Takes the `n` path elements of a step from those `left` for the job;
+/// false when that is over a limit.
+fn take_elements(left: &mut usize, n: usize) -> bool {
+    if n > MAX_STEP_ELEMENTS || n > *left {
+        return false;
+    }
+    *left -= n;
+    true
 }
 
 /// How much may still be inflated (or written).
@@ -526,7 +697,7 @@ fn path_file(t: &Toolpath) -> Option<PathFile> {
     })
 }
 
-fn plan_file(s: &FrozenStep) -> Option<PlanFile<'_>> {
+fn plan_file(s: &FrozenStep) -> Option<PlanFile> {
     let cut = match (&s.payload, s.toolpaths()) {
         (Payload::Commands(_), Some((toolpaths, home))) => Some(CutFile {
             home: [home.x, home.y],
@@ -541,7 +712,7 @@ fn plan_file(s: &FrozenStep) -> Option<PlanFile<'_>> {
             .iter()
             .map(|s| ShapeFile {
                 object: s.object.0,
-                paths: Cow::Borrowed(&s.paths[..]),
+                paths: s.paths.iter().map(DrawnFile::of).collect(),
                 place: s.place.as_coeffs(),
             })
             .collect(),
@@ -607,10 +778,46 @@ impl<'a> Entries<'a> {
         self.list.push((name, data));
         Ok(())
     }
+
+    fn add_json(&mut self, name: String, v: &impl Serialize) -> Result<(), WriteError> {
+        let data = to_json(v, MAX_ENTRY.min(self.budget.left))?;
+        self.add(name, data.into())
+    }
 }
 
-fn to_json(v: &impl Serialize) -> Result<Vec<u8>, WriteError> {
-    serde_json::to_vec(v).map_err(|e| WriteError::Io(e.into()))
+/// Takes at most `left` more bytes, then fails.
+struct UpTo {
+    data: Vec<u8>,
+    left: u64,
+}
+
+impl Write for UpTo {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.left = self
+            .left
+            .checked_sub(buf.len() as u64)
+            .ok_or(io::ErrorKind::FileTooLarge)?;
+        self.data.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `v` as JSON. Stops as soon as it is longer than `limit`.
+fn to_json(v: &impl Serialize, limit: u64) -> Result<Vec<u8>, WriteError> {
+    let mut out = UpTo {
+        data: Vec::new(),
+        left: limit,
+    };
+    match serde_json::to_writer(&mut out, v) {
+        Ok(()) => Ok(out.data),
+        // The writer has no other error.
+        Err(e) if e.is_io() => Err(WriteError::TooBig),
+        Err(e) => Err(WriteError::Io(e.into())),
+    }
 }
 
 /// Writes the job of the log entry `logged.entry_id`, crash-safely: the
@@ -658,6 +865,7 @@ fn to_bytes(job: &FrozenJob, logged: &Logged<'_>) -> Result<Vec<u8>, WriteError>
         budget: Budget::new(),
         list: Vec::new(),
     };
+    let mut elements = MAX_JOB_ELEMENTS;
     for (i, s) in job.steps.iter().enumerate() {
         let (bytes, listing): (&[u8], &[ListingLine]) = match &s.payload {
             Payload::Commands(c) if job.profile.protocol.language() == Some(c.language()) => {
@@ -668,16 +876,24 @@ fn to_bytes(job: &FrozenJob, logged: &Logged<'_>) -> Result<Vec<u8>, WriteError>
                 return Err(unfit("a step is in another language than its preset"));
             }
         };
+        if listing.len() > bytes.len() {
+            return Err(unfit("a listing is longer than its job"));
+        }
+        // Counted before they are copied.
+        let drawn = s.shapes.iter().flat_map(|s| s.paths.iter());
+        if !take_elements(&mut elements, drawn.map(|p| p.path.elements().len()).sum()) {
+            return Err(WriteError::TooBig);
+        }
         entries.add(step_entry(i, "bin"), bytes.into())?;
         let listing: Vec<(&str, &str)> = listing
             .iter()
             .map(|l| (l.command.as_str(), l.note.as_str()))
             .collect();
-        entries.add(step_entry(i, "listing.json"), to_json(&listing)?.into())?;
+        entries.add_json(step_entry(i, "listing.json"), &listing)?;
         let plan = plan_file(s)
             .filter(|p| p.is_good(file.steps[i].payload))
             .ok_or_else(|| unfit("a step's plan holds a number its file cannot"))?;
-        entries.add(step_entry(i, "plan.json"), to_json(&plan)?.into())?;
+        entries.add_json(step_entry(i, "plan.json"), &plan)?;
     }
     entries.add(THUMBNAIL.into(), job.thumbnail[..].into())?;
     file.entries = entries
@@ -686,12 +902,13 @@ fn to_bytes(job: &FrozenJob, logged: &Logged<'_>) -> Result<Vec<u8>, WriteError>
         .map(|(name, data)| (name.clone(), Sum::of(data)))
         .collect();
 
-    let head = to_json(&Head {
+    let head = Head {
         kind: KIND.into(),
         format_version: FORMAT_VERSION.into(),
         entry_id: logged.entry_id.into(),
-    })?;
-    let file = to_json(&file)?;
+    };
+    let head = to_json(&head, MAX_HEAD)?;
+    let file = to_json(&file, MAX_JOB)?;
     let budget = &mut entries.budget;
     if !budget.take(head.len() as u64, MAX_HEAD) || !budget.take(file.len() as u64, MAX_JOB) {
         return Err(WriteError::TooBig);
@@ -788,6 +1005,46 @@ fn from_json<T: DeserializeOwned>(data: &[u8]) -> Result<T, Unusable> {
     serde_json::from_slice(data).map_err(|_| Unusable::Damaged)
 }
 
+/// Reads a listing of at most so many lines: a line is a few bytes of
+/// text and many times that in memory, and no job has more commands than
+/// bytes. So the listing of an export, with none allowed for it, is empty.
+struct Listing(usize);
+
+impl<'de> DeserializeSeed<'de> for Listing {
+    type Value = Vec<ListingLine>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Listing {
+    type Value = Vec<ListingLine>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "at most {} listing lines", self.0)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut lines = Vec::new();
+        while let Some((command, note)) = seq.next_element()? {
+            if lines.len() == self.0 {
+                return Err(A::Error::invalid_length(self.0 + 1, &self));
+            }
+            lines.push(ListingLine { command, note });
+        }
+        Ok(lines)
+    }
+}
+
+fn listing(data: &[u8], max: usize) -> Result<Vec<ListingLine>, Unusable> {
+    let mut d = serde_json::Deserializer::from_slice(data);
+    Listing(max)
+        .deserialize(&mut d)
+        .and_then(|lines| d.end().map(|()| lines))
+        .map_err(|_| Unusable::Damaged)
+}
+
 /// Reads `head.json`: the only place that says [`Unusable::Newer`].
 fn check_head<R: Read + Seek>(
     z: &mut ZipArchive<R>,
@@ -860,11 +1117,19 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
     };
     let mut steps = Vec::with_capacity(job.steps.len());
     let mut media = Vec::with_capacity(job.steps.len());
+    let mut elements = MAX_JOB_ELEMENTS;
     let thumbnail = summed(THUMBNAIL)?;
     for (i, mut s) in job.steps.into_iter().enumerate() {
         let bytes = summed(&step_entry(i, "bin"))?;
-        let listing = from_json(&summed(&step_entry(i, "listing.json"))?)?;
-        let plan: PlanFile<'static> = from_json(&summed(&step_entry(i, "plan.json"))?)?;
+        let lines = match s.payload {
+            PayloadKind::Commands => bytes.len(),
+            PayloadKind::Export => 0,
+        };
+        let listing = listing(&summed(&step_entry(i, "listing.json"))?, lines)?;
+        let plan: PlanFile = from_json(&summed(&step_entry(i, "plan.json"))?)?;
+        if !plan.is_good(s.payload) || !take_elements(&mut elements, plan.elements()) {
+            return Err(Unusable::Damaged);
+        }
         media.push(s.media.take());
         steps.push(frozen_step(s, &job.profile, bytes, listing, plan)?);
     }
@@ -920,32 +1185,25 @@ fn toolpath(t: PathFile) -> Toolpath {
     }
 }
 
-/// The step `s` of a good job file with its own entries.
+/// The step `s` of a good job file with its own entries, `plan` a good one.
 fn frozen_step(
     s: StepFile,
     profile: &PlotterProfile,
     bytes: Vec<u8>,
-    listing: Vec<(String, String)>,
-    plan: PlanFile<'_>,
+    listing: Vec<ListingLine>,
+    plan: PlanFile,
 ) -> Result<FrozenStep, Unusable> {
-    if !plan.is_good(s.payload) {
-        return Err(Unusable::Damaged);
-    }
     let payload = match profile.protocol.language() {
         Some(language) => {
             let job = EmittedJob {
                 bytes,
-                listing: listing
-                    .into_iter()
-                    .map(|(command, note)| ListingLine { command, note })
-                    .collect(),
+                listing,
                 collapsed: Vec::new(),
                 language,
             };
             Payload::Commands(CheckedJob::check(job).map_err(|_| Unusable::Damaged)?)
         }
-        None if listing.is_empty() => Payload::Export(bytes),
-        None => return Err(Unusable::Damaged),
+        None => Payload::Export(bytes),
     };
     let calibration = s.calibration;
     let stored = plan.cut.map(|c| {
@@ -994,7 +1252,7 @@ fn frozen_step(
             .into_iter()
             .map(|s| StepShape {
                 object: ObjectId(s.object),
-                paths: Arc::new(s.paths.into_owned()),
+                paths: Arc::new(s.paths.into_iter().map(DrawnFile::path).collect()),
                 place: Affine::new(s.place),
             })
             .collect(),
@@ -1030,6 +1288,33 @@ mod tests {
         assert_eq!(b.read(&[0u8; 40][..], 1000).unwrap().len(), 40);
         assert!(b.take(0, 1000));
         assert!(!b.take(1, 1000));
+    }
+
+    #[test]
+    fn json_stops_at_the_limit() {
+        use std::cell::Cell;
+        struct Counted<'a>(&'a Cell<usize>);
+        impl Serialize for Counted<'_> {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                self.0.set(self.0.get() + 1);
+                s.serialize_u8(7)
+            }
+        }
+        let n = Cell::new(0);
+        let list: Vec<_> = (0..1000).map(|_| Counted(&n)).collect();
+        assert!(matches!(to_json(&list, 10), Err(WriteError::TooBig)));
+        assert!(n.get() <= 10, "{} written", n.get());
+        assert_eq!(to_json(&[1, 2], 5).unwrap(), b"[1,2]");
+        assert!(matches!(to_json(&[1, 2], 4), Err(WriteError::TooBig)));
+    }
+
+    #[test]
+    fn elements_have_a_limit_for_a_step_and_for_a_job() {
+        let mut left = MAX_JOB_ELEMENTS;
+        assert!(!take_elements(&mut left, MAX_STEP_ELEMENTS + 1));
+        assert!(take_elements(&mut left, MAX_STEP_ELEMENTS));
+        assert!(take_elements(&mut left, MAX_STEP_ELEMENTS));
+        assert!(!take_elements(&mut left, 1));
     }
 
     #[test]
