@@ -1058,6 +1058,50 @@ fn quit_anyway_while_working_still_asks_about_the_jobs() {
     release.send(()).unwrap();
 }
 
+/// A key held since the quiet moment takes no click on the question away.
+#[test]
+fn a_held_key_takes_no_click_on_the_question_away() {
+    let mut w = held_window();
+    w.running_job();
+    let mut wrong = Vec::new();
+    for key in [egui::Key::F5, egui::Key::Space] {
+        ask_quit(&mut w.h);
+        let button =
+            w.h.get_by_role_and_label(Role::Button, "Keep working")
+                .rect();
+        let at = button.center();
+        let held = |pressed: bool| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        w.h.hover_at(at);
+        w.h.step();
+        app_mut(&mut w.h).ui.jobs_question_since = Some(*w.clock.lock().unwrap());
+        w.h.input_mut().events.push(held(true));
+        w.h.step();
+        *w.clock.lock().unwrap() += start_check::QUIET + std::time::Duration::from_millis(1);
+        for pressed in [true, false] {
+            let click = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            w.h.input_mut().events.extend([held(true), click]);
+            w.h.step();
+        }
+        w.h.input_mut().events.push(held(false));
+        w.h.step();
+        if quit_asked(&w.h) {
+            wrong.push(format!("{key:?}: the click is lost"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// What began in the quiet moment of the question that opened by itself
 /// does not answer it when it ends after that moment.
 #[test]

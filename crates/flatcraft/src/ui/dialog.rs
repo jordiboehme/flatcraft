@@ -338,7 +338,7 @@ impl Dialog {
         }
         let mut held: Held = ctx.data(|d| d.get_temp(held_id)).unwrap_or_default();
         // Too soon: what came in was meant for something else.
-        let too_soon = self.quiet || held.acts(ctx);
+        let too_soon = self.quiet || held.ends(ctx);
         held.follow(ctx, self.quiet);
         ctx.data_mut(|d| d.insert_temp(held_id, held));
         let armed = ctx.data(|d| d.get_temp::<bool>(armed_id)).unwrap_or(false);
@@ -627,42 +627,45 @@ impl Dialog {
 
 /// What the person pressed while a question was quiet and holds since: it
 /// was meant for something else, so it does not count when it ends or
-/// repeats after that moment either.
+/// repeats after that moment either. The mouse and the keys are judged
+/// apart: a held key takes no click away.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Held {
     pointer: bool,
+    /// Of [`Self::ANSWERS`].
     keys: HashSet<Key>,
 }
 
 impl Held {
-    /// True in the frame a held press ends or a held key repeats. Ask it
-    /// before [`Self::follow`].
-    pub(crate) fn acts(&self, ctx: &egui::Context) -> bool {
-        ctx.input(|i| {
-            let repeats = |e: &egui::Event| match e {
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    repeat: true,
-                    ..
-                } => self.keys.contains(key),
-                _ => false,
-            };
-            (self.pointer && i.pointer.any_released()) || i.events.iter().any(repeats)
-        })
+    /// The keys that answer a question. (Cmd+D takes no repeat anyway, see
+    /// [`take_fresh_press`].)
+    const ANSWERS: [Key; 3] = [Key::Enter, Key::Space, Key::Escape];
+
+    /// True in the frame a held press of the mouse ends. Ask it before
+    /// [`Self::follow`].
+    pub(crate) fn ends(&self, ctx: &egui::Context) -> bool {
+        self.pointer && ctx.input(|i| i.pointer.any_released())
     }
 
-    /// Once a frame: in the quiet moment (`quiet`) everything that is down
-    /// belongs to it; after it, only what was never let go of.
+    /// Once a frame, before the buttons draw: takes the repeats of the held
+    /// keys out of this frame, so they press nothing, and lets go of what
+    /// is up again. In the quiet moment (`quiet`) everything that is down
+    /// belongs to it.
     pub(crate) fn follow(&mut self, ctx: &egui::Context, quiet: bool) {
-        ctx.input(|i| {
+        ctx.input_mut(|i| {
             if quiet {
                 self.pointer = i.pointer.any_down();
-                self.keys.clone_from(&i.keys_down);
-            } else {
-                self.pointer &= i.pointer.any_down();
+                self.keys = Self::ANSWERS.into();
                 self.keys.retain(|k| i.keys_down.contains(k));
+                return;
             }
+            // Up and down again in one frame is a new press.
+            self.pointer &= i.pointer.any_down() && !i.pointer.any_released();
+            i.events.retain(|e| {
+                !matches!(e, egui::Event::Key { key, pressed: true, repeat: true, .. }
+                    if self.keys.contains(key))
+            });
+            self.keys.retain(|k| i.keys_down.contains(k));
         });
     }
 }

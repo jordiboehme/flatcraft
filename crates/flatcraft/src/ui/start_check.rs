@@ -642,11 +642,12 @@ impl StartChecks {
         self.quiet_left(job, now).is_some()
     }
 
-    /// True when a click or key of this frame does not count for the card
-    /// of job `job`: the card is quiet, or the press began while it was.
+    /// True when a click of this frame does not count for the card of job
+    /// `job`: the card is quiet, or the press began while it was. (A key
+    /// held since then never gets to a button, see [`Held::follow`].)
     pub(crate) fn too_soon(&self, job: JobId, now: Instant, ctx: &egui::Context) -> bool {
         let seen = self.card(job).and_then(|c| self.first_seen.get(&c.key()));
-        self.quiet(job, now) || seen.is_some_and(|s| s.held.acts(ctx))
+        self.quiet(job, now) || seen.is_some_and(|s| s.held.ends(ctx))
     }
 
     fn quiet_left(&self, job: JobId, now: Instant) -> Option<std::time::Duration> {

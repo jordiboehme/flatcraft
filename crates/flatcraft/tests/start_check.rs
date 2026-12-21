@@ -384,6 +384,94 @@ fn a_press_that_began_in_the_quiet_moment_does_not_count_after_it() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The mouse is judged by the mouse alone: a key held since the quiet
+/// moment takes no click away, and gives no answer of its own.
+#[test]
+fn a_key_held_since_the_quiet_moment_takes_no_click_away() {
+    let mut wrong = Vec::new();
+    for (key, focus, click, want) in [
+        (Key::F5, None, start_check::STOP_JOB, CardAnswer::Stop),
+        (
+            Key::ArrowDown,
+            None,
+            start_check::STOP_JOB,
+            CardAnswer::Stop,
+        ),
+        (Key::Space, None, start_check::STOP_JOB, CardAnswer::Stop),
+        (Key::Space, None, "the start button", CardAnswer::Start),
+        // The held key has a button of its own.
+        (
+            Key::Space,
+            Some(start_check::STOP_JOB),
+            start_check::NOT_NOW,
+            CardAnswer::NotNow,
+        ),
+        (
+            Key::Enter,
+            Some(start_check::STOP_JOB),
+            start_check::NOT_NOW,
+            CardAnswer::NotNow,
+        ),
+    ] {
+        let what = format!("{key:?} held, {focus:?} focused, a click on {click}");
+        let c = next_step(ToolLine::Pen);
+        let start = start_check::start_label(&c);
+        let click = if want == CardAnswer::Start {
+            &start
+        } else {
+            click
+        };
+        let mut h = in_quiet(StartCheck::new(JobId(7), c, None), true);
+        if let Some(focus) = focus {
+            h.get_by_role_and_label(Role::Button, focus).focus();
+        }
+        let at = h.get_by_role_and_label(Role::Button, click).rect();
+        let at = at.center();
+        h.hover_at(at);
+        h.step();
+        let held = || key_event(key, true, false, Modifiers::NONE);
+        h.input_mut().events.push(held());
+        h.step();
+        h.state_mut().now += start_check::QUIET + Duration::from_millis(1);
+        // Every frame of the click has a repeat of the held key.
+        for down in [true, false] {
+            h.input_mut().events.extend([held(), pointer(at, down)]);
+            h.step();
+        }
+        h.input_mut().events.push(held());
+        h.step();
+        let got = std::mem::take(&mut h.state_mut().answers);
+        if got != [want] {
+            wrong.push(format!("{what}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The press of the quiet moment ends in the frame the next one begins.
+#[test]
+fn a_new_press_in_the_frame_the_old_one_ends_counts() {
+    let mut h = in_quiet(
+        StartCheck::new(JobId(7), next_step(ToolLine::Pen), None),
+        false,
+    );
+    let stop = h.get_by_role_and_label(Role::Button, start_check::STOP_JOB);
+    let at = stop.rect().center();
+    h.hover_at(at);
+    h.step();
+    h.input_mut().events.push(pointer(at, true));
+    h.step();
+    h.state_mut().now += start_check::QUIET + Duration::from_millis(1);
+    h.input_mut()
+        .events
+        .extend([pointer(at, false), pointer(at, true)]);
+    h.step();
+    assert_eq!(h.state().answers, [], "the old press");
+    h.input_mut().events.push(pointer(at, false));
+    h.step();
+    assert_eq!(h.state().answers, [CardAnswer::Stop], "the new one");
+}
+
 /// The check before step 2 of 2, "Cut out", with the mat kept loaded.
 fn next_step(tool: ToolLine) -> Check {
     let mut c = check(CheckReason::NextStep, tool);
