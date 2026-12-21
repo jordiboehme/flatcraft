@@ -1698,6 +1698,8 @@ pub struct Snapshot {
     /// "All steps": the other steps are drawn undimmed. The window's own
     /// state (`PrepareState::all_steps_shown`), not the document's.
     pub all_steps_shown: bool,
+    /// "Pick what stays" is on (`PrepareState::keep_pick`).
+    pub keep_picking: bool,
     pub plotter: Option<PlotterProfile>,
     /// The preset the job plans with on the machine it goes to
     /// ([`super::cut_bar::MachineChoice::cut_plotter`]): what the job
@@ -2529,6 +2531,7 @@ fn recall_now(
 pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool) -> Snapshot {
     let busy = app.long.busy();
     let all_steps_shown = app.ui.prepare.all_steps_shown;
+    let keep_picking = app.ui.prepare.keep_pick.is_some();
     let picks = app.ui.cut.machine_pick.clone();
     let last_jobs = app.ui.cut.last_job.clone();
     let rate_log;
@@ -3071,6 +3074,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 .collect(),
             step_view: st.document.step_view.clone(),
             all_steps_shown,
+            keep_picking,
             cut_plotter: choice.cut_plotter.clone(),
             plotter: plotter.clone(),
             material: material.clone(),

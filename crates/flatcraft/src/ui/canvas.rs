@@ -1791,20 +1791,29 @@ pub fn show(
             t.text_dim,
         );
     }
+    let mut uncut = st.panel.as_ref().map_or_else(Vec::new, |p| {
+        super::offset_preview::greyed(snap, p, &st.offset_preview)
+    });
+    // The copies a frame resize will remove, faint while it lasts.
+    uncut.extend(auto_group::copies_going(snap));
+    let layer = ObjectLayer::Prepare(snap.cut.as_deref());
+    let strengths = Strengths::new(snap, t, layer, &uncut, |id| {
+        drag_preview(st.drag.as_ref(), snap, id).is_some()
+    });
     // The steps' material colours, over the mat and the overlay and under
-    // every line.
+    // every line. Not while the keep picker shows which part stays: a
+    // fill would hide it.
     let sized = match &st.drag {
         Some(Drag::PatternSize { id, .. }) => Some(*id),
         _ => None,
     };
-    if st.show_material_colours {
-        let fills = material_fills_of(snap, t, true, sized, &mut st.fills, |id| {
+    if st.show_material_colours && st.keep_pick.is_none() {
+        let fills = material_fills_of(snap, &strengths, sized, &mut st.fills, |id| {
             drag_preview(st.drag.as_ref(), snap, id)
         });
         draw_material_fills(&painter, &view, &fills, &mut st.fills.painted);
     }
-    // The Offset card's last preview for this document and selection,
-    // and the originals it leaves uncut, drawn faint as they will be.
+    // The Offset card's last preview for this document and selection.
     let offset_rings = st
         .panel
         .as_ref()
@@ -1818,11 +1827,6 @@ pub fn show(
                 .filter(|(_, exact)| *exact || busy)
                 .map(|(o, _)| o.to_vec())
         });
-    let mut uncut = st.panel.as_ref().map_or_else(Vec::new, |p| {
-        super::offset_preview::greyed(snap, p, &st.offset_preview)
-    });
-    // The copies a frame resize will remove, faint while it lasts.
-    uncut.extend(auto_group::copies_going(snap));
     inside::draw_ghosts(&painter, &view, snap, mat_rgb);
     // Behind the objects: the faint letters of a selected Centre line
     // text and the boxes of missing letters.
@@ -1835,9 +1839,9 @@ pub fn show(
         t,
         mat_rgb,
         1.0,
-        ObjectLayer::Prepare(snap.cut.as_deref()),
+        layer,
+        &strengths,
         sized,
-        &uncut,
         |id| drag_preview(st.drag.as_ref(), snap, id),
         shape_drag.as_ref(),
     );
@@ -2307,13 +2311,12 @@ impl FillMeshes {
 /// cut, in a step with a material colour, one fill each. In step order
 /// whichever step is active, so a later step lies on top like the
 /// finished piece; in document order within a step. `extra` places them
-/// like [`draw_objects`] does. With `layout` a hidden step is left out
-/// and the other steps are dimmed ([`step_alpha`]); without it (Prepare)
-/// every step is filled in full. `hidden` is left out, as there.
+/// like [`draw_objects`] does, and each is as strong as its lines there
+/// ([`Strengths`]). In Layout a hidden step is left out; Prepare fills
+/// every step. `hidden` is left out, as there.
 pub(crate) fn material_fills_of(
     snap: &Snapshot,
-    t: &Tokens,
-    layout: bool,
+    strengths: &Strengths<'_>,
     hidden: Option<u64>,
     meshes: &mut FillMeshes,
     extra: impl Fn(u64) -> Option<kurbo::Affine>,
@@ -2333,7 +2336,7 @@ pub(crate) fn material_fills_of(
             .objects
             .iter()
             .filter(|o| o.step == step.id && o.is_cut() && !o.is_bridge())
-            .filter(|o| Some(o.id) != hidden && !(layout && o.step_hidden))
+            .filter(|o| Some(o.id) != hidden && !(strengths.layout && o.step_hidden))
         {
             let m = meshes.of(o);
             if m.mesh.vertices.is_empty() {
@@ -2342,7 +2345,7 @@ pub(crate) fn material_fills_of(
             let base = kurbo::Affine::translate(o.transform.center_mm.to_vec2());
             out.push(MaterialFill {
                 rgb,
-                alpha: if layout { step_alpha(snap, t, o) } else { 1.0 },
+                alpha: strengths.of(o).alpha,
                 mesh: std::sync::Arc::clone(&m.mesh),
                 bounds: m.bounds,
                 place: extra(o.id).map_or(base, |p| p * base),
@@ -2557,8 +2560,8 @@ pub(crate) enum ObjectLayer<'a> {
 /// draws toolpaths on top). An object that is skipped (not cut) is drawn
 /// dimmed with a dashed outline in its own colour (contrast rule), or not
 /// at all under the toolpaths. `hidden` is left out (a test pattern being
-/// sized: its tests are drawn where they go). `uncut` are drawn faint as
-/// they will be (the originals an open Offset card leaves uncut).
+/// sized: its tests are drawn where they go). `strengths` says how strong
+/// each is, made for the same `layer`.
 /// `shape_drag` moves the lines of the given base rings of the object
 /// inside by its affine (a drag of picked shapes, see
 /// [`inside::shape_drag_preview`]). Returns what was drawn.
@@ -2580,8 +2583,8 @@ pub(crate) fn draw_objects(
     mat_rgb: [u8; 3],
     alpha: f32,
     layer: ObjectLayer<'_>,
+    strengths: &Strengths<'_>,
     hidden: Option<u64>,
-    uncut: &[u64],
     extra: impl Fn(u64) -> Option<kurbo::Affine>,
     shape_drag: Option<&(Vec<usize>, kurbo::Affine)>,
 ) -> super::cutview::Drawn {
@@ -2597,7 +2600,6 @@ pub(crate) fn draw_objects(
         cut_colour: cut_rgb,
         ..Default::default()
     };
-    let looks = cut.map(|c| c.looks(&snap.objects, |id| extra(id).is_some()));
     // A bridge cuts nothing of its own: the Layout canvas draws its band
     // (`bridge_tool::draw_bridges`), the cut view the bridged cuts.
     for o in in_step_order(snap)
@@ -2608,26 +2610,10 @@ pub(crate) fn draw_objects(
             continue;
         }
         let cut_rgb = step_rgb(t, snap.step_colour(o.step), mat_rgb);
-        let alpha = if cut_preview {
-            alpha
-        } else {
-            alpha * step_alpha(snap, t, o)
-        };
-        let will_be_uncut = uncut.contains(&o.id);
-        // Inside an object, every other object waits outside, faint, and
-        // the object inside shows its own shapes, not what is cut of it
-        // (a weld it is part of draws nothing for it).
-        let waits = snap.inside.as_ref().is_some_and(|v| v.id != o.id);
-        let look = looks
-            .as_ref()
-            .and_then(|l| l.get(&o.id))
-            .filter(|_| !will_be_uncut && snap.inside.is_none());
+        let strength = strengths.of(o);
+        let (look, faint) = (strength.look, strength.faint);
+        let alpha = alpha * strength.alpha;
         let drag = extra(o.id);
-        // A greyed original is drawn faint, with or without a cut
-        // geometry: its outline is cut instead.
-        // The overflow look wins over the greyed one.
-        let faint = !o.overflow
-            && (matches!(look, Some(Look::Faint)) || o.is_greyed() || will_be_uncut || waits);
         match look {
             Some(Look::Nothing) => continue,
             Some(Look::Pieces(moved, lines, n, none)) => {
@@ -2666,13 +2652,6 @@ pub(crate) fn draw_objects(
             _ if faint => drawn.faint += 1,
             Some(Look::Plain) | None => drawn.plain += usize::from(o.is_cut()),
         }
-        let alpha = if faint {
-            alpha * 0.35
-        } else if o.is_cut() {
-            alpha
-        } else {
-            alpha * 0.6
-        };
         let base = kurbo::Affine::translate(o.transform.center_mm.to_vec2());
         let place = drag.map_or(base, |p| p * base);
         // The picked shapes being dragged inside this object, and the
@@ -2818,6 +2797,90 @@ pub(crate) fn step_rgb(t: &Tokens, colour: u8, mat_rgb: [u8; 3]) -> Color32 {
     match t.step_colours.get(usize::from(colour)) {
         Some(c) if colour != 0 => *c,
         _ => rgb(cut_colour(mat_rgb)),
+    }
+}
+
+/// How strong each object is drawn on a canvas this frame: the one rule
+/// for its lines ([`draw_objects`]) and its material colour
+/// ([`material_fills_of`]).
+pub(crate) struct Strengths<'a> {
+    snap: &'a Snapshot,
+    t: &'a Tokens,
+    /// Layout: it dims the other steps and shows what is cut. Prepare
+    /// draws every step in full under its toolpaths.
+    layout: bool,
+    looks: Option<std::collections::HashMap<u64, super::cutview::Look>>,
+    uncut: &'a [u64],
+}
+
+/// The strength of one object ([`Strengths::of`]).
+struct Strength<'a> {
+    alpha: f32,
+    /// Drawn as an object that is not cut, or not worked on now.
+    faint: bool,
+    /// What is cut of it, where the canvas shows that.
+    look: Option<&'a super::cutview::Look>,
+}
+
+impl<'a> Strengths<'a> {
+    /// `uncut` are drawn faint as they will be (the originals an open
+    /// Offset card leaves uncut); `dragged` tells the objects a drag moves
+    /// right now.
+    pub(crate) fn new(
+        snap: &'a Snapshot,
+        t: &'a Tokens,
+        layer: ObjectLayer<'_>,
+        uncut: &'a [u64],
+        dragged: impl Fn(u64) -> bool,
+    ) -> Self {
+        let (layout, looks) = match layer {
+            ObjectLayer::Prepare(cut) => (true, cut.map(|c| c.looks(&snap.objects, dragged))),
+            ObjectLayer::UnderToolpaths => (false, None),
+        };
+        Strengths {
+            snap,
+            t,
+            layout,
+            looks,
+            uncut,
+        }
+    }
+
+    fn of(&self, o: &ObjView) -> Strength<'_> {
+        use super::cutview::Look;
+        let snap = self.snap;
+        let step = if self.layout {
+            step_alpha(snap, self.t, o)
+        } else {
+            1.0
+        };
+        let will_be_uncut = self.uncut.contains(&o.id);
+        // Inside an object, every other object waits outside, faint, and
+        // the object inside shows its own shapes, not what is cut of it
+        // (a weld it is part of draws nothing for it).
+        let waits = snap.inside.as_ref().is_some_and(|v| v.id != o.id);
+        let look = self
+            .looks
+            .as_ref()
+            .and_then(|l| l.get(&o.id))
+            .filter(|_| !will_be_uncut && snap.inside.is_none());
+        // A greyed original is drawn faint, with or without a cut
+        // geometry: its outline is cut instead.
+        // The overflow look wins over the greyed one.
+        let faint = !o.overflow
+            && (matches!(look, Some(Look::Faint)) || o.is_greyed() || will_be_uncut || waits);
+        let own = if faint {
+            0.35
+        } else if o.is_cut() {
+            1.0
+        } else {
+            0.6
+        };
+        Strength {
+            alpha: step * own,
+            faint,
+            look,
+        }
     }
 }
 

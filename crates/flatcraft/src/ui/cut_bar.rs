@@ -1569,6 +1569,9 @@ pub const NO_PLAN: &str = "There is no planned cut to show yet. Import or turn o
 pub const IN_SIMULATION: &str =
     "The simulation shows its own lines. Go back to the job to use these.";
 
+/// Why "Material colours" is dimmed in the simulation view.
+pub const COLOURS_IN_SIMULATION: &str = "The simulation shows what is kept and what is waste, and a fill would hide it. Go back to the job, and the colours come back.";
+
 /// Whether an object keeps the shared sheet, so there is nothing to
 /// weed: the one value of this frame ([`super::cut::sheet_kept_now`], set
 /// before the bar is drawn). The Show switches and the Weeding list both
@@ -1604,6 +1607,7 @@ fn show_switches(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         let s = &SWITCHES[i];
         let why = match i {
             // They need no plan: the grid and the design's own shapes.
+            5 if sim => Some(COLOURS_IN_SIMULATION),
             0 | 5 => None,
             _ if sim => Some(IN_SIMULATION),
             _ if !planned && cx.cut.planning() => Some(super::cut::PLANNING_SEND),

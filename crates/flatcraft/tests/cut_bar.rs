@@ -1055,13 +1055,9 @@ fn the_simulation_view_closes_on_leaving_cut_or_the_document() {
         assert!(app(h).ui.cut.sim_view);
     };
     open(&mut h);
-    for name in ["Order numbers", "Travel", "Weed paths", "Kept and waste"] {
+    for name in cut_bar::SHOW_NAMES {
         let n = h.get_by_role_and_label(Role::CheckBox, name);
-        assert!(n.accesskit_node().is_disabled(), "{name}");
-    }
-    for name in ["Grid", "Material colours"] {
-        let n = h.get_by_role_and_label(Role::CheckBox, name);
-        assert!(!n.accesskit_node().is_disabled(), "{name}");
+        assert_eq!(n.accesskit_node().is_disabled(), name != "Grid", "{name}");
     }
     // Prepare and back: closed.
     app_mut(&mut h).ui.workspace = Workspace::Layout;

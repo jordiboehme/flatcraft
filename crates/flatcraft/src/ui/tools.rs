@@ -1506,9 +1506,9 @@ impl Tool {
             | Act::Zoom100
             | Act::Grid
             | Act::Rulers
-            | Act::MaterialColours
             | Act::ObjectsPanel
             | Act::SettingsPanel => None,
+            Act::MaterialColours => snap.keep_picking.then_some(COLOURS_WHILE_PICKING),
             Act::KeptWaste => kept_waste_blocked(snap),
             Act::Trace => ribbon::single_raster(snap)
                 .is_none()
@@ -1843,6 +1843,9 @@ fn offset_blocked(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
 /// The card of the "Material colours" switch, in the ribbon and in
 /// Settings.
 pub const MATERIAL_COLOURS_CARD: &str = "Shows each step's shapes in the colour of the sheet it is made from, so a design made of several coloured sheets looks like the finished piece. Handy for multicolour designs. Turn it off when a fill hides shapes under it, or when a light sheet is hard to see on a light mat. Set a step's colour in the Object and Job panel, or in the Material list in Prepare; a step without one stays as it is. It never changes the job.";
+
+/// Why "Material colours" is dimmed while "Pick what stays" is on.
+pub const COLOURS_WHILE_PICKING: &str = "You are picking what stays, and a fill would hide what is kept and what is waste. Click a part or press Esc to end picking, and the colours come back.";
 
 /// Why an action on the selection is dimmed with nothing selected.
 pub const SELECT_FIRST: &str = "Select something first.";

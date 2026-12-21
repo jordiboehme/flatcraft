@@ -12,7 +12,7 @@ use common::{
 use egui::accesskit::{Role, Toggled};
 use egui::{Color32, Pos2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use flatcraft::ui::Workspace;
+use flatcraft::ui::{Workspace, cut_bar, tools};
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
@@ -114,6 +114,15 @@ fn mm(h: &AppHarness, x: f64, y: f64) -> Pos2 {
 
 fn box_of(m: &egui::Mesh) -> egui::Rect {
     egui::Rect::from_points(&m.vertices.iter().map(|v| v.pos).collect::<Vec<_>>())
+}
+
+/// The fills painted in any colour and strength of `colour`.
+fn strengths(h: &AppHarness, colour: Color32) -> Vec<f32> {
+    let mut out = Vec::new();
+    for k in [1.0, app(h).tokens.other_step_alpha, 0.35] {
+        out.extend(fills(h, colour.gamma_multiply(k)).iter().map(|_| k));
+    }
+    out
 }
 
 /// Whether two boxes on screen are the same to a tenth of a point.
@@ -501,8 +510,8 @@ fn the_jobs_preview_fills_whatever_the_switch_says() {
     }
 }
 
-/// The settings row
-/// writes the same value as the switches, and the canvas follows at once.
+/// The settings row writes the same value as the switches, and the canvas
+/// follows at once.
 #[test]
 fn the_settings_row_sets_both_canvases() {
     let dir = tempfile::tempdir().unwrap();
@@ -524,4 +533,160 @@ fn the_settings_row_sets_both_canvases() {
     h.run_plan();
     assert!(!stored(&dir));
     assert!(fills(&h, RED).is_empty());
+}
+
+/// Hovers the switch named "Material colours" until its card says `why`.
+fn card_says(h: &mut AppHarness, role: Role, why: &str) {
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    let at = h
+        .get_by_role_and_label(role, "Material colours")
+        .rect()
+        .center();
+    h.hover_at(at);
+    common::jobs::step_until(h, "the reason in the card", |h| {
+        h.query_by_label_contains(why).is_some()
+    });
+}
+
+fn dimmed(h: &AppHarness, role: Role) -> bool {
+    h.get_by_role_and_label(role, "Material colours")
+        .accesskit_node()
+        .is_disabled()
+}
+
+/// The keep picker shows which part stays: no fill hides it, and the
+/// switch says so.
+#[test]
+fn pick_what_stays_hides_the_fills_and_dims_the_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s);
+    colour(&s, 1, "#D62828");
+    select(&s, &[id]);
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
+    to_layout(&mut h);
+    wait_for_workers(&mut h);
+    h.get_by_role_and_label(Role::Tab, "View").click();
+    h.run_plan();
+    assert_eq!(fills(&h, RED).len(), 1);
+    assert!(!dimmed(&h, Role::Button));
+    h.get_by_label(flatcraft::ui::keep_pick::BUTTON).click();
+    h.run_plan();
+    assert!(app(&h).ui.prepare.keep_pick.is_some(), "picking");
+    assert!(fills(&h, RED).is_empty());
+    assert!(dimmed(&h, Role::Button));
+    card_says(&mut h, Role::Button, tools::COLOURS_WHILE_PICKING);
+    assert!(app(&h).ui.prepare.keep_pick.is_some(), "still picking");
+    assert!(app(&h).ui.prepare.show_material_colours && stored(&dir));
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(app(&h).ui.prepare.keep_pick.is_none());
+    assert_eq!(fills(&h, RED).len(), 1, "back afterwards");
+    assert!(!dimmed(&h, Role::Button));
+}
+
+/// The simulation always shows what is kept and what is waste, so it has
+/// no fills either.
+#[test]
+fn the_simulation_hides_the_fills_and_dims_the_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    colour(&s, 1, "#D62828");
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 1000.0], 8, |a| a);
+    prepare(&mut h);
+    assert_eq!(fills(&h, RED).len(), 1);
+    assert!(!dimmed(&h, Role::CheckBox));
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::ShowSimulation]);
+    h.run_plan();
+    assert!(app(&h).ui.cut.sim_view);
+    assert!(fills(&h, RED).is_empty());
+    assert!(dimmed(&h, Role::CheckBox));
+    let switch = h.get_by_role_and_label(Role::CheckBox, "Material colours");
+    assert_eq!(switch.accesskit_node().toggled(), Some(Toggled::True));
+    card_says(&mut h, Role::CheckBox, cut_bar::COLOURS_IN_SIMULATION);
+    assert!(app(&h).ui.prepare.show_material_colours && stored(&dir));
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::cut::BACK_TO_JOB)
+        .click();
+    h.run_plan();
+    assert_eq!(fills(&h, RED).len(), 1, "back afterwards");
+    assert!(!dimmed(&h, Role::CheckBox));
+}
+
+/// The Offset card draws the originals it leaves uncut faint: their fill
+/// is as faint, and full again once the card is closed.
+#[test]
+fn an_original_the_offset_card_leaves_uncut_has_a_faint_fill() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s);
+    colour(&s, 1, "#D62828");
+    select(&s, &[id]);
+    let mut h = layout(&dir, &s);
+    assert_eq!(strengths(&h, RED), [1.0]);
+    h.get_by_role_and_label(Role::Button, "Offset").click();
+    h.run_plan();
+    wait_until(&mut h, |a| a.ui.prepare.offset_preview.busy());
+    h.run_plan();
+    assert_eq!(app(&h).ui.prepare.canvas_drawn.faint, 1, "drawn faint");
+    assert_eq!(strengths(&h, RED), [0.35]);
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert_eq!(strengths(&h, RED), [1.0]);
+}
+
+/// While one object is edited from the inside, the others wait faint,
+/// lines and fill.
+#[test]
+fn objects_outside_the_edited_one_have_a_faint_fill() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (a, _) = two_steps(&s);
+    colour(&s, 1, "#D62828");
+    colour(&s, 2, "#F4C430");
+    let mut h = layout(&dir, &s);
+    app_mut(&mut h).ui.prepare.all_steps_shown = true;
+    let doc = s.lock().unwrap().doc().id();
+    flatcraft::ui::inside::enter(&mut app_mut(&mut h).ui.prepare, doc, a, Vec::new());
+    h.run_plan();
+    assert_eq!(app(&h).ui.prepare.canvas_drawn.faint, 1, "drawn faint");
+    assert_eq!(strengths(&h, RED), [1.0], "the edited one");
+    assert_eq!(strengths(&h, GOLD), [0.35], "the other one");
+    flatcraft::ui::inside::leave(&mut app_mut(&mut h).ui.prepare);
+    h.run_plan();
+    assert_eq!(strengths(&h, GOLD), [1.0]);
+}
+
+/// A send of one step to the simulator freezes the plan it just played:
+/// its job is filled where the mirrored cut puts the shape.
+#[test]
+fn a_mirrored_simulator_send_is_filled_where_it_is_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import(&s, r#"<path d="M40 30H50V40H70V50H40Z"/>"#);
+    colour(&s, 1, "#D62828");
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "simulator:silhouette-cameo-2" }),
+    );
+    run(&s, "job.set_mirror", json!({ "mirror": "layout" }));
+    let sent = run(&s, "job.send", json!({}));
+    assert_eq!(sent["simulated"], json!(true), "{sent}");
+    let runner = s.lock().unwrap().jobs.clone();
+    let job = runner.jobs().last().expect("the job").id;
+    let frozen = runner.frozen(job).expect("its frozen job");
+    assert_eq!(frozen.steps.len(), 1);
+    assert_eq!(frozen.steps[0].shapes.len(), 1, "one object");
+    let fills = flatcraft::ui::jobs::preview::material_fills(&frozen, None);
+    assert_eq!(fills.len(), 1);
+    assert_eq!(fills[0].rgb, [0xD6, 0x28, 0x28]);
+    let at = |x: f64, y: f64| {
+        let p = fills[0].place.inverse() * kurbo::Point::new(x, y);
+        covers(&fills[0].mesh, egui::pos2(p.x as f32, p.y as f32))
+    };
+    // The L's foot points left now.
+    assert_eq!((at(42.3, 33.1), at(67.3, 33.1)), (0, 1));
 }
