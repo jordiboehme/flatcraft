@@ -4484,26 +4484,12 @@ fn use_these_settings_needs_the_file() {
             wrong.push(what);
         }
         // What to do, too, and it works: the Journal needs no file.
-        for way in ["Layout", "Journal", ra::USE] {
+        for way in ["Layout", "Journal in the Window menu", ra::USE] {
             assert!(why.contains(way), "{way:?} is not in {why:?}");
         }
         let s = app(&h).session.clone();
         common::import_square(&s);
-        app_mut(&mut h).ui.workspace = Workspace::Layout;
-        h.run_plan();
-        let ctx = h.ctx.clone();
-        app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::OpenJournal]);
-        step_patiently(&mut h, "the job in the Journal", |h| {
-            h.query_all_by_label("Bee").next().is_some()
-        });
-        h.get_all_by_label("Bee").next().unwrap().click();
-        h.run_plan();
-        step_patiently(&mut h, "the button in the Journal", |h| offered(h, jn::USE));
-        // It can stand below the end of the detail area.
-        h.get_by_role_and_label(Role::Button, jn::USE)
-            .scroll_to_me();
-        h.run_plan();
-        press_bar(&mut h, jn::USE);
+        use_in_the_journal(&mut h, "Bee");
         let step = s.lock().unwrap().doc().document.job.steps[0].clone();
         assert_eq!(
             (step.speed, step.force),
@@ -4513,6 +4499,144 @@ fn use_these_settings_needs_the_file() {
         );
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Goes to Layout and picks the job `name` in the Journal.
+fn pick_in_the_journal(h: &mut AppHarness, name: &str) {
+    app_mut(h).ui.workspace = Workspace::Layout;
+    h.run_plan();
+    let ctx = h.ctx.clone();
+    app_mut(h).apply(&ctx, vec![flatcraft::ui::Action::OpenJournal]);
+    step_patiently(h, "the job in the Journal", |h| {
+        h.query_all_by_label(name).next().is_some()
+    });
+    h.get_all_by_label(name).next().unwrap().click();
+    h.run_plan();
+}
+
+/// Presses "Use these settings" of the job `name` in the Journal.
+fn use_in_the_journal(h: &mut AppHarness, name: &str) {
+    pick_in_the_journal(h, name);
+    step_patiently(h, "the button in the Journal", |h| offered(h, jn::USE));
+    // It can stand below the end of the detail area.
+    h.get_by_role_and_label(Role::Button, jn::USE)
+        .scroll_to_me();
+    h.run_plan();
+    press_bar(h, jn::USE);
+}
+
+/// The way over the Journal needs an open design with as many steps as
+/// the job, so every text that names the way says so.
+#[test]
+fn the_way_over_the_journal_needs_as_many_steps() {
+    for (text, says) in [
+        (ra::NEVER_SAVED, "as many steps as this job"),
+        (ra::FILE_GONE, "as many steps as this job"),
+        (ra::USE_IN_JOURNAL, "as many steps as this job"),
+        (ra::NEVER_SAVED_INSTEAD, "as many steps as the earlier job"),
+        (ra::FILE_GONE_INSTEAD, "as many steps as the earlier job"),
+    ] {
+        assert!(text.contains(says), "{says:?} is not in {text:?}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = log_entry("bee");
+    e.document = "Bee".into();
+    e.steps[0].speed = 7;
+    let mut second = e.steps[0].clone();
+    second.step_id = Some(2);
+    second.speed = 9;
+    e.steps.push(second);
+    log(&dir, &e);
+    let mut h = next_start(&dir, Files::default());
+    let s = app(&h).session.clone();
+    common::import_square(&s);
+    let speeds = |s: &SharedSession| -> Vec<Option<u8>> {
+        let s = s.lock().unwrap();
+        s.doc().document.job.steps.iter().map(|x| x.speed).collect()
+    };
+    assert_eq!(speeds(&s).len(), 1);
+    pick_in_the_journal(&mut h, "Bee");
+    let why = "This job had 2 steps and the open document has 1, so FlatCraft cannot tell which settings go where.";
+    step_patiently(&mut h, "the dimmed button", |h| {
+        h.query_by_role_and_label(Role::Button, jn::USE).is_some()
+    });
+    h.get_by_role_and_label(Role::Button, jn::USE)
+        .scroll_to_me();
+    h.run_plan();
+    assert!(bar_dimmed(&h, jn::USE), "one step");
+    assert!(card_says(&mut h, jn::USE, why));
+
+    let svg = RECT_SVG.replace("x=\"20\"", "x=\"100\"");
+    let params = json!({ "name": "rect", "svg": svg });
+    let other = run(&s, "object.import_svg", params)["id"].clone();
+    run(&s, "steps.add", json!({ "ids": [other] }));
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    use_in_the_journal(&mut h, "Bee");
+    assert_eq!(speeds(&s), [Some(7), Some(9)], "two steps: put back");
+}
+
+/// A design can be saved after its job was sent, so no text says that it
+/// never was. The job that waits is not in the journal: its card names the
+/// earlier one, and says what to do with this one.
+#[test]
+fn the_ways_without_a_file_are_true() {
+    let mut wrong = Vec::new();
+    for text in [ra::NEVER_SAVED, ra::NEVER_SAVED_INSTEAD] {
+        if !text.contains("no project file when the job was sent") || text.contains("never saved") {
+            wrong.push(text);
+        }
+    }
+    for text in [ra::NEVER_SAVED_INSTEAD, ra::FILE_GONE_INSTEAD] {
+        if !text.contains("pick that job") || !text.contains("Cancel this one") {
+            wrong.push(text);
+        }
+    }
+    if !start_check::CHANGED_CARD.contains("only while no part of the job has run") {
+        wrong.push(start_check::CHANGED_CARD);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What a job runs again from has one name, and the plotter presets have
+/// one place.
+#[test]
+fn the_data_and_the_presets_have_one_name() {
+    let mut texts: Vec<&str> = vec![
+        again::DAMAGED,
+        again::PRESET_UNREADABLE,
+        again::PRESET_UNREADABLE_LATER,
+        again::PRESET_UNREADABLE_PAUSED,
+        flatcraft_engine::cutlog::CALIBRATION_NOT_RATED,
+        jn::REMOVE_CARD,
+        jn::PUT_BACK_CARD,
+        panel::RECENT_CARD,
+        flatcraft::ui::settings_window::JOBS_LIST_CARD,
+    ];
+    let all = flatcraft_engine::registry::all();
+    texts.extend(all.iter().map(|c| c.description()));
+    for why in [Unusable::Missing, Unusable::Damaged, Unusable::TooBig] {
+        for text in [again::whats_wrong(why), again::unusable(why)] {
+            assert!(text.contains("data to run this job again"), "{text}");
+            texts.push(text);
+        }
+    }
+    texts.retain(|t| {
+        ["stored data", "kept data", "Profiles window"]
+            .iter()
+            .any(|old| t.contains(old))
+    });
+    assert!(texts.is_empty(), "{texts:#?}");
+    for text in [
+        again::PRESET_UNREADABLE,
+        again::PRESET_UNREADABLE_LATER,
+        again::PRESET_UNREADABLE_PAUSED,
+    ] {
+        let place = "in Settings, under Profiles, Plotters";
+        assert!(text.contains(place), "{text}");
+    }
+    let missing = again::whats_wrong(Unusable::Missing);
+    assert!(missing.contains("full disk"), "{missing}");
 }
 
 /// The card of a dimmed "Run it again" names a way that works: the button
@@ -4610,7 +4734,9 @@ fn no_text_of_running_again_talks_only_of_knives() {
         ra::USE_CARD,
         ra::FILE_LOOKING,
         ra::NEVER_SAVED,
+        ra::NEVER_SAVED_INSTEAD,
         ra::FILE_GONE,
+        ra::FILE_GONE_INSTEAD,
         ra::NOT_LOGGED,
         ra::USE_WORKS,
         ra::USE_LATER,
@@ -4702,7 +4828,12 @@ fn the_list_cards_say_what_stays_on_disk() {
         ),
         (
             panel::RECENT_CARD,
-            &["run them again", "older jobs", "journal"][..],
+            &[
+                "can run again",
+                "data to run it again",
+                "too old",
+                "journal",
+            ][..],
         ),
         (
             missing,
@@ -4876,7 +5007,7 @@ fn the_card_says_what_runs_and_what_comes_first() {
         for (step, what) in [(None, "this job"), (Some(0), "only this step")] {
             pick_entry(&mut h, &entry, step);
             let card = format!(
-                "Puts {what} in the line again, exactly as it was sent then, with the same paths and settings. Use it to make one more of the same. It does not use or change your open design. {lasts}"
+                "Puts {what} in the line again, exactly as it was sent then, with the same lines and settings. Use it to make one more of the same. It does not use or change your open design. {lasts}"
             );
             let row = run_in_panel(if step.is_none() { "Rect" } else { "Step 1" });
             for button in [ra::RUN_AGAIN, &row] {
@@ -5609,8 +5740,8 @@ fn a_file_that_goes_after_the_look_is_said_in_plain_words() {
 fn without_a_file_the_other_way_is_dimmed_with_why() {
     let mut wrong = Vec::new();
     for (what, why) in [
-        ("never saved", ra::NEVER_SAVED),
-        ("moved", ra::FILE_GONE),
+        ("never saved", ra::NEVER_SAVED_INSTEAD),
+        ("moved", ra::FILE_GONE_INSTEAD),
         ("removed from the journal", ra::NOT_LOGGED),
         ("a job of the design waits", recall::WAITING_CHECK_WHY),
     ] {

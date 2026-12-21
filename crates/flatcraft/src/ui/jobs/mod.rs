@@ -72,7 +72,7 @@ pub const NOTHING_TO_UNDO: &str =
     "Nothing to bring back yet. After a Clear, this puts the cleared rows back.";
 /// "Open the journal" and its card.
 pub const OPEN_JOURNAL: &str = "Open the journal";
-pub const OPEN_JOURNAL_CARD: &str = "Opens the journal: every job you ever sent, with its settings and where its project file is. Use it to find an older job and get its settings back. This list shows only the latest jobs, the ones FlatCraft can run again as they were.";
+pub const OPEN_JOURNAL_CARD: &str = "Opens the journal: every job you ever sent, with its settings and where its project file is. Use it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again.";
 /// The accessible name of a row's picture.
 pub const PICTURE_NAME: &str = "Job picture";
 /// What a job of a design without a file reads as once its tab is

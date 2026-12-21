@@ -130,7 +130,7 @@ fn the_texts_are_as_written() {
     assert_eq!(jb::OPEN_JOURNAL, "Open the journal");
     assert_eq!(
         jb::OPEN_JOURNAL_CARD,
-        "Opens the journal: every job you ever sent, with its settings and where its project file is. Use it to find an older job and get its settings back. This list shows only the latest jobs, the ones FlatCraft can run again as they were."
+        "Opens the journal: every job you ever sent, with its settings and where its project file is. Use it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again."
     );
     assert_eq!(
         [
@@ -1291,8 +1291,7 @@ fn the_remove_card_says_the_data_goes_for_good() {
         (
             jn::REMOVE_CARD,
             &[
-                "deletes the data",
-                "run them again",
+                "deletes the data to run them again",
                 "for good",
                 "Undo",
                 jn::PUT_BACK,
@@ -1320,7 +1319,7 @@ fn the_remove_texts_are_as_written() {
     assert_eq!(jn::REMOVE, "Remove");
     assert_eq!(
         jn::REMOVE_CARD,
-        "Takes the picked jobs out of the journal and out of Jobs. Their ratings stop counting for your settings. FlatCraft also deletes the data it needs to run them again, for good. Undo, in the notice that follows while the journal is open, and Put back bring the jobs back, but not that data."
+        "Takes the picked jobs out of the journal and out of Jobs. Their ratings stop counting for your settings. FlatCraft also deletes the data to run them again, for good. Undo, in the notice that follows while the journal is open, and Put back bring the jobs back, but not that data."
     );
     assert_eq!(
         jn::NOTHING_PICKED,

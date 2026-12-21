@@ -56,7 +56,7 @@ pub const KEYBOARD_START: &str = "Reach the start button with the keyboard";
 pub const OFFER_SAVE: &str = "Offer to save before sending";
 
 /// The card of how many jobs Recent shows in Jobs.
-pub const JOBS_LIST_CARD: &str = "How many jobs that ended show under Recent in Jobs: the last few jobs, or the jobs of the last few days. FlatCraft also keeps the data to run these jobs again: the lines, a picture and the name of your design, where its project file is on this computer, and the settings of the job and the plotter. It never leaves your computer and is in no debug report. A job too old for the list loses this data for good, so a smaller number deletes it and a bigger one helps only from now on. Every job stays in the journal either way.";
+pub const JOBS_LIST_CARD: &str = "How many jobs that ended show under Recent in Jobs: the last few jobs, or the jobs of the last few days. For each of them that can run again, FlatCraft keeps a file on this computer with the data to run it again. In it are the lines, a picture, the settings of the job and the plotter, where your project file is, and the names and notes in the job. FlatCraft gives this file to no agent and puts it in no debug report. Once a job is too old for the list, its file is deleted for good. So a smaller number deletes files, and a bigger one helps only from now on. The journal keeps every job either way, with its name, its settings, its picture and where its project file is. A debug report has the newest jobs of the journal.";
 
 /// The accessible name of the × at the top right.
 pub const CLOSE_NAME: &str = "Close settings";

@@ -1135,31 +1135,67 @@ fn the_recent_jobs_setting_keeps_its_key() {
     assert_eq!(hits.first().map(|r| r.id), Some("jobs_list"));
 }
 
-/// The setting also says how many jobs keep their data on this computer,
-/// what that is, that a job loses it with its place in the list and that a
-/// bigger number brings nothing back.
+/// The setting also says for how many jobs FlatCraft keeps a file to run
+/// them again, what is in it and who never gets it, that it goes when the
+/// job is too old for the list and that a bigger number brings none back;
+/// and what the journal and a debug report have anyway.
 #[test]
 fn the_recent_jobs_card_says_what_is_kept_and_where() {
     let card = settings_window::JOBS_LIST_CARD;
     let mut wrong = Vec::new();
     for fact in [
         "Recent",
-        "run these jobs again",
+        "a file on this computer with the data to run it again",
         "the lines",
-        "picture",
-        "where its project file is on this computer",
-        "never leaves your computer",
-        "debug report",
+        "a picture",
+        "the settings of the job and the plotter",
+        "where your project file is",
+        "names and notes",
+        "gives this file to no agent and puts it in no debug report",
+        "its file is deleted for good",
         "smaller number deletes",
         "bigger one helps only from now on",
-        "stays in the journal",
+        "The journal keeps every job either way, with its name, its settings, its picture and where its project file is",
+        "A debug report has the newest jobs of the journal",
     ] {
         if !card.contains(fact) {
             wrong.push(fact);
         }
     }
     assert!(wrong.is_empty(), "{wrong:?} is not in {card:?}");
+    // The journal names the design to agents and in a debug report.
+    assert!(!card.contains("never leaves"), "{card}");
     assert!(!card.contains('\u{2014}'), "{card}");
+}
+
+/// What the card says about the journal: a job too old for the list loses
+/// only its file.
+#[test]
+fn a_job_too_old_for_the_list_keeps_its_line_and_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    recent_jobs(&dir, &["a", "b", "c"]);
+    let pictures = dir.path().join(cutlog::THUMBNAIL_DIR);
+    std::fs::create_dir_all(&pictures).unwrap();
+    for id in ["a", "b", "c"] {
+        std::fs::write(pictures.join(format!("{id}.png")), b"picture").unwrap();
+    }
+    s.lock()
+        .unwrap()
+        .update_prefs(|p| p.jobs_list = JobsListLimit::Last(1))
+        .unwrap();
+    let _h = harness(&dir, &s);
+    wait_left(&dir, &["c"]);
+    let log = cutlog::read(dir.path());
+    let kept: Vec<(&str, &str)> = log
+        .entries
+        .iter()
+        .map(|e| (e.id.as_str(), e.document.as_str()))
+        .collect();
+    assert_eq!(kept, [("a", "Fox"), ("b", "Fox"), ("c", "Fox")]);
+    for id in ["a", "b", "c"] {
+        assert!(pictures.join(format!("{id}.png")).exists(), "{id}");
+    }
 }
 
 /// The count beside "Recent jobs" names its unit, dimmed: "jobs" or

@@ -46,12 +46,19 @@ pub const USE: &str = jn::USE;
 pub const USE_CARD: &str = "Opens this job's project file and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Then change what you like and send it from Prepare.";
 /// Why it is dimmed until the disk said whether the project file is there.
 pub const FILE_LOOKING: &str = "FlatCraft is looking for this job's project file.";
-/// Why it is dimmed for a job of a design that was never saved. The Journal
-/// puts settings on the open design, so it needs no file.
-pub const NEVER_SAVED: &str = "The design of this job was never saved, so there is no project file to open. To get its settings back, open a design in Layout, then the Journal, pick the job there and press Use these settings.";
+/// Why it is dimmed for a job of a design without a project file, which may
+/// have been saved later. The Journal puts settings on the open design, so
+/// it needs no file, but as many steps as the job has
+/// ([`flatcraft_engine::journal::use_plan`]).
+pub const NEVER_SAVED: &str = "This design had no project file when the job was sent, so FlatCraft does not know which file to open. To get its settings back, open a design in Layout that has as many steps as this job. Then open Journal in the Window menu, pick the job and press Use these settings.";
 /// Why it is dimmed when the project file is gone, and what an open of it
 /// that finds no file says.
-pub const FILE_GONE: &str = "The project file of this job is not there any more. To get its settings back, open a design in Layout, then the Journal, pick the job there and press Use these settings.";
+pub const FILE_GONE: &str = "The project file of this job is not there any more. To get its settings back, open a design in Layout that has as many steps as this job. Then open Journal in the Window menu, pick the job and press Use these settings.";
+/// [`NEVER_SAVED`] on the card of a job that waits: the Journal does not
+/// have that one yet, only the earlier job it repeats.
+pub const NEVER_SAVED_INSTEAD: &str = "This design had no project file when the job was sent, so FlatCraft does not know which file to open. To get its settings back, open a design in Layout that has as many steps as the earlier job. Then open Journal in the Window menu, pick that job and press Use these settings. Cancel this one, you do not need it then.";
+/// [`FILE_GONE`] on the same card.
+pub const FILE_GONE_INSTEAD: &str = "The project file of this job is not there any more. To get its settings back, open a design in Layout that has as many steps as the earlier job. Then open Journal in the Window menu, pick that job and press Use these settings. Cancel this one, you do not need it then.";
 /// Why it is dimmed for a job the log does not have.
 pub const NOT_LOGGED: &str = "This job is not in the journal, so FlatCraft has no settings to put back. Send it again from Prepare.";
 
@@ -60,13 +67,13 @@ pub const USE_WORKS: &str = "Use these settings still works.";
 /// The same while a job of the open design holds [`USE`].
 pub const USE_LATER: &str = "Use these settings works once the job of its open design is over.";
 /// The same while [`USE`] has no project file to open: the Journal puts
-/// the settings on any open design.
-pub const USE_IN_JOURNAL: &str = "To get its settings back, open a design in Layout, then the Journal, pick this job there and press Use these settings.";
+/// the settings on an open design with as many steps.
+pub const USE_IN_JOURNAL: &str = "To get its settings back, open a design in Layout that has as many steps as this job. Then open Journal in the Window menu, pick the job and press Use these settings.";
 
 /// What the button does, up to its last sentence, for a job or one step.
 fn puts(what: &str) -> String {
     format!(
-        "Puts {what} in the line again, exactly as it was sent then, with the same paths and settings. Use it to make one more of the same. It does not use or change your open design."
+        "Puts {what} in the line again, exactly as it was sent then, with the same lines and settings. Use it to make one more of the same. It does not use or change your open design."
     )
 }
 
@@ -385,7 +392,14 @@ impl FlatCraftApp {
         }
         let held = instead.held.as_ref().and_then(|h| h.why);
         held.filter(|why| *why == NOT_LOGGED)
-            .or_else(|| file_why(&self.ui.jobs, instead.project.as_deref()))
+            .or_else(|| {
+                let why = file_why(&self.ui.jobs, instead.project.as_deref())?;
+                Some(match why {
+                    NEVER_SAVED => NEVER_SAVED_INSTEAD,
+                    FILE_GONE => FILE_GONE_INSTEAD,
+                    other => other,
+                })
+            })
             .or(held)
     }
 

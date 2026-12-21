@@ -139,7 +139,7 @@ pub const PARTLY_READ: &str = "Some of the journal could not be read.";
 pub const PARTLY_READ_LEAD: &str = "These parts were skipped:";
 /// The button that removes the picked jobs, and its card.
 pub const REMOVE: &str = "Remove";
-pub const REMOVE_CARD: &str = "Takes the picked jobs out of the journal and out of Jobs. Their ratings stop counting for your settings. FlatCraft also deletes the data it needs to run them again, for good. Undo, in the notice that follows while the journal is open, and Put back bring the jobs back, but not that data.";
+pub const REMOVE_CARD: &str = "Takes the picked jobs out of the journal and out of Jobs. Their ratings stop counting for your settings. FlatCraft also deletes the data to run them again, for good. Undo, in the notice that follows while the journal is open, and Put back bring the jobs back, but not that data.";
 /// Why Remove and Put back are dimmed.
 pub const NOTHING_PICKED: &str = "Pick one or more jobs first: click a row, Shift-click for a range, Cmd-click or Ctrl-click to add one.";
 /// The toggle that lists the removed jobs, and its card.
