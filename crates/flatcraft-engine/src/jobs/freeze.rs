@@ -416,6 +416,7 @@ pub fn freeze(
         blade_cut_m: crate::machines::blade_cut_m(&s.cut_log(), machine),
         at_click: Some(at_click(st)),
         roll_width_mm: doc.job.roll_width_mm,
+        again: None,
     })
 }
 
@@ -767,6 +768,7 @@ pub fn freeze_built(
         blade_cut_m: crate::machines::blade_cut_m(&s.cut_log(), machine),
         at_click: Some(at_click(st)),
         roll_width_mm: doc.job.roll_width_mm,
+        again: None,
     })
 }
 

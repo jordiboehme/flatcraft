@@ -12,6 +12,8 @@ use flatcraft::ui::rails::SidePanel;
 use flatcraft::ui::settings_window::{self, CLOSE_NAME, Page, ROWS, SEARCH_NAME};
 use flatcraft::ui::theme::Tokens;
 use flatcraft_core::document::CutStrategy;
+use flatcraft_engine::cutlog;
+use flatcraft_engine::jobs::stored;
 use flatcraft_engine::prefs::{JobsListLimit, PanelUser, Preferences, Theme};
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
@@ -37,7 +39,7 @@ fn disabled(h: &AppHarness, label: &str) -> bool {
     h.get_by_label(label).accesskit_node().is_disabled()
 }
 
-fn stored(dir: &tempfile::TempDir) -> Preferences {
+fn stored_prefs(dir: &tempfile::TempDir) -> Preferences {
     Preferences::load(dir.path())
 }
 
@@ -197,7 +199,7 @@ fn cancel_discards_apply_keeps_and_ok_keeps_and_closes() {
     click(&mut h, "Cancel");
     assert!(!is_open(&h));
     assert!(!s.lock().unwrap().prefs.auto_reload);
-    assert!(!stored(&dir).auto_reload);
+    assert!(!stored_prefs(&dir).auto_reload);
     // Opening again shows the stored value, not the dropped one.
     open(&mut h, "General");
     let node = h.get_by_label("Reload changed files automatically");
@@ -209,7 +211,7 @@ fn cancel_discards_apply_keeps_and_ok_keeps_and_closes() {
     assert!(!disabled(&h, "Apply"));
     click(&mut h, "Apply");
     assert!(is_open(&h));
-    assert!(stored(&dir).auto_reload);
+    assert!(stored_prefs(&dir).auto_reload);
     assert!(disabled(&h, "Apply"));
 
     // OK stores it and closes.
@@ -218,11 +220,11 @@ fn cancel_discards_apply_keeps_and_ok_keeps_and_closes() {
     click(&mut h, "Allow agents to start jobs");
     click(&mut h, "OK");
     assert!(!is_open(&h));
-    assert!(stored(&dir).allow_agent_cuts);
-    assert!(stored(&dir).auto_reload);
+    assert!(stored_prefs(&dir).allow_agent_cuts);
+    assert!(stored_prefs(&dir).auto_reload);
     // The other preferences are kept.
     assert_eq!(
-        stored(&dir).default_material,
+        stored_prefs(&dir).default_material,
         Preferences::default().default_material
     );
 }
@@ -266,7 +268,7 @@ fn restore_page_defaults_only_touches_that_page() {
     click(&mut h, "Restore page defaults");
     assert!(disabled(&h, "Restore page defaults"));
     click(&mut h, "OK");
-    let p = stored(&dir);
+    let p = stored_prefs(&dir);
     assert_eq!(p.theme, Theme::System);
     // The staged edits of the other pages are kept.
     assert!(p.auto_reload);
@@ -286,7 +288,7 @@ fn a_preset_page_has_no_page_defaults_and_apply_stores_the_other_pages() {
     assert!(disabled(&h, "Restore page defaults"));
     // Apply stores the staged preferences; the preset keeps its own Save.
     click(&mut h, "Apply");
-    assert!(stored(&dir).auto_reload);
+    assert!(stored_prefs(&dir).auto_reload);
     assert!(!dir.path().join("profiles").exists());
 }
 
@@ -320,7 +322,7 @@ fn ok_with_an_unsaved_preset_asks_first() {
     click(&mut h, "Discard");
     assert!(!is_open(&h));
     // OK stored the staged preference after the question.
-    assert!(stored(&dir).auto_reload);
+    assert!(stored_prefs(&dir).auto_reload);
 }
 
 #[test]
@@ -337,11 +339,11 @@ fn the_theme_previews_live_and_cancel_takes_it_back() {
     click(&mut h, "Theme: Light");
     // Shown at once, not stored.
     assert_eq!(app(&h).tokens, Tokens::light());
-    assert_eq!(stored(&dir).theme, Theme::Dark);
+    assert_eq!(stored_prefs(&dir).theme, Theme::Dark);
     assert_eq!(s.lock().unwrap().prefs.theme, Theme::Dark);
     click(&mut h, "Cancel");
     assert_eq!(app(&h).tokens, Tokens::dark());
-    assert_eq!(stored(&dir).theme, Theme::Dark);
+    assert_eq!(stored_prefs(&dir).theme, Theme::Dark);
 }
 
 #[test]
@@ -408,7 +410,7 @@ fn applied_panels_and_each_object_take_effect_at_once() {
         PanelUser::Collapsed
     );
     assert!(a.ui.prepare.fields.each);
-    let p = stored(&dir);
+    let p = stored_prefs(&dir);
     assert_eq!(p.panel_objects, PanelUser::Collapsed);
     assert!(p.rotate_each);
     // The ribbon pins reset to the defaults of a new install.
@@ -420,7 +422,7 @@ fn applied_panels_and_each_object_take_effect_at_once() {
     click(&mut h, "Reset pins");
     click(&mut h, "OK");
     assert_eq!(
-        stored(&dir).ribbon_pins,
+        stored_prefs(&dir).ribbon_pins,
         flatcraft_engine::prefs::default_ribbon_pins()
     );
 }
@@ -433,7 +435,10 @@ fn the_default_strategy_starts_new_documents_and_the_panel_shows_it() {
     open(&mut h, "Jobs");
     click(&mut h, "Cut strategy: Outlines last");
     click(&mut h, "OK");
-    assert_eq!(stored(&dir).default_strategy, CutStrategy::OutlinesLast);
+    assert_eq!(
+        stored_prefs(&dir).default_strategy,
+        CutStrategy::OutlinesLast
+    );
     s.lock()
         .unwrap()
         .execute("document.new", json!({}), Origin::User)
@@ -582,7 +587,7 @@ fn cancel_with_unsaved_preset_edits_keeps_everything_until_discard() {
     click(&mut h, "Cancel");
     click(&mut h, "Discard");
     assert!(!is_open(&h));
-    assert!(!stored(&dir).auto_reload);
+    assert!(!stored_prefs(&dir).auto_reload);
 }
 
 #[test]
@@ -732,11 +737,11 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
         .name;
     h.get_by_label(&test_cut_line(&name));
     assert!(
-        stored(&dir)
+        stored_prefs(&dir)
             .hidden_tips
             .contains(&test_cut_fold_id(&material))
     );
-    assert!(!stored(&dir).hidden_tips.contains(TEST_CUT_TIP));
+    assert!(!stored_prefs(&dir).hidden_tips.contains(TEST_CUT_TIP));
     // Once per material: another one shows the whole card again.
     s.lock()
         .unwrap()
@@ -755,7 +760,7 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
     h.run_plan();
     assert!(h.query_by_label(TEST_CUT_TITLE).is_none());
     assert!(h.query_by_label(HIDE_TIP).is_none());
-    assert!(stored(&dir).hidden_tips.contains(TEST_CUT_TIP));
+    assert!(stored_prefs(&dir).hidden_tips.contains(TEST_CUT_TIP));
     // Hidden for every material, not only this one.
     s.lock()
         .unwrap()
@@ -790,7 +795,7 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
     h.get_by_label("No tips are hidden.");
     assert!(disabled(&h, settings_window::SHOW_TIPS));
     click(&mut h, "OK");
-    assert!(stored(&dir).hidden_tips.is_empty());
+    assert!(stored_prefs(&dir).hidden_tips.is_empty());
     h.get_by_label(TEST_CUT_TITLE);
     for text in [
         HIDE_TIP_CARD,
@@ -828,7 +833,7 @@ fn settings_mat_colours_restore_defaults() {
     assert!(!disabled(&h, "Restore page defaults"));
     click(&mut h, "Restore page defaults");
     click(&mut h, "OK");
-    let p = stored(&dir);
+    let p = stored_prefs(&dir);
     assert_eq!(p.mat_color_light, [0xFF, 0xFF, 0xFF]);
     assert_eq!(p.mat_color_dark, [0xE8, 0xE9, 0xEB]);
 }
@@ -900,7 +905,7 @@ fn the_keyboard_start_preference_is_off_by_default() {
     // On, OK stores it.
     click(&mut h, settings_window::KEYBOARD_START);
     click(&mut h, "OK");
-    assert!(stored(&dir).keyboard_start);
+    assert!(stored_prefs(&dir).keyboard_start);
     assert!(s.lock().unwrap().prefs.keyboard_start);
 }
 
@@ -917,7 +922,7 @@ fn the_snap_distance_is_a_setting_and_takes_effect_at_once() {
         .unwrap()
         .update_prefs(|p| p.snap.on = true)
         .unwrap();
-    assert!(stored(&dir).snap.on);
+    assert!(stored_prefs(&dir).snap.on);
     app_mut(&mut h)
         .ui
         .settings
@@ -928,10 +933,10 @@ fn the_snap_distance_is_a_setting_and_takes_effect_at_once() {
         .distance_px = 12.0;
     h.run_plan();
     click(&mut h, "OK");
-    assert_eq!(stored(&dir).snap.distance_px, 12.0);
+    assert_eq!(stored_prefs(&dir).snap.distance_px, 12.0);
     assert_eq!(app(&h).ui.prepare.snapping.distance_px, 12.0);
     // The master switch, written by the ribbon meanwhile, is kept.
-    assert!(stored(&dir).snap.on);
+    assert!(stored_prefs(&dir).snap.on);
     assert!(app(&h).ui.prepare.snapping.on);
 }
 
@@ -957,7 +962,7 @@ fn cancel_drops_a_snap_distance_and_a_typed_one_out_of_range_is_refused() {
         .distance_px = 12.0;
     h.run_plan();
     click(&mut h, "Cancel");
-    assert_eq!(stored(&dir).snap.distance_px, 8.0);
+    assert_eq!(stored_prefs(&dir).snap.distance_px, 8.0);
     assert_eq!(s.lock().unwrap().prefs.snap.distance_px, 8.0);
     assert_eq!(app(&h).ui.prepare.snapping.distance_px, 8.0);
 
@@ -1024,8 +1029,86 @@ fn the_recent_jobs_choice_is_stored_on_ok() {
     h.key_press(egui::Key::Enter);
     h.run_plan();
     click(&mut h, "OK");
-    assert_eq!(stored(&dir).jobs_list, JobsListLimit::Days(14));
+    assert_eq!(stored_prefs(&dir).jobs_list, JobsListLimit::Days(14));
     assert_eq!(s.lock().unwrap().prefs.jobs_list, JobsListLimit::Days(14));
+}
+
+/// Logs a cut for each of `ids`, oldest first, with a stand-in for its data.
+fn recent_jobs(dir: &tempfile::TempDir, ids: &[&str]) {
+    let folder = dir.path().join(stored::DIR);
+    std::fs::create_dir_all(&folder).unwrap();
+    for (i, id) in ids.iter().enumerate() {
+        let entry = serde_json::from_value(json!({
+            "id": id, "date": format!("2026-12-20T1{i}:00:00Z"), "document": "Fox",
+            "plotter_id": "silhouette-cameo-2", "plotter": "Cameo 2",
+            "material_id": "vinyl", "material": "Vinyl", "mat_id": "m", "mat": "Mat",
+            "speed": 5, "force": 10, "passes": 1, "strategy": "quality",
+            "size": { "bytes": 1, "toolpaths": 1, "cut_mm": 1.0, "travel_mm": 1.0 },
+            "target": { "kind": "usb" }, "end": { "state": "done" },
+        }))
+        .unwrap();
+        cutlog::append(dir.path(), &entry).unwrap();
+        std::fs::write(folder.join(format!("{id}.fcjob")), b"data").unwrap();
+    }
+}
+
+/// Waits at most ten seconds until the data of exactly `ids` is left.
+fn wait_left(dir: &tempfile::TempDir, ids: &[&str]) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let mut left: Vec<String> = std::fs::read_dir(dir.path().join(stored::DIR))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        let want: Vec<String> = ids.iter().map(|id| format!("{id}.fcjob")).collect();
+        if left == want {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "{left:?}");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_smaller_recent_list_lets_the_older_data_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    // After the start, so only Settings can have cleaned up. The start's
+    // own sweep keeps all of them either way: the list shows seven.
+    recent_jobs(&dir, &["a", "b", "c"]);
+    let type_two = |h: &mut AppHarness| {
+        open(h, "Jobs");
+        h.get_by_label("Recent jobs count").click();
+        h.run_plan();
+        h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+        h.run_plan();
+        h.get_by_label("Recent jobs count").type_text("2");
+        h.key_press(egui::Key::Enter);
+        h.run_plan();
+    };
+    type_two(&mut h);
+    click(&mut h, "Cancel");
+    assert_eq!(stored_prefs(&dir).jobs_list, JobsListLimit::Last(7));
+    wait_left(&dir, &["a", "b", "c"]);
+    type_two(&mut h);
+    click(&mut h, "OK");
+    assert_eq!(stored_prefs(&dir).jobs_list, JobsListLimit::Last(2));
+    wait_left(&dir, &["b", "c"]);
+}
+
+#[test]
+fn a_start_lets_go_of_data_recent_no_longer_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    recent_jobs(&dir, &["a", "b", "c"]);
+    s.lock()
+        .unwrap()
+        .update_prefs(|p| p.jobs_list = JobsListLimit::Last(1))
+        .unwrap();
+    let _h = harness(&dir, &s);
+    wait_left(&dir, &["c"]);
 }
 
 #[test]

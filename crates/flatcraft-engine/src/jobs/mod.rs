@@ -14,6 +14,7 @@ pub mod usb;
 pub use freeze::{freeze, snapshot_of};
 pub use runner::{JobRunner, TransportFactory};
 pub use state::{
-    Bounds, Change, ChangeKind, Check, CheckReason, DocAtClick, FrozenJob, FrozenStep, JobId,
-    JobPhase, JobState, JobView, Payload, Setup, SimPlay, StepState, StoredPlan, ToolLine,
+    Again, Bounds, Change, ChangeKind, Check, CheckReason, DocAtClick, FrozenJob, FrozenStep,
+    JobId, JobPhase, JobState, JobView, Payload, Setup, SimPlay, StepState, StoredPlan, Then,
+    ToolLine,
 };

@@ -949,6 +949,9 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) {
         let result = s.update_prefs(|p| merge(&draft, &base, p));
         (result, s.prefs.clone())
     };
+    if result.is_ok() && differs("jobs_list", &draft, &base) {
+        super::sweep_recent_jobs(app.config_dir.clone());
+    }
     st.draft = Some(fresh.clone());
     st.base = Some(fresh.clone());
     st.preview_theme = None;

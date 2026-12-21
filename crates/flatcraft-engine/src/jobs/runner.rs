@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use flatcraft_device::bytelog::{ByteLog, Dir, LogEntry, PROVISIONAL_IN_EP, PROVISIONAL_OUT_EP};
 use flatcraft_device::driver::EndWatch;
@@ -25,6 +25,7 @@ use super::log::{JobMarker, LogRow, MarkerEdge, MarkerEnd, SessionLog};
 use super::state::{
     CheckReason, FrozenJob, JobId, JobPhase, JobState, JobView, Payload, Setup, StepState,
 };
+use super::stored::{self, Logged};
 use crate::cutlog::{self, CutEntry, CutLanguage, JobEnd, JobSize, LoggedStep, Target};
 use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
 use crate::session::{CommandError, Origin};
@@ -273,6 +274,8 @@ struct Entry {
     /// be written.
     cut_log_entry: Option<String>,
     cut_log_error: Option<String>,
+    /// Why its data is not on disk ([`JobView::not_stored`]).
+    not_stored: Option<String>,
     /// When the job ended, RFC 3339 UTC.
     ended_at: Option<String>,
     /// The job holds the connection to its USB plotter, from its first
@@ -312,6 +315,7 @@ impl Entry {
             entry_id: self.entry_id.clone(),
             cut_log_entry: self.cut_log_entry.clone(),
             cut_log_error: self.cut_log_error.clone(),
+            not_stored: self.not_stored.clone(),
             ended_at: self.ended_at.clone(),
             pause_refused: self
                 .job
@@ -645,6 +649,7 @@ impl JobRunner {
             step_started: None,
             cut_log_entry: None,
             cut_log_error: None,
+            not_stored: None,
             ended_at: None,
             holds_plotter: false,
             entry_id: cutlog::new_id(),
@@ -1769,7 +1774,8 @@ impl JobRunner {
             job.steps.first().map(|s| &s.payload),
             Some(Payload::Simulate(_))
         );
-        if ran && !simulated {
+        let recorded = ran && !simulated;
+        if recorded {
             self.record(id, job, kind, &end);
         }
         {
@@ -1786,6 +1792,13 @@ impl JobRunner {
             }
         }
         self.changed();
+        // The job is over and shown so; cleaning up can change neither.
+        if recorded && let Some(dir) = &self.config_dir {
+            let swept = catch_unwind(|| stored::sweep(dir, SystemTime::now()));
+            if swept.is_err() {
+                eprintln!("warning: internal: cleaning up the recent jobs crashed");
+            }
+        }
     }
 
     /// Sends step `i` of job `id`, outside the state lock. Returns the
@@ -1971,8 +1984,11 @@ impl JobRunner {
             || job.document.clone(),
             |n| n.to_string_lossy().into_owned(),
         );
-        let unsaved_changes =
-            saved.is_none() && job.path.is_some() && job.at_click.is_some_and(|d| d.dirty);
+        // A job run again has no document: its entry then says it.
+        let unsaved_changes = match &job.again {
+            Some(again) => again.unsaved_changes,
+            None => saved.is_none() && job.path.is_some() && job.at_click.is_some_and(|d| d.dirty),
+        };
         let first = &job.steps[0];
         let mut size = JobSize {
             bytes: 0,
@@ -1992,8 +2008,13 @@ impl JobRunner {
         }
         // The plotter language of the job's frozen, checked profile (ruling
         // X3): an HPGL job to a file or over USB, with the `VS` it sent.
-        // An export or test machine job has none of its own.
-        let (language, hpgl_speed) = match (kind, job.profile.protocol) {
+        // An export or test machine job has none of its own. A job run
+        // again sent what the preset of then said.
+        let protocol = match &job.again {
+            Some(again) => again.then.profile.protocol,
+            None => job.profile.protocol,
+        };
+        let (language, hpgl_speed) = match (kind, protocol) {
             (MachineKind::File | MachineKind::Usb, Protocol::Hpgl { speed, .. }) => {
                 (CutLanguage::Hpgl, speed)
             }
@@ -2058,6 +2079,8 @@ impl JobRunner {
             unsaved_changes,
             language,
             hpgl_speed,
+            again_of: job.again.as_ref().map(|a| a.of.clone()),
+            test_cut: !job.tests_alone.is_empty(),
             rating: None,
             recipe: None,
             notes: Vec::new(),
@@ -2069,7 +2092,13 @@ impl JobRunner {
                 Err(e) => eprintln!("warning: cannot store the job's picture: {e}"),
             }
         }
-        let logged = match cutlog::append(dir, &entry) {
+        // Before the entry: a crash between the two leaves a file without
+        // an entry, which a sweep finds, never an entry without its data.
+        let mut not_stored = store(dir, job, &entry);
+        let kept = not_stored.is_none() && stored::not_kept(job).is_none();
+        let (appended, gave_way) = append_first(dir, &entry, kept, cutlog::append);
+        not_stored = not_stored.or(gave_way);
+        let logged = match appended {
             Ok(()) => Ok(entry.id.clone()),
             Err(e) => {
                 eprintln!("warning: the job ran, but the cut log could not be written: {e}");
@@ -2083,6 +2112,7 @@ impl JobRunner {
                 Ok(entry) => e.cut_log_entry = Some(entry),
                 Err(text) => e.cut_log_error = Some(text),
             }
+            e.not_stored = not_stored;
         }
         // The last step that ran is what the machine holds now.
         let last = steps
@@ -2105,6 +2135,61 @@ impl JobRunner {
                 eprintln!("warning: cannot write {}: {e}", machines::FILE_NAME);
             }
         }
+    }
+}
+
+/// Keeps what `job`, logged as `entry`, needs to run again. Returns why it
+/// could not; `None` when it did, or for a job that is never kept
+/// ([`stored::not_kept`]). A crash in there is a reason like any other: the
+/// job ran, and how it ended stays.
+fn store(dir: &Path, job: &FrozenJob, entry: &CutEntry) -> Option<String> {
+    if stored::not_kept(job).is_some() {
+        return None;
+    }
+    let logged = Logged {
+        entry_id: &entry.id,
+        machine_name: entry.machine.as_deref().unwrap_or_default(),
+        document: &entry.document,
+        path: entry.path.as_deref(),
+        unsaved_changes: entry.unsaved_changes,
+    };
+    let written = catch_unwind(AssertUnwindSafe(|| stored::write(dir, job, &logged)));
+    let why = match written {
+        Ok(Ok(())) => return None,
+        Ok(Err(e)) => not_stored(e),
+        Err(_) => not_stored("internal: this is a bug, please report it"),
+    };
+    eprintln!("warning: {why}");
+    Some(why)
+}
+
+fn not_stored(why: impl std::fmt::Display) -> String {
+    format!("The data to run this job again could not be saved: {why}")
+}
+
+/// Appends `entry` to the log. When the disk is full and the job's data
+/// was just `kept`, that data gives way and the line is tried once more:
+/// the log counts more. Returns how the append ended, and why the data is
+/// gone if it is.
+fn append_first(
+    dir: &Path,
+    entry: &CutEntry,
+    kept: bool,
+    append: impl Fn(&Path, &CutEntry) -> std::io::Result<()>,
+) -> (std::io::Result<()>, Option<String>) {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    match append(dir, entry) {
+        Err(e) if kept && matches!(e.kind(), StorageFull | QuotaExceeded) => {
+            stored::remove(dir, std::slice::from_ref(&entry.id));
+            let why = not_stored(&e);
+            eprintln!("warning: {why}");
+            // The line can be there whole although the sync failed; a
+            // second one would count the cut twice.
+            let there = cutlog::read(dir).get(&entry.id).is_some();
+            let result = if there { Ok(()) } else { append(dir, entry) };
+            (result, Some(why))
+        }
+        result => (result, None),
     }
 }
 
@@ -2284,5 +2369,59 @@ impl RunControl for Control<'_> {
             Self::refresh(e, now);
         }
         self.runner.changed();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::io;
+
+    use super::*;
+
+    fn entry() -> CutEntry {
+        serde_json::from_value(serde_json::json!({
+            "id": "e", "date": "2026-12-20T11:00:00Z", "document": "Fox",
+            "plotter_id": "p", "plotter": "P", "material_id": "v", "material": "V",
+            "mat_id": "m", "mat": "M", "speed": 5, "force": 10, "passes": 1,
+            "strategy": "quality",
+            "size": { "bytes": 1, "toolpaths": 1, "cut_mm": 1.0, "travel_mm": 1.0 },
+            "target": { "kind": "usb" },
+        }))
+        .unwrap()
+    }
+
+    /// An append that fails with `kind` while the job's data is there,
+    /// after it wrote the line when `wrote`: how it ended, whether the data
+    /// is still there, how often the entry is in the log.
+    fn on_full_disk(kind: io::ErrorKind, wrote: bool) -> (bool, bool, bool, usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = stored::path(dir.path(), "e").unwrap();
+        std::fs::create_dir_all(data.parent().unwrap()).unwrap();
+        std::fs::write(&data, b"data").unwrap();
+        let tries = Cell::new(0);
+        let (result, why) = append_first(dir.path(), &entry(), true, |d, e| {
+            tries.set(tries.get() + 1);
+            if data.exists() {
+                if wrote {
+                    cutlog::append(d, e)?;
+                }
+                return Err(kind.into());
+            }
+            cutlog::append(d, e)
+        });
+        assert!(tries.get() <= 2);
+        let lines = cutlog::read(dir.path()).entries.len();
+        (result.is_ok(), why.is_some(), data.exists(), lines)
+    }
+
+    #[test]
+    fn on_a_full_disk_the_data_gives_way_to_the_log_line() {
+        let full = io::ErrorKind::StorageFull;
+        assert_eq!(on_full_disk(full, false), (true, true, false, 1));
+        assert_eq!(on_full_disk(full, true), (true, true, false, 1));
+        // Another error has nothing to do with the data.
+        let denied = io::ErrorKind::PermissionDenied;
+        assert_eq!(on_full_disk(denied, false), (false, false, true, 0));
     }
 }

@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use flatcraft_core::document::{CutStrategy, ObjectId, Step, Tool};
-use flatcraft_device::PlotterProfile;
 use flatcraft_device::gpgl::CheckedJob;
+use flatcraft_device::{Media, PlotterProfile};
 use flatcraft_path::Toolpath;
 use serde::{Deserialize, Serialize};
 
@@ -496,6 +496,24 @@ pub struct DocAtClick {
     pub dirty: bool,
 }
 
+/// A job run again: what it was, for the log and the comparison with today.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Again {
+    /// The cut log entry it was run again from.
+    pub of: String,
+    /// The entry's own ([`crate::cutlog::CutEntry::unsaved_changes`]).
+    pub unsaved_changes: bool,
+    pub then: Then,
+}
+
+/// What shaped the bytes: the preset and each step's medium as then.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Then {
+    pub profile: PlotterProfile,
+    /// One for each step; `None` for a step of an export.
+    pub media: Vec<Option<Media>>,
+}
+
 /// A job, frozen at the click: everything it sends and shows. A document
 /// changed later never leaks into it.
 #[derive(Debug, Clone, PartialEq)]
@@ -548,6 +566,10 @@ pub struct FrozenJob {
     /// at the click (`JobSettings::roll_width_mm`); `None` is the widest
     /// roll, and a mat ignores it. The Jobs preview draws the roll so.
     pub roll_width_mm: Option<f64>,
+    /// Set for a job that runs again from its stored data: its bytes were
+    /// made for [`Again::then`], not for `profile`. `None` for a job frozen
+    /// from a document.
+    pub again: Option<Again>,
 }
 
 /// A job as the window and agents see it.
@@ -584,6 +606,11 @@ pub struct JobView {
     pub cut_log_entry: Option<String>,
     /// Why the cut log entry of a job that ran could not be written.
     pub cut_log_error: Option<String>,
+    /// Why the data to run the job again could not be saved, once a job
+    /// that ran ended. `None` too for a job that is never kept
+    /// ([`super::stored::not_kept`]).
+    #[serde(skip)]
+    pub not_stored: Option<String>,
     /// Why the job cannot be paused (a job on a USB plotter), or `None`.
     #[serde(skip)]
     pub pause_refused: Option<&'static str>,

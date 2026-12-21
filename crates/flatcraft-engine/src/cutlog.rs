@@ -41,6 +41,12 @@
 //! restore lines of entries and the result lines `read` counts never leave
 //! the log, since the material tips read only the log.
 //!
+//! Two more folders stand beside the log, both named by entry id: the
+//! pictures of the jobs (`cut-log-thumbnails/`, [`THUMBNAIL_DIR`]), and
+//! what the jobs in Recent need to run again (`recent-jobs/`,
+//! [`crate::jobs::stored`]). The second is deleted as soon as Recent does
+//! not show the job any more or the person removes it; its log line stays.
+//!
 //! A line that cannot be read (a crash cut it short, a hand edit broke it)
 //! is skipped and named in [`CutLog::diagnostics`]; the rest of the log
 //! still counts.
@@ -294,6 +300,15 @@ pub struct CutEntry {
     /// Always `None` for a GPGL job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hpgl_speed: Option<u16>,
+    /// The entry this job was run again from: the one the person picked,
+    /// also when that one was run again itself. `None` for a job sent from
+    /// a design.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again_of: Option<String>,
+    /// "Send selected" of test patterns: a test, so its data is not kept
+    /// to run it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test_cut: bool,
     /// How it went: merged in from the result lines when the log is read,
     /// never written in this line.
     #[serde(skip)]
@@ -622,7 +637,17 @@ impl CutLog {
 /// "2026-11-26T23:30:00Z" at UTC+1. A text that is not such a time shows
 /// its first ten characters.
 pub fn day_at(date: &str, offset_secs: i32) -> String {
-    let fallback = || date.get(..10).unwrap_or(date).to_string();
+    let Some(secs) = seconds(date) else {
+        return date.get(..10).unwrap_or(date).to_string();
+    };
+    let local = secs + i64::from(offset_secs);
+    let (y, m, d) = crate::commands::sources::civil_from_days(local.div_euclid(86_400));
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Seconds since 1970 of an RFC 3339 UTC time as the log writes them;
+/// `None` for any other text.
+pub(crate) fn seconds(date: &str) -> Option<i64> {
     let num = |r: std::ops::Range<usize>| date.get(r).and_then(|t| t.parse::<i64>().ok());
     let (Some(y), Some(m), Some(d), Some(h), Some(min), Some(sec)) = (
         num(0..4),
@@ -632,15 +657,12 @@ pub fn day_at(date: &str, offset_secs: i32) -> String {
         num(14..16),
         num(17..19),
     ) else {
-        return fallback();
+        return None;
     };
     if date.get(10..11) != Some("T") || !date.ends_with('Z') || !(1..=12).contains(&m) {
-        return fallback();
+        return None;
     }
-    let secs = days_from_civil(y, m, d) * 86_400 + h * 3600 + min * 60 + sec;
-    let local = secs + i64::from(offset_secs);
-    let (y, m, d) = crate::commands::sources::civil_from_days(local.div_euclid(86_400));
-    format!("{y:04}-{m:02}-{d:02}")
+    Some(days_from_civil(y, m, d) * 86_400 + h * 3600 + min * 60 + sec)
 }
 
 /// Days since 1970-01-01 of a date (Howard Hinnant's days-from-civil
@@ -1740,6 +1762,8 @@ mod tests {
             unsaved_changes: false,
             language: CutLanguage::Gpgl,
             hpgl_speed: None,
+            again_of: None,
+            test_cut: false,
             rating: None,
             recipe: None,
             notes: Vec::new(),

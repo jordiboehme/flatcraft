@@ -952,8 +952,25 @@ pub struct FlatCraftApp {
     menu: Option<menu::AppMenu>,
 }
 
+/// Deletes the data of jobs Recent does not show any more
+/// ([`flatcraft_engine::jobs::stored::sweep`]), on a thread of its own: it
+/// reads the whole cut log. Without the thread the next job that ends
+/// cleans up.
+pub(crate) fn sweep_recent_jobs(config_dir: PathBuf) {
+    let spawned = std::thread::Builder::new()
+        .name("recent jobs".into())
+        .spawn(move || {
+            flatcraft_engine::jobs::stored::sweep(&config_dir, std::time::SystemTime::now());
+        });
+    if let Err(e) = spawned {
+        eprintln!("warning: cannot clean up the recent jobs: {e}");
+    }
+}
+
 impl FlatCraftApp {
-    /// Installs the fonts and the theme of the preferences on `ctx`.
+    /// Installs the fonts and the theme of the preferences on `ctx`, and
+    /// lets go of the data of jobs Recent does not show any more
+    /// ([`sweep_recent_jobs`]).
     pub fn new(ctx: &egui::Context, session: SharedSession, config_dir: PathBuf) -> Self {
         let (theme, rotate_each, colours, snapping, cards, panels, sections, tips, seen) = {
             let s = lock(&session);
@@ -969,6 +986,7 @@ impl FlatCraftApp {
                 s.last_simulator_send().map_or(0, |n| n.count),
             )
         };
+        sweep_recent_jobs(config_dir.clone());
         inspector::blocks::seed(ctx, sections);
         inspector::blocks::seed_tips(ctx, tips);
         let tokens = Tokens::for_theme(theme, ctx.system_theme());

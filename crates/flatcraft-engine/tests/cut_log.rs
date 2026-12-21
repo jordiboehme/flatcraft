@@ -301,6 +301,33 @@ fn cut_logs_of_0_1_0_and_0_2_0_load_unchanged() {
     assert!(log.loose_notes.is_empty());
 }
 
+/// An HPGL cut of a design with unsaved changes as 0.3.0 wrote it.
+const LINE_0_3_0: &str = r#"{"kind":"cut","id":"c-0003","date":"2026-12-19T10:00:00.250000000Z","document":"Bee","path":"/designs/Bee.flatcraft","plotter_id":"jinka-xl-pro-1351","plotter":"Jinka XL Pro 1351","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","mat_id":"roll","mat":"Roll","speed":5,"force":12,"passes":1,"strategy":"quality","keep_mode":"pieces","size":{"bytes":900,"toolpaths":2,"cut_mm":300.0,"travel_mm":80.0},"target":{"kind":"usb"},"machine_id":"m-fedcba9876543210","machine":"Jinka","end":{"state":"done"},"steps":[{"name":"Cut","tool":"blade","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","speed":5,"force":12,"passes":1,"state":"done","step_id":1,"material_type":"vinyl"}],"thumbnail":"c-0003.png","unsaved_changes":true,"language":"hpgl","hpgl_speed":20}"#;
+
+/// A line without "again_of" and "test_cut" is a job that was not run
+/// again and no test cut, and an entry without them is written back byte
+/// for byte, so 0.3.0 reads it as before.
+#[test]
+fn cut_logs_of_0_1_0_and_0_3_0_load_without_the_run_again_fields() {
+    for line in [LINE_0_1_0, LINE_0_2_0, LINE_0_3_0] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(cutlog::FILE), format!("{line}\n")).unwrap();
+        let log = cutlog::read(dir.path());
+        assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+        let e = &log.entries[0];
+        assert_eq!((&e.again_of, e.test_cut), (&None, false));
+        let other = tempfile::tempdir().unwrap();
+        cutlog::append(other.path(), e).unwrap();
+        assert_eq!(log_text(&other), format!("{line}\n"));
+
+        let mut e = e.clone();
+        e.again_of = Some("c-0000".into());
+        e.test_cut = true;
+        cutlog::append(other.path(), &e).unwrap();
+        assert_eq!(cutlog::read(other.path()).entries[1], e);
+    }
+}
+
 /// Ruling X3: a cut line without "language" and "hpgl_speed" (0.1.0,
 /// 0.2.0) is a GPGL job, and a GPGL entry is written back without them.
 #[test]

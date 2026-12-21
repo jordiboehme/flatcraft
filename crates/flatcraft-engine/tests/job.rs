@@ -8,6 +8,7 @@ use flatcraft_device::gpgl::check_safe;
 use flatcraft_device::{ProfileStore, TransportSpec};
 use flatcraft_engine::gate::{GateDecision, check_send};
 use flatcraft_engine::job::sanitize_name;
+use flatcraft_engine::jobs::stored;
 use flatcraft_engine::machines::{Machines, SaveTo};
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::registry;
@@ -545,8 +546,8 @@ fn agent_job_names_never_reach_the_config_dir() {
     }
     assert!(!d.config.path().join("mcp-token").exists());
     // Only FlatCraft's own cut log, which every completed send adds to,
-    // with its lock file and the job pictures, and the machines the test
-    // saved, with the lock file their writes take.
+    // with its lock file, the job pictures and the data of recent jobs, and
+    // the machines the test saved, with the lock file their writes take.
     assert_eq!(
         files(d.config.path()),
         [
@@ -554,11 +555,20 @@ fn agent_job_names_never_reach_the_config_dir() {
             flatcraft_engine::cutlog::FILE,
             flatcraft_engine::cutlog::LOCK_FILE,
             flatcraft_engine::machines::FILE_NAME,
-            flatcraft_engine::locks::MACHINES_LOCK
+            flatcraft_engine::locks::MACHINES_LOCK,
+            stored::DIR
         ],
         "{:?}",
         files(d.config.path())
     );
+    // Named by the log's ids, never by the job.
+    let mut kept: Vec<String> = flatcraft_engine::cutlog::read(d.config.path())
+        .entries
+        .iter()
+        .map(|e| format!("{}.{}", e.id, stored::EXTENSION))
+        .collect();
+    kept.sort();
+    assert_eq!(files(&d.config.path().join(stored::DIR)), kept);
 }
 
 /// A session whose File Output machine saves into `dir`.
@@ -1036,7 +1046,8 @@ fn saving_into(config: &Path, folder: PathBuf) -> Session {
     s
 }
 
-/// The files in `dir` but the cut log the send adds there.
+/// The files in `dir` but the cut log and the job's data the send adds
+/// there.
 #[cfg(unix)]
 fn listing(dir: &Path) -> Vec<String> {
     files(dir)
@@ -1045,6 +1056,7 @@ fn listing(dir: &Path) -> Vec<String> {
             !n.starts_with("cut-log")
                 && n != flatcraft_engine::machines::FILE_NAME
                 && !n.starts_with("machines.toml")
+                && n != stored::DIR
         })
         .collect()
 }

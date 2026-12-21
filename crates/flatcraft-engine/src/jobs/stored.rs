@@ -17,17 +17,24 @@
 //! and the bytes pass the safety check of their language again. The hashes
 //! find damage, not intent.
 //!
+//! [`sweep`] deletes the files of the jobs Recent does not show any more
+//! and [`remove`] those of the jobs the person takes out of the journal.
+//! The files stay on this computer: no report and no reply to an agent
+//! holds anything of them.
+//!
 //! The types here are the file's own; what they take from elsewhere
 //! (`Step`, `PlotterProfile`, `Media`, `Paint`, `Bounds`, `Calibration`)
 //! is saved in other files too and keeps loading there.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flatcraft_core::document::{Mirror, ObjectId, Step, Tool};
 use flatcraft_core::geometry::{CutPath, Join, Paint};
@@ -47,8 +54,9 @@ use super::state::{
     Bounds, FrozenJob, FrozenStep, Payload, Setup, StepShape, StoredPlan, ToolLine,
 };
 use crate::commands::sources::sha256_hex;
-use crate::cutlog::Calibration;
+use crate::cutlog::{self, Calibration, CutEntry, CutLog};
 use crate::machines::MachineId;
+use crate::prefs::{JobsListLimit, Preferences};
 use crate::session::{JobSummary, Origin};
 
 /// The folder in the config dir.
@@ -99,6 +107,9 @@ const MAX_ESTIMATE_S: f64 = 1e7;
 const MAX_PASSES: u32 = 1000;
 /// The longest entry id. The log's own ids are about 20 characters.
 const MAX_ID: usize = 128;
+/// How old a file without an entry in the log gets before [`sweep`]
+/// deletes it: a job's file is written right before its entry.
+const ORPHAN_AGE: Duration = Duration::from_secs(3600);
 
 /// Where the job of the log entry `entry_id` is kept; `None` for an id
 /// that is no plain name (the log is a file anybody can edit).
@@ -145,6 +156,15 @@ pub enum WriteError {
     Io(io::Error),
     /// Over the limits of the format.
     TooBig,
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => e.fmt(f),
+            Self::TooBig => f.write_str("the job is too big"),
+        }
+    }
 }
 
 impl From<io::Error> for WriteError {
@@ -411,14 +431,19 @@ impl DrawnFile {
             ops.push(op);
             points.extend(pts.iter().map(|p| [p.x, p.y]));
         };
+        let mut closed = false;
         for el in p.path.elements() {
             match *el {
                 PathEl::MoveTo(a) => add('M', &[a]),
                 PathEl::LineTo(a) => add('L', &[a]),
                 PathEl::QuadTo(a, b) => add('Q', &[a, b]),
                 PathEl::CurveTo(a, b, c) => add('C', &[a, b, c]),
+                // A second close in a row draws nothing, and the reader
+                // takes only one.
+                PathEl::ClosePath if closed => {}
                 PathEl::ClosePath => add('Z', &[]),
             }
+            closed = *el == PathEl::ClosePath;
         }
         Self {
             ops,
@@ -719,7 +744,21 @@ fn plan_file(s: &FrozenStep) -> Option<PlanFile> {
     })
 }
 
-fn step_file(s: &FrozenStep) -> StepFile {
+/// The preset the bytes of `job` were made for: a job run again has the
+/// one of then.
+fn made_for(job: &FrozenJob) -> &PlotterProfile {
+    job.again.as_ref().map_or(&job.profile, |a| &a.then.profile)
+}
+
+/// The medium step `i` of `job` was emitted on, from the same place.
+fn medium(job: &FrozenJob, i: usize) -> Option<&Media> {
+    match &job.again {
+        Some(a) => a.then.media.get(i)?.as_ref(),
+        None => job.steps[i].result.as_ref().map(|r| &r.media),
+    }
+}
+
+fn step_file(s: &FrozenStep, media: Option<&Media>) -> StepFile {
     let commands = matches!(s.payload, Payload::Commands(_));
     StepFile {
         payload: if commands {
@@ -755,11 +794,7 @@ fn step_file(s: &FrozenStep) -> StepFile {
         hidden: s.hidden,
         mirror: s.mirror,
         bounds: s.bounds,
-        media: s
-            .result
-            .as_ref()
-            .filter(|_| commands)
-            .map(|r| r.media.clone()),
+        media: media.filter(|_| commands).cloned(),
         calibration: s.calibration().cloned(),
     }
 }
@@ -837,7 +872,7 @@ fn to_bytes(job: &FrozenJob, logged: &Logged<'_>) -> Result<Vec<u8>, WriteError>
     if job.steps.len() > MAX_STEPS {
         return Err(WriteError::TooBig);
     }
-    let mut profile = job.profile.clone();
+    let mut profile = made_for(job).clone();
     // The person's own words on the plotter: no part of the job.
     profile.notes = None;
     let mut file = JobFile {
@@ -855,7 +890,12 @@ fn to_bytes(job: &FrozenJob, logged: &Logged<'_>) -> Result<Vec<u8>, WriteError>
         keep_mode: job.keep_mode.clone(),
         mirrored_twice: job.mirrored_twice,
         left_out: job.left_out.clone(),
-        steps: job.steps.iter().map(step_file).collect(),
+        steps: job
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| step_file(s, medium(job, i)))
+            .collect(),
     };
     if !file.is_good() {
         return Err(unfit("the job holds something its file cannot"));
@@ -866,11 +906,10 @@ fn to_bytes(job: &FrozenJob, logged: &Logged<'_>) -> Result<Vec<u8>, WriteError>
         list: Vec::new(),
     };
     let mut elements = MAX_JOB_ELEMENTS;
+    let language = made_for(job).protocol.language();
     for (i, s) in job.steps.iter().enumerate() {
         let (bytes, listing): (&[u8], &[ListingLine]) = match &s.payload {
-            Payload::Commands(c) if job.profile.protocol.language() == Some(c.language()) => {
-                (&c.bytes, &c.listing)
-            }
+            Payload::Commands(c) if language == Some(c.language()) => (&c.bytes, &c.listing),
             Payload::Export(b) => (b, &[]),
             Payload::Commands(_) | Payload::Simulate(_) => {
                 return Err(unfit("a step is in another language than its preset"));
@@ -1157,6 +1196,7 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
             blade_cut_m: None,
             at_click: None,
             roll_width_mm: job.roll_width_mm,
+            again: None,
         }),
         media,
     })
@@ -1257,6 +1297,125 @@ fn frozen_step(
             })
             .collect(),
     })
+}
+
+// ------------------------------------------------------------------- cleaning
+
+/// The ids of the entries Recent can show with `limit` at `now` (seconds
+/// since 1970). The list hides the test machine's jobs without the
+/// Developer switch and takes the limit after that, so both lists count.
+/// An entry whose time cannot be read is kept too.
+pub fn keep_ids(log: &CutLog, limit: JobsListLimit, now: i64) -> HashSet<String> {
+    let mut keep = HashSet::new();
+    let mut timed = Vec::new();
+    // Of two jobs that ended in the same second the later line is the
+    // newer one, as in the list.
+    for e in log.entries.iter().rev() {
+        match cutlog::seconds(&e.date) {
+            Some(at) => timed.push((at, e)),
+            None => {
+                keep.insert(e.id.clone());
+            }
+        }
+    }
+    timed.sort_by_key(|(at, _)| Reverse(*at));
+    for with_tests in [true, false] {
+        let listed = timed.iter().filter(|(_, e)| with_tests || !e.is_test());
+        let id = |(_, e): &(i64, &CutEntry)| e.id.clone();
+        match limit.clamped() {
+            JobsListLimit::Last(n) => keep.extend(listed.take(n as usize).map(id)),
+            JobsListLimit::Days(n) => {
+                let since = now - i64::from(n) * 86_400;
+                keep.extend(listed.filter(|(at, _)| *at >= since).map(id));
+            }
+        }
+    }
+    keep
+}
+
+/// Deletes the data of the jobs Recent does not show any more, as the
+/// saved preferences and the cut log say. Best effort, and it reads the
+/// whole log: never call it on the UI thread or under the session lock.
+///
+/// When the preferences or a line of the log cannot be read, or the log
+/// has no jobs, only the data of jobs removed from the journal goes. A
+/// file without an entry goes once it is [`ORPHAN_AGE`] old. Nothing but
+/// plain files named like ours is touched, and no link is followed.
+pub fn sweep(config_dir: &Path, now: SystemTime) {
+    let dir = config_dir.join(DIR);
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let log = cutlog::read(config_dir);
+    let keep = match Preferences::read(config_dir) {
+        Ok(prefs) if log.diagnostics.is_empty() && !log.entries.is_empty() => {
+            let now = now
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+            Some(keep_ids(&log, prefs.jobs_list, now))
+        }
+        _ => None,
+    };
+    let logged: HashSet<&str> = log.entries.iter().map(|e| e.id.as_str()).collect();
+    let files = match std::fs::read_dir(&dir) {
+        Ok(files) => files,
+        Err(e) => {
+            eprintln!("warning: cannot list {}: {e}", dir.display());
+            return;
+        }
+    };
+    for file in files.filter_map(Result::ok) {
+        let name = file.file_name();
+        let Some(id) = name.to_str().and_then(swept_id) else {
+            continue;
+        };
+        // Not true for a link.
+        if !file.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        // Another FlatCraft may be between the file and its entry.
+        let old = || {
+            let written = file.metadata().and_then(|m| m.modified()).ok();
+            written
+                .and_then(|t| now.duration_since(t).ok())
+                .is_some_and(|age| age > ORPHAN_AGE)
+        };
+        let goes = log.removed.contains(id)
+            || keep
+                .as_ref()
+                .is_some_and(|k| !k.contains(id) && (logged.contains(id) || old()));
+        if goes {
+            delete(&file.path());
+        }
+    }
+}
+
+/// The entry id in the file name `name`; `None` for a name the sweep
+/// leaves alone. The log's own ids have no dot.
+fn swept_id(name: &str) -> Option<&str> {
+    let id = name.strip_suffix(EXTENSION)?.strip_suffix('.')?;
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
+    (!id.is_empty() && id.bytes().all(plain)).then_some(id)
+}
+
+/// Deletes the data of the jobs `ids`; one without any is no error. What
+/// cannot be deleted now goes in a later [`sweep`] when the log says that
+/// the job was removed.
+pub fn remove(config_dir: &Path, ids: &[String]) {
+    for path in ids.iter().filter_map(|id| path(config_dir, id)) {
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            delete(&path);
+        }
+    }
+}
+
+fn delete(path: &Path) {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            eprintln!("warning: cannot delete {}: {e}", path.display());
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]

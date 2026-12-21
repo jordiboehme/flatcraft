@@ -1594,14 +1594,18 @@ impl Session {
 
     /// Removes the cut log entries `ids` from the journal: one line each,
     /// in one write. Their results leave what the log gives with them, and
-    /// a restore ([`Session::restore_cut_entries`]) brings both back. Only
-    /// the person does this, in the window: no registry command reaches
+    /// a restore ([`Session::restore_cut_entries`]) brings both back. What
+    /// was kept to run the jobs again is deleted once the lines are
+    /// written, and no restore brings that back. Only the person does this, in the window: no registry command reaches
     /// it.
     pub fn remove_cut_entries(&mut self, ids: &[String]) -> std::io::Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
         let written = crate::cutlog::append_entries_removed(&self.config_dir, ids);
+        if written.is_ok() {
+            crate::jobs::stored::remove(&self.config_dir, ids);
+        }
         // Also after a failed write: a part of it may be on disk.
         self.note_result_lines();
         written

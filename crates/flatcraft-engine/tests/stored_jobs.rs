@@ -7,19 +7,32 @@ mod common;
 use std::collections::BTreeSet;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use common::{Dirs, LETTER_O, dirs, import_svg, run, session};
 use flatcraft_core::document::{Mirror, ObjectId};
-use flatcraft_device::{HpglPacing, Protocol};
-use flatcraft_engine::calibrate;
-use flatcraft_engine::cutlog::Calibration;
-use flatcraft_engine::jobs::freeze::freeze_built;
-use flatcraft_engine::jobs::stored::{
-    self, Logged, NotKept, StoredJob, Unusable, WriteError, look, not_kept, read, write,
+use flatcraft_device::bytelog::ByteLog;
+use flatcraft_device::gpgl::CheckedJob;
+use flatcraft_device::{
+    HpglPacing, PlotterProfile, PresetInfo, ProfileStore, Protocol, RunControl, SendReport,
+    Transport, TransportError,
 };
-use flatcraft_engine::jobs::{FrozenJob, FrozenStep, Payload, freeze};
-use flatcraft_engine::session::Session;
+use flatcraft_engine::calibrate;
+use flatcraft_engine::cutlog::{self, Calibration, CutEntry, CutLanguage, CutLog};
+use flatcraft_engine::jobs::freeze::freeze_built;
+use flatcraft_engine::jobs::runner::OutputFolder;
+use flatcraft_engine::jobs::state::{Again, Then};
+use flatcraft_engine::jobs::stored::{
+    self, Logged, NotKept, StoredJob, Unusable, WriteError, keep_ids, look, not_kept, read, sweep,
+    write,
+};
+use flatcraft_engine::jobs::{
+    FrozenJob, FrozenStep, JobId, JobState, JobView, Payload, TransportFactory, freeze,
+};
+use flatcraft_engine::machines::{Machine, Machines, SaveTo};
+use flatcraft_engine::prefs::{JobsListLimit, Preferences};
+use flatcraft_engine::session::{Origin, Session};
 use flatcraft_path::Toolpath;
 use kurbo::Point;
 use serde_json::{Value, json};
@@ -859,11 +872,6 @@ fn a_shape_with_an_odd_path_is_not_written() {
         shape.paths = Arc::new(paths);
         write(d.config.path(), &j, &logged())
     };
-    let mut twice = BezPath::new();
-    twice.move_to((0.0, 0.0));
-    twice.close_path();
-    twice.close_path();
-    assert!(matches!(with(twice), Err(WriteError::Io(_))));
     let mut nan = BezPath::new();
     nan.move_to((f64::NAN, 0.0));
     assert!(matches!(with(nan), Err(WriteError::Io(_))));
@@ -1444,4 +1452,666 @@ fn a_written_file_has_the_names_of_version_1() {
         names(&new, "", &mut b);
         assert_eq!(a, b, "{name}");
     }
+}
+
+/// Two closes in a row say no more than one, so a real path with them is
+/// kept; the reader still refuses them.
+#[test]
+fn closes_in_a_row_are_kept_as_one() {
+    let d = dirs();
+    let mut s = session(&d);
+    two_steps(&mut s);
+    let mut job = frozen_on(&s, CAMEO, None);
+    let mut path = kurbo::BezPath::new();
+    path.move_to((0.0, 0.0));
+    path.line_to((5.0, 0.0));
+    path.line_to((5.0, 5.0));
+    path.close_path();
+    let once = path.clone();
+    path.close_path();
+    path.close_path();
+    let put = |job: &mut FrozenJob, path: &kurbo::BezPath| {
+        let shape = &mut job.steps[0].shapes[0];
+        let mut paths = (*shape.paths).clone();
+        paths[0].path = path.clone();
+        shape.paths = Arc::new(paths);
+    };
+    put(&mut job, &path);
+    let kept = there_and_back(&d, &job);
+    put(&mut job, &once);
+    assert_same(&job, &kept);
+}
+
+// ------------------------------------------------------------- run again
+
+/// `kept` run again under the preset `today`.
+fn again(kept: &StoredJob, today: PlotterProfile) -> FrozenJob {
+    FrozenJob {
+        profile: today,
+        again: Some(Again {
+            of: kept.entry_id.clone(),
+            unsaved_changes: kept.unsaved_changes,
+            then: Then {
+                profile: kept.frozen.profile.clone(),
+                media: kept.media.clone(),
+            },
+        }),
+        ..(*kept.frozen).clone()
+    }
+}
+
+#[test]
+fn a_job_run_again_is_kept_with_the_preset_and_media_of_then() {
+    // A roll that mirrors: the step's medium is not the preset's.
+    let d = dirs();
+    let mut s = session(&d);
+    run(&mut s, "job.set_plotter", json!({ "id": JINKA }));
+    run(&mut s, "job.set_media", json!({ "id": "roll" }));
+    import_svg(&mut s, "blob", BLOB);
+    let roll = frozen_on(&s, JINKA, None);
+    let mut s = session(&d);
+    two_steps(&mut s);
+    let two = frozen_on(&s, CAMEO, None);
+    let export = frozen_on(&s, EXPORT, None);
+    for job in [roll, two, export] {
+        let first = there_and_back(&d, &job);
+        // The preset was changed since: the bytes were not made for it.
+        let mut today = job.profile.clone();
+        today.name = "Changed since".into();
+        today.scale_x = 1.02;
+        today.media.clear();
+        let second = there_and_back(&d, &again(&first, today.clone()));
+        assert_eq!(second, first);
+        let third = there_and_back(&d, &again(&second, today.clone()));
+        assert_eq!(third, first, "a repeat of a repeat");
+
+        // Media that do not fit the steps are no job.
+        let mut bad = again(&first, today);
+        bad.again.as_mut().unwrap().then.media.clear();
+        if first.media[0].is_some() {
+            assert!(matches!(
+                write(d.config.path(), &bad, &logged()),
+                Err(WriteError::Io(_))
+            ));
+        }
+    }
+}
+
+// ------------------------------------------------------ what a run leaves
+
+/// Transports that end each step as told, in order; done when nothing is
+/// left to tell.
+#[derive(Clone, Default)]
+struct Ends(Arc<Mutex<Vec<Result<(), TransportError>>>>);
+
+impl Ends {
+    fn next(&self, ends: impl IntoIterator<Item = Result<(), TransportError>>) {
+        *self.0.lock().unwrap() = ends.into_iter().collect();
+    }
+}
+
+impl Transport for Ends {
+    fn send_job(
+        &mut self,
+        job: &CheckedJob,
+        _name: &str,
+        _log: &mut ByteLog,
+        _ctl: &mut dyn RunControl,
+    ) -> Result<SendReport, TransportError> {
+        let mut ends = self.0.lock().unwrap();
+        if !ends.is_empty() {
+            ends.remove(0)?;
+        }
+        Ok(SendReport {
+            files: Vec::new(),
+            bytes_sent: job.bytes.len(),
+            end_confirmed: true,
+        })
+    }
+}
+
+impl TransportFactory for Ends {
+    fn open(
+        &self,
+        _machine: &Machine,
+        _profile: &PlotterProfile,
+        _folder: Option<OutputFolder>,
+        _estimate_s: f64,
+    ) -> Result<Box<dyn Transport + Send>, TransportError> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+/// A session with the machines File Output, "Bench" (a test machine),
+/// "Cameo" (USB) and "Cricut" (export) on scripted transports, and a
+/// blade and a pen step on the mat.
+fn workshop(d: &Dirs) -> (Session, Ends) {
+    let out = d.out.path().to_path_buf();
+    let mut m = Machines::seeded(Some(out.clone()));
+    for (id, name) in [
+        ("test-machine", "Bench"),
+        (CAMEO, "Cameo"),
+        (EXPORT, "Cricut"),
+    ] {
+        let info = PresetInfo {
+            id: id.into(),
+            name: name.into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: id == "test-machine",
+            import_hint: None,
+        };
+        let id = m.add(&info, id == EXPORT);
+        if info.id == EXPORT {
+            let m = m.list.iter_mut().find(|m| m.id == id).unwrap();
+            m.save_to = Some(SaveTo::Remember(Some(out.clone())));
+        }
+    }
+    m.save(d.config.path()).unwrap();
+    let profiles = ProfileStore::load(d.config.path()).unwrap();
+    let config = d.config.path().to_path_buf();
+    let mut s = Session::new(profiles, Preferences::default(), false, config);
+    let ends = Ends::default();
+    s.use_transports(Box::new(ends.clone()));
+    two_steps(&mut s);
+    (s, ends)
+}
+
+fn frozen_for(s: &Session, machine: &str) -> FrozenJob {
+    let m = s.machines.list.iter().find(|m| m.name == machine).unwrap();
+    freeze(s, s.doc().id(), m, None, None).unwrap_or_else(|e| panic!("freeze failed: {e}"))
+}
+
+/// Polls `done` for at most ten seconds.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The job once it ended; the person confirms every check.
+fn finished(s: &Session, id: JobId) -> JobView {
+    until("the job never ended", || {
+        let state = s.jobs.get(id).unwrap().state;
+        if matches!(state, JobState::Waiting(_)) {
+            let _ = s.jobs.start(id, Origin::User, false);
+        }
+        !state.is_active()
+    });
+    s.jobs.get(id).unwrap()
+}
+
+fn bytes_of(job: &FrozenJob) -> Vec<Vec<u8>> {
+    job.steps
+        .iter()
+        .map(|s| match &s.payload {
+            Payload::Commands(c) => c.bytes.clone(),
+            Payload::Export(b) => b.clone(),
+            Payload::Simulate(_) => panic!("a Simulator step"),
+        })
+        .collect()
+}
+
+#[test]
+fn an_ended_job_is_on_disk_under_its_entry_id() {
+    let d = dirs();
+    let (s, ends) = workshop(&d);
+    let io = || TransportError::Io("The cable is out.".into());
+    let failed = JobState::Failed("The cable is out.".into());
+    for (machine, script, state) in [
+        ("Bench", vec![], JobState::Done),
+        ("File Output", vec![], JobState::Done),
+        ("Cricut", vec![], JobState::Done),
+        ("Bench", vec![Ok(()), Err(io())], failed),
+        (
+            "File Output",
+            vec![Err(TransportError::Stopped)],
+            JobState::Stopped,
+        ),
+        (
+            "Cameo",
+            vec![Err(TransportError::CancelledAtPlotter)],
+            JobState::CancelledAtPlotter,
+        ),
+    ] {
+        ends.next(script);
+        let job = frozen_for(&s, machine);
+        let view = finished(&s, s.jobs.submit(job.clone()));
+        assert_eq!(view.state, state, "{machine}");
+        assert_eq!(view.not_stored, None);
+        assert_eq!(view.cut_log_entry.as_ref(), Some(&view.entry_id));
+        let kept = read(d.config.path(), &view.entry_id).unwrap();
+        assert_eq!(bytes_of(&kept.frozen), bytes_of(&job), "{machine}");
+        let log = cutlog::read(d.config.path());
+        let e = log.get(&view.entry_id).unwrap();
+        assert_eq!(kept.frozen.document, e.document);
+        assert_eq!(kept.frozen.path, e.path);
+        assert_eq!(Some(&kept.frozen.machine), e.machine_id.as_ref());
+        assert_eq!(Some(&kept.machine_name), e.machine.as_ref());
+        assert_eq!(kept.unsaved_changes, e.unsaved_changes);
+        assert_eq!((&e.again_of, e.test_cut), (&None, false));
+    }
+}
+
+#[test]
+fn a_job_that_never_ran_leaves_no_file() {
+    let d = dirs();
+    let (s, _) = workshop(&d);
+    // Cancelled at its start check, and stopped there.
+    let id = s.jobs.submit(frozen_for(&s, "Bench"));
+    s.jobs.wait_settled(id).unwrap();
+    s.jobs.cancel(id);
+    assert_eq!(finished(&s, id).state, JobState::Cancelled);
+    let id = s.jobs.submit(frozen_for(&s, "Bench"));
+    s.jobs.wait_settled(id).unwrap();
+    s.jobs.stop(id);
+    assert_eq!(finished(&s, id).state, JobState::Stopped);
+    // Sent to a machine that was removed meanwhile.
+    let mut job = frozen_for(&s, "Bench");
+    job.machine = flatcraft_engine::machines::MachineId("m-gone".into());
+    let view = finished(&s, s.jobs.submit(job));
+    assert!(matches!(view.state, JobState::Failed(_)));
+    assert_eq!(view.not_stored, None);
+    assert!(!d.config.path().join(stored::DIR).exists());
+}
+
+#[test]
+fn a_ladder_and_a_test_cut_are_logged_but_not_kept() {
+    let d = dirs();
+    let mut s = session(&d);
+    s.use_transports(Box::new(Ends::default()));
+    let id = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel", "force_ladder"] }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let preset = s.machines.list[0].profile_id.clone();
+    let ladder = frozen_on(&s, &preset, None);
+    assert_eq!(not_kept(&ladder), Some(NotKept::Ladder));
+    let both = frozen_on(&s, &preset, Some(&[id]));
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "disable": ["force_ladder"] }),
+    );
+    let alone = frozen_on(&s, &preset, Some(&[id]));
+    assert_eq!(not_kept(&alone), Some(NotKept::TestCut));
+    for (job, test_cut) in [(ladder, false), (both, true), (alone, true)] {
+        let view = finished(&s, s.jobs.submit(job));
+        assert_eq!(view.state, JobState::Done);
+        assert_eq!(view.not_stored, None, "it is no failure");
+        let log = cutlog::read(d.config.path());
+        assert_eq!(log.get(&view.entry_id).unwrap().test_cut, test_cut);
+        assert_eq!(
+            look(d.config.path(), &view.entry_id),
+            Err(Unusable::Missing)
+        );
+    }
+}
+
+#[test]
+fn a_job_that_cannot_be_stored_ends_as_it_ended() {
+    let d = dirs();
+    let (mut s, _) = workshop(&d);
+    let folder = d.config.path().join(stored::DIR);
+    let ended = |s: &Session, job: FrozenJob| {
+        let view = finished(s, s.jobs.submit(job));
+        assert_eq!(view.state, JobState::Done);
+        assert_eq!(view.cut_log_entry.as_ref(), Some(&view.entry_id));
+        assert_eq!(view.cut_log_error, None);
+        let why = view.not_stored.expect("it says why");
+        assert!(!why.contains('\u{2014}'), "{why}");
+        assert!(look(d.config.path(), &view.entry_id).is_err());
+        (view.entry_id, why)
+    };
+    // The folder's name is taken by a file.
+    std::fs::write(&folder, b"mine").unwrap();
+    let (entry, _) = ended(&s, frozen_for(&s, "Cameo"));
+    assert_eq!(std::fs::read(&folder).unwrap(), b"mine");
+    // The job is rated like any other.
+    common::rate_all(&mut s, &entry, true, "").unwrap();
+    assert!(s.cut_log().get(&entry).unwrap().rating.is_some());
+    std::fs::remove_file(&folder).unwrap();
+
+    // A shape far off every mat, and a job over the limit.
+    let mut job = frozen_for(&s, "Bench");
+    job.steps[0].shapes[0].place = kurbo::Affine::translate((2e5, 0.0));
+    ended(&s, job);
+    let mut job = frozen_for(&s, "Cricut");
+    job.steps[1].payload = Payload::Export(vec![0; 64 * 1024 * 1024 + 1]);
+    let (_, why) = ended(&s, job);
+    assert!(why.contains("too big"), "{why}");
+}
+
+#[test]
+fn a_job_run_again_logs_where_it_came_from() {
+    let d = dirs();
+    let mut s = session(&d);
+    s.use_transports(Box::new(Ends::default()));
+    import_svg(&mut s, "square", SQUARE);
+    let mut job = frozen_on(&s, "file-output-hpgl", None);
+    let speed = |p: &mut PlotterProfile, vs: Option<u16>| match &mut p.protocol {
+        Protocol::Hpgl { speed, .. } => *speed = vs,
+        other => panic!("{other:?}"),
+    };
+    let mut then = job.profile.clone();
+    speed(&mut then, Some(20));
+    speed(&mut job.profile, Some(30));
+    job.path = Some("/designs/Fox.flatcraft".into());
+    job.again = Some(Again {
+        of: "18c2f-7".into(),
+        unsaved_changes: true,
+        then: Then {
+            profile: then.clone(),
+            media: vec![Some(job.steps[0].result.as_ref().unwrap().media.clone())],
+        },
+    });
+    // Today's document says nothing about the file of then.
+    job.at_click = None;
+    let view = finished(&s, s.jobs.submit(job.clone()));
+    assert_eq!((&view.state, &view.not_stored), (&JobState::Done, &None));
+    let log = cutlog::read(d.config.path());
+    let e = log.get(&view.entry_id).unwrap();
+    assert_eq!(e.again_of.as_deref(), Some("18c2f-7"));
+    assert!(e.unsaved_changes);
+    assert_eq!((e.language, e.hpgl_speed), (CutLanguage::Hpgl, Some(20)));
+    assert_eq!(e.plotter, job.profile.name);
+    let kept = read(d.config.path(), &view.entry_id).unwrap();
+    then.notes = None;
+    assert_eq!(kept.frozen.profile, then);
+    assert!(kept.unsaved_changes);
+
+    // And the other way round: saved then, unsaved changes now.
+    let dirty = s.jobs.frozen(view.id).unwrap();
+    let mut job = (*dirty).clone();
+    job.again.as_mut().unwrap().unsaved_changes = false;
+    job.at_click = Some(flatcraft_engine::jobs::DocAtClick {
+        doc_id: 1,
+        revision: 1,
+        dirty: true,
+    });
+    let view = finished(&s, s.jobs.submit(job));
+    let log = cutlog::read(d.config.path());
+    assert!(!log.get(&view.entry_id).unwrap().unsaved_changes);
+}
+
+// --------------------------------------------------------------- the sweep
+
+const HOUR: u64 = 3600;
+/// 2026-12-20 12:00 UTC.
+const NOON: i64 = 1_797_768_000;
+
+/// A logged cut `id` that ended at the RFC 3339 time `date`.
+fn logged_cut(id: &str, date: &str, test: bool) -> CutEntry {
+    let target = if test { "test" } else { "usb" };
+    serde_json::from_value(json!({
+        "id": id, "date": date, "document": "Fox",
+        "plotter_id": CAMEO, "plotter": "Cameo 2",
+        "material_id": "vinyl", "material": "Vinyl", "mat_id": "m", "mat": "Mat",
+        "speed": 5, "force": 10, "passes": 1, "strategy": "quality",
+        "size": { "bytes": 1, "toolpaths": 1, "cut_mm": 1.0, "travel_mm": 1.0 },
+        "target": { "kind": target }, "end": { "state": "done" },
+    }))
+    .unwrap()
+}
+
+/// Five cuts, oldest first; "c" and "a" ran on the test machine.
+fn five() -> Vec<CutEntry> {
+    vec![
+        logged_cut("e", "2026-12-16T12:00:00Z", false),
+        logged_cut("c", "2026-12-17T12:00:00Z", true),
+        logged_cut("d", "2026-12-18T12:00:00.5Z", false),
+        logged_cut("a", "2026-12-19T12:00:00Z", true),
+        logged_cut("b", "2026-12-20T11:00:00Z", false),
+    ]
+}
+
+fn set_limit(d: &Dirs, limit: JobsListLimit) {
+    let prefs = Preferences {
+        jobs_list: limit,
+        ..Preferences::default()
+    };
+    prefs.save(d.config.path()).unwrap();
+}
+
+/// A stand-in for the data of each of `ids`: the sweep never looks inside.
+fn put_files(d: &Dirs, ids: &[&str]) {
+    let dir = d.config.path().join(stored::DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    for id in ids {
+        std::fs::write(dir.join(format!("{id}.fcjob")), b"data").unwrap();
+    }
+}
+
+/// The names in the folder, sorted.
+fn left(d: &Dirs) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(d.config.path().join(stored::DIR))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .map(|n| n.strip_suffix(".fcjob").map_or(n.clone(), Into::into))
+        .collect();
+    names.sort();
+    names
+}
+
+fn later(secs: u64) -> SystemTime {
+    SystemTime::now() + Duration::from_secs(secs)
+}
+
+#[test]
+fn the_sweep_keeps_what_recent_shows() {
+    let log = CutLog {
+        entries: five(),
+        ..CutLog::default()
+    };
+    let kept = |limit| {
+        let mut ids: Vec<String> = keep_ids(&log, limit, NOON).into_iter().collect();
+        ids.sort();
+        ids.concat()
+    };
+    // The last three are b, a, d; without the test jobs b, d, e.
+    assert_eq!(kept(JobsListLimit::Last(3)), "abde");
+    assert_eq!(kept(JobsListLimit::Last(1)), "b");
+    assert_eq!(kept(JobsListLimit::Last(0)), "b", "held in its range");
+    assert_eq!(kept(JobsListLimit::Days(2)), "abd", "the edge counts");
+    assert_eq!(kept(JobsListLimit::Days(365)), "abcde");
+    // The order is by time, as in Recent, and a time nobody can read is
+    // never a reason to let go.
+    let mut entries = five();
+    entries.reverse();
+    entries.push(logged_cut("x", "some day", false));
+    let log = CutLog {
+        entries,
+        ..CutLog::default()
+    };
+    let ids = keep_ids(&log, JobsListLimit::Last(1), NOON);
+    assert_eq!(ids, ["b", "x"].map(String::from).into());
+
+    // And the same with files.
+    let d = dirs();
+    for e in five() {
+        cutlog::append(d.config.path(), &e).unwrap();
+    }
+    put_files(&d, &["a", "b", "c", "d", "e"]);
+    set_limit(&d, JobsListLimit::Last(3));
+    sweep(d.config.path(), SystemTime::now());
+    assert_eq!(left(&d), ["a", "b", "d", "e"]);
+}
+
+#[test]
+fn a_young_file_without_an_entry_stays() {
+    let d = dirs();
+    cutlog::append(d.config.path(), &five()[4]).unwrap();
+    put_files(&d, &["b", "orphan"]);
+    sweep(d.config.path(), later(HOUR / 6));
+    assert_eq!(left(&d), ["b", "orphan"]);
+    // Written "in the future": the clock was set back.
+    sweep(
+        d.config.path(),
+        SystemTime::now() - Duration::from_secs(HOUR),
+    );
+    assert_eq!(left(&d), ["b", "orphan"]);
+    sweep(d.config.path(), later(2 * HOUR));
+    assert_eq!(left(&d), ["b"]);
+}
+
+#[test]
+fn a_log_with_a_problem_sweeps_only_removed_jobs() {
+    let removed = r#"{"kind":"entry_removed","id":"gone"}"#;
+    // The log's text, the preferences' text, what is left.
+    let lines = |entries: &[CutEntry]| {
+        let mut text = String::new();
+        for e in entries {
+            let mut v = serde_json::to_value(e).unwrap();
+            v["kind"] = json!("cut");
+            text.push_str(&format!("{v}\n"));
+        }
+        text
+    };
+    let good = "jobs_list = { last = 1 }\n";
+    let whole = format!("{}{removed}\n", lines(&five()));
+    for (what, log, prefs, want) in [
+        ("nothing wrong", whole.clone(), good, vec!["b"]),
+        (
+            "a torn line",
+            format!("{whole}{{\"kind\":\"cut\",\"id\":"),
+            good,
+            vec!["b", "e", "orphan"],
+        ),
+        (
+            "broken preferences",
+            whole,
+            "jobs_list = {{{",
+            vec!["b", "e", "orphan"],
+        ),
+        (
+            "no cut in the log",
+            format!("{removed}\n"),
+            good,
+            vec!["b", "e", "orphan"],
+        ),
+    ] {
+        let d = dirs();
+        std::fs::write(d.config.path().join(cutlog::FILE), log).unwrap();
+        std::fs::write(d.config.path().join("preferences.toml"), prefs).unwrap();
+        put_files(&d, &["b", "e", "gone", "orphan"]);
+        sweep(d.config.path(), later(2 * HOUR));
+        assert_eq!(left(&d), want, "{what}");
+    }
+    // A log that cannot be read, and none at all.
+    for unreadable in [true, false] {
+        let d = dirs();
+        if unreadable {
+            std::fs::create_dir(d.config.path().join(cutlog::FILE)).unwrap();
+        }
+        put_files(&d, &["b", "gone"]);
+        sweep(d.config.path(), later(2 * HOUR));
+        assert_eq!(left(&d), ["b", "gone"]);
+    }
+}
+
+#[test]
+fn the_sweep_touches_nothing_else_in_the_folder() {
+    let d = dirs();
+    sweep(d.config.path(), SystemTime::now());
+    assert!(!d.config.path().join(stored::DIR).exists(), "it makes none");
+    cutlog::append(d.config.path(), &five()[4]).unwrap();
+    put_files(&d, &["old", "a.b", "a b", ".x"]);
+    let dir = d.config.path().join(stored::DIR);
+    std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
+    std::fs::write(dir.join("old.fcjob.bak"), b"mine").unwrap();
+    std::fs::create_dir(dir.join("x.fcjob")).unwrap();
+    std::fs::write(dir.join("x.fcjob").join("old.fcjob"), b"mine").unwrap();
+    let mut want = vec![".x", "a b", "a.b", "notes.txt", "old.fcjob.bak", "x"];
+    let target = d.out.path().join("target.fcjob");
+    std::fs::write(&target, b"mine").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&target, dir.join("link.fcjob")).unwrap();
+        want.insert(3, "link");
+    }
+    sweep(d.config.path(), later(2 * HOUR));
+    assert_eq!(left(&d), want);
+    assert!(target.exists());
+    assert!(dir.join("x.fcjob").join("old.fcjob").exists());
+
+    // A link in place of the folder is not followed either.
+    #[cfg(unix)]
+    {
+        let d = dirs();
+        cutlog::append(d.config.path(), &five()[4]).unwrap();
+        let theirs = d.out.path().join("old.fcjob");
+        std::fs::write(&theirs, b"mine").unwrap();
+        std::os::unix::fs::symlink(d.out.path(), d.config.path().join(stored::DIR)).unwrap();
+        sweep(d.config.path(), later(2 * HOUR));
+        assert!(theirs.exists());
+    }
+}
+
+#[test]
+fn a_new_job_lets_the_oldest_data_go() {
+    let d = dirs();
+    let (s, _) = workshop(&d);
+    set_limit(&d, JobsListLimit::Last(2));
+    let ids: Vec<String> = (0..4)
+        .map(|_| finished(&s, s.jobs.submit(frozen_for(&s, "File Output"))).entry_id)
+        .collect();
+    let there = |id: &String| look(d.config.path(), id).is_ok();
+    until("the older data stays", || {
+        !there(&ids[0]) && !there(&ids[1])
+    });
+    assert!(there(&ids[2]) && there(&ids[3]));
+    assert_eq!(
+        cutlog::read(d.config.path()).entries.len(),
+        4,
+        "the journal keeps every job"
+    );
+}
+
+#[test]
+fn removing_a_job_deletes_its_file_and_undo_does_not_bring_it_back() {
+    let d = dirs();
+    let (mut s, _) = workshop(&d);
+    let one = || finished(&s, s.jobs.submit(frozen_for(&s, "Bench"))).entry_id;
+    let (first, second) = (one(), one());
+    // An id from a log somebody edited names no file outside the folder.
+    std::fs::write(d.config.path().join("mine.fcjob"), b"mine").unwrap();
+    let ids = [first.clone(), "../mine".into(), "never-stored".into()];
+    s.remove_cut_entries(&ids).unwrap();
+    assert_eq!(look(d.config.path(), &first), Err(Unusable::Missing));
+    assert_eq!(look(d.config.path(), &second), Ok(()));
+    assert!(d.config.path().join("mine.fcjob").exists());
+    s.restore_cut_entries(std::slice::from_ref(&first)).unwrap();
+    assert!(s.cut_log().get(&first).is_some(), "the entry is back");
+    assert_eq!(look(d.config.path(), &first), Err(Unusable::Missing));
+}
+
+#[test]
+fn a_removal_that_cannot_be_written_keeps_the_file() {
+    let d = dirs();
+    let (mut s, _) = workshop(&d);
+    let id = finished(&s, s.jobs.submit(frozen_for(&s, "Bench"))).entry_id;
+    // The log's name is taken by a folder: no line can be written.
+    let log = d.config.path().join(cutlog::FILE);
+    std::fs::rename(&log, d.out.path().join("log")).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    assert!(s.remove_cut_entries(std::slice::from_ref(&id)).is_err());
+    assert_eq!(look(d.config.path(), &id), Ok(()));
+}
+
+/// A job whose log line cannot be written still ends as it ended.
+#[test]
+fn a_log_that_cannot_be_written_changes_nothing_but_its_own_error() {
+    let d = dirs();
+    let (s, _) = workshop(&d);
+    std::fs::create_dir(d.config.path().join(cutlog::FILE)).unwrap();
+    let view = finished(&s, s.jobs.submit(frozen_for(&s, "Bench")));
+    assert_eq!(view.state, JobState::Done);
+    assert_eq!(view.cut_log_entry, None);
+    assert!(view.cut_log_error.is_some());
 }
