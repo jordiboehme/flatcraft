@@ -1961,7 +1961,7 @@ fn a_young_file_without_an_entry_stays() {
 }
 
 #[test]
-fn a_log_with_a_problem_sweeps_only_removed_jobs() {
+fn a_log_with_a_problem_sweeps_only_what_it_knows() {
     let removed = r#"{"kind":"entry_removed","id":"gone"}"#;
     // The log's text, the preferences' text, what is left.
     let lines = |entries: &[CutEntry]| {
@@ -1975,13 +1975,28 @@ fn a_log_with_a_problem_sweeps_only_removed_jobs() {
     };
     let good = "jobs_list = { last = 1 }\n";
     let whole = format!("{}{removed}\n", lines(&five()));
+    let mut wrong = Vec::new();
     for (what, log, prefs, want) in [
         ("nothing wrong", whole.clone(), good, vec!["b"]),
+        // Single bad lines: a job the log knows still goes, a file it does
+        // not know stays, since a line that was skipped may name it.
         (
             "a torn line",
             format!("{whole}{{\"kind\":\"cut\",\"id\":"),
             good,
-            vec!["b", "e", "orphan"],
+            vec!["b", "orphan"],
+        ),
+        (
+            "an old thumbs rating",
+            format!("{{\"kind\":\"outcome\",\"id\":\"b\",\"outcome\":\"good\"}}\n{whole}"),
+            good,
+            vec!["b", "orphan"],
+        ),
+        (
+            "a line of a newer FlatCraft",
+            format!("{whole}{{\"kind\":\"hologram\",\"id\":\"orphan\"}}\n"),
+            good,
+            vec!["b", "orphan"],
         ),
         (
             "broken preferences",
@@ -2001,8 +2016,11 @@ fn a_log_with_a_problem_sweeps_only_removed_jobs() {
         std::fs::write(d.config.path().join("preferences.toml"), prefs).unwrap();
         put_files(&d, &["b", "e", "gone", "orphan"]);
         sweep(d.config.path(), later(2 * HOUR));
-        assert_eq!(left(&d), want, "{what}");
+        if left(&d) != want {
+            wrong.push((what, left(&d)));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:?}");
     // A log that cannot be read, and none at all.
     for unreadable in [true, false] {
         let d = dirs();
@@ -2114,4 +2132,70 @@ fn a_log_that_cannot_be_written_changes_nothing_but_its_own_error() {
     assert_eq!(view.state, JobState::Done);
     assert_eq!(view.cut_log_entry, None);
     assert!(view.cut_log_error.is_some());
+    // Its data would be a file nothing names.
+    assert!(view.not_stored.is_some());
+    assert!(!d.config.path().join(stored::DIR).exists());
+}
+
+/// A crash in the middle of a write leaves its temp file.
+#[test]
+fn the_sweep_deletes_old_temp_files_of_its_own() {
+    let d = dirs();
+    let dir = d.config.path().join(stored::DIR);
+    std::fs::create_dir(&dir).unwrap();
+    let ours = [".18c2f-0.fcjob.4711.0.tmp", ".b_1.fcjob.1.23.tmp"];
+    let others = [
+        ".18c2f-0.fcjob.4711.tmp",
+        ".18c2f-0.fcjob.4711.0.1.tmp",
+        ".18c2f-0.fcjob.4711.x.tmp",
+        ".18c2f-0.fcjob..0.tmp",
+        ".18c2f-0.fcjob.4711.0.tmp.bak",
+        ".18c2f-0.png.4711.0.tmp",
+        "..fcjob.4711.0.tmp",
+        ".a b.fcjob.4711.0.tmp",
+        ".a.b.fcjob.4711.0.tmp",
+        "18c2f-0.fcjob.4711.0.tmp",
+        "x.18c2f-0.fcjob.4711.0.tmp",
+    ];
+    for name in ours.iter().chain(&others) {
+        std::fs::write(dir.join(name), b"half").unwrap();
+    }
+    std::fs::create_dir(dir.join(".dir.fcjob.1.0.tmp")).unwrap();
+    let mut want = others.len() + 1;
+    #[cfg(unix)]
+    {
+        let target = d.out.path().join("mine");
+        std::fs::write(&target, b"mine").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join(".link.fcjob.1.0.tmp")).unwrap();
+        want += 1;
+    }
+    let count = || std::fs::read_dir(&dir).unwrap().count();
+    // Another FlatCraft may be writing it right now.
+    sweep(d.config.path(), later(HOUR / 6));
+    assert_eq!(count(), want + ours.len());
+    // Without a log and with broken preferences: neither is asked.
+    std::fs::write(d.config.path().join("preferences.toml"), "{{{").unwrap();
+    sweep(d.config.path(), later(2 * HOUR));
+    for name in ours {
+        assert!(!dir.join(name).exists(), "{name}");
+    }
+    assert_eq!(count(), want);
+}
+
+/// The sweep does not follow a link, so what is written through one would
+/// stay for ever.
+#[cfg(unix)]
+#[test]
+fn nothing_is_stored_through_a_linked_folder() {
+    let d = dirs();
+    let (s, _) = workshop(&d);
+    let theirs = d.out.path().join("theirs");
+    std::fs::create_dir(&theirs).unwrap();
+    std::os::unix::fs::symlink(&theirs, d.config.path().join(stored::DIR)).unwrap();
+    let view = finished(&s, s.jobs.submit(frozen_for(&s, "Bench")));
+    assert_eq!(view.state, JobState::Done);
+    assert_eq!(view.cut_log_entry.as_ref(), Some(&view.entry_id));
+    let why = view.not_stored.expect("it says why");
+    assert!(why.contains("link"), "{why}");
+    assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 0);
 }

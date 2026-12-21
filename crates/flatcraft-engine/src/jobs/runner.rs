@@ -2092,12 +2092,11 @@ impl JobRunner {
                 Err(e) => eprintln!("warning: cannot store the job's picture: {e}"),
             }
         }
-        // Before the entry: a crash between the two leaves a file without
-        // an entry, which a sweep finds, never an entry without its data.
-        let mut not_stored = store(dir, job, &entry);
-        let kept = not_stored.is_none() && stored::not_kept(job).is_none();
-        let (appended, gave_way) = append_first(dir, &entry, kept, cutlog::append);
-        not_stored = not_stored.or(gave_way);
+        // The entry first: a cut that happened is in the log whatever
+        // happens to its data. A crash between the two leaves an entry
+        // without data ([`stored::Unusable::Missing`]).
+        let kept = stored::not_kept(job).is_none();
+        let (appended, not_stored) = log_then_store(dir, &entry, kept, || store(dir, job, &entry));
         let logged = match appended {
             Ok(()) => Ok(entry.id.clone()),
             Err(e) => {
@@ -2139,13 +2138,9 @@ impl JobRunner {
 }
 
 /// Keeps what `job`, logged as `entry`, needs to run again. Returns why it
-/// could not; `None` when it did, or for a job that is never kept
-/// ([`stored::not_kept`]). A crash in there is a reason like any other: the
+/// could not; `None` when it did. A crash in there is a reason like any other: the
 /// job ran, and how it ended stays.
 fn store(dir: &Path, job: &FrozenJob, entry: &CutEntry) -> Option<String> {
-    if stored::not_kept(job).is_some() {
-        return None;
-    }
     let logged = Logged {
         entry_id: &entry.id,
         machine_name: entry.machine.as_deref().unwrap_or_default(),
@@ -2167,30 +2162,23 @@ fn not_stored(why: impl std::fmt::Display) -> String {
     format!("The data to run this job again could not be saved: {why}")
 }
 
-/// Appends `entry` to the log. When the disk is full and the job's data
-/// was just `kept`, that data gives way and the line is tried once more:
-/// the log counts more. Returns how the append ended, and why the data is
-/// gone if it is.
-fn append_first(
+/// Appends `entry` to the log, then calls `store` for its data when the
+/// job is one that is `kept`. An entry that cannot be appended gets no
+/// data: nothing would name it. Returns how the append ended and why there
+/// is no data.
+fn log_then_store(
     dir: &Path,
     entry: &CutEntry,
     kept: bool,
-    append: impl Fn(&Path, &CutEntry) -> std::io::Result<()>,
+    store: impl FnOnce() -> Option<String>,
 ) -> (std::io::Result<()>, Option<String>) {
-    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
-    match append(dir, entry) {
-        Err(e) if kept && matches!(e.kind(), StorageFull | QuotaExceeded) => {
-            stored::remove(dir, std::slice::from_ref(&entry.id));
-            let why = not_stored(&e);
-            eprintln!("warning: {why}");
-            // The line can be there whole although the sync failed; a
-            // second one would count the cut twice.
-            let there = cutlog::read(dir).get(&entry.id).is_some();
-            let result = if there { Ok(()) } else { append(dir, entry) };
-            (result, Some(why))
-        }
-        result => (result, None),
-    }
+    let appended = cutlog::append(dir, entry);
+    let why = match &appended {
+        _ if !kept => None,
+        Ok(()) => store(),
+        Err(_) => Some(not_stored("the job is not in the cut log")),
+    };
+    (appended, why)
 }
 
 /// A marker row of job `id` at step `i` (0-based) on `machine`.
@@ -2374,9 +2362,6 @@ impl RunControl for Control<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::io;
-
     use super::*;
 
     fn entry() -> CutEntry {
@@ -2391,37 +2376,31 @@ mod tests {
         .unwrap()
     }
 
-    /// An append that fails with `kind` while the job's data is there,
-    /// after it wrote the line when `wrote`: how it ended, whether the data
-    /// is still there, how often the entry is in the log.
-    fn on_full_disk(kind: io::ErrorKind, wrote: bool) -> (bool, bool, bool, usize) {
+    #[test]
+    fn the_entry_is_in_the_log_when_the_data_is_written() {
         let dir = tempfile::tempdir().unwrap();
-        let data = stored::path(dir.path(), "e").unwrap();
-        std::fs::create_dir_all(data.parent().unwrap()).unwrap();
-        std::fs::write(&data, b"data").unwrap();
-        let tries = Cell::new(0);
-        let (result, why) = append_first(dir.path(), &entry(), true, |d, e| {
-            tries.set(tries.get() + 1);
-            if data.exists() {
-                if wrote {
-                    cutlog::append(d, e)?;
-                }
-                return Err(kind.into());
-            }
-            cutlog::append(d, e)
+        let mut called = false;
+        let (appended, why) = log_then_store(dir.path(), &entry(), true, || {
+            called = true;
+            assert_eq!(cutlog::read(dir.path()).entries, [entry()]);
+            Some("no room".into())
         });
-        assert!(tries.get() <= 2);
-        let lines = cutlog::read(dir.path()).entries.len();
-        (result.is_ok(), why.is_some(), data.exists(), lines)
+        assert!(called);
+        appended.unwrap();
+        assert_eq!(why.as_deref(), Some("no room"));
+        assert_eq!(cutlog::read(dir.path()).entries, [entry()], "still whole");
     }
 
     #[test]
-    fn on_a_full_disk_the_data_gives_way_to_the_log_line() {
-        let full = io::ErrorKind::StorageFull;
-        assert_eq!(on_full_disk(full, false), (true, true, false, 1));
-        assert_eq!(on_full_disk(full, true), (true, true, false, 1));
-        // Another error has nothing to do with the data.
-        let denied = io::ErrorKind::PermissionDenied;
-        assert_eq!(on_full_disk(denied, false), (false, false, true, 0));
+    fn an_entry_that_is_not_in_the_log_gets_no_data() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(cutlog::path(dir.path())).unwrap();
+        for kept in [true, false] {
+            let (appended, why) = log_then_store(dir.path(), &entry(), kept, || {
+                panic!("the data was written");
+            });
+            assert!(appended.is_err());
+            assert_eq!(why.is_some(), kept, "a job never kept is no failure");
+        }
     }
 }

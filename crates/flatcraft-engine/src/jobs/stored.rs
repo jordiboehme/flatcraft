@@ -108,7 +108,9 @@ const MAX_PASSES: u32 = 1000;
 /// The longest entry id. The log's own ids are about 20 characters.
 const MAX_ID: usize = 128;
 /// How old a file without an entry in the log gets before [`sweep`]
-/// deletes it: a job's file is written right before its entry.
+/// deletes it. A job's entry is written first, but a sweep can read the
+/// log before that and see the file after it. A temp file of a write that
+/// crashed goes at the same age: a younger one may still be written.
 const ORPHAN_AGE: Duration = Duration::from_secs(3600);
 
 /// Where the job of the log entry `entry_id` is kept; `None` for an id
@@ -152,7 +154,8 @@ pub enum NotKept {
 pub enum WriteError {
     /// The disk said no, or the job holds something the file cannot
     /// (`InvalidInput`): a number that is not finite or does not fit, a
-    /// step without its medium, a job of [`not_kept`].
+    /// step without its medium, a job of [`not_kept`]. Also the refusal of
+    /// a linked folder.
     Io(io::Error),
     /// Over the limits of the format.
     TooBig,
@@ -856,14 +859,19 @@ fn to_json(v: &impl Serialize, limit: u64) -> Result<Vec<u8>, WriteError> {
 }
 
 /// Writes the job of the log entry `logged.entry_id`, crash-safely: the
-/// whole file or none.
+/// whole file or none. Refused when the folder is a link: [`sweep`] does
+/// not follow one, so nothing would ever be deleted there.
 pub fn write(config_dir: &Path, job: &FrozenJob, logged: &Logged<'_>) -> Result<(), WriteError> {
     let path = path(config_dir, logged.entry_id).ok_or_else(|| unfit("the id is no plain name"))?;
     if not_kept(job).is_some() {
         return Err(unfit("a job like this is not kept"));
     }
+    let dir = config_dir.join(DIR);
+    if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_symlink()) {
+        return Err(unfit("the folder recent-jobs is a link to another place"));
+    }
     let bytes = to_bytes(job, logged)?;
-    std::fs::create_dir_all(config_dir.join(DIR))?;
+    std::fs::create_dir_all(&dir)?;
     fsio::write_atomic(&path, &bytes)?;
     Ok(())
 }
@@ -1337,10 +1345,12 @@ pub fn keep_ids(log: &CutLog, limit: JobsListLimit, now: i64) -> HashSet<String>
 /// saved preferences and the cut log say. Best effort, and it reads the
 /// whole log: never call it on the UI thread or under the session lock.
 ///
-/// When the preferences or a line of the log cannot be read, or the log
-/// has no jobs, only the data of jobs removed from the journal goes. A
-/// file without an entry goes once it is [`ORPHAN_AGE`] old. Nothing but
-/// plain files named like ours is touched, and no link is followed.
+/// A file without an entry goes once it is [`ORPHAN_AGE`] old, but stays
+/// when lines of the log were skipped: one of them may be its entry. When
+/// the preferences or the log cannot be read, or the log has no jobs, only
+/// the data of jobs removed from the journal goes. Temp files of crashed
+/// writes go at that age whatever the log says. Nothing but plain files
+/// named like ours is touched, and no link is followed.
 pub fn sweep(config_dir: &Path, now: SystemTime) {
     let dir = config_dir.join(DIR);
     if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
@@ -1348,7 +1358,8 @@ pub fn sweep(config_dir: &Path, now: SystemTime) {
     }
     let log = cutlog::read(config_dir);
     let keep = match Preferences::read(config_dir) {
-        Ok(prefs) if log.diagnostics.is_empty() && !log.entries.is_empty() => {
+        // A log that cannot be read has no entries.
+        Ok(prefs) if !log.entries.is_empty() => {
             let now = now
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
@@ -1366,24 +1377,28 @@ pub fn sweep(config_dir: &Path, now: SystemTime) {
     };
     for file in files.filter_map(Result::ok) {
         let name = file.file_name();
-        let Some(id) = name.to_str().and_then(swept_id) else {
+        let Some(name) = name.to_str() else {
             continue;
         };
         // Not true for a link.
         if !file.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
-        // Another FlatCraft may be between the file and its entry.
         let old = || {
             let written = file.metadata().and_then(|m| m.modified()).ok();
             written
                 .and_then(|t| now.duration_since(t).ok())
                 .is_some_and(|age| age > ORPHAN_AGE)
         };
-        let goes = log.removed.contains(id)
-            || keep
-                .as_ref()
-                .is_some_and(|k| !k.contains(id) && (logged.contains(id) || old()));
+        let goes = if let Some(id) = swept_id(name) {
+            log.removed.contains(id)
+                || keep.as_ref().is_some_and(|keep| {
+                    !keep.contains(id)
+                        && (logged.contains(id) || (log.diagnostics.is_empty() && old()))
+                })
+        } else {
+            is_temp(name) && old()
+        };
         if goes {
             delete(&file.path());
         }
@@ -1396,6 +1411,21 @@ fn swept_id(name: &str) -> Option<&str> {
     let id = name.strip_suffix(EXTENSION)?.strip_suffix('.')?;
     let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
     (!id.is_empty() && id.bytes().all(plain)).then_some(id)
+}
+
+/// Whether `name` is a temp file of [`fsio::write_atomic`] for a job's
+/// file: `.<id>.fcjob.<process>.<n>.tmp`.
+fn is_temp(name: &str) -> bool {
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let parts = || {
+        let (rest, n) = name
+            .strip_prefix('.')?
+            .strip_suffix(".tmp")?
+            .rsplit_once('.')?;
+        let (file, process) = rest.rsplit_once('.')?;
+        Some((swept_id(file)?, process, n))
+    };
+    parts().is_some_and(|(_, process, n)| digits(process) && digits(n))
 }
 
 /// Deletes the data of the jobs `ids`; one without any is no error. What
