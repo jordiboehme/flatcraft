@@ -1,5 +1,5 @@
 //! The "It didn't cut right..." helper in the window: it opens from the
-//! Cut panel's Details and the Help menu, shows the engine's checklist for the
+//! Plan panel's Details and the Help menu, shows the engine's checklist for the
 //! picked symptom in order, and its buttons run exactly the engine's
 //! fixes (job overrides, one undo step each).
 
@@ -21,7 +21,7 @@ use serde_json::json;
 fn open_from_send(h: &mut AppHarness) {
     app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
-    // Details, in the Cut panel (open by default).
+    // Details, in the Plan panel (open by default).
     h.get_by_role_and_label(Role::Button, LABEL).click();
     h.run_plan();
 }
@@ -51,7 +51,7 @@ fn job_force(s: &flatcraft_mcp::SharedSession) -> Option<u8> {
 fn it_opens_under_the_send_button_and_asks_what_happened() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
-    // Nothing to cut: the helper is still there, the cut may be older.
+    // Nothing to send: the helper is still there, the cut may be older.
     let mut h = harness(&dir, s.clone(), false);
     open_from_send(&mut h);
     assert!(app(&h).ui.troubleshoot.open);
@@ -167,7 +167,7 @@ fn the_troubleshooter_cuts_the_test() {
     let s = session(&dir);
     let square = import_square(&s);
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
-    // The Cut panel's own test cut card has a button of the same name:
+    // The Plan panel's own test cut card has a button of the same name:
     // put that tip away first. Its X folds it to one line, the line's X
     // hides it.
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
@@ -228,7 +228,7 @@ fn the_troubleshooter_cuts_the_test() {
         doc.get(flatcraft_core::document::ObjectId(square))
             .unwrap()
             .cut_enabled,
-        "Skip cutting stays as it is"
+        "Skip stays as it is"
     );
     // The listing names only the peel test.
     let mut listed = Vec::new();

@@ -761,14 +761,14 @@ pub fn test_cut_due(ctx: &egui::Context, snap: &Snapshot) -> bool {
 }
 
 /// The line the Job card's Material row adds to its card while a test cut
-/// is due: the card itself is in the Cut panel only, so Layout stays calm.
+/// is due: the card itself is in the Plan panel only, so Layout stays calm.
 pub fn test_cut_note(name: &str) -> String {
     format!(
-        "First time on {name}? The Cut panel offers a test cut, so you can check the values before the design."
+        "First time on {name}? The Plan panel offers a test cut, so you can check the values before the design."
     )
 }
 
-/// "Start with a test cut" in the Cut panel, for a material the cut log has never
+/// "Start with a test cut" in the Plan panel, for a material the cut log has never
 /// seen, while the document has something on the mat. The full card shows
 /// once per material; its X or the first Send folds it to one line with
 /// the same button, and that line's X hides the tip for good (Settings
@@ -1077,7 +1077,7 @@ fn left_out_many(who: &str) -> String {
     )
 }
 
-/// The Cut panel's card while a test was cut on its own with Cut selected
+/// The Plan panel's card while a test was cut on its own with Send selected
 /// only (`Object::cut_alone`): Send leaves it out, and Put it back
 /// (`job.put_back`) brings every such test back into the next Send. It
 /// names the first of them and says how many more there are.

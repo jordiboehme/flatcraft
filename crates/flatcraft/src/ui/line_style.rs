@@ -34,16 +34,16 @@ pub const OBJECT_STYLE: &str = "Use the object's style";
 pub const OBJECT_STYLE_CARD: &str = "The picked lines follow the object's line style again.";
 
 /// The cards of the five styles.
-pub const CUT_CARD: &str = "Cuts the whole line. The usual.";
+pub const CUT_CARD: &str = "The whole line, without gaps. The usual.";
 pub const FOLD_CARD: &str = "Short cuts with long gaps, so the paper bends right there. The ends keep material, so nothing tears off. For cards and boxes.";
 pub const TEAR_OFF_CARD: &str = "Long cuts with short gaps: a line that tears off clean. Every corner gets a cut through it. For tickets and coupons.";
 pub const DASHED_CARD: &str = "Dashes as drawn: the pattern runs along the line, round the corners. For looks, or what the file said.";
 pub const NONE_CARD: &str = "Not cut in this step. It stays on the canvas, faint and dotted, so you know it is there. Move lines to step cuts it in another one.";
 
-/// Why the row waits inside an object whose cut mode makes new outlines.
+/// Why the row waits inside an object whose line mode makes new outlines.
 pub const PER_LINE_UNUSED: &str = "Per-line styles work with Object outlines and All lines.";
 
-/// The rows of the lengths, in the Cut section's Advanced part.
+/// The rows of the lengths, in the Lines section's Advanced part.
 pub const CUT_LENGTH: &str = "Cut length";
 pub const CUT_LENGTH_CARD: &str = "How long each cut is, in mm. FlatCraft fits the cuts to each line so the ends come out even. Never shorter than 4 times the blade offset.";
 pub const GAP_LENGTH: &str = "Gap length";
@@ -53,7 +53,7 @@ pub const DASH_PATTERN_CARD: &str =
     "Dash, gap, dash, gap, in mm. It runs along the line as it is, round the corners.";
 
 /// Why the length rows wait.
-pub const NO_LENGTHS: &str = "Cut and None have no lengths.";
+pub const NO_LENGTHS: &str = "Solid and None have no lengths.";
 pub const OTHER_LENGTHS: &str = "Fold and Tear-off have a cut and a gap; Dashed has a pattern.";
 pub const MIXED_LENGTHS: &str =
     "These lines have different line styles. Pick one style first, then set its lengths.";
@@ -76,7 +76,7 @@ pub const CUT_NOWHERE: &str = "Not cut in any step. Pick a line style to cut it.
 /// short for one dash (drawn dotted, as it is not cut).
 pub const TOO_SHORT_TITLE: &str = "Too short for one dash";
 /// What that card says.
-pub const TOO_SHORT_CARD: &str = "This line is shorter than one dash, so it is not cut. Make it longer, pick shorter dashes, or set it to Cut.";
+pub const TOO_SHORT_CARD: &str = "This line is shorter than one dash, so it is not cut. Make it longer, pick shorter dashes, or set it to Solid.";
 
 /// What that card says of a None line that a step cuts: `n` is the
 /// step's place in the cut order, `name` its name.
@@ -120,7 +120,7 @@ impl Choice {
     /// Its name, as the row and the menu show it.
     pub fn name(self) -> &'static str {
         match self {
-            Self::Cut => "Cut",
+            Self::Cut => "Solid",
             Self::Fold => "Fold",
             Self::TearOff => "Tear-off",
             Self::Dashed => "Dashed",

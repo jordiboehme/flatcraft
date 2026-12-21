@@ -54,7 +54,7 @@ pub struct CopySnapshot {
     /// The copied objects, in document order.
     ids: Vec<ObjectId>,
     /// The words of the copied text objects that are shown and not set to
-    /// Skip cutting, in document order.
+    /// Skip, in document order.
     words: Vec<String>,
 }
 

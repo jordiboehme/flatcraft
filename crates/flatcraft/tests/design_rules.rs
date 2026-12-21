@@ -76,14 +76,14 @@ fn inspector_rows_share_one_height() {
     let mut h = window(&dir, &["object.position"], |_, _| {});
     assert_rows(
         &h,
-        &["Cut mode", "Keep", "Strokes", "Line style", "Overcut"],
+        &["Line mode", "Keep", "Strokes", "Line style", "Overcut"],
     );
     assert_rows(&h, &["X", "Y", "Width", "Height", "Scale", "Angle"]);
     // Headers are one height too.
-    for l in ["Cut", "Position and size", "Hints"] {
+    for l in ["Lines", "Position and size", "Hints"] {
         assert!(near(rect(&h, l).height(), metrics::SECTION_HEADER), "{l}");
     }
-    // The header of Cut's Advanced part follows its last row at once.
+    // The header of the Lines section's Advanced part follows its last row at once.
     let advanced = rect(&h, "Advanced");
     assert!(near(advanced.height(), metrics::SUB_HEADER), "{advanced:?}");
     let overcut = rect(&h, "Overcut");
@@ -112,7 +112,7 @@ fn value_widgets_fill_the_value_column() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = window(&dir, &["object.position"], |_, _| {});
     // The column ends before the reset slot, at the same x in every row.
-    let header = rect(&h, "Cut");
+    let header = rect(&h, "Lines");
     let end = header.right() - metrics::CONTROL - metrics::SPACE_4;
     let check = |h: &AppHarness, full: &[&str]| {
         let left = rect(h, full[0]).left();
@@ -122,17 +122,17 @@ fn value_widgets_fill_the_value_column() {
             assert!(near(r.right(), end), "{l} fills the column: {r:?} {end}");
         }
     };
-    check(&h, &["Cut mode", "Strokes", "Line style"]);
+    check(&h, &["Line mode", "Strokes", "Line style"]);
     // Overcut starts with the column; its unit "mm" ends it.
     assert!(near(
         rect(&h, "Overcut").left(),
-        rect(&h, "Cut mode").left()
+        rect(&h, "Line mode").left()
     ));
     assert!(rect(&h, "Overcut").right() < end);
     // Keep shares its row with the pick button, which ends the column.
     let keep = rect(&h, "Keep");
     let pick = rect(&h, "Pick on the mat...");
-    assert!(near(keep.left(), rect(&h, "Cut mode").left()));
+    assert!(near(keep.left(), rect(&h, "Line mode").left()));
     assert!(near(pick.right(), end), "{pick:?}");
     assert!(near(pick.left() - keep.right(), metrics::SPACE_4));
     check(&h, &["X", "Y", "Width", "Height", "Scale", "Angle"]);
@@ -197,7 +197,7 @@ fn panels_share_row_height_and_padding() {
     // The Machines rail sits between the canvas and the right panel.
     let rail = app(&h).ui.machines.rail.expect("the Machines rail");
     assert!(near(rail.left(), c.right()), "{rail:?} {c:?}");
-    let right_pad = rect(&h, "Cut").left() - rail.right();
+    let right_pad = rect(&h, "Lines").left() - rail.right();
     assert!(near(left_pad, right_pad), "{left_pad} {right_pad}");
     assert!(
         (metrics::PANEL_PAD_X..=metrics::PANEL_PAD_X + 1.0).contains(&left_pad),
@@ -208,7 +208,7 @@ fn panels_share_row_height_and_padding() {
         .get_by_role_and_label(Role::Button, "Collapse the Objects panel")
         .rect();
     let job = h
-        .get_by_role_and_label(Role::Button, "Collapse the Cut and Job panel")
+        .get_by_role_and_label(Role::Button, "Collapse the Object and Job panel")
         .rect();
     assert!(near(objects.height(), metrics::ICON_BUTTON), "{objects:?}");
     let line = h.get_by_label_contains("Job: ").rect();
@@ -1416,6 +1416,83 @@ fn no_text_names_the_jobs_list_window_or_the_start_check_dialog() {
             )
     });
     assert!(bad.is_empty(), "texts name the old jobs list: {bad:#?}");
+}
+
+/// A name is neutral when it is about any job: it says "cut" or "draw"
+/// only where the app knows the tool, so FlatCraft fits a pen plotter
+/// too. No text (and no comment) holds a name that was only for a knife.
+/// Prose that is about a blade ("kiss cut", "it is cut again") stays.
+#[test]
+fn no_shared_name_is_only_for_a_knife() {
+    // The longer names: nowhere, comments included.
+    const OLD: [&str; 24] = [
+        "Cut selected only",
+        "Cut Selected Only",
+        "Skip cutting",
+        "Skip Cutting",
+        "skip cutting",
+        "\"Cut again",
+        "Cut Again\"",
+        "Cut panel",
+        "Cut and Job",
+        "Cut section",
+        "Cut mode",
+        "Ready to cut",
+        "Nothing to cut",
+        "There is nothing to cut",
+        "A job is cutting",
+        "a machine is cutting",
+        "Agent cuts",
+        "agent cuts",
+        "agents to start cuts",
+        "agents may not start cuts",
+        "Settings > Cutting",
+        "{n} cutting",
+        "Your cutting plotter",
+        "set it to Cut.",
+    ];
+    let bad = lines_with(&OLD, |_, _| false);
+    assert!(bad.is_empty(), "names only for a knife: {bad:#?}");
+
+    // The short ones, in the code (a comment may name `CutMode`). The
+    // allowed lines: the clipboard's Cut, the words of a blade (through or
+    // kiss cut, the log's kinds), the shared tool word itself, and what
+    // saved files hold.
+    const SHORT: [&str; 6] = [
+        "\"Cut\"",
+        "\"cut again\"",
+        "\"Cutting\"",
+        "\"Cutting, ",
+        "cut mode",
+        "Cut and None",
+    ];
+    let bad = lines_with(&SHORT, |file, line| {
+        let line = line.trim();
+        let is = |f: &str, l: &str| file.ends_with(f) && line == l;
+        line.starts_with("//")
+            || (file.ends_with("ui-rules.md") && line.starts_with("- **Clipboard.**"))
+            || is("ui/context_menu.rs", "const CUT: &str = \"Cut\";")
+            || is("ui/menu_model.rs", "\"Cut\",")
+            || is("commands/clipboard.rs", "title: \"Cut\",")
+            || is(
+                "materials_window/text.rs",
+                "pub const FACT_CUT: &str = \"Cut\";",
+            )
+            || is(
+                "materials_window/text.rs",
+                "pub const FORM_CUT: &str = \"Cut\";",
+            )
+            || is(
+                "ui/mod.rs",
+                "\"Cut\" | RECENT_PREPARE => Some(Workspace::Prepare),",
+            )
+            // The step of a logged cut from before steps were logged.
+            || is("flatcraft-engine/src/journal.rs", "name: \"Cut\".into(),")
+            // The legend row of the cuts in the plan of a design.
+            || is("ui/cut.rs", "\"Cut\",")
+            || is("ui/machines_panel.rs", "Some(Tool::Blade) => \"Cutting\",")
+    });
+    assert!(bad.is_empty(), "names only for a knife: {bad:#?}");
 }
 
 /// Every line of the sources and the design docs that holds one of

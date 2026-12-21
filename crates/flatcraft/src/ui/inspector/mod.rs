@@ -140,7 +140,7 @@ pub fn show(
         ui.add_space(metrics::SPACE_8);
     }
     let objects = shows_objects(st, snap);
-    // Go to Prepare is pinned at the foot, like Send in the Cut panel: laid
+    // Go to Prepare is pinned at the foot, like Send in the Plan panel: laid
     // out first, from the bottom, so the sections scroll above it.
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
         job::go_to_prepare(ui, w, t, actions);

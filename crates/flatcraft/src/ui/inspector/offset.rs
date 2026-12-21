@@ -33,7 +33,7 @@ pub const SELECT_CARD: &str = "Select the object this outline follows.";
 
 /// The Detach button and its card.
 pub const DETACH: &str = "Detach";
-pub const DETACH_CARD: &str = "Make this outline a plain shape. It stops following its original and keeps its shape and place. What is cut stays the same: a greyed original stays skipped, and its Cut switch brings it back. Undo links it again.";
+pub const DETACH_CARD: &str = "Make this outline a plain shape. It stops following its original and keeps its shape and place. What is cut stays the same: a greyed original stays skipped, and Include again brings it back. Undo links it again.";
 
 /// Why W, H, % and Keep aspect are dimmed for a linked outline.
 pub const OUTLINE_SIZE: &str = "An outline follows its original, so its size comes from the original. Resize the original; the outline keeps its distance.";

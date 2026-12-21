@@ -213,8 +213,8 @@ fn cut_names_why_nothing_cuts_and_fixes_it() {
     run(&s, "object.set_cut", json!({ "ids": [id], "cut": false }));
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
-    assert!(h.query_by_label("Nothing to cut").is_some());
-    let text = "'square' is set to skip, so the knife leaves it out.";
+    assert!(h.query_by_label("Nothing to send").is_some());
+    let text = "'square' is set to Skip, so the job leaves it out.";
     assert!(h.query_by_label(text).is_some());
     h.get_by_role_and_label(Role::Button, "Cut it").click();
     h.run_plan();
@@ -256,7 +256,7 @@ fn an_empty_document_says_how_to_start() {
     let mut h = harness(&dir, s, false);
     to_cut(&mut h);
     assert!(
-        h.query_by_label("The document is empty, so there is nothing to cut.")
+        h.query_by_label("The document is empty, so there is nothing to send.")
             .is_some()
     );
     assert!(
@@ -375,7 +375,7 @@ fn a_job_that_cuts_shows_its_issues_with_fixes_in_cut() {
     to_cut(&mut h);
     assert!(
         h.query_by_label(
-            "'lines': 1 filled shape has no area or is thinner than 0.01 mm, so the cut mode Object outlines cuts nothing of it."
+            "'lines': 1 filled shape has no area or is thinner than 0.01 mm, so the line mode Object outlines cuts nothing of it."
         )
         .is_some()
     );

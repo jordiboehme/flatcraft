@@ -50,7 +50,7 @@ pub enum LeftOutKind {
     Skipped,
 }
 
-/// One object a job leaves out by the person's own choice, for the Cut
+/// One object a job leaves out by the person's own choice, for the Plan
 /// panel's notes. Its text is in [`JobResult::warnings`] too.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LeftOut {
@@ -1987,7 +1987,7 @@ pub(crate) fn build_planned_with(
     let cut_plan = plan_with_regions(&placed, &pipeline, &regions).map_err(|e| match e {
         PlanError::Empty => {
             let nothing_to_cut = true;
-            let mut text = String::from("Nothing to cut: no visible object has cut paths.");
+            let mut text = String::from("Nothing to send: no visible object has cut paths.");
             for w in &warnings {
                 text.push(' ');
                 text.push_str(w);
@@ -2004,7 +2004,7 @@ pub(crate) fn build_planned_with(
             min_cut_mm,
         } => {
             let mut text = format!(
-                "Nothing to cut: {} shorter than half a plotter step ({min_cut_mm} mm).",
+                "Nothing to send: {} shorter than half a plotter step ({min_cut_mm} mm).",
                 short_paths(dropped)
             );
             for w in &warnings {
@@ -2263,12 +2263,12 @@ pub const NOT_IN_DOCUMENT: &str = "None of those objects is in this document.";
 
 /// The refusal of a one-off send where nothing kept is cut.
 pub const NOTHING_SELECTED_IS_CUT: &str =
-    "Nothing you selected is cut: it is hidden or set to Skip cutting.";
+    "Nothing you selected can be sent: it is hidden or set to Skip.";
 
 /// The refusal of a one-off send where nothing kept is cut, and some of
 /// it (not all) waits under the frame of its Auto-arrange or Auto-copy
 /// group.
-pub const NOTHING_SELECTED_IS_CUT_OR_FITS: &str = "Nothing you selected is cut: it is hidden, set to Skip cutting, or does not fit its group's frame.";
+pub const NOTHING_SELECTED_IS_CUT_OR_FITS: &str = "Nothing you selected can be sent: it is hidden, set to Skip, or does not fit its group's frame.";
 
 /// Which refusal says why nothing kept is cut: the `overflow_only` text
 /// of the groups' kind ([`crate::auto_group::overflow_only`]) when all of
@@ -2296,7 +2296,7 @@ pub fn nothing_cut_reason(
     }
 }
 
-/// Narrows `doc` to a one-off send of `ids` (Cut selected only): keeps
+/// Narrows `doc` to a one-off send of `ids` (Send selected only): keeps
 /// the objects in `ids`, the members of the groups in `ids`, and every
 /// object joined to a kept one by an outline link (the linked outlines of
 /// a kept original, the originals of a kept outline, followed until none
@@ -2305,7 +2305,7 @@ pub fn nothing_cut_reason(
 /// objects from `seed`). Kept objects lose `cut_alone`: a
 /// test cut on its own before is cut again when it is picked. Everything
 /// else is removed, and the groups it leaves empty or alone with it.
-/// Each kept object still follows its own Hidden, Skip cutting and
+/// Each kept object still follows its own Hidden, Skip and
 /// greying. Returns the kept test patterns that are cut (the ones a done
 /// send marks as cut alone).
 ///

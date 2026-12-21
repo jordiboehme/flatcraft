@@ -256,7 +256,7 @@ fn the_cut_workspace_shows_the_notes_in_details_above_the_send_button() {
     let mut h = harness_with(&dir, s.clone(), |a| a);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
-    // In the Cut panel's Details, which starts open.
+    // In the Plan panel's Details, which starts open.
     let notes = h.get_by_label("Tape the corners down.").rect();
     let send = h
         .get_by_role_and_label(Role::Button, "Send to File Output")

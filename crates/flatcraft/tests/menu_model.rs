@@ -133,7 +133,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Bridge",
             "Auto bridges...",
             "Send to File Output",
-            "Cut Selected Only"
+            "Send Selected Only"
         ]
     );
     assert_eq!(
@@ -175,7 +175,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Link copies",
             "Unlink",
             "-",
-            "Skip cutting",
+            "Skip",
             "Hide",
             "Pick what stays...",
             "Rename",
@@ -382,7 +382,7 @@ fn hide_and_skip_cutting_flip_their_titles() {
     h.run_plan();
     let m = model_of(&mut h, &[]);
     assert_eq!(leaf(&m, &Cmd::ToggleHide).title, "Show");
-    assert_eq!(leaf(&m, &Cmd::ToggleCut).title, "Cut again");
+    assert_eq!(leaf(&m, &Cmd::ToggleCut).title, "Include again");
     assert!(leaf(&m, &Cmd::ToggleHide).enabled);
 }
 
@@ -1372,8 +1372,8 @@ fn menu_ids_follow_the_new_names() {
     );
 }
 
-/// File > Cut Selected Only sits right after the Send item and follows
-/// Cut selected only's gate: dimmed outside Cut, while typing, and while
+/// File > Send Selected Only sits right after the Send item and follows
+/// Send selected only's gate: dimmed outside Cut, while typing, and while
 /// the gate says no.
 #[test]
 fn file_menu_has_cut_selected_only() {
@@ -1397,7 +1397,7 @@ fn file_menu_has_cut_selected_only() {
         .position(|l| l.cmd == Cmd::SendToFile)
         .unwrap();
     assert_eq!(leaves[at + 1].cmd, Cmd::SendSelected);
-    assert_eq!(leaves[at + 1].title, "Cut Selected Only");
+    assert_eq!(leaves[at + 1].title, "Send Selected Only");
     assert!(leaves[at + 1].enabled);
     assert!(leaves[at + 1].accel.is_none(), "no key for it yet");
     assert_eq!(Cmd::parse(&Cmd::SendSelected.id()), Some(Cmd::SendSelected));

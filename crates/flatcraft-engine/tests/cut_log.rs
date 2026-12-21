@@ -147,7 +147,7 @@ fn a_completed_send_appends_an_entry() {
 fn a_send_that_fails_appends_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
-    // Nothing to cut.
+    // Nothing to send.
     assert!(s.execute("job.send", json!({}), Origin::User).is_err());
     assert_eq!(log_text(&dir), "");
 }

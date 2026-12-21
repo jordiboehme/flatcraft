@@ -840,7 +840,7 @@ fn prefs_are_read_fresh_and_fail_closed() {
             .unwrap_err();
     assert_eq!(e, CommandError::Refused(AGENT_START_REFUSAL.into()));
 
-    // The file cannot be read: agent cuts are off.
+    // The file cannot be read: agent jobs are off.
     std::fs::write(&file, "allow_agent_cuts = [").unwrap();
     let e =
         r.s.execute("job.send", json!({}), Origin::Agent)
@@ -2636,7 +2636,7 @@ fn an_agent_confirms_eject_only_when_allowed() {
     .unwrap();
     let id = r.send(Origin::User);
     assert_eq!(r.waiting(id).hand_actions[0], EJECT_FIRST);
-    // "Allow agents to start cuts" is off: refused, the mark stays.
+    // "Allow agents to start jobs" is off: refused, the mark stays.
     let e =
         r.s.execute("jobs.start", json!({ "id": id.0 }), Origin::Agent)
             .unwrap_err();

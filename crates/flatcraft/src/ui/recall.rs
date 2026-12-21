@@ -1,4 +1,4 @@
-//! What differs from the last good cut, in the start check and the Cut
+//! What differs from the last good cut, in the start check and the Plan
 //! panel: the texts,
 //! the card under the heading [`HEADING`] with one line per step and its
 //! own hover card, and why "Use those" is dimmed. The comparison is
@@ -25,29 +25,29 @@ pub const USE_CARD: &str = "Puts the force, speed, passes and blade depth of you
 /// last good cut): force and speed never go back (ruling X2).
 pub const USE_CARD_HPGL: &str = "Puts the passes and the blade depth of the last good cut back on the design, as one step you can undo. Force and speed stay with the cutter.";
 /// The hover card of [`USE`] in the start check.
-pub const USE_CHECK_CARD: &str = "Puts the force, speed, passes and blade depth of your last good cut back on the design, as one change you can undo, and sends it again. This check closes and a new one opens with those values; the new job goes to the end of this machine's line. Nothing is cut until you start it.";
+pub const USE_CHECK_CARD: &str = "Puts the force, speed, passes and blade depth of your last good cut back on the design, as one change you can undo, and sends it again. This card goes, and a new one with those values shows once the job, now at the end of this machine's line, has its turn. Nothing is cut until you start it.";
 /// The hover card of [`USE`] in the start check of an HPGL cutter (now or
 /// in the last good cut): force and speed never go back (ruling X2).
 pub const USE_CHECK_CARD_HPGL: &str = "Puts the passes and the blade depth of the last good cut back on the design and sends it again, as one step you can undo. Force and speed stay with the cutter.";
-/// Why [`USE`] is dimmed: a one-off send (Cut selected only, Cut the
+/// Why [`USE`] is dimmed: a one-off send (Send selected only, Cut the
 /// test).
-pub const ONE_OFF_WHY: &str = "This job cuts only part of the design. Change the values in the Cut panel, then send that part again.";
+pub const ONE_OFF_WHY: &str = "This job cuts only part of the design. Change the values in the Plan panel, then send that part again.";
 /// Why [`USE`] is dimmed: between steps, at a resume, or while another
 /// job of the document runs.
 pub const RUNNING_WHY: &str =
     "A job of this document is running. Change the values once it is done.";
-/// Why the Cut panel's [`USE`] is dimmed: the person's own job of the
+/// Why the Plan panel's [`USE`] is dimmed: the person's own job of the
 /// document waits at its first start check or after a failure. Its check
 /// puts the values on that job; the panel would only change the design.
 pub const WAITING_CHECK_WHY: &str = "A job of this design waits at its start check in Jobs. Press Use those there, so that job runs with these values.";
-/// Why the Cut panel's [`USE`] is dimmed: the person's own job of the
+/// Why the Plan panel's [`USE`] is dimmed: the person's own job of the
 /// document waits in the machine's line; its start check comes later.
 pub const WAITING_LINE_WHY: &str = "A job of this design waits in line. Its start check shows in Jobs when its turn comes: press Use those there, so that job runs with these values.";
-/// Why the Cut panel's [`USE`] is dimmed: the person's own job of the
+/// Why the Plan panel's [`USE`] is dimmed: the person's own job of the
 /// document waits for a folder; that wait has no start check.
 pub const WAITING_FOLDER_WHY: &str = "A job of this design waits for a folder, with the values it had when you pressed Send. Stop it, then press Use those here and send again.";
 /// Why [`USE`] is dimmed: an agent's job.
-pub const AGENT_JOB_WHY: &str = "An agent sent this job. Change the values in the Cut panel and send again, or ask the agent to.";
+pub const AGENT_JOB_WHY: &str = "An agent sent this job. Change the values in the Plan panel and send again, or ask the agent to.";
 /// Why [`USE`] is dimmed: the design of the job is being saved.
 pub const SAVING_WHY: &str = "Wait until the design is saved.";
 /// Why [`USE`] is dimmed: a blade differs, so its force and depth do not
@@ -60,7 +60,7 @@ pub const DOC_CLOSED_WHY: &str =
 /// and nothing of the step can go back.
 pub const USE_PRESET_WHY: &str = "Nothing here can go back on the design. The difference is the speed in the machine's preset: change Speed (VS) in Settings, under Profiles, Plotters.";
 /// Why [`USE`] is dimmed: the design changed after Send.
-pub const CHANGED_WHY: &str = "The design changed after Send, so this job no longer matches it. Change the values in the Cut panel and send again.";
+pub const CHANGED_WHY: &str = "The design changed after Send, so this job no longer matches it. Change the values in the Plan panel and send again.";
 
 /// The end of [`card`] when the blade differs.
 const BLADE_SITS: &str =
@@ -91,7 +91,7 @@ pub fn card_in(r: &StepRecall, tz: &jiff::tz::TimeZone) -> String {
 
 /// The card of `recalls` (not empty) with its "Use those" button, its
 /// hover card `use_card` ([`USE_CHECK_CARD`] or [`USE_CHECK_CARD_HPGL`] in the start check,
-/// [`USE_CARD`] or [`USE_CARD_HPGL`] in the Cut panel), dimmed with `why`. True when the
+/// [`USE_CARD`] or [`USE_CARD_HPGL`] in the Plan panel), dimmed with `why`. True when the
 /// button was clicked.
 pub fn show(
     ui: &mut Ui,

@@ -2474,7 +2474,7 @@ fn the_start_up_preferences_warning_is_one_line() {
 }
 
 /// A broken file put back exactly as it was read last (same time and size,
-/// like `cp -p` of a backup) is read again, so agent cuts come back.
+/// like `cp -p` of a backup) is read again, so agent jobs come back.
 #[test]
 fn an_exact_restore_after_a_broken_file_is_read_again() {
     use std::time::{Duration, Instant, SystemTime};
@@ -4256,7 +4256,7 @@ fn job_send_description_has_no_coming_soon() {
     }
     let send = registry::get("job.send").unwrap().description();
     for part in [
-        "Allow agents to start cuts",
+        "Allow agents to start jobs",
         "cannot clear",
         "Pause is not offered on a USB plotter",
     ] {

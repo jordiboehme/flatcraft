@@ -1,5 +1,5 @@
 //! Collapsible side panels. Every side panel (the Layout Objects panel,
-//! the Layout Cut and Job panel, the Prepare workspace's stage panel, the
+//! the Layout Object and Job panel, the Prepare workspace's stage panel, the
 //! Machines panel and the Jobs panel) has a chevron in its header that
 //! collapses it into a [`RAIL_W`] wide rail. The rail is one button: a click anywhere on it
 //! opens the panel again.
@@ -46,9 +46,9 @@ pub const MACHINES_BELOW: f32 = 1600.0;
 pub enum SidePanel {
     /// Layout, left.
     Objects,
-    /// Layout, right: Cut and Job.
+    /// Layout, right: Object and Job.
     Settings,
-    /// Prepare, right: the Cut panel (hints, details and Send).
+    /// Prepare, right: the Plan panel (hints, details and Send).
     Cut,
     /// What each machine is doing, left of the right panel.
     Machines,
@@ -93,7 +93,7 @@ pub struct Panels {
     /// The window width of this frame, in points.
     pub window_w: f32,
     /// A tool card is open (Layout). It sits on top of the inspector, so
-    /// the Cut and Job panel shows while it is open, whatever the width
+    /// the Object and Job panel shows while it is open, whatever the width
     /// and the person's choice. Never stored: the choice stays as it was.
     pub card_open: bool,
     /// A start check or a folder to pick waits in Jobs: the Jobs panel
@@ -221,7 +221,7 @@ pub enum Dot {
     /// The job is ready, but the quiet quality check found spots worth a
     /// look (see `simulate::SimState::quality`).
     Quality,
-    /// A job is cutting (the Machines rail).
+    /// A job is running (the Machines rail).
     Cutting,
     /// A job waits for the person (the Machines rail).
     WaitsForYou,
@@ -231,12 +231,12 @@ impl Dot {
     /// What the dot says.
     pub fn label(self) -> &'static str {
         match self {
-            Dot::Ready => "Ready to cut",
+            Dot::Ready => "Ready to send",
             Dot::Warning => "The job has warnings",
-            Dot::Nothing => "Nothing to cut",
+            Dot::Nothing => "Nothing to send",
             Dot::Notes => "Has notes",
             Dot::Quality => "The simulation found spots worth a look",
-            Dot::Cutting => "A job is cutting",
+            Dot::Cutting => "A job is running",
             Dot::WaitsForYou => "A job waits for you",
         }
     }
@@ -256,7 +256,7 @@ impl Dot {
 
 /// The one rule for the state dot, used by the Layout and the Prepare rails.
 ///
-/// Grey: no visible object is set to be cut ("Nothing to cut"). Amber: a
+/// Grey: no visible object is set to be cut ("Nothing to send"). Amber: a
 /// real problem of the job: no plotter or material, a plotter or mat
 /// problem, a cut object outside the cutting area, or a warning of the
 /// job builder that is not the person's own choice. A hidden or a skipped
@@ -393,7 +393,7 @@ fn mode_word(m: CutMode) -> &'static str {
     super::settings::mode_name(m)
 }
 
-/// The Cut and Job rail: the selection as the inspector's heading names
+/// The Object and Job rail: the selection as the inspector's heading names
 /// it, with its cut mode ("Star: Object outlines", "2 objects: mixed"),
 /// then the job line's parts: plotter, material, mat and strategy.
 pub fn settings_summary(snap: &Snapshot, dot: Dot) -> Summary {
@@ -434,7 +434,7 @@ pub fn cut_summary(send: &str, dot: Dot) -> Summary {
 
 /// The Machines rail: the indicator's words ("Machines", "1 cutting",
 /// "1 cutting · 1 waiting for you"), and an amber dot while a job waits
-/// for the person, else the cut colour while a job cuts.
+/// for the person, else the cut colour while a job runs.
 pub fn machines_summary(counts: Counts) -> Summary {
     let dot = if counts.waiting > 0 {
         Some(Dot::WaitsForYou)

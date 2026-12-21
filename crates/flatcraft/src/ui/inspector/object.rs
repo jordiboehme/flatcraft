@@ -13,7 +13,7 @@
 //!   ([`basic_shape`]).
 //! - Outline, for one linked outline on its own: its settings, Select
 //!   original and Detach ([`offset`]).
-//! - Cut: for one object with shapes, the Shapes line first (how many,
+//! - Lines: for one object with shapes, the Shapes line first (how many,
 //!   what changed, Edit shapes and Reset all); cut mode, keep (with the
 //!   picker on the mat), strokes and overcut (the material's, or the
 //!   object's own). Bridges alone dim them all; with bridges selected the
@@ -78,7 +78,7 @@ pub const SHAPE: &str = shape::SHAPE;
 /// Shape section comes first ([`INSIDE_SECTIONS`]) and Position and size
 /// is titled [`POSITION_INSIDE`].
 pub const SECTIONS: [(&str, &str); 5] = [
-    (CUT, "Cut"),
+    (CUT, "Lines"),
     (POSITION, "Position and size"),
     (ARRANGE, ARRANGE_NAME),
     (SOURCE, "Source"),
@@ -191,7 +191,7 @@ pub const POSITION_INSIDE: &str = "Shape position and size";
 /// for the reachability test.
 pub const SHAPE_SETTINGS: [(&str, &str); 2] = [(SHAPE, shape::HIDDEN), (SHAPE, shape::RESET)];
 
-/// The buttons of the Shapes line at the top of Cut, for the reachability
+/// The buttons of the Shapes line at the top of Lines, for the reachability
 /// test: shown for one object with more than one shape, Reset all only
 /// when its shapes were changed or hidden.
 pub const SHAPES_ROW: [(&str, &str); 2] = [
@@ -214,7 +214,7 @@ pub const FIELDS: [(SizeField, &str); 6] = [
 /// section, at most one fold away. The Source actions depend on the
 /// object (a file, a picture): they are [`SOURCE_ITEMS`], always shown.
 pub const SETTINGS: [(&str, &str); 28] = [
-    (CUT, "Cut mode"),
+    (CUT, "Line mode"),
     (CUT, "Keep"),
     (CUT, keep_pick::BUTTON),
     (CUT, "Strokes"),
@@ -244,7 +244,7 @@ pub const SETTINGS: [(&str, &str); 28] = [
     (SOURCE, "File"),
 ];
 
-/// The rows of the Cut section's Advanced part, for the reachability test:
+/// The rows of the Lines section's Advanced part, for the reachability test:
 /// the lengths of the line style, always shown (dimmed when the style has
 /// no such length).
 pub const LINE_STYLE_ROWS: [&str; 3] = [
@@ -253,7 +253,7 @@ pub const LINE_STYLE_ROWS: [&str; 3] = [
     line_style::DASH_PATTERN,
 ];
 
-/// The rows of the Bridges part of Cut, for the reachability test: shown
+/// The rows of the Bridges part of Lines, for the reachability test: shown
 /// while a bridge is selected.
 pub const BRIDGE_ROWS: [&str; 2] = ["Width", "Status"];
 
@@ -268,7 +268,7 @@ pub const STATUS_CARD: &str =
 pub const ALIGN_TO_AREA: &str = "Align to the cutting area";
 
 /// The cards of the sections.
-pub const CUT_CARD: &str = "What is cut of the selected objects, and which side of the cut you keep. Each change is one step to undo.";
+pub const CUT_CARD: &str = "Which lines of the selected objects are cut or drawn, and which side of a cut you keep. Each change is one step to undo.";
 pub const POSITION_CARD: &str = "Where the selection sits on the mat and how big it is: the same fields as Position and size in the ribbon. Type a number or a calculation, then press Tab or Enter or click elsewhere. Esc puts the old value back.";
 pub const POSITION_INSIDE_CARD: &str = "Where the picked shapes sit on the mat and how big they are: the same fields as Position and size in the ribbon. Type a number or a calculation, then press Tab or Enter or click elsewhere. Esc puts the old value back.";
 pub const ARRANGE_CARD: &str = "Line the objects up, space them evenly, put them in front of or behind others, or group them so they act as one.";
@@ -285,7 +285,7 @@ pub const OVERCUT_MIXED: &str = "The selected objects have different overcuts; t
 pub const TEXT_STROKES: &str = "A text is cut once around its letters, or along their centre lines when it is drawn as Centre line, so there are no strokes to choose.";
 
 /// Why Strokes is dimmed.
-pub const STROKES_ALL_LINES: &str = "All lines cuts every line along its middle, so there is no stroke to outline. Pick another cut mode first.";
+pub const STROKES_ALL_LINES: &str = "All lines cuts every line along its middle, so there is no stroke to outline. Pick another line mode first.";
 
 /// The card of the Keep pick button.
 const PICK_CARD: &str = keep_pick::HINT;
@@ -390,7 +390,7 @@ pub fn count_units(snap: &Snapshot, units: &[u64]) -> String {
 pub const HEADING_CARD: &str = "What the panel below changes: the selected objects. Click the job line above to see the job instead.";
 
 /// The card of the heading inside an object.
-pub const HEADING_INSIDE_CARD: &str = "You are inside this object. Shape and Shape position and size change the picked shapes; Cut, Source and Hints change the whole object. Click the job line above to see the job instead.";
+pub const HEADING_INSIDE_CARD: &str = "You are inside this object. Shape and Shape position and size change the picked shapes; Lines, Source and Hints change the whole object. Click the job line above to see the job instead.";
 
 /// The sentence on linked copies in the heading's and the sections'
 /// cards, when the selection has some.
@@ -453,11 +453,11 @@ pub fn panel(
             }
         }
     }
-    // Only texts: their words and settings come right before Cut.
+    // Only texts: their words and settings come right before Lines.
     if text::shows(snap, &ids) {
         text::section(ui, &mut st.words_edit, snap, &ids, actions);
     }
-    // Only basic shapes of one kind: their settings come right before Cut.
+    // Only basic shapes of one kind: their settings come right before Lines.
     if basic_shape::shows(snap, &ids) {
         basic_shape::section(ui, &mut st.keep_regular, snap, &ids, actions);
     }
@@ -468,7 +468,7 @@ pub fn panel(
     hints(ui, st, snap, t, actions);
 }
 
-/// The summary of the Cut section: cut mode and keep ("Mixed" when they
+/// The summary of the Lines section: line mode and keep ("Mixed" when they
 /// differ).
 pub fn cut_summary(snap: &Snapshot) -> String {
     let mode = common(cut_objects(snap).map(|o| o.cut.mode)).map_or("Mixed", mode_name);
@@ -489,7 +489,7 @@ fn cut_objects(snap: &Snapshot) -> impl Iterator<Item = &ObjView> {
         .filter(move |o| only_bridges || !o.is_bridge())
 }
 
-/// The Cut summary's note when nothing of a selected object is cut.
+/// The Lines summary's note when nothing of a selected object is cut.
 pub const NOTHING_CUT_NOTE: &str = "nothing cut";
 
 /// Why nothing of each selected object is cut (see `Snapshot::nothing_cut`),
@@ -526,7 +526,7 @@ fn cut(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Ac
     blocks::section(
         ui,
         CUT,
-        "Cut",
+        "Lines",
         &card,
         &cut_summary(snap),
         true,
@@ -536,8 +536,8 @@ fn cut(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Ac
     actions.extend(more);
 }
 
-/// Why Cut mode and Strokes are dimmed for a linked outline.
-pub const OUTLINE_CUT: &str = "An outline is cut along its line, so there is nothing to choose here. Its shape follows the cut mode and strokes of the original, so change them there.";
+/// Why Line mode and Strokes are dimmed for a linked outline.
+pub const OUTLINE_CUT: &str = "An outline is cut along its line, so there is nothing to choose here. Its shape follows the line mode and strokes of the original, so change them there.";
 
 fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Action>) {
     let doc_id = snap.doc_id;
@@ -547,7 +547,7 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
     shape::shapes_row(ui, st, snap, actions);
     blocks::labels(
         ui,
-        &["Cut mode", "Keep", "Strokes", line_style::ROW, "Overcut"],
+        &["Line mode", "Keep", "Strokes", line_style::ROW, "Overcut"],
     );
     // Bridges alone have no cut of their own: every row waits. With
     // other objects, the rows change those (the engine passes bridges by).
@@ -596,7 +596,7 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
     let mut picked = None;
     blocks::row_dimmed(
         ui,
-        "Cut mode",
+        "Line mode",
         Setting::CutMode.card(),
         mode_why,
         None,
@@ -751,7 +751,7 @@ fn line_style_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     }
 }
 
-/// The lengths of the line style, in the Cut section's Advanced part: Cut
+/// The lengths of the line style, in the Lines section's Advanced part: Cut
 /// length and Gap length for Fold and Tear-off, the Dash pattern for
 /// Dashed (in mm on the mat). A row the style does not have waits, and
 /// says why. A typed value sends the style with all its lengths, so the

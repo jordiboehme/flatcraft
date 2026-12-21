@@ -153,7 +153,7 @@ fn the_window_opens_from_each_entry_point() {
     // The Materials row in Settings, over the Settings window.
     in_window(&h, Role::Button, "Settings").click();
     h.run_plan();
-    in_window(&h, Role::Tab, "Cutting").click();
+    in_window(&h, Role::Tab, "Jobs").click();
     h.run_plan();
     // The default material's picker sets a setting, not the job: no
     // "Browse materials..." there; the Materials row opens the window.

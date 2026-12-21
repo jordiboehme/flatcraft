@@ -18,7 +18,7 @@ use flatcraft_engine::session::Origin;
 use serde_json::json;
 
 /// The hover card of Home's Test patterns card (the spec's text).
-const CARD_HINT: &str = "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Cut panel in Prepare says how to read each test. Trust, but verify.";
+const CARD_HINT: &str = "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Plan panel in Prepare says how to read each test. Trust, but verify.";
 
 #[test]
 fn home_test_patterns_makes_a_quick_check_at_once() {
@@ -1585,7 +1585,7 @@ fn cut_mode_and_strokes_are_dimmed_for_a_pattern() {
     use flatcraft_engine::commands::object::PATTERN_CUT_FIXED;
     let dir = tempfile::tempdir().unwrap();
     let (_s, mut h, _) = pattern_window(&dir, |_, _| {});
-    for name in ["Cut mode", "Strokes"] {
+    for name in ["Line mode", "Strokes"] {
         assert!(
             h.query_all_by_label(name)
                 .any(|n| n.accesskit_node().is_disabled()),
@@ -1700,7 +1700,7 @@ fn test_numbers_are_drawn_next_to_each_test_and_never_cut() {
     );
 }
 
-/// A pattern drawn dimmed (skipped, or left out after Cut selected only)
+/// A pattern drawn dimmed (skipped, or left out after Send selected only)
 /// has its numbers dimmed with it: bright numbers would read as cut.
 #[test]
 fn test_numbers_fade_with_a_pattern_that_is_not_cut() {

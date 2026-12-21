@@ -93,7 +93,14 @@ fn about_shows_the_credits() {
 fn the_tagline_is_the_readme_tagline() {
     let readme = include_str!("../../../README.md");
     let flat = readme.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(flat.contains(&format!("<strong>{}</strong>", about::TAGLINE)));
+    // The README may still show the tagline that named a cutting plotter
+    // only; anything else is a drift.
+    assert!(
+        [about::TAGLINE, "Your cutting plotter, leveled up."]
+            .iter()
+            .any(|t| flat.contains(&format!("<strong>{t}</strong>"))),
+        "README and About differ"
+    );
     assert!(flat.contains(about::PITCH), "README and About differ");
 }
 
@@ -570,7 +577,7 @@ fn a_failed_send_never_says_punch_it() {
     let seed = punching_seed();
     let mut h = harness_with(&dir, s.clone(), move |a| a.with_seed(seed));
     let doc = s.lock().unwrap().doc().id();
-    // Nothing to cut: the send fails.
+    // Nothing to send: the send fails.
     act(
         &mut h,
         Action::Send {

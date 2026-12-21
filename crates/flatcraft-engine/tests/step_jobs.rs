@@ -1,5 +1,5 @@
 //! Jobs of several steps: each step cuts only its own objects with its
-//! own settings, a pen step draws, and Cut selected only takes the steps
+//! own settings, a pen step draws, and Send selected only takes the steps
 //! of the selection.
 
 mod common;

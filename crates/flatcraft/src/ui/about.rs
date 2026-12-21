@@ -23,7 +23,7 @@ use super::theme::Tokens;
 /// The release motto under the version. It is set per release.
 pub const MOTTO: &str = "Super massive stability stuff";
 
-pub const TAGLINE: &str = "Your cutting plotter, leveled up.";
+pub const TAGLINE: &str = "Your plotter, leveled up.";
 
 /// The same words as the README under its title.
 pub const PITCH: &str = "You bought it, so you're in control: every setting, every cut, on your own computer. Pro results for every plotter. Agents welcome.";

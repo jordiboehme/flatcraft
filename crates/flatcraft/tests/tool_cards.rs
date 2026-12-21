@@ -653,7 +653,7 @@ fn card_and_inspector_share_column_at_900() {
     let mut h = window(&dir, s.clone(), 900.0);
     // At 900 pt the right panel is a rail until a card opens.
     assert!(
-        h.query_by_label_contains("Open the Cut and Job panel")
+        h.query_by_label_contains("Open the Object and Job panel")
             .is_some()
     );
     for kind in KINDS {
@@ -666,7 +666,8 @@ fn card_and_inspector_share_column_at_900() {
         h.run_plan();
         open(&mut h, kind);
         assert!(
-            h.query_by_label("Collapse the Cut and Job panel").is_some(),
+            h.query_by_label("Collapse the Object and Job panel")
+                .is_some(),
             "{kind:?}: the panel opens for the card"
         );
         let card = app(&h).ui.prepare.panel_rect.expect("the card is drawn");
@@ -677,7 +678,7 @@ fn card_and_inspector_share_column_at_900() {
             card.left() >= canvas.right(),
             "{kind:?}: {card:?} {canvas:?}"
         );
-        let heading = h.get_by_label("Cut mode").rect();
+        let heading = h.get_by_label("Line mode").rect();
         assert!(
             heading.top() >= card.bottom(),
             "{kind:?}: the inspector below"
@@ -699,7 +700,7 @@ fn card_and_inspector_share_column_at_900() {
     // The card gone, the panel folds back to its rail: the choice was
     // never stored.
     assert!(
-        h.query_by_label_contains("Open the Cut and Job panel")
+        h.query_by_label_contains("Open the Object and Job panel")
             .is_some()
     );
     let stored = Preferences::load(&app(&h).config_dir);
@@ -715,11 +716,11 @@ fn folding_the_panel_cancels_the_card() {
     let mut h = window(&dir, s.clone(), 1400.0);
     let before = document(&s);
     open(&mut h, PanelKind::Rotate);
-    h.get_by_label("Collapse the Cut and Job panel").click();
+    h.get_by_label("Collapse the Object and Job panel").click();
     h.run_plan();
     assert!(app(&h).ui.prepare.panel.is_none());
     assert!(
-        h.query_by_label_contains("Open the Cut and Job panel")
+        h.query_by_label_contains("Open the Object and Job panel")
             .is_some()
     );
     assert_eq!(document(&s), before);

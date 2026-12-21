@@ -76,8 +76,8 @@ pub const PICK_A_MAT: &str = "No mat is picked. Pick one in the list first.";
 /// Why Copy mat is dimmed while the picked mat is hidden.
 pub const HIDDEN_NO_COPY: &str = "Hidden mats cannot be copied. Turn off Hidden first.";
 
-/// Warning under "Allow agents to start cuts".
-pub const AGENT_CUTS_WARNING: &str = "With this on, an agent can start a USB cut without asking you first. Turn it on only when the mat is loaded and you trust the agent. File Output never needs it.";
+/// Warning under "Allow agents to start jobs".
+pub const AGENT_CUTS_WARNING: &str = "With this on, an agent can start a USB job without asking you first. Turn it on only when the mat is loaded and you trust the agent. File Output never needs it.";
 
 /// The kind of preset this window edits: plotters only (materials live
 /// in the material database).

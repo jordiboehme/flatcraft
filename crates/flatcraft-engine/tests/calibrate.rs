@@ -404,7 +404,7 @@ fn agent_usb_offset_series_headless_is_refused() {
     let e =
         unlocked::execute(&s, "tools.offset_series", params.clone(), Origin::Agent).unwrap_err();
     let refusal = CommandError::Refused(
-        "Agents may not start a job on a machine that moves a knife (a plotter or the test machine) in a headless session. Turn on 'Allow agents to start cuts' in the preferences.".into(),
+        "Agents may not start a job on a machine that moves a knife (a plotter or the test machine) in a headless session. Turn on 'Allow agents to start jobs' in the preferences.".into(),
     );
     assert_eq!(e, refusal);
     let mut s = s.lock().unwrap();
@@ -733,7 +733,7 @@ fn a_series_is_not_sent_to_the_simulator() {
 
 #[test]
 fn agent_usb_offset_series_reads_the_preference_from_the_file() {
-    // Headless, with "Allow agents to start cuts" on only in memory: the
+    // Headless, with "Allow agents to start jobs" on only in memory: the
     // file says off, so the series is refused at the gate.
     let d = dirs();
     let mut s = usb_host_session(&d, false);

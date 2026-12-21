@@ -2647,7 +2647,7 @@ fn draw_pattern_drag(
 /// How much a test pattern's numbers fade, the way [`draw_objects`]
 /// fades the pattern itself: faint (0.35) while it waits outside the
 /// object being edited or is greyed, dimmed (0.6) while it is not cut
-/// (skipped, or left out after Cut selected only), else not at all.
+/// (skipped, or left out after Send selected only), else not at all.
 /// Bright numbers on a dimmed pattern would read as "this is cut".
 pub(crate) fn number_fade(snap: &Snapshot, o: &super::prepare::ObjView) -> f32 {
     let waits = snap.inside.as_ref().is_some_and(|v| v.id != o.id);

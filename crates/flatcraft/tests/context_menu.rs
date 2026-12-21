@@ -228,7 +228,7 @@ fn shown(h: &AppHarness) -> Vec<Item> {
         .filter_map(|n| n.accesskit_node().label())
         .collect();
     // The exact name first, else the longest label the entry starts with
-    // ("Paste in place" is no "Paste", "Cut again" no "Cut").
+    // ("Paste in place" is no "Paste", "Include again" no "Cut").
     labels
         .iter()
         .map(|l| {

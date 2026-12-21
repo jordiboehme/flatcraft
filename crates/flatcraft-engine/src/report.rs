@@ -63,17 +63,17 @@ pub enum Code {
     DpiIgnored,
     /// The trace dropped shapes below the minimum feature size.
     ShapesDropped,
-    /// Nothing to cut: the document has no objects.
+    /// Nothing to send: the document has no objects.
     EmptyDocument,
-    /// Nothing to cut: these objects are hidden.
+    /// Nothing to send: these objects are hidden.
     Hidden,
-    /// Nothing to cut: these objects are skipped.
+    /// Nothing to send: these objects are skipped.
     Skipped,
-    /// Nothing to cut: these test patterns were cut on their own already
-    /// (Cut selected only), so the job leaves them out until they are put
+    /// Nothing to send: these test patterns were cut on their own already
+    /// (Send selected only), so the job leaves them out until they are put
     /// back.
     CutAlone,
-    /// Nothing to cut: every cut path is shorter than half a plotter step.
+    /// Nothing to send: every cut path is shorter than half a plotter step.
     TooSmall,
     /// Parts of an object that fall out on a material without a backing
     /// sheet (paper, cardstock): the middle of an O in a Stencil object, a
@@ -1313,7 +1313,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
                 them.2
             ),
             hint: format!(
-                "To cut around the stroke instead, set Strokes to Outline in the Cut section in Layout. A band thinner than {} may tear; the report then says so.",
+                "To cut around the stroke instead, set Strokes to Outline in the Lines section in Layout. A band thinner than {} may tear; the report then says so.",
                 mm(limits.min_feature_mm)
             ),
             // No fix: Outline makes a band under the minimum feature
@@ -1538,8 +1538,8 @@ pub fn nowhere_for(found: &[NowhereIssue], ids: Option<&[ObjectId]>) -> Vec<Issu
 /// The fixes:
 /// - when the object and its projections are None as whole objects, with
 ///   no line of a style of its own, "Cut it here" sets the object back to
-///   Cut (`object.set_line_style`), also for a text or a linked outline;
-/// - else "Cut them here" sets the lines back to the object's style (Cut
+///   Solid (`object.set_line_style`), also for a text or a linked outline;
+/// - else "Cut them here" sets the lines back to the object's style (Solid
 ///   when the object's style is None) with `shape.set_line_style`, which
 ///   does not work on a text, a linked outline or a test pattern: no fix
 ///   there;
@@ -1645,7 +1645,7 @@ fn find_cut_nowhere(doc: &flatcraft_core::document::Document) -> Vec<NowhereIssu
             Some(Fix {
                 label: "Cut it here".into(),
                 description: format!(
-                    "Sets {name} back to Cut, so it is cut in its own step.{}",
+                    "Sets {name} back to Solid, so it is cut in its own step.{}",
                     shared_note(&shared)
                 ),
                 command: "object.set_line_style".into(),
@@ -2407,12 +2407,12 @@ fn fill_ignored(
         },
         paths: n,
         message: format!(
-            "{}: {what} thinner than {}, so the cut mode Object outlines cuts nothing of {them}.",
+            "{}: {what} thinner than {}, so the line mode Object outlines cuts nothing of {them}.",
             quoted(&o.name),
             mm(tolerance)
         ),
         hint: if lines_ok {
-            "The cut mode All lines cuts every path as drawn, these too.".into()
+            "The line mode All lines cuts every path as drawn, these too.".into()
         } else {
             "All lines would cut these, but cut the filled shapes of this object as open lines. Draw these lines as strokes, or move them to their own object.".into()
         },
@@ -2420,7 +2420,7 @@ fn fill_ignored(
             vec![Fix {
                 label: "Cut all lines".into(),
                 description: format!(
-                    "Switches this object to the cut mode All lines: every path is cut as drawn, filled or not.{}",
+                    "Switches this object to the line mode All lines: every path is cut as drawn, filled or not.{}",
                     shared_note(&shared)
                 ),
                 command: "object.set_cut_options".into(),
@@ -3694,7 +3694,7 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
             severity: Severity::Info,
             object_ids: Vec::new(),
             paths: 0,
-            message: "The document is empty, so there is nothing to cut.".into(),
+            message: "The document is empty, so there is nothing to send.".into(),
             hint: "Import an SVG, a PDF or an image (Import in the ribbon, or drop a file on the window), or make test patterns.".into(),
             fixes: Vec::new(),
         });
@@ -3735,10 +3735,10 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
             object_ids: ids.clone(),
             paths: 0,
             message: format!(
-                "{} {verb} set to skip, so the knife leaves {them} out.",
+                "{} {verb} set to Skip, so the job leaves {them} out.",
                 names(&list)
             ),
-            hint: format!("Turn cutting back on for {them}."),
+            hint: format!("Include {them} again."),
             fixes: vec![cut_fix(&ids)],
         });
     }

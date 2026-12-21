@@ -60,7 +60,7 @@ fn collapse_button(h: &AppHarness, panel: &str) -> bool {
 #[test]
 fn each_panel_collapses_and_opens() {
     let (_d, _s, mut h, _) = four(1400.0);
-    for panel in ["Objects", "Cut and Job"] {
+    for panel in ["Objects", "Object and Job"] {
         assert!(collapse_button(&h, panel), "{panel} is open at 1400 pt");
         h.get_by_label(&format!("Collapse the {panel} panel"))
             .click();
@@ -72,16 +72,16 @@ fn each_panel_collapses_and_opens() {
         h.run_plan();
         assert!(collapse_button(&h, panel), "{panel} is open again");
     }
-    // The Cut workspace's Cut panel.
+    // The Prepare workspace's Plan panel.
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
-    assert!(collapse_button(&h, "Cut"));
-    h.get_by_label("Collapse the Cut panel").click();
+    assert!(collapse_button(&h, "Plan"));
+    h.get_by_label("Collapse the Plan panel").click();
     h.run_plan();
-    assert!(rail_open(&h, "Cut"));
-    h.get_by_label_contains("Open the Cut panel").click();
+    assert!(rail_open(&h, "Plan"));
+    h.get_by_label_contains("Open the Plan panel").click();
     h.run_plan();
-    assert!(collapse_button(&h, "Cut"));
+    assert!(collapse_button(&h, "Plan"));
 }
 
 #[test]
@@ -159,7 +159,7 @@ fn settings_summary_names_the_selection_and_the_job() {
 fn cut_summary_names_the_device() {
     let s = rails::cut_summary("Send to File Output", Dot::Ready);
     assert_eq!(s.parts, ["Send to File Output"]);
-    assert_eq!(s.full(), "Send to File Output \u{b7} Ready to cut");
+    assert_eq!(s.full(), "Send to File Output \u{b7} Ready to send");
 }
 
 fn both_dots(h: &mut AppHarness) -> (Dot, Dot) {
@@ -266,14 +266,14 @@ fn small_windows_collapse_the_panels_on_their_own() {
     let (_d, _s, mut h, _) = four(1200.0);
     assert!(rail_open(&h, "Objects"), "left: below 1240 pt");
     assert!(
-        collapse_button(&h, "Cut and Job"),
+        collapse_button(&h, "Object and Job"),
         "right: 1200 pt is above 1100 pt"
     );
     resize(&mut h, 1000.0);
-    assert!(rail_open(&h, "Cut and Job"), "right: below 1100 pt");
+    assert!(rail_open(&h, "Object and Job"), "right: below 1100 pt");
     assert!(rail_open(&h, "Objects"));
     resize(&mut h, 1400.0);
-    assert!(collapse_button(&h, "Cut and Job"), "they open again");
+    assert!(collapse_button(&h, "Object and Job"), "they open again");
     assert!(collapse_button(&h, "Objects"));
 }
 
@@ -282,9 +282,9 @@ fn the_cut_panel_follows_the_right_threshold() {
     let (_d, _s, mut h, _) = four(1000.0);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
-    assert!(rail_open(&h, "Cut"));
+    assert!(rail_open(&h, "Plan"));
     resize(&mut h, 1400.0);
-    assert!(collapse_button(&h, "Cut"));
+    assert!(collapse_button(&h, "Plan"));
 }
 
 #[test]
@@ -292,14 +292,14 @@ fn a_hand_set_state_wins_over_the_width() {
     let (_d, s, mut h, _) = four(1000.0);
     let prefs = |s: &SharedSession| s.lock().unwrap().prefs.clone();
     // Opened by hand in a narrow window: stays open at 900 and 1400 pt.
-    h.get_by_label_contains("Open the Cut and Job panel")
+    h.get_by_label_contains("Open the Object and Job panel")
         .click();
     h.run_plan();
     assert_eq!(prefs(&s).panel_settings, PanelUser::Open);
     resize(&mut h, 900.0);
-    assert!(collapse_button(&h, "Cut and Job"));
+    assert!(collapse_button(&h, "Object and Job"));
     resize(&mut h, 1400.0);
-    assert!(collapse_button(&h, "Cut and Job"));
+    assert!(collapse_button(&h, "Object and Job"));
     // Collapsed by hand in a wide window: stays collapsed.
     h.get_by_label("Collapse the Objects panel").click();
     h.run_plan();
@@ -353,7 +353,7 @@ fn the_ribbon_toggles_act_on_the_same_state() {
         checked
     };
     assert_eq!(toggle(&mut h, "panel.settings"), Some(false));
-    assert!(rail_open(&h, "Cut and Job"));
+    assert!(rail_open(&h, "Object and Job"));
     assert_eq!(toggle(&mut h, "panel.objects"), Some(false));
     assert!(rail_open(&h, "Objects"));
     // The rail's choice shows in the toggle too.
@@ -378,13 +378,13 @@ fn the_ribbon_toggles_act_on_the_same_state() {
         .panels
         .toggle(SidePanel::Settings);
     h.run_plan();
-    assert!(rail_open(&h, "Cut and Job"));
+    assert!(rail_open(&h, "Object and Job"));
 }
 
 #[test]
 fn the_choices_round_trip_in_the_preferences() {
     let (dir, s, mut h, _) = four(1400.0);
-    h.get_by_label("Collapse the Cut and Job panel").click();
+    h.get_by_label("Collapse the Object and Job panel").click();
     h.run_plan();
     let stored = Preferences::read(dir.path()).unwrap();
     assert_eq!(stored.panel_settings, PanelUser::Collapsed);
@@ -539,7 +539,7 @@ fn rail_text_is_turned_and_stays_inside_the_rail() {
     assert!(right.galley.text().starts_with("square: Object outlines"));
     assert!(!left.galley.text().ends_with("..."), "it fits whole");
     assert_text_inside(&h, "Objects", left, false);
-    assert_text_inside(&h, "Cut and Job", right, true);
+    assert_text_inside(&h, "Object and Job", right, true);
     assert_text_inside(&h, "Machines", machines, false);
 }
 
@@ -556,16 +556,17 @@ fn a_long_summary_ends_in_dots_and_never_runs_past_the_rail() {
     to_layout(&mut h);
     h.run_plan();
     let shapes = rotated(&h);
-    assert_eq!(shapes.len(), 3, "Objects, Machines, Cut and Job");
+    assert_eq!(shapes.len(), 3, "Objects, Machines, Object and Job");
     let right = shapes
         .iter()
         .find(|t| t.angle > 0.0 && t.galley.text() != "Machines")
         .unwrap();
     let text = right.galley.text();
     assert!(text.ends_with("..."), "{text}");
-    let b = assert_text_inside(&h, "Cut and Job", right, true);
+    let b = assert_text_inside(&h, "Object and Job", right, true);
     let lay = rails::layout(
-        h.get_by_label_contains("Open the Cut and Job panel").rect(),
+        h.get_by_label_contains("Open the Object and Job panel")
+            .rect(),
         true,
     );
     // It uses the room it has, to within one character.
@@ -592,13 +593,13 @@ fn an_open_tool_card_keeps_the_canvas_usable_at_900() {
     );
     h.run_plan();
     assert!(app(&h).ui.prepare.panel.is_some());
-    // The card sits on top of the inspector: the Cut and Job panel opens
+    // The card sits on top of the inspector: the Object and Job panel opens
     // for it, and no third column takes the canvas' room.
-    assert!(rail_open(&h, "Objects") && collapse_button(&h, "Cut and Job"));
+    assert!(rail_open(&h, "Objects") && collapse_button(&h, "Object and Job"));
     let w = app(&h).ui.prepare.canvas_rect.width();
     assert!(w > 450.0, "the canvas is {w} pt wide");
     resize(&mut h, 1200.0);
-    assert!(collapse_button(&h, "Cut and Job"));
+    assert!(collapse_button(&h, "Object and Job"));
     assert!(app(&h).ui.prepare.canvas_rect.width() > 600.0);
 }
 
@@ -645,7 +646,7 @@ fn a_collapsed_prepare_rail_shows_the_dot_of_the_cut_plan() {
     let mut h = harness_sized(&dir, s, [1000.0, 900.0], 8, |a| a);
     to_layout(&mut h);
     h.run_plan();
-    assert!(rail_open(&h, "Cut and Job"));
+    assert!(rail_open(&h, "Object and Job"));
     let t = app(&h).tokens;
     // The job builder warns that a filled path is too thin to cut.
     let prepare = dot_colour(&h).expect("a dot on the collapsed rail");
@@ -658,14 +659,14 @@ fn a_collapsed_prepare_rail_shows_the_dot_of_the_cut_plan() {
     // rule is used.
     app_mut(&mut h).ui.workspace = Workspace::Layout;
     resize(&mut h, 1400.0);
-    assert!(collapse_button(&h, "Cut and Job"));
+    assert!(collapse_button(&h, "Object and Job"));
 }
 
 #[test]
 fn the_rail_dot_does_not_rebuild_the_job_during_a_drag_or_nudge() {
     use flatcraft::ui::prepare::{Drag, Nudge};
     let (_d, s, mut h, ids) = four(1000.0);
-    assert!(rail_open(&h, "Cut and Job"));
+    assert!(rail_open(&h, "Object and Job"));
     let plan = |h: &AppHarness| app(h).ui.cut.job().expect("a plan");
     let first = plan(&h);
     let change = |h: &mut AppHarness, dx: f64| {
@@ -705,7 +706,7 @@ fn the_rail_dot_does_not_rebuild_the_job_during_a_drag_or_nudge() {
 }
 
 /// The workspace's main action is visible at every window size: at the
-/// smallest window the Cut panel is a rail, yet Send (with its line) sits
+/// smallest window the Plan panel is a rail, yet Send (with its line) sits
 /// whole on the canvas, "Back to the job" too in the simulation view, and
 /// Prepare's Import stays in the ribbon.
 #[test]
@@ -718,7 +719,10 @@ fn the_main_action_is_visible_at_the_smallest_window() {
     let screen = h.ctx.content_rect();
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
-    assert!(rail_open(&h, "Cut"), "the panel folds at the smallest size");
+    assert!(
+        rail_open(&h, "Plan"),
+        "the panel folds at the smallest size"
+    );
     let canvas = app(&h).ui.cut.canvas_rect;
     let send = h.get_by_role_and_label(Role::Button, "Send to File Output");
     assert!(
@@ -791,7 +795,7 @@ fn send_stays_reachable_at_the_smallest_window_with_machines_open() {
     assert!(!send.accesskit_node().is_disabled(), "Send can be pressed");
 }
 
-/// In a narrow window the Cut panel is a rail, so the compact Send's
+/// In a narrow window the Plan panel is a rail, so the compact Send's
 /// reason points at the panel on the right, not at cards "above". Its
 /// line keeps one height, so the button does not move when the reason
 /// changes.
@@ -804,7 +808,7 @@ fn the_compact_send_points_at_the_cut_panel_and_does_not_jump() {
     let mut h = harness_sized(&dir, s.clone(), flatcraft::ui::MIN_WINDOW, 8, |a| a);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
-    // Nothing to cut yet.
+    // Nothing to send yet.
     h.get_by_label(cut::COMPACT_NOTHING_TO_SEND);
     assert!(h.query_by_label(cut::NOTHING_TO_SEND).is_none());
     let empty = h

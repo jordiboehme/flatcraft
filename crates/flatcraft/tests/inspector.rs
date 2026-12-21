@@ -125,7 +125,7 @@ fn job_line_click_shows_job_panel_with_a_selection_and_selection_change_returns(
     let (s, mut h) = window(&dir, 1400.0, |_| {});
     // Nothing selected: the Job panel, no cut options. A click on the job
     // line changes nothing then: the Job panel is already there.
-    assert!(has(&h, "Machine") && !has(&h, "Cut mode"));
+    assert!(has(&h, "Machine") && !has(&h, "Line mode"));
     job_line(&h).click();
     h.run_plan();
     assert_eq!(view(&h), InspectorView::Selection);
@@ -134,19 +134,19 @@ fn job_line_click_shows_job_panel_with_a_selection_and_selection_change_returns(
     run(&s, "object.select", json!({ "ids": [first] }));
     h.run_plan();
     // A selection: the object inspector, the job is behind the job line.
-    assert!(has(&h, "Cut mode") && !has(&h, "Machine"));
+    assert!(has(&h, "Line mode") && !has(&h, "Machine"));
     assert_eq!(view(&h), InspectorView::Selection);
     job_line(&h).click();
     h.run_plan();
     assert_eq!(view(&h), InspectorView::Job);
-    assert!(!has(&h, "Cut mode"), "only the Job panel");
+    assert!(!has(&h, "Line mode"), "only the Job panel");
     assert!(has(&h, "Machine") && has(&h, "Speed"));
     assert_eq!(selection(&s), vec![first], "the selection stays");
     // A second click goes back.
     job_line(&h).click();
     h.run_plan();
     assert_eq!(view(&h), InspectorView::Selection);
-    assert!(has(&h, "Cut mode"));
+    assert!(has(&h, "Line mode"));
     // Another selection goes back too, in the same frame.
     job_line(&h).click();
     h.run_plan();
@@ -154,7 +154,7 @@ fn job_line_click_shows_job_panel_with_a_selection_and_selection_change_returns(
     run(&s, "object.select", json!({ "ids": [second] }));
     h.step();
     assert_eq!(view(&h), InspectorView::Selection);
-    assert!(has(&h, "Cut mode"));
+    assert!(has(&h, "Line mode"));
     // So does another document.
     job_line(&h).click();
     h.run_plan();
@@ -347,7 +347,7 @@ fn section_summary_is_one_line_and_height_is_stable() {
 /// Opens the right panel if it is folded to its rail (at 900 pt it
 /// starts folded).
 fn open_right_panel(h: &mut AppHarness) {
-    if let Some(rail) = h.query_by_label_contains("Open the Cut and Job panel") {
+    if let Some(rail) = h.query_by_label_contains("Open the Object and Job panel") {
         rail.click();
         h.run_plan();
     }
@@ -809,13 +809,13 @@ fn mixed_selection_shows_mixed() {
     the(&h, "2 objects");
     assert_eq!(value(&h, "Keep"), "Mixed");
     // What they share shows as it is.
-    assert_eq!(value(&h, "Cut mode"), "Object outlines");
+    assert_eq!(value(&h, "Line mode"), "Object outlines");
     assert_eq!(value(&h, "Strokes"), "Auto");
     // Folded, the Cut summary says it too.
-    h.get_by_label("Cut").click();
+    h.get_by_label("Lines").click();
     h.run_plan();
     assert!(painted_text(&h, "Object outlines · Mixed"));
-    h.get_by_label("Cut").click();
+    h.get_by_label("Lines").click();
     h.run_plan();
     // Position and size: the common box, and no one angle.
     h.get_by_label("Position and size").click();
@@ -874,13 +874,13 @@ fn object_cut_mode_offers_merged_and_visible() {
         ),
     ] {
         let undo = undo_len(&s);
-        h.get_by_label("Cut mode").click();
+        h.get_by_label("Line mode").click();
         h.run_plan();
         h.get_by_label(entry).click();
         h.run_plan();
         assert_eq!(mode(&s), want);
         assert_eq!(undo_len(&s), undo + 1, "one step to undo");
-        assert_eq!(value(&h, "Cut mode"), entry);
+        assert_eq!(value(&h, "Line mode"), entry);
     }
     // Strokes do not apply to All lines: dimmed, and its card says why.
     run(
@@ -1044,7 +1044,7 @@ fn every_object_setting_is_reachable() {
             h.run_plan();
         }
         reachable_objects(&mut h, &object::SETTINGS);
-        // The lengths of the line style, in the Cut section's Advanced
+        // The lengths of the line style, in the Lines section's Advanced
         // part.
         let advanced = blocks::advanced_id(object::CUT);
         let rows: Vec<(&str, &str)> = object::LINE_STYLE_ROWS
@@ -2468,7 +2468,7 @@ fn steady_feed_follows_the_preset_a_derived_file_preset_sends_with() {
 }
 
 /// The File Output machine stays the one a derived file preset saves
-/// through once its Format is HPGL: the Cut panel shows that machine
+/// through once its Format is HPGL: the Plan panel shows that machine
 /// and plans with the derived preset, as the send does.
 #[test]
 fn a_derived_file_preset_shows_file_output_after_its_format_turned_hpgl() {

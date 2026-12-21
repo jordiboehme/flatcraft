@@ -70,8 +70,8 @@ const REACHABLE: [(&str, &[&str]); 33] = [
             "Objects panel: Collapsed",
         ],
     ),
-    ("panel_settings", &["Cut and Job panel: Auto"]),
-    ("panel_cut", &["Cut panel: Auto"]),
+    ("panel_settings", &["Object and Job panel: Auto"]),
+    ("panel_cut", &["Plan panel: Auto"]),
     ("panel_machines", &["Machines panel: Auto"]),
     ("panel_jobs", &["Jobs panel: Auto"]),
     ("ribbon_pins", &["Reset pins"]),
@@ -104,7 +104,7 @@ const REACHABLE: [(&str, &[&str]); 33] = [
         ],
     ),
     ("offer_save", &[settings_window::OFFER_SAVE]),
-    ("allow_agent_cuts", &["Allow agents to start cuts"]),
+    ("allow_agent_cuts", &["Allow agents to start jobs"]),
     (
         "mcp",
         &[
@@ -211,7 +211,7 @@ fn cancel_discards_apply_keeps_and_ok_keeps_and_closes() {
     // OK stores it and closes.
     h.get_by_role_and_label(Role::Tab, "Agents").click();
     h.run_plan();
-    click(&mut h, "Allow agents to start cuts");
+    click(&mut h, "Allow agents to start jobs");
     click(&mut h, "OK");
     assert!(!is_open(&h));
     assert!(stored(&dir).allow_agent_cuts);
@@ -230,7 +230,7 @@ fn the_close_button_and_escape_drop_the_changes() {
     let mut h = harness(&dir, &s);
     for how in ["x", "escape"] {
         open(&mut h, "Agents");
-        click(&mut h, "Allow agents to start cuts");
+        click(&mut h, "Allow agents to start jobs");
         if how == "x" {
             click(&mut h, CLOSE_NAME);
         } else {
@@ -253,7 +253,7 @@ fn restore_page_defaults_only_touches_that_page() {
     let mut h = harness(&dir, &s);
     open(&mut h, "General");
     click(&mut h, "Reload changed files automatically");
-    h.get_by_role_and_label(Role::Tab, "Cutting").click();
+    h.get_by_role_and_label(Role::Tab, "Jobs").click();
     h.run_plan();
     click(&mut h, "Cut strategy: Fast");
     h.get_by_role_and_label(Role::Tab, "Appearance").click();
@@ -352,7 +352,7 @@ fn search_finds_a_setting_by_a_word_from_its_card() {
     h.get_by_label(SEARCH_NAME).type_text("Voltron");
     h.run_plan();
     // "Voltron" is only in the card of Each object.
-    click(&mut h, "Each object (Cutting)");
+    click(&mut h, "Each object (Jobs)");
     let st = &app(&h).ui.settings;
     assert_eq!(st.page, Page::Cutting);
     assert_eq!(st.highlight.map(|(id, _)| id), Some("rotate_each"));
@@ -377,14 +377,14 @@ fn search_unfolds_a_folded_section() {
     let s = session(&dir);
     let mut h = harness(&dir, &s);
     open(&mut h, "Agents");
-    click(&mut h, "Agent cuts section");
-    assert!(h.query_by_label("Allow agents to start cuts").is_none());
+    click(&mut h, "Agent jobs section");
+    assert!(h.query_by_label("Allow agents to start jobs").is_none());
     h.get_by_label(SEARCH_NAME).click();
     h.run_plan();
     h.get_by_label(SEARCH_NAME).type_text("trust");
     h.run_plan();
-    click(&mut h, "Agent cuts (Agents)");
-    h.get_by_label("Allow agents to start cuts");
+    click(&mut h, "Agent jobs (Agents)");
+    h.get_by_label("Allow agents to start jobs");
 }
 
 #[test]
@@ -394,7 +394,7 @@ fn applied_panels_and_each_object_take_effect_at_once() {
     let mut h = harness(&dir, &s);
     open(&mut h, "Panels");
     click(&mut h, "Objects panel: Collapsed");
-    h.get_by_role_and_label(Role::Tab, "Cutting").click();
+    h.get_by_role_and_label(Role::Tab, "Jobs").click();
     h.run_plan();
     click(&mut h, "Turn and scale each object about its own centre");
     click(&mut h, "OK");
@@ -426,7 +426,7 @@ fn the_default_strategy_starts_new_documents_and_the_panel_shows_it() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Cutting");
+    open(&mut h, "Jobs");
     click(&mut h, "Cut strategy: Outlines last");
     click(&mut h, "OK");
     assert_eq!(stored(&dir).default_strategy, CutStrategy::OutlinesLast);
@@ -520,7 +520,7 @@ fn opening_settings_never_changes_a_stored_value() {
     let file = dir.path().join("preferences.toml");
     let before = std::fs::read(&file).unwrap();
     let mut h = harness(&dir, &s);
-    for page in ["Cutting", "General", "Panels"] {
+    for page in ["Jobs", "General", "Panels"] {
         open(&mut h, page);
         let st = &app(&h).ui.settings;
         assert!(!st.dirty(), "{page}");
@@ -706,7 +706,7 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
     h.hover_at(egui::pos2(1.0, 1.0));
     h.run_plan();
     click(&mut h, "OK");
-    // The X of the test cut tip, with its card, in the Cut panel.
+    // The X of the test cut tip, with its card, in the Plan panel.
     common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     h.get_by_label(TEST_CUT_TITLE);
@@ -886,7 +886,7 @@ fn the_keyboard_start_preference_is_off_by_default() {
     assert!(!Preferences::load(dir.path()).keyboard_start);
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Cutting");
+    open(&mut h, "Jobs");
     let node = h.get_by_label(settings_window::KEYBOARD_START);
     assert_eq!(node.accesskit_node().toggled(), Some(Toggled::False));
     // Its card says what it does and that off means only a click starts.
@@ -905,7 +905,7 @@ fn the_snap_distance_is_a_setting_and_takes_effect_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Cutting");
+    open(&mut h, "Jobs");
     // The ribbon turns Snap on while Settings is open: it writes the
     // switch the way its action does.
     assert!(!s.lock().unwrap().prefs.snap.on);
@@ -942,7 +942,7 @@ fn cancel_drops_a_snap_distance_and_a_typed_one_out_of_range_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Cutting");
+    open(&mut h, "Jobs");
     app_mut(&mut h)
         .ui
         .settings
@@ -958,7 +958,7 @@ fn cancel_drops_a_snap_distance_and_a_typed_one_out_of_range_is_refused() {
     assert_eq!(app(&h).ui.prepare.snapping.distance_px, 8.0);
 
     // A value outside 2..=20 typed into the field is refused.
-    open(&mut h, "Cutting");
+    open(&mut h, "Jobs");
     h.get_by_label("Snap distance value").click();
     h.run_plan();
     h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
@@ -984,7 +984,7 @@ fn restoring_the_cutting_page_resets_only_the_snap_distance() {
         .unwrap();
     let kept = s.lock().unwrap().prefs.snap;
     let mut h = harness(&dir, &s);
-    open(&mut h, "Cutting");
+    open(&mut h, "Jobs");
     click(&mut h, "Restore page defaults");
     let d = app(&h).ui.settings.draft.as_ref().unwrap().snap;
     assert_eq!(d.distance_px, 8.0);
@@ -1010,7 +1010,7 @@ fn the_recent_jobs_choice_is_stored_on_ok() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Cutting");
+    open(&mut h, "Jobs");
     click(&mut h, "Recent jobs: Last days");
     h.get_by_label("Recent jobs count").click();
     h.run_plan();
@@ -1038,12 +1038,10 @@ fn the_recent_jobs_setting_keeps_its_key() {
     let row = settings_window::row("jobs_list");
     assert_eq!((row.section, row.label), ("Jobs", "Recent jobs"));
     assert_eq!(row.card.text(), settings_window::JOBS_LIST_CARD);
-    let path = format!(
-        "Settings > {} > {} > {}",
-        row.page.name(),
-        row.section,
-        row.label
-    );
+    // The group on the page is named like the page, so the path names it
+    // once.
+    assert_eq!(row.page.name(), row.section);
+    let path = format!("Settings > {} > {}", row.page.name(), row.label);
     let card = flatcraft::ui::jobs::panel::RECENT_CARD;
     assert!(card.contains(&path), "{card} names {path}");
     let hits = settings_window::search("recent jobs");
@@ -1057,7 +1055,7 @@ fn the_recent_jobs_count_names_its_unit() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Cutting");
+    open(&mut h, "Jobs");
     let field = h.get_by_label("Recent jobs count").rect();
     let unit = |h: &AppHarness, word: &str| {
         h.query_all_by_label(word)
@@ -1090,7 +1088,7 @@ fn the_side_panel_choices_are_on_the_panels_page() {
     let mut h = harness(&dir, &s);
     open(&mut h, "Panels");
     assert!(h.query_all_by_label_contains("Objects panel").count() > 0);
-    assert!(h.query_all_by_label_contains("Cut panel").count() > 0);
+    assert!(h.query_all_by_label_contains("Plan panel").count() > 0);
     let card = settings_window::row("panel_objects").card.text();
     assert!(card.contains("left of Layout"), "{card}");
 }
@@ -1107,11 +1105,72 @@ fn searching_layout_finds_the_panel_rows() {
     h.run_plan();
     for row in [
         "Objects panel (Panels)",
-        "Cut and Job panel (Panels)",
-        "Cut panel (Panels)",
+        "Object and Job panel (Panels)",
+        "Plan panel (Panels)",
         "Machines panel (Panels)",
         "Jobs panel (Panels)",
     ] {
         h.get_by_label(row);
     }
+}
+
+/// The settings that changed their names are still found by the old ones.
+#[test]
+fn the_old_words_still_find_the_renamed_settings() {
+    let ids = |q: &str| -> Vec<&str> { settings_window::search(q).iter().map(|r| r.id).collect() };
+    assert_eq!(ids("agent cuts").first(), Some(&"allow_agent_cuts"));
+    assert_eq!(ids("agent jobs").first(), Some(&"allow_agent_cuts"));
+    // "Cutting" was the name of the page: each of its rows shows.
+    let cutting = ids("cutting");
+    for r in ROWS
+        .iter()
+        .filter(|r| r.page == settings_window::Page::Cutting)
+    {
+        assert!(cutting.contains(&r.id), "{} not found", r.id);
+    }
+    assert!(cutting.contains(&"allow_agent_cuts"));
+    assert!(ids("cut and job panel").contains(&"panel_settings"));
+    assert!(ids("cut panel").contains(&"panel_cut"));
+}
+
+/// Only the words on the screen changed: what a 0.3.0 file holds keeps
+/// its meaning, and the lines and the pins keep their keys.
+#[test]
+fn a_renamed_label_keeps_its_saved_key() {
+    use flatcraft_core::line_style::LineStyle;
+    use flatcraft_engine::prefs::PanelUser;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("preferences.toml"),
+        r#"
+allow_agent_cuts = true
+panel_settings = "collapsed"
+panel_cut = "open"
+ribbon_pins = ["zoom.fit", "panel.settings"]
+
+[panel_sections]
+"object.cut" = false
+"#,
+    )
+    .unwrap();
+    let p = Preferences::load(dir.path());
+    assert!(p.allow_agent_cuts);
+    assert_eq!(p.panel_settings, PanelUser::Collapsed);
+    assert_eq!(p.panel_cut, PanelUser::Open);
+    assert_eq!(p.ribbon_pins, ["zoom.fit", "panel.settings"]);
+    assert_eq!(p.panel_sections.get("object.cut"), Some(&false));
+    for id in ["allow_agent_cuts", "panel_settings", "panel_cut"] {
+        assert!(settings_window::has_pref(id), "{id}");
+    }
+    // The section of the lines folds under the id it always had.
+    use flatcraft::ui::inspector::object;
+    assert_eq!((object::CUT, "Lines"), object::SECTIONS[0]);
+    assert_eq!(object::CUT, "object.cut");
+    // A solid line is "cut" in a project file.
+    let solid: LineStyle = serde_json::from_str(r#"{"kind":"cut"}"#).unwrap();
+    assert_eq!((solid.key(), solid.name()), ("cut", "Solid"));
+    assert_eq!(
+        serde_json::to_value(LineStyle::Cut).unwrap(),
+        serde_json::to_value(solid).unwrap()
+    );
 }

@@ -216,13 +216,13 @@ pub const AGENT_GONE: &str = "The agent disconnected. The window stays open and 
 pub fn agent_card(status: &str) -> &'static str {
     match status {
         AGENT_CONNECTED => {
-            "An AI agent is working in this window through MCP (the Model Context Protocol, how agents use apps). It did something in the last minute. It cannot start a cut on its own: you confirm every cut."
+            "An AI agent is working in this window through MCP (the Model Context Protocol, how agents use apps). It did something in the last minute. It cannot start a job on its own: you confirm every job."
         }
         AGENT_DISCONNECTED => {
             "The agent's connection closed, so it cannot do anything here any more. The window is yours: keep working, save, and close it when you are done. Start the agent again to connect a new one."
         }
         _ => {
-            "An AI agent is connected through MCP (the Model Context Protocol, how agents use apps), but it did nothing in the last minute. It cannot start a cut on its own: you confirm every cut."
+            "An AI agent is connected through MCP (the Model Context Protocol, how agents use apps), but it did nothing in the last minute. It cannot start a job on its own: you confirm every job."
         }
     }
 }
@@ -634,9 +634,9 @@ pub enum Action {
         doc_id: u64,
         plotter_id: String,
     },
-    /// Cut selected only: a one-off send of the objects `ids` of this
+    /// Send selected only: a one-off send of the objects `ids` of this
     /// document to the plotter `plotter_id` (`job.send` with `ids`).
-    /// Skip cutting stays as it is; a test pattern in it is left out of
+    /// Skip stays as it is; a test pattern in it is left out of
     /// the next full send once it is done.
     SendSelected {
         doc_id: u64,
@@ -1484,7 +1484,7 @@ impl FlatCraftApp {
 
     /// The Send key: in Prepare, the same as the Send button when it could be
     /// pressed; otherwise a notice with the reason the button on screen
-    /// gives (the compact Send's while the Cut panel is folded).
+    /// gives (the compact Send's while the Plan panel is folded).
     fn send_key(&mut self, ctx: &egui::Context, doc_id: u64) {
         if self.ui.workspace != Workspace::Prepare {
             self.toast(Toast::info(cut::SEND_KEY_ONLY_IN_CUT));
@@ -1919,7 +1919,7 @@ impl FlatCraftApp {
     /// on a worker, like the other long commands, and it only ever
     /// simulates (it checks the plotter again when it runs). Every other
     /// send goes to the machine picked in the Prepare bar (else the
-    /// document's machine) and sends the job the Cut panel planned and
+    /// document's machine) and sends the job the Plan panel planned and
     /// shows, without planning again under the lock; when the document
     /// changed since (an agent, or a value committed by the click itself),
     /// it is queued at once as Preparing and planned on the runner
@@ -1971,7 +1971,7 @@ impl FlatCraftApp {
     }
 
     /// Queues the send of `doc_id` to `plotter_id` on the machine picked in
-    /// the Prepare bar (else the document's machine), with the plan the Cut
+    /// the Prepare bar (else the document's machine), with the plan the Plan
     /// panel shows when it is still the document's. The window never waits
     /// on the runner: the job is queued (planned there first when the plan
     /// shown is not the document's now) and its reply comes in
@@ -1994,7 +1994,7 @@ impl FlatCraftApp {
 
     /// Follows the queued send `id` of `doc_id` (see [`sends`]): Send
     /// rests while it is out (`Sends::sending`), and a moment after it went
-    /// through. `only`: a one-off send (Cut selected only).
+    /// through. `only`: a one-off send (Send selected only).
     fn follow_send(
         &mut self,
         ctx: &egui::Context,
@@ -2013,7 +2013,7 @@ impl FlatCraftApp {
         self.pump_sends(ctx);
     }
 
-    /// Cut selected only: a one-off send of the objects `ids` of `doc_id`
+    /// Send selected only: a one-off send of the objects `ids` of `doc_id`
     /// to the plotter `plotter_id`, like [`Self::send`]: nothing goes out
     /// while Send rests, it goes to the machine picked in the Prepare bar, and
     /// it is always planned on the runner for the selection alone
@@ -2067,7 +2067,7 @@ impl FlatCraftApp {
     /// choice the person did not see: when the area was not on screen
     /// (the compact Send, the Send key or the menu with the panel folded,
     /// outside Prepare, Cut the test on the first frame of Prepare), the window
-    /// goes to Prepare, opens the Cut panel (at a width where Auto folds it,
+    /// goes to Prepare, opens the Plan panel (at a width where Auto folds it,
     /// that stores Open, as a click on the rail does) and says so with
     /// `unseen` (which names the button to press again); nothing is sent.
     /// The area's holds come before its target: a ticked box without a
@@ -2136,7 +2136,7 @@ impl FlatCraftApp {
     }
 
     /// Saves `doc_id` to `target` on the save worker, then queues its send
-    /// to `plotter_id` (`only`: Cut selected only's objects); the reply
+    /// to `plotter_id` (`only`: Send selected only's objects); the reply
     /// comes in [`Self::pump_saves`]. Send waits meanwhile
     /// ([`save_offer::SAVING_FIRST`]).
     fn save_and_send(
@@ -2176,7 +2176,7 @@ impl FlatCraftApp {
     /// place: free_spot}`, one undo step, selected). Then it goes to Prepare
     /// and leaves the one-off send of just that pattern to the Prepare
     /// workspace's next frame ([`cut::CutState::pending_selected`]), which
-    /// fires it with Cut selected only's gate. Without room the test goes
+    /// fires it with Send selected only's gate. Without room the test goes
     /// into a new project ([`Self::test_in_new_project`]). Another refusal
     /// is a toast, and nothing more happens.
     pub fn cut_the_test(&mut self, doc_id: u64) {
@@ -5474,7 +5474,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     }
 
     let workspace = app.ui.workspace;
-    // A collapsed Cut and Job rail shows the job's state dot from the same
+    // A collapsed Object and Job rail shows the job's state dot from the same
     // plan the Prepare workspace uses, so the two never disagree. `update`
     // builds only when the input changed.
     // Not while an object is dragged or nudged: the dot keeps its last
@@ -6064,7 +6064,7 @@ pub const STAY_BUSY_HINT: &str = "Keep FlatCraft open and go on working. Nothing
 pub const QUIT_JOBS_TITLE: &str = "Quit FlatCraft?";
 /// The cards of "Quit FlatCraft?" with jobs.
 pub const QUIT_JOBS_HINT: &str =
-    "Stop the running cut where it is, drop the queued jobs and quit FlatCraft.";
+    "Stop the running job where it is, drop the queued jobs and quit FlatCraft.";
 pub const KEEP_WORKING_HINT: &str = "Keep FlatCraft open. The jobs go on, and nothing is stopped.";
 /// How long "Quit anyway" waits for a running step to stop before the
 /// window closes anyway.
@@ -6075,7 +6075,7 @@ pub const QUIT_STOPPING: &str =
     "Stopping... FlatCraft quits once the machine has stopped, in 5 seconds at most.";
 /// [`QUIT_STOPPING`] while FlatCraft watched a plotter cut: quitting
 /// stops the sending, not the plotter.
-pub const QUIT_STOPPING_WATCH: &str = "Stopping... FlatCraft quits once nothing more is being sent, in 5 seconds at most. The plotter cuts on with what it already has.";
+pub const QUIT_STOPPING_WATCH: &str = "Stopping... FlatCraft quits once nothing more is being sent, in 5 seconds at most. The plotter goes on with what it already has.";
 
 /// The notice when a job failed or stopped while "Quit FlatCraft?" was
 /// open: the quit does not go on by itself.
@@ -6085,9 +6085,9 @@ pub const QUIT_HELD_BACK: &str =
 /// The line "Quit FlatCraft?" adds while a plotter over USB has its whole
 /// job and FlatCraft watches it cut: quitting cannot stop that.
 pub const QUIT_WATCH_LINE: &str =
-    "The plotter keeps cutting what it already has. FlatCraft asks about it at the next start.";
+    "The plotter goes on with what it already has. FlatCraft asks about it at the next start.";
 /// The card of "Quit anyway" while FlatCraft watches a plotter cut.
-pub const QUIT_WATCH_HINT: &str = "Stop what is still being sent, drop the queued jobs and quit FlatCraft. A plotter that has its whole job cuts on: only its touchscreen or its power switch stops the knife.";
+pub const QUIT_WATCH_HINT: &str = "Stop what is still being sent, drop the queued jobs and quit FlatCraft. A plotter that has its whole job goes on: only its touchscreen or its power switch stops it.";
 
 /// The line of "Quit FlatCraft?" for `n` jobs that are not finished while
 /// FlatCraft watches a plotter cut ([`QUIT_WATCH_LINE`] follows).
@@ -6109,7 +6109,7 @@ fn jobs_are(n: usize) -> String {
 /// The line of "Quit FlatCraft?" for `n` jobs that are not finished.
 pub fn quit_jobs_line(n: usize) -> String {
     format!(
-        "{} not finished. A running cut stops, and queued jobs are dropped.",
+        "{} not finished. A running job stops, and queued jobs are dropped.",
         jobs_are(n)
     )
 }

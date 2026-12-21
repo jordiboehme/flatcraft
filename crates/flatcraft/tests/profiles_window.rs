@@ -171,9 +171,9 @@ fn allow_agent_cuts_persists() {
     let s = session(&dir);
     let mut h = harness(&dir, &s);
     open(&mut h, "Agents");
-    h.get_by_label("Allow agents to start cuts");
+    h.get_by_label("Allow agents to start jobs");
     assert!(h.query_by_label_contains("without asking you").is_some());
-    click(&mut h, "Allow agents to start cuts");
+    click(&mut h, "Allow agents to start jobs");
     // Staged until OK.
     assert!(!s.lock().unwrap().prefs.allow_agent_cuts);
     click(&mut h, "OK");
@@ -456,7 +456,7 @@ fn the_material_cards_are_not_rebuilt_while_nothing_changes() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Cutting");
+    open(&mut h, "Jobs");
     h.run_plan();
     let before = app(&h).ui.profiles.cards_cache.builds;
     assert!(before >= 1);
@@ -471,7 +471,7 @@ fn default_material_combo_has_the_picker_group_headings() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Cutting");
+    open(&mut h, "Jobs");
     h.get_by_label("Default material").click();
     h.run_plan();
     for group in ["Vinyl", "Iron-on", "Paper and card"] {
@@ -487,7 +487,7 @@ fn default_material_persists_and_new_documents_use_it() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Cutting");
+    open(&mut h, "Jobs");
     h.get_by_label("Default material").click();
     h.run_plan();
     // The list is longer than the popup: scroll the entry into view.

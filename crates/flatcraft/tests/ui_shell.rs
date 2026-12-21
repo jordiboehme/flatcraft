@@ -869,7 +869,7 @@ fn quitting_with_a_waiting_job_asks_first() {
     w.h.run_plan();
     assert!(matches!(held::job(&w.s, id).state, JobState::Waiting(_)));
     ask_quit(&mut w.h);
-    w.h.get_by_label("1 job is not finished. A running cut stops, and queued jobs are dropped.");
+    w.h.get_by_label("1 job is not finished. A running job stops, and queued jobs are dropped.");
     let got = capture(&mut w.h, |h| {
         h.get_by_role_and_label(Role::Button, "Keep working")
             .click();
@@ -895,7 +895,7 @@ fn quit_anyway_stops_the_running_step() {
     w.h.run_plan();
     assert_eq!(held::job(&w.s, queued).state, JobState::Queued);
     ask_quit(&mut w.h);
-    w.h.get_by_label("2 jobs are not finished. A running cut stops, and queued jobs are dropped.");
+    w.h.get_by_label("2 jobs are not finished. A running job stops, and queued jobs are dropped.");
     let got = capture(&mut w.h, |h| {
         h.get_by_role_and_label(Role::Button, "Quit anyway").click();
         h.run_plan();
@@ -1253,7 +1253,7 @@ fn quitting_between_the_steps_of_a_job_asks_first() {
         )
     });
     ask_quit(&mut w.h);
-    w.h.get_by_label("1 job is not finished. A running cut stops, and queued jobs are dropped.");
+    w.h.get_by_label("1 job is not finished. A running job stops, and queued jobs are dropped.");
     let got = capture(&mut w.h, |h| {
         h.get_by_role_and_label(Role::Button, "Quit anyway").click();
         h.run_plan();

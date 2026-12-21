@@ -141,7 +141,7 @@ fn open_from_panel(h: &mut AppHarness) {
 fn open_from_settings(h: &mut AppHarness) {
     h.get_by_role_and_label(Role::Button, "Settings").click();
     h.run_plan();
-    h.get_by_role_and_label(Role::Tab, "Cutting").click();
+    h.get_by_role_and_label(Role::Tab, "Jobs").click();
     h.run_plan();
     h.get_by_role_and_label(Role::Button, manage::OPEN).click();
     h.run_plan();

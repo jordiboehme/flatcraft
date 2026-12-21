@@ -1764,7 +1764,7 @@ fn notes_ui(
 }
 
 /// Why the detail's buttons that change a document wait for a job of
-/// it, with the Cut panel's reasons (a job runs, or waits at its check,
+/// it, with the Plan panel's reasons (a job runs, or waits at its check,
 /// in line or for a folder): see `FlatCraftApp::doc_job_holds_now`.
 #[derive(Debug, Clone, Copy, Default)]
 struct Held {
@@ -1926,7 +1926,7 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
     let away = away_why(app.ui.workspace);
     let names = material_names(app);
     // A job of the open document (Use these settings) or of the picked
-    // recipe's open file (Make it again) waits or runs: the Cut panel's
+    // recipe's open file (Make it again) waits or runs: the Plan panel's
     // reasons.
     let held = Held {
         use_why: if away.is_some() {

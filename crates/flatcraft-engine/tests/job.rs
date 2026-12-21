@@ -250,7 +250,7 @@ fn only_skipped_objects_give_nothing_to_cut() {
     assert_eq!(
         e,
         CommandError::Refused(
-            "Nothing to cut: no visible object has cut paths. 'square' is skipped and will not be cut."
+            "Nothing to send: no visible object has cut paths. 'square' is skipped and will not be cut."
                 .into()
         )
     );
@@ -264,7 +264,7 @@ fn send_empty_document_is_refused_and_writes_nothing() {
     let e = s.execute("job.send", json!({}), Origin::User).unwrap_err();
     assert_eq!(
         e,
-        CommandError::Refused("Nothing to cut: no visible object has cut paths.".into())
+        CommandError::Refused("Nothing to send: no visible object has cut paths.".into())
     );
     assert!(files(d.out.path()).is_empty());
     assert!(s.jobs.byte_log().is_empty());
@@ -280,7 +280,7 @@ fn send_empty_document_is_refused_and_writes_nothing() {
     assert_eq!(
         e,
         CommandError::Refused(
-            "Nothing to cut: no visible object has cut paths. 'square' is hidden and will not be cut."
+            "Nothing to send: no visible object has cut paths. 'square' is hidden and will not be cut."
                 .into()
         )
     );
@@ -399,7 +399,7 @@ fn a_job_of_only_too_short_lines_says_why_nothing_is_cut() {
         .to_string();
     assert!(
         err.contains(
-            "Nothing to cut: the only cut path is shorter than half a plotter step (0.025 mm)."
+            "Nothing to send: the only cut path is shorter than half a plotter step (0.025 mm)."
         ),
         "{err}"
     );
@@ -410,7 +410,7 @@ fn a_job_of_only_too_short_lines_says_why_nothing_is_cut() {
     assert_eq!(p["nothing_to_cut"], true);
     assert_eq!(
         p["reason"],
-        "Nothing to cut: the only cut path is shorter than half a plotter step (0.025 mm)."
+        "Nothing to send: the only cut path is shorter than half a plotter step (0.025 mm)."
     );
     assert_eq!(p["issues"][0]["code"], "too_small");
 }
@@ -640,7 +640,7 @@ fn agent_headless_usb_refused() {
     assert_eq!(
         check_send(Origin::Agent, &usb(), &Preferences::default(), false),
         GateDecision::Refuse(
-            "Agents may not start a job on a machine that moves a knife (a plotter or the test machine) in a headless session. Turn on 'Allow agents to start cuts' in the preferences.".into()
+            "Agents may not start a job on a machine that moves a knife (a plotter or the test machine) in a headless session. Turn on 'Allow agents to start jobs' in the preferences.".into()
         )
     );
 }
@@ -856,7 +856,7 @@ fn build_errors_go_straight_back_to_the_agent() {
         .unwrap_err();
     assert_eq!(
         e,
-        CommandError::Refused("Nothing to cut: no visible object has cut paths.".into())
+        CommandError::Refused("Nothing to send: no visible object has cut paths.".into())
     );
     assert!(s.jobs.jobs().is_empty(), "nothing was queued");
 }

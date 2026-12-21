@@ -1304,7 +1304,7 @@ fn a_text_greyed_by_its_outline_still_gives_its_words() {
     let out = outgoing(&s, &[a]);
     assert_eq!(out.text.as_deref(), Some("A"));
     assert_eq!(out.svg, None);
-    // A text the person set to Skip cutting gives no words.
+    // A text the person set to Skip gives no words.
     run(
         &mut s,
         "object.set_cut",

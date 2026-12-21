@@ -569,7 +569,7 @@ fn the_check_names_the_pen_to_blade_change() {
     );
 }
 
-const AGENT_REFUSAL: &str = "The person has to start this at the FlatCraft window. They can turn on 'Allow agents to start cuts' in the preferences.";
+const AGENT_REFUSAL: &str = "The person has to start this at the FlatCraft window. They can turn on 'Allow agents to start jobs' in the preferences.";
 
 #[test]
 fn an_agent_cannot_start_without_the_preference() {

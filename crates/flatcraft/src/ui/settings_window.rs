@@ -97,7 +97,7 @@ impl Page {
             Page::General => "General",
             Page::Appearance => "Appearance",
             Page::Panels => "Panels",
-            Page::Cutting => "Cutting",
+            Page::Cutting => "Jobs",
             Page::Agents => "Agents",
             Page::Shortcuts => "Shortcuts",
             Page::Plotters => "Plotters",
@@ -113,6 +113,15 @@ impl Page {
             Page::Cutting | Page::Agents => "WORK",
             Page::Shortcuts => "INPUT",
             Page::Plotters | Page::Mats => "PROFILES",
+        }
+    }
+
+    /// The word search still finds the page's rows by: the name it had
+    /// before.
+    fn old_name(self) -> &'static str {
+        match self {
+            Page::Cutting => "cutting",
+            _ => "",
         }
     }
 
@@ -140,7 +149,7 @@ impl Page {
             }
             Page::Panels => "Which side panels stay open and which actions sit on the ribbon.",
             Page::Cutting => {
-                "What new documents start with, how arranging treats a selection, how dragging snaps, and how a cut starts."
+                "What new documents start with, how arranging treats a selection, how dragging snaps, and how a job starts."
             }
             Page::Agents => {
                 "Let an AI agent drive FlatCraft over MCP, and decide how far it may go."
@@ -317,21 +326,21 @@ pub const ROWS: [Row; 33] = [
         "panel_settings",
         Page::Panels,
         "Side panels",
-        "Cut and Job panel",
+        "Object and Job panel",
         Card::Text(
-            "The cut options and the job on the right of Layout. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The settings of the selected object and the job, on the right of Layout. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
-        "right sidebar rail fold layout",
+        "cut and job settings right sidebar rail fold layout",
     ),
     pref(
         "panel_cut",
         Page::Panels,
         "Side panels",
-        "Cut panel",
+        "Plan panel",
         Card::Text(
-            "The panel on the right of Prepare, with the hints, the details of the cut and the Send button. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The panel on the right of Prepare, with the hints, the details of the job and the Send button. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
-        "prepare workspace sidebar rail fold layout",
+        "cut prepare workspace sidebar rail fold layout",
     ),
     pref(
         "panel_machines",
@@ -349,7 +358,7 @@ pub const ROWS: [Row; 33] = [
         "Side panels",
         "Jobs panel",
         Card::Text(
-            "The list of jobs on the right of Jobs. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width. While a job waits for you at its start check, the panel shows anyway, so you never miss it.",
+            "The list of jobs on the right of Jobs. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width. While a job waits for you at its start check or for a folder, the panel shows anyway, so you never miss it.",
         ),
         "jobs queue recent right sidebar rail fold layout",
     ),
@@ -422,7 +431,7 @@ pub const ROWS: [Row; 33] = [
         "Machines",
         "Start button",
         Card::Text(
-            "On: Tab reaches the start button of the picked card in Jobs, and Enter or Space presses it, for people who work with the keyboard. Enter on its own does nothing. Off: only a click starts the knife, so a stray key never moves it.",
+            "On: Tab reaches the start button of the picked card in Jobs, and Enter or Space presses it, for people who work with the keyboard. Enter on its own does nothing. Off: only a click starts the machine, so a stray key never moves the knife or the pen.",
         ),
         "keyboard tab enter space start check knife focus click accessibility",
     ),
@@ -447,12 +456,12 @@ pub const ROWS: [Row; 33] = [
     pref(
         "allow_agent_cuts",
         Page::Agents,
-        "Agent cuts",
-        "Agent cuts",
+        "Agent jobs",
+        "Agent jobs",
         Card::Text(
-            "Lets agents start a cut, continue a job to its next step and resume a paused job, without you at the window. Agents can always pause, stop and cancel.",
+            "Lets agents start a job, continue it to its next step and resume a paused job, without you at the window. Agents can always pause, stop and cancel.",
         ),
-        "ai mcp usb allow permission ask confirm start resume step trust",
+        "ai mcp usb cut cuts cutting allow permission ask confirm start resume step trust",
     ),
     other(
         "mcp",
@@ -561,7 +570,7 @@ pub fn has_pref(id: &str) -> bool {
 }
 
 /// The rows that match every word of `query` in their label, section,
-/// page, card or search words, best first: label hits before card hits.
+/// page (its old name too), card or search words, best first: label hits before card hits.
 pub fn search(query: &str) -> Vec<&'static Row> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     if words.is_empty() {
@@ -572,9 +581,10 @@ pub fn search(query: &str) -> Vec<&'static Row> {
         .filter_map(|r| {
             let label = r.label.to_lowercase();
             let all = format!(
-                "{label} {} {} {} {}",
+                "{label} {} {} {} {} {}",
                 r.section.to_lowercase(),
                 r.page.name().to_lowercase(),
+                r.page.old_name(),
                 r.card.text().to_lowercase(),
                 r.words
             );
@@ -1917,10 +1927,10 @@ fn binary_path() -> String {
 }
 
 fn agents(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
-    section(ui, cx, "Agent cuts", |ui, cx| {
+    section(ui, cx, "Agent jobs", |ui, cx| {
         let t = *cx.t;
         row_ui(ui, cx, "allow_agent_cuts", |ui| {
-            let r = ui.checkbox(&mut d.allow_agent_cuts, "Allow agents to start cuts");
+            let r = ui.checkbox(&mut d.allow_agent_cuts, "Allow agents to start jobs");
             let warn = if d.allow_agent_cuts {
                 t.warn_text
             } else {
@@ -1961,7 +1971,7 @@ fn agents(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
             ui.add(
                 egui::Label::new(
                     RichText::new(
-                        "With --window you watch the agent work. An agent can never change these settings, and a USB cut it starts waits for your click unless you allow it above.",
+                        "With --window you watch the agent work. An agent can never change these settings, and a USB job it starts waits for your click unless you allow it above.",
                     )
                     .color(t.text_dim),
                 )

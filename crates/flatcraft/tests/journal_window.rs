@@ -4261,7 +4261,7 @@ fn a_note_is_removed_with_a_trash_button() {
 }
 
 /// while a job of the open document waits in its machine's line, the
-/// Journal's Use these settings and Make it again are dimmed with the Cut
+/// Journal's Use these settings and Make it again are dimmed with the Plan
 /// panel's reason, and a Make it again from an older frame changes
 /// nothing.
 #[test]

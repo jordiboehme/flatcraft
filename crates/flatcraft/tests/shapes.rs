@@ -2414,7 +2414,7 @@ fn edit_shapes_on_a_design_still_being_read_says_so() {
 
 /// Opens the right panel when it is folded to its rail.
 fn open_inspector(h: &mut AppHarness) {
-    if let Some(rail) = h.query_by_label_contains("Open the Cut and Job panel") {
+    if let Some(rail) = h.query_by_label_contains("Open the Object and Job panel") {
         rail.click();
         h.run_plan();
     }

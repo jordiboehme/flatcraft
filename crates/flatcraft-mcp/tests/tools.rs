@@ -437,7 +437,7 @@ async fn nothing_to_cut_comes_back_as_reasons_with_fixes() {
     assert_eq!(issue["code"], "skipped");
     assert_eq!(
         issue["message"],
-        "'box' is set to skip, so the knife leaves it out."
+        "'box' is set to Skip, so the job leaves it out."
     );
     let fix = &issue["fixes"][0];
     assert_eq!(fix["command"], "object.set_cut");

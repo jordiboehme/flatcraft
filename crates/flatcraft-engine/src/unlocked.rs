@@ -381,10 +381,10 @@ fn locked(
 /// clicked for (see [`send_to_simulator`]).
 pub const PLOTTER_CHANGED: &str = "The plotter changed, so nothing was sent.";
 
-/// The refusal of a one-off send (Cut selected only, `job.send` with
+/// The refusal of a one-off send (Send selected only, `job.send` with
 /// `ids`) to a simulator plotter: it plays only the whole job.
 pub const SIMULATOR_WHOLE: &str =
-    "The simulator plays the whole job. Pick a machine to cut just the selection.";
+    "The simulator plays the whole job. Pick a machine to send just the selection.";
 
 /// `job.send` of the document `doc_id` that only ever simulates: the
 /// window's "Send to Simulator (...)". When the document's plotter is no
@@ -580,12 +580,12 @@ pub fn queue_window_send(
     }
 }
 
-/// The window's Cut selected only: a one-off send of the objects `ids` of
+/// The window's Send selected only: a one-off send of the objects `ids` of
 /// the document `doc_id` (see [`crate::job::restrict`]), clicked for
 /// `plotter_id`, as the person, on the machine picked in the Prepare bar
 /// (`machine_id`) or else the document's machine. Every rule of
 /// [`queue_window_send`] holds, and a simulator plotter is refused with
-/// [`SIMULATOR_WHOLE`]. It never reuses the Cut panel's plan: the job is
+/// [`SIMULATOR_WHOLE`]. It never reuses the Plan panel's plan: the job is
 /// always queued as Preparing and planned on the runner, so it never
 /// waits for that plan. Returns the id of the queued job; the window
 /// takes the reply later ([`crate::jobs::send::prepared_reply`]) and

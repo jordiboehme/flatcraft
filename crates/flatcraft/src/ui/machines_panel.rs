@@ -41,6 +41,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::{RichText, Ui};
+use flatcraft_core::document::Tool;
 use flatcraft_device::Protocol;
 use flatcraft_device::profile::ExportFile;
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
@@ -97,21 +98,35 @@ const SHOW_HINT: &str =
 const SHOWS_WHY: &str = super::jobs::MISSING;
 /// The meta line of a job's machine that is no longer in the list.
 pub const GONE: &str = "This machine is no longer in your list. Its job can still be stopped.";
-const DOT_HINT: &str = "Magenta: cutting. Amber: waiting for you, also a paused job and a plotter that needs a reset or waits for Eject. Green: ready. An empty ring: not connected.";
+const DOT_HINT: &str = "Magenta: a job is running. Amber: waiting for you, also a paused job and a plotter that needs a reset or waits for Eject. Green: ready. An empty ring: not connected.";
 
 /// The indicator's name and text for `c`: the title while nothing is
-/// going on, else what cuts and what waits.
+/// going on, else what runs and what waits.
 pub fn indicator_label(c: &Counts) -> String {
     match (c.cutting, c.waiting) {
         (0, 0) => TITLE.to_string(),
-        (n, 0) => cutting(n),
+        (_, 0) => running_part(c),
         (0, m) => waiting_part(m).trim_start_matches(" \u{b7} ").to_string(),
-        (n, m) => format!("{}{}", cutting(n), waiting_part(m)),
+        (_, m) => format!("{}{}", running_part(c), waiting_part(m)),
     }
 }
 
-fn cutting(n: usize) -> String {
-    format!("{n} cutting")
+/// What a running step does, by its tool: the one place that picks the
+/// word for the state of a job, its time left, the dots and the counts.
+/// `None` (jobs with different tools, or a tool FlatCraft does not know):
+/// the neutral word.
+pub fn tool_word(tool: Option<Tool>) -> &'static str {
+    match tool {
+        Some(Tool::Blade) => "Cutting",
+        Some(Tool::Pen) => "Drawing",
+        None => "Running",
+    }
+}
+
+/// The running part of the indicator: "1 cutting", "2 drawing", or "2
+/// running" for jobs with different tools.
+fn running_part(c: &Counts) -> String {
+    format!("{} {}", c.cutting, tool_word(c.tool).to_lowercase())
 }
 
 /// The waiting part of the indicator: " · <m> waiting for you".
@@ -164,13 +179,11 @@ pub const SENT_ALL: &str = "Sent: the plotter has the whole job";
 /// The sent line once the plotter has every byte of a step of a job with
 /// several (after "step 1 of 2 · ").
 pub const SENT_STEP_ALL: &str = "Sent: the plotter has all of this step";
-/// The cutting line of a job past its estimate.
-pub const SOON: &str = "Cutting, should be done soon";
 /// The line of a job paused on the plotter's touchscreen while FlatCraft
 /// watches it cut.
 pub const PAUSED_ON_PLOTTER: &str = "Paused on the plotter. Go on or cancel on its touchscreen.";
-/// The card of the sent and cutting lines.
-pub const WATCH_CARD: &str = "Sent counts the bytes that went down the cable. Cutting is what the plotter does with them: it has a buffer and cuts on after the last byte. FlatCraft keeps asking it until it says it is done. The time left is a guess from the paths and the speed, like a GPS arrival time.";
+/// The card of the sent and time left lines.
+pub const WATCH_CARD: &str = "Sent counts the bytes that went down the cable. Cutting or drawing is what the plotter does with them: it has a buffer and goes on after the last byte. FlatCraft keeps asking it until it says it is done. The time left is a guess from the paths and the speed, like a GPS arrival time.";
 
 /// The sent line of a job to a plotter over USB: "Sent 45%", or
 /// [`SENT_ALL`] once every byte went out.
@@ -193,23 +206,25 @@ pub fn sent_of_step(step: usize, count: usize, progress: f64) -> String {
     }
 }
 
-/// The cutting line of a job to a plotter over USB with `seconds` left
-/// by the estimate: [`SOON`] at 0.
-pub fn cut_left(seconds: f64) -> String {
+/// The time left line of a job to a plotter over USB that works with
+/// `tool`, with `seconds` left by the estimate; at 0 it should be done
+/// soon.
+pub fn time_left(tool: Option<Tool>, seconds: f64) -> String {
+    let word = tool_word(tool);
     if seconds <= 0.0 {
-        return SOON.to_string();
+        return format!("{word}, should be done soon");
     }
     if seconds < 60.0 {
-        return "Cutting, less than a minute left (estimate)".to_string();
+        return format!("{word}, less than a minute left (estimate)");
     }
     let minutes = (seconds / 60.0).ceil() as u64;
     if minutes < 60 {
-        format!("Cutting, about {minutes} min left (estimate)")
+        format!("{word}, about {minutes} min left (estimate)")
     } else if minutes.is_multiple_of(60) {
-        format!("Cutting, about {} h left (estimate)", minutes / 60)
+        format!("{word}, about {} h left (estimate)", minutes / 60)
     } else {
         format!(
-            "Cutting, about {} h {} min left (estimate)",
+            "{word}, about {} h {} min left (estimate)",
             minutes / 60,
             minutes % 60
         )
@@ -228,6 +243,9 @@ pub fn stop_title(job: &str) -> String {
 pub struct Counts {
     /// Running jobs ([`cuts`]).
     pub cutting: usize,
+    /// The tool all of them work with; `None` for different tools (and
+    /// while none runs).
+    pub tool: Option<Tool>,
     /// Jobs at a start check, waiting for a folder, or paused, here or on
     /// the plotter's touchscreen ([`waits_for_you`]).
     pub waiting: usize,
@@ -312,6 +330,13 @@ impl MachinesPanel {
             c.cutting += usize::from(cuts(j));
             c.waiting += usize::from(waits_for_you(j));
         }
+        let mut tools = self
+            .jobs
+            .iter()
+            .filter(|j| cuts(j))
+            .map(|j| j.running_tool());
+        let first = tools.next().flatten();
+        c.tool = first.filter(|_| tools.all(|t| t == first));
         c
     }
 
@@ -407,7 +432,8 @@ impl JobAsk {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Status {
-    Cutting,
+    /// A job runs, with this tool (`None`: not known here).
+    Cutting(Option<Tool>),
     Waiting,
     Ready,
     NotConnected,
@@ -488,8 +514,8 @@ impl Plug {
         match self {
             Plug::Connected => Status::Ready,
             Plug::NotConnected | Plug::Several => Status::NotConnected,
-            // It cuts, from another window.
-            Plug::SendingElsewhere => Status::Cutting,
+            // It runs, from another window: nobody here knows its tool.
+            Plug::SendingElsewhere => Status::Cutting(None),
         }
     }
 }
@@ -652,8 +678,8 @@ fn active_of(mine: &[&JobView]) -> Vec<JobView> {
 /// The status of a machine with the jobs `active`; `idle` while it has no
 /// job that runs or waits (a plotter over USB: by its [`Plug`]).
 pub(crate) fn status_of(active: &[JobView], idle: Status) -> Status {
-    if active.iter().any(cuts) {
-        Status::Cutting
+    if let Some(j) = active.iter().find(|j| cuts(j)) {
+        Status::Cutting(j.running_tool())
     } else if active.iter().any(waits_for_you) {
         Status::Waiting
     } else {
@@ -747,7 +773,7 @@ fn meta(
 
 // ---------------------------------------------------------------- drawing
 
-/// The status dot: filled for cutting, waiting and ready, an empty ring
+/// The status dot: filled for running, waiting and ready, an empty ring
 /// for a plotter that is not connected.
 pub(crate) fn dot(ui: &mut Ui, t: &Tokens, status: Status) {
     // Drawing geometry: the dot inside its marker slot.
@@ -761,7 +787,7 @@ pub(crate) fn dot(ui: &mut Ui, t: &Tokens, status: Status) {
     );
     let c = rect.center();
     let fill = match status {
-        Status::Cutting => Some(t.accent_cut),
+        Status::Cutting(_) => Some(t.accent_cut),
         Status::Waiting | Status::NeedsReset => Some(t.warn),
         Status::Ready => Some(t.ok),
         Status::NotConnected => None,
@@ -776,7 +802,7 @@ pub(crate) fn dot(ui: &mut Ui, t: &Tokens, status: Status) {
         }
     }
     let name = match status {
-        Status::Cutting => "Cutting",
+        Status::Cutting(tool) => tool_word(tool),
         Status::Waiting => "Waiting for you",
         Status::Ready => "Ready",
         Status::NotConnected => "Not connected",
@@ -1268,7 +1294,7 @@ impl FlatCraftApp {
 }
 
 /// The indicator in the app bar: the machines icon while nothing is
-/// going on, else what cuts and what waits. It looks pressed while the
+/// going on, else what runs and what waits. It looks pressed while the
 /// panel is `open`. Dimmed with `why` where the panel does not dock
 /// ([`NO_DOCK`]); it still shows its counts. Returns its response.
 pub fn indicator(
@@ -1301,15 +1327,15 @@ pub fn indicator(
     match (counts.cutting, counts.waiting) {
         (0, m) => job.append(
             &indicator_label(&Counts {
-                cutting: 0,
                 waiting: m,
+                ..Counts::default()
             }),
             0.0,
             format(t.warn_text),
         ),
-        (n, 0) => job.append(&cutting(n), 0.0, format(t.text)),
-        (n, m) => {
-            job.append(&cutting(n), 0.0, format(t.text));
+        (_, 0) => job.append(&running_part(&counts), 0.0, format(t.text)),
+        (_, m) => {
+            job.append(&running_part(&counts), 0.0, format(t.text));
             job.append(&waiting_part(m), 0.0, format(t.warn_text));
         }
     }
@@ -1360,7 +1386,10 @@ mod tests {
             let mark = Some(MarkKind::Eject(reason));
             assert_eq!(idle_status(Plug::Connected, mark), Status::Waiting);
             assert_eq!(idle_status(Plug::NotConnected, mark), Status::Waiting);
-            assert_eq!(idle_status(Plug::SendingElsewhere, mark), Status::Cutting);
+            assert_eq!(
+                idle_status(Plug::SendingElsewhere, mark),
+                Status::Cutting(None)
+            );
         }
         let reset = Some(MarkKind::PowerCycle);
         assert_eq!(idle_status(Plug::Connected, reset), Status::NeedsReset);

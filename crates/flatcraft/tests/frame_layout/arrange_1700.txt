@@ -58,20 +58,20 @@ TextInput	Filter objects by name	20 174 219 198
 Button	Notes	20 856 219 884
 Button	square	20 198 219 226
 Image	SVG	45 204 61 220
-Button	Skip cutting square	173 201 195 223
+Button	Skip square	173 201 195 223
 Button	Hide square	195 201 217 223
 Splitter	Resize panel	229 136 235 892
 Button	Job: File Output · Copy paper · Mat 12x12 · Quality	1409 144 1654 172
-Button	Collapse the Cut and Job panel	1654 144 1680 172
+Button	Collapse the Object and Job panel	1654 144 1680 172
 Button	Go to Prepare	1409 860 1680 884
 Label	square	1409 180 1680 208
-Button	Cut	1409 208 1680 236
-ComboBox	Cut mode	1485 238 1652 262
-ComboBox	Keep	1485 266 1626 290
+Button	Lines	1409 208 1680 236
+ComboBox	Line mode	1488 238 1652 262
+ComboBox	Keep	1488 266 1626 290
 Button	Pick on the mat...	1630 267 1652 291
-ComboBox	Strokes	1485 294 1652 318
-ComboBox	Line style	1485 322 1652 346
-TextInput	Overcut	1485 350 1625 374
+ComboBox	Strokes	1488 294 1652 318
+ComboBox	Line style	1488 322 1652 346
+TextInput	Overcut	1488 350 1625 374
 Button	Advanced	1409 376 1680 400
 Button	Position and size	1409 400 1680 428
 Button	Arrange objects	1409 428 1680 456

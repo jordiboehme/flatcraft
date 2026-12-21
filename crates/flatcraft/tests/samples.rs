@@ -1454,7 +1454,7 @@ fn every_sample_loads_plans_without_warnings_and_fits_the_default_mat() {
 }
 
 /// A sample shows a design only. A test pattern in it would bring the
-/// test sheet guide into the Cut panel of a person who added none.
+/// test sheet guide into the Plan panel of a person who added none.
 #[test]
 fn the_make_something_sample_has_no_test_pattern() {
     let (_dir, s) = open("make-something");

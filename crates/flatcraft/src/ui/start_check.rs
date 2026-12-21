@@ -12,7 +12,7 @@
 //! anything: the job waits until the person comes to Jobs. An agent's
 //! knife job waits here too: the person's click on the start button lets
 //! it go (`JobRunner::start_if` with `Origin::User`), or the agent's
-//! `jobs.start` while the person turned on "Allow agents to start cuts".
+//! `jobs.start` while the person turned on "Allow agents to start jobs".
 //! "Not now" folds the card to its title with "Show the check"; the job
 //! keeps waiting. Nothing in a session without a window. Enter and
 //! Escape do nothing to a card; the start button takes a click (with
@@ -1031,7 +1031,7 @@ impl super::FlatCraftApp {
     /// The tab's name of the design of job `id` when the job has no file
     /// name of its own (the design had no file and nobody named the job),
     /// so the title names it as the tab and the save area do: "Untitled 1",
-    /// "Untitled 1-selection" for Cut selected only. `None` while the job
+    /// "Untitled 1-selection" for Send selected only. `None` while the job
     /// has its own name or the tab is closed. Never call it while holding
     /// the session lock.
     fn tab_name(&self, runner: &JobRunner, id: JobId, c: &Check) -> Option<String> {
@@ -1141,7 +1141,7 @@ impl super::FlatCraftApp {
             .then_some(r::USE_PRESET_WHY)
     }
 
-    /// Why the Cut panel's "Use those" for the document `doc_id` is dimmed
+    /// Why the Plan panel's "Use those" for the document `doc_id` is dimmed
     /// now (the first that applies): a job of the document runs, pauses or
     /// waits between steps; a job of the document was frozen at its click
     /// and has not started (with the reason its own check gives, see
@@ -1181,7 +1181,7 @@ impl super::FlatCraftApp {
     /// With `job`, nothing happens unless it is the person's job and waits
     /// at the check of its first step (a start, or after a failure): an
     /// agent's job and a job between steps keep their values. Without
-    /// `job` (the Cut panel), nothing is applied while a job of the
+    /// `job` (the Plan panel), nothing is applied while a job of the
     /// document runs or waits at a check: an error toast says why, as the
     /// panel's dimmed button does.
     ///
@@ -1218,7 +1218,7 @@ impl super::FlatCraftApp {
                 return;
             }
         }
-        // The Cut panel's click came from a frame drawn before: a job of
+        // The Plan panel's click came from a frame drawn before: a job of
         // the document may have started or come to its check since.
         if job.is_none()
             && let Some(why) = self.doc_job_holds(&runner, doc_id)
@@ -1726,14 +1726,14 @@ fn send_refusal(m: &str) -> bool {
 impl super::FlatCraftApp {
     /// [`Self::doc_job_holds`] with the session's runner: why the
     /// Journal's Use these settings and Make it again must not change the
-    /// document `doc_id` now, with the Cut panel's reasons. Never call it
+    /// document `doc_id` now, with the Plan panel's reasons. Never call it
     /// while holding the session lock.
     pub(crate) fn doc_job_holds_now(&self, doc_id: u64) -> Option<&'static str> {
         let runner = Arc::clone(&super::lock(&self.session).jobs);
         self.doc_job_holds(&runner, doc_id)
     }
 
-    /// Why the Cut panel's "Use those" must not change the document
+    /// Why the Plan panel's "Use those" must not change the document
     /// `doc_id` now: a job of it runs, is paused or waits between steps
     /// ([`super::recall::RUNNING_WHY`]); or a job of it was frozen at its
     /// click and has not started: in line, waiting for a folder, or at the

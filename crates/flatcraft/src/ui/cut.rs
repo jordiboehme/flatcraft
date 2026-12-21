@@ -2,7 +2,7 @@
 //!
 //! The Prepare workspace on one screen: the Prepare bar on top
 //! ([`super::cut_bar`]), the mat canvas with the planned cut and the
-//! playback bar under it, and the Cut panel on the right with the hints,
+//! playback bar under it, and the Plan panel on the right with the hints,
 //! the folded Details and the Send button.
 //!
 //! The job is planned with the engine's `job::build_classified`, the same
@@ -96,7 +96,7 @@ pub type Plan = Result<Arc<JobResult>, CommandError>;
 /// the same frame; a big one is taken in a later frame.
 pub const PLAN_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// The note on the canvas and in the Cut panel while a plan is built.
+/// The note on the canvas and in the Plan panel while a plan is built.
 pub const PLANNING: &str = "Planning...";
 
 /// The hover card of the note and of a value that waits for the plan.
@@ -167,7 +167,7 @@ pub type EstimateKey = (u64, u64, u64, u64);
 /// revision (which materials are cut from the back) and the plotter.
 pub type FlipKey = (u64, u64, u64, u64, String);
 
-/// What the Cut panel's "what differs from the last good cut" was worked
+/// What the Plan panel's "what differs from the last good cut" was worked
 /// out from: the document, its revision, the profiles' revision, the
 /// materials' revision (which holds the cut log's), the active step, the
 /// preset a send plans with, the machine and the default material (a step
@@ -534,7 +534,7 @@ pub struct CutState {
     /// (`flatcraft_engine::machines::Machines::for_profile`).
     pub machine_pick: HashMap<u64, flatcraft_engine::machines::MachineId>,
     /// The job of the last send from this window, per document: once it
-    /// ended, the Cut panel offers to rate it ([`rate_offer`]) until it is
+    /// ended, the Plan panel offers to rate it ([`rate_offer`]) until it is
     /// rated or the next send replaces it.
     pub last_job: HashMap<u64, flatcraft_engine::jobs::JobId>,
     /// The machine choice of the last snapshot and what it was made from
@@ -547,13 +547,13 @@ pub struct CutState {
     /// from (document, its revision, the profiles' revision, the
     /// plotter): worked out again only when that changed.
     pub flip_cache: Option<(FlipKey, Option<flatcraft_engine::mirror::CutFlip>)>,
-    /// The Cut panel's recall of the last snapshot and what it was worked
+    /// The Plan panel's recall of the last snapshot and what it was worked
     /// out from: worked out again only when that changed, never by reading
     /// the cut log every frame.
     pub recall_cache: Option<(RecallKey, Vec<flatcraft_engine::recall::StepRecall>)>,
     /// Cut the test's one-off send, left for the next frame of the Prepare
     /// workspace: the document and the objects to cut. It fires once, with
-    /// Cut selected only's own gate, for its own document only
+    /// Send selected only's own gate, for its own document only
     /// (`take_pending_selected`).
     pub pending_selected: Option<(u64, Vec<u64>)>,
     /// The time of each step of a document of several steps.
@@ -1157,11 +1157,11 @@ pub fn main_view(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: 
 }
 
 /// The start of the notice when Cut the test cannot send its peel test:
-/// the reason Cut selected only gives follows.
+/// the reason Send selected only gives follows.
 pub const PEEL_ON_MAT: &str = "The peel test is on the mat.";
 
 /// Fires Cut the test's one-off send ([`CutState::pending_selected`]) on
-/// this frame of the Prepare workspace, once: with Cut selected only's gate
+/// this frame of the Prepare workspace, once: with Send selected only's gate
 /// open, it is sent like that menu item; otherwise the pattern stays on
 /// the mat, selected, and a notice says why. A pending send of another
 /// document is dropped.
@@ -1192,16 +1192,16 @@ pub const CHECK_SAVE_FIRST: &str = "Pick how to save the design above Send, then
 /// [`CHECK_SAVE_FIRST`] for Cut the test: Send would cut the whole design.
 pub const CHECK_SAVE_FIRST_TEST: &str =
     "Pick how to save the design above Send, then press Cut the test again.";
-/// [`CHECK_SAVE_FIRST`] for Cut selected only: Send would cut the whole design.
+/// [`CHECK_SAVE_FIRST`] for Send selected only: Send would cut the whole design.
 pub const CHECK_SAVE_FIRST_SELECTED: &str =
-    "Pick how to save the design above Send, then press Cut selected only again.";
+    "Pick how to save the design above Send, then press Send selected only again.";
 /// The compact Send's text for a reason the save area gives.
-pub const COMPACT_SAVE: &str = "Open the Cut panel to pick how to save first.";
+pub const COMPACT_SAVE: &str = "Open the Plan panel to pick how to save first.";
 
 /// The name of the compact Send block, for tests and screen readers.
 pub const COMPACT_SEND: &str = "Send, compact";
 
-/// The compact Send in the canvas's bottom-right corner while the Cut
+/// The compact Send in the canvas's bottom-right corner while the Plan
 /// panel is folded: "Back to the job" in the simulation view, the Send
 /// button and its line. As wide as the panel's Send, or half the canvas.
 fn compact_send(
@@ -1558,7 +1558,7 @@ pub const TOTAL_TIME_CARD: &str = "About how long the whole job takes on the plo
 
 /// Why a step has no time: it has nothing to cut.
 pub const NOTHING_TIME_CARD: &str =
-    "This step has no time: it has nothing to cut. Pick it to see why.";
+    "This step has no time: it has nothing to send. Pick it to see why.";
 
 /// Why a step has no time: its plan has a problem.
 pub const FAILED_TIME_CARD: &str = "This step's plan has a problem, so it has no time and the job cannot go out yet. Pick it: its cards say what to do.";
@@ -1585,7 +1585,7 @@ fn export_machine(snap: &Snapshot) -> bool {
         .is_some_and(|p| matches!(p.protocol, flatcraft_device::Protocol::Export { .. }))
 }
 
-/// The step picker at the top of the Cut panel of a document of several
+/// The step picker at the top of the Plan panel of a document of several
 /// steps: a row per step in cut order, in its colour, with its estimated
 /// time; a click makes that step active, so its plan shows. Under it the
 /// time of the whole job.
@@ -1697,8 +1697,8 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
     );
 }
 
-/// The heading of the Cut panel, and of the simulation view in it.
-pub const PANEL_TITLE: &str = "Cut";
+/// The heading of the Plan panel, and of the simulation view in it.
+pub const PANEL_TITLE: &str = "Plan";
 pub const SIMULATION_TITLE: &str = "Simulation";
 
 /// The button that leaves the simulation view, and its card.
@@ -1773,7 +1773,7 @@ fn quality_card(
 /// The card of the simulation view's heading.
 pub const SIMULATION_CARD: &str = "Plays the cut with a model of the real knife. A drag knife's tip trails a little behind the head, so it can cut a corner short or start off the line. Green is on your line, amber close, red off. Compare the cut orders here, so you spot a torn corner before your vinyl does.";
 
-/// The Cut panel: its heading with the collapse button, the hints and the
+/// The Plan panel: its heading with the collapse button, the hints and the
 /// folded Details in a scroll area, and the Send button with its reason
 /// at the bottom. The Send block is laid out first, from the bottom, so
 /// nothing that comes and goes above it moves it.
@@ -1839,7 +1839,7 @@ pub(crate) fn cut_panel(
     });
 }
 
-/// Why the plotter-only parts of the Cut panel (the plan's numbers, the
+/// Why the plotter-only parts of the Plan panel (the plan's numbers, the
 /// order and the simulation) are dimmed for an export machine.
 pub const EXPORT_NO_PLAN: &str = "This machine writes a file for other cutting software. That software plans the cut, the order and the knife moves itself, so FlatCraft has no plotter plan to show here.";
 
@@ -2014,7 +2014,7 @@ fn recall_card(
     ui.add_space(metrics::SPACE_8);
 }
 
-/// The Cut panel's body: hint cards only when there is something to say
+/// The Plan panel's body: hint cards only when there is something to say
 /// (how to mirror material cut from the back, what differs from the last
 /// good cut, what stops the cut, the plan's hints, the test cut), then
 /// the folded Details.
@@ -2397,7 +2397,7 @@ pub fn sim_status_line(st: &CutState, snap: &Snapshot) -> String {
         return "Pick a material".into();
     }
     match shown_plan(st) {
-        Some(Err(_)) if st.nothing_to_cut => return "Nothing to cut".into(),
+        Some(Err(_)) if st.nothing_to_cut => return "Nothing to send".into(),
         Some(Err(_)) if st.export_only(snap) => return "Not for an export".into(),
         Some(Err(_)) => return "Needs a fix".into(),
         _ => {}
@@ -2439,7 +2439,7 @@ pub const NO_MATERIAL: &str = "Pick a material first, in the Prepare bar under M
 pub const NO_MACHINE: &str = "No machine uses this plotter yet. Pick one in the Prepare bar under Machine, or add one there.";
 /// Why Send is dimmed when the plan failed.
 pub const FIX_FIRST: &str = "Fix the problem above first. The cards say what to do.";
-pub const NOTHING_TO_SEND: &str = "There is nothing to cut yet. The cards above say why.";
+pub const NOTHING_TO_SEND: &str = "There is nothing to send yet. The cards above say why.";
 /// Why Send is dimmed while a send of the job runs.
 pub const SENDING: &str = "Sending the job. Send is back when it is done.";
 /// Why Send is dimmed for a moment after a send.
@@ -2751,7 +2751,7 @@ pub fn rate_this_cut_card(e: &flatcraft_engine::cutlog::CutEntry) -> String {
     )
 }
 
-/// The cut the Cut panel offers to rate for a job in `state` whose cut
+/// The cut the Plan panel offers to rate for a job in `state` whose cut
 /// log entry is `entry`: none while the job is not finished (the next job
 /// started), else the entry while it can still be rated
 /// ([`super::outcome::can_rate`]).
@@ -2808,7 +2808,7 @@ fn send_line(ui: &mut Ui, line: &str, lines: &[&str], w: f32, t: &Tokens) {
     super::groups::card(&r, "Send", line, None, false);
 }
 
-/// The compact Send's own text for a reason that points at the Cut
+/// The compact Send's own text for a reason that points at the Plan
 /// panel's cards or its save area: in a narrow window they are folded
 /// into the rail, not above the button.
 pub fn compact_reason(why: &'static str) -> &'static str {
@@ -2824,10 +2824,10 @@ pub fn compact_reason(why: &'static str) -> &'static str {
 
 /// [`FIX_FIRST`] in the compact Send.
 pub const COMPACT_FIX_FIRST: &str =
-    "Fix the problem first. Open the Cut panel on the right: its cards say what to do.";
+    "Fix the problem first. Open the Plan panel on the right: its cards say what to do.";
 /// [`NOTHING_TO_SEND`] in the compact Send.
 pub const COMPACT_NOTHING_TO_SEND: &str =
-    "There is nothing to cut yet. Open the Cut panel on the right: its cards say why.";
+    "There is nothing to send yet. Open the Plan panel on the right: its cards say why.";
 
 /// Every line the compact Send's line can show, for its fixed height.
 fn compact_lines() -> Vec<&'static str> {
@@ -2836,11 +2836,11 @@ fn compact_lines() -> Vec<&'static str> {
 
 /// The Send button itself, `w` wide: the workspace's one filled button,
 /// in the cut magenta with dark text while it can be pressed, a plain
-/// dimmed button with its reason in the card while it cannot. The Cut
+/// dimmed button with its reason in the card while it cannot. The Plan
 /// panel and the compact Send of a narrow window both use it.
 ///
 /// It is a split button: the main part sends (`gate`), the chevron part
-/// on its right opens the Send menu ([`send_menu`], `selected` is Cut
+/// on its right opens the Send menu ([`send_menu`], `selected` is Send
 /// selected only's gate). The chevron is filled like the main part while
 /// either can be pressed, and it always opens, so a dimmed item still
 /// says why. Returns the main part.
@@ -2879,31 +2879,31 @@ pub fn send_button(
 /// The name of the Send button's chevron part, which opens the Send menu.
 pub const SEND_MENU: &str = "Send menu";
 /// Its card.
-pub const SEND_MENU_CARD: &str = "More ways to send: cut only the selection.";
+pub const SEND_MENU_CARD: &str = "More ways to send: send only the selection.";
 /// The Send menu's one item.
-pub const CUT_SELECTED: &str = "Cut selected only";
+pub const CUT_SELECTED: &str = "Send selected only";
 
-/// Why Cut selected only is dimmed while all it would cut waits under the
+/// Why Send selected only is dimmed while all it would cut waits under the
 /// frame of its Auto-arrange group (`job::nothing_cut_reason` gives the
 /// text of the group's kind).
 pub use flatcraft_engine::auto_group::OVERFLOW_ONLY;
-/// Why Cut selected only is dimmed while nothing is selected.
+/// Why Send selected only is dimmed while nothing is selected.
 pub use flatcraft_engine::commands::job::NOTHING_SELECTED;
-/// Why Cut selected only is dimmed while nothing selected is cut.
+/// Why Send selected only is dimmed while nothing selected is cut.
 pub use flatcraft_engine::job::NOTHING_SELECTED_IS_CUT as NOTHING_SELECTED_CUT;
-/// Why Cut selected only is dimmed while nothing selected is cut and
+/// Why Send selected only is dimmed while nothing selected is cut and
 /// some of it does not fit its group's frame.
 pub use flatcraft_engine::job::NOTHING_SELECTED_IS_CUT_OR_FITS as NOTHING_SELECTED_CUT_OR_FITS;
-/// Why Cut selected only is dimmed for a simulator. The engine refuses
+/// Why Send selected only is dimmed for a simulator. The engine refuses
 /// it with its own text for agents (`unlocked::SIMULATOR_WHOLE`), which
 /// have no Prepare bar to look at.
-pub const SIMULATOR_WHOLE: &str = "The simulator plays the whole job. Pick a machine in the Prepare bar to cut just the selection.";
+pub const SIMULATOR_WHOLE: &str = "The simulator plays the whole job. Pick a machine in the Prepare bar to send just the selection.";
 
-/// The card of Cut selected only while nothing is selected (its reason,
+/// The card of Send selected only while nothing is selected (its reason,
 /// [`NOTHING_SELECTED`], says what to do).
-pub const CUT_SELECTED_NONE_CARD: &str = "Cuts only what you selected in Layout, once. Skip cutting stays as it is on every object. A test pattern cut this way is left out of your next full Send.";
+pub const CUT_SELECTED_NONE_CARD: &str = "Sends only what you selected in Layout, once. Skip stays as it is on every object. A test pattern sent this way is left out of your next full Send.";
 
-/// The card of Cut selected only, naming what it cuts: up to three names,
+/// The card of Send selected only, naming what it cuts: up to three names,
 /// then how many more ("Rocket, Tag 1, Tag 2 and 3 more").
 pub fn cut_selected_card(names: &[String]) -> String {
     let n = names.len();
@@ -2922,11 +2922,11 @@ pub fn cut_selected_card(names: &[String]) -> String {
         _ => format!("{} and {} more", names[..3].join(", "), n - 3),
     };
     format!(
-        "Cuts only what you selected in Layout, once: {count} ({listed}). Skip cutting stays as it is on every object. A test pattern cut this way is left out of your next full Send."
+        "Sends only what you selected in Layout, once: {count} ({listed}). Skip stays as it is on every object. A test pattern sent this way is left out of your next full Send."
     )
 }
 
-/// The objects Cut selected only would send: the selected objects and the
+/// The objects Send selected only would send: the selected objects and the
 /// members of selected groups, in document order.
 fn selected_objects(snap: &Snapshot) -> Vec<&super::prepare::ObjView> {
     use flatcraft_core::document::ObjectId;
@@ -2939,7 +2939,7 @@ fn selected_objects(snap: &Snapshot) -> Vec<&super::prepare::ObjView> {
         .collect()
 }
 
-/// Why Cut selected only cannot run now, or `Ok` when it can: the save
+/// Why Send selected only cannot run now, or `Ok` when it can: the save
 /// area's holds as for Send, the Send gate's own lines for the plotter, the mat, the material, the machine,
 /// the rest and USB, a simulator (it plays the whole job), and the
 /// selection: something must be selected, and something it keeps must be
@@ -3032,7 +3032,7 @@ pub fn selected_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str>
     Ok(())
 }
 
-/// Cut selected only, with its card naming the selection, dimmed with
+/// Send selected only, with its card naming the selection, dimmed with
 /// [`selected_gate`]'s reason.
 fn cut_selected_item(
     ui: &mut Ui,
@@ -3064,7 +3064,7 @@ fn cut_selected_item(
 
 /// The chevron part of the Send button: [`metrics::SPLIT_CHEVRON`] wide,
 /// `height` tall (the main part's height), joined to the main part. In
-/// the cut magenta while Send (`gate`) or Cut selected only (`selected`)
+/// the cut magenta while Send (`gate`) or Send selected only (`selected`)
 /// can be pressed, else framed like the plain main part and faded with it
 /// while Send cannot be pressed. A click opens the Send menu.
 fn send_chevron(

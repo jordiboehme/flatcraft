@@ -1795,7 +1795,7 @@ fn panel_with(
     });
     // The job's warnings come first in `run.warnings`, at their own
     // indexes: the hidden and skipped objects among them are one note per
-    // kind, as in the Cut panel.
+    // kind, as in the Plan panel.
     let warnings: Vec<&String> = run
         .warnings
         .iter()

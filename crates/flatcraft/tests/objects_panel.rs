@@ -322,7 +322,7 @@ fn right_rail_shows_job_and_selection() {
         &sum.parts[1..],
         [plotter, job.material, job.mat, job.strategy]
     );
-    let rail = h.get_by_label_contains("Open the Cut and Job panel");
+    let rail = h.get_by_label_contains("Open the Object and Job panel");
     let rect: Rect = rail.rect();
     assert!(rect.width() <= rails::RAIL_W + 0.5, "the rail stays narrow");
     // The rail reads the same text.
@@ -345,11 +345,14 @@ fn right_rail_shows_job_and_selection() {
     assert_eq!(sum.parts.len(), 4, "the job only: {:?}", sum.parts);
     // A click opens the panel.
     let c = h
-        .get_by_label_contains("Open the Cut and Job panel")
+        .get_by_label_contains("Open the Object and Job panel")
         .rect()
         .center();
     click_at(&mut h, c);
-    assert!(h.query_by_label("Collapse the Cut and Job panel").is_some());
+    assert!(
+        h.query_by_label("Collapse the Object and Job panel")
+            .is_some()
+    );
 }
 
 #[test]

@@ -54,11 +54,11 @@ pub(crate) fn holds_a_cut(
 /// that step alone ([`JobInput::for_step`]), with the payload the
 /// machine's kind takes. A document with nothing to cut in any step gets
 /// its first step, which says why. `planned`, the plan the
-/// Cut panel shows, is used when it is the plan of the document as it is
+/// Plan panel shows, is used when it is the plan of the document as it is
 /// in `s` (one step, same input); otherwise the job is planned here, so
 /// call it on a snapshot ([`snapshot_of`]) off the session lock.
 ///
-/// With `only`, a one-off send of those objects (Cut selected only) and
+/// With `only`, a one-off send of those objects (Send selected only) and
 /// the knife it was checked with at the click ([`super::send::click`]):
 /// the document is narrowed by [`job::restrict`] with that knife, which
 /// the mirror flip uses too (a whole job uses the knife of the preset the
@@ -118,7 +118,7 @@ pub fn freeze(
         Some(ids) => job::restrict(&mut doc, ids, knife, st.cached_cut_geometry())?,
         None => Vec::new(),
     };
-    // The document's cut geometry and the Cut panel's plan are of the
+    // The document's cut geometry and the Plan panel's plan are of the
     // whole document: never for a one-off send.
     let seed = if only.is_some() {
         None

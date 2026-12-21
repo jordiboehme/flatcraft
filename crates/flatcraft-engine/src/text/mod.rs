@@ -36,7 +36,7 @@ pub const NO_SUCH_FONT: &str =
     "No installed font is called {name}. fonts.list names the fonts on this computer.";
 pub const STILL_LOOKING: &str =
     "FlatCraft is still looking for the fonts on this computer. Try again in a moment.";
-pub const TEXT_CUT_FIXED: &str = "Each path of a text is cut once, around the letters or along their centre lines, so its strokes and stroke threshold stay as they are. Its overcut_mm works, and its cut mode too while it is drawn as an outline.";
+pub const TEXT_CUT_FIXED: &str = "Each path of a text is cut once, around the letters or along their centre lines, so its strokes and stroke threshold stay as they are. Its overcut_mm works, and its line mode too while it is drawn as an outline.";
 pub const SINGLE_LINE_OUTLINE: &str = "This is a single-line font: its letters have no inside, so Outline cuts along the strokes. Pick a filled font to cut letters out.";
 pub const FONT_MISSING: &str = "This text uses {font}, which is not installed on this computer. It still cuts, moves and resizes as it is. To change its words or other settings, install the font, or pick another font for it.";
 pub const CENTRE_CUT_FIXED: &str = "Centre line text is cut along its lines. Switch the text to Outline to cut around the letters (a single-line font is cut along its strokes either way).";

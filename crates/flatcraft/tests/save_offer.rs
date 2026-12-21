@@ -1664,7 +1664,7 @@ fn at_the_smallest_window_the_redirect_leaves_the_area_on_screen() {
     let mut h = file_window(&dir, &s, flatcraft::ui::MIN_WINDOW);
     assert!(
         app(&h).ui.prepare.panels.collapsed(SidePanel::Cut),
-        "Auto folds the Cut panel here"
+        "Auto folds the Plan panel here"
     );
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Enter);
     h.run_plan();
@@ -1920,7 +1920,7 @@ fn cut_the_test_waits_until_the_area_was_seen() {
     assert!(projects.join("Untitled 1.flatcraft").is_file());
 }
 
-/// Cut selected only while the area was not on screen names itself as
+/// Send selected only while the area was not on screen names itself as
 /// the way back.
 #[test]
 fn cut_selected_only_unseen_names_itself() {
@@ -2080,7 +2080,7 @@ fn a_failed_write_at_a_send_says_why_plainly() {
     assert!(jobs(&s).is_empty());
 }
 
-/// The Send key with the Cut panel folded and a save area that holds Send
+/// The Send key with the Plan panel folded and a save area that holds Send
 /// back says what the compact Send says: the area is not on screen.
 #[test]
 fn the_send_key_with_the_panel_folded_says_the_compact_reason() {
@@ -2280,7 +2280,7 @@ fn use_those_while_the_save_area_shows() {
     }
 }
 
-/// In Jobs, where only the card names the difference (the Cut panel
+/// In Jobs, where only the card names the difference (the Plan panel
 /// names it too), with the card's "Use those" in view.
 fn off_cut(h: &mut AppHarness) {
     app_mut(h).ui.workspace = Workspace::Jobs;
@@ -2388,7 +2388,7 @@ fn the_area_rows_keep_the_row_rhythm() {
     );
 }
 
-/// In the Cut panel the area's values start where the values of Details
+/// In the Plan panel the area's values start where the values of Details
 /// start: one fitted label column.
 #[test]
 fn in_the_cut_panel_the_area_lines_up_with_details() {

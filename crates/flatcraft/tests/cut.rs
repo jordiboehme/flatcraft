@@ -30,7 +30,7 @@ fn to_cut(h: &mut AppHarness) {
     h.run_plan();
 }
 
-/// Opens the Cut panel's Details.
+/// Opens the Plan panel's Details.
 fn details(h: &mut AppHarness) {
     let d = h.get_by_role_and_label(Role::Button, "Details");
     if d.accesskit_node().data().is_expanded() != Some(true) {
@@ -194,9 +194,9 @@ fn group_rects(h: &AppHarness) -> Vec<egui::Rect> {
         .collect()
 }
 
-/// Drags the Cut panel's left edge by `dx` points (negative: wider).
+/// Drags the Plan panel's left edge by `dx` points (negative: wider).
 fn resize_cut_panel(h: &mut AppHarness, dx: f32) {
-    // The Cut panel's left edge: right of the Machines panel or its rail.
+    // The Plan panel's left edge: right of the Machines panel or its rail.
     let m = &app(h).ui.machines;
     let edge = m
         .rect
@@ -962,7 +962,7 @@ fn the_cut_panel_scrolls_long_content() {
     let after = header(&h);
     assert!(after.top() < before.top() - 50.0, "{before:?} {after:?}");
     // The heading and the Send button stay where they are.
-    let heading = h.get_by_label("Collapse the Cut panel").rect();
+    let heading = h.get_by_label("Collapse the Plan panel").rect();
     assert!(heading.top() < 200.0, "{heading:?}");
     assert_eq!(h.get_by_label("Send to File Output").rect(), send);
 }
@@ -1373,7 +1373,7 @@ fn a_double_click_on_send_to_the_simulator_simulates_once() {
     assert_eq!(simulated, 1);
 }
 
-/// Send sends the job the Cut panel planned and shows: it does not plan
+/// Send sends the job the Plan panel planned and shows: it does not plan
 /// it again under the session lock (that froze the window on a big job).
 #[test]
 fn send_sends_the_job_the_panel_shows() {
@@ -3115,7 +3115,7 @@ fn the_recall_texts_of_the_review_are_as_written() {
     }
 }
 
-/// The Cut panel's "Use those" on an HPGL cutter promises no force and no
+/// The Plan panel's "Use those" on an HPGL cutter promises no force and no
 /// speed: only passes and depth go back.
 #[test]
 fn use_those_on_an_hpgl_cutter_says_force_and_speed_stay() {
@@ -3547,7 +3547,7 @@ fn the_waiting_texts_are_as_written() {
     );
 }
 
-/// Scrolled to its end, the Cut panel's last row stands clear of the Send
+/// Scrolled to its end, the Plan panel's last row stands clear of the Send
 /// block: the body ends with `SPACE_8` of room, on top of the gap.
 #[test]
 fn the_cut_panel_scrolls_its_last_row_clear_of_send() {

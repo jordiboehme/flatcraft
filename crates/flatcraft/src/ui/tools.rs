@@ -1092,7 +1092,7 @@ pub const TOOLS: [Tool; 68] = [
             Icon::PanelRight,
             G::Panels,
             Big,
-            "What is cut and how: cut mode, plotter, mat, material, speed and force.",
+            "The settings of the selected object and the job: line mode, plotter, mat, material, speed and force.",
         ),
         "Settings",
     ),
@@ -1849,11 +1849,11 @@ pub fn kept_waste_blocked(snap: &Snapshot) -> Option<&'static str> {
     } else if !snap.objects.iter().any(|o| o.is_cut()) {
         if snap.objects.iter().any(|o| o.overflow) {
             Some(
-                "Nothing can be planned yet: every object is hidden, skipped or does not fit its group's frame. Show an object, turn its cut back on, or make the frame bigger first.",
+                "Nothing can be planned yet: every object is hidden, skipped or does not fit its group's frame. Show an object, include it again, or make the frame bigger first.",
             )
         } else {
             Some(
-                "Nothing can be planned yet: every object is hidden or skipped. Show an object or turn its cut back on first.",
+                "Nothing can be planned yet: every object is hidden or skipped. Show an object or include it again first.",
             )
         }
     } else {
@@ -2278,7 +2278,7 @@ impl Setting {
                 "Type a few letters of what you want to do, then pick it from the list or press Enter."
             }
             Setting::CutMode => {
-                "What the knife follows. Object outlines cuts around every shape you see, holes included. All lines cuts every line as drawn. Merged outline welds overlapping objects into one piece (they need the same Keep choice, and the weld belongs to the object furthest back). Visible outline leaves out what objects in front cover, so a shared edge is cut once. Hover a choice in the list to read more."
+                "Which lines the knife or the pen follows. Object outlines goes around every shape you see, holes included. All lines follows every line as drawn. Merged outline welds overlapping objects into one piece (they need the same Keep choice, and the weld belongs to the object furthest back). Visible outline leaves out what objects in front cover, so a shared edge is done once. Hover a choice in the list to read more."
             }
             Setting::Strokes => {
                 "How a drawn line (a stroke) is cut. Centre line cuts along its middle. Outline cuts around its thickness. Auto picks one for each line."

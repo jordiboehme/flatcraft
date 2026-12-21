@@ -202,8 +202,8 @@ impl Item {
             Item::Distribute => "Distribute",
             Item::Hide => "Hide",
             Item::Show => "Show",
-            Item::SkipCutting => "Skip cutting",
-            Item::CutAgain => "Cut again",
+            Item::SkipCutting => "Skip",
+            Item::CutAgain => "Include again",
             Item::PickKeep => super::keep_pick::MENU_ITEM,
             Item::Rename => "Rename",
             Item::TraceAgain => "Trace again...",
@@ -257,9 +257,9 @@ impl Item {
             Item::Hide => "Hide the objects on the canvas. Hidden objects are not cut.",
             Item::Show => "Show the hidden objects again, so they are cut.",
             Item::SkipCutting => {
-                "Keep the objects on the mat but leave them out of the cut, for example a print you only trace around."
+                "Keep the objects on the mat but leave them out of the job, for example a print you only trace around."
             }
-            Item::CutAgain => "Cut these objects again with the rest.",
+            Item::CutAgain => "Take these objects back into the job with the rest.",
             Item::PickKeep => super::keep_pick::HINT,
             Item::Rename => "Give the object a name you will recognise in the Objects panel.",
             Item::TraceAgain => "Trace the picture again with other settings.",

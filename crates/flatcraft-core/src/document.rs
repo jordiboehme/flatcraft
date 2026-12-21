@@ -279,7 +279,7 @@ pub struct Object {
     /// true is not written, so they save as they were.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub cut_enabled: bool,
-    /// A test pattern a one-off send (Cut selected only) cut already: it
+    /// A test pattern a one-off send (Send selected only) cut already: it
     /// is left out of the full job until it is put back (`job.put_back`).
     /// Per copy, like `visible`. False is not written.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

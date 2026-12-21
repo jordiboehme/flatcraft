@@ -1415,7 +1415,7 @@ fn firmware_jobs_run_no_background_check() {
     assert_eq!(simulate_status(&mut h), "Not graded");
 }
 
-/// Where the Cut panel, the canvas, the Send button and the Cut bar's
+/// Where the Plan panel, the canvas, the Send button and the Cut bar's
 /// footers are.
 fn screen_rects(h: &AppHarness) -> Vec<egui::Rect> {
     let mut v: Vec<egui::Rect> = flatcraft::ui::cut_bar::GROUPS
@@ -1425,7 +1425,7 @@ fn screen_rects(h: &AppHarness) -> Vec<egui::Rect> {
                 .rect()
         })
         .collect();
-    v.push(h.get_by_label("Collapse the Cut panel").rect());
+    v.push(h.get_by_label("Collapse the Plan panel").rect());
     v.push(
         h.get_by_role_and_label(Role::Button, "Send to File Output")
             .rect(),

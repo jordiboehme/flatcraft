@@ -665,7 +665,7 @@ fn the_cut_section_shows_width_and_status() {
     );
     assert!(hover_shows(&mut h, "Width", WIDTH_CARD));
     assert!(hover_shows(&mut h, "Status", STATUS_CARD));
-    for label in ["Cut mode", "Keep", "Strokes", "Overcut"] {
+    for label in ["Line mode", "Keep", "Strokes", "Overcut"] {
         assert!(disabled(&h, label), "{label}");
         assert!(hover_shows(&mut h, label, NO_CUT), "{label}");
     }
@@ -684,7 +684,7 @@ fn a_mixed_selection_keeps_its_cut_rows() {
     select(&s, &[o, b]);
     h.run_plan();
     wait_until(&mut h, landing);
-    for label in ["Cut mode", "Keep", "Overcut"] {
+    for label in ["Line mode", "Keep", "Overcut"] {
         assert!(!disabled(&h, label), "{label}");
     }
     // The bridge's own keep is no value of the O's: the O's shows.

@@ -41,7 +41,7 @@ CheckBox	Each object	877 81 897 103
 Button	Transform	793 115 897 129
 Button	Arrange	911 69 958 129
 Button	Open the Objects panel. 1 object · 1 selected	8 136 35 892
-Button	Open the Cut and Job panel. square: Object outlines · File · Copy paper · Mat 12x12 · Quality · Ready to cut	965 136 992 892
+Button	Open the Object and Job panel. square: Object outlines · File · Copy paper · Mat 12x12 · Quality · Ready to send	965 136 992 892
 Button	Open the Machines panel. Machines	937 136 964 892
 canvas.prepare	36 136 936 892
 canvas.cut	inf inf -inf -inf

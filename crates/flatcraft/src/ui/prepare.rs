@@ -1446,7 +1446,7 @@ pub struct ObjView {
     /// The kind of the auto group it does not fit (for an outline of such
     /// objects, the group of the first), when [`Self::overflow`].
     pub overflow_kind: Option<flatcraft_engine::auto_group::Kind>,
-    /// A test cut on its own with Cut selected only: the full Send leaves
+    /// A test cut on its own with Send selected only: the full Send leaves
     /// it out until Put it back (`Object::cut_alone`).
     pub cut_alone: bool,
     pub transform: Transform,
@@ -1535,7 +1535,7 @@ impl ObjView {
         self.cut_when_selected() && !self.cut_alone
     }
 
-    /// Whether Cut selected only cuts the object when it is picked: as
+    /// Whether Send selected only cuts the object when it is picked: as
     /// [`ObjView::is_cut`], but a test cut on its own before is cut again
     /// (`flatcraft_engine::job::restrict` clears `cut_alone`).
     pub fn cut_when_selected(&self) -> bool {
@@ -1801,7 +1801,7 @@ pub struct Snapshot {
     /// `CutLog::to_rate`).
     pub to_rate: Option<flatcraft_engine::cutlog::CutEntry>,
     /// The cut of the document's last send from this window, once it
-    /// ended and while it can be rated: the Cut panel's "Rate this cut"
+    /// ended and while it can be rated: the Plan panel's "Rate this cut"
     /// (`cut::rate_offer`).
     pub rate_now: Option<flatcraft_engine::cutlog::CutEntry>,
     /// The newest cut with the document's material rated good (see

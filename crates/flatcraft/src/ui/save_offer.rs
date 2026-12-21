@@ -377,7 +377,7 @@ pub fn area(ui: &mut Ui, t: &Tokens, st: &mut OfferState, at: Where) {
     area_with_labels(ui, t, st, at, metrics::LABEL_MAX);
 }
 
-/// [`area`] with a label column `label_w` wide (the Cut panel's fitted
+/// [`area`] with a label column `label_w` wide (the Plan panel's fitted
 /// column, so its values line up with Details).
 pub fn area_with_labels(ui: &mut Ui, t: &Tokens, st: &mut OfferState, at: Where, label_w: f32) {
     ui.vertical(|ui| {

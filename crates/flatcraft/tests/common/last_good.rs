@@ -1,4 +1,4 @@
-//! Helpers of the "different from your last good cut" tests (the Cut
+//! Helpers of the "different from your last good cut" tests (the Plan
 //! panel, the start check and the save offer).
 
 use egui_kittest::kittest::Queryable as _;

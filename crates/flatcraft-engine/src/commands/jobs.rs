@@ -44,7 +44,7 @@ fn view(runner: &JobRunner, id: JobId) -> Result<JobView, CommandError> {
     runner.get(id).ok_or_else(|| not_found(id))
 }
 
-/// Whether an agent may start cuts for the control `command`, with the
+/// Whether an agent may start jobs for the control `command`, with the
 /// preference read from the file now (fail closed, see
 /// [`crate::gate::agent_cuts_now`]). Only an agent's `jobs.start` reads
 /// it; the others never ask.
@@ -245,7 +245,7 @@ command!(
     mutates: false,
     params: JobParams,
     run: run_start,
-    description: "Confirms the start check of a waiting job (read it with jobs.get first; a job waiting for a folder is answered only by the person at the window): starts the job, continues it to its next step or, for a paused job, resumes it. A resume is one call: on a plotter it also confirms the check a resume asks for, so read the job with jobs.get and tell the person before you resume. The knife moves right after. An agent may only while the person turned on 'Allow agents to start cuts'; otherwise it is refused and the person starts it at the FlatCraft window. Returns the job as jobs.get does.",
+    description: "Confirms the start check of a waiting job (read it with jobs.get first; a job waiting for a folder is answered only by the person at the window): starts the job, continues it to its next step or, for a paused job, resumes it. A resume is one call: on a plotter it also confirms the check a resume asks for, so read the job with jobs.get and tell the person before you resume. The knife moves right after. An agent may only while the person turned on 'Allow agents to start jobs'; otherwise it is refused and the person starts it at the FlatCraft window. Returns the job as jobs.get does.",
 );
 
 command!(

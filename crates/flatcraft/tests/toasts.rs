@@ -401,7 +401,7 @@ fn on_the_smallest_window_notices_keep_the_side_panels_free() {
         stack.width() < flatcraft::ui::toasts::WIDTH,
         "{stack:?} in {canvas:?}"
     );
-    // Cut: the stack stays off the Cut panel and Send takes a click
+    // Cut: the stack stays off the Plan panel and Send takes a click
     // while the notice shows.
     app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     app_mut(&mut h)

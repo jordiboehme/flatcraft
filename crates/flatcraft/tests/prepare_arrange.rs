@@ -965,7 +965,7 @@ fn cut_mode_on_a_linked_copy_changes_every_member_in_one_step() {
     let mut h = harness(&dir, s.clone(), false);
     to_layout(&mut h);
     let before = undo_len(&s);
-    h.get_by_role_and_label(Role::ComboBox, "Cut mode").click();
+    h.get_by_role_and_label(Role::ComboBox, "Line mode").click();
     h.run_plan();
     h.get_by_label("All lines").click();
     h.run_plan();
@@ -1000,7 +1000,7 @@ fn the_cut_mode_combo_lists_the_cross_object_modes_with_hints() {
     let mut h = harness(&dir, s.clone(), false);
     to_layout(&mut h);
     let before = undo_len(&s);
-    h.get_by_role_and_label(Role::ComboBox, "Cut mode").click();
+    h.get_by_role_and_label(Role::ComboBox, "Line mode").click();
     h.run_plan();
     for name in [
         "Object outlines",

@@ -30,8 +30,8 @@ use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
 use crate::session::{CommandError, Origin};
 
 /// Refusal of a start, a next step or a resume by an agent while "Allow
-/// agents to start cuts" is off.
-pub const AGENT_START_REFUSAL: &str = "The person has to start this at the FlatCraft window. They can turn on 'Allow agents to start cuts' in the preferences.";
+/// agents to start jobs" is off.
+pub const AGENT_START_REFUSAL: &str = "The person has to start this at the FlatCraft window. They can turn on 'Allow agents to start jobs' in the preferences.";
 
 /// Refusal of a start of a job that does not wait for one.
 pub const NOT_WAITING: &str = "This job is not waiting for a start.";
@@ -300,6 +300,11 @@ impl Entry {
                 .job
                 .as_ref()
                 .map(|j| j.steps.iter().map(|st| st.mirror).collect())
+                .unwrap_or_default(),
+            tools: self
+                .job
+                .as_ref()
+                .map(|j| j.steps.iter().map(|st| st.tool.tool()).collect())
                 .unwrap_or_default(),
             files: self.files.clone(),
             origin: self.job.as_ref().map_or(self.origin, |j| j.origin),
@@ -753,7 +758,7 @@ impl JobRunner {
 
     /// Confirms the start check of job `id`: starts it, continues it to its
     /// next step or resumes it. Agents may only while "Allow agents to
-    /// start cuts" is on (`allow_agent_cuts`).
+    /// start jobs" is on (`allow_agent_cuts`).
     pub fn start(
         &self,
         id: JobId,

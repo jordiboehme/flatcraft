@@ -622,7 +622,7 @@ fn a_faint_object_says_why_nothing_of_it_is_cut() {
     };
     h.hover_at(row);
     wait_for_text(&mut h, "cover all of it");
-    // ...and so does the object inspector, in its Cut section's summary.
+    // ...and so does the object inspector, in its Lines section's summary.
     exec(&s, "object.select", json!({ "ids": [back] }));
     wait_for_workers(&mut h);
     let summary = flatcraft::ui::inspector::object::cut_summary(&snapshot(&mut h));

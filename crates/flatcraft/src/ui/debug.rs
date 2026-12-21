@@ -1052,7 +1052,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                         }
                         _ => {
                             ui.label(
-                                RichText::new("No job yet. The Cut panel says what is missing.")
+                                RichText::new("No job yet. The Plan panel says what is missing.")
                                     .color(t.text_dim),
                             );
                         }

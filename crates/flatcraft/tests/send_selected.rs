@@ -1,4 +1,4 @@
-//! Cut selected only in the window: the Send button's menu, its dimmed
+//! Send selected only in the window: the Send button's menu, its dimmed
 //! reasons, the File menu item, and the card that puts a test cut on its
 //! own back into the job.
 
@@ -135,7 +135,7 @@ fn the_send_menu_cuts_only_the_selection() {
     let out = dir.path().join("output");
     wait_until(&mut h, |a| a.sends.busy() || listed_in(&out).is_empty());
     assert_eq!(listed_in(&out), BTreeSet::from([a]), "only a is cut");
-    assert_eq!(cut_flags(&s), flags, "no Skip cutting changed");
+    assert_eq!(cut_flags(&s), flags, "no Skip changed");
     assert!(
         s.lock().unwrap().doc().document.get(ObjectId(b)).is_some(),
         "b stays on the mat"
@@ -163,7 +163,7 @@ fn cut_selected_only_says_why_it_is_dimmed() {
     // Only a hidden object.
     select(&s, &[b]);
     shows_reason(&mut h, NOTHING_SELECTED_CUT);
-    // Set to Skip cutting is the same.
+    // Set to Skip is the same.
     run(&s, "object.set_cut", json!({ "ids": [a], "cut": false }));
     select(&s, &[a]);
     shows_reason(&mut h, NOTHING_SELECTED_CUT);
@@ -184,7 +184,7 @@ fn cut_selected_only_says_why_it_is_dimmed() {
     assert!(SIMULATOR_WHOLE.contains("Pick a machine in the Prepare bar"));
 }
 
-/// Opens the Send menu if it is not open, and hovers Cut selected only.
+/// Opens the Send menu if it is not open, and hovers Send selected only.
 fn hover_item(h: &mut AppHarness) {
     h.run_plan();
     if h.query_by_role_and_label(Role::Button, CUT_SELECTED)
@@ -201,7 +201,7 @@ fn hover_item(h: &mut AppHarness) {
     h.run_plan();
 }
 
-/// Cut selected only is dimmed, and its hover card gives `why`.
+/// Send selected only is dimmed, and its hover card gives `why`.
 fn shows_reason(h: &mut AppHarness, why: &str) {
     hover_item(h);
     assert!(item_disabled(h), "{why}");
@@ -256,7 +256,7 @@ fn the_menu_item_card_names_the_selection() {
     assert_eq!(cut_selected_card(&[]), CUT_SELECTED_NONE_CARD);
     assert_eq!(
         cut_selected_card(&six),
-        "Cuts only what you selected in Layout, once: 6 objects (Rocket, Tag 1, Tag 2 and 3 more). Skip cutting stays as it is on every object. A test pattern cut this way is left out of your next full Send."
+        "Sends only what you selected in Layout, once: 6 objects (Rocket, Tag 1, Tag 2 and 3 more). Skip stays as it is on every object. A test pattern sent this way is left out of your next full Send."
     );
 }
 

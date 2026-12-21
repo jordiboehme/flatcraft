@@ -78,7 +78,7 @@ impl LineStyle {
     /// The name people read.
     pub fn name(&self) -> &'static str {
         match self {
-            Self::Cut => "Cut",
+            Self::Cut => "Solid",
             Self::Fold { .. } => "Fold",
             Self::TearOff { .. } => "Tear-off",
             Self::Dashed { .. } => "Dashed",

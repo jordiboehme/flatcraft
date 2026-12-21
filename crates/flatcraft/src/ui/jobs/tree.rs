@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use flatcraft_core::document::Tool;
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, JobEnd, Target};
 use flatcraft_engine::jobs::state::{JobState, JobView, StepState};
 use flatcraft_engine::jobs::{Bounds, FrozenJob, JobId};
@@ -25,8 +26,8 @@ use flatcraft_engine::prefs::JobsListLimit;
 use super::super::outcome;
 use super::NO_END;
 
-/// The small mark of a job cut again from an earlier one.
-pub const CUT_AGAIN_MARK: &str = "cut again";
+/// The small mark of a job run again from an earlier one.
+pub const CUT_AGAIN_MARK: &str = "run again";
 
 /// The group a row is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -91,6 +92,8 @@ pub struct StepRow {
     pub index: usize,
     pub name: String,
     pub state: StepState,
+    /// Its tool; `None` when not known yet (a job being prepared).
+    pub tool: Option<Tool>,
     pub machine: String,
     /// The material's name; empty when not known yet (a job being
     /// prepared).
@@ -173,7 +176,7 @@ pub fn size_text(b: Bounds) -> String {
     )
 }
 
-/// The mark of a row: [`CUT_AGAIN_MARK`] for a job cut again.
+/// The mark of a row: [`CUT_AGAIN_MARK`] for a job run again.
 pub fn mark_text(row: &JobRow) -> Option<&'static str> {
     row.again_of.as_ref().map(|_| CUT_AGAIN_MARK)
 }
@@ -334,6 +337,7 @@ fn entry_row(e: &CutEntry, config_dir: &Path, source: Source) -> JobRow {
             index,
             name: s.name.clone(),
             state: s.state,
+            tool: Some(s.tool),
             machine: machine.clone(),
             material: s.material.clone(),
             swatch: swatch(&s.material, s.material_colour),
@@ -392,6 +396,7 @@ fn job_row(j: JobView, frozen: &dyn Fn(JobId) -> Option<Arc<FrozenJob>>) -> JobR
                 index,
                 name: name.clone(),
                 state: *state,
+                tool: j.tools.get(index).copied(),
                 machine: j.machine_name.clone(),
                 swatch: swatch(&material, fs.and_then(|s| s.step.material_colour)),
                 values: fs.map(|s| (s.speed, s.force, s.passes)),
@@ -473,6 +478,7 @@ mod tests {
             steps: steps.iter().map(|(n, s)| ((*n).to_string(), *s)).collect(),
             estimates_s: Vec::new(),
             mirrors: Vec::new(),
+            tools: Vec::new(),
             files: Vec::new(),
             origin: Origin::User,
             thumbnail: Arc::new(Vec::new()),
@@ -996,7 +1002,7 @@ mod tests {
         assert_eq!(mark_text(&row), None);
         row.again_of = Some("zero".into());
         assert_eq!(mark_text(&row), Some(CUT_AGAIN_MARK));
-        assert_eq!(CUT_AGAIN_MARK, "cut again");
+        assert_eq!(CUT_AGAIN_MARK, "run again");
     }
 
     // ------------------------------------------------ the ended rows and the limit

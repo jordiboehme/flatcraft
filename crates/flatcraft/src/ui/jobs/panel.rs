@@ -45,15 +45,14 @@ use crate::ui::{Action, IconLook, small_icon_button, toasts};
 pub const EMPTY: &str = "No jobs yet. Send one from Prepare, and it shows up here.";
 /// The group headings and their cards.
 pub const NOW_TITLE: &str = "NOW";
-pub const NOW_CARD: &str = "Jobs on a machine right now: cutting, paused, or waiting for you.";
+pub const NOW_CARD: &str = "Jobs on a machine right now: running, paused, or waiting for you.";
 pub const NEXT_TITLE: &str = "NEXT";
 pub const NEXT_CARD: &str = "Jobs that wait their turn behind another job on the same machine.";
 pub const RECENT_TITLE: &str = "RECENT";
-pub const RECENT_CARD: &str = "The latest jobs that ended, as many as Settings > Cutting > Jobs > Recent jobs says. The journal keeps every job.";
+pub const RECENT_CARD: &str = "The latest jobs that ended, as many as Settings > Jobs > Recent jobs says. The journal keeps every job.";
 /// The state words of a row.
 pub const WAITS: &str = "Waits for you";
 pub const PICK_FOLDER: &str = "Pick a folder";
-pub const CUTTING: &str = "Cutting";
 pub const PAUSED: &str = "Paused";
 pub const PREPARING: &str = "Getting ready...";
 pub const UP_NEXT: &str = "Up next";
@@ -79,7 +78,7 @@ pub const STOP: &str = mp::STOP;
 pub const CANCEL: &str = mp::CANCEL;
 /// Why Pause is dimmed on a job that does not cut.
 pub const NOT_CUTTING: &str =
-    "Pause works while a job cuts. This one does not cut right now, so there is nothing to pause.";
+    "Pause works while a job runs. This one does not run right now, so there is nothing to pause.";
 /// Why Stop is dimmed on a job that did not start.
 pub const NOT_STARTED: &str =
     "Nothing of this job ran yet, so there is nothing to stop. Cancel takes it out of the line.";
@@ -164,7 +163,7 @@ pub(crate) fn live_word(j: &JobView) -> (String, bool) {
         } => {
             // A plotter over USB that has every byte cuts on its own.
             if (j.usb && *phase != JobPhase::Sending) || *progress <= 0.0 {
-                (CUTTING.into(), false)
+                (mp::tool_word(j.running_tool()).into(), false)
             } else {
                 (mp::percent(*progress), false)
             }
@@ -203,7 +202,7 @@ pub fn step_word(row: &JobRow, s: &StepRow) -> (String, bool) {
         }
     }
     let word = match s.state {
-        StepState::Running => CUTTING,
+        StepState::Running => mp::tool_word(s.tool),
         StepState::Done => DONE,
         StepState::Failed => FAILED,
         StepState::Stopped => STOPPED,
@@ -463,20 +462,20 @@ fn check_card(
 /// The two lines of a running job to a plotter over USB: what was sent
 /// ("Sent 45%", or [`mp::SENT_ALL`]) and what the plotter does (the time
 /// left by the estimate, or [`mp::PAUSED_ON_PLOTTER`]), both with
-/// [`mp::WATCH_CARD`].
+/// [`mp::WATCH_CARD`]. `s` is the running step.
 fn watch_lines(
     ui: &mut Ui,
     t: &Tokens,
-    step: usize,
+    s: &StepRow,
     count: usize,
     progress: f64,
     left_s: f64,
     phase: JobPhase,
 ) {
-    let sent = mp::sent_of_step(step, count, progress);
+    let sent = mp::sent_of_step(s.index, count, progress);
     let (cut, ink) = match phase {
         JobPhase::PausedOnPlotter => (mp::PAUSED_ON_PLOTTER.to_string(), t.warn_text),
-        JobPhase::Sending | JobPhase::Cutting => (mp::cut_left(left_s), t.text_dim),
+        JobPhase::Sending | JobPhase::Cutting => (mp::time_left(s.tool, left_s), t.text_dim),
     };
     for (line, color) in [(sent, t.text), (cut, ink)] {
         let r = ui.add(
@@ -524,7 +523,7 @@ fn under_step(ui: &mut Ui, t: &Tokens, j: &JobView, s: &StepRow, spacing: f32, o
     }
     indented(ui, spacing, |ui| {
         if let Some((progress, left_s, phase)) = watched {
-            watch_lines(ui, t, s.index, j.steps.len(), progress, left_s, phase);
+            watch_lines(ui, t, s, j.steps.len(), progress, left_s, phase);
         }
         if folder {
             folder_button(ui, j, out);

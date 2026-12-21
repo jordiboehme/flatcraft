@@ -1522,7 +1522,7 @@ fn the_card_shows_sent_and_cutting_apart() {
         !cutting.is_empty()
             && cutting
                 .iter()
-                .all(|l| l == panel::SOON || l.ends_with("(estimate)")),
+                .all(|l| *l == panel::time_left(BLADE, 0.0) || l.ends_with("(estimate)")),
         "the cutting line with its estimate: {cutting:?}"
     );
     assert_eq!(
@@ -1539,8 +1539,8 @@ fn the_card_shows_sent_and_cutting_apart() {
     // It waits for the person, as its row says: the counts, the rail, the
     // switcher's marker and the machine's dot agree.
     let waits = panel::Counts {
-        cutting: 0,
         waiting: 1,
+        ..panel::Counts::default()
     };
     assert_eq!(app(&h).ui.machines.counts(), waits);
     assert_eq!(app(&h).indicator_counts(), waits);
@@ -1567,22 +1567,31 @@ fn the_card_shows_sent_and_cutting_apart() {
     assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
 }
 
+/// The tool of the steps here, for the time left.
+const BLADE: Option<flatcraft_core::document::Tool> = Some(flatcraft_core::document::Tool::Blade);
+
 #[test]
 fn the_cutting_line_counts_down() {
-    assert_eq!(panel::cut_left(0.0), panel::SOON);
-    assert_eq!(panel::SOON, "Cutting, should be done soon");
+    assert_eq!(panel::time_left(BLADE, 0.0), "Cutting, should be done soon");
     assert_eq!(
-        panel::cut_left(30.0),
+        panel::time_left(BLADE, 30.0),
         "Cutting, less than a minute left (estimate)"
     );
     assert_eq!(
-        panel::cut_left(200.0),
+        panel::time_left(BLADE, 200.0),
         "Cutting, about 4 min left (estimate)"
     );
     assert_eq!(
-        panel::cut_left(7.0 * 3600.0 + 49.5 * 60.0),
+        panel::time_left(BLADE, 7.0 * 3600.0 + 49.5 * 60.0),
         "Cutting, about 7 h 50 min left (estimate)"
     );
+    let pen = Some(flatcraft_core::document::Tool::Pen);
+    assert_eq!(
+        panel::time_left(pen, 200.0),
+        "Drawing, about 4 min left (estimate)"
+    );
+    assert_eq!(panel::time_left(pen, 0.0), "Drawing, should be done soon");
+    assert_eq!(panel::time_left(None, 0.0), "Running, should be done soon");
     assert_eq!(panel::SENT_ALL, "Sent: the plotter has the whole job");
     assert_eq!(
         panel::PAUSED_ON_PLOTTER,
@@ -2414,6 +2423,52 @@ fn the_dock_line_follows_the_plotter() {
     assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
 }
 
+/// A pen draws: while the pen step runs, the job row and its step, the
+/// time left, the dock's line and dot and the title bar say "Drawing" and
+/// none says "Cutting"; the blade step after it says "Cutting".
+#[test]
+fn a_running_pen_step_says_drawing() {
+    use flatcraft_engine::jobs::JobPhase;
+    let (_dir, bus, s, mut h, _clock, machine) = scripted_usb(&["0", "1", "0", "0", "1", "0"]);
+    second_step(&s);
+    run(&s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    let (inside, go) = hold_writes(&bus);
+    let id = started(&s, &machine);
+    let says = |h: &mut AppHarness, word: &str, not: &str| {
+        let small = word.to_lowercase();
+        show_jobs(h);
+        assert!(h.query_all_by_label(word).count() >= 1, "the row: {word}");
+        assert_eq!(lines_starting(h, &format!("{word}, ")).len(), 1);
+        assert!(lines_starting(h, not).is_empty(), "no {not} in Jobs");
+        back_to_prepare(h);
+        open_panel(h);
+        h.get_by_label(&panel::job_line("Untitled 1", word));
+        h.get_by_role_and_label(Role::Button, &format!("1 {small}"));
+        assert!(lines_starting(h, not).is_empty(), "no {not} in the dock");
+    };
+    until_phase(&s, id, &inside, &go, JobPhase::Cutting);
+    h.run_plan();
+    says(&mut h, "Drawing", "Cutting");
+    // Step 1 ends; the person changes the tool and starts step 2.
+    go.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !matches!(runner(&s).get(id).unwrap().state, JobState::Waiting(_)) {
+        assert!(std::time::Instant::now() < deadline, "step 2 never waited");
+        if inside.recv_timeout(Duration::from_millis(20)).is_ok() {
+            go.send(()).unwrap();
+        }
+    }
+    runner(&s).start(id, Origin::User, false).unwrap();
+    // The phase goes back to Sending only when a step starts: step 2.
+    until_phase(&s, id, &inside, &go, JobPhase::Sending);
+    go.send(()).unwrap();
+    until_phase(&s, id, &inside, &go, JobPhase::Cutting);
+    h.run_plan();
+    says(&mut h, "Cutting", "Drawing");
+    drop(go);
+    assert_eq!(runner(&s).wait_finished(id).unwrap().state, JobState::Done);
+}
+
 #[test]
 fn a_step_of_two_says_the_plotter_has_this_step() {
     use flatcraft_engine::jobs::JobPhase;
@@ -2446,7 +2501,7 @@ fn a_step_of_two_says_the_plotter_has_this_step() {
 /// A job of two steps: once the plotter said step 1 is done and the
 /// person started step 2, step 2 goes out, and FlatCraft no longer
 /// watches a plotter cut. "Quit FlatCraft?"
-/// then says a running cut stops, not that the plotter cuts on.
+/// then says a running job stops, not that the plotter cuts on.
 #[test]
 fn the_next_step_being_sent_is_no_watch() {
     use flatcraft_engine::jobs::JobPhase;

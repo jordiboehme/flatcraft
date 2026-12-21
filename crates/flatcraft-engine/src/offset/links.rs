@@ -282,7 +282,7 @@ pub fn is_cut(o: &Object, left: &LeftOut) -> bool {
         && !left.overflow.contains_key(&o.id)
 }
 
-/// Whether the person set `o` to Skip cutting (its Cut switch off). Not
+/// Whether the person set `o` to Skip (its Cut switch off). Not
 /// whether it is cut ([`object_is_cut`]): a greyed original, one waiting
 /// under an auto group's frame or a test cut on its own is not skipped.
 /// For what follows the person's choice rather than the cut, such as the
@@ -300,7 +300,7 @@ pub enum OutlineCut {
     Cut,
     /// The outline is hidden: neither is cut.
     Hidden,
-    /// The outline is set to skip cutting: neither is cut.
+    /// The outline is set to Skip: neither is cut.
     Skipped,
     /// The outline's last build left nothing of it: neither is cut.
     Empty,
@@ -372,7 +372,7 @@ pub fn greyed_reason(outline: &str, state: OutlineCut) -> String {
             "Its outline '{outline}' is hidden, so neither is cut. Show the outline, or switch on 'Cut the original too' on it."
         ),
         OutlineCut::Skipped => format!(
-            "Its outline '{outline}' is set to skip cutting, so neither is cut. Turn the outline's cut back on, or switch on 'Cut the original too' on it."
+            "Its outline '{outline}' is set to Skip, so neither is cut. Include the outline again, or switch on 'Cut the original too' on it."
         ),
         OutlineCut::Empty => format!(
             "Its outline '{outline}' has nothing left to cut, so neither is cut. Change the outline's distance or side, or switch on 'Cut the original too' on it."

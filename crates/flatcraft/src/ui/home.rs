@@ -88,7 +88,7 @@ pub const NEW_CARDS: [NewCard; 4] = [
         icon: Icon::TestPatterns,
         title: "Test patterns",
         line: || "Check force, blade and size".into(),
-        hint: "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Cut panel in Prepare says how to read each test. Trust, but verify.",
+        hint: "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Plan panel in Prepare says how to read each test. Trust, but verify.",
     },
 ];
 
@@ -1293,7 +1293,7 @@ pub const SAMPLES: [Sample; 7] = [
         id: "maker-quotes",
         title: "Maker quotes",
         sentence: "Maker wisdom to stick on your toolbox, laptop or shirt. For iron-on, FlatCraft mirrors the cut for you.",
-        hint: "Opens a copy of seven vinyl stickers with maker quotes: solid letters inside a frame. Every line and gap is at least 1 mm wide and the background inside each frame comes out in one piece, so it is easy to weed (to peel away the vinyl you don't want). Each name is its own object: use Skip cutting on it to cut only the quote. For a shirt, pick heat transfer vinyl and choose Whole layout under Mirror in Prepare. Leave the design on the canvas as it is: only the cut is flipped.",
+        hint: "Opens a copy of seven vinyl stickers with maker quotes: solid letters inside a frame. Every line and gap is at least 1 mm wide and the background inside each frame comes out in one piece, so it is easy to weed (to peel away the vinyl you don't want). Each name is its own object: use Skip on it to cut only the quote. For a shirt, pick heat transfer vinyl and choose Whole layout under Mirror in Prepare. Leave the design on the canvas as it is: only the cut is flipped.",
         bytes: sample_bytes!("maker-quotes"),
     },
 ];

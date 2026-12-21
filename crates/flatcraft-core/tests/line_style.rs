@@ -40,7 +40,7 @@ fn styles_round_trip() {
     assert_eq!(
         keys,
         [
-            ("cut", "Cut"),
+            ("cut", "Solid"),
             ("fold", "Fold"),
             ("tear_off", "Tear-off"),
             ("dashed", "Dashed"),

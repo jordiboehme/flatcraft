@@ -82,7 +82,7 @@ pub struct Pending {
     /// The document's material at the click: its test cut card folds
     /// when the send went through.
     pub material: Option<String>,
-    /// The window sent it with Cut selected only (a one-off send of part
+    /// The window sent it with Send selected only (a one-off send of part
     /// of the design).
     pub only: bool,
 }
@@ -143,7 +143,7 @@ impl Sends {
         self.pending.push(pending);
     }
 
-    /// True for a job the window sent with Cut selected only, while it is
+    /// True for a job the window sent with Send selected only, while it is
     /// active.
     pub fn one_off(&self, id: JobId) -> bool {
         self.one_offs.contains(&id)

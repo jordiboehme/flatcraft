@@ -1557,7 +1557,7 @@ const SWITCHES: [Switch; 5] = [
 ];
 
 /// Why the Show switches of the plan are dimmed while there is none.
-pub const NO_PLAN: &str = "There is no planned cut to show yet. Import or turn on something to cut, or fix what the Cut panel names.";
+pub const NO_PLAN: &str = "There is no planned cut to show yet. Import or turn on something to cut, or fix what the Plan panel names.";
 
 /// Why the Show switches of the plan are dimmed in the simulation view.
 pub const IN_SIMULATION: &str =

@@ -163,7 +163,7 @@ fn type_in_panel(h: &mut AppHarness, label: &str, value: &str) {
     h.run_plan();
 }
 
-/// Opens the Cut section's Advanced part.
+/// Opens the Lines section's Advanced part.
 fn open_advanced(h: &mut AppHarness) {
     if in_panel(h, line_style::CUT_LENGTH).is_empty() {
         panel_node(h, "Advanced").click();
@@ -187,7 +187,7 @@ fn exceptions(s: &SharedSession, id: u64) -> Vec<(RingId, LineStyle)> {
 fn the_row_sets_the_objects_style() {
     let dir = tempfile::tempdir().unwrap();
     let (s, mut h, id) = window(&dir, import_square);
-    assert_eq!(value(&mut h, line_style::ROW), "Cut");
+    assert_eq!(value(&mut h, line_style::ROW), "Solid");
     assert!(hover_says(&mut h, line_style::ROW, line_style::ROW_CARD));
     let undo = undo_len(&s);
     pick(&mut h, Choice::Fold);
@@ -204,7 +204,7 @@ fn inside_the_row_sets_the_picked_lines() {
     let dir = tempfile::tempdir().unwrap();
     let (s, mut h, id) = window(&dir, two_squares);
     inside_with(&mut h, id, 1);
-    assert_eq!(value(&mut h, line_style::ROW), "Cut");
+    assert_eq!(value(&mut h, line_style::ROW), "Solid");
     let undo = undo_len(&s);
     pick(&mut h, Choice::TearOff);
     assert_eq!(undo_len(&s), undo + 1, "one undo step");
@@ -245,7 +245,7 @@ fn use_the_objects_style_removes_the_exception() {
     pick(&mut h, Choice::Object);
     assert_eq!(undo_len(&s), undo + 1, "one undo step");
     assert!(exceptions(&s, id).is_empty());
-    assert_eq!(value(&mut h, line_style::ROW), "Cut");
+    assert_eq!(value(&mut h, line_style::ROW), "Solid");
 }
 
 #[test]
@@ -1060,7 +1060,7 @@ fn a_line_too_short_for_one_dash_is_drawn_dotted_with_its_card() {
     assert_eq!(line_style::TOO_SHORT_TITLE, "Too short for one dash");
     assert_eq!(
         line_style::TOO_SHORT_CARD,
-        "This line is shorter than one dash, so it is not cut. Make it longer, pick shorter dashes, or set it to Cut."
+        "This line is shorter than one dash, so it is not cut. Make it longer, pick shorter dashes, or set it to Solid."
     );
 }
 

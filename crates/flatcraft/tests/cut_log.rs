@@ -129,7 +129,7 @@ fn a_file_output_cut_can_be_rated_but_is_not_asked_about() {
     assert!(!outcome::can_rate(&rated));
 }
 
-/// When a send of the document ended, the Cut panel offers "Rate this
+/// When a send of the document ended, the Plan panel offers "Rate this
 /// cut" right above Send, until the cut is rated or the next job starts.
 #[test]
 fn the_cut_screen_offers_rating_after_a_job_ended() {

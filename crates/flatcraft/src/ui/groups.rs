@@ -812,7 +812,7 @@ fn chevron_part(ui: &mut Ui, name: &str, enabled: bool) -> Response {
 
 /// A button [`metrics::SPLIT_CHEVRON`] wide and `height` tall with a
 /// chevron in its middle, named `name`: the chevron part of a split
-/// button (the ribbon's, and Send's in the Cut panel).
+/// button (the ribbon's, and Send's in the Plan panel).
 pub fn chevron(ui: &mut Ui, name: &str, enabled: bool, height: f32) -> Response {
     ui.add_enabled_ui(enabled, |ui| {
         let (rect, resp) = ui.allocate_exact_size(

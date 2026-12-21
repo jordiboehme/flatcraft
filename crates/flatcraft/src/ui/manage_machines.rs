@@ -1703,7 +1703,7 @@ impl FlatCraftApp {
     /// The Format choice of the File Output machine `id`: it writes with
     /// the File preset `preset_id` from now on; its folder, name and id
     /// stay. The active document on the old preset takes the new one, as a
-    /// pick in the Prepare bar does, so the Cut panel plans for the new format
+    /// pick in the Prepare bar does, so the Plan panel plans for the new format
     /// at once. When the old preset is a shipped File Output preset, every
     /// other open document on it follows too, and new documents start on
     /// the new one: the window stores it as the default plotter while that

@@ -116,7 +116,7 @@ pub fn system() -> Box<dyn Awake> {
 /// What the hold says about itself in the system's power report
 /// (`pmset -g assertions` on macOS).
 #[cfg(target_os = "macos")]
-const REASON: &str = "FlatCraft: a machine is cutting";
+const REASON: &str = "FlatCraft: a job is running";
 
 #[cfg(target_os = "macos")]
 mod mac {

@@ -157,7 +157,7 @@ pub struct Preferences {
     /// UI memory); no registry command reads or changes it.
     pub tool_cards: std::collections::BTreeMap<String, String>,
     /// What the person chose for the Layout Objects panel, the Layout
-    /// Cut and Job panel and the Prepare workspace's Cut panel. Only the
+    /// Object and Job panel and the Prepare workspace's Plan panel. Only the
     /// window writes them (UI preferences); no registry command reads or
     /// changes them.
     pub panel_objects: PanelUser,

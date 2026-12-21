@@ -1401,7 +1401,7 @@ fn sent(dir: &tempfile::TempDir, s: &SharedSession, send: &str) -> (AppHarness, 
     (h, clock)
 }
 
-/// On to Jobs, where the card shows: the Cut panel of Prepare names the
+/// On to Jobs, where the card shows: the Plan panel of Prepare names the
 /// same difference, and the tests read the card's.
 fn off_cut(h: &mut AppHarness) {
     to_jobs(h);
@@ -1441,7 +1441,7 @@ fn the_recall_texts_are_plain() {
     );
     assert_eq!(
         recall::USE_CHECK_CARD,
-        "Puts the force, speed, passes and blade depth of your last good cut back on the design, as one change you can undo, and sends it again. This check closes and a new one opens with those values; the new job goes to the end of this machine's line. Nothing is cut until you start it."
+        "Puts the force, speed, passes and blade depth of your last good cut back on the design, as one change you can undo, and sends it again. This card goes, and a new one with those values shows once the job, now at the end of this machine's line, has its turn. Nothing is cut until you start it."
     );
     assert_eq!(
         recall::USE_CHECK_CARD_HPGL,
@@ -1449,7 +1449,7 @@ fn the_recall_texts_are_plain() {
     );
     assert_eq!(
         recall::ONE_OFF_WHY,
-        "This job cuts only part of the design. Change the values in the Cut panel, then send that part again."
+        "This job cuts only part of the design. Change the values in the Plan panel, then send that part again."
     );
     assert_eq!(
         recall::RUNNING_WHY,
@@ -1457,7 +1457,7 @@ fn the_recall_texts_are_plain() {
     );
     assert_eq!(
         recall::AGENT_JOB_WHY,
-        "An agent sent this job. Change the values in the Cut panel and send again, or ask the agent to."
+        "An agent sent this job. Change the values in the Plan panel and send again, or ask the agent to."
     );
     assert_eq!(recall::SAVING_WHY, "Wait until the design is saved.");
     assert_eq!(
@@ -1470,7 +1470,7 @@ fn the_recall_texts_are_plain() {
     );
     assert_eq!(
         recall::CHANGED_WHY,
-        "The design changed after Send, so this job no longer matches it. Change the values in the Cut panel and send again."
+        "The design changed after Send, so this job no longer matches it. Change the values in the Plan panel and send again."
     );
     for text in [
         recall::HEADING,
@@ -2106,7 +2106,7 @@ fn the_recall_card_sits_between_the_hand_actions_and_the_machine_changes() {
     assert!(changes.bottom() <= footer.top());
 }
 
-/// Send from Prepare: the job waits at its card in Jobs, and the Cut
+/// Send from Prepare: the job waits at its card in Jobs, and the Plan
 /// panel's own "Use those" (which sends nothing) is out of reach while it
 /// waits: dimmed with where to press it, and a click does nothing.
 #[test]

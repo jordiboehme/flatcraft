@@ -258,7 +258,7 @@ pub struct Click {
     machine: Machine,
     profile: PlotterProfile,
     name: Option<String>,
-    /// The objects of a one-off send (Cut selected only); `None` for the
+    /// The objects of a one-off send (Send selected only); `None` for the
     /// whole job.
     only: Option<BTreeSet<ObjectId>>,
     /// The knife a one-off send was narrowed with at the click.
@@ -360,7 +360,7 @@ impl Click {
     }
 
     /// Step 2, off the lock: the job planned on the snapshot (`planned`,
-    /// the plan the Cut panel shows, is used when it still fits).
+    /// the plan the Plan panel shows, is used when it still fits).
     pub fn freeze(self, planned: Option<Planned>) -> Result<Ready, CommandError> {
         let mut job = super::freeze(
             &self.snapshot,

@@ -129,7 +129,7 @@ fn the_cut_panel_keeps_its_width_while_the_pointer_moves() {
         app_mut(&mut h).ui.workspace = Workspace::Prepare;
         wait_for_workers(&mut h);
         // The job (with Details open), then the simulation; then both
-        // again with the Machines panel docked beside the Cut panel.
+        // again with the Machines panel docked beside the Plan panel.
         for machines in [false, true] {
             app_mut(&mut h).set_machines_open(machines);
             h.run_plan();
@@ -160,9 +160,9 @@ fn the_prepare_panels_keep_their_width_while_the_pointer_moves() {
 
 #[test]
 fn the_panels_share_a_900_pt_window_without_growing() {
-    // Objects, Cut and Job and a tool card, all open.
+    // Objects, Object and Job and a tool card, all open.
     prepare_panels_at(1.0, 900.0);
-    // The Cut panel.
+    // The Plan panel.
     let (_d, mut h) = window_sized(1.0, None, 900.0);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     wait_for_workers(&mut h);
@@ -197,7 +197,7 @@ fn prepare_panels_at(ppp: f32, width: f32) {
     assert!(app(&h).ui.prepare.panel.is_some());
     // Held open below 1400 pt: the panels share the window.
     if width < 1400.0 {
-        for panel in ["Objects", "Cut and Job"] {
+        for panel in ["Objects", "Object and Job"] {
             let name = format!("Collapse the {panel} panel");
             assert!(h.query_by_label(&name).is_some(), "{panel} is open");
         }
@@ -205,7 +205,7 @@ fn prepare_panels_at(ppp: f32, width: f32) {
     sweep(&mut h, "Arrange");
 }
 
-/// Moves the pointer over the Cut panel and the canvas for 400 frames,
+/// Moves the pointer over the Plan panel and the canvas for 400 frames,
 /// as a person does for a while before reaching for the bar. (A panel
 /// that grew 2 pt per frame took the whole window by then.)
 fn wander(h: &mut AppHarness) {
@@ -229,7 +229,7 @@ fn press(h: &mut AppHarness, at: Pos2) {
 }
 
 /// The rect of the control `name` in the bottom bar, which must lie
-/// under the canvas, never under the Cut panel (that would take its
+/// under the canvas, never under the Plan panel (that would take its
 /// clicks), and leave the canvas most of the window.
 fn bar_control(h: &AppHarness, name: &str) -> Rect {
     let r = h.get_by_label(name).rect();
@@ -344,6 +344,6 @@ fn every_resizable_side_panel_holds_its_content_to_its_width() {
             );
         }
     }
-    // `panel::show` draws all four (Objects, Cut and Job, Cut, Machines).
+    // `panel::show` draws all four (Objects, Object and Job, Cut, Machines).
     assert_eq!(found, 1, "one resizable side panel: panel::show");
 }

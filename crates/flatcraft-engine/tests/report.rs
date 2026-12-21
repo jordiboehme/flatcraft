@@ -283,7 +283,7 @@ fn a_fill_without_area_is_ignored_by_object_outlines_and_cut_by_all_lines() {
     assert_eq!(i["paths"], 1);
     assert_eq!(
         i["message"],
-        "'lines': 1 filled shape has no area or is thinner than 0.01 mm, so the cut mode Object outlines cuts nothing of it."
+        "'lines': 1 filled shape has no area or is thinner than 0.01 mm, so the line mode Object outlines cuts nothing of it."
     );
     let fix = &i["fixes"][0];
     assert_eq!(fix["label"], "Cut all lines");
@@ -460,7 +460,7 @@ fn an_empty_document_has_nothing_to_cut_and_no_fix() {
     assert_eq!(p["toolpaths"], 0);
     assert_eq!(
         p["reason"],
-        "Nothing to cut: no visible object has cut paths."
+        "Nothing to send: no visible object has cut paths."
     );
     let i = issue(&p, "empty_document");
     // The start of every project, not a fault: info, yet it stops the cut.
@@ -503,7 +503,7 @@ fn hidden_and_skipped_objects_each_name_their_reason_and_fix() {
     let skipped = issue(&p, "skipped");
     assert_eq!(
         skipped["message"],
-        "'b' is set to skip, so the knife leaves it out."
+        "'b' is set to Skip, so the job leaves it out."
     );
     apply(&mut t.s, &hidden["fixes"][0]);
     let p = preview(&mut t.s);
@@ -1854,7 +1854,7 @@ fn a_none_object_is_cut_as_a_whole() {
     assert_eq!(fix["args"], json!({ "ids": [id], "style": "cut" }));
     assert_eq!(
         fix["description"],
-        "Sets 'o' back to Cut, so it is cut in its own step."
+        "Sets 'o' back to Solid, so it is cut in its own step."
     );
     apply(&mut t.s, fix);
     assert_eq!(

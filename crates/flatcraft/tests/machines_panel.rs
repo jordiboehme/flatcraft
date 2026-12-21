@@ -451,18 +451,18 @@ fn the_panel_docks_in_prepare_and_home() {
     h.run_plan();
     app_mut(&mut h).set_machines_open(true);
     h.run_plan();
-    // Prepare: right beside the Cut and Job panel (its "Cut" section
+    // Prepare: right beside the Object and Job panel (its "Lines" section
     // starts one panel padding in), right of the canvas.
     let rect = app(&h).ui.machines.rect.expect("docked in Prepare");
     let canvas = app(&h).ui.prepare.canvas_rect;
-    // The Cut section's heading is a button in the Cut and Job panel,
+    // The Lines section's heading is a button in the Object and Job panel,
     // the nearest one right of the canvas.
     let cut = h
-        .query_all_by_role_and_label(Role::Button, "Cut")
+        .query_all_by_role_and_label(Role::Button, "Lines")
         .map(|n| n.rect())
         .filter(|r| r.left() >= canvas.right())
         .min_by(|a, b| a.left().total_cmp(&b.left()))
-        .expect("the Cut and Job panel's Cut section heading");
+        .expect("the Object and Job panel's Lines section heading");
     assert!(rect.right() <= cut.left(), "{rect:?} left of {cut:?}");
     assert!(
         cut.left() - rect.right() <= metrics::PANEL_PAD_X + 1.0,
@@ -502,14 +502,29 @@ fn the_rail_says_what_is_going_on() {
     );
     assert!(name.contains("A job waits for you"), "{name}");
     assert_eq!(rails::Dot::WaitsForYou.label(), "A job waits for you");
-    assert_eq!(rails::Dot::Cutting.label(), "A job is cutting");
+    assert_eq!(rails::Dot::Cutting.label(), "A job is running");
     // Only cutting: the cut colour's dot.
     let only = rails::machines_summary(panel::Counts {
         cutting: 1,
+        tool: Some(flatcraft_core::document::Tool::Blade),
         waiting: 0,
     });
     assert_eq!(only.dot, Some(rails::Dot::Cutting));
     assert_eq!(only.parts, vec!["1 cutting".to_string()]);
+    // Several jobs say their tool while they share it, else "running".
+    use flatcraft_core::document::Tool;
+    for (tool, says) in [
+        (Some(Tool::Blade), "2 cutting"),
+        (Some(Tool::Pen), "2 drawing"),
+        (None, "2 running"),
+    ] {
+        let c = panel::Counts {
+            cutting: 2,
+            tool,
+            waiting: 0,
+        };
+        assert_eq!(panel::indicator_label(&c), says);
+    }
     let none = rails::machines_summary(panel::Counts::default());
     assert_eq!(none.dot, None);
     assert_eq!(none.parts, vec![panel::TITLE.to_string()]);

@@ -18,6 +18,7 @@ use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+use flatcraft_core::document::Tool;
 use flatcraft_device::link::{Found, LinkError};
 use flatcraft_engine::machines::MachineId;
 
@@ -273,11 +274,11 @@ pub fn texts() -> Vec<String> {
         EJECT_NOT_STORED.into(),
         super::machines_panel::SENT_ALL.into(),
         super::machines_panel::sent_line(0.45),
-        super::machines_panel::SOON.into(),
-        super::machines_panel::cut_left(30.0),
-        super::machines_panel::cut_left(200.0),
-        super::machines_panel::cut_left(7.0 * 3600.0),
-        super::machines_panel::cut_left(28_200.0),
+        super::machines_panel::time_left(None, 0.0),
+        super::machines_panel::time_left(Some(Tool::Blade), 30.0),
+        super::machines_panel::time_left(Some(Tool::Pen), 200.0),
+        super::machines_panel::time_left(Some(Tool::Blade), 7.0 * 3600.0),
+        super::machines_panel::time_left(Some(Tool::Blade), 28_200.0),
         super::machines_panel::PAUSED_ON_PLOTTER.into(),
         super::machines_panel::WATCH_CARD.into(),
         super::machines_panel::STOP_USB_HINT.into(),

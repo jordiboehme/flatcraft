@@ -1993,9 +1993,9 @@ fn group_row(
         )
     };
     let (hint, toggle_name) = if cut {
-        ("Skip cutting", format!("Skip cutting {name}"))
+        ("Skip", format!("Skip {name}"))
     } else {
-        ("Cut again", format!("Cut again {name}"))
+        ("Include again", format!("Include again {name}"))
     };
     if toggle(
         ui,
@@ -2243,9 +2243,9 @@ fn object_row(
         )
     };
     let (hint, name) = if o.cut_enabled {
-        ("Skip cutting", format!("Skip cutting {}", o.name))
+        ("Skip", format!("Skip {}", o.name))
     } else {
-        ("Cut again", format!("Cut again {}", o.name))
+        ("Include again", format!("Include again {}", o.name))
     };
     if toggle(
         ui,

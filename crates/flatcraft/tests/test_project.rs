@@ -176,7 +176,7 @@ fn a_full_mat_puts_the_ladder_in_a_new_project_and_sends_nothing() {
     assert_eq!(toasts(&h), [LADDER_TOAST]);
 }
 
-/// The Cut panel of a project that is only a test: no card about an empty
+/// The Plan panel of a project that is only a test: no card about an empty
 /// document, none that asks for a test cut.
 fn panel_is_quiet(h: &mut AppHarness) {
     app_mut(h).ui.workspace = Workspace::Prepare;

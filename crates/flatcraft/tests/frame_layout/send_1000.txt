@@ -19,7 +19,7 @@ Button	Mirror	365 47 405 129
 Button	Cut order	419 47 473 129
 Button	Weeding	487 47 538 129
 Button	Show	552 47 592 129
-Button	Open the Cut panel. Send to File Output · Ready to cut	965 136 992 892
+Button	Open the Plan panel. Send to File Output · Ready to send	965 136 992 892
 Button	Open the Machines panel. Machines	937 136 964 892
 Button	Play	16 858 50 884
 Button	Simulate	860 859 928 884

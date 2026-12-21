@@ -187,12 +187,12 @@ fn object_rows_show_normal_skipped_and_hidden_and_toggle_independently() {
     to_layout(&mut h);
     // One of each state, each with its own names.
     assert_eq!(
-        h.query_all_by_role_and_label(Role::Button, "Skip cutting square")
+        h.query_all_by_role_and_label(Role::Button, "Skip square")
             .count(),
         2
     );
     assert_eq!(
-        h.query_all_by_role_and_label(Role::Button, "Cut again square")
+        h.query_all_by_role_and_label(Role::Button, "Include again square")
             .count(),
         1
     );
@@ -212,7 +212,7 @@ fn object_rows_show_normal_skipped_and_hidden_and_toggle_independently() {
     }
     // Skipped keeps its eye, hidden keeps its scissors: the toggles do not
     // depend on each other.
-    h.get_by_role_and_label(Role::Button, "Cut again square")
+    h.get_by_role_and_label(Role::Button, "Include again square")
         .click();
     h.run_plan();
     let g = s.lock().unwrap();

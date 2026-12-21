@@ -15,7 +15,7 @@ use crate::session::{CommandError, Origin, Session};
 use crate::shapes::view::index_now;
 
 /// Why `object.set_line_style` refuses a test pattern named alone.
-pub const PATTERN_STYLE: &str = "A test pattern is cut as it is, so its lines stay Cut.";
+pub const PATTERN_STYLE: &str = "A test pattern is cut as it is, so its lines stay Solid.";
 
 /// A line style by its key.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, schemars::JsonSchema)]
@@ -207,7 +207,7 @@ macro_rules! styles_text {
 /// What every line style command refuses.
 macro_rules! refusals_text {
     () => {
-        "a length the style does not have (\"{Style} has no {length}. cut_mm and gap_mm go with fold and tear_off, pattern_mm and offset_mm with dashed.\", for example \"Cut has no gap_mm. ...\"), a length out of range (\"A dash or gap is 0.1 to 100 mm long.\"), a pattern of the wrong size (\"A dash pattern has 2 to 16 lengths, an even number: dash, gap, dash, gap.\") and a length that is not a number (\"A line style length is not a number.\")"
+        "a length the style does not have (\"{Style} has no {length}. cut_mm and gap_mm go with fold and tear_off, pattern_mm and offset_mm with dashed.\", for example \"Solid has no gap_mm. ...\", as the window calls the style cut Solid), a length out of range (\"A dash or gap is 0.1 to 100 mm long.\"), a pattern of the wrong size (\"A dash pattern has 2 to 16 lengths, an even number: dash, gap, dash, gap.\") and a length that is not a number (\"A line style length is not a number.\")"
     };
 }
 
@@ -283,7 +283,7 @@ command!(
     description: concat!(
         "Sets the line style of whole objects: how their lines are cut, in one undo step. Parameters: ids (objects or groups; a group stands for every object in it; an empty list means the current selection), style (cut, fold, tear_off, dashed or none), and the lengths of the style: cut_mm and gap_mm (fold and tear_off), pattern_mm and offset_mm (dashed); a length left out keeps the one a line has when it has that style already, else takes the style's preset. ",
         styles_text!(),
-        " Every line of the object gets the style, except the lines that have a style of their own (see shape.set_line_style); one of those that now equals the new style is dropped, so it follows the object from then on. A text takes a style for the whole text only. Bridges and test patterns are passed by (a bridge cuts nothing of its own, and a test pattern is cut as it is). Refused, and nothing changes: only bridges named (\"A bridge has no cut of its own. It changes the cuts of the shapes under it.\"), only test patterns, or test patterns and bridges, named (\"A test pattern is cut as it is, so its lines stay Cut.\"), ",
+        " Every line of the object gets the style, except the lines that have a style of their own (see shape.set_line_style); one of those that now equals the new style is dropped, so it follows the object from then on. A text takes a style for the whole text only. Bridges and test patterns are passed by (a bridge cuts nothing of its own, and a test pattern is cut as it is). Refused, and nothing changes: only bridges named (\"A bridge has no cut of its own. It changes the cuts of the shapes under it.\"), only test patterns, or test patterns and bridges, named (\"A test pattern is cut as it is, so its lines stay Solid.\"), ",
         refusals_text!(),
         ". Returns {ids: [the objects changed, their linked copies included]}."
     ),

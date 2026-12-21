@@ -1489,7 +1489,7 @@ impl Session {
     /// Reloads the preferences when the file changed since the last look,
     /// at most once per [`PREFS_CHECK_INTERVAL`] at `now`. A file that cannot
     /// be read or parsed keeps the preferences as they are, except that
-    /// agent cuts turn off (fail closed) until the file is fixed; it is
+    /// agent jobs turn off (fail closed) until the file is fixed; it is
     /// read again at the next check, so a passing error heals by itself,
     /// and reported once per change of the file (stderr and
     /// [`Session::take_prefs_warning`]). Returns true if it reloaded them.
@@ -1527,7 +1527,7 @@ impl Session {
                     w.warned = Some(stamp);
                     self.prefs_warning = Some(crate::prefs::warning(
                         &e,
-                        "Keeping the preferences read before, with agent cuts off until the file is fixed.",
+                        "Keeping the preferences read before, with agent jobs off until the file is fixed.",
                     ));
                 }
                 false

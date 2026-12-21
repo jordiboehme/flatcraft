@@ -415,7 +415,7 @@ fn send_reason_shows_under_the_button() {
 /// The top of the Details header and the bottom of the panel's heading.
 fn details_gap(h: &AppHarness) -> f32 {
     let details = h.get_by_role_and_label(Role::Button, "Details").rect();
-    let heading = h.get_by_label("Collapse the Cut panel").rect();
+    let heading = h.get_by_label("Collapse the Plan panel").rect();
     details.top() - heading.bottom()
 }
 
@@ -508,7 +508,7 @@ fn playback_always_present_in_cut() {
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
-    // Nothing to cut yet: the bar is there all the same.
+    // Nothing to send yet: the bar is there all the same.
     assert!(h.query_by_label("Toolpath").is_some());
     let canvas = app(&h).ui.cut.canvas_rect;
     import_square(&s);

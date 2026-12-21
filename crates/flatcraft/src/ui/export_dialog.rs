@@ -74,10 +74,10 @@ pub const ALL_GREYED: &str = "These originals are greyed out by their outline, s
 /// (`auto_group::overflow_only`).
 pub use flatcraft_engine::auto_group::OVERFLOW_ONLY as ALL_OVERFLOW;
 /// Why: every visible object in scope is skipped and the box is off.
-pub const ALL_SKIPPED: &str = "These objects are set to Skip cutting. Tick \"Include objects that are not cut\" to export them anyway.";
+pub const ALL_SKIPPED: &str = "These objects are set to Skip. Tick \"Include objects that are not cut\" to export them anyway.";
 /// Why the checkbox is dimmed.
 pub const NOTHING_SKIPPED: &str =
-    "No object here is set to Skip cutting, so there is nothing more to include.";
+    "No object here is set to Skip, so there is nothing more to include.";
 /// Why "Selected objects" is dimmed.
 pub const NOTHING_SELECTED: &str = "Select objects on the mat first to export only those.";
 
@@ -105,7 +105,7 @@ pub fn scope_hint(s: ExportScope) -> &'static str {
 }
 
 /// The hover card of the checkbox.
-pub const INCLUDE_HINT: &str = "Also export objects you set to Skip cutting, for example a print you only cut around. Hidden objects are never exported.";
+pub const INCLUDE_HINT: &str = "Also export objects you set to Skip, for example a print you only cut around. Hidden objects are never exported.";
 
 /// The open Export dialog.
 #[derive(Debug, Clone, PartialEq)]
@@ -156,7 +156,7 @@ impl Exportable {
         }
     }
 
-    /// Set to Skip cutting by the person: the box would export it.
+    /// Set to Skip by the person: the box would export it.
     fn skipped(self) -> bool {
         self.visible && !self.cut_enabled && !self.greyed
     }

@@ -426,7 +426,7 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
             let mut picked = None;
             let mut browse = false;
             // A material new to the cut log gets its test cut card in
-            // the Cut panel; here the Material row's card says so.
+            // the Plan panel; here the Material row's card says so.
             let mut material_card = materials::picker_card(snap);
             if materials::test_cut_due(ui.ctx(), snap) {
                 let name = snap

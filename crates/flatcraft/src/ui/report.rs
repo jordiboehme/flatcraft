@@ -619,7 +619,7 @@ pub fn import_card(
 /// The title of the Prepare workspace's card for these issues.
 pub fn nothing_title(nothing_to_cut: bool) -> &'static str {
     if nothing_to_cut {
-        "Nothing to cut"
+        "Nothing to send"
     } else {
         "Houston, we have a problem"
     }

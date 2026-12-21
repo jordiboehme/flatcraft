@@ -87,7 +87,7 @@ pub enum Cmd {
     Export,
     Close,
     SendToFile,
-    /// File > Cut Selected Only: the Send menu's one-off send of the
+    /// File > Send Selected Only: the Send menu's one-off send of the
     /// selection.
     SendSelected,
     Undo,
@@ -106,7 +106,7 @@ pub enum Cmd {
     Tool(&'static str),
     LinkCopies,
     Unlink,
-    /// Skip cutting, or Cut again: the title says which.
+    /// Skip, or Include again: the title says which.
     ToggleCut,
     /// Hide, or Show.
     ToggleHide,
@@ -395,7 +395,7 @@ pub struct MenuInput<'a> {
     pub text_focused: bool,
     /// The Prepare workspace has a job that can be sent.
     pub send_ready: bool,
-    /// Cut selected only can run (`cut::selected_gate`).
+    /// Send selected only can run (`cut::selected_gate`).
     pub selected_ready: bool,
     pub recent: &'a [PathBuf],
     /// A dialog owns the keyboard (see `ui::modal_open`): only Quit, and
@@ -429,7 +429,7 @@ fn hide_item(snap: &Snapshot, ids: &[u64]) -> Obj {
     }
 }
 
-/// Cut again when the first object is skipped, else Skip cutting.
+/// Include again when the first object is skipped, else Skip.
 fn cut_item(snap: &Snapshot, ids: &[u64]) -> Obj {
     match ids.first().and_then(|id| snap.object(*id)) {
         Some(o) if !o.cut_enabled => Obj::CutAgain,
@@ -749,7 +749,7 @@ fn file_menu(inp: &MenuInput) -> Sub {
                 ),
                 item(
                     Cmd::SendSelected,
-                    "Cut Selected Only",
+                    "Send Selected Only",
                     inp.workspace == Workspace::Prepare && inp.selected_ready && !inp.text_focused,
                     None,
                 ),

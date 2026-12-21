@@ -2884,7 +2884,7 @@ fn a_group_where_nothing_fits_cuts_nothing_and_says_why() {
         e.to_string().contains("does not fit its group's frame"),
         "{e}"
     );
-    // Cut selected only of the overflow names the same reason.
+    // Send selected only of the overflow names the same reason.
     let e = s
         .execute("job.send", json!({ "ids": [a] }), Origin::User)
         .expect_err("nothing selected is cut");

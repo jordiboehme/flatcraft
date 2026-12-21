@@ -1523,8 +1523,8 @@ fn the_text_section_sits_above_cut() {
         assert!(r.top() >= last, "{label} follows: {r:?} after {last}");
         last = r.top();
     }
-    // Cut comes right after the section.
-    let cut = rect(&h, "Cut");
+    // Lines comes right after the section.
+    let cut = rect(&h, "Lines");
     assert!(cut.top() > last, "{cut:?} after {last}");
     // The settings of a text are not an object's: no Text section for a
     // square.
@@ -1566,7 +1566,7 @@ fn draw_as_dims_its_partners() {
     assert!(panel_disabled(&mut h, "Trim branches"));
     assert!(hover_says(&mut h, "Trim branches", section::CENTRE_ONLY));
     assert!(!panel_disabled(&mut h, "Join touching letters"));
-    assert!(!panel_disabled(&mut h, "Cut mode"));
+    assert!(!panel_disabled(&mut h, "Line mode"));
     let before = undo_len(&s);
     pick(&mut h, "Draw as", "Centre line");
     settle(&mut h);
@@ -1580,8 +1580,8 @@ fn draw_as_dims_its_partners() {
         "Join touching letters",
         section::OUTLINE_ONLY
     ));
-    assert!(panel_disabled(&mut h, "Cut mode"));
-    assert!(hover_says(&mut h, "Cut mode", CENTRE_CUT_FIXED));
+    assert!(panel_disabled(&mut h, "Line mode"));
+    assert!(hover_says(&mut h, "Line mode", CENTRE_CUT_FIXED));
     // A text's strokes are never chosen.
     assert!(panel_disabled(&mut h, "Strokes"));
 }

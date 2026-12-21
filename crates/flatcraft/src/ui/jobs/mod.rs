@@ -77,7 +77,7 @@ pub const PICTURE_NAME: &str = "Job picture";
 pub const UNSAVED: &str = "Unsaved design";
 
 /// What follows the engine's name of a job of a design without a file
-/// ([`flatcraft_engine::job::DEFAULT_NAME`]): "" or "-selection" (Cut
+/// ([`flatcraft_engine::job::DEFAULT_NAME`]): "" or "-selection" (Send
 /// selected only); `None` for a job named after its file.
 fn default_rest(name: &str) -> Option<&str> {
     let rest = name.strip_prefix(flatcraft_engine::job::DEFAULT_NAME)?;
@@ -526,7 +526,7 @@ impl FlatCraftApp {
     /// The tab's name of the design of the frozen `job` named `name` when
     /// the job has no file name of its own (the design had no file and
     /// nobody named the job): "Untitled 1", "Untitled 1-selection" for
-    /// Cut selected only, as the tab and the save area name it. `None`
+    /// Send selected only, as the tab and the save area name it. `None`
     /// while the job has its own name or the tab is closed. The start
     /// check's title and the Jobs rows share it. Never call it while
     /// holding the session lock.

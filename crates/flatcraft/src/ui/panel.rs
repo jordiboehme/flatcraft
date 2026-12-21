@@ -1,5 +1,5 @@
 //! The five side panels from one table: the Objects panel and the Cut and
-//! Job panel of Layout, the Cut panel of Prepare, the Machines panel and
+//! Job panel of Layout, the Plan panel of Prepare, the Machines panel and
 //! the Jobs panel.
 //! Each [`Panel`] says where it sits, its egui ids, its width, below which
 //! window width it folds on its own, and how it draws its rail and its
@@ -80,8 +80,8 @@ pub static PANELS: [Panel; 5] = [
     Panel {
         id: SidePanel::Settings,
         side: Side::Right,
-        title: "Cut and Job",
-        what: "what is cut and how: cut mode, plotter, mat, material, speed and force",
+        title: "Object and Job",
+        what: "the settings of the selected object and the job: line mode, plotter, mat, material, speed and force",
         pref_key: "panel_settings",
         egui_id: "flatcraft-settings",
         rail_id: "flatcraft-settings-rail",
@@ -95,8 +95,8 @@ pub static PANELS: [Panel; 5] = [
     Panel {
         id: SidePanel::Cut,
         side: Side::Right,
-        title: "Cut",
-        what: "the hints for this cut, its details and the Send button",
+        title: "Plan",
+        what: "the hints for this job, its details and the Send button",
         pref_key: "panel_cut",
         egui_id: "flatcraft-cut-panel",
         rail_id: "flatcraft-cut-panel-rail",

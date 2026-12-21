@@ -77,7 +77,7 @@ pub enum CheckReason {
 /// What a job waiting for a folder says.
 pub const WAITING_FOR_FOLDER: &str = "Waiting for you: pick a folder";
 
-/// The start check: what the person (or an agent allowed to start cuts)
+/// The start check: what the person (or an agent allowed to start jobs)
 /// confirms before the knife moves. The window and `jobs.get` show the
 /// same content.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -456,7 +456,7 @@ pub struct FrozenJob {
     /// What the machine had in it last, as remembered at the click. A job
     /// that ran on the machine in this process since says it better.
     pub previous: Setup,
-    /// The test patterns a one-off send cuts (Cut selected only): once the
+    /// The test patterns a one-off send cuts (Send selected only): once the
     /// job is done they are left out of the full job (`Object::cut_alone`).
     /// Empty for every other job.
     pub tests_alone: Vec<ObjectId>,
@@ -495,6 +495,10 @@ pub struct JobView {
     /// How each step is cut mirrored, in the order of `steps`; empty
     /// while the job is prepared.
     pub mirrors: Vec<Option<flatcraft_core::document::Mirror>>,
+    /// Each step's tool, in the order of `steps`; empty while the job is
+    /// prepared.
+    #[serde(skip)]
+    pub tools: Vec<Tool>,
     pub files: Vec<PathBuf>,
     /// Who asked for the job.
     #[serde(skip)]
@@ -518,4 +522,14 @@ pub struct JobView {
     pub usb: bool,
     /// When the job ended, RFC 3339 UTC.
     pub ended_at: Option<String>,
+}
+
+impl JobView {
+    /// The tool of the step that runs right now; `None` while none runs.
+    pub fn running_tool(&self) -> Option<Tool> {
+        match self.state {
+            JobState::Running { step, .. } => self.tools.get(step).copied(),
+            _ => None,
+        }
+    }
 }

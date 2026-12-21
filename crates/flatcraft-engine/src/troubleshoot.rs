@@ -1159,7 +1159,7 @@ fn position(input: &JobInput) -> Item {
 }
 
 /// The hint of the test cut item.
-pub const TEST_CUT_HINT: &str = "Then send only the test: in the window, Send's menu has Cut selected only; an agent gives job.send the pattern's id in ids. Skip cutting stays as it is.";
+pub const TEST_CUT_HINT: &str = "Then send only the test: in the window, Send's menu has Send selected only; an agent gives job.send the pattern's id in ids. Skip stays as it is.";
 
 /// The test cut item; none while a test pattern on the mat that is shown
 /// and cut (not skipped, not greyed, not cut on its own already) holds

@@ -23,7 +23,7 @@ fn the_panel_table_keeps_todays_ids_sizes_and_widths() {
         (
             SidePanel::Settings,
             Side::Right,
-            "Cut and Job",
+            "Object and Job",
             "panel_settings",
             "flatcraft-settings",
             "flatcraft-settings-rail",
@@ -33,7 +33,7 @@ fn the_panel_table_keeps_todays_ids_sizes_and_widths() {
         (
             SidePanel::Cut,
             Side::Right,
-            "Cut",
+            "Plan",
             "panel_cut",
             "flatcraft-cut-panel",
             "flatcraft-cut-panel-rail",

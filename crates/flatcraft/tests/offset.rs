@@ -222,7 +222,7 @@ fn an_outline_dims_its_cut_mode_strokes_and_link_with_a_plain_reason() {
     let mut h = harness(&dir, s.clone(), false);
     to_layout(&mut h);
     wait_for_workers(&mut h);
-    for label in ["Cut mode", "Strokes"] {
+    for label in ["Line mode", "Strokes"] {
         assert!(disabled(&h, label), "{label}");
     }
     let snap = snap(&mut h);
@@ -522,7 +522,7 @@ fn copies_of_an_original_with_two_outlines_say_to_group_them() {
     );
     assert!(
         flatcraft::ui::inspector::object::OUTLINE_CUT
-            .ends_with("follows the cut mode and strokes of the original, so change them there.")
+            .ends_with("follows the line mode and strokes of the original, so change them there.")
     );
 }
 
@@ -1285,7 +1285,7 @@ fn an_outline_dims_its_size_and_cut_mode_with_the_reason() {
         "Width (mm)",
         "Height (mm)",
         "Scale (%)",
-        "Cut mode",
+        "Line mode",
         "Strokes",
         "Keep aspect",
     ] {
@@ -1398,7 +1398,7 @@ fn the_dimmed_rows_of_an_outline_say_why_on_hover() {
     to_layout(&mut h);
     wait_for_workers(&mut h);
     use flatcraft::ui::inspector::object::{OUTLINE_CUT, POSITION, SECTIONS};
-    for label in ["Cut mode", "Strokes"] {
+    for label in ["Line mode", "Strokes"] {
         assert!(hover_shows(&mut h, label, OUTLINE_CUT), "{label}");
     }
     for label in ["Width (mm)", "Height (mm)", "Scale (%)"] {
@@ -1488,7 +1488,7 @@ fn the_outline_sections_rows_are_reachable_in_a_small_window() {
     let mut h = harness_sized(&dir, s.clone(), [900.0, 900.0], 8, |a| a);
     to_layout(&mut h);
     wait_for_workers(&mut h);
-    if let Some(rail) = h.query_by_label_contains("Open the Cut and Job panel") {
+    if let Some(rail) = h.query_by_label_contains("Open the Object and Job panel") {
         rail.click();
         h.run_plan();
     }

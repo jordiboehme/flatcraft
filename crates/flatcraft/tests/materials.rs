@@ -17,7 +17,7 @@ fn tall(dir: &tempfile::TempDir, s: &flatcraft_mcp::SharedSession) -> AppHarness
 }
 
 /// The Cut workspace: the material picker on the Cut bar, the test cut
-/// and mirror cards in the Cut panel.
+/// and mirror cards in the Plan panel.
 fn to_cut(h: &mut AppHarness) {
     app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
@@ -301,7 +301,7 @@ fn cut_the_test_adds_the_peel_test_and_sends_only_it() {
     let square = import_square(&s);
     let mut h = tall(&dir, &s);
     job_panel(&mut h, &s);
-    // The test cut card is in the Cut panel.
+    // The test cut card is in the Plan panel.
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     wait_for_workers(&mut h);
     let before = object(&s, square);
@@ -321,7 +321,7 @@ fn cut_the_test_adds_the_peel_test_and_sends_only_it() {
     );
     wait_until(&mut h, |_| !object(&s, pattern).cut_alone);
     assert!(object(&s, pattern).cut_alone);
-    // The square's Skip cutting is as it was.
+    // The square's Skip is as it was.
     assert_eq!(object(&s, square).cut_enabled, before.cut_enabled);
     assert!(object(&s, square).cut_enabled);
     h.run_plan();
@@ -389,7 +389,7 @@ fn cut_the_test_reuses_a_peel_test_that_is_not_cut_yet() {
     assert_eq!(selected, [fresh]);
 }
 
-/// When Cut selected only cannot run (a simulator plays the whole job),
+/// When Send selected only cannot run (a simulator plays the whole job),
 /// the peel test stays on the mat, selected, and a notice says why.
 #[test]
 fn cut_the_test_on_a_simulator_leaves_the_peel_test_and_says_why() {
@@ -710,7 +710,7 @@ fn the_folded_test_cut_line_is_short_and_follows_the_backing() {
 }
 
 /// A test pattern with the peel test is the test cut already: neither
-/// the Cut panel nor the Job panel offers another one.
+/// the Plan panel nor the Job panel offers another one.
 #[test]
 fn a_pattern_with_the_peel_test_hides_the_test_cut_card() {
     let dir = tempfile::tempdir().unwrap();
@@ -737,7 +737,7 @@ fn a_pattern_with_the_peel_test_hides_the_test_cut_card() {
             Origin::User,
         )
         .unwrap();
-    // Without its peel test, the card is back (in the Cut panel; Prepare
+    // Without its peel test, the card is back (in the Plan panel; Prepare
     // keeps none).
     wait_for_workers(&mut h);
     assert!(h.query_by_label(materials::TEST_CUT_TITLE).is_none());

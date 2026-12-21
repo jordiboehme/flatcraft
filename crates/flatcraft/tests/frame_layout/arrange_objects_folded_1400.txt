@@ -54,16 +54,16 @@ Button	Snap to	1332 81 1346 103
 Button	Arrange	1238 115 1346 129
 Button	Open the Objects panel. 1 object · 1 selected	8 136 35 892
 Button	Job: File Output · Copy paper · Mat 12x12 · Quality	1109 144 1354 172
-Button	Collapse the Cut and Job panel	1354 144 1380 172
+Button	Collapse the Object and Job panel	1354 144 1380 172
 Button	Go to Prepare	1109 860 1380 884
 Label	square	1109 180 1380 208
-Button	Cut	1109 208 1380 236
-ComboBox	Cut mode	1185 238 1352 262
-ComboBox	Keep	1185 266 1326 290
+Button	Lines	1109 208 1380 236
+ComboBox	Line mode	1188 238 1352 262
+ComboBox	Keep	1188 266 1326 290
 Button	Pick on the mat...	1330 267 1352 291
-ComboBox	Strokes	1185 294 1352 318
-ComboBox	Line style	1185 322 1352 346
-TextInput	Overcut	1185 350 1325 374
+ComboBox	Strokes	1188 294 1352 318
+ComboBox	Line style	1188 322 1352 346
+TextInput	Overcut	1188 350 1325 374
 Button	Advanced	1109 376 1380 400
 Button	Position and size	1109 400 1380 428
 Button	Arrange objects	1109 428 1380 456

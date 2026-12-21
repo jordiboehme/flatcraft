@@ -25,6 +25,7 @@ fn view(id: u64, state: JobState) -> JobView {
         steps: vec![("Step 1".into(), StepState::Pending)],
         estimates_s: Vec::new(),
         mirrors: Vec::new(),
+        tools: Vec::new(),
         files: Vec::new(),
         origin: Origin::User,
         thumbnail: Arc::new(Vec::new()),
@@ -569,6 +570,35 @@ fn running_and_queued() -> (common::held::Held, JobId, JobId) {
     (w, first, second)
 }
 
+/// Two machines at once, one with a pen and one with a knife: the count
+/// names no tool. With one kind it does.
+#[test]
+fn jobs_with_different_tools_count_as_running() {
+    let mut w = common::held::held_window();
+    let one = w.running_job();
+    let label = |h: &AppHarness| {
+        flatcraft::ui::machines_panel::indicator_label(&app(h).ui.machines.counts())
+    };
+    assert_eq!(label(&w.h), "1 cutting");
+    let other = common::held::add_machine(&w.s, "test-machine", "Pen test", None);
+    run(&w.s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    let two = common::held::send(&w.s, &other);
+    runner(&w.s).start(two, Origin::User, false).unwrap();
+    let s = w.s.clone();
+    step_until(
+        &mut w.h,
+        "both run",
+        |_| matches!(common::held::job(&s, two).state, JobState::Running { progress, .. } if progress > 0.4),
+    );
+    w.h.run_plan();
+    assert_eq!(label(&w.h), "2 running");
+    w.h.get_by_role_and_label(Role::Button, "2 running");
+    runner(&w.s).stop(one);
+    runner(&w.s).wait_finished(one);
+    w.h.run_plan();
+    assert_eq!(label(&w.h), "1 drawing");
+}
+
 #[test]
 fn every_live_job_row_has_pause_stop_and_cancel() {
     let (mut w, first, second) = running_and_queued();
@@ -877,7 +907,7 @@ fn the_rail_marks_a_waiting_job_amber_and_a_cutting_one_magenta() {
     let (mut w, first, _second) = running_and_queued();
     assert_eq!(
         rail_name(&mut w.h),
-        "Open the Jobs panel. 2 jobs · A job is cutting"
+        "Open the Jobs panel. 2 jobs · A job is running"
     );
     // A paused job waits for the person too.
     common::held::runner(&w.s).pause(first);

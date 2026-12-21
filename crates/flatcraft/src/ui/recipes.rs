@@ -442,7 +442,7 @@ impl FlatCraftApp {
     }
 
     /// Why Make it again of `e` is dimmed now: its file is open and a job
-    /// of that document waits or runs, with the Cut panel's reason
+    /// of that document waits or runs, with the Plan panel's reason
     /// ([`FlatCraftApp::doc_job_holds_now`]). Never call it while holding
     /// the session lock.
     pub(crate) fn make_again_held(&self, e: &CutEntry) -> Option<&'static str> {

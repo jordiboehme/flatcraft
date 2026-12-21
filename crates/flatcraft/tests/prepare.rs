@@ -88,8 +88,7 @@ fn scissors_toggle_skips_and_restores_cutting() {
             .unwrap()
             .cut_enabled
     };
-    h.get_by_role_and_label(Role::Button, "Skip cutting square")
-        .click();
+    h.get_by_role_and_label(Role::Button, "Skip square").click();
     h.run_plan();
     assert!(!cut());
     // Still shown.
@@ -102,7 +101,7 @@ fn scissors_toggle_skips_and_restores_cutting() {
             .unwrap()
             .visible
     );
-    h.get_by_role_and_label(Role::Button, "Cut again square")
+    h.get_by_role_and_label(Role::Button, "Include again square")
         .click();
     h.run_plan();
     assert!(cut());
@@ -953,7 +952,7 @@ fn settings_rows_have_one_accessible_node_each() {
     let mut h = harness(&dir, s.clone(), false);
     to_layout(&mut h);
     // The object inspector, with the square selected.
-    for label in ["Cut mode", "Keep", "Strokes", "Overcut"] {
+    for label in ["Line mode", "Keep", "Strokes", "Overcut"] {
         assert_eq!(h.query_all_by_label(label).count(), 1, "{label}");
     }
     // The Job panel, over it.
