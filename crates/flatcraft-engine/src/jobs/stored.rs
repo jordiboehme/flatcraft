@@ -796,13 +796,8 @@ fn plan_file(s: &FrozenStep) -> Option<PlanFile> {
     })
 }
 
-/// The preset the bytes of `job` were made for: a job run again has the
-/// one of then.
-fn made_for(job: &FrozenJob) -> &PlotterProfile {
-    job.again.as_ref().map_or(&job.profile, |a| &a.then.profile)
-}
-
-/// The medium step `i` of `job` was emitted on, from the same place.
+/// The medium step `i` of `job` was emitted on: a job run again has the
+/// one of then, like its preset ([`FrozenJob::made_for`]).
 fn medium(job: &FrozenJob, i: usize) -> Option<&Media> {
     match &job.again {
         Some(a) => a.then.media.get(i)?.as_ref(),
@@ -929,7 +924,7 @@ fn to_bytes(job: &FrozenJob, logged: &Logged<'_>) -> Result<Vec<u8>, WriteError>
     if job.steps.len() > MAX_STEPS {
         return Err(WriteError::TooBig);
     }
-    let mut profile = made_for(job).clone();
+    let mut profile = job.made_for().clone();
     // The person's own words on the plotter: no part of the job.
     profile.notes = None;
     let mut file = JobFile {
@@ -963,7 +958,7 @@ fn to_bytes(job: &FrozenJob, logged: &Logged<'_>) -> Result<Vec<u8>, WriteError>
         list: Vec::new(),
     };
     let mut elements = MAX_JOB_ELEMENTS;
-    let language = made_for(job).protocol.language();
+    let language = job.made_for().protocol.language();
     for (i, s) in job.steps.iter().enumerate() {
         let (bytes, listing): (&[u8], &[ListingLine]) = match &s.payload {
             Payload::Commands(c) if language == Some(c.language()) => (&c.bytes, &c.listing),

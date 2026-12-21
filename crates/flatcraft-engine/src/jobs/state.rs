@@ -582,6 +582,17 @@ pub struct FrozenJob {
     pub again: Option<Again>,
 }
 
+impl FrozenJob {
+    /// The preset the bytes were made for: a job run again has the one of
+    /// then. What describes the bytes reads this one, what describes the
+    /// machine that runs them reads [`Self::profile`].
+    pub fn made_for(&self) -> &PlotterProfile {
+        self.again
+            .as_ref()
+            .map_or(&self.profile, |a| &a.then.profile)
+    }
+}
+
 /// A job as the window and agents see it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct JobView {
@@ -612,6 +623,9 @@ pub struct JobView {
     /// The id the job's cut log entry gets, minted at submit; `cut_log_entry` is set only once
     /// the entry is written.
     pub entry_id: String,
+    /// The entry this job was run again from; `None` for any other job.
+    #[serde(skip)]
+    pub again_of: Option<String>,
     /// The id of the job's cut log entry, once a job that ran ended.
     pub cut_log_entry: Option<String>,
     /// Why the cut log entry of a job that ran could not be written.

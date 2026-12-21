@@ -11,7 +11,8 @@
 //! button that has the keyboard focus wins over Enter. A dialog with a
 //! safe default ([`Dialog::safe_default`]) answers Enter with Cancel, and
 //! its primary action takes a click; a dialog that opens by itself can
-//! ignore clicks and keys for a moment ([`Dialog::quiet`]). The start
+//! ignore clicks and keys for a moment ([`Dialog::quiet`]), and a press
+//! that began in it when it ends later ([`Held`]). The start
 //! check can let Tab reach its primary button anyway, when the person
 //! asked for it ([`Dialog::keyboard_primary`]).
 //!
@@ -19,6 +20,8 @@
 //! is a problem on the machine (a stopped cut, a failed write to the
 //! plotter): there the title stays plain, because the person may need to
 //! act fast.
+
+use std::collections::HashSet;
 
 use crate::ui::metrics;
 use egui::{Color32, Key, Modifiers, RichText, Ui};
@@ -121,7 +124,8 @@ pub struct Dialog {
     pub safe_default: bool,
     /// Clicks and keys are ignored in this frame: a dialog that opened by
     /// itself a moment ago is not answered by a click or key meant for
-    /// something else.
+    /// something else. A press that began while it was quiet does not
+    /// count after it either.
     pub quiet: bool,
     /// With [`Dialog::safe_default`]: the primary button takes the keyboard
     /// focus after all (Tab reaches it) and Enter or Space presses it.
@@ -325,9 +329,18 @@ impl Dialog {
         let shown_before: Option<u64> = ctx.data(|d| d.get_temp(shown_id));
         let reappears = shown_before.is_none_or(|p| p + 1 < pass);
         ctx.data_mut(|d| d.insert_temp(shown_id, pass));
+        let held_id = egui::Id::unique(("flatcraft-dialog-held", self.id));
         if reappears {
-            ctx.data_mut(|d| d.remove::<bool>(armed_id));
+            ctx.data_mut(|d| {
+                d.remove::<bool>(armed_id);
+                d.remove::<Held>(held_id);
+            });
         }
+        let mut held: Held = ctx.data(|d| d.get_temp(held_id)).unwrap_or_default();
+        // Too soon: what came in was meant for something else.
+        let too_soon = self.quiet || held.ends(ctx);
+        held.follow(ctx, self.quiet);
+        ctx.data_mut(|d| d.insert_temp(held_id, held));
         let armed = ctx.data(|d| d.get_temp::<bool>(armed_id)).unwrap_or(false);
         let keys_up = ctx.input(|i| i.keys_down.is_empty());
         if !armed && keys_up {
@@ -570,8 +583,7 @@ impl Dialog {
                 ui.painter()
                     .hline(max.x_range(), line_y, egui::Stroke::new(1.0, t.border));
             });
-        if self.quiet {
-            // Too soon: what came in was meant for something else.
+        if too_soon {
             return None;
         }
         if clicked.is_some() {
@@ -610,6 +622,51 @@ impl Dialog {
             };
         }
         None
+    }
+}
+
+/// What the person pressed while a question was quiet and holds since: it
+/// was meant for something else, so it does not count when it ends or
+/// repeats after that moment either. The mouse and the keys are judged
+/// apart: a held key takes no click away.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Held {
+    pointer: bool,
+    /// Of [`Self::ANSWERS`].
+    keys: HashSet<Key>,
+}
+
+impl Held {
+    /// The keys that answer a question. (Cmd+D takes no repeat anyway, see
+    /// [`take_fresh_press`].)
+    const ANSWERS: [Key; 3] = [Key::Enter, Key::Space, Key::Escape];
+
+    /// True in the frame a held press of the mouse ends. Ask it before
+    /// [`Self::follow`].
+    pub(crate) fn ends(&self, ctx: &egui::Context) -> bool {
+        self.pointer && ctx.input(|i| i.pointer.any_released())
+    }
+
+    /// Once a frame, before the buttons draw: takes the repeats of the held
+    /// keys out of this frame, so they press nothing, and lets go of what
+    /// is up again. In the quiet moment (`quiet`) everything that is down
+    /// belongs to it.
+    pub(crate) fn follow(&mut self, ctx: &egui::Context, quiet: bool) {
+        ctx.input_mut(|i| {
+            if quiet {
+                self.pointer = i.pointer.any_down();
+                self.keys = Self::ANSWERS.into();
+                self.keys.retain(|k| i.keys_down.contains(k));
+                return;
+            }
+            // Up and down again in one frame is a new press.
+            self.pointer &= i.pointer.any_down() && !i.pointer.any_released();
+            i.events.retain(|e| {
+                !matches!(e, egui::Event::Key { key, pressed: true, repeat: true, .. }
+                    if self.keys.contains(key))
+            });
+            self.keys.retain(|k| i.keys_down.contains(k));
+        });
     }
 }
 

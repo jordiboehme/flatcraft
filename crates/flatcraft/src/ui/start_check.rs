@@ -18,8 +18,9 @@
 //! Escape do nothing to a card; the start button takes a click (with
 //! "Reach the start button with the keyboard", Tab reaches the picked
 //! card's start button only, see [`super::dialog::start_button`]), and a
-//! card ignores its buttons for its first [`QUIET`] in Jobs. The Jobs
-//! bar's Start is the picked card's start, with the same guard.
+//! card ignores its buttons for its first [`QUIET`] in Jobs, also for a
+//! press that began then and ends later. The Jobs bar's Start is the
+//! picked card's start, with the same guard.
 //!
 //! The check of a job's first step (a start, or after a failure) also
 //! offers to save the person's design first ([`super::save_offer`]): a
@@ -61,9 +62,10 @@ use flatcraft_engine::save_offer::{JobOffer, job_offer};
 use flatcraft_engine::session::CommandError;
 use flatcraft_engine::session::Origin;
 
+use super::dialog::Held;
 use super::files::FileRequest;
 use super::groups::card;
-use super::inspector::blocks::{HintButton, Tone, tone_card};
+use super::inspector::blocks::{HintButton, Tone, tone_card, tone_card_with};
 use super::jobs::{again, picture_image};
 use super::metrics;
 use super::save_offer::{
@@ -118,15 +120,15 @@ pub const TICK_HINT: &str = "Tick it once this is right on your machine. Ticking
 /// again ran ([`Check::changed_since`]).
 pub const CHANGED: &str = "Changed since then";
 /// The hover card of [`CHANGED`].
-pub const CHANGED_CARD: &str = "The plotter preset or the mat is not the way it was when this job ran. It would run with the old values. Fine if that is what you want.";
+pub const CHANGED_CARD: &str = "The settings of your plotter or its mat are not the way they were when this job ran. Run it as then keeps the old ones, which is fine if that is what you want. To have the job planned for the machine as it is now, press Use these settings instead. That works only while no part of the job has run.";
 /// The start button of a job on a changed machine.
 pub const AS_THEN: &str = "Run it as then";
 /// The hover card of [`AS_THEN`].
-pub const AS_THEN_CARD: &str = "Runs the job with exactly the bytes from then, old calibration and all. On a plotter it moves right away.";
+pub const AS_THEN_CARD: &str = "Runs the job exactly as it was sent then, with the old settings of the plotter and its mat. On a plotter it moves right away.";
 /// The other way for such a job.
 pub const USE_INSTEAD: &str = "Use these settings instead";
 /// The hover card of [`USE_INSTEAD`].
-pub const USE_INSTEAD_CARD: &str = "Takes this job out of the line, opens its project file and puts the settings on it, so it is planned for the machine as it is now.";
+pub const USE_INSTEAD_CARD: &str = "Takes this job out of the line, opens its project file and puts the job's settings back on it. Then send it from Prepare, and FlatCraft plans it for the machine as it is now.";
 /// Why [`USE_INSTEAD`] is dimmed once a part of the job ran.
 pub const USE_LATE_WHY: &str =
     "A part of this job ran already. Run the rest as then, or stop the job.";
@@ -558,9 +560,11 @@ impl std::fmt::Debug for FolderCheck {
 }
 
 /// When a card showed.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Seen {
     at: Instant,
+    /// What went down in its quiet moment and is not up again.
+    held: Held,
     /// Part of the ids of its buttons: a press that began on the card
     /// before never ends as a click on this one.
     turn: u64,
@@ -636,6 +640,14 @@ impl StartChecks {
     /// did not show in Jobs yet, or less than [`QUIET`] ago.
     pub fn quiet(&self, job: JobId, now: Instant) -> bool {
         self.quiet_left(job, now).is_some()
+    }
+
+    /// True when a click of this frame does not count for the card of job
+    /// `job`: the card is quiet, or the press began while it was. (A key
+    /// held since then never gets to a button, see [`Held::follow`].)
+    pub(crate) fn too_soon(&self, job: JobId, now: Instant, ctx: &egui::Context) -> bool {
+        let seen = self.card(job).and_then(|c| self.first_seen.get(&c.key()));
+        self.quiet(job, now) || seen.is_some_and(|s| s.held.ends(ctx))
     }
 
     fn quiet_left(&self, job: JobId, now: Instant) -> Option<std::time::Duration> {
@@ -768,7 +780,14 @@ pub fn card_ui(
         if reappears {
             sc.turns += 1;
             let turn = sc.turns;
-            sc.first_seen.insert(k, Seen { at: now, turn });
+            sc.first_seen.insert(
+                k,
+                Seen {
+                    at: now,
+                    held: Held::default(),
+                    turn,
+                },
+            );
             sc.armed.remove(&k);
         }
         armed = sc.armed.contains(&k);
@@ -780,6 +799,12 @@ pub fn card_ui(
     let quiet = sc.quiet_left(job, now);
     if let Some(left) = quiet.filter(|_| !folded) {
         ctx.request_repaint_after(left);
+    }
+    // Too soon after the card showed: what comes in was meant for
+    // something else.
+    let too_soon = sc.too_soon(job, now, &ctx);
+    if let Some(seen) = sc.first_seen.get_mut(&k) {
+        seen.held.follow(&ctx, quiet.is_some());
     }
     let card = &mut sc.cards[i];
     let texture = (!folded).then(|| card.texture(&ctx)).flatten();
@@ -803,7 +828,7 @@ pub fn card_ui(
                     }
                     return;
                 }
-                let (blocked, other_way) = body(ui, card, t, texture, quiet.is_some());
+                let (blocked, other_way) = body(ui, card, t, texture, too_soon);
                 if other_way {
                     answer = Some(CardAnswer::UseSettings);
                 }
@@ -869,13 +894,12 @@ pub fn card_ui(
                 }
             });
     });
-    // Too soon after the card showed: what came in was meant for
-    // something else. "Show the check" always counts.
-    if quiet.is_none() {
+    // "Show the check" always counts.
+    if !too_soon {
         sc.marks.extend(mark_ask);
     }
     if let Some(a) = answer
-        && (a == CardAnswer::Show || quiet.is_none())
+        && (a == CardAnswer::Show || !too_soon)
     {
         sc.answers.push((k, a));
     }
@@ -908,8 +932,16 @@ fn changed_block(ui: &mut Ui, open: &StartCheck, t: &Tokens) -> bool {
         why: open.instead.as_ref().and_then(|i| i.why),
     };
     let title = Some((CHANGED, CHANGED_CARD));
-    let lines = open.check.changed_since.join("\n");
-    tone_card(ui, t, None, title, &lines, &[], None, Tone::Warn, &[other]).is_some()
+    tone_card_with(ui, t, None, title, Tone::Warn, &[other], |ui| {
+        // Each change stands alone, also where a line wraps.
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
+            for line in &open.check.changed_since {
+                ui.add(egui::Label::new(RichText::new(line).color(t.text)).wrap());
+            }
+        });
+    })
+    .is_some()
 }
 
 /// Everything between the title and the footer of a job that writes a file:
@@ -934,7 +966,7 @@ pub(crate) fn body(
     open: &mut StartCheck,
     t: &Tokens,
     texture: Option<egui::TextureHandle>,
-    quiet: bool,
+    too_soon: bool,
 ) -> (Option<String>, bool) {
     if open.writes_file {
         return (open.check.blocked.clone(), file_body(ui, open, t));
@@ -1104,9 +1136,7 @@ pub(crate) fn body(
     // After the area drew: a tick or a name typed in this frame counts.
     let hold = save_hold(open.offer.as_ref(), job_saving, saver_busy);
     let blocked = c.blocked.clone().or(hold.map(str::to_string));
-    // Too soon after it opened by itself: the click was meant for
-    // something else, as for the start button.
-    open.use_clicked = use_clicked && !quiet && use_why.is_none();
+    open.use_clicked = use_clicked && !too_soon && use_why.is_none();
     (blocked, other_way)
 }
 
@@ -1278,8 +1308,8 @@ impl super::FlatCraftApp {
     /// Fills `recall` of `check`: on a Start or AfterFailure check every
     /// step of the frozen job, on NextStep or Resume its own step, against
     /// the last good cut on the job's plotter. An HPGL job's steps compare
-    /// no force, and speed only as the preset's `VS` (ruling X2). Never
-    /// call it while holding the session lock.
+    /// no force, and speed only as the `VS` of the preset its bytes were
+    /// made for (ruling X2). Never call it while holding the session lock.
     pub(crate) fn with_recall(&self, mut check: StartCheck) -> StartCheck {
         use flatcraft_device::Protocol;
         use flatcraft_engine::cutlog::CutLanguage;
@@ -1289,7 +1319,7 @@ impl super::FlatCraftApp {
         let Some(job) = runner.frozen(check.job) else {
             return check;
         };
-        let (language, hpgl_speed) = match job.profile.protocol {
+        let (language, hpgl_speed) = match job.made_for().protocol {
             Protocol::Hpgl { speed, .. } => (CutLanguage::Hpgl, speed),
             _ => (CutLanguage::Gpgl, None),
         };
@@ -1383,8 +1413,7 @@ impl super::FlatCraftApp {
     /// Why the Plan panel's "Use those" for the document `doc_id` is dimmed
     /// now (the first that applies): a job of the document runs, pauses or
     /// waits between steps; a job of the document was frozen at its click
-    /// and has not started (with the reason its own check gives, see
-    /// [`Self::doc_job_holds`]); a blade differs; nothing to put back (only an
+    /// and has not started (see [`Self::doc_job_holds`]); a blade differs; nothing to put back (only an
     /// HPGL preset's VS differs). Never call it while holding the session
     /// lock.
     pub(crate) fn recall_use_why(
@@ -1796,7 +1825,7 @@ impl super::FlatCraftApp {
     /// The person's start of job `job` at its check `step_index`, `reason`
     /// that showed `lines` of what changed on the machine: with other lines
     /// by now nothing starts and the new card shows.
-    fn start_job(
+    pub(in crate::ui) fn start_job(
         &mut self,
         runner: &JobRunner,
         job: JobId,
@@ -2003,9 +2032,9 @@ impl super::FlatCraftApp {
     /// ([`super::recall::RUNNING_WHY`]); or a job of it was frozen at its
     /// click and has not started: in line, waiting for a folder, or at the
     /// check of its first step (a start or after a failure). For such a
-    /// job the reason is the one its own check gives: an agent's job
-    /// ([`super::recall::AGENT_JOB_WHY`]), a one-off
-    /// ([`super::recall::ONE_OFF_WHY`]), else the person's own job: at its
+    /// job the reason says whose it is or where it waits: an agent's job
+    /// ([`super::recall::WAITING_AGENT_WHY`]), a one-off
+    /// ([`super::recall::WAITING_PART_WHY`]), else the person's own job: at its
     /// check ([`super::recall::WAITING_CHECK_WHY`]), in line
     /// ([`super::recall::WAITING_LINE_WHY`]) or waiting for a folder
     /// ([`super::recall::WAITING_FOLDER_WHY`]).
@@ -2035,9 +2064,9 @@ impl super::FlatCraftApp {
                 continue;
             }
             if frozen.origin == Origin::Agent {
-                why = why.or(Some(r::AGENT_JOB_WHY));
+                why = why.or(Some(r::WAITING_AGENT_WHY));
             } else if !frozen.tests_alone.is_empty() || self.sends.one_off(j.id) {
-                why = why.or(Some(r::ONE_OFF_WHY));
+                why = why.or(Some(r::WAITING_PART_WHY));
             } else {
                 return Some(own);
             }

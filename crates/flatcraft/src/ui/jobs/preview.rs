@@ -24,7 +24,6 @@ use std::sync::Arc;
 
 use egui::{Align2, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use flatcraft_core::geometry::{CutPath, FillRule};
-use flatcraft_device::PlotterProfile;
 use flatcraft_engine::jobs::stored::Unusable;
 use flatcraft_engine::jobs::{Bounds, FrozenJob, FrozenStep};
 use flatcraft_engine::lasso::OUTLINE_TOLERANCE_MM;
@@ -45,8 +44,9 @@ use crate::ui::{fonts, lock, metrics};
 pub const EMPTY: &str = "Pick a job or a step on the right to see it here.";
 /// The accessible name of the picture of a job without a plan.
 pub const PICTURE_NAME: &str = "Picture of the job";
-/// Why a job from the cut log shows its picture.
-pub const NO_PLAN_LOGGED: &str = "This job is from the cut log. FlatCraft keeps its picture, not its plan, so here is how it looked when it was sent.";
+/// Why a job whose plan was never kept, or was deleted since, shows its
+/// picture.
+pub const NO_PLAN_LOGGED: &str = "FlatCraft did not keep the plan of this job or does not have it any more. Here is the picture of what was sent.";
 /// Why a job whose plan was kept and cannot be used shows its picture.
 pub const NO_PLAN_USABLE: &str =
     "FlatCraft has no plan it can draw for this job, so here is the picture of what was sent.";
@@ -112,15 +112,6 @@ impl std::fmt::Debug for PreviewState {
 
 // ---------------------------------------------------------------- pure
 
-/// The preset the lines of `frozen` were made for: the one of then for a
-/// job run again.
-fn made_for(frozen: &FrozenJob) -> &PlotterProfile {
-    frozen
-        .again
-        .as_ref()
-        .map_or(&frozen.profile, |a| &a.then.profile)
-}
-
 /// Whether `frozen` came from a file, itself or the job it was run again
 /// from: then what it holds is measured before it is drawn.
 fn from_file(frozen: &FrozenJob) -> bool {
@@ -132,7 +123,7 @@ fn from_file(frozen: &FrozenJob) -> bool {
 /// with the roll's band around it. `None` when the profile no longer
 /// knows the mat.
 fn media(frozen: &FrozenJob) -> Option<(MediaDraw, kurbo::Rect)> {
-    let p = made_for(frozen);
+    let p = frozen.made_for();
     let m = p.media.iter().find(|m| m.id == frozen.mat_id)?;
     if m.is_roll() {
         let r = roll_extent(frozen, m)?;
@@ -207,7 +198,7 @@ pub fn no_plan_reason(frozen: &FrozenJob, only: Option<usize>) -> Option<&'stati
 /// all its steps plus the feed out.
 fn roll_extent(frozen: &FrozenJob, m: &flatcraft_device::Media) -> Option<RollExtent> {
     let width = frozen.roll_width_mm;
-    let limit = made_for(frozen).cutting_area_for(&m.id, width)?;
+    let limit = frozen.made_for().cutting_area_for(&m.id, width)?;
     let bottom = picked_bounds(frozen, None).map(|b| b.y1);
     Some(RollExtent {
         width_mm: limit.x1 + limit.x0,
@@ -221,7 +212,8 @@ fn roll_extent(frozen: &FrozenJob, m: &flatcraft_device::Media) -> Option<RollEx
 /// what stands above the media. `machine` is the machine's name as the
 /// person sees it (the row's).
 pub fn label(frozen: &FrozenJob, machine: &str) -> String {
-    let roll = made_for(frozen)
+    let roll = frozen
+        .made_for()
         .media
         .iter()
         .find(|m| m.id == frozen.mat_id)
@@ -564,7 +556,8 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     };
     let dark = ui.visuals().dark_mode;
     let mat_rgb = match &shown {
-        Shown::Plan { frozen, .. } => made_for(frozen)
+        Shown::Plan { frozen, .. } => frozen
+            .made_for()
             .media
             .iter()
             .find(|m| m.id == frozen.mat_id)

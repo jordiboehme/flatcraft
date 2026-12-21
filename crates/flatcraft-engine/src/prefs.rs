@@ -27,8 +27,9 @@ fn lenient_jobs_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<JobsListL
 pub const JOBS_LIST_RANGE: std::ops::RangeInclusive<u32> = 1..=365;
 
 /// How many jobs that ended the Recent group of Jobs shows: the last `n`
-/// jobs, or the jobs of the last `n` days. Every job stays in the journal
-/// either way.
+/// jobs, or the jobs of the last `n` days. Only these keep the data to run
+/// them again on disk ([`crate::jobs::stored`]). Every job stays in the
+/// journal either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobsListLimit {

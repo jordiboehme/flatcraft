@@ -130,7 +130,7 @@ fn the_texts_are_as_written() {
     assert_eq!(jb::OPEN_JOURNAL, "Open the journal");
     assert_eq!(
         jb::OPEN_JOURNAL_CARD,
-        "Opens the journal: every job you ever sent, with its file and settings, so you can find it and make it again. This list shows only the latest ones."
+        "Opens the journal: every job you ever sent, with its settings and where its project file is. Use it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again."
     );
     assert_eq!(
         [
@@ -1282,13 +1282,44 @@ fn remove_ant_and_bat(h: &mut AppHarness) {
     step_until(h, "both are gone", |h| rows(h) == ["c"]);
 }
 
+/// Remove deletes what a job needs to run again, and neither way back
+/// brings that back.
+#[test]
+fn the_remove_card_says_the_data_goes_for_good() {
+    let mut wrong = Vec::new();
+    for (card, facts) in [
+        (
+            jn::REMOVE_CARD,
+            &[
+                "deletes the data to run them again",
+                "for good",
+                "Undo",
+                jn::PUT_BACK,
+                "not that data",
+            ][..],
+        ),
+        (
+            jn::PUT_BACK_CARD,
+            &["data to run them again", "deleted", "stays gone"][..],
+        ),
+    ] {
+        for fact in facts {
+            if !card.contains(fact) {
+                wrong.push(format!("{fact:?} is not in {card:?}"));
+            }
+        }
+        assert!(!card.contains('\u{2014}'), "{card}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn the_remove_texts_are_as_written() {
     use flatcraft::ui::toasts;
     assert_eq!(jn::REMOVE, "Remove");
     assert_eq!(
         jn::REMOVE_CARD,
-        "Takes the picked jobs out of the journal and out of Jobs. Their ratings stop counting for your settings. The notice that follows has Undo while the journal is open."
+        "Takes the picked jobs out of the journal and out of Jobs. Their ratings stop counting for your settings. FlatCraft also deletes the data to run them again, for good. Undo, in the notice that follows while the journal is open, and Put back bring the jobs back, but not that data."
     );
     assert_eq!(
         jn::NOTHING_PICKED,
@@ -1304,7 +1335,7 @@ fn the_remove_texts_are_as_written() {
     assert_eq!(jn::PUT_BACK, "Put back");
     assert_eq!(
         jn::PUT_BACK_CARD,
-        "Brings the picked jobs back into the journal and into Jobs, with their ratings."
+        "Brings the picked jobs back into the journal and into Jobs, with their settings and ratings. The data to run them again was deleted when you removed them and stays gone."
     );
     assert_eq!(jn::put_back(1), "Put 1 job back into the journal.");
     assert_eq!(jn::put_back(2), "Put 2 jobs back into the journal.");

@@ -546,6 +546,29 @@ fn agents_read_the_history_newest_first() {
     assert_eq!(log_text(&dir), before, "reading changes nothing");
 }
 
+/// Which job a repeat came from and whether a job was only a test: the
+/// history returns both, so its description names both.
+#[test]
+fn the_history_names_the_run_again_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = ready(&dir);
+    run(&mut s, "job.send", json!({}));
+    let mut e = s.cut_log().entries[0].clone();
+    e.id = "c-again".into();
+    e.again_of = Some("c-first".into());
+    e.test_cut = true;
+    cutlog::append(dir.path(), &e).unwrap();
+    let h = s.execute("job.history", json!({}), Origin::Agent).unwrap();
+    let fields = |i: usize| (&h["entries"][i]["again_of"], &h["entries"][i]["test_cut"]);
+    assert_eq!(fields(0), (&json!("c-first"), &json!(true)));
+    assert_eq!(fields(1), (&Value::Null, &Value::Null), "only where true");
+    let all = registry::all();
+    let history = all.iter().find(|c| c.id() == "job.history").unwrap();
+    for field in ["again_of", "test_cut"] {
+        assert!(history.description().contains(field), "{field}");
+    }
+}
+
 /// [`ready`], with a finder that lists no plotter: no real USB port is
 /// ever looked at.
 fn ready_without_usb(dir: &tempfile::TempDir) -> Session {

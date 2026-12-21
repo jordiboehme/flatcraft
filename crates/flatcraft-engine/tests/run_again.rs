@@ -4264,6 +4264,49 @@ fn an_agent_starts_an_unchanged_repeat_only_with_the_preference() {
     r.until("done", id, |s| *s == JobState::Done);
 }
 
+/// An agent that reads a job sees which one it repeats.
+#[test]
+fn jobs_get_says_which_job_a_repeat_came_from() {
+    let r = fox();
+    let first = r.send("Bench");
+    let entry = r.finish(first).entry_id;
+    let id = r.run(&entry, None).unwrap();
+    let get = |id: JobId| {
+        unlocked::execute(&r.s, "jobs.get", json!({ "id": id.0 }), Origin::Agent).unwrap()
+    };
+    assert_eq!(get(id)["again_of"], json!(entry), "while it waits");
+    r.finish(id);
+    assert_eq!(get(id)["again_of"], json!(entry), "after its end");
+    assert!(get(first).get("again_of").is_none(), "{}", get(first));
+    let all = registry::all();
+    let described = all.iter().find(|c| c.id() == "jobs.get").unwrap();
+    assert!(described.description().contains("again_of"));
+}
+
+/// The bytes of a repeat are those of the preset of then; its machine has
+/// the preset of today.
+#[test]
+fn a_job_knows_the_preset_its_bytes_were_made_for() {
+    let vs = |speed: u16| {
+        format!("protocol = {{ Hpgl = {{ variant = \"Plain\", speed = {speed} }} }}\n")
+    };
+    let r = Recent::on("File Output", HPGL, &vs(20));
+    let first = r.send("File Output");
+    let entry = r.finish(first).entry_id;
+    r.preset("File Output", HPGL, &vs(30));
+    let id = r.run(&entry, None).unwrap();
+    let speed = |p: &PlotterProfile| match p.protocol {
+        Protocol::Hpgl { speed, .. } => speed,
+        _ => None,
+    };
+    let was = r.jobs().frozen(first).unwrap();
+    assert_eq!(was.made_for(), &was.profile);
+    let is = r.jobs().frozen(id).unwrap();
+    assert_eq!(speed(is.made_for()), Some(20));
+    assert_eq!(speed(&is.profile), Some(30));
+    r.jobs().cancel(id);
+}
+
 #[test]
 fn no_command_runs_a_job_again() {
     let named: Vec<&str> = registry::all()

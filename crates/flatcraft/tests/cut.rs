@@ -3108,7 +3108,7 @@ fn the_line_follows_the_cut_log_and_the_step() {
 fn the_recall_texts_of_the_review_are_as_written() {
     assert_eq!(
         recall::WAITING_CHECK_WHY,
-        "A job of this design waits at its start check in Jobs. Press Use those there, so that job runs with these values."
+        "A job of this design waits at its start check in Jobs, with the values it had when you pressed Send. New values would not reach it. Let it run or cancel it there, then try again."
     );
     assert_eq!(
         recall::USE_CARD_HPGL,
@@ -3394,14 +3394,14 @@ fn stale_use_click(w: &mut common::held::Held, why: &str, what: &str) {
 
 /// A job of the document waits at its start check, but the check's own
 /// Use those cannot act on it (an agent sent it, or it cuts only part of
-/// the design): the panel names the check's own reason, not "press Use
-/// those there".
+/// the design): the panel names that job, and not as "this job": the text shows on
+/// "Use these settings" of other jobs too.
 #[test]
 fn the_panel_names_why_an_agents_or_a_one_off_waiting_job_holds() {
     use flatcraft_engine::jobs::state::{CheckReason, JobState};
     for (who, why) in [
-        ("agent", recall::AGENT_JOB_WHY),
-        ("one-off", recall::ONE_OFF_WHY),
+        ("agent", recall::WAITING_AGENT_WHY),
+        ("one-off", recall::WAITING_PART_WHY),
     ] {
         let mut w = common::held::held_window();
         run(
@@ -3501,8 +3501,8 @@ fn use_those_is_dimmed_while_a_job_of_the_document_is_queued() {
 
 /// The person's job of the document waits for a folder: its values were
 /// frozen at the click, so the panel's "Use those" is dimmed, and its card
-/// says to stop the job and send again (`WAITING_FOLDER_WHY`), not to press
-/// Use those in a start check.
+/// says to pick its folder or cancel it (`WAITING_FOLDER_WHY`), not that it
+/// waits at a start check.
 #[test]
 fn use_those_is_dimmed_while_a_job_of_the_document_waits_for_a_folder() {
     use flatcraft_engine::jobs::state::{CheckReason, JobState};
@@ -3539,15 +3539,38 @@ fn use_those_is_dimmed_while_a_job_of_the_document_waits_for_a_folder() {
     common::held::runner(&s).stop(id);
 }
 
+/// "Use those", "Use these settings" and "Make it again" all show these
+/// texts, so they name no button of one of them.
+#[test]
+fn the_waiting_texts_fit_every_button_that_shows_them() {
+    let mut wrong = Vec::new();
+    for text in [
+        recall::WAITING_CHECK_WHY,
+        recall::WAITING_LINE_WHY,
+        recall::WAITING_FOLDER_WHY,
+        recall::WAITING_AGENT_WHY,
+        recall::WAITING_PART_WHY,
+    ] {
+        if text.contains(recall::USE)
+            || text.contains("This job")
+            || !text.contains("cancel it")
+            || text.contains('\u{2014}')
+        {
+            wrong.push(text);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn the_waiting_texts_are_as_written() {
     assert_eq!(
         recall::WAITING_LINE_WHY,
-        "A job of this design waits in line. Its start check shows in Jobs when its turn comes: press Use those there, so that job runs with these values."
+        "A job of this design waits in line, with the values it had when you pressed Send. New values would not reach it. Let it run or cancel it in Jobs, then try again."
     );
     assert_eq!(
         recall::WAITING_FOLDER_WHY,
-        "A job of this design waits for a folder, with the values it had when you pressed Send. Stop it, then press Use those here and send again."
+        "A job of this design waits for a folder, with the values it had when you pressed Send. New values would not reach it. Pick its folder or cancel it in Jobs, then try again."
     );
 }
 

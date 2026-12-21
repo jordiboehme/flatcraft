@@ -43,9 +43,22 @@ pub const JUST_RUN: &str =
 /// The button that puts a job's settings back on its design.
 pub const USE: &str = jn::USE;
 /// Its card.
-pub const USE_CARD: &str = "Opens this job's project file and puts its material, speed, force and passes on it. Then change what you like and send it from Prepare.";
+pub const USE_CARD: &str = "Opens this job's project file and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Then change what you like and send it from Prepare.";
 /// Why it is dimmed until the disk said whether the project file is there.
 pub const FILE_LOOKING: &str = "FlatCraft is looking for this job's project file.";
+/// Why it is dimmed for a job of a design without a project file, which may
+/// have been saved later. The Journal puts settings on the open design, so
+/// it needs no file, but as many steps as the job has
+/// ([`flatcraft_engine::journal::use_plan`]).
+pub const NEVER_SAVED: &str = "This design had no project file when the job was sent, so FlatCraft does not know which file to open. To get its settings back, open a design in Layout that has as many steps as this job. Then open Journal in the Window menu, pick the job and press Use these settings.";
+/// Why it is dimmed when the project file is gone, and what an open of it
+/// that finds no file says.
+pub const FILE_GONE: &str = "The project file of this job is not there any more. To get its settings back, open a design in Layout that has as many steps as this job. Then open Journal in the Window menu, pick the job and press Use these settings.";
+/// [`NEVER_SAVED`] on the card of a job that waits: the Journal does not
+/// have that one yet, only the earlier job it repeats.
+pub const NEVER_SAVED_INSTEAD: &str = "This design had no project file when the job was sent, so FlatCraft does not know which file to open. To get its settings back, open a design in Layout that has as many steps as the earlier job. Then open Journal in the Window menu, pick that job and press Use these settings. Cancel this one, you do not need it then.";
+/// [`FILE_GONE`] on the same card.
+pub const FILE_GONE_INSTEAD: &str = "The project file of this job is not there any more. To get its settings back, open a design in Layout that has as many steps as the earlier job. Then open Journal in the Window menu, pick that job and press Use these settings. Cancel this one, you do not need it then.";
 /// Why it is dimmed for a job the log does not have.
 pub const NOT_LOGGED: &str = "This job is not in the journal, so FlatCraft has no settings to put back. Send it again from Prepare.";
 
@@ -54,13 +67,13 @@ pub const USE_WORKS: &str = "Use these settings still works.";
 /// The same while a job of the open design holds [`USE`].
 pub const USE_LATER: &str = "Use these settings works once the job of its open design is over.";
 /// The same while [`USE`] has no project file to open: the Journal puts
-/// the settings on any open design.
-pub const USE_IN_JOURNAL: &str = "To get its settings back, open a design in Layout, then the Journal, pick this job there and press Use these settings.";
+/// the settings on an open design with as many steps.
+pub const USE_IN_JOURNAL: &str = "To get its settings back, open a design in Layout that has as many steps as this job. Then open Journal in the Window menu, pick the job and press Use these settings.";
 
 /// What the button does, up to its last sentence, for a job or one step.
 fn puts(what: &str) -> String {
     format!(
-        "Puts {what} in the line again, exactly as it was sent then: the same paths, material, speed and force. Your open design does not matter."
+        "Puts {what} in the line again, exactly as it was sent then, with the same lines and settings. Use it to make one more of the same. It does not use or change your open design."
     )
 }
 
@@ -89,7 +102,10 @@ pub fn run_why(st: &JobsState) -> Option<String> {
     let why = match &row.can_run {
         CanRun::No(why) => {
             return Some(match row.key {
-                RowKey::Entry(_) => format!("{why} {}", way_out(st, row)),
+                RowKey::Entry(_) => match way_out(st, row) {
+                    Some(way) => format!("{why} {way}"),
+                    None => why.clone(),
+                },
                 RowKey::Job(_) => why.clone(),
             });
         }
@@ -147,22 +163,24 @@ pub fn use_why(st: &JobsState, row: &JobRow) -> Option<&'static str> {
 /// Why the project `file` of a log entry cannot be opened.
 fn file_why(st: &JobsState, file: Option<&Path>) -> Option<&'static str> {
     let Some(file) = file else {
-        return Some(jn::NO_FILE);
+        return Some(NEVER_SAVED);
     };
     match st.kept.there(file) {
         Some(true) => None,
-        Some(false) => Some(jn::GONE),
+        Some(false) => Some(FILE_GONE),
         None => Some(FILE_LOOKING),
     }
 }
 
 /// What works for the picked `row`, a log entry that cannot run again.
-fn way_out(st: &JobsState, row: &JobRow) -> &'static str {
+/// `None` until the disk said whether its project file is there.
+fn way_out(st: &JobsState, row: &JobRow) -> Option<&'static str> {
     let held = st.held.as_ref().and_then(|h| h.why);
     match use_why(st, row) {
-        None => USE_WORKS,
-        why if why == held => USE_LATER,
-        Some(_) => USE_IN_JOURNAL,
+        None => Some(USE_WORKS),
+        Some(FILE_LOOKING) => None,
+        why if why == held => Some(USE_LATER),
+        Some(_) => Some(USE_IN_JOURNAL),
     }
 }
 
@@ -374,7 +392,14 @@ impl FlatCraftApp {
         }
         let held = instead.held.as_ref().and_then(|h| h.why);
         held.filter(|why| *why == NOT_LOGGED)
-            .or_else(|| file_why(&self.ui.jobs, instead.project.as_deref()))
+            .or_else(|| {
+                let why = file_why(&self.ui.jobs, instead.project.as_deref())?;
+                Some(match why {
+                    NEVER_SAVED => NEVER_SAVED_INSTEAD,
+                    FILE_GONE => FILE_GONE_INSTEAD,
+                    other => other,
+                })
+            })
             .or(held)
     }
 
@@ -430,11 +455,20 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use flatcraft_device::ProfileStore;
     use flatcraft_device::link::fake::FakeFinder;
+    use flatcraft_device::{PlotterProfile, ProfileStore, Transport, TransportError};
+    use flatcraft_engine::jobs::TransportFactory;
+    use flatcraft_engine::jobs::runner::{DeviceTransports, OutputFolder};
+    use flatcraft_engine::jobs::state::Check;
+    use flatcraft_engine::machines::{Machine, MachineId, Machines, SEED_PROFILE};
     use flatcraft_engine::prefs::Preferences;
+    use flatcraft_engine::session::Origin;
+    use flatcraft_engine::unlocked;
+    use serde_json::json;
 
     use super::*;
+    use crate::ui::Workspace;
+    use crate::ui::recall::WAITING_LINE_WHY;
 
     /// The second click of a double click can come from a frame drawn
     /// before the job was read, where the button is not dimmed yet.
@@ -476,5 +510,209 @@ mod tests {
         app.run_again(&ctx, "third".into(), None);
         assert_eq!(app.ui.jobs.running_again, None);
         assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    const RECT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="20" y="20" width="40" height="30"/></svg>"#;
+
+    /// File Output, whose preset now has its grid some mm further right.
+    struct Moved(Arc<Mutex<f64>>);
+
+    impl TransportFactory for Moved {
+        fn open(
+            &self,
+            machine: &Machine,
+            profile: &PlotterProfile,
+            folder: Option<OutputFolder>,
+            estimate_s: f64,
+        ) -> Result<Box<dyn Transport + Send>, TransportError> {
+            DeviceTransports.open(machine, profile, folder, estimate_s)
+        }
+
+        fn profile_now(&self, _machine: &MachineId) -> Option<PlotterProfile> {
+            let mut p = ProfileStore::system().plotter(SEED_PROFILE).ok()?;
+            for m in &mut p.media {
+                m.grid.origin_x_mm += *self.0.lock().unwrap();
+            }
+            Some(p)
+        }
+    }
+
+    /// The card of a job that repeats another on a changed machine, as the
+    /// last frame left it: what happens now, the window does not know yet.
+    struct Repeat {
+        _dir: tempfile::TempDir,
+        app: FlatCraftApp,
+        runner: Arc<JobRunner>,
+        shift: Arc<Mutex<f64>>,
+        id: JobId,
+    }
+
+    impl Repeat {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let output = dir.path().join("output");
+            std::fs::create_dir_all(&output).unwrap();
+            let machines = Machines::seeded(Some(output));
+            machines.save(dir.path()).unwrap();
+            let mut session = Session::with_finder(
+                ProfileStore::load(&dir.path().join("profiles")).unwrap(),
+                Preferences::default(),
+                true,
+                dir.path().into(),
+                Arc::new(FakeFinder::new(Vec::new())),
+            );
+            let shift = Arc::new(Mutex::new(0.0));
+            session.use_transports(Box::new(Moved(Arc::clone(&shift))));
+            let runner = Arc::clone(&session.jobs);
+            for (command, params) in [
+                ("object.import_svg", json!({ "name": "rect", "svg": RECT })),
+                (
+                    "project.save",
+                    json!({ "path": dir.path().join("Rect.flatcraft") }),
+                ),
+            ] {
+                session.execute(command, params, Origin::User).unwrap();
+            }
+            let ctx = egui::Context::default();
+            let now = Instant::now();
+            let session = Arc::new(Mutex::new(session));
+            let app = FlatCraftApp::new(&ctx, session, dir.path().into()).with_clock(move || now);
+            let mut r = Self {
+                _dir: dir,
+                app,
+                runner,
+                shift,
+                id: JobId(0),
+            };
+            let first = r.send();
+            let entry = r.wait("the first job", || {
+                let j = r.runner.get(first).unwrap();
+                (j.state == JobState::Done).then_some(j.cut_log_entry)?
+            });
+            *r.shift.lock().unwrap() = 1.5;
+            r.id = unlocked::run_again(&r.app.session, &entry, None).unwrap();
+            r.wait("the check", || r.check());
+            r.app.ui.workspace = Workspace::Jobs;
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                r.app.pump_jobs();
+                r.app.pump_kept_jobs(&ctx);
+                r.app.pump_start_checks(&ctx);
+                r.app.pump_use_instead(&ctx);
+                let card = r.app.ui.start_check.card(r.id).unwrap();
+                if card.instead.as_ref().unwrap().why.is_none() {
+                    return r;
+                }
+                assert!(Instant::now() < deadline, "the button stays dimmed");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// The person's send of the open design to File Output.
+        fn send(&self) -> JobId {
+            let machine = lock(&self.app.session).machines.list[0].id.clone();
+            let params = json!({ "machine_id": machine.0 });
+            let r = unlocked::execute(&self.app.session, "job.send", params, Origin::User);
+            JobId(r.unwrap()["job_id"].as_u64().unwrap())
+        }
+
+        /// The check the repeated job waits at.
+        fn check(&self) -> Option<Check> {
+            match self.runner.get(self.id)?.state {
+                JobState::Waiting(c) => Some(c),
+                _ => None,
+            }
+        }
+
+        fn wait<T>(&self, what: &str, f: impl Fn() -> Option<T>) -> T {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                if let Some(t) = f() {
+                    return t;
+                }
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        fn toasts(&self) -> Vec<&str> {
+            let toasts = self.app.ui.toasts.iter();
+            toasts.map(|t| t.text.as_str()).collect()
+        }
+    }
+
+    /// Since the frame that drew the button a job of the design got in the
+    /// line, or the repeated job started: the design stays as it is, and
+    /// the repeated job stays where it is.
+    #[test]
+    fn the_other_way_looks_again_at_the_click() {
+        let mut wrong = Vec::new();
+        for what in ["a job of the design waits", "it started"] {
+            let mut r = Repeat::new();
+            let c = r.check().unwrap();
+            let said = if what == "it started" {
+                let runner = &r.runner;
+                runner
+                    .start_as_then(r.id, 0, &c.reason, &c.changed_since, Origin::User)
+                    .unwrap();
+                r.wait("it is done", || {
+                    (r.runner.get(r.id)?.state == JobState::Done).then_some(())
+                });
+                vec![]
+            } else {
+                // Behind the repeated one, on the same machine.
+                let other = r.send();
+                r.wait("the design's own job", || {
+                    (r.runner.get(other)?.state == JobState::Queued).then_some(())
+                });
+                vec![WAITING_LINE_WHY]
+            };
+            let before = r.runner.get(r.id).unwrap().state;
+            r.app.ui.toasts.clear();
+            let runner = Arc::clone(&r.runner);
+            r.app.use_settings_instead(&runner, r.id);
+            let after = r.runner.get(r.id).unwrap().state;
+            if after != before {
+                wrong.push(format!("{what}: {after:?}"));
+            }
+            if r.toasts() != said {
+                wrong.push(format!("{what}: it says {:?}", r.toasts()));
+            }
+            if r.app.ui.workspace != Workspace::Jobs {
+                wrong.push(format!("{what}: the design opened"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The card says what was seen, so a start with the lines of before
+    /// starts nothing: the runner compares them with its own.
+    #[test]
+    fn a_start_with_the_lines_of_before_starts_nothing() {
+        let mut r = Repeat::new();
+        let seen = r.check().unwrap();
+        *r.shift.lock().unwrap() = 2.5;
+        let go = |r: &Repeat| {
+            r.runner
+                .start_as_then(r.id, 0, &seen.reason, &seen.changed_since, Origin::User)
+        };
+        go(&r).unwrap();
+        let now = r.wait("the new lines", || {
+            r.check().filter(|c| c.changed_since != seen.changed_since)
+        });
+        let runner = Arc::clone(&r.runner);
+        let card = |r: &Repeat| r.app.ui.start_check.card(r.id).unwrap().check.clone();
+        assert_eq!(card(&r).changed_since, seen.changed_since);
+        r.app
+            .start_job(&runner, r.id, 0, &seen.reason, &seen.changed_since);
+        assert_eq!(r.check(), Some(now.clone()));
+        assert_eq!(card(&r).changed_since, now.changed_since);
+        assert!(r.toasts().is_empty(), "{:?}", r.toasts());
+        // The lines the person read now start it.
+        r.app
+            .start_job(&runner, r.id, 0, &now.reason, &now.changed_since);
+        r.wait("it is done", || {
+            (r.runner.get(r.id)?.state == JobState::Done).then_some(())
+        });
     }
 }

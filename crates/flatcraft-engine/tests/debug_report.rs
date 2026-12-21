@@ -372,7 +372,9 @@ fn the_design_file_is_only_in_with_the_switch() {
     assert!(holds_tilde(&project, &["Art", "star.svg"]), "{project}");
 }
 
-/// The data of the recent jobs stays on the computer, whatever is ticked.
+/// The files with the data to run a job again are in no report, whatever
+/// is ticked. The lines of the journal are: the card of the setting Recent
+/// jobs says both.
 #[test]
 fn a_debug_report_has_nothing_of_the_stored_jobs() {
     use flatcraft_engine::jobs::stored;
@@ -392,6 +394,10 @@ fn a_debug_report_has_nothing_of_the_stored_jobs() {
         assert_nowhere(&zip, "listing.json");
         for (name, _) in entries(&zip) {
             assert!(!files.contains(&name), "{name}");
+        }
+        let journal = entry(&zip, "cutlog-tail.jsonl").expect("the newest jobs");
+        for line in ["Badge.flatcraft", "\"document\"", "\"force\""] {
+            assert!(journal.contains(line), "{line} is not in {journal}");
         }
     }
 }

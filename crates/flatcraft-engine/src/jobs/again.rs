@@ -11,6 +11,7 @@
 //! inside the same box passes.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use flatcraft_core::document::Tool;
 use flatcraft_core::limits::MAX_HOST_OFFSET_MM;
@@ -28,7 +29,7 @@ use kurbo::Point;
 
 use super::runner::MACHINE_GONE;
 use super::state::{Again, Bounds, FrozenJob, FrozenStep, Payload, Setup, Then};
-use super::stored::{StoredJob, Unusable};
+use super::stored::{self, StoredJob, Unusable};
 use super::{drawn, freeze, send};
 use crate::cutlog::CutEntry;
 use crate::job::display_name;
@@ -40,13 +41,13 @@ use crate::session::{CommandError, Origin, Session};
 pub const OTHER_PLOTTER: &str = "This machine is another plotter now, so this job does not fit it any more. Pick the job in the journal and press Use these settings to make it again for the plotter you have.";
 
 /// The refusal when the machine's preset cannot be read.
-pub const PRESET_UNREADABLE: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the job still fits. Nothing was sent. Open the Profiles window, look at the preset, then run the job again.";
+pub const PRESET_UNREADABLE: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the job still fits. Nothing was sent. Look at the preset in Settings, under Profiles, Plotters, then run the job again.";
 
 /// [`PRESET_UNREADABLE`] before a step after the first.
-pub const PRESET_UNREADABLE_LATER: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the rest of the job still fits. The steps before this one are done, nothing more was sent. Open the Profiles window, look at the preset, then run only the steps that are left.";
+pub const PRESET_UNREADABLE_LATER: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the rest of the job still fits. The steps before this one are done, nothing more was sent. Look at the preset in Settings, under Profiles, Plotters, then run only the steps that are left.";
 
 /// [`PRESET_UNREADABLE`] at a resume.
-pub const PRESET_UNREADABLE_PAUSED: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the rest of the job still fits. The job stays paused and nothing more was sent. Open the Profiles window, look at the preset, then resume.";
+pub const PRESET_UNREADABLE_PAUSED: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the rest of the job still fits. The job stays paused and nothing more was sent. Look at the preset in Settings, under Profiles, Plotters, then resume.";
 
 /// [`OTHER_PLOTTER`] before a step after the first.
 pub const OTHER_PLOTTER_LATER: &str = "This machine is another plotter now, so the rest of this job does not fit it any more. The steps before this one are done, nothing more was sent. Pick the job in the journal, press Use these settings and run only the steps that are left on the plotter you have.";
@@ -108,11 +109,10 @@ pub const OUT_OF_RANGE_PAUSED: &str = "This plotter's preset does not allow the 
 
 /// The refusal of a file whose parts do not fit each other, its log entry
 /// or its mat of then.
-pub const DAMAGED: &str =
-    "The kept data of this job is damaged, so nothing was sent. Use these settings makes it again.";
+pub const DAMAGED: &str = "The data to run this job again is damaged, so nothing was sent. Use these settings makes it again.";
 
 /// [`DAMAGED`] once a part of the job was sent.
-const DAMAGED_LATER: &str = "The kept data of this job is damaged, so nothing more was sent. Use these settings makes it again.";
+const DAMAGED_LATER: &str = "The data to run this job again is damaged, so nothing more was sent. Use these settings makes it again.";
 
 /// The refusal of one step of an export of several.
 pub const EXPORT_IS_ONE_FILE: &str = "An export writes all steps into one file, so one step cannot run alone. Run the whole job again.";
@@ -122,11 +122,11 @@ pub const EXPORT_IS_ONE_FILE: &str = "An export writes all steps into one file, 
 pub fn whats_wrong(why: Unusable) -> &'static str {
     match why {
         Unusable::Missing => {
-            "FlatCraft has no stored data of this job. Jobs from before 0.4.0 have none, and jobs that left the Recent list lose theirs."
+            "FlatCraft does not have the data to run this job again. Jobs from before 0.4.0 have none. Jobs too old for the Recent list lose theirs, and so do jobs you removed from the journal. A full disk can be the reason too."
         }
         Unusable::Newer => "A newer FlatCraft kept this job. Update FlatCraft to run it again.",
-        Unusable::Damaged => "The kept data of this job is damaged.",
-        Unusable::TooBig => "The kept data of this job is larger than FlatCraft reads.",
+        Unusable::Damaged => "The data to run this job again is damaged.",
+        Unusable::TooBig => "The data to run this job again is larger than FlatCraft reads.",
     }
 }
 
@@ -135,16 +135,16 @@ pub fn whats_wrong(why: Unusable) -> &'static str {
 pub fn unusable(why: Unusable) -> &'static str {
     match why {
         Unusable::Missing => {
-            "FlatCraft has no stored data of this job. Jobs from before 0.4.0 have none, and jobs that left the Recent list lose theirs. Use these settings still works."
+            "FlatCraft does not have the data to run this job again. Jobs from before 0.4.0 have none. Jobs too old for the Recent list lose theirs, and so do jobs you removed from the journal. A full disk can be the reason too. Use these settings still works."
         }
         Unusable::Newer => {
             "A newer FlatCraft kept this job. Update FlatCraft to run it again, or press Use these settings."
         }
         Unusable::Damaged => {
-            "The kept data of this job is damaged. Use these settings makes it again."
+            "The data to run this job again is damaged. Use these settings makes it again."
         }
         Unusable::TooBig => {
-            "The kept data of this job is larger than FlatCraft reads. Use these settings makes it again."
+            "The data to run this job again is larger than FlatCraft reads. Use these settings makes it again."
         }
     }
 }
@@ -690,6 +690,18 @@ pub fn rebuild(
 
 fn medium_of<'a>(profile: &'a PlotterProfile, id: &str) -> Option<&'a Media> {
     profile.media.iter().find(|m| m.id == id)
+}
+
+/// [`stored::read`] for the window: a file whose parts contradict each
+/// other never runs ([`rebuild`] refuses it), so it is damaged here too.
+/// Call it off the window's thread.
+pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
+    let stored = stored::read(config_dir, entry_id)?;
+    if is_sound(&stored) {
+        Ok(stored)
+    } else {
+        Err(Unusable::Damaged)
+    }
 }
 
 /// Whether all parts of the file say the same as its bytes. A job FlatCraft

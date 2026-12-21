@@ -30,6 +30,7 @@ fn view(id: u64, state: JobState) -> JobView {
         origin: Origin::User,
         thumbnail: Arc::new(Vec::new()),
         entry_id: format!("e-{id}"),
+        again_of: None,
         cut_log_entry: None,
         cut_log_error: None,
         not_stored: None,
@@ -3802,8 +3803,8 @@ fn repaint_delay(h: &AppHarness) -> Duration {
         .map_or(Duration::MAX, |v| v.repaint_delay)
 }
 
-/// "FlatCraft keeps its picture, not its plan" is only said where it is
-/// true: where there is no data.
+/// That FlatCraft has no plan of the job is only said where it is true:
+/// where there is no data.
 #[test]
 fn the_preview_says_no_plan_was_kept_only_when_none_was() {
     let (dir, _) = fox_sent();
@@ -4092,9 +4093,8 @@ impl flatcraft_engine::jobs::TransportFactory for NoWait {
     fn profile_now(&self, machine: &MachineId) -> Option<flatcraft_device::PlotterProfile> {
         let machines = Machines::read(&self.0).ok()?;
         let preset = &machines.get(machine)?.profile_id;
-        flatcraft_device::ProfileStore::system()
-            .plotter(preset)
-            .ok()
+        let profiles = flatcraft_device::ProfileStore::load(&self.0.join("profiles")).ok()?;
+        profiles.plotter(preset).ok()
     }
 }
 
@@ -4473,8 +4473,8 @@ fn a_row_that_cannot_run_says_why_and_offers_the_settings() {
 fn use_these_settings_needs_the_file() {
     let mut wrong = Vec::new();
     for (what, saved, why) in [
-        ("never saved", false, jn::NO_FILE),
-        ("moved", true, jn::GONE),
+        ("never saved", false, ra::NEVER_SAVED),
+        ("moved", true, ra::FILE_GONE),
     ] {
         let dir = tempfile::tempdir().unwrap();
         old_entry(&dir, saved.then(|| dir.path().join("moved/Bee.flatcraft")));
@@ -4483,8 +4483,160 @@ fn use_these_settings_needs_the_file() {
         if !bar_dimmed(&h, ra::USE) || !card_says(&mut h, ra::USE, why) {
             wrong.push(what);
         }
+        // What to do, too, and it works: the Journal needs no file.
+        for way in ["Layout", "Journal in the Window menu", ra::USE] {
+            assert!(why.contains(way), "{way:?} is not in {why:?}");
+        }
+        let s = app(&h).session.clone();
+        common::import_square(&s);
+        use_in_the_journal(&mut h, "Bee");
+        let step = s.lock().unwrap().doc().document.job.steps[0].clone();
+        assert_eq!(
+            (step.speed, step.force),
+            (Some(7), Some(21)),
+            "{what}: {:?}",
+            app(&h).ui.toasts
+        );
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Goes to Layout and picks the job `name` in the Journal.
+fn pick_in_the_journal(h: &mut AppHarness, name: &str) {
+    app_mut(h).ui.workspace = Workspace::Layout;
+    h.run_plan();
+    let ctx = h.ctx.clone();
+    app_mut(h).apply(&ctx, vec![flatcraft::ui::Action::OpenJournal]);
+    step_patiently(h, "the job in the Journal", |h| {
+        h.query_all_by_label(name).next().is_some()
+    });
+    h.get_all_by_label(name).next().unwrap().click();
+    h.run_plan();
+}
+
+/// Presses "Use these settings" of the job `name` in the Journal.
+fn use_in_the_journal(h: &mut AppHarness, name: &str) {
+    pick_in_the_journal(h, name);
+    step_patiently(h, "the button in the Journal", |h| offered(h, jn::USE));
+    // It can stand below the end of the detail area.
+    h.get_by_role_and_label(Role::Button, jn::USE)
+        .scroll_to_me();
+    h.run_plan();
+    press_bar(h, jn::USE);
+}
+
+/// The way over the Journal needs an open design with as many steps as
+/// the job, so every text that names the way says so.
+#[test]
+fn the_way_over_the_journal_needs_as_many_steps() {
+    for (text, says) in [
+        (ra::NEVER_SAVED, "as many steps as this job"),
+        (ra::FILE_GONE, "as many steps as this job"),
+        (ra::USE_IN_JOURNAL, "as many steps as this job"),
+        (ra::NEVER_SAVED_INSTEAD, "as many steps as the earlier job"),
+        (ra::FILE_GONE_INSTEAD, "as many steps as the earlier job"),
+    ] {
+        assert!(text.contains(says), "{says:?} is not in {text:?}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = log_entry("bee");
+    e.document = "Bee".into();
+    e.steps[0].speed = 7;
+    let mut second = e.steps[0].clone();
+    second.step_id = Some(2);
+    second.speed = 9;
+    e.steps.push(second);
+    log(&dir, &e);
+    let mut h = next_start(&dir, Files::default());
+    let s = app(&h).session.clone();
+    common::import_square(&s);
+    let speeds = |s: &SharedSession| -> Vec<Option<u8>> {
+        let s = s.lock().unwrap();
+        s.doc().document.job.steps.iter().map(|x| x.speed).collect()
+    };
+    assert_eq!(speeds(&s).len(), 1);
+    pick_in_the_journal(&mut h, "Bee");
+    let why = "This job had 2 steps and the open document has 1, so FlatCraft cannot tell which settings go where.";
+    step_patiently(&mut h, "the dimmed button", |h| {
+        h.query_by_role_and_label(Role::Button, jn::USE).is_some()
+    });
+    h.get_by_role_and_label(Role::Button, jn::USE)
+        .scroll_to_me();
+    h.run_plan();
+    assert!(bar_dimmed(&h, jn::USE), "one step");
+    assert!(card_says(&mut h, jn::USE, why));
+
+    let svg = RECT_SVG.replace("x=\"20\"", "x=\"100\"");
+    let params = json!({ "name": "rect", "svg": svg });
+    let other = run(&s, "object.import_svg", params)["id"].clone();
+    run(&s, "steps.add", json!({ "ids": [other] }));
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    use_in_the_journal(&mut h, "Bee");
+    assert_eq!(speeds(&s), [Some(7), Some(9)], "two steps: put back");
+}
+
+/// A design can be saved after its job was sent, so no text says that it
+/// never was. The job that waits is not in the journal: its card names the
+/// earlier one, and says what to do with this one.
+#[test]
+fn the_ways_without_a_file_are_true() {
+    let mut wrong = Vec::new();
+    for text in [ra::NEVER_SAVED, ra::NEVER_SAVED_INSTEAD] {
+        if !text.contains("no project file when the job was sent") || text.contains("never saved") {
+            wrong.push(text);
+        }
+    }
+    for text in [ra::NEVER_SAVED_INSTEAD, ra::FILE_GONE_INSTEAD] {
+        if !text.contains("pick that job") || !text.contains("Cancel this one") {
+            wrong.push(text);
+        }
+    }
+    if !start_check::CHANGED_CARD.contains("only while no part of the job has run") {
+        wrong.push(start_check::CHANGED_CARD);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What a job runs again from has one name, and the plotter presets have
+/// one place.
+#[test]
+fn the_data_and_the_presets_have_one_name() {
+    let mut texts: Vec<&str> = vec![
+        again::DAMAGED,
+        again::PRESET_UNREADABLE,
+        again::PRESET_UNREADABLE_LATER,
+        again::PRESET_UNREADABLE_PAUSED,
+        flatcraft_engine::cutlog::CALIBRATION_NOT_RATED,
+        jn::REMOVE_CARD,
+        jn::PUT_BACK_CARD,
+        panel::RECENT_CARD,
+        flatcraft::ui::settings_window::JOBS_LIST_CARD,
+    ];
+    let all = flatcraft_engine::registry::all();
+    texts.extend(all.iter().map(|c| c.description()));
+    for why in [Unusable::Missing, Unusable::Damaged, Unusable::TooBig] {
+        for text in [again::whats_wrong(why), again::unusable(why)] {
+            assert!(text.contains("data to run this job again"), "{text}");
+            texts.push(text);
+        }
+    }
+    texts.retain(|t| {
+        ["stored data", "kept data", "Profiles window"]
+            .iter()
+            .any(|old| t.contains(old))
+    });
+    assert!(texts.is_empty(), "{texts:#?}");
+    for text in [
+        again::PRESET_UNREADABLE,
+        again::PRESET_UNREADABLE_LATER,
+        again::PRESET_UNREADABLE_PAUSED,
+    ] {
+        let place = "in Settings, under Profiles, Plotters";
+        assert!(text.contains(place), "{text}");
+    }
+    let missing = again::whats_wrong(Unusable::Missing);
+    assert!(missing.contains("full disk"), "{missing}");
 }
 
 /// The card of a dimmed "Run it again" names a way that works: the button
@@ -4530,6 +4682,171 @@ fn a_dimmed_run_it_again_never_points_to_a_dimmed_button() {
                 if says != ways {
                     wrong.push(format!("{kind}, {file}, {button}: {says:?}"));
                 }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// While the disk did not say whether the project file is there, nobody
+/// knows which way works: the card says only what is wrong.
+#[test]
+fn a_dimmed_run_it_again_names_no_way_while_the_file_is_looked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    old_entry(&dir, Some(bee_file(&dir)));
+    let drive = SlowDisk::default();
+    let slow = drive.clone();
+    let mut h = next_start(
+        &dir,
+        Files {
+            there: Arc::new(move |file| {
+                slow.wait();
+                file.exists()
+            }),
+            ..Files::default()
+        },
+    );
+    show_jobs_now(&mut h);
+    let missing = again::whats_wrong(Unusable::Missing);
+    let why = |h: &AppHarness| ra::run_why(&app(h).ui.jobs);
+    step_patiently(&mut h, "the reason", |h| {
+        why(h).is_some_and(|w| w.starts_with(missing))
+    });
+    let looking = why(&h);
+    drive.answer();
+    step_patiently(&mut h, "the button beside it", |h| offered(h, ra::USE));
+    assert_eq!(why(&h), Some(format!("{missing} {}", ra::USE_WORKS)));
+    assert_eq!(looking.as_deref(), Some(missing));
+}
+
+/// The texts around running a job again are read for a pen plotter and an
+/// export too: a knife is named only where the plotter's compensation for
+/// it changed. "Test cut" is the name of a thing in FlatCraft.
+#[test]
+fn no_text_of_running_again_talks_only_of_knives() {
+    use flatcraft::ui::settings_window::JOBS_LIST_CARD;
+    let mut texts: Vec<String> = [
+        ra::RUN_AGAIN,
+        ra::BUSY,
+        ra::BUSY_OTHER,
+        ra::JUST_RUN,
+        ra::USE,
+        ra::USE_CARD,
+        ra::FILE_LOOKING,
+        ra::NEVER_SAVED,
+        ra::NEVER_SAVED_INSTEAD,
+        ra::FILE_GONE,
+        ra::FILE_GONE_INSTEAD,
+        ra::NOT_LOGGED,
+        ra::USE_WORKS,
+        ra::USE_LATER,
+        ra::USE_IN_JOURNAL,
+        tree::CUT_AGAIN_MARK,
+        tree::LOOKING,
+        tree::LADDER_WHY,
+        tree::TEST_CUT_WHY,
+        tree::NEVER_RAN,
+        tree::SIMULATOR_WHY,
+        tree::NOT_ENDED,
+        bar::CHANGED_BAR,
+        start_check::CHANGED,
+        start_check::CHANGED_CARD,
+        start_check::AS_THEN,
+        start_check::AS_THEN_CARD,
+        start_check::USE_INSTEAD,
+        start_check::USE_INSTEAD_CARD,
+        start_check::USE_LATE_WHY,
+        recall::AGAIN_WHY,
+        recall::WAITING_CHECK_WHY,
+        recall::WAITING_LINE_WHY,
+        recall::WAITING_FOLDER_WHY,
+        recall::WAITING_AGENT_WHY,
+        recall::WAITING_PART_WHY,
+        preview::NO_PLAN_LOGGED,
+        preview::NO_PLAN_USABLE,
+        preview::NO_PLAN_BIG,
+        panel::RECENT_CARD,
+        jb::CLEAR_CARD,
+        jb::OPEN_JOURNAL_CARD,
+        jn::REMOVE_CARD,
+        jn::PUT_BACK_CARD,
+        JOBS_LIST_CARD,
+        again::OTHER_PLOTTER,
+        again::OTHER_PLOTTER_LATER,
+        again::OTHER_PLOTTER_PAUSED,
+        again::PRESET_UNREADABLE,
+        again::PRESET_UNREADABLE_LATER,
+        again::PRESET_UNREADABLE_PAUSED,
+        again::OUT_OF_RANGE,
+        again::OUT_OF_RANGE_LATER,
+        again::OUT_OF_RANGE_PAUSED,
+        again::DAMAGED,
+        again::EXPORT_IS_ONE_FILE,
+    ]
+    .map(Into::into)
+    .into();
+    texts.extend([ra::run_card(None, false), ra::run_card(None, true)]);
+    for of in [
+        again::mat_gone,
+        again::mat_gone_later,
+        again::mat_gone_paused,
+        again::past_the_mat,
+        again::past_the_mat_later,
+        again::past_the_mat_paused,
+    ] {
+        texts.push(of("Mat 12 x 12 inch"));
+    }
+    for why in [
+        Unusable::Missing,
+        Unusable::Newer,
+        Unusable::Damaged,
+        Unusable::TooBig,
+    ] {
+        texts.push(again::whats_wrong(why).into());
+        texts.push(again::unusable(why).into());
+    }
+    texts.retain(|t| {
+        let plain = t.to_lowercase().replace("test cut", "");
+        let knife = plain
+            .split(|c: char| !c.is_alphabetic())
+            .any(|w| ["cut", "cuts", "cutting", "knife", "knives", "blade"].contains(&w));
+        knife || t.contains('\u{2014}')
+    });
+    assert!(texts.is_empty(), "{texts:#?}");
+}
+
+/// Clear only hides rows; what a job loses when it gets too old for
+/// Recent is said where Recent is explained.
+#[test]
+fn the_list_cards_say_what_stays_on_disk() {
+    let mut wrong = Vec::new();
+    let missing = again::whats_wrong(Unusable::Missing);
+    for (text, facts) in [
+        (
+            jb::CLEAR_CARD,
+            &["Nothing is deleted", "run these jobs again", jb::UNDO_CLEAR][..],
+        ),
+        (
+            panel::RECENT_CARD,
+            &[
+                "can run again",
+                "data to run it again",
+                "too old",
+                "journal",
+            ][..],
+        ),
+        (
+            missing,
+            &["0.4.0", "Recent", "removed from the journal"][..],
+        ),
+        (
+            preview::NO_PLAN_LOGGED,
+            &["does not have it any more", "picture"][..],
+        ),
+    ] {
+        for fact in facts {
+            if !text.contains(fact) {
+                wrong.push(format!("{fact:?} is not in {text:?}"));
             }
         }
     }
@@ -4667,7 +4984,7 @@ fn the_bar_is_dimmed_without_a_pick_and_on_a_live_job() {
     assert!(card_says(&mut h, ra::RUN_AGAIN, tree::NOT_ENDED));
     assert_eq!(
         tree::NOT_ENDED,
-        "This job is still on its way. It can run again once it ended."
+        "This job is still on its way. Only a job that ended can run again."
     );
 }
 
@@ -4690,7 +5007,7 @@ fn the_card_says_what_runs_and_what_comes_first() {
         for (step, what) in [(None, "this job"), (Some(0), "only this step")] {
             pick_entry(&mut h, &entry, step);
             let card = format!(
-                "Puts {what} in the line again, exactly as it was sent then: the same paths, material, speed and force. Your open design does not matter. {lasts}"
+                "Puts {what} in the line again, exactly as it was sent then, with the same lines and settings. Use it to make one more of the same. It does not use or change your open design. {lasts}"
             );
             let row = run_in_panel(if step.is_none() { "Rect" } else { "Step 1" });
             for button in [ra::RUN_AGAIN, &row] {
@@ -5395,14 +5712,36 @@ fn use_these_settings_instead_cancels_and_opens_the_design() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The file goes after the last look at it: the open finds out, and says
+/// it like the dimmed button does.
+#[test]
+fn a_file_that_goes_after_the_look_is_said_in_plain_words() {
+    let mut b = Bench::new(On::Plotter);
+    let doc = b.s.lock().unwrap().doc().id();
+    let close = json!({ "doc_id": doc, "discard_changes": true });
+    run(&b.s, "document.close", close);
+    let id = b.changed(None);
+    step_patiently(&mut b.h, "the disk's answer", |h| {
+        !app(h).ui.jobs.kept.looking()
+    });
+    b.h.run_plan();
+    assert!(!bar_dimmed(&b.h, start_check::USE_INSTEAD));
+    let at = b.button(start_check::USE_INSTEAD);
+    std::fs::remove_file(b.dir.path().join("Rect.flatcraft")).unwrap();
+    common::click_at(&mut b.h, at);
+    step_patiently(&mut b.h, "what came of it", |h| !error_toasts(h).is_empty());
+    assert_eq!(error_toasts(&b.h), [ra::FILE_GONE]);
+    assert_eq!(b.state(id), JobState::Cancelled);
+}
+
 /// Dimmed with the reason of "Use these settings", and a click on it does
 /// not take the job out of the line.
 #[test]
 fn without_a_file_the_other_way_is_dimmed_with_why() {
     let mut wrong = Vec::new();
     for (what, why) in [
-        ("never saved", jn::NO_FILE),
-        ("moved", jn::GONE),
+        ("never saved", ra::NEVER_SAVED_INSTEAD),
+        ("moved", ra::FILE_GONE_INSTEAD),
         ("removed from the journal", ra::NOT_LOGGED),
         ("a job of the design waits", recall::WAITING_CHECK_WHY),
     ] {
@@ -5489,6 +5828,72 @@ fn a_drive_that_hangs_only_holds_the_other_way() {
     step_patiently(&mut b.h, "the button", |h| {
         dimmed(h, start_check::USE_INSTEAD) == Some(false)
     });
+}
+
+/// At a resume the runner refuses the go in the click itself, and the
+/// window shows another card for the same check at once: the second click
+/// of a double click lands on that one, unread.
+#[test]
+fn new_lines_at_a_resume_make_a_quiet_card() {
+    let mut wrong = Vec::new();
+    for (what, before) in [("a plain card", 0.0), ("a changed card", 1.5)] {
+        let mut b = Bench::new(On::Plotter);
+        let id = b.again(None);
+        past_quiet(&mut b.h, &b.clock);
+        b.shop.hold.hold_again();
+        common::jobs::press(&mut b.h, "Start cutting");
+        step_patiently(
+            &mut b.h,
+            "step 1 runs",
+            |_| matches!(runner(&b.s).get(id).unwrap().state, JobState::Running { progress, .. } if progress > 0.4),
+        );
+        runner(&b.s).pause(id);
+        b.until("the pause", id, |s| matches!(s, JobState::Paused { .. }));
+        b.calibrate(before);
+        runner(&b.s).resume(id).unwrap();
+        step_patiently(&mut b.h, "the card", |h| {
+            app(h).ui.start_check.card(id).is_some()
+        });
+        assert_eq!(b.check(id).changed_since.is_empty(), before == 0.0);
+        past_quiet(&mut b.h, &b.clock);
+        let tick = |h: &AppHarness| {
+            h.get_by_role_and_label(Role::CheckBox, "Machine")
+                .rect()
+                .center()
+        };
+        b.h.get_by_role_and_label(Role::CheckBox, "Machine")
+            .scroll_to_me();
+        b.h.run_plan();
+        let at = tick(&b.h);
+        common::click_at(&mut b.h, at);
+        assert!(app(&b.h).ui.start_check.card(id).unwrap().ticked[0]);
+        let at = b.button(&start_check::start_label(&b.check(id)));
+        b.calibrate(2.5);
+        click_in_one_frame(&mut b.h, at);
+        b.h.step();
+        let (sc, now) = (&app(&b.h).ui.start_check, *b.clock.lock().unwrap());
+        let card = sc.card(id).unwrap();
+        if card.check.changed_since != b.check(id).changed_since {
+            wrong.push(format!("{what}: it shows {:?}", card.check.changed_since));
+        }
+        if card.ticked != [false; 4] {
+            wrong.push(format!("{what}: the ticks stay"));
+        }
+        if !sc.quiet(id, now) {
+            wrong.push(format!("{what}: it is not quiet"));
+        }
+        if b.h.query_by_label_contains(&lands_off("2.5")).is_none() {
+            wrong.push(format!("{what}: the new line is not there"));
+        }
+        let at = b.button(start_check::AS_THEN);
+        click_in_one_frame(&mut b.h, at);
+        if !b.waits_on(id) {
+            wrong.push(format!("{what}: the second click started it"));
+        }
+        b.shop.hold.release();
+        runner(&b.s).stop(id);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Before a later step and at a resume a part of the job ran, so only the
@@ -5615,11 +6020,33 @@ fn an_unchanged_repeat_has_the_usual_card() {
     });
 }
 
-/// Every button of the card stays whole in the narrowest Jobs panel.
+/// What is wrong when `lines` are not one text each, in their order, with
+/// a gap between them.
+fn lines_apart(h: &AppHarness, lines: &[String], place: &str) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let mut above = f32::MIN;
+    for line in lines {
+        let Some(text) = h.query_by_label(line) else {
+            wrong.push(format!("{place}: no line of its own: {line}"));
+            continue;
+        };
+        if text.rect().top() < above + flatcraft::ui::metrics::SPACE_8 - 0.5 {
+            wrong.push(format!("{place}: no gap above: {line}"));
+        }
+        above = text.rect().bottom();
+    }
+    wrong
+}
+
+/// Every button of the card stays whole in the narrowest Jobs panel, and
+/// what changed stands apart line by line there too.
 #[test]
 fn the_card_of_a_changed_job_fits_the_narrowest_jobs_panel() {
     let mut b = Bench::new(On::Plotter);
-    b.changed(None);
+    let id = b.changed(None);
+    let lines = b.check(id).changed_since;
+    assert!(lines.len() > 1, "{lines:?}");
+    let mut wrong = lines_apart(&b.h, &lines, "as it opens");
     let edge = |h: &AppHarness| app(h).ui.jobs.preview.rect.unwrap().right();
     let at = |x: f32| egui::pos2(x, 850.0);
     // The edge a person drags is a few points right of the view.
@@ -5636,7 +6063,7 @@ fn the_card_of_a_changed_job_fits_the_narrowest_jobs_panel() {
     b.h.run_plan();
     let left = edge(&b.h);
     assert!(left > 1150.0, "the panel is narrow: {left}");
-    let mut wrong = Vec::new();
+    wrong.extend(lines_apart(&b.h, &lines, "narrow"));
     for name in [
         start_check::USE_INSTEAD,
         start_check::NOT_NOW,
@@ -5648,4 +6075,92 @@ fn the_card_of_a_changed_job_fits_the_narrowest_jobs_panel() {
         }
     }
     assert!(wrong.is_empty(), "from {left}: {wrong:#?}");
+}
+
+/// The preset "vs-cutter": a test machine that speaks HPGL and sends
+/// `VS` `speed`. The session reads it at once.
+fn vs_preset(s: &SharedSession, speed: u16) {
+    let mut s = s.lock().unwrap();
+    let presets = s.config_dir.join("profiles").join("plotters");
+    std::fs::create_dir_all(&presets).unwrap();
+    let text = format!(
+        "id = \"vs-cutter\"\nname = \"VS cutter\"\ninherits = \"test-machine\"\nunits_per_mm = 40.0\nknife_compensation = \"None\"\nprotocol = {{ Hpgl = {{ variant = \"Plain\", speed = {speed} }} }}\n"
+    );
+    std::fs::write(presets.join("vs-cutter.toml"), text).unwrap();
+    s.profiles.reload().unwrap();
+    s.profiles.plotter("vs-cutter").unwrap();
+}
+
+/// The bytes of a repeated job carry the speed of the preset of then: the
+/// two cards beside each other both read that one, not today's.
+#[test]
+fn both_cards_of_a_repeated_hpgl_job_say_the_speed_it_sends() {
+    use flatcraft::ui::recall::HEADING;
+    for (good, line) in [(10, None), (20, Some("Speed 10 (last good: 20)"))] {
+        let mut b = Bench::with(
+            On::Plotter,
+            |s| {
+                vs_preset(s, 10);
+                let mut g = s.lock().unwrap();
+                let test = g.machines.list.iter_mut();
+                let test = test.last().unwrap();
+                assert_eq!(test.profile_id, "test-machine");
+                test.profile_id = "vs-cutter".into();
+                let dir = g.config_dir.clone();
+                g.machines.save(&dir).unwrap();
+                drop(g);
+                run(s, "job.set_plotter", json!({ "id": "vs-cutter" }));
+            },
+            |a| a,
+        );
+        let hpgl = json!({ "language": "hpgl", "hpgl_speed": good });
+        common::last_good::good_cut(b.dir.path(), "good", "vs-cutter", 14, 1, hpgl);
+        vs_preset(&b.s, 30);
+        let id = b.again(None);
+        past_quiet(&mut b.h, &b.clock);
+        let sends = "The preset's speed was 10 and is 30 now. This job still sends 10.";
+        assert_eq!(b.check(id).changed_since, [sends]);
+        b.h.get_by_label_contains(sends);
+        let speeds: Vec<String> =
+            b.h.query_all_by_label_contains("(last good: ")
+                .filter_map(|n| n.accesskit_node().label().or(n.accesskit_node().value()))
+                .collect();
+        assert!(!speeds.iter().any(|l| l.contains("30")), "{speeds:?}");
+        match line {
+            Some(line) => assert!(speeds.iter().any(|l| l.contains(line)), "{speeds:?}"),
+            None => {
+                assert!(speeds.is_empty(), "nothing differs: {speeds:?}");
+                assert!(b.h.query_by_label(HEADING).is_none());
+            }
+        }
+    }
+}
+
+/// A file that opens but does not say one thing never runs. The read of
+/// the pick finds out, so the button dims before a click is refused.
+#[test]
+fn a_file_that_contradicts_itself_dims_run_it_again() {
+    let (dir, s, h) = fox_window(|a| a);
+    drop(h);
+    let id = cutlog::read(dir.path()).entries[0].id.clone();
+    let sent = runner(&s).jobs().last().unwrap().id;
+    let mut job = (*runner(&s).frozen(sent).unwrap()).clone();
+    job.mat = "Another mat".into();
+    let logged = stored::Logged {
+        entry_id: &id,
+        machine_name: "File Output",
+        document: "Fox",
+        path: None,
+        unsaved_changes: false,
+    };
+    std::fs::remove_file(stored::path(dir.path(), &id).unwrap()).unwrap();
+    stored::write(dir.path(), &job, &logged).unwrap();
+    assert_eq!(stored::look(dir.path(), &id), Ok(()), "a look sees nothing");
+    assert!(stored::read(dir.path(), &id).is_ok(), "it can be read");
+    let mut h = next_start(&dir, Files::default());
+    to_jobs(&mut h);
+    assert_eq!(job_row(&h, "Fox").can_run, no(Unusable::Damaged));
+    assert!(bar_dimmed(&h, ra::RUN_AGAIN));
+    let why = again::whats_wrong(Unusable::Damaged);
+    assert!(card_says(&mut h, ra::RUN_AGAIN, why));
 }

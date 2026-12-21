@@ -61,7 +61,7 @@ pub const MISSING: &str = "The file was moved or deleted.";
 pub const NO_END: &str = "The cut log does not say how this job ended, so FlatCraft counts it as not finished. Send it again if you need it.";
 /// Clear and its card.
 pub const CLEAR: &str = "Clear";
-pub const CLEAR_CARD: &str = "Takes the finished jobs of this session off the list: done, failed, stopped and cancelled on the plotter. Jobs that run, wait for you or wait in line stay. The cut log on disk is not touched, and Undo clear brings the rows back.";
+pub const CLEAR_CARD: &str = "Takes the jobs that ended since you started FlatCraft off this list: done, failed, stopped and cancelled on the plotter. Jobs that run, wait for you or wait in line stay. Nothing is deleted on disk: the journal stays as it is, and so does the data to run these jobs again. Undo clear brings the rows back.";
 /// What Clear turns into, and its card.
 pub const UNDO_CLEAR: &str = "Undo clear";
 pub const UNDO_CLEAR_CARD: &str = "Brings back the rows you just cleared.";
@@ -72,7 +72,7 @@ pub const NOTHING_TO_UNDO: &str =
     "Nothing to bring back yet. After a Clear, this puts the cleared rows back.";
 /// "Open the journal" and its card.
 pub const OPEN_JOURNAL: &str = "Open the journal";
-pub const OPEN_JOURNAL_CARD: &str = "Opens the journal: every job you ever sent, with its file and settings, so you can find it and make it again. This list shows only the latest ones.";
+pub const OPEN_JOURNAL_CARD: &str = "Opens the journal: every job you ever sent, with its settings and where its project file is. Use it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again.";
 /// The accessible name of a row's picture.
 pub const PICTURE_NAME: &str = "Job picture";
 /// What a job of a design without a file reads as once its tab is

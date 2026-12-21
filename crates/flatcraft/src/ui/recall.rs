@@ -31,23 +31,31 @@ pub const USE_CHECK_CARD: &str = "Puts the force, speed, passes and blade depth 
 pub const USE_CHECK_CARD_HPGL: &str = "Puts the passes and the blade depth of the last good cut back on the design and sends it again, as one step you can undo. Force and speed stay with the cutter.";
 /// Why [`USE`] is dimmed: a one-off send (Send selected only, Cut the
 /// test).
-pub const ONE_OFF_WHY: &str = "This job cuts only part of the design. Change the values in the Plan panel, then send that part again.";
+pub const ONE_OFF_WHY: &str = "This job has only part of the design. Change the values in the Plan panel, then send that part again.";
 /// Why [`USE`] is dimmed: between steps, at a resume, or while another
 /// job of the document runs.
 pub const RUNNING_WHY: &str =
     "A job of this document is running. Change the values once it is done.";
 /// Why the Plan panel's [`USE`] is dimmed: the person's own job of the
-/// document waits at its first start check or after a failure. Its check
-/// puts the values on that job; the panel would only change the design.
-pub const WAITING_CHECK_WHY: &str = "A job of this design waits at its start check in Jobs. Press Use those there, so that job runs with these values.";
+/// document waits at its first start check or after a failure, and the
+/// panel would only change the design. "Use these settings" and "Make it
+/// again" show this text and the next two too, so they fit every button.
+pub const WAITING_CHECK_WHY: &str = "A job of this design waits at its start check in Jobs, with the values it had when you pressed Send. New values would not reach it. Let it run or cancel it there, then try again.";
 /// Why the Plan panel's [`USE`] is dimmed: the person's own job of the
 /// document waits in the machine's line; its start check comes later.
-pub const WAITING_LINE_WHY: &str = "A job of this design waits in line. Its start check shows in Jobs when its turn comes: press Use those there, so that job runs with these values.";
+pub const WAITING_LINE_WHY: &str = "A job of this design waits in line, with the values it had when you pressed Send. New values would not reach it. Let it run or cancel it in Jobs, then try again.";
 /// Why the Plan panel's [`USE`] is dimmed: the person's own job of the
 /// document waits for a folder; that wait has no start check.
-pub const WAITING_FOLDER_WHY: &str = "A job of this design waits for a folder, with the values it had when you pressed Send. Stop it, then press Use those here and send again.";
+pub const WAITING_FOLDER_WHY: &str = "A job of this design waits for a folder, with the values it had when you pressed Send. New values would not reach it. Pick its folder or cancel it in Jobs, then try again.";
 /// Why [`USE`] is dimmed: an agent's job.
 pub const AGENT_JOB_WHY: &str = "An agent sent this job. Change the values in the Plan panel and send again, or ask the agent to.";
+/// Why a button that changes the design is dimmed: an agent's job of the
+/// design has not started. Not "this job", as [`AGENT_JOB_WHY`] in that
+/// job's own check: the button can stand under another job.
+pub const WAITING_AGENT_WHY: &str = "An agent sent a job of this design that has not started yet. New values would not reach it. Let it run or cancel it in Jobs, then try again.";
+/// The same for a one-off send of the person ([`ONE_OFF_WHY`] in its own
+/// check).
+pub const WAITING_PART_WHY: &str = "A job with only a part of this design has not started yet, with the values it had when you pressed Send. New values would not reach it. Let it run or cancel it in Jobs, then try again.";
 /// Why [`USE`] is dimmed: the job was run again from an earlier one.
 pub const AGAIN_WHY: &str = "This job runs as it did then, so other values cannot go on it. Use these settings on the earlier job takes you to its design.";
 /// Why [`USE`] is dimmed: the design of the job is being saved.

@@ -742,7 +742,8 @@ fn folder_message(v: &mut Value, check: &super::state::Check) {
 /// and by state: `check` (waiting), `step`, `progress`, `left_s` and
 /// `phase` (running: sending, cutting or paused_on_plotter), `step` and
 /// `progress` (paused), `reason` (failed); a job that ended has
-/// `ended_at` and, when it ran, `cut_log_entry`.
+/// `ended_at` and, when it ran, `cut_log_entry`; one that repeats an
+/// earlier job has that one's entry in `again_of`.
 pub fn job_json(view: &JobView) -> Value {
     let mut v = json!({
         "id": view.id,
@@ -795,6 +796,9 @@ pub fn job_json(view: &JobView) -> Value {
     }
     if let Some(at) = &view.ended_at {
         v["ended_at"] = json!(at);
+    }
+    if let Some(of) = &view.again_of {
+        v["again_of"] = json!(of);
     }
     if let Some(entry) = &view.cut_log_entry {
         v["cut_log_entry"] = json!(entry);
