@@ -135,10 +135,10 @@ impl CornerSpeed {
 /// 0, NaN, a negative length). Call it once per plan: it takes the points
 /// of a run for those of the knife stage.
 ///
-/// An added point beside the line turns the move by a hair, and at blade
-/// offsets of 0.25 mm and less that can push the blade once more, by a tiny
-/// bit. [`crate::quantize::RoundReport::pushes_kept`] was counted before and
-/// does not have it.
+/// An added point beside the line turns the move by a hair, and that can
+/// push the blade once more, by a tiny bit, mostly at blade offsets of
+/// 0.25 mm and less. [`crate::quantize::RoundReport::pushes_kept`] was
+/// counted before and does not have it.
 pub fn apply(paths: &mut [Toolpath], s: &CornerSpeed, grid: Option<&DeviceGrid>) -> u64 {
     if !s.usable() {
         return 0;
