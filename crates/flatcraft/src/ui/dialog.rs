@@ -137,10 +137,6 @@ pub struct Dialog {
     /// A marker dot before the title, in this colour: a step's pause card
     /// shows the step's colour. The title stays in the text colour.
     pub title_marker: Option<egui::Color32>,
-    /// The body (its sentences and the content) scrolls between the title
-    /// and the footer once the dialog would be taller than the window, so
-    /// the title and the buttons always stay on screen.
-    pub scrolls: bool,
     /// `(reason, line)`: while the primary action is blocked for `reason`,
     /// `line` says so under the footer's buttons (its card gives `reason`).
     pub blocked_line: Option<(String, String)>,
@@ -181,15 +177,8 @@ impl Dialog {
             quiet: false,
             keyboard_primary: false,
             title_marker: None,
-            scrolls: false,
             blocked_line: None,
         }
-    }
-
-    /// Lets the body scroll (see [`Dialog::scrolls`]).
-    pub fn scrolls(mut self) -> Self {
-        self.scrolls = true;
-        self
     }
 
     /// Says `line` under the buttons while the primary action is blocked
@@ -358,8 +347,6 @@ impl Dialog {
         }
         let mut primary_blocked = self.primary_blocked.clone();
         let mut clicked: Option<Answer> = None;
-        // The footer's height in the last frame, for a body that scrolls.
-        let footer_id = egui::Id::unique(("flatcraft-dialog-footer", self.id));
         let frame = egui::Frame::new()
             .fill(t.panel)
             .stroke(egui::Stroke::new(1.0, t.border))
@@ -412,43 +399,13 @@ impl Dialog {
                                     }
                                 });
                                 ui.add_space(metrics::SPACE_4);
-                                let body = |ui: &mut Ui| {
-                                    for line in &self.body {
-                                        ui.add(
-                                            egui::Label::new(RichText::new(line).color(t.text_dim))
-                                                .wrap(),
-                                        );
-                                    }
-                                    content(ui)
-                                };
-                                primary_blocked = if self.scrolls {
-                                    // As tall as the window allows, with the
-                                    // title above and the footer (as tall as
-                                    // in the last frame) below.
-                                    let footer_h = ctx
-                                        .data(|d| d.get_temp::<f32>(footer_id))
-                                        .unwrap_or(metrics::WINDOW_BAR);
-                                    let above = PAD + ui.cursor().top() - ui.min_rect().top();
-                                    let room = ctx.content_rect().height()
-                                        - 2.0 * metrics::WINDOW_PAD
-                                        - above
-                                        - PAD
-                                        - footer_h;
-                                    let room = room.max(metrics::ROW);
-                                    // The minimum too: the modal's room in
-                                    // this frame is its size in the last
-                                    // one, so a body that grew would take
-                                    // a frame per step to get its room.
-                                    egui::ScrollArea::vertical()
-                                        .id_salt(("flatcraft-dialog-body", self.id, self.subject))
-                                        .max_height(room)
-                                        .min_scrolled_height(room)
-                                        .auto_shrink([false, true])
-                                        .show(ui, body)
-                                        .inner
-                                } else {
-                                    body(ui)
-                                };
+                                for line in &self.body {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(line).color(t.text_dim))
+                                            .wrap(),
+                                    );
+                                }
+                                primary_blocked = content(ui);
                             });
                         });
                     });
@@ -590,7 +547,6 @@ impl Dialog {
                             });
                         }
                     });
-                ctx.data_mut(|d| d.insert_temp(footer_id, footer.response.rect.height()));
                 // The footer's band across the whole dialog, under a line;
                 // the bottom corners follow the dialog's.
                 let band = egui::Rect::from_x_y_ranges(

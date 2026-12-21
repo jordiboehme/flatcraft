@@ -515,8 +515,8 @@ pub enum Action {
     /// Store the ribbon's Snap switch and its targets in the preferences
     /// (`Preferences::snap`; the snap distance stays as it is).
     RememberSnap(flatcraft_engine::prefs::SnapPrefs),
-    /// Store what the person chose for the side panels (Objects, Cut and
-    /// Job, Cut, Machines, Jobs) in the preferences.
+    /// Store what the person chose for the side panels (Objects, Object
+    /// and Job, Plan, Machines, Jobs) in the preferences.
     RememberPanels([flatcraft_engine::prefs::PanelUser; 5]),
     /// Store the side panel sections opened or folded since the last time
     /// (merged into `Preferences::panel_sections`).
@@ -1253,7 +1253,8 @@ impl FlatCraftApp {
         }
     }
 
-    /// What the menu bar shows now, for the document `snap` (none on Home).
+    /// What the menu bar shows now, for the document `snap` (none on
+    /// Home and in Jobs).
     pub fn menu_model(
         &self,
         ctx: &egui::Context,

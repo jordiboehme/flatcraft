@@ -63,7 +63,6 @@ fn rebuild(st: &mut JobsState, jobs: Vec<JobView>) {
         developer: false,
         tests: &HashSet::new(),
         config_dir: Path::new("/nowhere"),
-        cleared: &HashSet::new(),
         limit: JobsListLimit::Last(7),
         now: 1_797_768_000,
     });
@@ -523,7 +522,6 @@ fn a_picked_job_that_ends_keeps_the_pick_on_its_log_row() {
         developer: false,
         tests: &HashSet::new(),
         config_dir: Path::new("/nowhere"),
-        cleared: &HashSet::new(),
         limit: JobsListLimit::Last(7),
         now: 1_797_768_000,
     });

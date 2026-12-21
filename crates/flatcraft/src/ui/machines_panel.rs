@@ -1,7 +1,8 @@
 //! The Machines panel and its indicator in the app bar.
 //!
 //! The indicator sits before the Settings button in every workspace: the
-//! machines icon alone while nothing is going on, else "<n> cutting" and
+//! machines icon alone while nothing is going on, else "<n> cutting"
+//! ("drawing" for a pen, "running" for different tools) and
 //! " · <m> waiting for you" (in `warn_text`). A click opens or folds the
 //! panel, and it looks pressed while the panel is open.
 //!

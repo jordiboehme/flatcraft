@@ -1,6 +1,6 @@
-//! The five side panels from one table: the Objects panel and the Cut and
-//! Job panel of Layout, the Plan panel of Prepare, the Machines panel and
-//! the Jobs panel.
+//! The five side panels from one table: the Objects panel and the Object
+//! and Job panel of Layout, the Plan panel of Prepare, the Machines panel
+//! and the Jobs panel.
 //! Each [`Panel`] says where it sits, its egui ids, its width, below which
 //! window width it folds on its own, and how it draws its rail and its
 //! content. [`show`] draws one of them, as a panel or as its rail.

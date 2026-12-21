@@ -1366,7 +1366,8 @@ fn draw(
 
 impl FlatCraftApp {
     /// Draws the Materials window while it is open and does what the
-    /// person asked for. `snap` is the open document; `None` on Home.
+    /// person asked for. `snap` is the open document; `None` where it
+    /// does not show (Home, Jobs).
     pub(crate) fn materials_window(
         &mut self,
         ctx: &egui::Context,

@@ -421,8 +421,7 @@ impl JobsState {
         }
     }
 
-    /// Builds the rows from `input` (its `cleared` is replaced by the
-    /// rows Clear took off here).
+    /// Builds the rows from `input`, without the rows Clear took off.
     /// The pick follows a job that ended to its cut log row, and moves
     /// only when its row is gone ([`pick_after_change`]).
     pub fn rebuild(&mut self, input: TreeInput<'_>) {
@@ -438,11 +437,7 @@ impl JobsState {
                 Some((RowKey::Job(j.id), RowKey::Entry(e)))
             })
             .collect();
-        let cleared = self.cleared.clone();
-        self.rows = tree::build(TreeInput {
-            cleared: &cleared,
-            ..input
-        });
+        self.rows = tree::build(input, &self.cleared);
         self.builds += 1;
         let keys: HashSet<&RowKey> = self.rows.iter().map(|r| &r.key).collect();
         if let Some(p) = &mut self.picked
@@ -761,7 +756,6 @@ impl FlatCraftApp {
             developer,
             tests: &tests,
             config_dir: &config_dir,
-            cleared: &HashSet::new(),
             limit,
             now,
         });

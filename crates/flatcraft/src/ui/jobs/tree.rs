@@ -159,8 +159,6 @@ pub struct TreeInput<'a> {
     /// The test machines.
     pub tests: &'a HashSet<MachineId>,
     pub config_dir: &'a Path,
-    /// The rows Clear took off.
-    pub cleared: &'a HashSet<RowKey>,
     pub limit: JobsListLimit,
     /// Seconds since 1970.
     pub now: i64,
@@ -190,7 +188,7 @@ pub fn mark_text(row: &JobRow) -> Option<&'static str> {
 /// `limit` says. The limit is taken before the rows Clear took off
 /// (`cleared`, also the cut log entry of a cleared job) are left out, so
 /// a Clear never fills the list back up with older jobs.
-pub fn build(input: TreeInput<'_>) -> Vec<JobRow> {
+pub fn build(input: TreeInput<'_>, cleared: &HashSet<RowKey>) -> Vec<JobRow> {
     let TreeInput {
         jobs,
         frozen,
@@ -198,7 +196,6 @@ pub fn build(input: TreeInput<'_>) -> Vec<JobRow> {
         developer,
         tests,
         config_dir,
-        cleared,
         limit,
         now,
     } = input;
@@ -587,17 +584,17 @@ mod tests {
         log: &CutLog,
         limit: JobsListLimit,
     ) -> Vec<JobRow> {
-        build(TreeInput {
+        let input = TreeInput {
             jobs,
             frozen,
             log,
             developer: false,
             tests: &HashSet::new(),
             config_dir: Path::new("/nowhere"),
-            cleared: &HashSet::new(),
             limit,
             now: NOW,
-        })
+        };
+        build(input, &HashSet::new())
     }
 
     /// A job of one step frozen from a real session (a 40 x 30 mm square on
@@ -1017,19 +1014,19 @@ mod tests {
             entry("e-1", 60, Vec::new()),
         ]);
         let cleared: HashSet<RowKey> = [RowKey::Job(JobId(1)), RowKey::Job(JobId(2))].into();
-        let rows = build(TreeInput {
+        let input = TreeInput {
             jobs: vec![done, failed, one(3, running())],
             frozen: &no_frozen,
             log: &log,
             developer: false,
             tests: &HashSet::new(),
             config_dir: Path::new("/nowhere"),
-            cleared: &cleared,
             // The limit counts the cleared rows too: the old entry does not
             // move up into their place.
             limit: JobsListLimit::Last(2),
             now: NOW,
-        });
+        };
+        let rows = build(input, &cleared);
         let keys: Vec<RowKey> = rows.into_iter().map(|r| r.key).collect();
         assert_eq!(keys, vec![RowKey::Job(JobId(3))]);
     }
@@ -1046,18 +1043,17 @@ mod tests {
         let log = log_of(vec![logged]);
         let tests: HashSet<MachineId> = [test].into();
         let rows = |developer| {
-            build(TreeInput {
+            let input = TreeInput {
                 jobs: vec![ended.clone(), live.clone()],
                 frozen: &no_frozen,
                 log: &log,
                 developer,
                 tests: &tests,
                 config_dir: Path::new("/nowhere"),
-                cleared: &HashSet::new(),
                 limit: JobsListLimit::Last(7),
                 now: NOW,
-            })
-            .len()
+            };
+            build(input, &HashSet::new()).len()
         };
         assert_eq!(rows(false), 1, "only the running job");
         assert_eq!(rows(true), 3);
