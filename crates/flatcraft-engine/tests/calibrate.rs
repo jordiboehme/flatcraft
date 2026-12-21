@@ -170,6 +170,46 @@ fn offset_series_builds_one_tile_per_offset() {
     assert!(s.doc().document.objects.is_empty(), "nothing is added");
 }
 
+/// The series cuts like a real job, so the offset it finds fits one: its
+/// corners are slow too, and each tile begins at the speed of the job.
+#[test]
+fn offset_series_slows_at_corners_like_a_job() {
+    let speeds = |bytes: &[u8]| -> Vec<u8> {
+        let all = flatcraft_device::gpgl::decode(bytes);
+        let speeds = all.iter().filter_map(|c| c.raw.strip_prefix('!'));
+        speeds.map(|v| v.parse().unwrap()).collect()
+    };
+    let d = dirs();
+    let s = host_session(&d, 0.45);
+    let r = calibrate::offset_series(&s, &OFFSETS).unwrap();
+    check_safe(&r.job.bytes).unwrap();
+    let sent = speeds(&r.job.bytes);
+    let set = r.settings.speed;
+    assert_eq!(sent[0], set);
+    assert!(sent.iter().all(|v| *v <= set), "{sent:?}");
+    assert!(sent.iter().filter(|v| **v < set).count() >= 3, "{sent:?}");
+    assert!(sent.windows(2).all(|w| w[0] != w[1]), "{sent:?}");
+    let runs = r.plan.toolpaths.iter().flat_map(|t| t.runs());
+    assert!(runs.into_iter().all(|r| r.speed.len() == r.points.len()));
+
+    let d = dirs();
+    let plotters = d.config.path().join("plotters");
+    host_plotter(
+        d.config.path(),
+        "host",
+        "file-output-gpgl-cameo2",
+        0.45,
+        0.45,
+    );
+    let file = plotters.join("host.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{text}corner_speed = false\n")).unwrap();
+    let mut s = session_with(&d, false);
+    run(&mut s, "job.set_plotter", json!({ "id": "host" }));
+    let off = calibrate::offset_series(&s, &OFFSETS).unwrap();
+    assert_eq!(speeds(&off.job.bytes), [set]);
+}
+
 #[test]
 fn offset_series_needs_host_profile() {
     let d = dirs();

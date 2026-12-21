@@ -11,16 +11,19 @@ use flatcraft_core::document::{
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::shapes::ShapeRef;
 use flatcraft_core::transform::Transform;
+use flatcraft_device::gpgl::command::speed_range;
 use flatcraft_device::gpgl::{
     CheckedJob, CutSettings, EmitError, EmitPath, EmittedJob, GeometryKind, emit_job,
 };
-use flatcraft_device::{KnifeCompensation, PlotterProfile, Protocol, SendReport, TransportError};
+use flatcraft_device::{
+    HPGL_SPEED_RANGE, KnifeCompensation, PlotterProfile, Protocol, SendReport, TransportError,
+};
 use flatcraft_materials::MaterialProfile;
 use flatcraft_materials::facts::CornerModeSpec;
 use flatcraft_path::{
-    AppliedCompensation, Compensation, CornerMode, CutPlan, HostSettings, PathRef,
-    PipelineSettings, PlacedPath, PlanError, StrategySettings, Toolpath, ToolpathKind, knife,
-    plan_with_regions,
+    AppliedCompensation, Compensation, CornerFeel, CornerMode, CornerSpeed, CutPlan, HostSettings,
+    PathRef, PipelineSettings, PlacedPath, PlanError, StrategySettings, Toolpath, ToolpathKind,
+    knife, plan_with_regions,
 };
 use serde_json::{Value, json};
 
@@ -494,8 +497,8 @@ fn run_count(t: &Toolpath) -> usize {
 }
 
 /// The paths a plan sends: one per blade-down run, the alignment stroke
-/// included, each with its listing note. A toolpath of several runs gets
-/// ` run {k}` (from 1) on each note.
+/// included, each with its speeds and its listing note. A toolpath of
+/// several runs gets ` run {k}` (from 1) on each note.
 fn emit_paths(plan: &CutPlan, objects: &[JobObject], cut: &CutGeometry) -> Vec<EmitPath> {
     let names = NoteNames::of(objects, cut);
     plan.toolpaths
@@ -513,7 +516,7 @@ fn emit_paths(plan: &CutPlan, objects: &[JobObject], cut: &CutGeometry) -> Vec<E
                     } else {
                         text.clone()
                     },
-                    speeds: Vec::new(),
+                    speeds: r.speed,
                 })
         })
         .collect()
@@ -1684,6 +1687,7 @@ pub(crate) fn pipeline_settings(
         weed_units: input.weed_units(),
         keep_modes: input.keep_modes(),
         overcuts: input.overcuts(),
+        corner_speed: corner_speed(input),
         ..PipelineSettings::with_defaults(area, plotter.home_mm(media))
     };
     if input.pen() {
@@ -1697,6 +1701,61 @@ pub(crate) fn pipeline_settings(
         settings.reverse_alternate_passes = false;
     }
     Ok(settings)
+}
+
+/// One step of the GPGL speed, mm/s. Measured on the Cameo 2 (gpgl.md
+/// question 20), assumed for the other Silhouettes.
+const GPGL_MM_S: f64 = 10.0;
+
+/// The set speed of an HPGL preset counts as this, mm/s, since nobody knows
+/// the unit of its `VS`: the speeds at corners are parts of it.
+const HPGL_SET_MM_S: f64 = 100.0;
+
+/// No corner of an HPGL job gets less than the set speed through this.
+const HPGL_SLOWEST_PART: u16 = 5;
+
+/// Whether jobs of `plotter` slow down at corners: the switch is on and can
+/// apply. The switch alone shapes no bytes.
+pub(crate) fn slows_at_corners(plotter: &PlotterProfile) -> bool {
+    plotter.corner_speed && plotter.corner_speed_why().is_none()
+}
+
+/// The lowest speed `plotter` may get at a corner of a step at speed `set`:
+/// the lowest it takes, on HPGL never below a fifth of `set`.
+pub(crate) fn slowest_corner(plotter: &PlotterProfile, set: u16) -> u16 {
+    match plotter.protocol {
+        Protocol::Gpgl { dialect } => {
+            let [low, _] = speed_range(dialect);
+            plotter.speed_range[0].max(low).into()
+        }
+        Protocol::Hpgl { vs_range, .. } => vs_range.unwrap_or(HPGL_SPEED_RANGE)[0]
+            .max(set.div_ceil(HPGL_SLOWEST_PART))
+            .min(set),
+        Protocol::Export { .. } => set,
+    }
+}
+
+/// The corner speed of `input`'s job; `None` for a pen, with the switch
+/// off, and where it cannot apply ([`PlotterProfile::corner_speed_why`]).
+fn corner_speed(input: &JobInput) -> Option<CornerSpeed> {
+    let plotter = &input.plotter;
+    if input.pen() || !slows_at_corners(plotter) {
+        return None;
+    }
+    let (set, mm_s) = match plotter.protocol {
+        Protocol::Gpgl { .. } => (cut_settings(input).speed.into(), GPGL_MM_S),
+        Protocol::Hpgl { speed, .. } => {
+            let set = speed?;
+            (set, HPGL_SET_MM_S / f64::from(set))
+        }
+        Protocol::Export { .. } => return None,
+    };
+    Some(CornerSpeed {
+        set,
+        min: slowest_corner(plotter, set),
+        mm_s,
+        feel: CornerFeel::default(),
+    })
 }
 
 /// Speed, force and track enhancing of `input`'s job: the job overrides,

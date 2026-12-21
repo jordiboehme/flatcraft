@@ -36,7 +36,7 @@ use super::state::{Again, Bounds, FrozenJob, FrozenStep, Payload, Setup, Then};
 use super::stored::{self, StoredJob, Unusable};
 use super::{drawn, freeze, send};
 use crate::cutlog::CutEntry;
-use crate::job::display_name;
+use crate::job::{display_name, slowest_corner, slows_at_corners};
 use crate::machines::{self, Machine, SaveTo};
 use crate::roll::mirrors_on_roll;
 use crate::session::{CommandError, Origin, Session};
@@ -207,17 +207,18 @@ const OFF_FROM_MM: f64 = 0.1;
 
 /// The lines of what differs for step `i`, or why it cannot run on this
 /// machine at all: another plotter, or its mat is gone. `now` is the
-/// machine's preset today, `mat_id` the job's mat and `bounds` the box of
-/// what the step cuts. Presets are compared with presets; the step's own
-/// medium serves only for how far the job lands off.
+/// machine's preset today, `mat_id` the job's mat, `tool` what the step cuts
+/// or draws with and `bounds` the box of that. Presets are compared with
+/// presets; the step's own medium serves only for how far the job lands off.
 pub fn compare(
     then: &Then,
     now: &PlotterProfile,
     mat_id: &str,
     i: usize,
+    tool: Tool,
     bounds: Option<Bounds>,
 ) -> Result<Vec<String>, String> {
-    differences(then, now, mat_id, i, bounds).map_err(|m| m.text(When::First))
+    differences(then, now, mat_id, i, tool, bounds).map_err(|m| m.text(When::First))
 }
 
 /// [`compare`], with the refusal still without its words.
@@ -226,6 +227,7 @@ pub(super) fn differences(
     now: &PlotterProfile,
     mat_id: &str,
     i: usize,
+    tool: Tool,
     bounds: Option<Bounds>,
 ) -> Result<Vec<String>, Misfit> {
     let was = &then.profile;
@@ -344,11 +346,13 @@ pub(super) fn differences(
         ));
     }
 
+    // A pen drags no blade behind it, and keeps one speed.
+    let blade = tool == Tool::Blade;
     let (words_was, words_now) = (
         compensation(was.knife_compensation),
         compensation(*knife_compensation),
     );
-    if *knife_compensation != was.knife_compensation {
+    if *knife_compensation != was.knife_compensation && blade {
         lines.push(was_and_is(
             "blade compensation",
             &words_was,
@@ -365,7 +369,7 @@ pub(super) fn differences(
     // Only FlatCraft's own compensation has to do with the blade offset.
     let host = |k: KnifeCompensation| matches!(k, KnifeCompensation::Host { .. });
     let in_the_bytes = host(was.knife_compensation) || host(*knife_compensation);
-    if *blade_offset_mm != was.blade_offset_mm && in_the_bytes && !said {
+    if *blade_offset_mm != was.blade_offset_mm && in_the_bytes && !said && blade {
         lines.push(changed("blade offset"));
     }
     let (speed_was, speed_now) = (hpgl_speed(was.protocol), hpgl_speed(*protocol));
@@ -377,12 +381,19 @@ pub(super) fn differences(
         ));
     }
     let (slow_was, slow_now) = (slows_at_corners(was), slows_at_corners(now));
-    if slow_was != slow_now {
+    if !blade {
+        // Nothing of it is in the bytes.
+    } else if slow_was != slow_now {
         let word = |on: bool| if on { "on" } else { "off" };
         let (a, b) = (word(slow_was), word(slow_now));
         lines.push(format!("Corner speed was {a} then and is {b} now."));
-    } else if slow_now && slowest_corner(was) != slowest_corner(now) {
-        lines.push(changed("lowest speed"));
+    } else if slow_now {
+        // Both ranges at the HPGL speed of now: a changed speed has its line
+        // already. GPGL has the same lowest one at any speed.
+        let set = speed_now.unwrap_or_default();
+        if slowest_corner(was, set) != slowest_corner(now, set) {
+            lines.push(changed("lowest speed"));
+        }
     }
     for (what, differs) in [
         ("ring direction", *ring_direction != was.ring_direction),
@@ -436,21 +447,6 @@ fn same_language(was: Protocol, now: Protocol) -> bool {
             },
         ) => (a, like_a) == (b, like_b),
         _ => false,
-    }
-}
-
-/// Whether jobs of `p` slow down at corners: the switch is on and can
-/// apply. The switch alone shapes no bytes.
-fn slows_at_corners(p: &PlotterProfile) -> bool {
-    p.corner_speed && p.corner_speed_why().is_none()
-}
-
-/// The lowest speed of `p`: no corner is cut slower. An HPGL preset
-/// without a range counts as 1.
-fn slowest_corner(p: &PlotterProfile) -> u16 {
-    match p.protocol {
-        Protocol::Hpgl { vs_range, .. } => vs_range.map_or(1, |[low, _]| low),
-        _ => p.speed_range[0].into(),
     }
 }
 
@@ -607,7 +603,8 @@ fn fits(stored: &StoredJob, now: &PlotterProfile) -> Result<(), CommandError> {
     if medium_of(&job.profile, &job.mat_id).is_none() {
         return Err(refused(DAMAGED));
     }
-    compare(&then, now, &job.mat_id, 0, None)
+    // Only whether it fits: the tool changes nothing of that.
+    compare(&then, now, &job.mat_id, 0, Tool::Blade, None)
         .map(|_| ())
         .map_err(CommandError::Refused)
 }
@@ -835,11 +832,14 @@ fn same_box(plan: Option<Bounds>, card: Option<Bounds>) -> bool {
 /// bytes are those of the card and the preset of then. HPGL sends no
 /// force, and begins with the preset's own speed or has none.
 fn has_the_values(f: &JobFacts, s: &FrozenStep, m: &Media, then: &PlotterProfile) -> bool {
-    // Only a cut FlatCraft compensates slows down inside a line. A Cameo 2
-    // that compensates itself goes to the left edge and back there, in the
-    // middle of the cut (gpgl.md section 7). The safety check of the bytes
-    // lets that through, since a bench job sends it on purpose.
-    if f.speeds_in_lines > 0 && drawn::host_offset_mm(s, then).is_none() {
+    // Only a cut FlatCraft compensates slows down: every other job has the
+    // one speed of its setup. A Cameo 2 that compensates itself goes to the
+    // left edge and back at a speed inside a line (gpgl.md section 7), and
+    // no job of FlatCraft has one between lines either (section 9). The
+    // safety check of the bytes lets both through, since a bench job sends
+    // them on purpose.
+    let one_speed = f.speeds_in_lines == 0 && f.speeds.len() <= 1;
+    if !one_speed && drawn::host_offset_mm(s, then).is_none() {
         return false;
     }
     // Slower at places is no surprise, faster is.

@@ -725,3 +725,270 @@ fn the_simulator_uses_the_blade_of_the_preset() {
         }
     );
 }
+
+// ------------------------------------------------------------- corner speed
+
+const OFF: &str = "corner_speed = false\n";
+
+const SQUARE_50: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="50" height="50"/></svg>"#;
+
+/// [`SQUARE_50`] with FlatCraft's compensation of 0.45 mm at speed 10, as
+/// f4d8adc1 sent it, before there was a corner speed.
+const HOST_SQUARE: &str = r"\u{1b}\u{4}!10\u{3}FX10\u{3}FC0\u{3}FY1\u{3}FN0\u{3}TB50,0\u{3}\\0,0\u{3}Z6604,6096\u{3}L0\u{3}FE0,0\u{3}FF0,0,0\u{3}M400,409\u{3}D402,409,403,408,405,408,406,407,407,406,408,405,408,403,409,402,409,400,1409,400,1409,402,1408,403,1408,405,1407,406,1406,407,1404,408\u{3}D1403,408,1402,409,1400,409,1400,1409,1398,1409,1397,1408,1395,1408,1394,1407,1393,1406,1392,1404,1392,1403,1391,1402,1391,1400,391,1400,391,1398,392,1397\u{3}D392,1395,393,1394,394,1393,396,1392,397,1392,398,1391,400,1391,400,391,402,391,403,392,405,392,406,393,407,394,408,396,408,397,409,398\u{3}D409,400,419,400\u{3}H\u{3}";
+
+/// The job of `svg` at speed 10 on a preset with `body`.
+fn at_ten(body: &str, svg: &str) -> (JobInput, job::JobResult) {
+    let d = dirs();
+    user_plotter(d.config.path(), "mine", body);
+    let mut s = session(&d);
+    run(&mut s, "job.set_plotter", json!({ "id": "mine" }));
+    import(&mut s, svg, "part");
+    run(&mut s, "job.set_overrides", json!({ "speed": 10 }));
+    let input = JobInput::of(&s).unwrap();
+    let result = job::build_input(&input).unwrap();
+    (input, result)
+}
+
+fn text_of(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec())
+        .unwrap()
+        .escape_debug()
+        .to_string()
+}
+
+/// The speed commands of `bytes`, in order.
+fn speeds(bytes: &[u8]) -> Vec<u16> {
+    let all = decode(bytes);
+    let speeds = all.iter().filter_map(|c| c.raw.strip_prefix('!'));
+    speeds.map(|v| v.parse().unwrap()).collect()
+}
+
+/// A device point as sent, (y, x), and the speed of the move to it.
+type Move = ((i64, i64), u16);
+
+/// Every blade-down move of `bytes` with the speed that holds there, one
+/// list per `M`. The first entry is the `M` itself.
+fn sent_moves(bytes: &[u8]) -> Vec<Vec<Move>> {
+    let mut paths: Vec<Vec<Move>> = Vec::new();
+    let mut speed = 0;
+    for c in decode(bytes) {
+        let (head, rest) = c.raw.split_at(1);
+        if head == "!" {
+            speed = rest.parse().unwrap();
+        }
+        if head != "M" && head != "D" {
+            continue;
+        }
+        let n: Vec<i64> = rest.split(',').map(|t| t.parse().unwrap()).collect();
+        let moves = n.chunks(2).map(|p| ((p[0], p[1]), speed));
+        if head == "M" {
+            paths.push(moves.collect());
+        } else {
+            paths.last_mut().unwrap().extend(moves);
+        }
+    }
+    paths
+}
+
+/// Corners, small and wide curves, a sharp star and an open zigzag.
+const MIXED: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="10" y="10" width="30" height="20"/><circle cx="60" cy="20" r="2"/><circle cx="75" cy="20" r="9"/><path d="M20 50L24 62L36 62L26 69L30 81L20 73L10 81L14 69L4 62L16 62Z"/><path fill="none" stroke="black" stroke-width="0.1" d="M50 50L60 51L50 52L60 60L61 90"/></svg>"#;
+
+#[test]
+fn a_host_job_slows_at_corners() {
+    let (_, result) = at_ten(&host_body(0.45, 0.45), SQUARE_50);
+    let bytes = &result.job.bytes;
+    check_safe(bytes).unwrap();
+    // The speed of the job first, and slow at the three corners and at the
+    // one the cut starts and ends at.
+    assert_eq!(speeds(bytes), [10, 2, 10, 2, 10, 2, 10, 2]);
+    let sent = decode(bytes);
+    assert_eq!(sent[1].raw, "!10");
+    assert_eq!(sent.last().unwrap().raw, "H");
+    // Slow from 1 mm before a corner to 1 mm after it, and nowhere else.
+    let [path] = &sent_moves(bytes)[..] else {
+        panic!("one line")
+    };
+    let slow_mm: f64 = path
+        .windows(2)
+        .filter(|w| w[1].1 == 2)
+        .map(|w| {
+            let ((a, b), (c, d)) = (w[0].0, w[1].0);
+            ((a - c) as f64).hypot((b - d) as f64) / 20.0
+        })
+        .sum();
+    // Each corner has an arc of 0.45 mm * 90 degrees, 0.71 mm. The overcut
+    // of 0.5 mm ends the last one early.
+    assert!((9.5..12.0).contains(&slow_mm), "{slow_mm}");
+}
+
+#[test]
+fn a_firmware_job_ignores_the_switch() {
+    let (_, plain) = at_ten("", SQUARE_50);
+    assert_eq!(speeds(&plain.job.bytes), [10]);
+    for body in ["corner_speed = true\n", OFF] {
+        // The bytes of 0.3.0.
+        let d = dirs();
+        user_plotter(d.config.path(), "mine", body);
+        let mut s = session(&d);
+        run(&mut s, "job.set_plotter", json!({ "id": "mine" }));
+        import(&mut s, SQUARE, "square");
+        let input = JobInput::of(&s).unwrap();
+        assert_eq!(input.plotter.corner_speed, body != OFF);
+        let result = job::build_input(&input).unwrap();
+        assert_eq!(text_of(&result.job.bytes), FIRMWARE_SQUARE, "{body}");
+
+        let (_, r) = at_ten(body, SQUARE_50);
+        assert_eq!(r.job.bytes, plain.job.bytes, "{body}");
+        let none = format!("knife_compensation = \"None\"\n{body}");
+        assert_eq!(speeds(&at_ten(&none, MIXED).1.job.bytes), [10], "{none}");
+    }
+}
+
+#[test]
+fn the_switch_off_keeps_the_bytes() {
+    let (_, result) = at_ten(&format!("{}{OFF}", host_body(0.45, 0.45)), SQUARE_50);
+    assert_eq!(text_of(&result.job.bytes), HOST_SQUARE);
+    assert_eq!(result.plan.speed_work, 0);
+}
+
+/// `with` holds the points of `without` in the same order, and besides them
+/// only points where the speed changes, on a whole unit beside the line.
+fn only_speeds_were_added(without: &[Vec<Move>], with: &[Vec<Move>]) {
+    assert_eq!(with.len(), without.len());
+    for (a, b) in without.iter().zip(with) {
+        assert_eq!(a[0].0, b[0].0, "both start at the same point");
+        let mut want = a.iter().map(|m| m.0).enumerate().peekable();
+        for (i, &(p, speed)) in b.iter().enumerate() {
+            if want.next_if(|w| w.1 == p).is_some() {
+                continue;
+            }
+            assert_ne!(speed, b[i + 1].1, "{p:?} is there for a change of speed");
+            let &(k, to) = want.peek().expect("an added point has a point after it");
+            let from = a[k - 1].0;
+            let (dy, dx) = ((to.0 - from.0) as f64, (to.1 - from.1) as f64);
+            let (y, x) = ((p.0 - from.0) as f64, (p.1 - from.1) as f64);
+            let beside = (dy * x - dx * y).abs() / dy.hypot(dx);
+            assert!(beside <= 0.5 + 1e-9, "{p:?} is {beside} units off the line");
+        }
+        assert_eq!(want.next(), None, "every point is still there");
+    }
+}
+
+#[test]
+fn corner_speed_adds_only_speeds() {
+    for body in [
+        host_body(0.45, 0.45),
+        host_body(0.25, 0.25),
+        format!(
+            "{}scale_x = 1.002\nscale_y = 0.998\naxis = {{ mirror_x = true, mirror_y = false }}\n",
+            host_body(0.45, 0.45)
+        ),
+    ] {
+        let (_, on) = at_ten(&body, MIXED);
+        let (_, off) = at_ten(&format!("{OFF}{body}"), MIXED);
+        let (with, without) = (sent_moves(&on.job.bytes), sent_moves(&off.job.bytes));
+        assert!(without.iter().flatten().all(|m| m.1 == 10));
+        only_speeds_were_added(&without, &with);
+        let changes = speeds(&on.job.bytes);
+        assert!(changes.len() > 5, "{changes:?}");
+        assert!(changes.windows(2).all(|w| w[0] != w[1]), "{changes:?}");
+        assert!(
+            changes.iter().all(|v| (1..=10).contains(v)),
+            "never above the speed of the job: {changes:?}"
+        );
+        // The same commands but for the moves and the speeds.
+        let others = |bytes: &[u8]| -> Vec<String> {
+            let all = decode(bytes).into_iter().map(|c| c.raw);
+            all.filter(|c| !c.starts_with(['D', '!'])).collect()
+        };
+        assert_eq!(others(&on.job.bytes), others(&off.job.bytes));
+    }
+}
+
+/// The lowest speed of the preset is the lowest one sent, and a job at that
+/// speed has nothing to slow down to.
+#[test]
+fn no_corner_is_slower_than_the_preset_allows() {
+    let body = format!("{}speed_range = [4, 10]\n", host_body(0.45, 0.45));
+    let (_, r) = at_ten(&body, MIXED);
+    let sent = speeds(&r.job.bytes);
+    assert_eq!(sent.iter().min(), Some(&4), "{sent:?}");
+    let body = format!("{}speed_range = [10, 10]\n", host_body(0.45, 0.45));
+    assert_eq!(speeds(&at_ten(&body, MIXED).1.job.bytes), [10]);
+}
+
+#[test]
+fn a_pen_step_has_one_speed() {
+    let mut bytes = Vec::new();
+    for extra in ["", OFF] {
+        let d = dirs();
+        let mut s = host_session(&d, "host", 0.45, 0.45, extra);
+        import(&mut s, MIXED, "part");
+        let step = s.doc().document.job.steps[0].id.0;
+        run(&mut s, "steps.set", json!({ "id": step, "tool": "pen" }));
+        run(&mut s, "job.set_overrides", json!({ "speed": 10 }));
+        let result = job::build_input(&JobInput::of(&s).unwrap()).unwrap();
+        assert_eq!(speeds(&result.job.bytes), [10]);
+        bytes.push(result.job.bytes);
+    }
+    assert_eq!(bytes[0], bytes[1]);
+}
+
+/// The simulator, the plan and the bytes have the same points and the same
+/// speeds, and the estimate counts the changes that are sent.
+#[test]
+fn the_simulator_cuts_what_is_sent() {
+    use flatcraft_engine::simulate::{SimGrid, compute, snapshot};
+    let d = dirs();
+    let mut s = host_session(&d, "host", 0.45, 0.45, "");
+    import(&mut s, MIXED, "part");
+    run(&mut s, "job.set_overrides", json!({ "speed": 10 }));
+    let input = JobInput::of(&s).unwrap();
+    let built = job::build_input(&input).unwrap();
+    let sim = compute(snapshot(&s, None, SimGrid::Device).unwrap()).unwrap();
+    assert_eq!(sim.job.plan.toolpaths, built.plan.toolpaths);
+    assert_eq!(sim.job.job.bytes, built.job.bytes);
+
+    let media = input.plotter.media_or_first(&input.job.media_id).unwrap().0;
+    let g = device_grid(&input.plotter, media);
+    let planned: Vec<Vec<Move>> = built
+        .plan
+        .toolpaths
+        .iter()
+        .flat_map(|t| t.runs())
+        .map(|r| {
+            assert_eq!(r.speed.len(), r.points.len());
+            let units = r.points.iter().map(|p| g.rounded_units(*p));
+            let mut moves: Vec<Move> = units
+                .zip(&r.speed)
+                .map(|(u, v)| ((u.y as i64, u.x as i64), *v))
+                .collect();
+            moves.dedup_by(|next, kept| next.0 == kept.0);
+            moves
+        })
+        .collect();
+    assert_eq!(sent_moves(&built.job.bytes), planned);
+
+    // The time of the moves at their speeds, a lift per line, and each
+    // change of speed but the first, which sets the job up.
+    let sent = sent_moves(&built.job.bytes);
+    let mut at = g.rounded_units(built.plan.home);
+    let mut seconds = 0.0;
+    for path in &sent {
+        for (i, ((y, x), v)) in path.iter().enumerate() {
+            let to = kurbo::Point::new(*x as f64, *y as f64);
+            let mm = (to.x - at.x).abs().max((to.y - at.y).abs()) / 20.0;
+            seconds += mm / (10.0 * if i == 0 { 10.0 } else { f64::from(*v) });
+            at = to;
+        }
+        seconds += 0.15;
+    }
+    seconds += 0.1 * (speeds(&built.job.bytes).len() - 1) as f64;
+    assert!(
+        (sim.estimate_s - seconds).abs() < 1e-6,
+        "{} and {seconds}",
+        sim.estimate_s
+    );
+    let shown = run(&mut s, "job.preview", json!({}))["estimate_s"].clone();
+    assert!((shown.as_f64().unwrap() - seconds).abs() < 1e-6, "{shown}");
+}

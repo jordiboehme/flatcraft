@@ -18,6 +18,7 @@ use flatcraft_device::{
     PresetInfo, ProfileStore, Protocol, RunControl, SendReport, Transport, TransportError,
     TransportSpec,
 };
+use flatcraft_engine::job::{self, JobInput, JobResult};
 use flatcraft_engine::jobs::again::{
     self as repeat, DAMAGED, EXPORT_IS_ONE_FILE, OTHER_PLOTTER, OTHER_PLOTTER_LATER,
     OTHER_PLOTTER_PAUSED, OUT_OF_RANGE, OUT_OF_RANGE_LATER, OUT_OF_RANGE_PAUSED, PRESET_UNREADABLE,
@@ -116,7 +117,7 @@ fn the_same_preset_has_no_lines() {
         let then = shipped(CAMEO);
         let mut now = then.clone();
         change(&mut now);
-        let got = compare(&then_of(&then, MAT), &now, MAT, 0, Some(BOX));
+        let got = compare(&then_of(&then, MAT), &now, MAT, 0, Tool::Blade, Some(BOX));
         if got != Ok(Vec::new()) {
             bad.push((what, got));
         }
@@ -434,7 +435,7 @@ fn every_value_that_shapes_the_bytes_has_its_line() {
         let mut now = then.clone();
         after(&mut now);
         let mat = then.media[0].id.clone();
-        let got = compare(&then_of(&then, &mat), &now, &mat, 0, Some(BOX));
+        let got = compare(&then_of(&then, &mat), &now, &mat, 0, Tool::Blade, Some(BOX));
         if got.as_ref() != Ok(&want) {
             bad.push((what, got, want));
         }
@@ -511,7 +512,8 @@ fn corner_speed_has_its_line_where_it_shapes_the_bytes() {
         before(&mut then);
         after(&mut now);
         let mat = then.media[0].id.clone();
-        let mut got = compare(&then_of(&then, &mat), &now, &mat, 0, Some(BOX)).unwrap();
+        let mut got =
+            compare(&then_of(&then, &mat), &now, &mat, 0, Tool::Blade, Some(BOX)).unwrap();
         got.retain(|l| l.contains("Corner speed"));
         if got != Vec::from_iter(want.map(String::from)) {
             bad.push((what, got, want));
@@ -557,6 +559,12 @@ fn the_lowest_speed_has_its_line_where_corners_slow_down() {
     let gpgl = |on, lo, hi| ranged(CAMEO, on, Some([lo, hi]));
     let hpgl = |on, lo, hi| ranged(VEVOR, on, Some([lo, hi]));
     let file = |range| ranged("file-output-hpgl", true, range);
+    const SPEED: &str = "The preset's speed was 50 and is 100 now. This job still sends 50.";
+    let at_speed = |vs, range| {
+        let mut p = file(Some(range));
+        set_speed(&mut p, Some(vs));
+        p
+    };
     let cases = [
         (
             "GPGL, down",
@@ -645,6 +653,36 @@ fn the_lowest_speed_has_its_line_where_corners_slow_down() {
             file(Some([1, 400])),
             vec![],
         ),
+        // Its speed is 50, and no corner gets less than a fifth of that.
+        (
+            "HPGL, both below a fifth",
+            file(Some([1, 400])),
+            file(Some([10, 400])),
+            vec![],
+        ),
+        (
+            "HPGL, one above a fifth",
+            file(Some([1, 400])),
+            file(Some([11, 400])),
+            vec![LOWEST],
+        ),
+        // The speed has its own line, and the range is as it was.
+        (
+            "HPGL, another speed",
+            at_speed(50, [5, 400]),
+            at_speed(100, [5, 400]),
+            vec![SPEED],
+        ),
+        // At the speed of now the new range counts.
+        (
+            "HPGL, another speed and range",
+            at_speed(200, [5, 400]),
+            at_speed(50, [20, 400]),
+            vec![
+                "The preset's speed was 200 and is 50 now. This job still sends 200.",
+                LOWEST,
+            ],
+        ),
         // Its `speed_range` is GPGL's and means nothing here.
         (
             "HPGL, the GPGL range",
@@ -659,7 +697,7 @@ fn the_lowest_speed_has_its_line_where_corners_slow_down() {
     let mut bad = Vec::new();
     for (what, then, now, want) in cases {
         let mat = then.media[0].id.clone();
-        let got = compare(&then_of(&then, &mat), &now, &mat, 0, Some(BOX)).unwrap();
+        let got = compare(&then_of(&then, &mat), &now, &mat, 0, Tool::Blade, Some(BOX)).unwrap();
         if got != want {
             bad.push((what, got, want));
         }
@@ -693,12 +731,115 @@ fn the_blade_offset_has_its_line_only_with_host() {
         now.knife_compensation = is;
         then.blade_offset_mm = 0.25;
         now.blade_offset_mm = 0.45;
-        let lines = compare(&then_of(&then, MAT), &now, MAT, 0, Some(BOX)).unwrap();
+        let lines = compare(&then_of(&then, MAT), &now, MAT, 0, Tool::Blade, Some(BOX)).unwrap();
         if lines.iter().any(|l| l.contains("blade offset")) != want {
             bad.push((was, is, lines));
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A pen has no blade and one speed: what the preset says of them does not
+/// hold back a job that draws.
+#[test]
+fn a_pen_has_no_line_about_the_blade_or_the_corners() {
+    let host = |mm| KnifeCompensation::Host {
+        offset_mm: mm,
+        pivot_threshold_deg: 0.0,
+    };
+    let firmware = KnifeCompensation::Firmware { fc: 18 };
+    let cases: [(&str, &str, KnifeCompensation, Change, usize); 6] = [
+        (
+            "compensation",
+            CAMEO,
+            firmware,
+            |p| {
+                p.knife_compensation = KnifeCompensation::Host {
+                    offset_mm: 0.45,
+                    pivot_threshold_deg: 0.0,
+                }
+            },
+            2,
+        ),
+        (
+            "FC",
+            CAMEO,
+            firmware,
+            |p| p.knife_compensation = KnifeCompensation::Firmware { fc: 30 },
+            1,
+        ),
+        (
+            "blade offset",
+            CAMEO,
+            host(0.25),
+            |p| p.blade_offset_mm = 0.3,
+            1,
+        ),
+        (
+            "corner speed",
+            CAMEO,
+            host(0.25),
+            |p| p.corner_speed = false,
+            1,
+        ),
+        (
+            "lowest speed",
+            CAMEO,
+            host(0.25),
+            |p| p.speed_range = [3, 10],
+            1,
+        ),
+        (
+            "corner speed in HPGL",
+            HPGL,
+            host(0.25),
+            |p| p.corner_speed = false,
+            1,
+        ),
+    ];
+    let mut bad = Vec::new();
+    for (what, preset, knife, change, blade_lines) in cases {
+        let mut then = shipped(preset);
+        then.knife_compensation = knife;
+        if preset == HPGL {
+            set_speed(&mut then, Some(20));
+        }
+        let mut now = then.clone();
+        change(&mut now);
+        let mat = then.media[0].id.clone();
+        let lines = |tool| compare(&then_of(&then, &mat), &now, &mat, 0, tool, Some(BOX)).unwrap();
+        if lines(Tool::Blade).len() != blade_lines || !lines(Tool::Pen).is_empty() {
+            bad.push((what, lines(Tool::Blade), lines(Tool::Pen)));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+
+    // What a pen has too keeps its line.
+    let mut then = shipped(HPGL);
+    set_speed(&mut then, Some(20));
+    let mut now = then.clone();
+    set_speed(&mut now, Some(30));
+    now.scale_x = 1.01;
+    let mat = then.media[0].id.clone();
+    let got = compare(&then_of(&then, &mat), &now, &mat, 0, Tool::Pen, Some(BOX)).unwrap();
+    assert_eq!(got.len(), 3, "{got:#?}");
+}
+
+/// The same through the runner: a drawn job asks nothing when only the
+/// blade of the preset changed.
+#[test]
+fn a_pen_job_runs_again_on_another_blade() {
+    let mut b = bench();
+    b.s.doc_mut().document.job.steps[0].tool = Tool::Pen;
+    let id = b.submit("Bench", |p| {
+        p.blade_offset_mm = 0.3;
+        p.knife_compensation = KnifeCompensation::Host {
+            offset_mm: 0.3,
+            pivot_threshold_deg: 0.0,
+        };
+    });
+    let c = b.check("the check", id, |_| true);
+    assert_eq!(c.changed_since, Vec::<String>::new());
 }
 
 #[test]
@@ -708,7 +849,7 @@ fn a_moved_grid_says_how_far_the_job_lands_off() {
         let mut now = then.clone();
         now.media[0].grid.origin_x_mm = x;
         now.media[0].grid.origin_y_mm = y;
-        compare(&then_of(&then, MAT), &now, MAT, 0, bounds).unwrap()
+        compare(&then_of(&then, MAT), &now, MAT, 0, Tool::Blade, bounds).unwrap()
     };
     let calibrated = AGAIN_CALIBRATED.to_string();
     let cases = [
@@ -795,7 +936,7 @@ fn another_plotter_is_refused() {
         change(&mut now);
         assert_ne!(then, now, "{what}");
         let mat = then.media[0].id.clone();
-        let got = compare(&then_of(&then, &mat), &now, &mat, 0, Some(BOX));
+        let got = compare(&then_of(&then, &mat), &now, &mat, 0, Tool::Blade, Some(BOX));
         if got != Err(OTHER_PLOTTER.to_string()) {
             bad.push((what, got));
         }
@@ -826,14 +967,21 @@ fn a_gone_mat_a_roll_and_another_mat_code_are_refused() {
         let mut now = then.clone();
         change(&mut now);
         let mat = then.media[0].clone();
-        let got = compare(&then_of(&then, &mat.id), &now, &mat.id, 0, Some(BOX));
+        let got = compare(
+            &then_of(&then, &mat.id),
+            &now,
+            &mat.id,
+            0,
+            Tool::Blade,
+            Some(BOX),
+        );
         if got != Err(mat_gone(&mat.name)) {
             bad.push((what, got));
         }
     }
     // A mat the preset of then does not know either.
     let p = shipped(CAMEO);
-    let got = compare(&then_of(&p, MAT), &p, "no-such-mat", 0, None);
+    let got = compare(&then_of(&p, MAT), &p, "no-such-mat", 0, Tool::Blade, None);
     if got != Err(mat_gone("no-such-mat")) {
         bad.push(("unknown", got));
     }
@@ -895,7 +1043,8 @@ fn a_mirroring_roll_compares_the_jobs_own_roll() {
     let own = then.media[0].as_ref().unwrap();
     assert_ne!(own, &then.profile.media[0], "the job has a roll of its own");
     let lines = |now: &PlotterProfile| {
-        compare(then, now, &job.mat_id, 0, job.steps[0].bounds).expect("the same plotter")
+        compare(then, now, &job.mat_id, 0, Tool::Blade, job.steps[0].bounds)
+            .expect("the same plotter")
     };
     assert_eq!(lines(&job.profile), Vec::<String>::new());
 
@@ -924,7 +1073,15 @@ fn a_mirroring_roll_compares_the_jobs_own_roll() {
     plain.profile.axis.mirror_x = false;
     plain.profile.axis.mirror_y = false;
     plain.media = vec![Some(plain.profile.media[0].clone())];
-    let got = compare(&plain, &job.profile, &job.mat_id, 0, job.steps[0].bounds).unwrap();
+    let got = compare(
+        &plain,
+        &job.profile,
+        &job.mat_id,
+        0,
+        Tool::Blade,
+        job.steps[0].bounds,
+    )
+    .unwrap();
     assert_eq!(
         got,
         ["The plotter preset mirrors another way now. This job runs the way it did then."]
@@ -944,7 +1101,7 @@ fn an_export_compares_only_what_it_is() {
     now.knife_compensation = KnifeCompensation::Firmware { fc: 18 };
     now.flatten_tolerance_mm = 0.05;
     now.capabilities.track_enhancing = true;
-    let got = compare(&then_of(&then, MAT), &now, MAT, 0, Some(BOX));
+    let got = compare(&then_of(&then, MAT), &now, MAT, 0, Tool::Blade, Some(BOX));
     assert_eq!(got, Ok(Vec::new()));
 }
 
@@ -2283,6 +2440,61 @@ fn through_its_file(d: &Dirs, s: &Session, frozen: &FrozenJob) -> Result<(), Str
     Ok(())
 }
 
+/// The cases of the test below whose job must slow down at corners.
+const SLOWS: &str = "slower corners,";
+
+const VS_20: &str = "protocol = { Hpgl = { variant = \"Plain\", speed = 20 } }\n";
+
+/// How many speeds the first step of `job` sends.
+fn speeds_of(job: &FrozenJob) -> usize {
+    match &job.steps[0].payload {
+        Payload::Commands(c) => c.facts(false).unwrap().speeds.len(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The job of the open document with an alignment cut before the first
+/// path, where the planner of these cuts puts it. The blade offset is `mm`.
+fn turned_first(s: &Session, mm: f64) -> JobResult {
+    use flatcraft_path::align::place;
+    use flatcraft_path::{AxisRun, HostSettings, Toolpath, ToolpathKind, WASTE_SEG};
+    use kurbo::Vec2;
+
+    let input = JobInput::of(s).unwrap();
+    let mut r = job::build_input(&input).unwrap();
+    let grid = flatcraft_device::gpgl::quantize::device_grid(&input.plotter, &r.media);
+    let host = HostSettings {
+        device_grid: Some(grid),
+        ..HostSettings::new(mm, 0.0)
+    };
+    let area = input.plotter.cutting_area_for(&r.media.id, None).unwrap();
+    let paths = &r.plan.toolpaths;
+    let ahead = Vec2::new(1.0, 0.0);
+    let spot = place(paths, &r.plan.kept, &[], area, &host, ahead).expect("a free spot");
+    let ends = vec![spot.start, spot.start + spot.length_mm * spot.direction];
+    let mut cut = Toolpath::new(ends.clone(), false, paths[0].source);
+    let first = paths[0].runs()[0].speed.clone();
+    let set = first.iter().copied().max().expect("corner speed is on");
+    cut.kind = ToolpathKind::Alignment;
+    cut.axis = Some(vec![AxisRun {
+        points: ends,
+        seg: vec![WASTE_SEG; 2],
+        speed: vec![set; 2],
+    }]);
+    r.plan.toolpaths.insert(0, cut);
+    r.plan.cut_mm += spot.length_mm;
+    r.job = job::emit_plan(
+        &r.plan,
+        &input.objects,
+        &input.cut_geometry(),
+        &input.plotter,
+        &r.media.id,
+        &r.settings,
+    )
+    .unwrap();
+    r
+}
+
 #[test]
 fn every_fresh_job_passes_its_own_checks() {
     type Make = Box<dyn Fn(&mut Session)>;
@@ -2446,6 +2658,57 @@ fn every_fresh_job_passes_its_own_checks() {
             ));
         }
     }
+    // Corner speed is on in all of these with a speed: here with other
+    // offsets, corners that lift, and passes.
+    for v in HpglVariant::ALL {
+        for swap in [false, true] {
+            if v == HpglVariant::JinkaPage {
+                continue;
+            }
+            for (mm, speed, range) in [
+                (0.45, 20, ""),
+                (1.0, 7, ""),
+                (0.25, 400, ", vs_range = [100, 600]"),
+            ] {
+                cases.push((
+                    format!("{SLOWS} {v:?}, swapped {swap}, host {mm}, VS{speed}"),
+                    HPGL.into(),
+                    format!(
+                        "protocol = {{ Hpgl = {{ variant = \"{v:?}\", swap_xy = {swap}, speed = {speed}{range} }} }}\n{}",
+                        host(mm)
+                    ),
+                    make(|s| {
+                        mixed(s);
+                        small(s);
+                        let step = &mut s.doc_mut().document.job.steps[0];
+                        step.passes = Some(2);
+                        step.material_id = "cardstock-heavy".into();
+                    }),
+                ));
+            }
+        }
+    }
+    for from in [CAMEO, "silhouette-cameo-3", "silhouette-cameo-4"] {
+        for mm in [0.25, 0.45, 1.0] {
+            cases.push((
+                format!("{SLOWS} {from}, host {mm}"),
+                from.into(),
+                host(mm),
+                make(|s| {
+                    mixed(s);
+                    small(s);
+                    let step = &mut s.doc_mut().document.job.steps[0];
+                    step.speed = Some(8);
+                }),
+            ));
+        }
+        cases.push((
+            format!("corner speed off, {from}"),
+            from.into(),
+            format!("{}corner_speed = false\n", host(0.45)),
+            make(mixed),
+        ));
+    }
     cases.push((
         "a test pattern".into(),
         CAMEO.into(),
@@ -2508,6 +2771,9 @@ fn every_fresh_job_passes_its_own_checks() {
         if let Err(e) = through_its_file(d, s, job) {
             bad.push(format!("{what}: {e}"));
         }
+        if what.starts_with(SLOWS) && speeds_of(job) < 3 {
+            bad.push(format!("{what}: one speed only"));
+        }
     };
     let mystery = "id = \"own-mystery-foil\"\nname = \"Mystery foil\"\ngroup = \"other\"\n\
          cut_intent = \"kiss\"\nbacking = true\ncut_from_back = false\nmat_tack = \"light\"\n\
@@ -2549,14 +2815,38 @@ fn every_fresh_job_passes_its_own_checks() {
             &[1.0, 0.9, 0.8, 0.7, 0.6, 0.5],
         ] {
             let d = dirs();
-            write_preset(&d, "mine", from, &host(0.25));
+            let speed = if from == HPGL { VS_20 } else { "" };
+            write_preset(&d, "mine", from, &format!("{speed}{}", host(0.25)));
             let mut s = session(&d);
             run(&mut s, "job.set_plotter", json!({ "id": "mine" }));
             let series = calibrate::offset_series(&s, offsets).unwrap();
             s.machines.list[0].profile_id = "mine".into();
             let m = s.machines.list[0].clone();
             let job = freeze_built(&s, s.doc().id(), &m, Arc::new(series), None).unwrap();
-            check(&format!("series {offsets:?}, {from}"), &d, &s, &job);
+            let slows = if from == JINKA { "one speed," } else { SLOWS };
+            check(&format!("{slows} series {offsets:?}, {from}"), &d, &s, &job);
+        }
+    }
+
+    // An alignment cut, put in by hand: no job has one yet.
+    for (from, rest) in [(CAMEO, ""), (HPGL, VS_20)] {
+        for mm in [0.25, 0.45, 1.0] {
+            let d = dirs();
+            write_preset(&d, "mine", from, &format!("{rest}{}", host(mm)));
+            let mut s = session(&d);
+            run(&mut s, "job.set_plotter", json!({ "id": "mine" }));
+            import_svg(&mut s, "donkey", common::DONKEY);
+            let id = import_svg(&mut s, "circles", CIRCLES);
+            run(
+                &mut s,
+                "object.move",
+                json!({ "ids": [id], "x_mm": 60, "y_mm": 90 }),
+            );
+            s.machines.list[0].profile_id = "mine".into();
+            let m = s.machines.list[0].clone();
+            let turned = turned_first(&s, mm);
+            let job = freeze_built(&s, s.doc().id(), &m, Arc::new(turned), None).unwrap();
+            check(&format!("{SLOWS} alignment cut {mm}, {from}"), &d, &s, &job);
         }
     }
     all_good(&bad);
@@ -3302,6 +3592,10 @@ fn bytes_with_another_force_than_the_card_are_refused() {
             ("a lower speed first", set("!", "!4")),
             ("a later force", at_the_end(&["FX33"])),
             ("a later higher speed", at_the_end(&["!6"])),
+            // Only a cut FlatCraft compensates has more than one speed. The
+            // plotter's own compensation goes to the left edge at a `!`.
+            ("a later lower speed", at_the_end(&["!4"])),
+            ("the same speed again", at_the_end(&["!5"])),
             ("FC", set("FC", "FC30")),
             ("a later FC", at_the_end(&["FC30"])),
             ("no force", set("FX", "L0")),
@@ -3321,21 +3615,24 @@ fn bytes_with_another_force_than_the_card_are_refused() {
             ),
         ],
     ));
-    bad.extend(r.each_edit(
-        &entry,
-        &Try::Ran,
-        &[("a later lower speed", at_the_end(&["!4"]))],
-    ));
 
     // A pen has no FC, whatever the preset says.
     let mut b = bench();
     b.s.doc_mut().document.job.steps[0].tool = Tool::Pen;
     let r = Recent::new(b);
     let entry = r.ran("Bench");
-    bad.extend(r.each_edit(&entry, &damaged(), &[("a pen", set("FC", "FC18"))]));
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[
+            ("a pen", set("FC", "FC18")),
+            ("a later speed of a pen", at_the_end(&["!4"])),
+        ],
+    ));
 
     // HPGL begins with the speed of the preset, or has none.
-    let speed = "protocol = { Hpgl = { variant = \"Plain\", speed = 20 } }\n";
+    // Without corner speed the edits are the only other speeds in it.
+    let speed = "protocol = { Hpgl = { variant = \"Plain\", speed = 20 } }\ncorner_speed = false\n";
     let r = Recent::on("File Output", HPGL, speed);
     let entry = r.ran("File Output");
     bad.extend(r.each_edit(
@@ -3725,6 +4022,28 @@ fn slower_inside(inside: &'static str, after: &'static str) -> Edit {
     })
 }
 
+/// The speed `speed` before the move to the last line. A draw of the whole
+/// job is one line: its last points become a line of their own, which
+/// adds no length.
+fn slower_before_the_last(speed: &'static str) -> Edit {
+    edit(move |e| {
+        commands(e, 0, |c| {
+            let at = c.iter().rposition(|c| c.starts_with('D')).unwrap();
+            let numbers: Vec<&str> = c[at][1..].split(',').collect();
+            assert!(numbers.len() > 2, "{numbers:?}");
+            let (first, last) = numbers.split_at(numbers.len() - 2);
+            let from = &first[first.len() - 2..];
+            let new = [
+                format!("D{}", first.join(",")),
+                speed.into(),
+                format!("M{}", from.join(",")),
+                format!("D{}", last.join(",")),
+            ];
+            c.splice(at..=at, new);
+        });
+    })
+}
+
 /// Only FlatCraft's own compensation lets a speed change inside a line: with
 /// the plotter's own the head goes to the left edge and back in the cut.
 #[test]
@@ -3760,6 +4079,12 @@ fn a_speed_inside_a_line_needs_host_compensation() {
         ];
         let got = r.each_edit(&entry, &want, &cases);
         bad.extend(got.into_iter().map(|b| format!("{name}, {b}")));
+        let between = [
+            ("slower between lines", slower_before_the_last("!2")),
+            ("the same between lines", slower_before_the_last("!5")),
+        ];
+        let got = r.each_edit(&entry, &want, &between);
+        bad.extend(got.into_iter().map(|b| format!("{name}, {b}")));
         let faster = [
             ("faster", slower_inside("!6", "!5")),
             ("faster after", slower_inside("!2", "!6")),
@@ -3772,7 +4097,8 @@ fn a_speed_inside_a_line_needs_host_compensation() {
 
 #[test]
 fn an_hpgl_job_may_slow_down() {
-    let speed = "protocol = { Hpgl = { variant = \"Plain\", speed = 20 } }\n";
+    // The job itself has one speed here, so the edits are the only others.
+    let speed = "protocol = { Hpgl = { variant = \"Plain\", speed = 20 } }\ncorner_speed = false\n";
     let mut bad = Vec::new();
     let r = Recent::on("File Output", HPGL, speed);
     let entry = r.ran("File Output");
@@ -3814,7 +4140,7 @@ fn an_hpgl_job_may_slow_down() {
         }
     }
 
-    // Without FlatCraft's compensation no job slows down inside a line.
+    // Without FlatCraft's compensation no job slows down.
     let none = format!("{speed}knife_compensation = \"None\"\n");
     let r = Recent::on("File Output", HPGL, &none);
     let entry = r.ran("File Output");
@@ -4186,6 +4512,15 @@ fn an_alignment_cut_that_is_none_is_refused() {
                 turns_first(u, &[(5.0, 40.0), (25.0, 40.0)]),
             ),
             ("no length", turns_first(u, &[(25.0, 40.0), (25.0, 40.0)])),
+            // The bytes are one good cut, and only the plan has a point more.
+            (
+                "a point in the middle",
+                edit(move |e| {
+                    bytes_first(e, u, BESIDE);
+                    plan_first(e, &[(21.0, 40.0), (23.0, 40.0), (25.0, 40.0)]);
+                    card_more(e, u.mm(BESIDE));
+                }),
+            ),
             (
                 "a corner in it",
                 turns_first(u, &[(23.0, 38.0), (25.0, 38.0), (25.0, 40.0)]),
@@ -4712,7 +5047,9 @@ fn values_outside_todays_range_are_refused() {
     let r = Recent::on("File Output", HPGL, &hpgl(", speed = 20"));
     let entry = r.ran("File Output");
     for (what, rest, want) in [
-        ("VS in range", ", vs_range = [20, 400]", Try::Ran),
+        ("VS in range", ", vs_range = [4, 400]", Try::Ran),
+        // Its corners have a fifth of the 20.
+        ("a corner too slow", ", vs_range = [5, 400]", out()),
         ("VS too low", ", vs_range = [30, 400]", out()),
         ("VS too high", ", vs_range = [1, 19]", out()),
     ] {
@@ -4723,13 +5060,22 @@ fn values_outside_todays_range_are_refused() {
         }
     }
 
-    // A corner cut slower than the plotter goes today: no job has one yet.
+    // A corner cut slower than the plotter goes today.
     let mut b = bench();
     b.s.doc_mut().document.job.steps[0].speed = Some(5);
     let r = Recent::new(b);
+    r.preset("Bench", "test-machine", HOST);
     let entry = r.ran("Bench");
-    r.preset("Bench", "test-machine", "speed_range = [3, 10]\n");
-    bad.extend(r.each_edit(&entry, &out(), &[("a later speed", at_the_end(&["!2"]))]));
+    assert_eq!(r.attempt(&entry, None), Try::Ran);
+    r.preset(
+        "Bench",
+        "test-machine",
+        &format!("{HOST}speed_range = [3, 10]\n"),
+    );
+    let got = r.attempt(&entry, None);
+    if got != out() {
+        bad.push(format!("a slow corner: {got:?}"));
+    }
     all_good(&bad);
 }
 

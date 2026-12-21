@@ -26,8 +26,7 @@ use flatcraft_device::{KnifeCompensation, Media, PlotterProfile};
 use flatcraft_path::{CORNER_DEG, Toolpath, ToolpathKind};
 use flatcraft_sim::{
     ALGORITHM_LIMIT_MM, DEVICE_LIMIT_MM, DeviceGrid, DisplaySample, END_TO_END_LIMIT_MM, Grade,
-    SimError, SimResult, SimSettings, SpotKind, TimeModel, decimate, estimate_seconds,
-    measure_kept, simulate,
+    SimError, SimResult, SimSettings, SpotKind, decimate, measure_kept, simulate,
 };
 use kurbo::Point;
 use serde_json::{Value, json};
@@ -415,7 +414,7 @@ pub(crate) fn compute_with(
         .map(|&i| job.plan.toolpaths[i].clone())
         .collect();
     let home = job.plan.home;
-    let estimate_s = estimate_seconds(&cut, home, job.settings.speed, &TimeModel::PROVISIONAL);
+    let estimate_s = crate::jobs::freeze::estimate_of(&job, &cut);
     let notes = job::toolpath_notes(&job.plan, &input.objects, &input.cut_geometry());
     let mut warnings = job.warnings.clone();
     // A pen step's tip is the pen itself: nothing trails behind the head.

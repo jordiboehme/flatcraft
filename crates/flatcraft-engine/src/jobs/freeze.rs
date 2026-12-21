@@ -10,7 +10,7 @@ use flatcraft_core::test_pattern::PatternTest;
 use flatcraft_device::gpgl::CheckedJob;
 use flatcraft_device::{PlotterProfile, Protocol, TransportError, TransportSpec};
 use flatcraft_path::Toolpath;
-use flatcraft_sim::{TimeModel, estimate_seconds};
+use flatcraft_sim::{TimeModel, estimate_seconds_in_units};
 
 use super::state::{
     Bounds, DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay, StepShape, ToolLine,
@@ -783,16 +783,23 @@ fn at_click(st: &crate::session::DocState) -> DocAtClick {
 
 /// The estimated time of `result` in seconds, as the Simulator says it.
 pub fn estimate(result: &JobResult) -> f64 {
-    let cut: Vec<Toolpath> = job::cut_mask(result)
-        .into_iter()
-        .zip(&result.plan.toolpaths)
-        .filter(|(cut, _)| *cut)
-        .map(|(_, t)| t.clone())
-        .collect();
-    estimate_seconds(
-        &cut,
+    let cut: Vec<Toolpath> = result.cut_toolpaths().cloned().collect();
+    estimate_of(result, &cut)
+}
+
+/// [`estimate`], with the toolpaths of `result` that are really cut.
+pub(crate) fn estimate_of(result: &JobResult, cut: &[Toolpath]) -> f64 {
+    // HPGL has a speed of its own, in a unit nobody knows, and the speeds
+    // at corners are parts of that one.
+    let sent = match result.built_for.protocol {
+        Protocol::Hpgl { speed: Some(v), .. } => v,
+        _ => result.settings.speed.into(),
+    };
+    estimate_seconds_in_units(
+        cut,
         result.plan.home,
         result.settings.speed,
+        sent,
         &TimeModel::PROVISIONAL,
     )
 }
