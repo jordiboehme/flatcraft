@@ -38,8 +38,9 @@
 //! The runner is only called with the session lock released.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Instant;
 
 use egui::{RichText, Ui};
@@ -111,6 +112,9 @@ pub const TEST_MACHINE_LINE: &str = "Test machine, ready";
 /// How long a card ignores its buttons after it first shows in Jobs: a
 /// click or key meant for something else never answers it.
 pub const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+/// How soon the window asks again for the answer of a slow disk
+/// ([`FolderLook`]).
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
 /// The largest side of the mat drawing, in points.
 pub const DRAWING: f32 = 160.0;
 
@@ -268,6 +272,9 @@ pub struct StartCheck {
     /// The save area: the person's design has no file or unsaved changes
     /// (only at the check of the first step, with "Offer to save" on).
     pub offer: Option<OfferState>,
+    /// Whether the last save folder is there, while the disk did not
+    /// answer yet: the area shows no folder until then.
+    look: Option<FolderLook>,
     /// The design changed after Send: a note says it goes without saving.
     pub changed: bool,
     /// The design was saved meanwhile exactly as clicked: Start notes
@@ -293,10 +300,59 @@ pub struct StartCheck {
     texture: Option<egui::TextureHandle>,
 }
 
-/// What the start check of a job offers about saving its design: the
-/// area, the "changed after Send" note, and a file saved meanwhile (see
-/// [`super::FlatCraftApp::job_offer_state`]).
-pub type OfferOf = (Option<OfferState>, bool, Option<PathBuf>);
+/// What the save area of a start check is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OfferFor {
+    /// A design without a file.
+    New,
+    /// This file, which has unsaved changes.
+    Changes(PathBuf),
+}
+
+/// What the start check of a job offers about saving its design, read
+/// from the session alone (see [`super::FlatCraftApp::job_offer`]): cheap
+/// enough for every frame. [`super::FlatCraftApp::take_offer`] puts it on
+/// a card.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct OfferNow {
+    /// The save area.
+    area: Option<OfferFor>,
+    /// The "changed after Send" note.
+    changed: bool,
+    /// A file the design was saved to meanwhile.
+    adopt: Option<PathBuf>,
+}
+
+/// A look whether the last save folder is still there, on a thread of
+/// its own: a disk that hangs never holds the window.
+struct FolderLook(Receiver<Option<PathBuf>>);
+
+impl FolderLook {
+    /// Looks for `folder` with `check`. Without a thread there is no
+    /// answer, and the person picks the folder.
+    fn start(check: &FolderCheck, folder: PathBuf) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let check = check.clone();
+        let _ = std::thread::Builder::new()
+            .name("flatcraft-folder".into())
+            .spawn(move || {
+                let there = (check.0)(&folder);
+                let _ = tx.send(there.then_some(folder));
+            });
+        Self(rx)
+    }
+
+    /// The answer, waiting for it until `deadline` at most; `None` while
+    /// there is none. `Some(None)`: no such folder.
+    fn answer(&self, deadline: Instant) -> Option<Option<PathBuf>> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match self.0.recv_timeout(left) {
+            Ok(folder) => Some(folder),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(None),
+        }
+    }
+}
 
 impl std::fmt::Debug for StartCheck {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -319,6 +375,7 @@ impl StartCheck {
             hold: None,
             mark: None,
             offer: None,
+            look: None,
             changed: false,
             adopt: None,
             job_saving: false,
@@ -342,12 +399,33 @@ impl StartCheck {
         self
     }
 
-    /// With what the check offers about saving (see [`OfferOf`]).
-    pub fn with_offer(mut self, (offer, changed, adopt): OfferOf) -> Self {
-        self.offer = offer;
-        self.changed = changed;
-        self.adopt = adopt;
-        self
+    /// True while the card already offers `now`: it stays as it is, with
+    /// what the person typed.
+    fn offers(&self, now: &OfferNow) -> bool {
+        let area = self.offer.as_ref().map(|o| match &o.file {
+            None => OfferFor::New,
+            Some(file) => OfferFor::Changes(file.clone()),
+        });
+        area == now.area && self.changed == now.changed && self.adopt == now.adopt
+    }
+
+    /// Takes the answer about the last save folder, waiting for it until
+    /// `deadline` at most: it goes into the area unless the person picked
+    /// a folder meanwhile. True while there is no answer yet.
+    fn take_folder(&mut self, deadline: Instant) -> bool {
+        let Some(look) = &self.look else {
+            return false;
+        };
+        let Some(folder) = look.answer(deadline) else {
+            return true;
+        };
+        self.look = None;
+        if let Some(offer) = &mut self.offer
+            && offer.folder.is_none()
+        {
+            offer.folder = folder;
+        }
+        false
     }
 
     /// True while this check's own save runs.
@@ -423,6 +501,22 @@ pub enum CardAnswer {
     Show,
 }
 
+/// Looks whether a folder is there; tests replace it.
+#[derive(Clone)]
+pub struct FolderCheck(pub Arc<dyn Fn(&Path) -> bool + Send + Sync>);
+
+impl Default for FolderCheck {
+    fn default() -> Self {
+        Self(Arc::new(Path::is_dir))
+    }
+}
+
+impl std::fmt::Debug for FolderCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FolderCheck")
+    }
+}
+
 /// The start checks of the window: one card per job that waits at its
 /// check, in the runner's order, and what each card went through.
 #[derive(Debug, Default)]
@@ -450,6 +544,9 @@ pub struct StartChecks {
     answers: Vec<(Key, CardAnswer)>,
     /// The mark buttons pressed on the cards in this frame.
     pub(crate) marks: Vec<super::machines_panel::MarkAsk>,
+    /// Looks whether the last save folder is there, on a thread of its
+    /// own and only for a new offer ([`FolderLook`]).
+    pub folder_check: FolderCheck,
 }
 
 impl StartChecks {
@@ -465,6 +562,12 @@ impl StartChecks {
     /// How many jobs wait at a start check, folded cards too.
     pub fn waiting(&self) -> usize {
         self.cards.len()
+    }
+
+    /// True while a card waits for the disk to say whether the last save
+    /// folder is there.
+    pub fn looking(&self) -> bool {
+        self.cards.iter().any(|c| c.look.is_some())
     }
 
     /// Opens the folded card of job `job` again.
@@ -905,11 +1008,10 @@ pub(crate) fn body(
     blocked
 }
 
-/// The start check `c` of job `id`, with the job's drawing, what it
-/// offers about saving (`offer`, see [`OfferOf`]) and, between steps, the
-/// colour of the step it is about (a run of the force ladder has the
-/// colour of the step that holds the pattern).
-fn check_of(runner: &JobRunner, id: JobId, c: Check, offer: OfferOf) -> StartCheck {
+/// The start check `c` of job `id`, with the job's drawing and, between
+/// steps, the colour of the step it is about (a run of the force ladder
+/// has the colour of the step that holds the pattern).
+fn check_of(runner: &JobRunner, id: JobId, c: Check) -> StartCheck {
     let frozen = runner.frozen(id);
     let drawing = frozen.as_ref().map(|j| Arc::clone(&j.thumbnail));
     let colour = frozen
@@ -917,9 +1019,7 @@ fn check_of(runner: &JobRunner, id: JobId, c: Check, offer: OfferOf) -> StartChe
         .filter(|_| c.reason == CheckReason::NextStep)
         .and_then(|j| j.steps.get(c.step_index))
         .map(|s| s.step.colour.0);
-    StartCheck::new(id, c, drawing)
-        .with_colour(colour)
-        .with_offer(offer)
+    StartCheck::new(id, c, drawing).with_colour(colour)
 }
 
 impl super::FlatCraftApp {
@@ -974,58 +1074,87 @@ impl super::FlatCraftApp {
     }
 
     /// What the start check `c` of job `id` offers about saving the
-    /// person's design (see [`OfferOf`]): nothing but at the check of the
+    /// person's design (see [`OfferNow`]): nothing but at the check of the
     /// first step (a start, or after a failure). The area and the
     /// "changed after Send" note need "Offer to save"; a design saved
     /// meanwhile exactly as clicked is noted on the job with it on or off.
-    /// Never call it while holding the session lock.
-    pub fn job_offer_state(&self, id: JobId, c: &Check) -> OfferOf {
-        let nothing = (None, false, None);
+    /// Asked on every frame of Jobs, so it never reads the disk. Never
+    /// call it while holding the session lock.
+    fn job_offer(&self, id: JobId, c: &Check) -> OfferNow {
+        let nothing = OfferNow::default();
         let first = c.step_index == 0
             && matches!(c.reason, CheckReason::Start | CheckReason::AfterFailure(_));
         if !first {
             return nothing;
         }
-        let (offer, on, last, doc_id) = {
-            let s = super::lock(&self.session);
-            // Lock order: the session, then the runner.
-            let runner = Arc::clone(&s.jobs);
-            let Some(job) = runner.frozen(id) else {
-                return nothing;
-            };
-            let doc_id = job.at_click.map(|at| at.doc_id);
-            let live = doc_id.and_then(|d| s.doc_index(d).ok()).map(|i| &s.docs[i]);
-            let offer = job_offer(&job, runner.saved_path(id).as_deref(), live);
-            (
-                offer,
-                s.prefs.offer_save,
-                s.prefs.last_save_folder.clone(),
-                doc_id,
-            )
+        let s = super::lock(&self.session);
+        // Lock order: the session, then the runner.
+        let runner = Arc::clone(&s.jobs);
+        let Some(job) = runner.frozen(id) else {
+            return nothing;
         };
-        match offer {
-            JobOffer::Adopt(path) => (None, false, Some(path)),
-            _ if !on => nothing,
-            JobOffer::NoFile => {
-                let name = doc_id.map(|d| self.doc_name(d)).unwrap_or_default();
-                let folder = last.filter(|f| f.is_dir());
-                (Some(OfferState::no_file(name, folder)), false, None)
-            }
-            JobOffer::Changes(path) => {
-                let day = today((self.wall_clock)(), &jiff::tz::TimeZone::system());
-                (Some(OfferState::changes(path, day)), false, None)
-            }
-            JobOffer::Changed => (None, true, None),
+        let live = job
+            .at_click
+            .and_then(|at| s.doc_index(at.doc_id).ok())
+            .map(|i| &s.docs[i]);
+        let area = |area| OfferNow {
+            area: Some(area),
+            ..OfferNow::default()
+        };
+        match job_offer(&job, runner.saved_path(id).as_deref(), live) {
+            JobOffer::Adopt(path) => OfferNow {
+                adopt: Some(path),
+                ..nothing
+            },
+            _ if !s.prefs.offer_save => nothing,
+            JobOffer::NoFile => area(OfferFor::New),
+            JobOffer::Changes(path) => area(OfferFor::Changes(path)),
+            JobOffer::Changed => OfferNow {
+                changed: true,
+                ..nothing
+            },
             JobOffer::None => nothing,
         }
+    }
+
+    /// Puts the new offer `now` on `card`. Only here the last save folder
+    /// is looked at, on a thread of its own: the frame waits for the
+    /// answer as long as its budget allows ([`Self::frame_deadline`]), and
+    /// a later one comes with [`StartCheck::take_folder`]. Never call it
+    /// while holding the session lock.
+    fn take_offer(&self, card: &mut StartCheck, now: OfferNow) {
+        card.changed = now.changed;
+        card.adopt = now.adopt;
+        card.look = None;
+        card.offer = now.area.map(|area| match area {
+            OfferFor::New => {
+                let (last, doc_id) = {
+                    let s = super::lock(&self.session);
+                    let runner = Arc::clone(&s.jobs);
+                    let at = runner.frozen(card.job).and_then(|j| j.at_click);
+                    (s.prefs.last_save_folder.clone(), at.map(|at| at.doc_id))
+                };
+                let check = &self.ui.start_check.folder_check;
+                card.look = last.map(|folder| FolderLook::start(check, folder));
+                let name = doc_id.map(|d| self.doc_name(d)).unwrap_or_default();
+                OfferState::no_file(name, None)
+            }
+            OfferFor::Changes(path) => {
+                let day = today((self.wall_clock)(), &jiff::tz::TimeZone::system());
+                OfferState::changes(path, day)
+            }
+        });
+        card.take_folder(self.frame_deadline());
     }
 
     /// The start check `c` of job `id`, as [`check_of`] builds it, with
     /// what it offers about saving.
     fn build_check(&self, runner: &JobRunner, id: JobId, c: Check) -> StartCheck {
-        let offer = self.job_offer_state(id, &c);
+        let offer = self.job_offer(id, &c);
         let name = self.tab_name(runner, id, &c);
-        self.with_recall(check_of(runner, id, c, offer).with_name(name))
+        let mut card = check_of(runner, id, c).with_name(name);
+        self.take_offer(&mut card, offer);
+        self.with_recall(card)
     }
 
     /// The tab's name of the design of job `id` when the job has no file
@@ -1275,7 +1404,7 @@ impl super::FlatCraftApp {
     /// each card learns what holds its start back now (a reset mark, a
     /// save, the Simulator), its "Use those" reason and its machine's mark.
     /// Never call it while holding the session lock.
-    pub(crate) fn pump_start_checks(&mut self, _ctx: &egui::Context) {
+    pub(crate) fn pump_start_checks(&mut self, ctx: &egui::Context) {
         let (runner, has_ui) = {
             let s = super::lock(&self.session);
             (Arc::clone(&s.jobs), s.has_ui)
@@ -1324,6 +1453,15 @@ impl super::FlatCraftApp {
             let job = self.ui.start_check.cards[i].job;
             self.ui.start_check.cards[i].hold = self.sim_holds(job).then_some(SIM_HOLD);
         }
+        // A disk that did not answer in the frame that asked it.
+        let now = Instant::now();
+        let mut looks = false;
+        for card in &mut self.ui.start_check.cards {
+            looks |= card.take_folder(now);
+        }
+        if looks {
+            ctx.request_repaint_after(LOOK_AGAIN);
+        }
         // The rest only shows on the cards, in Jobs.
         if self.ui.workspace != super::Workspace::Jobs {
             return;
@@ -1340,18 +1478,11 @@ impl super::FlatCraftApp {
             // built (the person went to edit it): the save area follows,
             // and keeps what the person typed while it offers the same.
             if !self.ui.start_check.cards[i].saving() {
-                let check = self.ui.start_check.cards[i].check.clone();
-                let (offer, changed, adopt) = self.job_offer_state(job, &check);
-                let card = &mut self.ui.start_check.cards[i];
-                let kind =
-                    |o: &Option<super::save_offer::OfferState>| o.as_ref().map(|o| o.file.clone());
-                if kind(&offer) != kind(&card.offer)
-                    || changed != card.changed
-                    || adopt != card.adopt
-                {
-                    card.offer = offer;
-                    card.changed = changed;
-                    card.adopt = adopt;
+                let now = self.job_offer(job, &self.ui.start_check.cards[i].check);
+                if !self.ui.start_check.cards[i].offers(&now) {
+                    let mut card = self.ui.start_check.cards.remove(i);
+                    self.take_offer(&mut card, now);
+                    self.ui.start_check.cards.insert(i, card);
                 }
             }
             let card = &mut self.ui.start_check.cards[i];
@@ -1679,11 +1810,11 @@ impl super::FlatCraftApp {
                 // person starts it.
                 let go = card.saving() && !self.ui.start_check.folded(job);
                 let c = card.check.clone();
-                let (offer, changed, adopt) = self.job_offer_state(job, &c);
-                if let Some(card) = self.ui.start_check.card_mut(job) {
-                    card.offer = offer;
-                    card.changed = changed;
-                    card.adopt = adopt;
+                let now = self.job_offer(job, &c);
+                if let Some(i) = self.ui.start_check.cards.iter().position(|c| c.job == job) {
+                    let mut card = self.ui.start_check.cards.remove(i);
+                    self.take_offer(&mut card, now);
+                    self.ui.start_check.cards.insert(i, card);
                 }
                 if go {
                     self.start_job(&runner, job, step_index, reason);

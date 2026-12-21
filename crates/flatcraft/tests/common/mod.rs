@@ -212,8 +212,8 @@ pub fn settle(h: &mut AppHarness) {
 /// The workers that still run, by name: the source check, the shape
 /// worker, the Cut plan, the simulation, the kept mask, a long command,
 /// the object inspector's hints, the canvas's cut geometry, the stencil
-/// check, the Offset card's preview, the bridge preview, Home's pictures
-/// and the clipboard worker. Each one asks for a frame when it ends (the
+/// check, the Offset card's preview, the bridge preview, Home's pictures,
+/// the clipboard worker and the look for the last save folder. Each one asks for a frame when it ends (the
 /// clipboard worker not for a look that found the same), and the window
 /// takes its result on every frame, whatever workspace shows.
 pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
@@ -233,6 +233,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("bridge preview", app.ui.prepare.bridge_preview.busy()),
         ("home pictures", app.ui.home.busy()),
         ("clipboard", app.sysclip.busy()),
+        ("save folder", app.ui.start_check.looking()),
     ]
     .into_iter()
     .filter_map(|(name, busy)| busy.then_some(name))
@@ -257,6 +258,7 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.ui.prepare.offset_preview.busy()
         || app.ui.prepare.bridge_preview.busy()
         || app.sysclip.busy()
+        || app.ui.start_check.looking()
 }
 
 /// Which workers run and why the last frame was painted, for a timeout.

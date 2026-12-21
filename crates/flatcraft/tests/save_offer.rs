@@ -2439,3 +2439,115 @@ fn no_folder_says_why_under_the_footer() {
     assert!(line.top() >= start.bottom(), "{line:?} under {start:?}");
     assert!(h.ctx.content_rect().contains_rect(line), "{line:?}");
 }
+
+// ---------------------------------------------- the last folder in the card
+
+/// The last save folder is looked at once, when the card takes its offer,
+/// never again on every frame of Jobs.
+#[test]
+fn the_last_folder_is_looked_at_once_per_offer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    import_square(&s);
+    test_machine(&s);
+    offer_on(&s, Some(&projects));
+    let id = send(&s);
+    let looks = Arc::new(AtomicUsize::new(0));
+    let counted = looks.clone();
+    let mut h = window(&dir, &s, move |mut a| {
+        a.ui.start_check.folder_check = start_check::FolderCheck(Arc::new(move |p: &Path| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            p.is_dir()
+        }));
+        a
+    });
+    step_until(&mut h, "the folder shows", |h| shows(h, "Projects"));
+    assert_eq!(looks.load(Ordering::SeqCst), 1);
+    for _ in 0..20 {
+        h.step();
+    }
+    assert_eq!(looks.load(Ordering::SeqCst), 1, "20 frames, no new look");
+    // The design changes: the note takes the area's place, with no look.
+    import_square(&s);
+    step_until(&mut h, "the note", |h| shows(h, CHANGED_HEADING));
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(looks.load(Ordering::SeqCst), 1);
+    assert!(is_waiting(&s, id));
+}
+
+/// A disk that does not answer never holds the window: the frames go on
+/// with no folder yet, the person can pick one, and a late answer fills
+/// the line in only while nothing was picked.
+#[test]
+fn a_disk_that_hangs_never_holds_the_window() {
+    for pick in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let projects = dir.path().join("Projects");
+        let other = dir.path().join("Other");
+        std::fs::create_dir_all(&projects).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        import_square(&s);
+        test_machine(&s);
+        offer_on(&s, Some(&projects));
+        let (go, go_rx) = channel::<()>();
+        let go_rx = Mutex::new(go_rx);
+        let picker = FakePicker::answering([other.clone()]);
+        // The disk answers only when the test lets it: on the window's own
+        // thread this would run into the 10 s and fail.
+        let late = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let timed_out = late.clone();
+        // Not `window`: it waits for the disk to answer. The job comes
+        // once the window is there, which settles first.
+        let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+        let c = clock.clone();
+        let mut h = harness_with(&dir, s.clone(), move |mut a| {
+            a.ui.start_check.folder_check = start_check::FolderCheck(Arc::new(move |p: &Path| {
+                if go_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .is_err()
+                {
+                    timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                p.is_dir()
+            }));
+            a.with_file_picker(picker)
+                .with_clock(move || *c.lock().unwrap())
+        });
+        let _id = send(&s);
+        app_mut(&mut h).ui.workspace = Workspace::Jobs;
+        step_until(&mut h, "the card", |h| shows(h, TICK_KNIFE));
+        CLOCK.with(|c| *c.borrow_mut() = Some(clock));
+        quiet_over(&mut h);
+        assert!(app(&h).ui.start_check.looking());
+        assert!(
+            !late.load(std::sync::atomic::Ordering::SeqCst),
+            "the window waited for the disk"
+        );
+        assert!(shows(&h, FOLDER_NONE), "no folder yet");
+        assert!(start_disabled(&h));
+        if pick {
+            h.get_by_label(PICK_FOLDER).click();
+            h.step();
+            step_until(&mut h, "the picked folder", |h| shows(h, "Other"));
+        }
+        go.send(()).unwrap();
+        if pick {
+            for _ in 0..40 {
+                h.step();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(shows(&h, "Other"), "the person's pick stays");
+        } else {
+            step_until(&mut h, "the last folder", |h| shows(h, "Projects"));
+            step_until(&mut h, "Start", |h| !start_disabled(h));
+        }
+    }
+}
