@@ -610,7 +610,7 @@ pub(crate) fn selection_name(name: &str) -> String {
 }
 
 /// What `machine` remembers having in it, with names.
-fn previous_setup(s: &Session, machine: &Machine, profile: &PlotterProfile) -> Setup {
+pub(super) fn previous_setup(s: &Session, machine: &Machine, profile: &PlotterProfile) -> Setup {
     let r = &machine.remembered;
     Setup {
         tool: r.tool,

@@ -146,7 +146,7 @@ const INCH_MATCH_MM: f64 = 0.1;
 /// The `TG` code of `media` (gpgl.md section 10): 0 for a roll, else the mat's own `mat_code`
 /// when it has one, else the code of the grid size in whole inches, width x height. A mat
 /// without a code, or with one outside the five codes, is an error.
-fn mat_code(media: &Media) -> Result<u8, EmitError> {
+pub fn mat_code(media: &Media) -> Result<u8, EmitError> {
     if media.kind == MediaKind::Roll {
         return Ok(0);
     }

@@ -326,8 +326,13 @@ impl Bounds {
     /// The box of the cut and weed paths of `plan` (not the alignment
     /// stroke, not travel); `None` when it cuts nothing.
     pub fn of_plan(plan: &flatcraft_path::CutPlan) -> Option<Bounds> {
+        Bounds::of_toolpaths(&plan.toolpaths)
+    }
+
+    /// [`Bounds::of_plan`] of its toolpaths alone.
+    pub fn of_toolpaths(toolpaths: &[Toolpath]) -> Option<Bounds> {
         Bounds::of_points(
-            plan.toolpaths
+            toolpaths
                 .iter()
                 .filter(|t| {
                     matches!(

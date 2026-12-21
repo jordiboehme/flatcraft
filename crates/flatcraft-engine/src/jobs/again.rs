@@ -1,14 +1,37 @@
 //! A job run again: its bytes were made for the plotter preset of then
 //! ([`Then`]). [`compare`] says what differs from the preset of today, so
 //! nothing is sent on a changed machine until the person decided.
+//!
+//! [`rebuild`] makes that job from the file it was kept in
+//! ([`super::stored`]). Anybody can edit the file with right hashes, so
+//! its bytes are the truth: what the card and the preview say must fit
+//! what the bytes do ([`CheckedJob::facts`]), else nothing is queued.
 
+use std::collections::HashSet;
+
+use flatcraft_core::document::Tool;
+use flatcraft_core::limits::MAX_HOST_OFFSET_MM;
+use flatcraft_device::gpgl::command::{force_range, speed_range};
+use flatcraft_device::gpgl::emit::mat_code;
 use flatcraft_device::gpgl::quantize::device_grid;
+use flatcraft_device::gpgl::{CheckedJob, decode};
+use flatcraft_device::hpgl::split_commands;
 use flatcraft_device::{
-    AxisMapping, Capabilities, KnifeCompensation, Media, PlotterProfile, Protocol,
+    AxisMapping, Capabilities, GpglDialect, Grid, HPGL_SPEED_RANGE, JobFacts, JobLanguage,
+    KnifeCompensation, Media, PlotterProfile, Protocol,
 };
+use flatcraft_materials::ValueSource;
 use kurbo::Point;
 
-use super::state::{Bounds, Then};
+use super::runner::MACHINE_GONE;
+use super::state::{Again, Bounds, FrozenJob, FrozenStep, Payload, Setup, Then};
+use super::stored::{StoredJob, Unusable};
+use super::{freeze, send};
+use crate::cutlog::CutEntry;
+use crate::job::display_name;
+use crate::machines::{self, Machine, SaveTo};
+use crate::roll::mirrors_on_roll;
+use crate::session::{CommandError, Origin, Session};
 
 /// The refusal of a job made for another plotter than the machine is now.
 pub const OTHER_PLOTTER: &str = "This machine is another plotter now, so this job does not fit it any more. Pick the job in the journal and press Use these settings to make it again for the plotter you have.";
@@ -47,6 +70,35 @@ pub fn mat_gone(mat: &str) -> String {
     format!(
         "This machine has no {mat} any more, and this job was made for it. Use these settings makes it again on a mat you have."
     )
+}
+
+/// The refusal of a file whose parts do not fit each other, its log entry
+/// or its mat.
+pub const DAMAGED: &str = "The kept data of this job is damaged, so nothing was sent. Use these settings makes it again from its project file.";
+
+/// The refusal of values today's preset does not allow.
+pub const OUT_OF_RANGE: &str = "This plotter's preset does not allow the speed or force of this job any more, so nothing was sent. Use these settings makes it again with values that fit.";
+
+/// The refusal of one step of an export of several.
+pub const EXPORT_IS_ONE_FILE: &str = "An export writes all steps into one file, so one step cannot run alone. Run the whole job again.";
+
+/// Why the job of a log entry cannot run again, for its row and for a
+/// try: true before anything is sent.
+pub fn unusable(why: Unusable) -> &'static str {
+    match why {
+        Unusable::Missing => {
+            "FlatCraft has no stored data of this job. Jobs from before 0.4.0 have none, and jobs that left the Recent list lose theirs. Use these settings still works."
+        }
+        Unusable::Newer => {
+            "A newer FlatCraft kept this job. Update FlatCraft to run it again, or press Use these settings."
+        }
+        Unusable::Damaged => {
+            "The kept data of this job is damaged. Use these settings makes it again from its project file."
+        }
+        Unusable::TooBig => {
+            "The kept data of this job is larger than FlatCraft reads. Use these settings makes it again from its project file."
+        }
+    }
 }
 
 /// Why a job cannot go on the machine as it is now.
@@ -342,7 +394,6 @@ fn lands_off(
     i: usize,
     bounds: Option<Bounds>,
 ) -> Option<f64> {
-    use crate::roll::mirrors_on_roll;
     let b = bounds?;
     let step = then.media.get(i)?.as_ref()?;
     // A roll is mirrored across the length the job uses. A job that was
@@ -351,7 +402,7 @@ fn lands_off(
         return None;
     }
     let was = device_grid(&then.profile, step);
-    let is = device_grid(now, &today(step, mat_was, mat_now));
+    let is = device_grid(now, &medium_today(step, mat_was, mat_now));
     [(b.x0, b.y0), (b.x1, b.y0), (b.x0, b.y1), (b.x1, b.y1)]
         .into_iter()
         .map(|(x, y)| {
@@ -364,7 +415,7 @@ fn lands_off(
 /// The medium a new job would use where the job of then used `step`:
 /// today's mat, or on a mirroring roll the job's own part of today's roll
 /// (as [`crate::roll::job_media`] cuts it).
-fn today(step: &Media, mat_was: &Media, mat_now: &Media) -> Media {
+fn medium_today(step: &Media, mat_was: &Media, mat_now: &Media) -> Media {
     let mut m = mat_now.clone();
     if (step.grid, step.width_mm, step.height_mm)
         == (mat_was.grid, mat_was.width_mm, mat_was.height_mm)
@@ -386,4 +437,391 @@ fn today(step: &Media, mat_was: &Media, mat_now: &Media) -> Media {
     m.width_mm = m.grid.width_mm + m.grid.origin_x_mm;
     m.height_mm = m.grid.height_mm + m.grid.origin_y_mm;
     m
+}
+
+// ------------------------------------------------------ the job from its file
+
+fn refused(text: &str) -> CommandError {
+    CommandError::Refused(text.into())
+}
+
+/// Whether `stored` is what ran as `entry`. A file whose steps changed
+/// places as a whole fits itself: only the log knows their order.
+pub(crate) fn is_of(stored: &StoredJob, entry: &CutEntry) -> bool {
+    let job = &stored.frozen;
+    entry.machine_id.as_ref() == Some(&job.machine)
+        && entry.steps.len() == job.steps.len()
+        && entry.steps.iter().zip(&job.steps).all(|(l, s)| {
+            l.step_id == Some(s.step.id.0)
+                && (l.tool, l.speed, l.force, l.passes)
+                    == (s.tool.tool(), s.speed, s.force, s.passes)
+        })
+}
+
+/// What the stored job meets now, read under the session lock.
+#[derive(Debug, Clone)]
+pub struct Today {
+    pub machine: Machine,
+    pub profile: PlotterProfile,
+    pub previous: Setup,
+    pub blade_cut_m: Option<f64>,
+}
+
+/// The machine of `stored` with its preset as they are now. Refused when
+/// one is gone, when the job was made for another plotter or mat, and
+/// with every refusal of a send ([`send::refusals`]).
+pub fn today(s: &Session, stored: &StoredJob, origin: Origin) -> Result<Today, CommandError> {
+    let job = &stored.frozen;
+    let machine = s
+        .machines
+        .get(&job.machine)
+        .ok_or_else(|| refused(MACHINE_GONE))?;
+    let profile = s
+        .profiles
+        .plotter(&machine.profile_id)
+        .map_err(|_| refused(PRESET_UNREADABLE))?;
+    // Before the refusals of a send: theirs for a mat the plotter does
+    // not have speaks of the open project.
+    fits(stored, &profile)?;
+    let machine = send::refusals(s, Some(machine.clone()), &profile, &job.mat_id, origin)?;
+    Ok(Today {
+        previous: freeze::previous_setup(s, &machine, &profile),
+        blade_cut_m: machines::blade_cut_m(&s.cut_log(), &machine),
+        machine,
+        profile,
+    })
+}
+
+/// Refuses a job made for another plotter or mat than `now` has. What
+/// else differs is asked when the job runs ([`super::runner`]).
+fn fits(stored: &StoredJob, now: &PlotterProfile) -> Result<(), CommandError> {
+    let job = &stored.frozen;
+    let then = Then {
+        profile: job.profile.clone(),
+        media: Vec::new(),
+    };
+    if medium_of(&job.profile, &job.mat_id).is_none() {
+        return Err(refused(DAMAGED));
+    }
+    compare(&then, now, &job.mat_id, 0, None)
+        .map(|_| ())
+        .map_err(CommandError::Refused)
+}
+
+/// The job to submit: the checked bytes of then on the machine of today.
+/// `only` is the step to run (0-based), `None` the whole job. Needs no
+/// lock.
+pub fn rebuild(
+    stored: &StoredJob,
+    today: Today,
+    only: Option<usize>,
+) -> Result<FrozenJob, CommandError> {
+    let was = &*stored.frozen;
+    // The whole file, also for one step of it.
+    if !is_sound(stored) {
+        return Err(refused(DAMAGED));
+    }
+    fits(stored, &today.profile)?;
+    let several = was.steps.len() > 1;
+    if only.is_some() && several && matches!(was.profile.protocol, Protocol::Export { .. }) {
+        return Err(refused(EXPORT_IS_ONE_FILE));
+    }
+    let run = match only {
+        None => 0..was.steps.len(),
+        Some(i) if i < was.steps.len() => i..i + 1,
+        Some(i) => {
+            return Err(CommandError::NotFound(format!(
+                "This job has no step {}.",
+                i + 1
+            )));
+        }
+    };
+    let steps = &was.steps[run.clone()];
+    for s in steps {
+        if let Payload::Commands(c) = &s.payload {
+            runs_on(c, &was.profile, &today.profile, &was.mat_id)?;
+        }
+    }
+    let alone = only.is_some() && several;
+    let name = if alone {
+        format!("{} - {}", was.name, steps[0].step.name)
+    } else {
+        was.name.clone()
+    };
+    Ok(FrozenJob {
+        name: display_name(&name),
+        document: was.document.clone(),
+        path: was.path.clone(),
+        machine: today.machine.id.clone(),
+        thumbnail: was.thumbnail.clone(),
+        mat_id: was.mat_id.clone(),
+        mat: was.mat.clone(),
+        steps: steps.to_vec(),
+        origin: Origin::User,
+        folder: match today.machine.saving() {
+            SaveTo::Remember(folder) => folder,
+            SaveTo::Ask => None,
+        },
+        profile: today.profile,
+        keep_mode: was.keep_mode.clone(),
+        previous: today.previous,
+        tests_alone: Vec::new(),
+        // Both speak of the whole job.
+        left_out: if alone {
+            Vec::new()
+        } else {
+            was.left_out.clone()
+        },
+        mirrored_twice: if alone { 0 } else { was.mirrored_twice },
+        blade_cut_m: today.blade_cut_m,
+        at_click: None,
+        roll_width_mm: was.roll_width_mm,
+        again: Some(Again {
+            of: stored.entry_id.clone(),
+            unsaved_changes: stored.unsaved_changes,
+            then: Then {
+                profile: was.profile.clone(),
+                media: stored.media[run].to_vec(),
+            },
+        }),
+    })
+}
+
+fn medium_of<'a>(profile: &'a PlotterProfile, id: &str) -> Option<&'a Media> {
+    profile.media.iter().find(|m| m.id == id)
+}
+
+/// Whether all parts of the file say the same as its bytes. False for no
+/// job FlatCraft froze itself.
+fn is_sound(stored: &StoredJob) -> bool {
+    let job = &*stored.frozen;
+    let Some(mat) = medium_of(&job.profile, &job.mat_id) else {
+        return false;
+    };
+    let mut ids = HashSet::new();
+    mat.name == job.mat
+        && stored.media.len() == job.steps.len()
+        && job.steps.iter().all(|s| ids.insert(s.step.id.0))
+        && job
+            .steps
+            .iter()
+            .zip(&stored.media)
+            .enumerate()
+            .all(|(i, (s, medium))| {
+                says_one_thing(s)
+                    && match (&s.payload, medium) {
+                        (Payload::Commands(c), Some(m)) => {
+                            is_medium_of(m, mat, &job.profile, job.roll_width_mm)
+                                && does_what_it_says(c, s, m, &job.profile)
+                        }
+                        // The first step carries the one file.
+                        (Payload::Export(bytes), None) => bytes.is_empty() == (i > 0),
+                        _ => false,
+                    }
+            })
+}
+
+/// The card and the numbers of the log have the same values, and somebody
+/// knew them. A pen draws whatever the material.
+fn says_one_thing(s: &FrozenStep) -> bool {
+    let sum = &s.summary;
+    (s.speed, s.force, s.passes) == (sum.speed, sum.force, sum.passes)
+        && (s.tool.tool() == Tool::Pen || s.source != ValueSource::NoData)
+}
+
+/// Whether a step on `mat` of the preset `then` can have the medium `m`:
+/// that mat, or on a roll `then` mirrors the job's own part of it
+/// ([`crate::roll::job_media`]).
+fn is_medium_of(m: &Media, mat: &Media, then: &PlotterProfile, roll_width_mm: Option<f64>) -> bool {
+    /// Rounding of sums.
+    const EPS: f64 = 1e-6;
+    if !mirrors_on_roll(then, mat) {
+        return m == mat;
+    }
+    let Some(area) = then.cutting_area_for(&mat.id, roll_width_mm) else {
+        return false;
+    };
+    let near = |a: f64, b: f64| (a - b).abs() <= EPS;
+    let of_the_roll = Media {
+        width_mm: m.width_mm,
+        height_mm: m.height_mm,
+        grid: Grid {
+            width_mm: m.grid.width_mm,
+            height_mm: m.grid.height_mm,
+            ..mat.grid
+        },
+        ..mat.clone()
+    };
+    *m == of_the_roll
+        && near(m.grid.width_mm, area.x0 + area.x1)
+        && m.grid.height_mm <= mat.grid.height_mm + EPS
+        && near(m.width_mm, m.grid.width_mm + m.grid.origin_x_mm)
+        && near(m.height_mm, m.grid.height_mm + m.grid.origin_y_mm)
+}
+
+/// Whether the bytes `c` of step `s` do what its card, listing and preview
+/// say, on the medium `m` of the preset `then`.
+fn does_what_it_says(c: &CheckedJob, s: &FrozenStep, m: &Media, then: &PlotterProfile) -> bool {
+    then.protocol.language() == Some(c.language())
+        && is_listed(c)
+        && s.toolpaths()
+            .is_some_and(|(paths, _)| same_box(Bounds::of_toolpaths(paths), s.bounds))
+        && c.facts(swaps_xy(then.protocol)).is_some_and(|f| {
+            has_the_values(&f, s, m, then)
+                && lies_on(&f, m, then.units_per_mm)
+                && lies_in_the_box(&f, s, m, then)
+        })
+}
+
+fn swaps_xy(p: Protocol) -> bool {
+    matches!(p, Protocol::Hpgl { swap_xy: true, .. })
+}
+
+/// Whether the listing names every command of the bytes, and no other.
+fn is_listed(c: &CheckedJob) -> bool {
+    let listed = c.listing.iter().map(|l| l.command.as_bytes());
+    match c.language() {
+        JobLanguage::Gpgl(_) => decode(&c.bytes).iter().map(|d| d.raw.as_bytes()).eq(listed),
+        // What follows the last command has no line.
+        JobLanguage::Hpgl(_) => split_commands(&c.bytes)
+            .into_iter()
+            .filter_map(|piece| {
+                piece
+                    .iter()
+                    .position(|b| *b == b';')
+                    .map(|end| &piece[..end])
+            })
+            .eq(listed),
+    }
+}
+
+/// Whether the box of the plan is the box of the card. The file keeps the
+/// plan in whole micrometres.
+fn same_box(plan: Option<Bounds>, card: Option<Bounds>) -> bool {
+    let (Some(a), Some(b)) = (plan, card) else {
+        return false;
+    };
+    [(a.x0, b.x0), (a.y0, b.y0), (a.x1, b.x1), (a.y1, b.y1)]
+        .iter()
+        .all(|(a, b)| (a - b).abs() <= 0.001)
+}
+
+/// Whether the speed, the force, the compensation and the medium in the
+/// bytes are those of the card and the preset of then. HPGL sends no
+/// force, and only the preset's own speed.
+fn has_the_values(f: &JobFacts, s: &FrozenStep, m: &Media, then: &PlotterProfile) -> bool {
+    match then.protocol {
+        Protocol::Gpgl { dialect } => {
+            let speed = u16::from(s.speed);
+            // A pen drags no blade behind it.
+            let fc = match s.tool.tool() {
+                Tool::Blade => then.knife_compensation.fc_value(),
+                Tool::Pen => 0,
+            };
+            let code = match dialect {
+                GpglDialect::Cameo12 => None,
+                GpglDialect::Cameo3Plus | GpglDialect::Cameo4Plus => match mat_code(m) {
+                    Ok(code) => Some(code),
+                    Err(_) => return false,
+                },
+            };
+            // Slower at places is no surprise, faster is.
+            f.speeds.first() == Some(&speed)
+                && f.speeds.iter().all(|v| *v <= speed)
+                && !f.forces.is_empty()
+                && f.forces.iter().all(|v| *v == s.force)
+                && f.fc == Some(fc)
+                && f.work_area == Some(size(m, then.units_per_mm))
+                && f.mat_code == code
+        }
+        Protocol::Hpgl { speed, .. } => f.speeds.iter().copied().eq(speed),
+        Protocol::Export { .. } => false,
+    }
+}
+
+/// The far corner of `m` in units, (x, y), as the emitters round it.
+fn size(m: &Media, units_per_mm: f64) -> (u32, u32) {
+    let units = |mm: f64| (mm * units_per_mm).round() as u32;
+    (units(m.width_mm), units(m.height_mm))
+}
+
+fn lies_on(f: &JobFacts, m: &Media, units_per_mm: f64) -> bool {
+    let (x, y) = size(m, units_per_mm);
+    f.x[1] <= x && f.y[1] <= y
+}
+
+/// How far the bytes may go outside the box of what the step cuts: host
+/// compensation moves the knife holder beside the line, by its offset at
+/// most.
+const BESIDE_MM: f64 = MAX_HOST_OFFSET_MM + 1.0;
+
+/// The same in blade offsets, for a large one: a closed shape without a
+/// corner to start at gets a lead-in (`Knife::lead_in` of flatcraft-path).
+/// It starts up to 8 offsets before the shape, with the holder one more
+/// away. An offset of 1 mm went 6.7 mm out in a test.
+const LEAD_IN_OFFSETS: f64 = 9.0;
+
+fn beside_mm(then: &PlotterProfile) -> f64 {
+    match then.knife_compensation {
+        KnifeCompensation::Host { offset_mm, .. } => BESIDE_MM.max(LEAD_IN_OFFSETS * offset_mm),
+        KnifeCompensation::Firmware { .. } | KnifeCompensation::None => BESIDE_MM,
+    }
+}
+
+/// Whether every move lies in the box the card and the preview show,
+/// [`beside_mm`] wider.
+fn lies_in_the_box(f: &JobFacts, s: &FrozenStep, m: &Media, then: &PlotterProfile) -> bool {
+    let Some(b) = s.bounds else {
+        return false;
+    };
+    let mm = beside_mm(then);
+    let grid = device_grid(then, m);
+    let [p, q] = [(b.x0 - mm, b.y0 - mm), (b.x1 + mm, b.y1 + mm)]
+        .map(|(x, y)| grid.rounded_units(Point::new(x, y)));
+    // A mirrored axis swaps the corners.
+    let within =
+        |v: [u32; 2], a: f64, b: f64| a.min(b) <= f64::from(v[0]) && f64::from(v[1]) <= a.max(b);
+    within(f.x, p.x, q.x) && within(f.y, p.y, q.y)
+}
+
+/// Refuses bytes that do not lie on the mat of today, or hold a speed or
+/// force its preset does not allow.
+fn runs_on(
+    c: &CheckedJob,
+    then: &PlotterProfile,
+    now: &PlotterProfile,
+    mat_id: &str,
+) -> Result<(), CommandError> {
+    let facts = c.facts(swaps_xy(then.protocol));
+    let (Some(f), Some(mat)) = (facts, medium_of(now, mat_id)) else {
+        return Err(refused(DAMAGED));
+    };
+    if !lies_on(&f, mat, now.units_per_mm) {
+        return Err(refused(DAMAGED));
+    }
+    let allowed = match now.protocol {
+        Protocol::Gpgl { dialect } => {
+            let both = |v: u16, a: [u8; 2], b: [u8; 2]| {
+                [a, b]
+                    .iter()
+                    .all(|r| (u16::from(r[0])..=u16::from(r[1])).contains(&v))
+            };
+            let speeds = (now.speed_range, speed_range(dialect));
+            let forces = (now.force_range, force_range(dialect));
+            f.speeds.iter().all(|v| both(*v, speeds.0, speeds.1))
+                && f.forces
+                    .iter()
+                    .all(|v| both(u16::from(*v), forces.0, forces.1))
+        }
+        Protocol::Hpgl { vs_range, .. } => {
+            let [min, max] = vs_range.unwrap_or(HPGL_SPEED_RANGE);
+            f.speeds.iter().all(|v| (min..=max).contains(v))
+        }
+        Protocol::Export { .. } => true,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(refused(OUT_OF_RANGE))
+    }
 }

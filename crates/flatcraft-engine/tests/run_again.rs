@@ -6,6 +6,7 @@ mod common;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use common::kept::{self, Entries, edit_json, entry, pack, rehash, unpack};
 use common::{Dirs, dirs, import_svg, run, session};
 use flatcraft_core::document::{Step, StepId, Tool};
 use flatcraft_core::geometry::RingDirection;
@@ -17,25 +18,28 @@ use flatcraft_device::{
     PresetInfo, ProfileStore, Protocol, RunControl, SendReport, Transport, TransportError,
     TransportSpec,
 };
-use flatcraft_engine::cutlog;
 use flatcraft_engine::jobs::again::{
-    OTHER_PLOTTER, OTHER_PLOTTER_LATER, OTHER_PLOTTER_PAUSED, PRESET_UNREADABLE,
-    PRESET_UNREADABLE_LATER, PRESET_UNREADABLE_PAUSED, compare, mat_gone, mat_gone_later,
-    mat_gone_paused,
+    self as repeat, DAMAGED, EXPORT_IS_ONE_FILE, OTHER_PLOTTER, OTHER_PLOTTER_LATER,
+    OTHER_PLOTTER_PAUSED, OUT_OF_RANGE, PRESET_UNREADABLE, PRESET_UNREADABLE_LATER,
+    PRESET_UNREADABLE_PAUSED, compare, mat_gone, mat_gone_later, mat_gone_paused, unusable,
 };
 use flatcraft_engine::jobs::check::END_NOT_SEEN;
+use flatcraft_engine::jobs::freeze::freeze_built;
 use flatcraft_engine::jobs::runner::{
-    AGENT_START_REFUSAL, CHANGED_START, DeviceTransports, FOLDER_WAIT_START, NOT_WAITING,
-    OTHER_CHECK, OutputFolder,
+    AGENT_START_REFUSAL, CHANGED_START, DeviceTransports, FOLDER_WAIT_START, MACHINE_GONE,
+    NOT_WAITING, OTHER_CHECK, OutputFolder,
 };
+use flatcraft_engine::jobs::send::headless_asks;
+use flatcraft_engine::jobs::stored::{self, Logged, Unusable};
 use flatcraft_engine::jobs::usb::other_preset;
 use flatcraft_engine::jobs::{
-    Again, Bounds, Check, CheckReason, FrozenJob, JobId, JobRunner, JobState, Payload, Setup,
-    StepState, Then, TransportFactory, freeze,
+    Again, Bounds, Check, CheckReason, FrozenJob, JobId, JobRunner, JobState, JobView, Payload,
+    Setup, StepState, Then, ToolLine, TransportFactory, freeze,
 };
 use flatcraft_engine::machines::{Machine, MachineId, Machines, SaveTo};
-use flatcraft_engine::prefs::Preferences;
+use flatcraft_engine::prefs::{JobsListLimit, Preferences};
 use flatcraft_engine::session::{CommandError, Origin, Session};
+use flatcraft_engine::{calibrate, cutlog, registry, unlocked};
 use serde_json::json;
 
 const CAMEO: &str = "silhouette-cameo-2";
@@ -1809,4 +1813,1584 @@ fn a_changed_file_job_asks_nothing_by_hand() {
             "{c:?}"
         );
     });
+}
+
+// ------------------------------------------------- the job from its file
+
+const HPGL: &str = "file-output-hpgl";
+
+/// Curves, so host compensation leads in beside them.
+const CIRCLES: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20"><path d="M1,10A9 9 0 1 0 19 10A9 9 0 1 0 1 10ZM8,10A2 2 0 1 1 12 10A2 2 0 1 1 8 10ZM25,10A5 5 0 1 1 35 10A5 5 0 1 1 25 10Z"/></svg>"#;
+
+/// Names the cases that did not come out as they should.
+fn all_good(bad: &[String]) {
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// A blade step with corners, holes, an open line and circles, and a pen
+/// step.
+fn mixed(s: &mut Session) {
+    import_svg(s, "donkey", common::DONKEY);
+    let mut put = |svg, x: i32, y: i32| {
+        let id = import_svg(s, "part", svg);
+        run(
+            s,
+            "object.move",
+            json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+        );
+        id
+    };
+    put(CIRCLES, 60, 90);
+    let pen = put(CIRCLES, 20, 130);
+    let step = run(s, "steps.add", json!({ "tool": "pen" }))["id"].clone();
+    run(s, "object.set_step", json!({ "ids": [pen], "step": step }));
+}
+
+/// `frozen` through its file and back, built again for the machine of `s`
+/// whole and each step alone. Says what went wrong.
+fn through_its_file(d: &Dirs, s: &Session, frozen: &FrozenJob) -> Result<(), String> {
+    let logged = Logged {
+        entry_id: "18c2f-0",
+        machine_name: "It",
+        document: "Fox",
+        path: None,
+        unsaved_changes: false,
+    };
+    let c = d.config.path();
+    stored::write(c, frozen, &logged).map_err(|e| format!("not written: {e}"))?;
+    let kept = stored::read(c, "18c2f-0").map_err(|e| format!("not read: {e:?}"))?;
+    let build = |only| {
+        let today = repeat::today(s, &kept, Origin::User)?;
+        repeat::rebuild(&kept, today, only)
+    };
+    let whole = build(None).map_err(|e| format!("whole: {e}"))?;
+    let want = bytes_of(frozen);
+    if bytes_of(&whole) != want {
+        return Err("whole: other bytes".into());
+    }
+    if !matches!(frozen.steps[0].payload, Payload::Export(_)) {
+        for (i, want) in want.into_iter().enumerate() {
+            let one = build(Some(i)).map_err(|e| format!("step {i}: {e}"))?;
+            if bytes_of(&one) != [want] {
+                return Err(format!("step {i}: other bytes"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn every_fresh_job_passes_its_own_checks() {
+    type Make = Box<dyn Fn(&mut Session)>;
+    let host = |mm: f64| {
+        format!(
+            "knife_compensation = {{ Host = {{ offset_mm = {mm:?}, pivot_threshold_deg = 0.0 }} }}\nblade_offset_mm = {mm:?}\n"
+        )
+    };
+    let make = |f: fn(&mut Session)| -> Make { Box::new(f) };
+    let roll: fn(&mut Session) = |s| {
+        mixed(s);
+        run(s, "job.set_plotter", json!({ "id": JINKA }));
+        run(s, "job.set_media", json!({ "id": "roll" }));
+        run(s, "job.set_roll_width", json!({ "width_mm": 200 }));
+    };
+    let mut cases: Vec<(String, String, String, Make)> = vec![(
+        "no compensation".into(),
+        CAMEO.into(),
+        "knife_compensation = \"None\"\n".into(),
+        make(mixed),
+    )];
+    for mm in [0.1, 0.25, 0.45, 1.0, 2.0] {
+        for (from, what) in [(CAMEO, "GPGL"), (HPGL, "HPGL")] {
+            cases.push((
+                format!("host {mm} {what}"),
+                from.into(),
+                host(mm),
+                make(mixed),
+            ));
+        }
+        cases.push((
+            format!("host {mm}, a corner that lifts"),
+            CAMEO.into(),
+            host(mm),
+            make(|s| {
+                mixed(s);
+                s.doc_mut().document.job.steps[0].material_id = "cardstock-heavy".into();
+            }),
+        ));
+    }
+    let weeding: fn(&mut Session) = |s| {
+        let id = import_svg(s, "circles", CIRCLES);
+        common::move_in(s, id);
+        run(
+            s,
+            "job.set_weeding",
+            json!({ "box": true, "margin_mm": 8.0, "lines": "both", "spacing_mm": 10.0 }),
+        );
+    };
+    cases.push((
+        "weed box".into(),
+        CAMEO.into(),
+        String::new(),
+        make(weeding),
+    ));
+    cases.push((
+        "weed box, host".into(),
+        CAMEO.into(),
+        host(1.0),
+        make(weeding),
+    ));
+    for mirror in ["layout", "each_group"] {
+        cases.push((
+            format!("mirrored {mirror}"),
+            CAMEO.into(),
+            host(0.25),
+            Box::new(move |s| {
+                mixed(s);
+                run(s, "job.set_mirror", json!({ "mirror": mirror }));
+            }),
+        ));
+    }
+    cases.push((
+        "three passes at both ends of the mat".into(),
+        CAMEO.into(),
+        String::new(),
+        make(|s| {
+            for (x, y) in [(5, 5), (259, 279)] {
+                let id = import_svg(s, "circles", CIRCLES);
+                run(
+                    s,
+                    "object.move",
+                    json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+                );
+            }
+            s.doc_mut().document.job.steps[0].passes = Some(3);
+        }),
+    ));
+    cases.push((
+        "calibrated, scaled, mirrored in x".into(),
+        CAMEO.into(),
+        "scale_x = 1.01\nscale_y = 0.99\naxis = { mirror_x = true, mirror_y = false }\nmedia = [{ id = \"mat-12x12\", name = \"Mat 12x12\", kind = \"Mat\", width_mm = 312.3, height_mm = 340.7, calibrated = true, grid = { origin_x_mm = 1.37, origin_y_mm = 2.61, width_mm = 304.8, height_mm = 304.8 } }]\n".into(),
+        make(mixed),
+    ));
+    cases.push((
+        "a roll on the Cameo".into(),
+        CAMEO.into(),
+        String::new(),
+        make(|s| {
+            mixed(s);
+            run(s, "job.set_media", json!({ "id": "no-mat" }));
+        }),
+    ));
+    cases.push((
+        "a mirroring roll".into(),
+        JINKA.into(),
+        String::new(),
+        make(roll),
+    ));
+    cases.push((
+        "a mirroring roll with an origin, no width set".into(),
+        JINKA.into(),
+        r#"media = [{ id = "roll", name = "Roll", kind = "Roll", width_mm = 1215.3, height_mm = 5003.0, calibrated = true, grid = { origin_x_mm = 5.3, origin_y_mm = 3.0, width_mm = 1210.0, height_mm = 5000.0 } }]"#.into(),
+        make(mixed),
+    ));
+    for v in HpglVariant::ALL {
+        for swap in [false, true] {
+            let speed = if v == HpglVariant::JinkaPage {
+                ""
+            } else {
+                ", speed = 20"
+            };
+            cases.push((
+                format!("{v:?}, swapped {swap}"),
+                HPGL.into(),
+                format!(
+                    "protocol = {{ Hpgl = {{ variant = \"{v:?}\", swap_xy = {swap}{speed} }} }}\n"
+                ),
+                make(mixed),
+            ));
+        }
+    }
+    cases.push((
+        "a test pattern".into(),
+        CAMEO.into(),
+        String::new(),
+        make(|s| {
+            run(s, "tools.test_patterns", json!({ "tests": ["peel"] }));
+        }),
+    ));
+    cases.push((
+        "a pen on a material nobody knows".into(),
+        CAMEO.into(),
+        String::new(),
+        make(|s| {
+            import_svg(s, "circles", CIRCLES);
+            let step = &mut s.doc_mut().document.job.steps[0];
+            step.tool = Tool::Pen;
+            step.material_id = "own-mystery-foil".into();
+        }),
+    ));
+
+    let mut bad = Vec::new();
+    let mut check = |what: &str, d: &Dirs, s: &Session, job: &FrozenJob| {
+        if let Err(e) = through_its_file(d, s, job) {
+            bad.push(format!("{what}: {e}"));
+        }
+    };
+    let mystery = "id = \"own-mystery-foil\"\nname = \"Mystery foil\"\ngroup = \"other\"\n\
+         cut_intent = \"kiss\"\nbacking = true\ncut_from_back = false\nmat_tack = \"light\"\n\
+         overcut_mm = 0.5\ncorner_mode = \"Arc\"\ntrack_enhancing = false\n\
+         reverse_alternate_passes = false\ntips = \"\"\n";
+    for (what, from, rest, make) in &cases {
+        let d = dirs();
+        write_preset(&d, "mine", from, rest);
+        let types = d.config.path().join(flatcraft_materials::own::OWN_DIR);
+        std::fs::create_dir_all(types.join("types")).unwrap();
+        std::fs::write(types.join("types/own-mystery-foil.toml"), mystery).unwrap();
+        let mut s = session(&d);
+        make(&mut s);
+        s.machines.list[0].profile_id = "mine".into();
+        check(what, &d, &s, &frozen_on(&s, "mine"));
+    }
+
+    // Every preset FlatCraft ships.
+    let d = dirs();
+    let mut s = session(&d);
+    mixed(&mut s);
+    let presets: Vec<String> = s.profiles.plotters().into_iter().map(|p| p.id).collect();
+    assert!(presets.len() > 20);
+    for preset in presets.iter().filter(|p| !p.starts_with("simulator:")) {
+        s.machines.list[0].profile_id = preset.clone();
+        check(preset, &d, &s, &frozen_on(&s, preset));
+    }
+
+    // The offset series: its tiles have offsets of their own.
+    for from in [CAMEO, HPGL, JINKA] {
+        for offsets in [
+            &[0.05, 0.25, 0.5, 1.0][..],
+            &[1.0, 0.05],
+            &[0.05, 1.0],
+            &[1.0, 0.9, 0.8, 0.7, 0.6, 0.5],
+        ] {
+            let d = dirs();
+            write_preset(&d, "mine", from, &host(0.25));
+            let mut s = session(&d);
+            run(&mut s, "job.set_plotter", json!({ "id": "mine" }));
+            let series = calibrate::offset_series(&s, offsets).unwrap();
+            s.machines.list[0].profile_id = "mine".into();
+            let m = s.machines.list[0].clone();
+            let job = freeze_built(&s, s.doc().id(), &m, Arc::new(series), None).unwrap();
+            check(&format!("series {offsets:?}, {from}"), &d, &s, &job);
+        }
+    }
+    all_good(&bad);
+}
+
+/// A bench whose jobs come from their files.
+struct Recent {
+    d: Dirs,
+    s: Mutex<Session>,
+    shop: Shop,
+}
+
+/// What a try to run a job again came to.
+#[derive(Debug, PartialEq)]
+enum Try {
+    /// It was queued, and ran to its end.
+    Ran,
+    /// It was queued, and did not get to its end.
+    Broke(String),
+    Refused(String),
+}
+
+impl Recent {
+    fn new(b: Bench) -> Self {
+        // Many runs of one job: its file must not leave with the oldest.
+        let prefs = Preferences {
+            jobs_list: JobsListLimit::Last(100),
+            ..Preferences::default()
+        };
+        prefs.save(b.d.config.path()).unwrap();
+        Self {
+            d: b.d,
+            s: Mutex::new(b.s),
+            shop: b.shop,
+        }
+    }
+
+    /// A bench whose machine `machine` uses the preset "mine": `from` with
+    /// `rest`.
+    fn on(machine: &str, from: &str, rest: &str) -> Self {
+        let r = Self::new(bench());
+        r.preset(machine, from, rest);
+        r
+    }
+
+    /// The machine uses the preset "mine" from now on: `from` with `rest`.
+    fn preset(&self, machine: &str, from: &str, rest: &str) {
+        write_preset(&self.d, "mine", from, rest);
+        let mut s = self.s();
+        s.profiles.reload().unwrap();
+        s.profiles.plotter("mine").unwrap();
+        let m = s.machines.list.iter_mut().find(|m| m.name == machine);
+        m.unwrap().profile_id = "mine".into();
+    }
+
+    fn s(&self) -> std::sync::MutexGuard<'_, Session> {
+        self.s.lock().unwrap()
+    }
+
+    fn jobs(&self) -> Arc<JobRunner> {
+        Arc::clone(&self.s().jobs)
+    }
+
+    fn config(&self) -> &std::path::Path {
+        self.d.config.path()
+    }
+
+    /// The runner sees the machine's preset as the session does.
+    fn show_preset(&self, machine: &MachineId) {
+        let s = self.s();
+        let preset = s
+            .machines
+            .get(machine)
+            .and_then(|m| s.profiles.plotter(&m.profile_id).ok());
+        self.shop.with(|x| x.preset = preset);
+    }
+
+    /// The document's job on `machine`, sent as any other.
+    fn send(&self, machine: &str) -> JobId {
+        let (job, jobs) = {
+            let s = self.s();
+            let m = s.machines.list.iter().find(|m| m.name == machine).unwrap();
+            let job = freeze(&s, s.doc().id(), m, None, None)
+                .unwrap_or_else(|e| panic!("freeze failed: {e}"));
+            (job, Arc::clone(&s.jobs))
+        };
+        jobs.submit(job)
+    }
+
+    /// The document's job on `machine`, run to its end: its log entry.
+    fn ran(&self, machine: &str) -> String {
+        self.finish(self.send(machine)).entry_id
+    }
+
+    fn until(&self, what: &str, id: JobId, f: impl Fn(&JobState) -> bool) -> JobState {
+        let jobs = self.jobs();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let state = jobs.get(id).unwrap().state;
+            if f(&state) {
+                return state;
+            }
+            assert!(Instant::now() < deadline, "never {what}: {state:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn check(&self, id: JobId) -> Check {
+        match self.until("a check", id, |s| matches!(s, JobState::Waiting(_))) {
+            JobState::Waiting(c) => c,
+            _ => unreachable!(),
+        }
+    }
+
+    /// The job once it is done; the person confirms every check.
+    fn finish(&self, id: JobId) -> JobView {
+        assert_eq!(self.end(id), JobState::Done);
+        self.jobs().get(id).unwrap()
+    }
+
+    fn end(&self, id: JobId) -> JobState {
+        let jobs = self.jobs();
+        self.until("over", id, |s| {
+            if let JobState::Waiting(c) = s {
+                let _ = if c.changed_since.is_empty() {
+                    jobs.start(id, Origin::User, false)
+                } else {
+                    jobs.start_as_then(id, c.step_index, &c.reason, &c.changed_since, Origin::User)
+                };
+            }
+            !s.is_active()
+        })
+    }
+
+    fn run(&self, entry: &str, only: Option<usize>) -> Result<JobId, CommandError> {
+        let machine = self
+            .s()
+            .cut_log()
+            .get(entry)
+            .and_then(|e| e.machine_id.clone());
+        if let Some(m) = machine {
+            self.show_preset(&m);
+        }
+        unlocked::run_again(&self.s, entry, only)
+    }
+
+    fn file(&self, entry: &str) -> std::path::PathBuf {
+        stored::path(self.config(), entry).unwrap()
+    }
+
+    /// Runs `entry` again. A refusal must queue nothing, send nothing and
+    /// leave the file as it is.
+    fn attempt(&self, entry: &str, only: Option<usize>) -> Try {
+        let seen = || {
+            (
+                self.jobs().jobs().len(),
+                self.shop.sent().len(),
+                std::fs::read(self.file(entry)).ok(),
+            )
+        };
+        let before = seen();
+        match self.run(entry, only) {
+            Ok(id) => match self.end(id) {
+                JobState::Done => Try::Ran,
+                other => Try::Broke(format!("{other:?}")),
+            },
+            Err(CommandError::Refused(text)) => {
+                assert!(before == seen(), "refused, but something changed: {text}");
+                Try::Refused(text)
+            }
+            Err(e) => panic!("no refusal: {e:?}"),
+        }
+    }
+
+    /// [`Recent::attempt`] with the file of `entry` changed by hand, its
+    /// hashes put right. The file is good again after.
+    fn edited(&self, entry: &str, change: &dyn Fn(&mut Entries)) -> Try {
+        let file = self.file(entry);
+        let good = std::fs::read(&file).unwrap();
+        let mut e = unpack(&good);
+        change(&mut e);
+        rehash(&mut e);
+        std::fs::write(&file, pack(&e)).unwrap();
+        let readable = stored::read(self.config(), entry).is_ok();
+        let got = readable.then(|| self.attempt(entry, None));
+        std::fs::write(&file, good).unwrap();
+        got.expect("the reader refuses this one, not the check under test")
+    }
+
+    /// Every case of `cases` changes the file of `entry` and comes to
+    /// `want`. Gives back those that do not.
+    fn each_edit(&self, entry: &str, want: &Try, cases: &[(&str, Edit)]) -> Vec<String> {
+        assert_eq!(self.edited(entry, &|_| {}), Try::Ran, "packed again");
+        cases
+            .iter()
+            .filter_map(|(what, change)| {
+                let one = std::panic::AssertUnwindSafe(|| self.edited(entry, &**change));
+                match std::panic::catch_unwind(one) {
+                    Ok(got) if got == *want => None,
+                    Ok(got) => Some(format!("{what}: {got:?}")),
+                    Err(e) => {
+                        let text = e.downcast_ref::<String>().map(String::as_str);
+                        let text = text.or_else(|| e.downcast_ref::<&str>().copied());
+                        Some(format!("{what}: {text:?}"))
+                    }
+                }
+            })
+            .collect()
+    }
+}
+
+type Edit = Box<dyn Fn(&mut Entries)>;
+
+fn edit(f: impl Fn(&mut Entries) + 'static) -> Edit {
+    Box::new(f)
+}
+
+fn damaged() -> Try {
+    Try::Refused(DAMAGED.into())
+}
+
+/// Changes the commands of step `i`, in its bytes and its listing alike.
+/// GPGL, or HPGL in the plain form.
+fn commands(e: &mut Entries, i: usize, change: impl FnOnce(&mut Vec<String>)) {
+    let bin = format!("steps/{i}.bin");
+    let gpgl = entry(e, &bin).starts_with(b"\x1b\x04");
+    let mut out = Vec::new();
+    edit_json(e, &format!("steps/{i}.listing.json"), |v| {
+        let lines: Vec<(String, String)> = serde_json::from_value(v.clone()).unwrap();
+        out = lines.into_iter().map(|(c, _)| c).collect();
+        change(&mut out);
+        *v = out.iter().map(|c| json!([c, "a note"])).collect();
+    });
+    let end = if gpgl { "\x03" } else { ";" };
+    let mut text = String::from(if gpgl { "\x1b\x04" } else { "" });
+    for c in out.iter().skip(usize::from(gpgl)) {
+        text.push_str(c);
+        text.push_str(end);
+    }
+    if !gpgl {
+        text.push(' ');
+    }
+    *entry(e, &bin) = text.into_bytes();
+}
+
+/// The first command that starts with `prefix` becomes `to`.
+fn set(prefix: &'static str, to: impl Into<String>) -> Edit {
+    let to = to.into();
+    edit(move |e| {
+        commands(e, 0, |c| {
+            let at = c.iter().position(|c| c.starts_with(prefix));
+            c[at.unwrap_or_else(|| panic!("no {prefix}"))] = to.clone();
+        });
+    })
+}
+
+/// `add` right before the way home.
+fn at_the_end(add: &'static [&'static str]) -> Edit {
+    edit(move |e| add_at_the_end(e, add))
+}
+
+fn add_at_the_end(e: &mut Entries, add: &[&str]) {
+    commands(e, 0, |c| {
+        let home = c.iter().rposition(|c| c == "H" || c == "PU0,0").unwrap();
+        c.splice(home..home, add.iter().map(ToString::to_string));
+    });
+}
+
+/// The card and the preview say that step 0 cuts as far as `x`, `y`.
+fn stretch(e: &mut Entries, x: f64, y: f64) {
+    edit_json(e, "job.json", |v| {
+        let b = &mut v["steps"][0]["bounds"];
+        b["x1"] = json!(x);
+        b["y1"] = json!(y);
+    });
+    edit_json(e, "steps/0.plan.json", |v| {
+        let points = &mut v["cut"]["toolpaths"][0]["points"];
+        let um = |mm: f64| (mm * 1000.0).round() as i64;
+        points.as_array_mut().unwrap().push(json!([um(x), um(y)]));
+    });
+}
+
+/// One value of `job.json`.
+fn job_value(at: &'static str, to: serde_json::Value) -> Edit {
+    edit(move |e| {
+        edit_json(e, "job.json", |v| {
+            *v.pointer_mut(at).unwrap_or_else(|| panic!("no {at}")) = to.clone();
+        });
+    })
+}
+
+/// A project "Fox" with the steps "Cut" and "Kiss".
+fn fox() -> Recent {
+    let mut b = bench();
+    b.add_step(true);
+    let doc = b.s.doc_mut();
+    doc.path = Some("/designs/Fox.flatcraft".into());
+    doc.document.job.steps[0].name = "Cut".into();
+    doc.document.job.steps[1].name = "Kiss".into();
+    Recent::new(b)
+}
+
+#[test]
+fn the_whole_job_runs_again_byte_for_byte() {
+    let r = fox();
+    let first = r.send("Bench");
+    let entry = r.finish(first).entry_id;
+    let want = r.shop.sent();
+    assert_eq!(want.len(), 2);
+    r.shop.with(|s| s.sent.clear());
+
+    let id = r.run(&entry, None).unwrap();
+    assert_ne!(id, first);
+    let view = r.finish(id);
+    assert_eq!(r.shop.sent(), want);
+    assert_ne!(view.entry_id, entry);
+    let was = r.jobs().frozen(first).unwrap();
+    let is = r.jobs().frozen(id).unwrap();
+    assert_eq!((&is.name, &is.document), (&was.name, &was.document));
+    assert_eq!((&is.thumbnail, &is.path), (&was.thumbnail, &was.path));
+    assert_eq!((is.origin, &is.at_click), (Origin::User, &None));
+    let log = r.s().cut_log();
+    let e = log.get(&view.entry_id).unwrap();
+    assert_eq!(e.again_of.as_deref(), Some(entry.as_str()));
+    assert_eq!(e.machine_id, log.get(&entry).unwrap().machine_id);
+    assert_eq!(e.steps, log.get(&entry).unwrap().steps);
+}
+
+#[test]
+fn one_step_runs_alone_and_waits_at_its_start_check() {
+    let r = fox();
+    let entry = r.ran("Bench");
+    let want = r.shop.sent().remove(1);
+    r.shop.with(|s| s.sent.clear());
+
+    let id = r.run(&entry, Some(1)).unwrap();
+    let c = r.check(id);
+    assert_eq!(c.reason, CheckReason::Start);
+    assert_eq!((c.step_index, c.step_count), (0, 1));
+    assert_eq!(
+        (c.job.as_str(), c.step_name.as_str()),
+        ("Fox - Kiss", "Kiss")
+    );
+    assert_eq!(c.force, 20);
+    assert!(r.shop.sent().is_empty());
+    let view = r.finish(id);
+    assert_eq!(r.shop.sent(), std::slice::from_ref(&want));
+
+    // The only step of a job is the whole job.
+    r.shop.with(|s| s.sent.clear());
+    let id = r.run(&view.entry_id, Some(0)).unwrap();
+    assert_eq!(r.check(id).job, "Fox - Kiss");
+    r.finish(id);
+    assert_eq!(r.shop.sent(), [want]);
+
+    // There is no third step.
+    let jobs = r.jobs().jobs().len();
+    assert!(r.run(&entry, Some(2)).is_err());
+    assert_eq!(r.jobs().jobs().len(), jobs);
+}
+
+#[test]
+fn a_file_job_writes_the_same_files_again() {
+    let r = fox();
+    r.shop.with(|s| s.write_files = true);
+    let read = |files: &[std::path::PathBuf]| -> Vec<(String, Vec<u8>)> {
+        files
+            .iter()
+            .filter(|f| !f.to_string_lossy().ends_with(".jsonl"))
+            .map(|f| {
+                let name = f.file_name().unwrap().to_string_lossy().into_owned();
+                (name, std::fs::read(f).unwrap())
+            })
+            .collect()
+    };
+    let first = r.finish(r.send("File Output"));
+    let was = read(&first.files);
+    assert_eq!(was.len(), 4, "bytes and listing of two steps: {was:?}");
+    let second = r.finish(r.run(&first.entry_id, None).unwrap());
+    let is = read(&second.files);
+    assert_eq!(read(&first.files), was, "the first files stay");
+    for (a, b) in was.iter().zip(&is) {
+        assert_eq!(a.1, b.1, "{} and {}", a.0, b.0);
+        assert!(!a.0.contains("-2.") && b.0.contains("-2."), "{}", b.0);
+    }
+    assert_eq!(is.len(), was.len());
+}
+
+#[test]
+fn an_export_runs_again_whole_only() {
+    let r = fox();
+    r.shop.with(|s| s.write_files = true);
+    let first = r.finish(r.send("Cricut"));
+    let entry = first.entry_id;
+    for i in [0, 1] {
+        assert_eq!(
+            r.attempt(&entry, Some(i)),
+            Try::Refused(EXPORT_IS_ONE_FILE.into())
+        );
+    }
+    let second = r.finish(r.run(&entry, None).unwrap());
+    let read = |f: &std::path::PathBuf| std::fs::read(f).unwrap();
+    assert_eq!((first.files.len(), second.files.len()), (1, 1));
+    assert_ne!(first.files, second.files);
+    assert_eq!(read(&first.files[0]), read(&second.files[0]));
+
+    // With one step, that step is the whole file.
+    let r = Recent::new(bench());
+    let entry = r.ran("Cricut");
+    assert_eq!(r.attempt(&entry, Some(0)), Try::Ran);
+}
+
+#[test]
+fn a_pen_job_runs_again_with_its_pen() {
+    let mut b = bench();
+    b.s.doc_mut().document.job.steps[0].tool = Tool::Pen;
+    let r = Recent::new(b);
+    let entry = r.ran("Bench");
+    let id = r.run(&entry, None).unwrap();
+    assert_eq!(r.check(id).tool, ToolLine::Pen);
+    r.finish(id);
+    let sent = r.shop.sent();
+    assert_eq!(sent[0], sent[1]);
+    let log = r.s().cut_log();
+    assert_eq!(log.entries.last().unwrap().steps[0].tool, Tool::Pen);
+}
+
+#[test]
+fn a_stopped_job_runs_again_from_its_first_step() {
+    let r = fox();
+    let id = r.send("Bench");
+    let c = r.check(id);
+    assert_eq!(c.step_index, 0);
+    r.jobs().start(id, Origin::User, false).unwrap();
+    r.until(
+        "at step 2",
+        id,
+        |s| matches!(s, JobState::Waiting(c) if c.step_index == 1),
+    );
+    r.jobs().stop(id);
+    r.until("over", id, |s| !s.is_active());
+    let entry = r.jobs().get(id).unwrap().entry_id;
+    assert_eq!(r.shop.sent().len(), 1);
+
+    let id = r.run(&entry, None).unwrap();
+    assert_eq!((r.check(id).step_index, r.check(id).step_count), (0, 2));
+    r.finish(id);
+    let job = r.jobs().frozen(id).unwrap();
+    assert_eq!(r.shop.sent()[1..], bytes_of(&job));
+}
+
+#[test]
+fn a_job_run_again_can_be_run_again() {
+    let r = fox();
+    let first = r.ran("Bench");
+    let second = r.finish(r.run(&first, None).unwrap()).entry_id;
+    let third = r.finish(r.run(&second, None).unwrap()).entry_id;
+    let sent = r.shop.sent();
+    assert_eq!(sent.len(), 6);
+    assert_eq!(sent[..2], sent[4..]);
+    let log = r.s().cut_log();
+    assert_eq!(
+        log.get(&third).unwrap().again_of.as_deref(),
+        Some(second.as_str())
+    );
+
+    // Also after the preset changed: the bytes are still the first job's.
+    r.preset(
+        "Bench",
+        "test-machine",
+        "knife_compensation = { Firmware = { fc = 40 } }\n",
+    );
+    let fourth = r.finish(r.run(&third, None).unwrap()).entry_id;
+    assert_eq!(r.attempt(&fourth, None), Try::Ran);
+    assert_eq!(r.shop.sent()[..2], r.shop.sent()[8..]);
+}
+
+#[test]
+fn the_gone_machine_says_so_and_queues_nothing() {
+    let r = Recent::new(bench());
+    let entry = r.ran("Bench");
+    r.s().machines.list.retain(|m| m.name != "Bench");
+    assert_eq!(r.attempt(&entry, None), Try::Refused(MACHINE_GONE.into()));
+
+    // Its preset is gone.
+    let r = Recent::on("Bench", "test-machine", "");
+    let entry = r.ran("Bench");
+    std::fs::remove_file(r.config().join("plotters/mine.toml")).unwrap();
+    r.s().profiles.reload().unwrap();
+    assert_eq!(
+        r.attempt(&entry, None),
+        Try::Refused(PRESET_UNREADABLE.into())
+    );
+}
+
+#[test]
+fn a_gone_mat_is_named() {
+    // Also on a plotter, whose send names the mat of the open project.
+    each(&["Bench", "Cameo", "File Output"], |machine| {
+        let r = Recent::new(bench());
+        let entry = r.ran(machine);
+        r.preset(
+            machine,
+            match *machine {
+                "Bench" => "test-machine",
+                "Cameo" => CAMEO,
+                _ => "file-output-gpgl-cameo2",
+            },
+            "media = [{ id = \"mat-12x12\", hidden = true }]\n",
+        );
+        assert_eq!(r.attempt(&entry, None), Try::Refused(mat_gone("Mat 12x12")));
+    });
+}
+
+#[test]
+fn a_send_that_is_refused_is_refused_again() {
+    let r = Recent::new(bench());
+    let entry = r.ran("File Output");
+    for m in &mut r.s().machines.list {
+        m.save_to = Some(SaveTo::Ask);
+    }
+    assert_eq!(
+        r.attempt(&entry, None),
+        Try::Refused(headless_asks("File Output"))
+    );
+}
+
+#[test]
+fn a_removed_job_is_refused() {
+    let r = Recent::new(bench());
+    let entry = r.ran("Bench");
+    let file = std::fs::read(r.file(&entry)).unwrap();
+    r.s()
+        .remove_cut_entries(std::slice::from_ref(&entry))
+        .unwrap();
+    assert_eq!(
+        r.attempt(&entry, None),
+        Try::Refused(unusable(Unusable::Missing).into())
+    );
+    // The file is back, the entry is not.
+    std::fs::write(r.file(&entry), &file).unwrap();
+    assert_eq!(
+        r.attempt(&entry, None),
+        Try::Refused("That job was removed from the journal.".into())
+    );
+
+    // A file no entry belongs to.
+    let mut e = unpack(&file);
+    edit_json(&mut e, "head.json", |v| v["entry_id"] = json!("18c2f-99"));
+    std::fs::write(r.file("18c2f-99"), pack(&e)).unwrap();
+    assert_eq!(
+        r.attempt("18c2f-99", None),
+        Try::Refused("That job is not in the journal.".into())
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_read_says_why() {
+    let r = Recent::new(bench());
+    let entry = r.ran("Bench");
+    std::fs::write(r.file(&entry), b"no zip").unwrap();
+    assert_eq!(r.attempt(&entry, None), damaged());
+    let head = br#"{"kind":"flatcraft-recent-job","format_version":99}"#;
+    let newer = vec![("head.json".to_string(), head.to_vec())];
+    std::fs::write(r.file(&entry), pack(&newer)).unwrap();
+    assert_eq!(
+        r.attempt(&entry, None),
+        Try::Refused(unusable(Unusable::Newer).into())
+    );
+}
+
+#[test]
+fn bytes_past_the_mat_are_refused() {
+    let mut bad = Vec::new();
+    // The card and the preview say the same as the bytes in every case.
+    // Mat 12x12: 6096 x 6604 units.
+    let r = Recent::new(bench());
+    let entry = r.ran("Bench");
+    let to = |command: &'static str, x: f64, y: f64| {
+        edit(move |e| {
+            add_at_the_end(e, &[command]);
+            stretch(e, x, y);
+        })
+    };
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[
+            ("feed", to("M6605,400", 20.0, 330.25)),
+            ("carriage", to("M400,6097", 304.85, 20.0)),
+        ],
+    ));
+    bad.extend(r.each_edit(
+        &entry,
+        &Try::Ran,
+        &[("the corner", to("M6604,6096", 304.8, 330.2))],
+    ));
+
+    // A plotter without a reported size: 1200 x 5000 mm at 40 units.
+    let r = Recent::on("File Output", HPGL, "");
+    let entry = r.ran("File Output");
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[
+            ("HPGL feed", to("PA400,200001", 20.0, 5000.03)),
+            ("HPGL carriage", to("PA48001,400", 1200.03, 20.0)),
+        ],
+    ));
+
+    // Whole then, but past the smaller mat of today.
+    let mut b = bench();
+    let id = import_svg(&mut b.s, "far", SQUARE);
+    run(
+        &mut b.s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": 200, "y_mm": 200 }),
+    );
+    let r = Recent::new(b);
+    let entry = r.ran("Bench");
+    for (what, w, h, want) in [
+        ("long enough", 220.0, 220.0, Try::Ran),
+        ("too short", 304.8, 219.0, damaged()),
+        ("too narrow", 219.0, 330.2, damaged()),
+    ] {
+        r.preset(
+            "Bench",
+            "test-machine",
+            &format!(
+                "media = [{{ id = \"mat-12x12\", name = \"Mat 12x12\", kind = \"Mat\", width_mm = {w:?}, height_mm = {h:?}, grid = {{ origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = {w:?}, height_mm = {h:?} }} }}]\n"
+            ),
+        );
+        let got = r.attempt(&entry, None);
+        if got != want {
+            bad.push(format!("{what}: {got:?}"));
+        }
+    }
+    all_good(&bad);
+}
+
+#[test]
+fn bytes_with_another_force_than_the_card_are_refused() {
+    let mut bad = Vec::new();
+    let mut b = bench();
+    let step = &mut b.s.doc_mut().document.job.steps[0];
+    step.speed = Some(5);
+    step.force = Some(10);
+    let r = Recent::new(b);
+    let entry = r.ran("Bench");
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[
+            ("force", set("FX", "FX33")),
+            ("less force", set("FX", "FX9")),
+            ("speed", set("!", "!6")),
+            ("a lower speed first", set("!", "!4")),
+            ("a later force", at_the_end(&["FX33"])),
+            ("a later higher speed", at_the_end(&["!6"])),
+            ("FC", set("FC", "FC30")),
+            ("a later FC", at_the_end(&["FC30"])),
+            ("no force", set("FX", "L0")),
+            ("no speed", set("!", "L0")),
+            ("no FC", set("FC", "L0")),
+            ("work area", set("Z", "Z6605,6096")),
+            ("the card's force", job_value("/steps/0/force", json!(9))),
+            ("the card's speed", job_value("/steps/0/speed", json!(6))),
+            ("the card's passes", job_value("/steps/0/passes", json!(9))),
+            (
+                "the summary's force",
+                job_value("/steps/0/summary/force", json!(9)),
+            ),
+            (
+                "the preset's FC",
+                job_value("/profile/knife_compensation/Firmware/fc", json!(30)),
+            ),
+        ],
+    ));
+    bad.extend(r.each_edit(
+        &entry,
+        &Try::Ran,
+        &[("a later lower speed", at_the_end(&["!4"]))],
+    ));
+
+    // A pen has no FC, whatever the preset says.
+    let mut b = bench();
+    b.s.doc_mut().document.job.steps[0].tool = Tool::Pen;
+    let r = Recent::new(b);
+    let entry = r.ran("Bench");
+    bad.extend(r.each_edit(&entry, &damaged(), &[("a pen", set("FC", "FC18"))]));
+
+    // HPGL sends one speed, or none.
+    let speed = "protocol = { Hpgl = { variant = \"Plain\", speed = 20 } }\n";
+    let r = Recent::on("File Output", HPGL, speed);
+    let entry = r.ran("File Output");
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[
+            ("VS", set("VS", "VS30")),
+            (
+                "no VS",
+                edit(|e| {
+                    commands(e, 0, |c| {
+                        assert_eq!(c.remove(1), "VS20");
+                    });
+                }),
+            ),
+        ],
+    ));
+    let r = Recent::on("File Output", HPGL, "");
+    let entry = r.ran("File Output");
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[(
+            "a VS the preset had not",
+            edit(|e| {
+                commands(e, 0, |c| c.insert(1, "VS20".into()));
+            }),
+        )],
+    ));
+
+    // The mat code of the newer Cameos.
+    let r = Recent::on("Cameo", "silhouette-cameo-4", "");
+    let entry = r.ran("Cameo");
+    bad.extend(r.each_edit(&entry, &damaged(), &[("the mat code", set("TG", "TG2"))]));
+    all_good(&bad);
+}
+
+#[test]
+fn bytes_outside_the_shown_box_are_refused() {
+    let mut bad = Vec::new();
+    // A square of 20 mm.
+    let r = Recent::new(bench());
+    let entry = r.ran("Bench");
+    let b = r.s().cut_log().get(&entry).unwrap().steps[0]
+        .bounds
+        .unwrap();
+    let units = |mm: f64| (mm * 20.0).round() as i64;
+    let to = |x: f64, y: f64| {
+        let command = format!("M{},{}", units(y), units(x));
+        edit(move |e| add_at_the_end(e, &[&command]))
+    };
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[
+            ("right", to(b.x1 + 3.1, b.y1)),
+            ("below", to(b.x1, b.y1 + 3.1)),
+            ("far", to(250.0, 250.0)),
+            (
+                "left and above of a smaller box",
+                edit(move |e| {
+                    let x = b.x0 + 4.0;
+                    let y = b.y0 + 4.0;
+                    edit_json(e, "job.json", |v| {
+                        v["steps"][0]["bounds"]["x0"] = json!(x);
+                        v["steps"][0]["bounds"]["y0"] = json!(y);
+                    });
+                    edit_json(e, "steps/0.plan.json", |v| {
+                        for t in v["cut"]["toolpaths"].as_array_mut().unwrap() {
+                            for p in t["points"].as_array_mut().unwrap() {
+                                for (i, low) in [x, y].into_iter().enumerate() {
+                                    let low = (low * 1000.0).round();
+                                    p[i] = json!(p[i].as_f64().unwrap().max(low) as i64);
+                                }
+                            }
+                        }
+                    });
+                }),
+            ),
+            ("no box", job_value("/steps/0/bounds", json!(null))),
+        ],
+    ));
+    bad.extend(r.each_edit(
+        &entry,
+        &Try::Ran,
+        &[("within 3 mm", to(b.x1 + 2.9, b.y1 + 2.9))],
+    ));
+
+    // The preview draws the plan, the card its box: they are one.
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[
+            (
+                "the box alone",
+                job_value("/steps/0/bounds/x1", json!(200.0)),
+            ),
+            (
+                "the plan alone",
+                edit(|e| {
+                    edit_json(e, "steps/0.plan.json", |v| {
+                        v["cut"]["toolpaths"][0]["points"][0] = json!([200_000, 200_000]);
+                    });
+                }),
+            ),
+            (
+                "no plan",
+                edit(|e| {
+                    edit_json(e, "steps/0.plan.json", |v| {
+                        v["cut"]["toolpaths"] = json!([]);
+                    });
+                }),
+            ),
+        ],
+    ));
+
+    // A blade offset of 1 mm may lead in from 9 mm away.
+    let host = "knife_compensation = { Host = { offset_mm = 1.0, pivot_threshold_deg = 0.0 } }\n";
+    let r = Recent::on("File Output", "file-output-gpgl-cameo2", host);
+    let entry = r.ran("File Output");
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[("past a lead-in", to(b.x1 + 9.1, b.y1))],
+    ));
+    bad.extend(r.each_edit(&entry, &Try::Ran, &[("a lead-in", to(b.x1 + 8.9, b.y1))]));
+
+    // On a roll that mirrors both axes, and writes them the other way.
+    let mut s = bench();
+    run(&mut s.s, "job.set_plotter", json!({ "id": JINKA }));
+    run(&mut s.s, "job.set_media", json!({ "id": "roll" }));
+    run(&mut s.s, "job.set_roll_width", json!({ "width_mm": 200 }));
+    let r = Recent::new(s);
+    r.preset("File Output", JINKA, "");
+    let entry = r.ran("File Output");
+    let far = edit(|e| {
+        // The Jinka form ends in PU0,0;PG; and CR LF.
+        for (name, home, add) in [
+            ("steps/0.bin", "PU0,0;", "PU100,100;PD110,110;"),
+            (
+                "steps/0.listing.json",
+                "[\"PU0,0\"",
+                "[\"PU100,100\",\"x\"],[\"PD110,110\",\"x\"],",
+            ),
+        ] {
+            let text = String::from_utf8(entry_of(e, name)).unwrap();
+            assert_eq!(text.matches(home).count(), 1);
+            let new = text.replace(home, &format!("{add}{home}"));
+            *kept::entry(e, name) = new.into_bytes();
+        }
+    });
+    bad.extend(r.each_edit(&entry, &damaged(), &[("on a roll that mirrors", far)]));
+    all_good(&bad);
+}
+
+fn entry_of(e: &mut Entries, name: &str) -> Vec<u8> {
+    kept::entry(e, name).clone()
+}
+
+#[test]
+fn parts_that_say_otherwise_are_refused() {
+    let mut bad = Vec::new();
+    let r = fox();
+    let entry = r.ran("Bench");
+    let copy = |e: &mut Entries, from: usize, to: usize| {
+        for what in ["bin", "listing.json", "plan.json"] {
+            let data = entry_of(e, &format!("steps/{from}.{what}"));
+            let name = format!("steps/{to}.{what}");
+            match e.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, old)) => *old = data,
+                None => e.push((name, data)),
+            }
+        }
+    };
+    let swap_data = |e: &mut Entries| {
+        for what in ["bin", "listing.json", "plan.json"] {
+            let [a, b] = [0, 1].map(|i| format!("steps/{i}.{what}"));
+            let (x, y) = (entry_of(e, &a), entry_of(e, &b));
+            *kept::entry(e, &a) = y;
+            *kept::entry(e, &b) = x;
+        }
+    };
+    let swap_steps = |e: &mut Entries| {
+        edit_json(e, "job.json", |v| {
+            v["steps"].as_array_mut().unwrap().swap(0, 1);
+        });
+    };
+    let listing = |f: fn(&mut Vec<serde_json::Value>)| {
+        edit(move |e| {
+            edit_json(e, "steps/0.listing.json", |v| f(v.as_array_mut().unwrap()));
+        })
+    };
+    let both_media = |at: &'static str, to: serde_json::Value| {
+        edit(move |e| {
+            edit_json(e, "job.json", |v| {
+                for i in [0, 1] {
+                    *v["steps"][i]["media"].pointer_mut(at).unwrap() = to.clone();
+                }
+            });
+        })
+    };
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[
+            ("a listing line", listing(|l| l[3] = json!(["FX1", "x"]))),
+            (
+                "a listing line less",
+                listing(|l| {
+                    l.pop();
+                }),
+            ),
+            (
+                "a listing line more",
+                listing(|l| l.push(json!(["H", "x"]))),
+            ),
+            ("no listing", listing(Vec::clear)),
+            (
+                "a step twice",
+                edit(move |e| {
+                    copy(e, 0, 1);
+                    edit_json(e, "job.json", |v| v["steps"][1] = v["steps"][0].clone());
+                }),
+            ),
+            (
+                "a third step",
+                edit(move |e| {
+                    copy(e, 0, 2);
+                    edit_json(e, "job.json", |v| {
+                        let first = v["steps"][0].clone();
+                        v["steps"].as_array_mut().unwrap().push(first);
+                    });
+                }),
+            ),
+            (
+                "a third step with an id of its own",
+                edit(move |e| {
+                    copy(e, 0, 2);
+                    edit_json(e, "job.json", |v| {
+                        let mut first = v["steps"][0].clone();
+                        first["step"]["id"] = json!(3);
+                        v["steps"].as_array_mut().unwrap().push(first);
+                    });
+                }),
+            ),
+            ("the steps in another order", edit(swap_steps)),
+            ("their data in another order", edit(swap_data)),
+            (
+                "both in another order",
+                edit(move |e| {
+                    swap_steps(e);
+                    swap_data(e);
+                }),
+            ),
+            (
+                "a step less",
+                edit(|e| {
+                    e.retain(|(n, _)| !n.starts_with("steps/1."));
+                    edit_json(e, "job.json", |v| {
+                        v["steps"].as_array_mut().unwrap().pop();
+                    });
+                }),
+            ),
+            ("a medium of another id", both_media("/id", json!("mine"))),
+            ("a roll", both_media("/kind", json!("Roll"))),
+            ("another grid", both_media("/grid/width_mm", json!(300.0))),
+            (
+                "a medium of another size",
+                edit(|e| {
+                    for i in [0, 1] {
+                        commands(e, i, |c| {
+                            let z = c.iter().position(|c| c.starts_with('Z')).unwrap();
+                            c[z] = "Z12700,6096".into();
+                        });
+                    }
+                    edit_json(e, "job.json", |v| {
+                        for i in [0, 1] {
+                            v["steps"][i]["media"]["height_mm"] = json!(635.0);
+                        }
+                    });
+                }),
+            ),
+            (
+                "a mat the preset does not have",
+                job_value("/mat_id", json!("mine")),
+            ),
+            (
+                "another name for the mat",
+                job_value("/mat", json!("Blue mat")),
+            ),
+            (
+                "values nobody knows",
+                job_value("/steps/0/source", json!("no_data")),
+            ),
+            (
+                "another machine",
+                edit({
+                    let id = r
+                        .s()
+                        .machines
+                        .list
+                        .iter()
+                        .find(|m| m.name == "Cameo")
+                        .unwrap()
+                        .id
+                        .0
+                        .clone();
+                    move |e| edit_json(e, "job.json", |v| v["machine"] = json!(id))
+                }),
+            ),
+        ],
+    ));
+
+    // Two of a step in one file would write its layers twice.
+    let entry = r.ran("Cricut");
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[
+            ("bytes in the second step", edit(move |e| copy(e, 0, 1))),
+            (
+                "nothing in the first",
+                edit(|e| kept::entry(e, "steps/0.bin").clear()),
+            ),
+            ("the bytes in the second step only", edit(swap_data)),
+        ],
+    ));
+    all_good(&bad);
+}
+
+#[test]
+fn a_mirroring_rolls_own_medium_is_checked() {
+    let mut bad = Vec::new();
+    let mut b = bench();
+    run(&mut b.s, "job.set_plotter", json!({ "id": JINKA }));
+    run(&mut b.s, "job.set_media", json!({ "id": "roll" }));
+    run(&mut b.s, "job.set_roll_width", json!({ "width_mm": 200 }));
+    let r = Recent::new(b);
+    r.preset("File Output", JINKA, "");
+    let entry = r.ran("File Output");
+    let medium = |change: fn(&mut serde_json::Value)| {
+        edit(move |e| {
+            edit_json(e, "job.json", |v| change(&mut v["steps"][0]["media"]));
+        })
+    };
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[
+            ("id", medium(|m| m["id"] = json!("mine"))),
+            (
+                "origin",
+                medium(|m| {
+                    m["width_mm"] = json!(201.0);
+                    m["grid"]["origin_x_mm"] = json!(1.0);
+                }),
+            ),
+            // As far as the box check can see, a wider and a longer roll
+            // still hold the cut.
+            (
+                "a wider roll",
+                medium(|m| {
+                    m["width_mm"] = json!(201.0);
+                    m["grid"]["width_mm"] = json!(201.0);
+                }),
+            ),
+            (
+                "a size that is not its grid's",
+                medium(|m| m["height_mm"] = json!(400.0)),
+            ),
+            (
+                "a length no plotter feeds",
+                medium(|m| {
+                    m["height_mm"] = json!(5001.0);
+                    m["grid"]["height_mm"] = json!(5001.0);
+                }),
+            ),
+        ],
+    ));
+    all_good(&bad);
+}
+
+#[test]
+fn a_job_in_another_language_than_the_plotter_is_refused() {
+    let r = Recent::new(bench());
+    let entry = r.ran("File Output");
+    let mut bad = Vec::new();
+    for (what, from, rest) in [
+        ("HPGL", HPGL, ""),
+        (
+            "a newer dialect",
+            "file-output-gpgl-cameo2",
+            "protocol = { Gpgl = { dialect = \"Cameo4Plus\" } }\n",
+        ),
+        ("an export", EXPORT, ""),
+    ] {
+        r.preset("File Output", from, rest);
+        let got = r.attempt(&entry, None);
+        if got != Try::Refused(OTHER_PLOTTER.into()) {
+            bad.push(format!("{what}: {got:?}"));
+        }
+    }
+    all_good(&bad);
+
+    // Every check of a step holds without the session's look before it.
+    let kept = stored::read(r.config(), &entry).unwrap();
+    let today = repeat::Today {
+        machine: r.s().machines.list[0].clone(),
+        profile: shipped(HPGL),
+        previous: Setup::default(),
+        blade_cut_m: None,
+    };
+    let got = repeat::rebuild(&kept, today, None);
+    assert_eq!(got.map(|_| ()), refused(OTHER_PLOTTER));
+}
+
+#[test]
+fn values_outside_todays_range_are_refused() {
+    let mut b = bench();
+    b.add_step(true);
+    let steps = &mut b.s.doc_mut().document.job.steps;
+    for (step, speed, force) in [(0, 5, 10), (1, 7, 20)] {
+        steps[step].speed = Some(speed);
+        steps[step].force = Some(force);
+    }
+    let r = Recent::new(b);
+    let entry = r.ran("Bench");
+    let out = || Try::Refused(OUT_OF_RANGE.into());
+    let mut bad = Vec::new();
+    for (what, rest, only, want) in [
+        (
+            "just in",
+            "speed_range = [5, 7]\nforce_range = [10, 20]\n",
+            None,
+            Try::Ran,
+        ),
+        ("force too high", "force_range = [1, 19]\n", None, out()),
+        ("force too low", "force_range = [11, 33]\n", None, out()),
+        ("speed too high", "speed_range = [1, 6]\n", None, out()),
+        ("speed too low", "speed_range = [6, 10]\n", None, out()),
+        (
+            "only the other step",
+            "force_range = [1, 19]\n",
+            Some(0),
+            Try::Ran,
+        ),
+        ("this step", "force_range = [1, 19]\n", Some(1), out()),
+    ] {
+        r.preset("Bench", "test-machine", rest);
+        let got = r.attempt(&entry, only);
+        if got != want {
+            bad.push(format!("{what}: {got:?}"));
+        }
+    }
+
+    // HPGL: the speed the bytes hold, in the cutter's range of today.
+    let hpgl = |rest: &str| format!("protocol = {{ Hpgl = {{ variant = \"Plain\"{rest} }} }}\n");
+    let r = Recent::on("File Output", HPGL, &hpgl(", speed = 20"));
+    let entry = r.ran("File Output");
+    for (what, rest, want) in [
+        ("VS in range", ", vs_range = [20, 400]", Try::Ran),
+        ("VS too low", ", vs_range = [30, 400]", out()),
+        ("VS too high", ", vs_range = [1, 19]", out()),
+    ] {
+        r.preset("File Output", HPGL, &hpgl(rest));
+        let got = r.attempt(&entry, None);
+        if got != want {
+            bad.push(format!("{what}: {got:?}"));
+        }
+    }
+
+    // A corner cut slower than the plotter goes today: no job has one yet.
+    let mut b = bench();
+    b.s.doc_mut().document.job.steps[0].speed = Some(5);
+    let r = Recent::new(b);
+    let entry = r.ran("Bench");
+    r.preset("Bench", "test-machine", "speed_range = [3, 10]\n");
+    bad.extend(r.each_edit(&entry, &out(), &[("a later speed", at_the_end(&["!2"]))]));
+    all_good(&bad);
+}
+
+#[test]
+fn the_card_compares_with_what_the_machine_holds_now() {
+    let r = Recent::new(bench());
+    let entry = r.ran("Bench");
+    // FlatCraft starts again: only `machines.toml` knows what it holds.
+    let hand = |tool| {
+        let mut m = Machines::read(r.config()).unwrap();
+        for m in &mut m.list {
+            m.remembered.tool = Some(tool);
+        }
+        m.save(r.config()).unwrap();
+        let mut s = Session::new(
+            ProfileStore::load(r.config()).unwrap(),
+            Preferences::default(),
+            false,
+            r.config().to_path_buf(),
+        );
+        let shop = Shop::default();
+        s.use_transports(Box::new(shop.clone()));
+        *shop.runner.lock().unwrap() = Some(Arc::downgrade(&s.jobs));
+        shop.with(|x| x.preset = Some(shipped("test-machine")));
+        let s = Mutex::new(s);
+        let id = unlocked::run_again(&s, &entry, None).unwrap();
+        let jobs = Arc::clone(&s.lock().unwrap().jobs);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let JobState::Waiting(c) = jobs.get(id).unwrap().state {
+                return c.hand_actions;
+            }
+            assert!(Instant::now() < deadline, "no check");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let swaps = |lines: &[String]| lines.iter().any(|l| l.starts_with("Take out the pen"));
+    let lines = hand(Tool::Blade);
+    assert!(!swaps(&lines), "{lines:?}");
+    let lines = hand(Tool::Pen);
+    assert!(swaps(&lines), "{lines:?}");
+}
+
+#[test]
+fn the_open_document_stays_as_it_is() {
+    let r = fox();
+    let entry = r.ran("File Output");
+    let look = || {
+        let s = r.s();
+        let st = s.doc();
+        (
+            st.revision(),
+            st.dirty,
+            st.last_sent_rev(),
+            st.path.clone(),
+            serde_json::to_value(&st.document).unwrap(),
+            s.docs.len(),
+        )
+    };
+    let before = look();
+    assert_eq!(r.attempt(&entry, None), Try::Ran);
+    assert_eq!(r.attempt(&entry, Some(1)), Try::Ran);
+    assert!(before == look());
+    // The answer of then, not today's document's.
+    r.s().doc_mut().dirty = true;
+    let id = r.run(&entry, None).unwrap();
+    let again = r.finish(id).entry_id;
+    let log = r.s().cut_log();
+    assert_eq!(
+        log.get(&again).unwrap().unsaved_changes,
+        log.get(&entry).unwrap().unsaved_changes
+    );
+}
+
+#[test]
+fn the_repeat_counts_for_the_blade_and_not_for_the_last_good_cut() {
+    let r = Recent::new(bench());
+    for m in &mut r.s().machines.list {
+        m.new_blade_at = Some("2026-01-01T00:00:00Z".into());
+    }
+    let first = r.ran("Cameo");
+    let material = r.s().cut_log().get(&first).unwrap().material_id.clone();
+    let good = || {
+        let log = r.s().cut_log();
+        log.last_good(&material).map(|e| e.id.clone())
+    };
+    common::rate_all(&mut r.s(), &first, true, "").unwrap();
+    assert_eq!(good(), Some(first.clone()));
+    let second = r.finish(r.run(&first, None).unwrap()).entry_id;
+    assert_eq!(good(), Some(first.clone()));
+
+    let log = r.s().cut_log();
+    let (a, b) = (log.get(&first).unwrap(), log.get(&second).unwrap());
+    let one = a.size.cut_mm / 1000.0;
+    assert!(one > 0.0);
+    assert_eq!(a.blade_cut_m, Some(0.0));
+    assert_eq!(b.blade_cut_m, Some(one));
+    let s = r.s();
+    let m = s.machines.list.iter().find(|m| m.name == "Cameo").unwrap();
+    let after = flatcraft_engine::machines::blade_cut_m(&log, m).unwrap();
+    assert!((after - 2.0 * one).abs() < 1e-9, "{after}");
+    drop(s);
+
+    common::rate_all(&mut r.s(), &second, true, "").unwrap();
+    assert_eq!(good(), Some(second));
+}
+
+#[test]
+fn an_agent_starts_an_unchanged_repeat_only_with_the_preference() {
+    let r = Recent::new(bench());
+    let entry = r.ran("Bench");
+    let id = r.run(&entry, None).unwrap();
+    r.check(id);
+    let start =
+        || unlocked::execute(&r.s, "jobs.start", json!({ "id": id.0 }), Origin::Agent).map(|_| ());
+    assert_eq!(start(), refused(AGENT_START_REFUSAL));
+    assert!(matches!(
+        r.jobs().get(id).unwrap().state,
+        JobState::Waiting(_)
+    ));
+    std::fs::write(
+        r.config().join("preferences.toml"),
+        "allow_agent_cuts = true\n",
+    )
+    .unwrap();
+    start().unwrap();
+    r.until("done", id, |s| *s == JobState::Done);
+}
+
+#[test]
+fn no_command_runs_a_job_again() {
+    let named: Vec<&str> = registry::all()
+        .iter()
+        .map(|c| c.id())
+        .filter(|id| id.contains("again") || id.contains("repeat"))
+        .collect();
+    assert!(named.is_empty(), "{named:?}");
+    let schema = flatcraft_engine::commands::meta::schema_of("job.send").unwrap();
+    let mut params: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
+    params.sort();
+    assert_eq!(params, ["ids", "machine_id", "name"]);
 }

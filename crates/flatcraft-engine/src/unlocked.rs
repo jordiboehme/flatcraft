@@ -27,15 +27,19 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use flatcraft_core::document::{Document, ObjectId};
 use serde_json::Value;
 
 use crate::commands::export::{ExportParams, PreparedExport, prepare_export};
 use crate::commands::project::{LoadNotes, OpenParams, install_open, load_open, load_open_bytes};
+use crate::jobs::stored::{self, Unusable};
+use crate::jobs::{JobId, again};
 use crate::registry::Command;
-use crate::session::{CommandError, Origin, Session, internal_error};
+use crate::session::{
+    CommandError, NOT_IN_JOURNAL, Origin, REMOVED_FROM_JOURNAL, Session, internal_error,
+};
 
 /// What a command that runs off the lock was doing, for the error when
 /// the document changed on both tries ([`changed_error`]); `None` for a
@@ -385,6 +389,42 @@ pub const PLOTTER_CHANGED: &str = "The plotter changed, so nothing was sent.";
 /// `ids`) to a simulator plotter: it plays only the whole job.
 pub const SIMULATOR_WHOLE: &str =
     "The simulator plays the whole job. Pick a machine to send just the selection.";
+
+/// "Run it again" of the window: reads the kept file of the log entry
+/// `entry_id`, checks it and queues the job, or only its step `only`
+/// (0-based). A refusal queues nothing. Call it off the window's thread
+/// and without the session lock. It runs as the person and is no registry
+/// command, so no agent reaches it.
+pub fn run_again(
+    session: &Mutex<Session>,
+    entry_id: &str,
+    only: Option<usize>,
+) -> Result<JobId, CommandError> {
+    let refused = |text: &str| CommandError::Refused(text.into());
+    let config_dir = lock(session).config_dir.clone();
+    let stored = stored::read(&config_dir, entry_id).map_err(|why| {
+        refused(match why {
+            Unusable::Damaged => again::DAMAGED,
+            other => again::unusable(other),
+        })
+    })?;
+    let (today, runner) = {
+        let mut s = lock(session);
+        begin(&mut s, Origin::User);
+        let log = s.cut_log();
+        if log.removed.contains(entry_id) {
+            return Err(refused(REMOVED_FROM_JOURNAL));
+        }
+        let entry = log.get(entry_id).ok_or_else(|| refused(NOT_IN_JOURNAL))?;
+        if !again::is_of(&stored, entry) {
+            return Err(refused(again::DAMAGED));
+        }
+        let today = again::today(&s, &stored, Origin::User)?;
+        (today, Arc::clone(&s.jobs))
+    };
+    let job = again::rebuild(&stored, today, only)?;
+    Ok(runner.submit(job))
+}
 
 /// `job.send` of the document `doc_id` that only ever simulates: the
 /// window's "Send to Simulator (...)". When the document's plotter is no

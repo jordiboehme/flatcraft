@@ -220,7 +220,7 @@ fn file_folder(s: &Session, machine: &Machine, origin: Origin) -> Result<(), Com
 /// saves ([`file_folder`]). Whether the plotter is connected and needs a
 /// reset is asked when the job runs, after its start check. Returns the
 /// machine.
-fn refusals(
+pub(super) fn refusals(
     s: &Session,
     machine: Option<Machine>,
     profile: &PlotterProfile,

@@ -73,7 +73,7 @@ pub const TOO_MANY_NOTES: &str = concat!(
 /// Why a note cannot be removed: it is not there (any more).
 pub const NOTE_GONE: &str = "That note is not there any more.";
 
-const NOT_IN_JOURNAL: &str = "That job is not in the journal.";
+pub(crate) const NOT_IN_JOURNAL: &str = "That job is not in the journal.";
 pub(crate) const REMOVED_FROM_JOURNAL: &str = "That job was removed from the journal.";
 
 /// What a note goes to: a journal entry the caller already has (the

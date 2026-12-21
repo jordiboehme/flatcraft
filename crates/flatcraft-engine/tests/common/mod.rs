@@ -4,6 +4,8 @@
 
 #![allow(dead_code, reason = "each test file uses only some of the helpers")]
 
+pub mod kept;
+
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{Origin, Session};
