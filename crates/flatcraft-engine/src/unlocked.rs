@@ -35,7 +35,7 @@ use serde_json::Value;
 use crate::commands::export::{ExportParams, PreparedExport, prepare_export};
 use crate::commands::project::{LoadNotes, OpenParams, install_open, load_open, load_open_bytes};
 use crate::jobs::stored::{self, Unusable};
-use crate::jobs::{JobId, again};
+use crate::jobs::{FrozenJob, JobId, again};
 use crate::registry::Command;
 use crate::session::{
     CommandError, NOT_IN_JOURNAL, Origin, REMOVED_FROM_JOURNAL, Session, internal_error,
@@ -408,7 +408,7 @@ pub fn run_again(
             other => again::unusable(other),
         })
     })?;
-    let (today, runner) = {
+    let (today, runner, document, path) = {
         let mut s = lock(session);
         begin(&mut s, Origin::User);
         let log = s.cut_log();
@@ -420,9 +420,19 @@ pub fn run_again(
             return Err(refused(again::DAMAGED));
         }
         let today = again::today(&s, &stored, Origin::User)?;
-        (today, Arc::clone(&s.jobs))
+        (
+            today,
+            Arc::clone(&s.jobs),
+            entry.document.clone(),
+            entry.path.clone(),
+        )
     };
-    let job = again::rebuild(&stored, today, only)?;
+    // The design it names is the one of the log, not of the file.
+    let job = FrozenJob {
+        document,
+        path,
+        ..again::rebuild(&stored, today, only)?
+    };
     Ok(runner.submit(job))
 }
 

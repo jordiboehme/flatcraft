@@ -6,6 +6,9 @@
 //! ([`super::stored`]). Anybody can edit the file with right hashes, so
 //! its bytes are the truth: what the card and the preview say must fit
 //! what the bytes do ([`CheckedJob::facts`]), else nothing is queued.
+//! Box, drawn length, speed, force, compensation and medium are compared,
+//! no points. So one thing stays unproven: another line of the same length
+//! inside the same box passes.
 
 use std::collections::HashSet;
 
@@ -26,7 +29,7 @@ use kurbo::Point;
 use super::runner::MACHINE_GONE;
 use super::state::{Again, Bounds, FrozenJob, FrozenStep, Payload, Setup, Then};
 use super::stored::{StoredJob, Unusable};
-use super::{freeze, send};
+use super::{drawn, freeze, send};
 use crate::cutlog::CutEntry;
 use crate::job::display_name;
 use crate::machines::{self, Machine, SaveTo};
@@ -72,12 +75,44 @@ pub fn mat_gone(mat: &str) -> String {
     )
 }
 
-/// The refusal of a file whose parts do not fit each other, its log entry
-/// or its mat.
-pub const DAMAGED: &str = "The kept data of this job is damaged, so nothing was sent. Use these settings makes it again from its project file.";
+/// The refusal when `mat` (its name) is smaller today than what the job
+/// needs.
+pub fn past_the_mat(mat: &str) -> String {
+    format!(
+        "This job reaches past the {mat} as it is set up now, so nothing was sent. Use these settings makes it again on the mat you have."
+    )
+}
+
+/// [`past_the_mat`] before a step after the first.
+pub fn past_the_mat_later(mat: &str) -> String {
+    format!(
+        "The rest of this job reaches past the {mat} as it is set up now. The steps before this one are done, nothing more was sent. Pick the job in the journal, press Use these settings and run only the steps that are left on the mat you have."
+    )
+}
+
+/// [`past_the_mat`] at a resume.
+pub fn past_the_mat_paused(mat: &str) -> String {
+    format!(
+        "This job reaches past the {mat} as it is set up now. The job stays paused and nothing more was sent. Give the mat its old size back in the plotter preset, then resume, or stop the job."
+    )
+}
 
 /// The refusal of values today's preset does not allow.
 pub const OUT_OF_RANGE: &str = "This plotter's preset does not allow the speed or force of this job any more, so nothing was sent. Use these settings makes it again with values that fit.";
+
+/// [`OUT_OF_RANGE`] before a step after the first.
+pub const OUT_OF_RANGE_LATER: &str = "This plotter's preset does not allow the speed or force of the rest of this job any more. The steps before this one are done, nothing more was sent. Pick the job in the journal, press Use these settings and run only the steps that are left with values that fit.";
+
+/// [`OUT_OF_RANGE`] at a resume.
+pub const OUT_OF_RANGE_PAUSED: &str = "This plotter's preset does not allow the speed or force of this job any more. The job stays paused and nothing more was sent. Give the plotter preset its old ranges back, then resume, or stop the job.";
+
+/// The refusal of a file whose parts do not fit each other, its log entry
+/// or its mat of then.
+pub const DAMAGED: &str =
+    "The kept data of this job is damaged, so nothing was sent. Use these settings makes it again.";
+
+/// [`DAMAGED`] once a part of the job was sent.
+const DAMAGED_LATER: &str = "The kept data of this job is damaged, so nothing more was sent. Use these settings makes it again.";
 
 /// The refusal of one step of an export of several.
 pub const EXPORT_IS_ONE_FILE: &str = "An export writes all steps into one file, so one step cannot run alone. Run the whole job again.";
@@ -93,10 +128,10 @@ pub fn unusable(why: Unusable) -> &'static str {
             "A newer FlatCraft kept this job. Update FlatCraft to run it again, or press Use these settings."
         }
         Unusable::Damaged => {
-            "The kept data of this job is damaged. Use these settings makes it again from its project file."
+            "The kept data of this job is damaged. Use these settings makes it again."
         }
         Unusable::TooBig => {
-            "The kept data of this job is larger than FlatCraft reads. Use these settings makes it again from its project file."
+            "The kept data of this job is larger than FlatCraft reads. Use these settings makes it again."
         }
     }
 }
@@ -108,6 +143,11 @@ pub(super) enum Misfit {
     OtherPlotter,
     /// The mat, by name.
     MatGone(String),
+    /// The mat, by name.
+    PastTheMat(String),
+    OutOfRange,
+    /// Nobody can tell what the bytes do.
+    Damaged,
 }
 
 /// How far the job is when it does not fit: its text must stay true.
@@ -133,6 +173,14 @@ impl Misfit {
             (Self::MatGone(mat), When::First) => mat_gone(mat),
             (Self::MatGone(mat), When::Later) => mat_gone_later(mat),
             (Self::MatGone(mat), When::Paused) => mat_gone_paused(mat),
+            (Self::PastTheMat(mat), When::First) => past_the_mat(mat),
+            (Self::PastTheMat(mat), When::Later) => past_the_mat_later(mat),
+            (Self::PastTheMat(mat), When::Paused) => past_the_mat_paused(mat),
+            (Self::OutOfRange, When::First) => OUT_OF_RANGE.into(),
+            (Self::OutOfRange, When::Later) => OUT_OF_RANGE_LATER.into(),
+            (Self::OutOfRange, When::Paused) => OUT_OF_RANGE_PAUSED.into(),
+            (Self::Damaged, When::First) => DAMAGED.into(),
+            (Self::Damaged, When::Later | When::Paused) => DAMAGED_LATER.into(),
         }
     }
 }
@@ -446,15 +494,23 @@ fn refused(text: &str) -> CommandError {
 }
 
 /// Whether `stored` is what ran as `entry`. A file whose steps changed
-/// places as a whole fits itself: only the log knows their order.
+/// places as a whole fits itself: only the log knows their order. What an
+/// older entry does not say is not compared.
 pub(crate) fn is_of(stored: &StoredJob, entry: &CutEntry) -> bool {
     let job = &stored.frozen;
+    let cut_mm: f64 = job.steps.iter().map(|s| s.summary.cut_mm).sum();
+    let is = |logged: &str, kept: &str| logged.is_empty() || logged == kept;
     entry.machine_id.as_ref() == Some(&job.machine)
+        && is(&entry.mat_id, &job.mat_id)
+        && (entry.size.cut_mm - cut_mm).abs() <= 0.001
         && entry.steps.len() == job.steps.len()
         && entry.steps.iter().zip(&job.steps).all(|(l, s)| {
             l.step_id == Some(s.step.id.0)
                 && (l.tool, l.speed, l.force, l.passes)
                     == (s.tool.tool(), s.speed, s.force, s.passes)
+                && is(&l.material_id, &s.step.material_id)
+                && (l.blade_depth.is_none() || l.blade_depth == s.blade_depth)
+                && (l.bounds.is_none() || same_box(l.bounds, s.bounds))
         })
 }
 
@@ -539,7 +595,8 @@ pub fn rebuild(
     let steps = &was.steps[run.clone()];
     for s in steps {
         if let Payload::Commands(c) = &s.payload {
-            runs_on(c, &was.profile, &today.profile, &was.mat_id)?;
+            runs_on(c, &was.profile, &today.profile, &was.mat_id)
+                .map_err(|m| refused(&m.text(When::First)))?;
         }
     }
     let alone = only.is_some() && several;
@@ -591,8 +648,9 @@ fn medium_of<'a>(profile: &'a PlotterProfile, id: &str) -> Option<&'a Media> {
     profile.media.iter().find(|m| m.id == id)
 }
 
-/// Whether all parts of the file say the same as its bytes. False for no
-/// job FlatCraft froze itself.
+/// Whether all parts of the file say the same as its bytes. A job FlatCraft
+/// froze itself must always pass: `every_fresh_job_passes_its_own_checks`
+/// (`tests/run_again.rs`) builds many kinds of them.
 fn is_sound(stored: &StoredJob) -> bool {
     let job = &*stored.frozen;
     let Some(mat) = medium_of(&job.profile, &job.mat_id) else {
@@ -622,11 +680,15 @@ fn is_sound(stored: &StoredJob) -> bool {
 }
 
 /// The card and the numbers of the log have the same values, and somebody
-/// knew them. A pen draws whatever the material.
+/// knew them: on a material without data the person typed the force
+/// ([`crate::materials`] refuses a send with an invented one). A pen draws
+/// whatever the material.
 fn says_one_thing(s: &FrozenStep) -> bool {
     let sum = &s.summary;
     (s.speed, s.force, s.passes) == (sum.speed, sum.force, sum.passes)
-        && (s.tool.tool() == Tool::Pen || s.source != ValueSource::NoData)
+        && (s.tool.tool() == Tool::Pen
+            || s.source != ValueSource::NoData
+            || s.step.force == Some(s.force))
 }
 
 /// Whether a step on `mat` of the preset `then` can have the medium `m`:
@@ -662,14 +724,17 @@ fn is_medium_of(m: &Media, mat: &Media, then: &PlotterProfile, roll_width_mm: Op
 /// Whether the bytes `c` of step `s` do what its card, listing and preview
 /// say, on the medium `m` of the preset `then`.
 fn does_what_it_says(c: &CheckedJob, s: &FrozenStep, m: &Media, then: &PlotterProfile) -> bool {
+    let Some((paths, _)) = s.toolpaths() else {
+        return false;
+    };
     then.protocol.language() == Some(c.language())
         && is_listed(c)
-        && s.toolpaths()
-            .is_some_and(|(paths, _)| same_box(Bounds::of_toolpaths(paths), s.bounds))
+        && same_box(Bounds::of_toolpaths(paths), s.bounds)
         && c.facts(swaps_xy(then.protocol)).is_some_and(|f| {
             has_the_values(&f, s, m, then)
                 && lies_on(&f, m, then.units_per_mm)
                 && lies_in_the_box(&f, s, m, then)
+                && drawn::is_the_plans(&f, s, paths, &device_grid(then, m), then)
         })
 }
 
@@ -761,11 +826,9 @@ const BESIDE_MM: f64 = MAX_HOST_OFFSET_MM + 1.0;
 /// away. An offset of 1 mm went 6.7 mm out in a test.
 const LEAD_IN_OFFSETS: f64 = 9.0;
 
-fn beside_mm(then: &PlotterProfile) -> f64 {
-    match then.knife_compensation {
-        KnifeCompensation::Host { offset_mm, .. } => BESIDE_MM.max(LEAD_IN_OFFSETS * offset_mm),
-        KnifeCompensation::Firmware { .. } | KnifeCompensation::None => BESIDE_MM,
-    }
+fn beside_mm(s: &FrozenStep, then: &PlotterProfile) -> f64 {
+    // A pen has no offset, whatever the preset says of the blade.
+    drawn::host_offset_mm(s, then).map_or(BESIDE_MM, |d| BESIDE_MM.max(LEAD_IN_OFFSETS * d))
 }
 
 /// Whether every move lies in the box the card and the preview show,
@@ -774,7 +837,7 @@ fn lies_in_the_box(f: &JobFacts, s: &FrozenStep, m: &Media, then: &PlotterProfil
     let Some(b) = s.bounds else {
         return false;
     };
-    let mm = beside_mm(then);
+    let mm = beside_mm(s, then);
     let grid = device_grid(then, m);
     let [p, q] = [(b.x0 - mm, b.y0 - mm), (b.x1 + mm, b.y1 + mm)]
         .map(|(x, y)| grid.rounded_units(Point::new(x, y)));
@@ -784,20 +847,19 @@ fn lies_in_the_box(f: &JobFacts, s: &FrozenStep, m: &Media, then: &PlotterProfil
     within(f.x, p.x, q.x) && within(f.y, p.y, q.y)
 }
 
-/// Refuses bytes that do not lie on the mat of today, or hold a speed or
-/// force its preset does not allow.
-fn runs_on(
+/// Refuses bytes that reach past the mat of today, or hold a speed or force
+/// its preset does not allow. The click asks it, and the runner whenever it
+/// compares ([`super::runner`]).
+pub(super) fn runs_on(
     c: &CheckedJob,
     then: &PlotterProfile,
     now: &PlotterProfile,
     mat_id: &str,
-) -> Result<(), CommandError> {
-    let facts = c.facts(swaps_xy(then.protocol));
-    let (Some(f), Some(mat)) = (facts, medium_of(now, mat_id)) else {
-        return Err(refused(DAMAGED));
-    };
+) -> Result<(), Misfit> {
+    let f = c.facts(swaps_xy(then.protocol)).ok_or(Misfit::Damaged)?;
+    let mat = medium_of(now, mat_id).ok_or_else(|| Misfit::MatGone(mat_id.into()))?;
     if !lies_on(&f, mat, now.units_per_mm) {
-        return Err(refused(DAMAGED));
+        return Err(Misfit::PastTheMat(mat.name.clone()));
     }
     let allowed = match now.protocol {
         Protocol::Gpgl { dialect } => {
@@ -822,6 +884,6 @@ fn runs_on(
     if allowed {
         Ok(())
     } else {
-        Err(refused(OUT_OF_RANGE))
+        Err(Misfit::OutOfRange)
     }
 }

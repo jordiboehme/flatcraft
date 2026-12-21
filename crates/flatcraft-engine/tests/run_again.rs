@@ -20,8 +20,9 @@ use flatcraft_device::{
 };
 use flatcraft_engine::jobs::again::{
     self as repeat, DAMAGED, EXPORT_IS_ONE_FILE, OTHER_PLOTTER, OTHER_PLOTTER_LATER,
-    OTHER_PLOTTER_PAUSED, OUT_OF_RANGE, PRESET_UNREADABLE, PRESET_UNREADABLE_LATER,
-    PRESET_UNREADABLE_PAUSED, compare, mat_gone, mat_gone_later, mat_gone_paused, unusable,
+    OTHER_PLOTTER_PAUSED, OUT_OF_RANGE, OUT_OF_RANGE_LATER, OUT_OF_RANGE_PAUSED, PRESET_UNREADABLE,
+    PRESET_UNREADABLE_LATER, PRESET_UNREADABLE_PAUSED, compare, mat_gone, mat_gone_later,
+    mat_gone_paused, past_the_mat, past_the_mat_later, past_the_mat_paused, unusable,
 };
 use flatcraft_engine::jobs::check::END_NOT_SEEN;
 use flatcraft_engine::jobs::freeze::freeze_built;
@@ -1612,9 +1613,17 @@ fn a_resume_shows_what_applies_now() {
 
 type ShopChange = fn(&mut ShopState);
 
+fn smaller_mat(s: &mut ShopState) {
+    s.preset.as_mut().unwrap().media[0].width_mm = 12.0;
+}
+
+fn narrower_range(s: &mut ShopState) {
+    s.preset.as_mut().unwrap().force_range = [33, 33];
+}
+
 /// What does not fit any more, with its text for a later step and for a
 /// paused job.
-fn misfits() -> [(ShopChange, String, String); 3] {
+fn misfits() -> [(ShopChange, String, String); 5] {
     [
         (
             |s| s.preset = None,
@@ -1630,6 +1639,16 @@ fn misfits() -> [(ShopChange, String, String); 3] {
             |s| s.preset.as_mut().unwrap().media.clear(),
             mat_gone_later("Mat 12x12"),
             mat_gone_paused("Mat 12x12"),
+        ),
+        (
+            smaller_mat,
+            past_the_mat_later("Mat 12x12"),
+            past_the_mat_paused("Mat 12x12"),
+        ),
+        (
+            narrower_range,
+            OUT_OF_RANGE_LATER.into(),
+            OUT_OF_RANGE_PAUSED.into(),
         ),
     ]
 }
@@ -1720,6 +1739,56 @@ fn a_later_step_that_does_not_fit_says_what_is_done() {
             assert!(!text.contains("run the job again"), "{text}");
             assert!(text.contains("nothing more was sent"), "{text}");
         }
+    }
+}
+
+#[test]
+fn a_smaller_mat_or_range_is_refused_before_and_after_the_go() {
+    let cases: [(ShopChange, String); 2] = [
+        (smaller_mat, past_the_mat("Mat 12x12")),
+        (narrower_range, OUT_OF_RANGE.into()),
+    ];
+    each(&cases, |(change, text)| {
+        // Changed while it waited in the queue: no card.
+        let b = bench();
+        b.shop.with(|s| s.preset = None);
+        let job = again(b.frozen("Bench"));
+        b.shop.with(|s| {
+            s.preset = Some(job.profile.clone());
+            change(s);
+        });
+        let id = b.s.jobs.submit(job);
+        let state = b.until("refused or on its card", id, |s| {
+            !s.is_active() || matches!(s, JobState::Waiting(_))
+        });
+        assert_eq!(state, JobState::Failed(text.clone()));
+        assert_eq!(b.shop.sent().len(), 0);
+
+        // Changed while the card stood there.
+        let b = bench();
+        let id = b.submit("Bench", |_| {});
+        b.check("the check", id, |_| true);
+        b.shop.with(change);
+        b.s.jobs.start(id, Origin::User, false).unwrap();
+        let state = b.until("over", id, |s| !s.is_active());
+        assert_eq!(state, JobState::Failed(text.clone()));
+        assert_eq!(b.shop.sent().len(), 0);
+
+        // A job from the open design never asks.
+        let b = bench();
+        let job = b.frozen("Bench");
+        b.shop.with(|s| {
+            s.preset = Some(job.profile.clone());
+            change(s);
+        });
+        let id = b.s.jobs.submit(job);
+        b.check("the check", id, |_| true);
+        b.s.jobs.start(id, Origin::User, false).unwrap();
+        b.done(id);
+    });
+    // They name their moment.
+    for text in [past_the_mat("Mat 12x12"), OUT_OF_RANGE.into()] {
+        assert!(text.contains("so nothing was sent"), "{text}");
     }
 }
 
@@ -1846,6 +1915,54 @@ fn mixed(s: &mut Session) {
     run(s, "object.set_step", json!({ "ids": [pen], "step": step }));
 }
 
+fn typed(s: &mut Session, force: u8) {
+    import_svg(s, "circles", CIRCLES);
+    let step = &mut s.doc_mut().document.job.steps[0];
+    step.material_id = "own-mystery-foil".into();
+    step.force = Some(force);
+}
+
+/// Shapes a few device units in size, many corners and an open zigzag.
+fn small(s: &mut Session) {
+    let dots: String = (0..40)
+        .map(|i| {
+            let r = 0.04 + 0.03 * f64::from(i);
+            let (x, y) = (
+                3.013 + 3.1 * f64::from(i % 10),
+                3.027 + 3.1 * f64::from(i / 10),
+            );
+            format!(
+                "M{:.3},{y:.3}a{r:.3} {r:.3} 0 1 0 {:.3} 0a{r:.3} {r:.3} 0 1 0 -{:.3} 0Z",
+                x - r,
+                2.0 * r,
+                2.0 * r
+            )
+        })
+        .collect();
+    let star: String = (0..36)
+        .map(|i| {
+            let (r, a) = ([4.0, 1.0][i % 2], i as f64 * std::f64::consts::PI / 18.0);
+            let c = if i == 0 { 'M' } else { 'L' };
+            format!("{c}{:.3},{:.3}", 8.0 + r * a.cos(), 20.0 + r * a.sin())
+        })
+        .collect();
+    let zigzag: String = (0..60)
+        .map(|i| {
+            let c = if i == 0 { 'M' } else { 'L' };
+            format!(
+                "{c}{:.3},{:.3}",
+                15.0 + 0.11 * f64::from(i),
+                18.0 + 0.3 * f64::from(i % 2)
+            )
+        })
+        .collect();
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="30mm" viewBox="0 0 40 30"><path d="{dots}{star}Z"/><path fill="none" stroke="black" d="{zigzag}"/></svg>"#
+    );
+    let id = import_svg(s, "small", &svg);
+    common::move_in(s, id);
+}
+
 /// `frozen` through its file and back, built again for the machine of `s`
 /// whole and each step alone. Says what went wrong.
 fn through_its_file(d: &Dirs, s: &Session, frozen: &FrozenJob) -> Result<(), String> {
@@ -1940,6 +2057,37 @@ fn every_fresh_job_passes_its_own_checks() {
         host(1.0),
         make(weeding),
     ));
+    for (what, rest) in [
+        ("firmware", String::new()),
+        ("host", host(0.25)),
+        (
+            "host, turns under 60 deg cut through",
+            host(0.25).replace("= 0.0", "= 60.0"),
+        ),
+    ] {
+        cases.push((
+            format!("passes there and back, {what}"),
+            CAMEO.into(),
+            rest,
+            make(|s| {
+                mixed(s);
+                small(s);
+                let step = &mut s.doc_mut().document.job.steps[0];
+                step.material_id = "own-reverse-foil".into();
+                step.force = Some(9);
+                step.passes = Some(4);
+            }),
+        ));
+    }
+    cases.push((
+        "host, scaled apart".into(),
+        CAMEO.into(),
+        format!("{}scale_x = 1.02\nscale_y = 0.97\n", host(0.25)),
+        make(|s| {
+            mixed(s);
+            small(s);
+        }),
+    ));
     for mirror in ["layout", "each_group"] {
         cases.push((
             format!("mirrored {mirror}"),
@@ -2030,6 +2178,43 @@ fn every_fresh_job_passes_its_own_checks() {
             step.material_id = "own-mystery-foil".into();
         }),
     ));
+    // Somebody typed it, so somebody knew it.
+    for force in [1, 2, 33] {
+        cases.push((
+            format!("force {force} typed on a material nobody knows"),
+            CAMEO.into(),
+            String::new(),
+            make(match force {
+                1 => |s| typed(s, 1),
+                2 => |s| typed(s, 2),
+                _ => |s| typed(s, 33),
+            }),
+        ));
+    }
+    for (from, what) in [(CAMEO, "GPGL"), (HPGL, "HPGL")] {
+        for mm in [0.0, 0.05, 0.25, 1.0, 2.0] {
+            for lifts in [false, true] {
+                let rest = if mm == 0.0 {
+                    "knife_compensation = \"None\"\n".into()
+                } else {
+                    host(mm)
+                };
+                cases.push((
+                    format!("small and dense, host {mm} {what}, lifts {lifts}"),
+                    from.into(),
+                    rest,
+                    Box::new(move |s| {
+                        small(s);
+                        let step = &mut s.doc_mut().document.job.steps[0];
+                        step.passes = Some(3);
+                        if lifts {
+                            step.material_id = "cardstock-heavy".into();
+                        }
+                    }),
+                ));
+            }
+        }
+    }
 
     let mut bad = Vec::new();
     let mut check = |what: &str, d: &Dirs, s: &Session, job: &FrozenJob| {
@@ -2047,6 +2232,10 @@ fn every_fresh_job_passes_its_own_checks() {
         let types = d.config.path().join(flatcraft_materials::own::OWN_DIR);
         std::fs::create_dir_all(types.join("types")).unwrap();
         std::fs::write(types.join("types/own-mystery-foil.toml"), mystery).unwrap();
+        let back = mystery
+            .replace("mystery", "reverse")
+            .replace("passes = false", "passes = true");
+        std::fs::write(types.join("types/own-reverse-foil.toml"), back).unwrap();
         let mut s = session(&d);
         make(&mut s);
         s.machines.list[0].profile_id = "mine".into();
@@ -2264,10 +2453,49 @@ impl Recent {
         change(&mut e);
         rehash(&mut e);
         std::fs::write(&file, pack(&e)).unwrap();
+        // The log says what the file says, so the check under test is the
+        // one that sees the change.
+        let mut job = serde_json::Value::Null;
+        edit_json(&mut e, "job.json", |v| job = v.clone());
+        let log = self.log_line(entry, |line| {
+            let steps = job["steps"].as_array().unwrap();
+            let cut = |s: &serde_json::Value| s["summary"]["cut_mm"].as_f64().unwrap();
+            line["size"]["cut_mm"] = json!(steps.iter().map(cut).sum::<f64>());
+            for (l, s) in line["steps"].as_array_mut().unwrap().iter_mut().zip(steps) {
+                l["bounds"] = s["bounds"].clone();
+                l["passes"] = s["passes"].clone();
+            }
+        });
         let readable = stored::read(self.config(), entry).is_ok();
         let got = readable.then(|| self.attempt(entry, None));
+        self.put_log(&log);
         std::fs::write(&file, good).unwrap();
         got.expect("the reader refuses this one, not the check under test")
+    }
+
+    /// Changes the line of `entry` in the cut log. Gives back the log as it
+    /// was.
+    fn log_line(&self, entry: &str, change: impl FnOnce(&mut serde_json::Value)) -> String {
+        let old = std::fs::read_to_string(cutlog::path(self.config())).unwrap();
+        let mut change = Some(change);
+        let new: String = old
+            .lines()
+            .map(|l| {
+                let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
+                if v["kind"] == "cut" && v["id"] == entry {
+                    change.take().unwrap()(&mut v);
+                }
+                format!("{v}\n")
+            })
+            .collect();
+        assert!(change.is_none(), "{entry} is not in the log");
+        self.put_log(&new);
+        old
+    }
+
+    /// Writes the log. A session reads a changed one again.
+    fn put_log(&self, text: &str) {
+        std::fs::write(cutlog::path(self.config()), text).unwrap();
     }
 
     /// Every case of `cases` changes the file of `entry` and comes to
@@ -2349,17 +2577,24 @@ fn add_at_the_end(e: &mut Entries, add: &[&str]) {
     });
 }
 
-/// The card and the preview say that step 0 cuts as far as `x`, `y`.
+/// The card and the preview say that step 0 cuts 1 mm more, to `x`, `y`
+/// from its left.
 fn stretch(e: &mut Entries, x: f64, y: f64) {
     edit_json(e, "job.json", |v| {
         let b = &mut v["steps"][0]["bounds"];
         b["x1"] = json!(x);
         b["y1"] = json!(y);
+        let cut = &mut v["steps"][0]["summary"]["cut_mm"];
+        *cut = json!(cut.as_f64().unwrap() + 1.0);
     });
     edit_json(e, "steps/0.plan.json", |v| {
-        let points = &mut v["cut"]["toolpaths"][0]["points"];
+        let paths = v["cut"]["toolpaths"].as_array_mut().unwrap();
         let um = |mm: f64| (mm * 1000.0).round() as i64;
-        points.as_array_mut().unwrap().push(json!([um(x), um(y)]));
+        let mut line = paths[0].clone();
+        line["points"] = json!([[um(x - 1.0), um(y)], [um(x), um(y)]]);
+        line["closed"] = json!(false);
+        line["lap_range"] = json!([0, 2]);
+        paths.push(line);
     });
 }
 
@@ -2659,9 +2894,9 @@ fn bytes_past_the_mat_are_refused() {
     // Mat 12x12: 6096 x 6604 units.
     let r = Recent::new(bench());
     let entry = r.ran("Bench");
-    let to = |command: &'static str, x: f64, y: f64| {
+    let to = |commands: &'static [&'static str], x: f64, y: f64| {
         edit(move |e| {
-            add_at_the_end(e, &[command]);
+            add_at_the_end(e, commands);
             stretch(e, x, y);
         })
     };
@@ -2669,14 +2904,17 @@ fn bytes_past_the_mat_are_refused() {
         &entry,
         &damaged(),
         &[
-            ("feed", to("M6605,400", 20.0, 330.25)),
-            ("carriage", to("M400,6097", 304.85, 20.0)),
+            ("feed", to(&["M6605,380", "D6605,400"], 20.0, 330.25)),
+            ("carriage", to(&["M400,6077", "D400,6097"], 304.85, 20.0)),
         ],
     ));
     bad.extend(r.each_edit(
         &entry,
         &Try::Ran,
-        &[("the corner", to("M6604,6096", 304.8, 330.2))],
+        &[(
+            "the corner",
+            to(&["M6604,6076", "D6604,6096"], 304.8, 330.2),
+        )],
     ));
 
     // A plotter without a reported size: 1200 x 5000 mm at 40 units.
@@ -2686,9 +2924,31 @@ fn bytes_past_the_mat_are_refused() {
         &entry,
         &damaged(),
         &[
-            ("HPGL feed", to("PA400,200001", 20.0, 5000.03)),
-            ("HPGL carriage", to("PA48001,400", 1200.03, 20.0)),
+            (
+                "HPGL feed",
+                to(
+                    &["PU", "PA760,200001", "PD", "PA800,200001"],
+                    20.0,
+                    5000.025,
+                ),
+            ),
+            (
+                "HPGL carriage",
+                to(&["PU", "PA47961,800", "PD", "PA48001,800"], 1200.025, 20.0),
+            ),
         ],
+    ));
+    bad.extend(r.each_edit(
+        &entry,
+        &Try::Ran,
+        &[(
+            "the HPGL corner",
+            to(
+                &["PU", "PA47960,200000", "PD", "PA48000,200000"],
+                1200.0,
+                5000.0,
+            ),
+        )],
     ));
 
     // Whole then, but past the smaller mat of today.
@@ -2701,10 +2961,11 @@ fn bytes_past_the_mat_are_refused() {
     );
     let r = Recent::new(b);
     let entry = r.ran("Bench");
+    let past = || Try::Refused(past_the_mat("Mat 12x12"));
     for (what, w, h, want) in [
         ("long enough", 220.0, 220.0, Try::Ran),
-        ("too short", 304.8, 219.0, damaged()),
-        ("too narrow", 219.0, 330.2, damaged()),
+        ("too short", 304.8, 219.0, past()),
+        ("too narrow", 219.0, 330.2, past()),
     ] {
         r.preset(
             "Bench",
@@ -2901,6 +3162,22 @@ fn bytes_outside_the_shown_box_are_refused() {
     ));
     bad.extend(r.each_edit(&entry, &Try::Ran, &[("a lead-in", to(b.x1 + 8.9, b.y1))]));
 
+    // A pen has no lead-in, whatever the preset says of the blade.
+    let mut b = bench();
+    b.s.doc_mut().document.job.steps[0].tool = Tool::Pen;
+    let r = Recent::new(b);
+    r.preset("File Output", "file-output-gpgl-cameo2", host);
+    let entry = r.ran("File Output");
+    let b = r.s().cut_log().get(&entry).unwrap().steps[0]
+        .bounds
+        .unwrap();
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[("beside a pen", to(b.x1 + 3.1, b.y1))],
+    ));
+    bad.extend(r.each_edit(&entry, &Try::Ran, &[("a pen", to(b.x1 + 2.9, b.y1))]));
+
     // On a roll that mirrors both axes, and writes them the other way.
     let mut s = bench();
     run(&mut s.s, "job.set_plotter", json!({ "id": JINKA }));
@@ -2927,6 +3204,292 @@ fn bytes_outside_the_shown_box_are_refused() {
     });
     bad.extend(r.each_edit(&entry, &damaged(), &[("on a roll that mirrors", far)]));
     all_good(&bad);
+}
+
+/// Where each path of `c` starts, and the way home at last.
+fn starts(c: &[String]) -> Vec<usize> {
+    let up = |c: &str| c.starts_with('M') || c == "PU";
+    let home = c.iter().rposition(|c| c == "H" || c == "PU0,0").unwrap();
+    let mut at: Vec<usize> = (0..home).filter(|i| up(&c[*i])).collect();
+    at.push(home);
+    at
+}
+
+fn repeated<T: Clone>(all: &[T], n: usize) -> Vec<T> {
+    std::iter::repeat_n(all, n).flatten().cloned().collect()
+}
+
+/// The whole cut `n` times, in the bytes and the listing alike.
+fn cut_times(e: &mut Entries, n: usize) {
+    commands(e, 0, |c| {
+        let at = starts(c);
+        let (first, home) = (at[0], at[at.len() - 1]);
+        let more = repeated(&c[first..home], n - 1);
+        c.splice(home..home, more);
+    });
+}
+
+fn plan_times(e: &mut Entries, n: usize) {
+    edit_json(e, "steps/0.plan.json", |v| {
+        let paths = v["cut"]["toolpaths"].as_array_mut().unwrap();
+        *paths = repeated(paths, n);
+    });
+}
+
+fn card_times(e: &mut Entries, by: f64) {
+    edit_json(e, "job.json", |v| {
+        let cut = &mut v["steps"][0]["summary"]["cut_mm"];
+        *cut = json!(cut.as_f64().unwrap() * by);
+    });
+}
+
+#[test]
+fn bytes_that_cut_more_or_less_than_the_plan_are_refused() {
+    let host = |mm: f64| {
+        format!(
+            "knife_compensation = {{ Host = {{ offset_mm = {mm:?}, pivot_threshold_deg = 0.0 }} }}\n"
+        )
+    };
+    let gpgl = "file-output-gpgl-cameo2";
+    let none = "knife_compensation = \"None\"\n".to_string();
+    let mut bad = Vec::new();
+    for (name, from, rest, tool, material) in [
+        ("firmware", gpgl, String::new(), Tool::Blade, None),
+        ("no compensation", gpgl, none, Tool::Blade, None),
+        ("a pen", gpgl, host(1.0), Tool::Pen, None),
+        ("host 0.25", gpgl, host(0.25), Tool::Blade, None),
+        ("host 1.0", gpgl, host(1.0), Tool::Blade, None),
+        (
+            "host 0.25, lifted corners",
+            gpgl,
+            host(0.25),
+            Tool::Blade,
+            Some("cardstock-heavy"),
+        ),
+        ("HPGL", HPGL, String::new(), Tool::Blade, None),
+        ("HPGL, host 0.25", HPGL, host(0.25), Tool::Blade, None),
+    ] {
+        // Two paths that count: a square of 20 mm, and circles.
+        let mut b = bench();
+        let id = import_svg(&mut b.s, "circles", CIRCLES);
+        run(
+            &mut b.s,
+            "object.move",
+            json!({ "ids": [id], "x_mm": 60, "y_mm": 60 }),
+        );
+        let step = &mut b.s.doc_mut().document.job.steps[0];
+        step.tool = tool;
+        if let Some(m) = material {
+            step.material_id = m.into();
+        }
+        let r = Recent::new(b);
+        r.preset("File Output", from, &rest);
+        let entry = r.ran("File Output");
+        let cases = [
+            ("the cut twice", edit(|e| cut_times(e, 2))),
+            ("the cut five times", edit(|e| cut_times(e, 5))),
+            (
+                "one path twice",
+                edit(|e| {
+                    commands(e, 0, |c| {
+                        let at = starts(c);
+                        let path = c[at[0]..at[1]].to_vec();
+                        c.splice(at[0]..at[0], path);
+                    });
+                }),
+            ),
+            (
+                "half of the paths missing",
+                edit(|e| {
+                    commands(e, 0, |c| {
+                        let at = starts(c);
+                        c.drain(at[at.len() / 2]..at[at.len() - 1]);
+                    });
+                }),
+            ),
+            (
+                "the first path missing",
+                edit(|e| {
+                    commands(e, 0, |c| {
+                        let at = starts(c);
+                        c.drain(at[0]..at[1]);
+                    });
+                }),
+            ),
+            ("the card says twice", edit(|e| card_times(e, 2.0))),
+            ("the card says half", edit(|e| card_times(e, 0.5))),
+            ("the plan twice", edit(|e| plan_times(e, 2))),
+            (
+                "bytes and card twice",
+                edit(|e| {
+                    cut_times(e, 2);
+                    card_times(e, 2.0);
+                }),
+            ),
+            (
+                "bytes and plan twice",
+                edit(|e| {
+                    cut_times(e, 2);
+                    plan_times(e, 2);
+                }),
+            ),
+            (
+                "another pass in the plan than on the card",
+                edit(|e| {
+                    edit_json(e, "steps/0.plan.json", |v| {
+                        v["cut"]["toolpaths"][0]["pass"] = json!(7);
+                    });
+                }),
+            ),
+            (
+                "more passes on the card than in the plan",
+                edit(|e| {
+                    edit_json(e, "job.json", |v| {
+                        let passes = v["steps"][0]["passes"].as_u64().unwrap() + 1;
+                        v["steps"][0]["passes"] = json!(passes);
+                        v["steps"][0]["summary"]["passes"] = json!(passes);
+                    });
+                }),
+            ),
+            (
+                "laps the plan does not name",
+                edit(|e| {
+                    cut_times(e, 3);
+                    card_times(e, 3.0);
+                    edit_json(e, "steps/0.plan.json", |v| {
+                        for t in v["cut"]["toolpaths"].as_array_mut().unwrap() {
+                            let points = t["points"].as_array_mut().unwrap();
+                            *points = repeated(points, 3);
+                        }
+                    });
+                }),
+            ),
+        ];
+        let got = r.each_edit(&entry, &damaged(), &cases);
+        bad.extend(got.into_iter().map(|b| format!("{name}, {b}")));
+    }
+
+    // Shapes so small that the way in to them is as long as they are: the
+    // card's length still is that of the bytes.
+    for (name, from) in [("GPGL", gpgl), ("HPGL", HPGL)] {
+        for mm in [0.25, 2.0] {
+            let mut b = bench();
+            small(&mut b.s);
+            let r = Recent::new(b);
+            r.preset("File Output", from, &host(mm));
+            let entry = r.ran("File Output");
+            let cases = [
+                ("the cut twice", edit(|e| cut_times(e, 2))),
+                (
+                    "one path missing",
+                    edit(|e| {
+                        commands(e, 0, |c| {
+                            let at = starts(c);
+                            c.drain(at[5]..at[6]);
+                        });
+                    }),
+                ),
+            ];
+            let got = r.each_edit(&entry, &damaged(), &cases);
+            bad.extend(got.into_iter().map(|b| format!("small, {name} {mm}, {b}")));
+        }
+    }
+    all_good(&bad);
+}
+
+#[test]
+fn a_file_that_differs_from_its_log_entry_is_refused() {
+    type Change = fn(&mut serde_json::Value);
+    let mut b = bench();
+    b.add_step(true);
+    b.s.doc_mut().document.job.steps[0].blade_setting = None;
+    let r = Recent::new(b);
+    let entry = r.ran("Bench");
+    let depth = r.s().cut_log().get(&entry).unwrap().steps[0].blade_depth;
+    assert!(depth.is_some(), "the case below needs one");
+    let other: [(&str, Change); 7] = [
+        ("mat", |v| v["mat_id"] = json!("mat-12x24")),
+        ("material", |v| {
+            v["steps"][1]["material_id"] = json!("cardstock-heavy");
+        }),
+        ("blade depth", |v| v["steps"][0]["blade_depth"] = json!(9)),
+        ("box", |v| v["steps"][1]["bounds"]["x1"] = json!(99.0)),
+        ("cut length", |v| v["size"]["cut_mm"] = json!(1.0)),
+        ("a little less", |v| {
+            let mm = v["size"]["cut_mm"].as_f64().unwrap();
+            v["size"]["cut_mm"] = json!(mm - 0.1);
+        }),
+        ("force", |v| v["steps"][0]["force"] = json!(33)),
+    ];
+    let less: [(&str, Change); 4] = [
+        ("nothing", |_| {}),
+        ("no box", |v| {
+            for s in v["steps"].as_array_mut().unwrap() {
+                s.as_object_mut().unwrap().remove("bounds");
+            }
+        }),
+        ("no blade depth", |v| {
+            for s in v["steps"].as_array_mut().unwrap() {
+                s.as_object_mut().unwrap().remove("blade_depth");
+            }
+        }),
+        ("no colour", |v| {
+            for s in v["steps"].as_array_mut().unwrap() {
+                s.as_object_mut().unwrap().remove("material_colour");
+            }
+        }),
+    ];
+    let mut bad = Vec::new();
+    for (cases, want) in [(&other[..], damaged()), (&less[..], Try::Ran)] {
+        for (what, change) in cases {
+            let log = r.log_line(&entry, change);
+            let got = r.attempt(&entry, None);
+            r.put_log(&log);
+            if got != want {
+                bad.push(format!("{what}: {got:?}"));
+            }
+        }
+    }
+    all_good(&bad);
+}
+
+#[test]
+fn the_design_a_repeat_names_is_the_one_of_the_log() {
+    let r = fox();
+    let entry = r.ran("Bench");
+    let file = r.file(&entry);
+    let mut e = unpack(&std::fs::read(&file).unwrap());
+    edit_json(&mut e, "job.json", |v| {
+        assert_eq!(v["document"], "Fox");
+        assert_eq!(v["path"], "/designs/Fox.flatcraft");
+        v["document"] = json!("Hound");
+        v["path"] = json!("/elsewhere/Hound.flatcraft");
+    });
+    std::fs::write(&file, pack(&e)).unwrap();
+    let new = r.finish(r.run(&entry, None).unwrap()).entry_id;
+    let log = r.s().cut_log();
+    let new = log.get(&new).unwrap();
+    assert_eq!(new.document, "Fox");
+    assert_eq!(
+        new.path.as_deref(),
+        Some(std::path::Path::new("/designs/Fox.flatcraft"))
+    );
+}
+
+#[test]
+fn no_text_promises_a_project_file() {
+    // Not every job had one.
+    for text in [
+        DAMAGED,
+        unusable(Unusable::Damaged),
+        unusable(Unusable::TooBig),
+    ] {
+        assert!(!text.contains("project file"), "{text}");
+        assert!(
+            text.contains("Use these settings makes it again."),
+            "{text}"
+        );
+    }
 }
 
 fn entry_of(e: &mut Entries, name: &str) -> Vec<u8> {
@@ -3069,6 +3632,15 @@ fn parts_that_say_otherwise_are_refused() {
                 job_value("/steps/0/source", json!("no_data")),
             ),
             (
+                "typed, but another force",
+                edit(|e| {
+                    edit_json(e, "job.json", |v| {
+                        v["steps"][1]["source"] = json!("no_data");
+                        v["steps"][1]["step"]["force"] = json!(19);
+                    });
+                }),
+            ),
+            (
                 "another machine",
                 edit({
                     let id = r
@@ -3085,6 +3657,16 @@ fn parts_that_say_otherwise_are_refused() {
                 }),
             ),
         ],
+    ));
+
+    // The second step cuts with a force somebody typed.
+    bad.extend(r.each_edit(
+        &entry,
+        &Try::Ran,
+        &[(
+            "a typed force",
+            job_value("/steps/1/source", json!("no_data")),
+        )],
     ));
 
     // Two of a step in one file would write its layers twice.

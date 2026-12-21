@@ -50,6 +50,17 @@ fn box_of(paths: &[EmitPath], p: &PlotterProfile, media: &str) -> ([u32; 2], [u3
     (range(|p| p.x), range(|p| p.y))
 }
 
+/// How far the tool travels down over `paths` in device units, from the points and not from the
+/// bytes.
+fn drawn_of(paths: &[EmitPath], p: &PlotterProfile, media: &str) -> f64 {
+    let grid = device_grid(p, p.media.iter().find(|m| m.id == media).unwrap());
+    paths
+        .iter()
+        .flat_map(|p| p.points.windows(2))
+        .map(|w| grid.rounded_units(w[0]).distance(grid.rounded_units(w[1])))
+        .sum()
+}
+
 fn preset(id: &str) -> PlotterProfile {
     ProfileStore::system().plotter(id).unwrap()
 }
@@ -170,6 +181,8 @@ fn cameo_2_facts_are_what_was_emitted() {
     let want = JobFacts {
         x,
         y,
+        drawn: drawn_of(&paths, &p, "mat-12x12"),
+        strokes: 1,
         speeds: vec![5],
         forces: vec![10],
         fc: Some(18),
@@ -200,6 +213,8 @@ fn cameo_3_and_4_facts_have_the_mat_code_and_the_last_fc() {
                 Some(JobFacts {
                     x,
                     y,
+                    drawn: drawn_of(&paths, &p, media),
+                    strokes: 1,
                     speeds: vec![5],
                     forces: forces.clone(),
                     fc: Some(18),
@@ -228,6 +243,8 @@ fn every_hpgl_form_gives_the_same_box() {
                     Some(JobFacts {
                         x,
                         y,
+                        drawn: drawn_of(&paths, &p, "m"),
+                        strokes: 2,
                         speeds: speed.into_iter().collect(),
                         forces: vec![],
                         fc: None,
@@ -280,6 +297,53 @@ fn a_long_draw_counts_every_point() {
 }
 
 #[test]
+fn only_what_the_tool_travels_down_is_drawn() {
+    let mut bad = Vec::new();
+    let mut check = |what: &str, f: Option<JobFacts>, drawn: f64, strokes: usize| {
+        let got = f.map(|f| (f.drawn, f.strokes));
+        if got != Some((drawn, strokes)) {
+            bad.push(format!("{what}: {got:?}, not {drawn} in {strokes}"));
+        }
+    };
+    for d in DIALECTS {
+        for (c, drawn, strokes) in [
+            ("M10,20", 0., 0),
+            ("M10,20 M50,90 D53,94", 5., 1),
+            ("M0,0 D3,4,3,14 D3,4", 25., 1),
+            ("M0,0 D3,4 M0,0 D3,4", 10., 2),
+            ("M0,0 D3,4 M3,4 D0,0", 10., 2),
+            ("M0,0 D0,0", 0., 0),
+            ("M0,0 D3,4 H M100,0 D103,4", 10., 2),
+        ] {
+            check(&format!("{d:?} {c}"), cut_facts(c, d), drawn, strokes);
+        }
+    }
+    let pa = |c: &str, drawn, strokes| {
+        let bytes = format!("IN;{c}PU0,0; ");
+        let f = hpgl_facts(bytes.as_bytes(), HpglVariant::Plain, false);
+        (c.to_string(), f, drawn, strokes)
+    };
+    for (c, f, drawn, strokes) in [
+        pa("PU;PA10,20;PD;PA13,24,13,34;", 15., 1),
+        pa("PU;PA10,20;PD;PA13,24;PA13,34;PU;PA0,0;PD;PA0,0;", 15., 1),
+        pa("PU;PA10,20;PD;PA13,24;PU;PA10,20;PD;PA13,24;", 10., 2),
+    ] {
+        check(&c, f, drawn, strokes);
+    }
+    for (c, drawn, strokes) in [
+        ("PU10,20;PD13,24;PD13,34;", 15., 1),
+        ("PU10,20;PD13,24;PU10,20;PD13,24;", 10., 2),
+    ] {
+        for swap_xy in [false, true] {
+            let bytes = format!("IN;{c}PU0,0;PG;\r\n");
+            let f = hpgl_facts(bytes.as_bytes(), HpglVariant::JinkaPage, swap_xy);
+            check(c, f, drawn, strokes);
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
 fn a_second_speed_is_listed_in_order() {
     let f = cut_facts("M10,20 D30,40 !2 FX7 D50,60 !5 D5,70", GpglDialect::Cameo12).unwrap();
     assert_eq!(f.speeds, [5, 2, 5]);
@@ -329,6 +393,8 @@ fn each_gpgl_setting_is_known_and_adds_nothing_to_the_box() {
             let plain = JobFacts {
                 x: [20, 40],
                 y: [10, 30],
+                drawn: 800f64.sqrt(),
+                strokes: 1,
                 speeds: vec![5],
                 forces: vec![10],
                 fc: Some(18),

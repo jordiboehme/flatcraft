@@ -4,6 +4,7 @@
 
 pub mod again;
 pub mod check;
+mod drawn;
 pub mod freeze;
 pub mod log;
 pub mod runner;

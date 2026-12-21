@@ -13,13 +13,18 @@ use crate::hpgl::{split_commands, trailer};
 use crate::profile::{GpglDialect, HpglVariant, JobLanguage};
 
 /// What the bytes of a checked job do, in device units.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JobFacts {
     /// Lowest and highest value over every move and draw, across the
     /// carriage and in the feed direction. The way home (`H`, or the closing
     /// `PU0,0`) is not in it; a last Jinka `PU` to any other point is.
     pub x: [u32; 2],
     pub y: [u32; 2],
+    /// How far the tool travels while it is down, in units.
+    pub drawn: f64,
+    /// How many separate lines that is: how often the tool goes down and
+    /// then travels.
+    pub strokes: usize,
     /// Every speed in order (`!`, or `VS`); empty when the job sends none.
     pub speeds: Vec<u16>,
     /// Every `FX` in order; empty for HPGL.
@@ -45,6 +50,12 @@ pub(crate) fn read(bytes: &[u8], language: JobLanguage, swap_xy: bool) -> Option
 struct Reader {
     /// `[x, y]` of the box, once there is a point.
     area: Option<[[u32; 2]; 2]>,
+    /// Where the last point was.
+    at: Option<(u32, u32)>,
+    drawn: f64,
+    strokes: usize,
+    /// The tool travelled since it went down.
+    in_stroke: bool,
     speeds: Vec<u16>,
     forces: Vec<u8>,
     fc: Option<u16>,
@@ -53,7 +64,33 @@ struct Reader {
 }
 
 impl Reader {
+    /// A move with the tool up.
+    fn go(&mut self, x: u32, y: u32) {
+        self.in_stroke = false;
+        self.point(x, y);
+    }
+
+    /// The way home: up, to a place that is not in the box.
+    fn go_home(&mut self) {
+        self.in_stroke = false;
+        self.at = None;
+    }
+
+    /// A move with the tool down. `None` when nobody knows where it starts.
+    fn draw(&mut self, x: u32, y: u32) -> Option<()> {
+        let (from_x, from_y) = self.at?;
+        let far = f64::from(x.abs_diff(from_x)).hypot(f64::from(y.abs_diff(from_y)));
+        if far > 0.0 {
+            self.strokes += usize::from(!self.in_stroke);
+            self.in_stroke = true;
+            self.drawn += far;
+        }
+        self.point(x, y);
+        Some(())
+    }
+
     fn point(&mut self, x: u32, y: u32) {
+        self.at = Some((x, y));
         let [ax, ay] = self.area.get_or_insert([[x, x], [y, y]]);
         for (range, v) in [(ax, x), (ay, y)] {
             range[0] = range[0].min(v);
@@ -66,6 +103,8 @@ impl Reader {
         Some(JobFacts {
             x,
             y,
+            drawn: self.drawn,
+            strokes: self.strokes,
             speeds: self.speeds,
             forces: self.forces,
             fc: self.fc,
@@ -182,10 +221,13 @@ fn gpgl_command(
         b"FY0" | b"FY1" | b"L0" | b"FE0,0" | b"FE0,1" | b"FF0,0,0" | b"FF0,0,1" | b"J1"
         | b"TJ0" | b"TJ3" => {}
         // The way home. Where home is, is not in the bytes.
-        b"H" => setup.placed = false,
+        b"H" => {
+            setup.placed = false;
+            job.go_home();
+        }
         [b'M', at @ ..] => {
             let (y, x) = pair(at).filter(|_| setup.can_move(job, dialect))?;
-            job.point(x, y);
+            job.go(x, y);
             setup.placed = true;
         }
         [b'D', to @ ..] => {
@@ -194,7 +236,7 @@ fn gpgl_command(
             }
             setup.drawn = true;
             for (y, x) in pairs(to)? {
-                job.point(x, y);
+                job.draw(x, y)?;
             }
         }
         [b'Z', size @ ..] => {
@@ -223,11 +265,17 @@ fn gpgl_command(
 fn read_hpgl(bytes: &[u8], variant: HpglVariant, swap_xy: bool) -> Option<JobFacts> {
     let jinka = variant == HpglVariant::JinkaPage;
     let mut job = Reader::default();
-    let mut point = |(a, b): (u32, u32)| {
+    // Every path starts with the tool up (hpgl.md section 5).
+    let mut down = false;
+    let point = |job: &mut Reader, down: bool, (a, b): (u32, u32)| {
         let (x, y) = if swap_xy { (b, a) } else { (a, b) };
-        job.point(x, y);
+        if down {
+            job.draw(x, y)
+        } else {
+            job.go(x, y);
+            Some(())
+        }
     };
-    let mut speeds = Vec::new();
     let mut pieces = split_commands(bytes).into_iter().peekable();
     while let Some(piece) = pieces.next() {
         let Some(end) = piece.iter().position(|b| *b == b';') else {
@@ -239,25 +287,36 @@ fn read_hpgl(bytes: &[u8], variant: HpglVariant, swap_xy: bool) -> Option<JobFac
         };
         match &piece[..end] {
             // Init, tool select, tool up and down in place, and the Jinka page end.
-            b"IN" | b"SP1" | b"SP0" | b"PU" | b"PD" | b"PG" => {}
-            [b'V', b'S', speed @ ..] => speeds.push(number(speed)?),
-            [b'P', b'A', to @ ..] => pairs(to)?.into_iter().for_each(&mut point),
+            b"IN" | b"SP1" | b"SP0" | b"PG" => {}
+            b"PU" => {
+                down = false;
+                job.in_stroke = false;
+            }
+            b"PD" => down = true,
+            [b'V', b'S', speed @ ..] => job.speeds.push(number(speed)?),
+            [b'P', b'A', to @ ..] => {
+                for to in pairs(to)? {
+                    point(&mut job, down, to)?;
+                }
+            }
             // The way home of the PA forms, the only `PU` with a point they have.
-            b"PU0,0" if !jinka => {}
+            b"PU0,0" if !jinka => {
+                down = false;
+                job.go_home();
+            }
             [b'P', b'U', to @ ..] if jinka => {
                 let to = pair(to)?;
                 // The last `PU` is the way home. The safety check allows any point there
                 // (hpgl.md section 8), and one that is not 0,0 is a move like the others.
                 let last = pieces.peek().is_some_and(|next| next.starts_with(b"PG;"));
                 if !(last && to == (0, 0)) {
-                    point(to);
+                    point(&mut job, false, to)?;
                 }
             }
-            [b'P', b'D', to @ ..] if jinka => point(pair(to)?),
+            [b'P', b'D', to @ ..] if jinka => point(&mut job, true, pair(to)?)?,
             // A command this reader does not know.
             _ => return None,
         }
     }
-    job.speeds = speeds;
     job.finish()
 }

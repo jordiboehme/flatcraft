@@ -1590,7 +1590,8 @@ impl JobRunner {
     /// again, compared with the preset as saved now; no lines for a job
     /// that repeats none, without asking. An error, in words that are true
     /// at `when`: the job does not fit the machine any more, or nobody can
-    /// tell. Never call it with the state lock held: it reads files.
+    /// tell. Never call it with the state lock held: it reads files and the
+    /// step's bytes.
     fn compared(&self, job: &FrozenJob, i: usize, when: When) -> Result<Vec<String>, String> {
         let Some(repeat) = &job.again else {
             return Ok(Vec::new());
@@ -1598,7 +1599,14 @@ impl JobRunner {
         let Some(now) = self.transports.profile_now(&job.machine) else {
             return Err(Misfit::Unreadable.text(when));
         };
-        let lines = again::differences(&repeat.then, &now, &job.mat_id, i, job.steps[i].bounds)
+        let step = &job.steps[i];
+        let lines = again::differences(&repeat.then, &now, &job.mat_id, i, step.bounds)
+            .and_then(|lines| match &step.payload {
+                Payload::Commands(c) => {
+                    again::runs_on(c, &repeat.then.profile, &now, &job.mat_id).map(|()| lines)
+                }
+                Payload::Export(_) | Payload::Simulate(_) => Ok(lines),
+            })
             .map_err(|m| m.text(when))?;
         // The plotter is opened for the first step and held from then on:
         // that open would refuse a preset with another id after the person

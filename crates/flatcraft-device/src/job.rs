@@ -90,7 +90,7 @@ impl CheckedJob {
         self.0.language
     }
 
-    /// Extent, speed and force, read back from the bytes.
+    /// Extent, drawn length, speed and force, read back from the bytes.
     ///
     /// The box holds every move and draw except the way home (`H`, or the closing `PU0,0`).
     ///
