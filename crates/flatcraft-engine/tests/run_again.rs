@@ -503,6 +503,186 @@ fn corner_speed_has_its_line_where_it_shapes_the_bytes() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// The lowest speed of the preset is the slowest a corner gets.
+#[test]
+fn the_lowest_speed_has_its_line_where_corners_slow_down() {
+    const LOWEST: &str = "The preset's lowest speed changed. This job keeps the old one.";
+    const VEVOR: &str = "vevor-eh-720ts";
+    /// `preset` with FlatCraft's compensation and this speed range.
+    fn ranged(preset: &str, on: bool, range: Option<[u16; 2]>) -> PlotterProfile {
+        let mut p = shipped(preset);
+        p.corner_speed = on;
+        p.knife_compensation = KnifeCompensation::Host {
+            offset_mm: 0.25,
+            pivot_threshold_deg: 0.0,
+        };
+        match &mut p.protocol {
+            Protocol::Hpgl {
+                speed, vs_range, ..
+            } => {
+                *speed = Some(50);
+                *vs_range = range;
+            }
+            _ => p.speed_range = range.unwrap().map(|v| v as u8),
+        }
+        p
+    }
+    let firmware = |lo| {
+        let mut p = ranged(CAMEO, true, Some([lo, 10]));
+        p.knife_compensation = KnifeCompensation::Firmware { fc: 18 };
+        p
+    };
+    let silent = |lo| {
+        let mut p = ranged(VEVOR, true, Some([lo, 400]));
+        set_speed(&mut p, None);
+        p
+    };
+    let gpgl = |on, lo, hi| ranged(CAMEO, on, Some([lo, hi]));
+    let hpgl = |on, lo, hi| ranged(VEVOR, on, Some([lo, hi]));
+    let file = |range| ranged("file-output-hpgl", true, range);
+    let cases = [
+        (
+            "GPGL, down",
+            gpgl(true, 5, 10),
+            gpgl(true, 1, 10),
+            vec![LOWEST],
+        ),
+        (
+            "GPGL, up",
+            gpgl(true, 1, 10),
+            gpgl(true, 5, 10),
+            vec![LOWEST],
+        ),
+        (
+            "GPGL, high end",
+            gpgl(true, 1, 10),
+            gpgl(true, 1, 8),
+            vec![],
+        ),
+        ("GPGL, off", gpgl(false, 5, 10), gpgl(false, 1, 10), vec![]),
+        (
+            "GPGL, turned on",
+            gpgl(false, 5, 10),
+            gpgl(true, 1, 10),
+            vec![CORNERS_ON],
+        ),
+        (
+            "GPGL, turned off",
+            gpgl(true, 5, 10),
+            gpgl(false, 1, 10),
+            vec![CORNERS_OFF],
+        ),
+        ("Firmware", firmware(5), firmware(1), vec![]),
+        (
+            "HPGL, down",
+            hpgl(true, 20, 400),
+            hpgl(true, 5, 400),
+            vec![LOWEST],
+        ),
+        (
+            "HPGL, up",
+            hpgl(true, 5, 400),
+            hpgl(true, 20, 400),
+            vec![LOWEST],
+        ),
+        (
+            "HPGL, high end",
+            hpgl(true, 20, 400),
+            hpgl(true, 20, 300),
+            vec![],
+        ),
+        (
+            "HPGL, off",
+            hpgl(false, 20, 400),
+            hpgl(false, 5, 400),
+            vec![],
+        ),
+        (
+            "HPGL, turned on",
+            hpgl(false, 20, 400),
+            hpgl(true, 5, 400),
+            vec![CORNERS_ON],
+        ),
+        (
+            "HPGL, turned off",
+            hpgl(true, 20, 400),
+            hpgl(false, 5, 400),
+            vec![CORNERS_OFF],
+        ),
+        ("HPGL without a speed", silent(20), silent(5), vec![]),
+        (
+            "HPGL, a range is new",
+            file(None),
+            file(Some([20, 400])),
+            vec![LOWEST],
+        ),
+        (
+            "HPGL, the range is gone",
+            file(Some([20, 400])),
+            file(None),
+            vec![LOWEST],
+        ),
+        (
+            "HPGL, no range counts as 1",
+            file(None),
+            file(Some([1, 400])),
+            vec![],
+        ),
+        // Its `speed_range` is GPGL's and means nothing here.
+        (
+            "HPGL, the GPGL range",
+            hpgl(true, 20, 400),
+            PlotterProfile {
+                speed_range: [5, 10],
+                ..hpgl(true, 20, 400)
+            },
+            vec![],
+        ),
+    ];
+    let mut bad = Vec::new();
+    for (what, then, now, want) in cases {
+        let mat = then.media[0].id.clone();
+        let got = compare(&then_of(&then, &mat), &now, &mat, 0, Some(BOX)).unwrap();
+        if got != want {
+            bad.push((what, got, want));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Only FlatCraft's own compensation reads the blade offset.
+#[test]
+fn the_blade_offset_has_its_line_only_with_host() {
+    use KnifeCompensation as K;
+    let host = K::Host {
+        offset_mm: 0.25,
+        pivot_threshold_deg: 0.0,
+    };
+    let firmware = K::Firmware { fc: 18 };
+    let mut bad = Vec::new();
+    for (was, is, want) in [
+        (host, host, true),
+        (host, firmware, true),
+        (host, K::None, true),
+        (firmware, host, true),
+        (K::None, host, true),
+        (firmware, firmware, false),
+        (firmware, K::None, false),
+        (K::None, firmware, false),
+        (K::None, K::None, false),
+    ] {
+        let (mut then, mut now) = (shipped(CAMEO), shipped(CAMEO));
+        then.knife_compensation = was;
+        now.knife_compensation = is;
+        now.blade_offset_mm = 0.45;
+        let lines = compare(&then_of(&then, MAT), &now, MAT, 0, Some(BOX)).unwrap();
+        if lines.iter().any(|l| l.contains("blade offset")) != want {
+            bad.push((was, is, lines));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
 #[test]
 fn a_moved_grid_says_how_far_the_job_lands_off() {
     let then = shipped(CAMEO);

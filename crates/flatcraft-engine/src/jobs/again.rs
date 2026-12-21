@@ -259,10 +259,11 @@ pub(super) fn differences(
         notes: _,
         import_hint: _,
         tested: _,
+        // Its low end is the slowest a corner gets: `slowest_corner`.
+        speed_range: _,
         // They choose or limit the values of a new job; this one has its
         // values.
         material_machine: _,
-        speed_range: _,
         force_range: _,
         passes_range: _,
         // It limits what is drawn, and a frozen job is drawn already.
@@ -357,9 +358,9 @@ pub(super) fn differences(
     let said = words_was != words_now
         && host_is(was.knife_compensation, was.blade_offset_mm)
         && host_is(*knife_compensation, *blade_offset_mm);
-    // A plotter that steers the blade itself gets no blade offset.
-    let firmware = |k: KnifeCompensation| matches!(k, KnifeCompensation::Firmware { .. });
-    let in_the_bytes = !(firmware(was.knife_compensation) && firmware(*knife_compensation));
+    // Only FlatCraft's own compensation has to do with the blade offset.
+    let host = |k: KnifeCompensation| matches!(k, KnifeCompensation::Host { .. });
+    let in_the_bytes = host(was.knife_compensation) || host(*knife_compensation);
     if *blade_offset_mm != was.blade_offset_mm && in_the_bytes && !said {
         lines.push(changed("blade offset"));
     }
@@ -376,6 +377,8 @@ pub(super) fn differences(
         let word = |on: bool| if on { "on" } else { "off" };
         let (a, b) = (word(slow_was), word(slow_now));
         lines.push(format!("Corner speed was {a} then and is {b} now."));
+    } else if slow_now && slowest_corner(was) != slowest_corner(now) {
+        lines.push(changed("lowest speed"));
     }
     for (what, differs) in [
         ("ring direction", *ring_direction != was.ring_direction),
@@ -396,8 +399,9 @@ pub(super) fn differences(
 }
 
 /// Whether both write the same language in the same form. The HPGL speed
-/// has a line of its own; the pacing and the speed range are no part of
-/// the bytes.
+/// has a line of its own, and so has the low end of the speed range where
+/// corners slow down ([`slowest_corner`]); the pacing is no part of the
+/// bytes.
 fn same_language(was: Protocol, now: Protocol) -> bool {
     match (was, now) {
         (Protocol::Gpgl { dialect: a }, Protocol::Gpgl { dialect: b }) => a == b,
@@ -435,6 +439,15 @@ fn same_language(was: Protocol, now: Protocol) -> bool {
 /// apply. The switch alone shapes no bytes.
 fn slows_at_corners(p: &PlotterProfile) -> bool {
     p.corner_speed && p.corner_speed_why().is_none()
+}
+
+/// The lowest speed of `p`: no corner is cut slower. An HPGL preset
+/// without a range counts as 1.
+fn slowest_corner(p: &PlotterProfile) -> u16 {
+    match p.protocol {
+        Protocol::Hpgl { vs_range, .. } => vs_range.map_or(1, |[low, _]| low),
+        _ => p.speed_range[0].into(),
+    }
 }
 
 fn hpgl_speed(p: Protocol) -> Option<u16> {

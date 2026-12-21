@@ -1959,6 +1959,12 @@ fn the_reason_fits_the_machine() {
             Some(20),
             Some(NoKnifeCompensation),
         ),
+        ("vevor-eh-720ts", host, None, Some(NoSpeedSent)),
+        ("skycut-makercraft", host, None, Some(UnknownSpeedUnit)),
+        ("uscutter-mh-mk2", host, None, Some(UnknownSpeedUnit)),
+        ("vevor-sk-720t", host, None, Some(UnknownSpeedUnit)),
+        // Host alone would not help.
+        ("skycut-makercraft", none, None, Some(UnknownSpeedUnit)),
         // The switch is off there, but it can be used.
         ("vevor-eh-720ts", host, Some(50), None),
         ("jinka-xl-pro-721", host, None, Some(FixedSpeedForm)),
@@ -2000,6 +2006,7 @@ fn the_switch_survives_a_change_of_compensation() {
             write(d.path(), "plotters", "plain", &plain);
             let mut s = ProfileStore::load(d.path()).unwrap();
             let mut p = s.plotter(parent).unwrap();
+            let own = p.corner_speed != choice;
             p.id = "mine".into();
             p.corner_speed = choice;
             for knife in [KnifeCompensation::Firmware { fc: 18 }, host] {
@@ -2009,6 +2016,14 @@ fn the_switch_survives_a_change_of_compensation() {
                 p = s.plotter("mine").unwrap();
                 if (p.corner_speed, p.knife_compensation) != (choice, knife) {
                     bad.push(format!("{parent} {choice} {knife:?}: {}", p.corner_speed));
+                }
+                // The file has the key only where the copy differs.
+                let text = fs::read_to_string(d.path().join("plotters/mine.toml")).unwrap();
+                let listed = s
+                    .modified_plotter_fields("mine")
+                    .contains(&"corner_speed".to_string());
+                if (text.contains("corner_speed"), listed) != (own, own) {
+                    bad.push(format!("{parent} {choice} {knife:?}: {listed}, {text}"));
                 }
             }
         }

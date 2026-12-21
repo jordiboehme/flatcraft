@@ -592,7 +592,11 @@ pub enum NoCornerSpeed {
     /// Nobody steers the blade.
     NoKnifeCompensation,
     /// The preset sends no speed (`VS`), so there is none to go back to.
+    /// The person can set one.
     NoSpeedSent,
+    /// The same, but the person cannot set one: a cutter over USB whose
+    /// speed unit nobody knows (no `vs_range`).
+    UnknownSpeedUnit,
     /// The form of the job has no speed command (the Jinka page form).
     FixedSpeedForm,
     /// A file for another program carries no speed.
@@ -787,6 +791,11 @@ impl PlotterProfile {
                 variant: HpglVariant::JinkaPage,
                 ..
             } => return Some(NoCornerSpeed::FixedSpeedForm),
+            Protocol::Hpgl {
+                speed: None,
+                vs_range: None,
+                ..
+            } if self.is_send_only() => return Some(NoCornerSpeed::UnknownSpeedUnit),
             Protocol::Hpgl { speed, .. } => speed.is_some(),
             Protocol::Gpgl { .. } => true,
         };
