@@ -1515,6 +1515,13 @@ fn a_new_blade_offset_keeps_the_limits_of_an_old_profile() {
             0.35,
         ),
         ("a pen on a pen", vec![old(0.0, ""), none()], 0.45, 0.25),
+        // The blade of the parent: the copy has no blade key then.
+        (
+            "blade .30 on blade .45",
+            vec![old(0.45, ""), old(0.3, "")],
+            0.45,
+            0.3,
+        ),
     ];
     let mut bad = Vec::new();
     for (what, bodies, typed, limit) in cases {

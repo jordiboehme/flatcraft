@@ -1369,9 +1369,13 @@ impl ProfileStore {
             diff.insert(BLADE_KEY.into(), v.clone());
         }
         if !diff.contains_key(BLADE_KEY) {
-            // Without a detail offset above, the limits still follow the
-            // blade offset of the parent.
-            if fills && !parent_ser.contains_key(DETAIL_KEY) {
+            // Without a detail offset above, the limits follow the blade
+            // offset of the parent: a filled-in one is only needed when it
+            // says something else.
+            if fills
+                && !parent_ser.contains_key(DETAIL_KEY)
+                && mm(&own_ser, DETAIL_KEY) == limit_of(&parent_ser)
+            {
                 diff.remove(DETAIL_KEY);
             }
         } else if let Some(v) = own_ser.get(DETAIL_KEY) {
