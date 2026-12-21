@@ -92,10 +92,22 @@ impl CheckedJob {
 
     /// Extent, speed and force, read back from the bytes.
     ///
-    /// `None` when the job moves nowhere, and also when the bytes do not say for sure where
-    /// it moves: a draw with no move before it, a work area corner other than 0,0 or none
-    /// before the first move, landscape (`TB50,1`), or two work areas or mat codes that
-    /// differ. FlatCraft emits none of these. Never send a stored job that has no facts.
+    /// The box holds every move and draw except the way home (`H`, or the closing `PU0,0`).
+    ///
+    /// `None` when the job moves nowhere, and also when the bytes do not say for sure what it
+    /// does. For GPGL that is:
+    ///
+    /// - `ESC 0x04`, `FN0`, `TB50,0`, `\0,0`, `Z`, or on Cameo3+ and Cameo4+ `TG`, is missing
+    ///   or comes after the first `M`
+    /// - a work area corner other than `\0,0`, or landscape (`TB50,1`), anywhere
+    /// - two `Z` or two `TG` that differ
+    /// - a `D` with no `M` before it, or after an `H` in the middle of the job without a new `M`
+    /// - a `D` before the first speed, force or `FC`
+    /// - an `FC` with another value after the first `D`
+    ///
+    /// In both languages it is also a command that the reader does not know, or a number that
+    /// does not fit; the safety check lets neither through. FlatCraft emits none of these.
+    /// Never send a stored job that has no facts.
     ///
     /// `swap_xy` is the HPGL preset's; GPGL ignores it.
     pub fn facts(&self, swap_xy: bool) -> Option<JobFacts> {

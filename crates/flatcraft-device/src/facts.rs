@@ -4,8 +4,10 @@
 //! `docs/protocol/hpgl.md` (sections 2 to 5 and 8).
 //!
 //! Every command the safety check allows is named here as a move, a value or a setting that
-//! moves nothing. A command that is none of these, or one that makes the coordinates mean
-//! something else, gives no facts at all. So a box that comes out holds every move.
+//! moves nothing. A command that is none of these, a setup that is missing or late, or a
+//! command that makes the coordinates mean something else gives no facts at all. So a box
+//! that comes out holds every move and draw except the way home: `H`, or the closing
+//! `PU0,0`. A last Jinka `PU` to any other point is in the box.
 
 use crate::hpgl::{split_commands, trailer};
 use crate::profile::{GpglDialect, HpglVariant, JobLanguage};
@@ -14,7 +16,8 @@ use crate::profile::{GpglDialect, HpglVariant, JobLanguage};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobFacts {
     /// Lowest and highest value over every move and draw, across the
-    /// carriage and in the feed direction. The way home is not in it.
+    /// carriage and in the feed direction. The way home (`H`, or the closing
+    /// `PU0,0`) is not in it; a last Jinka `PU` to any other point is.
     pub x: [u32; 2],
     pub y: [u32; 2],
     /// Every speed in order (`!`, or `VS`); empty when the job sends none.
@@ -109,25 +112,50 @@ fn only<T: PartialEq>(slot: &mut Option<T>, value: T) -> Option<()> {
     Some(())
 }
 
-/// Where the next GPGL move starts and what its numbers mean.
+/// What a GPGL job has set up so far. FlatCraft sends all of it before the first `M`
+/// (gpgl.md sections 9 and 10); the work area, mat code, speed, force and `FC` are in the
+/// [`Reader`].
 #[derive(Default)]
-struct Head {
-    /// `\0,0` came: the numbers count from the corner of the medium (gpgl.md section 9).
-    origin_set: bool,
+struct Setup {
+    /// `FN0` came.
+    portrait: bool,
+    /// `TB50,0` came.
+    tb50: bool,
+    /// `\0,0` came: the numbers count from the corner of the medium.
+    origin: bool,
     /// A move since the start or the last `H` said where the head is, so the start of the
     /// next draw is known.
     placed: bool,
+    /// The first `D` came.
+    drawn: bool,
+}
+
+impl Setup {
+    /// Whether an `M` may come: it is known what its numbers mean.
+    fn can_move(&self, job: &Reader, dialect: GpglDialect) -> bool {
+        self.portrait
+            && self.tb50
+            && self.origin
+            && job.work_area.is_some()
+            && (dialect == GpglDialect::Cameo12 || job.mat_code.is_some())
+    }
+
+    /// Whether a `D` may come: it is known where it starts (`placed` needs a move, so
+    /// [`Self::can_move`] held) and how it cuts.
+    fn can_draw(&self, job: &Reader) -> bool {
+        self.placed && !job.speeds.is_empty() && !job.forces.is_empty() && job.fc.is_some()
+    }
 }
 
 fn read_gpgl(bytes: &[u8], dialect: GpglDialect) -> Option<JobFacts> {
     const INIT: &[u8] = b"\x1b\x04";
     const ETX: u8 = 0x03;
     let mut job = Reader::default();
-    let mut head = Head::default();
+    let mut setup = Setup::default();
     // Every command but the init ends with ETX, also the last one.
-    let commands = bytes.strip_prefix(INIT).unwrap_or(bytes);
+    let commands = bytes.strip_prefix(INIT)?;
     for command in commands.strip_suffix(&[ETX])?.split(|b| *b == ETX) {
-        gpgl_command(command, dialect, &mut job, &mut head)?;
+        gpgl_command(command, dialect, &mut job, &mut setup)?;
     }
     job.finish()
 }
@@ -137,7 +165,7 @@ fn gpgl_command(
     command: &[u8],
     dialect: GpglDialect,
     job: &mut Reader,
-    head: &mut Head,
+    setup: &mut Setup,
 ) -> Option<()> {
     // The tool argument of speed and force, and the last two values of `FC` (gpgl.md section 10).
     let (tool, fc_tool): (&[u8], &[u8]) = match dialect {
@@ -145,34 +173,45 @@ fn gpgl_command(
         GpglDialect::Cameo3Plus | GpglDialect::Cameo4Plus => (b",1", b",1,1"),
     };
     match command {
-        // Settings that move nothing: track enhancing, portrait, line type, lift, corners,
-        // tool holder and acceleration.
-        b"FY0" | b"FY1" | b"FN0" | b"TB50,0" | b"L0" | b"FE0,0" | b"FE0,1" | b"FF0,0,0"
-        | b"FF0,0,1" | b"J1" | b"TJ0" | b"TJ3" => {}
+        b"FN0" => setup.portrait = true,
+        b"TB50,0" => setup.tb50 = true,
+        // Any other corner would shift every coordinate.
+        b"\\0,0" => setup.origin = true,
+        // Settings that move nothing: track enhancing, line type, lift, corners, tool holder
+        // and acceleration.
+        b"FY0" | b"FY1" | b"L0" | b"FE0,0" | b"FE0,1" | b"FF0,0,0" | b"FF0,0,1" | b"J1"
+        | b"TJ0" | b"TJ3" => {}
         // The way home. Where home is, is not in the bytes.
-        b"H" => head.placed = false,
+        b"H" => setup.placed = false,
         [b'M', at @ ..] => {
-            let (y, x) = pair(at).filter(|_| head.origin_set)?;
+            let (y, x) = pair(at).filter(|_| setup.can_move(job, dialect))?;
             job.point(x, y);
-            head.placed = true;
+            setup.placed = true;
         }
         [b'D', to @ ..] => {
-            if !(head.origin_set && head.placed) {
+            if !setup.can_draw(job) {
                 return None;
             }
+            setup.drawn = true;
             for (y, x) in pairs(to)? {
                 job.point(x, y);
             }
         }
-        // Any other corner would shift every coordinate.
-        b"\\0,0" => head.origin_set = true,
         [b'Z', size @ ..] => {
             let (y, x) = pair(size)?;
             only(&mut job.work_area, (x, y))?;
         }
         [b'!', speed @ ..] => job.speeds.push(number(speed.strip_suffix(tool)?)?),
         [b'F', b'X', force @ ..] => job.forces.push(number(force.strip_suffix(tool)?)?),
-        [b'F', b'C', fc @ ..] => job.fc = Some(number(fc.strip_suffix(fc_tool)?)?),
+        [b'F', b'C', fc @ ..] => {
+            let fc = Some(number(fc.strip_suffix(fc_tool)?)?);
+            // `FC0` and then the real value is the setup of Cameo3+ and Cameo4+. Once the
+            // knife cut, another value would hide the one it cut with.
+            if setup.drawn && fc != job.fc {
+                return None;
+            }
+            job.fc = fc;
+        }
         [b'T', b'G', code @ ..] => only(&mut job.mat_code, number(code)?)?,
         // `TB50,1` (landscape, the axes mean something else), another `\`, or a command
         // this reader does not know.

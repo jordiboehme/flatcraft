@@ -111,15 +111,46 @@ fn checked(bytes: &[u8], language: JobLanguage) -> CheckedJob {
     .unwrap_or_else(|e| panic!("{:?}: {e}", String::from_utf8_lossy(bytes)))
 }
 
-/// The facts of GPGL commands written with a space between them: `ESC 0x04` comes first
-/// and the closing `H` last.
-fn gpgl_facts(commands: &str, dialect: GpglDialect) -> Option<JobFacts> {
-    let mut bytes = b"\x1b\x04".to_vec();
-    for c in commands.split_whitespace().chain(["H"]) {
+/// The bytes of GPGL commands: `init` first (`ESC 0x04`), the closing `H` last.
+fn gpgl_job(init: &[u8], commands: &[&str]) -> Vec<u8> {
+    let mut bytes = init.to_vec();
+    for c in commands.iter().chain(&["H"]) {
         bytes.extend_from_slice(c.as_bytes());
         bytes.push(0x03);
     }
-    checked(&bytes, JobLanguage::Gpgl(dialect)).facts(false)
+    bytes
+}
+
+fn gpgl_facts(commands: &[&str], dialect: GpglDialect) -> Option<JobFacts> {
+    checked(&gpgl_job(INIT, commands), JobLanguage::Gpgl(dialect)).facts(false)
+}
+
+const INIT: &[u8] = b"\x1b\x04";
+
+/// What must come before the first `M` (gpgl.md sections 9 and 10), after the init.
+fn frame(dialect: GpglDialect) -> Vec<&'static str> {
+    let mut v = vec!["FN0", "TB50,0", "\\0,0", "Z6604,6096"];
+    if dialect != GpglDialect::Cameo12 {
+        v.insert(0, "TG1");
+    }
+    v
+}
+
+/// The speed, force and `FC` that must come before the first `D`.
+fn tool(dialect: GpglDialect) -> [&'static str; 3] {
+    if dialect == GpglDialect::Cameo12 {
+        ["!5", "FX10", "FC18"]
+    } else {
+        ["!5,1", "FX10,1", "FC18,1,1"]
+    }
+}
+
+/// The facts of a valid setup and then `commands`, written with a space between them.
+fn cut_facts(commands: &str, dialect: GpglDialect) -> Option<JobFacts> {
+    let mut all = frame(dialect);
+    all.extend(tool(dialect));
+    all.extend(commands.split_whitespace());
+    gpgl_facts(&all, dialect)
 }
 
 fn hpgl_facts(bytes: &[u8], variant: HpglVariant, swap_xy: bool) -> Option<JobFacts> {
@@ -250,27 +281,23 @@ fn a_long_draw_counts_every_point() {
 
 #[test]
 fn a_second_speed_is_listed_in_order() {
-    let f = gpgl_facts(
-        "!5 FX10 FC18 \\0,0 M10,20 D30,40 !2 FX7 D50,60 !5 D5,70",
-        GpglDialect::Cameo12,
-    )
-    .unwrap();
+    let f = cut_facts("M10,20 D30,40 !2 FX7 D50,60 !5 D5,70", GpglDialect::Cameo12).unwrap();
     assert_eq!(f.speeds, [5, 2, 5]);
     assert_eq!(f.forces, [10, 7]);
     assert_eq!((f.x, f.y), ([20, 70], [5, 50]));
-    let f = gpgl_facts(
-        "\\0,0 !30,1 FX40,1 M1,1 D2,2 !2,1 FX1,1 D3,3",
+    let f = cut_facts(
+        "!30,1 FX40,1 M1,1 D2,2 !2,1 FX1,1 D3,3",
         GpglDialect::Cameo4Plus,
     )
     .unwrap();
-    assert_eq!((f.speeds, f.forces), (vec![30, 2], vec![40, 1]));
+    assert_eq!((f.speeds, f.forces), (vec![5, 30, 2], vec![10, 40, 1]));
 }
 
 #[test]
 fn a_job_that_moves_nowhere_has_no_facts() {
     for d in DIALECTS {
-        assert_eq!(gpgl_facts("", d), None, "{d:?}");
-        assert_eq!(gpgl_facts("\\0,0 Z100,100 FN0 L0", d), None, "{d:?}");
+        assert_eq!(gpgl_facts(&[], d), None, "{d:?}");
+        assert_eq!(cut_facts("L0", d), None, "{d:?}");
     }
     assert_eq!(hpgl_facts(b"IN;PU0,0; ", HpglVariant::Plain, false), None);
     assert_eq!(
@@ -285,43 +312,47 @@ fn a_job_that_moves_nowhere_has_no_facts() {
 
 #[test]
 fn each_gpgl_setting_is_known_and_adds_nothing_to_the_box() {
-    let plain = JobFacts {
-        x: [20, 40],
-        y: [10, 30],
-        speeds: vec![],
-        forces: vec![],
-        fc: None,
-        work_area: None,
-        mat_code: None,
-    };
     let cameo12 = ["FY0", "FY1", "FN0", "TB50,0", "L0", "FE0,0", "FF0,0,0"];
-    let tool = ["FY0", "FN0", "TB50,0", "L0", "FE0,1", "FF0,0,1", "J1"];
+    let later = ["FY0", "FN0", "TB50,0", "L0", "FE0,1", "FF0,0,1", "J1"];
     for d in DIALECTS {
         let mut settings = if d == GpglDialect::Cameo12 {
             cameo12.to_vec()
         } else {
-            tool.to_vec()
+            later.to_vec()
         };
         if d == GpglDialect::Cameo4Plus {
             settings.extend(["TJ0", "TJ3"]);
         }
         for s in settings {
             // Before the cut, inside a path and after it.
-            let f = gpgl_facts(&format!("{s} \\0,0 M10,20 {s} D30,40 {s}"), d);
-            assert_eq!(f.as_ref(), Some(&plain), "{d:?} {s}");
+            let f = cut_facts(&format!("{s} M10,20 {s} D30,40 {s}"), d);
+            let plain = JobFacts {
+                x: [20, 40],
+                y: [10, 30],
+                speeds: vec![5],
+                forces: vec![10],
+                fc: Some(18),
+                work_area: Some((6096, 6604)),
+                mat_code: (d != GpglDialect::Cameo12).then_some(1),
+            };
+            assert_eq!(f, Some(plain), "{d:?} {s}");
         }
     }
 }
 
 #[test]
 fn each_gpgl_value_lands_in_its_field() {
-    let f = gpgl_facts("\\0,0 Z300,200 FC0 FC18 M1,2", GpglDialect::Cameo12).unwrap();
-    assert_eq!(f.work_area, Some((200, 300)), "Z is y,x");
-    assert_eq!(f.fc, Some(18));
+    let f = cut_facts("FC0 FC7 M1,2", GpglDialect::Cameo12).unwrap();
+    assert_eq!(f.work_area, Some((6096, 6604)), "Z is y,x");
+    assert_eq!(f.fc, Some(7));
     assert_eq!((f.x, f.y), ([2, 2], [1, 1]), "a move without a draw counts");
     for d in [GpglDialect::Cameo3Plus, GpglDialect::Cameo4Plus] {
         for code in [0, 1, 2, 8, 9] {
-            let f = gpgl_facts(&format!("TG{code} \\0,0 FC18,1,1 FC0,1,1 M1,2"), d).unwrap();
+            let tg = format!("TG{code}");
+            let mut c = vec![tg.as_str()];
+            c.extend(&frame(d)[1..]);
+            c.extend(["FC18,1,1", "FC0,1,1", "M1,2"]);
+            let f = gpgl_facts(&c, d).unwrap();
             assert_eq!((f.mat_code, f.fc), (Some(code), Some(0)));
         }
     }
@@ -330,28 +361,85 @@ fn each_gpgl_value_lands_in_its_field() {
 #[test]
 fn coordinates_in_another_frame_give_no_facts() {
     let d = GpglDialect::Cameo12;
-    // The work area corner is where device 0,0 lies (gpgl.md sections 2 and 9).
+    // The work area corner is where device 0,0 lies (gpgl.md sections 2 and 9), and
+    // `TB50,1` is landscape.
     for c in [
         "\\0,1 M1,2 D3,4",
         "\\500,0 M1,2 D3,4",
-        "\\0,0 M1,2 \\9,9 D3,4",
-        "M1,2 D3,4",
-        "M1,2 \\0,0 D3,4",
+        "M1,2 \\9,9 D3,4",
+        "TB50,1 M1,2 D3,4",
+        "M1,2 TB50,1 D3,4 TB50,0",
     ] {
-        assert_eq!(gpgl_facts(c, d), None, "{c}");
+        assert_eq!(cut_facts(c, d), None, "{c}");
     }
-    // Landscape.
-    assert_eq!(gpgl_facts("\\0,0 TB50,1 M1,2 D3,4", d), None);
-    assert_eq!(gpgl_facts("\\0,0 M1,2 TB50,1 D3,4 TB50,0", d), None);
+}
+
+#[test]
+fn a_setup_token_that_is_missing_or_late_gives_no_facts() {
+    for d in DIALECTS {
+        let full = [frame(d), tool(d).to_vec()].concat();
+        let with = |rest: &[&'static str]| [&full[..], rest].concat();
+        assert!(gpgl_facts(&with(&["M1,2", "D3,4"]), d).is_some(), "{d:?}");
+        let no_init = gpgl_job(b"", &with(&["M1,2", "D3,4"]));
+        let no_init = checked(&no_init, JobLanguage::Gpgl(d));
+        assert_eq!(no_init.facts(false), None, "{d:?} without init");
+        for token in frame(d) {
+            let rest: Vec<&str> = full.iter().copied().filter(|c| *c != token).collect();
+            let job = |end: &[&str]| gpgl_facts(&[&rest[..], end].concat(), d);
+            assert_eq!(job(&["M1,2", "D3,4"]), None, "{d:?} without {token}");
+            assert_eq!(job(&["M1,2"]), None, "{d:?} without {token}, no draw");
+            assert_eq!(job(&["M1,2", token, "D3,4"]), None, "{d:?} late {token}");
+            assert_eq!(
+                job(&["M1,2", token, "M1,2", "D3,4"]),
+                None,
+                "{d:?} {token} between two moves"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_draw_before_speed_force_or_fc_gives_no_facts() {
+    for d in DIALECTS {
+        for token in tool(d) {
+            let mut rest = frame(d);
+            rest.extend(tool(d).into_iter().filter(|c| *c != token));
+            let job = |end: &[&str]| gpgl_facts(&[&rest[..], end].concat(), d);
+            assert_eq!(job(&["M1,2", "D3,4"]), None, "{d:?} without {token}");
+            assert_eq!(
+                job(&["M1,2", "D3,4", token, "D5,6"]),
+                None,
+                "{d:?} late {token}"
+            );
+            assert!(job(&["M1,2", token, "D3,4"]).is_some(), "{d:?} {token}");
+        }
+    }
+}
+
+#[test]
+fn an_fc_that_changes_after_the_first_draw_gives_no_facts() {
+    for d in DIALECTS {
+        let fc = |n: u8| match d {
+            GpglDialect::Cameo12 => format!("FC{n}"),
+            _ => format!("FC{n},1,1"),
+        };
+        let (off, on) = (fc(0), fc(18));
+        let job = |c: String| cut_facts(&c, d).map(|f| f.fc);
+        assert_eq!(job(format!("M1,2 D3,4 {off}")), None, "{d:?}");
+        assert_eq!(job(format!("M1,2 D3,4 {off} {on} D5,6")), None, "{d:?}");
+        assert_eq!(job(format!("M1,2 D3,4 {on} D5,6")), Some(Some(18)));
+        assert_eq!(job(format!("{off} {on} M1,2 D3,4")), Some(Some(18)));
+        assert_eq!(job(format!("M1,2 {off} D3,4")), Some(Some(0)));
+    }
 }
 
 #[test]
 fn a_draw_from_an_unknown_place_gives_no_facts() {
     for d in DIALECTS {
-        assert_eq!(gpgl_facts("\\0,0 D3,4,5,6", d), None, "{d:?}");
-        assert_eq!(gpgl_facts("\\0,0 M1,2 D3,4 H D5,6", d), None, "{d:?}");
+        assert_eq!(cut_facts("D3,4,5,6", d), None, "{d:?}");
+        assert_eq!(cut_facts("M1,2 D3,4 H D5,6", d), None, "{d:?}");
         // A home in the middle is a way home too, and a move after it says where the head is.
-        let f = gpgl_facts("\\0,0 M1,2 D3,4 H M5,6 D7,8", d).unwrap();
+        let f = cut_facts("M1,2 D3,4 H M5,6 D7,8", d).unwrap();
         assert_eq!((f.x, f.y), ([2, 8], [1, 7]), "{d:?}");
     }
 }
@@ -359,17 +447,27 @@ fn a_draw_from_an_unknown_place_gives_no_facts() {
 #[test]
 fn two_work_areas_or_mat_codes_that_differ_give_no_facts() {
     let d = GpglDialect::Cameo3Plus;
-    assert_eq!(gpgl_facts("\\0,0 Z10,10 M1,2 Z20,10", d), None);
-    assert_eq!(gpgl_facts("\\0,0 TG1 M1,2 TG2", d), None);
-    let f = gpgl_facts("\\0,0 TG1 Z20,10 M1,2 TG1 Z20,10", d).unwrap();
-    assert_eq!((f.mat_code, f.work_area), (Some(1), Some((10, 20))));
+    assert_eq!(cut_facts("M1,2 Z20,10", d), None);
+    assert_eq!(cut_facts("M1,2 TG2", d), None);
+    let f = cut_facts("M1,2 TG1 Z6604,6096", d).unwrap();
+    assert_eq!((f.mat_code, f.work_area), (Some(1), Some((6096, 6604))));
 }
 
 #[test]
 fn the_largest_allowed_numbers_are_read_whole() {
     let max = i32::MAX as u32;
     let f = gpgl_facts(
-        "\\0,0 Z2147483647,2147483647 M0,2147483647 D2147483647,0",
+        &[
+            "FN0",
+            "TB50,0",
+            "\\0,0",
+            "Z2147483647,2147483647",
+            "!5",
+            "FX10",
+            "FC18",
+            "M0,2147483647",
+            "D2147483647,0",
+        ],
         GpglDialect::Cameo12,
     )
     .unwrap();
@@ -425,4 +523,51 @@ fn a_last_jinka_move_that_does_not_go_home_is_in_the_box() {
     )
     .unwrap();
     assert_eq!((f.x, f.y), ([10, 9_999_999], [0, 40]));
+}
+
+#[test]
+fn a_fresh_job_of_every_language_has_facts() {
+    let paths = [path(&RECT)];
+    let mut seen = Vec::new();
+    for info in ProfileStore::system().plotters() {
+        let p = preset(&info.id);
+        let Protocol::Gpgl { dialect } = p.protocol else {
+            continue;
+        };
+        seen.push(dialect);
+        for track_enhancing in [false, true] {
+            // Firmware compensation, and `FC0`.
+            for k in [
+                KnifeCompensation::Firmware { fc: 18 },
+                KnifeCompensation::None,
+            ] {
+                for holders in [1, 2] {
+                    let mut p = p.clone();
+                    p.knife_compensation = k;
+                    p.holders = holders;
+                    for m in &p.media {
+                        let settings = CutSettings {
+                            speed: p.speed_range[0],
+                            force: p.force_range[0],
+                            track_enhancing,
+                        };
+                        let job = gpgl::emit_job(&paths, GeometryKind::Tip, &p, &m.id, &settings)
+                            .unwrap();
+                        let f = CheckedJob::check(job).unwrap().facts(false);
+                        assert!(f.is_some(), "{} {} {k:?}", p.id, m.id);
+                    }
+                }
+            }
+        }
+    }
+    for d in DIALECTS {
+        assert!(seen.contains(&d), "no preset for {d:?}");
+    }
+    for v in HpglVariant::ALL {
+        let f = emit_hpgl(&paths, &hpgl_plotter(v, None, false)).facts(false);
+        assert!(
+            f.unwrap().speeds.is_empty(),
+            "{v:?} without VS is a normal job"
+        );
+    }
 }
