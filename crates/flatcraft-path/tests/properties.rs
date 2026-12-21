@@ -277,7 +277,54 @@ fn same_way(a: &[Point], b: &[Point], eps: f64) -> bool {
 /// `MAX_DROP_MM` of the step that replaces it. Between two points both
 /// runs are straight, so nothing on the way is farther apart than its ends.
 fn rounded_bound(units: f64) -> f64 {
-    MAX_DROP_MM.max(std::f64::consts::SQRT_2 / units) + 1e-6
+    MAX_DROP_MM.max(std::f64::consts::SQRT_2 / units) + 1e-9
+}
+
+/// A tricky layout planned for one offset and one device, exactly and
+/// rounded.
+struct Rounded {
+    d: f64,
+    units: f64,
+    max_drop_mm: f64,
+    /// Each planned run with its rounded one.
+    runs: Vec<(AxisRun, AxisRun)>,
+}
+
+/// `paths` planned with every offset and both device units.
+fn rounded_plans(paths: &[Placement]) -> Vec<Rounded> {
+    let placed = place_tricky(paths);
+    let mut out = Vec::new();
+    for units in [20.0, 40.0] {
+        for d in [0.005, 0.01, 0.02, 0.03, 0.05, 0.25, 0.45] {
+            let planned = |device_grid| {
+                let host = HostSettings {
+                    device_grid,
+                    ..HostSettings::new(d, 0.0)
+                };
+                let s = PipelineSettings {
+                    compensation: Compensation::Host(host),
+                    ..PipelineSettings::with_defaults(area(), Point::ZERO)
+                };
+                plan(&placed, &s).expect("the paths plan")
+            };
+            let exact = planned(None);
+            let rounded = planned(Some(DeviceGrid::new(units, Point::ZERO)));
+            assert_eq!(exact.toolpaths.len(), rounded.toolpaths.len());
+            let mut runs = Vec::new();
+            for (e, r) in exact.toolpaths.iter().zip(&rounded.toolpaths) {
+                let (e, r) = (e.runs(), r.runs());
+                assert_eq!(e.len(), r.len());
+                runs.extend(e.into_iter().zip(r));
+            }
+            out.push(Rounded {
+                d,
+                units,
+                max_drop_mm: rounded.rounding.max_drop_mm,
+                runs,
+            });
+        }
+    }
+    out
 }
 
 /// The walk of the comparison itself: it sees a way back that is gone,
@@ -502,36 +549,16 @@ proptest! {
     /// each axis a kept point may move.
     #[test]
     fn no_offset_drops_more_than_the_bound(paths in proptest::collection::vec(tricky(), 1..=5)) {
-        let placed = place_tricky(&paths);
-        for units in [20.0, 40.0] {
-            for d in [0.005, 0.01, 0.02, 0.03, 0.05, 0.25, 0.45] {
-                let planned = |device_grid| {
-                    let host = HostSettings { device_grid, ..HostSettings::new(d, 0.0) };
-                    let s = PipelineSettings {
-                        compensation: Compensation::Host(host),
-                        ..PipelineSettings::with_defaults(area(), Point::ZERO)
-                    };
-                    plan(&placed, &s).expect("the paths plan")
-                };
-                let exact = planned(None);
-                let rounded = planned(Some(DeviceGrid::new(units, Point::ZERO)));
-                let drop = rounded.rounding.max_drop_mm;
-                prop_assert!(drop <= MAX_DROP_MM + 1e-9, "d {d}, {units} units: dropped {drop} mm");
-                let bound = MAX_DROP_MM.max(std::f64::consts::SQRT_2 / units) + 1e-9;
-                prop_assert_eq!(exact.toolpaths.len(), rounded.toolpaths.len());
-                for (e, r) in exact.toolpaths.iter().zip(&rounded.toolpaths) {
-                    let (e, r) = (e.runs(), r.runs());
-                    prop_assert_eq!(e.len(), r.len());
-                    for (e, r) in e.iter().zip(&r) {
-                        for &q in &e.points {
-                            let off = r.points.iter().map(|&a| a.distance(q))
-                                .fold(polyline_distance(q, &r.points), f64::min);
-                            prop_assert!(
-                                off <= bound,
-                                "d {d}, {units} units: {q:?} is {off} mm off {:?}", r.points
-                            );
-                        }
-                    }
+        for Rounded { d, units, max_drop_mm: drop, runs } in rounded_plans(&paths) {
+            prop_assert!(drop <= MAX_DROP_MM + 1e-9, "d {d}, {units} units: dropped {drop} mm");
+            for (e, r) in &runs {
+                for &q in &e.points {
+                    let off = r.points.iter().map(|&a| a.distance(q))
+                        .fold(polyline_distance(q, &r.points), f64::min);
+                    prop_assert!(
+                        off <= rounded_bound(units),
+                        "d {d}, {units} units: {q:?} is {off} mm off {:?}", r.points
+                    );
                 }
             }
         }
@@ -542,27 +569,12 @@ proptest! {
     /// the device units ([`rounded_bound`]).
     #[test]
     fn no_offset_loses_a_way_back(paths in proptest::collection::vec(tricky(), 1..=5)) {
-        let placed = place_tricky(&paths);
-        for units in [20.0, 40.0] {
-            for d in [0.005, 0.01, 0.02, 0.03, 0.05, 0.25, 0.45] {
-                let planned = |device_grid| {
-                    let host = HostSettings { device_grid, ..HostSettings::new(d, 0.0) };
-                    let s = PipelineSettings {
-                        compensation: Compensation::Host(host),
-                        ..PipelineSettings::with_defaults(area(), Point::ZERO)
-                    };
-                    plan(&placed, &s).expect("the paths plan")
-                };
-                let exact = planned(None);
-                let rounded = planned(Some(DeviceGrid::new(units, Point::ZERO)));
-                for (e, r) in exact.toolpaths.iter().zip(&rounded.toolpaths) {
-                    for (e, r) in e.runs().iter().zip(&r.runs()) {
-                        prop_assert!(
-                            same_way(&e.points, &r.points, rounded_bound(units)),
-                            "d {d}, {units} units: {:?} went {:?}", e.points, r.points
-                        );
-                    }
-                }
+        for Rounded { d, units, runs, .. } in rounded_plans(&paths) {
+            for (e, r) in &runs {
+                prop_assert!(
+                    same_way(&e.points, &r.points, rounded_bound(units)),
+                    "d {d}, {units} units: {:?} went {:?}", e.points, r.points
+                );
             }
         }
     }

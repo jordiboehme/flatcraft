@@ -226,6 +226,8 @@ impl Rounding<'_> {
         let a = self.last().at;
         let mut walked = 0.0f64;
         self.pending.iter().all(|p| {
+            #[cfg(test)]
+            tests::POINTS_CHECKED.with(|n| n.set(n.get() + 1));
             let Some((from, to)) = near_on_segment(p.planned, a, b, MAX_DROP_MM + DROP_EPS) else {
                 return false;
             };
@@ -246,8 +248,14 @@ impl Rounding<'_> {
             if p.dropped {
                 self.report.dropped -= 1;
             } else if p.at == self.last().at {
-                // The last kept point stands for it.
+                // The last kept point stands for it, and for all that rest
+                // there with it: taken one by one, each would have the
+                // whole list checked again.
                 before.push(p);
+                let last = self.last().at;
+                let resting = |q: &&Pending| !q.dropped && q.at == last;
+                let n = self.pending.iter().take_while(resting).count();
+                before.extend(self.pending.drain(..n));
                 continue;
             }
             self.keep(p.planned, p.at, p.seg);
@@ -411,7 +419,8 @@ fn drop_point(
 ///   would push the blade, it goes to the one of the other three unit
 ///   points round it that does not push and leaves the tip nearest to
 ///   where the exact run puts it (the model follows both). A point that
-///   lands on the one before it is dropped.
+///   lands on the one before it is dropped, unless the way back to it has
+///   to stay.
 /// - A point whose rounded move would push the blade (push angle above
 ///   [`PUSHED_DEG`] against the tip the model predicts) is dropped, and the
 ///   next point is tried from the same place.
@@ -535,6 +544,12 @@ mod tests {
     use super::*;
     use crate::plan::{PathRef, WASTE_SEG};
     use flatcraft_core::document::ObjectId;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Pending points looked at by `step_covers_pending` on this thread.
+        pub(super) static POINTS_CHECKED: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn grid() -> DeviceGrid {
         DeviceGrid::new(20.0, Point::new(0.3, 0.0))
@@ -824,5 +839,21 @@ mod tests {
                 .fold(f64::INFINITY, f64::min);
             assert!(off <= MAX_DROP_MM, "{p:?} is {off} mm off {run:?}");
         }
+    }
+
+    /// Many points that rest on the last kept one are settled together:
+    /// the work grows with their number, not with its square.
+    #[test]
+    fn resting_points_are_settled_in_one_go() {
+        let n = 1000;
+        let mut way = vec![(10.0, 10.0); n];
+        way.extend([(5.0, 10.0), (10.0, 10.0), (10.0, 15.0)]);
+        POINTS_CHECKED.set(0);
+        let (points, _) = rounded(&way, 0.01);
+        let want = [(10.0, 10.0), (5.0, 10.0), (10.0, 10.0), (10.0, 15.0)];
+        assert_eq!(points, want.map(|(x, y)| Point::new(x, y)));
+        let checked = POINTS_CHECKED.get();
+        assert!(checked >= n, "the resting points were checked: {checked}");
+        assert!(checked <= 4 * n, "{checked} checks for {n} points");
     }
 }
