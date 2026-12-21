@@ -386,7 +386,8 @@ pub struct MenuModel {
 /// What the model is built from.
 pub struct MenuInput<'a> {
     pub workspace: Workspace,
-    /// The document as Layout draws it; `None` on Home.
+    /// The document as Layout draws it; `None` where it does not
+    /// show (Home, Jobs).
     pub snap: Option<&'a Snapshot>,
     pub prepare: &'a PrepareState,
     pub can_undo: bool,
@@ -406,7 +407,7 @@ pub struct MenuInput<'a> {
 }
 
 impl MenuInput<'_> {
-    /// The ids of the selected objects (none on Home).
+    /// The ids of the selected objects (none on Home and in Jobs).
     fn selection(&self) -> Vec<u64> {
         self.snap
             .map(|s| s.selection.iter().copied().collect())
@@ -735,7 +736,7 @@ fn file_menu(inp: &MenuInput) -> Sub {
                 item(
                     Cmd::Close,
                     "Close",
-                    frame::row(inp.workspace).document,
+                    inp.workspace.shows_document(),
                     Accel::of("Close the document"),
                 ),
                 Entry::Separator,
@@ -778,6 +779,8 @@ pub fn is_clipboard(act: Act) -> bool {
 
 fn edit_menu(inp: &MenuInput) -> Sub {
     let text = inp.text_focused;
+    // Undo and Redo change the document only where it shows.
+    let shown = inp.workspace.shows_document();
     // The objects' clipboard row can run.
     let on = |act: Act| {
         inp.prepare_open()
@@ -822,13 +825,13 @@ fn edit_menu(inp: &MenuInput) -> Sub {
                 item(
                     Cmd::Undo,
                     "Undo",
-                    inp.can_undo || text || bridge_line,
+                    text || (shown && (inp.can_undo || bridge_line)),
                     Accel::of("Undo"),
                 ),
                 item(
                     Cmd::Redo,
                     "Redo",
-                    inp.can_redo || text,
+                    text || (shown && inp.can_redo),
                     SHORTCUTS
                         .iter()
                         .find(|s| s.what == "Redo")

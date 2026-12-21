@@ -190,13 +190,7 @@ pub const NOT_SHOWN: &str =
 /// Why Use these settings is dimmed in a workspace that does not show
 /// the document, or `None` where it shows.
 fn away_why(w: super::Workspace) -> Option<&'static str> {
-    if super::frame::row(w).document {
-        None
-    } else if w == super::Workspace::Home {
-        Some(NO_DOC)
-    } else {
-        Some(NOT_SHOWN)
-    }
+    w.away_why(NO_DOC, NOT_SHOWN)
 }
 /// The detail area with no job picked.
 pub const NONE_PICKED: &str = "Pick a job to see how it was made and to make it again.";

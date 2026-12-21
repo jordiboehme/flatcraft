@@ -305,6 +305,7 @@ fn undo_with_nothing_to_undo_says_great_scott() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Layout;
     let doc = s.lock().unwrap().doc().id();
     act(&mut h, Action::Undo(doc));
     assert_eq!(toasts(&h), vec![NOTHING_TO_UNDO.to_string()]);
@@ -322,6 +323,7 @@ fn redo_with_nothing_to_redo_is_a_friendly_note() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Layout;
     let doc = s.lock().unwrap().doc().id();
     act(&mut h, Action::Redo(doc));
     let all: Vec<_> = app(&h)

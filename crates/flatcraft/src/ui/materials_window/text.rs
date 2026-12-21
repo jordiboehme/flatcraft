@@ -106,11 +106,8 @@ pub const ROW_HINT_JOBS: &str = "Click to see its details on the right. To use i
 /// The card of a row while no document is shown: on Home there is none,
 /// in Jobs it is not shown.
 pub fn row_hint_away(w: crate::ui::Workspace) -> &'static str {
-    if w == crate::ui::Workspace::Home {
-        ROW_HINT_HOME
-    } else {
-        ROW_HINT_JOBS
-    }
+    w.away_why(ROW_HINT_HOME, ROW_HINT_JOBS)
+        .unwrap_or(ROW_HINT_JOBS)
 }
 
 /// The list when nothing matches.
@@ -322,11 +319,7 @@ pub const NOT_SHOWN: &str =
 /// Why the job's actions are dimmed while no document is shown: on Home
 /// there is none, in Jobs it is not shown.
 pub fn no_job_why(w: crate::ui::Workspace) -> &'static str {
-    if w == crate::ui::Workspace::Home {
-        NO_DOCUMENT
-    } else {
-        NOT_SHOWN
-    }
+    w.away_why(NO_DOCUMENT, NOT_SHOWN).unwrap_or(NOT_SHOWN)
 }
 pub fn other_material(name: &str) -> String {
     format!("The step you are working on cuts {name}. Use in this job first.")

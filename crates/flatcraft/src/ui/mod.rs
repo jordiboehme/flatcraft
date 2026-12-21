@@ -258,6 +258,26 @@ impl Workspace {
         frame::row(self).icon
     }
 
+    /// Whether this workspace shows the open document. The one question
+    /// every action on the document asks before it runs: Undo, Redo,
+    /// Export, the Journal's and the Materials window's values.
+    pub fn shows_document(self) -> bool {
+        frame::row(self).document
+    }
+
+    /// Why an action on the document is dimmed here: `home` on Home,
+    /// `elsewhere` in another workspace that does not show it (Jobs),
+    /// `None` where it shows.
+    pub fn away_why(self, home: &'static str, elsewhere: &'static str) -> Option<&'static str> {
+        if self.shows_document() {
+            None
+        } else if self == Workspace::Home {
+            Some(home)
+        } else {
+            Some(elsewhere)
+        }
+    }
+
     /// The text a recent project's last workspace is stored as. Home and
     /// Jobs are never stored: neither shows the document.
     pub fn saved_key(self) -> Option<&'static str> {
@@ -3653,14 +3673,12 @@ impl FlatCraftApp {
                         .ok()
                         .map(|i| !s.docs[i].selection.is_empty())
                 };
-                match has_selection {
-                    Some(_) if !frame::row(self.ui.workspace).document => {
-                        self.toast(Toast::info(export_dialog::away_why(self.ui.workspace)));
-                    }
-                    Some(has) => {
+                match (has_selection, export_dialog::away_why(self.ui.workspace)) {
+                    (Some(_), Some(why)) => self.toast(Toast::info(why)),
+                    (Some(has), None) => {
                         self.ui.export = Some(export_dialog::ExportDialog::new(doc_id, has));
                     }
-                    None => {}
+                    (None, _) => {}
                 }
             }
             Action::Export(d) => self.export(d),
@@ -3770,6 +3788,9 @@ impl FlatCraftApp {
                     Some(Err(e)) => self.toast(Toast::error(person_text(&e))),
                 }
             }
+            // Where the design does not show (Home, Jobs) the key and a
+            // late click change nothing: the person would not see it.
+            Action::Undo(_) | Action::Redo(_) if !self.ui.workspace.shows_document() => {}
             // Undo with a bridge line in progress drops its last point
             // and undoes no command.
             Action::Undo(doc_id) if bridge_tool::undo_point(&mut self.ui.prepare, doc_id) => {}
@@ -4038,7 +4059,7 @@ impl FlatCraftApp {
             Action::Troubleshoot => {
                 // It reads the document's job: from Home or Jobs it opens
                 // in Prepare.
-                if !frame::row(self.ui.workspace).document {
+                if !self.ui.workspace.shows_document() {
                     self.ui.workspace = Workspace::Prepare;
                 }
                 self.ui.troubleshoot.open();
@@ -4987,7 +5008,7 @@ impl FlatCraftApp {
     fn note_workspace(&mut self) {
         let workspace = self.ui.workspace;
         // Home and Jobs do not show the document: they are never stored.
-        if !frame::row(workspace).document {
+        if !workspace.shows_document() {
             return;
         }
         let path = lock(&self.session).doc().path.clone();
@@ -5063,7 +5084,7 @@ impl FlatCraftApp {
         .expect("Layout and Prepare have a key");
         // A workspace that does not show the document (Home, Jobs) keeps
         // the one stored; a new entry starts in Layout.
-        let keep = !frame::row(self.ui.workspace).document;
+        let keep = !self.ui.workspace.shows_document();
         let result = lock(&self.session).update_prefs(|p| {
             let recent = &mut p.recent_projects;
             recent.retain(|p| p != &path);
@@ -5519,7 +5540,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // Only a workspace that shows the document takes its snapshot; the
     // Debug panel needs none (it reads the session), so in Jobs it plans
     // nothing.
-    let document = frame::row(workspace).document;
+    let document = workspace.shows_document();
     let wants_job = workspace == Workspace::Prepare
         || kept_overlay
         || auto_bridges
@@ -5938,8 +5959,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 if let Some(t) = app.ui.toasts.iter_mut().find(|t| t.id == id) {
                     t.action = None;
                 }
+                // The notice names the change it takes back, so its Undo
+                // works in every workspace (the app bar's does not).
                 if current == Some(revision) {
-                    app.apply(&ctx, vec![Action::Undo(doc_id)]);
+                    app.execute("edit.undo", json!({ "doc_id": doc_id }));
                 }
                 ctx.request_repaint();
             }

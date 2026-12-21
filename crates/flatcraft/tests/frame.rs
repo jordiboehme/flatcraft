@@ -369,7 +369,7 @@ fn export_in_jobs_says_where_it_works() {
     );
     assert_eq!(
         export_dialog::away_why(Workspace::Home),
-        export_dialog::NO_DOCUMENT
+        Some(export_dialog::NO_DOCUMENT)
     );
 }
 
@@ -465,4 +465,148 @@ fn troubleshoot_from_jobs_opens_in_prepare() {
     let a = common::app(&h);
     assert_eq!(a.ui.workspace, Workspace::Prepare);
     assert!(a.ui.troubleshoot.open);
+}
+
+/// A square moved twice with the last move undone: Undo and Redo both
+/// have something to do. The window stands in `w`.
+fn undoable(
+    w: flatcraft::ui::Workspace,
+) -> (
+    tempfile::TempDir,
+    flatcraft_mcp::SharedSession,
+    common::AppHarness,
+) {
+    use flatcraft_engine::session::Origin;
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    let id = common::import_square(&s);
+    {
+        let mut s = s.lock().unwrap();
+        let shift = json!({ "ids": [id], "dx_mm": 5.0, "dy_mm": 0.0 });
+        for _ in 0..2 {
+            s.execute("object.move", shift.clone(), Origin::User)
+                .unwrap();
+        }
+        s.execute("edit.undo", json!({}), Origin::User).unwrap();
+    }
+    let mut h = common::harness(&dir, s.clone(), false);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    common::app_mut(&mut h).ui.workspace = w;
+    common::RunPlan::run_plan(&mut h);
+    (dir, s, h)
+}
+
+/// Undo and Redo work on the design. Home and Jobs do not show it, so
+/// there the buttons and the menu items are dimmed with the way out, and
+/// neither the keys nor a late click change it.
+#[test]
+fn undo_and_redo_never_change_a_design_that_is_not_shown() {
+    use common::RunPlan as _;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    use flatcraft::ui::{Action, Workspace, app_bar, frame, menu_model::Cmd};
+    for w in frame::WORKSPACES.iter().map(|r| r.workspace) {
+        let (_d, s, mut h) = undoable(w);
+        let shown = matches!(w, Workspace::Layout | Workspace::Prepare);
+        assert_eq!(w.shows_document(), shown, "{w:?}");
+        let state = |s: &flatcraft_mcp::SharedSession| {
+            let s = s.lock().unwrap();
+            let d = s.doc();
+            (d.revision(), d.undo.can_undo(), d.undo.can_redo())
+        };
+        let before = state(&s);
+        assert!(before.1 && before.2, "{w:?}: both can run");
+        for (name, why) in [("Undo", app_bar::UNDO_AWAY), ("Redo", app_bar::REDO_AWAY)] {
+            let b = h.get_by_role_and_label(Role::Button, name);
+            assert_eq!(b.accesskit_node().is_disabled(), !shown, "{w:?} {name}");
+            let at = b.rect().center();
+            h.hover_at(at);
+            h.run_plan();
+            assert_eq!(h.query_by_label(why).is_some(), !shown, "{w:?} {name} card");
+            assert!(!why.contains('\u{2014}'));
+        }
+        let ctx = h.ctx.clone();
+        let snap = shown.then(|| flatcraft::ui::prepare::snapshot(common::app_mut(&mut h), &ctx));
+        let model = common::app(&h).menu_model(&ctx, snap.as_ref());
+        for leaf in model.leaves() {
+            if matches!(leaf.cmd, Cmd::Undo | Cmd::Redo) {
+                assert_eq!(leaf.enabled, shown, "{w:?} {:?}", leaf.cmd);
+            }
+        }
+        if shown {
+            continue;
+        }
+        let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        for (m, k) in [
+            (egui::Modifiers::COMMAND, egui::Key::Z),
+            (shift, egui::Key::Z),
+            (egui::Modifiers::COMMAND, egui::Key::Y),
+        ] {
+            h.key_press_modifiers(m, k);
+            h.run_plan();
+            assert_eq!(state(&s), before, "{w:?} {k:?}");
+        }
+        let doc = s.lock().unwrap().doc().id();
+        for a in [
+            Action::Undo(doc),
+            Action::Redo(doc),
+            Action::Menu(Cmd::Undo),
+            Action::Menu(Cmd::Redo),
+        ] {
+            common::app_mut(&mut h).apply(&ctx, vec![a.clone()]);
+            assert_eq!(state(&s), before, "{w:?} {a:?}");
+        }
+        assert!(common::app(&h).ui.toasts.is_empty(), "{w:?}: quiet");
+    }
+}
+
+/// A text field in Jobs keeps its own undo, and the Undo of a notice,
+/// which names the change it takes back, works where it shows.
+#[test]
+fn a_text_field_and_a_notice_keep_their_undo_in_jobs() {
+    use common::RunPlan as _;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
+    use flatcraft::ui::{
+        Workspace,
+        menu_model::{Cmd, MenuInput, MenuModel},
+        toasts::{Toast, ToastAction, UNDO_PASTE_CARD},
+    };
+    let (_d, s, mut h) = undoable(Workspace::Jobs);
+    let model = MenuModel::build(&MenuInput {
+        workspace: Workspace::Jobs,
+        snap: None,
+        prepare: &common::app(&h).ui.prepare,
+        can_undo: true,
+        can_redo: true,
+        text_focused: true,
+        send_ready: false,
+        selected_ready: false,
+        recent: &[],
+        modal: false,
+    });
+    for leaf in model.leaves() {
+        if matches!(leaf.cmd, Cmd::Undo | Cmd::Redo) {
+            assert!(leaf.enabled, "{:?} for the field", leaf.cmd);
+        }
+    }
+    let (doc_id, revision) = {
+        let s = s.lock().unwrap();
+        (s.doc().id(), s.doc().revision())
+    };
+    common::app_mut(&mut h).toast(Toast::info("Pasted").with_action(ToastAction::Undo {
+        doc_id,
+        revision,
+        card: UNDO_PASTE_CARD,
+    }));
+    h.run_plan();
+    // The app bar's Undo is the other one; it is dimmed.
+    h.query_all_by_role_and_label(Role::Button, "Undo")
+        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .expect("the notice's Undo")
+        .click();
+    h.run_plan();
+    assert_ne!(s.lock().unwrap().doc().revision(), revision, "taken back");
 }

@@ -122,6 +122,10 @@ const SAVE_HINT: &str =
     "Store this document as a project file. The first time, FlatCraft asks where.";
 const UNDO_HINT: &str = "Take back the last change to this document.";
 const REDO_HINT: &str = "Bring back the change that Undo just took back.";
+/// Why Undo is dimmed where the document does not show (Home, Jobs).
+pub const UNDO_AWAY: &str = "Undo takes back a change to the design, and the design does not show here. Go to Layout or Prepare first.";
+/// Why Redo is dimmed where the document does not show.
+pub const REDO_AWAY: &str = "Redo brings back a change to the design, and the design does not show here. Go to Layout or Prepare first.";
 const HELP_HINT: &str = "The user guide, the keyboard shortcuts and where to report a problem.";
 const SETTINGS_HINT: &str = "Your plotters, mats and materials, and how FlatCraft looks.";
 const NEW_HINT: &str = "Open an empty mat in a new tab. Your other documents stay open.";
@@ -173,8 +177,15 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
         (tabs, doc.id(), doc.undo.can_undo(), doc.undo.can_redo())
     };
     // Export works on the document shown, so not on Home or in Jobs.
-    let export_why = if !super::frame::row(app.ui.workspace).document {
-        Some(super::export_dialog::away_why(app.ui.workspace))
+    let w = app.ui.workspace;
+    // The design does not show on Home and in Jobs: nothing changes it
+    // from there.
+    let (undo_away, redo_away) = (
+        w.away_why(UNDO_AWAY, UNDO_AWAY),
+        w.away_why(REDO_AWAY, REDO_AWAY),
+    );
+    let export_why = if let Some(why) = super::export_dialog::away_why(w) {
+        Some(why)
     } else {
         let s = lock(&app.session);
         let doc = &s.doc().document;
@@ -279,11 +290,11 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                     card(&file.0, "File", FILE_HINT, None, false);
                     hot.push(file.0.rect);
                     let save = icon_button(ui, Icon::Save, IconLook::Flat, "Save", SAVE_HINT, None);
-                    let undo_why = (!can_undo).then_some("There is nothing to undo yet.");
+                    let undo_why = undo_away.or((!can_undo).then_some("There is nothing to undo yet."));
                     let undo = icon_button(ui, Icon::Undo, IconLook::Flat, "Undo", UNDO_HINT, undo_why);
-                    let redo_why = (!can_redo).then_some(
+                    let redo_why = redo_away.or((!can_redo).then_some(
                         "There is nothing to redo. Redo brings back what Undo took back.",
-                    );
+                    ));
                     let redo = icon_button(ui, Icon::Redo, IconLook::Flat, "Redo", REDO_HINT, redo_why);
                     hot.extend([save.rect, undo.rect, redo.rect]);
                     if save.clicked() {

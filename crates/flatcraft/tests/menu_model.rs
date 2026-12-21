@@ -479,7 +479,7 @@ fn edit_items_work_for_text_fields() {
     let a = app(&h);
     let build = |text_focused: bool, can_undo: bool| {
         MenuModel::build(&MenuInput {
-            workspace: Workspace::Home,
+            workspace: Workspace::Layout,
             snap: None,
             prepare: &a.ui.prepare,
             can_undo,

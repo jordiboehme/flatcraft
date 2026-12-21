@@ -59,6 +59,8 @@ fn undo_button_calls_edit_undo() {
         (id, before)
     };
     let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
+    h.run_plan();
     h.get_by_role_and_label(Role::Button, "Undo").click();
     h.run_plan();
     let s = s.lock().unwrap();
@@ -568,6 +570,7 @@ fn undo_targets_the_document_clicked() {
         .execute("document.new", json!({}), Origin::Agent)
         .unwrap();
     let ctx = h.ctx.clone();
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     app_mut(&mut h).apply(&ctx, vec![Action::Undo(chosen)]);
     let st = s.lock().unwrap();
     assert!(

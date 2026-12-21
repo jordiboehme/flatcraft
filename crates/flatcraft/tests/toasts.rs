@@ -244,6 +244,7 @@ fn the_easter_egg_toasts_still_show() {
     let mut h = harness(&dir, s.clone(), false);
     let doc = s.lock().unwrap().doc().id();
     let ctx = h.ctx.clone();
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Layout;
     app_mut(&mut h).apply(&ctx, vec![Action::Undo(doc)]);
     h.run_plan();
     h.get_by_label(NOTHING_TO_UNDO);
