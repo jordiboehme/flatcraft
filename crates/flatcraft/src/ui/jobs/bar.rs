@@ -59,6 +59,9 @@ pub const NOT_LIVE: &str =
 pub const NO_CARD: &str = "The start check of the picked job is still on its way. It shows under its step on the right in a moment, then Start works.";
 /// Why Start is dimmed while the picked job's card is folded.
 pub const FOLDED: &str = "The start check of the picked job is folded. Press Show the check under its step on the right and look it over first, then start.";
+/// Why Start is dimmed on a job whose machine changed: that choice is made
+/// where the lines are.
+pub const CHANGED_BAR: &str = "This machine changed since that job. Read what changed on its card on the right and decide there.";
 
 // ---------------------------------------------------------------- groups
 
@@ -152,8 +155,9 @@ pub fn footer_name(g: JobsGroup) -> String {
 pub const WAITS_FOR_FOLDER: &str = "The picked job waits for a folder to save its file into, not for Start. Press \"Pick a folder\" under its step on the right, and it goes on.";
 
 /// Why Start is dimmed: nothing picked, the picked job waits for a
-/// folder or does not wait at all, its card is not there yet or folded,
-/// or what its card's own start button waits for.
+/// folder or does not wait at all, its card is not there yet, its machine
+/// changed ([`CHANGED_BAR`]), its card is folded, or what its card's own
+/// start button waits for.
 pub fn start_why(app: &FlatCraftApp) -> Option<String> {
     start_why_of(&app.ui.jobs, &app.ui.start_check)
 }
@@ -168,6 +172,9 @@ pub fn start_why_of(st: &JobsState, sc: &StartChecks) -> Option<String> {
             let Some(card) = sc.card(id) else {
                 return Some(NO_CARD.into());
             };
+            if !card.check.changed_since.is_empty() {
+                return Some(CHANGED_BAR.into());
+            }
             if sc.folded(id) {
                 return Some(FOLDED.into());
             }

@@ -2,23 +2,29 @@
 //! texts, why they are dimmed and what they do. The job is read and put
 //! in the line on a thread of its own, so a click never waits for a disk
 //! or a lock; its answer comes by channel with a repaint.
+//!
+//! "Use these settings instead" on the card of a job whose machine changed
+//! ([`crate::ui::start_check`]) does the same as "Use these settings" of
+//! the job it repeats, once the waiting job is out of the line.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 
 use flatcraft_device::Protocol;
 use flatcraft_engine::CommandError;
-use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::again::{DAMAGED, EXPORT_IS_ONE_FILE};
+use flatcraft_engine::jobs::state::{CheckReason, JobState};
+use flatcraft_engine::jobs::{FrozenJob, JobId, JobRunner};
 use flatcraft_engine::session::Session;
 
 use super::bar::NOTHING_PICKED;
 use super::tree::{CanRun, JobRow, LOOKING, RowKey, Source};
-use super::{Ask, JobsState, person_name};
+use super::{Ask, JobsState, Pick, person_name};
 use crate::ui::cut::SEND_REST;
 use crate::ui::sends::Pending;
+use crate::ui::start_check::USE_LATE_WHY;
 use crate::ui::toasts::Toast;
 use crate::ui::{FlatCraftApp, journal_window as jn, lock, person_text};
 
@@ -132,14 +138,21 @@ pub(super) fn ask(st: &JobsState) -> Option<Ask> {
 /// Why [`USE`] is dimmed for the picked `row`, which ended: the first
 /// reason that fits.
 pub fn use_why(st: &JobsState, row: &JobRow) -> Option<&'static str> {
-    match (&row.key, &row.project) {
-        (RowKey::Job(_), _) => Some(NOT_LOGGED),
-        (RowKey::Entry(_), None) => Some(jn::NO_FILE),
-        (RowKey::Entry(_), Some(file)) => match st.kept.there(file) {
-            Some(true) => st.held.as_ref()?.why,
-            Some(false) => Some(jn::GONE),
-            None => Some(FILE_LOOKING),
-        },
+    match &row.key {
+        RowKey::Job(_) => Some(NOT_LOGGED),
+        RowKey::Entry(_) => file_why(st, row.project.as_deref()).or_else(|| st.held.as_ref()?.why),
+    }
+}
+
+/// Why the project `file` of a log entry cannot be opened.
+fn file_why(st: &JobsState, file: Option<&Path>) -> Option<&'static str> {
+    let Some(file) = file else {
+        return Some(jn::NO_FILE);
+    };
+    match st.kept.there(file) {
+        Some(true) => None,
+        Some(false) => Some(jn::GONE),
+        None => Some(FILE_LOOKING),
     }
 }
 
@@ -161,6 +174,39 @@ pub(super) struct Held {
     read_at: Option<(usize, u64)>,
     /// The Plan panel's reason ([`FlatCraftApp::doc_job_holds_now`]).
     why: Option<&'static str>,
+}
+
+/// "Use these settings instead" of a waiting job that runs again.
+pub(crate) struct Instead {
+    /// The log entry it repeats.
+    of: String,
+    /// The project file that entry names.
+    project: Option<PathBuf>,
+    /// Why the button is dimmed, set every frame of Jobs
+    /// ([`FlatCraftApp::pump_use_instead`]).
+    pub why: Option<&'static str>,
+    held: Option<InsteadHeld>,
+}
+
+/// What the log and the runner say about it, and what that was read from:
+/// neither is asked again while nothing changed.
+struct InsteadHeld {
+    /// The runner revision, the builds of the rows (a new log builds them
+    /// again) and the open document of the project.
+    read_at: (Option<(usize, u64)>, u64, Option<u64>),
+    why: Option<&'static str>,
+}
+
+impl Instead {
+    /// For the frozen `job`; `None` when it repeats none.
+    pub(crate) fn of(job: &FrozenJob) -> Option<Self> {
+        Some(Self {
+            of: job.again.as_ref()?.of.clone(),
+            project: job.path.clone(),
+            why: Some(FILE_LOOKING),
+            held: None,
+        })
+    }
 }
 
 fn damaged() -> CommandError {
@@ -279,6 +325,93 @@ impl FlatCraftApp {
             }
             Err(e) => self.toast(Toast::error(person_text(&e))),
         }
+    }
+
+    /// Keeps why "Use these settings instead" is dimmed on the cards of jobs
+    /// whose machine changed: a part of the job ran, else the reasons of
+    /// [`use_why`] for the job it repeats. Call it while Jobs shows, after
+    /// [`FlatCraftApp::pump_jobs`], never while holding the session lock.
+    pub(in crate::ui) fn pump_use_instead(&mut self, ctx: &egui::Context) {
+        for i in 0..self.ui.start_check.cards.len() {
+            let card = &mut self.ui.start_check.cards[i];
+            if card.check.changed_since.is_empty() {
+                continue;
+            }
+            let ran = card.check.step_index > 0 || card.check.reason == CheckReason::Resume;
+            let Some(mut instead) = card.instead.take() else {
+                continue;
+            };
+            instead.why = if ran {
+                Some(USE_LATE_WHY)
+            } else {
+                self.instead_why(&mut instead, ctx)
+            };
+            self.ui.start_check.cards[i].instead = Some(instead);
+        }
+    }
+
+    /// Why the job `instead` repeats cannot give its settings now.
+    fn instead_why(&mut self, instead: &mut Instead, ctx: &egui::Context) -> Option<&'static str> {
+        if let Some(file) = &instead.project {
+            // A new card: the file may have moved since the last look, and
+            // the job would leave the line for nothing.
+            if instead.held.is_none() {
+                self.ui.jobs.kept.forget_there(file);
+            }
+            self.ui.jobs.kept.ask_there(file, ctx);
+        }
+        let open = instead.project.as_deref().and_then(|f| self.open_doc_of(f));
+        let doc_id = open.map(|(doc_id, _)| doc_id);
+        let read_at = (self.ui.jobs.read_at, self.ui.jobs.builds, doc_id);
+        if instead.held.as_ref().is_none_or(|h| h.read_at != read_at) {
+            let logged = lock(&self.session).cut_log().get(&instead.of).is_some();
+            let why = if logged {
+                doc_id.and_then(|doc_id| self.doc_job_holds_now(doc_id))
+            } else {
+                Some(NOT_LOGGED)
+            };
+            instead.held = Some(InsteadHeld { read_at, why });
+        }
+        let held = instead.held.as_ref().and_then(|h| h.why);
+        held.filter(|why| *why == NOT_LOGGED)
+            .or_else(|| file_why(&self.ui.jobs, instead.project.as_deref()))
+            .or(held)
+    }
+
+    /// "Use these settings instead" on the card of `job`: takes the job out
+    /// of the line, then does what [`Self::use_settings_of`] does for the
+    /// job it repeats. What it needs is asked again first, so a job never
+    /// leaves the line for nothing. The pick goes back to the job it
+    /// repeats. Never call it while holding the session lock.
+    pub(in crate::ui) fn use_settings_instead(&mut self, runner: &JobRunner, job: JobId) {
+        let card = self.ui.start_check.card(job);
+        let Some(instead) = card.and_then(|c| c.instead.as_ref()) else {
+            return;
+        };
+        if instead.why.is_some() {
+            return;
+        }
+        let of = instead.of.clone();
+        let log = lock(&self.session).cut_log();
+        let Some(e) = log.get(&of) else {
+            self.toast(Toast::warning(NOT_LOGGED));
+            return;
+        };
+        if let Some(why) = self.make_again_held(e) {
+            self.toast(Toast::warning(why));
+            return;
+        }
+        runner.cancel(job);
+        // Started, stopped or gone meanwhile: nothing to replace.
+        if runner.get(job).map(|j| j.state) != Some(JobState::Cancelled) {
+            return;
+        }
+        self.sends.forget(job);
+        self.ui.start_check.cards.retain(|c| c.job != job);
+        if self.ui.jobs.picks(job) {
+            self.ui.jobs.picked = Some(Pick::new(RowKey::Entry(of.clone()), None));
+        }
+        self.use_settings_of(&of);
     }
 
     /// "Use these settings" of the job of `entry`: opens its project file

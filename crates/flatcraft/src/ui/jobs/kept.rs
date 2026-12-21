@@ -190,9 +190,25 @@ impl Kept {
             self.projects.retain(|_, t| matches!(t, There::Asked(_)));
             return;
         }
-        let Some(file) = file.filter(|f| !self.projects.contains_key(*f)) else {
+        if let Some(file) = file {
+            self.ask_there(file, ctx);
+        }
+    }
+
+    /// Drops the answer about the project `file`, so it is asked again. A
+    /// look that still runs stays: a disk that hangs gets no second one.
+    pub(super) fn forget_there(&mut self, file: &Path) {
+        if self.there(file).is_some() {
+            self.projects.remove(file);
+        }
+    }
+
+    /// Asks once per visit whether the project `file` is there
+    /// ([`Self::there`]).
+    pub(super) fn ask_there(&mut self, file: &Path, ctx: &egui::Context) {
+        if self.projects.contains_key(file) {
             return;
-        };
+        }
         let (tx, rx) = mpsc::channel();
         let (there, of, ctx) = (
             Arc::clone(&self.files.there),
