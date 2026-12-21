@@ -20,7 +20,7 @@ use std::sync::Arc;
 use flatcraft_core::document::Tool;
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, JobEnd, Target};
 use flatcraft_engine::jobs::state::{JobState, JobView, StepState};
-use flatcraft_engine::jobs::stored::{NotKept, Unusable, not_kept};
+use flatcraft_engine::jobs::stored::{NotKept, Unusable, cut_name, not_kept};
 use flatcraft_engine::jobs::{Bounds, FrozenJob, JobId, again};
 use flatcraft_engine::machines::{self, MachineId};
 use flatcraft_engine::prefs::JobsListLimit;
@@ -33,9 +33,9 @@ pub const CUT_AGAIN_MARK: &str = "run again";
 /// What a row says until the disk said whether the job's data is there.
 pub const LOOKING: &str = "FlatCraft is looking for this job's data.";
 /// Why a job with a force ladder does not run again.
-pub const LADDER_WHY: &str = "A force ladder writes its own test series, so it does not run again from here. Open the journal and press Use these settings, or send the test pattern again from Prepare.";
+pub const LADDER_WHY: &str = "A force ladder writes its own test series, so it does not run again from here. Send the test pattern again from Prepare.";
 /// Why a test cut of "Send selected" does not run again.
-pub const TEST_CUT_WHY: &str = "A test cut writes its own test series, so it does not run again from here. Open the journal and press Use these settings, or send the test pattern again from Prepare.";
+pub const TEST_CUT_WHY: &str = "A test cut writes its own test series, so it does not run again from here. Send the test pattern again from Prepare.";
 /// Why a job that never started has nothing to run again.
 pub const NEVER_RAN: &str =
     "Nothing of this job was sent, so there is nothing to run again. Send it again from Prepare.";
@@ -82,7 +82,7 @@ pub enum CanRun {
     Yes,
     /// The disk did not answer yet ([`LOOKING`]).
     Looking,
-    /// Why not, and what to do instead.
+    /// Why not. For a log entry, "Run it again" adds what to do instead.
     No(String),
 }
 
@@ -190,6 +190,26 @@ pub struct JobRow {
     pub can_run: CanRun,
 }
 
+impl JobRow {
+    /// Cuts every name the rows and their cards show ([`cut_name`]):
+    /// anybody can edit the log, and a name is laid out in every frame.
+    /// The log itself stays as it is.
+    fn cut_names(&mut self) {
+        cut_name(&mut self.name);
+        cut_name(&mut self.machine);
+        self.earlier.iter_mut().for_each(|e| cut_name(&mut e.name));
+        for s in &mut self.steps {
+            cut_name(&mut s.name);
+            cut_name(&mut s.machine);
+            cut_name(&mut s.material);
+        }
+        let of_steps = self.steps.iter_mut().filter_map(|s| s.swatch.as_mut());
+        for s in of_steps.chain(&mut self.swatches) {
+            cut_name(&mut s.material);
+        }
+    }
+}
+
 /// What the rows are built from.
 pub struct TreeInput<'a> {
     /// The runner's jobs, in its order.
@@ -240,12 +260,12 @@ pub fn can_run(
     } else if e.steps.iter().any(|s| s.ladder.is_some()) {
         LADDER_WHY.to_string()
     } else if let Some(why) = not_stored {
-        format!("{why}. Use these settings still works.")
+        format!("{why}.")
     } else {
         match kept {
             None => return CanRun::Looking,
             Some(Ok(())) => return CanRun::Yes,
-            Some(Err(why)) => again::unusable(*why).to_string(),
+            Some(Err(why)) => again::whats_wrong(*why).to_string(),
         }
     };
     CanRun::No(why)
@@ -369,6 +389,7 @@ pub fn build(input: TreeInput<'_>, cleared: &HashSet<RowKey>) -> Vec<JobRow> {
     ended.retain(|r| !cleared.contains(&r.key));
     now_rows.extend(next);
     now_rows.extend(ended);
+    now_rows.iter_mut().for_each(JobRow::cut_names);
     now_rows
 }
 
@@ -1212,6 +1233,57 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// Anybody can edit the log, and a name is laid out in every frame.
+    #[test]
+    fn long_names_are_cut_for_showing() {
+        let long = |of: &str| of.repeat(5000);
+        let mut old = entry(
+            "old",
+            60,
+            vec![logged_step(&long("s"), &long("\u{fc}"), Some(RED))],
+        );
+        old.document = long("\u{1f98a}");
+        old.machine = Some(long("m"));
+        let mut again = old.clone();
+        again.id = "again".into();
+        again.again_of = Some("old".into());
+        let mut live = view(1, running(), &[(&long("s"), StepState::Running)]);
+        live.name = long("\u{1f98a}");
+        live.machine_name = long("m");
+        let mut job = frozen_job(Some(RED));
+        job.steps[0].material = long("\u{fc}");
+        let job = Arc::new(job);
+        let frozen = move |_| Some(Arc::clone(&job));
+        let log = log_of(vec![old, again]);
+        let rows = rows_of(vec![live], &frozen, &log, JobsListLimit::Last(7));
+        assert_eq!(rows.len(), 3);
+        let mut wrong = Vec::new();
+        for r in &rows {
+            let (step, key) = (&r.steps[0], &r.key);
+            let mut names = vec![
+                ("job", &r.name, "\u{1f98a}"),
+                ("machine", &r.machine, "m"),
+                ("step", &step.name, "s"),
+                ("machine of the step", &step.machine, "m"),
+                ("material", &step.material, "\u{fc}"),
+                ("swatch", &step.swatch.as_ref().unwrap().material, "\u{fc}"),
+                ("swatch of the job", &r.swatches[0].material, "\u{fc}"),
+            ];
+            names.extend(
+                r.earlier
+                    .as_ref()
+                    .map(|e| ("earlier", &e.name, "\u{1f98a}")),
+            );
+            for (what, name, of) in names {
+                if *name != of.repeat(255) {
+                    wrong.push(format!("{key:?} {what}: {}", name.chars().count()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert_eq!(log.entries[0].document, long("\u{1f98a}"), "the log stays");
+    }
+
     #[test]
     fn can_run_says_the_first_reason_that_fits() {
         const NOT_STORED: &str = "The data to run this job again could not be saved: disk full";
@@ -1230,7 +1302,7 @@ mod tests {
         let mut both = ladder.clone();
         both.test_cut = true;
         let no = |t: &str| CanRun::No(t.into());
-        let not_stored = no(&format!("{NOT_STORED}. Use these settings still works."));
+        let not_stored = no(&format!("{NOT_STORED}."));
         let missing = Err(Unusable::Missing);
         let cases = [
             ("fine", &plain, Some(Ok(())), None, CanRun::Yes),
@@ -1240,28 +1312,28 @@ mod tests {
                 &plain,
                 Some(missing),
                 None,
-                no(again::unusable(Unusable::Missing)),
+                no(again::whats_wrong(Unusable::Missing)),
             ),
             (
                 "newer",
                 &plain,
                 Some(Err(Unusable::Newer)),
                 None,
-                no(again::unusable(Unusable::Newer)),
+                no(again::whats_wrong(Unusable::Newer)),
             ),
             (
                 "damaged",
                 &plain,
                 Some(Err(Unusable::Damaged)),
                 None,
-                no(again::unusable(Unusable::Damaged)),
+                no(again::whats_wrong(Unusable::Damaged)),
             ),
             (
                 "too big",
                 &plain,
                 Some(Err(Unusable::TooBig)),
                 None,
-                no(again::unusable(Unusable::TooBig)),
+                no(again::whats_wrong(Unusable::TooBig)),
             ),
             (
                 "not stored",
@@ -1287,10 +1359,9 @@ mod tests {
             if got != want {
                 wrong.push(format!("{name}: {got:?}"));
             }
-            if let CanRun::No(why) = want
-                && !why.contains("Use these settings")
-            {
-                wrong.push(format!("{name}: no way out in {why}"));
+            // Whether that button works here is not the row's to say.
+            if matches!(&got, CanRun::No(why) if why.contains("Use these settings")) {
+                wrong.push(format!("{name} names a button: {got:?}"));
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
@@ -1356,11 +1427,8 @@ mod tests {
         let no = |t: &str| CanRun::No(t.into());
         let cases = [
             (e("fine"), CanRun::Yes),
-            (
-                e("full"),
-                no("Not saved: disk full. Use these settings still works."),
-            ),
-            (e("old"), no(again::unusable(Unusable::Missing))),
+            (e("full"), no("Not saved: disk full.")),
+            (e("old"), no(again::whats_wrong(Unusable::Missing))),
             (e("new"), CanRun::Looking),
             (job(3), no("Not saved: no log. Send it again from Prepare.")),
             (job(4), no("No log. Send it again from Prepare.")),

@@ -294,6 +294,39 @@ pub struct Pick {
     pub key: RowKey,
     /// 0-based; `None` for the job itself.
     pub step: Option<usize>,
+    /// The person clicked the step. FlatCraft picks steps too: the one a
+    /// job waits at, the one the Simulator plays.
+    clicked: bool,
+}
+
+impl Pick {
+    /// A job, or the `step` of it that FlatCraft shows.
+    pub fn new(key: RowKey, step: Option<usize>) -> Self {
+        Self {
+            key,
+            step,
+            clicked: false,
+        }
+    }
+
+    /// The `step` the person clicked.
+    pub fn clicked(key: RowKey, step: usize) -> Self {
+        Self {
+            key,
+            step: Some(step),
+            clicked: true,
+        }
+    }
+
+    /// Follows its job, which ended, to the log `entry`. A step FlatCraft
+    /// picked is over with the job; "Run it again" takes the step for the
+    /// person's choice, so only a clicked one stays.
+    fn follow_to(&mut self, entry: RowKey) {
+        self.key = entry;
+        if !self.clicked {
+            self.step = None;
+        }
+    }
 }
 
 /// Where the pick is after the rows changed to `rows`: `picked` while its
@@ -311,19 +344,14 @@ pub fn pick_after_change(rows: &[JobRow], picked: Option<&Pick>) -> Option<Pick>
         return Some(p.clone());
     }
     let waiting = rows.iter().find_map(|r| {
-        r.steps.iter().find(|s| s.waits).map(|s| Pick {
-            key: r.key.clone(),
-            step: Some(s.index),
-        })
+        let step = r.steps.iter().find(|s| s.waits)?;
+        Some(Pick::new(r.key.clone(), Some(step.index)))
     });
     waiting.or_else(|| {
         [Group::Now, Group::Next, Group::Recent]
             .into_iter()
             .find_map(|g| rows.iter().find(|r| r.group == g))
-            .map(|r| Pick {
-                key: r.key.clone(),
-                step: None,
-            })
+            .map(|r| Pick::new(r.key.clone(), None))
     })
 }
 
@@ -398,6 +426,9 @@ pub struct JobsState {
     reading: Option<again::Reading>,
     /// "Run it again" rests until then, after a job went into the line.
     rest_until: Option<std::time::Instant>,
+    /// Why the design of the picked job that ended must not change now,
+    /// and what it was read from.
+    held: Option<again::Held>,
     /// What the panel asked for this frame.
     pub(crate) asked: Vec<Ask>,
     /// The playback of a Simulator job in the preview: the run of the
@@ -493,8 +524,9 @@ impl JobsState {
     }
 
     /// Builds the rows from `input`, without the rows Clear took off.
-    /// The pick follows a job that ended to its cut log row, and moves
-    /// only when its row is gone ([`pick_after_change`]).
+    /// The pick follows a job that ended to its cut log row
+    /// ([`Pick::follow_to`]), and moves only when its row is gone
+    /// ([`pick_after_change`]).
     pub fn rebuild(&mut self, input: TreeInput<'_>) {
         self.finished = finished_keys(&input.jobs);
         // A job that ended and was logged shows as its log entry's row:
@@ -515,7 +547,7 @@ impl JobsState {
             && !keys.contains(&p.key)
             && let Some(entry) = logged.get(&p.key).filter(|e| keys.contains(e))
         {
-            p.key = entry.clone();
+            p.follow_to(entry.clone());
         }
         self.open = std::mem::take(&mut self.open)
             .into_iter()
@@ -681,10 +713,7 @@ impl FlatCraftApp {
             Some(JobState::Waiting(c)) => Some(c.step_index),
             _ => None,
         };
-        self.ui.jobs.picked = Some(Pick {
-            key: RowKey::Job(job),
-            step,
-        });
+        self.ui.jobs.picked = Some(Pick::new(RowKey::Job(job), step));
         self.ui.start_check.show(job);
     }
 

@@ -1728,10 +1728,7 @@ impl FlatCraftApp {
                 if !picked {
                     self.show_job(j.id);
                 }
-                self.ui.jobs.picked = Some(jobs::Pick {
-                    key: jobs::tree::RowKey::Job(j.id),
-                    step: Some(i),
-                });
+                self.ui.jobs.picked = Some(jobs::Pick::new(jobs::tree::RowKey::Job(j.id), Some(i)));
                 self.ui
                     .jobs
                     .sim
@@ -5434,6 +5431,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_devices(&ctx);
     app.pump_jobs();
     app.pump_kept_jobs(&ctx);
+    app.pump_held_design();
     // A cut's "How did it go?" waits until no other dialog is open;
     // held-back questions come one after another.
     if !app.ui.outcome_next.is_empty() && !modal_open(app) {

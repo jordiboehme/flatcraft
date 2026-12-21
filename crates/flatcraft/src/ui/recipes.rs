@@ -428,7 +428,7 @@ impl FlatCraftApp {
     /// [`Self::made_again_opened`]).
     /// The open document of the file `path`, if any, and whether it is
     /// the active one.
-    fn open_doc_of(&self, path: &std::path::Path) -> Option<(u64, bool)> {
+    pub(crate) fn open_doc_of(&self, path: &std::path::Path) -> Option<(u64, bool)> {
         let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let s = lock(&self.session);
         s.docs

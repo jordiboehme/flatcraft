@@ -276,7 +276,6 @@ fn jobs_two_jobs_1400() {
     use common::RunPlan as _;
     use common::jobs::{step_until, test_machine};
     use egui::accesskit::Role;
-    use flatcraft::ui::jobs::tree::RowKey;
     use flatcraft::ui::start_check::NOT_NOW;
     use flatcraft_engine::jobs::state::JobState;
     use flatcraft_engine::session::Origin;
@@ -305,11 +304,6 @@ fn jobs_two_jobs_1400() {
         ));
         app_mut(h).ui.toasts.clear();
         app_mut(h).ui.outcome = None;
-        // The done job, not its step: which of them is picked depends on
-        // whether a frame saw the job wait, and the buttons stand there.
-        let pick = app_mut(h).ui.jobs.picked.as_mut().expect("a pick");
-        assert!(matches!(pick.key, RowKey::Entry(_)), "{pick:?}");
-        pick.step = None;
         h.run_plan();
     });
 }

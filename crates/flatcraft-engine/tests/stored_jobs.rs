@@ -611,6 +611,10 @@ fn long_names_are_cut_when_they_are_read() {
                 let field = v.pointer_mut(&at);
                 *field.unwrap_or_else(|| panic!("no {at}")) = json!(long(of));
             }
+            v["steps"][0]["step"]["note"] = json!(long("\u{fc}"));
+            let mut left_out = vec![String::from("Base"); 5000];
+            left_out[0] = long("\u{1f98a}");
+            v["left_out"] = json!(left_out);
         });
     })
     .unwrap();
@@ -636,6 +640,19 @@ fn long_names_are_cut_when_they_are_read() {
         if name != of.repeat(stored::MAX_NAME) {
             wrong.push(format!("{what}: {} characters", name.chars().count()));
         }
+    }
+    // A note is as long as a person or an agent can write one.
+    if step.step.note != "\u{fc}".repeat(2000) {
+        let n = step.step.note.chars().count();
+        wrong.push(format!("note: {n} characters"));
+    }
+    // As many steps left out as a stored job can have.
+    if f.left_out.len() != 1000 {
+        wrong.push(format!("{} steps left out", f.left_out.len()));
+    }
+    if f.left_out[0] != "\u{1f98a}".repeat(stored::MAX_NAME) {
+        let n = f.left_out[0].chars().count();
+        wrong.push(format!("a step left out: {n} characters"));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     // The names of a job FlatCraft wrote stay as they are.

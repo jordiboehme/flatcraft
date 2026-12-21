@@ -319,10 +319,7 @@ fn the_current_job_is_open_and_the_others_closed() {
     // The waiting job is the current one: picked, at its waiting step.
     assert_eq!(
         app(&h).ui.jobs.picked,
-        Some(Pick {
-            key: RowKey::Job(first),
-            step: Some(0)
-        })
+        Some(Pick::new(RowKey::Job(first), Some(0)))
     );
     let st = &app(&h).ui.jobs;
     let open: Vec<bool> = st.rows.iter().map(|r| jb::is_open(st, r)).collect();
@@ -345,10 +342,7 @@ fn the_current_job_is_open_and_the_others_closed() {
     h.run_plan();
     assert_eq!(
         app(&h).ui.jobs.picked,
-        Some(Pick {
-            key: RowKey::Job(second),
-            step: None
-        })
+        Some(Pick::new(RowKey::Job(second), None))
     );
     let st = &app(&h).ui.jobs;
     assert!(st.rows.iter().all(|r| jb::is_open(st, r)));
@@ -384,10 +378,7 @@ fn picking_a_step_picks_that_step() {
     h.run_plan();
     assert_eq!(
         app(&h).ui.jobs.picked,
-        Some(Pick {
-            key: RowKey::Job(first),
-            step: None
-        })
+        Some(Pick::new(RowKey::Job(first), None))
     );
     let step = h
         .query_all_by_role(Role::ListItem)
@@ -401,10 +392,7 @@ fn picking_a_step_picks_that_step() {
     h.run_plan();
     assert_eq!(
         app(&h).ui.jobs.picked,
-        Some(Pick {
-            key: RowKey::Job(first),
-            step: Some(0)
-        })
+        Some(Pick::clicked(RowKey::Job(first), 0))
     );
 }
 
@@ -466,7 +454,7 @@ fn the_pick_moves_only_when_its_row_is_gone() {
         queued(),
         view(4, JobState::Done),
     ]);
-    let pick = |id: u64, step: Option<usize>| Pick { key: job(id), step };
+    let pick = |id: u64, step: Option<usize>| Pick::new(job(id), step);
     // Nothing picked yet: the waiting step first.
     assert_eq!(pick_after_change(&rows, None), Some(pick(2, Some(1))));
     // A pick whose row is there stays, also when another job starts to
@@ -506,10 +494,7 @@ fn the_pick_moves_only_when_its_row_is_gone() {
 fn a_picked_job_that_ends_keeps_the_pick_on_its_log_row() {
     let mut st = JobsState::default();
     rebuild(&mut st, vec![running(1), running(2)]);
-    st.picked = Some(Pick {
-        key: job(2),
-        step: None,
-    });
+    st.picked = Some(Pick::new(job(2), None));
     rebuild(&mut st, vec![running(1), running(2)]);
     assert_eq!(st.picked.as_ref().map(|p| p.key.clone()), Some(job(2)));
     // Job 2 ends and is logged: its row is the log entry's now.
@@ -533,10 +518,7 @@ fn a_picked_job_that_ends_keeps_the_pick_on_its_log_row() {
     });
     assert_eq!(
         st.picked,
-        Some(Pick {
-            key: RowKey::Entry("e-2".into()),
-            step: None
-        })
+        Some(Pick::new(RowKey::Entry("e-2".into()), None))
     );
 }
 
@@ -548,10 +530,7 @@ fn the_picked_job_is_open_and_a_waiting_one_too() {
         |st: &JobsState| -> Vec<bool> { st.rows.iter().map(|r| jb::is_open(st, r)).collect() };
     // Auto-picked: the waiting step's job.
     assert_eq!(open(&st), vec![false, true, false]);
-    st.picked = Some(Pick {
-        key: job(1),
-        step: None,
-    });
+    st.picked = Some(Pick::new(job(1), None));
     assert_eq!(open(&st), vec![true, true, false]);
     // The person opened job 3.
     st.open.insert(job(3));
@@ -803,10 +782,7 @@ fn the_picked_done_file_job_offers_to_show_its_file() {
     // The only row is picked: its file and Rate... show under it.
     assert_eq!(
         app(&h).ui.jobs.picked,
-        Some(Pick {
-            key: RowKey::Entry("e1".into()),
-            step: None
-        })
+        Some(Pick::new(RowKey::Entry("e1".into()), None))
     );
     let show = flatcraft::ui::files::show_in_label();
     h.get_by_role_and_label(Role::Button, jb::RATE);
@@ -1850,10 +1826,7 @@ fn a_wait_elsewhere_gives_one_notice_and_no_switch() {
     assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
     assert_eq!(
         app(&h).ui.jobs.picked,
-        Some(Pick {
-            key: RowKey::Job(id),
-            step: Some(0)
-        })
+        Some(Pick::new(RowKey::Job(id), Some(0)))
     );
     h.run_plan();
     assert!(show_job_notices(&h).is_empty(), "the notice did its job");
@@ -1947,10 +1920,7 @@ fn a_job_behind_another_says_up_next_with_a_way_to_jobs() {
     assert_eq!(app(&w.h).ui.workspace, Workspace::Jobs);
     assert_eq!(
         app(&w.h).ui.jobs.picked,
-        Some(Pick {
-            key: RowKey::Job(second),
-            step: Some(0)
-        })
+        Some(Pick::new(RowKey::Job(second), Some(0)))
     );
     assert_eq!(common::held::job(&w.s, first).state, JobState::Done);
     common::held::runner(&w.s).stop(second);
@@ -2916,10 +2886,7 @@ fn undo_clear_brings_a_cancelled_job_back_without_rate() {
     let check = |h: &mut AppHarness| {
         assert_eq!(app(h).ui.jobs.count(), 2);
         for (key, offers) in [(&cancelled, false), (&done, true)] {
-            app_mut(h).ui.jobs.picked = Some(Pick {
-                key: key.clone(),
-                step: None,
-            });
+            app_mut(h).ui.jobs.picked = Some(Pick::new(key.clone(), None));
             h.run_plan();
             assert_eq!(rate_offered(h), offers, "{key:?}");
         }
@@ -3325,7 +3292,7 @@ fn job_row<'a>(h: &'a AppHarness, name: &str) -> &'a tree::JobRow {
 }
 
 fn no(why: Unusable) -> CanRun {
-    CanRun::No(again::unusable(why).into())
+    CanRun::No(again::whats_wrong(why).into())
 }
 
 /// Everything drawn in the preview, with where: the lines, the fills, the
@@ -3484,7 +3451,7 @@ fn an_old_entry_shows_its_picture_and_says_what_is_missing() {
     assert!(card_says(
         &mut h,
         ra::RUN_AGAIN,
-        again::unusable(Unusable::Missing)
+        again::whats_wrong(Unusable::Missing)
     ));
 }
 
@@ -4006,10 +3973,7 @@ fn the_fills_of_a_repeated_job_do_not_hold_the_window() {
             .is_some_and(|j| j.state == JobState::Done && j.cut_log_entry.is_some())
     });
     let key = runner(&s).get(again).unwrap().cut_log_entry.unwrap();
-    app_mut(&mut h).ui.jobs.picked = Some(Pick {
-        key: RowKey::Entry(key),
-        step: None,
-    });
+    app_mut(&mut h).ui.jobs.picked = Some(Pick::new(RowKey::Entry(key), None));
     show_jobs_now(&mut h);
     step_patiently(&mut h, "the fills are asked for", |_| {
         slow.asked.load(Ordering::SeqCst) == 1
@@ -4031,6 +3995,7 @@ fn the_fills_of_a_repeated_job_do_not_hold_the_window() {
 use flatcraft::ui::cut::SEND_REST;
 use flatcraft::ui::jobs::again as ra;
 use flatcraft::ui::journal_window as jn;
+use flatcraft::ui::recall;
 use flatcraft::ui::toasts::ToastKind;
 use flatcraft_engine::jobs::runner::MACHINE_GONE;
 use flatcraft_engine::unlocked;
@@ -4044,9 +4009,10 @@ fn error_toasts(h: &AppHarness) -> Vec<String> {
 }
 
 fn pick_entry(h: &mut AppHarness, entry: &str, step: Option<usize>) {
-    app_mut(h).ui.jobs.picked = Some(Pick {
-        key: RowKey::Entry(entry.into()),
-        step,
+    let key = RowKey::Entry(entry.into());
+    app_mut(h).ui.jobs.picked = Some(match step {
+        Some(step) => Pick::clicked(key, step),
+        None => Pick::new(key, None),
     });
     h.run_plan();
 }
@@ -4279,38 +4245,141 @@ fn a_double_click_makes_one_job() {
     assert!(offered(&h, ra::RUN_AGAIN));
 }
 
-/// A person who looks at another job while this one is read stays there.
+/// A person who looks at another job, or at another step of this one, while
+/// it is read stays there.
 #[test]
 fn a_new_pick_while_a_job_is_read_stays() {
-    let slow = SlowDisk::default();
-    let asked = slow.clone();
-    let (_d, s, mut h, clock) = two_steps(move |mut a| {
-        a.ui.jobs.kept.files.run = Arc::new(move |s, entry, only| {
-            asked.wait();
-            unlocked::run_again(s, entry, only)
+    let mut wrong = Vec::new();
+    for (what, asked_step, other_job, step) in [
+        ("another job", None, true, None),
+        ("another step", Some(0), false, Some(1)),
+        ("a step of the job", None, false, Some(1)),
+        ("the job of the step", Some(0), false, None),
+    ] {
+        let slow = SlowDisk::default();
+        let asked = slow.clone();
+        let (_d, s, mut h, clock) = two_steps(move |mut a| {
+            a.ui.jobs.kept.files.run = Arc::new(move |s, entry, only| {
+                asked.wait();
+                unlocked::run_again(s, entry, only)
+            });
+            a
         });
-        a
-    });
-    let machine = test_machine(&s);
-    let first = run_through(&s, &mut h, &machine);
-    past_rest(&mut h, &clock);
-    let second = run_through(&s, &mut h, &machine);
-    pick_entry(&mut h, &first, None);
-    let at = h.get_by_role_and_label(Role::Button, ra::RUN_AGAIN).rect();
-    common::double_click_at(&mut h, at.center());
-    assert!(app(&h).ui.jobs.running_again.is_some());
-    let other = Pick {
-        key: RowKey::Entry(second),
-        step: None,
-    };
-    app_mut(&mut h).ui.jobs.picked = Some(other.clone());
-    slow.answer();
-    step_patiently(&mut h, "the new job's card", |h| {
-        let new = runner_jobs(&s).last().cloned().unwrap();
-        runner_jobs(&s).len() == 3 && app(h).ui.start_check.card(new.id).is_some()
+        let machine = test_machine(&s);
+        let first = run_through(&s, &mut h, &machine);
+        past_rest(&mut h, &clock);
+        let second = run_through(&s, &mut h, &machine);
+        pick_entry(&mut h, &first, asked_step);
+        press_bar(&mut h, ra::RUN_AGAIN);
+        assert!(app(&h).ui.jobs.running_again.is_some(), "{what}");
+        let entry = if other_job { second } else { first };
+        pick_entry(&mut h, &entry, step);
+        let other = app(&h).ui.jobs.picked.clone();
+        slow.answer();
+        step_patiently(&mut h, "the new job's card", |h| {
+            let new = runner_jobs(&s).last().cloned().unwrap();
+            runner_jobs(&s).len() == 3 && app(h).ui.start_check.card(new.id).is_some()
+        });
+        h.run_plan();
+        let picked = &app(&h).ui.jobs.picked;
+        if *picked != other {
+            wrong.push(format!("{what}: {picked:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Starts each step of the job `id` and waits until its log entry, which
+/// it returns, has a row.
+fn run_to_its_entry(s: &SharedSession, h: &mut AppHarness, id: JobId) -> String {
+    step_patiently(h, "the job's entry", |h| {
+        let j = runner(s).get(id).unwrap();
+        if matches!(j.state, JobState::Waiting(_)) {
+            let _ = runner(s).start(id, Origin::User, false);
+        }
+        let mut rows = app(h).ui.jobs.rows.iter();
+        j.cut_log_entry.is_some_and(|e| {
+            rows.any(|r| r.key == RowKey::Entry(e.clone()) && r.can_run == CanRun::Yes)
+        })
     });
     h.run_plan();
-    assert_eq!(app(&h).ui.jobs.picked, Some(other));
+    runner(s).get(id).unwrap().cut_log_entry.unwrap()
+}
+
+/// Waits until the new job `id` is at its start check, without a frame:
+/// the window first sees it there and picks the step it waits at.
+fn wait_for_its_check(s: &Mutex<Session>, id: JobId) {
+    let runner = s.lock().unwrap().jobs.clone();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !matches!(runner.get(id).unwrap().state, JobState::Waiting(_)) {
+        assert!(std::time::Instant::now() < deadline, "no start check");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// FlatCraft picks the step a job waits at. Once the job ended, that pick
+/// is of the whole job, so "Run it again" runs all of it; only a step the
+/// person clicked stays picked.
+#[test]
+fn an_ended_job_keeps_only_a_step_the_person_clicked() {
+    let click_step_2 = |h: &mut AppHarness| {
+        // The start check under step 1 can push it out of sight.
+        row(h, "Step 2").scroll_to_me();
+        h.run_plan();
+        row(h, "Step 2").click();
+        h.run_plan();
+        assert_eq!(app(h).ui.jobs.picked.as_ref().unwrap().step, Some(1));
+    };
+    let mut wrong = Vec::new();
+    for (what, click_sent, click_again) in [
+        ("nothing clicked", false, false),
+        ("a step of the send", true, false),
+        ("a step of the repeat", false, true),
+    ] {
+        let (_d, s, mut h, clock) = two_steps(|mut a| {
+            a.ui.jobs.kept.files.run = Arc::new(|s, entry, only| {
+                let id = unlocked::run_again(s, entry, only)?;
+                wait_for_its_check(s, id);
+                Ok(id)
+            });
+            a
+        });
+        let mut id = send(&s, &test_machine(&s));
+        wait_for_its_check(&s, id);
+        to_jobs(&mut h);
+        for (flow, click) in [("send", click_sent), ("repeat", click_again)] {
+            step_patiently(&mut h, "the waiting step is picked", |h| {
+                let st = &app(h).ui.jobs;
+                st.picks(id) && st.picked.as_ref().unwrap().step == Some(0)
+            });
+            if click {
+                click_step_2(&mut h);
+            }
+            let entry = run_to_its_entry(&s, &mut h, id);
+            let picked = app(&h).ui.jobs.picked.clone().unwrap();
+            let want = click.then_some(1);
+            if (&picked.key, picked.step) != (&RowKey::Entry(entry), want) {
+                wrong.push(format!("{what}, {flow}: {picked:?}"));
+            }
+            if flow == "send" {
+                past_rest(&mut h, &clock);
+                let before = known(&s);
+                press_bar(&mut h, ra::RUN_AGAIN);
+                step_patiently(&mut h, "the new job", |_| new_job(&s, &before).is_some());
+                let new = new_job(&s, &before).unwrap();
+                id = new.id;
+                let steps = if click { 1 } else { 2 };
+                if new.steps.len() != steps {
+                    wrong.push(format!("{what}: {} steps run again", new.steps.len()));
+                    if click_again {
+                        // No second step to click.
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -4415,6 +4484,113 @@ fn use_these_settings_needs_the_file() {
             wrong.push(what);
         }
     }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The card of a dimmed "Run it again" names a way that works: the button
+/// beside it, or the Journal while that button is dimmed too.
+#[test]
+fn a_dimmed_run_it_again_never_points_to_a_dimmed_button() {
+    let mut wrong = Vec::new();
+    for kind in ["old", "ladder", "test cut"] {
+        for (file, ways) in [
+            ("there", (true, false)),
+            ("moved", (false, true)),
+            ("never saved", (false, true)),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut e = log_entry("bee");
+            e.document = "Bee".into();
+            e.path = match file {
+                "there" => Some(bee_file(&dir)),
+                "moved" => Some(dir.path().join("moved/Bee.flatcraft")),
+                _ => None,
+            };
+            e.test_cut = kind == "test cut";
+            if kind == "ladder" {
+                e.steps[0].ladder = Some(flatcraft_core::test_pattern::Ladder {
+                    start_force: 5,
+                    step: 2,
+                    count: 3,
+                });
+            }
+            log(&dir, &e);
+            let mut h = next_start(&dir, Files::default());
+            to_jobs(&mut h);
+            step_patiently(&mut h, "the disk's answers", |h| {
+                !app(h).ui.jobs.kept.looking()
+            });
+            h.run_plan();
+            assert_eq!(offered(&h, ra::USE), ways.0, "{kind}, {file}");
+            for button in [ra::RUN_AGAIN.to_string(), run_in_panel("Bee")] {
+                let says = (
+                    card_says(&mut h, &button, ra::USE_WORKS),
+                    card_says(&mut h, &button, ra::USE_IN_JOURNAL),
+                );
+                if says != ways {
+                    wrong.push(format!("{kind}, {file}, {button}: {says:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Like Make it again on Home and in the Journal: the settings of a design
+/// do not change under a job of it that waits or runs.
+#[test]
+fn use_these_settings_waits_for_a_job_of_its_design() {
+    let (dir, s, mut h, clock) = two_steps(|a| a);
+    // An older job of the same design that cannot run again.
+    old_entry(&dir, Some(dir.path().join("Rect.flatcraft")));
+    let machine = test_machine(&s);
+    let entry = run_through(&s, &mut h, &machine);
+    // The repeated job belongs to no design, so it holds nothing.
+    pick_entry(&mut h, &entry, None);
+    let before = known(&s);
+    past_rest(&mut h, &clock);
+    press_bar(&mut h, ra::RUN_AGAIN);
+    step_patiently(&mut h, "the repeated job waits", |_| {
+        new_job(&s, &before).is_some_and(|j| matches!(j.state, JobState::Waiting(_)))
+    });
+    pick_entry(&mut h, &entry, None);
+    step_patiently(&mut h, "a repeated job holds nothing", |h| {
+        offered(h, ra::USE)
+    });
+    runner(&s).cancel(new_job(&s, &before).unwrap().id);
+    let id = send(&s, &machine);
+    step_patiently(&mut h, "the start check", |_| {
+        matches!(runner(&s).get(id).unwrap().state, JobState::Waiting(_))
+    });
+    pick_entry(&mut h, &entry, None);
+    // The start check above can push the button out of sight.
+    let held = |h: &mut AppHarness, why| {
+        h.get_by_role_and_label(Role::Button, ra::USE)
+            .scroll_to_me();
+        h.run_plan();
+        bar_dimmed(h, ra::USE) && card_says(h, ra::USE, why)
+    };
+    let mut wrong = Vec::new();
+    if !held(&mut h, recall::WAITING_CHECK_WHY) {
+        wrong.push("a job at its start check");
+    }
+    pick_entry(&mut h, "bee", None);
+    if !card_says(&mut h, ra::RUN_AGAIN, ra::USE_LATER) {
+        wrong.push("the way out of the older job");
+    }
+    pick_entry(&mut h, &entry, None);
+    // Between its steps the job is on its way.
+    runner(&s).start(id, Origin::User, false).unwrap();
+    step_patiently(&mut h, "the check of step 2", |_| {
+        let state = runner(&s).get(id).unwrap().state;
+        matches!(state, JobState::Waiting(c) if c.step_index == 1)
+    });
+    h.run_plan();
+    if !held(&mut h, recall::RUNNING_WHY) {
+        wrong.push("a job between its steps");
+    }
+    runner(&s).stop(id);
+    step_patiently(&mut h, "the button is back", |h| offered(h, ra::USE));
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
@@ -4614,7 +4790,6 @@ fn a_repeated_job_has_no_save_offer_and_leaves_the_document_alone() {
 /// repeated job does not follow.
 #[test]
 fn use_those_is_dimmed_on_a_repeated_job() {
-    use flatcraft::ui::recall;
     let (dir, s, mut h, _clock) = two_steps(|a| a);
     let machine = test_machine(&s);
     run(

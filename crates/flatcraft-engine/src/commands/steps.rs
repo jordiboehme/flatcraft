@@ -20,7 +20,7 @@ use crate::session::{CommandError, Origin, Session};
 use crate::steps::{self, LAST, TOO_MANY, missing};
 
 /// The most characters a step's note holds.
-const MAX_NOTE_CHARS: usize = 2000;
+pub(crate) const MAX_NOTE_CHARS: usize = 2000;
 
 /// The row of step `id` in `steps.list`, `steps.add`, `steps.set`,
 /// `steps.show` and `document.state`.

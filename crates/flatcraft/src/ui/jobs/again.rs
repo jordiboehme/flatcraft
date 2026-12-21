@@ -43,6 +43,14 @@ pub const FILE_LOOKING: &str = "FlatCraft is looking for this job's project file
 /// Why it is dimmed for a job the log does not have.
 pub const NOT_LOGGED: &str = "This job is not in the journal, so FlatCraft has no settings to put back. Send it again from Prepare.";
 
+/// What to do instead of [`RUN_AGAIN`] while [`USE`] beside it works.
+pub const USE_WORKS: &str = "Use these settings still works.";
+/// The same while a job of the open design holds [`USE`].
+pub const USE_LATER: &str = "Use these settings works once the job of its open design is over.";
+/// The same while [`USE`] has no project file to open: the Journal puts
+/// the settings on any open design.
+pub const USE_IN_JOURNAL: &str = "To get its settings back, open a design in Layout, then the Journal, pick this job there and press Use these settings.";
+
 /// What the button does, up to its last sentence, for a job or one step.
 fn puts(what: &str) -> String {
     format!(
@@ -73,7 +81,12 @@ pub fn run_why(st: &JobsState) -> Option<String> {
         return Some(NOTHING_PICKED.into());
     };
     let why = match &row.can_run {
-        CanRun::No(why) => return Some(why.clone()),
+        CanRun::No(why) => {
+            return Some(match row.key {
+                RowKey::Entry(_) => format!("{why} {}", way_out(st, row)),
+                RowKey::Job(_) => why.clone(),
+            });
+        }
         CanRun::Looking => LOOKING,
         CanRun::Yes => {
             let step = st.picked.as_ref().and_then(|p| p.step);
@@ -116,18 +129,38 @@ pub(super) fn ask(st: &JobsState) -> Option<Ask> {
     })
 }
 
-/// Why [`USE`] is dimmed for the ended `row`; `there` is whether its
-/// project file is, `None` until the disk said so.
-pub fn use_why(row: &JobRow, there: Option<bool>) -> Option<&'static str> {
+/// Why [`USE`] is dimmed for the picked `row`, which ended: the first
+/// reason that fits.
+pub fn use_why(st: &JobsState, row: &JobRow) -> Option<&'static str> {
     match (&row.key, &row.project) {
         (RowKey::Job(_), _) => Some(NOT_LOGGED),
         (RowKey::Entry(_), None) => Some(jn::NO_FILE),
-        (RowKey::Entry(_), Some(_)) => match there {
-            Some(true) => None,
+        (RowKey::Entry(_), Some(file)) => match st.kept.there(file) {
+            Some(true) => st.held.as_ref()?.why,
             Some(false) => Some(jn::GONE),
             None => Some(FILE_LOOKING),
         },
     }
+}
+
+/// What works for the picked `row`, a log entry that cannot run again.
+fn way_out(st: &JobsState, row: &JobRow) -> &'static str {
+    let held = st.held.as_ref().and_then(|h| h.why);
+    match use_why(st, row) {
+        None => USE_WORKS,
+        why if why == held => USE_LATER,
+        Some(_) => USE_IN_JOURNAL,
+    }
+}
+
+/// Whether a job holds the open design of the picked job.
+pub(super) struct Held {
+    /// The design's document.
+    doc_id: u64,
+    /// The runner revision this was read at.
+    read_at: Option<(usize, u64)>,
+    /// The Plan panel's reason ([`FlatCraftApp::doc_job_holds_now`]).
+    why: Option<&'static str>,
 }
 
 fn damaged() -> CommandError {
@@ -140,6 +173,30 @@ pub struct Reading {
 }
 
 impl FlatCraftApp {
+    /// Keeps why the design of the picked job that ended must not change
+    /// now ([`Held`]). The runner is asked only when its jobs, the pick or
+    /// the open designs changed. Call it after
+    /// [`FlatCraftApp::pump_jobs`], never while holding the session lock.
+    pub(crate) fn pump_held_design(&mut self) {
+        let row = self.ui.jobs.picked_row();
+        let file = row.and_then(|r| r.project.clone());
+        let Some((doc_id, _)) = file.and_then(|f| self.open_doc_of(&f)) else {
+            self.ui.jobs.held = None;
+            return;
+        };
+        let read_at = self.ui.jobs.read_at;
+        let held = self.ui.jobs.held.as_ref();
+        if held.is_some_and(|h| h.doc_id == doc_id && h.read_at == read_at) {
+            return;
+        }
+        let why = self.doc_job_holds_now(doc_id);
+        self.ui.jobs.held = Some(Held {
+            doc_id,
+            read_at,
+            why,
+        });
+    }
+
     /// Starts to read the job of `entry` and to queue it again, or only its
     /// `step`, on a thread of its own: the file, the session lock and the
     /// runner never hold the window.
@@ -174,7 +231,7 @@ impl FlatCraftApp {
 
     /// Takes the answer of [`Self::run_again`]: the new job is watched like
     /// a send of the person's, from no document, and picked while the
-    /// person did not pick another one meanwhile. A refusal is
+    /// person did not pick another job or step meanwhile. A refusal is
     /// the engine's text. After a new job the button rests for a moment: a
     /// job that only writes a file can be over before the second click of a
     /// double click. Call it before `pump_sends`, never while holding the
@@ -209,11 +266,11 @@ impl FlatCraftApp {
                 let now = (self.clock)();
                 self.ui.jobs.rest_until = Some(now + SEND_REST);
                 ctx.request_repaint_after(SEND_REST);
-                // A person who looks at another job by now stays there.
+                // A person who looks at another job or step by now stays
+                // there.
                 let picked = self.ui.jobs.picked.as_ref();
-                if picked.is_some_and(
-                    |p| matches!((&p.key, &of), (RowKey::Entry(e), Some((of, _))) if e == of),
-                ) {
+                let asked = of.map(|(entry, step)| (RowKey::Entry(entry), step));
+                if picked.is_some_and(|p| asked == Some((p.key.clone(), p.step))) {
                     self.pick_job(id);
                     // The job may be over and in the log already: new rows
                     // take the pick to its entry.
@@ -232,5 +289,59 @@ impl FlatCraftApp {
             let said = jn::used(&person_name(&e.document, e.path.is_some()));
             self.make_again(e, said);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use flatcraft_device::ProfileStore;
+    use flatcraft_device::link::fake::FakeFinder;
+    use flatcraft_engine::prefs::Preferences;
+
+    use super::*;
+
+    /// The second click of a double click can come from a frame drawn
+    /// before the job was read, where the button is not dimmed yet.
+    #[test]
+    fn a_second_call_starts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::with_finder(
+            ProfileStore::load(&dir.path().join("profiles")).unwrap(),
+            Preferences::default(),
+            true,
+            dir.path().into(),
+            Arc::new(FakeFinder::new(Vec::new())),
+        );
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        let session = Arc::new(Mutex::new(session));
+        let mut app = FlatCraftApp::new(&ctx, session, dir.path().into()).with_clock(move || now);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (count, (go, gate)) = (Arc::clone(&asked), mpsc::channel::<()>());
+        let gate = Mutex::new(gate);
+        app.ui.jobs.kept.files.run = Arc::new(move |_, _, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let _ = gate.lock().unwrap().recv();
+            Ok(JobId(1))
+        });
+        app.run_again(&ctx, "first".into(), None);
+        app.run_again(&ctx, "second".into(), Some(1));
+        assert_eq!(app.ui.jobs.running_again, Some(("first".into(), None)));
+        // Two answers wait, so a second read would end as well.
+        go.send(()).unwrap();
+        go.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while app.ui.jobs.running_again.is_some() {
+            assert!(Instant::now() < deadline, "no answer");
+            std::thread::sleep(Duration::from_millis(1));
+            app.pump_run_again(&ctx);
+        }
+        // Read, and in the line: the button rests, and so does the call.
+        app.run_again(&ctx, "third".into(), None);
+        assert_eq!(app.ui.jobs.running_again, None);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 }

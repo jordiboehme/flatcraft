@@ -54,6 +54,7 @@ use super::state::{
     Bounds, FrozenJob, FrozenStep, Payload, Setup, StepShape, StoredPlan, ToolLine,
 };
 use crate::commands::sources::sha256_hex;
+use crate::commands::steps::MAX_NOTE_CHARS;
 use crate::cutlog::{self, Calibration, CutEntry, CutLog};
 use crate::machines::MachineId;
 use crate::prefs::{JobsListLimit, Preferences};
@@ -564,16 +565,22 @@ impl JobFile {
 pub const MAX_NAME: usize = 255;
 
 /// Cuts a `name` longer than [`MAX_NAME`] where a character ends.
-pub(crate) fn cut_name(name: &mut String) {
-    if let Some((at, _)) = name.char_indices().nth(MAX_NAME) {
-        name.truncate(at);
+pub fn cut_name(name: &mut String) {
+    cut_text(name, MAX_NAME);
+}
+
+/// Cuts a `text` longer than `max` characters where a character ends.
+fn cut_text(text: &mut String, max: usize) {
+    if let Some((at, _)) = text.char_indices().nth(max) {
+        text.truncate(at);
     }
 }
 
 impl JobFile {
-    /// Cuts every name a window shows: anybody can edit the file, and a
-    /// name is laid out in every frame. The mat's name and the media's are
-    /// cut alike, so they still match.
+    /// Cuts every name and note a window shows: anybody can edit the file,
+    /// and a name is laid out in every frame. A note may be as long as a
+    /// person can write one. The mat's name and the media's are cut alike,
+    /// so they still match.
     fn cut_names(&mut self) {
         let of_job = [
             &mut self.name,
@@ -586,8 +593,11 @@ impl JobFile {
         for m in &mut self.profile.media {
             cut_name(&mut m.name);
         }
+        self.left_out.truncate(MAX_STEPS);
+        self.left_out.iter_mut().for_each(cut_name);
         for s in &mut self.steps {
             cut_name(&mut s.step.name);
+            cut_text(&mut s.step.note, MAX_NOTE_CHARS);
             cut_name(&mut s.material);
             s.blade.iter_mut().for_each(cut_name);
             s.media.iter_mut().for_each(|m| cut_name(&mut m.name));

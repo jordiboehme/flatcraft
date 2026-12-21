@@ -2701,10 +2701,7 @@ fn two_waits_show_two_open_cards_and_start_acts_on_the_picked_one() {
         2
     );
     // Pick the second job's waiting step; the bar's Start starts it.
-    app_mut(&mut h).ui.jobs.picked = Some(Pick {
-        key: RowKey::Job(second),
-        step: Some(0),
-    });
+    app_mut(&mut h).ui.jobs.picked = Some(Pick::new(RowKey::Job(second), Some(0)));
     past_quiet(&mut h, &clock);
     h.get_by_role_and_label(Role::Button, bar::START).click();
     h.run_plan();
@@ -2722,10 +2719,7 @@ fn two_waits_show_two_open_cards_and_start_acts_on_the_picked_one() {
 #[test]
 fn the_bar_start_follows_the_cards_guard() {
     let (_d, s, mut h, clock, [first, _second]) = two_waits(false);
-    app_mut(&mut h).ui.jobs.picked = Some(Pick {
-        key: RowKey::Job(first),
-        step: Some(0),
-    });
+    app_mut(&mut h).ui.jobs.picked = Some(Pick::new(RowKey::Job(first), Some(0)));
     app_mut(&mut h).ui.workspace = Workspace::Jobs;
     h.run_plan();
     // In the card's quiet moment the bar's Start does nothing either.
@@ -2853,10 +2847,7 @@ fn enter_alone_starts_nothing() {
 fn with_the_preference_tab_reaches_only_the_picked_cards_start() {
     let (_d, s, mut h, clock, [first, second]) = two_waits(false);
     keyboard_start(&s);
-    app_mut(&mut h).ui.jobs.picked = Some(Pick {
-        key: RowKey::Job(first),
-        step: Some(0),
-    });
+    app_mut(&mut h).ui.jobs.picked = Some(Pick::new(RowKey::Job(first), Some(0)));
     app_mut(&mut h).ui.workspace = Workspace::Jobs;
     h.run_plan();
     past_quiet(&mut h, &clock);
@@ -3015,10 +3006,7 @@ fn click_in_one_frame(h: &mut AppHarness, at: egui::Pos2) {
 /// of the bar's Start, which is ready.
 fn bar_start_ready(h: &mut AppHarness) -> (JobId, egui::Pos2) {
     let job = app(h).ui.start_check.cards[0].job;
-    app_mut(h).ui.jobs.picked = Some(Pick {
-        key: RowKey::Job(job),
-        step: Some(0),
-    });
+    app_mut(h).ui.jobs.picked = Some(Pick::new(RowKey::Job(job), Some(0)));
     h.run_plan();
     let start = h.get_by_role_and_label(Role::Button, bar::START);
     assert!(

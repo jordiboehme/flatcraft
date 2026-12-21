@@ -444,15 +444,13 @@ fn tree(
                 None
             };
             let step_picked = picked.and_then(|p| p.step);
-            let project = picked.and(row.project.as_ref());
-            let project_there = project.and_then(|f| st.kept.there(f));
             let file_there = row.file.as_ref().map(|f| st.cache.there(f));
             let row = &st.rows[i];
             let ended = picked.filter(|_| row.live.is_none()).map(|p| Ended {
                 step: p.step,
                 file_there,
                 run_why: again::run_why(st),
-                use_why: again::use_why(row, project_there),
+                use_why: again::use_why(st, row),
                 run: again::ask(st),
             });
             ui.push_id(("flatcraft-jobs-row", &row.key), |ui| {
@@ -678,10 +676,7 @@ fn job_row(
 ) {
     let (r, line, below) = row_area(ui, &row.name, picked);
     if r.clicked() {
-        out.pick = Some(Pick {
-            key: row.key.clone(),
-            step: None,
-        });
+        out.pick = Some(Pick::new(row.key.clone(), None));
     }
     let dim = if picked { t.text } else { t.text_dim };
     let (word, waits) = state_word(row);
@@ -922,10 +917,7 @@ fn step_row(ui: &mut Ui, t: &Tokens, row: &JobRow, s: &StepRow, picked: bool, ou
     let name = step_name(s);
     let (r, line, below) = row_area(ui, &name, picked);
     if r.clicked() {
-        out.pick = Some(Pick {
-            key: row.key.clone(),
-            step: Some(s.index),
-        });
+        out.pick = Some(Pick::clicked(row.key.clone(), s.index));
     }
     card(&r, &name, &step_card(row, s), None, true);
     let dim = if picked { t.text } else { t.text_dim };
