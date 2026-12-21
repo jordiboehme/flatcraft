@@ -3334,7 +3334,7 @@ fn bytes_with_another_force_than_the_card_are_refused() {
     let entry = r.ran("Bench");
     bad.extend(r.each_edit(&entry, &damaged(), &[("a pen", set("FC", "FC18"))]));
 
-    // HPGL sends one speed, or none.
+    // HPGL begins with the speed of the preset, or has none.
     let speed = "protocol = { Hpgl = { variant = \"Plain\", speed = 20 } }\n";
     let r = Recent::on("File Output", HPGL, speed);
     let entry = r.ran("File Output");
@@ -3695,6 +3695,601 @@ fn bytes_that_cut_more_or_less_than_the_plan_are_refused() {
             bad.extend(got.into_iter().map(|b| format!("small, {name} {mm}, {b}")));
         }
     }
+    all_good(&bad);
+}
+
+/// Cuts the first draw of three points or more in three, with the speed
+/// `inside` before its second point and `after` behind it. GPGL, or HPGL in
+/// the plain form.
+fn slower_inside(inside: &'static str, after: &'static str) -> Edit {
+    edit(move |e| {
+        commands(e, 0, |c| {
+            let mut down = false;
+            let at = c.iter().position(|c| {
+                down = c == "PD" || (down && c != "PU");
+                (c.starts_with('D') || (down && c.starts_with("PA"))) && c.matches(',').count() > 4
+            });
+            let at = at.expect("a draw of three points");
+            let word = if c[at].starts_with('D') { "D" } else { "PA" };
+            let numbers: Vec<&str> = c[at][word.len()..].split(',').collect();
+            let draw = |numbers: &[&str]| format!("{word}{}", numbers.join(","));
+            let new = [
+                draw(&numbers[..2]),
+                inside.into(),
+                draw(&numbers[2..4]),
+                after.into(),
+                draw(&numbers[4..]),
+            ];
+            c.splice(at..=at, new);
+        });
+    })
+}
+
+/// Only FlatCraft's own compensation lets a speed change inside a line: with
+/// the plotter's own the head goes to the left edge and back in the cut.
+#[test]
+fn a_speed_inside_a_line_needs_host_compensation() {
+    let gpgl = "file-output-gpgl-cameo2";
+    let none = "knife_compensation = \"None\"\n";
+    let mut bad = Vec::new();
+    for (name, rest, tool, want) in [
+        ("host", HOST, Tool::Blade, Try::Ran),
+        ("firmware", "", Tool::Blade, damaged()),
+        ("no compensation", none, Tool::Blade, damaged()),
+        ("a pen", HOST, Tool::Pen, damaged()),
+    ] {
+        let mut b = bench();
+        b.s.doc_mut().document.job.steps[0].tool = tool;
+        let r = Recent::new(b);
+        r.preset("File Output", gpgl, rest);
+        let entry = r.ran("File Output");
+        let cases = [
+            ("slower and back", slower_inside("!2", "!5")),
+            ("slower to the end", slower_inside("!2", "!2")),
+            // The machine does not look at the value.
+            ("the same speed", slower_inside("!5", "!5")),
+            (
+                "before the first draw",
+                edit(|e| {
+                    commands(e, 0, |c| {
+                        let at = starts(c)[0];
+                        c.insert(at + 1, "!2".into());
+                    });
+                }),
+            ),
+        ];
+        let got = r.each_edit(&entry, &want, &cases);
+        bad.extend(got.into_iter().map(|b| format!("{name}, {b}")));
+        let faster = [
+            ("faster", slower_inside("!6", "!5")),
+            ("faster after", slower_inside("!2", "!6")),
+        ];
+        let got = r.each_edit(&entry, &damaged(), &faster);
+        bad.extend(got.into_iter().map(|b| format!("{name}, {b}")));
+    }
+    all_good(&bad);
+}
+
+#[test]
+fn an_hpgl_job_may_slow_down() {
+    let speed = "protocol = { Hpgl = { variant = \"Plain\", speed = 20 } }\n";
+    let mut bad = Vec::new();
+    let r = Recent::on("File Output", HPGL, speed);
+    let entry = r.ran("File Output");
+    let slow = || {
+        [
+            ("slower and back", slower_inside("VS4", "VS20")),
+            ("slower to the end", slower_inside("VS4", "VS3")),
+        ]
+    };
+    bad.extend(r.each_edit(&entry, &Try::Ran, &slow()));
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[
+            ("slower from the start", set("VS", "VS4")),
+            ("faster from the start", set("VS", "VS21")),
+        ],
+    ));
+    // The safety check of the bytes sees these already.
+    let good = std::fs::read(r.file(&entry)).unwrap();
+    for (what, change) in [
+        ("faster inside", slower_inside("VS21", "VS20")),
+        ("faster later", slower_inside("VS4", "VS21")),
+        (
+            "slower first, then the speed of the preset",
+            edit(|e| {
+                set("VS", "VS4")(e);
+                slower_inside("VS4", "VS20")(e);
+            }),
+        ),
+    ] {
+        let mut e = unpack(&good);
+        change(&mut e);
+        rehash(&mut e);
+        std::fs::write(r.file(&entry), pack(&e)).unwrap();
+        let got = r.attempt(&entry, None);
+        if got != damaged() {
+            bad.push(format!("{what}: {got:?}"));
+        }
+    }
+
+    // Without FlatCraft's compensation no job slows down inside a line.
+    let none = format!("{speed}knife_compensation = \"None\"\n");
+    let r = Recent::on("File Output", HPGL, &none);
+    let entry = r.ran("File Output");
+    bad.extend(r.each_edit(&entry, &damaged(), &slow()));
+
+    // A preset without a speed sends none: that of the panel is not known.
+    let r = Recent::on("File Output", HPGL, "");
+    let entry = r.ran("File Output");
+    let all = edit(|e| {
+        commands(e, 0, |c| c.insert(1, "VS20".into()));
+        slower_inside("VS4", "VS20")(e);
+    });
+    bad.extend(r.each_edit(&entry, &damaged(), &[("no speed in the preset", all)]));
+    all_good(&bad);
+}
+
+type Mm = (f64, f64);
+
+/// How a preset puts a point of the mat into device units.
+#[derive(Clone, Copy)]
+struct Units {
+    per_mm: f64,
+    /// Where x counts back from, in units.
+    mirror_x: Option<f64>,
+}
+
+const GPGL_UNITS: Units = Units {
+    per_mm: 20.0,
+    mirror_x: None,
+};
+
+const HPGL_UNITS: Units = Units {
+    per_mm: 40.0,
+    mirror_x: None,
+};
+
+impl Units {
+    fn of(self, (x, y): Mm) -> (f64, f64) {
+        let x = x * self.per_mm;
+        let x = self.mirror_x.map_or(x, |far| far - x);
+        (x.round(), (y * self.per_mm).round())
+    }
+
+    /// The commands of a cut along `line`.
+    fn cut(self, line: &[Mm]) -> Vec<String> {
+        let hpgl = self.per_mm == 40.0;
+        let mut out = Vec::new();
+        for (i, (x, y)) in line.iter().map(|p| self.of(*p)).enumerate() {
+            match (hpgl, i) {
+                (false, 0) => out.push(format!("M{y},{x}")),
+                (false, _) => out.push(format!("D{y},{x}")),
+                (true, 0) => out.extend(["PU".into(), format!("PA{x},{y}"), "PD".into()]),
+                (true, _) => out.push(format!("PA{x},{y}")),
+            }
+        }
+        out
+    }
+
+    /// How long the bytes of `line` are.
+    fn mm(self, line: &[Mm]) -> f64 {
+        let far = |w: &[Mm]| {
+            let (a, b) = (self.of(w[0]), self.of(w[1]));
+            (a.0 - b.0).hypot(a.1 - b.1) / self.per_mm
+        };
+        line.windows(2).map(far).sum()
+    }
+}
+
+fn bytes_first(e: &mut Entries, u: Units, line: &[Mm]) {
+    commands(e, 0, |c| {
+        let at = starts(c)[0];
+        c.splice(at..at, u.cut(line));
+    });
+}
+
+fn plan_first(e: &mut Entries, line: &[Mm]) {
+    edit_json(e, "steps/0.plan.json", |v| {
+        let paths = v["cut"]["toolpaths"].as_array_mut().unwrap();
+        let um = |mm: f64| (mm * 1000.0).round() as i64;
+        let mut cut = paths[0].clone();
+        cut["kind"] = json!("alignment");
+        cut["closed"] = json!(false);
+        cut["laps"] = json!(1);
+        cut["pass"] = json!(1);
+        cut["lap_range"] = json!([0, line.len()]);
+        cut["points"] = line.iter().map(|(x, y)| json!([um(*x), um(*y)])).collect();
+        paths.insert(0, cut);
+    });
+}
+
+fn card_more(e: &mut Entries, mm: f64) {
+    edit_json(e, "job.json", |v| {
+        let cut = &mut v["steps"][0]["summary"]["cut_mm"];
+        *cut = json!(cut.as_f64().unwrap() + mm);
+    });
+}
+
+/// The job begins with an alignment cut along `line`: its bytes, its plan
+/// and its card say so.
+fn turns_first(u: Units, line: &'static [Mm]) -> Edit {
+    edit(move |e| turn_first(e, u, line))
+}
+
+fn turn_first(e: &mut Entries, u: Units, line: &[Mm]) {
+    bytes_first(e, u, line);
+    plan_first(e, line);
+    card_more(e, u.mm(line));
+}
+
+/// A square from 40 to 60 mm both ways, cut from its corner at 40, 40 on
+/// `from` with `rest`. A mirrored x cuts it from 60, 60.
+fn square_at_40(from: &str, rest: &str, tool: Tool) -> (Recent, String) {
+    let mut b = bench();
+    let id = b.s.doc().document.objects[0].id;
+    run(
+        &mut b.s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": 40, "y_mm": 40 }),
+    );
+    b.s.doc_mut().document.job.steps[0].tool = tool;
+    let r = Recent::new(b);
+    r.preset("File Output", from, rest);
+    let entry = r.ran("File Output");
+    let mut e = unpack(&std::fs::read(r.file(&entry)).unwrap());
+    edit_json(&mut e, "steps/0.plan.json", |v| {
+        let path = &v["cut"]["toolpaths"][0]["points"];
+        let [from, to] = if rest.contains("mirror_x = true") {
+            [60_000, 40_000]
+        } else {
+            [40_000, 60_000]
+        };
+        assert_eq!(path[0], json!([from, from]));
+        assert_eq!(path[2], json!([to, to]));
+    });
+    (r, entry)
+}
+
+/// A file without a blade offset is one of an old build, and 0.25 its old
+/// default: it would be read as 0.45.
+const HOST: &str = "knife_compensation = { Host = { offset_mm = 0.25, pivot_threshold_deg = 0.0 } }\nblade_offset_mm = 0.25\n";
+
+/// 15 mm left of [`square_at_40`].
+const BESIDE: &[Mm] = &[(21.0, 40.0), (25.0, 40.0)];
+
+#[test]
+fn an_alignment_cut_beside_the_design_is_in_the_box() {
+    let gpgl = "file-output-gpgl-cameo2";
+    let mirrored = format!("{HOST}axis = {{ mirror_x = true, mirror_y = false }}\n");
+    let mirrored_units = Units {
+        mirror_x: Some(6096.0),
+        ..GPGL_UNITS
+    };
+    let mut bad = Vec::new();
+    for (name, from, rest, u) in [
+        ("GPGL", gpgl, HOST, GPGL_UNITS),
+        ("HPGL", HPGL, HOST, HPGL_UNITS),
+        ("mirrored", gpgl, &*mirrored, mirrored_units),
+    ] {
+        let (r, entry) = square_at_40(from, rest, Tool::Blade);
+        // Turned with the square when that starts at the other corner.
+        let turned = move |line: &[Mm]| -> Vec<Mm> {
+            let at = |v: f64| u.mirror_x.map_or(v, |_| 100.0 - v);
+            line.iter().map(|p| (at(p.0), at(p.1))).collect()
+        };
+        let turns_first = |u: Units, line: &[Mm]| {
+            let line = turned(line);
+            edit(move |e| turn_first(e, u, &line))
+        };
+        let got = r.each_edit(
+            &entry,
+            &Try::Ran,
+            &[
+                ("15 mm away", turns_first(u, BESIDE)),
+                ("20 mm away", turns_first(u, &[(16.0, 40.0), (20.0, 40.0)])),
+                ("close", turns_first(u, &[(40.0, 38.7), (44.0, 38.7)])),
+                (
+                    "between the units",
+                    turns_first(u, &[(22.172, 37.172), (25.0, 40.0)]),
+                ),
+                (
+                    "slower after it",
+                    edit(move |e| {
+                        turn_first(e, u, &turned(&[(48.0, 38.5), (52.0, 38.5)]));
+                        if u.per_mm == 20.0 {
+                            commands(e, 0, |c| {
+                                let at = starts(c)[1];
+                                c.insert(at, "!2".into());
+                            });
+                        }
+                    }),
+                ),
+            ],
+        );
+        bad.extend(got.into_iter().map(|b| format!("{name}, {b}")));
+    }
+    all_good(&bad);
+}
+
+/// Only the alignment cut itself may be out there, no other byte.
+#[test]
+fn bytes_beyond_the_alignment_cut_are_refused() {
+    let gpgl = "file-output-gpgl-cameo2";
+    let mut bad = Vec::new();
+    for (name, from, u) in [("GPGL", gpgl, GPGL_UNITS), ("HPGL", HPGL, HPGL_UNITS)] {
+        let (r, entry) = square_at_40(from, HOST, Tool::Blade);
+        // The plan has the cut of `BESIDE`, the bytes and the card another.
+        let bytes = |line: &'static [Mm]| {
+            edit(move |e| {
+                bytes_first(e, u, line);
+                plan_first(e, BESIDE);
+                card_more(e, u.mm(line));
+            })
+        };
+        // The right cut, and another line or move before the way home.
+        let also = |line: &'static [Mm]| {
+            edit(move |e| {
+                turn_first(e, u, BESIDE);
+                let more: Vec<String> = u.cut(line);
+                let more: Vec<&str> = more.iter().map(String::as_str).collect();
+                add_at_the_end(e, &more);
+                card_more(e, u.mm(line));
+            })
+        };
+        let got = r.each_edit(
+            &entry,
+            &damaged(),
+            &[
+                ("starts farther out", bytes(&[(20.9, 40.0), (25.0, 40.0)])),
+                ("ends elsewhere", bytes(&[(21.0, 40.0), (25.0, 40.1)])),
+                ("the other way round", bytes(&[(25.0, 40.0), (21.0, 40.0)])),
+                (
+                    "there and back",
+                    bytes(&[(21.0, 40.0), (25.0, 40.0), (21.0, 40.0)]),
+                ),
+                (
+                    "goes on",
+                    bytes(&[(21.0, 40.0), (25.0, 40.0), (25.0, 40.5)]),
+                ),
+                ("a line farther out", also(&[(20.0, 40.0), (20.5, 40.0)])),
+                // Inside the box round both, but it belongs to neither.
+                ("a line in between", also(&[(30.0, 40.0), (30.5, 40.0)])),
+                ("on the cut again", also(&[(21.0, 40.0), (21.5, 40.0)])),
+                (
+                    "at the end and not first",
+                    edit(move |e| {
+                        plan_first(e, BESIDE);
+                        add_at_the_end(e, &u.cut(BESIDE).iter().map(|c| &**c).collect::<Vec<_>>());
+                        card_more(e, 4.0);
+                    }),
+                ),
+            ],
+        );
+        bad.extend(got.into_iter().map(|b| format!("{name}, {b}")));
+    }
+    // A move that draws nothing. HPGL has none.
+    let (r, entry) = square_at_40(gpgl, HOST, Tool::Blade);
+    let moves = |at: fn(&[usize]) -> usize| {
+        edit(move |e| {
+            turn_first(e, GPGL_UNITS, BESIDE);
+            commands(e, 0, |c| {
+                let at = at(&starts(c));
+                c.insert(at, "M800,600".into());
+            });
+        })
+    };
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[
+            ("a move before the cut", moves(|s| s[0])),
+            ("a move after the cut", moves(|s| s[1])),
+        ],
+    ));
+    all_good(&bad);
+}
+
+#[test]
+fn an_alignment_cut_counts_for_the_drawn_length() {
+    let gpgl = "file-output-gpgl-cameo2";
+    let mut bad = Vec::new();
+    for (name, from, u) in [("GPGL", gpgl, GPGL_UNITS), ("HPGL", HPGL, HPGL_UNITS)] {
+        let (r, entry) = square_at_40(from, HOST, Tool::Blade);
+        let mut check = |want, cases: &[(&str, Edit)]| {
+            let got = r.each_edit(&entry, &want, cases);
+            bad.extend(got.into_iter().map(|b| format!("{name}, {b}")));
+        };
+        check(Try::Ran, &[("in all parts", turns_first(u, BESIDE))]);
+        check(
+            damaged(),
+            &[
+                (
+                    "not on the card",
+                    edit(move |e| {
+                        bytes_first(e, u, BESIDE);
+                        plan_first(e, BESIDE);
+                    }),
+                ),
+                (
+                    "not in the plan",
+                    edit(move |e| {
+                        bytes_first(e, u, BESIDE);
+                        card_more(e, 4.0);
+                    }),
+                ),
+                (
+                    "not in the bytes",
+                    edit(|e| {
+                        plan_first(e, BESIDE);
+                        card_more(e, 4.0);
+                    }),
+                ),
+                (
+                    "twice on the card",
+                    edit(move |e| {
+                        turn_first(e, u, BESIDE);
+                        card_more(e, 4.0);
+                    }),
+                ),
+            ],
+        );
+    }
+    all_good(&bad);
+}
+
+/// All parts of the file agree, but FlatCraft makes no such alignment cut.
+#[test]
+fn an_alignment_cut_that_is_none_is_refused() {
+    let gpgl = "file-output-gpgl-cameo2";
+    let u = GPGL_UNITS;
+    let mut bad = Vec::new();
+    let (r, entry) = square_at_40(gpgl, HOST, Tool::Blade);
+    let value = |key: &'static str, to: serde_json::Value| {
+        edit(move |e| {
+            turn_first(e, u, BESIDE);
+            edit_json(e, "steps/0.plan.json", |v| {
+                v["cut"]["toolpaths"][0][key] = to.clone();
+            });
+        })
+    };
+    bad.extend(r.each_edit(
+        &entry,
+        &damaged(),
+        &[
+            (
+                "through the edge",
+                turns_first(u, &[(38.0, 45.0), (42.0, 45.0)]),
+            ),
+            (
+                "along the edge",
+                turns_first(u, &[(40.0, 42.0), (40.0, 46.0)]),
+            ),
+            // 1 mm and the blade offset must stay free.
+            (
+                "1.2 mm beside it",
+                turns_first(u, &[(40.0, 38.8), (44.0, 38.8)]),
+            ),
+            (
+                "ends 1.2 mm from it",
+                turns_first(u, &[(34.8, 41.0), (38.8, 41.0)]),
+            ),
+            ("far away", turns_first(u, &[(15.0, 40.0), (19.0, 40.0)])),
+            (
+                "very far away",
+                turns_first(u, &[(200.0, 200.0), (204.0, 200.0)]),
+            ),
+            ("too long", turns_first(u, &[(20.9, 40.0), (25.0, 40.0)])),
+            (
+                "much too long",
+                turns_first(u, &[(5.0, 40.0), (25.0, 40.0)]),
+            ),
+            ("no length", turns_first(u, &[(25.0, 40.0), (25.0, 40.0)])),
+            (
+                "a corner in it",
+                turns_first(u, &[(23.0, 38.0), (25.0, 38.0), (25.0, 40.0)]),
+            ),
+            (
+                "two of them",
+                edit(move |e| {
+                    turn_first(e, u, BESIDE);
+                    turn_first(e, u, &[(21.0, 42.0), (25.0, 42.0)]);
+                }),
+            ),
+            (
+                "not the first path",
+                edit(move |e| {
+                    turn_first(e, u, BESIDE);
+                    edit_json(e, "steps/0.plan.json", |v| {
+                        v["cut"]["toolpaths"].as_array_mut().unwrap().reverse();
+                    });
+                }),
+            ),
+            ("closed", value("closed", json!(true))),
+            ("the second pass", value("pass", json!(2))),
+            ("two laps", value("laps", json!(2))),
+        ],
+    ));
+
+    // Only FlatCraft's own compensation turns the blade first.
+    for (name, from, rest, tool, u) in [
+        ("a pen", gpgl, HOST, Tool::Pen, GPGL_UNITS),
+        ("firmware", gpgl, "", Tool::Blade, GPGL_UNITS),
+        (
+            "no compensation",
+            HPGL,
+            "knife_compensation = \"None\"\n",
+            Tool::Blade,
+            HPGL_UNITS,
+        ),
+    ] {
+        let (r, entry) = square_at_40(from, rest, tool);
+        // 1.5 mm beside the design, so its box would allow it.
+        let near: &[Mm] = &[(40.0, 38.5), (44.0, 38.5)];
+        bad.extend(r.each_edit(&entry, &damaged(), &[(name, turns_first(u, near))]));
+    }
+    all_good(&bad);
+}
+
+/// The check knows the rules of the planner: every spot it picks passes.
+#[test]
+fn every_spot_the_planner_picks_is_sound() {
+    use flatcraft_path::align::place;
+    use flatcraft_path::containment::{KeepMode, KeptMaterial};
+    use flatcraft_path::{HostSettings, PathRef, Toolpath};
+    use kurbo::{Point, Rect, Vec2};
+
+    let mut bad = Vec::new();
+    let mut found = 0;
+    for (from, u) in [("file-output-gpgl-cameo2", GPGL_UNITS), (HPGL, HPGL_UNITS)] {
+        for mm in [0.1, 0.25, 0.45, 1.0, 2.0] {
+            for (what, make) in [
+                ("mixed", mixed as fn(&mut Session)),
+                ("small", small),
+                ("the square", |_| {}),
+            ] {
+                let mut b = bench();
+                make(&mut b.s);
+                let r = Recent::new(b);
+                r.preset(
+                    "File Output",
+                    from,
+                    &HOST.replace("0.25", &format!("{mm:?}")),
+                );
+                let entry = r.ran("File Output");
+                let mut e = unpack(&std::fs::read(r.file(&entry)).unwrap());
+                let mut paths = Vec::new();
+                edit_json(&mut e, "steps/0.plan.json", |v| {
+                    for t in v["cut"]["toolpaths"].as_array().unwrap() {
+                        let points: Vec<[f64; 2]> =
+                            serde_json::from_value(t["points"].clone()).unwrap();
+                        let points = points.iter().map(|[x, y]| Point::new(x / 1e3, y / 1e3));
+                        let source = PathRef {
+                            object: flatcraft_core::document::ObjectId(1),
+                            path_index: 0,
+                        };
+                        let closed = t["closed"] == true;
+                        paths.push(Toolpath::new(points.collect(), closed, source));
+                    }
+                });
+                let area = Rect::new(0.0, 0.0, 304.8, 304.8);
+                let kept = KeptMaterial::from_toolpaths(&paths, |_| KeepMode::Pieces, area);
+                let host = HostSettings::new(mm, 0.0);
+                let ahead = Vec2::new(1.0, 0.0);
+                let Some(s) = place(&paths, &kept, &[], area, &host, ahead) else {
+                    continue;
+                };
+                found += 1;
+                let end = s.start + s.length_mm * s.direction;
+                let line = [(s.start.x, s.start.y), (end.x, end.y)];
+                let change = edit(move |e| turn_first(e, u, &line));
+                let got = r.each_edit(&entry, &Try::Ran, &[(what, change)]);
+                bad.extend(got.into_iter().map(|b| format!("{from} {mm}, {b}")));
+            }
+        }
+    }
+    assert!(found >= 20, "only {found} spots");
     all_good(&bad);
 }
 

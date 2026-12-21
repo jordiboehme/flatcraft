@@ -19,7 +19,7 @@ mod test_support;
 pub mod transport;
 
 pub use bytelog::{ByteLog, Dir, LogEntry};
-pub use facts::JobFacts;
+pub use facts::{FirstLine, JobFacts};
 /// The direction closed shapes are cut in (a plotter setting).
 pub use flatcraft_core::geometry::RingDirection;
 pub use profile::{

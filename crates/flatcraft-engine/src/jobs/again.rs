@@ -8,11 +8,13 @@
 //! what the bytes do ([`CheckedJob::facts`]), else nothing is queued.
 //! Box, drawn length, speed, force, compensation and medium are compared,
 //! no points. So one thing stays unproven: another line of the same length
-//! inside the same box passes.
+//! inside the same box passes. The alignment cut is the exception: it lies
+//! outside that box, so its points are compared ([`the_rest`]).
 
 use std::collections::HashSet;
 use std::path::Path;
 
+use flatcraft_core::device_grid::DeviceGrid;
 use flatcraft_core::document::Tool;
 use flatcraft_core::limits::MAX_HOST_OFFSET_MM;
 use flatcraft_device::gpgl::command::{force_range, speed_range};
@@ -25,7 +27,9 @@ use flatcraft_device::{
     KnifeCompensation, Media, PlotterProfile, Protocol,
 };
 use flatcraft_materials::ValueSource;
-use kurbo::Point;
+use flatcraft_path::align::{ALIGN_CLEAR_MM, ALIGN_MM, ALIGN_REACH_MM};
+use flatcraft_path::{Toolpath, ToolpathKind};
+use kurbo::{Line, ParamCurveNearest, Point};
 
 use super::runner::MACHINE_GONE;
 use super::state::{Again, Bounds, FrozenJob, FrozenStep, Payload, Setup, Then};
@@ -789,7 +793,7 @@ fn does_what_it_says(c: &CheckedJob, s: &FrozenStep, m: &Media, then: &PlotterPr
         && c.facts(swaps_xy(then.protocol)).is_some_and(|f| {
             has_the_values(&f, s, m, then)
                 && lies_on(&f, m, then.units_per_mm)
-                && lies_in_the_box(&f, s, m, then)
+                && lies_in_the_box(&f, s, paths, m, then)
                 && drawn::is_the_plans(&f, s, paths, &device_grid(then, m), then)
         })
 }
@@ -829,11 +833,19 @@ fn same_box(plan: Option<Bounds>, card: Option<Bounds>) -> bool {
 
 /// Whether the speed, the force, the compensation and the medium in the
 /// bytes are those of the card and the preset of then. HPGL sends no
-/// force, and only the preset's own speed.
+/// force, and begins with the preset's own speed or has none.
 fn has_the_values(f: &JobFacts, s: &FrozenStep, m: &Media, then: &PlotterProfile) -> bool {
+    // Only a cut FlatCraft compensates slows down inside a line. A Cameo 2
+    // that compensates itself goes to the left edge and back there, in the
+    // middle of the cut (gpgl.md section 7). The safety check of the bytes
+    // lets that through, since a bench job sends it on purpose.
+    if f.speeds_in_lines > 0 && drawn::host_offset_mm(s, then).is_none() {
+        return false;
+    }
+    // Slower at places is no surprise, faster is.
+    let from = |set: u16| f.speeds.first() == Some(&set) && f.speeds.iter().all(|v| *v <= set);
     match then.protocol {
         Protocol::Gpgl { dialect } => {
-            let speed = u16::from(s.speed);
             // A pen drags no blade behind it.
             let fc = match s.tool.tool() {
                 Tool::Blade => then.knife_compensation.fc_value(),
@@ -846,16 +858,16 @@ fn has_the_values(f: &JobFacts, s: &FrozenStep, m: &Media, then: &PlotterProfile
                     Err(_) => return false,
                 },
             };
-            // Slower at places is no surprise, faster is.
-            f.speeds.first() == Some(&speed)
-                && f.speeds.iter().all(|v| *v <= speed)
+            from(s.speed.into())
                 && !f.forces.is_empty()
                 && f.forces.iter().all(|v| *v == s.force)
                 && f.fc == Some(fc)
                 && f.work_area == Some(size(m, then.units_per_mm))
                 && f.mat_code == code
         }
-        Protocol::Hpgl { speed, .. } => f.speeds.iter().copied().eq(speed),
+        // Without a speed the cutter's panel has it, and nobody could go back
+        // to that one.
+        Protocol::Hpgl { speed, .. } => speed.map_or(f.speeds.is_empty(), from),
         Protocol::Export { .. } => false,
     }
 }
@@ -888,19 +900,99 @@ fn beside_mm(s: &FrozenStep, then: &PlotterProfile) -> f64 {
 }
 
 /// Whether every move lies in the box the card and the preview show,
-/// [`beside_mm`] wider.
-fn lies_in_the_box(f: &JobFacts, s: &FrozenStep, m: &Media, then: &PlotterProfile) -> bool {
-    let Some(b) = s.bounds else {
+/// [`beside_mm`] wider. Only the alignment cut may lie outside.
+fn lies_in_the_box(
+    f: &JobFacts,
+    s: &FrozenStep,
+    paths: &[Toolpath],
+    m: &Media,
+    then: &PlotterProfile,
+) -> bool {
+    let grid = device_grid(then, m);
+    let (Some(b), Some([x, y])) = (s.bounds, the_rest(f, s, paths, &grid, then)) else {
         return false;
     };
     let mm = beside_mm(s, then);
-    let grid = device_grid(then, m);
     let [p, q] = [(b.x0 - mm, b.y0 - mm), (b.x1 + mm, b.y1 + mm)]
         .map(|(x, y)| grid.rounded_units(Point::new(x, y)));
     // A mirrored axis swaps the corners.
     let within =
         |v: [u32; 2], a: f64, b: f64| a.min(b) <= f64::from(v[0]) && f64::from(v[1]) <= a.max(b);
-    within(f.x, p.x, q.x) && within(f.y, p.y, q.y)
+    within(x, p.x, q.x) && within(y, p.y, q.y)
+}
+
+/// The box of the bytes without their alignment cut, `[x, y]` in units: of
+/// all of them when the plan `paths` has none. `None` when the one of the
+/// plan is not as FlatCraft makes them ([`aligns_well`]), or the bytes do
+/// not begin with exactly that cut.
+fn the_rest(
+    f: &JobFacts,
+    s: &FrozenStep,
+    paths: &[Toolpath],
+    grid: &DeviceGrid,
+    then: &PlotterProfile,
+) -> Option<[[u32; 2]; 2]> {
+    if paths.iter().all(|t| t.kind != ToolpathKind::Alignment) {
+        return Some([f.x, f.y]);
+    }
+    let [cut, design @ ..] = paths else {
+        return None;
+    };
+    let [a, b] = aligns_well(cut, design, drawn::least_host_offset_mm(s, then)?)?;
+    let line = f.first_line.as_ref()?;
+    // The planner puts an end on one of the units round it.
+    let is = |p: Point, (x, y): (u32, u32)| {
+        let off = grid.to_units(p) - Point::new(x.into(), y.into());
+        off.x.abs().max(off.y.abs()) <= 1.0 + drawn::MOVE_OFF_MM * grid.units_per_mm
+    };
+    line.rest.filter(|_| is(a, line.from) && is(b, line.to))
+}
+
+/// The ends of the alignment cut `cut`, when it is one as
+/// `flatcraft_path::align` makes them before the paths `design` with a blade
+/// offset of `d` mm: one short straight cut near the first path and clear of
+/// every path.
+///
+/// The file does not say which side of a line is kept, and a step does not
+/// know the others. So a cut inside the finished piece passes when it is
+/// clear of the lines of its own step.
+fn aligns_well(cut: &Toolpath, design: &[Toolpath], d: f64) -> Option<[Point; 2]> {
+    let [a, b] = cut.points[..] else {
+        return None;
+    };
+    let first = design.first()?.points.first()?;
+    let clear = ALIGN_CLEAR_MM + d;
+    let good = cut.kind == ToolpathKind::Alignment
+        && !cut.closed
+        && cut.pass == 1
+        && a != b
+        && a.distance(b) <= ALIGN_MM + drawn::MOVE_OFF_MM
+        && b.distance(*first) <= ALIGN_REACH_MM + drawn::MOVE_OFF_MM
+        && design.iter().all(|t| {
+            t.kind != ToolpathKind::Alignment
+                && t.points
+                    .windows(2)
+                    .all(|w| apart_mm(Line::new(a, b), Line::new(w[0], w[1])) >= clear)
+        });
+    good.then_some([a, b])
+}
+
+/// The shortest way between two straight lines, 0 when they cross.
+fn apart_mm(a: Line, b: Line) -> f64 {
+    // Whether the ends of `m` lie on two sides of `l`.
+    let splits = |l: Line, m: Line| {
+        let side = |p: Point| (l.p1 - l.p0).cross(p - l.p0);
+        side(m.p0) * side(m.p1) < 0.0
+    };
+    if splits(a, b) && splits(b, a) {
+        return 0.0;
+    }
+    // Else an end of one is nearest to the other.
+    [(a, b.p0), (a, b.p1), (b, a.p0), (b, a.p1)]
+        .iter()
+        .map(|(l, p)| l.nearest(*p, 0.0).distance_sq)
+        .fold(f64::INFINITY, f64::min)
+        .sqrt()
 }
 
 /// Refuses bytes that reach past the mat of today, or hold a speed or force

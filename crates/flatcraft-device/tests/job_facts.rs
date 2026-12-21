@@ -1,7 +1,7 @@
 //! Extent, speed and force read back from the bytes of a checked job
 //! (`CheckedJob::facts`; gpgl.md sections 2, 3, 9 and 10, hpgl.md sections 2 to 5 and 8).
 
-use flatcraft_device::facts::JobFacts;
+use flatcraft_device::facts::{FirstLine, JobFacts};
 use flatcraft_device::gpgl::quantize::device_grid;
 use flatcraft_device::gpgl::{self, CutSettings};
 use flatcraft_device::hpgl;
@@ -184,7 +184,9 @@ fn cameo_2_facts_are_what_was_emitted() {
         y,
         drawn: drawn_of(&paths, &p, "mat-12x12"),
         strokes: 1,
+        first_line: None,
         speeds: vec![5],
+        speeds_in_lines: 0,
         forces: vec![10],
         fc: Some(18),
         work_area: Some((6096, 6604)),
@@ -216,7 +218,9 @@ fn cameo_3_and_4_facts_have_the_mat_code_and_the_last_fc() {
                     y,
                     drawn: drawn_of(&paths, &p, media),
                     strokes: 1,
+                    first_line: None,
                     speeds: vec![5],
+                    speeds_in_lines: 0,
                     forces: forces.clone(),
                     fc: Some(18),
                     work_area: Some((6096, height)),
@@ -246,7 +250,9 @@ fn every_hpgl_form_gives_the_same_box() {
                         y,
                         drawn: drawn_of(&paths, &p, "m"),
                         strokes: 2,
+                        first_line: None,
                         speeds: speed.into_iter().collect(),
+                        speeds_in_lines: 0,
                         forces: vec![],
                         fc: None,
                         work_area: None,
@@ -399,6 +405,134 @@ fn hpgl_facts_list_every_speed() {
     assert_eq!((f.speeds, f.strokes), (vec![20, 5, 20], 1));
 }
 
+/// The lines of a job in the words of each language: `M` goes, `D` draws, `V` sends a speed.
+fn in_every_language(moves: &str) -> Vec<(String, JobFacts)> {
+    let words = || moves.split_whitespace();
+    let point = |w: &str| {
+        let (x, y) = w[1..].split_once(',').unwrap();
+        (x.to_string(), y.to_string())
+    };
+    let mut out = Vec::new();
+    for d in DIALECTS {
+        let tool = if d == GpglDialect::Cameo12 { "" } else { ",1" };
+        let commands: Vec<String> = words()
+            .map(|w| match &w[..1] {
+                "V" => format!("!{}{tool}", &w[1..]),
+                c => {
+                    let (x, y) = point(w);
+                    format!("{c}{y},{x}")
+                }
+            })
+            .collect();
+        out.push((format!("{d:?}"), cut_facts(&commands.join(" "), d).unwrap()));
+    }
+    let mut plain = String::from("IN;VS5;");
+    let mut down = false;
+    for w in words() {
+        match &w[..1] {
+            "V" => plain += &format!("VS{};", &w[1..]),
+            "M" => {
+                plain += &format!("PU;PA{};PD;", &w[1..]);
+                down = true;
+            }
+            _ => {
+                assert!(down);
+                plain += &format!("PA{};", &w[1..]);
+            }
+        }
+    }
+    plain += "PU0,0; ";
+    let f = hpgl_facts(plain.as_bytes(), HpglVariant::Plain, false).unwrap();
+    out.push(("Plain".into(), f));
+    out
+}
+
+#[test]
+fn a_first_line_of_one_draw_is_told_apart() {
+    let mut bad = Vec::new();
+    let line = |from, to, rest| Some(FirstLine { from, to, rest });
+    for (moves, want) in [
+        ("M10,20 D50,20", line((10, 20), (50, 20), None)),
+        // The way back is a second draw, so nothing is one line.
+        ("M10,20 D50,20 D10,20", None),
+        ("M10,20 D50,20 D50,60 M100,100 D110,110", None),
+        // The box of the rest begins at the next move.
+        (
+            "M10,20 D50,20 M100,101 D110,121",
+            line((10, 20), (50, 20), Some([[100, 110], [101, 121]])),
+        ),
+        // From where the line ended, or back to it: that is in the rest.
+        (
+            "M10,20 D50,20 M50,20 D50,60",
+            line((10, 20), (50, 20), Some([[50, 50], [20, 60]])),
+        ),
+        // A move that draws nothing does not hide.
+        (
+            "M10,20 D50,20 M900,901 D900,901 M100,101 D110,121",
+            line((10, 20), (50, 20), Some([[100, 900], [101, 901]])),
+        ),
+        // A draw to the same place adds no line.
+        (
+            "M10,20 D10,20 D50,20 D50,20 M100,101 D110,121",
+            line((10, 20), (50, 20), Some([[100, 110], [101, 121]])),
+        ),
+        // A slower rest changes nothing.
+        (
+            "M10,20 D50,20 V2 M100,101 D110,121",
+            line((10, 20), (50, 20), Some([[100, 110], [101, 121]])),
+        ),
+    ] {
+        for (what, f) in in_every_language(moves) {
+            if f.first_line != want {
+                bad.push(format!("{what} {moves}: {:?}", f.first_line));
+            }
+        }
+    }
+    // A move before the line's own is in the rest, and so is one before a way home.
+    for c in ["M901,900 M20,10 D20,50", "M901,900 H M20,10 D20,50"] {
+        for d in DIALECTS {
+            let got = cut_facts(c, d).unwrap().first_line;
+            if got != line((10, 20), (50, 20), Some([[900, 900], [901, 901]])) {
+                bad.push(format!("{d:?} {c}: {got:?}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn a_speed_inside_a_line_is_counted() {
+    let mut bad = Vec::new();
+    for (moves, want) in [
+        ("M10,20 D50,20", 0),
+        ("M10,20 D50,20 V2 M100,100 D110,110 V5 M7,7 D8,8", 0),
+        ("M10,20 D50,20 V2 D50,60", 1),
+        // Also when nothing changes: the machine does not look at the value.
+        ("M10,20 D50,20 V5 D50,60", 1),
+        ("M10,20 D50,20 V2 D50,60 V5 D90,60 M7,7 D8,8", 2),
+    ] {
+        for (what, f) in in_every_language(moves) {
+            if f.speeds_in_lines != want {
+                bad.push(format!("{what} {moves}: {}", f.speeds_in_lines));
+            }
+        }
+    }
+    // Places only the GPGL check lets through.
+    for (c, want) in [
+        ("M10,20 D30,40 !2", 0),
+        ("M10,20 !2 D30,40", 1),
+        ("M10,20 !2 !3 D30,40", 2),
+        ("M10,20 !2 M30,40 D50,60", 0),
+        ("M10,20 D30,40 !2 H M1,1 D2,2", 0),
+    ] {
+        let got = cut_facts(c, GpglDialect::Cameo12).unwrap().speeds_in_lines;
+        if got != want {
+            bad.push(format!("{c}: {got}"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
 #[test]
 fn a_job_that_moves_nowhere_has_no_facts() {
     for d in DIALECTS {
@@ -437,7 +571,13 @@ fn each_gpgl_setting_is_known_and_adds_nothing_to_the_box() {
                 y: [10, 30],
                 drawn: 800f64.sqrt(),
                 strokes: 1,
+                first_line: Some(FirstLine {
+                    from: (20, 10),
+                    to: (40, 30),
+                    rest: None,
+                }),
                 speeds: vec![5],
+                speeds_in_lines: 0,
                 forces: vec![10],
                 fc: Some(18),
                 work_area: Some((6096, 6604)),

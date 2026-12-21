@@ -22,6 +22,11 @@ use crate::plan::{ASSUMED_START_HEADING, AlignmentStroke, CutPlan, PipelineSetti
 use crate::quantize::DeviceGrid;
 use crate::weed;
 
+// The check of a stored job takes these three as its limits
+// (`jobs/again.rs` of flatcraft-engine). A shorter cut or reach, or more
+// free material, refuses the jobs people have on disk: give the check limits
+// of its own then.
+
 /// How long the cut is, mm. \[A\] After 4 mm a blade that pointed 170
 /// degrees wrong is off by 0.2.
 pub const ALIGN_MM: f64 = 4.0;
