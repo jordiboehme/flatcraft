@@ -411,6 +411,13 @@ impl JobsState {
         self.rows.iter().find(|r| r.key == p.key)
     }
 
+    /// Whether job `id`, or one of its steps, is picked.
+    pub fn picks(&self, id: JobId) -> bool {
+        self.picked
+            .as_ref()
+            .is_some_and(|p| p.key == RowKey::Job(id))
+    }
+
     /// Whether Undo clear has rows to bring back.
     pub fn can_undo(&self) -> bool {
         self.undo.is_some()

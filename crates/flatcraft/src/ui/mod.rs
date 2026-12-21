@@ -142,6 +142,19 @@ fn one_step_sim(job: &flatcraft_engine::jobs::FrozenJob) -> bool {
         && !simulated(job)
 }
 
+/// True for a job that did not reach its end: stopped, failed or
+/// cancelled.
+fn ended_early(state: &flatcraft_engine::jobs::state::JobState) -> bool {
+    use flatcraft_engine::jobs::state::JobState;
+    matches!(
+        state,
+        JobState::Stopped
+            | JobState::CancelledAtPlotter
+            | JobState::Failed(_)
+            | JobState::Cancelled
+    )
+}
+
 /// How long an agent's send to the simulator waits for its job to show
 /// on the runner (the job is queued right after the send is noted).
 const AGENT_SIM_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -1567,24 +1580,20 @@ impl FlatCraftApp {
     }
 
     /// An agent's send to the simulator played as the job `id` of the
-    /// document `doc_id`: while Jobs shows, the job is picked and `run`
-    /// plays (the holodeck toast at its end); elsewhere, or with nothing
-    /// to play, a notice names the document and shows the job in Jobs.
+    /// document `doc_id`: while Jobs shows and the pick is free
+    /// ([`Self::pick_is_free`]), the job is picked and `run` plays (the
+    /// holodeck toast at its end); else, or with nothing to play, a
+    /// notice names the document and shows the job in Jobs.
     fn agent_simulated(
         &mut self,
         id: flatcraft_engine::jobs::JobId,
         doc_id: u64,
         run: Option<std::sync::Arc<flatcraft_engine::simulate::SimRun>>,
     ) {
-        self.ui.jobs.played.insert(id, 1);
-        if let Some(run) = &run {
-            self.ui
-                .jobs
-                .sent_runs
-                .insert(id, std::sync::Arc::clone(run));
-        }
+        let run = self.keep_sent_run(id, run);
+        let jobs = std::sync::Arc::clone(&lock(&self.session).jobs).jobs();
         match run {
-            Some(run) if self.ui.workspace == Workspace::Jobs => {
+            Some(run) if self.ui.workspace == Workspace::Jobs && self.pick_is_free(&jobs) => {
                 self.show_job(id);
                 self.ui.jobs.sim.play_step(id, 0, run);
             }
@@ -1599,15 +1608,16 @@ impl FlatCraftApp {
 
     /// Plays the steps of a Simulator job of several steps in the Jobs
     /// preview, one after the other, each once it ran: the run the step
-    /// froze at the click. One step plays at a time. The first step plays
-    /// while Jobs shows (its job is picked), a later one only while its
-    /// job is still picked; a step nobody watches counts as played at
-    /// once, so the job never waits for a playback nobody sees. While a
+    /// froze at the click. One step plays at a time, only while Jobs shows
+    /// and its job is picked; the pick then follows the step. The person's
+    /// send picks its job (`sent`); an agent's job takes the pick for its
+    /// first step only while that is free ([`Self::pick_is_free`]). A step
+    /// nobody watches counts as played at once, so the job never waits for
+    /// a playback nobody sees. While a
     /// job's step waits to play or plays, its next check waits too
     /// ([`Self::sim_holds`]), so the pause card comes between the steps as
     /// on a plotter.
     fn pump_sim_jobs(&mut self) {
-        use flatcraft_engine::jobs::state::JobState;
         let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
         let jobs = runner.jobs();
         let listed = |id: &flatcraft_engine::jobs::JobId| jobs.iter().any(|j| j.id == *id);
@@ -1616,22 +1626,10 @@ impl FlatCraftApp {
         // A job stopped, failed or cancelled while its step plays ends the
         // playback quietly: its end is no news.
         if let Some((id, _)) = self.ui.jobs.sim.playing_job() {
-            let ended = match jobs.iter().find(|j| j.id == id).map(|j| &j.state) {
-                None
-                | Some(
-                    JobState::Stopped
-                    | JobState::CancelledAtPlotter
-                    | JobState::Failed(_)
-                    | JobState::Cancelled,
-                ) => true,
-                Some(_) => false,
-            };
-            if ended {
+            let job = jobs.iter().find(|j| j.id == id);
+            if job.is_none_or(|j| ended_early(&j.state)) {
                 self.ui.jobs.sim.end_job_play();
             }
-        }
-        if self.ui.jobs.sim.playing_job().is_some() {
-            return;
         }
         let in_jobs = self.ui.workspace == Workspace::Jobs;
         for j in &jobs {
@@ -1662,7 +1660,17 @@ impl FlatCraftApp {
                     break;
                 }
                 let i = *played;
-                *played += 1;
+                let picked = self.ui.jobs.picks(j.id);
+                let watched = in_jobs
+                    && (picked
+                        || (i == 0
+                            && frozen.origin != flatcraft_engine::session::Origin::User
+                            && self.pick_is_free(&jobs)));
+                // One step plays at a time: a watched one waits for it.
+                if watched && self.ui.jobs.sim.playing_job().is_some() {
+                    break;
+                }
+                self.ui.jobs.played.insert(j.id, i + 1);
                 let Some(step) = frozen.steps.get(i) else {
                     continue;
                 };
@@ -1673,13 +1681,7 @@ impl FlatCraftApp {
                 let Some(sim) = &step.sim else {
                     continue;
                 };
-                let picked = self
-                    .ui
-                    .jobs
-                    .picked
-                    .as_ref()
-                    .is_some_and(|p| p.key == jobs::tree::RowKey::Job(j.id));
-                if !in_jobs || (i > 0 && !picked) {
+                if !watched {
                     continue;
                 }
                 if !picked {
@@ -1693,9 +1695,38 @@ impl FlatCraftApp {
                     .jobs
                     .sim
                     .play_step(j.id, i, std::sync::Arc::clone(&sim.0));
-                return;
+                break;
             }
         }
+    }
+
+    /// Whether an agent's Simulator job may take the pick to play: never
+    /// from a job of `jobs` (the runner's) that is still live, or whose
+    /// playback goes on.
+    fn pick_is_free(&self, jobs: &[flatcraft_engine::jobs::JobView]) -> bool {
+        let st = &self.ui.jobs;
+        st.sim.playing_job().is_none()
+            && !jobs.iter().any(|j| j.state.is_active() && st.picks(j.id))
+    }
+
+    /// Keeps `run` as the run of the one-step Simulator job `id` and
+    /// returns it, when it is the run of the design the job was sent
+    /// with; `None` (and nothing kept) for a run of a later state.
+    fn keep_sent_run(
+        &mut self,
+        id: flatcraft_engine::jobs::JobId,
+        run: Option<std::sync::Arc<flatcraft_engine::simulate::SimRun>>,
+    ) -> Option<std::sync::Arc<flatcraft_engine::simulate::SimRun>> {
+        self.ui.jobs.played.insert(id, 1);
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        let click = runner.frozen(id)?.at_click?;
+        let run =
+            run.filter(|r| r.key.doc_id == click.doc_id && r.key.doc_revision == click.revision)?;
+        self.ui
+            .jobs
+            .sent_runs
+            .insert(id, std::sync::Arc::clone(&run));
+        Some(run)
     }
 
     /// The run the Jobs preview shows for the pick: a step of a Simulator
@@ -1756,18 +1787,17 @@ impl FlatCraftApp {
     }
 
     /// True when the end of the playback that just ended is news: the last
-    /// step of a Simulator job that is done (a one-step send's run too). A
-    /// job stopped meanwhile, or one with steps still to come, says
-    /// nothing.
+    /// step of a Simulator job, also while a one-step send's job is still
+    /// in line behind another (its run played at the send). A job
+    /// stopped, failed or cancelled meanwhile, or one with steps still to
+    /// come, says nothing.
     fn sim_end_is_news(&self) -> bool {
         let Some((id, step)) = self.ui.jobs.sim.job_step() else {
             return false;
         };
         let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
         runner.frozen(id).is_some_and(|f| step + 1 == f.steps.len())
-            && runner
-                .get(id)
-                .is_some_and(|j| j.state == flatcraft_engine::jobs::state::JobState::Done)
+            && runner.get(id).is_some_and(|j| !ended_early(&j.state))
     }
 
     /// Saves the answers of "How did it go?" about the cut `entry`: the
@@ -2683,10 +2713,8 @@ impl FlatCraftApp {
             let mut toast = Toast::info(simulated_in(&name));
             if let Some(id) = v["job_id"].as_u64() {
                 let id = flatcraft_engine::jobs::JobId(id);
-                self.ui.jobs.played.insert(id, 1);
-                if let Some(run) = valid_sim(&lock(&self.session), doc_id) {
-                    self.ui.jobs.sent_runs.insert(id, run);
-                }
+                let run = valid_sim(&lock(&self.session), doc_id);
+                self.keep_sent_run(id, run);
                 toast = toast.with_action(toasts::ToastAction::ShowJob(id));
             }
             self.toast(toast);
@@ -4635,6 +4663,24 @@ impl FlatCraftApp {
     /// shows them in the file manager.
     /// `material` is the material of the send: its test cut card folds.
     fn sent(&mut self, result: &Value, material: Option<String>) {
+        // A project of several steps sent to the simulator shows in Jobs,
+        // also while it waits its turn: the preview plays each step once
+        // it ran (`pump_sim_jobs`).
+        let sim_job = result["job_id"]
+            .as_u64()
+            .filter(|_| result["simulated"].is_null())
+            .map(flatcraft_engine::jobs::JobId)
+            .filter(|id| {
+                let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+                runner.frozen(*id).is_some_and(|f| {
+                    f.steps.iter().any(|st| {
+                        matches!(st.payload, flatcraft_engine::jobs::Payload::Simulate(_))
+                    })
+                })
+            });
+        if let Some(id) = sim_job {
+            self.show_job(id);
+        }
         // Behind another job of its machine: nothing went out yet. A job
         // with nothing ahead of it waits for the person at its start
         // check, not for its turn: the check says so.
@@ -4656,22 +4702,8 @@ impl FlatCraftApp {
         if let Some(m) = material {
             self.ui.sent_materials.push(m);
         }
-        // A project of several steps sent to the simulator shows in Jobs:
-        // the preview plays each step once it ran (`pump_sim_jobs`).
-        if let Some(id) = result["job_id"].as_u64()
-            && result["simulated"].is_null()
-        {
-            let id = flatcraft_engine::jobs::JobId(id);
-            let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
-            let simulated = runner.frozen(id).is_some_and(|f| {
-                f.steps
-                    .iter()
-                    .any(|st| matches!(st.payload, flatcraft_engine::jobs::Payload::Simulate(_)))
-            });
-            if simulated {
-                self.show_job(id);
-                return;
-            }
+        if sim_job.is_some() {
+            return;
         }
         // A send to the simulator writes and cuts nothing: Jobs shows its
         // job and plays the run the send stored, from 0 at the plotter's
@@ -4680,13 +4712,9 @@ impl FlatCraftApp {
             let run = lock(&self.session).last_sim().cloned();
             if let Some(id) = result["job_id"].as_u64() {
                 let id = flatcraft_engine::jobs::JobId(id);
-                self.ui.jobs.played.insert(id, 1);
+                let run = self.keep_sent_run(id, run);
                 self.show_job(id);
                 if let Some(run) = run {
-                    self.ui
-                        .jobs
-                        .sent_runs
-                        .insert(id, std::sync::Arc::clone(&run));
                     self.ui.jobs.sim.play_step(id, 0, run);
                 }
             }

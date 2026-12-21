@@ -172,7 +172,7 @@ fn firmware_mode_plays_the_sent_path() {
         h.step();
     }
     // Scrubbing halfway draws the first part of the path only.
-    h.get_by_label("Stop").click();
+    h.get_by_label("Stop playback").click();
     h.step();
     h.step();
     app_mut(&mut h).ui.cut.sim.clock.t_mm = c.travel_mm.min(clock.total_mm) / 4.0;
@@ -568,7 +568,7 @@ fn play_draws_the_cut_as_it_goes() {
     }
     assert!(app(&h).ui.cut.sim.clock.t_mm > clock.t_mm);
     // Stop keeps the place.
-    h.get_by_label("Stop").click();
+    h.get_by_label("Stop playback").click();
     h.step();
     h.step();
     let at = app(&h).ui.cut.sim.clock.t_mm;
@@ -1154,7 +1154,8 @@ fn stop_drops_the_simulator_sends_toast() {
     h.run_plan();
     h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
     until_the_send_plays(&mut h);
-    playback_stop(&h).click();
+    // The Jobs bar's own Stop, for the job, has another name.
+    h.get_by_label("Stop playback").click();
     h.step();
     h.step();
     assert!(app(&h).ui.jobs.sim.clock.playing.is_none());
@@ -1170,15 +1171,6 @@ fn stop_drops_the_simulator_sends_toast() {
     let clock = app(&h).ui.jobs.sim.clock;
     assert_eq!(clock.t_mm, clock.total_mm);
     assert_eq!(simulated_toasts(&h), 0, "Play is no send");
-}
-
-/// The playback bar's Stop under the Jobs preview (the Jobs bar has a
-/// Stop of its own, for the job).
-fn playback_stop(h: &AppHarness) -> egui_kittest::Node<'_> {
-    let preview = app(h).ui.jobs.preview.rect.unwrap();
-    h.get_all_by_label("Stop")
-        .find(|n| n.rect().top() >= preview.bottom() - 1.0)
-        .expect("the playback bar's Stop")
 }
 
 /// Leaving Jobs during a send's playback drops its toast.
@@ -1711,8 +1703,14 @@ fn a_two_step_simulator_job_plays_each_step_in_jobs() {
             .is_some()
     );
     to_the_pause_card(&mut h);
-    runner.start(id, Origin::User, false).unwrap();
+    // The pick is still on step 1, and the bar's Start starts step 2.
+    std::thread::sleep(flatcraft::ui::start_check::QUIET);
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.picked, Some(pick(0)));
+    assert_eq!(flatcraft::ui::jobs::bar::start_why(app(&h)), None);
     slow_motion(&mut h);
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::jobs::bar::START)
+        .click();
     frames_until(&mut h, "step 2 plays", |h| {
         jobs_sim(h).playing_job() == Some((id, 1))
     });
@@ -1798,6 +1796,172 @@ fn to_the_pause_card(h: &mut AppHarness) {
     frames_until(h, "the pause card", |h| {
         app(h).ui.start_check.cards.iter().any(|c| c.hold.is_none())
     });
+}
+
+/// The key of the picked job.
+fn picked_job(h: &AppHarness) -> Option<flatcraft_engine::jobs::JobId> {
+    match app(h).ui.jobs.picked.as_ref().map(|p| &p.key) {
+        Some(flatcraft::ui::jobs::tree::RowKey::Job(id)) => Some(*id),
+        _ => None,
+    }
+}
+
+/// `job.send` as an agent sends it, off the window's thread.
+fn agent_send(s: &SharedSession) -> flatcraft_engine::jobs::JobId {
+    let s = s.clone();
+    let r = std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(&s, "job.send", json!({}), Origin::Agent)
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    flatcraft_engine::jobs::JobId(r["job_id"].as_u64().unwrap())
+}
+
+/// A new document with one square for the simulator `plotter`; with
+/// `two`, a second step with a square of its own.
+fn another_document(s: &SharedSession, plotter: &str, two: bool) {
+    run(s, "document.new", json!({}));
+    run(s, "job.set_plotter", json!({ "id": plotter }));
+    common::import_square(s);
+    if two {
+        run(s, "steps.add", json!({}));
+        let b = common::import_square(s);
+        run(
+            s,
+            "object.move",
+            json!({ "ids": [b], "dx_mm": 80.0, "dy_mm": 0.0 }),
+        );
+        run(s, "object.set_step", json!({ "ids": [b], "step": 2 }));
+    }
+    run(s, "object.select", json!({ "ids": [] }));
+}
+
+/// The person's second send, behind a Simulator job at its pause card:
+/// Jobs shows the new job at once, and it plays when its turn comes.
+#[test]
+fn a_simulator_send_behind_a_waiting_job_shows_and_plays_in_jobs() {
+    use flatcraft_engine::jobs::state::JobState;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, first) = two_step_send(&dir);
+    let runner = s.lock().unwrap().jobs.clone();
+    to_the_pause_card(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    // Send rests a second after a send; this one comes later.
+    app_mut(&mut h).ui.cut.sent_at = None;
+    h.run_plan();
+    slow_motion(&mut h);
+    h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
+    wait_for_send(&mut h);
+    let second = runner.jobs().iter().map(|j| j.id).max().unwrap();
+    assert_ne!(second, first);
+    assert_eq!(runner.get(second).unwrap().state, JobState::Queued);
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    assert_eq!(picked_job(&h), Some(second));
+    runner.stop(first);
+    frames_until(&mut h, "the second job plays", |h| {
+        jobs_sim(h).playing_job() == Some((second, 0))
+    });
+}
+
+/// A one-step send behind a waiting Simulator job plays while its job is
+/// still in line: the toast of its end comes, once.
+#[test]
+fn a_one_step_send_behind_a_waiting_job_says_it_is_done_once() {
+    use flatcraft_engine::jobs::state::JobState;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, first) = two_step_send(&dir);
+    let runner = s.lock().unwrap().jobs.clone();
+    to_the_pause_card(&mut h);
+    another_document(&s, "simulator:usb-host", false);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.cut.sent_at = None;
+    h.run_plan();
+    slow_motion(&mut h);
+    h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
+    frames_until(&mut h, "the one-step send plays", |h| {
+        jobs_sim(h).playing_job().is_some_and(|(j, _)| j != first)
+    });
+    let (second, _) = jobs_sim(&h).playing_job().unwrap();
+    assert_eq!(runner.get(second).unwrap().state, JobState::Queued);
+    assert_eq!(simulated_toasts(&h), 0);
+    fast_forward(&mut h);
+    frames_until(&mut h, "the playback ends", |h| {
+        !jobs_sim(h).clock.sending()
+    });
+    h.run_plan();
+    assert_eq!(runner.get(second).unwrap().state, JobState::Queued);
+    assert_eq!(simulated_toasts(&h), 1);
+    // Its turn comes: nothing plays or says so again.
+    runner.stop(first);
+    frames_until(&mut h, "the second job ends", |_| {
+        runner.get(second).unwrap().state == JobState::Done
+    });
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(simulated_toasts(&h), 1, "once");
+}
+
+/// An agent's Simulator job never takes the pick from the person's live
+/// job, whether it has one step or two, and the person's playback goes
+/// on. Nobody watches the agent's steps, so they do not hold its checks.
+#[test]
+fn an_agents_simulator_job_leaves_the_pick_on_a_live_job() {
+    use flatcraft_engine::jobs::state::JobState;
+    for two in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, mut h, mine) = two_step_send(&dir);
+        let runner = s.lock().unwrap().jobs.clone();
+        another_document(&s, "simulator:silhouette-cameo-2", two);
+        let theirs = agent_send(&s);
+        frames_until(&mut h, "the agent's step ran", |_| {
+            let state = runner.get(theirs).unwrap().state;
+            state == JobState::Done || matches!(state, JobState::Waiting(_))
+        });
+        for _ in 0..5 {
+            h.step();
+        }
+        assert_eq!(picked_job(&h), Some(mine), "two steps: {two}");
+        assert_eq!(jobs_sim(&h).playing_job(), Some((mine, 0)), "{two}");
+        assert!(!app(&h).sim_holds(theirs), "{two}");
+        // Also between the steps, when nothing plays.
+        to_the_pause_card(&mut h);
+        let theirs = agent_send(&s);
+        for _ in 0..20 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_ne!(theirs, mine);
+        assert_eq!(picked_job(&h), Some(mine), "two steps: {two}");
+        assert!(jobs_sim(&h).playing_job().is_none(), "{two}");
+    }
+}
+
+/// Two agent sends with an edit between them, seen in one frame: a job
+/// only gets the run of the design it was sent with.
+#[test]
+fn an_agents_job_never_gets_the_run_of_a_later_send() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = simulator_session(&dir, HOST);
+    common::import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    let first = agent_send(&s);
+    let b = common::import_square(&s);
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [b], "dx_mm": 80.0, "dy_mm": 0.0 }),
+    );
+    let second = agent_send(&s);
+    h.run_plan();
+    let runs = &app(&h).ui.jobs.sent_runs;
+    assert!(!runs.contains_key(&first), "its own run is gone");
+    let runner = s.lock().unwrap().jobs.clone();
+    let click = runner.frozen(second).unwrap().at_click.unwrap();
+    assert_eq!(runs[&second].key.doc_revision, click.revision);
 }
 
 /// Once a simulated job of several steps played its last step in Jobs,

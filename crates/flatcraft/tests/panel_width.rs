@@ -280,7 +280,7 @@ fn the_playback_bar_takes_clicks_after_the_pointer_moved() {
         h.step();
     }
     assert!(app(&h).ui.cut.sim.clock.t_mm > first, "playback moves on");
-    let p = bar_control(&h, "Stop").center();
+    let p = bar_control(&h, "Stop playback").center();
     press(&mut h, p);
     assert!(
         app(&h).ui.cut.sim.clock.playing.is_none(),
@@ -297,7 +297,7 @@ fn the_playback_bar_takes_clicks_after_the_pointer_moved() {
         app(&h).ui.cut.timeline.playing.is_some(),
         "Play took the click"
     );
-    let p = bar_control(&h, "Stop").center();
+    let p = bar_control(&h, "Stop playback").center();
     press(&mut h, p);
     assert!(app(&h).ui.cut.timeline.playing.is_none());
     h.run_plan();

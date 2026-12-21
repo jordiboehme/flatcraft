@@ -92,7 +92,7 @@ pub fn show(ui: &mut Ui, tl: &mut Timeline, empty: bool, t: &Tokens) -> bool {
     ui.horizontal(|ui| {
         let has = tl.total > 0;
         if tl.playing.is_some() {
-            let r = icon_button(ui, Icon::Close, IconLook::Boxed, "Stop", STOP_CARD, None);
+            let r = icon_button(ui, Icon::Close, IconLook::Boxed, STOP, STOP_CARD, None);
             if r.clicked() {
                 tl.playing = None;
             }
@@ -131,8 +131,11 @@ pub fn show(ui: &mut Ui, tl: &mut Timeline, empty: bool, t: &Tokens) -> bool {
     simulate
 }
 
-/// The hover card of Stop, in both timelines.
-pub const STOP_CARD: &str = "Stops the playback where it is.";
+/// The button that stops the playback, in both timelines: never just
+/// "Stop", which in Jobs stops the job. Its hover card.
+pub const STOP: &str = "Stop playback";
+pub const STOP_CARD: &str =
+    "Stops the playback where it is. Only the picture stops: a job that runs goes on.";
 /// The hover card of Play under the cut plan.
 pub const PLAN_PLAY_CARD: &str = "Plays the cut order: the paths show one after the other, the way the knife cuts them. It starts over when it is at the end.";
 /// Why Play under the cut plan is dimmed.
@@ -163,7 +166,7 @@ pub const CLOCK_CARD: &str = "How far into the job the head is, and how long the
 /// The note while a send to the simulator plays.
 pub const HOLODECK: &str = "Cutting on the holodeck...";
 /// The hover card of [`HOLODECK`].
-pub const HOLODECK_CARD: &str = "Your send to the Simulator is playing at about the real speed of the plotter. Nothing is cut, no material is used. When it reaches the end, a note says it is done. Stop or a drag on the time slider ends it quietly. The time is an estimate.";
+pub const HOLODECK_CARD: &str = "Your send to the Simulator is playing at about the real speed of the plotter. Nothing is cut, no material is used. When it reaches the end, a note says it is done. Stop playback or a drag on the time slider ends it quietly. The time is an estimate.";
 
 /// Why the simulation timeline is dimmed.
 pub const SIM_NOTHING: &str = "Nothing to play yet: the simulation has not finished.";
@@ -363,7 +366,7 @@ pub fn show_sim(ui: &mut Ui, clock: &mut SimClock, has: bool, sent: bool, t: &To
     let why = (!has).then_some(SIM_NOTHING);
     ui.horizontal(|ui| {
         if clock.playing.is_some() {
-            let r = icon_button(ui, Icon::Close, IconLook::Boxed, "Stop", STOP_CARD, None);
+            let r = icon_button(ui, Icon::Close, IconLook::Boxed, STOP, STOP_CARD, None);
             if r.clicked() {
                 clock.stop();
             }
