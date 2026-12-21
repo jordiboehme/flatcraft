@@ -3,6 +3,7 @@
 
 use kurbo::Point;
 
+use crate::facts::JobFacts;
 use crate::gpgl::SafetyError;
 use crate::profile::JobLanguage;
 
@@ -87,6 +88,18 @@ impl CheckedJob {
     /// The language the job was checked for.
     pub fn language(&self) -> JobLanguage {
         self.0.language
+    }
+
+    /// Extent, speed and force, read back from the bytes.
+    ///
+    /// `None` when the job moves nowhere, and also when the bytes do not say for sure where
+    /// it moves: a draw with no move before it, a work area corner other than 0,0 or none
+    /// before the first move, landscape (`TB50,1`), or two work areas or mat codes that
+    /// differ. FlatCraft emits none of these. Never send a stored job that has no facts.
+    ///
+    /// `swap_xy` is the HPGL preset's; GPGL ignores it.
+    pub fn facts(&self, swap_xy: bool) -> Option<JobFacts> {
+        crate::facts::read(&self.0.bytes, self.0.language, swap_xy)
     }
 }
 
