@@ -214,6 +214,9 @@ t!(jobs_1700, "jobs_1700", 1700.0, Workspace::Jobs);
 t!(journal_1000, "journal_1000", 1000.0, Workspace::Journal);
 t!(journal_1400, "journal_1400", 1400.0, Workspace::Journal);
 t!(journal_1700, "journal_1700", 1700.0, Workspace::Journal);
+t!(machines_1000, "machines_1000", 1000.0, Workspace::Machines);
+t!(machines_1400, "machines_1400", 1400.0, Workspace::Machines);
+t!(machines_1700, "machines_1700", 1700.0, Workspace::Machines);
 
 #[test]
 #[cfg_attr(not(target_os = "macos"), ignore = "goldens are blessed on macOS")]

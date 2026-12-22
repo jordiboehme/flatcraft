@@ -1,28 +1,27 @@
-//! Manage machines: a dialog with your machines on the left (status dot,
-//! name, kind line) and the one picked on the right: its name, its kind
-//! as text, where a file or export machine saves ("Always ask" or "In
-//! this folder" with Choose...), the import hint of an export preset, and
-//! for a plotter FlatCraft drives its blade (a choice when the machine file
-//! lists more than one) with "I put in a new blade" and the metres since.
-//! A machine over USB has a Plotter choice: the plotter it is, by serial,
-//! from the ones of its model plugged in now (the person's pick only,
-//! dimmed with why while its job is being sent or it needs a reset).
-//! "Add machine" opens a menu grouped by kind: under "Plotter over USB"
+//! What Machines shows and does ([`super::machines`] draws it): your
+//! machines as a list (status dot, name, kind line) and the picked one:
+//! its name, its kind as text, where a file or export machine saves
+//! ("Always ask" or "In this folder" with Choose...), the import hint of
+//! an export preset, and for a plotter FlatCraft drives its blade (a
+//! choice when the machine file lists more than one) with "I put in a new
+//! blade" and the metres since. A machine over USB has a Plotter choice:
+//! the plotter it is, by serial, from the ones of its model plugged in now
+//! (the person's pick only, dimmed with why while its job is being sent or
+//! it needs a reset).
+//! "Add machine" is a menu grouped by kind: under "Plotter over USB"
 //! the plotters plugged in now (a model nobody has cut with yet marked
 //! "Untested", one FlatCraft does not know dimmed, one already in the list
 //! or a second one without a serial dimmed, one with the person's own
 //! copy of its preset a submenu of its presets to cut with), then the file and
 //! export kinds, and the developer's kinds only with the Developer switch
 //! on. "Remove" asks first when the machine has queued jobs and cancels
-//! them, and is dimmed while a job runs on it. A plotter that needs a
-//! reset shows "I turned it off and on again" here too, also when its preset is
-//! missing, but never while its job is being sent (that job's own mark).
+//! them, and is dimmed while a job runs on it. The mark of a plotter that
+//! needs a reset or Eject is in the lines of what it does now
+//! ([`machines_panel::state_lines`]).
 //!
-//! It opens from the Machines panel's footer and from the Machines row
-//! in Settings (over the Settings window). It counts as a dialog for the
-//! one-dialog rule, and so does its Remove question. Every change is
-//! stored at once through [`Machines::update`] under the session lock
-//! (the session lock first, then the machines' write lock); the runner
+//! The Remove question counts as a dialog for the one-dialog rule. Every
+//! change is stored at once through [`Machines::update`] under the session
+//! lock (the session lock first, then the machines' write lock); the runner
 //! is called with the session lock released, but for the checks inside
 //! the write of the reset and of the Plotter choice
 //! (`FlatCraftApp::clear_reset_mark`, `FlatCraftApp::pick_plotter`; lock
@@ -34,8 +33,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
+use egui::{Rect, RichText, Sense, Ui, vec2};
 use flatcraft_device::{PresetInfo, Protocol};
+use flatcraft_engine::cutlog::CutLog;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
 use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED, PRESET_NOT_OFFERED};
@@ -45,24 +45,20 @@ use flatcraft_engine::session::Origin;
 use super::dialog::{Answer, Dialog, Kind};
 use super::files::FileRequest;
 use super::groups::card;
-use super::icons::Icon;
 use super::machines_panel::{self, Status};
 use super::metrics;
 use super::settings::set_name;
 use super::theme::Tokens;
-use super::{FlatCraftApp, IconLook, Toast, icon_button, lock};
+use super::{FlatCraftApp, Toast, lock};
 
 // ---------------------------------------------------------------- texts
 
-/// The dialog's title.
-pub const TITLE: &str = "Manage machines";
-/// The button that opens it (the Machines panel's footer, Settings).
+/// The button of the Machines panel that goes to Machines.
 pub const OPEN: &str = "Manage machines...";
-/// What it is for, in the cards of the buttons that open it.
-pub const OPEN_HINT: &str = "Opens your machines: rename one, pick the plotter preset of a USB plotter, choose where a file machine saves, add a machine or remove one.";
-/// The accessible name of the × at the top right.
-pub const CLOSE_NAME: &str = "Close Manage machines";
-const CLOSE_HINT: &str = "Closes this window. Your changes are already stored.";
+/// The button in Settings that goes there.
+pub const SETTINGS_OPEN: &str = "Go to Machines";
+/// The card of both.
+pub const OPEN_HINT: &str = "Goes to Machines: your machines with their plotter presets and mats. Rename one, pick its plotter and blade, choose where a file machine saves, add one or remove one.";
 /// The name field.
 pub const NAME: &str = "Name";
 const NAME_HINT: &str = "What FlatCraft calls this machine, in the Machine list of the Prepare bar and in the Machines panel. Press Enter to keep a new name. Two machines cannot share a name.";
@@ -115,9 +111,6 @@ pub const REMOVE_CONFIRM: &str = "Remove machine";
 const REMOVE_CONFIRM_HINT: &str = "Cancels its queued jobs and takes the machine out of your list.";
 const KEEP_IT: &str = "Keep it";
 const KEEP_IT_HINT: &str = "Keeps the machine and its jobs as they are.";
-/// The button that closes the dialog.
-pub const DONE: &str = "Done";
-const DONE_HINT: &str = "Closes this window. Every change is stored already.";
 /// The Developer switch in Settings, and its card.
 pub const DEVELOPER_SWITCH: &str = "Show developer machines";
 pub const DEVELOPER_CARD: &str = "Shows the test machine. It pretends to cut, with real timing, and writes nothing. For developers and screenshots.";
@@ -165,7 +158,7 @@ pub fn blade_line(metres: f64, day: &str) -> String {
     }
 }
 /// The kind line of a machine whose preset is gone.
-const PRESET_GONE: &str = "Its plotter preset is missing";
+pub(crate) const PRESET_GONE: &str = "Its plotter preset is missing";
 
 /// The message when a typed name was refused and dropped.
 pub fn kept_name(why: &str, old: &str) -> String {
@@ -221,16 +214,33 @@ fn group_card(kind: MachineKind) -> &'static str {
 
 // ---------------------------------------------------------------- state
 
-/// The dialog's state in the window.
+/// The state of Machines in the window.
 #[derive(Debug, Default)]
 pub struct ManageState {
-    /// The dialog is open.
-    pub open: bool,
-    /// The machine shown on the right.
+    /// What Machines draws from, read once a frame while it shows
+    /// ([`FlatCraftApp::pump_manage`]); `None` elsewhere.
+    pub(crate) shown: Option<Shown>,
+    /// What the person asked for this frame, done after its drawing
+    /// ([`FlatCraftApp::machines_workspace`]).
+    pub(crate) asked: Vec<Do>,
+    /// Where the picked machine was drawn; `None` while Machines does not
+    /// show.
+    pub rect: Option<Rect>,
+    /// Whether the last file of a machine is still there, looked up once
+    /// per visit, not every frame.
+    pub(crate) exists: HashMap<PathBuf, bool>,
+    /// The metres the picked machine's blade cut, with what they were
+    /// summed for: the whole cut log is walked only when that changed.
+    metres: Option<Metres>,
+    /// How often the cut log was walked for them.
+    walks: usize,
+    /// The presets' store revision `shown.offers` was read at.
+    offers_at: u64,
+    /// The picked machine.
     pub selected: Option<MachineId>,
     /// The name field's text, and the machine it belongs to.
     name: String,
-    name_of: Option<MachineId>,
+    pub(crate) name_of: Option<MachineId>,
     /// Why the name typed and stored with Enter was refused. It shows
     /// under the field while the field has the keys.
     pub error: Option<String>,
@@ -241,10 +251,6 @@ pub struct ManageState {
     /// The folder each machine had before "Always ask", so "In this
     /// folder" brings it back.
     folders: HashMap<MachineId, PathBuf>,
-    /// At the end of the last frame a text field or a menu had the keys:
-    /// egui drops that focus on Escape before the next frame runs, so that
-    /// Escape was theirs.
-    keys_taken: bool,
     /// The presets of each USB plotter model the Add machine menu offers,
     /// by its system preset, with the presets' store revision they were
     /// read at: [`machines::usb_family`] resolves every preset, too much
@@ -253,20 +259,52 @@ pub struct ManageState {
 }
 
 impl ManageState {
-    /// Opens the dialog.
-    pub fn show(&mut self) {
-        self.open = true;
+    /// How often the cut log was walked for the metres of a blade.
+    pub fn walks(&self) -> usize {
+        self.walks
     }
 
-    /// Closes the dialog. The folders kept for "In this folder" stay
-    /// for this run of FlatCraft.
-    fn close(&mut self) {
-        let folders = std::mem::take(&mut self.folders);
-        *self = Self {
-            folders,
-            ..Self::default()
-        };
+    /// Machines does not show any more. The pick stays, and so do the
+    /// folders kept for "In this folder".
+    pub(crate) fn leave(&mut self) {
+        self.shown = None;
+        self.rect = None;
+        self.name_of = None;
+        self.error = None;
+        self.refocus = false;
+        self.exists.clear();
+        self.metres = None;
     }
+
+    /// The metres machine `m` cut since its new-blade mark, by `log`.
+    fn metres_of(&mut self, log: &Arc<CutLog>, m: &machines::Machine) -> Option<f64> {
+        let mark = m.new_blade_at.as_deref()?;
+        if let Some(x) = &self.metres
+            && Arc::ptr_eq(&x.log, log)
+            && x.machine == m.id
+            && x.mark == mark
+        {
+            return x.metres;
+        }
+        self.walks += 1;
+        let metres = machines::blade_cut_m(log, m);
+        self.metres = Some(Metres {
+            log: Arc::clone(log),
+            machine: m.id.clone(),
+            mark: mark.to_string(),
+            metres,
+        });
+        metres
+    }
+}
+
+/// The metres a blade cut, and what they were summed for.
+#[derive(Debug)]
+struct Metres {
+    log: Arc<CutLog>,
+    machine: MachineId,
+    mark: String,
+    metres: Option<f64>,
 }
 
 /// The Remove question about a machine with queued jobs.
@@ -278,8 +316,8 @@ pub struct RemoveAsk {
 }
 
 /// What the person asked for in a frame.
+#[derive(Debug)]
 pub(crate) enum Do {
-    Close,
     Select(MachineId),
     /// The name typed for a machine; `true` when Enter stored it.
     Rename(MachineId, String, bool),
@@ -290,8 +328,6 @@ pub(crate) enum Do {
     /// model (the system preset of its USB ids).
     AddUsb(String, Option<String>, String),
     Remove(MachineId),
-    /// "I turned it off and on again".
-    Reset(MachineId),
     /// The Plotter choice: the serial of the plotter that is the machine.
     PickPlotter(MachineId, Option<String>),
     /// The Plotter preset choice: the preset the machine cuts with.
@@ -305,10 +341,11 @@ pub(crate) enum Do {
     OpenUrl(String),
 }
 
-/// One machine as the dialog shows it.
+/// One machine as Machines shows it.
+#[derive(Debug)]
 pub(crate) struct Row {
-    id: MachineId,
-    name: String,
+    pub(crate) id: MachineId,
+    pub(crate) name: String,
     kind: Option<MachineKind>,
     /// The preset's name, or why there is none.
     preset: String,
@@ -321,8 +358,6 @@ pub(crate) struct Row {
     blade: Option<BladeRow>,
     /// A job runs on it, is paused, or ran a step: Remove waits.
     busy: bool,
-    /// It waits for a reset ([`machines_panel::shows_reset`]).
-    reset: bool,
     /// A plotter of a model nobody has cut with in FlatCraft yet: the
     /// card of its "Untested" mark ([`super::devices::untested_card`]).
     untested: Option<&'static str>,
@@ -337,6 +372,7 @@ pub(crate) struct Row {
 }
 
 /// The Plotter preset row of a machine over USB.
+#[derive(Debug)]
 pub(crate) struct PresetRow {
     /// The id of the preset the machine cuts with.
     current: String,
@@ -348,6 +384,7 @@ pub(crate) struct PresetRow {
 }
 
 /// The Plotter row of a machine over USB.
+#[derive(Debug)]
 pub(crate) struct PlotterRow {
     /// The serial the machine is bound to, `None` for any one plugged in.
     current: Option<String>,
@@ -359,6 +396,7 @@ pub(crate) struct PlotterRow {
 }
 
 /// The Blade row of a machine.
+#[derive(Debug)]
 pub(crate) struct BladeRow {
     /// The blade ids and names the machine file lists; the first one is
     /// the default.
@@ -370,6 +408,7 @@ pub(crate) struct BladeRow {
 }
 
 /// A kind the Add machine menu offers.
+#[derive(Debug)]
 pub(crate) struct Offer {
     kind: MachineKind,
     preset: PresetInfo,
@@ -378,6 +417,7 @@ pub(crate) struct Offer {
 }
 
 /// A plotter on USB the Add machine menu offers.
+#[derive(Debug)]
 pub(crate) struct UsbOffer {
     /// The preset's name, or [`super::devices::unknown_model`].
     label: String,
@@ -408,6 +448,7 @@ pub(crate) struct UsbOffer {
 }
 
 /// One model of a USB id that several models share, in Add machine.
+#[derive(Debug)]
 pub(crate) struct ModelOffer {
     /// Its system preset: id and name.
     id: String,
@@ -459,6 +500,7 @@ fn started(j: &JobView) -> bool {
 }
 
 /// What the machine list, the bar and the details draw from.
+#[derive(Debug)]
 pub(crate) struct Shown {
     pub rows: Vec<Row>,
     pub offers: Vec<Offer>,
@@ -468,9 +510,11 @@ pub(crate) struct Shown {
     pub developer: bool,
 }
 
-/// The rows and the Add machine offers, read under the session lock.
+/// The rows and the Add machine offers, read under the session lock. The
+/// offers are read again only when the presets or the switch changed.
 pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
     let jobs = app.ui.machines.jobs();
+    let before = app.ui.manage.shown.take();
     let s = lock(&app.session);
     // Lock order: session, watch. Only the last listing is read here.
     let watch = flatcraft_engine::devices::lock(&s.devices);
@@ -494,16 +538,18 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
         .collect();
     // The machines over USB: name, serial and the USB ids of their model.
     let mut usb_machines: Vec<(&machines::Machine, (u16, u16))> = Vec::new();
+    let revision = s.profiles.revision();
+    let offers = match before {
+        Some(b) if b.developer == developer && app.ui.manage.offers_at == revision => b.offers,
+        _ => offers(&s, &infos, developer),
+    };
+    app.ui.manage.offers_at = revision;
     // The formats a File Output machine can write: the File presets (the
     // test machine is of kind Test, so never among them).
-    let formats: Vec<(String, String)> = infos
+    let formats: Vec<(String, String)> = offers
         .iter()
-        .filter(|p| {
-            s.profiles
-                .plotter(&p.id)
-                .is_ok_and(|x| machines::kind(&x) == MachineKind::File)
-        })
-        .map(|p| (p.id.clone(), p.name.clone()))
+        .filter(|o| o.kind == MachineKind::File)
+        .map(|o| (o.preset.id.clone(), o.preset.name.clone()))
         .collect();
     let mut rows = Vec::new();
     for m in &s.machines.list {
@@ -554,9 +600,8 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
             import_hint: info.and_then(|i| i.import_hint.clone()),
             save_to: m.saving(),
             status: machines_panel::status_of(&active, idle),
-            blade: blade_row(&s, &log, m),
+            blade: blade_row(&s, m),
             busy: mine.iter().any(|j| started(j)),
-            reset,
             untested: profile
                 .as_ref()
                 .filter(|_| kind == Some(MachineKind::Usb))
@@ -601,7 +646,9 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
         .filter(|id| rows.iter().any(|r| &r.id == *id))
         .or_else(|| rows.first().map(|r| &r.id))
         .cloned();
-    if let Some(row) = shown.and_then(|id| rows.iter_mut().find(|r| r.id == id))
+    if let Some(row) = shown
+        .as_ref()
+        .and_then(|id| rows.iter_mut().find(|r| &r.id == id))
         && let Some(p) = &mut row.preset_row
     {
         p.choices = s
@@ -610,6 +657,21 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
             .into_iter()
             .map(|i| (i.id, i.name))
             .collect();
+    }
+    // The metres since its new blade, for that machine only too.
+    if let Some(id) = &shown
+        && let Some(m) = s.machines.get(id)
+        && let Some(blade) = rows
+            .iter_mut()
+            .find(|r| &r.id == id)
+            .and_then(|r| r.blade.as_mut())
+    {
+        blade.since = app
+            .ui
+            .manage
+            .metres_of(&log, m)
+            .zip(m.new_blade_at.as_deref())
+            .map(|(metres, at)| (metres, super::outcome::day(at)));
     }
     // The Plotter choices: the plotters of each machine's model plugged in
     // now, with a serial that no other machine has.
@@ -633,22 +695,8 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
             }
         }
     }
-    let mut offers = Vec::new();
-    for p in infos {
-        if p.developer && !developer {
-            continue;
-        }
-        if let Ok(profile) = s.profiles.plotter(&p.id) {
-            offers.push(Offer {
-                kind: machines::kind(&profile),
-                preset: p,
-                hpgl: matches!(profile.protocol, Protocol::Hpgl { .. }),
-            });
-        }
-    }
     // The plotters plugged in now, by the last poll.
     let families = &mut app.ui.manage.families;
-    let revision = s.profiles.revision();
     let listed = s.profiles.plotters();
     let name_of = |id: &str, profile: Option<&flatcraft_device::PlotterProfile>| {
         listed
@@ -768,13 +816,29 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
     }
 }
 
-/// The blade row of `m`: `None` for a machine whose plotter has no
-/// material machine (an export).
-fn blade_row(
+/// The kinds the Add machine menu offers, from the presets `infos`.
+fn offers(
     s: &flatcraft_engine::session::Session,
-    log: &flatcraft_engine::cutlog::CutLog,
-    m: &machines::Machine,
-) -> Option<BladeRow> {
+    infos: &[PresetInfo],
+    developer: bool,
+) -> Vec<Offer> {
+    infos
+        .iter()
+        .filter(|p| developer || !p.developer)
+        .filter_map(|p| {
+            let profile = s.profiles.plotter(&p.id).ok()?;
+            Some(Offer {
+                kind: machines::kind(&profile),
+                preset: p.clone(),
+                hpgl: matches!(profile.protocol, Protocol::Hpgl { .. }),
+            })
+        })
+        .collect()
+}
+
+/// The blade row of `m`, without the metres: `None` for a machine whose
+/// plotter has no material machine (an export).
+fn blade_row(s: &flatcraft_engine::session::Session, m: &machines::Machine) -> Option<BladeRow> {
     let model = flatcraft_engine::materials::material_machine_of(&s.profiles, &m.profile_id)?;
     let file = s.materials.data.machine(&model)?;
     let name = |id: &str| {
@@ -786,30 +850,14 @@ fn blade_row(
     Some(BladeRow {
         options: file.blades.iter().map(|b| (b.clone(), name(b))).collect(),
         current: m.blade_of(file),
-        since: machines::blade_cut_m(log, m)
-            .zip(m.new_blade_at.as_deref())
-            .map(|(metres, at)| (metres, super::outcome::day(at))),
+        since: None,
     })
 }
 
 // ---------------------------------------------------------------- sizes
 
-/// The dialog's size on a large screen (a fixed size, see
-/// docs/design/ui-rules.md).
-const SIZE: Vec2 = vec2(720.0, 480.0);
-/// The machine list on the left (a fixed size, see docs/design/ui-rules.md).
-const LIST_W: f32 = 240.0;
 /// The label column of the details.
 const LABEL_W: f32 = metrics::LABEL_MAX;
-const PAD: f32 = metrics::WINDOW_PAD;
-const BAR: f32 = metrics::WINDOW_BAR;
-/// Room between the dialog and the screen's edge.
-const MARGIN: f32 = metrics::SPACE_16;
-
-/// The dialog's size on a screen of `screen`.
-pub fn window_size(screen: Vec2) -> Vec2 {
-    SIZE.min(screen - vec2(2.0 * MARGIN, 2.0 * MARGIN))
-}
 
 // ---------------------------------------------------------------- drawing
 
@@ -825,7 +873,9 @@ pub(crate) fn settle(ctx: &egui::Context, st: &mut ManageState, rows: &[Row]) {
     if picked(st, rows).is_none() {
         st.selected = rows.first().map(|r| r.id.clone());
     }
-    let typing = ctx.memory(|m| m.has_focus(name_id()));
+    // Also while the field loses the focus in this frame (Shift+Tab): it
+    // hands over what was typed when it is drawn.
+    let typing = ctx.memory(|m| m.has_focus(name_id()) || m.had_focus_last_frame(name_id()));
     if let Some(row) = picked(st, rows)
         && (st.name_of.as_ref() != Some(&row.id) || (!typing && st.error.is_none()))
     {
@@ -852,152 +902,11 @@ pub(crate) fn remove_why(row: Option<&Row>) -> Option<&'static str> {
     }
 }
 
-/// Draws the dialog and returns what the person asked for.
-fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
-    let mut out = Vec::new();
-    let shown = read(app);
-    let rows = &shown.rows;
-    let t = app.tokens;
-    let st = &mut app.ui.manage;
-    settle(ctx, st, rows);
-    // Escape closes the dialog, unless a text field or a menu had it.
-    let idle = !st.keys_taken && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
-    let size = window_size(ctx.content_rect().size());
-    let frame = egui::Frame::new()
-        .fill(t.panel)
-        .stroke(egui::Stroke::new(metrics::HAIRLINE, t.border))
-        .corner_radius(t.ribbon_radius * 3)
-        .inner_margin(0);
-    let modal = egui::Modal::new(egui::Id::unique("flatcraft-manage-machines"))
-        .frame(frame)
-        .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            let header = Rect::from_min_size(rect.min, vec2(size.x, BAR));
-            let foot = Rect::from_min_max(pos2(rect.left(), rect.bottom() - BAR), rect.max);
-            let list = Rect::from_min_max(
-                pos2(rect.left(), header.bottom()),
-                pos2(rect.left() + LIST_W, foot.top()),
-            );
-            let details = Rect::from_min_max(
-                pos2(list.right(), header.bottom()),
-                pos2(rect.right(), foot.top()),
-            );
-            let stroke = egui::Stroke::new(metrics::HAIRLINE, t.border);
-            let p = ui.painter();
-            p.rect_filled(list, 0.0, t.rail);
-            p.hline(rect.x_range(), header.bottom(), stroke);
-            p.hline(rect.x_range(), foot.top(), stroke);
-            p.vline(list.right(), list.y_range(), stroke);
-            // Header: the title and the ×.
-            ui.painter().text(
-                pos2(header.left() + PAD, header.center().y),
-                egui::Align2::LEFT_CENTER,
-                TITLE,
-                metrics::title(),
-                t.text,
-            );
-            let title = ui.interact(
-                header,
-                egui::Id::unique("flatcraft-manage-title"),
-                Sense::hover(),
-            );
-            title.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, TITLE));
-            let x_rect = Rect::from_center_size(
-                pos2(
-                    header.right() - metrics::CLOSE_INSET - metrics::CLOSE_BUTTON / 2.0,
-                    header.center().y,
-                ),
-                Vec2::splat(metrics::CLOSE_BUTTON),
-            );
-            ui.scope_builder(egui::UiBuilder::new().max_rect(x_rect), |ui| {
-                let x = icon_button(
-                    ui,
-                    Icon::Close,
-                    IconLook::Flat,
-                    CLOSE_NAME,
-                    CLOSE_HINT,
-                    None,
-                );
-                if x.clicked() {
-                    out.push(Do::Close);
-                }
-            });
-            // The list.
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(list.shrink(metrics::SPACE_8))
-                    .layout(Layout::top_down(Align::Min)),
-                |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("flatcraft-manage-list")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| list_ui(ui, &t, st, rows, &mut out));
-                },
-            );
-            // The details.
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(details.shrink2(vec2(PAD, metrics::SPACE_12)))
-                    .layout(Layout::top_down(Align::Min)),
-                |ui| {
-                    ui.set_clip_rect(details);
-                    match picked(st, rows) {
-                        Some(row) => details_ui(ui, &t, st, row, &mut out),
-                        None => {
-                            ui.label(
-                                RichText::new("No machines yet. Add one below.").color(t.text_dim),
-                            );
-                        }
-                    }
-                },
-            );
-            // The footer: Add machine and Remove on the left, Done on the
-            // right.
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(foot.shrink2(vec2(PAD, 0.0)))
-                    .layout(Layout::left_to_right(Align::Center)),
-                |ui| {
-                    let add = ui.menu_button(ADD, |ui| add_items(ui, &t, &shown, &mut out));
-                    card(&add.response, ADD, ADD_HINT, None, false);
-                    let row = picked(st, rows);
-                    let why = remove_why(row);
-                    let b = egui::Button::new(RichText::new(REMOVE).color(t.danger));
-                    let r = ui.add_enabled(why.is_none(), b);
-                    card(&r, REMOVE, REMOVE_HINT, why, false);
-                    if r.clicked()
-                        && let Some(row) = row
-                    {
-                        out.push(Do::Remove(row.id.clone()));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (fill, ink) = t.prepare_button();
-                        let b = egui::Button::new(RichText::new(DONE).color(ink).strong())
-                            .fill(fill)
-                            .min_size(vec2(metrics::BUTTON_MIN_W, 0.0));
-                        let r = ui.add(b);
-                        card(&r, DONE, DONE_HINT, None, false);
-                        if r.clicked() {
-                            out.push(Do::Close);
-                        }
-                    });
-                },
-            );
-        });
-    if idle
-        && st.remove.is_none()
-        && modal.is_top_modal
-        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-    {
-        out.push(Do::Close);
-    }
-    st.keys_taken = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx);
-    out
-}
-
 /// The machines, one row each; a click picks one.
 pub(crate) fn list_ui(ui: &mut Ui, t: &Tokens, st: &ManageState, rows: &[Row], out: &mut Vec<Do>) {
-    ui.spacing_mut().item_spacing.y = metrics::SPACE_2;
+    // A row's fill reaches SPACE_4 past its text on every side, so the
+    // fills meet and never cover each other's lines.
+    ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
     for r in rows {
         let on = st.selected.as_ref() == Some(&r.id);
         if list_row(ui, t, r, on) && !on {
@@ -1038,7 +947,7 @@ fn list_row(ui: &mut Ui, t: &Tokens, r: &Row, on: bool) -> bool {
     );
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &r.name));
     let fill = if on {
-        t.accent_layout.gamma_multiply(0.25)
+        t.accent_machines.gamma_multiply(0.25)
     } else if resp.hovered() {
         t.surface
     } else {
@@ -1059,7 +968,7 @@ fn list_row(ui: &mut Ui, t: &Tokens, r: &Row, on: bool) -> bool {
 }
 
 /// A label in the details' label column.
-fn label(ui: &mut Ui, t: &Tokens, text: &str) {
+pub(crate) fn label(ui: &mut Ui, t: &Tokens, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(LABEL_W, metrics::CONTROL), Sense::hover());
     ui.painter().text(
         rect.left_center(),
@@ -1068,6 +977,17 @@ fn label(ui: &mut Ui, t: &Tokens, text: &str) {
         metrics::body(),
         t.text_dim,
     );
+}
+
+/// A value that is text and no control: its first line stands on the line
+/// of its [`label`].
+pub(crate) fn text_value<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.vertical(|ui| {
+        let line = metrics::line_height(ui, &metrics::body());
+        ui.add_space((metrics::CONTROL - line) / 2.0);
+        add(ui)
+    })
+    .inner
 }
 
 /// The picked machine: name, kind, where to save, the import hint.
@@ -1118,10 +1038,14 @@ pub(crate) fn details_ui(
             Some(k) => format!("{}: {}", group_name(k), row.preset),
             None => row.preset.clone(),
         };
-        ui.add(egui::Label::new(RichText::new(kind).color(t.text)).wrap());
-        if let Some(untested) = row.untested {
-            machines_panel::untested(ui, t, untested);
-        }
+        text_value(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.add(egui::Label::new(RichText::new(kind).color(t.text)).wrap());
+                if let Some(untested) = row.untested {
+                    machines_panel::untested(ui, t, untested);
+                }
+            });
+        });
     });
     if !row.formats.is_empty() {
         format_ui(ui, t, row, out);
@@ -1140,7 +1064,9 @@ pub(crate) fn details_ui(
         Some(MachineKind::Test) => {
             ui.horizontal_top(|ui| {
                 label(ui, t, "");
-                ui.add(egui::Label::new(RichText::new(TEST_NOTE).color(t.text_dim)).wrap());
+                text_value(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(TEST_NOTE).color(t.text_dim)).wrap());
+                });
             });
         }
         _ => {}
@@ -1148,31 +1074,8 @@ pub(crate) fn details_ui(
     if let Some(hint) = &row.import_hint {
         ui.horizontal_top(|ui| {
             label(ui, t, "Import");
-            ui.add(egui::Label::new(RichText::new(hint).color(t.text_dim)).wrap());
-        });
-    }
-    if row.reset {
-        ui.horizontal_top(|ui| {
-            label(ui, t, "Reset");
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = metrics::SPACE_2;
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(flatcraft_engine::jobs::usb::NEEDS_RESET).color(t.warn_text),
-                    )
-                    .wrap(),
-                );
-                let b = ui.button(super::devices::RESET_BUTTON);
-                card(
-                    &b,
-                    super::devices::RESET_BUTTON,
-                    super::devices::RESET_HINT,
-                    None,
-                    false,
-                );
-                if b.clicked() {
-                    out.push(Do::Reset(row.id.clone()));
-                }
+            text_value(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(hint).color(t.text_dim)).wrap());
             });
         });
     }
@@ -1208,8 +1111,8 @@ fn plotter_ui(ui: &mut Ui, t: &Tokens, row: &Row, p: &PlotterRow, out: &mut Vec<
             set_name(ui, &r, PLOTTER);
             card(&r, PLOTTER, PLOTTER_HINT, p.why, false);
         } else {
-            let r =
-                ui.add(egui::Label::new(RichText::new(shown).color(t.text)).sense(Sense::hover()));
+            let text = egui::Label::new(RichText::new(shown).color(t.text)).sense(Sense::hover());
+            let r = text_value(ui, |ui| ui.add(text));
             set_name(ui, &r, PLOTTER);
             card(&r, PLOTTER, PLOTTER_HINT, p.why, false);
         }
@@ -1290,8 +1193,8 @@ fn preset_ui(ui: &mut Ui, t: &Tokens, row: &Row, p: &PresetRow, out: &mut Vec<Do
             } else {
                 format!("{PRESET_HINT} {PRESET_ONLY_SYSTEM}")
             };
-            let r =
-                ui.add(egui::Label::new(RichText::new(shown).color(t.text)).sense(Sense::hover()));
+            let text = egui::Label::new(RichText::new(shown).color(t.text)).sense(Sense::hover());
+            let r = text_value(ui, |ui| ui.add(text));
             // A label's accessible text is its value: the row's name and
             // the preset, as the row reads.
             let text = preset_line(shown);
@@ -1329,9 +1232,9 @@ fn blade_ui(ui: &mut Ui, t: &Tokens, row: &Row, b: &BladeRow, out: &mut Vec<Do>)
                 set_name(ui, &r.response, BLADE);
                 card(&r.response, BLADE, BLADE_PICK_HINT, None, false);
             } else {
-                let r = ui.add(
-                    egui::Label::new(RichText::new(shown).color(t.text)).sense(Sense::hover()),
-                );
+                let text =
+                    egui::Label::new(RichText::new(shown).color(t.text)).sense(Sense::hover());
+                let r = text_value(ui, |ui| ui.add(text));
                 card(&r, BLADE, BLADE_HINT, None, false);
             }
             let r = ui.button(NEW_BLADE);
@@ -1635,33 +1538,11 @@ fn preset_menu(
 // ---------------------------------------------------------------- app
 
 impl FlatCraftApp {
-    /// Draws Manage machines while it is open, and its Remove question,
-    /// and does what the person asked for. Never call it while holding
-    /// the session lock.
-    pub(crate) fn manage_machines(&mut self, ctx: &egui::Context) {
-        if !self.ui.manage.open {
-            return;
-        }
-        let asked = draw(ctx, self);
-        self.do_manage(ctx, asked);
-        if self.ui.manage.open {
-            self.remove_question(ctx);
-        }
-    }
-
     /// Does what the person asked for in the machine list, the details or
     /// the Add machine menu. Never call it while holding the session lock.
     pub(crate) fn do_manage(&mut self, ctx: &egui::Context, asked: Vec<Do>) {
         for a in asked {
             match a {
-                // A name typed and not stored yet is stored first; a
-                // refused one is dropped (the machine keeps its name) and
-                // a message says why.
-                Do::Close => {
-                    self.store_typed_name();
-                    self.ui.manage.close();
-                    return;
-                }
                 Do::Select(id) => {
                     self.store_typed_name();
                     self.ui.manage.selected = Some(id);
@@ -1683,7 +1564,6 @@ impl FlatCraftApp {
                     self.add_usb_plotter(&preset, serial, &model);
                 }
                 Do::Remove(id) => self.ask_remove(&id),
-                Do::Reset(id) => self.clear_reset_mark(&id),
                 Do::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
                 Do::PickPlotter(id, serial) => self.pick_plotter(&id, serial),
                 Do::PickPreset(id, preset) => self.pick_preset(&id, &preset),
@@ -1803,7 +1683,7 @@ impl FlatCraftApp {
 
     /// Stores the name typed into the field when it differs from the
     /// machine's. A refused one is dropped, with a message.
-    fn store_typed_name(&mut self) {
+    pub(crate) fn store_typed_name(&mut self) {
         let Some(id) = self.ui.manage.name_of.clone() else {
             return;
         };
@@ -2037,7 +1917,7 @@ impl FlatCraftApp {
 
     /// The Remove question: Enter and Escape keep the machine, only a
     /// click removes it and cancels its queued jobs.
-    fn remove_question(&mut self, ctx: &egui::Context) {
+    pub(crate) fn remove_question(&mut self, ctx: &egui::Context) {
         let Some(ask) = self.ui.manage.remove.clone() else {
             return;
         };

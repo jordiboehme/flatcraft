@@ -1,6 +1,6 @@
 //! The side panels from one table: the Objects panel and the Object and
 //! Job panel of Layout, the Plan panel of Prepare, the Machines panel, the
-//! Jobs panel and the Details panel of the Journal.
+//! Jobs panel, the Details panel of the Journal and the list of Machines.
 //! Each [`Panel`] says where it sits, its egui ids, its width, below which
 //! window width it folds on its own, and how it draws its rail and its
 //! content. [`show`] draws one of them, as a panel or as its rail.
@@ -13,13 +13,13 @@ use super::rails::{self, Side, SidePanel, Summary};
 use super::{Action, FlatCraftApp};
 
 /// What a frame's parts draw with: the app, the open document's snapshot
-/// (None on Home, in Jobs and in the Journal), whether a modal window is
+/// (None on Home, in Jobs, in the Journal and in Machines), whether a modal window is
 /// open, and the actions to apply after the frame.
 pub struct FrameCx<'a> {
     pub app: &'a mut FlatCraftApp,
-    /// The open document's snapshot: None on Home, in Jobs and in the
-    /// Journal, the workspaces whose row has no `document`. Their panels
-    /// (Machines, Jobs, Details) and main views never read it; every other
+    /// The open document's snapshot: None on Home, in Jobs, in the
+    /// Journal and in Machines, the workspaces whose row has no `document`.
+    /// Their panels (Machines, Jobs, Details, Your machines) and main views never read it; every other
     /// panel and main view expects one (a debug build asserts it).
     pub snap: Option<&'a Snapshot>,
     /// A modal window is open: it owns the keys.
@@ -177,6 +177,24 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         summary: super::journal::detail::summary,
         content: super::journal::detail::content,
         shown: super::journal::detail::shown,
+    },
+    Panel {
+        id: SidePanel::MachineList,
+        side: Side::Left,
+        title: super::machines::list::TITLE,
+        what: "your machines, with what each one is doing",
+        room: "the picked machine",
+        pref_key: "panel_machine_list",
+        egui_id: "flatcraft-machine-list",
+        rail_id: "flatcraft-machine-list-rail",
+        default_width: metrics::LEFT_PANEL_W,
+        min_width: metrics::PANEL_MIN_W,
+        leaves: 0.0,
+        auto_below: rails::LEFT_BELOW,
+        margin: metrics::panel_margin,
+        summary: super::machines::list::summary,
+        content: super::machines::list::content,
+        shown: no_shown,
     },
 ];
 

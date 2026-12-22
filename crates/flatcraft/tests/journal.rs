@@ -6085,7 +6085,7 @@ fn the_machines_button_says_where_to_look() {
     assert!(card_shows(
         &mut h,
         name,
-        "This workspace has no Machines panel. Go to Jobs to see every job and every machine that needs you."
+        "The Machines panel shows in Home, Layout and Prepare. Go to Machines to see your machines."
     ));
 }
 

@@ -253,7 +253,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 36] = [
+pub const ROWS: [Row; 37] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -379,6 +379,16 @@ pub const ROWS: [Row; 36] = [
             "The details of the picked job, on the right of the Journal. Auto keeps it open. Open and Collapsed keep your choice at every width.",
         ),
         "journal details history right sidebar rail fold layout",
+    ),
+    pref(
+        "panel_machine_list",
+        Page::Panels,
+        "Side panels",
+        "Your machines panel",
+        Card::Text(
+            "The list of your machines on the left of Machines. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+        ),
+        "machines list left sidebar rail fold layout",
     ),
     pref(
         "ribbon_pins",
@@ -646,6 +656,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "panel_machines" => to.panel_machines = from.panel_machines,
         "panel_jobs" => to.panel_jobs = from.panel_jobs,
         "panel_journal" => to.panel_journal = from.panel_journal,
+        "panel_machine_list" => to.panel_machine_list = from.panel_machine_list,
         "default_strategy" => to.default_strategy = from.default_strategy,
         "hidden_tips" => to.hidden_tips.clone_from(&from.hidden_tips),
         "mat_color_light" => to.mat_color_light = from.mat_color_light,
@@ -720,6 +731,10 @@ pub fn strategy_name(s: CutStrategy) -> &'static str {
         CutStrategy::OutlinesLast => "Outlines last",
     }
 }
+
+/// Why the button to Machines is dimmed while a change waits for Apply.
+pub const STORE_FIRST: &str =
+    "You changed something here that is not stored yet. Press Apply first, or Cancel to drop it.";
 
 /// What the window shows besides the session.
 #[derive(Debug, Default)]
@@ -943,10 +958,29 @@ fn request_close(app: &mut FlatCraftApp, ctx: &egui::Context, apply: bool) {
     }
 }
 
+/// Closes the window for a way out of it ([`FlatCraftApp::show_machines`]):
+/// nothing staged is stored, and with unsaved preset edits it asks
+/// "Discard your changes?" first, as its close button does.
+pub(crate) fn leave(app: &mut FlatCraftApp) {
+    if !app.ui.show_settings {
+        return;
+    }
+    if profiles_window::unsaved(&app.ui.profiles) {
+        app.ui.profiles.leave = Some(Leave::Close);
+        app.ui.settings.close_apply = false;
+    } else {
+        close(app);
+    }
+}
+
 fn finish(app: &mut FlatCraftApp, ctx: &egui::Context, apply: bool) {
     if apply {
         apply_staged(app, ctx);
     }
+    close(app);
+}
+
+fn close(app: &mut FlatCraftApp) {
     app.ui.settings.reset();
     profiles_window::closed(&mut app.ui.profiles);
     app.ui.show_settings = false;
@@ -1257,6 +1291,8 @@ struct Cx<'a> {
     lit: Option<&'static str>,
     scroll_to: &'a mut Option<&'static str>,
     collapsed: &'a mut BTreeSet<String>,
+    /// Staged preferences wait for Apply or OK.
+    dirty: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1293,7 +1329,10 @@ fn page_ui(
         }
         return;
     }
+    let base = st.base.as_ref();
+    let dirty = base.is_some_and(|b| fields().any(|f| differs(f, draft, b)));
     let mut cx = Cx {
+        dirty,
         t,
         page,
         lit,
@@ -1702,6 +1741,7 @@ fn panels(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
             ("panel_machines", &mut d.panel_machines),
             ("panel_jobs", &mut d.panel_jobs),
             ("panel_journal", &mut d.panel_journal),
+            ("panel_machine_list", &mut d.panel_machine_list),
         ] {
             row_ui(ui, cx, id, |ui| {
                 segmented(ui, &t, row(id), v, &PANEL_CHOICES, false);
@@ -1870,12 +1910,17 @@ fn cutting(
         });
     });
     section(ui, cx, "Machines", |ui, cx| {
+        let dirty = cx.dirty;
         row_ui(ui, cx, "machines", |ui| {
-            let r = ui.button(super::manage_machines::OPEN);
+            use super::manage_machines::{OPEN_HINT, SETTINGS_OPEN};
+            // Going there closes Settings, so nothing staged may be lost.
+            let why = dirty.then_some(STORE_FIRST);
+            let r = ui.add_enabled(!dirty, egui::Button::new(SETTINGS_OPEN));
+            super::groups::card(&r, "Machines", OPEN_HINT, why, false);
             if r.clicked() {
                 actions.push(Action::ManageMachines);
             }
-            Some(r)
+            None
         });
         row_ui(ui, cx, "materials", |ui| {
             let r = ui.button(super::materials_window::text::SETTINGS_OPEN);
@@ -2222,6 +2267,7 @@ mod tests {
             panel_machines: PanelUser::Collapsed,
             panel_jobs: PanelUser::Open,
             panel_journal: PanelUser::Collapsed,
+            panel_machine_list: PanelUser::Open,
             default_strategy: CutStrategy::Fast,
             recent_details: Vec::new(),
             panel_sections: Default::default(),

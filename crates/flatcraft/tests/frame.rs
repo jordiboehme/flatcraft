@@ -96,7 +96,8 @@ fn the_workspace_table_has_todays_rows() {
             Workspace::Layout,
             Workspace::Prepare,
             Workspace::Jobs,
-            Workspace::Journal
+            Workspace::Journal,
+            Workspace::Machines
         ]
     );
     for r in &frame::WORKSPACES {
@@ -149,7 +150,8 @@ fn the_workspaces_are_called_home_layout_and_prepare() {
             Workspace::Layout,
             Workspace::Prepare,
             Workspace::Jobs,
-            Workspace::Journal
+            Workspace::Journal,
+            Workspace::Machines
         ]
     );
     assert_eq!(
@@ -166,7 +168,7 @@ fn the_keys_text_follows_the_table() {
     let keys = switcher::keys();
     assert_eq!(
         keys,
-        "Keys: Cmd+1 Home, Cmd+2 Layout, Cmd+3 Prepare, Cmd+4 Jobs, Cmd+5 Journal (Ctrl instead of Cmd on Windows and Linux)."
+        "Keys: Cmd+1 Home, Cmd+2 Layout, Cmd+3 Prepare, Cmd+4 Jobs, Cmd+5 Journal, Cmd+7 Machines (Ctrl instead of Cmd on Windows and Linux)."
     );
     for r in &frame::WORKSPACES {
         let what = format!("Show {}", r.name);
@@ -287,7 +289,10 @@ fn the_journal_is_the_fifth_workspace() {
         switcher,
     };
     let order: Vec<_> = frame::WORKSPACES.iter().map(|r| r.workspace).collect();
-    assert_eq!(order, [W::Home, W::Layout, W::Prepare, W::Jobs, W::Journal]);
+    assert_eq!(
+        order[..5],
+        [W::Home, W::Layout, W::Prepare, W::Jobs, W::Journal]
+    );
     let j = frame::row(W::Journal);
     assert_eq!((j.name, j.icon), ("Journal", Icon::Journal));
     assert_eq!(
@@ -309,6 +314,66 @@ fn the_journal_is_the_fifth_workspace() {
     assert_eq!(W::Journal.saved_key(), None);
     assert_eq!(W::from_saved("Journal"), None);
     assert_eq!(W::from_saved("journal"), None);
+}
+
+#[test]
+fn machines_is_a_workspace_of_its_own() {
+    use flatcraft::ui::{
+        Workspace as W,
+        frame::{self, MainView, Toolbar},
+        icons::Icon,
+        metrics, panel,
+        rails::{self, Side, SidePanel},
+        switcher,
+        theme::Tokens,
+    };
+    assert_eq!(frame::WORKSPACES.last().unwrap().workspace, W::Machines);
+    let m = frame::row(W::Machines);
+    assert_eq!((m.name, m.icon), ("Machines", Icon::Machines));
+    assert_eq!(
+        switcher::purpose(W::Machines),
+        "Your machines, their plotter presets and their mats."
+    );
+    assert_eq!(
+        (m.toolbar, m.main),
+        (Toolbar::MachinesBar, MainView::Machines)
+    );
+    assert_eq!((m.left, m.right), (&[SidePanel::MachineList][..], &[][..]));
+    assert!(!m.machines_dock && m.debug && m.in_switcher && !m.document);
+    assert_eq!(switcher::holds(W::Machines), "Machine");
+    for t in [Tokens::dark(), Tokens::light()] {
+        assert_eq!((m.accent)(&t), t.accent_machines);
+        assert_eq!((m.ink)(&t), t.machines_ink);
+    }
+    // Never a recent project's workspace.
+    assert_eq!(W::Machines.saved_key(), None);
+    assert_eq!(W::from_saved("Machines"), None);
+    assert_eq!(W::from_saved("machines"), None);
+    assert!(switcher::keys().contains("Cmd+7 Machines"));
+    // Its panel.
+    assert_eq!(panel::PANELS.len(), rails::PANEL_COUNT);
+    let p = panel::panel(SidePanel::MachineList);
+    assert_eq!(
+        (p.id, p.side, p.title, p.pref_key, p.egui_id, p.rail_id),
+        (
+            SidePanel::MachineList,
+            Side::Left,
+            "Your machines",
+            "panel_machine_list",
+            "flatcraft-machine-list",
+            "flatcraft-machine-list-rail"
+        )
+    );
+    assert_eq!(p.what, "your machines, with what each one is doing");
+    assert_eq!(
+        (p.default_width, p.min_width, p.auto_below),
+        (
+            metrics::LEFT_PANEL_W,
+            metrics::PANEL_MIN_W,
+            rails::LEFT_BELOW
+        )
+    );
+    assert_eq!(SidePanel::MachineList.index(), 6);
 }
 
 #[test]
@@ -466,7 +531,7 @@ fn export_in_jobs_says_where_it_works() {
 #[test]
 fn being_in_jobs_never_writes_the_recent_workspace() {
     use flatcraft::ui::Workspace;
-    for away in [Workspace::Jobs, Workspace::Journal] {
+    for away in [Workspace::Jobs, Workspace::Journal, Workspace::Machines] {
         never_writes_the_recent_workspace(away);
     }
 }

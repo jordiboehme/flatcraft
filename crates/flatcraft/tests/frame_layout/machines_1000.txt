@@ -1,0 +1,28 @@
+Button	Help	907 11 941 37
+Button	Settings	871 11 905 37
+Button	Machines	835 11 869 37
+Button	Home	184 11 218 37
+Button	File	220 12 257 37
+Button	Save	259 11 293 37
+Button	Undo	295 11 329 37
+Button	Redo	331 11 365 37
+Button	Untitled 1	378 11 471 37
+Button	Close Untitled 1	450 16 466 32
+Button	New document	473 11 507 37
+Button	Workspace	16 44 111 132
+Button	Debug panel	954 70 980 92
+Button	Add machine	123 58 196 104
+Button	Remove	200 58 248 104
+Button	Machine actions	123 115 248 129
+Button	Open the Your machines panel. File Output	8 136 35 892
+TextInput	Name	172 228 412 253
+ComboBox	Format	172 285 412 310
+Button	I put in a new blade	172 337 303 362
+RadioButton	Always ask	172 385 255 405
+RadioButton	In this folder	172 407 265 427
+Button	Choose...	172 448 242 473
+canvas.prepare	inf inf -inf -inf
+canvas.cut	inf inf -inf -inf
+canvas.jobs	none
+machines.rect	none
+machines.rail	none

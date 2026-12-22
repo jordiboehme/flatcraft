@@ -50,7 +50,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 36] = [
+const REACHABLE: [(&str, &[&str]); 37] = [
     ("hidden_tips", &["Show hidden tips again"]),
     (
         "snap_distance_px",
@@ -81,6 +81,7 @@ const REACHABLE: [(&str, &[&str]); 36] = [
     ("panel_machines", &["Machines panel: Auto"]),
     ("panel_jobs", &["Jobs panel: Auto"]),
     ("panel_journal", &["Details panel: Auto"]),
+    ("panel_machine_list", &["Your machines panel: Auto"]),
     ("ribbon_pins", &["Reset pins"]),
     ("default_plotter", &["Default device"]),
     ("default_material", &["Default material"]),
@@ -96,7 +97,7 @@ const REACHABLE: [(&str, &[&str]); 36] = [
         "rotate_each",
         &["Turn and scale each object about its own centre"],
     ),
-    ("machines", &[flatcraft::ui::manage_machines::OPEN]),
+    ("machines", &[flatcraft::ui::manage_machines::SETTINGS_OPEN]),
     (
         "materials",
         &[flatcraft::ui::materials_window::text::SETTINGS_OPEN],

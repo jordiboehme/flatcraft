@@ -446,8 +446,8 @@ impl super::FlatCraftApp {
         {
             ctx.request_repaint_after(ELSEWHERE_EVERY);
         }
-        // Manage machines lists what is plugged in now.
-        let manage = self.ui.manage.open;
+        // Machines lists what is plugged in now.
+        let manage = self.ui.workspace == super::Workspace::Machines;
         if manage && !self.devices.manage_open {
             self.devices.soon = true;
         }

@@ -2885,14 +2885,20 @@ fn reads(n: &egui_kittest::Node<'_>, text: &str) -> bool {
 
 /// The controls of the window (an accesskit dialog) that holds a node
 /// reading `anchor`. Only that window's nodes count, so the Job card
-/// behind it neither hides nor adds one.
+/// behind it neither hides nor adds one. Machines is no window: there it
+/// is everything from the workspace tile down.
 fn window_controls(h: &AppHarness, anchor: &str, marks: bool) -> Vec<Control> {
+    let machines = app(h).ui.workspace == flatcraft::ui::Workspace::Machines;
+    let top = h
+        .get_by_role_and_label(Role::Button, "Workspace")
+        .rect()
+        .top();
     let window = h
         .root()
         .children_recursive()
-        .filter(|n| n.accesskit_node().role() == Role::Dialog)
+        .filter(|n| machines || n.accesskit_node().role() == Role::Dialog)
         .filter(|d| d.children_recursive().any(|n| reads(&n, anchor)))
-        .last()
+        .reduce(|first, last| if machines { first } else { last })
         .unwrap_or_else(|| panic!("no window holds {anchor}"));
     window
         .children_recursive()
@@ -2900,6 +2906,7 @@ fn window_controls(h: &AppHarness, anchor: &str, marks: bool) -> Vec<Control> {
             let role = n.accesskit_node().role();
             WALKED.contains(&role) || (marks && MARKS.contains(&role))
         })
+        .filter(|n| !machines || n.rect().top() >= top)
         .map(|n| {
             let a = n.accesskit_node();
             Control {
@@ -3088,7 +3095,7 @@ fn two_blades(s: &SharedSession) {
 /// Every button, combo, field, row and mark of the Materials window, its
 /// forms (New material, Edit, Link to, Add a result, the delete
 /// question), "How did it go?" (a design step and a force ladder) and the
-/// blade row of Manage machines shows a card when hovered.
+/// blade row of Machines shows a card when hovered.
 #[test]
 fn every_control_in_the_window_has_a_card() {
     use flatcraft::ui::manage_machines as manage;
@@ -3239,14 +3246,14 @@ fn every_control_in_the_window_has_a_card() {
     h.run_plan();
     assert!(app(&h).ui.outcome.is_none());
 
-    // Manage machines: the blade row with one blade (its name as text) and
+    // Machines: the blade row with one blade (its name as text) and
     // with two (a combo), and "I put in a new blade".
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::ManageMachines]);
     h.run_plan();
     app_mut(&mut h).ui.manage.selected = Some(file_output(&s));
     h.run_plan();
-    let w = walk_all(&mut h, manage::TITLE, "Manage machines", 10);
+    let w = walk_all(&mut h, flatcraft::ui::machines::list::TITLE, "Machines", 10);
     assert!(w.has(Role::Button, manage::NEW_BLADE));
     let before = clear_hover(&mut h);
     let at = h.get_by_label("Ratchet blade").rect().center();
@@ -3261,7 +3268,12 @@ fn every_control_in_the_window_has_a_card() {
     );
     two_blades(&s);
     h.run_plan();
-    let w = walk_all(&mut h, manage::TITLE, "Manage machines with two blades", 10);
+    let w = walk_all(
+        &mut h,
+        flatcraft::ui::machines::list::TITLE,
+        "Machines with two blades",
+        10,
+    );
     assert!(w.has(Role::ComboBox, manage::BLADE));
 }
 

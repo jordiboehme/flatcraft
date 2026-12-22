@@ -1048,10 +1048,10 @@ fn readme_names_the_materials_window() {
     }
 }
 
-/// The table grew by the Journal's key.
+/// The table grew by the keys of the Journal and of Machines.
 #[test]
-fn the_shortcuts_table_has_79_rows() {
-    assert_eq!(SHORTCUTS.len(), 79);
+fn the_shortcuts_table_has_80_rows() {
+    assert_eq!(SHORTCUTS.len(), 80);
 }
 
 /// Cmd+4 opens Jobs; the Shortcuts table has its row.

@@ -2630,14 +2630,22 @@ fn a_held_back_question_waits_for_manage_or_stop_in_jobs() {
     log(&dir, &e);
     let q = outcome::RatingDialog::about(&e, &s.lock().unwrap()).unwrap();
     to_jobs(&mut h);
-    app_mut(&mut h).ui.manage.show();
+    // The Remove question of Machines.
+    app_mut(&mut h).ui.manage.remove = Some(flatcraft::ui::manage_machines::RemoveAsk {
+        machine: flatcraft_engine::machines::MachineId("m-elsewhere".into()),
+        name: "Elsewhere".into(),
+        queued: 1,
+    });
     h.run_plan();
     app_mut(&mut h).ui.outcome_next.push_back(q.clone());
     h.run_plan();
-    assert!(app(&h).ui.outcome.is_none(), "not over Manage machines");
-    app_mut(&mut h).ui.manage.open = false;
+    assert!(app(&h).ui.outcome.is_none(), "not over the Remove question");
+    app_mut(&mut h).ui.manage.remove = None;
     h.run_plan();
-    assert!(app(&h).ui.outcome.is_some(), "once Manage closed");
+    assert!(
+        app(&h).ui.outcome.is_some(),
+        "once the Remove question closed"
+    );
     app_mut(&mut h).ui.outcome = None;
     // The same with Stop's question.
     app_mut(&mut h).ui.machines.stop = Some(mp::StopAsk {

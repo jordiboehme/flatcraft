@@ -20,15 +20,22 @@ fn texts(h: &AppHarness) -> Vec<String> {
         .collect()
 }
 
+/// The list's row of `w`: the app bar above it has a button "Machines" too.
+fn list_row(h: &AppHarness, w: Workspace) -> egui_kittest::Node<'_> {
+    h.query_all_by_role_and_label(Role::Button, w.name())
+        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap_or_else(|| panic!("no row of {w:?}"))
+}
+
 /// The rectangle of the list's row of `w`.
 fn row_rect(h: &AppHarness, w: Workspace) -> egui::Rect {
-    h.get_by_role_and_label(Role::Button, w.name()).rect()
+    list_row(h, w).rect()
 }
 
 /// The workspaces whose row has the focus.
 fn focused_rows(h: &AppHarness) -> Vec<Workspace> {
     switcher::choices()
-        .filter(|w| h.get_by_role_and_label(Role::Button, w.name()).is_focused())
+        .filter(|w| list_row(h, *w).is_focused())
         .collect()
 }
 
@@ -62,6 +69,7 @@ fn the_closed_tile_is_narrow_and_as_tall_as_the_ribbon() {
         Workspace::Prepare,
         Workspace::Jobs,
         Workspace::Journal,
+        Workspace::Machines,
     ] {
         app_mut(&mut h).ui.workspace = w;
         h.run_plan();
@@ -112,6 +120,7 @@ fn the_list_has_a_heading_rows_a_badge_and_a_footer() {
         "Job \u{b7} Again \u{b7} List",
         "Every job you ever sent, and how it went.",
         "Find \u{b7} Filter \u{b7} Picked",
+        "Your machines, their plotter presets and their mats.",
     ] {
         assert!(t.iter().any(|s| s == want), "missing {want:?} in {t:?}");
     }
@@ -317,7 +326,7 @@ fn each_row_tells_a_screen_reader_what_it_is_for() {
     h.run_plan();
     let check = |h: &AppHarness, waits: Option<Workspace>| {
         for w in switcher::choices() {
-            let row = h.get_by_role_and_label(Role::Button, w.name());
+            let row = list_row(h, w);
             let node = row.accesskit_node();
             let node = node.data();
             assert_eq!(
@@ -360,6 +369,7 @@ fn texts_come_from_the_cut_bar_groups() {
         Workspace::Prepare,
         Workspace::Jobs,
         Workspace::Journal,
+        Workspace::Machines,
     ] {
         assert!(!switcher::purpose(w).contains('\u{2014}'));
         assert!(!switcher::holds(w).contains('\u{2014}'));

@@ -236,6 +236,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Prepare",
             "Jobs",
             "Journal",
+            "Machines",
             "Simulation",
             "-",
             "Zoom to fit",
@@ -1596,8 +1597,8 @@ fn the_simulation_item_is_dimmed_on_an_empty_document() {
     assert!(!leaf(&m, &Cmd::Simulation).enabled);
 }
 
-/// The switcher's card promises Cmd+N by the order of the workspace table:
-/// the shortcuts and the View menu, lists of their own, follow it.
+/// The workspaces have the digits in the order of their table, and the
+/// View menu shows them. Cmd+6 is kept for Materials, so Machines has 7.
 #[test]
 fn every_workspace_has_the_key_of_its_place() {
     use egui::{Key, Modifiers};
@@ -1605,15 +1606,16 @@ fn every_workspace_has_the_key_of_its_place() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(&dir, session(&dir), false);
     let m = home_model(&h);
-    for (i, row) in frame::WORKSPACES.iter().enumerate() {
+    assert_eq!(frame::WORKSPACES.len(), 6);
+    for (row, n) in frame::WORKSPACES.iter().zip([1, 2, 3, 4, 5, 7]) {
         let w = row.workspace;
-        let key = Key::from_name(&(i + 1).to_string()).expect("a digit");
+        let key = Key::from_name(&n.to_string()).expect("a digit");
         let s = SHORTCUTS
             .iter()
             .find(|s| s.key() == Some(key) && s.modifiers == Modifiers::COMMAND)
-            .unwrap_or_else(|| panic!("no Cmd+{} for {w:?}", i + 1));
+            .unwrap_or_else(|| panic!("no Cmd+{n} for {w:?}"));
         let action = (s.run.expect("a global key"))(0);
-        assert_eq!(action, Action::SetWorkspace(w), "Cmd+{}", i + 1);
+        assert_eq!(action, Action::SetWorkspace(w), "Cmd+{n}");
         let l = leaf(&m, &Cmd::Workspace(w));
         assert_eq!(l.title, row.name);
         assert_eq!(l.accel.map(|a| a.key), Some(key), "{w:?} in the View menu");
@@ -1662,4 +1664,25 @@ fn the_view_menu_lists_jobs_fourth_and_the_journal_fifth() {
     let window = leaf(&m, &Cmd::Journal);
     assert_eq!((window.title.as_str(), window.enabled), ("Journal", true));
     assert!(window.accel.is_none());
+}
+
+/// View > Machines comes after the Journal, with Cmd+7.
+#[test]
+fn the_view_menu_has_machines_after_the_journal() {
+    use flatcraft::ui::help::SHOW_MACHINES;
+    assert_eq!(key(SHOW_MACHINES), egui::Key::Num7);
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(&dir, session(&dir), false);
+    let m = home_model(&h);
+    let view = m.subs().into_iter().find(|s| s.id == "view").unwrap();
+    let titles: Vec<(&str, Option<egui::Key>)> = view
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Item(l) => Some((l.title.as_str(), l.accel.map(|a| a.key))),
+            _ => None,
+        })
+        .collect();
+    let at = titles.iter().position(|(t, _)| *t == "Journal").unwrap();
+    assert_eq!(titles[at + 1], ("Machines", Some(egui::Key::Num7)));
 }

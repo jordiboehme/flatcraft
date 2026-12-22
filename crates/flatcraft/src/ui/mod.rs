@@ -41,6 +41,7 @@ pub mod kept;
 pub mod left_out;
 pub mod line_style;
 pub mod long;
+pub mod machines;
 pub mod machines_panel;
 pub mod manage_machines;
 pub mod materials;
@@ -251,6 +252,8 @@ pub enum Workspace {
     Jobs,
     /// Every job ever sent, and how it went.
     Journal,
+    /// The person's machines: the list, and what each one is.
+    Machines,
 }
 
 impl Workspace {
@@ -287,7 +290,7 @@ impl Workspace {
     pub fn saved_key(self) -> Option<&'static str> {
         use flatcraft_engine::prefs::{RECENT_LAYOUT, RECENT_PREPARE};
         match self {
-            Workspace::Home | Workspace::Jobs | Workspace::Journal => None,
+            Workspace::Home | Workspace::Jobs | Workspace::Journal | Workspace::Machines => None,
             Workspace::Layout => Some(RECENT_LAYOUT),
             Workspace::Prepare => Some(RECENT_PREPARE),
         }
@@ -4047,7 +4050,7 @@ impl FlatCraftApp {
                 include_serials,
             } => self.save_debug_report(include_design, include_serials),
             Action::ShowSettings => self.ui.show_settings = true,
-            Action::ManageMachines => self.ui.manage.show(),
+            Action::ManageMachines => self.show_machines(),
             Action::OpenMaterials { select } => self.ui.materials.show(select),
             Action::ShowRecipes => self.open_recipes(),
             Action::SaveSetting {
@@ -5488,6 +5491,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_devices(&ctx);
     app.pump_jobs();
     app.pump_journal(&ctx);
+    app.pump_manage(&ctx);
     app.pump_kept_jobs(&ctx);
     app.take_job_pictures(&ctx);
     app.pump_held_design();
@@ -5888,8 +5892,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if app.ui.show_settings {
         settings_window::show(&ctx, app, &mut actions);
     }
-    // Over the Settings window when it opened from there.
-    app.manage_machines(&ctx);
+    app.machines_workspace(&ctx);
     let now = (app.clock)();
     let t = app.tokens;
     if app.ui.about.open {
@@ -5950,9 +5953,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.check_sources(&ctx, now);
     app.keep_resets_current();
     app.drop_stale_ratings(now);
-    // Behind Materials or Manage machines a notice cannot be clicked: its
-    // clock stands until the dialog closes, so it does not fade unread.
-    let behind = app.ui.materials.open || app.ui.manage.open;
+    // Behind Materials or the Remove question of Machines a notice cannot
+    // be clicked: its clock stands until the dialog closes, so it does not
+    // fade unread.
+    let behind = app.ui.materials.open || app.ui.manage.remove.is_some();
     for t in &mut app.ui.toasts {
         t.set_behind(behind, now);
     }
@@ -6124,7 +6128,6 @@ fn modal_dialog_open(ui: &UiState) -> bool {
         || ui.troubleshoot.open
         || ui.outcome.is_some()
         || ui.machines.stop.is_some()
-        || ui.manage.open
         || ui.manage.remove.is_some()
         || ui.materials.open
         || ui.home.discard.is_some()

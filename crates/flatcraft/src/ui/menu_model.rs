@@ -387,7 +387,7 @@ pub struct MenuModel {
 pub struct MenuInput<'a> {
     pub workspace: Workspace,
     /// The document as Layout draws it; `None` where it does not
-    /// show (Home, Jobs, the Journal).
+    /// show (Home, Jobs, the Journal, Machines).
     pub snap: Option<&'a Snapshot>,
     pub prepare: &'a PrepareState,
     pub can_undo: bool,
@@ -1069,6 +1069,7 @@ fn view_menu(inp: &MenuInput) -> Sub {
             Workspace::Prepare => help::SHOW_PREPARE,
             Workspace::Jobs => help::SHOW_JOBS,
             Workspace::Journal => help::SHOW_JOURNAL,
+            Workspace::Machines => help::SHOW_MACHINES,
         };
         Entry::Item(Leaf {
             checked: Some(inp.workspace == w),
@@ -1087,6 +1088,7 @@ fn view_menu(inp: &MenuInput) -> Sub {
                 workspace(Workspace::Prepare),
                 workspace(Workspace::Jobs),
                 workspace(Workspace::Journal),
+                workspace(Workspace::Machines),
                 Entry::Item(leaf(
                     Cmd::Simulation,
                     SIMULATION,

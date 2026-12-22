@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use common::{AppHarness, FakePicker, app, app_mut, harness_with, import_square, session};
 use egui::accesskit::{Role, Toggled};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::Workspace;
 use flatcraft::ui::manage_machines as manage;
 use flatcraft::ui::{machines_panel, settings_window};
 use flatcraft_device::PresetInfo;
@@ -120,10 +121,17 @@ fn click(h: &mut AppHarness, label: &str) {
 }
 
 fn shown(h: &AppHarness) -> bool {
-    h.query_by_label(manage::TITLE).is_some()
+    app(h).ui.workspace == Workspace::Machines
 }
 
-/// Opens Manage machines from the Machines panel's footer.
+/// Leaves Machines for Layout, where the Machines panel is.
+fn leave(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = Workspace::Layout;
+    h.run_plan();
+    h.run_plan();
+}
+
+/// Opens Machines from the Machines panel's footer.
 fn open_from_panel(h: &mut AppHarness) {
     if !app(h).machines_open() {
         let label = machines_panel::indicator_label(&app(h).ui.machines.counts());
@@ -133,19 +141,20 @@ fn open_from_panel(h: &mut AppHarness) {
     h.get_by_role_and_label(Role::Button, machines_panel::MANAGE)
         .click();
     h.run_plan();
-    assert!(shown(h), "Manage machines opens from the panel");
+    assert!(shown(h), "Machines opens from the panel");
     assert!(!app(h).ui.show_settings, "not the Settings window");
 }
 
-/// Opens Manage machines from its row in Settings.
+/// Opens Machines from its row in Settings.
 fn open_from_settings(h: &mut AppHarness) {
     h.get_by_role_and_label(Role::Button, "Settings").click();
     h.run_plan();
     h.get_by_role_and_label(Role::Tab, "Jobs").click();
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, manage::OPEN).click();
+    h.get_by_role_and_label(Role::Button, manage::SETTINGS_OPEN)
+        .click();
     h.run_plan();
-    assert!(shown(h), "Manage machines opens from Settings");
+    assert!(shown(h), "Machines opens from Settings");
 }
 
 /// Picks the machine `name` in the list.
@@ -299,8 +308,9 @@ fn manage_lists_machines_and_shows_the_selected() {
     ] {
         assert!(!text.contains('\u{2014}'), "{text}");
     }
-    // Done closes it.
-    click(&mut h, manage::DONE);
+    // It is no dialog.
+    assert!(!flatcraft::ui::modal_open(app(&h)));
+    leave(&mut h);
     assert!(!shown(&h));
     assert!(!flatcraft::ui::modal_open(app(&h)));
 }
@@ -350,14 +360,9 @@ fn renaming_to_a_used_name_is_refused() {
     h.run_plan();
     h.key_press(egui::Key::Escape);
     h.run_plan();
-    assert!(shown(&h), "Escape in the name field keeps the dialog");
+    assert!(shown(&h), "Escape in the name field stays here");
     assert_eq!(stored_one(&dir, &cricut).name, "Cricut in the garage");
     assert_eq!(name_field(&h), "Cricut in the garage");
-    // Escape again closes Manage machines, and only it: Settings stays.
-    h.key_press(egui::Key::Escape);
-    h.run_plan();
-    assert!(!shown(&h));
-    assert!(app(&h).ui.show_settings);
 }
 
 #[test]
@@ -492,7 +497,7 @@ fn remove_asks_and_cancels_queued_jobs() {
     let dir = tempfile::tempdir().unwrap();
     let (s, bench, _go) = bench(&dir);
     let mut h = window(&dir, &s);
-    // Manage machines is open first: the first job waits at its start
+    // Machines is open first: the first job waits at its start
     // check, a card in Jobs and no dialog.
     open_from_panel(&mut h);
     let first = send(&s, &bench);
@@ -518,7 +523,7 @@ fn remove_asks_and_cancels_queued_jobs() {
     assert!(stored(&dir).iter().any(|m| m.id == bench));
     assert!(job(&s, first).state.is_active());
     assert!(job(&s, second).state.is_active());
-    assert!(shown(&h), "Manage machines stays open");
+    assert!(shown(&h), "Machines stays");
     // A click removes it and cancels its jobs.
     click(&mut h, manage::REMOVE);
     h.get_by_role_and_label(Role::Button, manage::REMOVE_CONFIRM)
@@ -530,7 +535,7 @@ fn remove_asks_and_cancels_queued_jobs() {
     assert_eq!(job(&s, second).state, JobState::Cancelled);
     assert!(h.query_by_role_and_label(Role::Button, "Bench").is_none());
     // Nothing waits any more: its card goes.
-    click(&mut h, manage::DONE);
+    leave(&mut h);
     for _ in 0..3 {
         h.step();
     }
@@ -625,7 +630,7 @@ fn the_developer_switch_reveals_the_test_machine_kind() {
     h.key_press(egui::Key::Escape);
     h.run_plan();
     if shown(&h) {
-        click(&mut h, manage::DONE);
+        leave(&mut h);
     }
     // On, stored with OK.
     h.get_by_role_and_label(Role::Button, "Settings").click();
@@ -683,24 +688,29 @@ fn a_typed_name_is_kept_when_the_person_moves_on() {
     pick(&mut h, "Cricut Design Space (SVG)");
     assert_eq!(stored_one(&dir, &file_output).name, "Desk files");
     assert_eq!(name_field(&h), "Cricut Design Space (SVG)");
-    // Done keeps it too.
+    // Another workspace keeps it too.
     type_name(&mut h, "Garage Cricut");
-    click(&mut h, manage::DONE);
+    leave(&mut h);
     assert!(!shown(&h));
     assert_eq!(stored_one(&dir, &cricut).name, "Garage Cricut");
-    // And the ×.
+    // And a way there by the menu or its key.
+    // The pick stayed.
     open_from_panel(&mut h);
+    assert_eq!(name_field(&h), "Garage Cricut");
+    pick(&mut h, "Desk files");
     type_name(&mut h, "Office files");
-    h.get_by_role_and_label(Role::Button, manage::CLOSE_NAME)
-        .click();
+    let ctx = h.ctx.clone();
+    let go = flatcraft::ui::Action::SetWorkspace(Workspace::Prepare);
+    app_mut(&mut h).apply(&ctx, vec![go]);
+    h.run_plan();
     h.run_plan();
     assert!(!shown(&h));
     assert_eq!(stored_one(&dir, &file_output).name, "Office files");
-    // A refused name is dropped when the window closes: the machine keeps
+    // A refused name is dropped on the way out: the machine keeps
     // its name and a message says why.
     open_from_panel(&mut h);
     type_name(&mut h, "garage cricut");
-    click(&mut h, manage::DONE);
+    leave(&mut h);
     assert!(!shown(&h));
     assert_eq!(stored_one(&dir, &file_output).name, "Office files");
     let why = manage::kept_name(

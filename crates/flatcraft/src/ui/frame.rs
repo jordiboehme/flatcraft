@@ -11,7 +11,7 @@ use super::icons::Icon;
 use super::prepare::{RibbonTab, Snapshot};
 use super::rails::SidePanel;
 use super::theme::Tokens;
-use super::{FlatCraftApp, Workspace, cut_bar, jobs, journal, panel, toasts};
+use super::{FlatCraftApp, Workspace, cut_bar, jobs, journal, machines, panel, toasts};
 
 pub use super::panel::FrameCx;
 
@@ -28,6 +28,8 @@ pub enum Toolbar {
     JobsBar,
     /// The Journal's bar: the search field and the filters.
     JournalBar,
+    /// The Machines bar: Add machine and Remove.
+    MachinesBar,
 }
 
 impl Toolbar {
@@ -39,17 +41,19 @@ impl Toolbar {
             Toolbar::CutBar => cut_bar::GROUPS.iter().map(|g| g.title()).collect(),
             Toolbar::JobsBar => jobs::bar::GROUPS.iter().map(|g| g.title()).collect(),
             Toolbar::JournalBar => journal::bar::GROUPS.iter().map(|g| g.title()).collect(),
+            Toolbar::MachinesBar => vec![machines::bar::GROUP],
         }
     }
 
     /// Draws it right of the workspace tile. The ribbon and the Prepare bar
     /// need the document's snapshot and draw nothing without one; the
-    /// Jobs bar and the Journal's never read it.
+    /// bars of Jobs, the Journal and Machines never read it.
     pub fn show(self, ui: &mut Ui, cx: &mut FrameCx<'_>) {
         match (self, cx.snap) {
             (Toolbar::HomeBand, _) => super::switcher::home_band(ui, &cx.app.tokens),
             (Toolbar::JobsBar, _) => jobs::bar::show(ui, cx),
             (Toolbar::JournalBar, _) => journal::bar::show(ui, cx),
+            (Toolbar::MachinesBar, _) => machines::bar::show(ui, cx),
             (Toolbar::Ribbon, Some(snap)) => {
                 let app = &mut *cx.app;
                 super::ribbon::show(ui, &mut app.ui.prepare, snap, cx.actions);
@@ -85,6 +89,9 @@ pub enum MainView {
     /// The Journal's table (`journal/table.rs`). It never reads the
     /// snapshot.
     Journal,
+    /// The picked machine of Machines (`machines/view.rs`). It never reads
+    /// the snapshot.
+    Machines,
 }
 
 impl MainView {
@@ -92,7 +99,7 @@ impl MainView {
     /// them) and the state its panels read.
     pub fn before_panels(self, ui: &mut Ui, cx: &mut FrameCx<'_>) {
         match self {
-            MainView::Home | MainView::Jobs => {}
+            MainView::Home | MainView::Jobs | MainView::Machines => {}
             MainView::Journal => journal::before_panels(ui, cx),
             MainView::Arrange => {
                 if let Some(snap) = self.snapshot(cx) {
@@ -158,6 +165,7 @@ impl MainView {
             }
             MainView::Jobs => jobs::preview::show(ui, cx),
             MainView::Journal => journal::table::view(ui, cx),
+            MainView::Machines => machines::view::show(ui, cx),
         }
     }
 
@@ -203,10 +211,11 @@ impl MainView {
                 banner: None,
                 debug: None,
             }),
-            // Jobs' preview and the Journal's table take the place of a
-            // canvas.
+            // Jobs' preview, the Journal's table and the picked machine
+            // take the place of a canvas.
             MainView::Jobs => app.ui.jobs.preview.rect.map(toasts::Place::over),
             MainView::Journal => app.ui.journal.rect.map(toasts::Place::over),
+            MainView::Machines => app.ui.manage.rect.map(toasts::Place::over),
             // Home has no canvas: the bottom-right corner, left of the
             // Machines rail, unless the docked Machines panel covers it
             // (its footer holds Manage machines...); then the room left of
@@ -248,13 +257,13 @@ pub struct WorkspaceRow {
     /// The number on the workspace's marker; 0 shows none.
     pub marker: fn(&FlatCraftApp) -> usize,
     /// It shows the open document: a snapshot is taken for it, and it is
-    /// stored as a recent project's workspace. Home, Jobs and the Journal
-    /// do not.
+    /// stored as a recent project's workspace. Home, Jobs, the Journal
+    /// and Machines do not.
     pub document: bool,
 }
 
 /// The workspaces, in the order of [`Workspace`].
-pub static WORKSPACES: [WorkspaceRow; 5] = [
+pub static WORKSPACES: [WorkspaceRow; 6] = [
     WorkspaceRow {
         workspace: Workspace::Home,
         name: "Home",
@@ -336,6 +345,23 @@ pub static WORKSPACES: [WorkspaceRow; 5] = [
         right: &[SidePanel::Journal],
         machines_dock: false,
         debug: false,
+        in_switcher: true,
+        marker: no_marker,
+        document: false,
+    },
+    WorkspaceRow {
+        workspace: Workspace::Machines,
+        name: "Machines",
+        icon: Icon::Machines,
+        accent: |t| t.accent_machines,
+        ink: |t| t.machines_ink,
+        purpose: "Your machines, their plotter presets and their mats.",
+        toolbar: Toolbar::MachinesBar,
+        main: MainView::Machines,
+        left: &[SidePanel::MachineList],
+        right: &[],
+        machines_dock: false,
+        debug: true,
         in_switcher: true,
         marker: no_marker,
         document: false,
