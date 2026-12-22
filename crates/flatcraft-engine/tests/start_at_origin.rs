@@ -16,7 +16,7 @@ use flatcraft_engine::jobs::state::{Bounds, FrozenJob, Payload};
 use flatcraft_engine::machines::Machine;
 use flatcraft_engine::start::{self, Edge, Start, Stay, TooLarge};
 use flatcraft_engine::{CommandError, Origin, Session};
-use kurbo::Rect;
+use kurbo::{Rect, Shape, Vec2};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
@@ -1825,4 +1825,40 @@ fn a_moved_job_cuts_what_layout_shows() {
         );
     }
     assert!(bridged > 30, "only {bridged} bridges hold something");
+}
+
+/// What a bridge holds follows from the design, not from where it lies: a
+/// line of no width between two shapes that share an edge is no waste. Each
+/// of these designs came out in another way at one of the places.
+#[test]
+fn a_bridge_holds_the_same_wherever_the_design_lies() {
+    for seed in [106, 287, 682, 974, 1153, 1198, 1436, 1561, 1836] {
+        let d = dirs();
+        let mut s = on(&d, JINKA, "roll");
+        overlapping(&mut s, seed);
+        let input = JobInput::of(&s).unwrap();
+        let here = input.cut_geometry();
+        for by in [
+            Vec2::new(-25.17, -210.46),
+            Vec2::new(311.3, 77.77),
+            Vec2::new(-63.021, 1290.5),
+            Vec2::new(-411.77, -90.013),
+        ] {
+            // As if it was dragged there.
+            let mut there = input.clone().with_seed(None);
+            for o in &mut there.objects {
+                o.transform.center_mm += by;
+            }
+            let there = there.cut_geometry();
+            assert_eq!(here.merged_into, there.merged_into, "{seed} {by:?}");
+            for (id, pieces) in &here.per_object {
+                let long = |p: &[flatcraft_engine::cutgeom::CutPiece]| -> f64 {
+                    p.iter().map(|p| p.path.perimeter(1e-6)).sum()
+                };
+                let (a, b) = (long(pieces), long(there.pieces(*id)));
+                assert_eq!(pieces.len(), there.pieces(*id).len(), "{seed} {by:?}");
+                assert!((a - b).abs() < 0.01, "{seed} {by:?}: {a} {b}");
+            }
+        }
+    }
 }

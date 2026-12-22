@@ -101,7 +101,7 @@ pub type Contour = Vec<[f64; 2]>;
 mod bridges;
 pub(crate) mod cross;
 pub mod dashes;
-mod hairs;
+pub(crate) mod hairs;
 pub use cross::painted_area;
 pub(crate) use cross::{painted, would_weld};
 

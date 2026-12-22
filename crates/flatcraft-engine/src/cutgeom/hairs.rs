@@ -41,7 +41,7 @@ fn walked(_points: usize) {
 /// and a shape that is nothing but a hair is gone. Contours smaller than
 /// `min_area` that come off are dropped, as the booleans drop them. A
 /// shape without hairs comes back as it is, point for point.
-pub(super) fn without_hairs(mut shape: Vec<Contour>, min_area: f64) -> Vec<Vec<Contour>> {
+pub(crate) fn without_hairs(mut shape: Vec<Contour>, min_area: f64) -> Vec<Vec<Contour>> {
     let Some(outer) = shape.first().map(|c| signed_area(c) >= 0.0) else {
         return Vec::new();
     };

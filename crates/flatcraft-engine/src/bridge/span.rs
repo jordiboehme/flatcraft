@@ -31,6 +31,7 @@ use i_overlay::mesh::float::style::{LineJoin, OutlineStyle, StrokeStyle};
 use kurbo::Rect;
 
 use crate::cutgeom::cross::BoxGrid;
+use crate::cutgeom::hairs::without_hairs;
 use crate::cutgeom::{Contour, CutGeometry};
 use crate::job::JobObject;
 
@@ -47,6 +48,9 @@ const ARC_STEP: f64 = 0.1;
 
 /// Shapes smaller than this are left out of every boolean, mm².
 const MIN_AREA_MM2: f64 = 1e-6;
+
+/// A part of the waste under a band smaller than this is left out, mm².
+const MIN_PART_MM2: f64 = 1e-4;
 
 /// A shape: its outer contour first, then its holes.
 pub type Shape = Vec<Contour>;
@@ -476,7 +480,15 @@ pub fn spans(points: &[[f64; 2]], band: &[Contour], width_mm: f64, waste: &Waste
         return out;
     }
     let shortest = 0.5_f64.min(width_mm / 2.0);
-    for s in overlay(band, &flat(&near.waste), OverlayRule::Intersect) {
+    // Where kept shapes share an edge, the booleans leave lines of waste
+    // with no width between them, here or there as they round. Such a line
+    // reaches kept material the bridge does not.
+    let mut parts: Vec<Shape> = overlay(band, &flat(&near.waste), OverlayRule::Intersect)
+        .into_iter()
+        .flat_map(|s| without_hairs(s, MIN_PART_MM2))
+        .collect();
+    parts.sort_by_cached_key(|s| first_point(s, b));
+    for s in parts {
         let grown = grow(&s, TOUCH_MM);
         let Some(gb) = contours_box(&grown) else {
             continue;
@@ -576,6 +588,21 @@ pub fn spans(points: &[[f64; 2]], band: &[Contour], width_mm: f64, waste: &Waste
         });
     }
     out
+}
+
+/// The leftmost point of `shape` (the upper of two), counted from the corner
+/// of `band` in steps far above the rounding of the booleans: the order they
+/// give shapes in, without the noise. The spans change the cut one after
+/// another, so their order counts.
+fn first_point(shape: &[Contour], band: Rect) -> (i64, i64) {
+    const STEP_MM: f64 = 1e-3;
+    let points = shape.iter().flatten().map(|p| {
+        (
+            ((p[0] - band.x0) / STEP_MM).round() as i64,
+            ((p[1] - band.y0) / STEP_MM).round() as i64,
+        )
+    });
+    points.min().unwrap_or_default()
 }
 
 /// The part of the span `area` between its outermost `contacts` along the
@@ -928,6 +955,21 @@ pub(crate) mod tests {
             y += 0.5;
         }
         assert!(checked > 100 && kept_seen > 0, "{checked} {kept_seen}");
+    }
+
+    /// The rounding of the booleans does not change the order of the spans.
+    #[test]
+    fn the_order_of_the_parts_is_without_noise() {
+        let at = |x: f64, y: f64| vec![vec![[x, y], [x + 5.0, y], [x + 5.0, y + 1.0]]];
+        for (dx, dy) in [(0.0, 0.0), (-841.2147, 1500.0043)] {
+            let band = Rect::new(dx, dy, dx + 40.0, dy + 8.0);
+            for noise in [-1e-7, 0.0, 1e-7] {
+                let upper = first_point(&at(dx + 3.25 + noise, dy + 1.0), band);
+                let lower = first_point(&at(dx + 3.25, dy + 5.0), band);
+                let right = first_point(&at(dx + 3.3, dy), band);
+                assert!(upper < lower && lower < right);
+            }
+        }
     }
 
     #[test]
