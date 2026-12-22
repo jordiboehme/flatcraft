@@ -196,12 +196,11 @@ pub fn generate_with_regions(
         vec![all]
     }
     .into_iter()
-    .map(|b| (b, b.inflate(m, m).intersect(clamp)))
+    .map(|b| (b, region(b, m, clamp)))
     .collect();
     if s.weed_box {
-        let c = WEED_CLEARANCE_MM - 1e-9;
         for &(b, r) in &groups {
-            let fits = b.x0 - r.x0 >= c && r.x1 - b.x1 >= c && b.y0 - r.y0 >= c && r.y1 - b.y1 >= c;
+            let fits = box_fits(b, r);
             if !fits && !kept.keeps_sheet() {
                 out.dropped_boxes += 1;
             } else if !fits {
@@ -224,7 +223,7 @@ pub fn generate_with_regions(
         let regions: Vec<Rect> = if s.weed_box && s.per_object {
             groups.iter().map(|g| g.1).collect()
         } else {
-            vec![all.inflate(m, m).intersect(clamp)]
+            vec![region(all, m, clamp)]
         };
         for vertical in [false, true] {
             if (vertical && !s.lines.vertical()) || (!vertical && !s.lines.horizontal()) {
@@ -234,6 +233,47 @@ pub fn generate_with_regions(
                 out.lines
                     .extend(lines(&segs, &kept, region, s.spacing_mm, vertical));
             }
+        }
+    }
+    out
+}
+
+/// The part of the cutting area a box or the lines round `design` go to.
+fn region(design: Rect, margin: f64, clamp: Rect) -> Rect {
+    design.inflate(margin, margin).intersect(clamp)
+}
+
+/// Whether the box `r` keeps the clearance to `design` on every side.
+fn box_fits(design: Rect, r: Rect) -> bool {
+    let c = WEED_CLEARANCE_MM - 1e-9;
+    design.x0 - r.x0 >= c && r.x1 - design.x1 >= c && design.y0 - r.y0 >= c && r.y1 - design.y1 >= c
+}
+
+/// Where the weed lines of a region from `from` to `to` lie.
+pub fn rows(from: f64, to: f64, spacing: f64) -> impl Iterator<Item = f64> {
+    (1..)
+        .map(move |k| from + f64::from(k) * spacing)
+        .take_while(move |c| *c < to - 1e-9 && c.is_finite())
+}
+
+/// `design` and how far the weed box and the weed lines of `s` go round it,
+/// clamped as [`generate_with_regions`] does it. The lines are the ones that
+/// are drawn beside the design; a piece that is left out for being short, and
+/// a box for what is kept, count as drawn.
+pub fn around(design: Rect, clamp: Rect, s: &WeedSettings) -> Rect {
+    let r = region(design, s.margin_mm, clamp);
+    if s.weed_box && (s.per_object || box_fits(design, r)) {
+        return design.union(r);
+    }
+    let mut out = design;
+    if s.lines.horizontal() {
+        for y in rows(r.y0, r.y1, s.spacing_mm) {
+            out = out.union(Rect::new(r.x0, y, r.x1, y));
+        }
+    }
+    if s.lines.vertical() {
+        for x in rows(r.x0, r.x1, s.spacing_mm) {
+            out = out.union(Rect::new(x, r.y0, x, r.y1));
         }
     }
     out
@@ -388,13 +428,7 @@ fn lines(
     };
     let r = WEED_CLEARANCE_MM + SLACK_MM;
     let mut out = Vec::new();
-    let mut k = 1;
-    loop {
-        let c = y0 + k as f64 * spacing;
-        if c >= y1 - 1e-9 || !c.is_finite() {
-            break;
-        }
-        k += 1;
+    for c in rows(y0, y1, spacing) {
         let mut blocked: Vec<(f64, f64)> = segs
             .iter()
             .filter(|(a, b)| a.y.min(b.y) - r <= c && c <= a.y.max(b.y) + r)

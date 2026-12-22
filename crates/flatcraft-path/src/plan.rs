@@ -88,6 +88,9 @@ pub struct PipelineSettings {
     pub other_steps: std::sync::Arc<[OtherStep]>,
     /// The weed box and weed lines cut after the design ([`crate::weed`]).
     pub weed: WeedSettings,
+    /// The weed box and the weed lines stay in here as well as in the cutting
+    /// area: a part of a job never comes nearer to the edge than the job.
+    pub weed_area: Option<Rect>,
     /// What each object counts as for the weed box per object: the
     /// top-level group of a grouped object, so a group gets one box.
     /// Objects not listed count on their own.
@@ -165,6 +168,7 @@ impl PipelineSettings {
             start_strip: None,
             other_steps: Default::default(),
             weed: WeedSettings::default(),
+            weed_area: None,
             weed_units: Default::default(),
             keep_modes: Default::default(),
             overcuts: Default::default(),
@@ -620,19 +624,20 @@ fn design_lines(
 fn weeds_of(design: &[Toolpath], regions: &Regions, s: &PipelineSettings) -> weed::Weeds {
     // Weeds read the design as one lap each, before passes and overcut.
     let unit_of = |o: ObjectId| s.weed_units.get(&o).copied().unwrap_or(o);
+    let clamp = weed::clamp_area(
+        s.cutting_area,
+        match s.compensation {
+            crate::knife::Compensation::Host(h) => Some(h.offset_mm),
+            crate::knife::Compensation::Tip => None,
+        },
+    );
     weed::generate_with_regions(
         design,
         regions,
         |o| s.keep_mode(o),
         unit_of,
         s.cutting_area,
-        weed::clamp_area(
-            s.cutting_area,
-            match s.compensation {
-                crate::knife::Compensation::Host(h) => Some(h.offset_mm),
-                crate::knife::Compensation::Tip => None,
-            },
-        ),
+        s.weed_area.map_or(clamp, |a| clamp.intersect(a)),
         &s.weed,
     )
 }
