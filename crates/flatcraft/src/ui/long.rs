@@ -282,17 +282,27 @@ impl LongJobs {
         usize::from(self.running.is_some()) + self.queue.len()
     }
 
-    /// True while the settings of the job `entry` are on their way to its
-    /// design with the same follow-up `after`.
-    pub fn puts_back(&self, entry: &str, after: &super::recipes::PutBack) -> bool {
+    /// True when the last thing asked for is to put the settings of the job
+    /// `entry` on its design with the same follow-up `after`: asking again
+    /// changes nothing. Further ahead it does not count, or the settings of
+    /// a job asked for in between would land last.
+    pub fn ends_with(&self, entry: &str, after: &super::recipes::PutBack) -> bool {
+        let last = self.queue.back();
+        let last = last.or(self.running.as_ref().map(|(j, _)| j));
+        last.is_some_and(|j| {
+            matches!(&j.then, Then::MakeAgain { entry: e, after: a, .. }
+                if e.id == entry && a == after)
+        })
+    }
+
+    /// True while the settings of any job are on their way to the design of
+    /// the file `path`.
+    pub fn puts_back_on(&self, path: &std::path::Path) -> bool {
         self.running
             .iter()
             .map(|(j, _)| j)
             .chain(self.queue.iter())
-            .any(|j| {
-                matches!(&j.then, Then::MakeAgain { entry: e, after: a, .. }
-                    if e.id == entry && a == after)
-            })
+            .any(|j| matches!(&j.then, Then::MakeAgain { path: p, .. } if p == path))
     }
 
     /// The recovered copies whose Open runs or waits.

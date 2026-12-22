@@ -3372,6 +3372,32 @@ fn settings_that_are_there_already_offer_no_undo() {
     assert_eq!(speed_force(&s), (Some(3), Some(15)));
 }
 
+/// A pen job on a blade step that has the rest already: the notice does
+/// not say the settings are there and then name the ones that are not.
+#[test]
+fn a_notice_with_something_left_out_does_not_say_all_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    let mut e = fox_job(Some(&path));
+    e.steps[0].tool = flatcraft_core::document::Tool::Pen;
+    let mut h = use_window(&dir, &s, vec![e]);
+    pick_only(&mut h, "Fox");
+    use_it(&mut h, jn::USE);
+    assert_eq!(
+        notice(&h),
+        ("Nothing changed on the design.".to_string(), None)
+    );
+    let detail = app(&h).ui.toasts.last().unwrap().detail.clone();
+    let detail = detail.expect("what was left out");
+    assert!(
+        detail.starts_with("Left out: speed and force on step "),
+        "{detail}"
+    );
+    assert_eq!(speed_force(&s), (Some(5), Some(18)));
+    assert_eq!(common::undo_len(&s), 0);
+}
+
 #[test]
 fn the_undo_goes_when_the_design_changes() {
     let dir = tempfile::tempdir().unwrap();
@@ -3734,6 +3760,88 @@ fn a_file_asked_for_twice_opens_one_tab() {
         "the last one asked for"
     );
     assert_eq!(common::undo_len(&s), 2);
+}
+
+/// Two jobs of Fox and a slow open: the settings of the last click end on
+/// the design, also when that job was asked for before the other one. The
+/// same click twice in a row counts once.
+#[test]
+fn the_last_click_counts() {
+    use flatcraft::ui::recipes;
+    for button in [jn::USE, recipes::MAKE_AGAIN] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let path = saved_fox(&dir, &s);
+        common::import_square(&s);
+        let mut a = fox_job(Some(&path));
+        a.recipe = Some("Job a".into());
+        let mut b = a.clone();
+        b.id = "g".into();
+        b.recipe = Some("Job b".into());
+        b.steps[0].force = 9;
+        let mut h = use_window(&dir, &s, vec![a, b]);
+        let go = hold_opens(&mut h, |_| {});
+        let ask = |h: &mut AppHarness, job: &str| {
+            app_mut(h).ui.workspace = Workspace::Journal;
+            pick_only_now(h, job);
+            node(h, Role::Button, button).click();
+            for _ in 0..3 {
+                h.step();
+            }
+            app(h).long.queued()
+        };
+        let clicks = ["Job a", "Job b", "Job b", "Job a", "Job a"];
+        let queued = clicks.map(|job| ask(&mut h, job));
+        assert_eq!(queued, [1, 2, 2, 3, 3], "{button}");
+        for _ in 0..3 {
+            go.send(()).unwrap();
+        }
+        step_until(&mut h, "they opened", |h| !app(h).long.busy());
+        h.run_plan();
+        assert_eq!(speed_force(&s), (Some(3), Some(15)), "{button}");
+        assert_eq!(tabs_of(&s, &path), 1, "{button}");
+        assert_eq!(common::undo_len(&s), 3, "{button}: a, b, a");
+    }
+}
+
+/// The file is open by now, but another job of it still waits: a click
+/// goes behind that one, or its settings would land last.
+#[test]
+fn a_click_waits_behind_the_others_of_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    exec(&s, "project.open", serde_json::json!({ "path": path }));
+    let mut b = fox_job(Some(&path));
+    b.id = "g".into();
+    b.steps[0].force = 9;
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path)), b.clone()]);
+    let go = hold_opens(&mut h, |_| {});
+    // The one of job b waits as it does after a slow open.
+    let waits = flatcraft::ui::long::LongJob {
+        work: flatcraft::ui::long::Work::Design {
+            path: path.clone(),
+            landed: flatcraft::ui::long::Landing::default(),
+        },
+        then: flatcraft::ui::long::Then::MakeAgain {
+            path: path.clone(),
+            entry: Box::new(b),
+            after: flatcraft::ui::recipes::PutBack::settings("Fox"),
+        },
+    };
+    app_mut(&mut h).long.push(waits);
+    h.step();
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
+    let ctx = h.ctx.clone();
+    let a = Box::new(fox_job(Some(&path)));
+    app_mut(&mut h).apply(&ctx, vec![Action::MakeAgain(a)]);
+    for _ in 0..2 {
+        go.send(()).unwrap();
+    }
+    step_until(&mut h, "both are done", |h| !app(h).long.busy());
+    h.run_plan();
+    assert_eq!(speed_force(&s), (Some(3), Some(15)), "the last click was a");
+    assert_eq!(tabs_of(&s, &path), 1);
 }
 
 /// [`pick_only`] without waiting for the workers.

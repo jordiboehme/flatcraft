@@ -335,6 +335,10 @@ pub fn same(job: &str) -> String {
     format!("The settings from {job} are on the design already.")
 }
 
+/// The same when something was left out: the design has the rest already,
+/// and the notice names what it does not have.
+pub const NOTHING_CHANGED: &str = "Nothing changed on the design.";
+
 /// Why Use on the open design is dimmed when nothing of the job fits.
 pub fn nothing_to_use(left_out: &[String]) -> String {
     format!(

@@ -91,7 +91,8 @@ pub struct PutBack {
     /// The notice.
     pub said: String,
     /// The notice when the design had these settings already; `None`: the
-    /// same as `said`.
+    /// same as `said`. [`jn::NOTHING_CHANGED`] stands in for it when
+    /// something was left out.
     pub same: Option<String>,
     /// The notice has an Undo, when something changed.
     pub undo: bool,
@@ -497,17 +498,22 @@ impl FlatCraftApp {
     /// Layout as after an open, and the settings go on it at once; a file
     /// that is not open opens first (off the session lock), and the
     /// settings follow ([`super::long::Then::MakeAgain`],
-    /// [`Self::design_landed`]). A second click while it opens changes
-    /// nothing. `after` says what the person sees then.
+    /// [`Self::design_landed`]). The same click again while it opens changes
+    /// nothing; of several jobs the last click counts. `after` says what the
+    /// person sees then.
     pub(crate) fn make_again(&mut self, e: CutEntry, after: PutBack) {
         let Some(path) = e.path.clone() else {
             self.toast(Toast::warning(NEVER_SAVED));
             return;
         };
-        if self.long.puts_back(&e.id, &after) {
+        if self.long.ends_with(&e.id, &after) {
             return;
         }
-        if let Some((doc_id, _)) = self.open_doc_of(&path) {
+        // Behind the ones that still wait for this file: the last click
+        // counts.
+        if !self.long.puts_back_on(&path)
+            && let Some((doc_id, _)) = self.open_doc_of(&path)
+        {
             self.put_back_on_tab(doc_id, &e, after);
             return;
         }
@@ -600,6 +606,8 @@ impl FlatCraftApp {
         };
         self.ui.workspace = after.to;
         let said = match after.same {
+            // Not all of them are there: the detail names the others.
+            Some(_) if undo.is_none() && detail.is_some() => jn::NOTHING_CHANGED.into(),
             Some(same) if undo.is_none() => same,
             _ => after.said,
         };
