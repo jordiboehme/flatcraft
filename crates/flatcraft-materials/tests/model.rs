@@ -55,6 +55,27 @@ fn the_shipped_tree_loads() {
     assert!(db.blades.contains_key("silhouette-ratchet"));
 }
 
+/// `min_radius_mm` does nothing any more: a value that was refused once
+/// must not keep an own type from loading, and it stays in the file.
+#[test]
+fn an_own_type_loads_with_any_minimum_radius() {
+    use flatcraft_materials::own::{OWN_DIR, OwnLayer, save_type};
+    for radius in [99.0, -1.0] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(OWN_DIR).join("types/own-felt-1a2b.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = ty("own-felt-1a2b", &format!("min_radius_mm = {radius:?}\n"));
+        std::fs::write(&path, text).unwrap();
+        for again in [false, true] {
+            let own = OwnLayer::load(dir.path());
+            assert!(own.diagnostics.is_empty(), "{:?}", own.diagnostics);
+            let t = &own.types["own-felt-1a2b"];
+            assert_eq!(t.min_radius_mm, Some(radius), "saved: {again}");
+            save_type(dir.path(), t).unwrap();
+        }
+    }
+}
+
 #[test]
 fn a_dir_and_the_same_files_give_the_same_tree() {
     let dir = tempfile::tempdir().unwrap();
