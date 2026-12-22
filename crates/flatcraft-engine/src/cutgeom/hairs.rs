@@ -68,7 +68,7 @@ pub(super) fn without_hairs(mut shape: Vec<Contour>, min_area: f64) -> Vec<Vec<C
     with_their_holes(outers, holes)
 }
 
-/// Each contour of `outers` with the contours of `holes` that lie in it.
+/// Each contour of `outers` with the contours of `holes` that belong to it.
 fn with_their_holes(outers: Vec<Contour>, holes: Vec<Contour>) -> Vec<Vec<Contour>> {
     let mut out: Vec<Vec<Contour>> = outers.into_iter().map(|c| vec![c]).collect();
     if out.len() < 2 {
@@ -79,14 +79,18 @@ fn with_their_holes(outers: Vec<Contour>, holes: Vec<Contour>) -> Vec<Vec<Contou
         .iter()
         .map(|s| s[0].iter().map(|p| Point::new(p[0], p[1])).collect())
         .collect();
+    let size: Vec<f64> = out.iter().map(|s| signed_area(&s[0]).abs()).collect();
     for hole in holes {
         let inside = |ring: &Vec<Point>| {
             hole.iter()
                 .find_map(|p| point_in_ring(Point::new(p[0], p[1]), ring))
                 .unwrap_or(false)
         };
-        // The parts of one shape do not lie in each other.
-        if let Some(i) = rings.iter().position(inside) {
+        // An island in the hole of a frame lies in the frame's outer contour
+        // too, and so does a hole of the island: it belongs to the smallest
+        // part around it.
+        let holds = (0..rings.len()).filter(|&i| inside(&rings[i]));
+        if let Some(i) = holds.min_by(|&a, &b| size[a].total_cmp(&size[b])) {
             out[i].push(hole);
         }
     }
@@ -269,6 +273,26 @@ pub(crate) mod tests {
         c.iter()
             .map(|p| [p[0] * k - p[1] * s, p[0] * s + p[1] * k])
             .collect()
+    }
+
+    /// An island in the hole of a frame, with a hole of its own: that one
+    /// lies in both outer contours and belongs to the island.
+    #[test]
+    fn a_hole_belongs_to_the_smallest_part_around_it() {
+        let square = |from: f64, to: f64| vec![[from, from], [to, from], [to, to], [from, to]];
+        let hole = |from: f64, to: f64| square(from, to).into_iter().rev().collect::<Contour>();
+        let (frame, island) = (square(0.0, 20.0), square(6.0, 14.0));
+        let (big, small) = (hole(3.0, 17.0), hole(9.0, 11.0));
+        for outers in [[&frame, &island], [&island, &frame]] {
+            let out = with_their_holes(
+                outers.map(Contour::clone).to_vec(),
+                vec![small.clone(), big.clone()],
+            );
+            for shape in out {
+                let want = if shape[0] == frame { &big } else { &small };
+                assert_eq!((shape.len(), &shape[1]), (2, want));
+            }
+        }
     }
 
     #[test]
