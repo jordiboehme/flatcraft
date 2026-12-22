@@ -32,7 +32,6 @@ use crate::gate::{self, GateDecision};
 use crate::job::{self, JobResult};
 use crate::machines::{self, Machine, MachineId, MachineKind, SaveTo};
 use crate::session::{CommandError, Origin, Session};
-use crate::start::OnRoll;
 use crate::unlocked::Planned;
 
 /// Failure of an instant job that was stopped or cancelled before it
@@ -337,16 +336,14 @@ fn refuse_too_large_part(
     profile: &PlotterProfile,
     knife: crate::cutgeom::Knife,
 ) -> Result<(), CommandError> {
-    let on = |doc: &flatcraft_core::document::Document| {
-        crate::start::on_roll(doc, profile, knife, s.prefs.roll_start_gap())
-    };
-    // Every part of a job that fits does too.
-    if !matches!(on(&s.docs[index].document), Some(OnRoll::TooLarge(_))) {
-        return Ok(());
-    }
-    match on(part) {
-        Some(OnRoll::TooLarge(t)) => Err(CommandError::Refused(t.size.text())),
-        _ => Ok(()),
+    let whole = &s.docs[index].document;
+    let gap = s.prefs.roll_start_gap();
+    let facts = crate::mirror::MirrorFacts::from_session(whole, s);
+    let place = crate::start::cut_place(whole, &facts, profile, knife, gap);
+    let (place, _) = crate::start::part_place(place, whole, part, profile, knife, gap);
+    match place.too_large {
+        Some(t) => Err(CommandError::Refused(t.size.text())),
+        None => Ok(()),
     }
 }
 

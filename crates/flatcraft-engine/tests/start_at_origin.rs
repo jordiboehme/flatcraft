@@ -703,6 +703,16 @@ fn a_mat_refuses_it() {
 /// (feed, carriage) in units. Without the warm-up cut before them and the
 /// way home after them.
 fn written(bytes: &[u8], swapped: bool) -> Vec<Vec<(i64, i64)>> {
+    let mut paths = all_written(bytes, swapped);
+    // The warm-up cut is the one line that comes first.
+    if !bytes.starts_with(b"\x1b") && paths[0].len() == 2 {
+        paths.remove(0);
+    }
+    paths
+}
+
+/// [`written`] with the warm-up cut.
+fn all_written(bytes: &[u8], swapped: bool) -> Vec<Vec<(i64, i64)>> {
     let text = String::from_utf8_lossy(bytes).into_owned();
     let numbers = |p: &str| -> Option<Vec<(i64, i64)>> {
         let n: Vec<i64> = p
@@ -745,10 +755,6 @@ fn written(bytes: &[u8], swapped: bool) -> Vec<Vec<(i64, i64)>> {
     }
     if !gpgl {
         assert_eq!(paths.pop(), Some(vec![(0, 0)]), "{text}");
-        // The warm-up cut is the one line that comes first.
-        if paths[0].len() == 2 {
-            paths.remove(0);
-        }
     }
     // GPGL writes the feed first, and so does HPGL with the axes swapped.
     if !gpgl && !swapped {
@@ -2041,8 +2047,7 @@ fn only_a_weed_box_that_is_cut_counts_for_the_distance() {
                 }
             }
 
-            // Weed lines reach one margin past the design too, each along
-            // itself, also without a box.
+            // Weed lines reach past the design too, also without a box.
             for lines in ["horizontal", "vertical", "both"] {
                 for mirror in ["off", "layout"] {
                     let d = dirs();
@@ -2058,25 +2063,6 @@ fn only_a_weed_box_that_is_cut_counts_for_the_distance() {
                     start(&mut s);
                     let got = measured(&s);
                     assert!(near(got, steered(false)), "{lines} {mirror}: {got:?}");
-                    // No room is kept where no line goes.
-                    let by = placed(&s).unwrap();
-                    let b = cut_box(&s, 1) + by.by;
-                    let r = s.profiles.plotter(preset).unwrap().axis;
-                    let along = if r.mirror_y {
-                        by.length_mm - b.y1
-                    } else {
-                        b.y0
-                    };
-                    let across = if r.mirror_x { 200.0 - b.x1 } else { b.x0 };
-                    let room = |on: bool| steered(false) + if on { 8.0 } else { 0.0 };
-                    assert!(
-                        (along - room(lines != "horizontal")).abs() < 0.01,
-                        "{along}"
-                    );
-                    assert!(
-                        (across - room(lines != "vertical")).abs() < 0.01,
-                        "{across}"
-                    );
                 }
             }
 
@@ -2570,7 +2556,7 @@ fn waiting_objects_do_not_count() {
 /// own, and the start check says it.
 #[test]
 fn a_part_of_a_too_large_job_starts_on_its_own() {
-    use flatcraft_engine::jobs::check::{self, STARTS_AT_ORIGIN, STARTS_ON_ITS_OWN};
+    use flatcraft_engine::jobs::check::{self, PART_OF_A_JOB, STARTS_AT_ORIGIN, STARTS_ON_ITS_OWN};
     use flatcraft_engine::jobs::state::{CheckReason, Setup};
     let info = |job: &FrozenJob| {
         check::build(CheckReason::Start, job, "It", true, 0, &Setup::default()).info
@@ -2590,7 +2576,11 @@ fn a_part_of_a_too_large_job_starts_on_its_own() {
         let [g0, _, e0, _] = extent(&paths_of(result(&second, 0)));
         assert!(((f0 - g0).abs() - 30 * unit).abs() <= 1, "{preset}");
         assert!(((c0 - e0).abs() - 100 * unit).abs() <= 1, "{preset}");
-        assert!(info(&first).contains(&STARTS_AT_ORIGIN.to_string()));
+        assert!(info(&first).contains(&PART_OF_A_JOB.to_string()));
+        assert!(!info(&first).contains(&STARTS_AT_ORIGIN.to_string()));
+        // All of it, picked by hand, is no part.
+        let all = info(&frozen(&s, Some(&[a, b])));
+        assert!(all.contains(&STARTS_AT_ORIGIN.to_string()), "{all:?}");
         moved(&mut s, b, 400.0, 0.0);
         for part in [a, b] {
             let job = frozen(&s, Some(&[part]));
@@ -2608,6 +2598,16 @@ fn a_part_of_a_too_large_job_starts_on_its_own() {
         };
         assert!(text.contains("It is 250 mm x 20 mm"), "{text}");
         s.machines.list[0].profile_id = preset.into();
+        // Said at the click: nothing is queued.
+        let click = flatcraft_engine::jobs::send::click(
+            &s,
+            s.doc().id(),
+            Some(&s.machines.list[0].id.0),
+            None,
+            Some([ObjectId(wide)].into()),
+            Origin::User,
+        );
+        assert_eq!(click.err(), Some(e.clone()), "{preset}");
         let sent = s.execute("job.send", json!({ "ids": [wide] }), Origin::User);
         if preset == "file-output-hpgl" {
             assert_eq!(sent.unwrap_err(), e);
@@ -2677,4 +2677,381 @@ fn the_warm_up_cut_has_a_second_place_before_the_job() {
             assert_eq!(r.plan.alignment, Alignment::NoRoom, "{what}");
         }
     }
+}
+
+// ------------------------------------------------------- review round 1
+
+/// The first cut's distance to the two start edges, along the feed and
+/// across, in mm, read from the bytes of every step of `job`. The warm-up cut
+/// lies in the waste and does not count.
+fn sent_at(job: &FrozenJob) -> (f64, f64) {
+    let mut first = (f64::INFINITY, f64::INFINITY);
+    for i in 0..job.steps.len() {
+        let r = result(job, i);
+        let warm_up = r.plan.alignment == flatcraft_path::Alignment::Cut;
+        let [f, _, c, _] =
+            extent(&all_written(&r.job.bytes, swapped(&r.built_for))[usize::from(warm_up)..]);
+        let unit = r.built_for.units_per_mm;
+        first = (first.0.min(f as f64 / unit), first.1.min(c as f64 / unit));
+    }
+    first
+}
+
+/// The same as the plans have it, on a roll `wide` mm wide.
+fn planned_at(job: &FrozenJob, wide: f64) -> (f64, f64) {
+    let mut first = (f64::INFINITY, f64::INFINITY);
+    for i in 0..job.steps.len() {
+        let r = result(job, i);
+        let (b, axis) = (Bounds::of_plan(&r.plan).unwrap(), r.built_for.axis);
+        let length = r.start.unwrap().length_mm;
+        let along = if axis.mirror_y { length - b.y1 } else { b.y0 };
+        let across = if axis.mirror_x { wide - b.x1 } else { b.x0 };
+        first = (first.0.min(along), first.1.min(across));
+    }
+    first
+}
+
+/// What the reply says of it.
+fn said(s: &mut Session) -> (f64, f64) {
+    let r = run(s, "document.state", json!({}));
+    let at = &r["mat"]["roll"]["start_at_origin"]["true_distance_mm"];
+    let mm = |k: &str| at[k].as_f64().unwrap_or_else(|| panic!("{r}"));
+    (mm("along"), mm("across"))
+}
+
+/// The holder runs up to the blade offset ahead, and a unit of rounding.
+const HOLDER_MM: f64 = 0.35;
+
+/// Weed lines lie beside the design in both directions: a horizontal one may
+/// be the first cut along the feed.
+#[test]
+fn the_first_weed_line_keeps_the_distance() {
+    for (preset, media) in FOUR {
+        for (lines, w, h) in [
+            ("horizontal", 60.0, 46.0),
+            ("vertical", 46.0, 60.0),
+            ("both", 53.0, 47.0),
+        ] {
+            // The last two have several lines in one margin.
+            for (gap, margin, spacing) in [
+                (20.0, 15.0, 20.0),
+                (7.0, 8.0, 20.0),
+                (5.0, 8.0, 20.0),
+                (5.0, 40.0, 10.0),
+                (30.0, 25.0, 7.0),
+            ] {
+                for mirror in ["off", "layout"] {
+                    let d = dirs();
+                    let mut s = on(&d, preset, media);
+                    width(&mut s, 280.0);
+                    s.prefs.roll_start_gap_mm = gap;
+                    rect_at(&mut s, 40.0, 40.0, w, h);
+                    run(
+                        &mut s,
+                        "job.set_weeding",
+                        json!({ "lines": lines, "margin_mm": margin, "spacing_mm": spacing }),
+                    );
+                    run(&mut s, "job.set_mirror", json!({ "mirror": mirror }));
+                    let what = format!("{preset} {lines} {gap} {margin} {spacing} {mirror}");
+                    let (along, across) = said(&mut s);
+                    let (f, c) = sent_at(&frozen(&s, None));
+                    assert!(
+                        (f - along).abs() <= HOLDER_MM,
+                        "{what}: along {f}, said {along}"
+                    );
+                    assert!(
+                        (c - across).abs() <= HOLDER_MM,
+                        "{what}: across {c}, said {across}"
+                    );
+                    // As wanted, or a bit more where the edge cuts a margin off.
+                    assert!(
+                        along >= gap - 1e-6 && across >= gap - 1e-6,
+                        "{what}: {along} {across}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A test that was cut on its own does not make a job too large that fits
+/// without it. The start check says that both start at the origin.
+#[test]
+fn a_finished_test_blocks_no_job_that_fits() {
+    use flatcraft_engine::jobs::check::{self, STARTS_AT_ORIGIN, STARTS_ON_A_TEST};
+    use flatcraft_engine::jobs::state::{CheckReason, Setup};
+    let info = |job: &FrozenJob| {
+        check::build(CheckReason::Start, job, "It", true, 0, &Setup::default()).info
+    };
+    for (x, over) in [(200.0, true), (170.0, false)] {
+        let d = dirs();
+        let mut s = jinka(&d);
+        rect_at(&mut s, 0.0, 0.0, 150.0, 50.0);
+        let test = pattern_at(&mut s, x, 0.0);
+        s.doc_mut()
+            .document
+            .get_mut(ObjectId(test))
+            .unwrap()
+            .cut_alone = true;
+        let fits = cut_box(&s, test).x1 <= 194.0;
+        assert_eq!(fits, !over, "{:?}", cut_box(&s, test));
+        let job = frozen(&s, None);
+        let line = if over {
+            STARTS_ON_A_TEST
+        } else {
+            STARTS_AT_ORIGIN
+        };
+        let lines = info(&job);
+        assert!(lines.contains(&line.to_string()), "{lines:?}");
+        let preview = run(&mut s, "job.preview", json!({}));
+        assert_eq!(preview["ready"], true, "{preview}");
+        assert_eq!(
+            codes(&run(&mut s, "document.check", json!({})))
+                .iter()
+                .filter(|c| *c == "job_too_large")
+                .count(),
+            0
+        );
+        let (f, c) = sent_at(&job);
+        if over {
+            assert!((f - 5.0).abs() < HOLDER_MM && (c - 5.0).abs() < HOLDER_MM);
+        } else {
+            // The place of the test stays free.
+            assert!(c > 20.0, "{c}");
+        }
+        // The test again: where it fits, never beside the roll.
+        let again = frozen(&s, Some(&[test]));
+        assert_eq!(again.on_its_own, over);
+    }
+}
+
+/// A stencil keeps the weed box out of the whole job. A part without it has
+/// one, and that comes no nearer to the edge than the whole does.
+#[test]
+fn the_weed_box_of_a_part_keeps_the_distance_of_the_whole() {
+    for (preset, media) in FOUR {
+        for (margin, lines) in [(9.0, "off"), (3.0, "off"), (12.0, "both")] {
+            let d = dirs();
+            let mut s = on(&d, preset, media);
+            width(&mut s, 200.0);
+            set(&mut s, json!({ "distance_mm": 15 }));
+            s.prefs.roll_start_gap_mm = 15.0;
+            let part = rect_at(&mut s, 30.0, 30.0, 60.0, 60.0);
+            let stencil = rect_at(&mut s, 40.0, 40.0, 10.0, 10.0);
+            run(
+                &mut s,
+                "object.set_keep",
+                json!({ "ids": [stencil], "keep": "stencil" }),
+            );
+            run(
+                &mut s,
+                "job.set_weeding",
+                json!({ "box": true, "margin_mm": margin, "lines": lines }),
+            );
+            let (along, across) = said(&mut s);
+            let (f, c) = sent_at(&frozen(&s, Some(&[part])));
+            let what = format!("{preset} {margin} {lines}");
+            assert!(
+                f >= along - HOLDER_MM && c >= across - HOLDER_MM,
+                "{what}: {f} {c}"
+            );
+        }
+    }
+}
+
+/// A skipped object is not cut: too large, it is no error.
+#[test]
+fn a_skipped_object_is_never_too_large() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    square_at(&mut s, 10.0, 50.0);
+    let skipped = rect_at(&mut s, 10.0, 100.0, 300.0, 20.0);
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [skipped], "cut": false }),
+    );
+    assert_eq!(codes(&run(&mut s, "document.check", json!({}))), [""; 0]);
+    set(&mut s, json!({ "on": false }));
+    let r = run(&mut s, "document.check", json!({}));
+    assert_eq!(codes(&r), ["larger_than_area"], "{r}");
+}
+
+/// Too long along the feed: an object that is only wider than the roll is
+/// long is not the reason, and the other way round.
+#[test]
+fn only_the_direction_that_is_too_large_counts() {
+    let t = TooLarge {
+        width_mm: 100.0,
+        height_mm: 900.0,
+        max_width_mm: 200.0,
+        max_height_mm: 500.0,
+        wider_roll: false,
+    };
+    let size = kurbo::Size::new;
+    assert!(t.is_too_large(size(10.0, 600.0)));
+    assert!(!t.is_too_large(size(300.0, 10.0)));
+    let t = TooLarge {
+        width_mm: 300.0,
+        height_mm: 100.0,
+        ..t
+    };
+    assert!(t.is_too_large(size(300.0, 10.0)));
+    assert!(!t.is_too_large(size(10.0, 600.0)));
+}
+
+/// A part on its own gets its warm-up cut whatever the rest of the document
+/// is: a stencil there would keep every sheet.
+#[test]
+fn the_rest_of_the_document_is_nowhere_near_a_part_on_its_own() {
+    use flatcraft_path::Alignment;
+    for (x, own) in [(500.0, true), (60.0, false)] {
+        let d = dirs();
+        let mut s = jinka(&d);
+        let part = square_at(&mut s, 10.0, 10.0);
+        let line = run(
+            &mut s,
+            "object.add_basic_shape",
+            json!({ "kind": "line", "settings": { "length_mm": 40 }, "center_mm": [x, 20] }),
+        )["id"]
+            .clone();
+        run(
+            &mut s,
+            "object.set_keep",
+            json!({ "ids": [line], "keep": "stencil" }),
+        );
+        let job = frozen(&s, Some(&[part]));
+        assert_eq!(job.on_its_own, own);
+        let found = result(&job, 0).plan.alignment == Alignment::Cut;
+        assert_eq!(found, own, "{x}");
+    }
+}
+
+/// Random jobs with weed boxes and lines, whole and in parts: the first cut
+/// in the bytes is never nearer to an edge than said. `DISTANCE_DESIGNS=4000`
+/// tries more.
+#[test]
+fn the_first_cut_in_the_bytes_is_where_it_is_said() {
+    let designs = std::env::var("DISTANCE_DESIGNS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(120);
+    let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
+    let mut bad = Vec::new();
+    // Per kind of weeding.
+    let mut told = std::collections::BTreeMap::<String, [usize; 3]>::new();
+    for k in 0..designs {
+        let (preset, media) = FOUR[k % 4];
+        let d = dirs();
+        let mut s = on(&d, preset, media);
+        let wide = dice.mm(200.0, 300.0).round();
+        width(&mut s, wide);
+        s.prefs.roll_start_gap_mm = dice.one(&[0.0, 5.0, 7.0, 20.0, 40.0]);
+        let mut ids = Vec::new();
+        for _ in 0..1 + dice.next() % 3 {
+            let round = |v: f64| if k % 2 == 0 { v.round() } else { v };
+            let (x, y) = (round(dice.mm(-300.0, -200.0)), round(dice.mm(50.0, 150.0)));
+            let (w, h) = (round(dice.mm(10.0, 80.0)), round(dice.mm(10.0, 80.0)));
+            // Half of them as a file gives them, with its rounding.
+            ids.push(if dice.one(&[true, false]) {
+                rect_at(&mut s, x, y, w, h)
+            } else {
+                let svg = format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}"><path d="M0 0H{w}V{h}H0Z"/></svg>"#
+                );
+                let id = import_svg(&mut s, "it", &svg);
+                run(
+                    &mut s,
+                    "object.move",
+                    json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+                );
+                id
+            });
+        }
+        if ids.len() > 1 && dice.one(&[true, false]) {
+            let id = ids[ids.len() - 1];
+            step_with(&mut s, "blade", &[id]);
+        }
+        let (boxed, lines) = dice.one(&[
+            (true, "off"),
+            (false, "horizontal"),
+            (false, "vertical"),
+            (false, "both"),
+            (true, "both"),
+            (false, "off"),
+        ]);
+        for step in s.doc().document.job.steps.clone() {
+            let margin = dice.one(&[3.0, 8.0, 10.0, 15.0, 25.0]);
+            let spacing = dice.one(&[7.0, 10.0, 20.0]);
+            run(
+                &mut s,
+                "job.set_weeding",
+                json!({ "step": step.id.0, "box": boxed, "lines": lines, "margin_mm": margin,
+                        "spacing_mm": spacing, "per_object": boxed && k % 3 == 0 }),
+            );
+        }
+        let mirror = dice.one(&["off", "layout", "each_group"]);
+        run(&mut s, "job.set_mirror", json!({ "mirror": mirror }));
+        let job = match try_frozen(&s, None, None) {
+            Ok(job) => job,
+            Err(CommandError::Refused(t)) if t.starts_with("The job is ") => continue,
+            Err(e) => panic!("design {k}: {e}"),
+        };
+        let (along, across) = said(&mut s);
+        let kind = format!("{lines}{}", if boxed { ", box" } else { "" });
+        let count = told.entry(kind.clone()).or_default();
+        count[0] += 1;
+        let part = frozen(&s, Some(&ids[..1]));
+        for (what, job) in [("whole", &job), ("part", &part)] {
+            let (f, c) = sent_at(job);
+            let (pf, pc) = planned_at(job, wide);
+            // A blade that FlatCraft steers may come 1.5 mm nearer on its way
+            // into a cut and at a corner. The planned line does not.
+            let nearer = f64::max(along - f, across - c);
+            if nearer > 1.5 + HOLDER_MM || pf < along - 0.01 || pc < across - 0.01 {
+                bad.push(format!(
+                    "design {k}, {preset}, {kind}, {what}: {f} {c}, planned {pf} {pc}, said {along} {across}"
+                ));
+            }
+            count[2] += usize::from(nearer > HOLDER_MM);
+            if what == "whole" {
+                count[1] += usize::from(pf < along + 0.01 && pc < across + 0.01);
+            }
+        }
+    }
+    println!(
+        "{designs} designs, [jobs, planned exactly as said, sent nearer than the holder]: {told:?}"
+    );
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// A test never flips with the design, so a mirror can make a part wider. The
+/// click counts it, as the cut does.
+#[test]
+fn the_click_judges_a_part_as_it_is_mirrored() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    let a = square_at(&mut s, 0.0, 0.0);
+    let test = pattern_at(&mut s, 150.0, 20.0);
+    square_at(&mut s, 480.0, 0.0);
+    s.machines.list[0].profile_id = JINKA.into();
+    let click = |s: &Session| {
+        flatcraft_engine::jobs::send::click(
+            s,
+            s.doc().id(),
+            Some(&s.machines.list[0].id.0),
+            None,
+            Some([ObjectId(a), ObjectId(test)].into()),
+            Origin::User,
+        )
+        .err()
+    };
+    assert_eq!(click(&s), None);
+    run(&mut s, "job.set_mirror", json!({ "mirror": "layout" }));
+    let e = try_frozen(&s, None, Some(&[a, test])).unwrap_err();
+    assert!(
+        matches!(&e, CommandError::Refused(t) if t.contains("too wide")),
+        "{e:?}"
+    );
+    assert_eq!(click(&s), Some(e));
 }

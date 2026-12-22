@@ -9,13 +9,14 @@ use std::collections::BTreeMap;
 
 use flatcraft_core::document::{
     CutMode, CutOptions, Document, JobSettings, KeepMode, Object, ObjectId, StepId, Tool,
+    WeedSettings,
 };
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::line_style::LineStyle;
 use flatcraft_device::{KnifeCompensation, Media, PlotterProfile, Protocol};
 use flatcraft_path::StartStrip;
 use flatcraft_path::plan::AREA_SLACK_MM;
-use flatcraft_path::weed::{HOST_EDGE_ROUNDING_MM, WEED_CLEARANCE_MM};
+use flatcraft_path::weed::{self, HOST_EDGE_ROUNDING_MM, WEED_CLEARANCE_MM, clamp_area, rows};
 use kurbo::{ParamCurve, PathEl, Point, Rect, Size, Vec2};
 use serde_json::{Value, json};
 
@@ -64,9 +65,33 @@ pub struct Start {
     pub across_mm: f64,
     /// How far the machine's path runs ahead of the cut ([`ahead_mm`]).
     pub ahead_mm: f64,
+    /// Where the weed box and the weed lines of a part of the job stay, so
+    /// they come no nearer to the edges than the job's.
+    pub weed_area: Option<Rect>,
+    /// The job is only small enough without a test that was cut on its own
+    /// already: that one has no place on the roll any more.
+    pub without_a_test: bool,
 }
 
 impl Start {
+    /// The same start for a part of the job.
+    fn of_a_part(self, plotter: &PlotterProfile) -> Self {
+        let mut r = self.area;
+        if plotter.axis.mirror_x {
+            r.x1 -= self.across_mm;
+        } else {
+            r.x0 += self.across_mm;
+        }
+        match edge(plotter) {
+            Edge::Top => r.y0 += self.along_mm,
+            Edge::Bottom => r.y1 -= self.along_mm,
+        }
+        Self {
+            weed_area: Some(r),
+            ..self
+        }
+    }
+
     /// Whether the job lies elsewhere than in Layout.
     pub fn moves(&self) -> bool {
         self.by != Vec2::ZERO
@@ -250,7 +275,7 @@ impl TooLarge {
 
     /// Whether something of `size` is too large on its own, in a direction
     /// the job is too large in.
-    fn is_too_large(&self, size: Size) -> bool {
+    pub fn is_too_large(&self, size: Size) -> bool {
         self.too_wide() && size.width > self.max_width_mm + AREA_SLACK_MM
             || self.too_long() && size.height > self.max_height_mm + AREA_SLACK_MM
     }
@@ -489,17 +514,12 @@ impl Line {
     }
 }
 
-/// How far the weed box and the weed lines of `step` go past `design`, the
-/// box of what it cuts, across and along; 0 without them, as for a pen. None
-/// is cut where the sheet round the design stays, and lines only reach out
-/// along themselves, where there is room for one.
-fn weed_margin(doc: &Document, left: &LeftOut, step: StepId, design: Rect) -> Vec2 {
-    let Some(own) = doc.job.step(step).filter(|s| s.tool == Tool::Blade) else {
-        return Vec2::ZERO;
-    };
-    let weed = &own.weed;
-    if !weed.any() {
-        return Vec2::ZERO;
+/// The weed box and the weed lines of `step`, `None` without them, as for a
+/// pen. None is cut where the sheet round the design stays.
+fn weeds<'a>(doc: &'a Document, left: &LeftOut, step: StepId) -> Option<&'a WeedSettings> {
+    let own = doc.job.step(step).filter(|s| s.tool == Tool::Blade)?;
+    if !own.weed.any() {
+        return None;
     }
     // As the planner: a sheet is kept round a closed line. Open ones alone
     // leave nobody to tell it from.
@@ -507,15 +527,55 @@ fn weed_margin(doc: &Document, left: &LeftOut, step: StepId, design: Rect) -> Ve
         .objects
         .iter()
         .any(|o| o.step == step && counts(o, left) && o.keep != KeepMode::Pieces && cuts_a_ring(o));
-    if sheet_stays {
-        return Vec2::ZERO;
+    (!sheet_stays).then_some(&own.weed)
+}
+
+/// One step of a job, for its place.
+struct Laid<'a> {
+    /// The box of what it cuts, in Layout.
+    design: Rect,
+    weeds: Option<&'a WeedSettings>,
+}
+
+/// How much nearer to the start edge than the design `all` a weed cut of
+/// `steps` may lie, in one direction: what boxes and the ends of lines need at
+/// least, then one of the lines beside the design each, then a whole margin.
+/// `side` gives the ends of a box from the start edge on. `lines` says for a
+/// step whether it has lines that end at that edge, and lines beside it.
+fn reaches(
+    all: Rect,
+    steps: &[Laid],
+    side: impl Fn(Rect) -> (f64, f64),
+    lines: impl Fn(&Laid, &WeedSettings) -> (bool, bool),
+    from_the_far_end: bool,
+) -> Vec<f64> {
+    let first = side(all).0;
+    let (mut least, mut most) = (0.0_f64, 0.0_f64);
+    let mut out = Vec::new();
+    for step in steps {
+        let Some(w) = step.weeds else { continue };
+        let (near, far) = side(step.design);
+        let (near, far) = (near - w.margin_mm, far + w.margin_mm);
+        let (end, beside) = lines(step, w);
+        if w.weed_box || end {
+            least = least.max(first - near);
+        }
+        if !w.weed_box && !beside {
+            continue;
+        }
+        most = most.max(first - near);
+        // The planner counts them from the top and from the left.
+        if from_the_far_end {
+            out.extend(rows(-far, -near, w.spacing_mm).map(|at| first + at));
+        } else {
+            out.extend(rows(near, far, w.spacing_mm).next().map(|at| first - at));
+        }
     }
-    let mm = weed.margin_mm;
-    let has_line = |across: f64| across + 2.0 * mm > weed.spacing_mm;
-    let across = weed.lines.horizontal() && has_line(design.height());
-    let along = weed.lines.vertical() && has_line(design.width());
-    let reach = |on: bool| if on || weed.weed_box { mm } else { 0.0 };
-    Vec2::new(reach(across), reach(along))
+    out.extend([least, least.max(most)]);
+    out.retain(|mm| *mm >= least);
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    out
 }
 
 /// Whether a cut of `o` is a closed line, as the kept sheet needs one: a
@@ -640,7 +700,36 @@ pub fn wanted(job: &JobSettings, default_mm: f64) -> (f64, f64) {
 /// `flip` is the mirror for iron-on the cut gets first ([`cut_flip`]). The
 /// box round the design stays, since each flip is across the middle of what
 /// it flips. The one round the weed boxes does not: not every step has one.
+///
+/// A test that was cut on its own already keeps its place free. Only where
+/// the job is too large with it and fits without, it does not count
+/// ([`Start::without_a_test`]).
 pub fn place(
+    doc: &Document,
+    plotter: &PlotterProfile,
+    knife: Knife,
+    default_mm: f64,
+    flip: Option<&CutFlip>,
+) -> Result<Start, Stay> {
+    let placed = place_all(doc, plotter, knife, default_mm, flip);
+    if !matches!(placed, Err(Stay::TooLarge(_))) || !doc.objects.iter().any(|o| o.cut_alone) {
+        return placed;
+    }
+    place_all(&without_tests(doc), plotter, knife, default_mm, flip).map(|start| Start {
+        without_a_test: true,
+        ..start
+    })
+}
+
+/// `doc` without the tests that were cut on their own already.
+fn without_tests(doc: &Document) -> Document {
+    let mut rest = doc.clone();
+    rest.objects.retain(|o| !o.cut_alone);
+    rest
+}
+
+/// [`place`] of everything that is cut or was.
+fn place_all(
     doc: &Document,
     plotter: &PlotterProfile,
     knife: Knife,
@@ -681,14 +770,17 @@ pub fn place(
             .and_modify(|all| *all = all.union(*b))
             .or_insert(*b);
     }
-    // The box round the design, and the one round its weed boxes and lines too.
-    let (b, outer) = by_step
+    let steps: Vec<Laid> = by_step
         .into_iter()
-        .map(|(step, b)| {
-            let mm = weed_margin(doc, &left, step, b);
-            (b, b.inflate(mm.x, mm.y))
+        .map(|(step, design)| Laid {
+            design,
+            weeds: weeds(doc, &left, step),
         })
-        .reduce(|a, b| (a.0.union(b.0), a.1.union(b.1)))
+        .collect();
+    let b = steps
+        .iter()
+        .map(|l| l.design)
+        .reduce(|a, b| a.union(b))
         .ok_or(Stay::Nothing)?;
 
     let ahead = ahead_mm(doc, plotter);
@@ -707,78 +799,149 @@ pub fn place(
     } = roll;
     let origin = Vec2::new(media.grid.origin_x_mm, media.grid.origin_y_mm);
     let (mirror_x, start_edge) = (plotter.axis.mirror_x, edge(plotter));
-    // The lengths of a direction: what is cut from `from` to `to`, and with
-    // its weed boxes from `first` to `last`.
-    let filled = |line: Line, mirrored: bool, [first, from, to, last]: [f64; 4], out: f64| {
-        let (before, after) = (from - first, last - to);
-        let (near, far) = if mirrored {
-            (after, before)
+    let (gap, side) = wanted(job, default_mm);
+    // From the start edge on.
+    let across_of = |r: Rect| {
+        if mirror_x {
+            (-r.x1, -r.x0)
         } else {
-            (before, after)
-        };
-        Line {
-            size: to - from,
-            near,
-            far,
-            ahead: ahead + (out - near.min(far)).max(0.0),
-            ..line
+            (r.x0, r.x1)
         }
     };
-    let across = filled(across, mirror_x, [outer.x0, b.x0, b.x1, outer.x1], out.x);
-    let along = filled(
-        along,
-        start_edge == Edge::Bottom,
-        [outer.y0, b.y0, b.y1, outer.y1],
-        out.y,
-    );
-    let (gap, side) = wanted(job, default_mm);
-    let (Some(x), Some(y)) = (across.begin(side), along.begin(gap)) else {
+    let along_of = |r: Rect| match start_edge {
+        Edge::Top => (r.y0, r.y1),
+        Edge::Bottom => (-r.y1, -r.y0),
+    };
+    // Away from the start edge there is room for a whole margin, or the
+    // lines would lie elsewhere.
+    let behind = |of: &dyn Fn(Rect) -> (f64, f64)| {
+        let whole = |l: &Laid| of(l.design).1 + l.weeds.map_or(0.0, |w| w.margin_mm);
+        steps.iter().map(whole).fold(of(b).1, f64::max) - of(b).1
+    };
+    let filled = |line: &Line, size: f64, near: f64, far: f64, out: f64| Line {
+        size,
+        near,
+        far,
+        ahead: ahead + (out - near.min(far)).max(0.0),
+        ..*line
+    };
+    let (behind_x, behind_y) = (behind(&across_of), behind(&along_of));
+    // The start with so much room before the design for its weed cuts.
+    let lay = |near_x: f64, near_y: f64| -> Option<(Start, Vec2)> {
+        let across = filled(&across, b.width(), near_x, behind_x, out.x);
+        let along = filled(&along, b.height(), near_y, behind_y, out.y);
+        let (x, y) = (across.begin(side)?, along.begin(gap)?);
+        let (by_x, x0, x1) = if mirror_x {
+            // A scale above 1 keeps the plotter from the far edge.
+            let far = limit.x0.max(width - across.reachable);
+            (width - x.near - x.at - b.x1, far, width)
+        } else {
+            (x.near + x.at - b.x0, 0.0, across.end.min(across.reachable))
+        };
+
+        // On a medium as long as the used roll, `origin` before it, that is how
+        // long it must be for the plotter to get `far` from the start edge.
+        let scale = plotter.scale_y;
+        let far = y.at + y.near + b.height() + y.far + along.ahead;
+        let (by_y, y0, y1, length_mm) = match start_edge {
+            Edge::Top => {
+                let end = y.at + y.near + b.height() + y.far;
+                let used = roll::used_area(limit, Some(end)).y1;
+                if mirrors {
+                    let used_mm = (used + limit.y0)
+                        .max((far + origin.y) * scale - origin.y)
+                        .min(length);
+                    let last = used.min((used_mm + origin.y) / scale - origin.y);
+                    (y.near + y.at - b.y0, 0.0, last, used_mm)
+                } else {
+                    let last = used.min(along.reachable);
+                    (y.near + y.at - b.y0, 0.0, last, used + limit.y0)
+                }
+            }
+            // The end of the design is the first cut, and the mirror counts
+            // from the end of the medium.
+            Edge::Bottom => {
+                let used_mm = (limit.y0 + far).max(far * scale - origin.y).min(length);
+                let first = limit.y0.max(used_mm - (used_mm + origin.y) / scale);
+                (used_mm - y.at - y.near - b.y1, first, used_mm, used_mm)
+            }
+        };
+
+        let start = Start {
+            by: Vec2::new(by_x, by_y),
+            area: Rect::new(x0, y0, x1, y1),
+            length_mm,
+            along_mm: y.at,
+            across_mm: x.at,
+            ahead_mm: ahead,
+            weed_area: None,
+            without_a_test: false,
+        };
+        Some((start, Vec2::new(x.at, y.at)))
+    };
+    // Where the planner puts the first cut of it.
+    let first_cut = |start: &Start| {
+        let clamp = clamp_area(start.area, holder_mm(doc, plotter));
+        let cuts = steps.iter().map(|l| {
+            let design = l.design + start.by;
+            l.weeds.map_or(design, |w| weed::around(design, clamp, w))
+        });
+        let all = cuts.reduce(|a, b| a.union(b)).unwrap_or(b + start.by);
+        let across = if mirror_x { width - all.x1 } else { all.x0 };
+        let along = match start_edge {
+            Edge::Top => all.y0,
+            Edge::Bottom => start.length_mm - all.y1,
+        };
+        Vec2::new(across, along)
+    };
+    // The least room that keeps the first cut where it is wanted. A box off at
+    // the edge moves the lines too, so each is tried as the planner has it.
+    let has = |size: f64, w: &WeedSettings| {
+        rows(0.0, size + 2.0 * w.margin_mm, w.spacing_mm)
+            .next()
+            .is_some()
+    };
+    let ends_x = |l: &Laid, w: &WeedSettings| {
+        (
+            w.lines.horizontal() && has(l.design.height(), w),
+            w.lines.vertical(),
+        )
+    };
+    let ends_y = |l: &Laid, w: &WeedSettings| {
+        (
+            w.lines.vertical() && has(l.design.width(), w),
+            w.lines.horizontal(),
+        )
+    };
+    let near_x = reaches(b, &steps, across_of, ends_x, mirror_x);
+    let near_y = reaches(b, &steps, along_of, ends_y, start_edge == Edge::Bottom);
+    let most = |reach: &[f64]| reach.last().copied().unwrap_or(0.0);
+    let fits = |near: (f64, f64), direction: fn(Vec2) -> f64| {
+        lay(near.0, near.1)
+            .is_some_and(|(start, at)| direction(first_cut(&start)) >= direction(at) - 1e-6)
+    };
+    let x = near_x.iter().copied();
+    let x = x.clone().find(|x| fits((*x, most(&near_y)), |v| v.x));
+    let x = x.unwrap_or(most(&near_x));
+    let y = near_y.iter().copied();
+    let y = y.clone().find(|y| fits((x, *y), |v| v.y));
+    let y = y.unwrap_or(most(&near_y));
+    let Some((start, wished)) = lay(x, y) else {
         return Err(Stay::TooLarge(largest.measured(b.size())));
     };
-
-    let (by_x, x0, x1) = if mirror_x {
-        // A scale above 1 keeps the plotter from the far edge.
-        let far = limit.x0.max(width - across.reachable);
-        (width - x.near - x.at - b.x1, far, width)
-    } else {
-        (x.near + x.at - b.x0, 0.0, across.end.min(across.reachable))
-    };
-
-    // On a medium as long as the used roll, `origin` before it, that is how
-    // long it must be for the plotter to get `far` from the start edge.
-    let scale = plotter.scale_y;
-    let far = y.at + y.near + b.height() + y.far + along.ahead;
-    let (by_y, y0, y1, length_mm) = match start_edge {
-        Edge::Top => {
-            let end = y.at + y.near + b.height() + y.far;
-            let used = roll::used_area(limit, Some(end)).y1;
-            if mirrors {
-                let used_mm = (used + limit.y0)
-                    .max((far + origin.y) * scale - origin.y)
-                    .min(length);
-                let last = used.min((used_mm + origin.y) / scale - origin.y);
-                (y.near + y.at - b.y0, 0.0, last, used_mm)
-            } else {
-                let last = used.min(along.reachable);
-                (y.near + y.at - b.y0, 0.0, last, used + limit.y0)
-            }
-        }
-        // The end of the design is the first cut, and the mirror counts
-        // from the end of the medium.
-        Edge::Bottom => {
-            let used_mm = (limit.y0 + far).max(far * scale - origin.y).min(length);
-            let first = limit.y0.max(used_mm - (used_mm + origin.y) / scale);
-            (used_mm - y.at - y.near - b.y1, first, used_mm, used_mm)
+    let at = first_cut(&start);
+    // Without the noise of the sums.
+    let clean = |at: f64, wished: f64| {
+        if (at - wished).abs() < 1e-6 {
+            wished
+        } else {
+            at
         }
     };
-
     Ok(Start {
-        by: Vec2::new(by_x, by_y),
-        area: Rect::new(x0, y0, x1, y1),
-        length_mm,
-        along_mm: y.at,
-        across_mm: x.at,
-        ahead_mm: ahead,
+        along_mm: clean(at.y, wished.y),
+        across_mm: clean(at.x, wished.x),
+        ..start
     })
 }
 
@@ -803,6 +966,7 @@ pub struct Oversize {
 
 impl Oversize {
     fn of(doc: &Document, knife: Knife, size: TooLarge) -> Self {
+        let doc = &without_tests(doc);
         let left = left_out(doc);
         let counted = doc
             .objects
@@ -953,16 +1117,22 @@ pub fn cut_place(
 /// narrowed from, and `place` is [`cut_place`] of that one. A whole that fits
 /// gives the part its own move, so later parts fit beside it. The part of a
 /// whole that is too large starts at the origin on its own (`true`), when it
-/// fits.
+/// fits, and so does a part with a test the whole left out.
 pub fn part_place(
     place: CutPlace,
+    whole: &Document,
     part: &Document,
     plotter: &PlotterProfile,
     knife: Knife,
     default_mm: f64,
 ) -> (CutPlace, bool) {
-    if place.too_large.is_none() {
-        return (place, false);
+    let left_out = |s: &Start| {
+        let cut = |o: &Object| o.cut_alone && part.get(o.id).is_some();
+        s.without_a_test && whole.objects.iter().any(cut)
+    };
+    if place.too_large.is_none() && !place.start.as_ref().is_some_and(left_out) {
+        let start = place.start.map(|start| start.of_a_part(plotter));
+        return (CutPlace { start, ..place }, false);
     }
     let flip = place.flip;
     let (start, too_large) = match self::place(part, plotter, knife, default_mm, flip.as_ref()) {

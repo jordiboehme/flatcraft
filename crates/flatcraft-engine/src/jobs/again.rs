@@ -691,6 +691,8 @@ pub fn rebuild(
         }),
         moved: false,
         on_its_own: false,
+        part_of_a_job: false,
+        without_a_test: false,
     })
 }
 

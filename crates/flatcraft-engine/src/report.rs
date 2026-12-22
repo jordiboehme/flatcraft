@@ -1372,7 +1372,10 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
     }
     // An object that does not fit its Auto-arrange group waits under the
     // frame, maybe off the mat: it is not cut, so its place is no issue.
-    if let (Some(area), Some(b), None) = (limits.area, bounds, o.overflow_of) {
+    // Nor is a job by its size judged by what it does not cut.
+    if let (Some(area), Some(b), None) = (limits.area, bounds, o.overflow_of)
+        && (limits.largest.is_none() || o.cut_enabled)
+    {
         issues.extend(area_issue(o, b, area, limits.largest, &shared));
     }
     issues.extend(outline_issues(o, limits));

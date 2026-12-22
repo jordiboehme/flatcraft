@@ -118,16 +118,25 @@ pub fn freeze(
     // the roll of the whole document, so a recut of a part lands where
     // the whole cut puts it.
     let roll_end = crate::roll::mirror_end(&doc, &profile);
+    let cut_of = |doc: &Document| -> BTreeSet<ObjectId> {
+        let left = crate::offset::links::left_out(doc);
+        let cut = |o: &&flatcraft_core::document::Object| {
+            o.bridge.is_none() && crate::offset::links::is_cut(o, &left)
+        };
+        doc.objects.iter().filter(cut).map(|o| o.id).collect()
+    };
+    let whole_cut = cut_of(&doc);
     let tests_alone = match only {
         Some(ids) => job::restrict(&mut doc, ids, knife, st.cached_cut_geometry())?,
         None => Vec::new(),
     };
     // Only a part of a job that is too large as a whole starts on its own.
     let (place, on_its_own) = if only.is_some() {
-        crate::start::part_place(place, &doc, &profile, knife, gap)
+        crate::start::part_place(place, &st.document, &doc, &profile, knife, gap)
     } else {
         (place, false)
     };
+    let part = only.is_some() && !whole_cut.is_subset(&cut_of(&doc));
     if let Some(t) = &place.too_large {
         return Err(CommandError::Refused(t.size.text()));
     }
@@ -451,6 +460,8 @@ pub fn freeze(
         again: None,
         moved: moved(place.start.as_ref()),
         on_its_own,
+        part_of_a_job: part && place.start.is_some(),
+        without_a_test: place.start.is_some_and(|s| s.without_a_test),
     })
 }
 
@@ -736,6 +747,8 @@ pub fn freeze_built(
     let blade_on = step.tool == Tool::Blade;
     // A calibration series has no place in Layout.
     let at_origin = result.calibration.is_none() && moved(result.start.as_ref());
+    let without_a_test =
+        result.calibration.is_none() && result.start.is_some_and(|s| s.without_a_test);
     let summary = job::summary(&result);
     let mirror = result.cut_mirror;
     let payload = if profile.transport == TransportSpec::Simulator {
@@ -814,6 +827,8 @@ pub fn freeze_built(
         again: None,
         moved: at_origin,
         on_its_own: false,
+        part_of_a_job: false,
+        without_a_test,
     })
 }
 

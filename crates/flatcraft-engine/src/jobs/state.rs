@@ -605,6 +605,12 @@ pub struct FrozenJob {
     /// it starts at the origin on its own, and no other part lines up with
     /// it. Not stored either.
     pub on_its_own: bool,
+    /// A one-off send of a part of a job: it lies where the whole job has
+    /// it. Not stored either.
+    pub part_of_a_job: bool,
+    /// The job starts at the origin although a test was cut on its own
+    /// already ([`crate::start::Start::without_a_test`]). Not stored either.
+    pub without_a_test: bool,
 }
 
 impl FrozenJob {

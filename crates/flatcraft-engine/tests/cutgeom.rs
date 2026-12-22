@@ -1856,6 +1856,8 @@ fn a_moved_seed_gives_the_moved_cut() {
             along_mm: 5.0,
             across_mm: 5.0,
             ahead_mm: 0.0,
+            weed_area: None,
+            without_a_test: false,
         };
         let seeded = input.clone().moved(&start);
         // A frame gets nothing, and works nothing out.

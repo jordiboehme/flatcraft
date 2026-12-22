@@ -418,6 +418,7 @@ fn settings(job: &JobInput, area: Rect) -> PipelineSettings {
     if !job.pen() {
         s.keep_modes = job.keep_modes();
         s.weed = job.job.primary().weed;
+        s.weed_area = job.start.and_then(|start| start.weed_area);
         s.weed_units = job.weed_units();
         if let flatcraft_device::KnifeCompensation::Host { offset_mm, .. } =
             job.plotter.knife_compensation
