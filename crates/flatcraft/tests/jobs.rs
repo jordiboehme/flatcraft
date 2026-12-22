@@ -4580,6 +4580,33 @@ fn use_these_settings_needs_the_file() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+/// The same rule as in the Journal: a design that is open needs no file,
+/// its tab comes to the front.
+#[test]
+fn use_these_settings_works_on_an_open_design_whose_file_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = bee_file(&dir);
+    old_entry(&dir, Some(file.clone()));
+    let mut h = next_start(&dir, Files::default());
+    let s = app(&h).session.clone();
+    run(&s, "project.open", json!({ "path": file }));
+    run(&s, "document.new", json!({}));
+    std::fs::remove_file(&file).unwrap();
+    to_jobs(&mut h);
+    step_patiently(&mut h, "the disk's answer", |h| {
+        !app(h).ui.jobs.kept.looking()
+    });
+    h.run_plan();
+    assert!(!bar_dimmed(&h, ra::USE));
+    assert!(card_says(&mut h, ra::RUN_AGAIN, ra::USE_WORKS));
+    press_bar(&mut h, ra::USE);
+    let g = s.lock().unwrap();
+    assert_eq!(g.doc().path.as_deref(), Some(&*file), "its tab");
+    let step = &g.doc().document.job.steps[0];
+    assert_eq!((step.speed, step.force), (Some(7), Some(21)));
+    assert!(error_toasts(&h).is_empty(), "{:?}", error_toasts(&h));
+}
+
 /// Goes to Layout and picks the job `name` in the Journal.
 fn pick_in_the_journal(h: &mut AppHarness, name: &str) {
     app_mut(h).ui.workspace = Workspace::Layout;
@@ -5817,6 +5844,25 @@ fn a_file_that_goes_after_the_look_is_said_in_plain_words() {
     assert_eq!(b.state(id), JobState::Cancelled);
 }
 
+/// The design is open: its settings can go back though its file is gone.
+#[test]
+fn the_other_way_works_on_an_open_design_whose_file_is_gone() {
+    let mut b = Bench::new(On::Plotter);
+    std::fs::remove_file(b.dir.path().join("Rect.flatcraft")).unwrap();
+    let id = b.changed(None);
+    step_patiently(&mut b.h, "the disk's answer", |h| {
+        !app(h).ui.jobs.kept.looking()
+    });
+    b.h.run_plan();
+    assert!(!bar_dimmed(&b.h, start_check::USE_INSTEAD));
+    let at = b.button(start_check::USE_INSTEAD);
+    common::click_at(&mut b.h, at);
+    b.h.run_plan();
+    assert_eq!(b.state(id), JobState::Cancelled);
+    assert!(error_toasts(&b.h).is_empty(), "{:?}", error_toasts(&b.h));
+    assert_eq!(app(&b.h).ui.workspace, Workspace::Prepare);
+}
+
 /// Dimmed with the reason of "Use these settings", and a click on it does
 /// not take the job out of the line.
 #[test]
@@ -5839,7 +5885,13 @@ fn without_a_file_the_other_way_is_dimmed_with_why() {
         );
         let file = b.dir.path().join("Rect.flatcraft");
         match what {
-            "moved" => std::fs::rename(&file, b.dir.path().join("Other.flatcraft")).unwrap(),
+            "moved" => {
+                std::fs::rename(&file, b.dir.path().join("Other.flatcraft")).unwrap();
+                // Open, it would need no file.
+                let doc = b.s.lock().unwrap().doc().id();
+                let close = json!({ "doc_id": doc, "discard_changes": true });
+                run(&b.s, "document.close", close);
+            }
             "a job of the design waits" => {
                 let other = common::held::add_machine(&b.s, "test-machine", "Other", None);
                 let id = send(&b.s, &other);
@@ -5887,6 +5939,10 @@ fn without_a_file_the_other_way_is_dimmed_with_why() {
 fn a_drive_that_hangs_only_holds_the_other_way() {
     let drive = SlowDisk::default();
     let mut b = Bench::new(On::Plotter);
+    // Open, the design would need no file.
+    let doc = b.s.lock().unwrap().doc().id();
+    let close = json!({ "doc_id": doc, "discard_changes": true });
+    run(&b.s, "document.close", close);
     let slow = drive.clone();
     app_mut(&mut b.h).ui.jobs.kept.files.there = Arc::new(move |file| {
         slow.wait();

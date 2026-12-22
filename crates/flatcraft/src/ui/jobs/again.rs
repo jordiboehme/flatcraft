@@ -157,15 +157,22 @@ pub(super) fn ask(st: &JobsState) -> Option<Ask> {
 pub fn use_why(st: &JobsState, row: &JobRow) -> Option<&'static str> {
     match &row.key {
         RowKey::Job(_) => Some(NOT_LOGGED),
-        RowKey::Entry(_) => file_why(st, row.project.as_deref()).or_else(|| st.held.as_ref()?.why),
+        // The picked job has a [`Held`] while its design is open.
+        RowKey::Entry(_) => file_why(st, row.project.as_deref(), st.held.is_some())
+            .or_else(|| st.held.as_ref()?.why),
     }
 }
 
-/// Why the project `file` of a log entry cannot be opened.
-fn file_why(st: &JobsState, file: Option<&Path>) -> Option<&'static str> {
+/// Why the project `file` of a log entry cannot be opened. A design that
+/// is `open` needs no file: its tab comes to the front, as from the
+/// Journal.
+fn file_why(st: &JobsState, file: Option<&Path>, open: bool) -> Option<&'static str> {
     let Some(file) = file else {
         return Some(NEVER_SAVED);
     };
+    if open {
+        return None;
+    }
     match st.kept.there(file) {
         Some(true) => None,
         Some(false) => Some(FILE_GONE),
@@ -394,7 +401,7 @@ impl FlatCraftApp {
         let held = instead.held.as_ref().and_then(|h| h.why);
         held.filter(|why| *why == NOT_LOGGED)
             .or_else(|| {
-                let why = file_why(&self.ui.jobs, instead.project.as_deref())?;
+                let why = file_why(&self.ui.jobs, instead.project.as_deref(), doc_id.is_some())?;
                 Some(match why {
                     NEVER_SAVED => NEVER_SAVED_INSTEAD,
                     FILE_GONE => FILE_GONE_INSTEAD,
