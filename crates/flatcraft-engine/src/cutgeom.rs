@@ -101,6 +101,7 @@ pub type Contour = Vec<[f64; 2]>;
 mod bridges;
 pub(crate) mod cross;
 pub mod dashes;
+mod hairs;
 pub use cross::painted_area;
 pub(crate) use cross::{painted, would_weld};
 
@@ -1992,7 +1993,8 @@ fn chain_once(parts: &[Contour]) -> Vec<Contour> {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Necks {
     /// What is left without the necks: shapes (an outer contour and its
-    /// holes) cut as rings. Each closes across the mouths of its necks.
+    /// holes) cut as rings. Each closes across the mouths of its necks,
+    /// and none runs out and back on itself ([`hairs`]).
     pub wide: Vec<Vec<Contour>>,
     /// Every neck.
     pub necks: Vec<Neck>,
@@ -2100,13 +2102,26 @@ fn necks_of(shape: &[Contour], min_width: f64, tolerance: f64, precheck: bool) -
         return None;
     }
     let cut: Vec<Contour> = necks.iter().map(|n| n.contour.clone()).collect();
-    let wide = FloatOverlay::with_subj_and_clip_custom(&subj, &cut, options, Solver::default())
+    let wide = shape_without(shape, &cut, tolerance)
+        .into_iter()
+        .flat_map(|s| hairs::without_hairs(s, tolerance * tolerance))
+        .collect();
+    Some(Necks { wide, necks })
+}
+
+/// `shape` without `cut`, as shapes. The boolean rounds, so where `cut`
+/// runs along the edge of `shape` a hair can stay
+/// (see [`hairs::without_hairs`]).
+fn shape_without(shape: &[Contour], cut: &[Contour], tolerance: f64) -> Vec<Vec<Contour>> {
+    let mut options = OverlayOptions::<f64>::default();
+    options.min_output_area = tolerance * tolerance;
+    let (subj, cut) = (shape.to_vec(), cut.to_vec());
+    FloatOverlay::with_subj_and_clip_custom(&subj, &cut, options, Solver::default())
         .overlay(OverlayRule::Difference, OverlayFill::NonZero)
         .into_iter()
         .map(|s| s.into_iter().filter(|c| c.len() >= 3).collect::<Vec<_>>())
         .filter(|s: &Vec<Contour>| !s.is_empty())
-        .collect();
-    Some(Necks { wide, necks })
+        .collect()
 }
 
 /// True when the edge of `shape` (an outer contour and its holes) faces
