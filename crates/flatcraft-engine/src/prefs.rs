@@ -177,6 +177,10 @@ pub struct Preferences {
     /// (a UI preference); no registry command reads or changes it. A file
     /// without the key (0.1.0 to 0.3.x) gets Auto.
     pub panel_jobs: PanelUser,
+    /// What the person chose for the Details panel of the Journal. Only
+    /// the window writes it (a UI preference); no registry command reads
+    /// or changes it. A file without the key (0.1.0 to 0.3.x) gets Auto.
+    pub panel_journal: PanelUser,
     /// The cut strategy new documents start with. Only the Settings window
     /// writes it (a UI preference); no registry command reads or changes
     /// it. A file without the key, or with a value this version does not
@@ -492,6 +496,7 @@ impl Default for Preferences {
             panel_cut: PanelUser::None,
             panel_machines: PanelUser::None,
             panel_jobs: PanelUser::None,
+            panel_journal: PanelUser::None,
             default_strategy: CutStrategy::Quality,
             recent_details: Vec::new(),
             panel_sections: std::collections::BTreeMap::new(),

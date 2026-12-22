@@ -51,7 +51,7 @@ fn the_panel_table_keeps_todays_ids_sizes_and_widths() {
             rails::MACHINES_BELOW,
         ),
     ];
-    assert_eq!(panel::PANELS.len(), 5);
+    assert_eq!(panel::PANELS.len(), rails::PANEL_COUNT);
     for (id, side, title, key, egui_id, rail_id, w, below) in want {
         let p = panel::panel(id);
         assert_eq!((p.id, p.side, p.title, p.pref_key), (id, side, title, key));
@@ -147,13 +147,23 @@ fn the_workspaces_are_called_home_layout_and_prepare() {
         [Workspace::Layout, Workspace::Prepare, Workspace::Jobs]
     );
     assert_eq!(
-        switcher::KEYS,
-        "Keys: Cmd+1 Home, Cmd+2 Layout, Cmd+3 Prepare, Cmd+4 Jobs (Ctrl instead of Cmd on Windows and Linux)."
-    );
-    assert_eq!(
         switcher::HOME_BAND_LINE,
         "Drop an SVG, a PDF, an image or a project anywhere on the window to get going. Cmd+2 goes to Layout, Cmd+3 to Prepare (Ctrl on Windows and Linux)."
     );
+}
+
+/// The keys in the switcher's card come from the order of the table.
+#[test]
+fn the_keys_text_follows_the_table() {
+    use flatcraft::ui::{frame, switcher};
+    let keys = switcher::keys();
+    assert_eq!(
+        keys,
+        "Keys: Cmd+1 Home, Cmd+2 Layout, Cmd+3 Prepare, Cmd+4 Jobs (Ctrl instead of Cmd on Windows and Linux)."
+    );
+    for (i, r) in frame::WORKSPACES.iter().enumerate() {
+        assert!(keys.contains(&format!("Cmd+{} {}", i + 1, r.name)));
+    }
 }
 
 /// Cmd+1, Cmd+2 and Cmd+3 open Home, Layout and Prepare. On macOS the
@@ -288,8 +298,46 @@ fn the_jobs_panel_has_its_own_ids_and_pref() {
         p.what,
         "every job: what runs now, what waits its turn, and the latest ones that ended"
     );
-    assert_eq!(panel::PANELS.len(), 5);
     assert_eq!(SidePanel::Jobs.index(), 4);
+}
+
+#[test]
+fn the_details_panel_has_its_own_ids_and_pref() {
+    use flatcraft::ui::{
+        metrics, panel,
+        rails::{self, Side, SidePanel},
+    };
+    let p = panel::panel(SidePanel::Journal);
+    assert_eq!(
+        (p.id, p.side, p.title, p.pref_key, p.egui_id, p.rail_id),
+        (
+            SidePanel::Journal,
+            Side::Right,
+            "Details",
+            "panel_journal",
+            "flatcraft-journal-panel",
+            "flatcraft-journal-rail"
+        )
+    );
+    assert_eq!(
+        (p.default_width, p.min_width, p.auto_below),
+        (
+            metrics::JOURNAL_PANEL_W,
+            metrics::JOURNAL_PANEL_MIN_W,
+            rails::JOURNAL_BELOW
+        )
+    );
+    assert_eq!(
+        (metrics::JOURNAL_PANEL_W, metrics::JOURNAL_PANEL_MIN_W),
+        (320.0, 224.0)
+    );
+    assert_eq!((p.margin)(), metrics::panel_margin());
+    assert_eq!(
+        p.what,
+        "how the picked job was made: its file, its settings, how it went and your notes"
+    );
+    assert_eq!(panel::PANELS.len(), rails::PANEL_COUNT);
+    assert_eq!(SidePanel::Journal.index(), 5);
 }
 
 /// A fresh session (no import) in Jobs: the frame draws without a

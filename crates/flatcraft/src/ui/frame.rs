@@ -253,7 +253,7 @@ pub struct WorkspaceRow {
     pub document: bool,
 }
 
-/// The four workspaces, in the order of [`Workspace`].
+/// The workspaces, in the order of [`Workspace`].
 pub static WORKSPACES: [WorkspaceRow; 4] = [
     WorkspaceRow {
         workspace: Workspace::Home,
@@ -338,12 +338,10 @@ pub fn jobs_marker(app: &FlatCraftApp) -> usize {
 
 /// The row of the workspace `w`.
 pub fn row(w: Workspace) -> &'static WorkspaceRow {
-    match w {
-        Workspace::Home => &WORKSPACES[0],
-        Workspace::Layout => &WORKSPACES[1],
-        Workspace::Prepare => &WORKSPACES[2],
-        Workspace::Jobs => &WORKSPACES[3],
-    }
+    WORKSPACES
+        .iter()
+        .find(|r| r.workspace == w)
+        .expect("every workspace has a row")
 }
 
 /// The current workspace's toolbar, right of the workspace tile.

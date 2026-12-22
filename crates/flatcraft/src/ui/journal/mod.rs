@@ -29,7 +29,7 @@
 //! Escape closes it when no other dialog, text field or menu has the
 //! keys. Test machine jobs show only with the Developer switch on.
 
-mod detail;
+pub mod detail;
 mod table;
 
 pub use detail::{UNKNOWN_MATERIAL, VS_CARD};
@@ -43,7 +43,7 @@ use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, JobEnd};
 use flatcraft_engine::journal::{self as log_view, EndKind, Filter, Kind, RatingKind, Sort, When};
 
-use self::detail::{Edits, Held};
+use self::detail::Edits;
 use crate::ui::groups::card;
 use crate::ui::icons::Icon;
 use crate::ui::job_picture::{self, OnePicture, RowPictures, Shows};
@@ -198,6 +198,8 @@ fn away_why(w: crate::ui::Workspace) -> Option<&'static str> {
 }
 /// The detail area with no job picked.
 pub const NONE_PICKED: &str = "Pick a job to see how it was made and to make it again.";
+/// The rail of the Details panel with no job picked.
+pub const NONE_PICKED_RAIL: &str = "No job picked";
 /// The card of a "-" in the step table of an HPGL job.
 pub const NOT_SENT: &str = "Set on the cutter's panel. FlatCraft did not send it.";
 /// Why a job FlatCraft 0.1.0 logged (no `end`) cannot be rated.
@@ -297,6 +299,12 @@ const STEP_HEAD_CARDS: [&str; 7] = [
 /// "{n} jobs picked. Pick one to see how it was made."
 pub fn many_picked(n: usize) -> String {
     format!("{n} jobs picked. Pick one to see how it was made.")
+}
+
+/// The rail of the Details panel with several jobs picked: "3 jobs
+/// picked".
+pub fn many_picked_rail(n: usize) -> String {
+    format!("{n} jobs picked")
 }
 
 /// The toast after Use these settings.
@@ -536,6 +544,9 @@ pub struct JournalState {
     use_why: Option<(UseKey, Option<String>)>,
     /// The detail's text fields.
     edits: Edits,
+    /// What the person asked for in the Details panel, to do after the
+    /// frame drew.
+    pub(super) asked: Vec<Do>,
 }
 
 /// What [`JournalState::use_why`] was worked out for.
@@ -583,6 +594,7 @@ impl Default for JournalState {
             there: None,
             use_why: None,
             edits: Edits::default(),
+            asked: Vec::new(),
         }
     }
 }
@@ -919,7 +931,7 @@ fn end_of(e: &CutEntry, t: &Tokens) -> (&'static str, egui::Color32, Option<Stri
 // ---------------------------------------------------------------- drawing
 
 /// What the person asked for in the window this frame.
-enum Do {
+pub(super) enum Do {
     Close,
     /// Remove the jobs with these ids.
     Remove(Vec<String>),
@@ -1163,25 +1175,7 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
     // Escape closes the window, unless a text field, a menu or a dialog
     // over it has it.
     let others = !crate::ui::journal_on_top(&app.ui);
-    let away = away_why(app.ui.workspace);
-    let names = detail::material_names(app);
-    // A job of the open document (Use these settings) or of the picked
-    // recipe's open file (Make it again) waits or runs: the Plan panel's
-    // reasons.
-    let held = Held {
-        use_why: if away.is_some() {
-            None
-        } else {
-            let doc = lock(&app.session).doc().id();
-            app.doc_job_holds_now(doc)
-        },
-        make_why: app.ui.journal.one_picked().and_then(|id| {
-            app.ui
-                .journal
-                .loaded(&id)
-                .and_then(|e| app.make_again_held(e))
-        }),
-    };
+    let detail::DetailFacts { names, away, held } = detail::detail_facts(app);
     let st = &mut app.ui.journal;
     let idle = !st.keys_taken && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
     let size = window_size(ctx.content_rect().size());

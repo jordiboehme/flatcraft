@@ -517,8 +517,8 @@ pub enum Action {
     /// (`Preferences::snap`; the snap distance stays as it is).
     RememberSnap(flatcraft_engine::prefs::SnapPrefs),
     /// Store what the person chose for the side panels (Objects, Object
-    /// and Job, Plan, Machines, Jobs) in the preferences.
-    RememberPanels([flatcraft_engine::prefs::PanelUser; 5]),
+    /// and Job, Plan, Machines, Jobs, Details) in the preferences.
+    RememberPanels([flatcraft_engine::prefs::PanelUser; rails::PANEL_COUNT]),
     /// Store the side panel sections opened or folded since the last time
     /// (merged into `Preferences::panel_sections`).
     RememberSections(std::collections::BTreeMap<String, bool>),

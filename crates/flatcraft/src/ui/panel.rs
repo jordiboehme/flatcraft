@@ -1,6 +1,6 @@
-//! The five side panels from one table: the Objects panel and the Object
-//! and Job panel of Layout, the Plan panel of Prepare, the Machines panel
-//! and the Jobs panel.
+//! The side panels from one table: the Objects panel and the Object and
+//! Job panel of Layout, the Plan panel of Prepare, the Machines panel, the
+//! Jobs panel and the Details panel of the Journal.
 //! Each [`Panel`] says where it sits, its egui ids, its width, below which
 //! window width it folds on its own, and how it draws its rail and its
 //! content. [`show`] draws one of them, as a panel or as its rail.
@@ -62,8 +62,8 @@ pub struct Panel {
     pub shown: fn(&mut FlatCraftApp, Shown),
 }
 
-/// The five side panels, in the order of [`SidePanel`].
-pub static PANELS: [Panel; 5] = [
+/// The side panels, in the order of [`SidePanel`].
+pub static PANELS: [Panel; rails::PANEL_COUNT] = [
     Panel {
         id: SidePanel::Objects,
         side: Side::Left,
@@ -142,6 +142,22 @@ pub static PANELS: [Panel; 5] = [
         margin: metrics::panel_margin,
         summary: super::jobs::panel::summary,
         content: super::jobs::panel::content,
+        shown: no_shown,
+    },
+    Panel {
+        id: SidePanel::Journal,
+        side: Side::Right,
+        title: "Details",
+        what: "how the picked job was made: its file, its settings, how it went and your notes",
+        pref_key: "panel_journal",
+        egui_id: "flatcraft-journal-panel",
+        rail_id: "flatcraft-journal-rail",
+        default_width: metrics::JOURNAL_PANEL_W,
+        min_width: metrics::JOURNAL_PANEL_MIN_W,
+        auto_below: rails::JOURNAL_BELOW,
+        margin: metrics::panel_margin,
+        summary: super::journal::detail::summary,
+        content: super::journal::detail::content,
         shown: no_shown,
     },
 ];

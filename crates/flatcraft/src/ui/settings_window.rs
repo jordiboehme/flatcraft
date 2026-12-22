@@ -253,7 +253,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 35] = [
+pub const ROWS: [Row; 36] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -369,6 +369,16 @@ pub const ROWS: [Row; 35] = [
             "The list of jobs on the right of Jobs. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width. While a job waits for you at its start check or for a folder, the panel shows anyway, so you never miss it.",
         ),
         "jobs queue recent right sidebar rail fold layout",
+    ),
+    pref(
+        "panel_journal",
+        Page::Panels,
+        "Side panels",
+        "Details panel",
+        Card::Text(
+            "The details of the picked job, on the right of the Journal. Auto keeps it open. Open and Collapsed keep your choice at every width.",
+        ),
+        "journal details history right sidebar rail fold layout",
     ),
     pref(
         "ribbon_pins",
@@ -635,6 +645,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "panel_cut" => to.panel_cut = from.panel_cut,
         "panel_machines" => to.panel_machines = from.panel_machines,
         "panel_jobs" => to.panel_jobs = from.panel_jobs,
+        "panel_journal" => to.panel_journal = from.panel_journal,
         "default_strategy" => to.default_strategy = from.default_strategy,
         "hidden_tips" => to.hidden_tips.clone_from(&from.hidden_tips),
         "mat_color_light" => to.mat_color_light = from.mat_color_light,
@@ -1690,13 +1701,14 @@ fn panels(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
             ("panel_cut", &mut d.panel_cut),
             ("panel_machines", &mut d.panel_machines),
             ("panel_jobs", &mut d.panel_jobs),
+            ("panel_journal", &mut d.panel_journal),
         ] {
             row_ui(ui, cx, id, |ui| {
                 segmented(ui, &t, row(id), v, &PANEL_CHOICES, false);
                 None
             });
         }
-        // One explanation for the five rows.
+        // One explanation for all these rows.
         page_note(ui, &t, PANELS_HELP);
     });
     section(ui, cx, "Ribbon", |ui, cx| {
@@ -2209,6 +2221,7 @@ mod tests {
             panel_cut: PanelUser::Open,
             panel_machines: PanelUser::Collapsed,
             panel_jobs: PanelUser::Open,
+            panel_journal: PanelUser::Collapsed,
             default_strategy: CutStrategy::Fast,
             recent_details: Vec::new(),
             panel_sections: Default::default(),

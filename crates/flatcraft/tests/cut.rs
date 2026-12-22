@@ -1440,7 +1440,7 @@ fn the_send_key_sends_like_the_button() {
     assert_eq!(last, flatcraft::ui::cut::SEND_KEY_FINISH_TYPING);
     assert_eq!(files_in(&dir.path().join("output")).len(), sent);
     assert!(flatcraft::ui::cut::SEND_KEY_NOTE.contains("Cmd+Enter"));
-    assert!(flatcraft::ui::switcher::KEYS.contains("Cmd+3"));
+    assert!(flatcraft::ui::switcher::keys().contains("Cmd+3"));
 }
 
 /// A send that fails folds nothing: the test cut card stays whole.

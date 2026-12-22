@@ -7,13 +7,16 @@ use flatcraft_engine::journal as log_view;
 
 use super::{
     ADD_NOTE, ADD_NOTE_CARD, Do, GONE, HOW_IT_ENDED, JournalState, KEEP, KEEP_CARD, MACHINE, MAT,
-    NEW_NOTE, NEW_NOTE_CARD, NO_FILE, NO_NAME_WHY, NO_WORDS_WHY, NONE_PICKED, NOT_SENT, NOTES,
-    NOTES_CARD, OLD_NOT_RATED, OPEN_FILE, OPEN_FILE_CARD, PLOTTER, RATING, RECIPE, RECIPE_CARD,
-    RECIPE_NAME, RECIPE_NAME_CARD, REMOVE_NOTE, REMOVE_NOTE_CARD, REMOVED_WHY, RENAME, RENAME_CARD,
-    SAME_NAME_WHY, SENT, SHOW_FILE, SHOW_FILE_CARD, STEP_HEAD_CARDS, STEP_HEADS, UNPIN, UNPIN_CARD,
-    UNSAVED_CHANGES, USE, USE_CARD, end_of, many_picked, note_line_in, remove_note_name, sent_text,
+    NEW_NOTE, NEW_NOTE_CARD, NO_FILE, NO_NAME_WHY, NO_WORDS_WHY, NONE_PICKED, NONE_PICKED_RAIL,
+    NOT_SENT, NOTES, NOTES_CARD, OLD_NOT_RATED, OPEN_FILE, OPEN_FILE_CARD, PLOTTER, RATING, RECIPE,
+    RECIPE_CARD, RECIPE_NAME, RECIPE_NAME_CARD, REMOVE_NOTE, REMOVE_NOTE_CARD, REMOVED_WHY, RENAME,
+    RENAME_CARD, SAME_NAME_WHY, SENT, SHOW_FILE, SHOW_FILE_CARD, STEP_HEAD_CARDS, STEP_HEADS,
+    UNPIN, UNPIN_CARD, UNSAVED_CHANGES, USE, USE_CARD, away_why, end_of, many_picked,
+    many_picked_rail, note_line_in, remove_note_name, sent_text,
 };
+use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
+use crate::ui::rails::{self, Side, SidePanel, Summary};
 use crate::ui::theme::Tokens;
 use crate::ui::{FlatCraftApp, jobs, lock, metrics, outcome};
 
@@ -76,7 +79,7 @@ pub const UNKNOWN_MATERIAL: &str = "Unknown material";
 
 /// The database names of the picked job's steps that have none of their
 /// own, by material id.
-pub(super) fn material_names(app: &FlatCraftApp) -> Names {
+fn material_names(app: &FlatCraftApp) -> Names {
     let w = &app.ui.journal;
     let mut names = Names::new();
     let picked = w.picked();
@@ -417,6 +420,93 @@ pub(super) struct Held {
     /// For Make it again: a job of the picked recipe's file, when it is
     /// open.
     pub(super) make_why: Option<&'static str>,
+}
+
+/// What the details need beyond the picked entry, worked out before they
+/// are drawn.
+pub(super) struct DetailFacts {
+    pub(super) names: Names,
+    /// Why Use these settings is dimmed when no document is shown (Home,
+    /// Jobs).
+    pub(super) away: Option<&'static str>,
+    pub(super) held: Held,
+}
+
+/// The [`DetailFacts`] of the picked job. Never call it while holding the
+/// session lock.
+pub(super) fn detail_facts(app: &FlatCraftApp) -> DetailFacts {
+    let away = away_why(app.ui.workspace);
+    let names = material_names(app);
+    // A job of the open document (Use these settings) or of the picked
+    // recipe's open file (Make it again) waits or runs: the Plan panel's
+    // reasons.
+    let held = Held {
+        use_why: if away.is_some() {
+            None
+        } else {
+            let doc = lock(&app.session).doc().id();
+            app.doc_job_holds_now(doc)
+        },
+        make_why: app.ui.journal.one_picked().and_then(|id| {
+            app.ui
+                .journal
+                .loaded(&id)
+                .and_then(|e| app.make_again_held(e))
+        }),
+    };
+    DetailFacts { names, away, held }
+}
+
+/// The Details panel's rail: the picked job's recipe or document, how
+/// many jobs are picked, or that none is.
+pub fn summary(cx: &FrameCx<'_>) -> Summary {
+    let st = &cx.app.ui.journal;
+    let text = match st.picked().as_slice() {
+        [] => NONE_PICKED_RAIL.to_string(),
+        [id] => st
+            .loaded(id)
+            .map(|e| e.recipe.as_ref().unwrap_or(&e.document).clone())
+            .unwrap_or_default(),
+        many => many_picked_rail(many.len()),
+    };
+    Summary {
+        parts: vec![text],
+        dot: None,
+        filter: None,
+    }
+}
+
+/// Draws the Details panel: the header with its chevron, then the
+/// details of the picked job.
+pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
+    let t = cx.app.tokens;
+    let title = SidePanel::Journal.title();
+    let fold = rails::header(ui, SidePanel::Journal, Side::Right, title);
+    ui.add_space(metrics::SPACE_8);
+    let DetailFacts { names, away, held } = detail_facts(cx.app);
+    let tz = jiff::tz::TimeZone::system();
+    let st = &mut cx.app.ui.journal;
+    let mut edits = std::mem::take(&mut st.edits);
+    let mut asked = Vec::new();
+    detail_ui(
+        ui,
+        &t,
+        st,
+        (away, held),
+        &tz,
+        &names,
+        &mut edits,
+        &mut asked,
+    );
+    st.edits = edits;
+    st.asked.extend(asked);
+    if fold {
+        cx.app
+            .ui
+            .prepare
+            .panels
+            .set_collapsed(SidePanel::Journal, true);
+    }
 }
 
 /// The detail area: with one job picked, its file, how it was made, how

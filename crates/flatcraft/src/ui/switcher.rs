@@ -24,8 +24,19 @@ const LIST_WIDTH: f32 = 380.0;
 /// The height of one row of the list.
 const ROW_HEIGHT: f32 = 76.0;
 
-/// The workspace keys, in the switcher's card.
-pub const KEYS: &str = "Keys: Cmd+1 Home, Cmd+2 Layout, Cmd+3 Prepare, Cmd+4 Jobs (Ctrl instead of Cmd on Windows and Linux).";
+/// The workspace keys, in the switcher's card: Cmd and the place in
+/// [`frame::WORKSPACES`].
+pub fn keys() -> String {
+    let keys: Vec<String> = frame::WORKSPACES
+        .iter()
+        .enumerate()
+        .map(|(i, r)| format!("Cmd+{} {}", i + 1, r.name))
+        .collect();
+    format!(
+        "Keys: {} (Ctrl instead of Cmd on Windows and Linux).",
+        keys.join(", ")
+    )
+}
 
 /// The one sentence of what a workspace is for.
 pub fn purpose(w: Workspace) -> &'static str {
@@ -140,12 +151,13 @@ fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
         .collect();
     let badge: usize = elsewhere.iter().map(|(_, n)| n).sum();
     let resp = tile(ui, &t, current, badge);
+    let keys = keys();
     let mut hint = match current {
         Workspace::Home => {
-            format!("You are on Home. Pick Layout or Prepare to start working. {KEYS}")
+            format!("You are on Home. Pick Layout or Prepare to start working. {keys}")
         }
         w => format!(
-            "You are in {}. Click to pick another workspace. {KEYS}",
+            "You are in {}. Click to pick another workspace. {keys}",
             w.name()
         ),
     };

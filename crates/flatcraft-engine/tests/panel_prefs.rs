@@ -205,6 +205,92 @@ fn the_jobs_panel_choice_round_trips() {
     );
 }
 
+/// The 0.1.0 and 0.3.0 shapes, and a 0.4.0 one from before the Journal
+/// was a workspace, load with an Auto Details panel and every other field
+/// as before.
+#[test]
+fn a_0_3_0_preference_file_gets_an_auto_details_panel() {
+    let choices = |p: &Preferences| {
+        [
+            p.panel_objects,
+            p.panel_settings,
+            p.panel_cut,
+            p.panel_machines,
+            p.panel_jobs,
+            p.panel_journal,
+        ]
+    };
+    use PanelUser::{Collapsed, None as Auto, Open};
+    let v010 = r#"
+theme = "Dark"
+panel_objects = "open"
+panel_settings = "open"
+panel_cut = "open"
+recent_projects = ["/tmp/a.flatcraft"]
+
+[[recent_details]]
+path = "/tmp/a.flatcraft"
+opened_unix_s = 1765000000
+workspace = "Prepare"
+"#;
+    let p = load(v010);
+    assert_eq!(choices(&p), [Open, Open, Open, Auto, Auto, Auto]);
+    assert_eq!(p.theme, Theme::Dark);
+    assert_eq!(p.recent_details.len(), 1);
+    assert_eq!(p.recent_details[0].workspace, "Prepare");
+
+    let v030 = r#"
+theme = "Dark"
+panel_objects = "open"
+panel_settings = "open"
+panel_cut = "collapsed"
+panel_machines = "collapsed"
+jobs_list = 20
+ribbon_pins = ["panel.objects"]
+recent_projects = ["/tmp/a.flatcraft", "/tmp/b.flatcraft"]
+
+[[recent_details]]
+path = "/tmp/a.flatcraft"
+opened_unix_s = 1765000000
+workspace = "Prepare"
+
+[[recent_details]]
+path = "/tmp/b.flatcraft"
+opened_unix_s = 1765000100
+workspace = "Cut"
+"#;
+    let p = load(v030);
+    assert_eq!(choices(&p), [Open, Open, Collapsed, Collapsed, Auto, Auto]);
+    assert_eq!(p.ribbon_pins, ["panel.objects"]);
+    assert_eq!(p.recent_details.len(), 2);
+    assert_eq!(p.recent_details[1].workspace, "Cut");
+
+    let v040 = v030.replace(
+        "jobs_list = 20\n",
+        "panel_jobs = \"collapsed\"\njobs_list = 20\n",
+    );
+    let p = load(&v040);
+    assert_eq!(
+        choices(&p),
+        [Open, Open, Collapsed, Collapsed, Collapsed, Auto]
+    );
+    assert_eq!(p.recent_details.len(), 2);
+}
+
+#[test]
+fn the_details_panel_choice_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Preferences {
+        panel_journal: PanelUser::Collapsed,
+        ..Preferences::default()
+    };
+    p.save(dir.path()).unwrap();
+    assert_eq!(
+        Preferences::load(dir.path()).panel_journal,
+        PanelUser::Collapsed
+    );
+}
+
 /// Files from before the switch (0.1.0 and 0.3.0) show the material
 /// colours, and keep every pin as it was.
 #[test]

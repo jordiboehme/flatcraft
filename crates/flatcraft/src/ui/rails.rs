@@ -1,6 +1,7 @@
 //! Collapsible side panels. Every side panel (the Layout Objects panel,
 //! the Layout Object and Job panel, the Prepare workspace's stage panel, the
-//! Machines panel and the Jobs panel) has a chevron in its header that
+//! Machines panel, the Jobs panel and the Details panel of the Journal)
+//! has a chevron in its header that
 //! collapses it into a [`RAIL_W`] wide rail. The rail is one button: a click anywhere on it
 //! opens the panel again.
 //! It shows the arrow, a state dot (right rails), and a one-line summary
@@ -41,6 +42,13 @@ pub const LEFT_BELOW: f32 = 1240.0;
 /// of all, before the Objects panel and the right panel.
 pub const MACHINES_BELOW: f32 = 1600.0;
 
+/// The Details panel of the Journal never folds on its own: this is the
+/// width of the smallest window (`MIN_WINDOW`).
+pub const JOURNAL_BELOW: f32 = 900.0;
+
+/// How many side panels there are.
+pub const PANEL_COUNT: usize = 6;
+
 /// Which side panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidePanel {
@@ -54,6 +62,8 @@ pub enum SidePanel {
     Machines,
     /// Jobs, right: every job, grouped Now, Next and Recent.
     Jobs,
+    /// Journal, right: the details of the picked job.
+    Journal,
 }
 
 impl SidePanel {
@@ -65,6 +75,7 @@ impl SidePanel {
             SidePanel::Cut => 2,
             SidePanel::Machines => 3,
             SidePanel::Jobs => 4,
+            SidePanel::Journal => 5,
         }
     }
 
@@ -84,12 +95,12 @@ pub fn auto_collapsed(kind: SidePanel, window_w: f32) -> bool {
     window_w < super::panel::panel(kind).auto_below
 }
 
-/// The collapse state of the five panels: what the person chose, and the
+/// The collapse state of the side panels: what the person chose, and the
 /// window the panels follow when they chose nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Panels {
-    users: [PanelUser; 5],
-    saved: [PanelUser; 5],
+    users: [PanelUser; PANEL_COUNT],
+    saved: [PanelUser; PANEL_COUNT],
     /// The window width of this frame, in points.
     pub window_w: f32,
     /// A tool card is open (Layout). It sits on top of the inspector, so
@@ -105,8 +116,8 @@ pub struct Panels {
 impl Default for Panels {
     fn default() -> Self {
         Self {
-            users: [PanelUser::None; 5],
-            saved: [PanelUser::None; 5],
+            users: [PanelUser::None; PANEL_COUNT],
+            saved: [PanelUser::None; PANEL_COUNT],
             window_w: 1400.0,
             card_open: false,
             jobs_wait: false,
@@ -115,15 +126,21 @@ impl Default for Panels {
 }
 
 impl Panels {
-    /// The choices stored in the preferences.
-    pub fn from_prefs(p: &Preferences) -> Self {
-        let users = [
+    /// The stored choices, in the order of [`SidePanel::index`].
+    fn read(p: &Preferences) -> [PanelUser; PANEL_COUNT] {
+        [
             p.panel_objects,
             p.panel_settings,
             p.panel_cut,
             p.panel_machines,
             p.panel_jobs,
-        ];
+            p.panel_journal,
+        ]
+    }
+
+    /// The choices stored in the preferences.
+    pub fn from_prefs(p: &Preferences) -> Self {
+        let users = Self::read(p);
         Self {
             users,
             saved: users,
@@ -174,7 +191,7 @@ impl Panels {
 
     /// The choices when they changed since they were last stored; the
     /// caller stores them in the preferences.
-    pub fn take_changed(&mut self) -> Option<[PanelUser; 5]> {
+    pub fn take_changed(&mut self) -> Option<[PanelUser; PANEL_COUNT]> {
         (self.users != self.saved).then(|| {
             self.saved = self.users;
             self.users
@@ -185,24 +202,19 @@ impl Panels {
     /// keeping the window width. They count as stored, so nothing is
     /// written back.
     pub fn adopt(&mut self, p: &Preferences) {
-        self.users = [
-            p.panel_objects,
-            p.panel_settings,
-            p.panel_cut,
-            p.panel_machines,
-            p.panel_jobs,
-        ];
+        self.users = Self::read(p);
         self.saved = self.users;
     }
 
     /// Stores the choices in a preferences value.
-    pub fn write(users: [PanelUser; 5], p: &mut Preferences) {
+    pub fn write(users: [PanelUser; PANEL_COUNT], p: &mut Preferences) {
         [
             p.panel_objects,
             p.panel_settings,
             p.panel_cut,
             p.panel_machines,
             p.panel_jobs,
+            p.panel_journal,
         ] = users;
     }
 }

@@ -15,6 +15,8 @@ use flatcraft::ui::Action;
 use flatcraft::ui::jobs as jb;
 use flatcraft::ui::journal as jn;
 use flatcraft::ui::menu_model::Cmd;
+use flatcraft::ui::panel::{self, FrameCx};
+use flatcraft::ui::rails::SidePanel;
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, Target};
 use flatcraft_mcp::SharedSession;
 
@@ -4384,4 +4386,108 @@ fn use_these_settings_is_dimmed_in_jobs() {
     detail_button(&mut h, jn::USE).click();
     h.run_plan();
     assert_eq!(common::undo_len(&s), undo, "the document did not change");
+}
+
+// ---------------------------------------------------------------- the Details panel
+
+/// Draws `add` with the app of `h` on a context of its own and returns
+/// the texts it painted: no workspace shows the panel yet.
+fn drawn_alone(h: &mut AppHarness, add: impl Fn(&mut egui::Ui, &mut FrameCx<'_>)) -> Vec<String> {
+    fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    flatcraft::ui::fonts::install(&ctx);
+    let mut out = Vec::new();
+    // The second frame draws with the sizes of the first.
+    for _ in 0..2 {
+        out.clear();
+        let mut actions = Vec::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(metrics::JOURNAL_PANEL_W, 900.0),
+            )),
+            ..Default::default()
+        };
+        let mut frame = ctx.run_ui(input, |ui| {
+            let mut cx = FrameCx {
+                app: app_mut(h),
+                snap: None,
+                modal: false,
+                actions: &mut actions,
+            };
+            add(ui, &mut cx);
+        });
+        // Nothing is painted from it.
+        frame.textures_delta.clear();
+        for c in std::mem::take(&mut frame.shapes) {
+            texts(&c.shape, &mut out);
+        }
+    }
+    out
+}
+
+/// What the rail of the Details panel says.
+fn details_rail(h: &mut AppHarness) -> flatcraft::ui::rails::Summary {
+    let mut actions = Vec::new();
+    let cx = FrameCx {
+        app: app_mut(h),
+        snap: None,
+        modal: false,
+        actions: &mut actions,
+    };
+    (panel::panel(SidePanel::Journal).summary)(&cx)
+}
+
+#[test]
+fn the_details_panel_rail_names_the_pick() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut entries = vec![
+        entry("a", "Fox", "2026-12-12T10:00:00Z"),
+        entry("b", "Bee", "2026-12-11T10:00:00Z"),
+        entry("c", "Owl", "2026-12-10T10:00:00Z"),
+    ];
+    entries[1].recipe = Some("Best bee".into());
+    let (_s, mut h, _log) = journal_of(&dir, entries, Vec::new());
+    let says = |h: &mut AppHarness, want: &str| {
+        let rail = details_rail(h);
+        assert_eq!(rail.parts, [want]);
+        assert_eq!((rail.dot, rail.filter), (None, None));
+    };
+    says(&mut h, "No job picked");
+    assert_eq!(jn::NONE_PICKED_RAIL, "No job picked");
+    // The recipe stands on top, then Fox and Owl.
+    for want in ["Best bee", "Fox", "Owl"] {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_plan();
+        says(&mut h, want);
+    }
+    for _ in 0..2 {
+        h.key_press(egui::Key::ArrowUp);
+        h.run_plan();
+    }
+    pick_row(&mut h, "Owl", egui::Modifiers::SHIFT);
+    says(&mut h, "3 jobs picked");
+}
+
+#[test]
+fn the_details_panel_shows_the_picked_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let entries = vec![entry("a", "Fox", "2026-12-12T10:00:00Z")];
+    let (_s, mut h, _log) = journal_of(&dir, entries, Vec::new());
+    let content = panel::panel(SidePanel::Journal).content;
+    let texts = drawn_alone(&mut h, content);
+    assert!(texts.iter().any(|t| t == "Details"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == jn::NONE_PICKED), "{texts:?}");
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    let texts = drawn_alone(&mut h, content);
+    for want in ["Details", "Fox", jn::SENT, jn::HOW_IT_ENDED, jn::KEEP] {
+        assert!(texts.iter().any(|t| t == want), "{want}: {texts:?}");
+    }
 }

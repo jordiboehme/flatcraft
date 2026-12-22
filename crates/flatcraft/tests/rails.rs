@@ -502,6 +502,7 @@ fn the_choices_round_trip_in_the_preferences() {
             PanelUser::None,
             PanelUser::Open,
             PanelUser::Collapsed,
+            PanelUser::None,
         ],
         &mut p4,
     );
@@ -513,6 +514,32 @@ fn the_choices_round_trip_in_the_preferences() {
     // Older files without the keys read as "none".
     let p: Preferences = toml::from_str("theme = \"Dark\"").unwrap();
     assert_eq!(p.panel_objects, PanelUser::None);
+}
+
+/// The Details panel of the Journal stays open in the smallest window;
+/// only the person folds it, and the choice is stored.
+#[test]
+fn the_details_panel_folds_only_by_hand() {
+    let mut p = rails::Panels::default();
+    p.window_w = 900.0;
+    assert_eq!(flatcraft::ui::MIN_WINDOW[0], rails::JOURNAL_BELOW);
+    assert!(!p.collapsed(SidePanel::Journal), "open at 900 pt");
+    let stored = Preferences {
+        panel_journal: PanelUser::Collapsed,
+        ..Preferences::default()
+    };
+    let mut p = rails::Panels::from_prefs(&stored);
+    assert!(p.collapsed(SidePanel::Journal));
+    assert_eq!(p.take_changed(), None, "stored already");
+    // Settings puts it back to Auto: the window adopts it.
+    p.adopt(&Preferences::default());
+    assert!(!p.collapsed(SidePanel::Journal));
+    assert_eq!(p.take_changed(), None);
+    p.set_collapsed(SidePanel::Journal, true);
+    let users = p.take_changed().expect("a new choice");
+    let mut back = Preferences::default();
+    rails::Panels::write(users, &mut back);
+    assert_eq!(back, stored);
 }
 
 #[test]
