@@ -674,7 +674,7 @@ fn a_part_reopens_and_reloads_to_the_same_geometry() {
 #[test]
 fn a_part_svg_imports_to_its_paths_and_paint() {
     use flatcraft_core::geometry::{Cap, CutPath, FillRule, Join, Paint, StrokeInfo};
-    use flatcraft_engine::shapes::part::{page_of, part_svg};
+    use flatcraft_engine::shapes::part::{Colourless, page_of, part_svg};
     let path = |d: &str| kurbo::BezPath::from_svg(d).unwrap();
     let paths = vec![
         CutPath {
@@ -712,7 +712,7 @@ fn a_part_svg_imports_to_its_paths_and_paint() {
     let bounds = flatcraft_core::geometry::bounds(&paths).unwrap();
     let page = page_of(bounds);
     assert_eq!(page, bounds);
-    let svg = part_svg(&paths, page);
+    let svg = part_svg(&paths, page, Colourless::Black);
     let import = flatcraft_import::svg::import_svg(
         svg.as_bytes(),
         std::sync::Arc::new(usvg::fontdb::Database::new()),
@@ -859,4 +859,68 @@ fn an_object_with_lines_in_another_step_is_not_broken() {
         "Some lines of this object are cut in another step. Move them back first, then break it apart."
     );
     assert_eq!(s.doc().document.objects.len(), before);
+}
+
+/// A square filled with a gradient, in a group named like the gradient a
+/// part is written with, and a straight 20 mm line drawn with one.
+const GRADIENTS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm" viewBox="0 0 60 40"><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="60" y2="0"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient><g id="mixed"><path d="M0 0H20V20H0Z" fill="url(#g)"/></g><path d="M30 30H50" fill="none" stroke="url(#g)" stroke-width="0.5"/></svg>"##;
+
+#[test]
+fn a_part_without_a_colour_stays_without_one() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "sunset", GRADIENTS);
+    assert_eq!(object(&s, id).geometry.len(), 2);
+    assert!(object(&s, id).geometry.iter().all(|p| p.color.is_none()));
+    let parts = parts_of(&break_apart(&mut s, &[id]));
+    assert_eq!(parts.len(), 2);
+
+    let check = |s: &Session, when: &str| {
+        for p in &parts {
+            let o = object(s, *p);
+            assert_eq!(o.geometry.len(), 1, "{when}: part {p}");
+            assert_eq!(o.geometry[0].color, None, "{when}: part {p}");
+        }
+        let square = &object(s, parts[0]).geometry[0];
+        assert_eq!(square.label.as_deref(), Some("mixed"), "{when}");
+        assert!(square.paint.fill.is_some(), "{when}");
+        let line = &object(s, parts[1]).geometry[0];
+        assert!(line.paint.fill.is_none(), "{when}");
+        assert!(line.paint.stroke.is_some(), "{when}");
+        let length = total_length(&placed_rings(s, parts[1]));
+        assert!((length - 20.0).abs() < 1e-3, "{when}: {length} mm");
+    };
+    check(&s, "broken apart");
+
+    let path = d.out.path().join("p.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut s2 = session(&d);
+    let r = run(&mut s2, "project.open", json!({ "path": path }));
+    assert_eq!(r["warnings"], json!([]));
+    check(&s2, "opened again");
+}
+
+#[test]
+fn the_parts_of_a_traced_picture_are_black() {
+    let d = dirs();
+    let mut s = session(&d);
+    let mut img = image::GrayImage::from_pixel(400, 200, image::Luma([255]));
+    for y in 50..150 {
+        for x in (50..150).chain(250..350) {
+            img.put_pixel(x, y, image::Luma([0]));
+        }
+    }
+    let path = d.out.path().join("squares.png");
+    img.save(&path).unwrap();
+    let id = run(&mut s, "object.import", json!({ "path": path }))["id"]
+        .as_u64()
+        .unwrap();
+    assert!(object(&s, id).geometry.iter().all(|p| p.color.is_none()));
+    let parts = parts_of(&break_apart(&mut s, &[id]));
+    assert_eq!(parts.len(), 2);
+    for p in parts {
+        for path in object(&s, p).geometry.iter() {
+            assert_eq!(path.color, Some([0, 0, 0]), "part {p}");
+        }
+    }
 }
