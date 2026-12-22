@@ -2125,14 +2125,16 @@ fn the_sweep_touches_nothing_else_in_the_folder() {
     std::fs::write(dir.join("old.fcjob.bak"), b"mine").unwrap();
     std::fs::create_dir(dir.join("x.fcjob")).unwrap();
     std::fs::write(dir.join("x.fcjob").join("old.fcjob"), b"mine").unwrap();
-    let mut want = vec![".x", "a b", "a.b", "notes.txt", "old.fcjob.bak", "x"];
+    let want = vec![".x", "a b", "a.b", "notes.txt", "old.fcjob.bak", "x"];
     let target = d.out.path().join("target.fcjob");
     std::fs::write(&target, b"mine").unwrap();
     #[cfg(unix)]
-    {
+    let want = {
         std::os::unix::fs::symlink(&target, dir.join("link.fcjob")).unwrap();
+        let mut want = want;
         want.insert(3, "link");
-    }
+        want
+    };
     sweep(d.config.path(), later(2 * HOUR));
     assert_eq!(left(&d), want);
     assert!(target.exists());
@@ -2241,14 +2243,14 @@ fn the_sweep_deletes_old_temp_files_of_its_own() {
         std::fs::write(dir.join(name), b"half").unwrap();
     }
     std::fs::create_dir(dir.join(".dir.fcjob.1.0.tmp")).unwrap();
-    let mut want = others.len() + 1;
+    let want = others.len() + 1;
     #[cfg(unix)]
-    {
+    let want = {
         let target = d.out.path().join("mine");
         std::fs::write(&target, b"mine").unwrap();
         std::os::unix::fs::symlink(&target, dir.join(".link.fcjob.1.0.tmp")).unwrap();
-        want += 1;
-    }
+        want + 1
+    };
     let count = || std::fs::read_dir(&dir).unwrap().count();
     // Another FlatCraft may be writing it right now.
     sweep(d.config.path(), later(HOUR / 6));
