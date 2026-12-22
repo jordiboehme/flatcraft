@@ -45,8 +45,10 @@ const NO_LIMIT_DEG: f64 = 10.0;
 /// reach a point of the run or a whole device unit, mm.
 const REACH_MM: f64 = 0.5;
 
-/// The most speeds the plan weighs for each piece.
-const MAX_LEVELS: u16 = 10;
+/// The most speeds the plan weighs for each piece: every one a Silhouette
+/// has (1 to 30). With fewer the speed of a square corner can be missing,
+/// and then a faster setting makes the job slower.
+const MAX_LEVELS: u16 = 30;
 
 /// The most whole units looked at for one end of a slow stretch: more than
 /// [`REACH_MM`] has at 100 units per mm.
@@ -818,13 +820,20 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_range_is_weighed_at_ten_speeds() {
+    fn every_speed_of_a_silhouette_is_weighed() {
         let range = |set, min| CornerSpeed { set, min, ..S10 }.levels();
+        // The newer Cameos go up to 30, one step at a time.
+        for set in 1..=30u16 {
+            let all: Vec<u16> = (1..=set).rev().collect();
+            assert_eq!(range(set, 1), all);
+        }
         assert_eq!(range(10, 1), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
         assert_eq!(range(3, 2), [3, 2]);
-        assert_eq!(range(100, 20).len(), 10);
-        assert_eq!((range(100, 20)[0], range(100, 20)[9]), (100, 20));
-        assert_eq!(range(u16::MAX, 0)[9], 1, "never 0");
+        // An HPGL speed goes up to 1000: evenly spaced, with both ends.
+        let hpgl = range(400, 80);
+        assert_eq!((hpgl.len(), hpgl[0], hpgl[29]), (30, 400, 80));
+        assert!(hpgl.windows(2).all(|w| w[0] > w[1]), "{hpgl:?}");
+        assert_eq!(range(u16::MAX, 0)[29], 1, "never 0");
         assert_eq!(range(2, 5), [2], "never above the set speed");
     }
 

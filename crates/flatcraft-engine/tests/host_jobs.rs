@@ -950,6 +950,114 @@ fn corner_speed_adds_only_speeds() {
     }
 }
 
+/// A session on a Cameo 4 that FlatCraft steers, with `extra` in its preset.
+fn cameo_4(extra: &str) -> (Dirs, Session) {
+    let d = dirs();
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("four.toml"),
+        format!(
+            "id = \"four\"\nname = \"four\"\ninherits = \"silhouette-cameo-4\"\n{}{extra}",
+            host_body(0.45, 0.45)
+        ),
+    )
+    .unwrap();
+    let mut s = session(&d);
+    run(&mut s, "job.set_plotter", json!({ "id": "four" }));
+    (d, s)
+}
+
+/// Twenty squares of 5 mm in rows of five.
+fn small_squares() -> String {
+    let rects: String = (0..20)
+        .map(|i| {
+            let (x, y) = (10 + 8 * (i % 5), 10 + 8 * (i / 5));
+            format!("<rect x=\"{x}\" y=\"{y}\" width=\"5\" height=\"5\"/>")
+        })
+        .collect();
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100mm\" height=\"100mm\" viewBox=\"0 0 100 100\">{rects}</svg>"
+    )
+}
+
+/// The speeds a newer Cameo sends, `!<n>,1`.
+fn tool_speeds(bytes: &[u8]) -> Vec<u16> {
+    let all = decode(bytes);
+    let speeds = all.iter().filter_map(|c| c.raw.strip_prefix('!'));
+    let speeds = speeds.map(|v| v.strip_suffix(",1").unwrap().parse().unwrap());
+    speeds.collect()
+}
+
+/// The speed at a corner of 90 degrees is 20 mm/s, whatever the job's speed.
+#[test]
+fn a_square_corner_has_speed_2_at_every_set_speed() {
+    let (_d, mut s) = cameo_4("");
+    import(&mut s, SQUARE_50, "square");
+    for set in 3..=30 {
+        run(&mut s, "job.set_overrides", json!({ "speed": set }));
+        let r = job::build_input(&JobInput::of(&s).unwrap()).unwrap();
+        let sent = tool_speeds(&r.job.bytes);
+        assert_eq!(sent[0], set, "{sent:?}");
+        assert_eq!(sent.iter().min(), Some(&2), "{sent:?}");
+    }
+}
+
+/// A higher speed never makes a job longer: every speed the slower job used
+/// is there for the faster one as well.
+#[test]
+fn a_faster_setting_is_no_slower_job() {
+    let text = |s: &mut Session, mm: f64| {
+        let at = json!({ "x": 20.0, "y": 60.0 });
+        run(
+            s,
+            "object.text",
+            json!({ "text": "FlatCraft rocks", "at": at, "size_mm": mm }),
+        );
+    };
+    type Draw<'a> = &'a dyn Fn(&mut Session);
+    let designs: [(&str, Draw); 6] = [
+        ("square 50 mm", &|s| _ = import(s, SQUARE_50, "part")),
+        ("20 squares 5 mm", &|s| {
+            _ = import(s, &small_squares(), "part")
+        }),
+        ("mixed", &|s| _ = import(s, MIXED, "part")),
+        ("text 3 mm", &|s| text(s, 3.0)),
+        ("text 5 mm", &|s| text(s, 5.0)),
+        ("text 15 mm", &|s| text(s, 15.0)),
+    ];
+    let mut bad = Vec::new();
+    for (name, draw) in designs {
+        let took = |extra: &str| -> Vec<f64> {
+            let (_d, mut s) = cameo_4(extra);
+            draw(&mut s);
+            let at = |set: u16| {
+                run(&mut s, "job.set_overrides", json!({ "speed": set }));
+                let r = job::build_input(&JobInput::of(&s).unwrap()).unwrap();
+                flatcraft_engine::jobs::freeze::estimate(&r)
+            };
+            (1..=30).map(at).collect()
+        };
+        let (on, off) = (took(""), took(OFF));
+        for (i, w) in on.windows(2).enumerate() {
+            if w[1] > w[0] + 1e-9 {
+                bad.push(format!(
+                    "{name}: {:.2} s at {}, {:.2} s at {}",
+                    w[0],
+                    i + 1,
+                    w[1],
+                    i + 2
+                ));
+            }
+        }
+        // The table of the report: `--no-capture` shows it.
+        for (i, (on, off)) in on.iter().zip(&off).enumerate() {
+            println!("TABLE|{name}|{}|{off:.1}|{on:.1}|{:.1}", i + 1, on / off);
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
 /// The lowest speed of the preset is the lowest one sent, and a job at that
 /// speed has nothing to slow down to.
 #[test]
