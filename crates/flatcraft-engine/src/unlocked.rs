@@ -330,7 +330,7 @@ fn execute_on(
             let p: Result<OpenParams, _> = crate::commands::parse(params);
             open(session, origin, what, move || {
                 let p = p.as_ref().map_err(Clone::clone)?;
-                Ok(Load::File(p.path.clone()))
+                Ok(Load::File(p.path.clone(), None))
             })
         }
         "document.export" => split(
@@ -961,6 +961,91 @@ pub fn open_bytes(
     })
 }
 
+/// Where [`Install`] leaves the id of the document it opened. The reply of
+/// `project.open` names only its place among the tabs, which is another
+/// design's once a tab closes.
+type IdSlot = std::sync::Arc<Mutex<Option<u64>>>;
+
+/// Where [`open_design`] found or put the design of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landed {
+    /// In this document, which was open already. It may not be the active
+    /// one.
+    Tab(u64),
+    /// In this document, just opened.
+    Opened(u64),
+}
+
+/// How long [`open_design`] waits for the disk to tell the real names of
+/// the open tabs' files.
+const NAMES_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The design of the project file `path`: its tab when the file is open,
+/// also under another name (a link), the active one first; else the file
+/// opens as with `project.open`, and the reply is that command's. A tab
+/// that is found stays where it is and the reply is null.
+pub fn open_design(
+    session: &Mutex<Session>,
+    path: &std::path::Path,
+    origin: Origin,
+) -> Result<(Landed, Value), CommandError> {
+    let tabs: Vec<(u64, PathBuf)> = {
+        let s = lock(session);
+        let active = s.doc().id();
+        let mut tabs: Vec<_> = s
+            .docs
+            .iter()
+            .filter_map(|d| Some((d.id(), d.path.clone()?)))
+            .collect();
+        tabs.sort_by_key(|(id, _)| *id != active);
+        tabs
+    };
+    if let Some(id) = tab_of(path, tabs) {
+        return Ok((Landed::Tab(id), Value::Null));
+    }
+    let slot = IdSlot::default();
+    let id = slot.clone();
+    let path = path.to_path_buf();
+    let out = open(session, origin, "the project was opened", move || {
+        Ok(Load::File(path.clone(), Some(id.clone())))
+    })?;
+    let id = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let id = id.ok_or_else(|| internal_error("project.open"))?;
+    Ok((Landed::Opened(id), out))
+}
+
+/// The first of `tabs` whose file is `path`. Each tab's file is asked for
+/// its real name on a thread of its own: one on a drive that does not
+/// answer counts as another file and holds nothing.
+fn tab_of(path: &std::path::Path, tabs: Vec<(u64, PathBuf)>) -> Option<u64> {
+    let absolute = |p: &std::path::Path| std::path::absolute(p).unwrap_or_else(|_| p.into());
+    let wanted = absolute(path);
+    if let Some((id, _)) = tabs.iter().find(|(_, p)| absolute(p) == wanted) {
+        return Some(*id);
+    }
+    if tabs.is_empty() {
+        return None;
+    }
+    let real = std::fs::canonicalize(path).ok()?;
+    let asked: Vec<_> = tabs
+        .into_iter()
+        .filter_map(|(id, file)| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .name("flatcraft-real-name".into())
+                .spawn(move || tx.send(std::fs::canonicalize(file).ok()))
+                .ok()?;
+            Some((id, rx))
+        })
+        .collect();
+    let until = std::time::Instant::now() + NAMES_WAIT;
+    asked.into_iter().find_map(|(id, rx)| {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        let name = rx.recv_timeout(left).ok()??;
+        (name == real).then_some(id)
+    })
+}
+
 /// Opens a recovery copy ([`crate::recovery::found`]) like `project.open`
 /// opens a file, with its rebuild off the lock. The document is dirty, its
 /// links resolve against the original's folder, and it keeps the
@@ -1268,7 +1353,9 @@ impl Command for FinishSimulatorSend {
 /// What `project.open` reads: a file, or a project's bytes and the name
 /// they go by in errors.
 enum Load {
-    File(PathBuf),
+    /// A file, and where the install leaves the new document's id
+    /// ([`open_design`]).
+    File(PathBuf, Option<IdSlot>),
     Bytes(std::sync::Arc<[u8]>, String),
     /// A recovery copy's bytes ([`open_recovered`]): the name it goes by,
     /// the path the document keeps (none when the original is gone or
@@ -1302,7 +1389,7 @@ fn open(
             (what()?, s.profiles.clone(), s.unlocked_hook.clone())
         };
         let loaded = compute(id, hook, || match &load {
-            Load::File(path) => load_open(&profiles, path),
+            Load::File(path, _) => load_open(&profiles, path),
             Load::Bytes(bytes, name) => load_open_bytes(&profiles, bytes, name),
             Load::Recovered {
                 bytes,
@@ -1331,14 +1418,15 @@ fn open(
                 return Err(e);
             }
         };
-        let (path, recovered) = match load {
-            Load::File(path) => (Some(path), None),
-            Load::Bytes(..) => (None, None),
-            Load::Recovered { path, slot, .. } => (path, Some(slot)),
+        let (path, recovered, id) = match load {
+            Load::File(path, id) => (Some(path), None, id),
+            Load::Bytes(..) => (None, None, None),
+            Load::Recovered { path, slot, .. } => (path, Some(slot), None),
         };
         let install = Install {
             opened: Mutex::new(Some((path, document, notes))),
             recovered,
+            id,
         };
         return s.run_prepared(&install, origin);
     }
@@ -1363,6 +1451,8 @@ struct Install {
     /// A recovery copy: it opens dirty, its reply says so, and its id
     /// and path go here.
     recovered: Option<RecoveredSlot>,
+    /// Where the new document's id goes, for [`open_design`].
+    id: Option<IdSlot>,
 }
 
 impl Command for Install {
@@ -1392,7 +1482,11 @@ impl Command for Install {
             .take()
             .ok_or_else(|| internal_error("project.open"))?;
         let Some(slot) = &self.recovered else {
-            return Ok(install_open(s, path, document, notes));
+            let out = install_open(s, path, document, notes);
+            if let Some(id) = &self.id {
+                *id.lock().unwrap_or_else(PoisonError::into_inner) = Some(s.doc().id());
+            }
+            return Ok(out);
         };
         // The original open in another tab keeps its path alone, so a
         // save of the copy never writes over that tab's file.

@@ -22,6 +22,7 @@ use egui::{Rect, RichText, Sense, Ui, Vec2};
 use egui::{Role, WidgetInfo};
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, Target};
 use flatcraft_engine::journal;
+use flatcraft_engine::unlocked::Landed;
 
 use super::groups;
 use super::home::{self, Thumb};
@@ -341,7 +342,10 @@ pub fn section(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, actions: &mut Ve
                 }
                 let recipes = &app.ui.recipes;
                 let e = &recipes.list()[i];
-                let (there, thumb) = (recipes.there(i), recipes.thumb(i));
+                // An open tab needs no file.
+                let open = |p: &PathBuf| app.open_doc_of(p).is_some();
+                let there = recipes.there(i) || e.path.as_ref().is_some_and(open);
+                let thumb = recipes.thumb(i);
                 let held = if there { app.make_again_held(e) } else { None };
                 ui.push_id(("flatcraft-recipe", &e.id), |ui| {
                     recipe_row(ui, t, e, (there, held), thumb, actions);
@@ -464,18 +468,19 @@ impl FlatCraftApp {
     }
 
     /// The open document of the file `path`, if any, and whether it is
-    /// the active one.
+    /// the active one. Of several tabs of the file the active one counts,
+    /// else the first. It asks no disk: a tab that has the file under
+    /// another name is found when the work runs
+    /// ([`super::long::Work::Design`]).
     pub(crate) fn open_doc_of(&self, path: &std::path::Path) -> Option<(u64, bool)> {
-        let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.into());
+        let wanted = absolute(path);
         let s = lock(&self.session);
-        s.docs
-            .iter()
-            .find(|d| {
-                d.path
-                    .as_deref()
-                    .is_some_and(|p| std::path::absolute(p).unwrap_or_else(|_| p.into()) == abs)
-            })
-            .map(|d| (d.id(), d.id() == s.doc().id()))
+        let active = s.doc().id();
+        std::iter::once(s.doc())
+            .chain(&s.docs)
+            .find(|d| d.path.as_deref().is_some_and(|p| absolute(p) == wanted))
+            .map(|d| (d.id(), d.id() == active))
     }
 
     /// Why Make it again of `e` is dimmed now: its file is open and a job
@@ -492,70 +497,72 @@ impl FlatCraftApp {
     /// Layout as after an open, and the settings go on it at once; a file
     /// that is not open opens first (off the session lock), and the
     /// settings follow ([`super::long::Then::MakeAgain`],
-    /// [`Self::made_again_opened`]). `after` says what the person sees then.
+    /// [`Self::design_landed`]). A second click while it opens changes
+    /// nothing. `after` says what the person sees then.
     pub(crate) fn make_again(&mut self, e: CutEntry, after: PutBack) {
         let Some(path) = e.path.clone() else {
             self.toast(Toast::warning(NEVER_SAVED));
             return;
         };
-        let open = self.open_doc_of(&path);
+        if self.long.puts_back(&e.id, &after) {
+            return;
+        }
+        if let Some((doc_id, _)) = self.open_doc_of(&path) {
+            self.put_back_on_tab(doc_id, &e, after);
+            return;
+        }
+        self.run_long(super::long::LongJob {
+            work: super::long::Work::Design {
+                path: path.clone(),
+                landed: super::long::Landing::default(),
+            },
+            then: super::long::Then::MakeAgain {
+                path,
+                entry: Box::new(e),
+                after,
+            },
+        });
+    }
+
+    /// Brings the open document `doc_id` to the front, in Layout as after
+    /// an open, and puts the settings of the job `e` on it.
+    fn put_back_on_tab(&mut self, doc_id: u64, e: &CutEntry, after: PutBack) {
         // The click may come from a frame drawn before a job of the file's
         // document waited.
-        if let Some(why) = open.and_then(|(doc_id, _)| self.doc_job_holds_now(doc_id)) {
+        if let Some(why) = self.doc_job_holds_now(doc_id) {
             self.toast(Toast::warning(why));
             return;
         }
-        match open {
-            Some((doc_id, active)) => {
-                if !active {
-                    super::inside::leave(&mut self.ui.prepare);
-                    if self
-                        .execute("document.switch", serde_json::json!({ "doc_id": doc_id }))
-                        .is_none()
-                    {
-                        return;
-                    }
-                }
-                // Where an open lands, also from Prepare.
-                self.ui.workspace = Workspace::Layout;
-                self.put_back_here(doc_id, &e, after);
+        if lock(&self.session).doc().id() != doc_id {
+            super::inside::leave(&mut self.ui.prepare);
+            let switch = serde_json::json!({ "doc_id": doc_id });
+            if self.execute("document.switch", switch).is_none() {
+                return;
             }
-            None => self.run_long(super::long::LongJob {
-                work: super::long::Work::Open(path.clone()),
-                then: super::long::Then::MakeAgain {
-                    path,
-                    entry: Box::new(e),
-                    after,
-                },
-            }),
         }
+        self.ui.workspace = Workspace::Layout;
+        self.put_back_here(doc_id, e, after);
     }
 
-    /// The file of the job `e` opened (`v`, the reply of `project.open`):
-    /// the usual follow-up of an open, then its settings on the document
-    /// that opened, while it is the active one.
-    pub(crate) fn made_again_opened(
+    /// The design of the job `e` is there: `landed` in a tab that was open
+    /// by then, or just opened (`v`, the reply of `project.open`) with the
+    /// usual follow-up of an open. Then the settings go on that document
+    /// and no other, while it is the active one.
+    pub(crate) fn design_landed(
         &mut self,
         path: &Path,
         e: &CutEntry,
         after: PutBack,
+        landed: Option<Landed>,
         v: &serde_json::Value,
     ) {
-        self.opened(path, v);
-        let opened = {
-            let s = lock(&self.session);
-            v["doc_id"].as_u64().or_else(|| {
-                v["index"]
-                    .as_u64()
-                    .and_then(|i| s.docs.get(usize::try_from(i).ok()?))
-                    .map(|d| d.id())
-            })
-        };
-        match opened {
-            Some(doc_id) => {
+        match landed {
+            Some(Landed::Tab(doc_id)) => self.put_back_on_tab(doc_id, e, after),
+            Some(Landed::Opened(doc_id)) => {
+                self.opened(path, v);
                 self.put_back_here(doc_id, e, after);
             }
-            // The reply names no document.
+            // The work did not say which document it is.
             None => self.toast(Toast::warning(flatcraft_engine::unlocked::NOT_ACTIVE)),
         }
     }

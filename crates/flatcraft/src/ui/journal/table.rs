@@ -353,6 +353,8 @@ fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz::TimeZone)
     });
     if clicked {
         st.list_picks();
+        st.look_again();
+        ui.ctx().request_repaint();
     }
     st.view = Some((
         shown_area.state.clamped_offset().y,

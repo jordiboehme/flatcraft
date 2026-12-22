@@ -691,6 +691,13 @@ impl JournalState {
         }
     }
 
+    /// Asks again whether the picked job's file is there: the person comes
+    /// back to the window, or clicks the row. The answer from before stays
+    /// until the new one is in.
+    pub(crate) fn look_again(&mut self) {
+        self.looked = None;
+    }
+
     /// The person went elsewhere: the pictures are let go, the rest waits
     /// for them.
     fn leave(&mut self) {
@@ -1145,7 +1152,7 @@ impl FlatCraftApp {
         }
         if let Some(file) = &e.path {
             if w.looked.as_ref() != Some(&id) {
-                w.files.forget(file);
+                w.files.stale(file);
             }
             w.files.ask(file, &w.file_check, ctx);
         }

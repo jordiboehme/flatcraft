@@ -3619,6 +3619,269 @@ fn a_drive_that_hangs_never_holds_the_journal() {
     step_until(&mut h, "the far file", |h| !off(h, jn::USE));
 }
 
+/// The long commands run with `after` right behind each, before the
+/// window takes the reply. Each waits for one word of the sender.
+fn hold_opens(
+    h: &mut AppHarness,
+    after: impl Fn(&SharedSession) + Send + Sync + 'static,
+) -> mpsc::Sender<()> {
+    use flatcraft::ui::long;
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    app_mut(h).long.set_runner(move |s, work| {
+        wait.lock().unwrap().recv().ok();
+        let done = long::run(s, work);
+        after(s);
+        done
+    });
+    go
+}
+
+/// How many tabs show the file `path`, by any of its names.
+fn tabs_of(s: &SharedSession, path: &std::path::Path) -> usize {
+    let real = std::fs::canonicalize(path).unwrap();
+    let s = s.lock().unwrap();
+    let of = |d: &&flatcraft_engine::session::DocState| {
+        let p = d
+            .path
+            .as_deref()
+            .and_then(|p| std::fs::canonicalize(p).ok());
+        p.as_ref() == Some(&real)
+    };
+    s.docs.iter().filter(of).count()
+}
+
+/// The place of a tab says nothing about its design once another one is
+/// closed: both buttons that open a file.
+#[test]
+fn settings_never_land_on_a_tab_an_agent_made_meanwhile() {
+    use flatcraft::ui::recipes;
+    for button in [jn::USE, recipes::MAKE_AGAIN] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let path = saved_fox(&dir, &s);
+        common::import_square(&s);
+        let first = s.lock().unwrap().doc().id();
+        let mut e = fox_job(Some(&path));
+        e.recipe = Some("Fox stickers".into());
+        let mut h = use_window(&dir, &s, vec![e]);
+        let go = hold_opens(&mut h, move |s| {
+            let close = serde_json::json!({ "doc_id": first, "discard_changes": true });
+            exec(s, "document.close", close);
+            exec(s, "document.new", serde_json::json!({}));
+            common::import_square(s);
+        });
+        pick_only(&mut h, "Fox stickers");
+        detail_button(&mut h, button).click();
+        go.send(()).unwrap();
+        step_until(&mut h, "it opened", |h| !app(h).long.busy());
+        h.run_plan();
+        let got: Vec<_> = {
+            let s = s.lock().unwrap();
+            let of = |d: &flatcraft_engine::session::DocState| {
+                let step = &d.document.job.steps[0];
+                (d.path.is_some(), step.speed, step.force)
+            };
+            s.docs.iter().map(of).collect()
+        };
+        let fox = (true, Some(5), Some(18));
+        assert_eq!(got, [fox, (false, None, None)], "{button}");
+        let said = "Another document became active, so nothing was changed.";
+        assert_eq!(notice(&h), (said.to_string(), None), "{button}");
+    }
+}
+
+/// A slow open and an impatient person: the same button twice, then
+/// another job of the same file.
+#[test]
+fn a_file_asked_for_twice_opens_one_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    common::import_square(&s);
+    let mut other = fox_job(Some(&path));
+    other.id = "g".into();
+    other.recipe = Some("Fox again".into());
+    other.steps[0].force = 9;
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path)), other]);
+    let go = hold_opens(&mut h, |_| {});
+    pick_only_now(&mut h, "Fox");
+    for _ in 0..2 {
+        node(&h, Role::Button, jn::USE).click();
+        for _ in 0..3 {
+            h.step();
+        }
+    }
+    assert_eq!(app(&h).long.queued(), 1, "the second click changes nothing");
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
+    pick_only_now(&mut h, "Fox again");
+    node(&h, Role::Button, jn::USE).click();
+    for _ in 0..3 {
+        h.step();
+    }
+    for _ in 0..3 {
+        go.send(()).unwrap();
+    }
+    step_until(&mut h, "they opened", |h| !app(h).long.busy());
+    h.run_plan();
+    assert_eq!(tabs_of(&s, &path), 1);
+    assert_eq!(
+        speed_force(&s),
+        (Some(3), Some(9)),
+        "the last one asked for"
+    );
+    assert_eq!(common::undo_len(&s), 2);
+}
+
+/// [`pick_only`] without waiting for the workers.
+fn pick_only_now(h: &mut AppHarness, doc: &str) {
+    let rect = app(h).ui.journal.rect.expect("the journal is drawn");
+    h.query_all_by_label(doc)
+        .find(|n| rect.contains(n.rect().center()) && n.accesskit_node().role() == Role::Label)
+        .expect("the row")
+        .click();
+    h.step();
+    step_until(h, "its file", |h| {
+        h.query_all_by_role_and_label(Role::Button, jn::USE)
+            .any(|n| !n.accesskit_node().is_disabled())
+    });
+    h.step();
+}
+
+#[test]
+fn use_takes_the_front_one_of_two_tabs_of_the_file() {
+    for front in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let path = saved_fox(&dir, &s);
+        let open_fox = || {
+            exec(&s, "project.open", serde_json::json!({ "path": path }));
+            common::import_square(&s);
+            s.lock().unwrap().doc().id()
+        };
+        let older = open_fox();
+        let newer = open_fox();
+        if !front {
+            exec(&s, "document.new", serde_json::json!({}));
+        }
+        let mut h = use_window(&dir, &s, vec![fox_job(Some(&path))]);
+        pick_only(&mut h, "Fox");
+        if front {
+            assert!(detail_card(&mut h, jn::USE_HERE, jn::USE_HERE_OWN));
+        }
+        use_it(&mut h, jn::USE);
+        let active = s.lock().unwrap().doc().id();
+        assert_eq!(active, if front { newer } else { older }, "front {front}");
+        assert_eq!(speed_force(&s), (Some(3), Some(15)));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_open_under_another_name_is_not_opened_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    let link = dir.path().join("Link.flatcraft");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    exec(&s, "project.open", serde_json::json!({ "path": path }));
+    common::import_square(&s);
+    let fox = s.lock().unwrap().doc().id();
+    exec(&s, "document.new", serde_json::json!({}));
+    common::import_square(&s);
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&link))]);
+    pick_only(&mut h, "Fox");
+    use_it(&mut h, jn::USE);
+    assert_eq!(tabs_of(&s, &path), 1);
+    assert_eq!(s.lock().unwrap().doc().id(), fox);
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(notice(&h).1, UNDO_CARD);
+}
+
+/// The person puts the file back while its job stays picked.
+#[test]
+fn a_file_that_comes_back_is_seen() {
+    for by in ["the focus", "a click on the row"] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let path = saved_fox(&dir, &s);
+        let away = dir.path().join("away");
+        std::fs::rename(&path, &away).unwrap();
+        let mut h = use_window(&dir, &s, vec![fox_job(Some(&path))]);
+        pick_only(&mut h, "Fox");
+        assert!(dimmed(&mut h, jn::USE));
+        std::fs::rename(&away, &path).unwrap();
+        if by == "the focus" {
+            h.event(egui::Event::WindowFocused(true));
+            h.run_plan();
+            h.run_plan();
+        } else {
+            pick_only(&mut h, "Fox");
+            h.run_plan();
+        }
+        assert!(!dimmed(&mut h, jn::USE), "{by}");
+    }
+}
+
+#[test]
+fn make_it_again_works_on_an_open_design_whose_file_is_gone() {
+    use flatcraft::ui::recipes;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    exec(&s, "project.open", serde_json::json!({ "path": path }));
+    std::fs::remove_file(&path).unwrap();
+    let mut e = fox_job(Some(&path));
+    e.recipe = Some("Fox stickers".into());
+    let mut h = use_window(&dir, &s, vec![e]);
+    pick_only(&mut h, "Fox stickers");
+    assert!(!dimmed(&mut h, recipes::MAKE_AGAIN));
+    use_it(&mut h, recipes::MAKE_AGAIN);
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+}
+
+/// Down held over many jobs on a dead drive: a few threads wait, not one
+/// for each job.
+#[test]
+fn a_dead_drive_holds_only_a_few_threads() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let jobs = (0..40).map(|i| {
+        let mut e = fox_job(Some(std::path::Path::new(&format!(
+            "/Volumes/Away/{i}.flatcraft"
+        ))));
+        e.id = format!("e{i:02}");
+        e
+    });
+    let mut h = use_window(&dir, &s, jobs.collect());
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let n = asked.clone();
+    let w = std::mem::take(&mut app_mut(&mut h).ui.journal);
+    app_mut(&mut h).ui.journal = w.with_file_check(Arc::new(move |_| {
+        n.fetch_add(1, Ordering::SeqCst);
+        // Until the sender goes.
+        wait.lock().unwrap().recv().is_err()
+    }));
+    for _ in 0..40 {
+        h.key_press(egui::Key::ArrowDown);
+        h.step();
+    }
+    assert!(app(&h).ui.journal.looks_for_files());
+    drop(go);
+    let live = |h: &AppHarness| {
+        !node(h, Role::Button, jn::USE)
+            .accesskit_node()
+            .is_disabled()
+    };
+    step_until(&mut h, "the last one is asked for in the end", live);
+    let asked = asked.load(Ordering::SeqCst);
+    assert!(asked <= 10, "{asked} looks");
+}
+
 #[test]
 fn make_it_again_still_lands_in_layout() {
     use flatcraft::ui::recipes;
@@ -4642,9 +4905,13 @@ fn make_it_again_from_the_journal() {
         app(&h).ui.toasts.last().unwrap().text,
         recipes::made_again("Fox stickers")
     );
-    // It went to Layout. The file gone: dimmed with why.
+    // It went to Layout. The file and its tab gone: dimmed with why.
     assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     std::fs::remove_file(&path).unwrap();
+    let fox = s.lock().unwrap().doc().id();
+    exec(&s, "document.new", serde_json::json!({}));
+    let close = serde_json::json!({ "doc_id": fox, "discard_changes": true });
+    exec(&s, "document.close", close);
     open(&mut h);
     pick_only(&mut h, "Owl");
     pick_only(&mut h, "Fox stickers");

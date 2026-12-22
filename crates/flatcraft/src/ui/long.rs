@@ -44,6 +44,10 @@ pub enum Work {
     },
     /// `project.open` of a file.
     Open(PathBuf),
+    /// The design of a project file, for a job's settings: its tab when it
+    /// is open by the time this runs, else the file opens
+    /// ([`flatcraft_engine::unlocked::open_design`]). `landed` says where.
+    Design { path: PathBuf, landed: Landing },
     /// A sample project built into the window.
     Sample { bytes: Arc<[u8]>, title: String },
     /// "Send to Simulator (...)" for the document `doc_id`, clicked for
@@ -59,6 +63,28 @@ pub enum Work {
         recovered: flatcraft_engine::recovery::Recovered,
         own: Own,
     },
+}
+
+/// Where [`Work::Design`] landed, left by the worker for the window.
+#[derive(Debug, Clone, Default)]
+pub struct Landing(Arc<std::sync::Mutex<Option<flatcraft_engine::unlocked::Landed>>>);
+
+impl Landing {
+    fn put(&self, landed: flatcraft_engine::unlocked::Landed) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(landed);
+    }
+
+    /// `None` when the work did not say.
+    pub fn take(&self) -> Option<flatcraft_engine::unlocked::Landed> {
+        let mut landed = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        landed.take()
+    }
 }
 
 /// This window's recovery folder, for [`Work::Recover`].
@@ -127,7 +153,9 @@ impl LongJob {
     pub fn command(&self) -> &'static str {
         match &self.work {
             Work::Command { command, .. } => command,
-            Work::Open(_) | Work::Sample { .. } | Work::Recover { .. } => "project.open",
+            Work::Open(_) | Work::Design { .. } | Work::Sample { .. } | Work::Recover { .. } => {
+                "project.open"
+            }
             Work::SimulatorSend { .. } => "job.send",
         }
     }
@@ -254,6 +282,19 @@ impl LongJobs {
         usize::from(self.running.is_some()) + self.queue.len()
     }
 
+    /// True while the settings of the job `entry` are on their way to its
+    /// design with the same follow-up `after`.
+    pub fn puts_back(&self, entry: &str, after: &super::recipes::PutBack) -> bool {
+        self.running
+            .iter()
+            .map(|(j, _)| j)
+            .chain(self.queue.iter())
+            .any(|j| {
+                matches!(&j.then, Then::MakeAgain { entry: e, after: a, .. }
+                    if e.id == entry && a == after)
+            })
+    }
+
     /// The recovered copies whose Open runs or waits.
     pub fn recovering(&self) -> Vec<flatcraft_engine::recovery::Recovered> {
         self.running
@@ -355,6 +396,11 @@ pub fn run(session: &SharedSession, work: Work) -> Result<Value, CommandError> {
             serde_json::json!({ "path": path }),
             Origin::User,
         ),
+        Work::Design { path, landed } => {
+            let (at, reply) = unlocked::open_design(session, &path, Origin::User)?;
+            landed.put(at);
+            Ok(reply)
+        }
         Work::Sample { bytes, title } => unlocked::open_bytes(session, bytes, &title, Origin::User),
         Work::SimulatorSend {
             doc_id, plotter_id, ..

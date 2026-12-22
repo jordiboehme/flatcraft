@@ -5822,6 +5822,59 @@ fn use_these_settings_instead_cancels_and_opens_the_design() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// An agent closes a tab and makes a design of its own while the file
+/// opens: the settings go on neither, from both buttons.
+#[test]
+fn settings_never_go_on_an_agents_new_design() {
+    use flatcraft::ui::long;
+    /// Right behind each long command, before the window takes its reply:
+    /// closes the first tab and makes a design with a square.
+    fn agent_steps_in(h: &mut AppHarness, s: &SharedSession) {
+        common::import_square(s);
+        let first = s.lock().unwrap().doc().id();
+        app_mut(h).long.set_runner(move |s, work| {
+            let done = long::run(s, work);
+            let close = json!({ "doc_id": first, "discard_changes": true });
+            run(s, "document.close", close);
+            run(s, "document.new", json!({}));
+            common::import_square(s);
+            done
+        });
+    }
+    let untouched = |s: &SharedSession| {
+        let g = s.lock().unwrap();
+        let step = &g.doc().document.job.steps[0];
+        g.docs.len() == 2 && g.doc().path.is_none() && step.speed.is_none()
+    };
+    // The button in Jobs.
+    let dir = tempfile::tempdir().unwrap();
+    old_entry(&dir, Some(bee_file(&dir)));
+    let mut h = next_start(&dir, Files::default());
+    to_jobs(&mut h);
+    let s = app(&h).session.clone();
+    agent_steps_in(&mut h, &s);
+    press_bar(&mut h, ra::USE);
+    step_patiently(&mut h, "the open", |h| !app(h).long.busy());
+    assert!(untouched(&s), "{:?}", app(&h).ui.toasts);
+    assert_eq!(undo_of(&h, &jn::used("Bee")), None);
+    // "Use these settings instead".
+    let mut b = Bench::new(On::Plotter);
+    let doc = b.s.lock().unwrap().doc().id();
+    let close = json!({ "doc_id": doc, "discard_changes": true });
+    run(&b.s, "document.close", close);
+    b.changed(None);
+    step_patiently(&mut b.h, "the disk's answer", |h| {
+        !app(h).ui.jobs.kept.looking()
+    });
+    agent_steps_in(&mut b.h, &b.s);
+    b.h.run_plan();
+    let at = b.button(start_check::USE_INSTEAD);
+    common::click_at(&mut b.h, at);
+    step_patiently(&mut b.h, "the open", |h| !app(h).long.busy());
+    assert!(untouched(&b.s), "{:?}", app(&b.h).ui.toasts);
+    assert_eq!(undo_of(&b.h, &jn::used("Rect")), None);
+}
+
 /// The file goes after the last look at it: the open finds out, and says
 /// it like the dimmed button does.
 #[test]

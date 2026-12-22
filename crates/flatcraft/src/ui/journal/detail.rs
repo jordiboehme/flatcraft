@@ -529,9 +529,7 @@ fn use_ui(
     out: &mut Vec<Do>,
 ) {
     let gone = st.is_removed(&e.id).then_some(REMOVED_WHY);
-    // A design that is open needs no file: its tab comes to the front.
     let file_why = match file_why {
-        _ if facts.own.is_some() => None,
         Some(NO_FILE) => Some(USE_NO_FILE),
         Some(GONE) => Some(USE_GONE),
         why => why,
@@ -619,6 +617,9 @@ pub(super) fn detail_ui(
                     out.push(Do::OpenFile(p.clone()));
                 }
             });
+            // A design that is open needs no file: its tab comes to the
+            // front.
+            let file_why = file_why.filter(|_| facts.own.is_none());
             use_ui(ui, st, e, file_why, facts, out);
             if e.unsaved_changes {
                 ui.add_space(metrics::SPACE_8);

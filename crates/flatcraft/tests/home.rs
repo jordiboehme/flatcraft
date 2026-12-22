@@ -1393,6 +1393,30 @@ fn make_it_again_names_unsaved_changes() {
     }
 }
 
+/// An open tab needs no file: one rule on Home, in Jobs and in the
+/// Journal.
+#[test]
+fn make_it_again_needs_no_file_while_its_tab_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    fox_project(&s, &path);
+    let e = cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&path));
+    pinned(&dir, &e, "Fox");
+    let open = json!({ "path": path });
+    let mut g = s.lock().unwrap();
+    g.execute("project.open", open, Origin::User).unwrap();
+    drop(g);
+    std::fs::remove_file(&path).unwrap();
+    let mut h = home_window(&dir, &s);
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+        .click();
+    h.run_plan();
+    assert_eq!(step_force(&s), Some(14));
+}
+
 #[test]
 fn a_gone_file_offers_only_the_settings() {
     let dir = tempfile::tempdir().unwrap();

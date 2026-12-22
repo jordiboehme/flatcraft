@@ -2746,7 +2746,11 @@ impl FlatCraftApp {
                 }
             }
             long::Then::MakeAgain { path, entry, after } => {
-                self.made_again_opened(&path, &entry, after, &v);
+                let landed = match &job.work {
+                    long::Work::Design { landed, .. } => landed.take(),
+                    _ => None,
+                };
+                self.design_landed(&path, &entry, after, landed, &v);
             }
             long::Then::Sample => {
                 for w in v["warnings"].as_array().into_iter().flatten() {
@@ -5587,6 +5591,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         app.sysclip.look();
     }
     if focused {
+        app.ui.journal.look_again();
         app.ui.prepare.sources.check_pending = true;
         // Another window may have opened or thrown away a recovered copy.
         home::refresh_recovered(app);
