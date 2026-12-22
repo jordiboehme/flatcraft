@@ -21,7 +21,7 @@ use flatcraft_path::{Compensation, OtherStep, PipelineSettings, PlacedPath, Poly
 use kurbo::{Point, Rect, Vec2};
 
 use crate::cutgeom::{self, CutGeometry, CutPiece};
-use crate::job::{JOIN_TOLERANCE_MM, JobInput, JobObject, place_pieces, plan_area};
+use crate::job::{JOIN_TOLERANCE_MM, JobInput, JobObject, Moved, place_pieces, plan_area};
 use crate::line_styles::RingStyles;
 use crate::steps::{CutFrom, surely_another_sheet};
 
@@ -50,10 +50,20 @@ impl PartStep {
 }
 
 /// One step and its objects.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 struct Part {
     step: PartStep,
     objects: Vec<JobObject>,
+    /// Where the objects were, for a cut that moved them.
+    moved: Option<Moved>,
+}
+
+/// Where the objects were follows from what is compared elsewhere: the move
+/// of the [`Sheet`].
+impl PartialEq for Part {
+    fn eq(&self, other: &Self) -> bool {
+        self.step == other.step && self.objects == other.objects
+    }
 }
 
 impl Part {
@@ -62,6 +72,7 @@ impl Part {
         let mut part = Self {
             step: PartStep::of(step),
             objects: own.collect(),
+            moved: None,
         };
         if step.tool == Tool::Pen {
             // As `JobInput::for_step`: a pen draws every line as it is.
@@ -101,7 +112,12 @@ impl Part {
             if let Some(x) = flip.and_then(|f| f.get(&o.id)) {
                 crate::mirror::reflect(&mut o.transform, *x);
             }
-            o.transform.center_mm += by;
+        }
+        if by != Vec2::ZERO {
+            out.moved = Some(Moved::of(&out.objects, by));
+            for o in &mut out.objects {
+                o.transform.center_mm += by;
+            }
         }
         out
     }
@@ -114,6 +130,7 @@ impl Part {
         step.tool = self.step.tool;
         step.weed = self.step.weed;
         one.objects = self.objects.clone();
+        one.cut.set_moved(self.moved.clone());
         one
     }
 }
@@ -320,6 +337,7 @@ pub(crate) fn others(input: &JobInput, area: Rect, own: bool) -> Vec<OtherStep> 
     let itself = Part {
         step: PartStep::of(step),
         objects: input.objects.clone(),
+        moved: input.cut.moved_from(),
     };
     let mut parts: Vec<(&Part, bool)> = Vec::new();
     let around = input.sheet.parts_for(step.id);
@@ -472,7 +490,8 @@ fn left_out(
 
 /// The cut geometry of `objects` with the knife of `job`.
 fn geometry(job: &JobInput, objects: &[JobObject]) -> Arc<CutGeometry> {
-    cutgeom::objects_cut_geometry(objects, job.tolerance_mm(), job.min_width_mm(), None)
+    job.cut_of(objects, None, &|| false)
+        .expect("a build that is never stopped ends")
 }
 
 /// `o` with every line cut solid that is cut at all.

@@ -38,7 +38,7 @@ use i_overlay::core::fill_rule::FillRule as OverlayFill;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::core::solver::Solver;
 use i_overlay::float::overlay::{FloatOverlay, OverlayOptions};
-use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, StrokeOpts};
+use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, StrokeOpts, Vec2};
 
 use crate::job::{JobInput, JobObject};
 use crate::line_styles::RingStyles;
@@ -502,42 +502,102 @@ impl CutGeometry {
             .cloned()
     }
 
-    /// What each object gives on its own, at a place `by` further: the seed
-    /// for a build of the same objects moved by it. Everything that looks
-    /// across objects, and all that is worked out on demand, is left empty,
-    /// so such a build works it out again.
-    pub(crate) fn moved_seed(&self, by: kurbo::Vec2) -> Arc<CutGeometry> {
+    /// This cut `by` further, as the cut of `objects`: the same objects,
+    /// moved. Nothing is worked out again, since a boolean rounds in
+    /// another way at another place: a weld, a covering or a bridge that
+    /// only just holds could come out differently there.
+    ///
+    /// Only the waste for a new bridge stays behind: it is asked of a
+    /// document's own cut, never of a moved one.
+    pub(crate) fn moved(&self, objects: &[JobObject], by: Vec2) -> CutGeometry {
         let to = Affine::translate(by);
-        let solo = self.solo.iter().map(|(id, s)| {
-            let mut key = s.key.clone();
-            // The same sum as the object's own, so the key fits it.
-            key.transform.center_mm += by;
-            let pieces = s.pieces.iter().map(|p| CutPiece {
+        let rings = |r: &[Contour]| -> Vec<Contour> {
+            r.iter()
+                .map(|c| c.iter().map(|p| [p[0] + by.x, p[1] + by.y]).collect())
+                .collect()
+        };
+        let pieces = |p: &Arc<Vec<CutPiece>>| {
+            let moved = p.iter().map(|p| CutPiece {
                 path: to * &p.path,
                 ..p.clone()
             });
-            let styled = s.styled.iter().map(|l| StyledLine {
+            Arc::new(moved.collect::<Vec<_>>())
+        };
+        let lines = |l: &Arc<Vec<StyledLine>>| {
+            let moved = l.iter().map(|l| StyledLine {
                 path: to * &l.path,
                 ..l.clone()
             });
+            Arc::new(moved.collect::<Vec<_>>())
+        };
+        let solo = objects.iter().filter_map(|o| {
+            let s = self.solo.get(&o.id)?;
             let moved = Solo {
-                key,
-                pieces: Arc::new(pieces.collect()),
+                key: PieceKey::of(o),
+                pieces: pieces(&s.pieces),
                 facts: s.facts,
                 bounds: s.bounds.map(|b| b + by),
                 clipped: s.clipped,
                 painted: Default::default(),
-                styled: Arc::new(styled.collect()),
+                styled: lines(&s.styled),
                 dashes: Default::default(),
             };
-            (*id, moved)
+            Some((o.id, moved))
         });
-        Arc::new(CutGeometry {
-            solo: solo.collect(),
+        let bridges = self.bridges.as_deref().map(|layer| {
+            let mut layer = layer.clone();
+            for b in layer.per_bridge.values_mut() {
+                b.band = rings(&b.band);
+                for s in &mut b.spans {
+                    s.area = rings(&s.area);
+                }
+            }
+            Arc::new(layer)
+        });
+        CutGeometry {
+            per_object: self
+                .per_object
+                .iter()
+                .map(|(id, p)| (*id, pieces(p)))
+                .collect(),
+            facts: self.facts.clone(),
+            bounds: self
+                .bounds
+                .iter()
+                .map(|(id, b)| (*id, b.map(|b| b + by)))
+                .collect(),
+            warnings: self.warnings.clone(),
             tolerance_mm: self.tolerance_mm,
             min_width_mm: self.min_width_mm,
-            ..CutGeometry::default()
-        })
+            merged_into: self.merged_into.clone(),
+            covered: self.covered.clone(),
+            regions: self
+                .regions
+                .iter()
+                .map(|(id, r)| (*id, Arc::new(rings(r))))
+                .collect(),
+            seen_shapes: self
+                .seen_shapes
+                .iter()
+                .map(|(id, seen)| {
+                    let seen = seen.iter().map(|(w, b)| (*w, b.map(|b| b + by)));
+                    (*id, seen.collect())
+                })
+                .collect(),
+            uncut: self.uncut.iter().map(|(id, l)| (*id, lines(l))).collect(),
+            wholes: self.wholes.iter().map(|(id, l)| (*id, lines(l))).collect(),
+            solo: solo.collect(),
+            order: self.order.clone(),
+            cross: self.cross,
+            bridges,
+            bridged: self.bridged,
+            waste: Default::default(),
+            parts: self
+                .parts
+                .iter()
+                .map(|p| Arc::new(p.moved(objects, by)))
+                .collect(),
+        }
     }
 
     /// The keep mode object `id` was built with, `None` for an unknown id.

@@ -1753,8 +1753,8 @@ fn a_dropped_bar_is_named_in_the_sliver_hint() {
     assert!(!hint.contains('\u{2014}'), "{hint}");
 }
 
-/// The seed of a job that starts at the origin is the document's cut,
-/// moved: it gives what a build from nothing gives there.
+/// The cut of a job that starts at the origin is the cut of Layout,
+/// moved, whether it was there already or not.
 #[test]
 fn a_moved_seed_gives_the_moved_cut() {
     use flatcraft_engine::cutgeom::CutGeometry;
@@ -1841,11 +1841,11 @@ fn a_moved_seed_gives_the_moved_cut() {
                         .end_point()
                         .zip(q.end_point())
                         .map_or(0.0, |(p, q)| (p + by).distance(q));
-                    assert!(d < 1e-6, "{id:?}: {p:?} {q:?}");
+                    assert!(d < 1e-9, "{id:?}: {p:?} {q:?}");
                 }
             }
             let (x, y) = (a.bounds(*id).unwrap() + by, b.bounds(*id).unwrap());
-            assert!((x.origin() - y.origin()).hypot() < 1e-6);
+            assert!((x.origin() - y.origin()).hypot() < 1e-9);
         }
     };
     for by in [Vec2::new(-37.3, 112.91), Vec2::new(-900.123, -400.7)] {

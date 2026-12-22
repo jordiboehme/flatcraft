@@ -847,11 +847,9 @@ pub struct JobInput {
 #[derive(Debug, Clone, Default)]
 pub struct CutSeed {
     seed: Option<Arc<CutGeometry>>,
-    /// How far the input's objects lie from the seed's. The build moves
-    /// the seed first; a frame, which never builds, does not.
-    by: kurbo::Vec2,
-    /// The moved seed, once a build made it. Clones share it.
-    moved: Arc<std::sync::OnceLock<Arc<CutGeometry>>>,
+    /// Set for objects that were moved: their cut is worked out where they
+    /// were, then moved as a whole.
+    moved: Option<Moved>,
     resolved: std::sync::OnceLock<Arc<CutGeometry>>,
     /// The key under which workers share one build (see [`ShareKey`]).
     share: Option<ShareKey>,
@@ -866,26 +864,63 @@ impl CutSeed {
         }
     }
 
-    /// The seed for objects that lie `by` further than this seed's, whose
-    /// geometry `resolved` is, when it was built.
-    fn moved(self, by: kurbo::Vec2) -> Self {
-        let (seed, before) = match self.resolved.into_inner() {
-            Some(built) => (Some(built), kurbo::Vec2::ZERO),
-            None => (self.seed, self.by),
-        };
+    /// Where the input's objects were, when they were moved.
+    pub(crate) fn moved_from(&self) -> Option<Moved> {
+        self.moved.clone()
+    }
+
+    pub(crate) fn set_moved(&mut self, moved: Option<Moved>) {
+        self.moved = moved;
+    }
+
+    /// The seed of the same objects once each of them is moved by `by`;
+    /// `objects` are they before that.
+    fn moved(self, objects: &[JobObject], by: kurbo::Vec2) -> Self {
+        // Moved before: the first place counts, and what was built there.
+        if let Some(before) = &self.moved {
+            let moved = Moved {
+                by: before.by + by,
+                ..before.clone()
+            };
+            return Self {
+                moved: Some(moved),
+                ..Self::new(self.seed)
+            };
+        }
         Self {
-            by: before + by,
-            ..Self::new(seed)
+            moved: Some(Moved::of(objects, by)),
+            ..Self::new(self.resolved.into_inner().or(self.seed))
+        }
+    }
+}
+
+/// Where the objects of an input were before they were moved.
+#[derive(Debug, Clone)]
+pub(crate) struct Moved {
+    /// The centre of each. Kept as it was and not worked out from the
+    /// move, so a cut that is there already fits exactly.
+    from: Arc<std::collections::BTreeMap<ObjectId, kurbo::Point>>,
+    by: kurbo::Vec2,
+}
+
+impl Moved {
+    /// The move by `by` of `objects`, which are still where they were.
+    pub(crate) fn of(objects: &[JobObject], by: kurbo::Vec2) -> Self {
+        let from = objects.iter().map(|o| (o.id, o.transform.center_mm));
+        Self {
+            from: Arc::new(from.collect()),
+            by,
         }
     }
 
-    /// The seed where the input's objects are.
-    fn placed(&self) -> Option<Arc<CutGeometry>> {
-        let seed = self.seed.as_ref()?;
-        if self.by == kurbo::Vec2::ZERO {
-            return Some(seed.clone());
+    /// The moved `objects` where they were.
+    fn back(&self, objects: &[JobObject]) -> Vec<JobObject> {
+        let mut out = objects.to_vec();
+        for o in &mut out {
+            let c = &mut o.transform.center_mm;
+            *c = self.from.get(&o.id).copied().unwrap_or(*c - self.by);
         }
-        Some(self.moved.get_or_init(|| seed.moved_seed(self.by)).clone())
+        out
     }
 }
 
@@ -1133,12 +1168,33 @@ impl JobInput {
 
     fn build_cut_geometry(&self) -> Arc<CutGeometry> {
         self.count_build();
-        cutgeom::objects_cut_geometry(
-            &self.objects,
-            self.tolerance_mm(),
-            self.min_width_mm(),
-            self.cut.placed().as_ref(),
-        )
+        self.cut_of(&self.objects, self.cut.seed.as_ref(), &|| false)
+            .expect("a build that is never stopped ends")
+    }
+
+    /// The cut geometry of `objects` with the knife of this input, from
+    /// `seed` where it fits. Objects this input moved are cut where they
+    /// were, and the cut is moved: the same lines as in Layout. `None` if
+    /// `stop` said so.
+    pub(crate) fn cut_of(
+        &self,
+        objects: &[JobObject],
+        seed: Option<&Arc<CutGeometry>>,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Arc<CutGeometry>> {
+        let build = |objects: &[JobObject]| {
+            cutgeom::objects_cut_geometry_until(
+                objects,
+                self.tolerance_mm(),
+                self.min_width_mm(),
+                seed,
+                stop,
+            )
+        };
+        match &self.cut.moved {
+            None => build(objects),
+            Some(m) => Some(Arc::new(build(&m.back(objects))?.moved(objects, m.by))),
+        }
     }
 
     /// Counts a build its seed does not answer (see `cut_builds`; nothing
@@ -1188,13 +1244,7 @@ impl JobInput {
         }
         let build = || {
             self.count_build();
-            cutgeom::objects_cut_geometry_until(
-                &self.objects,
-                self.tolerance_mm(),
-                self.min_width_mm(),
-                self.cut.placed().as_ref(),
-                stop,
-            )
+            self.cut_of(&self.objects, self.cut.seed.as_ref(), stop)
         };
         let built = match self.cut.share {
             Some(key) => shared_build(key, stop, build)?,
@@ -1214,8 +1264,8 @@ impl JobInput {
             return Some(g.clone());
         }
         let seed = self.cut.seed.as_ref()?;
-        // Moving the seed is work for a worker.
-        if self.cut.by != kurbo::Vec2::ZERO {
+        // Moving a cut is work for a worker.
+        if self.cut.moved.is_some() {
             return None;
         }
         seed.is_for(&self.objects, self.tolerance_mm(), self.min_width_mm())
@@ -1544,14 +1594,7 @@ impl JobInput {
             auto_waiting: Default::default(),
             auto_frames: Vec::new(),
             // The first seed is the whole document's.
-            cut: match &self.cut.seed {
-                Some(_) => CutSeed {
-                    resolved: std::sync::OnceLock::new(),
-                    share: None,
-                    ..self.cut.clone()
-                },
-                None => CutSeed::new(self.seed_geometry()),
-            },
+            cut: CutSeed::new(self.cut.seed.clone().or_else(|| self.seed_geometry())),
             mirror: self.mirror.clone(),
             cut_mirror: self.cut_mirror,
             cut_nowhere: Vec::new(),
@@ -1655,9 +1698,13 @@ impl JobInput {
 
     /// The input moved to the origin of its roll as `start` says: every
     /// object, what else lies on the sheet and the frames a free spot keeps
-    /// clear of. The cut geometry is built again (seeded) and never shared
-    /// with the document's build.
+    /// clear of. The cut geometry is the one of the objects where they were,
+    /// moved as a whole, and never shared with the document's build.
     pub fn moved(mut self, start: &Start) -> Self {
+        // First, while the objects are still where they were.
+        if start.by != kurbo::Vec2::ZERO {
+            self.cut = self.cut.moved(&self.objects, start.by);
+        }
         for o in &mut self.objects {
             o.transform.center_mm += start.by;
         }
@@ -1667,9 +1714,6 @@ impl JobInput {
         self.sheet = self.sheet.moved(start.by);
         // The length of the roll is in the start.
         self.roll_end_mm = None;
-        if start.by != kurbo::Vec2::ZERO {
-            self.cut = self.cut.moved(start.by);
-        }
         let before = self.start.map_or(kurbo::Vec2::ZERO, |m| m.by);
         self.start = Some(Start {
             by: before + start.by,
@@ -1727,9 +1771,11 @@ impl JobInput {
     }
 
     pub fn with_seed(mut self, seed: Option<Arc<CutGeometry>>) -> Self {
-        let share = self.cut.share;
-        self.cut = CutSeed::new(seed);
-        self.cut.share = share;
+        self.cut = CutSeed {
+            share: self.cut.share,
+            moved: self.cut.moved,
+            ..CutSeed::new(seed)
+        };
         self
     }
 }

@@ -1716,3 +1716,113 @@ proptest! {
         }
     }
 }
+
+/// Numbers of a random design, the same on every run.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn mm(&mut self, from: f64, to: f64) -> f64 {
+        from + (to - from) * ((self.next() >> 11) as f64 / (1u64 << 53) as f64)
+    }
+
+    fn one<T: Copy>(&mut self, of: &[T]) -> T {
+        of[(self.next() >> 20) as usize % of.len()]
+    }
+}
+
+/// Shapes over each other with mixed keep and cut modes, and a bridge
+/// across them.
+fn overlapping(s: &mut Session, seed: u64) {
+    let mut r = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    for _ in 0..r.one(&[2, 3, 4]) {
+        let (w, h) = (r.mm(8.0, 40.0), r.mm(8.0, 40.0));
+        let kind = r.one(&["rectangle", "ellipse", "star", "heart"]);
+        let at = [r.mm(60.0, 100.0), r.mm(100.0, 150.0)];
+        let id = run(
+            s,
+            "object.add_basic_shape",
+            json!({ "kind": kind, "settings": { "width_mm": w, "height_mm": h }, "center_mm": at }),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        let turn = r.mm(0.0, 360.0);
+        run(s, "object.rotate", json!({ "ids": [id], "degrees": turn }));
+        let keep = r.one(&["pieces", "stencil", "stencil", "both"]);
+        run(s, "object.set_keep", json!({ "ids": [id], "keep": keep }));
+        let mode = r.one(&[
+            "all_lines",
+            "object_outlines",
+            "merged_outline",
+            "visible_outline",
+        ]);
+        run(
+            s,
+            "object.set_cut_options",
+            json!({ "ids": [id], "mode": mode }),
+        );
+    }
+    let (a, b) = (
+        [r.mm(40.0, 80.0), r.mm(80.0, 170.0)],
+        [r.mm(80.0, 120.0), r.mm(80.0, 170.0)],
+    );
+    let width = r.mm(1.0, 8.0);
+    run(
+        s,
+        "object.add_bridge",
+        json!({ "points_mm": [a, b], "width_mm": width }),
+    );
+}
+
+/// The cut is worked out where Layout has the design and moved as a whole:
+/// no weld, no covering and no bridge comes out in another way at the
+/// origin.
+#[test]
+fn a_moved_job_cuts_what_layout_shows() {
+    let mut bridged = 0;
+    for seed in 1..=250 {
+        let d = dirs();
+        let mut s = on(&d, JINKA, "roll");
+        overlapping(&mut s, seed);
+        let layout = JobInput::of(&s).unwrap().cut_geometry();
+        let input = JobInput::of_step(&s, StepId(1)).unwrap();
+        let by = input.start.expect("it starts at the origin").by;
+        // As the window's worker and a send build it, and with nothing to
+        // start from.
+        for input in [input.clone(), input.with_seed(None)] {
+            let cut = input.cut_geometry();
+            assert_eq!(cut.merged_into, layout.merged_into, "{seed}");
+            assert_eq!(cut.covered, layout.covered, "{seed}");
+            for (id, pieces) in &layout.per_object {
+                let there = cut.pieces(*id);
+                assert_eq!(pieces.len(), there.len(), "design {seed}, {id:?}");
+                for (a, b) in pieces.iter().zip(there) {
+                    let points = a.path.elements().iter().zip(b.path.elements());
+                    assert_eq!(a.path.elements().len(), b.path.elements().len());
+                    for (a, b) in points {
+                        if let (Some(a), Some(b)) = (a.end_point(), b.end_point()) {
+                            assert!((a + by).distance(b) < 1e-9, "design {seed}, {id:?}");
+                        }
+                    }
+                }
+            }
+            for (id, rings) in &layout.regions {
+                assert_eq!(rings.len(), cut.regions[id].len(), "design {seed}");
+            }
+        }
+        let layer = layout.bridges.as_ref().unwrap();
+        bridged += usize::from(
+            layer
+                .per_bridge
+                .values()
+                .any(|b| b.spans.iter().any(|s| s.used)),
+        );
+    }
+    assert!(bridged > 30, "only {bridged} bridges hold something");
+}
