@@ -1062,7 +1062,7 @@ fn a_focus_while_a_copy_opens_does_not_bring_its_row_back() {
 // ---------------------------------------------------------------- make it again (Part 10 Task 10)
 
 use egui_kittest::kittest::NodeT as _;
-use flatcraft::ui::journal_window as jn;
+use flatcraft::ui::journal as jn;
 use flatcraft::ui::recipes;
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog};
 

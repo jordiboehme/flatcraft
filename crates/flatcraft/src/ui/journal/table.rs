@@ -1,0 +1,321 @@
+//! The table of the Journal: the column heads, the rows with their
+//! pictures, and the lines that say why there are none.
+
+use std::path::Path;
+
+use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
+use flatcraft_engine::cutlog::{self, CutEntry};
+use flatcraft_engine::journal::{self as log_view, Sort, SortBy};
+
+use super::detail::not_rated_why;
+use super::{
+    COL_DOCUMENT, COL_END, COL_MACHINE, COL_MATERIAL, COL_RATING, COL_WHEN, EMPTY, FAILED_READ,
+    JournalState, LOADING, NO_REMOVED, NONE_MATCH, ROW_H, SORT_CARD, SORTED_DOWN, SORTED_UP,
+    end_of, listed, recipe_of,
+};
+use crate::ui::groups::card;
+use crate::ui::icons::{self, Icon};
+use crate::ui::job_picture::{self, OnePicture, Picture};
+use crate::ui::picks::{Picks, pickable_row_with};
+use crate::ui::theme::Tokens;
+use crate::ui::{jobs, metrics, outcome};
+
+/// The columns (fixed sizes, see docs/design/ui-rules.md). Each holds the
+/// room before its text ([`GAP`]), so together with the thumbnail they
+/// fill the table of a window at [`SIZE`].
+const WHEN_W: f32 = 128.0;
+const DOC_W: f32 = 176.0;
+const MACHINE_W: f32 = 128.0;
+const MATERIAL_W: f32 = 144.0;
+const END_W: f32 = 136.0;
+const RATING_W: f32 = 88.0;
+/// The thumbnail, a square.
+const THUMB: f32 = metrics::ROW;
+/// The room before a column's text.
+const GAP: f32 = metrics::SPACE_8;
+
+/// The widths of the columns that change with the window: Document takes
+/// what the others leave; Material, then Machine, give way when Document
+/// would get less than [`DOC_W`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Cols {
+    doc: f32,
+    machine: Option<f32>,
+    material: Option<f32>,
+}
+
+fn columns(width: f32) -> Cols {
+    let fixed = THUMB + WHEN_W + END_W + RATING_W;
+    // Half a point of slack for a window drawn at exactly its size.
+    let fits = |others: f32| width - fixed - others + 0.5 >= DOC_W;
+    let material = fits(MACHINE_W + MATERIAL_W);
+    let machine = material || fits(MACHINE_W);
+    let others = if material { MATERIAL_W } else { 0.0 } + if machine { MACHINE_W } else { 0.0 };
+    Cols {
+        doc: (width - fixed - others).max(0.0),
+        machine: machine.then_some(MACHINE_W),
+        material: material.then_some(MATERIAL_W),
+    }
+}
+
+/// The local date and time of a cut log time in the list, like "18 Dec
+/// 2026, 14:05" ([`sent_text`] without the weekday); a text that is not
+/// a time shows as it is.
+pub fn list_when(date: &str, tz: &jiff::tz::TimeZone) -> String {
+    date.parse::<jiff::Timestamp>().map_or_else(
+        |_| date.to_string(),
+        |ts| tz.to_datetime(ts).strftime("%-d %b %Y, %H:%M").to_string(),
+    )
+}
+
+/// A cell of `w` points in a row: it keeps its whole width whatever its
+/// content, so the heads and the cells of every row line up. Its content starts [`GAP`] in.
+fn cell<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(vec2(w, ROW_H), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_width(w);
+        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+        ui.add_space(GAP);
+        add(ui)
+    })
+    .inner
+}
+
+/// A text in a cell, cut short with "..." when it is too long.
+fn text(ui: &mut Ui, text: RichText) -> egui::Response {
+    // Not selectable: a click goes to the row and picks it.
+    ui.add(egui::Label::new(text).selectable(false).truncate())
+}
+
+/// The column heads: a click sorts by the column, a second click turns
+/// the order around. The sorted column shows a chevron, down (newest or
+/// Z first) or the same chevron upside down (ascending).
+fn heads(ui: &mut Ui, t: &Tokens, cols: Cols, sort: &mut Sort) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let (_, _) = ui.allocate_exact_size(vec2(THUMB, ROW_H), Sense::hover());
+        let mut add = |ui: &mut Ui, head: &str, by: SortBy, w: f32| {
+            cell(ui, w, |ui| {
+                let caption = |s: &str| RichText::new(s).font(metrics::caption()).color(t.text_dim);
+                let r = ui.add(egui::Button::new(caption(head)).frame(false));
+                card(&r, head, SORT_CARD, None, false);
+                if sort.by == by {
+                    ui.add_space(metrics::SPACE_4);
+                    sort_mark(ui, t, sort.descending);
+                }
+                if r.clicked() {
+                    *sort = if sort.by == by {
+                        Sort {
+                            by,
+                            descending: !sort.descending,
+                        }
+                    } else {
+                        // Newest first, A to Z, and the rest from the top.
+                        Sort {
+                            by,
+                            descending: by == SortBy::When,
+                        }
+                    };
+                }
+            });
+        };
+        add(ui, COL_WHEN, SortBy::When, WHEN_W);
+        add(ui, COL_DOCUMENT, SortBy::Document, cols.doc);
+        if let Some(w) = cols.machine {
+            add(ui, COL_MACHINE, SortBy::Machine, w);
+        }
+        if let Some(w) = cols.material {
+            add(ui, COL_MATERIAL, SortBy::Material, w);
+        }
+        add(ui, COL_END, SortBy::End, END_W);
+        add(ui, COL_RATING, SortBy::Rating, RATING_W);
+    });
+}
+
+/// The chevron of the sorted column: Lucide's chevron-down, small and
+/// dimmed, drawn upside down for ascending.
+fn sort_mark(ui: &mut Ui, t: &Tokens, descending: bool) {
+    let tex = icons::texture_colored(ui.ctx(), Icon::ChevronDown, metrics::ICON_SMALL, t.text_dim);
+    let uv = if descending {
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+    } else {
+        Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0))
+    };
+    let name = if descending { SORTED_DOWN } else { SORTED_UP };
+    let r = ui.add(
+        egui::Image::from_texture(egui::load::SizedTexture::new(
+            tex.id(),
+            Vec2::splat(metrics::ICON_SMALL),
+        ))
+        .uv(uv),
+    );
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name));
+}
+
+/// One row of the list. A `picked` row stands on the selection fill:
+/// its dimmed and amber texts draw in `text` there, so they keep 4.5:1.
+/// The mouse on its `picture` shows it large, read into `large`.
+#[expect(clippy::too_many_arguments, reason = "the parts of a row")]
+fn row_ui(
+    ui: &mut Ui,
+    t: &Tokens,
+    (picture, large): (Option<Picture>, &mut OnePicture),
+    config_dir: &Path,
+    e: &CutEntry,
+    cols: Cols,
+    tz: &jiff::tz::TimeZone,
+    picked: bool,
+) {
+    let dim = if picked { t.text } else { t.text_dim };
+    // Drawn into the row's own left-to-right space (`pickable_row`).
+    {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.allocate_ui_with_layout(
+            vec2(THUMB, ROW_H),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                let r = jobs::picture(ui, t, picture.as_ref(), &e.document);
+                if let (Some(small), Some(file)) = (&picture, cutlog::thumbnail_path(config_dir, e))
+                {
+                    let row = Rect::from_center_size(r.rect.center(), vec2(THUMB, ROW_H));
+                    let key = file.to_string_lossy().into_owned();
+                    let source = || job_picture::Source::File(file);
+                    let large = (large, key.as_str());
+                    job_picture::hover_card(&r, row, large, small, source, &e.document, t);
+                }
+            },
+        );
+        cell(ui, WHEN_W, |ui| {
+            text(ui, RichText::new(list_when(&e.date, tz)).color(dim));
+        });
+        cell(ui, cols.doc, |ui| match &e.recipe {
+            Some(name) => recipe_cell(ui, t, name, &e.document, dim),
+            None => {
+                text(ui, RichText::new(&e.document).color(t.text).strong());
+            }
+        });
+        if let Some(w) = cols.machine {
+            cell(ui, w, |ui| {
+                text(ui, RichText::new(log_view::machine_name(e)).color(dim));
+            });
+        }
+        if let Some(w) = cols.material {
+            cell(ui, w, |ui| {
+                text(ui, RichText::new(&e.material).color(dim));
+            });
+        }
+        cell(ui, END_W, |ui| {
+            let (word, ink, what) = end_of(e, t);
+            let ink = if picked { t.text } else { ink };
+            let r = text(ui, RichText::new(word).color(ink));
+            if let Some(what) = what {
+                card(&r, word, &what, None, false);
+            }
+        });
+        cell(ui, RATING_W, |ui| match outcome::rating_word(e) {
+            Some(word) => {
+                let r = text(ui, RichText::new(word).color(t.text));
+                card(&r, word, &outcome::rating_card(e), None, false);
+            }
+            None => {
+                let r = text(ui, RichText::new(jobs::NOT_RATED).color(dim));
+                // An entry without its end (0.1.0) shows Done: its card
+                // says why 0.1.0 jobs are not rated, not that it did not
+                // finish.
+                if let Some(why) = not_rated_why(e) {
+                    card(&r, jobs::NOT_RATED, why, None, false);
+                }
+            }
+        });
+    }
+}
+
+/// The Document cell of a recipe: its name, and under it "Recipe of
+/// {document}", the two lines centred in the row; the second in `dim`.
+fn recipe_cell(ui: &mut Ui, t: &Tokens, name: &str, document: &str, dim: egui::Color32) {
+    let lines =
+        metrics::line_height(ui, &metrics::body()) + metrics::line_height(ui, &metrics::caption());
+    let room = ((ui.available_height() - lines) / 2.0).max(0.0);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add_space(room);
+        text(ui, RichText::new(name).color(t.text).strong());
+        text(
+            ui,
+            RichText::new(recipe_of(document))
+                .font(metrics::caption())
+                .color(dim),
+        );
+    });
+}
+
+/// The table: the column heads, then the rows, or the line that says why
+/// there are none.
+pub(super) fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz::TimeZone) {
+    let room = ui.max_rect();
+    let cols = columns(room.width());
+    let stroke = egui::Stroke::new(metrics::HAIRLINE, t.border);
+    heads(ui, t, cols, &mut st.filters.sort);
+    let line = ui.cursor().top();
+    ui.painter().hline(room.x_range(), line, stroke);
+    let Some(log) = st.log.clone() else {
+        let say = if st.failed { FAILED_READ } else { LOADING };
+        ui.add_space(metrics::SPACE_8);
+        ui.label(RichText::new(say).color(t.text_dim));
+        return;
+    };
+    if st.shown.is_empty() {
+        let say = match (st.listable, st.filters.removed) {
+            (0, true) => NO_REMOVED,
+            (0, false) => EMPTY,
+            _ => NONE_MATCH,
+        };
+        ui.add_space(metrics::SPACE_8);
+        ui.label(RichText::new(say).color(t.text_dim));
+        return;
+    }
+    // No room between rows, set before `show_rows`: it
+    // counts a row as ROW_H plus this spacing.
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let shown = st.shown.clone();
+    // The list the rows were built from: the toggle may
+    // have changed above, and the rows follow next frame.
+    let built_removed = st.built.as_ref().is_some_and(|b| b.2.removed);
+    let list = listed(&log, built_removed);
+    let ids = st.ids.clone();
+    let order = || ids.clone();
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt("flatcraft-journal-rows")
+        .auto_shrink([false, false]);
+    if let Some(offset) = st.scroll_to.take().and_then(|to| st.offset_for(to)) {
+        area = area.vertical_scroll_offset(offset);
+    }
+    let shown_area = area.show_rows(ui, ROW_H, shown.len(), |ui, range| {
+        for &i in &shown[range.clone()] {
+            let e = &list[i];
+            let dir = &st.config_dir;
+            let small = st.thumbs.get(&e.id, || cutlog::thumbnail_path(dir, e));
+            let pictures = (small, &mut st.large);
+            let mut picks = Picks {
+                selected: &mut st.picked,
+                anchor: &mut st.anchor,
+            };
+            ui.push_id(&e.id, |ui| {
+                pickable_row_with(
+                    ui,
+                    ROW_H,
+                    e.id.clone(),
+                    &mut picks,
+                    &order,
+                    None,
+                    |ui, on| row_ui(ui, t, pictures, dir, e, cols, tz, on),
+                );
+            });
+        }
+        st.thumbs.ask(ui.ctx());
+        st.keep_thumbs_near(range);
+    });
+    st.view = Some((
+        shown_area.state.clamped_offset().y,
+        shown_area.inner_rect.height(),
+    ));
+}

@@ -26,7 +26,7 @@ use crate::ui::cut::SEND_REST;
 use crate::ui::sends::Pending;
 use crate::ui::start_check::USE_LATE_WHY;
 use crate::ui::toasts::Toast;
-use crate::ui::{FlatCraftApp, journal_window as jn, lock, person_text};
+use crate::ui::{FlatCraftApp, journal as jn, lock, person_text};
 
 // ---------------------------------------------------------------- texts
 

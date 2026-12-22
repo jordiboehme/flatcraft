@@ -13,7 +13,7 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Action;
 use flatcraft::ui::jobs as jb;
-use flatcraft::ui::journal_window as jn;
+use flatcraft::ui::journal as jn;
 use flatcraft::ui::menu_model::Cmd;
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, Target};
 use flatcraft_mcp::SharedSession;

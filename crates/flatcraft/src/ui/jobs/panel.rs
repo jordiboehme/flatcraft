@@ -278,10 +278,7 @@ pub fn job_card(row: &JobRow, tz: &jiff::tz::TimeZone) -> String {
         && row.at > 0
         && let Ok(ts) = jiff::Timestamp::from_second(row.at)
     {
-        lines.push(format!(
-            "Ended: {}",
-            crate::ui::journal_window::sent_at(ts, tz)
-        ));
+        lines.push(format!("Ended: {}", crate::ui::journal::sent_at(ts, tz)));
     }
     if let Some(of) = &row.earlier {
         lines.push(earlier_line(of, tz));

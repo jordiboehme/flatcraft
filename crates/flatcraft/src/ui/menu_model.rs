@@ -1114,7 +1114,7 @@ fn window_menu() -> Sub {
             "window",
             "Window",
             vec![
-                item(Cmd::Journal, super::journal_window::TITLE, true, None),
+                item(Cmd::Journal, super::journal::TITLE, true, None),
                 item(
                     Cmd::Materials,
                     super::materials_window::text::TITLE,

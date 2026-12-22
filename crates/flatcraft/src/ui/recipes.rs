@@ -25,7 +25,7 @@ use flatcraft_engine::journal;
 
 use super::groups;
 use super::home::{self, Thumb};
-use super::journal_window as jn;
+use super::journal as jn;
 use super::metrics;
 use super::theme::Tokens;
 use super::toasts::Toast;

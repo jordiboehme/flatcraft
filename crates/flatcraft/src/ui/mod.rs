@@ -34,7 +34,7 @@ pub mod inside;
 pub mod inspector;
 pub mod job_picture;
 pub mod jobs;
-pub mod journal_window;
+pub mod journal;
 pub mod keep_pick;
 pub mod kept;
 pub mod left_out;
@@ -377,7 +377,7 @@ pub struct UiState {
     /// The jobs and their rows (Now, Next, Recent).
     pub jobs: jobs::JobsState,
     /// The Journal window.
-    pub journal: journal_window::JournalWindow,
+    pub journal: journal::JournalState,
     /// The "It didn't cut right..." helper.
     pub troubleshoot: troubleshoot::TroubleshootState,
     /// The Materials window.
@@ -5883,7 +5883,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // Over the Settings window when it opened from there.
     app.manage_machines(&ctx);
     // Opened from the Jobs bar in this frame, it shows at once.
-    app.journal_window(&ctx);
+    app.draw_journal(&ctx);
     let now = (app.clock)();
     let t = app.tokens;
     if app.ui.about.open {
@@ -6039,10 +6039,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 app.ui.toasts.retain(|t| t.id != id);
                 let put = lock(&app.session).restore_cut_entries(&ids);
                 if let Err(e) = put {
-                    app.toast(Toast::error(format!(
-                        "{}{e}",
-                        journal_window::PUT_BACK_FAILED
-                    )));
+                    app.toast(Toast::error(format!("{}{e}", journal::PUT_BACK_FAILED)));
                 }
                 ctx.request_repaint();
             }

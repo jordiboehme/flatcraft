@@ -29,24 +29,30 @@
 //! Escape closes it when no other dialog, text field or menu has the
 //! keys. Test machine jobs show only with the Developer switch on.
 
+mod detail;
+mod table;
+
+pub use detail::{UNKNOWN_MATERIAL, VS_CARD};
+pub use table::list_when;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, JobEnd};
-use flatcraft_engine::journal::{self, EndKind, Filter, Kind, RatingKind, Sort, SortBy, When};
+use flatcraft_engine::journal::{self as log_view, EndKind, Filter, Kind, RatingKind, Sort, When};
 
-use super::groups::card;
-use super::icons::Icon;
-use super::job_picture::{self, OnePicture, Picture, RowPictures, Shows};
-use super::jobs;
-use super::metrics;
-use super::outcome;
-use super::picks::{Picks, pickable_row_with};
-use super::theme::Tokens;
-use super::toasts::{Toast, ToastAction};
-use super::{FlatCraftApp, IconLook, icon_button, lock};
+use self::detail::{Edits, Held};
+use crate::ui::groups::card;
+use crate::ui::icons::Icon;
+use crate::ui::job_picture::{self, OnePicture, RowPictures, Shows};
+use crate::ui::jobs;
+use crate::ui::metrics;
+use crate::ui::outcome;
+use crate::ui::theme::Tokens;
+use crate::ui::toasts::{Toast, ToastAction};
+use crate::ui::{FlatCraftApp, IconLook, icon_button, lock};
 
 // ---------------------------------------------------------------- texts
 
@@ -187,7 +193,7 @@ pub const NOT_SHOWN: &str =
 
 /// Why Use these settings is dimmed in a workspace that does not show
 /// the document, or `None` where it shows.
-fn away_why(w: super::Workspace) -> Option<&'static str> {
+fn away_why(w: crate::ui::Workspace) -> Option<&'static str> {
     w.away_why(NO_DOC, NOT_SHOWN)
 }
 /// The detail area with no job picked.
@@ -344,21 +350,8 @@ pub fn put_back(n: usize) -> String {
 const SIZE: Vec2 = vec2(1180.0, 720.0);
 /// The detail area on the right.
 const DETAIL_W: f32 = 320.0;
-/// The columns (fixed sizes, see docs/design/ui-rules.md). Each holds the
-/// room before its text ([`GAP`]), so together with the thumbnail they
-/// fill the table of a window at [`SIZE`].
-const WHEN_W: f32 = 128.0;
-const DOC_W: f32 = 176.0;
-const MACHINE_W: f32 = 128.0;
-const MATERIAL_W: f32 = 144.0;
-const END_W: f32 = 136.0;
-const RATING_W: f32 = 88.0;
-/// The thumbnail, a square.
-const THUMB: f32 = metrics::ROW;
 /// The height of a row.
 const ROW_H: f32 = jobs::ROW_H;
-/// The room before a column's text.
-const GAP: f32 = metrics::SPACE_8;
 const PAD: f32 = metrics::WINDOW_PAD;
 const BAR: f32 = metrics::WINDOW_BAR;
 const MARGIN: f32 = metrics::SPACE_16;
@@ -376,30 +369,6 @@ const DATE_W: f32 = 96.0;
 /// The window's size on a screen of `screen`.
 pub fn window_size(screen: Vec2) -> Vec2 {
     SIZE.min(screen - vec2(2.0 * MARGIN, 2.0 * MARGIN))
-}
-
-/// The widths of the columns that change with the window: Document takes
-/// what the others leave; Material, then Machine, give way when Document
-/// would get less than [`DOC_W`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Cols {
-    doc: f32,
-    machine: Option<f32>,
-    material: Option<f32>,
-}
-
-fn columns(width: f32) -> Cols {
-    let fixed = THUMB + WHEN_W + END_W + RATING_W;
-    // Half a point of slack for a window drawn at exactly its size.
-    let fits = |others: f32| width - fixed - others + 0.5 >= DOC_W;
-    let material = fits(MACHINE_W + MATERIAL_W);
-    let machine = material || fits(MACHINE_W);
-    let others = if material { MATERIAL_W } else { 0.0 } + if machine { MACHINE_W } else { 0.0 };
-    Cols {
-        doc: (width - fixed - others).max(0.0),
-        machine: machine.then_some(MACHINE_W),
-        material: material.then_some(MATERIAL_W),
-    }
 }
 
 // ---------------------------------------------------------------- filters
@@ -499,7 +468,7 @@ pub type Reader = Arc<dyn Fn(&Path) -> CutLog + Send + Sync>;
 pub type FileCheck = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
 /// The Journal's state in the window.
-pub struct JournalWindow {
+pub struct JournalState {
     pub open: bool,
     /// Where the window was drawn last frame.
     pub rect: Option<Rect>,
@@ -569,17 +538,7 @@ pub struct JournalWindow {
     edits: Edits,
 }
 
-/// The detail's text fields, for the picked entry they were filled for:
-/// the recipe name starts as the recipe's name (else the document's), the
-/// new note empty. A new pick fills them again; a new read does not.
-#[derive(Debug, Clone, Default)]
-struct Edits {
-    id: Option<String>,
-    recipe: String,
-    note: String,
-}
-
-/// What [`JournalWindow::use_why`] was worked out for.
+/// What [`JournalState::use_why`] was worked out for.
 type UseKey = (String, u64, u64);
 
 /// What putting a job's settings on the open document came to
@@ -593,9 +552,9 @@ pub(crate) enum Applied {
     Failed,
 }
 
-impl Default for JournalWindow {
+impl Default for JournalState {
     fn default() -> Self {
-        JournalWindow {
+        JournalState {
             open: false,
             rect: None,
             keys_taken: false,
@@ -628,9 +587,9 @@ impl Default for JournalWindow {
     }
 }
 
-impl std::fmt::Debug for JournalWindow {
+impl std::fmt::Debug for JournalState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("JournalWindow")
+        f.debug_struct("JournalState")
             .field("open", &self.open)
             .field("loading", &self.loading())
             .field("rows", &self.ids.len())
@@ -638,7 +597,7 @@ impl std::fmt::Debug for JournalWindow {
     }
 }
 
-impl JournalWindow {
+impl JournalState {
     /// Opens the window. The journal is read on the next frame.
     pub fn show(&mut self) {
         self.open = true;
@@ -680,7 +639,7 @@ impl JournalWindow {
         let pictures = Arc::clone(&self.thumbs.reader);
         let reader = Arc::clone(&self.reader);
         let file_check = Arc::clone(&self.file_check);
-        *self = JournalWindow::default()
+        *self = JournalState::default()
             .with_reader(reader)
             .with_file_check(file_check)
             .with_picture_reader(pictures);
@@ -832,7 +791,7 @@ impl JournalWindow {
         }
         let f = &self.filters;
         let list = listed(&log, removed);
-        self.shown = journal::select(list, &f.filter(developer), f.sort, now, tz);
+        self.shown = log_view::select(list, &f.filter(developer), f.sort, now, tz);
         self.ids = self.shown.iter().map(|&i| list[i].id.clone()).collect();
         self.built = Some((Arc::clone(&log), developer, self.filters.clone(), today));
         let ids: std::collections::HashSet<&String> = self.ids.iter().collect();
@@ -851,7 +810,7 @@ impl JournalWindow {
         let mut machines: Vec<String> = Vec::new();
         let mut materials: Vec<(String, String)> = Vec::new();
         for e in &listable {
-            let m = journal::machine_name(e);
+            let m = log_view::machine_name(e);
             if !machines.iter().any(|x| x == m) {
                 machines.push(m.to_string());
             }
@@ -929,16 +888,6 @@ impl JournalWindow {
 
 // ---------------------------------------------------------------- texts of a row
 
-/// The local date and time of a cut log time in the list, like "18 Dec
-/// 2026, 14:05" ([`sent_text`] without the weekday); a text that is not
-/// a time shows as it is.
-pub fn list_when(date: &str, tz: &jiff::tz::TimeZone) -> String {
-    date.parse::<jiff::Timestamp>().map_or_else(
-        |_| date.to_string(),
-        |ts| tz.to_datetime(ts).strftime("%-d %b %Y, %H:%M").to_string(),
-    )
-}
-
 /// How the job ended, in the words of Jobs.
 fn end_word(kind: EndKind) -> &'static str {
     match kind {
@@ -953,7 +902,7 @@ fn end_word(kind: EndKind) -> &'static str {
 /// card (a failure's reason, what a cancel on the plotter left). The ink
 /// is for the panel; on the selection fill the cell draws in `text`.
 fn end_of(e: &CutEntry, t: &Tokens) -> (&'static str, egui::Color32, Option<String>) {
-    let kind = journal::end_kind(e);
+    let kind = log_view::end_kind(e);
     let word = end_word(kind);
     match (&e.end, kind) {
         (Some(JobEnd::Failed { reason }), _) => (word, t.warn_text, Some(reason.clone())),
@@ -1006,94 +955,6 @@ enum Do {
     },
 }
 
-/// A cell of `w` points in a row: it keeps its whole width whatever its
-/// content, so the heads and the cells of every row line up. Its content starts [`GAP`] in.
-fn cell<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.allocate_ui_with_layout(vec2(w, ROW_H), Layout::left_to_right(Align::Center), |ui| {
-        ui.set_width(w);
-        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-        ui.add_space(GAP);
-        add(ui)
-    })
-    .inner
-}
-
-/// A text in a cell, cut short with "..." when it is too long.
-fn text(ui: &mut Ui, text: RichText) -> egui::Response {
-    // Not selectable: a click goes to the row and picks it.
-    ui.add(egui::Label::new(text).selectable(false).truncate())
-}
-
-/// The column heads: a click sorts by the column, a second click turns
-/// the order around. The sorted column shows a chevron, down (newest or
-/// Z first) or the same chevron upside down (ascending).
-fn heads(ui: &mut Ui, t: &Tokens, cols: Cols, sort: &mut Sort) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let (_, _) = ui.allocate_exact_size(vec2(THUMB, ROW_H), Sense::hover());
-        let mut add = |ui: &mut Ui, head: &str, by: SortBy, w: f32| {
-            cell(ui, w, |ui| {
-                let caption = |s: &str| RichText::new(s).font(metrics::caption()).color(t.text_dim);
-                let r = ui.add(egui::Button::new(caption(head)).frame(false));
-                card(&r, head, SORT_CARD, None, false);
-                if sort.by == by {
-                    ui.add_space(metrics::SPACE_4);
-                    sort_mark(ui, t, sort.descending);
-                }
-                if r.clicked() {
-                    *sort = if sort.by == by {
-                        Sort {
-                            by,
-                            descending: !sort.descending,
-                        }
-                    } else {
-                        // Newest first, A to Z, and the rest from the top.
-                        Sort {
-                            by,
-                            descending: by == SortBy::When,
-                        }
-                    };
-                }
-            });
-        };
-        add(ui, COL_WHEN, SortBy::When, WHEN_W);
-        add(ui, COL_DOCUMENT, SortBy::Document, cols.doc);
-        if let Some(w) = cols.machine {
-            add(ui, COL_MACHINE, SortBy::Machine, w);
-        }
-        if let Some(w) = cols.material {
-            add(ui, COL_MATERIAL, SortBy::Material, w);
-        }
-        add(ui, COL_END, SortBy::End, END_W);
-        add(ui, COL_RATING, SortBy::Rating, RATING_W);
-    });
-}
-
-/// The chevron of the sorted column: Lucide's chevron-down, small and
-/// dimmed, drawn upside down for ascending.
-fn sort_mark(ui: &mut Ui, t: &Tokens, descending: bool) {
-    let tex = super::icons::texture_colored(
-        ui.ctx(),
-        super::icons::Icon::ChevronDown,
-        metrics::ICON_SMALL,
-        t.text_dim,
-    );
-    let uv = if descending {
-        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
-    } else {
-        Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0))
-    };
-    let name = if descending { SORTED_DOWN } else { SORTED_UP };
-    let r = ui.add(
-        egui::Image::from_texture(egui::load::SizedTexture::new(
-            tex.id(),
-            Vec2::splat(metrics::ICON_SMALL),
-        ))
-        .uv(uv),
-    );
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name));
-}
-
 /// A filter combo named `name`: picks one of `choices` into `value`.
 fn combo<T: PartialEq + Clone>(
     ui: &mut Ui,
@@ -1118,14 +979,14 @@ fn combo<T: PartialEq + Clone>(
                 }
             }
         });
-    super::settings::set_name(ui, &r.response, name);
+    crate::ui::settings::set_name(ui, &r.response, name);
     card(&r.response, name, hint, None, false);
 }
 
 /// A day field named `name` ("From" or "To"), red while its text is not
 /// a day.
 fn day_field(ui: &mut Ui, t: &Tokens, name: &str, value: &mut String) {
-    super::settings::painted_label(ui, name);
+    crate::ui::settings::painted_label(ui, name);
     let bad = day(value).is_err();
     let r = ui.add(
         egui::TextEdit::singleline(value)
@@ -1140,7 +1001,7 @@ fn day_field(ui: &mut Ui, t: &Tokens, name: &str, value: &mut String) {
             egui::StrokeKind::Outside,
         );
     }
-    super::settings::set_name(ui, &r, name);
+    crate::ui::settings::set_name(ui, &r, name);
     card(&r, name, DATE_CARD, bad.then_some(BAD_DATE_CARD), false);
 }
 
@@ -1173,7 +1034,7 @@ fn tool_row(
                 .hint_text(SEARCH_NAME)
                 .desired_width(SEARCH_W),
         );
-        super::settings::set_name(ui, &r, SEARCH_NAME);
+        crate::ui::settings::set_name(ui, &r, SEARCH_NAME);
         card(&r, SEARCH_NAME, SEARCH_CARD, None, false);
         // Framed also while off.
         let r = ui.add(egui::Button::new(RECIPES).selected(f.recipes));
@@ -1295,645 +1156,15 @@ fn tool_row(
     act
 }
 
-/// One row of the list. A `picked` row stands on the selection fill:
-/// its dimmed and amber texts draw in `text` there, so they keep 4.5:1.
-/// The mouse on its `picture` shows it large, read into `large`.
-#[expect(clippy::too_many_arguments, reason = "the parts of a row")]
-fn row_ui(
-    ui: &mut Ui,
-    t: &Tokens,
-    (picture, large): (Option<Picture>, &mut OnePicture),
-    config_dir: &Path,
-    e: &CutEntry,
-    cols: Cols,
-    tz: &jiff::tz::TimeZone,
-    picked: bool,
-) {
-    let dim = if picked { t.text } else { t.text_dim };
-    // Drawn into the row's own left-to-right space (`pickable_row`).
-    {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        ui.allocate_ui_with_layout(
-            vec2(THUMB, ROW_H),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                let r = jobs::picture(ui, t, picture.as_ref(), &e.document);
-                if let (Some(small), Some(file)) = (&picture, cutlog::thumbnail_path(config_dir, e))
-                {
-                    let row = Rect::from_center_size(r.rect.center(), vec2(THUMB, ROW_H));
-                    let key = file.to_string_lossy().into_owned();
-                    let source = || job_picture::Source::File(file);
-                    let large = (large, key.as_str());
-                    job_picture::hover_card(&r, row, large, small, source, &e.document, t);
-                }
-            },
-        );
-        cell(ui, WHEN_W, |ui| {
-            text(ui, RichText::new(list_when(&e.date, tz)).color(dim));
-        });
-        cell(ui, cols.doc, |ui| match &e.recipe {
-            Some(name) => recipe_cell(ui, t, name, &e.document, dim),
-            None => {
-                text(ui, RichText::new(&e.document).color(t.text).strong());
-            }
-        });
-        if let Some(w) = cols.machine {
-            cell(ui, w, |ui| {
-                text(ui, RichText::new(journal::machine_name(e)).color(dim));
-            });
-        }
-        if let Some(w) = cols.material {
-            cell(ui, w, |ui| {
-                text(ui, RichText::new(&e.material).color(dim));
-            });
-        }
-        cell(ui, END_W, |ui| {
-            let (word, ink, what) = end_of(e, t);
-            let ink = if picked { t.text } else { ink };
-            let r = text(ui, RichText::new(word).color(ink));
-            if let Some(what) = what {
-                card(&r, word, &what, None, false);
-            }
-        });
-        cell(ui, RATING_W, |ui| match outcome::rating_word(e) {
-            Some(word) => {
-                let r = text(ui, RichText::new(word).color(t.text));
-                card(&r, word, &outcome::rating_card(e), None, false);
-            }
-            None => {
-                let r = text(ui, RichText::new(jobs::NOT_RATED).color(dim));
-                // An entry without its end (0.1.0) shows Done: its card
-                // says why 0.1.0 jobs are not rated, not that it did not
-                // finish.
-                if let Some(why) = not_rated_why(e) {
-                    card(&r, jobs::NOT_RATED, why, None, false);
-                }
-            }
-        });
-    }
-}
-
-/// The Document cell of a recipe: its name, and under it "Recipe of
-/// {document}", the two lines centred in the row; the second in `dim`.
-fn recipe_cell(ui: &mut Ui, t: &Tokens, name: &str, document: &str, dim: egui::Color32) {
-    let lines =
-        metrics::line_height(ui, &metrics::body()) + metrics::line_height(ui, &metrics::caption());
-    let room = ((ui.available_height() - lines) / 2.0).max(0.0);
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.add_space(room);
-        text(ui, RichText::new(name).color(t.text).strong());
-        text(
-            ui,
-            RichText::new(recipe_of(document))
-                .font(metrics::caption())
-                .color(dim),
-        );
-    });
-}
-
-/// A text button of the detail area with its card, dimmed with `why`;
-/// returns whether it was clicked.
-fn button(ui: &mut Ui, label: &str, hint: &str, why: Option<&str>) -> bool {
-    let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
-    in_view_on_focus(&r);
-    card(&r, label, hint, why, false);
-    r.clicked()
-}
-
-/// The detail area scrolls: a control that Tab reaches below or above
-/// what shows scrolls into view.
-fn in_view_on_focus(r: &egui::Response) {
-    if r.gained_focus() {
-        r.scroll_to_me(None);
-    }
-}
-
-/// A section's title in the detail area.
-fn section(ui: &mut Ui, t: &Tokens, title: &str) -> egui::Response {
-    ui.add_space(metrics::SPACE_12);
-    ui.label(
-        RichText::new(title)
-            .font(metrics::section_title())
-            .color(t.text),
-    )
-}
-
-/// A cell of the step table.
-enum Cell {
-    Text(String),
-    /// "-": the cutter's panel set it, FlatCraft sent none ([`NOT_SENT`]).
-    NotSent,
-    /// A value with its own card.
-    Sent(String, &'static str),
-    /// A material with no name in the journal or the database: the id
-    /// only in the card.
-    Unknown(String),
-}
-
-/// The names the material database gives to the picked job's material ids.
-type Names = std::collections::HashMap<String, String>;
-
-/// Card of an HPGL job's Speed value.
-pub const VS_CARD: &str = "The VS speed this job sent, in the cutter's own unit.";
-/// Shown for a step whose material has no name anywhere.
-pub const UNKNOWN_MATERIAL: &str = "Unknown material";
-
-/// The database names of the picked job's steps that have none of their
-/// own, by material id.
-fn material_names(app: &FlatCraftApp) -> Names {
-    let w = &app.ui.journal;
-    let mut names = Names::new();
-    let picked = w.picked();
-    let [id] = picked.as_slice() else {
-        return names;
-    };
-    let Some(e) = w.loaded(id) else {
-        return names;
-    };
-    let ids: Vec<String> = journal::logged_steps(e)
-        .into_iter()
-        .filter(|st| st.material.is_empty() && !st.material_id.is_empty())
-        .map(|st| st.material_id)
-        .collect();
-    if ids.is_empty() {
-        return names;
-    }
-    let s = lock(&app.session);
-    for id in ids {
-        if let Some(m) = s.materials.data.material_ref(&id) {
-            names.insert(id, m.display_name());
-        }
-    }
-    names
-}
-
-/// The cells of a logged step, in the order of [`STEP_HEADS`]. An HPGL
-/// job shows what it sent: the VS as the speed (else "-"), and "-" for
-/// the force; never the material's values.
-fn step_cells(e: &CutEntry, st: &cutlog::LoggedStep, names: &Names) -> [Cell; 7] {
-    let hpgl = e.language == cutlog::CutLanguage::Hpgl;
-    let speed = match (hpgl, e.hpgl_speed) {
-        (true, Some(vs)) => Cell::Sent(vs.to_string(), VS_CARD),
-        (true, None) => Cell::NotSent,
-        (false, _) => Cell::Text(st.speed.to_string()),
-    };
-    let force = match (hpgl, st.ladder) {
-        (true, _) => Cell::NotSent,
-        (false, Some(l)) => {
-            let top = l.forces().last().copied().unwrap_or(l.start_force);
-            Cell::Text(format!("Force ladder {} to {top}", l.start_force))
-        }
-        (false, None) => Cell::Text(st.force.to_string()),
-    };
-    [
-        Cell::Text(st.name.clone()),
-        Cell::Text(
-            match st.tool {
-                flatcraft_core::document::Tool::Blade => "Blade",
-                flatcraft_core::document::Tool::Pen => "Pen",
-            }
-            .into(),
-        ),
-        if !st.material.is_empty() {
-            Cell::Text(st.material.clone())
-        } else if let Some(name) = names.get(&st.material_id) {
-            Cell::Text(name.clone())
-        } else if st.material_id.is_empty() {
-            // Nothing to name and no id to show: an empty cell, no card.
-            Cell::Text(String::new())
-        } else {
-            Cell::Unknown(st.material_id.clone())
-        },
-        // No blade depth: "-" like the other cells without a value.
-        Cell::Text(
-            st.blade_depth
-                .map_or_else(|| "-".to_string(), |d| d.to_string()),
-        ),
-        speed,
-        force,
-        Cell::Text(st.passes.to_string()),
-    ]
-}
-
-/// The step table of `e`, turned on its side for the narrow detail area:
-/// one line per head ([`STEP_HEADS`]), one column per step, a force
-/// ladder once with its forces. It scrolls sideways when the steps do
-/// not fit.
-fn step_table(ui: &mut Ui, t: &Tokens, e: &CutEntry, names: &Names) {
-    let steps: Vec<[Cell; 7]> = journal::logged_steps(e)
-        .iter()
-        .map(|st| step_cells(e, st, names))
-        .collect();
-    egui::Grid::new("flatcraft-journal-steps")
-        .num_columns(steps.len() + 1)
-        .spacing(vec2(metrics::SPACE_12, metrics::SPACE_4))
-        .show(ui, |ui| {
-            for (i, (head, hint)) in STEP_HEADS.iter().zip(STEP_HEAD_CARDS).enumerate() {
-                let r = ui.label(RichText::new(*head).color(t.text_dim));
-                card(&r, head, hint, None, false);
-                for cells in &steps {
-                    match &cells[i] {
-                        Cell::Text(s) => {
-                            let text = RichText::new(s).color(t.text);
-                            ui.label(if i == 0 { text.strong() } else { text });
-                        }
-                        Cell::Sent(s, why) => {
-                            let r = ui.label(RichText::new(s).color(t.text));
-                            card(&r, head, why, None, false);
-                        }
-                        Cell::Unknown(id) => {
-                            let r = ui.label(RichText::new(UNKNOWN_MATERIAL).color(t.text_dim));
-                            let why =
-                                format!("FlatCraft has no name for this material (id: {id}).");
-                            card(&r, UNKNOWN_MATERIAL, &why, None, false);
-                        }
-                        Cell::NotSent => {
-                            let r = ui.label(RichText::new("-").color(t.text_dim));
-                            card(&r, head, NOT_SENT, None, false);
-                        }
-                    }
-                }
-                ui.end_row();
-            }
-        });
-}
-
-/// `e` was logged by FlatCraft 0.1.0: it has no end, which 0.1.0 wrote
-/// only for a send that finished, so it shows Done but cannot be rated.
-fn logged_by_0_1_0(e: &CutEntry) -> bool {
-    e.end.is_none() && outcome::why_not_rated(e) == Some(cutlog::NOT_DONE_NOT_RATED)
-}
-
-/// Why `e` is not rated, for its "Not rated": [`OLD_NOT_RATED`] for a
-/// 0.1.0 job, else [`outcome::why_not_rated`].
-fn not_rated_why(e: &CutEntry) -> Option<&'static str> {
-    if logged_by_0_1_0(e) {
-        Some(OLD_NOT_RATED)
-    } else {
-        outcome::why_not_rated(e)
-    }
-}
-
-/// The rating of `e`: each rated step and the note, else "Not rated"
-/// with why, and Rate... when it can be rated. A removed job and one
-/// FlatCraft 0.1.0 logged keep Rate... visible, dimmed.
-fn rating_ui(ui: &mut Ui, t: &Tokens, e: &CutEntry, removed: bool, out: &mut Vec<Do>) {
-    if let Some(r) = &e.rating {
-        for (i, res) in &r.steps {
-            let name = match e.steps.get(*i as usize) {
-                Some(st) if st.ladder.is_some() => format!("Force {}", st.force),
-                Some(st) => st.name.clone(),
-                None => format!("Step {}", i + 1),
-            };
-            ui.label(format!("{name}: {}", outcome::result_name(*res)));
-        }
-        if !r.note.is_empty() {
-            ui.add(egui::Label::new(format!("Note: {}", r.note)).wrap());
-        }
-        return;
-    }
-    let old = logged_by_0_1_0(e);
-    let r = ui.label(RichText::new(jobs::NOT_RATED).color(t.text_dim));
-    if let Some(why) = not_rated_why(e) {
-        card(&r, jobs::NOT_RATED, why, None, false);
-    }
-    if outcome::can_rate(e) || old {
-        let why = if removed {
-            Some(REMOVED_WHY)
-        } else if old {
-            Some(OLD_NOT_RATED)
-        } else {
-            None
-        };
-        if button(ui, jobs::RATE, jobs::RATE_HINT, why) {
-            out.push(Do::Rate(e.id.clone()));
-        }
-    }
-}
-
-/// A one-line text field named `name` with its card, dimmed with `why`,
-/// as wide as the detail area; at most `limit` characters.
-fn detail_field(
-    ui: &mut Ui,
-    value: &mut String,
-    name: &str,
-    hint: &str,
-    limit: usize,
-    why: Option<&str>,
-) {
-    let r = ui.add_enabled(
-        why.is_none(),
-        egui::TextEdit::singleline(value)
-            .hint_text(name)
-            .char_limit(limit)
-            .desired_width(ui.available_width()),
-    );
-    in_view_on_focus(&r);
-    super::settings::set_name(ui, &r, name);
-    card(&r, name, hint, why, false);
-}
-
-/// The Recipe section of `e`: the name field, then Keep as a recipe, or
-/// Make it again, Rename and Stop keeping it. All dimmed for a removed
-/// job; Make it again also when the file is gone or there was none
-/// (`file_why`).
-fn recipe_ui(
-    ui: &mut Ui,
-    e: &CutEntry,
-    removed: bool,
-    file_why: Option<&str>,
-    edits: &mut Edits,
-    out: &mut Vec<Do>,
-) {
-    let gone = removed.then_some(REMOVED_WHY);
-    detail_field(
-        ui,
-        &mut edits.recipe,
-        RECIPE_NAME,
-        RECIPE_NAME_CARD,
-        flatcraft_engine::session::MAX_RECIPE_NAME_CHARS,
-        gone,
-    );
-    let typed = edits.recipe.trim().to_string();
-    let no_name = typed.is_empty().then_some(NO_NAME_WHY);
-    ui.add_space(metrics::SPACE_4);
-    ui.horizontal_wrapped(|ui| match &e.recipe {
-        None => {
-            if button(ui, KEEP, KEEP_CARD, gone.or(no_name)) {
-                out.push(Do::Pin {
-                    id: e.id.clone(),
-                    name: typed.clone(),
-                });
-            }
-        }
-        Some(current) => {
-            if button(
-                ui,
-                super::recipes::MAKE_AGAIN,
-                super::recipes::MAKE_AGAIN_CARD,
-                gone.or(file_why),
-            ) {
-                out.push(Do::MakeAgain(e.id.clone()));
-            }
-            let same = (typed == *current).then_some(SAME_NAME_WHY);
-            if button(ui, RENAME, RENAME_CARD, gone.or(no_name).or(same)) {
-                out.push(Do::Pin {
-                    id: e.id.clone(),
-                    name: typed.clone(),
-                });
-            }
-            if button(ui, UNPIN, UNPIN_CARD, gone) {
-                out.push(Do::Unpin(e.id.clone()));
-            }
-        }
-    });
-}
-
-/// The Notes section of `e`: one line per note, oldest first, each with
-/// its Remove; then the new note's field and Add a note. All dimmed for a
-/// removed job; Add a note also at the most notes a job takes.
-fn notes_ui(
-    ui: &mut Ui,
-    t: &Tokens,
-    e: &CutEntry,
-    removed: bool,
-    tz: &jiff::tz::TimeZone,
-    edits: &mut Edits,
-    out: &mut Vec<Do>,
-) {
-    let gone = removed.then_some(REMOVED_WHY);
-    ui.add_space(metrics::SPACE_12);
-    let r = ui.label(
-        RichText::new(NOTES)
-            .font(metrics::section_title())
-            .color(t.text),
-    );
-    card(&r, NOTES, NOTES_CARD, None, false);
-    for (i, n) in e.notes.iter().enumerate() {
-        let row = ui.horizontal_top(|ui| {
-            // The note wraps in what is left beside its trash button,
-            // which stands at the right.
-            let text_w =
-                (ui.available_width() - metrics::ICON_BUTTON - ui.spacing().item_spacing.x)
-                    .max(metrics::LABEL_MIN);
-            ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(text_w);
-                let line = note_line_in(n, tz);
-                let r = ui.add(egui::Label::new(RichText::new(&line).color(t.text)).wrap());
-                card(&r, NOTES, NOTES_CARD, None, false);
-            });
-            let b = ui
-                .with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    super::small_icon_button(
-                        ui,
-                        super::icons::Icon::Delete,
-                        super::IconLook::Boxed,
-                        REMOVE_NOTE,
-                        REMOVE_NOTE_CARD,
-                        gone,
-                    )
-                })
-                .inner;
-            super::settings::set_name(ui, &b, &remove_note_name(i + 1));
-            b
-        });
-        let b = row.inner;
-        // Tab to the trash shows the whole note it removes, not only the
-        // button at its top.
-        if b.gained_focus() {
-            ui.scroll_to_rect(row.response.rect, None);
-        }
-        if b.clicked() {
-            out.push(Do::RemoveNote {
-                id: e.id.clone(),
-                note: n.note.clone(),
-            });
-        }
-    }
-    ui.add_space(metrics::SPACE_4);
-    detail_field(
-        ui,
-        &mut edits.note,
-        NEW_NOTE,
-        NEW_NOTE_CARD,
-        flatcraft_engine::session::MAX_NOTE_CHARS,
-        gone,
-    );
-    ui.add_space(metrics::SPACE_4);
-    let empty = edits.note.trim().is_empty().then_some(NO_WORDS_WHY);
-    let full = (e.notes.len() >= flatcraft_engine::session::MAX_NOTES_PER_JOB)
-        .then_some(flatcraft_engine::session::TOO_MANY_NOTES);
-    if button(ui, ADD_NOTE, ADD_NOTE_CARD, gone.or(full).or(empty)) {
-        out.push(Do::AddNote {
-            id: e.id.clone(),
-            text: edits.note.clone(),
-        });
-    }
-}
-
-/// Why the detail's buttons that change a document wait for a job of
-/// it, with the Plan panel's reasons (a job runs, or waits at its check,
-/// in line or for a folder): see `FlatCraftApp::doc_job_holds_now`.
-#[derive(Debug, Clone, Copy, Default)]
-struct Held {
-    /// For Use these settings: a job of the open document.
-    use_why: Option<&'static str>,
-    /// For Make it again: a job of the picked recipe's file, when it is
-    /// open.
-    make_why: Option<&'static str>,
-}
-
-/// The detail area: with one job picked, its file, how it was made, how
-/// it ended, its rating, its recipe and notes, and Use these settings.
-/// `away`: why it is dimmed when no document is shown (Home, Jobs);
-/// `held`: a job of the document holds Use these settings or Make
-/// it again.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the detail's parts; the text fields are lent apart from the window's state"
-)]
-fn detail_ui(
-    ui: &mut Ui,
-    t: &Tokens,
-    st: &JournalWindow,
-    (away, held): (Option<&'static str>, Held),
-    tz: &jiff::tz::TimeZone,
-    names: &Names,
-    edits: &mut Edits,
-    out: &mut Vec<Do>,
-) {
-    let dim = |ui: &mut Ui, s: &str| {
-        ui.add(egui::Label::new(RichText::new(s).color(t.text_dim)).wrap());
-    };
-    let picked = st.picked();
-    let id = match picked.as_slice() {
-        [] => return dim(ui, NONE_PICKED),
-        [id] => id,
-        many => return dim(ui, &many_picked(many.len())),
-    };
-    let Some(e) = st.loaded(id) else { return };
-    let removed = st.is_removed(id);
-    egui::ScrollArea::vertical()
-        .id_salt("flatcraft-journal-detail")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(&e.document)
-                        .font(metrics::heading())
-                        .color(t.text),
-                )
-                .wrap(),
-            );
-            if let Some(path) = &e.path {
-                ui.add(
-                    egui::Label::new(RichText::new(path.display().to_string()).color(t.text_dim))
-                        .selectable(true)
-                        .wrap(),
-                );
-            }
-            let there = st
-                .there
-                .as_ref()
-                .is_some_and(|(at, there)| at == id && *there);
-            let why = match &e.path {
-                None => Some(NO_FILE),
-                Some(_) if !there => Some(GONE),
-                Some(_) => None,
-            };
-            let file_why = why;
-            ui.add_space(metrics::SPACE_4);
-            ui.horizontal_wrapped(|ui| {
-                if button(ui, SHOW_FILE, SHOW_FILE_CARD, why)
-                    && let Some(p) = &e.path
-                {
-                    out.push(Do::Reveal(p.clone()));
-                }
-                if button(ui, OPEN_FILE, OPEN_FILE_CARD, why)
-                    && let Some(p) = &e.path
-                {
-                    out.push(Do::OpenFile(p.clone()));
-                }
-            });
-            if e.unsaved_changes {
-                ui.add_space(metrics::SPACE_8);
-                super::inspector::blocks::tone_card(
-                    ui,
-                    t,
-                    None,
-                    None,
-                    UNSAVED_CHANGES,
-                    &[],
-                    None,
-                    super::inspector::blocks::Tone::Info,
-                    &[],
-                );
-            }
-            ui.add_space(metrics::SPACE_12);
-            egui::Grid::new("flatcraft-journal-facts")
-                .num_columns(2)
-                .spacing(vec2(metrics::SPACE_12, metrics::SPACE_4))
-                .show(ui, |ui| {
-                    for (what, value) in [
-                        (SENT, sent_text(&e.date, tz)),
-                        (PLOTTER, e.plotter.clone()),
-                        (MACHINE, journal::machine_name(e).to_string()),
-                        (MAT, e.mat.clone()),
-                    ] {
-                        ui.label(RichText::new(what).color(t.text_dim));
-                        ui.add(egui::Label::new(RichText::new(value).color(t.text)).wrap());
-                        ui.end_row();
-                    }
-                });
-            ui.add_space(metrics::SPACE_12);
-            egui::ScrollArea::horizontal()
-                .id_salt("flatcraft-journal-step-table")
-                .show(ui, |ui| step_table(ui, t, e, names));
-            section(ui, t, HOW_IT_ENDED);
-            let (word, ink, what) = end_of(e, t);
-            let r = ui.label(RichText::new(word).color(ink));
-            if let Some(what) = what {
-                card(&r, word, &what, None, false);
-            }
-            // The reason of a failure shows here too, not only on hover.
-            if let Some(JobEnd::Failed { reason }) = &e.end {
-                ui.add(egui::Label::new(RichText::new(reason).color(t.text_dim)).wrap());
-            }
-            section(ui, t, RATING);
-            rating_ui(ui, t, e, removed, out);
-            let r = section(ui, t, RECIPE);
-            card(&r, RECIPE, RECIPE_CARD, None, false);
-            recipe_ui(ui, e, removed, file_why.or(held.make_why), edits, out);
-            notes_ui(ui, t, e, removed, tz, edits, out);
-            ui.add_space(metrics::SPACE_16);
-            let why = if removed {
-                Some(REMOVED_WHY)
-            } else if let Some(why) = away {
-                Some(why)
-            } else if let Some(why) = held.use_why {
-                Some(why)
-            } else {
-                st.use_why
-                    .as_ref()
-                    .filter(|(key, _)| key.0 == *id)
-                    .and_then(|(_, why)| why.as_deref())
-            };
-            if button(ui, USE, USE_CARD, why) {
-                out.push(Do::Use(id.clone()));
-            }
-        });
-}
-
 /// Draws the window and returns what the person asked for.
 fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) -> Vec<Do> {
     let mut out = Vec::new();
     let t = app.tokens;
     // Escape closes the window, unless a text field, a menu or a dialog
     // over it has it.
-    let others = !super::journal_on_top(&app.ui);
+    let others = !crate::ui::journal_on_top(&app.ui);
     let away = away_why(app.ui.workspace);
-    let names = material_names(app);
+    let names = detail::material_names(app);
     // A job of the open document (Use these settings) or of the picked
     // recipe's open file (Make it again) waits or runs: the Plan panel's
     // reasons.
@@ -2012,7 +1243,6 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                     .layout(Layout::top_down(Align::Min)),
                 |ui| {
                     ui.set_clip_rect(table.intersect(ui.clip_rect()));
-                    let cols = columns(table.width());
                     let skipped = st
                         .log
                         .as_ref()
@@ -2041,70 +1271,15 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                         st.anchor = None;
                     }
                     ui.add_space(metrics::SPACE_8);
-                    heads(ui, &t, cols, &mut st.filters.sort);
-                    let line = ui.cursor().top();
-                    ui.painter().hline(table.x_range(), line, stroke);
-                    let Some(log) = st.log.clone() else {
-                        let say = if st.failed { FAILED_READ } else { LOADING };
-                        ui.add_space(metrics::SPACE_8);
-                        ui.label(RichText::new(say).color(t.text_dim));
-                        return;
-                    };
-                    if st.shown.is_empty() {
-                        let say = match (st.listable, st.filters.removed) {
-                            (0, true) => NO_REMOVED,
-                            (0, false) => EMPTY,
-                            _ => NONE_MATCH,
-                        };
-                        ui.add_space(metrics::SPACE_8);
-                        ui.label(RichText::new(say).color(t.text_dim));
-                        return;
-                    }
-                    // No room between rows, set before `show_rows`: it
-                    // counts a row as ROW_H plus this spacing.
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    let shown = st.shown.clone();
-                    // The list the rows were built from: the toggle may
-                    // have changed above, and the rows follow next frame.
-                    let built_removed = st.built.as_ref().is_some_and(|b| b.2.removed);
-                    let list = listed(&log, built_removed);
-                    let ids = st.ids.clone();
-                    let order = || ids.clone();
-                    let mut area = egui::ScrollArea::vertical()
-                        .id_salt("flatcraft-journal-rows")
-                        .auto_shrink([false, false]);
-                    if let Some(offset) = st.scroll_to.take().and_then(|to| st.offset_for(to)) {
-                        area = area.vertical_scroll_offset(offset);
-                    }
-                    let shown_area = area.show_rows(ui, ROW_H, shown.len(), |ui, range| {
-                        for &i in &shown[range.clone()] {
-                            let e = &list[i];
-                            let dir = &st.config_dir;
-                            let small = st.thumbs.get(&e.id, || cutlog::thumbnail_path(dir, e));
-                            let pictures = (small, &mut st.large);
-                            let mut picks = Picks {
-                                selected: &mut st.picked,
-                                anchor: &mut st.anchor,
-                            };
-                            ui.push_id(&e.id, |ui| {
-                                pickable_row_with(
-                                    ui,
-                                    ROW_H,
-                                    e.id.clone(),
-                                    &mut picks,
-                                    &order,
-                                    None,
-                                    |ui, on| row_ui(ui, &t, pictures, dir, e, cols, tz, on),
-                                );
-                            });
-                        }
-                        st.thumbs.ask(ui.ctx());
-                        st.keep_thumbs_near(range);
+                    // The table keeps its width, whatever the tool row took.
+                    let top = ui.cursor().top();
+                    let rows = Rect::from_min_max(
+                        pos2(table.left(), top),
+                        pos2(table.right(), table.bottom().max(top)),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rows), |ui| {
+                        table::show(ui, &t, st, tz);
                     });
-                    st.view = Some((
-                        shown_area.state.clamped_offset().y,
-                        shown_area.inner_rect.height(),
-                    ));
                 },
             );
             let detail = Rect::from_min_max(
@@ -2119,7 +1294,7 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                 |ui| {
                     ui.set_clip_rect(detail.intersect(ui.clip_rect()));
                     let mut edits = std::mem::take(&mut st.edits);
-                    detail_ui(ui, &t, st, (away, held), tz, &names, &mut edits, &mut out);
+                    detail::detail_ui(ui, &t, st, (away, held), tz, &names, &mut edits, &mut out);
                     st.edits = edits;
                 },
             );
@@ -2235,7 +1410,7 @@ impl FlatCraftApp {
         if w.use_why.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let why = match journal::use_plan(&s, &e) {
+        let why = match log_view::use_plan(&s, &e) {
             Err(why) => Some(why),
             Ok(plan) if plan.applied == 0 => Some(nothing_to_use(&plan.left_out)),
             Ok(_) => None,
@@ -2249,7 +1424,7 @@ impl FlatCraftApp {
     /// saved from that copy. Only while no other dialog stands over the
     /// journal.
     fn rate_loaded(&mut self, id: &str) {
-        if !super::journal_on_top(&self.ui) || self.ui.journal.is_removed(id) {
+        if !crate::ui::journal_on_top(&self.ui) || self.ui.journal.is_removed(id) {
             return;
         }
         let Some(e) = self.ui.journal.loaded(id).cloned() else {
@@ -2298,13 +1473,13 @@ impl FlatCraftApp {
     }
 
     /// Puts the settings of the job `e` on the active document: its plan
-    /// ([`journal::use_plan`]) as one `steps.apply` (one undo step). Used
+    /// ([`log_view::use_plan`]) as one `steps.apply` (one undo step). Used
     /// by Use these settings and Make it again, which say it in their own
     /// words.
     pub(crate) fn apply_entry(&mut self, e: &CutEntry) -> Applied {
         let (plan, doc_id, new_material) = {
             let s = lock(&self.session);
-            let plan = journal::use_plan(&s, e);
+            let plan = log_view::use_plan(&s, e);
             let job = &s.doc().document.job;
             // A step whose material changes starts from that material's
             // values (`steps.apply`).
@@ -2441,7 +1616,7 @@ impl FlatCraftApp {
 
     /// Draws the journal while it is open and does what the person asked
     /// for.
-    pub(crate) fn journal_window(&mut self, ctx: &egui::Context) {
+    pub(crate) fn draw_journal(&mut self, ctx: &egui::Context) {
         if !self.ui.journal.open {
             return;
         }
@@ -2469,13 +1644,13 @@ impl FlatCraftApp {
                 }
                 Do::Remove(ids) => self.remove_entries(ids),
                 Do::PutBack(ids) => self.put_entries_back(ids),
-                Do::Reveal(file) => self.apply(ctx, vec![super::Action::Reveal(file)]),
-                Do::OpenFile(file) => self.apply(ctx, vec![super::Action::Open(file)]),
+                Do::Reveal(file) => self.apply(ctx, vec![crate::ui::Action::Reveal(file)]),
+                Do::OpenFile(file) => self.apply(ctx, vec![crate::ui::Action::Open(file)]),
                 Do::MakeAgain(id) => {
                     if let Some(e) = self.ui.journal.loaded(&id).cloned()
                         && !self.ui.journal.is_removed(&id)
                     {
-                        self.apply(ctx, vec![super::Action::MakeAgain(Box::new(e))]);
+                        self.apply(ctx, vec![crate::ui::Action::MakeAgain(Box::new(e))]);
                     }
                 }
                 Do::Rate(id) => self.rate_loaded(&id),

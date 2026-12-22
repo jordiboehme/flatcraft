@@ -3103,7 +3103,7 @@ fn an_ended_rows_card_has_the_date() {
     );
     let (_s, mut h) = plain_window(&dir, |a| a);
     to_jobs(&mut h);
-    let full = flatcraft::ui::journal_window::sent_text(date, &jiff::tz::TimeZone::system());
+    let full = flatcraft::ui::journal::sent_text(date, &jiff::tz::TimeZone::system());
     assert!(row_card_says(
         &mut h,
         "Old birthday card",
@@ -4017,7 +4017,7 @@ fn the_fills_of_a_repeated_job_do_not_hold_the_window() {
 
 use flatcraft::ui::cut::SEND_REST;
 use flatcraft::ui::jobs::again as ra;
-use flatcraft::ui::journal_window as jn;
+use flatcraft::ui::journal as jn;
 use flatcraft::ui::recall;
 use flatcraft::ui::toasts::ToastKind;
 use flatcraft_engine::jobs::runner::MACHINE_GONE;
