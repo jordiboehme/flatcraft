@@ -5,7 +5,7 @@
 //! (`flatcraft-path::quantize`) and the simulator's device mode all use it,
 //! so a point the knife stage rounds is exactly the point the plotter gets.
 
-use kurbo::{Point, Size, Vec2};
+use kurbo::{Point, Rect, Size, Vec2};
 
 /// The device units of one plotter on one medium, as the emitter sends
 /// them (gpgl.md section 2). In this order: add the grid `origin`, mirror
@@ -82,6 +82,19 @@ impl DeviceGrid {
         self.from_units(self.rounded_units(p))
     }
 
+    /// The part of the app the device can reach on the medium, from unit 0 to
+    /// its far corner. A scale other than 1 makes it smaller or larger than
+    /// the medium. `None` for a grid that does not know the medium.
+    pub fn reach(&self) -> Option<Rect> {
+        let far = self.media_size.to_vec2() * self.units_per_mm;
+        (far.x > 0.0 && far.y > 0.0).then(|| {
+            Rect::from_points(
+                self.from_units(Point::ZERO),
+                self.from_units(far.to_point()),
+            )
+        })
+    }
+
     /// The first value that makes the grid unusable: units or scale that
     /// are not positive and finite, or an origin or medium size that is not
     /// finite.
@@ -144,6 +157,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_reach_ends_at_the_last_unit_of_the_medium() {
+        for (mx, my) in [(false, false), (true, false), (false, true), (true, true)] {
+            let g = calibrated(mx, my);
+            let r = g.reach().unwrap();
+            let far = Point::new(304.8 * 20.0, 330.2 * 20.0);
+            let units = [Point::new(r.x0, r.y0), Point::new(r.x1, r.y1)].map(|p| g.to_units(p));
+            let (lo, hi) = if mx {
+                (units[1].x, units[0].x)
+            } else {
+                (units[0].x, units[1].x)
+            };
+            assert!(lo.abs() < 1e-6 && (hi - far.x).abs() < 1e-6, "{units:?}");
+            let (lo, hi) = if my {
+                (units[1].y, units[0].y)
+            } else {
+                (units[0].y, units[1].y)
+            };
+            assert!(lo.abs() < 1e-6 && (hi - far.y).abs() < 1e-6, "{units:?}");
+        }
+        assert_eq!(DeviceGrid::new(20.0, Point::ZERO).reach(), None);
     }
 
     #[test]

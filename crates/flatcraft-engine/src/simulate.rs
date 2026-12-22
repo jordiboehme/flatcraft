@@ -252,6 +252,9 @@ pub fn snapshot_step(
         // holds the geometry of the document as it is.
         JobInput::for_step(doc, step, plotter, &material).with_seed(st.cached_cut_geometry())
     }
+    // For "Compare with FlatCraft's correction" on a plotter that corrects
+    // the knife itself.
+    .with_sheet_of(doc)
     // The Simulator plays the cut: flipped as a send flips it.
     .for_cut(doc, &crate::mirror::MirrorFacts::from_session(doc, s));
     let strategy = strategy.unwrap_or(input.job.primary().strategy);

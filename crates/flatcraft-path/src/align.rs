@@ -13,12 +13,16 @@
 use std::f64::consts::{FRAC_PI_4, TAU};
 use std::sync::Arc;
 
+use flatcraft_core::document::ObjectId;
 use kurbo::{Point, Rect, Vec2};
 
-use crate::containment::KeptMaterial;
+use crate::containment::{KeepMode, KeptMaterial, Regions};
 use crate::grid::{CELL_MM, SegmentGrid};
 use crate::knife::{self, Compensation, HostSettings};
-use crate::plan::{ASSUMED_START_HEADING, AlignmentStroke, CutPlan, PipelineSettings, Toolpath};
+use crate::plan::{
+    self, ASSUMED_START_HEADING, AlignmentStroke, CutPlan, PathRef, PipelineSettings, PlacedPath,
+    Toolpath,
+};
 use crate::quantize::DeviceGrid;
 use crate::weed;
 
@@ -99,6 +103,46 @@ impl From<&CutPlan> for OtherStep {
         Self {
             paths: plan.toolpaths.clone(),
             kept: plan.kept.clone(),
+        }
+    }
+}
+
+impl OtherStep {
+    /// The step that cuts or draws `input` with the settings `s`
+    /// ([`crate::plan_with_regions`]), on the sheet `sheet`. It has the
+    /// lines of its plan and costs much less than one.
+    pub fn of(input: &[PlacedPath], s: &PipelineSettings, regions: &Regions, sheet: Rect) -> Self {
+        let (paths, kept) = plan::lines_and_kept(input, s, regions, sheet);
+        Self {
+            paths,
+            kept: Arc::new(kept),
+        }
+    }
+
+    /// Outlines nobody cuts as rings: a card cut in dashes, or drawn as
+    /// several lines ([`crate::chains`]). What lies in any of them is kept.
+    pub fn outlines(rings: Vec<Vec<Point>>, sheet: Rect) -> Self {
+        let rings: Vec<Toolpath> = rings
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut ring)| {
+                ring.extend(ring.first().copied());
+                // Each is an object of its own: one inside another is no
+                // hole.
+                let source = PathRef {
+                    object: ObjectId(i as u64),
+                    path_index: 0,
+                };
+                Toolpath::new(ring, true, source)
+            })
+            .collect();
+        Self {
+            paths: Vec::new(),
+            kept: Arc::new(KeptMaterial::from_toolpaths(
+                &rings,
+                |_| KeepMode::Pieces,
+                sheet,
+            )),
         }
     }
 }
@@ -203,6 +247,10 @@ fn search(
     // The holder goes along the cut and the tip is up to the blade offset away,
     // on any side: nobody knows yet where the blade points.
     let clear = ALIGN_CLEAR_MM + host.offset_mm + rounding_mm(host.device_grid.as_ref());
+    // A scaled plotter may not get to every edge of the cutting area, and a
+    // cut out there would have the whole job refused.
+    let on_device = host.device_grid.and_then(|g| g.reach());
+    let area = on_device.map_or(area, |r| area.intersect(r));
     // In one step: `Rect::inset` turns an inverted rectangle round again.
     let inside = area.inset(-clear);
     if area.width().min(area.height()) <= 2.0 * clear {
@@ -351,10 +399,8 @@ fn clip(a: Point, b: Point, r: Rect) -> Option<(Point, Point)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::containment::KeepMode;
     use crate::model::drag;
-    use crate::plan::{PathRef, PlacedPath, ToolpathKind, plan, plan_with_regions};
-    use flatcraft_core::document::ObjectId;
+    use crate::plan::{ToolpathKind, plan, plan_with_regions};
     use kurbo::BezPath;
 
     const D: f64 = 0.45;
@@ -1041,6 +1087,89 @@ mod tests {
         for o in [far, dot] {
             let moved = find(&[good()], &[o]).expect("there is room elsewhere");
             assert_ne!(moved, free);
+        }
+    }
+
+    /// A plotter scaled by 1.1 gets to 181.8 mm of its 200 mm.
+    #[test]
+    fn the_cut_stays_where_the_device_gets_to() {
+        for mirrored in [false, true] {
+            let grid = DeviceGrid {
+                media_size: kurbo::Size::new(200.0, 200.0),
+                scale: Vec2::new(1.1, 1.1),
+                mirror_x: mirrored,
+                mirror_y: mirrored,
+                ..DeviceGrid::new(20.0, Point::ZERO)
+            };
+            let s = PipelineSettings {
+                compensation: Compensation::Host(HostSettings {
+                    device_grid: Some(grid),
+                    ..HostSettings::new(D, 0.0)
+                }),
+                ..settings()
+            };
+            // The end the device does not get to is beside the shape.
+            let at = if mirrored { 21.0 } else { 169.0 };
+            let plan = planned(&[square(1, at, at, 10.0)], &s);
+            let (a, b) = cut_of(&plan).expect("room on the inner side");
+            for q in [a, b].map(|q| grid.to_units(q)) {
+                for v in [q.x, q.y] {
+                    assert!((0.0..=4000.0).contains(&v), "{q:?}, mirrored {mirrored}");
+                }
+            }
+        }
+    }
+
+    /// [`OtherStep::of`] has the lines of the plan, weeds included, though it
+    /// plans nothing: each point of one lies on a line of the other.
+    #[test]
+    fn another_step_has_the_lines_of_its_plan() {
+        use flatcraft_core::document::{WeedLines, WeedSettings};
+        let paths = [
+            square(1, 40.0, 40.0, 30.0),
+            square(1, 50.0, 50.0, 10.0),
+            square(2, 90.0, 95.0, 20.0),
+            path(3, &[p(20.0, 20.0), p(35.0, 22.0), p(30.0, 160.0)], false),
+        ];
+        for monotonic_feed in [false, true] {
+            let s = PipelineSettings {
+                align: false,
+                passes: 3,
+                monotonic_feed,
+                weed: WeedSettings {
+                    weed_box: true,
+                    margin_mm: 5.0,
+                    lines: WeedLines::Both,
+                    ..WeedSettings::default()
+                },
+                ..settings()
+            };
+            let plan = planned(&paths, &s);
+            let other = OtherStep::of(&paths, &s, &Regions::new(), s.cutting_area);
+            assert!(plan.toolpaths.iter().any(|t| t.kind == ToolpathKind::Weed));
+            let on = |q: Point, lines: &[Toolpath]| {
+                lines
+                    .iter()
+                    .flat_map(|t| segments(&t.points))
+                    .any(|(a, b)| {
+                        use kurbo::ParamCurveNearest;
+                        kurbo::Line::new(a, b).nearest(q, 0.0).distance_sq < 1e-12
+                    })
+            };
+            for (from, to) in [
+                (&plan.toolpaths, &other.paths),
+                (&other.paths, &plan.toolpaths),
+            ] {
+                for (a, b) in from.iter().flat_map(|t| segments(&t.points)) {
+                    for k in 0..=4 {
+                        let q = a.lerp(b, f64::from(k) / 4.0);
+                        assert!(on(q, to), "{q:?}, bands {monotonic_feed}");
+                    }
+                }
+            }
+            for (x, y) in [(45.0, 45.0), (55.0, 55.0), (100.0, 100.0), (30.0, 60.0)] {
+                assert_eq!(other.kept.is_kept(p(x, y)), plan.kept.is_kept(p(x, y)));
+            }
         }
     }
 }

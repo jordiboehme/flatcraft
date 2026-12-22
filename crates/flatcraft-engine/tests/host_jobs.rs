@@ -154,9 +154,9 @@ fn host_profile_job_sends_compensated_axis() {
     assert!(!listing.iter().any(|c| c.starts_with("FB") || *c == "TB72"));
     assert_eq!(listing.last(), Some(&"H"));
 
-    // The first cut: its tip starts at corner P0 heading t; the axis runs
+    // The first cut of the design: its tip starts at corner P0 heading t; the axis runs
     // 0.3 mm ahead of the tip, so the plotter is sent P0 + 0.3 t.
-    let t = &result.plan.toolpaths[0];
+    let t = &result.plan.toolpaths[1];
     assert_eq!(t.kind, ToolpathKind::Cut);
     let p0 = t.points[0];
     let dir = (t.points[1] - p0).normalize();
@@ -167,7 +167,7 @@ fn host_profile_job_sends_compensated_axis() {
     let sent = sent_paths(&result.job.bytes);
     let tip = g.rounded_units(p0);
     let tip = (tip.y as i64, tip.x as i64);
-    assert!(sent[0].contains(&want), "{want:?} not in {:?}", sent[0]);
+    assert!(sent[1].contains(&want), "{want:?} not in {:?}", sent[1]);
     // It is exactly where the cut of the first segment starts: the axis
     // point before the first move that cuts segment 0 (after any swivel).
     let run0 = &t.runs()[0];
@@ -175,11 +175,54 @@ fn host_profile_job_sends_compensated_axis() {
     let start = g.rounded_units(run0.points[j - 1]);
     assert_eq!((start.y as i64, start.x as i64), want);
     assert!(
-        !sent[0].contains(&tip),
+        !sent[1].contains(&tip),
         "the tip corner itself is never sent"
     );
     // The bytes are exactly the planned device-grid points.
     assert_eq!(sent, planned_paths(&input, &result));
+}
+
+#[test]
+fn a_host_job_turns_the_blade_first() {
+    let (_, result) = at_ten(&host_body(0.45, 0.45), SQUARE_50);
+    let cut = &result.plan.toolpaths[0];
+    assert_eq!(cut.kind, ToolpathKind::Alignment);
+    let first = result
+        .job
+        .listing
+        .iter()
+        .find(|l| l.command.starts_with('M'));
+    assert_eq!(first.unwrap().note, "alignment stroke");
+    // 4 mm in device units, and then the design.
+    let sent = sent_paths(&result.job.bytes);
+    assert_eq!(sent.len(), 2);
+    let [(y0, x0), (y1, x1)] = sent[0][..] else {
+        panic!("one line: {:?}", sent[0])
+    };
+    let mm = ((x1 - x0) as f64).hypot((y1 - y0) as f64) / 20.0;
+    assert!((mm - 4.0).abs() < 0.08, "{mm}");
+    // The square is 20 to 70 mm both ways.
+    let inside = |v: i64| (400..=1400).contains(&v);
+    assert!(!(inside(y0) && inside(x0)) && !(inside(y1) && inside(x1)));
+}
+
+/// What the card of the step says is the box of the design.
+#[test]
+fn the_card_shows_the_design_box() {
+    let d = dirs();
+    let mut s = host_session(&d, "host", 0.45, 0.45, "");
+    import(&mut s, SQUARE, "square");
+    let mut m = s.machines.list[0].clone();
+    m.profile_id = "host".into();
+    let job = flatcraft_engine::jobs::freeze(&s, s.doc().id(), &m, None, None).unwrap();
+    let step = &job.steps[0];
+    let (paths, _) = step.toolpaths().unwrap();
+    assert_eq!(paths[0].kind, ToolpathKind::Alignment);
+    let b = step.bounds.unwrap();
+    for (is, want) in [(b.x0, 20.0), (b.y0, 20.0), (b.x1, 50.0), (b.y1, 50.0)] {
+        assert!((is - want).abs() < 1e-6, "{b:?}");
+    }
+    assert_eq!(step.summary.toolpaths, 1);
 }
 
 #[test]
@@ -732,9 +775,11 @@ const OFF: &str = "corner_speed = false\n";
 
 const SQUARE_50: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="50" height="50"/></svg>"#;
 
-/// [`SQUARE_50`] with FlatCraft's compensation of 0.45 mm at speed 10, as
-/// f4d8adc1 sent it, before there was a corner speed.
-const HOST_SQUARE: &str = r"\u{1b}\u{4}!10\u{3}FX10\u{3}FC0\u{3}FY1\u{3}FN0\u{3}TB50,0\u{3}\\0,0\u{3}Z6604,6096\u{3}L0\u{3}FE0,0\u{3}FF0,0,0\u{3}M400,409\u{3}D402,409,403,408,405,408,406,407,407,406,408,405,408,403,409,402,409,400,1409,400,1409,402,1408,403,1408,405,1407,406,1406,407,1404,408\u{3}D1403,408,1402,409,1400,409,1400,1409,1398,1409,1397,1408,1395,1408,1394,1407,1393,1406,1392,1404,1392,1403,1391,1402,1391,1400,391,1400,391,1398,392,1397\u{3}D392,1395,393,1394,394,1393,396,1392,397,1392,398,1391,400,1391,400,391,402,391,403,392,405,392,406,393,407,394,408,396,408,397,409,398\u{3}D409,400,419,400\u{3}H\u{3}";
+/// [`SQUARE_50`] with FlatCraft's compensation of 0.45 mm at speed 10 and
+/// without corner speed: the alignment cut 1.85 mm beside the square, and
+/// then the bytes of f4d8adc1 without the arc at its start, since the blade
+/// is turned already.
+const HOST_SQUARE: &str = r"\u{1b}\u{4}!10\u{3}FX10\u{3}FC0\u{3}FY1\u{3}FN0\u{3}TB50,0\u{3}\\0,0\u{3}Z6604,6096\u{3}L0\u{3}FE0,0\u{3}FF0,0,0\u{3}M335,363\u{3}D415,363\u{3}M409,400\u{3}D1409,400,1409,402,1408,403,1408,405,1407,406,1406,407,1404,408,1403,408,1402,409,1400,409,1400,1409,1398,1409,1397,1408,1395,1408,1394,1407,1393,1406\u{3}D1392,1404,1392,1403,1391,1402,1391,1400,391,1400,391,1398,392,1397,392,1395,393,1394,394,1393,396,1392,397,1392,398,1391,400,1391,400,391,402,391\u{3}D403,392,405,392,406,393,407,394,408,396,408,397,409,398,409,400,419,400\u{3}H\u{3}";
 
 /// The job of `svg` at speed 10 on a preset with `body`.
 fn at_ten(body: &str, svg: &str) -> (JobInput, job::JobResult) {
@@ -805,8 +850,8 @@ fn a_host_job_slows_at_corners() {
     assert_eq!(sent[1].raw, "!10");
     assert_eq!(sent.last().unwrap().raw, "H");
     // Slow from 1 mm before a corner to 1 mm after it, and nowhere else.
-    let [path] = &sent_moves(bytes)[..] else {
-        panic!("one line")
+    let [_, path] = &sent_moves(bytes)[..] else {
+        panic!("the alignment cut and one line")
     };
     let slow_mm: f64 = path
         .windows(2)

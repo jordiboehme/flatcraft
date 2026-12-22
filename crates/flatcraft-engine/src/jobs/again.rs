@@ -40,6 +40,7 @@ use crate::job::{display_name, slowest_corner, slows_at_corners};
 use crate::machines::{self, Machine, SaveTo};
 use crate::roll::mirrors_on_roll;
 use crate::session::{CommandError, Origin, Session};
+use crate::sheet::{OnSheet, one_sheet};
 
 /// The refusal of a job made for another plotter than the machine is now.
 pub const OTHER_PLOTTER: &str = "This machine is another plotter now, so this job does not fit it any more. Pick the job in the journal and press Use these settings to make it again for the plotter you have.";
@@ -727,13 +728,33 @@ fn is_sound(stored: &StoredJob) -> bool {
                     && match (&s.payload, medium) {
                         (Payload::Commands(c), Some(m)) => {
                             is_medium_of(m, mat, &job.profile, job.roll_width_mm)
-                                && does_what_it_says(c, s, m, &job.profile)
+                                && does_what_it_says(c, s, m, &job.profile, &beside(job, i))
                         }
                         // The first step carries the one file.
                         (Payload::Export(bytes), None) => bytes.is_empty() == (i > 0),
                         _ => false,
                     }
             })
+}
+
+/// The lines of the other steps of `job` that may lie on the sheet of step
+/// `i`, as the alignment cut of a new job counts them ([`crate::sheet`]).
+fn beside(job: &FrozenJob, i: usize) -> Vec<&Toolpath> {
+    let aligns = |t: &Toolpath| t.kind == ToolpathKind::Alignment;
+    if !job.steps[i]
+        .toolpaths()
+        .is_some_and(|(paths, _)| paths.iter().any(aligns))
+    {
+        return Vec::new();
+    }
+    let steps: Vec<OnSheet> = job.steps.iter().map(|s| OnSheet::of_run(&s.step)).collect();
+    (0..steps.len())
+        .filter(|&k| k != i && one_sheet(&steps, i, k))
+        .filter_map(|k| job.steps[k].toolpaths())
+        .flat_map(|(paths, _)| paths)
+        // The cuts of two steps may meet: both lie in the waste.
+        .filter(|t| !aligns(t))
+        .collect()
 }
 
 /// The card and the numbers of the log have the same values, and somebody
@@ -779,8 +800,15 @@ fn is_medium_of(m: &Media, mat: &Media, then: &PlotterProfile, roll_width_mm: Op
 }
 
 /// Whether the bytes `c` of step `s` do what its card, listing and preview
-/// say, on the medium `m` of the preset `then`.
-fn does_what_it_says(c: &CheckedJob, s: &FrozenStep, m: &Media, then: &PlotterProfile) -> bool {
+/// say, on the medium `m` of the preset `then`. `beside` is what other steps
+/// have on its sheet.
+fn does_what_it_says(
+    c: &CheckedJob,
+    s: &FrozenStep,
+    m: &Media,
+    then: &PlotterProfile,
+    beside: &[&Toolpath],
+) -> bool {
     let Some((paths, _)) = s.toolpaths() else {
         return false;
     };
@@ -790,7 +818,7 @@ fn does_what_it_says(c: &CheckedJob, s: &FrozenStep, m: &Media, then: &PlotterPr
         && c.facts(swaps_xy(then.protocol)).is_some_and(|f| {
             has_the_values(&f, s, m, then)
                 && lies_on(&f, m, then.units_per_mm)
-                && lies_in_the_box(&f, s, paths, m, then)
+                && lies_in_the_box(&f, s, (paths, beside), m, then)
                 && drawn::is_the_plans(&f, s, paths, &device_grid(then, m), then)
         })
 }
@@ -904,7 +932,7 @@ fn beside_mm(s: &FrozenStep, then: &PlotterProfile) -> f64 {
 fn lies_in_the_box(
     f: &JobFacts,
     s: &FrozenStep,
-    paths: &[Toolpath],
+    paths: (&[Toolpath], &[&Toolpath]),
     m: &Media,
     then: &PlotterProfile,
 ) -> bool {
@@ -922,13 +950,14 @@ fn lies_in_the_box(
 }
 
 /// The box of the bytes without their alignment cut, `[x, y]` in units: of
-/// all of them when the plan `paths` has none. `None` when the one of the
+/// all of them when the plan has none. `paths` is that plan and what other
+/// steps have on the sheet. `None` when the one of the
 /// plan is not as FlatCraft makes them ([`aligns_well`]), or the bytes do
 /// not begin with exactly that cut.
 fn the_rest(
     f: &JobFacts,
     s: &FrozenStep,
-    paths: &[Toolpath],
+    (paths, beside): (&[Toolpath], &[&Toolpath]),
     grid: &DeviceGrid,
     then: &PlotterProfile,
 ) -> Option<[[u32; 2]; 2]> {
@@ -938,7 +967,7 @@ fn the_rest(
     let [cut, design @ ..] = paths else {
         return None;
     };
-    let [a, b] = aligns_well(cut, design, drawn::least_host_offset_mm(s, then)?)?;
+    let [a, b] = aligns_well(cut, design, beside, drawn::least_host_offset_mm(s, then)?)?;
     let line = f.first_line.as_ref()?;
     // The planner puts an end on one of the units round it.
     let is = |p: Point, (x, y): (u32, u32)| {
@@ -951,12 +980,16 @@ fn the_rest(
 /// The ends of the alignment cut `cut`, when it is one as
 /// `flatcraft_path::align` makes them before the paths `design` with a blade
 /// offset of `d` mm: one short straight cut near the first path and clear of
-/// every path.
+/// every path, also of those `beside` it from other steps.
 ///
-/// The file does not say which side of a line is kept, and a step does not
-/// know the others. So a cut inside the finished piece passes when it is
-/// clear of the lines of its own step.
-fn aligns_well(cut: &Toolpath, design: &[Toolpath], d: f64) -> Option<[Point; 2]> {
+/// The file does not say which side of a line is kept. So a cut inside the
+/// finished piece passes when it is clear of the lines.
+fn aligns_well(
+    cut: &Toolpath,
+    design: &[Toolpath],
+    beside: &[&Toolpath],
+    d: f64,
+) -> Option<[Point; 2]> {
     let [a, b] = cut.points[..] else {
         return None;
     };
@@ -968,7 +1001,7 @@ fn aligns_well(cut: &Toolpath, design: &[Toolpath], d: f64) -> Option<[Point; 2]
         && a != b
         && a.distance(b) <= ALIGN_MM + drawn::MOVE_OFF_MM
         && b.distance(*first) <= ALIGN_REACH_MM + drawn::MOVE_OFF_MM
-        && design.iter().all(|t| {
+        && design.iter().chain(beside.iter().copied()).all(|t| {
             t.kind != ToolpathKind::Alignment
                 && t.points
                     .windows(2)

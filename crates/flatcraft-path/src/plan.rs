@@ -583,6 +583,77 @@ fn lines_of_flat(
     (out, collapsed)
 }
 
+/// The lines of `input`, flattened as `flat`, as toolpaths in their order,
+/// and how many were left out because they are too short.
+fn design_lines(
+    input: &[PlacedPath],
+    flat: &[BezPath],
+    s: &PipelineSettings,
+) -> (Vec<Toolpath>, usize) {
+    let mut toolpaths = Vec::new();
+    let mut dropped_short = 0;
+    for (placed, f) in input.iter().zip(flat) {
+        let (lines, collapsed) = lines_of_flat(f, s.flatten_tolerance_mm, s.join_tolerance_mm);
+        // A ring without length counts as too short only when there is a
+        // shortest cut to be shorter than.
+        if s.min_cut_mm > 0.0 {
+            dropped_short += collapsed;
+        }
+        for line in lines {
+            // Shorter than half a plotter step, the cut is no cut at all:
+            // leave it out, but count it so the engine can say so.
+            if clean::length(&line.points) < s.min_cut_mm {
+                dropped_short += 1;
+                continue;
+            }
+            toolpaths.push(Toolpath::new(line.points, line.closed, placed.source));
+        }
+    }
+    (toolpaths, dropped_short)
+}
+
+/// The weed lines and boxes of `design`.
+fn weeds_of(design: &[Toolpath], regions: &Regions, s: &PipelineSettings) -> weed::Weeds {
+    // Weeds read the design as one lap each, before passes and overcut.
+    let unit_of = |o: ObjectId| s.weed_units.get(&o).copied().unwrap_or(o);
+    weed::generate_with_regions(
+        design,
+        regions,
+        |o| s.keep_mode(o),
+        unit_of,
+        s.cutting_area,
+        weed::clamp_area(
+            s.cutting_area,
+            match s.compensation {
+                crate::knife::Compensation::Host(h) => Some(h.offset_mm),
+                crate::knife::Compensation::Tip => None,
+            },
+        ),
+        &s.weed,
+    )
+}
+
+/// Everything a step of `input` cuts or draws, and what it keeps on the
+/// sheet `sheet`: the lines [`plan_with_regions`] would cut, without working
+/// out in which order, from where and how often. A step outside the cutting
+/// area gives its lines too.
+pub(crate) fn lines_and_kept(
+    input: &[PlacedPath],
+    s: &PipelineSettings,
+    regions: &Regions,
+    sheet: Rect,
+) -> (Vec<Toolpath>, KeptMaterial) {
+    let flat: Vec<BezPath> = input
+        .iter()
+        .map(|p| flatten::flatten(&p.path, s.flatten_tolerance_mm))
+        .collect();
+    let (mut lines, _) = design_lines(input, &flat, s);
+    let kept = KeptMaterial::from_toolpaths_and_regions(&lines, regions, |o| s.keep_mode(o), sheet);
+    let weeds = weeds_of(&lines, regions, s);
+    lines.extend(weed::outlines(&weeds, s.direction));
+    (lines, kept)
+}
+
 /// Run the full pipeline after validating the settings:
 ///
 /// 1. flatten
@@ -635,25 +706,7 @@ pub fn plan_with_regions(
         return Err(PlanError::OutOfArea { objects: outside });
     }
 
-    let mut toolpaths = Vec::new();
-    let mut dropped_short = 0;
-    for (placed, f) in input.iter().zip(&flat) {
-        let (lines, collapsed) = lines_of_flat(f, s.flatten_tolerance_mm, s.join_tolerance_mm);
-        // A ring without length counts as too short only when there is a
-        // shortest cut to be shorter than.
-        if s.min_cut_mm > 0.0 {
-            dropped_short += collapsed;
-        }
-        for line in lines {
-            // Shorter than half a plotter step, the cut is no cut at all:
-            // leave it out, but count it so the engine can say so.
-            if clean::length(&line.points) < s.min_cut_mm {
-                dropped_short += 1;
-                continue;
-            }
-            toolpaths.push(Toolpath::new(line.points, line.closed, placed.source));
-        }
-    }
+    let (mut toolpaths, dropped_short) = design_lines(input, &flat, s);
     if toolpaths.is_empty() {
         return Err(if dropped_short > 0 {
             PlanError::TooShort {
@@ -681,23 +734,7 @@ pub fn plan_with_regions(
         t.keep = containment::keep_side(&tree, i, t.closed, mode_of(t.source.object));
     }
     let (toolpaths, order_work) = order::order_with_work(toolpaths, &tree, s.home, s);
-    // Weeds read the design as one lap each, before passes and overcut.
-    let unit_of = |o: ObjectId| s.weed_units.get(&o).copied().unwrap_or(o);
-    let weeds = weed::generate_with_regions(
-        &toolpaths,
-        regions,
-        mode_of,
-        unit_of,
-        s.cutting_area,
-        weed::clamp_area(
-            s.cutting_area,
-            match s.compensation {
-                crate::knife::Compensation::Host(h) => Some(h.offset_mm),
-                crate::knife::Compensation::Tip => None,
-            },
-        ),
-        &s.weed,
-    );
+    let weeds = weeds_of(&toolpaths, regions, s);
     let toolpaths = weed::sequence(toolpaths, &weeds, s);
     let mut toolpaths = if s.chain_closed_passes {
         passes::chain_with(toolpaths, s.passes, s.reverse_alternate_passes, |t| {

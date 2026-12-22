@@ -64,6 +64,26 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 #[test]
+fn an_hpgl_host_job_has_an_alignment_cut_too() {
+    use flatcraft_path::ToolpathKind;
+    let d = dirs();
+    let mut s = session(&d, "file-output-hpgl");
+    import(&mut s, SQUARE, "square");
+    let result = job::build_input(&JobInput::of(&s).unwrap()).unwrap();
+    let cut = &result.plan.toolpaths[0];
+    assert_eq!(cut.kind, ToolpathKind::Alignment);
+    check_safe(&result.job.bytes, HpglVariant::Plain).unwrap();
+    // 40 units per mm: 4 mm, and the first line of the job.
+    let [a, b] = cut.points[..] else {
+        panic!("one line")
+    };
+    assert!((a.distance(b) - 4.0).abs() < 1e-9);
+    let notes: Vec<&str> = result.job.listing.iter().map(|l| &*l.note).collect();
+    let at = |what: &str| notes.iter().position(|n| n.starts_with(what)).unwrap();
+    assert!(at("alignment stroke") < at("object "), "{notes:?}");
+}
+
+#[test]
 fn hpgl_preview_is_host_compensated_hpgl() {
     let d = dirs();
     let mut s = session(&d, "file-output-hpgl");
@@ -493,9 +513,10 @@ fn job_send_names_the_preset_it_planned_with() {
 
 // ------------------------------------------------------------- corner speed
 
-/// [`SQUARE_50`] at `VS20` as f4d8adc1 sent it, before there was a corner
-/// speed.
-const PLAIN_SQUARE: &str = "IN;VS20;PU;PA810,800;PD;PA810,802,809,803,809,805,808,806,806,808,805,809,803,809,802,810,800,810,800,2810,802,2810,803,2809,805,2809,806,2808,808,2806,809,2805;PA809,2803,810,2802,810,2800,2810,2800,2810,2798,2809,2797,2809,2795,2808,2794,2806,2792,2805,2791,2803,2791,2802,2790,2800,2790,2800,790,2798,790,2797,791;PA2795,791,2794,792,2792,794,2791,795,2791,797,2790,798,2790,800,790,800,790,802,791,803,791,805,792,806,794,808,795,809,797,809,798,810;PA800,810,800,830;PU0,0; ";
+/// [`SQUARE_50`] at `VS20` without corner speed: the alignment cut, and then
+/// the bytes of f4d8adc1 without the arc at the start of the square, since
+/// the blade is turned already.
+const PLAIN_SQUARE: &str = "IN;VS20;PU;PA743,697;PD;PA743,857;PU;PA800,810;PD;PA800,2810,802,2810,803,2809,805,2809,806,2808,808,2806,809,2805,809,2803,810,2802,810,2800,2810,2800,2810,2798,2809,2797,2809,2795,2808,2794,2806,2792;PA2805,2791,2803,2791,2802,2790,2800,2790,2800,790,2798,790,2797,791,2795,791,2794,792,2792,794,2791,795,2791,797,2790,798,2790,800,790,800,790,802;PA791,803,791,805,792,806,794,808,795,809,797,809,798,810,800,810,800,830;PU0,0; ";
 
 const SQUARE_50: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="50" height="50"/></svg>"#;
 

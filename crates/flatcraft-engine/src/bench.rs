@@ -447,8 +447,13 @@ fn variant_input(s: &Session, case: &str, variant: Variant) -> simulate::SimInpu
 /// Plans and simulates one snapshot of [`variant_input`] and measures it.
 fn compute_row(input: simulate::SimInput, case: &str, variant: Variant) -> BenchRow {
     let started = Instant::now();
-    let sim = simulate::compute_with(input, |p| variant.tweak(p))
-        .unwrap_or_else(|e| panic!("bench: {case} {} failed: {e}", variant.name()));
+    // The suite measures the cut order and the corners. The alignment cut is
+    // the same short line for every variant and would only blur both.
+    let sim = simulate::compute_with(input, |p| {
+        p.align = false;
+        variant.tweak(p);
+    })
+    .unwrap_or_else(|e| panic!("bench: {case} {} failed: {e}", variant.name()));
     let millis = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let r = sim
         .result
@@ -1084,6 +1089,9 @@ The files are in `tests/fixtures/bench`. They were drawn for FlatCraft.
 - **passes_chained** and **passes_separate**: two passes, once as one
   ring that goes round twice without lifting the blade (the default), once
   as two separate laps with a lift between them.
+
+The short warm-up cut that turns the blade before a real job is left out
+here: it is the same for every variant.
 
 ## What the columns mean
 

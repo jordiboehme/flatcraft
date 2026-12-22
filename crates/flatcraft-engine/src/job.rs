@@ -21,9 +21,9 @@ use flatcraft_device::{
 use flatcraft_materials::MaterialProfile;
 use flatcraft_materials::facts::CornerModeSpec;
 use flatcraft_path::{
-    AppliedCompensation, Compensation, CornerFeel, CornerMode, CornerSpeed, CutPlan, HostSettings,
-    PathRef, PipelineSettings, PlacedPath, PlanError, StrategySettings, Toolpath, ToolpathKind,
-    knife, plan_with_regions,
+    Alignment, AppliedCompensation, Compensation, CornerFeel, CornerMode, CornerSpeed, CutPlan,
+    HostSettings, PathRef, PipelineSettings, PlacedPath, PlanError, StrategySettings, Toolpath,
+    ToolpathKind, knife, plan_with_regions,
 };
 use serde_json::{Value, json};
 
@@ -34,6 +34,7 @@ use crate::cutlog;
 use crate::gate::{self, GateDecision};
 use crate::report::{self, BuildFacts, Issue};
 use crate::session::{CommandError, JobSummary, Origin, Session};
+use crate::sheet::{self, Sheet};
 
 /// Join tolerance of the pipeline: path ends closer than this are joined.
 pub const JOIN_TOLERANCE_MM: f64 = 0.01;
@@ -237,7 +238,8 @@ pub(crate) fn dropped_short_warning(n: usize) -> String {
 
 /// The warnings a plan itself gives, once per job, in this order: paths
 /// too short to cut, weed boxes left out (`per_object`: the job weeds a
-/// box per object) or blocked, and what rounding to plotter steps left
+/// box per object) or blocked, no room for the alignment cut, and what
+/// rounding to plotter steps left
 /// ([`rounding_warnings`]). The job build and the offset series both use
 /// it.
 pub(crate) fn plan_warnings(plan: &CutPlan, per_object: bool) -> Vec<String> {
@@ -254,9 +256,16 @@ pub(crate) fn plan_warnings(plan: &CutPlan, per_object: bool) -> Vec<String> {
     if plan.freed_early > 0 {
         out.push(freed_early_warning(plan.freed_early));
     }
+    if plan.alignment == Alignment::NoRoom {
+        out.push(NO_ROOM_TO_ALIGN.to_string());
+    }
     out.extend(rounding_warnings(&plan.rounding));
     out
 }
+
+/// The note when no free spot was found for the alignment cut. The blade
+/// then turns at the first shape, as in every job before 0.4.0.
+pub const NO_ROOM_TO_ALIGN: &str = "No free spot for a warm-up cut near the first shape, so its first corner may get a tiny tail. A bit of free space beside it helps.";
 
 /// The warning that `n` holes or inner pieces of a visible outline are cut
 /// after their piece comes free: without a mat the sheet only feeds
@@ -825,6 +834,10 @@ pub struct JobInput {
     /// the whole job. `None` elsewhere: the input's own objects give the
     /// roll's length.
     pub roll_end_mm: Option<f64>,
+    /// What else lies on the sheet, for the alignment cut
+    /// ([`crate::sheet`]). Empty for a step that gets none, so another step
+    /// changes nothing here.
+    pub sheet: Sheet,
 }
 
 /// The cut geometry of a [`JobInput`]: a cached build to start from (the
@@ -1405,7 +1418,12 @@ impl JobInput {
             .filter(|n| n.family.iter().any(|m| in_step.contains(m)))
             .collect();
         let roll_end_mm = crate::roll::mirror_end(doc, &plotter);
-        Self::with_nowhere(&one, plotter, material, nowhere).with_roll_end(roll_end_mm)
+        let mut input =
+            Self::with_nowhere(&one, plotter, material, nowhere).with_roll_end(roll_end_mm);
+        if input.steers_a_blade() {
+            input.sheet = Sheet::of(doc);
+        }
+        input
     }
 
     /// True if the input's step is a pen step: it draws every visible
@@ -1425,7 +1443,55 @@ impl JobInput {
     /// takes it. A job of a document of several steps is built step by
     /// step from [`JobInput::for_step`].
     pub fn from_parts(doc: &Document, plotter: PlotterProfile, material: &MaterialProfile) -> Self {
-        Self::with_nowhere(doc, plotter, material, report::cut_nowhere_issues(doc))
+        let mut input = Self::with_nowhere(doc, plotter, material, report::cut_nowhere_issues(doc));
+        if input.steers_a_blade() {
+            input.sheet = Sheet::of_objects(&doc.job.steps, &input.objects);
+        }
+        input
+    }
+
+    /// The input with the sheet of `doc` ([`crate::sheet`]), whatever the
+    /// plotter does with the blade.
+    pub(crate) fn with_sheet_of(mut self, doc: &Document) -> Self {
+        if !self.pen() && self.sheet == Sheet::default() {
+            self.sheet = Sheet::of(doc);
+        }
+        self
+    }
+
+    /// Whether FlatCraft steers the blade of this input's step itself.
+    pub(crate) fn steers_a_blade(&self) -> bool {
+        !self.pen()
+            && matches!(
+                self.plotter.knife_compensation,
+                KnifeCompensation::Host { .. }
+            )
+    }
+
+    /// The same job without an object and with an empty sheet, seeded like
+    /// this one.
+    pub(crate) fn without_objects(&self) -> Self {
+        let mut job = self.job.clone();
+        job.steps.truncate(1);
+        Self {
+            objects: Vec::new(),
+            job,
+            plotter: self.plotter.clone(),
+            material: self.material.clone(),
+            ignored_pairs: Vec::new(),
+            ignored_groups: Vec::new(),
+            group_names: Default::default(),
+            auto_layouts: Default::default(),
+            auto_waiting: Default::default(),
+            auto_frames: Vec::new(),
+            // The first seed is the whole document's.
+            cut: CutSeed::new(self.cut.seed.clone().or_else(|| self.seed_geometry())),
+            mirror: self.mirror.clone(),
+            cut_mirror: self.cut_mirror,
+            cut_nowhere: Vec::new(),
+            roll_end_mm: self.roll_end_mm,
+            sheet: Sheet::default(),
+        }
     }
 
     /// [`JobInput::from_parts`] with the `lines_cut_nowhere` issues
@@ -1480,6 +1546,7 @@ impl JobInput {
             cut_mirror: None,
             cut_nowhere,
             roll_end_mm,
+            sheet: Sheet::default(),
         }
     }
 
@@ -1512,6 +1579,7 @@ impl JobInput {
         if any {
             self.cut = CutSeed::new(self.seed_geometry());
         }
+        self.sheet = self.sheet.flipped(flip);
         self
     }
 
@@ -1572,8 +1640,11 @@ impl JobResult {
     /// How many toolpaths are really cut: the plan's toolpaths without the
     /// ones the emitter left out (too small for one plotter step). The
     /// "Paths" count of `job.preview`, the send reply and the Prepare stage.
+    /// The alignment cut is no path of the person's design.
     pub fn toolpaths_cut(&self) -> usize {
-        self.cut_toolpaths().count()
+        self.cut_toolpaths()
+            .filter(|t| t.kind != ToolpathKind::Alignment)
+            .count()
     }
 
     /// The toolpaths that are really cut, in order: the plan's toolpaths
@@ -1673,8 +1744,6 @@ pub(crate) fn pipeline_settings(
         direction: plotter.ring_direction,
         compensation: compensation(plotter, media, &strategy),
         corner_mode: corner_mode(material.corner_mode),
-        // The alignment stroke is not set yet.
-        alignment_stroke: None,
         // Without a mat the feed motor moves the sheet: cut it in bands.
         monotonic_feed: media.is_roll(),
         // A roll whose feed axis is mirrored has its origin below the
@@ -1700,6 +1769,9 @@ pub(crate) fn pipeline_settings(
         settings.weed = WeedSettings::default();
         settings.reverse_alternate_passes = false;
     }
+    // One short cut in the waste turns the blade before the first path.
+    // The caller says what else is on the sheet (`crate::sheet`).
+    settings.align = matches!(settings.compensation, Compensation::Host(_));
     Ok(settings)
 }
 
@@ -2040,6 +2112,9 @@ pub(crate) fn build_planned_with(
     }
     if let (PlanUnits::Float, Compensation::Host(h)) = (units, &mut pipeline.compensation) {
         h.device_grid = None;
+    }
+    if pipeline.align {
+        pipeline.other_steps = sheet::others(input, area, true).into();
     }
     tweak(&mut pipeline);
     // A clipped visible outline is no ring: what is seen of it stands

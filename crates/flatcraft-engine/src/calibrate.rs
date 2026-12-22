@@ -23,9 +23,10 @@ use std::sync::Arc;
 use flatcraft_core::document::{CutOptions, KeepMode, ObjectId, WeedSettings};
 use flatcraft_core::transform::Transform;
 use flatcraft_device::{KnifeCompensation, TransportSpec};
+use flatcraft_path::feed::BAND_MM;
 use flatcraft_path::{
-    AppliedCompensation, Compensation, CutPlan, HostSettings, KeptMaterial, PipelineSettings,
-    Toolpath, plan,
+    AppliedCompensation, Compensation, CutPlan, HostSettings, KeptMaterial, OtherStep,
+    PipelineSettings, PlacedPath, Toolpath, plan,
 };
 use flatcraft_sim::{Grade, JobMetrics, SimSettings, measure_kept, simulate};
 use kurbo::{Point, Rect, Vec2};
@@ -234,7 +235,6 @@ fn no_room(size: Vec2) -> CommandError {
 /// lies inside one band ([`flatcraft_path::feed::BAND_MM`]), so cutting
 /// tile after tile never feeds the sheet back.
 fn row_spot(area: Rect, taken: &[Rect], size: Vec2, banded: bool) -> Option<Point> {
-    use flatcraft_path::feed::BAND_MM;
     if !banded {
         return crate::placement::free_spot(area, taken, size, GAP_MM);
     }
@@ -291,6 +291,15 @@ fn tile_objects(offsets_mm: &[f64], origin: Point) -> Result<Vec<JobObject>, Com
             }
         })
         .collect())
+}
+
+/// The cut lines of the tiles `objects`.
+fn placed(objects: &[JobObject], cut: &cutgeom::CutGeometry) -> Vec<PlacedPath> {
+    let mut out = Vec::new();
+    for o in objects {
+        job::place_pieces(o.id, cut.pieces(o.id), &mut out);
+    }
+    out
 }
 
 /// The plan of the whole row: the tiles' toolpaths in order, with the
@@ -374,21 +383,48 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
         job_input.min_width_mm(),
         None,
     );
+    // A calibration row is cut on its own: no weeding, every shape a piece.
+    let row = PipelineSettings {
+        weed: WeedSettings::default(),
+        weed_units: Default::default(),
+        keep_modes: Default::default(),
+        ..base.clone()
+    };
+    // One alignment cut for the whole row, before its first tile: every
+    // later one begins with the heading the tile before left. The cut keeps
+    // clear of the document and of the other tiles, on the used part of a
+    // roll and in the feed band of the row.
+    let mut others = crate::sheet::others(job_input, used, false);
+    others.push(OtherStep::of(
+        &placed(&objects[1..], &cut),
+        &row,
+        &Default::default(),
+        used,
+    ));
+    let near = if base.monotonic_feed {
+        let top = (origin.y / BAND_MM).floor() * BAND_MM;
+        used.intersect(Rect::new(used.x0, top, used.x1, top + BAND_MM))
+    } else {
+        used
+    };
+    let first = PipelineSettings {
+        other_steps: others.into(),
+        cutting_area: near,
+        ..row.clone()
+    };
+    let later = PipelineSettings {
+        align: false,
+        ..row
+    };
     let mut tiles = Vec::with_capacity(n);
     let (mut home, mut heading) = (base.home, base.start_heading);
     for (o, &offset_mm) in objects.iter().zip(&input.offsets_mm) {
-        let mut placed = Vec::new();
-        job::place_pieces(o.id, cut.pieces(o.id), &mut placed);
+        let placed = placed(std::slice::from_ref(o), &cut);
         let settings = PipelineSettings {
             compensation: Compensation::Host(HostSettings { offset_mm, ..host }),
             home,
             start_heading: heading,
-            // A calibration row is cut on its own: no weeding, every
-            // shape a piece.
-            weed: WeedSettings::default(),
-            weed_units: Default::default(),
-            keep_modes: Default::default(),
-            ..base.clone()
+            ..if tiles.is_empty() { &first } else { &later }.clone()
         };
         let p = plan(&placed, &settings).map_err(|e| CommandError::Refused(e.to_string()))?;
         let left = origin + Vec2::new(TILE_PITCH_MM * tiles.len() as f64, 0.0);

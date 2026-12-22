@@ -51,6 +51,7 @@ pub mod roll;
 pub mod save_offer;
 pub mod session;
 pub mod shapes;
+pub mod sheet;
 pub mod simulate;
 pub mod snapping;
 pub mod steps;

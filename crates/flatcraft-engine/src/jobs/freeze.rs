@@ -180,6 +180,24 @@ pub fn freeze(
     let step_seed = whole.clone().or_else(|| seed.clone());
     let run = with_ladder(&doc, run, profile.force_range)?;
     let blade = s.blade_for(&profile, Some(&machine.id));
+    // A selection, or a run of a force ladder, cuts something else than the
+    // document has. The rest of the document lies on the sheet all the same,
+    // and may be cut already. A blade the plotter steers itself needs none of
+    // this.
+    let host = matches!(
+        profile.knife_compensation,
+        flatcraft_device::KnifeCompensation::Host { .. }
+    );
+    let sheet = (host && (only.is_some() || run.iter().any(|r| r.doc.is_some()))).then(|| {
+        let runs = run
+            .iter()
+            .map(|r| (&r.step, r.doc.as_ref().unwrap_or(&doc)));
+        let sheet = crate::sheet::Sheet::of(&st.document).with_runs(runs);
+        match &flip {
+            Some(f) => sheet.flipped(f),
+            None => sheet,
+        }
+    });
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
     let mut thumbnail = None;
@@ -206,10 +224,13 @@ pub fn freeze(
             .with_mirror(facts.clone());
         // The start check's drawing shows the design as Layout does.
         let drawing = thumbnail.is_none().then(|| plain.clone());
-        let input = match &flip {
+        let mut input = match &flip {
             Some(f) => plain.flipped(f),
             None => plain,
         };
+        if let Some(sheet) = sheet.as_ref().filter(|_| input.steers_a_blade()) {
+            input.sheet = sheet.clone();
+        }
         // How the run is cut: as flipped (a run of test patterns alone,
         // like a force ladder run, is never mirrored); on an export, how
         // the other app should mirror it.

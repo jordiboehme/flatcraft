@@ -18,7 +18,6 @@ use flatcraft_device::{
     PresetInfo, ProfileStore, Protocol, RunControl, SendReport, Transport, TransportError,
     TransportSpec,
 };
-use flatcraft_engine::job::{self, JobInput, JobResult};
 use flatcraft_engine::jobs::again::{
     self as repeat, DAMAGED, EXPORT_IS_ONE_FILE, OTHER_PLOTTER, OTHER_PLOTTER_LATER,
     OTHER_PLOTTER_PAUSED, OUT_OF_RANGE, OUT_OF_RANGE_LATER, OUT_OF_RANGE_PAUSED, PRESET_UNREADABLE,
@@ -2453,48 +2452,6 @@ fn speeds_of(job: &FrozenJob) -> usize {
     }
 }
 
-/// The job of the open document with an alignment cut before the first
-/// path, where the planner of these cuts puts it. The blade offset is `mm`.
-fn turned_first(s: &Session, mm: f64) -> JobResult {
-    use flatcraft_path::align::place;
-    use flatcraft_path::{AxisRun, HostSettings, Toolpath, ToolpathKind, WASTE_SEG};
-    use kurbo::Vec2;
-
-    let input = JobInput::of(s).unwrap();
-    let mut r = job::build_input(&input).unwrap();
-    let grid = flatcraft_device::gpgl::quantize::device_grid(&input.plotter, &r.media);
-    let host = HostSettings {
-        device_grid: Some(grid),
-        ..HostSettings::new(mm, 0.0)
-    };
-    let area = input.plotter.cutting_area_for(&r.media.id, None).unwrap();
-    let paths = &r.plan.toolpaths;
-    let ahead = Vec2::new(1.0, 0.0);
-    let spot = place(paths, &r.plan.kept, &[], area, &host, ahead).expect("a free spot");
-    let ends = vec![spot.start, spot.start + spot.length_mm * spot.direction];
-    let mut cut = Toolpath::new(ends.clone(), false, paths[0].source);
-    let first = paths[0].runs()[0].speed.clone();
-    let set = first.iter().copied().max().expect("corner speed is on");
-    cut.kind = ToolpathKind::Alignment;
-    cut.axis = Some(vec![AxisRun {
-        points: ends,
-        seg: vec![WASTE_SEG; 2],
-        speed: vec![set; 2],
-    }]);
-    r.plan.toolpaths.insert(0, cut);
-    r.plan.cut_mm += spot.length_mm;
-    r.job = job::emit_plan(
-        &r.plan,
-        &input.objects,
-        &input.cut_geometry(),
-        &input.plotter,
-        &r.media.id,
-        &r.settings,
-    )
-    .unwrap();
-    r
-}
-
 #[test]
 fn every_fresh_job_passes_its_own_checks() {
     type Make = Box<dyn Fn(&mut Session)>;
@@ -2709,6 +2666,37 @@ fn every_fresh_job_passes_its_own_checks() {
             make(mixed),
         ));
     }
+    // The alignment cut keeps clear of the other steps, and the check of the
+    // file knows them.
+    for mm in [0.25, 0.45, 1.0, 2.0] {
+        for (from, what) in [(CAMEO, "GPGL"), (HPGL, "HPGL")] {
+            cases.push((
+                format!("steps beside and in each other, host {mm} {what}"),
+                from.into(),
+                host(mm),
+                make(|s| {
+                    mixed(s);
+                    for (svg, x, y) in [
+                        (CIRCLES, 95, 5),
+                        (common::LETTER_O, 95, 60),
+                        (common::LETTER_O, 5, 70),
+                    ] {
+                        let id = import_svg(s, "more", svg);
+                        run(
+                            s,
+                            "object.move",
+                            json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+                        );
+                        let step = run(s, "steps.add", json!({ "tool": "blade" }))["id"].clone();
+                        run(s, "object.set_step", json!({ "ids": [id], "step": step }));
+                    }
+                    let steps = &mut s.doc_mut().document.job.steps;
+                    steps[1].mat_stays_loaded = false;
+                    steps[2].material_id = "cardstock-heavy".into();
+                }),
+            ));
+        }
+    }
     cases.push((
         "a test pattern".into(),
         CAMEO.into(),
@@ -2767,7 +2755,11 @@ fn every_fresh_job_passes_its_own_checks() {
     }
 
     let mut bad = Vec::new();
+    let turned = std::cell::Cell::new(0);
     let mut check = |what: &str, d: &Dirs, s: &Session, job: &FrozenJob| {
+        let first = job.steps.iter().filter_map(|s| s.toolpaths()?.0.first());
+        let first = first.filter(|t| t.kind == flatcraft_path::ToolpathKind::Alignment);
+        turned.set(turned.get() + first.count());
         if let Err(e) = through_its_file(d, s, job) {
             bad.push(format!("{what}: {e}"));
         }
@@ -2828,7 +2820,7 @@ fn every_fresh_job_passes_its_own_checks() {
         }
     }
 
-    // An alignment cut, put in by hand: no job has one yet.
+    // One step, with the alignment cut right beside the design.
     for (from, rest) in [(CAMEO, ""), (HPGL, VS_20)] {
         for mm in [0.25, 0.45, 1.0] {
             let d = dirs();
@@ -2843,13 +2835,12 @@ fn every_fresh_job_passes_its_own_checks() {
                 json!({ "ids": [id], "x_mm": 60, "y_mm": 90 }),
             );
             s.machines.list[0].profile_id = "mine".into();
-            let m = s.machines.list[0].clone();
-            let turned = turned_first(&s, mm);
-            let job = freeze_built(&s, s.doc().id(), &m, Arc::new(turned), None).unwrap();
+            let job = frozen_on(&s, "mine");
             check(&format!("{SLOWS} alignment cut {mm}, {from}"), &d, &s, &job);
         }
     }
     all_good(&bad);
+    assert!(turned.get() > 100, "only {} steps turn first", turned.get());
 }
 
 /// A bench whose jobs come from their files.
@@ -4250,10 +4241,21 @@ fn turn_first(e: &mut Entries, u: Units, line: &[Mm]) {
     card_more(e, u.mm(line));
 }
 
+/// Leaves no room for an alignment cut: a hidden frame round the sheet, which
+/// may be cut already.
+fn no_alignment(s: &mut Session) {
+    let frame = r#"<svg xmlns="http://www.w3.org/2000/svg" width="300mm" height="300mm" viewBox="0 0 300 300"><path d="M0 0H300V300H0Z"/></svg>"#;
+    let id = import_svg(s, "frame", frame);
+    let id = flatcraft_core::document::ObjectId(id);
+    s.doc_mut().document.get_mut(id).unwrap().visible = false;
+}
+
 /// A square from 40 to 60 mm both ways, cut from its corner at 40, 40 on
-/// `from` with `rest`. A mirrored x cuts it from 60, 60.
+/// `from` with `rest`, without an alignment cut. A mirrored x cuts it from
+/// 60, 60.
 fn square_at_40(from: &str, rest: &str, tool: Tool) -> (Recent, String) {
     let mut b = bench();
+    no_alignment(&mut b.s);
     let id = b.s.doc().document.objects[0].id;
     run(
         &mut b.s,
@@ -4567,6 +4569,51 @@ fn an_alignment_cut_that_is_none_is_refused() {
     all_good(&bad);
 }
 
+/// The plans of the other steps are in the file: the cut keeps clear of those
+/// on its sheet.
+#[test]
+fn an_alignment_cut_on_a_line_of_another_step_is_refused() {
+    let mut bad = Vec::new();
+    for (mat_out, material, want) in [
+        (false, false, damaged()),
+        (true, false, damaged()),
+        (false, true, damaged()),
+        // Only then the other step surely has a sheet of its own.
+        (true, true, Try::Ran),
+    ] {
+        let mut b = bench();
+        no_alignment(&mut b.s);
+        b.add_step(true);
+        let ids: Vec<u64> = b.s.doc().document.objects.iter().map(|o| o.id.0).collect();
+        // The edge of the second one runs through `BESIDE`.
+        for (id, x) in [(ids[0], 40), (ids[2], 10)] {
+            run(
+                &mut b.s,
+                "object.move",
+                json!({ "ids": [id], "x_mm": x, "y_mm": 40 }),
+            );
+        }
+        let steps = &mut b.s.doc_mut().document.job.steps;
+        steps[0].mat_stays_loaded = !mat_out;
+        if material {
+            steps[1].material_id = "cardstock-heavy".into();
+        }
+        let r = Recent::new(b);
+        r.preset("File Output", "file-output-gpgl-cameo2", HOST);
+        let entry = r.ran("File Output");
+        let got = r.each_edit(
+            &entry,
+            &want,
+            &[("on the other step", turns_first(GPGL_UNITS, BESIDE))],
+        );
+        bad.extend(
+            got.into_iter()
+                .map(|b| format!("mat out {mat_out}, material {material}: {b}")),
+        );
+    }
+    all_good(&bad);
+}
+
 /// The check knows the rules of the planner: every spot it picks passes.
 #[test]
 fn every_spot_the_planner_picks_is_sound() {
@@ -4586,6 +4633,7 @@ fn every_spot_the_planner_picks_is_sound() {
             ] {
                 let mut b = bench();
                 make(&mut b.s);
+                no_alignment(&mut b.s);
                 let r = Recent::new(b);
                 r.preset(
                     "File Output",

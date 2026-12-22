@@ -6,10 +6,12 @@
 //! order can work in. `containment` holds the ring geometry they share: the
 //! containment tree, the kept side of each ring and the job's kept
 //! material. `weed` adds the weed box and weed lines after the design.
+//! `chains` finds the outlines drawn as several open lines.
 //! `rings` holds the ring direction, entry candidates and exit
 //! states the order uses, and `strategy` what the order optimises for.
 
 pub mod align;
+pub mod chains;
 pub mod clean;
 pub mod containment;
 pub mod feed;
