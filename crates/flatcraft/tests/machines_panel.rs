@@ -119,6 +119,8 @@ fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool
 type Clock = Arc<Mutex<Instant>>;
 
 fn past_quiet(h: &mut AppHarness, clock: &Clock) {
+    // Drawn first: the moment counts from there.
+    h.run_plan();
     *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
     h.run_plan();
 }

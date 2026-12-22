@@ -523,6 +523,8 @@ thread_local! {
 
 /// Moves the window's clock past the quiet moment of a card first seen.
 fn past_quiet(h: &mut AppHarness, clock: &Clock) {
+    // Drawn first: the moment counts from there.
+    h.run_plan();
     *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
     h.run_plan();
 }

@@ -4130,7 +4130,16 @@ fn two_steps(
 
 #[test]
 fn run_it_again_queues_a_new_job_and_picks_it() {
-    let (_d, s, mut h, clock) = two_steps(|a| a);
+    let (_d, s, mut h, clock) = two_steps(|mut a| {
+        // The card can show before the window hears of the new job.
+        a.ui.jobs.kept.files.run = Arc::new(|s, entry, only| {
+            let id = unlocked::run_again(s, entry, only)?;
+            wait_for_its_check(s, id);
+            std::thread::sleep(Duration::from_millis(100));
+            Ok(id)
+        });
+        a
+    });
     let machine = test_machine(&s);
     let entry = run_through(&s, &mut h, &machine);
     let mut wrong = Vec::new();
@@ -4161,7 +4170,8 @@ fn run_it_again_queues_a_new_job_and_picks_it() {
         let before = known(&s);
         press_bar(&mut h, &button);
         step_patiently(&mut h, "the new job's card", |h| {
-            new_job(&s, &before).is_some_and(|j| app(h).ui.start_check.card(j.id).is_some())
+            app(h).ui.jobs.running_again.is_none()
+                && new_job(&s, &before).is_some_and(|j| app(h).ui.start_check.card(j.id).is_some())
         });
         h.run_plan();
         let new = new_job(&s, &before).unwrap();
@@ -5925,6 +5935,22 @@ fn new_lines_at_a_resume_make_a_quiet_card() {
         runner(&b.s).stop(id);
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A card can be there before a frame drew it. [`past_quiet`] draws it
+/// first; else the clock stands still in its quiet moment for ever.
+#[test]
+fn past_quiet_is_past_it_for_a_card_not_drawn_yet() {
+    let (_d, s, mut h, clock) = two_steps(|a| a);
+    let id = send(&s, &test_machine(&s));
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    step_patiently(&mut h, "the card", |h| {
+        app(h).ui.start_check.card(id).is_some()
+    });
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    past_quiet(&mut h, &clock);
+    let now = *clock.lock().unwrap();
+    assert!(!app(&h).ui.start_check.quiet(id, now));
 }
 
 /// Before a later step and at a resume a part of the job ran, so only the

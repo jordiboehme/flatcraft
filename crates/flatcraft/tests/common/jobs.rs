@@ -90,6 +90,9 @@ pub fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> 
 /// Moves the window's clock past the quiet moment of a check that opened
 /// by itself.
 pub fn past_quiet(h: &mut AppHarness, clock: &Clock) {
+    // The quiet moment counts from the first frame that draws the card, a
+    // frame after a job that waits since the middle of the last one.
+    h.run_plan();
     *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
     h.run_plan();
 }
