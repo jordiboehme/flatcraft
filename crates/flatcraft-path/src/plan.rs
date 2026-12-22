@@ -80,6 +80,9 @@ pub struct PipelineSettings {
     /// ([`align::place`]). Only a host-compensated blade gets one. What
     /// came of it is in [`CutPlan::alignment`].
     pub align: bool,
+    /// Where to look for that spot when there is none near the first path:
+    /// set for a job that starts at the origin of a roll.
+    pub start_strip: Option<align::StartStrip>,
     /// The other steps on the same sheet: the spot for the alignment
     /// stroke keeps clear of them. Read by nothing else.
     pub other_steps: std::sync::Arc<[OtherStep]>,
@@ -159,6 +162,7 @@ impl PipelineSettings {
             corner_mode: CornerMode::Arc,
             alignment_stroke: None,
             align: false,
+            start_strip: None,
             other_steps: Default::default(),
             weed: WeedSettings::default(),
             weed_units: Default::default(),

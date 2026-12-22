@@ -30,7 +30,7 @@ pub mod strategy;
 pub mod touching;
 pub mod weed;
 
-pub use align::{Alignment, OtherStep};
+pub use align::{Alignment, OtherStep, StartStrip};
 pub use clean::Polyline;
 pub use containment::{KeepMode, KeptMaterial, Region, RegionHit, Regions, keep_for};
 pub use knife::{Compensation, CornerMode, HostSettings};
