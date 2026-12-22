@@ -2635,6 +2635,7 @@ fn a_held_back_question_waits_for_manage_or_stop_in_jobs() {
         machine: flatcraft_engine::machines::MachineId("m-elsewhere".into()),
         name: "Elsewhere".into(),
         queued: 1,
+        mark: None,
     });
     h.run_plan();
     app_mut(&mut h).ui.outcome_next.push_back(q.clone());

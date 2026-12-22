@@ -131,6 +131,7 @@ fn notices_behind_materials_or_manage_machines_wait_for_the_dialog() {
                 machine: flatcraft_engine::machines::MachineId("m-1".into()),
                 name: "Cameo".into(),
                 queued: 1,
+                mark: None,
             };
             app_mut(&mut r.h).ui.manage.remove = Some(ask);
         }

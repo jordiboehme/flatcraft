@@ -524,10 +524,24 @@ fn remove_asks_and_cancels_queued_jobs() {
     assert!(job(&s, first).state.is_active());
     assert!(job(&s, second).state.is_active());
     assert!(shown(&h), "Machines stays");
+    // A mark that came while the question was open: it asks again, and no
+    // job is cancelled before the person knows.
+    click(&mut h, manage::REMOVE);
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.mark_needs_reset(dir.path(), &bench).unwrap();
+    common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+    h.run_plan();
+    for line in [manage::REMOVE_RESET, &manage::remove_body(2)] {
+        common::dialog(&h, &title).get_by_label(line);
+    }
+    assert!(job(&s, first).state.is_active());
+    assert!(job(&s, second).state.is_active());
+    all.clear_reset(dir.path(), &bench).unwrap();
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
     // A click removes it and cancels its jobs.
     click(&mut h, manage::REMOVE);
-    h.get_by_role_and_label(Role::Button, manage::REMOVE_CONFIRM)
-        .click();
+    common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
     h.run_plan();
     assert!(!stored(&dir).iter().any(|m| m.id == bench));
     assert!(s.lock().unwrap().machines.get(&bench).is_none());

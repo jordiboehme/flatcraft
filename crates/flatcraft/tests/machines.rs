@@ -487,7 +487,7 @@ fn a_machine_without_its_preset_keeps_its_reset() {
     h.run_plan();
     assert!(!stored_one(dir.path(), &old).needs_reset);
     assert!(h.query_by_label(NEEDS_RESET).is_none());
-    // The rest still draws, and it can be taken out.
+    // The rest still draws, and it can be taken out: no mark, no question.
     h.get_by_role_and_label(Role::TextInput, manage::NAME);
     h.get_by_role_and_label(Role::Button, manage::REMOVE)
         .click();
@@ -518,6 +518,222 @@ fn no_mark_shows_while_its_job_is_sent() {
         assert!(h.query_by_label(NEEDS_RESET).is_none(), "{preset}");
         assert!(h.query_by_label(usb_ui::RESET_BUTTON).is_none(), "{preset}");
         assert!(stored_one(dir.path(), &id).needs_reset, "{preset}: kept");
+    }
+}
+
+/// The sending lock of machine `id`, held as another FlatCraft does while
+/// it sends there.
+fn other_flatcraft_sends(dir: &Path, id: &MachineId) -> std::fs::File {
+    let path = flatcraft_engine::locks::sending_lock_path(dir, id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let lock = std::fs::File::create(&path).unwrap();
+    lock.lock().unwrap();
+    lock
+}
+
+/// The marks a plotter can have, each with what the question says of it.
+fn marks() -> [(bool, Option<EjectReason>, &'static str); 4] {
+    [
+        (true, None, manage::REMOVE_RESET),
+        (
+            true,
+            Some(EjectReason::StoppedBeforeHome),
+            manage::REMOVE_RESET,
+        ),
+        (
+            false,
+            Some(EjectReason::CancelledAtPlotter),
+            usb_ui::EJECT_TEXT,
+        ),
+        (
+            false,
+            Some(EjectReason::EndNotSeen),
+            usb_ui::END_NOT_SEEN_TEXT,
+        ),
+    ]
+}
+
+/// Machines on "Cameo", and Remove pressed.
+fn press_remove(h: &mut AppHarness) {
+    go(h, Workspace::Machines);
+    h.get_by_role_and_label(Role::Button, "Cameo").click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, manage::REMOVE)
+        .click();
+    h.run_plan();
+}
+
+/// The plotter may hold half a command, and a machine added again has no
+/// mark: FlatCraft never forgets it without a word.
+#[test]
+fn removing_a_marked_machine_asks_first() {
+    let title = manage::remove_title("Cameo");
+    for (reset, eject, says) in marks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _bus, id) = usb(&dir, "silhouette-cameo-2");
+        s.lock()
+            .unwrap()
+            .machines
+            .set_marks(dir.path(), &id, reset, eject)
+            .unwrap();
+        let mut h = usb_window(&dir, &s);
+        press_remove(&mut h);
+        h.get_by_label(&title);
+        for line in [says, manage::REMOVE_FORGETS] {
+            common::dialog(&h, &title).get_by_label(line);
+        }
+        assert!(!shows(&h, "queued job"), "it has none");
+        // Enter keeps the machine and its mark.
+        h.key_press(egui::Key::Enter);
+        h.run_plan();
+        assert!(h.query_by_label(&title).is_none());
+        let m = stored_one(dir.path(), &id);
+        assert_eq!((m.needs_reset, m.eject), (reset, eject));
+        press_remove(&mut h);
+        common::dialog_button(&h, &title, manage::KEEP_IT).click();
+        h.run_plan();
+        assert!(stored(dir.path()).iter().any(|m| m.id == id));
+        // Only a click on Remove takes it out.
+        press_remove(&mut h);
+        common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+        h.run_plan();
+        assert!(stored(dir.path()).iter().all(|m| m.id != id));
+        assert!(h.query_by_label(&title).is_none());
+    }
+}
+
+/// The session has not read the mark yet (the runner and another FlatCraft
+/// save it in the file only), or it comes while the question is open: the
+/// file counts, at the moment of the write.
+#[test]
+fn a_mark_that_comes_late_is_asked_about_too() {
+    let title = manage::remove_title("Cameo");
+    let mark = |dir: &Path, id: &MachineId, eject: Option<EjectReason>| {
+        let mut all = Machines::read(dir).unwrap();
+        all.set_marks(dir, id, eject.is_none(), eject).unwrap();
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _bus, id) = usb(&dir, "silhouette-cameo-2");
+    let mut h = usb_window(&dir, &s);
+    mark(dir.path(), &id, Some(EjectReason::CancelledAtPlotter));
+    press_remove(&mut h);
+    h.get_by_label(&title);
+    common::dialog(&h, &title).get_by_label(usb_ui::EJECT_TEXT);
+    // Another mark while the question is open: asked again.
+    mark(dir.path(), &id, None);
+    common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+    h.run_plan();
+    assert!(stored_one(dir.path(), &id).needs_reset, "it stays");
+    common::dialog(&h, &title).get_by_label(manage::REMOVE_RESET);
+    // The mark is gone by now: nothing speaks against it.
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.clear_reset(dir.path(), &id).unwrap();
+    common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+    h.run_plan();
+    assert!(stored(dir.path()).iter().all(|m| m.id != id));
+}
+
+/// While another FlatCraft sends to the machine it stays: Remove is
+/// dimmed, and a click from before says why.
+#[test]
+fn a_machine_another_flatcraft_sends_to_stays() {
+    assert_eq!(
+        manage::REMOVE_ELSEWHERE,
+        "Another FlatCraft window or an agent is sending to this plotter right now. Wait until that job ends, then remove the machine."
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _bus, id) = usb(&dir, "silhouette-cameo-2");
+    s.lock()
+        .unwrap()
+        .machines
+        .mark_needs_reset(dir.path(), &id)
+        .unwrap();
+    let lock = other_flatcraft_sends(dir.path(), &id);
+    let mut h = usb_window(&dir, &s);
+    press_remove(&mut h);
+    let remove = h.get_by_role_and_label(Role::Button, manage::REMOVE);
+    assert!(remove.accesskit_node().is_disabled());
+    remove.hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, manage::REMOVE_ELSEWHERE), "its card");
+    assert!(app(&h).ui.manage.remove.is_none());
+    assert!(stored_one(dir.path(), &id).needs_reset);
+    drop(lock);
+
+    // It starts to send after the button was drawn, with no mark yet, or
+    // while the question is open.
+    for marked in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _bus, id) = usb(&dir, "silhouette-cameo-2");
+        if marked {
+            let mut g = s.lock().unwrap();
+            g.machines.mark_needs_reset(dir.path(), &id).unwrap();
+        }
+        let mut h = usb_window(&dir, &s);
+        let lock = if marked {
+            press_remove(&mut h);
+            let lock = other_flatcraft_sends(dir.path(), &id);
+            let title = manage::remove_title("Cameo");
+            common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+            h.run_plan();
+            lock
+        } else {
+            let lock = other_flatcraft_sends(dir.path(), &id);
+            press_remove(&mut h);
+            lock
+        };
+        assert_eq!(stored_one(dir.path(), &id).needs_reset, marked);
+        let told = |h: &AppHarness| {
+            let mut toasts = app(h).ui.toasts.iter();
+            toasts.any(|t| t.text == manage::REMOVE_ELSEWHERE)
+        };
+        assert!(told(&h), "marked: {marked}");
+        drop(lock);
+    }
+}
+
+/// An Eject mark is about the plotter the machine was on: it does not move
+/// to another one.
+#[test]
+fn a_machine_with_an_eject_mark_keeps_its_plotter() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _bus, id) = usb(&dir, "silhouette-cameo-2");
+    let mut h = usb_window(&dir, &s);
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.set_marks(dir.path(), &id, false, Some(EjectReason::EndNotSeen))
+        .unwrap();
+    app_mut(&mut h).pick_plotter(&id, Some("SER2".into()));
+    let m = stored_one(dir.path(), &id);
+    assert_eq!(m.serial.as_deref(), Some("SER1"));
+    assert_eq!(m.eject, Some(EjectReason::EndNotSeen));
+    let mut toasts = app(&h).ui.toasts.iter();
+    assert!(toasts.any(|t| t.text == manage::PLOTTER_EJECT));
+}
+
+/// The question stands over every place the person goes to: a dialog that
+/// is open but not drawn would lock the window.
+#[test]
+fn the_remove_question_follows_to_every_workspace() {
+    let title = manage::remove_title("Cameo");
+    for w in [Workspace::Layout, Workspace::Home, Workspace::Jobs] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _bus, id) = usb(&dir, "silhouette-cameo-2");
+        s.lock()
+            .unwrap()
+            .machines
+            .mark_needs_reset(dir.path(), &id)
+            .unwrap();
+        let mut h = usb_window(&dir, &s);
+        press_remove(&mut h);
+        go(&mut h, w);
+        assert_eq!(app(&h).ui.workspace, w);
+        h.get_by_label(&title);
+        common::dialog_button(&h, &title, manage::KEEP_IT).click();
+        h.run_plan();
+        assert!(h.query_by_label(&title).is_none(), "{w:?}");
+        assert!(!flatcraft::ui::modal_open(app(&h)), "{w:?}");
+        assert!(stored_one(dir.path(), &id).needs_reset);
     }
 }
 

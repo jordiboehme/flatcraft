@@ -645,18 +645,24 @@ impl TransportFactory for PlotterTransports {
     /// file; their reset marks stay. Refused while another FlatCraft
     /// process sends to one of them: the mark is that job's own.
     fn confirm_eject(&self, machines: &[MachineId]) -> Result<(), String> {
-        if machines
-            .iter()
-            .any(|id| locks::sending_elsewhere(&self.config_dir, id))
-        {
-            return Err(SENDING_ELSEWHERE.into());
-        }
         let all = self.machines_now().map_err(|e| e.to_string())?;
+        let mut busy = false;
+        // Asked inside the write: the other process takes the sending lock
+        // before it saves its mark, and saves it under the same file lock.
         let (_, written) = Machines::update(&self.config_dir, &all, |all| {
+            busy = machines
+                .iter()
+                .any(|id| locks::sending_elsewhere(&self.config_dir, id));
+            if busy {
+                return;
+            }
             for m in all.list.iter_mut().filter(|m| machines.contains(&m.id)) {
                 m.eject = None;
             }
         });
+        if busy {
+            return Err(SENDING_ELSEWHERE.into());
+        }
         written.map_err(|e| e.to_string())
     }
 

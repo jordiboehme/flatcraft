@@ -39,7 +39,9 @@ use flatcraft_engine::cutlog::CutLog;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
 use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED, PRESET_NOT_OFFERED};
-use flatcraft_engine::machines::{self, MachineId, MachineKind, Machines, SaveTo};
+use flatcraft_engine::machines::{
+    self, EjectReason, MachineId, MachineKind, Machines, MarkKind, SaveTo,
+};
 use flatcraft_engine::session::Origin;
 
 use super::dialog::{Answer, Dialog, Kind};
@@ -103,13 +105,23 @@ pub const HPGL_FORM_CAPTION: &str = "HPGL form";
 pub const USB_WHY: &str = "Plug the plotter in and switch it on, then add it in Manage machines under Plotter over USB. There FlatCraft sees which plotter it is, so its jobs never go to another one.";
 /// Remove and why it is dimmed.
 pub const REMOVE: &str = "Remove";
-pub const REMOVE_HINT: &str = "Takes this machine out of your list. Its finished jobs stay in the cut log. When it has jobs waiting, FlatCraft asks first and cancels them.";
+pub const REMOVE_HINT: &str = "Takes this machine out of your list. Its finished jobs stay in the cut log. When it has jobs waiting, or when its plotter still needs something from you, FlatCraft asks first.";
 pub const RUNNING_WHY: &str = "Stop the running job first.";
+/// Why Remove is dimmed, and the notice of a click that came too late,
+/// while another FlatCraft sends a job to the machine.
+pub const REMOVE_ELSEWHERE: &str = "Another FlatCraft window or an agent is sending to this plotter right now. Wait until that job ends, then remove the machine.";
 const PICK_ONE: &str = "Pick a machine in the list first.";
 /// The button of the Remove question that removes.
-pub const REMOVE_CONFIRM: &str = "Remove machine";
+pub const REMOVE_CONFIRM: &str = "Remove";
 const REMOVE_CONFIRM_HINT: &str = "Cancels its queued jobs and takes the machine out of your list.";
-const KEEP_IT: &str = "Keep it";
+/// Its card about a machine with a mark and no queued job.
+const REMOVE_MARKED_HINT: &str =
+    "Takes the machine out of your list. FlatCraft forgets what its plotter still needs.";
+/// What the question says of a machine that needs a reset.
+pub const REMOVE_RESET: &str = "A write to its plotter broke off, so the plotter may hold half a command. Switch it off and on before its next job.";
+/// The last line of the question about a machine with a mark.
+pub const REMOVE_FORGETS: &str = "FlatCraft forgets this when you remove the machine, also when you add the same plotter again. Then nothing stops the next job.";
+pub const KEEP_IT: &str = "Keep it";
 const KEEP_IT_HINT: &str = "Keeps the machine and its jobs as they are.";
 /// The Developer switch in Settings, and its card.
 pub const DEVELOPER_SWITCH: &str = "Show developer machines";
@@ -128,6 +140,8 @@ pub const PLOTTER_BUSY: &str =
     "A job is going to this plotter now. You can pick another plotter once the job ends.";
 /// Why [`PLOTTER`] is dimmed while the machine waits for a reset.
 pub const PLOTTER_MARKED: &str = "This plotter needs a reset first. Switch it off and on, press \"I turned it off and on again\", then pick another plotter.";
+/// Why [`PLOTTER`] is dimmed while the machine has an Eject mark.
+pub const PLOTTER_EJECT: &str = "This plotter needs your attention first. Do what the line next to Now says, then pick another plotter.";
 /// The Plotter preset row of a USB machine: the preset it cuts with.
 pub const PRESET: &str = "Plotter preset";
 /// The card of [`PRESET`].
@@ -170,7 +184,18 @@ pub fn remove_title(name: &str) -> String {
     format!("Remove {name}?")
 }
 
-/// The body of the Remove question about `n` queued jobs.
+/// What the Remove question says of the mark the machine carries: what its
+/// plotter still needs.
+pub fn remove_mark(mark: MarkKind) -> &'static str {
+    use super::devices::{EJECT_TEXT, END_NOT_SEEN_TEXT};
+    match mark {
+        MarkKind::PowerCycle => REMOVE_RESET,
+        MarkKind::Eject(EjectReason::EndNotSeen) => END_NOT_SEEN_TEXT,
+        MarkKind::Eject(_) => EJECT_TEXT,
+    }
+}
+
+/// The line of the Remove question about `n` queued jobs.
 pub fn remove_body(n: usize) -> String {
     match n {
         1 => "Its 1 queued job is cancelled.".to_string(),
@@ -314,12 +339,15 @@ struct Metres {
     metres: Option<f64>,
 }
 
-/// The Remove question about a machine with queued jobs.
+/// The Remove question about a machine with queued jobs or a mark.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoveAsk {
     pub machine: MachineId,
     pub name: String,
     pub queued: usize,
+    /// The mark the question tells the person about. Only this one may go
+    /// with the machine.
+    pub mark: Option<MarkKind>,
 }
 
 /// What the person asked for in a frame.
@@ -365,6 +393,8 @@ pub(crate) struct Row {
     blade: Option<BladeRow>,
     /// A job runs on it, is paused, or ran a step: Remove waits.
     busy: bool,
+    /// Another FlatCraft sends a job to it: Remove waits too.
+    elsewhere: bool,
     /// A plotter of a model nobody has cut with in FlatCraft yet: the
     /// card of its "Untested" mark ([`super::devices::untested_card`]).
     untested: Option<&'static str>,
@@ -623,7 +653,8 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
             save_to: m.saving(),
             status: machines_panel::status_of(&active, idle),
             blade: blade_row(&s, m),
-            busy: mine.iter().any(|j| started(j)),
+            busy: sending || mine.iter().any(|j| started(j)),
+            elsewhere,
             untested: profile
                 .as_ref()
                 .filter(|_| kind == Some(MachineKind::Usb))
@@ -635,6 +666,8 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
                     Some(PLOTTER_BUSY)
                 } else if reset {
                     Some(PLOTTER_MARKED)
+                } else if m.has_mark() {
+                    Some(PLOTTER_EJECT)
                 } else {
                     None
                 },
@@ -920,6 +953,7 @@ pub(crate) fn remove_why(row: Option<&Row>) -> Option<&'static str> {
     match row {
         None => Some(PICK_ONE),
         Some(r) if r.busy => Some(RUNNING_WHY),
+        Some(r) if r.elsewhere => Some(REMOVE_ELSEWHERE),
         Some(_) => None,
     }
 }
@@ -1791,9 +1825,9 @@ impl FlatCraftApp {
     ///
     /// Refused while a job of the machine is being sent (the jobs queued
     /// behind it would go to the new plotter with the old one's setup) and
-    /// while the machine has a reset mark (the mark's watch follows the
-    /// plotter it was on, and after a restart the new serial: the old
-    /// plotter would no longer be guarded). Both are checked inside the
+    /// while the machine has a mark (the mark is about the plotter it was
+    /// on, and it would guard the new one from then on: the old plotter
+    /// would no longer be guarded). Both are checked inside the
     /// machines write, like [`FlatCraftApp::clear_reset_mark`], so a pick
     /// from a frame drawn before the job or the mark is refused too.
     pub fn pick_plotter(&mut self, id: &MachineId, serial: Option<String>) {
@@ -1807,6 +1841,8 @@ impl FlatCraftApp {
                     refused = Some(PLOTTER_BUSY);
                 } else if all.get(id).is_some_and(|m| m.needs_reset) {
                     refused = Some(PLOTTER_MARKED);
+                } else if all.get(id).is_some_and(|m| m.has_mark()) {
+                    refused = Some(PLOTTER_EJECT);
                 } else {
                     all.put_serial(id, serial);
                 }
@@ -1905,8 +1941,8 @@ impl FlatCraftApp {
         self.ui.manage.name_of = None;
     }
 
-    /// Remove: asks first when the machine has queued jobs, else removes
-    /// it at once. Nothing while a job runs on it.
+    /// Remove: asks first when the machine has queued jobs or a mark, else
+    /// removes it at once. Nothing while a job runs on it.
     fn ask_remove(&mut self, id: &MachineId) {
         // Read from the runner now, with the session lock released: a job
         // sent since this frame's read must not be removed unasked.
@@ -1920,9 +1956,17 @@ impl FlatCraftApp {
             return;
         }
         if mine.is_empty() {
-            self.remove_machine(id);
+            // Asks after all when the machine has a mark.
+            self.remove_machine(id, None);
             return;
         }
+        let queued = mine.len();
+        let mark = self.mark_now(id);
+        self.open_remove(id, queued, mark);
+    }
+
+    /// Opens the Remove question about machine `id`.
+    fn open_remove(&mut self, id: &MachineId, queued: usize, mark: Option<MarkKind>) {
         let name = lock(&self.session)
             .machines
             .get(id)
@@ -1930,41 +1974,69 @@ impl FlatCraftApp {
         self.ui.manage.remove = Some(RemoveAsk {
             machine: id.clone(),
             name,
-            queued: mine.len(),
+            queued,
+            mark,
         });
     }
 
-    /// The Remove question: Enter and Escape keep the machine, only a
-    /// click removes it and cancels its queued jobs.
+    /// The mark of machine `id` as the file holds it now: the runner, and
+    /// another FlatCraft, save marks there only. The session's copy when
+    /// the file cannot be read.
+    fn mark_now(&self, id: &MachineId) -> Option<MarkKind> {
+        let s = lock(&self.session);
+        let read = Machines::read(&s.config_dir);
+        let all = read.as_ref().unwrap_or(&s.machines);
+        all.get(id).and_then(|m| m.mark())
+    }
+
+    /// The Remove question: what the plotter still needs, and the queued
+    /// jobs. Enter and Escape keep the machine, only a click removes it.
     pub(crate) fn remove_question(&mut self, ctx: &egui::Context) {
         let Some(ask) = self.ui.manage.remove.clone() else {
             return;
         };
         let t = self.tokens;
-        let answer = Dialog::new(
+        let mut d = Dialog::new(
             "flatcraft-remove-machine",
             Kind::Warning,
             remove_title(&ask.name),
-        )
-        .body(remove_body(ask.queued))
-        .safe_default()
-        .primary(REMOVE_CONFIRM)
-        .primary_hint(REMOVE_CONFIRM_HINT)
-        .cancel(KEEP_IT)
-        .cancel_hint(KEEP_IT_HINT)
-        .show(ctx, &t, |_| {});
+        );
+        if let Some(mark) = ask.mark {
+            d = d.body(remove_mark(mark)).body(REMOVE_FORGETS);
+        }
+        if ask.queued > 0 {
+            d = d.body(remove_body(ask.queued));
+        }
+        let hint = match ask.queued {
+            0 => REMOVE_MARKED_HINT,
+            _ => REMOVE_CONFIRM_HINT,
+        };
+        let answer = d
+            .safe_default()
+            .primary(REMOVE_CONFIRM)
+            .primary_hint(hint)
+            .cancel(KEEP_IT)
+            .cancel_hint(KEEP_IT_HINT)
+            .show(ctx, &t, |_| {});
         let Some(answer) = answer else { return };
         self.ui.manage.remove = None;
         if answer == Answer::Primary {
-            self.cancel_and_remove(&ask.machine);
+            self.cancel_and_remove(&ask);
         }
         ctx.request_repaint();
     }
 
-    /// Cancels the jobs of machine `id` that did not start, then removes
+    /// Cancels the jobs of the machine that did not start, then removes
     /// it, with the session lock released for the runner. A job that
-    /// started meanwhile keeps the machine.
-    fn cancel_and_remove(&mut self, id: &MachineId) {
+    /// started meanwhile keeps the machine. A mark that came while the
+    /// question was open is asked about before anything is cancelled.
+    fn cancel_and_remove(&mut self, ask: &RemoveAsk) {
+        let id = &ask.machine;
+        let now = self.mark_now(id);
+        if now.is_some() && now != ask.mark {
+            self.open_remove(id, ask.queued, now);
+            return;
+        }
         let runner = Arc::clone(&lock(&self.session).jobs);
         for j in runner.jobs() {
             if &j.machine == id && j.state.is_active() && !started(&j) {
@@ -1989,19 +2061,46 @@ impl FlatCraftApp {
             )));
             return;
         }
-        self.remove_machine(id);
+        self.remove_machine(id, ask.mark);
     }
 
     /// Takes machine `id` out of the list, the file and the Prepare bar's
-    /// picks.
-    fn remove_machine(&mut self, id: &MachineId) {
-        let written = {
+    /// picks. `agreed` is the mark the person was told about: with another
+    /// one, or while a job is being sent to the machine, here or by another
+    /// FlatCraft, it stays, and the person is asked or told why. The mark
+    /// says that the plotter may hold half a command, and a machine added
+    /// again starts without one. All of it is checked inside the machines
+    /// write, like [`FlatCraftApp::clear_reset_mark`]: a job saves its mark
+    /// through the same lock, and it is shown as sending before that.
+    fn remove_machine(&mut self, id: &MachineId, agreed: Option<MarkKind>) {
+        let (sending, unasked, written) = {
             let mut s = lock(&self.session);
             let dir = s.config_dir.clone();
-            let (fresh, written) = Machines::update(&dir, &s.machines, |m| m.remove(id));
+            let runner = Arc::clone(&s.jobs);
+            let (mut sending, mut unasked) = (None, None);
+            let (fresh, written) = Machines::update(&dir, &s.machines, |all| {
+                let mark = all.get(id).and_then(|m| m.mark());
+                if runner.sending_on(id) {
+                    sending = Some(RUNNING_WHY);
+                } else if flatcraft_engine::locks::sending_elsewhere(&dir, id) {
+                    sending = Some(REMOVE_ELSEWHERE);
+                } else if mark.is_some() && mark != agreed {
+                    unasked = mark;
+                } else {
+                    all.remove(id);
+                }
+            });
             s.machines = fresh;
-            written
+            (sending, unasked, written)
         };
+        if let Some(why) = sending {
+            self.toast(Toast::warning(why));
+            return;
+        }
+        if unasked.is_some() {
+            self.open_remove(id, 0, unasked);
+            return;
+        }
         self.ui.cut.machine_pick.retain(|_, m| m != id);
         if self.ui.manage.selected.as_ref() == Some(id) {
             self.ui.manage.selected = None;
