@@ -3,8 +3,11 @@
 This is the checklist for the bench tests of `docs/protocol/research/corner-speed-cutters.md`
 section 6.1 (issue #66), plus two large circle jobs that Jordi added and T9 to T16, which followed from
 the results. The jobs come from the
-developer tool `crates/flatcraft-device/examples/cameo_bench.rs`. FlatCraft itself cannot send
-them, because they change the speed in the middle of a job.
+developer tool `crates/flatcraft-device/examples/cameo_bench.rs`. The app has no button for these
+test jobs.
+
+**Next session:** go to [T12 to T16](#t12-to-t16-the-next-session-vinyl-4-with-the-blade-then-paper-3-with-the-pen). It
+is written so that you need nothing else on this page.
 
 ## How to use the tool
 
@@ -114,7 +117,7 @@ top left of the mat, at 0,0.
 | `t12-align` | vinyl 4 | y 10 to 106, x 13 to 64 (ten 10 mm squares) |
 | `t13-change` | vinyl 4 | y 13 to 217, x 178 to 196 (lines at x 180, 187 and 194) |
 | `t14-corners` | vinyl 4 | y 14 to 105, x 72 to 153 (three rows, 28 mm apart) |
-| `t14-small` | vinyl 4 | y 108 to 148, x 72 to 172 (two rows, 13 mm apart) |
+| `t14-small` | vinyl 4 | y 108 to 164, x 72 to 172 (three rows, 13 mm apart) |
 | `t16-travel` | vinyl 4 | y 222 to 268, x 13 to 197 (cuts at x 15 and 195) |
 | `t15-pen` | A4 paper 3 | y 17 to 109, x 16 to 96 (three rows, 30 mm apart) |
 
@@ -144,7 +147,7 @@ top left of the mat, at 0,0.
    and `t6-dense-s3` on A4 paper 1.
 6. Then T9 on vinyl 2: `t9-host-a`, `t9-host-b` and `t9-host-ref`.
 7. Then T10 on vinyl 3: `t10-offsets`, to find the blade offset.
-8. Then vinyl 4 with the blade: `t12-align`, `t13-change`, `t14-corners`, `t14-small`, `t16-travel`.
+8. Then vinyl 4 with the blade: `t16-travel`, `t12-align`, `t13-change`, `t14-corners`, `t14-small`.
 9. Then paper 3 with the pen: `t15-pen`.
 
 ## Circle passes and circle quarters (A4 paper 2, pen)
@@ -484,188 +487,311 @@ too (0.5 and 1.0 mm), but the lap comes at the end of the cut and cannot make th
 
 ## T12 to T16: the next session (vinyl 4 with the blade, then paper 3 with the pen)
 
-Nothing here is cut yet, so all results are empty. Six jobs answer these questions:
+Not cut yet, so all results are empty.
 
-| Job | Question |
-|---|---|
-| `t12-align` | How long must the warm-up cut be, so that the first corner is clean? |
-| `t13-change` | What does one speed change cost? |
-| `t14-corners` | Does slowing down at corners give better corners? |
-| `t14-small` | Does the Cameo 2 brake by itself in small text? |
-| `t16-travel` | Does `!` also set the speed with the knife up? |
-| `t15-pen` | Would slowing down at corners help a pen? |
+> **In short**
+>
+> - **Have ready:** one fresh A4 size piece of vinyl (21 x 29.7 cm), a small leftover of the same vinyl, the mat,
+>   the original Silhouette blade, one A4 sheet of paper, a fine pen, a loupe, tweezers, scissors, a phone on a
+>   stand.
+> - **Order:** find the blade depth on the leftover. Then `t16-travel`, `t12-align`, `t13-change`, `t14-corners`,
+>   `t14-small` on the vinyl. Then look at the vinyl. Then `t15-pen` on the paper.
+> - **Time:** the plotter moves for about 5 minutes in all, by our time model. With loading and looking plan
+>   about an hour (a guess).
+> - **Stop:** press pause on the plotter's touchscreen, then cancel. Then press Eject.
+> - You have one piece of vinyl, and each job has its own place on it. So send each job only once.
 
-### Before you start
+Words used here:
 
-- Blade: the original Silhouette blade of T10. The jobs use its offset, 0.45 mm. Another blade needs
-  T10 first.
-- Vinyl: one fresh piece of A4 size (21 x 29.7 cm, portrait), at the top left of the mat (0,0). It is larger
-  than the pieces before, because T13 has 200 mm lines. It must stick well.
-- Force 8. The jobs send it also without `--force 8`.
-- Blade depth: the one that cuts this vinyl and not its backing at force 8. The notes of T5, T9 and T10
-  do not say which depth that was. Write yours down.
-- Paper: one A4 sheet for the pen job. A fine pen shows more than a thick one.
-- A phone on a stand that films the whole sheet at 60 fps, and a loupe.
-- Close FlatCraft and Silhouette Studio.
-- Leave the vinyl on the mat for all five blade jobs and do not move it on the mat. Each job has its own
-  place, so the order can change.
+- **Speed 1 to 10:** the plotter's own steps. 10 is the fastest.
+- **Warm-up cut:** a short straight cut beside a shape, right before it. It turns the tip of the blade into the right
+  direction.
+- **Weeding:** peeling off the vinyl you do not keep.
 
-### When to stop
+### Step 1: get ready
 
-Pause on the touchscreen, then cancel, when the knife cuts into the mat, when the vinyl comes loose
-or bunches up, when the head runs against a side, or when something sounds wrong. After a cancel press
-Eject before the next job. Do not press Ctrl-C while a job is sent. Do not run the next job until you know what
-happened.
-
-### The straight lines at speed 1
-
-T12, T14 and T15 begin with one to three straight lines at speed 1. They are not part of the test. The
-Cameo 2 takes in about 640 bytes per second, and curves at speed 10 need more. While it cuts these lines the rest of
-the job arrives. Without them the knife could wait in the middle of a letter, and the time of a row would be the time of
-the USB cable. `tests/bench_jobs.rs` checks with the time model that every command is there in time.
-
-### `t12-align`: how long must the warm-up cut be
-
-```sh
-cargo run -p flatcraft-device --example cameo_bench -- send t12-align --tool blade --force 8
-```
-
-- Ten 10 mm squares, all at speed 10, five rows and two columns. Before each square a 5 mm line turns the
-  blade the wrong way: 170 degrees off in the left column, 90 degrees off in the right one. Then comes the warm-up
-  cut, then the square. It starts at its top-left corner and goes down.
-- Only the length of the warm-up cut differs, from top to bottom: 2, 3, 4, 5 mm, and none in the last row.
-- Look with a loupe at the top-left corner of each square: a tail beside the corner, or a seam that stays
-  open. Then weed one square after the other: does it come out cleanly at that corner?
-- Row 5 should show the tail. If it is clean too, the test says nothing about the length. Write that
-  down: then the blade does not keep its direction while it is up (`gpgl.md` question 15), or the
-  tail has another cause.
-- Write down for each square: clean, tail or open.
-- Result: the shortest length that is clean in both columns, plus 1 mm. If 5 mm is not clean, do not pick a
-  number: then our model of the blade is wrong.
-
-| Warm-up cut | Left column (170 degrees) | Right column (90 degrees) | Notes |
-|---|---|---|---|
-| 2 mm (row 1) | | | |
-| 3 mm (row 2) | | | |
-| 4 mm (row 3) | | | |
-| 5 mm (row 4) | | | |
-| none (row 5) | | | |
-
-### `t13-change`: what a speed change costs
-
-```sh
-cargo run -p flatcraft-device --example cameo_bench -- send t13-change --tool blade --force 8
-```
-
-- Three 200 mm lines down the mat, from left to right. Each is made of the same 51 pieces. Line 1 has no `!`
-  between them, line 2 has 50 times `!10`, line 3 has 50 changes between `!9` and `!10`. After each line the
-  mat goes all the way back, so you can tell them apart.
-- Film it. Take the time of each line from the video, from the moment the mat starts to the moment it stops.
-- Listen: does it stutter in line 2, in line 3, in both?
-- One needless `!`: (line 2 - line 1) / 50. One real change: (line 3 - line 1 - 0.1 s) / 50. The 0.1 s is there because
-  half of line 3 runs at speed 9.
-- By the time model line 1 takes about 2 s. FlatCraft plans with 0.1 s per change [A], then line 3 takes about 7 s.
-
-| Line | Time (video) | Stutter | Marks every 4 mm (loupe) | Notes |
-|---|---|---|---|---|
-| 1: no `!` | | | | |
-| 2: 50 times `!10` | | | | |
-| 3: 50 changes | | | | |
-
-### `t14-corners`: are slower corners better corners
-
-```sh
-cargo run -p flatcraft-device --example cameo_bench -- send t14-corners --tool blade --force 8
-```
-
-- Three rows with the same path: a 10 mm square, a star and "Fox" 10 mm high. Only the speed differs. Row
-  1: speed 10. Row 2: slower at the corners, planned by FlatCraft as in a real job. Row 3: speed 2. Each row has its own
-  4 mm warm-up cut, so none starts better than another.
-- Film it and take the time of each row from the video, from its warm-up cut to the end of the "x".
-- Weed all three rows. Then cut the rows apart, write the row number on the back, and shuffle them. Pick the best and the worst
-  with the loupe before you turn them over. Look at the four corners of the square, the tips and the
-  inner corners of the star, and the ends of the "F" and the "x": sharp, rounded, torn or lifted.
-- Look at the left tip of the star too. The cut starts there, and in row 2 the short arc at the
-  start still runs at full speed. Is that tip worse than the other tips of row 2, and worse than in row 3?
-- If T12 says that 4 mm is too short, leave out the lower left corner of the square. It is the first one after the warm-up cut.
-- By the time model, with the knife down: row 1 2.7 s, row 2 10.5 s and 38 speed changes, row 3 13.7 s.
-
-| Row | Time (video) | Place without looking (1 = best) | Square | Star | "Fox" | Left tip of the star |
-|---|---|---|---|---|---|---|
-| 1 | | | | | | |
-| 2 | | | | | | |
-| 3 | | | | | | |
-
-### `t14-small`: does the Cameo 2 brake by itself
-
-```sh
-cargo run -p flatcraft-device --example cameo_bench -- send t14-small --tool blade --force 8
-```
-
-- "Fox" 5 mm high, three times in a row. Row 1 at speed 10, row 2 slower at the corners. The path is the same.
-- Film it and take the time of each row from the video, from its warm-up cut to the end of the last "x".
-- By the time model, with the knife down: row 1 2.6 s, row 2 16.9 s and 22 speed changes. Each row lifts the knife 13 times, which
-  is not in these numbers.
-- If row 1 takes much longer than about 5 s, the Cameo 2 brakes by itself in small text. T6 with its small circles
-  points that way. Then the estimate is wrong for small text, and slowing down there may cost less than FlatCraft
-  thinks.
-- Weed it: which row has the better letters, and does a letter lift?
-
-| Row | Time (video) | Letters | Notes |
-|---|---|---|---|
-| 1 | | | |
-| 2 | | | |
-
-### `t16-travel`: the speed with the knife up
-
-```sh
-cargo run -p flatcraft-device --example cameo_bench -- send t16-travel --tool blade --force 8
-```
-
-- Ten cuts of 2 mm, left and right in turn, so the head travels 180 mm with the knife up between them. The
-  first five cuts are after a `!1`, the other five after a `!10`. The way is the same.
-- Watch the head on its way and time it: the first four long travels together, then the last four together.
-- If `!` sets this speed too, each of the first four takes about 18 s, more than a minute together. If not,
-  all eight look alike. You can see that without a clock.
-
-| Travels | Time of four (video) | Notes |
-|---|---|---|
-| after `!1` | | |
-| after `!10` | | |
-
-### `t15-pen`: slower corners with a pen
-
-Take the vinyl out. Load an A4 sheet of paper at the top left of the mat and put the pen in instead of the blade.
-Set it so that it only touches the paper when it is down.
-
-```sh
-cargo run -p flatcraft-device --example cameo_bench -- send t15-pen --tool pen
-```
-
-- FlatCraft draws with a pen at one speed. This job shows whether that should change. Force 10, `FC0`, no blade
-  offset, no warm-up cut.
-- Three rows with the same path: "Fox" 5 mm high, "Fox" 10 mm high and a star. Row 1: speed 10. Row 2: slower at the
-  corners, planned on the path of the pen. Row 3: speed 2.
-- Film it and take the time of each row from the video.
-- Look with the loupe: ink dots in the middle of a line of row 2, where the speed changes. Corners that are darker than the
-  lines. Lines that run past a corner or wobble after it.
-- Leave out the place where each line starts and ends: the pen goes down and up there in all three rows.
-- By the time model, with the pen down: row 1 2.5 s, row 2 10.8 s and 36 speed changes, row 3 12.4 s.
-
-| Row | Time (video) | Ink dots at speed changes | Dark corners | Past the corner or wobble | Notes |
-|---|---|---|---|---|---|
-| 1 | | | | | |
-| 2 | | | | | |
-| 3 | | | | | |
-
-### Write down once
+1. Put in the original Silhouette blade, the one T10 was cut with. The jobs are made for it.
+2. Put the leftover on the mat and open FlatCraft.
+3. Cut the Peel test or the Quick check from Test patterns on it, at force 8.
+4. Change the blade depth until the shapes peel off cleanly and the backing is not cut through. Our older notes give force
+   8 for vinyl, but no depth.
+5. Write the depth down in the table at the end of this step.
+6. Close FlatCraft, and Silhouette Studio too. Only one program can talk to the plotter.
+7. Press Eject and take the leftover off. Put the fresh vinyl on the mat, portrait, its top left corner in the top left corner of the mat.
+   Press it down well everywhere.
+8. Load the mat. Keep it loaded until step 7. Do not press Eject between the jobs.
+9. Put the phone where it sees the whole vinyl and the head. Set it to 60 pictures per second.
+10. Open a terminal in the FlatCraft folder with these jobs.
 
 | | Value |
 |---|---|
 | Date | |
 | Vinyl (name, colour) | |
 | Blade depth | |
-| Pen and paper | |
+| Pen and paper (step 8) | |
+
+### How each job goes
+
+1. Start the video.
+2. Type the command. The tool shows the job and waits. Nothing is sent yet. It also prints what we expect. You do not
+   need to read that.
+3. Press Enter. The job starts.
+4. Wait until the tool says "Done" and shows the total time.
+5. Stop the video.
+
+**Stop the job** when the knife cuts into the mat, when the vinyl comes loose, when the head runs against a side,
+or when something sounds wrong:
+
+1. Press pause on the touchscreen, then cancel. Do not press Ctrl-C.
+2. Press Eject.
+3. Find out what went wrong before you go on.
+4. Load the mat again at the same place.
+5. Go on with the next job. Do not send the cancelled job again on this vinyl: it would cut into its own cuts. It needs
+   a fresh piece.
+
+`t12-align`, `t14-corners`, `t14-small` and `t15-pen` begin with one to four slow straight lines. They are not part of the
+test. While the plotter cuts them it takes in the rest of the job, so that it never has to wait for data later.
+
+### Step 2: `t16-travel`
+
+Question: does the speed of the cuts also change how fast the head moves with the knife up?
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t16-travel --tool blade --force 8
+```
+
+- It cuts ten marks of 2 mm, left and right in turn. The first five are cut at speed 1, the other five at speed 10.
+- Between the marks the head travels across the sheet with the knife up: four times, then a short step down, then
+  four times again.
+- Watch: are the first four travels slower than the last four?
+- From the video: the time from the end of mark 1 to the start of mark 5, and from the end of mark 6 to the start of mark 10.
+- Look at the marks: is the vinyl cut through and the backing not? If yes, go on with step 3.
+- If not: press Eject, find a better blade depth on the leftover, and load the vinyl again at the same place. Do
+  not send `t16-travel` again, its times are good.
+
+| | Time (video) | Notes |
+|---|---|---|
+| Marks 1 to 5 | | |
+| Marks 6 to 10 | | |
+
+### Step 3: `t12-align`
+
+Question: how long must the warm-up cut be, so that a shape begins cleanly?
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t12-align --tool blade --force 8
+```
+
+- It cuts ten 10 mm squares in five rows and two columns, with some short lines beside them.
+- There is nothing to time. You look at the squares in step 7.
+
+### Step 4: `t13-change`
+
+Question: how much time does one change of speed cost?
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t13-change --tool blade --force 8
+```
+
+- It cuts three 200 mm lines down the sheet, from left to right. After each line the mat goes all the way back.
+- Listen: does a line stutter?
+- From the video: the time of each line, from the moment the mat starts to move to the moment it stops.
+
+| Line | Time (video) | Stutter | Notes |
+|---|---|---|---|
+| 1 (left) | | | |
+| 2 (middle) | | | |
+| 3 (right) | | | |
+
+### Step 5: `t14-corners`
+
+Question: are corners better when the plotter slows down for them?
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t14-corners --tool blade --force 8
+```
+
+- It cuts three rows. Each has a 10 mm square, a star and the word "Fox", 10 mm high. The rows differ only in
+  speed.
+- From the video: the time of each row, from the short cut under its square to the end of the "x".
+
+| Row | Time (video) | Notes |
+|---|---|---|
+| 1 (top) | | |
+| 2 | | |
+| 3 (bottom) | | |
+
+### Step 6: `t14-small`
+
+Question: does the plotter slow down by itself in small text?
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t14-small --tool blade --force 8
+```
+
+- It cuts three rows. Each has the word "Fox" three times, 5 mm high. The rows differ only in speed.
+- From the video: the time of each row, from the short cut under its first "F" to the end of the last "x".
+
+| Row | Time (video) | Notes |
+|---|---|---|
+| 1 (top) | | |
+| 2 | | |
+| 3 (bottom) | | |
+
+### Step 7: look at the vinyl
+
+All blade jobs are done now. Press Eject and take the vinyl off the mat. Do not weed yet.
+
+**The ten squares of `t12-align`**
+
+1. Take the loupe. For each square look at the top left corner and at the first 3 mm of the left edge below it.
+2. Look for a bulge to the left, a tail, or a piece of edge that is not cut.
+3. Write down for each square: clean, bulge, tail or not cut.
+4. Now weed the squares, one after the other. Does one hang on at that place? Write it down too.
+
+| Row | Left square | Right square | Notes |
+|---|---|---|---|
+| 1 (top) | | | |
+| 2 | | | |
+| 3 | | | |
+| 4 | | | |
+| 5 (bottom) | | | |
+
+**The three rows of `t14-corners`**
+
+1. Weed all three rows.
+2. Cut the rows apart with the scissors.
+3. Write the row number on the back of each one.
+4. Shuffle them, numbers down.
+5. Compare them with the loupe: the corners of the square, the tips and the inner corners of the star, the ends of the
+   "F" and the "x". Are they sharp, rounded, torn or lifted?
+6. Do not count the left tip of the star. The cut starts there.
+7. Put them in order, the best one first. Two can be equal.
+8. Turn them over and write down the order.
+
+| Row | Place (1 = best) | Square | Star | "Fox" |
+|---|---|---|---|---|
+| 1 | | | | |
+| 2 | | | | |
+| 3 | | | | |
+
+**The three rows of `t14-small`**
+
+1. Do the same with these rows.
+2. Compare the letters. Did one lift or tear while you weeded?
+
+| Row | Place (1 = best) | Letters |
+|---|---|---|
+| 1 | | |
+| 2 | | |
+| 3 | | |
+
+**The three lines of `t13-change`**
+
+1. Look along the lines with the loupe. Is there a mark every 4 mm?
+
+| Line | Marks | Notes |
+|---|---|---|
+| 1 (left) | | |
+| 2 (middle) | | |
+| 3 (right) | | |
+
+### Step 8: `t15-pen`
+
+Question: would slower corners help a pen?
+
+1. Take the blade out and put the pen in.
+2. Set the pen so that it touches the paper only when it is down.
+3. Put the A4 sheet of paper on the mat, portrait, at the top left. Load the mat.
+4. Start the video and send the job:
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t15-pen --tool pen
+```
+
+- It draws three rows. Each has the word "Fox" 5 mm high, "Fox" 10 mm high and a star. The rows differ only in speed.
+- From the video: the time of each row, from the first "F" to the end of the star.
+- With the loupe: are there ink dots in the middle of a line? Are corners darker than the lines? Does a line run past its corner
+  or wobble after it?
+- Do not count the top left corner of the "F", the top of the "o", the top left corner of the "x" and the left tip of the star.
+  The pen goes down and up there.
+
+| Row | Time (video) | Ink dots in a line | Dark corners | Past the corner or wobble | Place (1 = best) |
+|---|---|---|---|---|---|
+| 1 (top) | | | | | |
+| 2 | | | | | |
+| 3 (bottom) | | | | | |
+
+### Read this only when all tables are filled in
+
+It says what each row was and what our model expects. If you read it first, you will see what you expect to see. The times come from the
+time model (10 mm/s for each step of speed, 0.1 s for each change of speed [A]). They count only the time with the tool
+down.
+
+**`t16-travel`.** If `!` sets the travel speed too, the first four travels take about 18 s each, more than a minute together. If not,
+all eight take the same time. This answers question 24 of `gpgl.md`.
+
+**`t12-align`.** Before each square a 5 mm line turned the blade the wrong way, 170 degrees off on the left and 90 degrees on the
+right. Then came the warm-up cut.
+
+| Row | Warm-up cut | What the blade model expects |
+|---|---|---|
+| 1 | 2 mm | left: about 0.1 mm too far left at the corner. Right: clean |
+| 2 | 3 mm | clean |
+| 3 | 4 mm (FlatCraft does this today) | clean |
+| 4 | 5 mm | clean |
+| 5 | none | the cut begins 0.45 mm left of the edge and comes back to it. On the left square it is farthest out about 1.5 mm below the corner, on the right one about 0.5 mm below it. A piece of the edge there is not cut |
+
+- The length to use is the shortest one that is clean in both columns, plus 1 mm.
+- If row 4 is not clean, pick no length: then our model of the blade is wrong.
+- If row 5 is clean too, the test says nothing about the length. Then the blade does not keep its direction while it
+  is up (question 15 of `gpgl.md`), or the tail of T10 has another cause.
+
+**`t13-change`.** All three lines are made of the same 51 pieces at speed 10. Line 1 has no speed command between them. Line 2
+has 50 times `!10`, which changes nothing. Line 3 has 50 real changes between `!9` and `!10`.
+
+- One needless `!` costs (line 2 - line 1) / 50.
+- One real change costs (line 3 - line 1 - 0.1 s) / 50. The 0.1 s is there because half of line 3 runs at speed 9.
+- The model says 2 s for line 1 and about 7 s for line 3. The result replaces the 0.1 s for a change (`CHANGE_S`).
+
+**`t14-corners`.** The path is the same in all three rows.
+
+| Row | Speed | Model time |
+|---|---|---|
+| 1 | 10 throughout | 2.7 s |
+| 2 | slower at the corners, as FlatCraft plans it | 14.3 s, of that 3.8 s for 38 changes |
+| 3 | 2 throughout | 13.7 s |
+
+- Row 2 no better than row 1: then it is in question whether "Slow down at corners" should be on by default.
+- Row 3 better than row 2: slow down more, or for longer. Lower `V90_MM_S` or raise `EASE_MM`.
+- Row 3 as good as row 2: the lowest speed at a corner may be 2 instead of 1.
+- Rows 2 and 3 take about the same time here, because the shapes are small. On larger shapes row 2 would be faster.
+- The first 6 mm of the star in row 2 ran at speed 10. That is why its left tip does not count.
+
+**`t14-small`.** The same three speeds.
+
+| Row | Speed | Model time |
+|---|---|---|
+| 1 | 10 throughout | 2.6 s |
+| 2 | slower at the corners | 19.1 s, of that 2.2 s for 22 changes |
+| 3 | 2 throughout | 13.1 s |
+
+- Each row lifts the knife 13 times, and that is not in the model times. So compare the difference between two rows, where the lifts cancel
+  out.
+- Row 3 minus row 1 is 10.5 s in the model. Much less means that the plotter brakes by itself in small text at speed 10.
+  T6 with its small circles points that way.
+- Then the times FlatCraft shows for small text are wrong, and slower corners cost less there than it thinks.
+
+**`t15-pen`.** The same three speeds.
+
+| Row | Speed | Model time |
+|---|---|---|
+| 1 | 10 throughout | 2.5 s |
+| 2 | slower at the corners | 14.4 s, of that 3.6 s for 36 changes |
+| 3 | 2 throughout | 12.4 s |
+
+- Row 2 has better corners than row 1 and no ink dots: slower corners for pens are a candidate for 0.5.0.
+- Else a pen stays at one speed, as today.
 
 ### Not on the Cameo 2
 

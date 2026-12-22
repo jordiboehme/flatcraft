@@ -582,8 +582,8 @@ pub const JOBS: &[Spec] = &[
         "T12 alignment",
         "ten 10 mm squares, the blade 170 or 90 degrees off, then a short cut of 2, 3, 4, 5 mm or none",
         B,
-        "A clean start corner from some length on, a tail in the last row.",
-        "The top-left corner of each square with a loupe: a tail, or a seam that stays open.",
+        "The same clean start in every row whose short cut is long enough.",
+        "With a loupe: the top-left corner of each square and the first 3 mm of the left edge below it. A bulge to the left, a tail, or a piece of edge that is not cut.",
     )),
     vinyl_4(spec(
         "t13-change",
@@ -598,16 +598,16 @@ pub const JOBS: &[Spec] = &[
         "T14 corners",
         "square, star and \"Fox\" 10 mm high in three rows: speed 10, corner speed on, all at speed 2",
         B,
-        "If corner speed helps: row 2 has better corners than row 1 and takes less time than row 3.",
-        "Film it: time of each row. Weed it, then compare the corners with a loupe.",
+        "If corner speed helps: row 2 has better corners than row 1. Rows 2 and 3 take about the same time.",
+        "Film it: time of each row. Weed it after the last blade job, then compare the corners with a loupe.",
     )),
     vinyl_4(spec(
         "t14-small",
         "T14 small text",
-        "\"Fox\" 5 mm high, three times, in two rows: speed 10, corner speed on",
+        "\"Fox\" 5 mm high, three times, in three rows: speed 10, corner speed on, all at speed 2",
         B,
-        "If the Cameo 2 brakes by itself in small text, row 1 takes much longer than its model time.",
-        "Film it: time of each row. Weed it, then compare the letters.",
+        "Row 3 takes about 10 s longer than row 1. Much less means the Cameo 2 brakes by itself in small text.",
+        "Film it: time of each row. Weed it after the last blade job, then compare the letters.",
     )),
     vinyl_4(spec(
         "t16-travel",
@@ -1317,7 +1317,7 @@ fn fill(name: &str) -> Vec<Cmd> {
     let (x0, x1, ys): (f64, f64, &[f64]) = match name {
         "t12-align" => (16.0, 56.0, &[104.0]),
         "t14-corners" => (84.0, 149.0, &[100.0, 103.0]),
-        "t14-small" => (80.0, 170.0, &[111.0, 114.0, 117.0]),
+        "t14-small" => (80.0, 170.0, &[111.0, 114.0, 117.0, 120.0]),
         "t15-pen" => (20.0, 90.0, &[107.0]),
         _ => return vec![],
     };
@@ -1335,16 +1335,11 @@ enum RowSpeed {
 
 const THREE_SPEEDS: [RowSpeed; 3] = [RowSpeed::One(10), RowSpeed::Corners, RowSpeed::One(2)];
 
-/// The same `shapes` in one row per speed, `pitch` mm apart, planned once at
+/// The same `shapes` in one row per speed of [`THREE_SPEEDS`], `pitch` mm apart, planned once at
 /// the place of the first row and moved. The blade gets host compensation
 /// and the warm-up cut of a real job in every row, so that no row starts
 /// better than another. The pen gets its lines as they are.
-fn speed_rows(
-    shapes: &[PlacedPath],
-    tool: Tool,
-    speeds: &[RowSpeed],
-    pitch: f64,
-) -> Option<Vec<Vec<Cmd>>> {
+fn speed_rows(shapes: &[PlacedPath], tool: Tool, pitch: f64) -> Option<Vec<Vec<Cmd>>> {
     let settings = match tool {
         Tool::Blade => PipelineSettings {
             align: true,
@@ -1367,7 +1362,7 @@ fn speed_rows(
     speed::apply(&mut slowed, &corner_speed(), Some(&bench_grid()));
     // The lines of [`fill`] go before the first row.
     let mut sent = 1;
-    speeds
+    THREE_SPEEDS
         .iter()
         .enumerate()
         .map(|(row, s)| {
@@ -1397,7 +1392,7 @@ pub fn t14_shapes() -> Vec<PlacedPath> {
 }
 
 /// The first row of `t14-small`: "Fox" 5 mm high, three times.
-const T14_SMALL_Y: f64 = 123.0;
+const T14_SMALL_Y: f64 = 126.0;
 const T14_SMALL_PITCH: f64 = 13.0;
 
 pub fn t14_small_shapes() -> Vec<PlacedPath> {
@@ -1444,14 +1439,9 @@ fn rows_of(name: &str) -> Option<Vec<(&'static str, Vec<Cmd>)>> {
         "row 3: speed 2 throughout",
     ];
     let rows = match name {
-        "t14-corners" => speed_rows(&t14_shapes(), Tool::Blade, &THREE_SPEEDS, T14_PITCH),
-        "t14-small" => speed_rows(
-            &t14_small_shapes(),
-            Tool::Blade,
-            &THREE_SPEEDS[..2],
-            T14_SMALL_PITCH,
-        ),
-        "t15-pen" => speed_rows(&t15_shapes(), Tool::Pen, &THREE_SPEEDS, T15_PITCH),
+        "t14-corners" => speed_rows(&t14_shapes(), Tool::Blade, T14_PITCH),
+        "t14-small" => speed_rows(&t14_small_shapes(), Tool::Blade, T14_SMALL_PITCH),
+        "t15-pen" => speed_rows(&t15_shapes(), Tool::Pen, T15_PITCH),
         _ => None,
     }?;
     Some(NAMES.into_iter().zip(rows).collect())
@@ -1472,13 +1462,16 @@ fn rows_plan(name: &str, area: Area) -> Option<Plan> {
 }
 
 /// What the time model says about each row: the way with the tool down, and
-/// how often the speed changes.
+/// how often the speed changes, at [`speed::CHANGE_S`] each.
 fn row_notes(rows: &[(&str, Vec<Cmd>)]) -> Vec<String> {
     let mut speed = 1;
     let mut out = vec![
         "The straight lines at speed 1 come first. They only give the plotter time to take in the job."
             .to_string(),
-        "Rows, top to bottom (model time: tool down, no hesitation):".to_string(),
+        format!(
+            "Rows, top to bottom (model time: tool down, and {} s for each speed change):",
+            speed::CHANGE_S
+        ),
     ];
     for (name, cmds) in rows {
         // The change before the first move is not one inside the row.
@@ -1487,7 +1480,7 @@ fn row_notes(rows: &[(&str, Vec<Cmd>)]) -> Vec<String> {
         let runs = cmds.iter().filter(|c| matches!(c, Cmd::Move(_))).count();
         out.push(format!(
             "  {name}: {:.1} s, speed changes: {changes}, tool down {runs} times",
-            model_seconds(speed, cmds, true)
+            model_seconds(speed, cmds, true) + changes as f64 * speed::CHANGE_S
         ));
         speed = cmds
             .iter()
@@ -1892,7 +1885,7 @@ fn plan(name: &str) -> Option<Plan> {
             area: area(178.0, 196.0, 13.0, 217.0),
         },
         "t14-corners" => rows_plan(name, area(72.0, 153.0, 14.0, 105.0))?,
-        "t14-small" => rows_plan(name, area(72.0, 172.0, 108.0, 148.0))?,
+        "t14-small" => rows_plan(name, area(72.0, 172.0, 108.0, 164.0))?,
         "t16-travel" => Plan {
             speed: 1,
             force: None,

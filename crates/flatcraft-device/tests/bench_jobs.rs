@@ -913,7 +913,7 @@ fn test_runs(name: &str) -> Vec<Run> {
     let lines = match name {
         "t12-align" | PEN_JOB => 1,
         "t14-corners" => 2,
-        "t14-small" => 3,
+        "t14-small" => 4,
         _ => 0,
     };
     for r in all.drain(..lines) {
@@ -923,7 +923,7 @@ fn test_runs(name: &str) -> Vec<Run> {
     all
 }
 
-/// The three (or two) rows of a job, which all have the same number of runs.
+/// The rows of a job, which all have the same number of runs.
 fn rows(name: &str, count: usize) -> Vec<Vec<Run>> {
     let all = test_runs(name);
     assert_eq!(all.len() % count, 0, "{name}: {} runs", all.len());
@@ -1211,16 +1211,16 @@ fn t14_uses_the_real_planner() {
 }
 
 #[test]
-fn t14_small_is_the_same_text_with_the_switch_off_and_on() {
-    check_rows("t14-small", &t14_small_shapes(), true, 2);
+fn t14_small_is_the_same_text_at_three_speeds() {
+    check_rows("t14-small", &t14_small_shapes(), true, 3);
 }
 
 /// Every row of T14 turns the blade first with the short cut a real job
 /// has, so no row starts better than the others.
 #[test]
 fn every_t14_row_starts_with_the_warm_up_cut() {
-    for (name, count) in [("t14-corners", 3), ("t14-small", 2)] {
-        for row in rows(name, count) {
+    for name in ["t14-corners", "t14-small"] {
+        for row in rows(name, 3) {
             assert_eq!(row[0].points.len(), 2, "{name}");
             assert_eq!(
                 length_mm(&row[0].points),
@@ -1298,5 +1298,22 @@ fn the_knife_never_waits_for_data() {
             }
             at = *points.last().unwrap();
         }
+    }
+}
+
+/// The times the checklist and `print` name are sums with the speed changes,
+/// so that nobody compares a row without them with one that has none.
+#[test]
+fn the_times_of_the_rows_count_the_speed_changes() {
+    for (name, want) in [
+        ("t14-corners", [2.7, 14.3, 13.7]),
+        ("t14-small", [2.6, 19.1, 13.1]),
+        (PEN_JOB, [2.5, 14.4, 12.4]),
+    ] {
+        let notes = build(name, &default()).unwrap().notes;
+        for (note, s) in notes[2..].iter().zip(want) {
+            assert!(note.contains(&format!(": {s:.1} s,")), "{name}: {note}");
+        }
+        assert_eq!(notes.len(), 5, "{name}");
     }
 }
