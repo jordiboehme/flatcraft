@@ -6,13 +6,14 @@ use flatcraft_engine::cutlog::{self, CutEntry, JobEnd};
 use flatcraft_engine::journal as log_view;
 
 use super::{
-    ADD_NOTE, ADD_NOTE_CARD, Do, GONE, HOW_IT_ENDED, JournalState, KEEP, KEEP_CARD, MACHINE, MAT,
-    NEW_NOTE, NEW_NOTE_CARD, NO_FILE, NO_NAME_WHY, NO_WORDS_WHY, NONE_PICKED, NONE_PICKED_RAIL,
-    NOT_SENT, NOTES, NOTES_CARD, OLD_NOT_RATED, OPEN_FILE, OPEN_FILE_CARD, PLOTTER, RATING, RECIPE,
+    ADD_NOTE, ADD_NOTE_CARD, AGAIN_FROM, AGAIN_FROM_CARD, Do, EARLIER_GONE, EARLIER_REMOVED_CARD,
+    Earlier, GONE, HOW_IT_ENDED, JournalState, KEEP, KEEP_CARD, MACHINE, MAT, NEW_NOTE,
+    NEW_NOTE_CARD, NO_FILE, NO_NAME_WHY, NO_WORDS_WHY, NONE_PICKED, NONE_PICKED_RAIL, NOT_SENT,
+    NOTES, NOTES_CARD, OLD_NOT_RATED, OPEN_FILE, OPEN_FILE_CARD, PLOTTER, RATING, RECIPE,
     RECIPE_CARD, RECIPE_NAME, RECIPE_NAME_CARD, REMOVE_NOTE, REMOVE_NOTE_CARD, REMOVED_WHY, RENAME,
     RENAME_CARD, SAME_NAME_WHY, SENT, SHOW_FILE, SHOW_FILE_CARD, STEP_HEAD_CARDS, STEP_HEADS,
     UNPIN, UNPIN_CARD, UNSAVED_CHANGES, USE, USE_CARD, USE_GONE, USE_HERE, USE_HERE_EMPTY,
-    USE_HERE_OWN, USE_NO_FILE, end_of, many_picked, many_picked_rail, note_line_in,
+    USE_HERE_OWN, USE_NO_FILE, end_of, list_when, many_picked, many_picked_rail, note_line_in,
     remove_note_name, sent_text, use_here_card,
 };
 use crate::ui::frame::FrameCx;
@@ -458,13 +459,49 @@ pub(super) fn detail_facts(app: &FlatCraftApp) -> DetailFacts {
     }
 }
 
-/// The name of `e` on the rail and of its row for a screen reader: its
-/// recipe's, else its document's as Jobs shows it ("Unsaved design"
-/// without a file).
+/// The name of the design of `e`, as Jobs shows it: "Unsaved design"
+/// without a file.
+pub(crate) fn design_name(e: &CutEntry) -> String {
+    jobs::person_name(&e.document, e.path.is_some())
+}
+
+/// The name of `e` on the rail and in its row: its recipe's, else its
+/// design's.
 pub(super) fn job_name(e: &CutEntry) -> String {
-    e.recipe
-        .clone()
-        .unwrap_or_else(|| jobs::person_name(&e.document, e.path.is_some()))
+    e.recipe.clone().unwrap_or_else(|| design_name(e))
+}
+
+/// The line "Run again from" of a repeated job: a link to the `earlier`
+/// one, or that the journal does not have it any more.
+fn earlier_ui(
+    ui: &mut Ui,
+    t: &Tokens,
+    earlier: Earlier<'_>,
+    tz: &jiff::tz::TimeZone,
+    out: &mut Vec<Do>,
+) {
+    let (of, mark, hint) = match earlier {
+        Earlier::Here(of) => (of, "", AGAIN_FROM_CARD),
+        Earlier::Removed(of) => (of, " (removed)", EARLIER_REMOVED_CARD),
+        Earlier::Gone => {
+            ui.add(egui::Label::new(RichText::new(EARLIER_GONE).color(t.text_dim)).wrap());
+            return;
+        }
+    };
+    let text = format!("{}, {}{mark}", design_name(of), list_when(&of.date, tz));
+    let mut text = RichText::new(text).color(t.journal_ink);
+    // Underlined under the mouse and with the focus: a text without a frame
+    // shows neither by itself.
+    let was = ui.ctx().read_response(ui.next_auto_id());
+    if was.is_some_and(|r| r.hovered() || r.has_focus()) {
+        text = text.underline();
+    }
+    let r = ui.add(egui::Button::new(text).frame(false).wrap());
+    in_view_on_focus(&r);
+    card(&r, AGAIN_FROM, hint, None, false);
+    if r.clicked() {
+        out.push(Do::GoTo(of.id.clone()));
+    }
 }
 
 /// The Details panel's rail: the picked job's recipe or document, how
@@ -582,7 +619,7 @@ pub(super) fn detail_ui(
         .show(ui, |ui| {
             ui.add(
                 egui::Label::new(
-                    RichText::new(&e.document)
+                    RichText::new(design_name(e))
                         .font(metrics::heading())
                         .color(t.text),
                 )
@@ -648,6 +685,11 @@ pub(super) fn detail_ui(
                     ] {
                         ui.label(RichText::new(what).color(t.text_dim));
                         ui.add(egui::Label::new(RichText::new(value).color(t.text)).wrap());
+                        ui.end_row();
+                    }
+                    if let Some(earlier) = st.earlier(e) {
+                        ui.label(RichText::new(AGAIN_FROM).color(t.text_dim));
+                        earlier_ui(ui, t, earlier, tz, out);
                         ui.end_row();
                     }
                 });

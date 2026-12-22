@@ -3664,6 +3664,7 @@ fn settings_never_land_on_a_tab_an_agent_made_meanwhile() {
         let first = s.lock().unwrap().doc().id();
         let mut e = fox_job(Some(&path));
         e.recipe = Some("Fox stickers".into());
+        e.again_of = Some("gone".into());
         let mut h = use_window(&dir, &s, vec![e]);
         let go = hold_opens(&mut h, move |s| {
             let close = serde_json::json!({ "doc_id": first, "discard_changes": true });
@@ -3688,6 +3689,8 @@ fn settings_never_land_on_a_tab_an_agent_made_meanwhile() {
         assert_eq!(got, [fox, (false, None, None)], "{button}");
         let said = "Another document became active, so nothing was changed.";
         assert_eq!(notice(&h), (said.to_string(), None), "{button}");
+        // The steps are not the reason, so there is no word about them.
+        assert_eq!(app(&h).ui.toasts.last().unwrap().detail, None);
     }
 }
 
@@ -5857,7 +5860,10 @@ fn a_row_has_a_name() {
         .filter_map(|n| n.accesskit_node().label())
         .collect();
     let want = [
-        format!("Red fox cards, {}, Failed", when("2026-12-06T10:00:00Z")),
+        format!(
+            "Red fox cards, Recipe of Red fox, {}, Failed",
+            when("2026-12-06T10:00:00Z")
+        ),
         format!("Fox, {}, Done", when("2026-12-05T10:00:00Z")),
         format!("Unsaved design, {}, Done", when("2026-10-01T10:00:00Z")),
     ];
@@ -5973,4 +5979,377 @@ fn the_machines_button_says_where_to_look() {
         name,
         "This workspace has no Machines panel. Go to Jobs to see every job and every machine that needs you."
     ));
+}
+
+// ---------------------------------------------------------------- the way to the earlier job
+
+/// `e` run again from the entry `of`.
+fn again(mut e: CutEntry, of: &str) -> CutEntry {
+    e.again_of = Some(of.into());
+    e
+}
+
+/// Fox (a), its repeat (b) and a repeat of that (c).
+fn repeats() -> Vec<CutEntry> {
+    let day = |id: &str, d: u8| bladed(entry(id, "Fox", &format!("2026-12-{d}T10:00:00Z")));
+    vec![
+        day("a", 10),
+        again(day("b", 11), "a"),
+        again(day("c", 12), "b"),
+    ]
+}
+
+/// The link to the job "Fox" sent at `date`.
+fn fox_link(date: &str) -> String {
+    let tz = jiff::tz::TimeZone::system();
+    format!("Fox, {}", jn::list_when(date, &tz))
+}
+
+/// The rows as a screen reader hears them.
+fn row_names(h: &AppHarness) -> Vec<String> {
+    h.query_all_by_role(Role::Row)
+        .filter_map(|n| n.accesskit_node().label())
+        .collect()
+}
+
+/// How often the table shows the text `label`.
+fn cells(h: &AppHarness, label: &str) -> usize {
+    let table = app(h).ui.journal.rect.expect("the table is drawn");
+    let detail = app(h).ui.journal.detail;
+    h.query_all_by_role_and_label(Role::Label, label)
+        .map(|n| n.rect().center())
+        .filter(|c| table.contains(*c) && !detail.is_some_and(|d| d.contains(*c)))
+        .count()
+}
+
+/// Whether the row whose name starts with `name` shows whole.
+fn row_in_view(h: &AppHarness, name: &str) -> bool {
+    let table = app(h).ui.journal.rect.expect("the table is drawn");
+    h.query_all_by_role(Role::Row)
+        .filter(|n| {
+            let label = n.accesskit_node().label();
+            label.is_some_and(|l| l.starts_with(name))
+        })
+        .any(|n| table.contains_rect(n.rect()))
+}
+
+fn search_text(h: &AppHarness) -> String {
+    let field = node(h, Role::TextInput, jn::SEARCH_NAME);
+    field.accesskit_node().value().unwrap_or_default()
+}
+
+#[test]
+fn the_texts_of_the_earlier_job_are_as_written() {
+    let texts = [
+        jn::AGAIN_FROM,
+        jn::AGAIN_FROM_CARD,
+        jn::EARLIER_REMOVED_CARD,
+        jn::EARLIER_GONE,
+        jn::MAYBE_ONE_STEP,
+    ];
+    assert_eq!(
+        texts,
+        [
+            "Run again from",
+            "Shows the earlier job that this one repeats, with its settings, its rating and your notes.",
+            "You removed the earlier job. Click to see it in the list of removed jobs, where you can put it back.",
+            "An earlier job that is not in the journal any more.",
+            "This job was run again from an earlier one, maybe only one step of it. The earlier job has the settings of all its steps: pick this job in the Journal and click the one after Run again from.",
+        ]
+    );
+}
+
+#[test]
+fn a_repeated_job_says_so_and_leads_to_the_earlier_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, repeats(), vec![]);
+    let tz = jiff::tz::TimeZone::system();
+    let name = |mark: &str, d: u8| {
+        let when = jn::list_when(&format!("2026-12-{d}T10:00:00Z"), &tz);
+        format!("Fox, {mark}{when}, Done")
+    };
+    let want = [
+        name("run again, ", 12),
+        name("run again, ", 11),
+        name("", 10),
+    ];
+    assert_eq!(row_names(&h), want);
+    assert_eq!(cells(&h, "run again"), 2, "under the names of b and c");
+    let (to_a, to_b) = (
+        fox_link("2026-12-10T10:00:00Z"),
+        fox_link("2026-12-11T10:00:00Z"),
+    );
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_eq!(picked(&h), ["c"]);
+    assert!(in_detail(&h, jn::AGAIN_FROM));
+    assert!(detail_card(&mut h, &to_b, jn::AGAIN_FROM_CARD));
+    // As a click on another row does: the half note goes, the fields
+    // start from the new pick.
+    retype(&mut h, jn::NEW_NOTE, "half a no");
+    detail_button(&mut h, &to_b).click();
+    h.run_plan();
+    assert_eq!(picked(&h), ["b"]);
+    assert_eq!(detail_field(&mut h, jn::NEW_NOTE), "");
+    assert_eq!(detail_field(&mut h, jn::RECIPE_NAME), "Fox");
+    // The next one with Tab and Enter.
+    node(&h, Role::TextInput, jn::SEARCH_NAME).click();
+    h.run_plan();
+    let mut reached = false;
+    for _ in 0..40 {
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+        reached = h
+            .query_all_by_role_and_label(Role::Button, &to_a)
+            .any(|n| n.accesskit_node().is_focused());
+        if reached {
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches the link");
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(picked(&h), ["a"]);
+    assert!(!in_detail(&h, jn::AGAIN_FROM), "a repeats none");
+    // The pick is a pick like any other: the arrows go on from it.
+    h.key_press(egui::Key::ArrowUp);
+    h.run_plan();
+    assert_eq!(picked(&h), ["b"]);
+}
+
+/// A repeat that is a recipe has both on the line under its name.
+#[test]
+fn a_repeated_recipe_says_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = repeats();
+    list[1].recipe = Some("Best fox".into());
+    let (_s, h, _log) = journal_of(&dir, list, vec![]);
+    assert_eq!(cells(&h, "Best fox"), 1);
+    assert_eq!(cells(&h, "Recipe of Fox, run again"), 1);
+    assert_eq!(cells(&h, "run again"), 1, "c");
+    let first = &row_names(&h)[0];
+    assert!(
+        first.starts_with("Best fox, Recipe of Fox, run again, "),
+        "{first}"
+    );
+}
+
+#[test]
+fn the_link_arrives_through_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = foxes(&dir, 60);
+    let link = {
+        let tz = jiff::tz::TimeZone::system();
+        format!("Fox 59, {}", jn::list_when(&list[59].date, &tz))
+    };
+    list.push(again(
+        bladed(entry("b", "Fox again", "2026-12-20T10:00:00Z")),
+        "e59",
+    ));
+    let (_s, mut h) = window(&dir);
+    movable_clock(&mut h, "2026-12-22T12:00:00Z");
+    let read = Arc::new(Mutex::new(CutLog {
+        entries: list,
+        ..CutLog::default()
+    }));
+    shared_reader(&mut h, &read);
+    open(&mut h);
+    node(&h, Role::Button, jn::COL_DOCUMENT).click();
+    h.run_plan();
+    choose(&mut h, jn::FILTER_WHEN, "This month");
+    retype(&mut h, jn::SEARCH_NAME, "again");
+    assert_eq!(rows(&h), ["b"]);
+    pick_only(&mut h, "Fox again");
+    detail_button(&mut h, &link).click();
+    h.run_plan();
+    assert_eq!(picked(&h), ["e59"]);
+    assert_eq!(rows(&h).len(), 61, "every filter is back");
+    assert_eq!(search_text(&h), "");
+    assert!(
+        node(&h, Role::Button, jn::CLEAR_FILTERS)
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert_eq!(arrow(&h, jn::COL_DOCUMENT).as_deref(), Some("^"));
+    assert!(row_in_view(&h, "Fox 59"), "scrolled to");
+    // Listed already, out of sight at the other end: the search stays.
+    retype(&mut h, jn::SEARCH_NAME, "fox");
+    node(&h, Role::Button, jn::COL_WHEN).click();
+    h.run_plan();
+    scroll_down(&mut h, -5000.0);
+    h.run_plan();
+    pick_only(&mut h, "Fox again");
+    assert!(!row_in_view(&h, "Fox 59"));
+    detail_button(&mut h, &link).click();
+    h.run_plan();
+    assert_eq!(picked(&h), ["e59"]);
+    assert_eq!(search_text(&h), "fox");
+    assert!(row_in_view(&h, "Fox 59"));
+}
+
+#[test]
+fn a_removed_earlier_job_shows_in_the_removed_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = repeats();
+    list[0].machine = Some("Cameo A".into());
+    list[1].machine = Some("Cameo B".into());
+    for e in &list {
+        log(&dir, e);
+    }
+    let (s, mut h) = window(&dir);
+    let gone = ["a".to_string()];
+    s.lock().unwrap().remove_cut_entries(&gone).unwrap();
+    open(&mut h);
+    assert_eq!(rows(&h), ["c", "b"]);
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo B");
+    assert_eq!(rows(&h), ["b"]);
+    pick_only(&mut h, "Fox");
+    let link = format!("{} (removed)", fox_link("2026-12-10T10:00:00Z"));
+    assert!(detail_card(&mut h, &link, jn::EARLIER_REMOVED_CARD));
+    detail_button(&mut h, &link).click();
+    h.run_plan();
+    assert_eq!((rows(&h), picked(&h)), (vec!["a".into()], vec!["a".into()]));
+    // Show removed is on, and the filter that hid it is gone, from the
+    // list of machines too.
+    assert_eq!(
+        choices(&mut h, jn::FILTER_MACHINE),
+        [jn::ANY_MACHINE, "Cameo A"]
+    );
+    press(&mut h, jn::PUT_BACK);
+    step_until(&mut h, "it is back", |h| rows(h).is_empty());
+    h.run_plan();
+    press(&mut h, jn::REMOVED);
+    assert_eq!(rows(&h), ["c", "b", "a"]);
+}
+
+/// The other way round: a removed repeat of a job that is not removed.
+#[test]
+fn a_removed_repeat_leads_out_of_the_removed_list() {
+    let dir = tempfile::tempdir().unwrap();
+    for e in &repeats() {
+        log(&dir, e);
+    }
+    let (s, mut h) = window(&dir);
+    let gone = ["b".to_string()];
+    s.lock().unwrap().remove_cut_entries(&gone).unwrap();
+    open(&mut h);
+    press(&mut h, jn::REMOVED);
+    assert_eq!(rows(&h), ["b"]);
+    pick_only(&mut h, "Fox");
+    let link = fox_link("2026-12-10T10:00:00Z");
+    detail_button(&mut h, &link).click();
+    h.run_plan();
+    assert_eq!(rows(&h), ["c", "a"]);
+    assert_eq!(picked(&h), ["a"]);
+}
+
+#[test]
+fn an_earlier_job_that_is_gone_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = again(filed("b", "Fox", None), "gone");
+    let (_s, mut h, _log) = journal_of(&dir, vec![e], vec![]);
+    pick_only(&mut h, "Fox");
+    assert!(in_detail(&h, jn::AGAIN_FROM));
+    assert!(in_detail(&h, jn::EARLIER_GONE));
+    let rect = app(&h).ui.journal.detail.unwrap();
+    let links: Vec<_> = h
+        .query_all_by_role(Role::Button)
+        .filter(|n| rect.contains(n.rect().center()))
+        .filter_map(|n| n.accesskit_node().label())
+        .filter(|l| l.starts_with("Fox, ") || l == jn::EARLIER_GONE)
+        .collect();
+    assert!(links.is_empty(), "{links:?}");
+}
+
+/// Lines as 0.1.0 and 0.3.0 wrote them, without `again_of`.
+#[test]
+fn an_old_log_shows_no_such_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = r#"{"kind":"cut","id":"c-1","date":"2026-12-10T10:00:00Z","document":"Fox","plotter_id":"silhouette-cameo-2","plotter":"Silhouette Cameo 2","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","mat_id":"cameo-12x12","mat":"Cameo 12 x 12 in","speed":5,"force":12,"passes":1,"strategy":"quality","keep_mode":"pieces","size":{"bytes":1200,"toolpaths":3,"cut_mm":400.0,"travel_mm":120.0},"target":{"kind":"usb"}}"#;
+    let new = r#"{"kind":"cut","id":"c-3","date":"2026-12-19T10:00:00.250000000Z","document":"Bee","path":"/designs/Bee.flatcraft","plotter_id":"jinka-xl-pro-1351","plotter":"Jinka XL Pro 1351","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","mat_id":"roll","mat":"Roll","speed":5,"force":12,"passes":1,"strategy":"quality","keep_mode":"pieces","size":{"bytes":900,"toolpaths":2,"cut_mm":300.0,"travel_mm":80.0},"target":{"kind":"usb"},"machine_id":"m-fedcba9876543210","machine":"Jinka","end":{"state":"done"},"steps":[{"name":"Cut","tool":"blade","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","speed":5,"force":12,"passes":1,"state":"done","step_id":1,"material_type":"vinyl"}],"thumbnail":"c-3.png","unsaved_changes":true,"language":"hpgl","hpgl_speed":20}"#;
+    std::fs::write(dir.path().join(cutlog::FILE), format!("{old}\n{new}\n")).unwrap();
+    let (_s, mut h) = window(&dir);
+    open(&mut h);
+    assert_eq!(rows(&h), ["c-3", "c-1"]);
+    assert_eq!(cells(&h, "run again"), 0);
+    assert!(row_names(&h).iter().all(|n| !n.contains("run again")));
+    for doc in ["Bee", "Fox"] {
+        pick_only(&mut h, doc);
+        assert!(in_detail(&h, jn::MAT), "{doc}");
+        assert!(!in_detail(&h, jn::AGAIN_FROM), "{doc}");
+    }
+}
+
+#[test]
+fn a_job_without_a_file_is_an_unsaved_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = flatcraft_engine::job::DEFAULT_NAME;
+    let path = dir.path().join("flatcraft-job.flatcraft");
+    let mut kept = filed("r", own, None);
+    kept.recipe = Some("Best one".into());
+    let mut named = filed("f", own, Some(&path));
+    named.date = "2026-12-09T10:00:00Z".into();
+    let mut later = again(filed("l", own, None), "u");
+    later.date = "2026-12-11T10:00:00Z".into();
+    let list = vec![filed("u", own, None), kept, named, later];
+    let (_s, mut h, _log) = journal_of(&dir, list, vec![]);
+    assert_eq!(rows(&h), ["r", "l", "u", "f"]);
+    assert_eq!(cells(&h, "Unsaved design"), 2, "u and l");
+    assert_eq!(cells(&h, "Recipe of Unsaved design"), 1);
+    assert_eq!(cells(&h, own), 1, "the one with a file keeps its name");
+    let starts = [
+        "Best one, Recipe of Unsaved design, ",
+        "Unsaved design, run again, ",
+        "Unsaved design, ",
+        "flatcraft-job, ",
+    ];
+    for (name, start) in row_names(&h).iter().zip(starts) {
+        assert!(name.starts_with(start), "{name}");
+    }
+    let icon = |h: &AppHarness, of: &str| {
+        let name = format!("Picture of {of}");
+        h.query_all_by_label(&name).count()
+    };
+    assert_eq!((icon(&h, "Unsaved design"), icon(&h, own)), (3, 1));
+    let tz = jiff::tz::TimeZone::system();
+    let link = format!(
+        "Unsaved design, {}",
+        jn::list_when("2026-12-10T10:00:00Z", &tz)
+    );
+    for (title, field) in [
+        ("Unsaved design", "Best one"),
+        ("Unsaved design", "Unsaved design"),
+        ("Unsaved design", "Unsaved design"),
+        (own, own),
+    ] {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_plan();
+        let id = picked(&h).concat();
+        assert!(in_detail(&h, title), "{id}: {title}");
+        assert_eq!(detail_field(&mut h, jn::RECIPE_NAME), field, "{id}");
+        if id == "l" {
+            detail_button(&mut h, &link);
+        }
+    }
+}
+
+#[test]
+fn a_one_step_repeat_says_where_the_other_settings_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    two_steps(&s);
+    let path = dir.path().join("Fox.flatcraft");
+    exec(&s, "project.save", serde_json::json!({ "path": path }));
+    let mut first = fox_job(Some(&path));
+    first.id = "a".into();
+    first.document = "Plain fox".into();
+    let mut h = use_window(&dir, &s, vec![first, again(fox_job(Some(&path)), "a")]);
+    let why = "This job had 1 steps and the open document has 2, so FlatCraft cannot tell which settings go where.";
+    for (doc, detail) in [("Fox", Some(jn::MAYBE_ONE_STEP)), ("Plain fox", None)] {
+        pick_only(&mut h, doc);
+        use_it(&mut h, jn::USE);
+        let t = app(&h).ui.toasts.last().unwrap();
+        assert_eq!((t.text.as_str(), t.detail.as_deref()), (why, detail));
+        open(&mut h);
+    }
 }

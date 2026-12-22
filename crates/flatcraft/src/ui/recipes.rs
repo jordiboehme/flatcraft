@@ -449,7 +449,7 @@ fn recipe_row(
         groups::card(&b, jn::USE, jn::USE_CARD, Some(NO_FILE_WHY), false);
     }
 
-    let mut card = jn::recipe_of(&e.document);
+    let mut card = jn::recipe_of(&jn::detail::design_name(e));
     match (&e.path, there) {
         (Some(p), true) => card = format!("{card}\n{}", p.display()),
         (Some(p), false) => card = format!("{card}\n{} {}", jn::GONE, p.display()),
@@ -573,7 +573,9 @@ impl FlatCraftApp {
     /// what was left out, and that the file may differ when the job was
     /// sent with unsaved changes. The notice's Undo takes back this change
     /// and shows only when there was one. False when nothing was put back:
-    /// a warning says why, and the workspace stays.
+    /// a warning says why, and the workspace stays. For a job that was run
+    /// again it adds where the settings of all steps are
+    /// ([`jn::MAYBE_ONE_STEP`]).
     pub(crate) fn put_back_here(&mut self, doc_id: u64, e: &CutEntry, after: PutBack) -> bool {
         // The click may come from a frame drawn before a job of the design
         // waited, and a file may take long to open.
@@ -584,7 +586,14 @@ impl FlatCraftApp {
         let (detail, undo) = match self.apply_entry(doc_id, e) {
             jn::Applied::Done { detail, undo } => (detail, undo),
             jn::Applied::Refused(why) => {
-                self.toast(Toast::warning(why));
+                // Another document in front has nothing to do with the
+                // steps of this job.
+                let steps = e.again_of.is_some() && why != flatcraft_engine::unlocked::NOT_ACTIVE;
+                let mut toast = Toast::warning(why);
+                if steps {
+                    toast = toast.with_detail(jn::MAYBE_ONE_STEP);
+                }
+                self.toast(toast);
                 return false;
             }
             jn::Applied::Failed => return false,

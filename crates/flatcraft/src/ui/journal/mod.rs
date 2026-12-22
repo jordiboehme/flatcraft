@@ -278,6 +278,17 @@ pub const SENT: &str = "Sent";
 pub const PLOTTER: &str = "Plotter";
 pub const MACHINE: &str = "Machine";
 pub const MAT: &str = "Mat";
+/// The line of a job that was run again: the job it repeats, as a link.
+pub const AGAIN_FROM: &str = "Run again from";
+pub const AGAIN_FROM_CARD: &str =
+    "Shows the earlier job that this one repeats, with its settings, its rating and your notes.";
+/// The link's card when that job is removed.
+pub const EARLIER_REMOVED_CARD: &str = "You removed the earlier job. Click to see it in the list of removed jobs, where you can put it back.";
+/// The line without the link when the journal does not have that job.
+pub const EARLIER_GONE: &str = "An earlier job that is not in the journal any more.";
+/// The second line of a refusal when the job was run again from another:
+/// it may hold only one step of the design.
+pub const MAYBE_ONE_STEP: &str = "This job was run again from an earlier one, maybe only one step of it. The earlier job has the settings of all its steps: pick this job in the Journal and click the one after Run again from.";
 pub const HOW_IT_ENDED: &str = "How it ended";
 pub const RATING: &str = "Rating";
 
@@ -506,6 +517,17 @@ pub type Reader = Arc<dyn Fn(&Path) -> CutLog + Send + Sync>;
 /// Whether a job's file is there (tests and the screenshots put their own
 /// in place of `Path::exists`). It runs on a thread.
 pub type FileCheck = file_looks::There;
+
+/// The job an entry was run again from ([`JournalState::earlier`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Earlier<'a> {
+    /// It is in the journal.
+    Here(&'a CutEntry),
+    /// The person removed it: Show removed lists it.
+    Removed(&'a CutEntry),
+    /// The journal does not have it any more.
+    Gone,
+}
 
 /// The Journal's state.
 pub struct JournalState {
@@ -816,6 +838,40 @@ impl JournalState {
         listed(self.log.as_ref()?, removed).get(i)
     }
 
+    /// The job `e` was run again from; `None` for a job that repeats none.
+    pub fn earlier(&self, e: &CutEntry) -> Option<Earlier<'_>> {
+        let id = e.again_of.as_deref()?;
+        Some(match self.loaded(id) {
+            Some(of) if self.is_removed(id) => Earlier::Removed(of),
+            Some(of) => Earlier::Here(of),
+            None => Earlier::Gone,
+        })
+    }
+
+    /// Picks the entry `id` alone and scrolls to it. Turns Show removed on
+    /// or off as it needs, and clears the filters when they hide it. For
+    /// the rest it is a pick like a click on the row: the text fields start
+    /// again.
+    fn go_to(&mut self, id: &str, tz: &jiff::tz::TimeZone) {
+        if self.loaded(id).is_none() {
+            return;
+        }
+        let removed = self.is_removed(id);
+        self.filters.removed = removed;
+        self.rebuild(tz);
+        if !self.ids.iter().any(|i| i == id) {
+            self.filters.clear();
+            self.filters.removed = removed;
+            // The combos too: a machine kept for the filter goes.
+            self.built = None;
+            self.rebuild(tz);
+        }
+        self.picked = BTreeSet::from([id.to_string()]);
+        self.anchor = Some(id.to_string());
+        self.list_picks();
+        self.scroll_to = self.ids.iter().position(|i| i == id);
+    }
+
     /// The entry `id` is a removed one.
     fn is_removed(&self, id: &str) -> bool {
         self.at.get(id).is_some_and(|(removed, _)| *removed)
@@ -1061,6 +1117,9 @@ pub(super) enum Do {
     AddNote { id: String, text: String },
     /// Remove the note `note` of the loaded entry `id`.
     RemoveNote { id: String, note: String },
+    /// Pick the loaded entry with this id, whatever hides it
+    /// ([`JournalState::go_to`]).
+    GoTo(String),
 }
 
 /// Before the panels draw: Up and Down move the pick, unless a dialog
@@ -1142,7 +1201,7 @@ impl FlatCraftApp {
                 id: Some(id.clone()),
                 // A document name may be longer than a recipe name.
                 recipe: e.recipe.clone().unwrap_or_else(|| {
-                    e.document
+                    detail::design_name(&e)
                         .chars()
                         .take(flatcraft_engine::session::MAX_RECIPE_NAME_CHARS)
                         .collect()
@@ -1222,8 +1281,8 @@ impl FlatCraftApp {
     fn settings_of(&self, id: &str) -> Option<(CutEntry, PutBack)> {
         let w = &self.ui.journal;
         let e = w.loaded(id).filter(|_| !w.is_removed(id))?.clone();
-        let name = jobs::person_name(&e.document, e.path.is_some());
-        Some((e, PutBack::settings(&name)))
+        let after = PutBack::settings(&detail::design_name(&e));
+        Some((e, after))
     }
 
     /// Puts the settings of the job `e` on the document `doc_id` while it is
@@ -1431,6 +1490,10 @@ impl FlatCraftApp {
                 Do::Unpin(id) => self.pin_loaded(&id, None),
                 Do::AddNote { id, text } => self.note_loaded(&id, &text),
                 Do::RemoveNote { id, note } => self.unnote_loaded(&id, &note),
+                Do::GoTo(id) => {
+                    let tz = jiff::tz::TimeZone::system();
+                    self.ui.journal.go_to(&id, &tz);
+                }
             }
             ctx.request_repaint();
         }

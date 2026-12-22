@@ -8,7 +8,7 @@ use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use flatcraft_engine::cutlog::{self, CutEntry};
 use flatcraft_engine::journal::{self as log_view, Sort, SortBy};
 
-use super::detail::{job_name, not_rated_why};
+use super::detail::{design_name, job_name, not_rated_why};
 use super::{
     COL_DOCUMENT, COL_END, COL_MACHINE, COL_MATERIAL, COL_RATING, COL_WHEN, EMPTY, FAILED_READ,
     JournalState, LOADING, NO_REMOVED, NONE_MATCH, PARTLY_READ, PARTLY_READ_LEAD, ROW_H, SORT_CARD,
@@ -18,6 +18,7 @@ use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
 use crate::ui::icons::{self, Icon};
 use crate::ui::job_picture::{self, OnePicture, Picture};
+use crate::ui::jobs::tree::CUT_AGAIN_MARK;
 use crate::ui::picks::{Picks, pickable_row_with};
 use crate::ui::theme::Tokens;
 use crate::ui::{jobs, metrics, outcome};
@@ -171,6 +172,7 @@ fn row_ui(
     picked: bool,
 ) {
     let dim = if picked { t.text } else { t.text_dim };
+    let design = design_name(e);
     // Drawn into the row's own left-to-right space (`pickable_row`).
     {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -178,24 +180,24 @@ fn row_ui(
             vec2(THUMB, ROW_H),
             Layout::left_to_right(Align::Center),
             |ui| {
-                let r = jobs::picture(ui, t, picture.as_ref(), &e.document);
+                let r = jobs::picture(ui, t, picture.as_ref(), &design);
                 if let (Some(small), Some(file)) = (&picture, cutlog::thumbnail_path(config_dir, e))
                 {
                     let row = Rect::from_center_size(r.rect.center(), vec2(THUMB, ROW_H));
                     let key = file.to_string_lossy().into_owned();
                     let source = || job_picture::Source::File(file);
                     let large = (large, key.as_str());
-                    job_picture::hover_card(&r, row, large, small, source, &e.document, t);
+                    job_picture::hover_card(&r, row, large, small, source, &design, t);
                 }
             },
         );
         cell(ui, WHEN_W, |ui| {
             text(ui, RichText::new(list_when(&e.date, tz)).color(dim));
         });
-        cell(ui, cols.doc, |ui| match &e.recipe {
-            Some(name) => recipe_cell(ui, t, name, &e.document, dim),
+        cell(ui, cols.doc, |ui| match under(e) {
+            Some(second) => two_lines(ui, t, &job_name(e), &second, dim),
             None => {
-                text(ui, RichText::new(&e.document).color(t.text).strong());
+                text(ui, RichText::new(&design).color(t.text).strong());
             }
         });
         if let Some(w) = cols.machine {
@@ -234,21 +236,40 @@ fn row_ui(
     }
 }
 
-/// The Document cell of a recipe: its name, and under it "Recipe of
-/// {document}", the two lines centred in the row; the second in `dim`.
-fn recipe_cell(ui: &mut Ui, t: &Tokens, name: &str, document: &str, dim: egui::Color32) {
+/// The line under the job's name in its row: "Recipe of Fox" for a recipe,
+/// "run again" for a repeated job, or both.
+fn under(e: &CutEntry) -> Option<String> {
+    let recipe = e.recipe.as_ref().map(|_| recipe_of(&design_name(e)));
+    let again = e.again_of.as_ref().map(|_| CUT_AGAIN_MARK.to_string());
+    match (recipe, again) {
+        (Some(recipe), Some(again)) => Some(format!("{recipe}, {again}")),
+        (recipe, again) => recipe.or(again),
+    }
+}
+
+/// The name of the row of `e` for a screen reader: what the row says of the
+/// job, when it was sent and how it ended.
+fn row_name(t: &Tokens, e: &CutEntry, tz: &jiff::tz::TimeZone) -> String {
+    let mut parts = vec![job_name(e)];
+    parts.extend(under(e));
+    parts.push(list_when(&e.date, tz));
+    parts.push(end_of(e, t).0.to_string());
+    parts.join(", ")
+}
+
+/// A Document cell of two lines, centred in the row: the job's name, and
+/// `second` under it, small and in `dim`.
+fn two_lines(ui: &mut Ui, t: &Tokens, first: &str, second: &str, dim: egui::Color32) {
     let lines =
         metrics::line_height(ui, &metrics::body()) + metrics::line_height(ui, &metrics::caption());
     let room = ((ui.available_height() - lines) / 2.0).max(0.0);
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(room);
-        text(ui, RichText::new(name).color(t.text).strong());
+        text(ui, RichText::new(first).color(t.text).strong());
         text(
             ui,
-            RichText::new(recipe_of(document))
-                .font(metrics::caption())
-                .color(dim),
+            RichText::new(second).font(metrics::caption()).color(dim),
         );
     });
 }
@@ -328,12 +349,7 @@ fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz::TimeZone)
                 selected: &mut st.picked,
                 anchor: &mut st.anchor,
             };
-            let name = format!(
-                "{}, {}, {}",
-                job_name(e),
-                list_when(&e.date, tz),
-                end_of(e, t).0
-            );
+            let name = row_name(t, e, tz);
             let row = ui.push_id(&e.id, |ui| {
                 pickable_row_with(
                     ui,
