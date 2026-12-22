@@ -29,6 +29,7 @@ pub(crate) fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     ui.add_space(metrics::SPACE_4);
     let st = &cx.app.ui.manage;
     let mut asked = Vec::new();
+    let mut drawn = false;
     if let Some(shown) = &st.shown {
         egui::ScrollArea::vertical()
             .id_salt("flatcraft-machine-list-rows")
@@ -38,7 +39,9 @@ pub(crate) fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
                 ui.add_space(metrics::SPACE_4);
                 manage::list_ui(ui, &t, st, &shown.rows, &mut asked);
             });
+        drawn = true;
     }
+    cx.app.ui.manage.scroll_to_pick &= !drawn;
     cx.app.ui.manage.asked.extend(asked);
     if fold {
         let panels = &mut cx.app.ui.prepare.panels;

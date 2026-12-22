@@ -7,9 +7,8 @@
 //!
 //! Info and success toasts stay 5 s, warnings 8 s, errors until closed
 //! (no ring). Hovering a toast pauses its clock, and so does sitting
-//! behind Materials or Manage machines, where it cannot be clicked. A
-//! toast with a file
-//! (a saved project, a written job) shows that file in Finder or Explorer
+//! behind Materials or a question of Machines, where it cannot be
+//! clicked. A toast with a file (a saved project, a written job) shows that file in Finder or Explorer
 //! when clicked. A toast that asks the person to do something (an
 //! agent's job waits for a folder, the one-tap rating on the end note of
 //! a USB job) has a button for it and stays until it is answered or
@@ -206,7 +205,7 @@ pub struct Toast {
     pub paused: Duration,
     /// The pointer rests on it since then.
     pub hovered_since: Option<Instant>,
-    /// It sits behind Materials or Manage machines since then, where it
+    /// It sits behind Materials or a question of Machines since then, where it
     /// cannot be clicked: its clock stands.
     pub behind_since: Option<Instant>,
 }
@@ -328,7 +327,7 @@ impl Toast {
         }
     }
 
-    /// It sits behind Materials or Manage machines from `now` (`true`),
+    /// It sits behind Materials or a question of Machines from `now` (`true`),
     /// or not any more: its clock stands meanwhile, as while hovered.
     pub fn set_behind(&mut self, behind: bool, now: Instant) {
         match (behind, self.behind_since) {

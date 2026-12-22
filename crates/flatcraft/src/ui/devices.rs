@@ -346,9 +346,9 @@ pub struct DevicePoll {
     pub(crate) last: Option<Instant>,
     /// The listing that runs on the worker thread.
     pub(crate) pending: Option<Receiver<Result<Vec<Found>, LinkError>>>,
-    /// List at the next frame (Manage machines opened).
+    /// List at the next frame (the person went to Machines).
     pub(crate) soon: bool,
-    /// Manage machines was open at the last frame.
+    /// Machines showed at the last frame.
     manage_open: bool,
     /// The machines with a mark (reset or Eject) whose job is being sent
     /// now (`JobRunner::sending_on`): the mark is the job's own, so no

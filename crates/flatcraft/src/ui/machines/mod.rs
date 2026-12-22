@@ -77,6 +77,9 @@ impl FlatCraftApp {
             }
             return;
         }
+        if self.ui.manage.shown.is_none() {
+            self.ui.manage.scroll_to_pick = true;
+        }
         self.first_pick();
         let shown = manage::read(self);
         manage::settle(ctx, &mut self.ui.manage, &shown.rows);
@@ -103,6 +106,7 @@ impl FlatCraftApp {
         if machine.is_some() {
             m.selected = machine;
         }
+        m.scroll_to_pick = true;
         m.keep_preset = true;
         m.tab = Tab::Presets;
         presets::show_plotter(&mut self.ui.profiles, id);

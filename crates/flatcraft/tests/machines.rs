@@ -251,6 +251,14 @@ fn machines_without_a_machine_says_how_to_add_one() {
     let mut h = harness(&dir, s, false);
     no_tooltip_delay(&h);
     go(&mut h, Workspace::Machines);
+    h.get_by_role_and_label(Role::Button, manage::REMOVE)
+        .hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(
+        &h,
+        "There is no machine to remove. Press Add machine to get one."
+    ));
     assert_eq!(
         machines::view::EMPTY,
         "No machines yet. Press Add machine in the toolbar."
@@ -781,10 +789,221 @@ fn an_idle_frame_walks_no_cut_log() {
     }
     assert_eq!(app(&h).ui.manage.walks(), walks);
     assert!(shows(&h, "About 0.0 m cut since"));
-    // A new mark counts again.
-    s.lock().unwrap().mark_new_blade(&id).unwrap();
+    // A new cut counts, while Machines shows.
+    let job = held::send(&s, &id);
+    runner(&s).wait_settled(job);
+    step_until(&mut h, "the metres of the new cut", |h| {
+        shows(h, "About 0.2 m cut since")
+    });
+    assert!(app(&h).ui.manage.walks() > walks);
+    // A new mark counts from here.
+    let walks = app(&h).ui.manage.walks();
+    let mark = s.lock().unwrap().machines.get(&id).unwrap().clone();
+    step_until(&mut h, "another moment", |_| {
+        s.lock().unwrap().mark_new_blade(&id).unwrap();
+        s.lock().unwrap().machines.get(&id).unwrap().new_blade_at != mark.new_blade_at
+    });
     h.run_plan();
-    assert!(app(&h).ui.manage.walks() >= walks);
+    assert!(app(&h).ui.manage.walks() > walks, "summed for the new mark");
+}
+
+/// The window closes with nothing to save and no question: a half-typed
+/// name counts all the same.
+#[test]
+fn quitting_keeps_a_typed_name() {
+    for by_window in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let first = s.lock().unwrap().machines.list[0].id.clone();
+        let mut h = harness(&dir, s, false);
+        go(&mut h, Workspace::Machines);
+        type_name(&mut h, "Garage");
+        if by_window {
+            let viewports = &mut h.input_mut().viewports;
+            let root = viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            root.events.push(egui::ViewportEvent::Close);
+            h.step();
+        } else {
+            let ctx = h.ctx.clone();
+            app_mut(&mut h).apply(&ctx, vec![Action::Quit]);
+        }
+        assert_eq!(stored_one(dir.path(), &first).name, "Garage", "{by_window}");
+    }
+}
+
+/// A taken name, then a click on another machine: one notice.
+#[test]
+fn a_refused_name_is_said_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    held::add_machine(&s, "cricut-design-space-svg", "Cricut", None);
+    let mut h = harness(&dir, s, false);
+    go(&mut h, Workspace::Machines);
+    type_name(&mut h, "cricut");
+    h.get_by_role_and_label(Role::Button, "Cricut").click();
+    h.run_plan();
+    let texts: Vec<&str> = app(&h).ui.toasts.iter().map(|t| t.text.as_str()).collect();
+    let why = manage::kept_name("Another machine is already called cricut.", "File Output");
+    assert_eq!(texts, [why.as_str()]);
+}
+
+/// Many machines: the picked one is in view on every visit, and a new one
+/// at once.
+#[test]
+fn the_picked_machine_is_in_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut last = None;
+    for n in 0..30 {
+        let name = format!("Cricut {n:02}");
+        last = Some(held::add_machine(
+            &s,
+            "cricut-design-space-svg",
+            &name,
+            None,
+        ));
+    }
+    let mut h = harness(&dir, s.clone(), false);
+    let in_view = |h: &AppHarness, name: &str| {
+        let list = h.get_by_label(machines::list::TITLE).rect().bottom();
+        let row = h.get_by_role_and_label(Role::Button, name).rect();
+        row.top() >= list && row.bottom() <= h.ctx.content_rect().bottom()
+    };
+    go(&mut h, Workspace::Machines);
+    assert!(in_view(&h, "File Output"));
+    assert!(
+        !in_view(&h, "Cricut 29"),
+        "the list is longer than the window"
+    );
+    go(&mut h, Workspace::Jobs);
+    app_mut(&mut h).ui.manage.selected = last;
+    go(&mut h, Workspace::Machines);
+    assert!(in_view(&h, "Cricut 29"), "on a new visit");
+    // The list stays where the person scrolls it.
+    h.get_by_role_and_label(Role::Button, "File Output")
+        .scroll_to_me();
+    h.run_plan();
+    h.run_plan();
+    assert!(in_view(&h, "File Output") && !in_view(&h, "Cricut 29"));
+    // Add, from another tab too: the Machine tab has the name field.
+    for (tab, preset) in [
+        (Tab::Presets, "Cricut Design Space (SVG)"),
+        (Tab::Mats, "Brother ScanNCut (SVG)"),
+    ] {
+        app_mut(&mut h).ui.manage.tab = tab;
+        h.run_plan();
+        h.get_by_role_and_label(Role::Button, manage::ADD).click();
+        h.run_plan();
+        // The menu hangs left of the preset list.
+        click_machine(&mut h, preset);
+        h.run_plan();
+        let id = picked(&h).unwrap();
+        let name = stored_one(dir.path(), &id).name;
+        assert!(in_view(&h, &name), "{name}");
+        assert_eq!(app(&h).ui.manage.tab, Tab::Machine);
+        h.get_by_role_and_label(Role::TextInput, manage::NAME);
+    }
+}
+
+/// The dots in the list and in the main view say the same.
+#[test]
+fn a_mark_makes_the_dots_amber_without_the_preset_too() {
+    for preset in ["silhouette-cameo-2", "gone-plotter"] {
+        for (reset, eject, _) in marks() {
+            let dir = tempfile::tempdir().unwrap();
+            let (s, _bus, id) = usb(&dir, preset);
+            s.lock()
+                .unwrap()
+                .machines
+                .set_marks(dir.path(), &id, reset, eject)
+                .unwrap();
+            let mut h = usb_window(&dir, &s);
+            go(&mut h, Workspace::Machines);
+            click_machine(&mut h, "Cameo");
+            let warn = app(&h).tokens.warn;
+            let list = app(&h).ui.manage.rect.unwrap().left();
+            let dots: Vec<f32> = common::painted(&h)
+                .iter()
+                .filter_map(|x| match x {
+                    egui::Shape::Circle(c) if c.fill == warn => Some(c.center.x),
+                    _ => None,
+                })
+                .collect();
+            let what = format!("{preset} {reset} {eject:?}: {dots:?}");
+            assert!(dots.iter().any(|x| *x < list), "in the list, {what}");
+            assert!(dots.iter().any(|x| *x > list), "in the view, {what}");
+        }
+    }
+}
+
+/// What the Add menu offers is kept between frames: the Developer switch
+/// and a new preset count at once.
+#[test]
+fn the_add_menu_follows_the_switch_and_new_presets() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s.clone(), false);
+    go(&mut h, Workspace::Machines);
+    let offers = |h: &mut AppHarness, name: &str| {
+        h.get_by_role_and_label(Role::Button, manage::ADD).click();
+        h.run_plan();
+        let there = h.query_by_role_and_label(Role::Button, name).is_some();
+        h.key_press(egui::Key::Escape);
+        h.run_plan();
+        there
+    };
+    let test_machine = {
+        let g = s.lock().unwrap();
+        g.profiles.developer_plotters()[0].name.clone()
+    };
+    assert!(!offers(&mut h, &test_machine));
+    s.lock().unwrap().prefs.developer = true;
+    h.run_plan();
+    assert!(offers(&mut h, &test_machine));
+    s.lock().unwrap().prefs.developer = false;
+    h.run_plan();
+    assert!(!offers(&mut h, &test_machine));
+    assert!(!offers(&mut h, "Mine"));
+    {
+        let mut g = s.lock().unwrap();
+        let mut p = g.profiles.plotter("cricut-design-space-svg").unwrap();
+        p.id = MINE.into();
+        p.name = "Mine".into();
+        g.profiles
+            .save_user_plotter(&p, "cricut-design-space-svg")
+            .unwrap();
+    }
+    h.run_plan();
+    assert!(offers(&mut h, "Mine"));
+}
+
+/// A file that was missing may be there after the next job.
+#[test]
+fn show_file_looks_again_when_a_job_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = s.lock().unwrap().machines.list[0].id.clone();
+    let out = dir.path().join("cricut");
+    std::fs::create_dir_all(&out).unwrap();
+    let other = held::add_machine(&s, "cricut-design-space-svg", "Cricut", Some(out));
+    let job = held::send(&s, &id);
+    runner(&s).wait_settled(job);
+    let file = held::job(&s, job).files[0].clone();
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let mut h = harness(&dir, s.clone(), false);
+    go(&mut h, Workspace::Machines);
+    let label = flatcraft::ui::files::show_in_label();
+    let dimmed = |h: &AppHarness| {
+        let b = h.get_by_role_and_label(Role::Button, label);
+        b.accesskit_node().is_disabled()
+    };
+    assert!(dimmed(&h), "the file is missing");
+    std::fs::write(&file, bytes).unwrap();
+    let job = held::send(&s, &other);
+    runner(&s).wait_settled(job);
+    step_until(&mut h, "the button works", |h| !dimmed(h));
 }
 
 // ---------------------------------------------------------------- presets
@@ -1419,4 +1638,7 @@ fn presets_are_called_built_in_or_yours() {
     assert_eq!(presets::SAVE_AS, "Save as my own preset...");
     click_button(&mut h, presets::SAVE_AS);
     h.get_by_label("Save as my own preset");
+    // An own preset is offered its own name with a number.
+    let name = app(&h).ui.profiles.save_as.as_ref().unwrap().name.clone();
+    assert_eq!(name, "Mine (2)");
 }

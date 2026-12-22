@@ -3,7 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
 
 use flatcraft::ui::jobs::JobsState;
 use flatcraft::ui::jobs::tree::{Group, RowKey, TreeInput};
@@ -3291,8 +3292,8 @@ fn the_fold_button_is_dimmed_while_a_job_waits() {
 
 // ---------------------------------------------------------------- the stored jobs of Recent
 
+use std::sync::Condvar;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use flatcraft::ui::jobs::kept::Files;
@@ -3609,33 +3610,79 @@ fn a_disk_that_hangs_keeps_the_window_going() {
     }
 }
 
+/// The threads that worked for Jobs, and the ones that asked for a frame.
+/// Each asks once, as the last thing it does.
+#[derive(Default, Clone)]
+struct Threads {
+    worked: Arc<Mutex<HashSet<ThreadId>>>,
+    asked: Arc<Mutex<HashSet<ThreadId>>>,
+}
+
+impl Threads {
+    fn works(&self) {
+        let me = std::thread::current().id();
+        self.worked.lock().unwrap().insert(me);
+    }
+
+    /// Whether each thread that worked asked for its frame.
+    fn done(&self) -> bool {
+        let asked = self.asked.lock().unwrap();
+        self.worked.lock().unwrap().is_subset(&asked)
+    }
+}
+
+/// A thread hands over its answer and then asks for a frame. The window may
+/// draw between the two and take the answer already: the frame asked for
+/// comes a moment later, whenever the thread runs on. So the test counts
+/// the threads that asked before it calls the window idle.
 #[test]
 fn idle_frames_read_no_files() {
     let (dir, _) = fox_sent();
     let looks = Arc::new(AtomicUsize::new(0));
     let reads = Arc::new(AtomicUsize::new(0));
     let (l, r) = (looks.clone(), reads.clone());
-    let mut h = next_start(
+    let threads = Threads::default();
+    let [t1, t2, t3, t4] = std::array::from_fn(|_| threads.clone());
+    let plain = Files::default();
+    let mut h = next_start_with(
         &dir,
         Files {
             look: Arc::new(move |dir, id| {
+                t1.works();
                 l.fetch_add(1, Ordering::SeqCst);
                 stored::look(dir, id)
             }),
             read: Arc::new(move |dir, id| {
+                t2.works();
                 r.fetch_add(1, Ordering::SeqCst);
                 stored::read(dir, id)
             }),
+            fills: Arc::new(move |job| {
+                t3.works();
+                (plain.fills)(job)
+            }),
+            there: Arc::new(move |file| {
+                t4.works();
+                (plain.there)(file)
+            }),
             ..Files::default()
         },
+        // Home draws its pictures in the frame, not on a thread.
+        |a| a.with_inline_pictures(true),
     );
+    let asks = threads.asked.clone();
+    h.ctx.set_repaint_observer(move |_| {
+        asks.lock().unwrap().insert(std::thread::current().id());
+    });
     let asked = || (looks.load(Ordering::SeqCst), reads.load(Ordering::SeqCst));
     let quiet = Duration::MAX;
     let idle = |h: &mut AppHarness, want: (usize, usize), what: &str| {
+        step_patiently(h, what, |_| asked() == want && threads.done());
         for _ in 0..20 {
             h.step();
         }
         assert_eq!(asked(), want, "{what}");
+        assert!(threads.done(), "{what}: a thread started");
         assert_eq!(repaint_delay(h), quiet, "{what}: it asks for frames");
     };
     idle(&mut h, (0, 0), "Home asks nothing");

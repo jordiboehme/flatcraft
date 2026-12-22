@@ -117,7 +117,7 @@ fn buttons(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     };
     card(&add, ADD, ADD_HINT, None, false);
     let row = manage::picked(cx.st, &shown.rows);
-    let why = manage::remove_why(row);
+    let why = manage::remove_why(row, &shown.rows);
     let on = why.is_none();
     let r = if list {
         groups::wide_button(ui, Mode::List, Icon::Delete, REMOVE, on, None)

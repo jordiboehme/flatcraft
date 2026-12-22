@@ -1057,6 +1057,34 @@ pub fn list_name(ui: &Ui, name: &str, t: &Tokens) -> egui::text::LayoutJob {
     job
 }
 
+/// The name Save as offers for a copy of the preset `name`: "My ..." for a
+/// built-in one, the name itself for an own one, each with the next free
+/// number when a preset of `presets` has it ("My Cameo (2)", then "(3)").
+fn copy_name(name: &str, system: bool, presets: &[PresetInfo]) -> String {
+    let free = |n: &str| {
+        let n = n.to_lowercase();
+        presets.iter().all(|p| p.name.to_lowercase() != n)
+    };
+    let base = if system {
+        format!("My {name}")
+    } else {
+        // "My Cameo (2)" counts on from "My Cameo".
+        let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+        name.strip_suffix(')')
+            .and_then(|n| n.rsplit_once(" ("))
+            .filter(|(_, n)| number(n))
+            .map_or(name, |(base, _)| base)
+            .to_string()
+    };
+    if free(&base) {
+        return base;
+    }
+    (2..)
+        .map(|n| format!("{base} ({n})"))
+        .find(|n| free(n))
+        .unwrap_or(base)
+}
+
 /// The preset an editor shows, for its buttons.
 struct PresetLine<'a> {
     kind: Kind,
@@ -1066,6 +1094,8 @@ struct PresetLine<'a> {
     has_parent: bool,
     changed: bool,
     problems: &'a [String],
+    /// Every preset, for the name Save as offers.
+    presets: &'a [PresetInfo],
 }
 
 /// What the buttons under an editor ask for: the Save as and the Delete
@@ -1093,6 +1123,7 @@ fn preset_buttons(
         has_parent,
         changed,
         problems,
+        presets,
     } = preset;
     let PresetAsks {
         save_as: st_save_as,
@@ -1140,7 +1171,7 @@ fn preset_buttons(
         if calc::click(ui, &r) {
             *st_save_as = Some(SaveAs {
                 kind: Some(kind),
-                name: format!("My {name}"),
+                name: copy_name(name, system, presets),
                 error: None,
             });
         }
@@ -1255,6 +1286,7 @@ fn plotter_page(
                     has_parent: parent.is_some(),
                     changed,
                     problems: &problems,
+                    presets: &view.plotters,
                 },
                 t,
                 || Request::SavePlotter {
@@ -2711,6 +2743,29 @@ mod tests {
             "user-vellum-3"
         );
         assert_eq!(new_preset_id("!!!", &[]), "");
+    }
+
+    #[test]
+    fn a_copy_is_offered_a_free_name() {
+        let preset = |name: &str| PresetInfo {
+            id: slug(name),
+            name: name.into(),
+            system: false,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        };
+        let all = ["Cameo", "My Cameo", "my cameo (2)", "File (HPGL)"].map(preset);
+        for (name, system, offered) in [
+            ("Cameo", true, "My Cameo (3)"),
+            ("Portrait", true, "My Portrait"),
+            ("My Cameo", false, "My Cameo (3)"),
+            ("My Cameo (2)", false, "My Cameo (3)"),
+            ("File (HPGL)", false, "File (HPGL) (2)"),
+        ] {
+            assert_eq!(copy_name(name, system, &all), offered, "{name}");
+        }
     }
 
     #[test]

@@ -378,7 +378,7 @@ pub struct UiState {
     pub start_check: start_check::StartChecks,
     /// The Machines panel and its indicator.
     pub machines: machines_panel::MachinesPanel,
-    /// The Manage machines dialog.
+    /// The Machines workspace.
     pub manage: manage_machines::ManageState,
     /// The jobs and their rows (Now, Next, Recent).
     pub jobs: jobs::JobsState,
@@ -4251,6 +4251,7 @@ impl FlatCraftApp {
 
     /// Closes the window without asking again.
     fn close_window(&mut self, ctx: &egui::Context) {
+        self.store_typed_name();
         self.ui.closing = true;
         self.ui.unsaved = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -6153,6 +6154,9 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
     let busy = app.long.busy();
     let jobs = app.unfinished_jobs() > 0;
     if dirty.is_empty() && !busy && !jobs {
+        // The window closes now: a machine's name typed and not left yet
+        // counts, as it does when Machines is left.
+        app.store_typed_name();
         return;
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

@@ -329,7 +329,7 @@ pub struct MachinesPanel {
     /// The jobs that had ended at the last read.
     ended: HashSet<JobId>,
     /// Whether each file shown is still there, checked once per opening
-    /// of the panel, not every frame.
+    /// of the panel and again when a job ended, not every frame.
     exists: HashMap<PathBuf, bool>,
 }
 
@@ -1255,6 +1255,9 @@ impl FlatCraftApp {
             p.stop = None;
         }
         if newly {
+            // A job may have written a file that was missing before.
+            self.ui.machines.exists.clear();
+            self.ui.manage.exists.clear();
             self.reload_machines();
         }
     }

@@ -111,6 +111,8 @@ pub const RUNNING_WHY: &str = "Stop the running job first.";
 /// while another FlatCraft sends a job to the machine.
 pub const REMOVE_ELSEWHERE: &str = "Another FlatCraft window or an agent is sending to this plotter right now. Wait until that job ends, then remove the machine.";
 const PICK_ONE: &str = "Pick a machine in the list first.";
+/// Why Remove is dimmed while the list is empty.
+pub const NOTHING_TO_REMOVE: &str = "There is no machine to remove. Press Add machine to get one.";
 /// The button of the Remove question that removes.
 pub const REMOVE_CONFIRM: &str = "Remove";
 const REMOVE_CONFIRM_HINT: &str = "Cancels its queued jobs and takes the machine out of your list.";
@@ -252,7 +254,7 @@ pub struct ManageState {
     /// show.
     pub rect: Option<Rect>,
     /// Whether the last file of a machine is still there, looked up once
-    /// per visit, not every frame.
+    /// per visit and again when a job ended, not every frame.
     pub(crate) exists: HashMap<PathBuf, bool>,
     /// The metres the picked machine's blade cut, with what they were
     /// summed for: the whole cut log is walked only when that changed.
@@ -273,6 +275,9 @@ pub struct ManageState {
     refocus: bool,
     /// The open Remove question.
     pub remove: Option<RemoveAsk>,
+    /// Bring the picked machine into view when the list draws next: on a
+    /// new visit and when the pick changed without a click in the list.
+    pub(crate) scroll_to_pick: bool,
     /// The tab over the main view.
     pub tab: super::machines::Tab,
     /// The pick the other tabs follow: the machine and its preset. They
@@ -629,8 +634,10 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
             }
             Some(_) => Status::Ready,
             // A machine whose preset is gone reaches no plotter.
-            None if reset => Status::NeedsReset,
-            None => Status::NotConnected,
+            None => {
+                let mark = machines_panel::shown_mark(m, sending, elsewhere);
+                machines_panel::idle_status(machines_panel::Plug::NotConnected, mark)
+            }
         };
         let ids = profile
             .as_ref()
@@ -949,8 +956,9 @@ pub(crate) fn picked<'a>(st: &ManageState, rows: &'a [Row]) -> Option<&'a Row> {
 }
 
 /// Why Remove is dimmed.
-pub(crate) fn remove_why(row: Option<&Row>) -> Option<&'static str> {
+pub(crate) fn remove_why(row: Option<&Row>, rows: &[Row]) -> Option<&'static str> {
     match row {
+        None if rows.is_empty() => Some(NOTHING_TO_REMOVE),
         None => Some(PICK_ONE),
         Some(r) if r.busy => Some(RUNNING_WHY),
         Some(r) if r.elsewhere => Some(REMOVE_ELSEWHERE),
@@ -965,15 +973,19 @@ pub(crate) fn list_ui(ui: &mut Ui, t: &Tokens, st: &ManageState, rows: &[Row], o
     ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
     for r in rows {
         let on = st.selected.as_ref() == Some(&r.id);
-        if list_row(ui, t, r, on) && !on {
+        let resp = list_row(ui, t, r, on);
+        if on && st.scroll_to_pick {
+            resp.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+        }
+        if resp.clicked() && !on {
             out.push(Do::Select(r.id.clone()));
         }
     }
 }
 
 /// One machine in the list: its status dot, its name and its kind line.
-/// Returns true when it was clicked.
-fn list_row(ui: &mut Ui, t: &Tokens, r: &Row, on: bool) -> bool {
+/// Returns the whole row.
+fn list_row(ui: &mut Ui, t: &Tokens, r: &Row, on: bool) -> egui::Response {
     let bg = ui.painter().add(egui::Shape::Noop);
     let inner = ui.horizontal_top(|ui| {
         ui.set_width(ui.available_width());
@@ -1020,7 +1032,7 @@ fn list_row(ui: &mut Ui, t: &Tokens, r: &Row, on: bool) -> bool {
         text = format!("{text} {}: {untested}", super::devices::UNTESTED);
     }
     card(&resp, &r.name, &text, None, true);
-    resp.clicked()
+    resp
 }
 
 /// A label in the details' label column.
@@ -1600,6 +1612,9 @@ impl FlatCraftApp {
         for a in asked {
             match a {
                 Do::Select(id) => self.pick_machine_row(id),
+                // A click on another machine stored the name already, and
+                // a refused one was dropped with its notice.
+                Do::Rename(id, ..) if self.ui.manage.name_of.as_ref() != Some(&id) => {}
                 Do::Rename(id, name, enter) => match self.rename_machine(&id, &name) {
                     Ok(()) => self.ui.manage.error = None,
                     // Enter: the reason under the field, which keeps the
@@ -1937,8 +1952,12 @@ impl FlatCraftApp {
                 "The new machine works for now, but FlatCraft could not save it: {e}"
             )));
         }
-        self.ui.manage.selected = Some(id);
-        self.ui.manage.name_of = None;
+        let m = &mut self.ui.manage;
+        m.selected = Some(id);
+        m.name_of = None;
+        m.scroll_to_pick = true;
+        // Where its name field is.
+        m.tab = super::machines::Tab::Machine;
     }
 
     /// Remove: asks first when the machine has queued jobs or a mark, else
