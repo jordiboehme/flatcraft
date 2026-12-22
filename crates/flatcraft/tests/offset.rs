@@ -64,7 +64,7 @@ fn a_greyed_original_is_drawn_faint_and_dashed() {
     // its edge.
     let r = screen_bounds(&h, &s, a);
     assert!(
-        object_paths(&h, r).iter().all(|p| !p.closed),
+        object_paths(&h, r).iter().all(|p| !is_ring(p)),
         "a greyed original is dashed"
     );
     assert_eq!(app(&h).ui.prepare.canvas_drawn.faint, 1);
@@ -873,7 +873,7 @@ fn the_preview_appears_after_the_worker_answers() {
     let accent = app(&h).tokens.accent_layout;
     let ghosts = painted(&h)
         .iter()
-        .filter(|sh| matches!(sh, egui::Shape::Path(p) if p.closed && p.stroke.color == egui::epaint::ColorMode::Solid(accent)))
+        .filter(|sh| matches!(sh, egui::Shape::Path(p) if is_ring(p) && p.stroke.color == egui::epaint::ColorMode::Solid(accent)))
         .count();
     assert_eq!(ghosts, 1, "one closed ring in the Prepare accent");
     assert_eq!(undo_len(&s), undo, "a preview changes nothing");
@@ -928,7 +928,7 @@ fn accent_rings(h: &AppHarness) -> usize {
     let accent = egui::epaint::ColorMode::Solid(app(h).tokens.accent_layout);
     painted(h)
         .iter()
-        .filter(|sh| matches!(sh, egui::Shape::Path(p) if p.closed && p.stroke.color == accent))
+        .filter(|sh| matches!(sh, egui::Shape::Path(p) if is_ring(p) && p.stroke.color == accent))
         .count()
 }
 

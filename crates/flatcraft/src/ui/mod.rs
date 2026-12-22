@@ -39,6 +39,7 @@ pub mod keep_pick;
 pub mod kept;
 pub mod left_out;
 pub mod line_style;
+pub(crate) mod lines;
 pub mod long;
 pub mod machines_panel;
 pub mod manage_machines;

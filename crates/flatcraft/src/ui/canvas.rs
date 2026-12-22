@@ -2679,11 +2679,7 @@ pub(crate) fn draw_objects(
                         .iter()
                         .map(|p| view.mm_to_screen(place * *p))
                         .collect();
-                    if line.closed {
-                        painter.add(egui::Shape::closed_line(pts, stroke));
-                    } else {
-                        painter.add(egui::Shape::line(pts, stroke));
-                    }
+                    painter.add(super::lines::line(pts, line.closed, stroke));
                 }
                 // Its lines not cut: in the step's colour, as faint as
                 // the other steps, and dotted, so they read as "not cut
@@ -2805,10 +2801,8 @@ pub(crate) fn draw_objects(
                     pts.push(first);
                 }
                 painter.extend(egui::Shape::dashed_line(&pts, stroke, 5.0, 4.0));
-            } else if line.closed {
-                painter.add(egui::Shape::closed_line(pts, stroke));
             } else {
-                painter.add(egui::Shape::line(pts, stroke));
+                painter.add(super::lines::line(pts, line.closed, stroke));
             }
         }
         // The dashes of the lines left out above.
@@ -2821,7 +2815,7 @@ pub(crate) fn draw_objects(
                     .iter()
                     .map(|p| view.mm_to_screen(place * *p))
                     .collect();
-                painter.add(egui::Shape::line(pts, stroke));
+                painter.add(super::lines::line(pts, false, stroke));
             }
         }
     }
@@ -2998,7 +2992,7 @@ fn draw_pattern_drag(
         let at = page.origin().to_vec2() + place.origin.to_vec2();
         for line in item_outline(&paths).iter() {
             let pts: Vec<Pos2> = line.iter().map(|p| view.mm_to_screen(*p + at)).collect();
-            painter.add(egui::Shape::line(pts, stroke));
+            painter.add(super::lines::line(pts, false, stroke));
         }
     }
     let labels = flatcraft_engine::patterns::number_labels(tp, &layout);
@@ -3223,7 +3217,7 @@ pub(crate) fn draw_outline_ghosts(
             .iter()
             .map(|p| view.mm_to_screen(kurbo::Point::new(p[0], p[1])))
             .collect();
-        painter.add(egui::Shape::closed_line(pts, stroke));
+        painter.add(super::lines::line(pts, true, stroke));
     }
 }
 

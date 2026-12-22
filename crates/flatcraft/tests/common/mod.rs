@@ -379,6 +379,12 @@ fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
     }
 }
 
+/// Whether a painted path is a closed line: `ui::lines` draws a ring as an
+/// open line whose two ends meet in the middle of an edge.
+pub fn is_ring(p: &egui::epaint::PathShape) -> bool {
+    p.points.len() > 2 && p.points.first() == p.points.last()
+}
+
 /// Every text painted last frame.
 pub fn painted_texts(h: &AppHarness) -> Vec<String> {
     painted(h)

@@ -924,11 +924,7 @@ pub(crate) fn draw(
         for ring in rings {
             let r = &v.view.rings[ring];
             let pts = placed(ring, false);
-            painter.add(if r.closed {
-                egui::Shape::closed_line(pts, stroke)
-            } else {
-                egui::Shape::line(pts, stroke)
-            });
+            painter.add(super::lines::line(pts, r.closed, stroke));
         }
     };
     let pick = super::canvas::rgb(flatcraft_core::colour::selection_colour(mat));

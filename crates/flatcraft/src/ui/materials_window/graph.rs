@@ -305,7 +305,7 @@ fn paint_mark(p: &Painter, at: Pos2, style: MarkStyle, colour: Color32) {
             p.add(Shape::convex_polygon(pts, colour, Stroke::NONE));
         }
         (Some(pts), Fill::Outline) => {
-            p.add(Shape::closed_line(pts, stroke));
+            p.add(crate::ui::lines::line(pts, true, stroke));
         }
         (Some(pts), Fill::Dashed) => dashed(p, pts),
         (None, Fill::Solid) => {

@@ -868,8 +868,11 @@ fn ring(ui: &egui::Ui, center: egui::Pos2, radius: f32, fraction: f32, color: Co
             center + radius * egui::vec2(a.cos(), a.sin())
         })
         .collect();
-    ui.painter()
-        .add(egui::Shape::line(points, egui::Stroke::new(1.5, color)));
+    ui.painter().add(super::lines::line(
+        points,
+        false,
+        egui::Stroke::new(1.5, color),
+    ));
 }
 
 /// Whether the operating system asks for reduced motion (macOS: the

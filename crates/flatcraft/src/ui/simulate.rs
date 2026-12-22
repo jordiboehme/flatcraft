@@ -1102,7 +1102,7 @@ pub fn draw(painter: &egui::Painter, run: &SimRun, d: &DrawInput) -> (usize, usi
     let mut up: Vec<Pos2> = Vec::new();
     let flush_axis = |axis: &mut Vec<Pos2>| {
         if axis.len() > 1 {
-            painter.add(egui::Shape::line(std::mem::take(axis), head));
+            painter.add(super::lines::line(std::mem::take(axis), false, head));
         }
         axis.clear();
     };
@@ -1136,8 +1136,9 @@ pub fn draw(painter: &egui::Painter, run: &SimRun, d: &DrawInput) -> (usize, usi
         }
         match ink {
             Some(Ink::Tip(c)) => {
-                painter.add(egui::Shape::line(
+                painter.add(super::lines::line(
                     line,
+                    false,
                     Stroke::new(1.5, c.gamma_multiply(fade)),
                 ));
             }
@@ -1150,7 +1151,7 @@ pub fn draw(painter: &egui::Painter, run: &SimRun, d: &DrawInput) -> (usize, usi
                 ));
             }
             Some(Ink::Alignment) => {
-                painter.add(egui::Shape::line(line, Stroke::new(3.0, accent)));
+                painter.add(super::lines::line(line, false, Stroke::new(3.0, accent)));
             }
             None => {}
         }
@@ -1265,7 +1266,7 @@ fn draw_commanded(
                 drawn += 1;
             }
             if line.len() > 1 {
-                painter.add(egui::Shape::line(line, ink));
+                painter.add(super::lines::line(line, false, ink));
             }
             if stop {
                 break 'runs;

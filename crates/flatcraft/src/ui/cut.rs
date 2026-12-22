@@ -112,7 +112,7 @@ pub fn plan_stroke(
     let stroke = Stroke::new(width, colour);
     match look.pattern {
         LinePattern::Solid => {
-            painter.add(egui::Shape::line(pts.to_vec(), stroke));
+            painter.add(super::lines::line(pts.to_vec(), false, stroke));
         }
         LinePattern::Dashed { dash, gap } => {
             painter.extend(egui::Shape::dashed_line(pts, stroke, dash, gap));
@@ -3541,7 +3541,7 @@ fn draw_previous(painter: &egui::Painter, view: &CanvasView, job: &JobResult, co
     for tp in &job.plan.toolpaths {
         let points: Vec<Pos2> = tp.points.iter().map(|p| view.mm_to_screen(*p)).collect();
         if points.len() > 1 {
-            painter.add(egui::Shape::line(points, stroke));
+            painter.add(super::lines::line(points, false, stroke));
         }
     }
 }

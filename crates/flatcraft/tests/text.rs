@@ -1651,7 +1651,7 @@ fn missing_characters_are_named() {
         painted(h)
             .into_iter()
             .filter(|s| {
-                matches!(s, egui::Shape::Path(p) if p.closed && p.points.len() == 4 && p.stroke.color == ink)
+                matches!(s, egui::Shape::Path(p) if is_ring(p) && p.points.len() == 4 + 2 && p.stroke.color == ink)
             })
             .count()
     };
