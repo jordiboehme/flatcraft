@@ -4633,12 +4633,17 @@ fn an_alignment_cut_that_is_none_is_refused() {
 #[test]
 fn an_alignment_cut_on_a_line_of_another_step_is_refused() {
     let mut bad = Vec::new();
-    for (mat_out, material, want) in [
-        (false, false, damaged()),
-        (true, false, damaged()),
-        (false, true, damaged()),
+    let (red, blue) = (Some([0xD6, 0x28, 0x28]), Some([0x25, 0x63, 0xC9]));
+    for (mat_out, material, colours, want) in [
+        (false, false, [None, None], damaged()),
+        (true, false, [None, None], damaged()),
+        (false, true, [None, None], damaged()),
+        (false, false, [red, blue], damaged()),
+        (true, false, [red, red], damaged()),
+        (true, false, [None, blue], damaged()),
         // Only then the other step surely has a sheet of its own.
-        (true, true, Try::Ran),
+        (true, true, [None, None], Try::Ran),
+        (true, false, [red, blue], Try::Ran),
     ] {
         let mut b = bench();
         no_alignment(&mut b.s);
@@ -4654,6 +4659,9 @@ fn an_alignment_cut_on_a_line_of_another_step_is_refused() {
         }
         let steps = &mut b.s.doc_mut().document.job.steps;
         steps[0].mat_stays_loaded = !mat_out;
+        for (step, colour) in steps.iter_mut().zip(colours) {
+            step.material_colour = colour;
+        }
         if material {
             steps[1].material_id = "cardstock-heavy".into();
         }
@@ -4667,10 +4675,97 @@ fn an_alignment_cut_on_a_line_of_another_step_is_refused() {
         );
         bad.extend(
             got.into_iter()
-                .map(|b| format!("mat out {mat_out}, material {material}: {b}")),
+                .map(|b| format!("mat out {mat_out}, material {material}, {colours:?}: {b}")),
         );
     }
     all_good(&bad);
+}
+
+/// Three colours over each other, split, each cut out of a sheet of its own:
+/// the plan, the start check and the check of the stored job agree about it.
+/// While the mat stays in they lie on one sheet, and the shapes inside the
+/// big one find no spot.
+#[test]
+fn a_split_design_turns_the_blade_on_every_sheet() {
+    use flatcraft_engine::jobs::check::{hand_actions, setup_after};
+    use flatcraft_path::ToolpathKind::Alignment;
+    use kurbo::Rect;
+    const D: f64 = 0.45;
+    let shapes = [
+        Rect::new(20.0, 20.0, 120.0, 120.0),
+        Rect::new(60.0, 60.0, 80.0, 80.0),
+        Rect::new(100.0, 60.0, 110.0, 80.0),
+    ];
+    let mut body = String::new();
+    for (r, fill) in shapes.iter().zip(["FFFF00", "FF0000", "0000FF"]) {
+        let (x0, y0, x1, y1) = (r.x0, r.y0, r.x1, r.y1);
+        body += &format!(r##"<path d="M{x0} {y0}H{x1}V{y1}H{x0}Z" fill="#{fill}"/>"##);
+    }
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="300mm" height="300mm" viewBox="0 0 300 300">{body}</svg>"#
+    );
+    let host = HOST.replace("0.25", "0.45");
+    for from in ["file-output-gpgl-cameo2", HPGL] {
+        for mat_out in [true, false] {
+            let what = format!("{from}, mat out {mat_out}");
+            let mut b = bench();
+            let square = b.s.doc().document.objects[0].id;
+            run(&mut b.s, "object.delete", json!({ "ids": [square] }));
+            let id = import_svg(&mut b.s, "logo", &svg);
+            run(&mut b.s, "object.split_by_colour", json!({ "ids": [id] }));
+            let steps = &mut b.s.doc_mut().document.job.steps;
+            assert_eq!(steps.len(), 3);
+            assert!(!steps[0].mat_stays_loaded && !steps[1].mat_stays_loaded);
+            for step in steps.iter_mut() {
+                step.mat_stays_loaded = !mat_out;
+            }
+            let r = Recent::new(b);
+            r.preset("File Output", from, &host);
+            let first = r.send("File Output");
+            let entry = r.finish(first).entry_id;
+            let job = r.jobs().frozen(first).unwrap();
+            for (i, step) in job.steps.iter().enumerate() {
+                let (paths, _) = step.toolpaths().unwrap();
+                let cut = paths.iter().find(|t| t.kind == Alignment);
+                assert_eq!(cut.is_some(), mat_out || i == 0, "{what}, step {i}");
+                let Some(cut) = cut else { continue };
+                // Out of every piece on its sheet: its own, or all three.
+                let on_sheet = if mat_out { &shapes[i..=i] } else { &shapes[..] };
+                for k in 0..=80 {
+                    let p = cut.points[0].lerp(cut.points[1], f64::from(k) / 80.0);
+                    for piece in on_sheet {
+                        let x = (piece.x0 - p.x).max(p.x - piece.x1).max(0.0);
+                        let y = (piece.y0 - p.y).max(p.y - piece.y1).max(0.0);
+                        assert!(x.hypot(y) >= 1.0 + D, "{what}, step {i}: {p:?}");
+                    }
+                    // The small ones are cut where the big one is on its own
+                    // sheet: that one does not count for them.
+                    assert!(i == 0 || shapes[0].contains(p), "{what}, step {i}: {p:?}");
+                }
+            }
+            let asked = hand_actions(&setup_after(&job, 0), &job, 1);
+            let line = if mat_out {
+                format!(
+                    "Load {0} in red instead of {0} in yellow.",
+                    job.steps[1].material
+                )
+            } else {
+                format!("The sheet is now {} in red.", job.steps[1].material)
+            };
+            assert_eq!(asked[0], line, "{what}");
+            // Run it again, whole and one step alone.
+            let sent = r.shop.sent();
+            assert_eq!(sent.len(), 3, "{what}");
+            for (only, want) in [(None, &sent[..]), (Some(1), &sent[1..2])] {
+                r.shop.with(|s| s.sent.clear());
+                let id = r
+                    .run(&entry, only)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                r.finish(id);
+                assert_eq!(r.shop.sent(), want, "{what}, {only:?}");
+            }
+        }
+    }
 }
 
 /// The check knows the rules of the planner: every spot it picks passes.

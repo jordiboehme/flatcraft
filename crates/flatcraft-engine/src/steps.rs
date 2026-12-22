@@ -65,16 +65,36 @@ pub fn another_sheet(a: &Step, b: &Step) -> bool {
         && (a.material_id != b.material_id || other_colour(a, b))
 }
 
+/// What a step says about the sheet it is cut from.
+#[derive(Debug, Clone, Copy)]
+pub struct CutFrom<'a> {
+    pub tool: Tool,
+    pub material_id: &'a str,
+    pub material_colour: Option<[u8; 3]>,
+}
+
+impl<'a> From<&'a Step> for CutFrom<'a> {
+    fn from(s: &'a Step) -> Self {
+        Self {
+            tool: s.tool,
+            material_id: &s.material_id,
+            material_colour: s.material_colour,
+        }
+    }
+}
+
 /// Whether steps `a` and `b` surely need two different sheets: another
 /// material, whatever the tools, or two blade steps with two known colours
 /// that do not look the same. In any doubt they share one: no colour, "Mixed
 /// colours", or a pen, whose colour says nothing about the sheet.
 ///
 /// It answers "may a cut of `a` ignore what `b` has on the mat", once the
-/// mat came out between them: the warm-up cut goes by it. The sentences for
+/// mat came out between them: the warm-up cut goes by it
+/// (`sheet::on_the_sheet_of`). The sentences for
 /// the person must not be used for that: they say what is not in now, and a
 /// sheet that comes back still has its pieces on it.
-pub fn surely_another_sheet(a: &Step, b: &Step) -> bool {
+pub fn surely_another_sheet<'a>(a: impl Into<CutFrom<'a>>, b: impl Into<CutFrom<'a>>) -> bool {
+    let (a, b) = (a.into(), b.into());
     a.material_id != b.material_id
         || a.tool == Tool::Blade
             && b.tool == Tool::Blade

@@ -23,6 +23,7 @@ use kurbo::{Point, Rect};
 use crate::cutgeom::{self, CutGeometry, CutPiece};
 use crate::job::{JOIN_TOLERANCE_MM, JobInput, JobObject, place_pieces, plan_area};
 use crate::line_styles::RingStyles;
+use crate::steps::{CutFrom, surely_another_sheet};
 
 /// The settings of a step that say what it cuts, and on which sheet.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +32,7 @@ struct PartStep {
     tool: Tool,
     weed: WeedSettings,
     material_id: String,
+    material_colour: Option<[u8; 3]>,
     mat_stays_loaded: bool,
 }
 
@@ -41,6 +43,7 @@ impl PartStep {
             tool: s.tool,
             weed: s.weed,
             material_id: s.material_id.clone(),
+            material_colour: s.material_colour,
             mat_stays_loaded: s.mat_stays_loaded,
         }
     }
@@ -223,7 +226,7 @@ impl Sheet {
 /// What tells the sheet of a step.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct OnSheet<'a> {
-    material_id: &'a str,
+    from: CutFrom<'a>,
     /// The mat comes out after this step.
     mat_out: bool,
     /// The job runs it. An empty step asks nothing of the person.
@@ -231,9 +234,9 @@ pub(crate) struct OnSheet<'a> {
 }
 
 impl<'a> OnSheet<'a> {
-    fn new(material_id: &'a str, mat_stays_loaded: bool, runs: bool) -> Self {
+    fn new(from: CutFrom<'a>, mat_stays_loaded: bool, runs: bool) -> Self {
         Self {
-            material_id,
+            from,
             mat_out: !mat_stays_loaded,
             runs,
         }
@@ -241,24 +244,33 @@ impl<'a> OnSheet<'a> {
 
     /// A step that runs.
     pub(crate) fn of_run(s: &'a Step) -> Self {
-        Self::new(&s.material_id, s.mat_stays_loaded, true)
+        Self::new(s.into(), s.mat_stays_loaded, true)
     }
 
     fn of_part(p: &'a Part) -> Self {
-        Self::new(&p.step.material_id, p.step.mat_stays_loaded, p.runs())
+        let from = CutFrom {
+            tool: p.step.tool,
+            material_id: &p.step.material_id,
+            material_colour: p.step.material_colour,
+        };
+        Self::new(from, p.step.mat_stays_loaded, p.runs())
     }
 }
 
 /// Which of `steps` may lie on the sheet of the step `own`.
 ///
-/// Another sheet comes where the mat comes out and the material is another
-/// one. A step on the first one's material comes
-/// back to it, as far as anybody knows, with all that shares its sheet.
+/// Another sheet comes only where the mat comes out and the two steps surely
+/// need different ones ([`surely_another_sheet`]): another material or
+/// another known colour. A step that may be cut from the first one's sheet
+/// comes back to it, with all that shares its sheet. So a step nobody knows
+/// the colour of joins all colours of its material: a cut left out costs
+/// nothing, one in a finished piece ruins it. What the person is told to
+/// load is another question and no answer here.
 pub(crate) fn on_the_sheet_of(steps: &[OnSheet], own: usize) -> Vec<bool> {
     let runs: Vec<usize> = (0..steps.len())
         .filter(|&i| steps[i].runs || i == own)
         .collect();
-    let same = |a: usize, b: usize| steps[a].material_id == steps[b].material_id;
+    let same = |a: usize, b: usize| !surely_another_sheet(steps[a].from, steps[b].from);
     // `b` is the next step after `a`.
     let stays = |a: usize, b: usize| same(a, b) || !steps[a].mat_out;
     let mut here = vec![false; steps.len()];

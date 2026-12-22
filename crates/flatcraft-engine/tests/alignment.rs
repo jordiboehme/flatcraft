@@ -318,8 +318,9 @@ fn another_sheet_is_not_counted() {
             !seen[seen.len() - 1]
         );
     }
-    // Only a material to load and the mat taken out together are certain.
-    assert_eq!(seen, [false, false, false, false, false, false, true]);
+    // Only the mat taken out, together with another colour or another
+    // material, is certain.
+    assert_eq!(seen, [false, false, false, true, false, false, true]);
 }
 
 /// What a job leaves out may be cut already.
@@ -863,10 +864,85 @@ fn a_step_that_does_not_run_changes_no_sheet() {
     }
 }
 
-/// The colour of a sheet tells nobody to load another one, and a material
-/// that comes back may be the sheet of before.
+/// A sheet that comes back has its pieces on it, and one nobody knows the
+/// colour of may be any of them: whatever the person is told to load, the
+/// cut keeps clear of all that may be there.
 #[test]
-fn only_a_sheet_the_person_is_told_to_load_is_another() {
+fn a_sheet_in_doubt_is_the_same_sheet() {
+    let (small, big) = (
+        Rect::new(60.0, 60.0, 80.0, 80.0),
+        Rect::new(20.0, 20.0, 120.0, 120.0),
+    );
+    let (red, blue, green) = ("#D62828", "#2563C9", "#2A9D4B");
+    // The first step cuts the small shape, the last the big one round it.
+    // Each step: its tool, its colour and whether the mat comes out after it.
+    let blade = |colour, out| ("blade", colour, out);
+    let cases = [
+        (vec![blade(red, true), blade(blue, true)], true),
+        (vec![blade(red, false), blade(blue, true)], false),
+        (vec![blade("", true), blade(red, true)], false),
+        (vec![blade(red, true), blade("", true)], false),
+        // Two colours that look the same.
+        (vec![blade("#000000", true), blade("#1C1C1C", true)], false),
+        (
+            vec![blade(red, true), blade(blue, true), blade(green, true)],
+            true,
+        ),
+        // Red again: the first sheet comes back.
+        (
+            vec![blade(red, true), blade(blue, true), blade(red, true)],
+            false,
+        ),
+        // Blue may lie on the sheet of the middle step, and that one on red.
+        (
+            vec![blade(red, true), blade("", true), blade(blue, true)],
+            false,
+        ),
+        // The mat stays in after one of them.
+        (
+            vec![blade(red, true), blade(green, false), blade(blue, true)],
+            true,
+        ),
+        (
+            vec![blade(red, false), blade(green, true), blade(blue, true)],
+            true,
+        ),
+        // A pen's colour says nothing about the sheet it draws on.
+        (
+            vec![blade(red, true), ("pen", green, true), blade(blue, true)],
+            false,
+        ),
+        (vec![blade(red, true), ("pen", blue, true)], false),
+    ];
+    for (steps, want) in cases {
+        let (_d, mut s) = cameo();
+        draw(&mut s, "small", &ring(small));
+        for (i, (tool, _, _)) in steps.iter().enumerate().skip(1) {
+            let id = if i + 1 == steps.len() {
+                draw(&mut s, "big", &ring(big))
+            } else {
+                draw(&mut s, "far", &ring(Rect::new(200.0, 200.0, 220.0, 220.0)))
+            };
+            step(&mut s, tool, &[id]);
+        }
+        let list = s.doc().document.job.steps.iter();
+        let ids: Vec<u64> = list.map(|x| x.id.0.into()).collect();
+        for (id, (_, colour, out)) in ids.iter().zip(&steps) {
+            let colour = (!colour.is_empty()).then_some(colour);
+            set(
+                &mut s,
+                *id,
+                json!({ "material_colour": colour, "mat_stays_loaded": !out }),
+            );
+        }
+        let job = frozen(&s, None);
+        assert_eq!(cut(plans(&job)[0]).is_some(), want, "{steps:?}");
+    }
+}
+
+/// A material that comes back may be the sheet of before.
+#[test]
+fn only_a_material_that_is_surely_another_sheet_does_not_count() {
     let (small, big) = (
         Rect::new(60.0, 60.0, 80.0, 80.0),
         Rect::new(20.0, 20.0, 120.0, 120.0),
@@ -903,9 +979,6 @@ fn only_a_sheet_the_person_is_told_to_load_is_another() {
             if i < 2 {
                 set(&mut s, *id, json!({ "mat_stays_loaded": !out[i] }));
             }
-            // A colour changes nothing.
-            let colour = ["#ff0000", "#00ff00", "#0000ff"][i];
-            set(&mut s, *id, json!({ "material_colour": colour }));
         }
         let job = frozen(&s, None);
         let what = format!("{materials:?}, mat out {out:?}");
