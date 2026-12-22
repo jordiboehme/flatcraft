@@ -557,6 +557,75 @@ fn remove_asks_and_cancels_queued_jobs() {
     assert!(jobs(&s).iter().all(|j| !j.state.is_active()));
 }
 
+/// A job that is sent while the question is open (by an agent, say) is not
+/// cancelled before the person knows of it, with a mark and without one.
+#[test]
+fn a_job_sent_while_the_question_is_open_is_asked_about() {
+    for marked in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, bench, _go) = bench(&dir);
+        let mut h = window(&dir, &s);
+        open_from_panel(&mut h);
+        // Without a mark only a job makes the question open.
+        let first = (!marked).then(|| send(&s, &bench));
+        if marked {
+            let mut g = s.lock().unwrap();
+            g.machines.mark_needs_reset(dir.path(), &bench).unwrap();
+        }
+        h.run_plan();
+        pick(&mut h, "Bench");
+        click(&mut h, manage::REMOVE);
+        let title = manage::remove_title("Bench");
+        if let Some(first) = first {
+            common::dialog(&h, &title).get_by_label(&manage::remove_body(1));
+            // One goes and another one comes: the number is the same.
+            let runner = s.lock().unwrap().jobs.clone();
+            runner.cancel(first);
+            runner.wait_finished(first);
+        }
+        let late = send(&s, &bench);
+        common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+        h.run_plan();
+        assert!(job(&s, late).state.is_active(), "marked: {marked}");
+        assert!(stored(&dir).iter().any(|m| m.id == bench));
+        common::dialog(&h, &title).get_by_label(&manage::remove_body(1));
+        // Now the person knows.
+        common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+        h.run_plan();
+        assert_eq!(job(&s, late).state, JobState::Cancelled);
+        assert!(!stored(&dir).iter().any(|m| m.id == bench));
+    }
+}
+
+/// Another FlatCraft begins to send while the question is open: the machine
+/// stays, and so do its jobs.
+#[test]
+fn a_send_from_another_flatcraft_keeps_the_queued_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, bench, _go) = bench(&dir);
+    let mut h = window(&dir, &s);
+    open_from_panel(&mut h);
+    let first = send(&s, &bench);
+    let second = send(&s, &bench);
+    h.run_plan();
+    pick(&mut h, "Bench");
+    click(&mut h, manage::REMOVE);
+    let title = manage::remove_title("Bench");
+    common::dialog(&h, &title).get_by_label(&manage::remove_body(2));
+    let path = flatcraft_engine::locks::sending_lock_path(dir.path(), &bench);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let lock = std::fs::File::create(&path).unwrap();
+    lock.lock().unwrap();
+    common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+    h.run_plan();
+    assert!(job(&s, first).state.is_active());
+    assert!(job(&s, second).state.is_active());
+    assert!(stored(&dir).iter().any(|m| m.id == bench));
+    let mut toasts = app(&h).ui.toasts.iter();
+    assert!(toasts.any(|t| t.text == manage::REMOVE_ELSEWHERE));
+    drop(lock);
+}
+
 #[test]
 fn remove_is_dimmed_while_a_job_runs() {
     let dir = tempfile::tempdir().unwrap();

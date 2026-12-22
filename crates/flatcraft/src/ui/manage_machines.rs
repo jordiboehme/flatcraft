@@ -198,6 +198,11 @@ pub fn remove_mark(mark: MarkKind) -> &'static str {
     }
 }
 
+/// The notice when a job started while the question was open.
+fn started_meanwhile() -> String {
+    format!("A job started on this machine meanwhile, so it stays. {RUNNING_WHY}")
+}
+
 /// The line of the Remove question about `n` queued jobs.
 pub fn remove_body(n: usize) -> String {
     match n {
@@ -350,7 +355,8 @@ struct Metres {
 pub struct RemoveAsk {
     pub machine: MachineId,
     pub name: String,
-    pub queued: usize,
+    /// The jobs that wait for the machine. Only these are cancelled with it.
+    pub jobs: Vec<JobId>,
     /// The mark the question tells the person about. Only this one may go
     /// with the machine.
     pub mark: Option<MarkKind>,
@@ -2037,13 +2043,23 @@ impl FlatCraftApp {
             self.remove_machine(id, None);
             return;
         }
-        let queued = mine.len();
         let mark = self.mark_now(id);
-        self.open_remove(id, queued, mark);
+        self.open_remove(id, mark);
     }
 
-    /// Opens the Remove question about machine `id`.
-    fn open_remove(&mut self, id: &MachineId, queued: usize, mark: Option<MarkKind>) {
+    /// The jobs of machine `id` that are not finished, and whether one of
+    /// them started. Never call it while holding the session lock.
+    fn jobs_on(&self, id: &MachineId) -> (Vec<JobId>, bool) {
+        let runner = Arc::clone(&lock(&self.session).jobs);
+        let mut all = runner.jobs();
+        all.retain(|j| &j.machine == id && j.state.is_active());
+        (all.iter().map(|j| j.id).collect(), all.iter().any(started))
+    }
+
+    /// Opens the Remove question about machine `id`, with the jobs that wait
+    /// for it now.
+    fn open_remove(&mut self, id: &MachineId, mark: Option<MarkKind>) {
+        let (jobs, _) = self.jobs_on(id);
         let name = lock(&self.session)
             .machines
             .get(id)
@@ -2051,7 +2067,7 @@ impl FlatCraftApp {
         self.ui.manage.remove = Some(RemoveAsk {
             machine: id.clone(),
             name,
-            queued,
+            jobs,
             mark,
         });
     }
@@ -2081,12 +2097,12 @@ impl FlatCraftApp {
         if let Some(mark) = ask.mark {
             d = d.body(remove_mark(mark)).body(REMOVE_FORGETS);
         }
-        if ask.queued > 0 {
-            d = d.body(remove_body(ask.queued));
+        if !ask.jobs.is_empty() {
+            d = d.body(remove_body(ask.jobs.len()));
         }
-        let hint = match ask.queued {
-            0 => REMOVE_MARKED_HINT,
-            _ => REMOVE_CONFIRM_HINT,
+        let hint = match ask.jobs.is_empty() {
+            true => REMOVE_MARKED_HINT,
+            false => REMOVE_CONFIRM_HINT,
         };
         let answer = d
             .safe_default()
@@ -2103,39 +2119,45 @@ impl FlatCraftApp {
         ctx.request_repaint();
     }
 
-    /// Cancels the jobs of the machine that did not start, then removes
-    /// it, with the session lock released for the runner. A job that
-    /// started meanwhile keeps the machine. A mark that came while the
-    /// question was open is asked about before anything is cancelled.
+    /// Cancels the jobs the question named, then removes the machine, with
+    /// the session lock released for the runner. Nothing is cancelled when
+    /// the machine stays: a job started meanwhile, or another FlatCraft
+    /// sends to it. A mark or a job that came while the question was open
+    /// is asked about first.
     fn cancel_and_remove(&mut self, ask: &RemoveAsk) {
         let id = &ask.machine;
+        let dir = lock(&self.session).config_dir.clone();
+        if flatcraft_engine::locks::sending_elsewhere(&dir, id) {
+            self.toast(Toast::warning(REMOVE_ELSEWHERE));
+            return;
+        }
+        let (jobs, started) = self.jobs_on(id);
+        if started {
+            self.toast(Toast::warning(started_meanwhile()));
+            return;
+        }
         let now = self.mark_now(id);
-        if now.is_some() && now != ask.mark {
-            self.open_remove(id, ask.queued, now);
+        let unnamed = jobs.iter().any(|j| !ask.jobs.contains(j));
+        if unnamed || (now.is_some() && now != ask.mark) {
+            self.open_remove(id, now);
             return;
         }
         let runner = Arc::clone(&lock(&self.session).jobs);
-        for j in runner.jobs() {
-            if &j.machine == id && j.state.is_active() && !started(&j) {
-                runner.cancel(j.id);
-                if runner
-                    .get(j.id)
-                    .is_some_and(|v| v.state == JobState::Cancelled)
-                {
-                    self.sends.forget(j.id);
-                }
+        for j in jobs {
+            // It may have started since.
+            if runner.get(j).is_some_and(|v| self::started(&v)) {
+                continue;
+            }
+            runner.cancel(j);
+            if runner
+                .get(j)
+                .is_some_and(|v| v.state == JobState::Cancelled)
+            {
+                self.sends.forget(j);
             }
         }
-        let left: Vec<JobId> = runner
-            .jobs()
-            .into_iter()
-            .filter(|j| &j.machine == id && j.state.is_active())
-            .map(|j| j.id)
-            .collect();
-        if !left.is_empty() {
-            self.toast(Toast::warning(format!(
-                "A job started on this machine meanwhile, so it stays. {RUNNING_WHY}"
-            )));
+        if self.jobs_on(id).1 {
+            self.toast(Toast::warning(started_meanwhile()));
             return;
         }
         self.remove_machine(id, ask.mark);
@@ -2150,11 +2172,11 @@ impl FlatCraftApp {
     /// write, like [`FlatCraftApp::clear_reset_mark`]: a job saves its mark
     /// through the same lock, and it is shown as sending before that.
     fn remove_machine(&mut self, id: &MachineId, agreed: Option<MarkKind>) {
-        let (sending, unasked, written) = {
+        let (sending, unasked, waits, written) = {
             let mut s = lock(&self.session);
             let dir = s.config_dir.clone();
             let runner = Arc::clone(&s.jobs);
-            let (mut sending, mut unasked) = (None, None);
+            let (mut sending, mut unasked, mut waits) = (None, None, false);
             let (fresh, written) = Machines::update(&dir, &s.machines, |all| {
                 let mark = all.get(id).and_then(|m| m.mark());
                 if runner.sending_on(id) {
@@ -2163,19 +2185,23 @@ impl FlatCraftApp {
                     sending = Some(REMOVE_ELSEWHERE);
                 } else if mark.is_some() && mark != agreed {
                     unasked = mark;
+                } else if runner.machine_summary(id).0 > 0 {
+                    waits = true;
                 } else {
                     all.remove(id);
                 }
             });
             s.machines = fresh;
-            (sending, unasked, written)
+            (sending, unasked, waits, written)
         };
         if let Some(why) = sending {
             self.toast(Toast::warning(why));
             return;
         }
-        if unasked.is_some() {
-            self.open_remove(id, 0, unasked);
+        if unasked.is_some() || waits {
+            // A mark or a job nobody was told about.
+            let now = self.mark_now(id);
+            self.open_remove(id, now);
             return;
         }
         self.ui.cut.machine_pick.retain(|_, m| m != id);

@@ -2635,7 +2635,7 @@ fn a_held_back_question_waits_for_manage_or_stop_in_jobs() {
     app_mut(&mut h).ui.manage.remove = Some(flatcraft::ui::manage_machines::RemoveAsk {
         machine: flatcraft_engine::machines::MachineId("m-elsewhere".into()),
         name: "Elsewhere".into(),
-        queued: 1,
+        jobs: vec![flatcraft_engine::jobs::JobId(1)],
         mark: None,
     });
     h.run_plan();
