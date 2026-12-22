@@ -2059,6 +2059,11 @@ fn only_a_weed_box_that_is_cut_counts_for_the_distance() {
             );
             weed_box(&mut s, 20.0);
             assert!(near(measured(&s), steered(false)));
+            // The reason is what is kept. No room at the edge would be no
+            // help here.
+            let r = job_of(&s, StepId(1));
+            let left_out = (r.plan.blocked_weed_boxes, r.plan.dropped_weed_boxes);
+            assert_eq!(left_out, (1, 0), "{:?}", r.warnings);
         }
     }
 }

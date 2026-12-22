@@ -202,8 +202,11 @@ pub fn generate_with_regions(
         let c = WEED_CLEARANCE_MM - 1e-9;
         for &(b, r) in &groups {
             let fits = b.x0 - r.x0 >= c && r.x1 - b.x1 >= c && b.y0 - r.y0 >= c && r.y1 - b.y1 >= c;
-            if !fits {
+            if !fits && !kept.keeps_sheet() {
                 out.dropped_boxes += 1;
+            } else if !fits {
+                // More room would be no help: the sheet round it stays.
+                out.blocked_boxes += 1;
             } else if !box_weedable(&kept, r) {
                 out.blocked_boxes += 1;
             } else {
