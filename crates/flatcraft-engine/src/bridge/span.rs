@@ -972,6 +972,28 @@ pub(crate) mod tests {
         }
     }
 
+    /// The spans come in that order too: the upper of two windows with the
+    /// same left edge first, however that edge was rounded.
+    #[test]
+    fn the_spans_are_in_the_order_without_noise() {
+        for noise in [-1e-5, 0.0, 1e-5] {
+            let mut d = doc();
+            let windows = [
+                square(10.0 + noise, 10.0, 20.0, 16.0),
+                square(10.0, 22.0, 20.0, 28.0),
+            ];
+            add(&mut d, &windows, KeepMode::Stencil);
+            let (objects, cut) = built(&d);
+            let line = [[0.0, 19.0], [30.0, 19.0]];
+            let spans = spans(&line, &band(&line, 30.0), 30.0, &Waste::of(&objects, &cut));
+            let tops: Vec<f64> = spans
+                .iter()
+                .map(|s| contours_box(&s.area).unwrap().y0.round())
+                .collect();
+            assert_eq!(tops, [10.0, 22.0], "{noise}");
+        }
+    }
+
     #[test]
     fn waste_agrees_with_kept_material() {
         for keep in [KeepMode::Stencil, KeepMode::Pieces] {

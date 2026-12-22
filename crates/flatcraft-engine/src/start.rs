@@ -10,14 +10,17 @@ use std::collections::BTreeMap;
 use flatcraft_core::document::{
     CutMode, CutOptions, Document, JobSettings, KeepMode, Object, ObjectId, StepId, Tool,
 };
+use flatcraft_core::geometry::CutPath;
+use flatcraft_core::line_style::LineStyle;
 use flatcraft_device::{KnifeCompensation, Media, PlotterProfile, Protocol};
 use flatcraft_path::StartStrip;
 use flatcraft_path::plan::AREA_SLACK_MM;
 use flatcraft_path::weed::{HOST_EDGE_ROUNDING_MM, WEED_CLEARANCE_MM};
-use kurbo::{Point, Rect, Size, Vec2};
+use kurbo::{ParamCurve, PathEl, Point, Rect, Size, Vec2};
 use serde_json::{Value, json};
 
 use crate::cutgeom::Knife;
+use crate::job::JOIN_TOLERANCE_MM;
 use crate::mirror::{CutFlip, MirrorFacts, cut_flip};
 use crate::offset::links::{LeftOut, is_cut_or_was, left_out};
 use crate::roll;
@@ -336,7 +339,7 @@ struct Line {
     before: f64,
     /// The size of what is cut.
     size: f64,
-    /// How far a weed box goes past it, to the start edge and away from it.
+    /// How far a weed box or a weed line goes past it, to the start edge and away from it.
     near: f64,
     far: f64,
     /// See [`holder_mm`].
@@ -479,22 +482,71 @@ impl Line {
     }
 }
 
-/// How far the weed box of `step` goes past what it cuts, 0 without one: a
-/// pen cuts none, and none is cut where the sheet round the design stays.
-fn weed_margin(doc: &Document, left: &LeftOut, step: StepId) -> f64 {
-    let Some(own) = doc.job.step(step) else {
-        return 0.0;
+/// How far the weed box and the weed lines of `step` go past `design`, the
+/// box of what it cuts, across and along; 0 without them, as for a pen. None
+/// is cut where the sheet round the design stays, and lines only reach out
+/// along themselves, where there is room for one.
+fn weed_margin(doc: &Document, left: &LeftOut, step: StepId, design: Rect) -> Vec2 {
+    let Some(own) = doc.job.step(step).filter(|s| s.tool == Tool::Blade) else {
+        return Vec2::ZERO;
     };
-    let sheet_stays = || {
-        doc.objects
-            .iter()
-            .any(|o| o.step == step && counts(o, left) && o.keep != KeepMode::Pieces)
-    };
-    if own.tool == Tool::Blade && own.weed.weed_box && !sheet_stays() {
-        own.weed.margin_mm
-    } else {
-        0.0
+    let weed = &own.weed;
+    if !weed.any() {
+        return Vec2::ZERO;
     }
+    // As the planner: a sheet is kept round a closed line. Open ones alone
+    // leave nobody to tell it from.
+    let sheet_stays = doc
+        .objects
+        .iter()
+        .any(|o| o.step == step && counts(o, left) && o.keep != KeepMode::Pieces && cuts_a_ring(o));
+    if sheet_stays {
+        return Vec2::ZERO;
+    }
+    let mm = weed.margin_mm;
+    let has_line = |across: f64| across + 2.0 * mm > weed.spacing_mm;
+    let across = weed.lines.horizontal() && has_line(design.height());
+    let along = weed.lines.vertical() && has_line(design.width());
+    let reach = |on: bool| if on || weed.weed_box { mm } else { 0.0 };
+    Vec2::new(reach(across), reach(along))
+}
+
+/// Whether a cut of `o` is a closed line, as the kept sheet needs one: a
+/// fill, a closed line or the outline of a stroke, cut solid.
+fn cuts_a_ring(o: &Object) -> bool {
+    let affine = o.transform.affine(o.local_bounds);
+    let styles = crate::line_styles::resolve(o);
+    let outlines = o.cut.mode.cuts_outlines();
+    o.geometry.iter().enumerate().any(|(i, path)| {
+        let own = styles.as_ref().and_then(|s| s.per_path.get(i));
+        let solid = |ring: usize| {
+            let style = own.and_then(|p| p.get(ring)).map(|(_, style)| style);
+            let style = style.or_else(|| styles.as_ref().map(|s| &s.object));
+            style.is_none_or(LineStyle::is_cut)
+        };
+        crate::shapes::index::subpaths(&path.path)
+            .into_iter()
+            .enumerate()
+            .filter(|(ring, _)| solid(*ring))
+            .any(|(_, (line, closed))| {
+                let meets = || match (line.elements().first(), line.segments().last()) {
+                    (Some(PathEl::MoveTo(p)), Some(last)) => {
+                        let size = affine.determinant().abs().sqrt();
+                        last.end().distance(*p) * size < JOIN_TOLERANCE_MM
+                    }
+                    _ => false,
+                };
+                let stroke = || {
+                    let one = CutPath {
+                        path: line.clone(),
+                        ..path.clone()
+                    };
+                    let tol = flatcraft_path::plan::DEFAULT_TOLERANCE_MM;
+                    !crate::cutgeom::painted_area(&one, &o.cut, affine, tol).is_empty()
+                };
+                closed || meets() || outlines && (path.paint.fill.is_some() || stroke())
+            })
+    })
 }
 
 /// How far the bridges of `doc` can carry a cut out of the box `b` around
@@ -601,25 +653,34 @@ pub fn place(
         return Err(Stay::Export);
     }
     let left = left_out(doc);
-    let margins: BTreeMap<StepId, f64> = job
-        .steps
-        .iter()
-        .map(|s| (s.id, weed_margin(doc, &left, s.id)))
-        .collect();
-    // The box round the design, and the one round its weed boxes too.
-    let (b, outer) = doc
+    // What each step cuts, on its own.
+    let mut by_step: BTreeMap<StepId, Rect> = BTreeMap::new();
+    let boxes: Vec<(StepId, Rect)> = doc
         .objects
         .iter()
         .filter(|o| counts(o, &left))
         .filter_map(|o| Some((o, drawn_bounds(doc, o, knife)?)))
         .filter(|(_, b)| b.is_finite())
-        .map(|(o, b)| {
-            let b = match flip.and_then(|f| f.axes.get(&o.id)) {
-                Some(x) => Rect::new(2.0 * x - b.x1, b.y0, 2.0 * x - b.x0, b.y1),
-                None => b,
-            };
-            let mm = margins.get(&o.step).copied().unwrap_or(0.0);
-            (b, b.inflate(mm, mm))
+        .map(|(o, b)| match flip.and_then(|f| f.axes.get(&o.id)) {
+            Some(x) => (
+                o.step,
+                Rect::new(2.0 * x - b.x1, b.y0, 2.0 * x - b.x0, b.y1),
+            ),
+            None => (o.step, b),
+        })
+        .collect();
+    for (step, b) in &boxes {
+        by_step
+            .entry(*step)
+            .and_modify(|all| *all = all.union(*b))
+            .or_insert(*b);
+    }
+    // The box round the design, and the one round its weed boxes and lines too.
+    let (b, outer) = by_step
+        .into_iter()
+        .map(|(step, b)| {
+            let mm = weed_margin(doc, &left, step, b);
+            (b, b.inflate(mm.x, mm.y))
         })
         .reduce(|a, b| (a.0.union(b.0), a.1.union(b.1)))
         .ok_or(Stay::Nothing)?;

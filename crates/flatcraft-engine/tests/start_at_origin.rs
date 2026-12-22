@@ -2041,6 +2041,45 @@ fn only_a_weed_box_that_is_cut_counts_for_the_distance() {
                 }
             }
 
+            // Weed lines reach one margin past the design too, each along
+            // itself, also without a box.
+            for lines in ["horizontal", "vertical", "both"] {
+                for mirror in ["off", "layout"] {
+                    let d = dirs();
+                    let mut s = on(&d, preset, media);
+                    width(&mut s, 200.0);
+                    rect_at(&mut s, 60.0, 100.0, 60.0, 60.0);
+                    run(
+                        &mut s,
+                        "job.set_weeding",
+                        json!({ "lines": lines, "margin_mm": 8.0 }),
+                    );
+                    run(&mut s, "job.set_mirror", json!({ "mirror": mirror }));
+                    start(&mut s);
+                    let got = measured(&s);
+                    assert!(near(got, steered(false)), "{lines} {mirror}: {got:?}");
+                    // No room is kept where no line goes.
+                    let by = placed(&s).unwrap();
+                    let b = cut_box(&s, 1) + by.by;
+                    let r = s.profiles.plotter(preset).unwrap().axis;
+                    let along = if r.mirror_y {
+                        by.length_mm - b.y1
+                    } else {
+                        b.y0
+                    };
+                    let across = if r.mirror_x { 200.0 - b.x1 } else { b.x0 };
+                    let room = |on: bool| steered(false) + if on { 8.0 } else { 0.0 };
+                    assert!(
+                        (along - room(lines != "horizontal")).abs() < 0.01,
+                        "{along}"
+                    );
+                    assert!(
+                        (across - room(lines != "vertical")).abs() < 0.01,
+                        "{across}"
+                    );
+                }
+            }
+
             // A step that cuts nothing has no box, and none is cut where
             // the sheet stays.
             let mut s = on(&d, preset, media);
@@ -2065,6 +2104,34 @@ fn only_a_weed_box_that_is_cut_counts_for_the_distance() {
             let r = job_of(&s, StepId(1));
             let left_out = (r.plan.blocked_weed_boxes, r.plan.dropped_weed_boxes);
             assert_eq!(left_out, (1, 0), "{:?}", r.warnings);
+
+            // Open lines alone keep no sheet: the box round them is cut.
+            let d = dirs();
+            let mut s = on(&d, preset, media);
+            width(&mut s, 200.0);
+            let id = run(
+                &mut s,
+                "object.add_basic_shape",
+                json!({ "kind": "line", "settings": { "length_mm": 40 }, "center_mm": [60, 60] }),
+            )["id"]
+                .clone();
+            // It is a fold line at first.
+            run(
+                &mut s,
+                "object.set_line_style",
+                json!({ "ids": [id], "style": "cut" }),
+            );
+            run(
+                &mut s,
+                "object.set_keep",
+                json!({ "ids": [id], "keep": "stencil" }),
+            );
+            weed_box(&mut s, 20.0);
+            start(&mut s);
+            let r = job_of(&s, StepId(1));
+            let left_out = (r.plan.blocked_weed_boxes, r.plan.dropped_weed_boxes);
+            assert_eq!(left_out, (0, 0), "{:?}", r.warnings);
+            assert!(near(measured(&s), steered(false)), "{:?}", measured(&s));
         }
     }
 }
@@ -2201,8 +2268,23 @@ fn the_largest_job_reaches_the_far_edge() {
                     for gap in [0.0, 5.0] {
                         set(&mut s, json!({ "distance_mm": gap }));
                         let r = JobInput::of_step(&s, StepId(1)).and_then(|i| build_input(&i));
-                        let e = r.err();
-                        assert!(e.is_none(), "{preset} {scale} {calibrated} {kind}: {e:?}");
+                        let what = format!("{preset} {scale} {calibrated} {kind}");
+                        let r = r.unwrap_or_else(|e| panic!("{what}: {e}"));
+                        // The area ends where the plotter does: what is cut
+                        // off at its edge, like a weed box, is still sent.
+                        let p = &r.built_for;
+                        let grid = p.media[0].grid;
+                        let area = r.start.unwrap().area;
+                        let far = |size: f64, origin: f64, mirrored: bool| {
+                            let reached = if mirrored { size } else { origin + size };
+                            reached * scale - origin
+                        };
+                        let x = far(area.width(), grid.origin_x_mm, p.axis.mirror_x);
+                        let y = far(area.height(), grid.origin_y_mm, p.axis.mirror_y);
+                        assert!(x <= 200.0 + 1e-6 && y <= 400.0 + 1e-6, "{what}: {x} {y}");
+                        if calibrated && scale > 1.0 {
+                            assert!(x > 199.99, "{what}: {x} is all of it");
+                        }
                     }
                 }
             }
