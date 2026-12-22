@@ -41,6 +41,7 @@ pub enum Item {
     EditShapes,
     /// Splits the objects into one object per shape.
     BreakApart,
+    SplitByColour,
     /// Makes the texts plain shapes.
     ConvertToPaths,
     LinkCopies,
@@ -158,6 +159,7 @@ impl Item {
             Item::Offset => Act::Offset,
             Item::EditShapes => Act::EditShapes,
             Item::BreakApart => Act::BreakApart,
+            Item::SplitByColour => Act::SplitByColour,
             Item::ConvertToPaths => Act::ConvertToPaths,
             Item::RotateLeft => Act::RotateLeft,
             Item::RotateRight => Act::RotateRight,
@@ -651,6 +653,11 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
         // Listed for drawings too, dimmed: a text may be picked next.
         Item::ConvertToPaths,
     ];
+    // A picture never has colours to split: left out, so its menu, the
+    // longest one, still fits a small window.
+    if !objs.iter().all(|o| o.raster()) {
+        g.insert(5, Item::SplitByColour);
+    }
     let all_one_group =
         objs[0].link_group.is_some() && objs.iter().all(|o| o.link_group == objs[0].link_group);
     // Linked already: Unlink instead. Objects of different designs can
@@ -957,10 +964,13 @@ fn draw(
         (_, Some(t)) => t.card_title(snap),
         (_, None) => item.label().to_string(),
     };
-    // Break apart's reason names the object.
+    // The reasons of Break apart and Split by colour name the object.
     let why = match (item, why) {
         (Item::BreakApart, Some(w)) => {
             Some(super::inside::break_apart_why(snap, ids).unwrap_or_else(|| w.to_string()))
+        }
+        (Item::SplitByColour, Some(w)) => {
+            Some(super::inside::split_by_colour_why(snap, ids).unwrap_or_else(|| w.to_string()))
         }
         (_, w) => w.map(str::to_string),
     };
@@ -1002,6 +1012,7 @@ pub fn run_item(
             super::inside::enter(st, doc_id, id, Vec::new());
         }
         Item::BreakApart => actions.push(tools::break_apart_action(doc_id, &named)),
+        Item::SplitByColour => actions.push(tools::split_by_colour_action(doc_id, &named)),
         Item::ConvertToPaths => actions.push(tools::convert_to_paths_action(doc_id, &named)),
         Item::LinkCopies => {
             let ids = super::auto_group::link_ids(snap, &named);

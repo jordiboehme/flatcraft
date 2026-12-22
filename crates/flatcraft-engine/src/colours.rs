@@ -131,9 +131,17 @@ impl Groups {
     reason = "there is one way to fail, and each caller has its own words for it"
 )]
 pub fn leaders(paths: &[CutPath]) -> Result<Vec<Option<[u8; 3]>>, ()> {
+    leaders_of(paths.iter().map(|p| p.color))
+}
+
+/// [`leaders`] of the colours `colours`.
+#[allow(clippy::result_unit_err, reason = "as for `leaders`")]
+pub fn leaders_of(
+    colours: impl IntoIterator<Item = Option<[u8; 3]>>,
+) -> Result<Vec<Option<[u8; 3]>>, ()> {
     let mut groups = Groups::default();
-    for p in paths {
-        groups.of(p.color).ok_or(())?;
+    for c in colours {
+        groups.of(c).ok_or(())?;
     }
     Ok(groups.leaders)
 }

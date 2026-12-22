@@ -162,12 +162,13 @@ fn name(item: Item) -> String {
     }
 }
 
-const ALL: [Item; 54] = [
+const ALL: [Item; 55] = [
     Item::Duplicate,
     Item::Copies,
     Item::Offset,
     Item::EditShapes,
     Item::BreakApart,
+    Item::SplitByColour,
     Item::ConvertToPaths,
     Item::LinkCopies,
     Item::UnlinkCopies,
@@ -412,6 +413,7 @@ fn the_menu_of_one_object() {
             Offset,
             EditShapes,
             BreakApart,
+            SplitByColour,
             ConvertToPaths,
             LinkCopies,
             Transform,
@@ -442,6 +444,7 @@ fn the_menu_of_one_object() {
         dimmed_items(&r.h),
         vec![
             BreakApart,
+            SplitByColour,
             ConvertToPaths,
             LinkCopies,
             Distribute,
@@ -506,6 +509,7 @@ fn the_menu_of_two_objects() {
             Offset,
             EditShapes,
             BreakApart,
+            SplitByColour,
             ConvertToPaths,
             LinkCopies,
             Transform,
@@ -537,6 +541,7 @@ fn the_menu_of_two_objects() {
             Copies,
             EditShapes,
             BreakApart,
+            SplitByColour,
             ConvertToPaths,
             Distribute,
             Ungroup,
@@ -569,6 +574,7 @@ fn the_menu_of_three_objects_adds_distribute() {
             Copies,
             EditShapes,
             BreakApart,
+            SplitByColour,
             ConvertToPaths,
             Ungroup,
             AutoCopyGroup,

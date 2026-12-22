@@ -2367,7 +2367,8 @@ fn convert_to_paths_is_in_both_menus() {
     let groups = context_menu::items(&snap, st, &[text]);
     let first = &groups[0];
     let at = first.iter().position(|i| *i == Item::BreakApart).unwrap();
-    assert_eq!(first.get(at + 1), Some(&Item::ConvertToPaths));
+    assert_eq!(first.get(at + 1), Some(&Item::SplitByColour));
+    assert_eq!(first.get(at + 2), Some(&Item::ConvertToPaths));
     assert_eq!(Item::ConvertToPaths.why(&snap, st, &[text]), None);
     assert_eq!(Item::ConvertToPaths.label(), section::CONVERT);
     assert_eq!(Item::ConvertToPaths.description(), tools::CONVERT_CARD);

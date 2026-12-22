@@ -161,6 +161,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Edit shapes",
             "Break apart",
             "Convert to paths",
+            "Split by colour",
             "Transform >",
             "Arrange >",
             "-",
@@ -1418,7 +1419,7 @@ fn file_menu_has_cut_selected_only() {
 }
 
 #[test]
-fn convert_to_paths_follows_break_apart_and_create_follows_import() {
+fn convert_to_paths_and_split_by_colour_follow_break_apart_and_create_follows_import() {
     let (_d, _s, mut h, _) = with_selection(1);
     let shape = model_of(&mut h, &[]).shape();
     let at = |id: &str| {
@@ -1430,6 +1431,7 @@ fn convert_to_paths_follows_break_apart_and_create_follows_import() {
     let object = shape.iter().position(|s| s == "[object").unwrap();
     assert!(at("break_apart") > object);
     assert_eq!(at("convert_to_paths"), at("break_apart") + 1);
+    assert_eq!(at("split_by_colour"), at("break_apart") + 2);
     let file = shape.iter().position(|s| s == "[file").unwrap();
     assert!(at("import") > file);
     assert_eq!(at("text"), at("import") + 1);

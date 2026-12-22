@@ -875,7 +875,13 @@ pub struct Shape {
     /// shows (see [`Line::ring`]); built from the same geometry as the
     /// lines. `None` when it has no shapes to edit.
     pub ring_map: Option<RingMap>,
+    /// The colours of its geometry (`colours::leaders`), for Split by
+    /// colour; `None` with more than `colours::MAX_COLOURS`.
+    pub colours: Option<ObjColours>,
 }
+
+/// The colours of an object in drawing order; a gradient's is `None`.
+pub type ObjColours = Arc<[Option<[u8; 3]>]>;
 
 /// The base ring of each subpath of a geometry: `map[path][subpath]`.
 pub type RingMap = Arc<Vec<Vec<usize>>>;
@@ -1385,6 +1391,9 @@ pub fn build_shape(input: &ShapeInput) -> Shape {
         ),
         counts,
         ring_map,
+        colours: flatcraft_engine::colours::leaders(&input.geometry)
+            .ok()
+            .map(Arc::from),
     }
 }
 
@@ -1489,6 +1498,8 @@ pub struct ObjView {
     /// Its shapes, when it has shapes to edit, from its built shape
     /// ([`Shape::counts`]).
     pub shapes: Option<ShapeCounts>,
+    /// Its colours, from its built shape ([`Shape::colours`]).
+    pub colours: Option<ObjColours>,
     /// Its shape for the object as it is now is still being built (a big
     /// object, on the worker): [`ObjView::shape`] and [`ObjView::shapes`]
     /// are an older one or empty until it lands.
@@ -2750,6 +2761,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     .as_ref()
                     .and_then(|_| flatcraft_engine::commands::placed_frame(o)),
                 shapes: shape.counts,
+                colours: shape.colours.clone(),
                 shapes_pending,
                 shape_edits: o.shapes.is_some(),
                 text: o.text.clone(),
@@ -3183,6 +3195,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             .or_default()
             .insert(id, (input.key(), input.geometry, shape.clone()));
         snap.objects[i].shapes = shape.counts;
+        snap.objects[i].colours = shape.colours.clone();
         snap.objects[i].shapes_pending = false;
         snap.objects[i].shape = shape;
     }

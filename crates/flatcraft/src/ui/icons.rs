@@ -145,6 +145,8 @@ pub enum Icon {
     EditShapes,
     /// "Break apart": a path that splits in two.
     BreakApart,
+    /// "Split by colour": a book of colour swatches.
+    SplitByColour,
     /// "Auto-arrange group": a dashed frame with bars of different
     /// lengths inside.
     AutoArrangeGroup,
@@ -206,7 +208,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 123] = [
+    pub const ALL: [Icon; 124] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -307,6 +309,7 @@ impl Icon {
         Icon::Offset,
         Icon::EditShapes,
         Icon::BreakApart,
+        Icon::SplitByColour,
         Icon::AutoArrangeGroup,
         Icon::AutoCopyGroup,
         Icon::MakePlain,
@@ -398,6 +401,7 @@ impl Icon {
             Icon::Offset => svg!("squircle-dashed"),
             Icon::EditShapes => svg!("square-dashed-mouse-pointer"),
             Icon::BreakApart => svg!("split"),
+            Icon::SplitByColour => svg!("swatch-book"),
             Icon::AutoArrangeGroup => svg!("square-dashed-kanban"),
             Icon::AutoCopyGroup => svg!("square-stack"),
             Icon::MakePlain => svg!("boxes"),

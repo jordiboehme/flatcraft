@@ -277,6 +277,9 @@ pub enum Act {
     BreakApart,
     /// Makes the selected texts plain shapes (`object.text_to_paths`).
     ConvertToPaths,
+    /// Makes one step per colour of the selected designs
+    /// (`object.split_by_colour`).
+    SplitByColour,
     /// Puts the selection on the object clipboard and removes it.
     CutToClipboard,
     /// Puts a copy of the selection on the object clipboard.
@@ -442,7 +445,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 69] = [
+pub const TOOLS: [Tool; 70] = [
     tool(
         "import",
         Act::Import,
@@ -659,6 +662,15 @@ pub const TOOLS: [Tool; 69] = [
         G::Edit,
         Small,
         CONVERT_CARD,
+    ),
+    tool(
+        "split_by_colour",
+        Act::SplitByColour,
+        super::inside::SPLIT_BY_COLOUR,
+        Icon::SplitByColour,
+        G::Edit,
+        Small,
+        super::inside::SPLIT_BY_COLOUR_CARD,
     ),
     tool(
         "cut",
@@ -1117,7 +1129,7 @@ pub const TOOLS: [Tool; 69] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 83] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 84] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -1194,6 +1206,8 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 83] = [
     (Icon::EditShapes, &[], &[0]),
     // The two arrow heads go apart.
     (Icon::BreakApart, &[], &[0, 1]),
+    // The swatch on top: the colour you load now.
+    (Icon::SplitByColour, &[], &[0, 2]),
     // The three bars are the objects the frame keeps in order.
     (Icon::AutoArrangeGroup, &[], &[0, 1, 2]),
     // The whole square in front is the one the copies come from.
@@ -1368,6 +1382,7 @@ impl Tool {
             Act::Offset => "object.offset",
             Act::BreakApart => "object.break_apart",
             Act::ConvertToPaths => "object.text_to_paths",
+            Act::SplitByColour => "object.split_by_colour",
             Act::CutToClipboard => "object.cut",
             Act::CopyToClipboard => "object.copy",
             Act::Paste | Act::PasteInPlace | Act::PasteHere => "object.paste",
@@ -1387,13 +1402,17 @@ impl Tool {
     }
 
     /// Why it cannot run on the objects `ids`, as its card says it:
-    /// [`Self::blocked_for`], with Break apart's reason naming the object
-    /// ([`super::inside::break_apart_why`]).
+    /// [`Self::blocked_for`], with the reasons of Break apart and Split by
+    /// colour that name the object ([`super::inside::break_apart_why`],
+    /// [`super::inside::split_by_colour_why`]).
     pub fn why_text(&self, snap: &Snapshot, ids: &[u64]) -> Option<String> {
         let why = self.blocked_for(snap, ids)?;
         Some(match self.act {
             Act::BreakApart => {
                 super::inside::break_apart_why(snap, ids).unwrap_or_else(|| why.to_string())
+            }
+            Act::SplitByColour => {
+                super::inside::split_by_colour_why(snap, ids).unwrap_or_else(|| why.to_string())
             }
             _ => why.to_string(),
         })
@@ -1465,7 +1484,12 @@ impl Tool {
             return Some(NO_AREA);
         }
         // One long command at a time (`super::long`).
-        if snap.busy && matches!(self.act, Act::Import | Act::Trace | Act::Reload) {
+        if snap.busy
+            && matches!(
+                self.act,
+                Act::Import | Act::Trace | Act::Reload | Act::SplitByColour
+            )
+        {
             return Some(super::long::BUSY_CARD);
         }
         // What an auto group refuses. Move / Copy still copies a member of
@@ -1545,6 +1569,10 @@ impl Tool {
             Act::BreakApart if ids.is_empty() => Some(super::inside::BREAK_SELECT),
             Act::BreakApart => {
                 super::inside::break_apart_why(snap, ids).map(|_| super::inside::BREAK_NOTHING)
+            }
+            Act::SplitByColour if ids.is_empty() => Some(super::inside::SPLIT_SELECT),
+            Act::SplitByColour => {
+                super::inside::split_by_colour_why(snap, ids).map(|_| super::inside::SPLIT_NOTHING)
             }
             Act::Align(_, AlignTo::Selection) => {
                 (n < 2).then_some("Select 2 or more objects first. They line up with each other.")
@@ -1711,6 +1739,7 @@ impl Tool {
             }
             Act::BreakApart => push(actions, break_apart_action(doc_id, &named)),
             Act::ConvertToPaths => push(actions, convert_to_paths_action(doc_id, &named)),
+            Act::SplitByColour => push(actions, split_by_colour_action(doc_id, &named)),
             // Other apps get the objects too (`FlatCraftApp::copy_out`).
             Act::CutToClipboard | Act::CopyToClipboard => push(
                 actions,
@@ -1957,6 +1986,11 @@ pub fn all_texts(snap: &Snapshot, ids: &[u64]) -> bool {
 /// The `object.break_apart` of Break apart on `ids`.
 pub fn break_apart_action(doc_id: u64, ids: &[u64]) -> Action {
     Action::run(doc_id, "object.break_apart", json!({ "ids": ids }))
+}
+
+/// The `object.split_by_colour` of Split by colour on `ids`.
+pub fn split_by_colour_action(doc_id: u64, ids: &[u64]) -> Action {
+    Action::run(doc_id, "object.split_by_colour", json!({ "ids": ids }))
 }
 
 /// The `object.group` of Group (the ribbon, the context menu, Cmd+G).

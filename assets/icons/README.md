@@ -114,6 +114,7 @@ except the two files below.
 | Offset | squircle-dashed |
 | Edit shapes | square-dashed-mouse-pointer |
 | Break apart | split |
+| Split by colour | swatch-book |
 | Auto-arrange group | square-dashed-kanban |
 | Auto-copy group | square-stack |
 | Turn into a normal group | boxes |

@@ -411,10 +411,9 @@ fn resizing_settles_without_flipping() {
         seen.push((w, level));
     }
     assert_eq!(seen.last().unwrap().1, wide, "{seen:?}");
-    // With every action pinned, Create shows its icons and Arrange is its
-    // tile at 1920 pt: the Create group, with its Bridge and Shapes split
-    // buttons and the six shapes, took its room.
-    assert_eq!(seen[0].1, Some(Level::Folded(3)), "{seen:?}");
+    // With every action pinned (70 of them), some groups fold at 1920 pt
+    // already.
+    assert_eq!(seen[0].1, Some(Level::Folded(5)), "{seen:?}");
     assert_ne!(seen[5].1, Some(Level::Full), "{seen:?}");
 }
 

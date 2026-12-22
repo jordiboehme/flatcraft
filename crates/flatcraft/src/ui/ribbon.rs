@@ -864,6 +864,10 @@ pub const SEARCH_WORDS: &[(&str, &[&str])] = &[
         &["release", "separate", "ungroup", "split", "contour"],
     ),
     (
+        "split_by_colour",
+        &["colour", "color", "layers", "separate"],
+    ),
+    (
         "shape.line",
         &["line", "score line", "fold line", "straight"],
     ),

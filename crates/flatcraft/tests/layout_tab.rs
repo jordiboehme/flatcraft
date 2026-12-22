@@ -122,6 +122,7 @@ fn each_action_is_in_its_group_in_order() {
             "edit_shapes",
             "break_apart",
             "convert_to_paths",
+            "split_by_colour",
             "cut",
             "copy",
             "paste",

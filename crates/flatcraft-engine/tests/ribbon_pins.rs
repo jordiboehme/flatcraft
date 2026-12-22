@@ -192,8 +192,9 @@ fn the_auto_copy_and_normal_group_rows_follow_auto_arrange_and_are_not_pinned() 
 #[test]
 fn convert_to_paths_follows_break_apart_and_is_not_pinned() {
     let at = |id: &str| RIBBON_PIN_IDS.iter().position(|p| *p == id).unwrap();
-    assert_eq!(RIBBON_PIN_IDS.len(), 69);
+    assert_eq!(RIBBON_PIN_IDS.len(), 70);
     assert_eq!(at("convert_to_paths"), at("break_apart") + 1);
+    assert_eq!(at("split_by_colour"), at("convert_to_paths") + 1);
     assert!(
         !default_ribbon_pins()
             .iter()
@@ -205,7 +206,7 @@ fn convert_to_paths_follows_break_apart_and_is_not_pinned() {
 
 #[test]
 fn pin_ids_follow_the_table() {
-    assert_eq!(RIBBON_PIN_IDS.len(), 69);
+    assert_eq!(RIBBON_PIN_IDS.len(), 70);
     let at = |id: &str| RIBBON_PIN_IDS.iter().position(|p| *p == id).unwrap();
     // The Shapes split button and its six shapes come right after Text.
     let shapes = [

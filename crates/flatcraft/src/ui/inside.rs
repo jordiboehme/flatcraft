@@ -3,6 +3,7 @@
 //! in; Escape, another selection, document or workspace, Import, and the
 //! object being gone come back out.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use flatcraft_core::document::{Document, Object, ObjectId};
@@ -21,7 +22,7 @@ use serde_json::json;
 
 use super::canvas::CanvasView;
 use super::groups::card;
-use super::prepare::{Drag, Inside, InsideView, PrepareState, SizeField, Snapshot};
+use super::prepare::{Drag, Inside, InsideView, ObjView, PrepareState, SizeField, Snapshot};
 use super::theme::Tokens;
 use super::tools::Act;
 use super::{Action, metrics};
@@ -70,6 +71,17 @@ pub const BREAK_NOTHING: &str = "Nothing here can be broken apart.";
 /// Why Break apart waits with nothing selected.
 pub const BREAK_SELECT: &str = "Select the objects to break apart first.";
 
+/// The name of Split by colour, and its card.
+pub const SPLIT_BY_COLOUR: &str = "Split by colour";
+pub const SPLIT_BY_COLOUR_CARD: &str = "Makes one step per colour of an imported design, so you load one sheet or pen after the other. Each step keeps the settings you have now and knows its colour. A shape under another colour stays whole, like stickers on top of each other. The parts no longer follow the file.";
+
+/// Why Split by colour waits with nothing selected.
+pub const SPLIT_SELECT: &str = "Select the design to split by colour first.";
+
+/// Why Split by colour is dimmed where no reason with a name fits (the
+/// cards show [`split_by_colour_why`]).
+pub const SPLIT_NOTHING: &str = "Nothing here can be split by colour.";
+
 /// Why Ungroup is dimmed on one object with more than one shape.
 pub const UNGROUP_SHAPES: &str = "This is one object, not a group. Double-click it (Edit shapes) to move or hide one shape, or use Break apart for separate objects.";
 
@@ -79,6 +91,8 @@ pub const UNGROUP_SHAPES: &str = "This is one object, not a group. Double-click 
 pub const COPIES_INSIDE: &str = "Copies are made of whole objects. Leave the object (Esc) first.";
 /// Break apart.
 pub const BREAK_INSIDE: &str = "Leave the object (Esc) first, then break it apart.";
+/// Split by colour.
+pub const SPLIT_INSIDE: &str = "Leave the object (Esc) first, then split it by colour.";
 /// Mirror.
 pub const MIRROR_INSIDE: &str = "Inside an object you move, resize and turn shapes. To mirror, leave the object (Esc) and mirror all of it.";
 /// Offset.
@@ -422,8 +436,8 @@ pub fn fixed_why(snap: &Snapshot) -> Option<&'static str> {
 
 /// Why the action `act` waits inside an object, as the person reads it:
 /// the actions on whole objects (copies, mirror, outlines, lining up,
-/// groups and the stacking order, Break apart, Edit shapes itself, the
-/// clipboard). `None` for the ones that work inside (on the picked shapes
+/// groups and the stacking order, Break apart, Split by colour, Edit
+/// shapes itself, the clipboard). `None` for the ones that work inside (on the picked shapes
 /// or the object).
 pub fn inside_blocked(act: Act) -> Option<&'static str> {
     Some(match act {
@@ -432,6 +446,7 @@ pub fn inside_blocked(act: Act) -> Option<&'static str> {
         }
         Act::MoveCopy => MOVE_COPY_INSIDE,
         Act::BreakApart => BREAK_INSIDE,
+        Act::SplitByColour => SPLIT_INSIDE,
         Act::EditShapes => EDIT_INSIDE,
         Act::MirrorHorizontal | Act::MirrorVertical => MIRROR_INSIDE,
         Act::Offset => OFFSET_INSIDE,
@@ -511,6 +526,96 @@ pub fn break_apart_why(snap: &Snapshot, ids: &[u64]) -> Option<String> {
     }
 }
 
+/// Why Split by colour passes the object `o` by, whatever its colours
+/// are, as the engine says it (`colours::why_not`). A bridge that holds
+/// it is left to the engine.
+pub fn split_passes_by(snap: &Snapshot, o: &ObjView) -> Option<String> {
+    use flatcraft_engine::colours::{FOLLOWED, IN_GROUP, NO_COLOURS};
+    if o.is_pattern()
+        || o.is_bridge()
+        || o.basic_shape.is_some()
+        || o.text.is_some()
+        || o.raster()
+        || o.is_outline()
+    {
+        Some(NO_COLOURS.into())
+    } else if o.geometry.is_empty() {
+        Some(no_lines(&o.name))
+    } else if o.parent.is_some() {
+        Some(IN_GROUP.into())
+    } else if o.projection.is_some()
+        || snap.links.by_source.contains_key(&o.id)
+        || snap.objects.iter().any(|x| x.projection == Some(o.id))
+    {
+        Some(FOLLOWED.into())
+    } else {
+        None
+    }
+}
+
+/// Why Split by colour cannot split `ids` (objects, or groups for all the
+/// objects in them), as the engine says it and in its order: `None` when
+/// it can. Read from the colours each built shape holds, so it is cheap
+/// every frame; the engine stays the judge of what is not seen here (free
+/// steps, bridges), and of shapes still being read.
+pub fn split_by_colour_why(snap: &Snapshot, ids: &[u64]) -> Option<String> {
+    use flatcraft_engine::colours::{
+        ONE_COLOUR, ONLY_MIXED, SEVERAL_STEPS, TOO_MANY_COLOURS, leaders_of,
+    };
+    if snap.inside.is_some() {
+        return Some(SPLIT_INSIDE.to_string());
+    }
+    let mut first: Option<String> = None;
+    let mut picked: HashSet<u64> = HashSet::new();
+    for leaf in ids.iter().flat_map(|id| snap.leaves_of(*id)) {
+        let Some(o) = snap.object(leaf) else { continue };
+        match split_passes_by(snap, o) {
+            Some(why) => {
+                first.get_or_insert(why);
+            }
+            None => {
+                picked.insert(leaf);
+            }
+        }
+    }
+    if picked.is_empty() {
+        return Some(first.unwrap_or_else(|| SPLIT_SELECT.to_string()));
+    }
+    let picked: Vec<&ObjView> = snap
+        .objects
+        .iter()
+        .filter(|o| picked.contains(&o.id))
+        .collect();
+    if picked.iter().any(|o| o.step != picked[0].step) {
+        return Some(SEVERAL_STEPS.to_string());
+    }
+    if picked.iter().any(|o| o.shapes_pending) {
+        return None;
+    }
+    let mut all: Vec<Option<[u8; 3]>> = Vec::new();
+    for o in &picked {
+        match &o.colours {
+            Some(c) => all.extend(c.iter()),
+            None => return Some(TOO_MANY_COLOURS.to_string()),
+        }
+    }
+    match leaders_of(all.iter().copied()) {
+        Err(()) => Some(TOO_MANY_COLOURS.to_string()),
+        // Reds of two files that look the same: a shade between them may
+        // still count as a second colour, which only the engine sees.
+        Ok(l) if l.len() < 2 && all.iter().any(|c| *c != all[0]) => None,
+        Ok(l) if l.len() < 2 => {
+            let why = if l.first() == Some(&None) {
+                ONLY_MIXED
+            } else {
+                ONE_COLOUR
+            };
+            Some(why.to_string())
+        }
+        Ok(_) => None,
+    }
+}
+
 /// The notice after a retrace (`from_file` false), a reload or a relink
 /// that reset `n` shape edits.
 pub fn reset_notice(n: usize, from_file: bool) -> String {
@@ -585,6 +690,24 @@ pub fn break_notice(reply: &serde_json::Value, first_group: &str) -> String {
         text.push_str(&format!(
             " {skipped} could not be split and stay as they are."
         ));
+    }
+    text
+}
+
+/// The notice after Split by colour, from the reply of
+/// `object.split_by_colour` (`{steps, colours_found, skipped}`).
+pub fn split_notice(reply: &serde_json::Value) -> String {
+    let steps = reply["steps"].as_array().map_or(0, Vec::len);
+    let colours = reply["colours_found"].as_u64().unwrap_or_default() as usize;
+    let mut text = if steps < colours {
+        format!("{colours} colours, {steps} steps. The closest colours share one.")
+    } else {
+        format!("{colours} colours, {steps} steps. Assemble the team!")
+    };
+    match reply["skipped"].as_array().map_or(0, Vec::len) {
+        0 => {}
+        1 => text.push_str(" 1 could not be split and stays as it is."),
+        n => text.push_str(&format!(" {n} could not be split and stay as they are.")),
     }
     text
 }

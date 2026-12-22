@@ -2507,6 +2507,11 @@ impl FlatCraftApp {
         // Also job.send and the job controls: the runner never runs under
         // the session lock.
         if flatcraft_engine::unlocked::may_run_unlocked(command) {
+            // A second click on a split that runs: its design is gone when
+            // the first one is done.
+            if command == "object.split_by_colour" && self.long.has(command) {
+                return None;
+            }
             // Off the session lock on a worker; its result is taken in
             // `finish_long`, in this frame when it is quick.
             self.run_long(long::LongJob {
@@ -2770,6 +2775,10 @@ impl FlatCraftApp {
                 toast = toast.with_action(toasts::ToastAction::ShowJob(id));
             }
             self.toast(toast);
+            return;
+        }
+        if command == "object.split_by_colour" {
+            self.split_done(doc_id, v, Some(&name));
             return;
         }
         let count = |n: usize, one: &str, many: &str| {
@@ -3236,12 +3245,63 @@ impl FlatCraftApp {
                 };
                 self.toast(Toast::info(text));
             }
+            "object.split_by_colour" => {
+                p.all_steps_shown = true;
+                p.all_steps_flipped_by = None;
+                self.split_done(doc_id, result, None);
+            }
             "object.unlink" => p.sources.forget(&ids(&result["ids"])),
             "object.delete" | "object.cut" => p.sources.forget(&ids(&result["deleted"])),
             "object.paste" => self.pasted(doc_id, result),
             _ => {}
         }
         self.shape_resets(command, doc_id, result);
+    }
+
+    /// After Split by colour in document `doc_id`: every step that got a
+    /// part shows, and a toast counts the steps, with an Undo while nothing
+    /// else changed. `elsewhere` is the name of a document that is not the
+    /// active one: Undo works on the active one only.
+    fn split_done(&mut self, doc_id: u64, result: &Value, elsewhere: Option<&str>) {
+        let revision = {
+            let mut s = lock(&self.session);
+            let hidden: Vec<u64> = s.doc_index(doc_id).map_or_else(
+                |_| Vec::new(),
+                |i| {
+                    let hidden = &s.docs[i].document.step_view.hidden;
+                    result["steps"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|step| step["id"].as_u64())
+                        .filter(|id| hidden.iter().any(|h| u64::from(h.0) == *id))
+                        .collect()
+                },
+            );
+            for id in hidden {
+                // The step is there: the split has just named it.
+                let show = json!({ "id": id, "hidden": false });
+                let _ = s.execute_in(doc_id, "steps.show", show, Origin::User);
+            }
+            s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
+        };
+        let text = inside::split_notice(result);
+        let mut toast = Toast::info(match elsewhere {
+            Some(name) => format!("{name}: {text}"),
+            None => text,
+        });
+        // A hint stays until it is closed, also once the Undo is gone.
+        if let Some(note) = result["note"].as_str() {
+            toast = toast.with_detail(note).sticky();
+        }
+        if let (Some(revision), None) = (revision, elsewhere) {
+            toast = toast.with_action(toasts::ToastAction::Undo {
+                doc_id,
+                revision,
+                card: toasts::UNDO_SPLIT_CARD,
+            });
+        }
+        self.toast(toast);
     }
 
     /// After a paste into document `doc_id`: a toast that says how many

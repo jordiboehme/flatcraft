@@ -2131,6 +2131,7 @@ fn every_dimmed_action_inside_says_why() {
         (Item::Offset, inside::OFFSET_INSIDE),
         (Item::EditShapes, inside::EDIT_INSIDE),
         (Item::BreakApart, inside::BREAK_INSIDE),
+        (Item::SplitByColour, inside::SPLIT_INSIDE),
         (Item::Align, inside::ALIGN_INSIDE),
         (Item::Distribute, inside::ALIGN_INSIDE),
         (Item::Group, inside::GROUP_INSIDE),
@@ -2176,6 +2177,7 @@ fn every_dimmed_action_inside_says_why() {
                 ("Offset... (Edit)", inside::OFFSET_INSIDE),
                 ("Edit shapes (Edit)", inside::EDIT_INSIDE),
                 ("Break apart (Edit)", inside::BREAK_INSIDE),
+                ("Split by colour (Edit)", inside::SPLIT_INSIDE),
             ],
         ),
         (

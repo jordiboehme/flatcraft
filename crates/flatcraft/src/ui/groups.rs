@@ -934,7 +934,8 @@ const COLUMN: f32 = 270.0;
 /// The rows of a group's list. Each row runs its action; hovering it shows
 /// its card beside the list and its pin toggle. Align and Distribute get a
 /// column of their own and the other rows a second one, so a long list
-/// fits a small window; a list taller than the window scrolls.
+/// fits a small window. Another list that is taller than the window has
+/// room for stands in two columns too; one that is taller still scrolls.
 pub fn list(ui: &mut Ui, group: GroupId, cx: &mut Cx) {
     let to = AlignTo::of(cx.st.fields.align_to_area);
     // Rows with an option show the ones of the option picked above.
@@ -953,12 +954,28 @@ pub fn list(ui: &mut Ui, group: GroupId, cx: &mut Cx) {
         std::mem::swap(&mut left, &mut right);
     }
     let room = ui.ctx().content_rect().bottom() - ui.next_widget_position().y - 48.0;
+    let space = ui.spacing();
+    let row = ICON_SIZE + 2.0 * space.button_padding.y + space.item_spacing.y;
+    let halved = right.is_empty() && left.len() as f32 * row > room;
+    if halved {
+        right = left.split_off(left.len().div_ceil(2));
+    }
     egui::ScrollArea::vertical()
         .max_height(room.max(120.0))
         .show(ui, |ui| {
             ui.horizontal_top(|ui| {
+                let top = ui.min_rect().top();
                 column(ui, &left, cx);
-                if !right.is_empty() {
+                if halved {
+                    // Two short columns: the line between them is as tall
+                    // as they are, not as the room there is.
+                    let tall = ui.min_rect().bottom() - top;
+                    ui.scope(|ui| {
+                        ui.set_max_height(tall);
+                        ui.separator();
+                    });
+                    column(ui, &right, cx);
+                } else if !right.is_empty() {
                     ui.separator();
                     column(ui, &right, cx);
                 }

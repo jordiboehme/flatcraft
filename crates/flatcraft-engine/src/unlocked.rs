@@ -15,7 +15,7 @@
 //!    revision, with the same path and profiles, the result is stored
 //!    (`DocState::adopt`): the same undo step, dirty flag, selection, last
 //!    job and caches the command left. Otherwise an import, paste, trace,
-//!    reload or relink is applied to the document as it is now
+//!    reload, relink or split by colour is applied to the document as it is now
 //!    ([`rebase`]), and any other command runs once more on a new
 //!    snapshot; when the document changed again it fails with
 //!    [`changed_error`]. A closed document fails with [`closed`].
@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use flatcraft_core::document::{Document, ObjectId};
+use flatcraft_core::geometry::CutPath;
 use serde_json::Value;
 
 use crate::commands::export::{ExportParams, PreparedExport, prepare_export};
@@ -48,9 +49,10 @@ use crate::session::{
 /// Every command here retries once: nothing built on an older state is
 /// stored or written, and the agent's request still holds on the new
 /// state, so one more try usually wins.
-/// - The imports, the paste of data, retrace, reload and relink change
-///   the document: their result on an older state would undo the change
-///   made meanwhile.
+/// - The imports, the paste of data, retrace, reload, relink and the
+///   split by colour change the document: their result on an older state
+///   would undo the change made meanwhile. A design that itself changed is
+///   not split ([`design_changed`]).
 /// - `job.preview` stores the plan as the last job, and an agent decides
 ///   on a send by its numbers.
 /// - `job.simulate` and `job.compare_strategies` store the simulation as
@@ -73,6 +75,7 @@ pub fn stale_policy(id: &str) -> Option<&'static str> {
         "object.retrace" => "the image was traced",
         "object.reload" => "the files were read again",
         "object.relink" => "the file was read",
+        SPLIT => "the design was split",
         "job.preview" => "the job was planned",
         "job.simulate" => "the job was simulated",
         "job.compare_strategies" => "the strategies were compared",
@@ -209,6 +212,7 @@ pub fn closed(id: &str) -> CommandError {
             "object.retrace" => "The trace was not applied: its document was closed.",
             "object.reload" => "The files were not read again: their document was closed.",
             "object.relink" => "The file was not linked: its document was closed.",
+            SPLIT => "The design was not split: its document was closed.",
             "document.export" => "The export was not written: its document was closed.",
             _ => "Nothing was changed: the document was closed.",
         }
@@ -781,7 +785,58 @@ pub fn rebases(id: &str) -> bool {
             | "object.retrace"
             | "object.reload"
             | "object.relink"
+            | SPLIT
     )
+}
+
+/// The command that splits a design by colour.
+const SPLIT: &str = "object.split_by_colour";
+
+/// The error of a split by colour whose design changed or went away while
+/// it ran.
+pub fn design_changed() -> CommandError {
+    CommandError::Refused(
+        "The design changed while it was split, so nothing was split. Try again.".into(),
+    )
+}
+
+/// The objects a split by colour was asked for, as they were then.
+struct Design(Vec<(ObjectId, Arc<Vec<CutPath>>)>);
+
+impl Design {
+    /// The objects of `params` in the document `st`; the selection of now
+    /// is written into `params` when it names none, so a later selection
+    /// is never split in its place.
+    fn pin(st: &crate::session::DocState, params: &mut Value) -> Self {
+        if let Some(p) = params.as_object_mut()
+            && p.get("ids")
+                .is_none_or(|ids| ids.as_array().is_some_and(Vec::is_empty))
+            && !st.selection.is_empty()
+        {
+            let ids: Vec<u64> = st.selection.iter().map(|i| i.0).collect();
+            p.insert("ids".into(), ids.into());
+        }
+        let ids: Vec<u64> = params["ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .collect();
+        // Ids that name nothing are the command's own error.
+        let ids = crate::commands::expand_ids(&st.document, &ids).unwrap_or_default();
+        Self(
+            ids.into_iter()
+                .filter_map(|id| Some((id, st.document.get(id)?.geometry.clone())))
+                .collect(),
+        )
+    }
+
+    /// Each of them is still there with the same lines.
+    fn is_same_in(&self, doc: &Document) -> bool {
+        self.0
+            .iter()
+            .all(|(id, was)| doc.get(*id).is_some_and(|o| Arc::ptr_eq(&o.geometry, was)))
+    }
 }
 
 /// A command that runs on a snapshot off the lock with its slow steps
@@ -803,12 +858,17 @@ fn rebase(
     // The document it runs in is pinned at the first snapshot, also for
     // an agent: a tab switch meanwhile never moves it to another one.
     let mut doc = doc;
+    let mut params = params;
+    let mut design: Option<Design> = None;
     for _ in 0..TRIES {
         let (mut scratch, key, base, hook) = {
             let mut s = lock(session);
             begin(&mut s, origin);
             let index = target(&s, doc, id)?;
             doc = Some(s.docs[index].id());
+            if id == SPLIT && design.is_none() {
+                design = Some(Design::pin(&s.docs[index], &mut params));
+            }
             (
                 s.scratch_of(index),
                 Key::of(&s, index),
@@ -833,6 +893,11 @@ fn rebase(
         if Key::of(&s, index) == key {
             s.docs[index].adopt(&base, twin);
             return result;
+        }
+        if let Some(d) = &design
+            && !d.is_same_in(&s.docs[index].document)
+        {
+            return Err(design_changed());
         }
         let Some(memo) = memo else {
             // The snapshot run panicked: its error stands.

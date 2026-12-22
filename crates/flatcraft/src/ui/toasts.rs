@@ -63,6 +63,10 @@ pub const UNDO_MATERIAL_CARD: &str =
 /// The hover card of [`UNDO`] on the notice of a paste.
 pub const UNDO_PASTE_CARD: &str = "Takes the pasted objects away again.";
 
+/// The hover card of [`UNDO`] on the notice of Split by colour.
+pub const UNDO_SPLIT_CARD: &str =
+    "Puts the design back into one piece and takes the new steps away.";
+
 /// The hover card of [`UNDO`] on the notice of projections that became
 /// plain objects.
 pub const UNDO_PLAIN_CARD: &str =
