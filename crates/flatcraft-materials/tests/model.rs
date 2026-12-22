@@ -98,8 +98,6 @@ fn type_facts_are_validated_with_the_preset_limits() {
     let t = ty("a", "overcut_mm = 9.0\n");
     let e = load(&[MANIFEST, ("types/a.toml", &t)]).unwrap_err();
     assert!(e.message.contains("overcut"), "{e}");
-    let t = ty("a", "min_radius_mm = 99.0\n");
-    assert!(load(&[MANIFEST, ("types/a.toml", &t)]).is_err());
     let t = ty(
         "a",
         "corner_mode = { LiftOvershoot = { overshoot_mm = 3.0 } }\n",

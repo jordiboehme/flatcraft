@@ -324,6 +324,36 @@ fn no_room_for_the_warm_up_cut_is_a_fact_and_no_warning() {
     assert!(h.query_by_label(WARM_UP).is_none());
 }
 
+/// Small round corners and dots are what an intricate design is made of:
+/// Prepare shows no card about them and the dot stays ready.
+#[test]
+fn a_design_full_of_small_curves_stays_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut body = String::new();
+    for k in 0..12 {
+        let x = 10 + k * 7;
+        body += &format!(
+            r#"<rect x="{x}" y="20" width="4" height="3" rx="0.2"/><circle cx="{x}" cy="40" r="0.2"/>"#
+        );
+    }
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">{body}</svg>"#
+    );
+    run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "dense" }),
+    );
+    let mut h = harness_sized(&dir, s, [1400.0, 900.0], 8, |a| a);
+    h.run_plan();
+    assert_eq!(both_dots(&mut h), (Dot::Ready, Dot::Ready));
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    assert_eq!(app(&h).ui.cut.job().unwrap().warnings, Vec::<String>::new());
+    assert!(!has(&h, "tighter than"));
+}
+
 #[test]
 fn the_job_tells_choices_from_problems_and_nothing_to_cut() {
     let (_d, s, mut h, ids) = four(1400.0);

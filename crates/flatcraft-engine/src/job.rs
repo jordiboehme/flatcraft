@@ -23,7 +23,7 @@ use flatcraft_materials::facts::CornerModeSpec;
 use flatcraft_path::{
     Alignment, AppliedCompensation, Compensation, CornerFeel, CornerMode, CornerSpeed, CutPlan,
     HostSettings, PathRef, PipelineSettings, PlacedPath, PlanError, StrategySettings, Toolpath,
-    ToolpathKind, knife, plan_with_regions,
+    ToolpathKind, plan_with_regions,
 };
 use serde_json::{Value, json};
 
@@ -310,16 +310,6 @@ pub(crate) fn collapsed_warning(n: usize) -> String {
     }
 }
 
-/// The warning for curves tighter than the material's minimum radius
-/// `r_mm`.
-pub(crate) fn tight_curves_warning(n: usize, r_mm: f64) -> String {
-    if n == 1 {
-        format!("1 curve is tighter than {r_mm} mm. It may come out rounded or torn.")
-    } else {
-        format!("{n} curves are tighter than {r_mm} mm. They may come out rounded or torn.")
-    }
-}
-
 /// The warning when host compensation steers with another offset than the
 /// plotter's blade offset.
 pub(crate) fn offset_mismatch_warning(host_mm: f64, blade_mm: f64) -> String {
@@ -331,18 +321,6 @@ pub(crate) fn offset_mismatch_warning(host_mm: f64, blade_mm: f64) -> String {
 /// How far apart the host offset and the blade offset may be before the
 /// job warns: closer is the same number typed twice.
 const OFFSET_SAME_MM: f64 = 1e-9;
-
-/// The places where the first pass of a `Cut` toolpath bends tighter than
-/// `min_radius_mm`, over the first lap only, so passes, chained laps and
-/// the overcut never count a curve twice. The same in every compensation
-/// mode: it reads the intended tip path.
-fn tight_curves(plan: &CutPlan, min_radius_mm: f64) -> usize {
-    plan.toolpaths
-        .iter()
-        .filter(|t| t.kind == ToolpathKind::Cut && t.pass == 1)
-        .map(|t| knife::min_radius_spots(t.lap(), min_radius_mm).len())
-        .sum()
-}
 
 /// Where the knife is steered for `plotter` on `media` with `strategy`:
 /// the tip path for firmware and no compensation; host compensation with
@@ -2004,7 +1982,6 @@ pub(crate) fn build_planned_with(
         objects,
         job,
         plotter,
-        material,
         ..
     } = input;
     let cut = input.cut_geometry();
@@ -2264,18 +2241,6 @@ pub(crate) fn build_planned_with(
     let not_cut = paths_not_cut(&cut_plan, &emitted.collapsed);
     if not_cut > 0 {
         warnings.push(collapsed_warning(not_cut));
-    }
-    // Every mode: the blade rounds tight curves with or without host
-    // compensation. Without a radius of the material the warning counts from
-    // the same offset as the size limits.
-    let min_radius_mm = material.min_radius_mm.unwrap_or(plotter.limit_offset_mm());
-    let tight = if input.pen() {
-        0
-    } else {
-        tight_curves(&cut_plan, min_radius_mm)
-    };
-    if tight > 0 {
-        warnings.push(tight_curves_warning(tight, min_radius_mm));
     }
     // Plan decision (spec 8.5 vs 9): host compensation steers with the
     // profile's offset, the value the offset series tunes; the simulator
@@ -2952,7 +2917,6 @@ mod tests {
             dropped_short_warning(3),
             collapsed_warning(1),
             collapsed_warning(3),
-            tight_curves_warning(2, 0.25),
             offset_mismatch_warning(0.3, 0.25),
         ] {
             assert!(!t.contains('\u{2014}'), "{t}");
@@ -2960,10 +2924,6 @@ mod tests {
         assert_eq!(
             dropped_short_warning(2),
             "2 paths are shorter than half a plotter step and are not cut."
-        );
-        assert_eq!(
-            tight_curves_warning(3, 0.25),
-            "3 curves are tighter than 0.25 mm. They may come out rounded or torn."
         );
         assert_eq!(
             offset_mismatch_warning(0.3, 0.25),

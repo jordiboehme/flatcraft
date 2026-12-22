@@ -36,7 +36,7 @@ pub const PLOTTER_ID: &str = "bench";
 /// machines does not show as a change.
 pub const ROUNDING: f64 = 1e-6;
 
-/// The case whose dots are mostly below the material's minimum radius:
+/// The case whose dots are mostly smaller than the blade can turn around:
 /// its rows are report only for the device limit.
 pub const TINY_DOTS: &str = "tiny-dots";
 

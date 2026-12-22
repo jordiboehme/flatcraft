@@ -29,7 +29,6 @@ pub struct MaterialFacts {
     pub mat_tack: MatTack,
     pub overcut_mm: f64,
     pub corner_mode: CornerModeSpec,
-    pub min_radius_mm: Option<f64>,
     pub track_enhancing: bool,
     pub reverse_alternate_passes: bool,
     pub tips: String,
@@ -46,7 +45,6 @@ impl MaterialFacts {
             mat_tack: t.mat_tack,
             overcut_mm: t.overcut_mm,
             corner_mode: t.corner_mode,
-            min_radius_mm: t.min_radius_mm,
             track_enhancing: t.track_enhancing,
             reverse_alternate_passes: t.reverse_alternate_passes,
             tips: t.tips.clone(),
@@ -63,7 +61,6 @@ impl MaterialFacts {
         self.mat_tack = o.mat_tack.unwrap_or(self.mat_tack);
         self.overcut_mm = o.overcut_mm.unwrap_or(self.overcut_mm);
         self.corner_mode = o.corner_mode.unwrap_or(self.corner_mode);
-        self.min_radius_mm = o.min_radius_mm.or(self.min_radius_mm);
         self.track_enhancing = o.track_enhancing.unwrap_or(self.track_enhancing);
         self.reverse_alternate_passes = o
             .reverse_alternate_passes

@@ -107,7 +107,6 @@ fn read_type(path: &str, text: &str) -> Result<TypeFile, DataError> {
         path,
         Some(t.overcut_mm),
         Some(t.corner_mode),
-        t.min_radius_mm,
         t.thickness_um.as_ref(),
         t.grammage_gsm.as_ref(),
     )?;
@@ -121,7 +120,6 @@ fn read_product(path: &str, text: &str) -> Result<ProductFile, DataError> {
         path,
         p.facts.overcut_mm,
         p.facts.corner_mode,
-        p.facts.min_radius_mm,
         p.facts.thickness_um.as_ref(),
         p.facts.grammage_gsm.as_ref(),
     )?;

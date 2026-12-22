@@ -1414,41 +1414,6 @@ fn every_sample_loads_plans_without_warnings_and_fits_the_default_mat() {
         }
         let job = flatcraft_engine::job::build(&st).unwrap();
         assert!(!job.plan.toolpaths.is_empty());
-        // A centre line follows the middle of its letters, with small
-        // bends where strokes meet: those are the only tight curves a
-        // sample may have. Without its centre lines the job has no
-        // warning at all.
-        let centre_lines: Vec<u64> = st
-            .doc()
-            .document
-            .objects
-            .iter()
-            .filter(|o| {
-                o.text
-                    .as_ref()
-                    .is_some_and(|t| t.draw == flatcraft_core::text::Draw::CentreLine)
-            })
-            .map(|o| o.id.0)
-            .collect();
-        if centre_lines.is_empty() {
-            assert!(job.warnings.is_empty(), "{}: {:?}", sample.id, job.warnings);
-            continue;
-        }
-        assert!(
-            job.warnings
-                .iter()
-                .all(|w| w.contains("tighter than") && w.contains("mm.")),
-            "{}: {:?}",
-            sample.id,
-            job.warnings
-        );
-        st.execute(
-            "object.delete",
-            json!({ "ids": centre_lines }),
-            Origin::User,
-        )
-        .unwrap();
-        let job = flatcraft_engine::job::build(&st).unwrap();
         assert!(job.warnings.is_empty(), "{}: {:?}", sample.id, job.warnings);
     }
 }

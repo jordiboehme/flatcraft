@@ -340,50 +340,31 @@ fn host_axis_outside_media_is_refused_with_object_name() {
     run(&mut s, "job.preview", json!({}));
 }
 
-/// A filled circle of radius `r` at `cx`, `cy`, and a big square.
-fn circle_svg(r: f64) -> String {
-    format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="40" y="40" width="30" height="30"/><circle cx="20" cy="20" r="{r}"/></svg>"#
-    )
-}
-
+/// A design full of small round corners and dots is a normal design: the job
+/// says nothing about its curves, whoever steers the blade.
 #[test]
-fn tight_curves_warn_in_every_mode() {
+fn a_dense_design_has_no_warning() {
     let d = dirs();
-    // Firmware, blade 0.25: a 0.2 mm circle is tighter (a 0.1 mm one is a sliver now,
-    // thinner than half the blade offset, and not cut), a 5 mm one is not.
-    let mut s = session(&d);
-    import(&mut s, &circle_svg(0.2), "dot");
-    let w = warnings(&run(&mut s, "job.preview", json!({})));
-    assert!(
-        w.iter()
-            .any(|w| w == "1 curve is tighter than 0.25 mm. It may come out rounded or torn."),
-        "{w:?}"
+    let mut body = String::new();
+    for k in 0..40 {
+        let (x, y) = (10 + k % 8 * 10, 10 + k / 8 * 10);
+        body += &format!(
+            r#"<rect x="{x}" y="{y}" width="4" height="3" rx="0.2"/><circle cx="{}" cy="{y}" r="0.2"/>"#,
+            x + 6
+        );
+    }
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">{body}</svg>"#
     );
+    let none = Vec::<String>::new();
     let mut s = session(&d);
-    import(&mut s, &circle_svg(5.0), "coin");
-    let w = warnings(&run(&mut s, "job.preview", json!({})));
-    assert!(!w.iter().any(|w| w.contains("tighter than")), "{w:?}");
-
-    // Host, blade 0.3: the same warning, with the blade offset.
-    let mut s = host_session(&d, "host", 0.3, 0.3, "");
-    import(&mut s, &circle_svg(0.2), "dot");
-    let w = warnings(&run(&mut s, "job.preview", json!({})));
-    assert!(
-        w.iter()
-            .any(|w| w == "1 curve is tighter than 0.3 mm. It may come out rounded or torn."),
-        "{w:?}"
-    );
-
-    // Two passes cut the same curve twice, but it is one curve.
-    let mut s = session(&d);
-    import(&mut s, &circle_svg(0.2), "dot");
+    import(&mut s, &svg, "dense");
+    assert_eq!(warnings(&run(&mut s, "job.preview", json!({}))), none);
     run(&mut s, "job.set_overrides", json!({ "passes": 2 }));
-    let w = warnings(&run(&mut s, "job.preview", json!({})));
-    assert!(
-        w.iter().any(|w| w.starts_with("1 curve is tighter")),
-        "{w:?}"
-    );
+    assert_eq!(warnings(&run(&mut s, "job.preview", json!({}))), none);
+    let mut s = host_session(&d, "host", 0.3, 0.3, "");
+    import(&mut s, &svg, "dense");
+    assert_eq!(warnings(&run(&mut s, "job.preview", json!({}))), none);
 }
 
 #[test]
@@ -671,32 +652,6 @@ fn a_built_job_is_only_frozen_for_the_plotter_it_was_built_for() {
     assert_eq!(view.state, flatcraft_engine::jobs::JobState::Done);
     assert_eq!(view.files.len(), 3, "{view:?}");
     assert!(view.files[0].ends_with("ok.gpgl"));
-}
-
-/// A tile with four corners rounded with the blade's own radius warns
-/// about exactly 4 curves, however coarsely the plotter flattens curves.
-#[test]
-fn rounded_corners_warn_at_any_flatten_tolerance() {
-    let d = dirs();
-    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="10" height="6" rx="0.25"/></svg>"#;
-    for (k, tol) in [0.005, 0.01, 0.02, 0.03, 0.05].into_iter().enumerate() {
-        let id = format!("tol-{k}");
-        user_plotter(
-            d.config.path(),
-            &id,
-            &format!("flatten_tolerance_mm = {tol:?}\n"),
-        );
-        let mut s = session(&d);
-        run(&mut s, "job.set_plotter", json!({ "id": id }));
-        import(&mut s, svg, "tile");
-        let w = warnings(&run(&mut s, "job.preview", json!({})));
-        assert!(
-            w.iter()
-                .any(|w| w
-                    == "4 curves are tighter than 0.25 mm. They may come out rounded or torn."),
-            "tolerance {tol}: {w:?}"
-        );
-    }
 }
 
 /// The bytes of [`SQUARE`] on the plain preset, whose plotter steers the

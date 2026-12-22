@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use flatcraft_core::limits::{MAX_CORNER_OVERSHOOT_MM, MAX_MIN_RADIUS_MM, MAX_OVERCUT_MM};
+use flatcraft_core::limits::{MAX_CORNER_OVERSHOOT_MM, MAX_OVERCUT_MM};
 use serde::Serialize;
 
 use crate::facts::{Band, CornerModeSpec};
@@ -99,7 +99,6 @@ pub(crate) fn check_facts(
     path: &str,
     overcut_mm: Option<f64>,
     corner_mode: Option<CornerModeSpec>,
-    min_radius_mm: Option<f64>,
     thickness_um: Option<&Band>,
     grammage_gsm: Option<&Band>,
 ) -> Result<(), DataError> {
@@ -117,14 +116,6 @@ pub(crate) fn check_facts(
         return Err(DataError::new(
             path,
             format!("the corner overshoot must be 0 to {MAX_CORNER_OVERSHOOT_MM} mm (got {v})"),
-        ));
-    }
-    if let Some(v) = min_radius_mm
-        && !(0.0..=MAX_MIN_RADIUS_MM).contains(&v)
-    {
-        return Err(DataError::new(
-            path,
-            format!("the minimum radius must be 0 to {MAX_MIN_RADIUS_MM} mm (got {v})"),
         ));
     }
     if let Some(b) = thickness_um {
