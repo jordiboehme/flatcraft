@@ -100,7 +100,7 @@ fn placed(s: &Session) -> Result<Start, Stay> {
     let doc = &s.doc().document;
     let plotter = s.profiles.plotter(&doc.job.plotter_id).unwrap();
     let knife = flatcraft_engine::commands::knife_of_plotter(&plotter);
-    start::place(doc, &plotter, knife, s.prefs.roll_start_gap())
+    start::place(doc, &plotter, knife, s.prefs.roll_start_gap(), None)
 }
 
 fn set(s: &mut Session, params: Value) -> Value {
@@ -380,6 +380,18 @@ fn a_job_that_is_too_large_says_by_how_much() {
     );
     assert!(placed(&s).is_ok());
 
+    // Wider than any roll of the machine: a wider one does not help.
+    let mut s = jinka(&d);
+    rect_at(&mut s, 0.0, 0.0, 1300.0, 20.0);
+    assert!(
+        too_large(&s)
+            .text()
+            .ends_with("Make it smaller or turn it by 90 degrees.")
+    );
+    let mut s = jinka(&d);
+    rect_at(&mut s, 0.0, 0.0, 1200.0, 20.0);
+    assert!(too_large(&s).text().ends_with(" or use a wider roll."));
+
     // The widest roll of the machine: no wider one to use. Turned it does
     // not fit either.
     let mut s = on(&d, CAMEO, "no-mat");
@@ -511,7 +523,7 @@ fn the_flip_keeps_the_box() {
             reflect(&mut o.transform, flip.axes[&o.id]);
         }
         let of = |d: &flatcraft_core::document::Document| {
-            start::place(d, &input.plotter, input.knife(), 5.0).unwrap()
+            start::place(d, &input.plotter, input.knife(), 5.0, None).unwrap()
         };
         let (a, b) = (of(&doc), of(&flipped));
         assert!((a.by - b.by).hypot() < 1e-6, "{mirror}: {a:?} {b:?}");
@@ -543,7 +555,10 @@ fn each_stay_has_its_reason() {
     let mut doc = s.doc().document.clone();
     doc.job.start_at_origin = true;
     let knife = flatcraft_engine::commands::knife_of_plotter(&roll);
-    assert_eq!(start::place(&doc, &roll, knife, 5.0), Err(Stay::Export));
+    assert_eq!(
+        start::place(&doc, &roll, knife, 5.0, None),
+        Err(Stay::Export)
+    );
     assert_eq!(
         why(Stay::Export),
         "This machine writes a file for another app. Place the design there."
@@ -1156,8 +1171,10 @@ fn every_part_gets_the_same_move() {
 fn a_test_cut_alone_keeps_its_place_free() {
     let d = dirs();
     let mut s = on(&d, "file-output-gpgl-cameo2", "no-mat");
-    square_at(&mut s, 30.0, 40.0);
-    let pattern = pattern_at(&mut s, 200.0, 300.0);
+    // The pattern lies nearest to the origin: the job alone would move onto
+    // the finished test.
+    let pattern = pattern_at(&mut s, 40.0, 40.0);
+    square_at(&mut s, 200.0, 300.0);
     let sent = |s: &mut Session, params: Value| {
         let r = run(s, "job.send", params);
         let file = r["files"][0].as_str().expect("a file").to_string();
@@ -1417,60 +1434,101 @@ fn a_scale_fits_the_job_on_the_medium() {
 /// notch in the edge.
 #[test]
 fn what_sticks_out_of_the_box_still_starts_at_the_origin() {
-    // Found with random designs. Turned, each edge gets its turn.
-    let stroke = r#"<path fill="none" stroke="black" stroke-width="1.4085" d="M30 70C75 20 78 24 40 66L52 40"/>"#;
-    let heart = r#"<path d="M20 40H60V20L41 36L20 20Z"/>"#;
+    // Turned, each edge gets its turn.
+    let turned = |points: &[[f64; 2]], deg: f64| -> Vec<[f64; 2]> {
+        let (s, c) = deg.to_radians().sin_cos();
+        let one = |p: &[f64; 2]| {
+            let (x, y) = (p[0] - 50.0, p[1] - 50.0);
+            [50.0 + x * c - y * s, 50.0 + x * s + y * c]
+        };
+        points.iter().map(one).collect()
+    };
+    let path = |points: &[[f64; 2]], paint: &str| {
+        let d: Vec<String> = points
+            .iter()
+            .map(|p| format!("{:.6} {:.6}", p[0], p[1]))
+            .collect();
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><path {paint} d="M{}"/></svg>"#,
+            d.join("L")
+        )
+    };
+    let stroke = r#"fill="none" stroke="black" stroke-width="1.4085""#;
+    let zigzag = [[30.0, 70.0], [62.0, 32.0], [40.0, 66.0], [52.0, 40.0]];
+    let notched = [
+        [20.0, 20.0],
+        [40.0, 20.0],
+        [40.0, 35.0],
+        [60.0, 35.0],
+        [60.0, 20.0],
+        [80.0, 20.0],
+        [80.0, 80.0],
+        [20.0, 80.0],
+        [20.0, 20.0],
+    ];
     for (preset, media) in [
         (CAMEO, "no-mat"),
         (JINKA, "roll"),
         ("skycut-makercraft", "roll"),
     ] {
-        for tool in ["blade", "pen"] {
-            for turn in (0..360).step_by(30) {
-                for bridged in [false, true] {
-                    let d = dirs();
-                    let mut s = on(&d, preset, media);
-                    let shape = if bridged { heart } else { stroke };
-                    let id = import_svg(
-                        &mut s,
-                        "o",
-                        &format!(
-                            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">{shape}</svg>"#
-                        ),
-                    );
-                    run(&mut s, "steps.set", json!({ "id": 1, "tool": tool }));
-                    let mode = if bridged {
-                        "all_lines"
-                    } else {
-                        "merged_outline"
-                    };
+        for turn in (0..360).step_by(30).map(f64::from) {
+            for bridged in [false, true] {
+                let d = dirs();
+                let mut s = on(&d, preset, media);
+                let svg = if bridged {
+                    path(&turned(&notched, turn), "")
+                } else {
+                    path(&turned(&zigzag, turn), stroke)
+                };
+                let id = import_svg(&mut s, "o", &svg);
+                run(
+                    &mut s,
+                    "object.set_cut_options",
+                    json!({ "ids": [id], "mode": "merged_outline", "strokes": "outline" }),
+                );
+                let mut out = 0.0;
+                if bridged {
+                    // Across the notch, 3 of its 8 mm above the edge.
+                    let b = cut_box(&s, id);
+                    let at = turned(&notched, turn);
+                    let x = at.iter().map(|p| p[0]).fold(f64::MAX, f64::min);
+                    let y = at.iter().map(|p| p[1]).fold(f64::MAX, f64::min);
+                    let line: Vec<[f64; 2]> = turned(&[[35.0, 21.0], [65.0, 21.0]], turn)
+                        .iter()
+                        .map(|p| [p[0] - x + b.x0, p[1] - y + b.y0])
+                        .collect();
                     run(
                         &mut s,
-                        "object.set_cut_options",
-                        json!({ "ids": [id], "mode": mode, "strokes": "outline" }),
+                        "object.add_bridge",
+                        json!({ "points_mm": line, "width_mm": 8.0 }),
                     );
-                    if bridged {
-                        run(
-                            &mut s,
-                            "object.add_bridge",
-                            json!({ "points_mm": [[35.0, 31.0], [47.0, 31.0]], "width_mm": 20.0 }),
-                        );
-                    }
-                    run(
-                        &mut s,
-                        "object.rotate",
-                        json!({ "ids": [id], "degrees": turn }),
-                    );
-                    set(&mut s, json!({ "distance_mm": 0 }));
-                    let input = JobInput::of_step(&s, StepId(1)).unwrap();
-                    let r = build_input(&input)
-                        .unwrap_or_else(|e| panic!("{preset} {tool} {turn} {bridged}: {e}"));
-                    let [feed, _, carriage, _] = extent(&paths_of(&r));
-                    assert!(feed >= 0 && carriage >= 0);
-                    if !bridged {
-                        assert!(feed <= 40 && carriage <= 40, "{turn}: {feed} {carriage}");
+                    let cut = JobInput::of(&s).unwrap().cut_geometry();
+                    let pieces = cut.pieces(ObjectId(id)).iter();
+                    let real = pieces
+                        .map(|p| p.path.bounding_box())
+                        .reduce(|a, b| a.union(b))
+                        .unwrap();
+                    out = (b.x0 - real.x0)
+                        .max(b.y0 - real.y0)
+                        .max(real.x1 - b.x1)
+                        .max(real.y1 - b.y1);
+                    if turn % 90.0 == 0.0 {
+                        assert!((out - 3.0).abs() < 0.01, "{turn}: {out}");
                     }
                 }
+                set(&mut s, json!({ "distance_mm": 0 }));
+                let r = build_input(&JobInput::of_step(&s, StepId(1)).unwrap())
+                    .unwrap_or_else(|e| panic!("{preset} {turn} {bridged}: {e}"));
+                let unit = r.built_for.units_per_mm;
+                let [feed, _, carriage, _] = extent(&paths_of(&r));
+                assert!(feed >= 0 && carriage >= 0);
+                // No further from the edge than what sticks out, but for a
+                // slanted bridge, where half its width is the rule.
+                let most = if bridged { out.max(8.0) } else { 1.0 };
+                assert!(
+                    feed as f64 <= most * unit && carriage as f64 <= most * unit,
+                    "{preset} {turn} {bridged}: {feed} {carriage}"
+                );
             }
         }
     }
@@ -1905,5 +1963,210 @@ fn the_simulator_draws_a_lone_pen_step_as_a_send_does() {
             build_input(&shown).unwrap().job.bytes,
             result(&sent, 0).job.bytes
         );
+    }
+}
+
+/// The distance of the first cut to the two start edges, in mm, as the
+/// plans of all steps have it.
+fn measured(s: &Session) -> (f64, f64) {
+    let mut all: Option<Bounds> = None;
+    let mut start = None;
+    for step in s.doc().document.job.steps.clone() {
+        let r = job_of(s, step.id);
+        start = r.start;
+        let b = Bounds::of_plan(&r.plan).unwrap();
+        all = Some(all.map_or(b, |a| Bounds::union(a, b)));
+    }
+    let (b, start) = (all.unwrap(), start.unwrap());
+    let plotter = s.profiles.plotter(&s.doc().document.job.plotter_id);
+    let axis = plotter.unwrap().axis;
+    let along = if axis.mirror_y {
+        start.length_mm - b.y1
+    } else {
+        b.y0
+    };
+    // A mirrored roll here is 200 mm wide.
+    let across = if axis.mirror_x { 200.0 - b.x1 } else { b.x0 };
+    assert!((start.along_mm - along).abs() < 0.01, "{start:?} {along}");
+    assert!(
+        (start.across_mm - across).abs() < 0.01,
+        "{start:?} {across}"
+    );
+    (along, across)
+}
+
+/// The distance is that of the first cut. A weed box counts where it is
+/// cut, round the objects of its own step.
+#[test]
+fn only_a_weed_box_that_is_cut_counts_for_the_distance() {
+    let near = |(a, b): (f64, f64), want: f64| (a - want).abs() < 0.01 && (b - want).abs() < 0.01;
+    for (preset, media) in [(JINKA, "roll"), (CAMEO, "no-mat")] {
+        for gap in [5.0, 0.0] {
+            let start = |s: &mut Session| set(s, json!({ "distance_mm": gap }));
+            let steered = |pen: bool| {
+                let least = if preset == JINKA && !pen { 0.28 } else { 0.0 };
+                f64::max(gap, least)
+            };
+            // An old box on a step that is a pen now.
+            let d = dirs();
+            let mut s = on(&d, preset, media);
+            width(&mut s, 200.0);
+            square_at(&mut s, 60.0, 100.0);
+            start(&mut s);
+            weed_box(&mut s, 30.0);
+            assert!(near(measured(&s), steered(false)));
+            s.doc_mut().document.job.steps[0].tool = Tool::Pen;
+            assert!(near(measured(&s), steered(true)), "{:?}", measured(&s));
+
+            // The box is only round the inner step, and stays inside the
+            // outer one; or it goes a bit past it, to one side.
+            for (x, margin) in [(80.0, 5.0), (62.0, 10.0), (98.0, 10.0)] {
+                for mirror in ["off", "layout", "each_group"] {
+                    let d = dirs();
+                    let mut s = on(&d, preset, media);
+                    width(&mut s, 200.0);
+                    rect_at(&mut s, 60.0, 100.0, 60.0, 60.0);
+                    let inner = square_at(&mut s, x, 120.0);
+                    let two = step_with(&mut s, "blade", &[inner]);
+                    run(
+                        &mut s,
+                        "job.set_weeding",
+                        json!({ "box": true, "margin_mm": margin, "step": two }),
+                    );
+                    run(&mut s, "job.set_mirror", json!({ "mirror": mirror }));
+                    start(&mut s);
+                    let got = measured(&s);
+                    assert!(near(got, steered(false)), "{x} {mirror}: {got:?}");
+                }
+            }
+
+            // A step that cuts nothing has no box, and none is cut where
+            // the sheet stays.
+            let mut s = on(&d, preset, media);
+            width(&mut s, 200.0);
+            let id = square_at(&mut s, 60.0, 100.0);
+            run(&mut s, "steps.add", json!({ "tool": "blade" }));
+            s.doc_mut().document.job.steps[1].weed.weed_box = true;
+            s.doc_mut().document.job.steps[1].weed.margin_mm = 40.0;
+            start(&mut s);
+            let m = placed(&s).unwrap();
+            assert_eq!((m.along_mm, m.across_mm), (steered(false), steered(false)));
+            s.doc_mut().document.job.steps.truncate(1);
+            run(
+                &mut s,
+                "object.set_keep",
+                json!({ "ids": [id], "keep": "stencil" }),
+            );
+            weed_box(&mut s, 20.0);
+            assert!(near(measured(&s), steered(false)));
+        }
+    }
+}
+
+/// A simulation that was started before the default changed comes too late:
+/// it is not kept, and not taken for the job.
+#[test]
+fn a_late_simulation_of_the_old_default_is_dropped() {
+    use flatcraft_engine::simulate::{SimGrid, compute, snapshot, store};
+    let d = dirs();
+    let mut s = jinka(&d);
+    square_at(&mut s, 90.0, 100.0);
+    let input = snapshot(&s, None, SimGrid::Device).unwrap();
+    s.prefs.roll_start_gap_mm = 20.0;
+    let late = Arc::new(compute(input).unwrap());
+    assert!(!store(&mut s, Arc::clone(&late)));
+    assert!(s.last_sim().is_none());
+    let now = snapshot(&s, None, SimGrid::Device).unwrap();
+    assert_ne!(now.key, late.key);
+}
+
+/// The Simulator plays a job of one step that is built already. It starts
+/// at the origin too, and says so.
+#[test]
+fn a_played_job_says_that_it_moved() {
+    use flatcraft_engine::jobs::CheckReason;
+    use flatcraft_engine::jobs::check::{STARTS_AT_ORIGIN, build};
+    for on_ in [true, false] {
+        let d = dirs();
+        let mut s = on(&d, &format!("simulator:{JINKA}"), "roll");
+        square_at(&mut s, 90.0, 100.0);
+        set(&mut s, json!({ "on": on_ }));
+        let r = run(&mut s, "job.send", json!({}));
+        assert_eq!(r["simulated"], true, "{r}");
+        let id = flatcraft_engine::jobs::JobId(r["job_id"].as_u64().unwrap());
+        let job = s.jobs.frozen(id).unwrap();
+        assert_eq!(job.moved, on_);
+        let check = build(CheckReason::Start, &job, "it", true, 0, &Default::default());
+        let says = check.info.iter().any(|l| l == STARTS_AT_ORIGIN);
+        assert_eq!(says, on_, "{check:?}");
+    }
+}
+
+/// The picture of a job of two steps shows all of it on its roll.
+#[test]
+fn the_picture_of_two_steps_is_the_moved_roll() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    let a = square_at(&mut s, 60.0, 100.0);
+    let b = square_at(&mut s, 100.0, 180.0);
+    step_with(&mut s, "blade", &[b]);
+    let here = frozen(&s, None);
+    assert_eq!(here.steps.len(), 2);
+    let be = |at: usize| u32::from_be_bytes(here.thumbnail[at..at + 4].try_into().unwrap());
+    let want = 200.0 / placed(&s).unwrap().length_mm;
+    let got = f64::from(be(16)) / f64::from(be(20));
+    assert!((got / want - 1.0).abs() < 0.02, "{got} {want}");
+    for id in [a, b] {
+        moved(&mut s, id, -800.0, 2000.0);
+    }
+    assert_eq!(frozen(&s, None).thumbnail, here.thumbnail);
+    // One of them moved: another picture.
+    moved(&mut s, a, 10.0, 0.0);
+    assert_ne!(frozen(&s, None).thumbnail, here.thumbnail);
+}
+
+/// The largest job that fits is cut, also where a scale keeps the plotter
+/// from the far edge, with lead-ins and all.
+#[test]
+fn the_largest_job_reaches_the_far_edge() {
+    for (preset, media) in FOUR {
+        for scale in [1.0, 1.04, 0.97] {
+            for calibrated in [false, true] {
+                let d = dirs();
+                let mut s = on(&d, preset, media);
+                own_copy(&mut s, preset, |p| {
+                    p.scale_x = scale;
+                    p.scale_y = scale;
+                    for m in &mut p.media {
+                        m.calibrated = calibrated;
+                        m.grid.height_mm = 400.0;
+                        m.height_mm = m.grid.origin_y_mm + 400.0;
+                        // The far edge of a plotter that does not mirror
+                        // is that of the medium.
+                        m.grid.width_mm = 200.0;
+                        m.width_mm = m.grid.origin_x_mm + 200.0;
+                    }
+                });
+                rect_at(&mut s, 0.0, 0.0, 900.0, 900.0);
+                let t = too_large(&s);
+                assert!(t.max_width_mm > 185.0 && t.max_height_mm > 375.0, "{t:?}");
+                for kind in ["rectangle", "ellipse"] {
+                    let id = s.doc().document.objects.last().unwrap().id.0;
+                    run(&mut s, "object.delete", json!({ "ids": [id] }));
+                    run(
+                        &mut s,
+                        "object.add_basic_shape",
+                        json!({ "kind": kind, "center_mm": [500, 500], "settings": {
+                            "width_mm": t.max_width_mm, "height_mm": t.max_height_mm } }),
+                    );
+                    for gap in [0.0, 5.0] {
+                        set(&mut s, json!({ "distance_mm": gap }));
+                        let r = JobInput::of_step(&s, StepId(1)).and_then(|i| build_input(&i));
+                        let e = r.err();
+                        assert!(e.is_none(), "{preset} {scale} {calibrated} {kind}: {e:?}");
+                    }
+                }
+            }
+        }
     }
 }

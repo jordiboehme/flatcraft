@@ -194,11 +194,13 @@ pub fn prepare(
     let input = JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry());
     // The row lies beside the design where a cut puts it on the roll. It
     // is never mirrored, and neither is the design for it.
-    let start = crate::start::place(doc, &input.plotter, input.knife(), s.prefs.roll_start_gap());
+    let facts = crate::mirror::MirrorFacts::from_session(doc, s);
+    let gap = s.prefs.roll_start_gap();
+    let start = crate::start::cut_place(doc, &facts, &input.plotter, input.knife(), gap).start;
     Ok(SeriesInput {
         input: match start {
-            Ok(start) => input.moved(&start),
-            Err(_) => input,
+            Some(start) => input.moved(&start),
+            None => input,
         },
         offsets_mm: offsets_mm.to_vec(),
     })

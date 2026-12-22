@@ -5,10 +5,12 @@
 //! every part of it, so the steps of a design keep their places to each
 //! other. The document never changes: only the cut moves.
 
-use flatcraft_core::document::{Document, Object, Tool};
+use std::collections::BTreeMap;
+
+use flatcraft_core::document::{Document, KeepMode, Object, StepId, Tool};
 use flatcraft_device::{KnifeCompensation, PlotterProfile, Protocol};
 use flatcraft_path::plan::AREA_SLACK_MM;
-use flatcraft_path::weed::HOST_EDGE_ROUNDING_MM;
+use flatcraft_path::weed::{HOST_EDGE_ROUNDING_MM, WEED_CLEARANCE_MM};
 use kurbo::{Point, Rect, Vec2};
 use serde_json::{Value, json};
 
@@ -81,7 +83,7 @@ pub struct TooLarge {
     /// The largest that fits across the roll and along the feed.
     pub max_width_mm: f64,
     pub max_height_mm: f64,
-    /// The machine takes a wider roll than the job has.
+    /// It fits on a wider roll the machine takes.
     pub wider_roll: bool,
 }
 
@@ -210,8 +212,9 @@ struct Line {
     before: f64,
     /// The size of what is cut.
     size: f64,
-    /// How far a weed box goes past it.
-    reach: f64,
+    /// How far a weed box goes past it, to the start edge and away from it.
+    near: f64,
+    far: f64,
     /// See [`holder_mm`].
     holder: f64,
     /// The room both ends of the job need: [`ahead_mm`], and what bridges
@@ -224,8 +227,9 @@ struct Line {
 struct Begin {
     /// From the edge to the first cut, a weed box included.
     at: f64,
-    /// How far the weed box goes past the design here.
-    reach: f64,
+    /// How far the weed box goes past the design here, as in [`Line`].
+    near: f64,
+    far: f64,
 }
 
 impl Line {
@@ -244,35 +248,56 @@ impl Line {
     /// room. `None`: the design alone is too large.
     fn begin(&self, wanted: f64) -> Option<Begin> {
         let area = self.end.min(self.reachable);
-        let space = area - self.ahead - self.size - 2.0 * self.reach;
+        let space = area - self.ahead - self.size - self.near - self.far;
         if space >= self.ahead - NOISE_MM {
             return Some(Begin {
                 at: wanted.max(self.ahead).min(space.max(0.0)),
-                reach: self.reach,
+                near: self.near,
+                far: self.far,
             });
         }
-        // The planner cuts a box off at the edge of the area as long as it
-        // keeps its least distance to the design.
         let space = area - self.ahead - self.size;
-        let half = (space - self.ahead) / 2.0;
-        if half >= flatcraft_path::weed::WEED_CLEARANCE_MM {
-            return Some(Begin {
-                at: self.ahead,
-                reach: half.min(self.reach),
-            });
+        // The planner cuts a box off at the edge of the area as long as it
+        // keeps its least distance to the design. Both sides share the
+        // room, and what one does not need goes to the other.
+        let room = space - self.ahead;
+        let near = self.near.min((room / 2.0).max(room - self.far));
+        let far = self.far.min(room - near);
+        let kept = |cut_off: f64, whole: f64| cut_off >= whole.min(WEED_CLEARANCE_MM);
+        if kept(near, self.near) && kept(far, self.far) {
+            let at = self.ahead;
+            return Some(Begin { at, near, far });
         }
         // It leaves the box out, with its usual warning.
+        let alone = |at: f64| Begin {
+            at,
+            near: 0.0,
+            far: 0.0,
+        };
         if space >= self.ahead {
-            return Some(Begin {
-                at: wanted.max(self.ahead).min(space),
-                reach: 0.0,
-            });
+            return Some(alone(wanted.max(self.ahead).min(space)));
         }
         let space = self.end.min(self.reachable - self.holder) - self.size;
-        (space >= self.least() - AREA_SLACK_MM).then(|| Begin {
-            at: space.min(self.ahead).max(self.least()),
-            reach: 0.0,
-        })
+        (space >= self.least() - AREA_SLACK_MM)
+            .then(|| alone(space.min(self.ahead).max(self.least())))
+    }
+}
+
+/// How far the weed box of `step` goes past what it cuts, 0 without one: a
+/// pen cuts none, and none is cut where the sheet round the design stays.
+fn weed_margin(doc: &Document, left: &LeftOut, step: StepId) -> f64 {
+    let Some(own) = doc.job.step(step) else {
+        return 0.0;
+    };
+    let sheet_stays = || {
+        doc.objects
+            .iter()
+            .any(|o| o.step == step && counts(o, left) && o.keep != KeepMode::Pieces)
+    };
+    if own.tool == Tool::Blade && own.weed.weed_box && !sheet_stays() {
+        own.weed.margin_mm
+    } else {
+        0.0
     }
 }
 
@@ -356,13 +381,15 @@ fn wanted(doc: &Document, default_mm: f64) -> (f64, f64) {
 /// the holder makes round corners are not checked there, so they are:
 /// [`ahead_mm`].
 ///
-/// A mirror for iron-on changes nothing here: each flip is across the
-/// middle of what it flips, so the box stays.
+/// `flip` is the mirror for iron-on the cut gets first ([`cut_flip`]). The
+/// box round the design stays, since each flip is across the middle of what
+/// it flips. The one round the weed boxes does not: not every step has one.
 pub fn place(
     doc: &Document,
     plotter: &PlotterProfile,
     knife: Knife,
     default_mm: f64,
+    flip: Option<&CutFlip>,
 ) -> Result<Start, Stay> {
     let job = &doc.job;
     let (media, _) = crate::commands::effective_media(plotter, job).map_err(|_| Stay::Mat)?;
@@ -379,19 +406,32 @@ pub fn place(
         .cutting_area_for(&media.id, job.roll_width_mm)
         .ok_or(Stay::Mat)?;
     let left = left_out(doc);
-    let b = doc
+    let margins: BTreeMap<StepId, f64> = job
+        .steps
+        .iter()
+        .map(|s| (s.id, weed_margin(doc, &left, s.id)))
+        .collect();
+    // The box round the design, and the one round its weed boxes too.
+    let (b, outer) = doc
         .objects
         .iter()
         .filter(|o| counts(o, &left))
-        .filter_map(|o| crate::cutgeom::cut_bounds(o, knife))
-        .filter(|b| b.is_finite())
-        .reduce(|a, b| a.union(b))
+        .filter_map(|o| Some((o, crate::cutgeom::cut_bounds(o, knife)?)))
+        .filter(|(_, b)| b.is_finite())
+        .map(|(o, b)| {
+            let b = match flip.and_then(|f| f.axes.get(&o.id)) {
+                Some(x) => Rect::new(2.0 * x - b.x1, b.y0, 2.0 * x - b.x0, b.y1),
+                None => b,
+            };
+            let mm = margins.get(&o.step).copied().unwrap_or(0.0);
+            (b, b.inflate(mm, mm))
+        })
+        .reduce(|a, b| (a.0.union(b.0), a.1.union(b.1)))
         .ok_or(Stay::Nothing)?;
 
     let ahead = ahead_mm(doc, plotter);
     let out = bridges_out(doc, &left, b);
     let holder = holder_mm(doc, plotter).unwrap_or(0.0);
-    let reach = roll::weed_reach(job);
     // The whole roll, its inset on both sides.
     let (width, length) = (limit.x0 + limit.x1, limit.y0 + limit.y1);
     let origin = Vec2::new(media.grid.origin_x_mm, media.grid.origin_y_mm);
@@ -399,14 +439,32 @@ pub fn place(
     // The medium of the transform, see `roll::cut_media`. Its grid origin
     // lies before the start edge, or past the far one on a mirrored axis.
     let mirrors = roll::mirrors_on_roll(plotter, media);
-    let line = |end, medium: f64, scale: f64, mirrored: bool, origin: f64, size, out: f64| Line {
+    let line = |end, medium: f64, scale: f64, mirrored: bool, origin: f64| Line {
         end,
         reachable: medium / scale - if mirrored { 0.0 } else { origin },
         before: if mirrored { 0.0 } else { origin },
-        size,
-        reach,
+        size: 0.0,
+        near: 0.0,
+        far: 0.0,
         holder,
-        ahead: ahead + out,
+        ahead,
+    };
+    // The lengths of a direction: what is cut from `from` to `to`, and with
+    // its weed boxes from `first` to `last`.
+    let filled = |line: Line, mirrored: bool, [first, from, to, last]: [f64; 4], out: f64| {
+        let (before, after) = (from - first, last - to);
+        let (near, far) = if mirrored {
+            (after, before)
+        } else {
+            (before, after)
+        };
+        Line {
+            size: to - from,
+            near,
+            far,
+            ahead: ahead + (out - near.min(far)).max(0.0),
+            ..line
+        }
     };
     let across = line(
         width - limit.x0,
@@ -418,9 +476,8 @@ pub fn place(
         plotter.scale_x,
         mirror_x,
         origin.x,
-        b.width(),
-        out.x,
     );
+    let across = filled(across, mirror_x, [outer.x0, b.x0, b.x1, outer.x1], out.x);
     let along = line(
         length - limit.y0,
         if mirrors {
@@ -431,45 +488,53 @@ pub fn place(
         plotter.scale_y,
         start_edge == Edge::Bottom,
         origin.y,
-        b.height(),
+    );
+    let along = filled(
+        along,
+        start_edge == Edge::Bottom,
+        [outer.y0, b.y0, b.y1, outer.y1],
         out.y,
     );
     let (gap, side) = wanted(doc, default_mm);
     let (Some(x), Some(y)) = (across.begin(side), along.begin(gap)) else {
+        let more = media.grid.width_mm - width;
+        let widest = across.max_size() + more + AREA_SLACK_MM;
         return Err(Stay::TooLarge(TooLarge {
             width_mm: b.width(),
             height_mm: b.height(),
             max_width_mm: across.max_size(),
             max_height_mm: along.max_size(),
-            wider_roll: width < media.grid.width_mm - AREA_SLACK_MM,
+            wider_roll: more > AREA_SLACK_MM
+                && b.width() <= widest
+                && b.height() <= along.max_size() + AREA_SLACK_MM,
         }));
     };
 
     let (by_x, x0, x1) = if mirror_x {
         // A scale above 1 keeps the plotter from the far edge.
         let far = limit.x0.max(width - across.reachable);
-        (width - x.reach - x.at - b.x1, far, width)
+        (width - x.near - x.at - b.x1, far, width)
     } else {
-        (x.reach + x.at - b.x0, 0.0, across.end.min(across.reachable))
+        (x.near + x.at - b.x0, 0.0, across.end.min(across.reachable))
     };
 
     // On a medium as long as the used roll, `origin` before it, that is how
     // long it must be for the plotter to get `far` from the start edge.
     let scale = plotter.scale_y;
-    let far = y.at + b.height() + 2.0 * y.reach + along.ahead;
+    let far = y.at + y.near + b.height() + y.far + along.ahead;
     let (by_y, y0, y1, length_mm) = match start_edge {
         Edge::Top => {
-            let end = y.at + b.height() + 2.0 * y.reach;
+            let end = y.at + y.near + b.height() + y.far;
             let used = roll::used_area(limit, Some(end)).y1;
             if mirrors {
                 let used_mm = (used + limit.y0)
                     .max((far + origin.y) * scale - origin.y)
                     .min(length);
                 let last = used.min((used_mm + origin.y) / scale - origin.y);
-                (y.reach + y.at - b.y0, 0.0, last, used_mm)
+                (y.near + y.at - b.y0, 0.0, last, used_mm)
             } else {
                 let last = used.min(along.reachable);
-                (y.reach + y.at - b.y0, 0.0, last, used + limit.y0)
+                (y.near + y.at - b.y0, 0.0, last, used + limit.y0)
             }
         }
         // The end of the design is the first cut, and the mirror counts
@@ -477,7 +542,7 @@ pub fn place(
         Edge::Bottom => {
             let used_mm = (limit.y0 + far).max(far * scale - origin.y).min(length);
             let first = limit.y0.max(used_mm - (used_mm + origin.y) / scale);
-            (used_mm - y.at - y.reach - b.y1, first, used_mm, used_mm)
+            (used_mm - y.at - y.near - b.y1, first, used_mm, used_mm)
         }
     };
 
@@ -523,13 +588,14 @@ pub fn cut_place(
     if matches!(plotter.protocol, Protocol::Export { .. }) {
         return CutPlace::default();
     }
-    let (start, too_large) = match place(doc, plotter, knife, default_mm) {
+    let flip = cut_flip(doc, facts, knife);
+    let (start, too_large) = match place(doc, plotter, knife, default_mm, flip.as_ref()) {
         Ok(start) => (Some(start), None),
         Err(Stay::TooLarge(t)) => (None, Some(t)),
         Err(_) => (None, None),
     };
     CutPlace {
-        flip: cut_flip(doc, facts, knife),
+        flip,
         start,
         too_large,
     }
@@ -542,8 +608,9 @@ pub fn start_json(
     plotter: &PlotterProfile,
     knife: Knife,
     default_mm: f64,
+    flip: Option<&CutFlip>,
 ) -> Value {
-    let placed = place(doc, plotter, knife, default_mm);
+    let placed = place(doc, plotter, knife, default_mm, flip);
     if matches!(placed, Err(Stay::Mat)) {
         return Value::Null;
     }
@@ -572,6 +639,7 @@ pub fn state_json(s: &crate::session::Session) -> Value {
         .plotter(&doc.job.plotter_id)
         .map_or(Value::Null, |p| {
             let knife = crate::commands::knife_of_plotter(&p);
-            start_json(doc, &p, knife, s.prefs.roll_start_gap())
+            let flip = cut_flip(doc, &MirrorFacts::from_session(doc, s), knife);
+            start_json(doc, &p, knife, s.prefs.roll_start_gap(), flip.as_ref())
         })
 }

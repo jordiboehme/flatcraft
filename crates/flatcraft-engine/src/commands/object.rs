@@ -3508,7 +3508,7 @@ fn run_keep_at(s: &mut Session, p: KeepAtParams, _: Origin) -> Result<Value, Com
         let input = crate::job::JobInput::of(s)?;
         let gap = s.prefs.roll_start_gap();
         let doc = &s.doc().document;
-        match crate::start::place(doc, &input.plotter, input.knife(), gap) {
+        match crate::start::place(doc, &input.plotter, input.knife(), gap, None) {
             Ok(start) => {
                 by = start.by;
                 crate::job::build_input(&input.moved(&start))

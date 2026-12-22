@@ -200,20 +200,17 @@ pub fn render_png(s: &Session, kind: PreviewKind, max_px: u32) -> Result<Vec<u8>
             )
         }
         PreviewKind::Path => {
-            let facts = crate::mirror::MirrorFacts::from_session(doc, s);
+            // The plan of the whole document is drawn as Layout has it, never
+            // mirrored.
+            let facts = crate::mirror::MirrorFacts::default();
             let input = crate::job::JobInput::of(s)?;
-            let place = crate::start::CutPlace {
-                // The plan of the whole document is drawn as Layout has it,
-                // never mirrored.
-                flip: None,
-                ..crate::start::cut_place(
-                    doc,
-                    &facts,
-                    &plotter,
-                    input.knife(),
-                    s.prefs.roll_start_gap(),
-                )
-            };
+            let place = crate::start::cut_place(
+                doc,
+                &facts,
+                &plotter,
+                input.knife(),
+                s.prefs.roll_start_gap(),
+            );
             let job = crate::job::build_input(&input.placed(&place))?;
             draw(
                 &plotter,
