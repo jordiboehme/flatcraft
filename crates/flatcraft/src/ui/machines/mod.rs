@@ -11,6 +11,7 @@
 
 pub mod bar;
 pub mod list;
+pub mod uses;
 pub mod view;
 
 use flatcraft_engine::machines::MachineId;

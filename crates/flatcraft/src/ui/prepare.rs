@@ -2567,6 +2567,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         .as_ref()
         .and_then(super::auto_group::live_frame);
     let elsewhere_cache = &mut app.ui.prepare.elsewhere;
+    let sent_elsewhere = &app.devices.elsewhere;
     let frame_prepared = &mut app.ui.prepare.frame_prepared;
     if frame_live.is_none() {
         *frame_prepared = None;
@@ -2904,12 +2905,20 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         };
         let pick = picks.get(&doc_id);
         let choice = match cached {
-            Some((key, choice)) if key.matches(&s, doc_id, pick, &job.plotter_id) => {
+            Some((key, choice))
+                if key.matches(&s, doc_id, pick, &job.plotter_id, sent_elsewhere) =>
+            {
                 app.ui.cut.machine_cache = Some((key, Arc::clone(&choice)));
                 choice
             }
             _ => {
-                let key = super::cut_bar::ChoiceKey::of(&s, doc_id, pick, &job.plotter_id);
+                let key = super::cut_bar::ChoiceKey::of(
+                    &s,
+                    doc_id,
+                    pick,
+                    &job.plotter_id,
+                    sent_elsewhere,
+                );
                 let made =
                     super::cut_bar::MachineChoice::of(&s, pick, &job.plotter_id, plotter.as_ref());
                 fresh_choice = Some(key);
@@ -3191,7 +3200,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     // The runner's jobs are read off the session lock, only when the
     // choice was made again.
     if let Some(key) = fresh_choice {
-        let made = Arc::unwrap_or_clone(std::mem::take(&mut snap.choice)).with_jobs(&runner);
+        let made = Arc::unwrap_or_clone(std::mem::take(&mut snap.choice))
+            .with_jobs(&runner, &key.elsewhere);
         snap.choice = Arc::new(made);
         app.ui.cut.machine_cache = Some((key, Arc::clone(&snap.choice)));
     }

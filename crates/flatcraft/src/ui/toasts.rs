@@ -115,6 +115,17 @@ pub enum ToastAction {
         revision: u64,
         card: &'static str,
     },
+    /// Gives machine `machine` its preset `preset` back
+    /// ([`super::FlatCraftApp::use_preset`]), and design `doc` with it. A
+    /// `copy` that was made for the machine goes again while nothing of it
+    /// changed. `card` is the button's hover card, which names the preset.
+    PresetBack {
+        machine: flatcraft_engine::machines::MachineId,
+        preset: String,
+        doc: Option<u64>,
+        copy: Option<CopyMade>,
+        card: String,
+    },
     /// Puts the cut log entries `ids` back into the journal, removed a
     /// moment ago in the Journal. Only while the Journal shows: another
     /// workspace drops the toast.
@@ -127,6 +138,14 @@ pub enum ToastAction {
     /// with the answer in it. The one action that keeps the toast's
     /// success lifetime (it fades as before).
     ChangeRating { entry: String },
+}
+
+/// A copy of a preset "Change its settings" made: its id, and the name it
+/// got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyMade {
+    pub id: String,
+    pub name: String,
 }
 
 /// What a one-tap rating button picked.
@@ -143,18 +162,19 @@ impl ToastAction {
         match self {
             Self::PickFolder(_) => PICK_FOLDER,
             Self::ShowJob(_) => SHOW_JOB,
-            Self::Undo { .. } | Self::RestoreEntries { .. } => UNDO,
+            Self::Undo { .. } | Self::PresetBack { .. } | Self::RestoreEntries { .. } => UNDO,
             Self::Rate { .. } => super::outcome::RATE_TAP,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
         }
     }
 
     /// The button's hover card.
-    pub fn card(&self) -> &'static str {
+    pub fn card(&self) -> &str {
         match self {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
             Self::ShowJob(_) => SHOW_JOB_CARD,
             Self::Undo { card, .. } => card,
+            Self::PresetBack { card, .. } => card,
             Self::RestoreEntries { .. } => RESTORE_CARD,
             Self::Rate { .. } => super::outcome::RATE_TAP_CARD,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP_CARD,

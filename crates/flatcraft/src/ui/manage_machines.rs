@@ -38,7 +38,7 @@ use flatcraft_device::{PresetInfo, Protocol};
 use flatcraft_engine::cutlog::CutLog;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
-use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED, PRESET_NOT_OFFERED};
+use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED};
 use flatcraft_engine::machines::{
     self, EjectReason, MachineId, MachineKind, Machines, MarkKind, SaveTo,
 };
@@ -47,6 +47,7 @@ use flatcraft_engine::session::Origin;
 use super::dialog::{Answer, Dialog, Kind};
 use super::files::FileRequest;
 use super::groups::card;
+use super::machines::uses;
 use super::machines_panel::{self, Status};
 use super::metrics;
 use super::settings::set_name;
@@ -372,6 +373,10 @@ pub(crate) enum Do {
     PickPlotter(MachineId, Option<String>),
     /// The Plotter preset choice: the preset the machine cuts with.
     PickPreset(MachineId, String),
+    /// "Use it for ..." on the page of this preset.
+    UsePreset(MachineId, String),
+    /// "Change its settings".
+    ChangeSettings(MachineId),
     /// The Format choice of a File Output machine: the File preset it
     /// writes with.
     Format(MachineId, String),
@@ -426,6 +431,19 @@ impl Row {
         }
         choices.iter().map(|(id, _)| id.clone()).collect()
     }
+
+    pub(crate) fn kind(&self) -> Option<MachineKind> {
+        self.kind
+    }
+
+    pub(crate) fn preset_id(&self) -> &str {
+        &self.preset_id
+    }
+
+    /// Why the machine keeps its preset now: a job, or a mark.
+    pub(crate) fn preset_why(&self) -> Option<&'static str> {
+        self.preset_row.as_ref()?.why
+    }
 }
 
 /// The Plotter preset row of a machine over USB.
@@ -438,6 +456,9 @@ pub(crate) struct PresetRow {
     choices: Vec<(String, String)>,
     /// Why the choice waits: a job, or a mark.
     why: Option<&'static str>,
+    /// "Change its settings" makes a copy first: the preset is built-in, or
+    /// another machine uses it too.
+    copies: bool,
 }
 
 /// The Plotter row of a machine over USB.
@@ -689,6 +710,8 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
                 } else {
                     None
                 },
+                copies: info.is_some_and(|i| i.system)
+                    || s.machines.users_of(&m.profile_id).len() > 1,
             }),
             formats: if kind == Some(MachineKind::File) {
                 formats.clone()
@@ -875,6 +898,25 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
         offers,
         usb,
         developer,
+    }
+}
+
+/// The serial of the first plotter of `model` (its built-in preset) that is
+/// plugged in and no machine yet. Else the machine that is the plotter
+/// plugged in, or `None` while there is none of the model.
+pub(crate) fn free_plotter(
+    usb: &[UsbOffer],
+    model: &str,
+) -> Result<Option<String>, Option<String>> {
+    let mine = || {
+        usb.iter().filter(|o| {
+            o.preset.as_deref() == Some(model) || o.models.iter().any(|m| m.id == model)
+        })
+    };
+    let owner = |o: &UsbOffer| o.taken_by.clone().or_else(|| o.same_model.clone());
+    match mine().find(|o| owner(o).is_none()) {
+        Some(o) => Ok(o.serial.clone()),
+        None => Err(mine().find_map(owner)),
     }
 }
 
@@ -1226,7 +1268,7 @@ pub fn add_preset_card(preset: &str, label: &str) -> String {
 
 /// The Plotter preset row of a machine over USB: a choice of its model's
 /// presets when there are two or more, else the preset's name with a card
-/// that says how to make a copy.
+/// that says how to make a copy. "Change its settings" beside it.
 fn preset_ui(ui: &mut Ui, t: &Tokens, row: &Row, p: &PresetRow, out: &mut Vec<Do>) {
     ui.horizontal_top(|ui| {
         label(ui, t, PRESET);
@@ -1269,6 +1311,12 @@ fn preset_ui(ui: &mut Ui, t: &Tokens, row: &Row, p: &PresetRow, out: &mut Vec<Do
             let text = preset_line(shown);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
             card(&r, PRESET, &hint, None, false);
+        }
+        let why = p.why.filter(|_| p.copies);
+        let r = ui.add_enabled(why.is_none(), egui::Button::new(uses::CHANGE));
+        card(&r, uses::CHANGE, uses::CHANGE_CARD, why, false);
+        if r.clicked() {
+            out.push(Do::ChangeSettings(row.id.clone()));
         }
     });
 }
@@ -1413,7 +1461,16 @@ pub(crate) fn hpgl_menu(ui: &mut Ui, caption: egui::Color32, items: impl FnOnce(
         card(&c, HPGL_MENU, HPGL_MENU_CARD, None, true);
         items(ui);
     });
+    keep_in_view(&r.response);
     card(&r.response, HPGL_MENU, HPGL_MENU_CARD, None, true);
+}
+
+/// Brings the entry of a list that got the keys into view: egui moves the
+/// keys in a list that scrolls, but never the list.
+pub(crate) fn keep_in_view(r: &egui::Response) {
+    if r.gained_focus() {
+        r.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+    }
 }
 
 /// The button of a kind in the Add machine menu, with its card.
@@ -1636,6 +1693,8 @@ impl FlatCraftApp {
                 Do::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
                 Do::PickPlotter(id, serial) => self.pick_plotter(&id, serial),
                 Do::PickPreset(id, preset) => self.pick_preset(&id, &preset),
+                Do::UsePreset(id, preset) => self.use_shown_preset(&id, &preset),
+                Do::ChangeSettings(id) => self.change_machine_settings(&id),
                 Do::Format(id, preset) => self.pick_format(&id, &preset),
                 Do::NewBlade(id) => {
                     let done = lock(&self.session).mark_new_blade(&id);
@@ -1685,7 +1744,14 @@ impl FlatCraftApp {
     /// the new one: the window stores it as the default plotter while that
     /// was the old preset. No agent command
     /// changes the preferences; only this window does.
-    fn pick_format(&mut self, id: &MachineId, preset_id: &str) {
+    pub(crate) fn pick_format(&mut self, id: &MachineId, preset_id: &str) {
+        self.set_format(id, preset_id, false);
+    }
+
+    /// [`FlatCraftApp::pick_format`]. With `all`, every open design on the
+    /// old preset and the default follow, also from a preset of the
+    /// person's own: the way back from a copy made for this machine.
+    pub(crate) fn set_format(&mut self, id: &MachineId, preset_id: &str, all: bool) {
         // The machine's preset and the active document, read together so
         // they belong to one moment.
         let (old, active) = {
@@ -1709,7 +1775,7 @@ impl FlatCraftApp {
             // From a user preset only the active document follows, as a
             // pick in the Prepare bar does: other tabs keep the person's own
             // preset, which keeps its own format.
-            let shipped = machines::shipped_file_output(&s.profiles, &old);
+            let shipped = all || machines::shipped_file_output(&s.profiles, &old);
             let others: Vec<u64> = s
                 .docs
                 .iter()
@@ -1881,16 +1947,7 @@ impl FlatCraftApp {
     /// again that the machine is idle and has no mark, so a pick from a
     /// frame drawn before a job or a mark is refused, with a warning.
     pub fn pick_preset(&mut self, id: &MachineId, preset_id: &str) {
-        let done = lock(&self.session).set_machine_preset(id, preset_id);
-        match done {
-            Ok(()) => {}
-            Err(why)
-                if [PRESET_BUSY, PRESET_MARKED, PRESET_NOT_OFFERED].contains(&why.as_str()) =>
-            {
-                self.toast(Toast::warning(why));
-            }
-            Err(e) => self.toast(Toast::error(e)),
-        }
+        self.put_preset(id, preset_id);
     }
 
     /// Add machine for a plotter found on USB with `serial`, of the model
@@ -2122,6 +2179,7 @@ impl FlatCraftApp {
             return;
         }
         self.ui.cut.machine_pick.retain(|_, m| m != id);
+        self.drop_preset_undo(id);
         if self.ui.manage.selected.as_ref() == Some(id) {
             self.ui.manage.selected = None;
             self.ui.manage.name_of = None;

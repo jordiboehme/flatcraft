@@ -724,6 +724,15 @@ pub enum Action {
         machine: Option<flatcraft_engine::machines::MachineId>,
         plotter_id: String,
     },
+    /// A preset of a machine in the Machine list: your machine `machine`
+    /// uses `preset` from now on, in every design
+    /// ([`FlatCraftApp::use_preset`]), and becomes where the job of document
+    /// `doc_id` goes.
+    PickPreset {
+        doc_id: u64,
+        machine: flatcraft_engine::machines::MachineId,
+        preset: String,
+    },
     /// The Send key: sends the job of document `doc_id` like the Send
     /// button, only in Prepare and only when the button could be pressed;
     /// otherwise a notice says why.
@@ -3921,6 +3930,15 @@ impl FlatCraftApp {
                 machine,
                 plotter_id,
             } => self.pick_machine(doc_id, machine, &plotter_id),
+            Action::PickPreset {
+                doc_id,
+                machine,
+                preset,
+            } => {
+                if self.use_preset(&machine, &preset, Some(doc_id)) {
+                    self.pick_machine(doc_id, Some(machine), &preset);
+                }
+            }
             Action::Send { doc_id, plotter_id } => {
                 // The first send that goes through folds the test cut card
                 // of its material (in `sent`), never a failed one and never
@@ -6041,6 +6059,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 if let Err(e) = put {
                     app.toast(Toast::error(format!("{}{e}", journal::PUT_BACK_FAILED)));
                 }
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, back @ toasts::ToastAction::PresetBack { .. }) => {
+                app.preset_back(id, back);
                 ctx.request_repaint();
             }
             toasts::Event::Action(

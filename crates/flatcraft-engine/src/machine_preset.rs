@@ -29,6 +29,24 @@ fn busy(runner: &JobRunner, config_dir: &std::path::Path, machine: &MachineId) -
 }
 
 impl Session {
+    /// Why the preset of `machine` cannot change now ([`PRESET_BUSY`],
+    /// [`PRESET_MARKED`]), as this session knows it. A change asks again
+    /// inside its write ([`Session::set_machine_preset`]).
+    pub fn preset_held(&self, machine: &MachineId) -> Option<&'static str> {
+        self.held_in(&self.machines, machine)
+    }
+
+    /// [`Session::preset_held`] with the machines `all`.
+    fn held_in(&self, all: &Machines, machine: &MachineId) -> Option<&'static str> {
+        if busy(&self.jobs, &self.config_dir, machine) {
+            Some(PRESET_BUSY)
+        } else if all.get(machine).is_some_and(|m| m.has_mark()) {
+            Some(PRESET_MARKED)
+        } else {
+            None
+        }
+    }
+
     /// Points the person's USB `machine` at the plotter preset `preset_id`,
     /// one of [`Machines::presets_for`]. Refused while a job of the
     /// machine is running or waiting ([`PRESET_BUSY`]; the jobs were
@@ -50,10 +68,8 @@ impl Session {
             return Ok(());
         }
         let check = |all: &Machines| -> Result<(), &'static str> {
-            if busy(&self.jobs, &self.config_dir, machine) {
-                Err(PRESET_BUSY)
-            } else if all.get(machine).is_some_and(|m| m.has_mark()) {
-                Err(PRESET_MARKED)
+            if let Some(why) = self.held_in(all, machine) {
+                Err(why)
             } else if !all
                 .presets_for(&self.profiles, machine)
                 .iter()

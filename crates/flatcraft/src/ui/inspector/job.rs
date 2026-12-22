@@ -385,7 +385,7 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
                 blocks::labels(ui, &["Machine", "Mat", "Material"]);
             }
             let mut picked = None;
-            let machine_card = format!("{} Now: {machine_name}.", cut_bar::MACHINE_CARD);
+            let machine_card = cut_bar::machine_card_now(snap);
             blocks::row(ui, "Machine", &machine_card, None, |ui| {
                 let w = ui.available_width();
                 let (r, p) = cut_bar::machine_list(ui, snap, w, "flatcraft-job-machine");

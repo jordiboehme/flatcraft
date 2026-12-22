@@ -20,6 +20,8 @@ use flatcraft_device::{
 };
 
 use super::calc::{self, Number};
+use super::machines::uses::Uses;
+use super::manage_machines::Do;
 use super::settings::set_name;
 use super::theme::Tokens;
 use super::{Action, FlatCraftApp, Toast, canvas, fonts, lock};
@@ -157,6 +159,9 @@ impl<T: PartialEq> Draft<T> {
 pub const SAVE_AS: &str = "Save as my own preset...";
 /// The title of its card and of its dialog.
 pub const SAVE_AS_TITLE: &str = "Save as my own preset";
+
+/// What the dialog says about the machines.
+pub const SAVE_AS_LINE: &str = "This makes a new plotter preset. Your machines stay as they are until you pick it for one of them.";
 
 /// The headings of the preset list.
 pub const FOR_THIS_MACHINE: &str = "For this machine";
@@ -1275,21 +1280,31 @@ fn plotter_list(
 /// The width of the preset list (a fixed size, see docs/design/ui-rules.md).
 const LIST_WIDTH: f32 = 176.0;
 
-/// The name, origin and Save buttons of the selected plotter preset, then
-/// `body` with the draft. The Presets and the Mats tab share it. `mine`:
-/// the presets that fit the picked machine, first in the list.
+/// The machines beside a preset page.
+pub(crate) struct Fits<'a> {
+    /// The presets that fit the picked machine, first in the list.
+    pub(crate) mine: &'a [String],
+    /// What the page says about the machines of its preset.
+    pub(crate) uses: Option<&'a Uses>,
+    /// What the person asked for there.
+    pub(crate) asked: &'a mut Vec<Do>,
+}
+
+/// The name, origin and Save buttons of the selected plotter preset with
+/// the machines that use it, then `body` with the draft. The Presets and
+/// the Mats tab share it.
 fn plotter_page(
     ui: &mut Ui,
     st: &mut ProfilesState,
     view: &View,
-    mine: &[String],
+    fits: Fits<'_>,
     t: &Tokens,
     actions: &mut Vec<Action>,
     body: impl FnOnce(&mut Ui, &mut ProfilesState, &View, &Tokens),
 ) {
     let mut picked = None;
     ui.horizontal_top(|ui| {
-        picked = plotter_list(ui, st, view, mine, t);
+        picked = plotter_list(ui, st, view, fits.mine, t);
         ui.separator();
         let Some(d) = st.plotter.as_ref() else {
             if let Some((Kind::Plotter, id, e)) = &st.load_error {
@@ -1314,6 +1329,9 @@ fn plotter_page(
                 info.map_or(id, |p| p.name.as_str())
             });
             header(ui, &name, based_on, system, t);
+            if let Some(uses) = fits.uses {
+                uses.line(ui, t, fits.asked);
+            }
             preset_buttons(
                 ui,
                 PresetLine {
@@ -1339,6 +1357,9 @@ fn plotter_page(
                     actions,
                 },
             );
+            if let Some(uses) = fits.uses {
+                uses.offer(ui, t, changed, fits.asked);
+            }
             ui.separator();
             with_typed(ui, st, |ui, st| body(ui, st, view, t));
         });
@@ -1357,11 +1378,11 @@ pub(crate) fn plotters_page(
     ui: &mut Ui,
     st: &mut ProfilesState,
     view: &View,
-    mine: &[String],
+    fits: Fits<'_>,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    plotter_page(ui, st, view, mine, t, actions, |ui, st, _, t| {
+    plotter_page(ui, st, view, fits, t, actions, |ui, st, _, t| {
         let Some(d) = st.plotter.as_mut() else { return };
         let out = &mut st.notes_request;
         egui::ScrollArea::vertical()
@@ -1383,11 +1404,11 @@ pub(crate) fn mats_page(
     ui: &mut Ui,
     st: &mut ProfilesState,
     view: &View,
-    mine: &[String],
+    fits: Fits<'_>,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    plotter_page(ui, st, view, mine, t, actions, |ui, st, view, t| {
+    plotter_page(ui, st, view, fits, t, actions, |ui, st, view, t| {
         let ProfilesState {
             plotter: Some(d),
             notice,
@@ -2507,6 +2528,7 @@ fn save_as_dialog(
         if let Some(e) = &dialog.error {
             ui.label(RichText::new(e).color(t.danger));
         }
+        ui.add(egui::Label::new(RichText::new(SAVE_AS_LINE).color(t.text_dim)).wrap());
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.horizontal(|ui| {
             let c = ui.button("Create");
@@ -2604,6 +2626,81 @@ fn delete_dialog(
         Some(_) => st.confirm_delete = None,
         None => {}
     }
+}
+
+/// Saves a copy of the preset `id` for one machine, as "Save as my own
+/// preset..." would: with the same name and id, and every value left to the
+/// preset it is a copy of.
+pub(crate) fn make_copy(
+    s: &mut flatcraft_engine::session::Session,
+    id: &str,
+) -> Result<super::toasts::CopyMade, String> {
+    let listed = presets(s);
+    let mut p = s
+        .profiles
+        .plotter_unchecked(id)
+        .map_err(|e| e.to_string())?;
+    let system = listed.iter().any(|i| i.id == id && i.system);
+    let name = copy_name(&p.name, system, &listed);
+    let mut taken: Vec<&str> = listed.iter().map(|i| i.id.as_str()).collect();
+    // A file that can't be read keeps its id taken.
+    let broken = s.profiles.diagnostics().iter();
+    taken.extend(broken.filter_map(|d| d.path.file_stem()?.to_str()));
+    let new = new_preset_id(&name, &taken);
+    p.id.clone_from(&new);
+    p.name.clone_from(&name);
+    p.inherits = Some(id.to_string());
+    s.profiles
+        .save_user_plotter(&p, id)
+        .map_err(|e| format!("Cannot save {name}: {e}"))?;
+    Ok(super::toasts::CopyMade { id: new, name })
+}
+
+/// Deletes the copy `copy` of the preset `of` again while it is nothing but
+/// a copy: no value, name or note of it changed, none is waiting to be
+/// saved, and nothing uses it. Else it stays, without a word: it is a
+/// preset of the person's like any other.
+pub(crate) fn drop_copy(app: &mut FlatCraftApp, copy: &super::toasts::CopyMade, of: &str) {
+    let id = copy.id.as_str();
+    let st = &mut app.ui.profiles;
+    keep_typed(st);
+    let open = st.plotter.as_ref().is_some_and(|d| d.id == id);
+    if open && unsaved(st) {
+        return;
+    }
+    {
+        let mut s = lock(&app.session);
+        let (Ok(now), Ok(first)) = (
+            s.profiles.plotter_unchecked(id),
+            s.profiles.plotter_unchecked(of),
+        ) else {
+            return;
+        };
+        let changed = !s.profiles.modified_plotter_fields(id).is_empty()
+            || now.name != copy.name
+            || now.notes != first.notes;
+        let on_it = |p: &str| flatcraft_device::imitated_or_self(p) == id;
+        let used = !s.machines.users_of(id).is_empty()
+            || on_it(&s.prefs.default_plotter)
+            || s.docs.iter().any(|d| on_it(&d.document.job.plotter_id));
+        // The store keeps a preset that others inherit from.
+        if changed || used || s.profiles.delete_user_plotter(id).is_err() {
+            return;
+        }
+    }
+    if open {
+        forget_open(app);
+    }
+}
+
+/// The open preset is deleted: the tabs go back to the preset of the picked
+/// machine.
+fn forget_open(app: &mut FlatCraftApp) {
+    let st = &mut app.ui.profiles;
+    st.plotter = None;
+    st.want_plotter = None;
+    st.leave = None;
+    app.ui.manage.followed = None;
 }
 
 /// Runs a request of the window. Every write happens under the session
@@ -2752,15 +2849,8 @@ fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
     };
     match result {
         Ok(()) => {
-            let st = &mut app.ui.profiles;
             match kind {
-                Kind::Plotter => {
-                    st.plotter = None;
-                    st.want_plotter = None;
-                    st.leave = None;
-                    // The tabs go back to the preset of the picked machine.
-                    app.ui.manage.followed = None;
-                }
+                Kind::Plotter => forget_open(app),
             }
             app.toast(Toast::info(format!("Deleted {name}.")));
         }

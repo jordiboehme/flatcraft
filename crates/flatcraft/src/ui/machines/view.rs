@@ -7,12 +7,12 @@ use egui::{Key, Modifiers, Rect, RichText, Role, Sense, Ui, WidgetInfo, vec2};
 
 use crate::ui::calc;
 use crate::ui::groups::card;
-use crate::ui::machines::Tab;
+use crate::ui::machines::{Tab, uses};
 use crate::ui::machines_panel;
 use crate::ui::manage_machines::{self as manage, Row};
 use crate::ui::metrics;
 use crate::ui::panel::FrameCx;
-use crate::ui::profiles_window::{self as presets, Leave};
+use crate::ui::profiles_window::{self as presets, Fits, Leave};
 use crate::ui::{Action, FlatCraftApp, Toast, theme::Tokens};
 
 /// What the view says without a machine.
@@ -123,16 +123,24 @@ fn preset(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, tab: Tab, actions: &m
     let st = &app.ui.manage;
     let row = st.shown.as_ref().and_then(|s| manage::picked(st, &s.rows));
     let mine = row.map(Row::preset_ids).unwrap_or_default();
+    let uses = uses::read(app);
+    let mut asked = Vec::new();
     presets::diagnostics(ui, &view, t, actions);
     let st = &mut app.ui.profiles;
+    let fits = Fits {
+        mine: &mine,
+        uses: uses.as_ref(),
+        asked: &mut asked,
+    };
     match tab {
-        Tab::Mats => presets::mats_page(ui, st, &view, &mine, t, actions),
-        _ => presets::plotters_page(ui, st, &view, &mine, t, actions),
+        Tab::Mats => presets::mats_page(ui, st, &view, fits, t, actions),
+        _ => presets::plotters_page(ui, st, &view, fits, t, actions),
     }
     presets::dialogs(ui.ctx(), st, &view, t, actions);
     if let Some(n) = presets::take_notice(st) {
         app.toast(Toast::warning(n));
     }
+    app.ui.manage.asked.extend(asked);
 }
 
 /// The picked machine in a scroll area of its own.
