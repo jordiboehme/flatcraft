@@ -70,15 +70,24 @@ pub fn another_sheet(a: &Step, b: &Step) -> bool {
 /// Whether steps `a` and `b` of `job` surely lie on two different sheets
 /// when they are cut: they need different ones ([`another_sheet`]), and the
 /// mat comes out somewhere between them. While it stays in, both cut what
-/// lies on it. False for a step the job does not have.
-pub fn on_different_sheets(job: &JobSettings, a: StepId, b: StepId) -> bool {
+/// lies on it. A step between them counts only when it `holds_a_cut`: the
+/// job leaves the others out, and their "Mat stays loaded" with them. False
+/// for a step the job does not have.
+pub fn on_different_sheets(
+    job: &JobSettings,
+    a: StepId,
+    b: StepId,
+    holds_a_cut: impl Fn(StepId) -> bool,
+) -> bool {
     let (Some(i), Some(j)) = (job.index_of(a), job.index_of(b)) else {
         return false;
     };
+    let first = i.min(j);
     another_sheet(&job.steps[i], &job.steps[j])
-        && job.steps[i.min(j)..i.max(j)]
+        && job.steps[first..i.max(j)]
             .iter()
-            .any(|s| !s.mat_stays_loaded)
+            .enumerate()
+            .any(|(k, s)| !s.mat_stays_loaded && (k == 0 || holds_a_cut(s.id)))
 }
 
 /// Puts the new objects `ids` into the active step. A group id stands

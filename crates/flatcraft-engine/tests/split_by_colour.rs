@@ -728,6 +728,47 @@ fn stacked_colours_are_no_overlap() {
     assert_eq!(hints(&mut s), ["objects_overlap"; 3]);
 }
 
+/// A step with nothing to cut is left out of the job, and its "Mat stays
+/// loaded" with it: the sheets around it are one while the mat stays in.
+#[test]
+fn an_empty_step_takes_no_mat_out() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(
+        &mut s,
+        "two",
+        &page(
+            r##"<path d="M0 0h40v40h-40Z" fill="#FF0000"/><path d="M10 10h50v20h-50Z" fill="#0000FF"/>"##,
+        ),
+    );
+    split(&mut s, &[id]);
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "mat_stays_loaded": true }),
+    );
+    let empty = run(&mut s, "steps.add", json!({ "after": 1 }))["id"].clone();
+    let mat_out = json!({ "id": empty, "mat_stays_loaded": false });
+    run(&mut s, "steps.set", mat_out);
+    assert_eq!(hints(&mut s), ["objects_overlap"]);
+    // With something to cut in it, the mat does come out.
+    let own = import_svg(
+        &mut s,
+        "own",
+        &page(r##"<path d="M80 80h10v10h-10Z" fill="#00A000"/>"##),
+    );
+    let ids = json!({ "ids": [own], "step": empty });
+    run(&mut s, "object.set_step", ids);
+    assert_eq!(hints(&mut s), Vec::<String>::new());
+    // Skipped, it is as good as empty.
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [own], "cut": false }),
+    );
+    assert_eq!(hints(&mut s), ["objects_overlap"]);
+}
+
 /// The mat comes out only next to a step the split made: two other steps
 /// stay as the person set them, and the pause that asks for it is on.
 #[test]

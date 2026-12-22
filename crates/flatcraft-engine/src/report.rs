@@ -11,7 +11,7 @@
 //! The thresholds live here only ([`min_feature_mm`], [`gap_limit_mm`]), so
 //! a later tuning of the minimum feature size changes every check at once.
 
-use flatcraft_core::document::{CutMode, CutOptions, KeepMode, ObjectId, Tool};
+use flatcraft_core::document::{CutMode, CutOptions, KeepMode, ObjectId, StepId, Tool};
 use flatcraft_import::ImportWarning;
 use kurbo::{BezPath, PathEl, Point, Rect, Shape};
 use serde::{Deserialize, Serialize};
@@ -3104,13 +3104,32 @@ fn touching_boxes(boxes: &[Rect]) -> Vec<(usize, usize)> {
 
 /// True when what is cut of `a` and `b` can meet on one sheet: they are in
 /// one step, or in two blade steps that are not on different sheets
-/// ([`crate::steps::on_different_sheets`]). A pen cuts nothing, so what it
-/// draws never meets what another step cuts or draws.
-fn on_one_sheet(input: &JobInput, a: &JobObject, b: &JobObject) -> bool {
+/// ([`crate::steps::on_different_sheets`]; `cutting` are the
+/// [`cutting_steps`]). A pen cuts nothing, so what it draws never meets what
+/// another step cuts or draws.
+fn on_one_sheet(
+    input: &JobInput,
+    cutting: &std::collections::BTreeSet<StepId>,
+    a: &JobObject,
+    b: &JobObject,
+) -> bool {
     a.step == b.step
         || !(drawn(input, a)
             || drawn(input, b)
-            || crate::steps::on_different_sheets(&input.job, a.step, b.step))
+            || crate::steps::on_different_sheets(&input.job, a.step, b.step, |id| {
+                cutting.contains(&id)
+            }))
+}
+
+/// The steps that hold something to cut; a job leaves out the others. The
+/// rule of `jobs::freeze::holds_a_cut`.
+fn cutting_steps(input: &JobInput) -> std::collections::BTreeSet<StepId> {
+    input
+        .objects
+        .iter()
+        .filter(|o| o.cut_enabled && !crate::bridge::is_bridge(o))
+        .map(|o| o.step)
+        .collect()
 }
 
 /// True when `o` is in a pen step.
@@ -3175,8 +3194,10 @@ fn pair_issues(
     let held: Vec<Vec<ObjectId>> = cut.bridges.as_ref().map_or_else(Vec::new, |l| {
         l.per_bridge.keys().map(|id| l.hosts_of(*id)).collect()
     });
+    let cutting = cutting_steps(input);
     let ctx = PairContext {
         input,
+        cutting: &cutting,
         limits,
         limit,
         tolerance,
@@ -3196,7 +3217,7 @@ fn pair_issues(
         if !wanted(a) && !wanted(b) {
             continue;
         }
-        if follows(a, b) || follows(b, a) || !on_one_sheet(input, a, b) {
+        if follows(a, b) || follows(b, a) || !on_one_sheet(input, &cutting, a, b) {
             continue;
         }
         let pen = drawn(input, a);
@@ -3360,6 +3381,7 @@ fn pair_issues(
 /// grown box and which boxes touch.
 struct PairContext<'a> {
     input: &'a JobInput,
+    cutting: &'a std::collections::BTreeSet<StepId>,
     limits: &'a Limits,
     limit: f64,
     tolerance: f64,
@@ -3640,7 +3662,7 @@ fn creates_a_pair<'a>(
         let grown = ctx.grown[m] + d;
         (0..ctx.cuttable.len())
             .filter(|k| !moved.contains(k))
-            .filter(|&k| on_one_sheet(ctx.input, ctx.cuttable[m].0, ctx.cuttable[k].0))
+            .filter(|&k| on_one_sheet(ctx.input, ctx.cutting, ctx.cuttable[m].0, ctx.cuttable[k].0))
             .filter(|&k| {
                 let g = ctx.grown[k];
                 g.x0 <= grown.x1 && grown.x0 <= g.x1 && g.y0 <= grown.y1 && grown.y0 <= g.y1
