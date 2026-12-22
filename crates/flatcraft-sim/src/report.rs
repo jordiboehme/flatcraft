@@ -94,6 +94,8 @@ pub struct SimResult {
 }
 
 /// Simulate `toolpaths` from `home`, measure the trace and estimate the time.
+/// `speed` and the speeds of the paths are GPGL speeds (1 to 10, or 30). An
+/// HPGL job has its own unit: see [`estimate_seconds_in_units`].
 pub fn run(
     toolpaths: &[Toolpath],
     home: Point,
@@ -112,7 +114,8 @@ pub fn run(
 }
 
 /// Simulate a planned job from its home, measure it with the plan's own
-/// kept material ([`measure_kept`]) and estimate the time.
+/// kept material ([`measure_kept`]) and estimate the time. The speeds are
+/// GPGL speeds, as in [`run`].
 pub fn run_plan(
     plan: &CutPlan,
     s: &SimSettings,

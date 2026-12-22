@@ -564,10 +564,10 @@ fn an_hpgl_job_slows_to_a_fifth_at_most() {
     ] {
         let (job, _) = square_job(protocol, "", "blade");
         assert!(job.starts_with(&format!("IN;VS{set};PU;")), "{job}");
-        assert!(job.ends_with(";PU0,0; "), "{job}");
+        assert!(job.ends_with(&format!(";VS{set};PU0,0; ")), "{job}");
         assert_eq!(
             speeds(&job),
-            [set, slow, set, slow, set, slow, set, slow],
+            [set, slow, set, slow, set, slow, set, slow, set],
             "{protocol}"
         );
     }

@@ -150,7 +150,7 @@ Five forms share one grammar (Plain, PenSelect and the three one command per lin
 this order:
 
 ```text
-job      = "IN;" [ "SP1;" ] [ "VS" v ";" ] { path } "PU0,0;" [ "SP0;" ] padding
+job      = "IN;" [ "SP1;" ] [ "VS" v ";" ] { path } [ "VS" v ";" ] "PU0,0;" [ "SP0;" ] padding
 path     = [ "VS" v ";" ] "PU;" "PA" point ";" "PD;" draw { [ "VS" v ";" ] draw }
 draw     = "PA" point { "," point } ";"
 point    = x "," y
@@ -161,6 +161,8 @@ point    = x "," y
   sets a speed.
 - A `VS<v>;` of a path stands before its `PU;` or between two of its draws. It is allowed only when the
   job has the first one, and never with a higher speed than that ("Speed inside a job" below).
+- The `VS<v>;` before `PU0,0;` has the value of the first one. It is written only when the last path ended
+  at a slower speed.
 - The `PA` right after a path's `PU;` holds exactly one point: the path's first point.
 - After `PD;` come one or more `PA` commands with the rest of the path's points, in order.
 - In the one command per line forms, every `;` is followed by the form's line end: one LF
@@ -239,7 +241,8 @@ What FlatCraft makes of it:
 
 | Rule | Conf. | Source |
 |---|---|---|
-| A `VS` may stand before the `PU;` of a path and between two draws, nowhere else after the setup. | FlatCraft rule, based on the buffer order | H corner 2.1 |
+| A `VS` may stand before the `PU;` of a path, between two draws, and once before the job end (next row), nowhere else after the setup. | FlatCraft rule, based on the buffer order | H corner 2.1 |
+| A job that slowed down ends at the speed it began with: when the `VS` sent last is a slower one, the first one is sent again right before `PU0,0;`. A `VS` stays in effect until the next one (above), so a slow one would last beyond the job. | FlatCraft rule, based on how long a `VS` lasts | H corner 2.1 (HP2D, HP75) |
 | Only a job that began with a `VS` has a later one. Without the first one the cutter runs at the speed of its panel, which FlatCraft does not know and could not go back to. | FlatCraft rule | - |
 | No later `VS` is above the first one, the speed the preset sets. | FlatCraft rule | - |
 | A `VS` always has a value. The bare `VS;` is never written: on the HP 7475A it goes back to the default speed and acceleration of the plotter, and not to the speed of the job. | the 7475A: [1]; never written: FlatCraft rule | `docs/protocol/research/corner-speed-planners.md` section 11 (HP75 p. 3-3) |
@@ -283,11 +286,13 @@ from this document. All are FlatCraft rules.
   `vs_range`, else the range of section 5). Anything else is an error, not a clamp.
 - A `VS` is written only where the speed changes, compared with the one written last, also across a lift.
   When a path begins at another speed, the `VS` comes before its `PU;`.
+- When the `VS` written last is not the speed of the preset, that speed is written once more, right before
+  `PU0,0;`. This one is an end line of the listing.
 - A `PA` holds points of one speed only: the draws are cut at the speed changes first, and then into the
   `PA` of the form. A point that is left out takes its speed with it.
 - Every check runs before the first byte is built. A failed check writes nothing.
 - The listing (the human-readable view of the job) has one line per command, without its `;` and line
-  end. Setup lines (`IN`, `SP1`, `VS`) and end lines (`PU0,0`, `SP0`, `PG`) carry a description. Path
+  end. Setup lines (`IN`, `SP1`, `VS`) and end lines (the last `VS`, `PU0,0`, `SP0`, `PG`) carry a description. Path
   lines carry the path's note, a `VS` of the path too. The padding (one space, or the Vevor
   padding) and the CR LF after `PG;` have no line.
 - The Jinka page form refuses a speed (section 5) before any byte is built.
@@ -411,19 +416,19 @@ medium as above, host compensation, speed 20, and two paths:
 Plain:
 
 ```text
-IN;VS20;PU;PA700,1300;PD;PA1860,1300;VS5;PA1900,1300,1900,1340;VS20;PA1900,2500,700,2500,700,1300;VS5;PU;PA2300,700;PD;PA3500,700;PU0,0; 
+IN;VS20;PU;PA700,1300;PD;PA1860,1300;VS5;PA1900,1300,1900,1340;VS20;PA1900,2500,700,2500,700,1300;VS5;PU;PA2300,700;PD;PA3500,700;VS20;PU0,0; 
 ```
 
 With pen select, as Plain with `SP1;` after `IN;` and `SP0;` after `PU0,0;`:
 
 ```text
-IN;SP1;VS20;PU;PA700,1300;PD;PA1860,1300;VS5;PA1900,1300,1900,1340;VS20;PA1900,2500,700,2500,700,1300;VS5;PU;PA2300,700;PD;PA3500,700;PU0,0;SP0; 
+IN;SP1;VS20;PU;PA700,1300;PD;PA1860,1300;VS5;PA1900,1300,1900,1340;VS20;PA1900,2500,700,2500,700,1300;VS5;PU;PA2300,700;PD;PA3500,700;VS20;PU0,0;SP0; 
 ```
 
 One command per line. The line end comes after a `VS` like after every command:
 
 ```text
-IN;\nVS20;\nPU;\nPA700,1300;\nPD;\nPA1860,1300;\nVS5;\nPA1900,1300;\nPA1900,1340;\nVS20;\nPA1900,2500;\nPA700,2500;\nPA700,1300;\nVS5;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nPU0,0;\n 
+IN;\nVS20;\nPU;\nPA700,1300;\nPD;\nPA1860,1300;\nVS5;\nPA1900,1300;\nPA1900,1340;\nVS20;\nPA1900,2500;\nPA700,2500;\nPA700,1300;\nVS5;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nVS20;\nPU0,0;\n 
 ```
 
 The CR LF form has `\r\n` in place of every `\n`, and the padded form `@ @` and 101 spaces in place of the
@@ -561,7 +566,10 @@ Limits that a valid job (and a clean prefix) must keep:
   line end in the line forms).
 - A later `VS` needs that first one, and its value is not above the first one's. It stands only before the
   `PU;` of a path (the first path included) or between two draws of one path. So it never follows another
-  later `VS`, a `PU;`, the move after it or a `PD;`, and never stands before `PU0,0;`.
+  later `VS`, a `PU;`, the move after it or a `PD;`.
+- One more place for a later `VS`: after the last draw, before `PU0,0;`. Only the value of the first `VS`
+  may stand there, and only after a slower one. The check does not ask for it: a job that
+  ends slow is `ok` too.
 - The check does not know the preset, so it does not check a `VS` against the cutter's `vs_range`. The
   emitter does (section 6).
 - `SP1;` and `SP0;` appear in the pen select form only, and there both must appear, each at its one
@@ -596,7 +604,7 @@ Grammar of each new form for the check, in short (the full grammar is section 5)
 | 10 | Vevor SK-720T: one tool sends a prelude `PU;PU0,0;PU;IN;PA;PU;` and a trailer. | FlatCraft sends neither: the CR LF form starts with `IN;` (section 5). | Send the CR LF golden without the prelude and see whether it cuts. | [1] | H 5 (TRF), H 9 question 22 |
 | 11 | Write size and pauses on `0483:5750` boards. | 64 bytes with no pause by default, 16 bytes with 10 ms on the SK-720T (section 10). | Send a long job and watch for lost data or stalls. | [1] each | H 8 row "Write size on 0483:5750 boards", H 9 question 19 |
 | 12 | Does a cutter take a `VS` inside a job, and does the head stop at one between two draws? HP's manual says that a `VS` works at its place in the job, and no manual says anything about a stop (section 5, "Speed inside a job"). One tool for the Vevor EH-720TS sends `SP2;VS80;` and later `SP1;VS80;` in one job, and that works on its author's machine: the same value, at a tool change with the pen up. No cutter has confirmed a changed `VS`, or one between two draws. | A later `VS` is written only when the preset sets a speed, and only where the speed changes. | Set the panel so that the cutter takes the speed from the computer. Then run the jobs H1 to H4 of the research note: time the lines, and look and listen for a stop at each `VS`. | [1] for the order and for the Vevor job, [M] for lasting; a changed `VS` is unknown on a cutter | H corner 2.1, 2.3 (VEV-EH), 6.2 |
-| 13 | Does `VS` also change the speed with the knife up? The HP manuals say that `VS` is the speed with the pen down and that the speed with the pen up depends on the device. Mimaki cutters have an own command for that speed (`ZA`). For the other cutters our notes say nothing. | A path that ends slow leaves its speed active for the next `PU;` and `PA`, and for `PU0,0;`. The cut stays right; if the answer is yes, those moves take longer. | One job with a low and one with a high `VS`, each with short cuts far apart. Compare the time of the moves between the cuts. | [M] for HP and Mimaki, unknown for the others | H corner 2.1 (HP2D, HP75), H 4 (MIM-FX) |
+| 13 | Does `VS` also change the speed with the knife up? The HP manuals say that `VS` is the speed with the pen down and that the speed with the pen up depends on the device. Mimaki cutters have an own command for that speed (`ZA`). For the other cutters our notes say nothing. | A path that ends slow leaves its speed active for the next `PU;` and `PA`. Before `PU0,0;` the set speed is sent again. The cut stays right; if the answer is yes, those moves take longer. | One job with a low and one with a high `VS`, each with short cuts far apart. Compare the time of the moves between the cuts. | [M] for HP and Mimaki, unknown for the others | H corner 2.1 (HP2D, HP75), H 4 (MIM-FX) |
 | 14 | Vevor EH-720TS: the speed that is sent is written to the panel. Nothing says whether that wears out a memory when a job has many `VS`. | Nothing special: a `VS` only where the speed changes. | Watch whether the speed on the panel changes during a job. | [1]; the wear: [I] | H corner 2.2 (VEV-EH) |
 
 ## 10. Sending over USB (printer class)

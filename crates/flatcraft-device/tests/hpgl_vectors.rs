@@ -400,9 +400,9 @@ fn a_speed_change_sits_between_two_draws() {
         ),
         speed_path("line", &[(50., 5.), (80., 5.)], &[5, 5]),
     ];
-    let plain = "IN;VS20;PU;PA700,1300;PD;PA1860,1300;VS5;PA1900,1300,1900,1340;VS20;PA1900,2500,700,2500,700,1300;VS5;PU;PA2300,700;PD;PA3500,700;PU0,0; ";
-    let pen = "IN;SP1;VS20;PU;PA700,1300;PD;PA1860,1300;VS5;PA1900,1300,1900,1340;VS20;PA1900,2500,700,2500,700,1300;VS5;PU;PA2300,700;PD;PA3500,700;PU0,0;SP0; ";
-    let line = "IN;\nVS20;\nPU;\nPA700,1300;\nPD;\nPA1860,1300;\nVS5;\nPA1900,1300;\nPA1900,1340;\nVS20;\nPA1900,2500;\nPA700,2500;\nPA700,1300;\nVS5;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nPU0,0;\n ";
+    let plain = "IN;VS20;PU;PA700,1300;PD;PA1860,1300;VS5;PA1900,1300,1900,1340;VS20;PA1900,2500,700,2500,700,1300;VS5;PU;PA2300,700;PD;PA3500,700;VS20;PU0,0; ";
+    let pen = "IN;SP1;VS20;PU;PA700,1300;PD;PA1860,1300;VS5;PA1900,1300,1900,1340;VS20;PA1900,2500,700,2500,700,1300;VS5;PU;PA2300,700;PD;PA3500,700;VS20;PU0,0;SP0; ";
+    let line = "IN;\nVS20;\nPU;\nPA700,1300;\nPD;\nPA1860,1300;\nVS5;\nPA1900,1300;\nPA1900,1340;\nVS20;\nPA1900,2500;\nPA700,2500;\nPA700,1300;\nVS5;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nVS20;\nPU0,0;\n ";
     let padded = format!("{}@ @{}", line.trim_end_matches(' '), " ".repeat(101));
     for (variant, want) in [
         (HpglVariant::Plain, plain.to_string()),
@@ -429,6 +429,8 @@ fn a_speed_change_sits_between_two_draws() {
             ("VS5", "square"),
             ("VS20", "square"),
             ("VS5", "line"),
+            // The last one is no part of a path: it is there for what comes after the job.
+            ("VS20", "Speed 20 (in your cutter's own unit)"),
         ]
     );
 }
@@ -515,12 +517,15 @@ fn a_dropped_point_takes_its_speed_with_it() {
     );
     assert_eq!(
         of(&middle, &[20, 20, 20, 5]),
-        "PU PA700,900 PD PA1100,900 VS5 PA1500,900"
+        "PU PA700,900 PD PA1100,900 VS5 PA1500,900 VS20"
     );
     // On the start: the first move that is left is the one to the third point.
     let start = [(10., 10.), (10.005, 10.), (20., 10.)];
     assert_eq!(of(&start, &[5, 5, 20]), "PU PA700,900 PD PA1100,900");
-    assert_eq!(of(&start, &[20, 20, 5]), "VS5 PU PA700,900 PD PA1100,900");
+    assert_eq!(
+        of(&start, &[20, 20, 5]),
+        "VS5 PU PA700,900 PD PA1100,900 VS20"
+    );
 }
 
 #[test]
@@ -687,7 +692,19 @@ fn a_speed_stands_nowhere_else() {
             ("PU PA0,0 PD PA1,1 VS5 VS5 PA2,2", "twice in a row"),
             ("PU PA0,0 PD PA1,1 VS5 VS5 PU PA2,2 PD PA3,3", "twice, lift"),
             ("VS5 VS5 PU PA0,0 PD PA1,1", "twice after the setup"),
-            ("PU PA0,0 PD PA1,1 VS5", "before the end"),
+            ("PU PA0,0 PD PA1,1 VS5", "a slower one before the end"),
+            ("PU PA0,0 PD PA1,1 VS20", "the same one before the end"),
+            (
+                "PU PA0,0 PD PA1,1 VS5 PA2,2 VS10",
+                "not the first one's value",
+            ),
+            (
+                "PU PA0,0 PD PA1,1 VS5 PA2,2 VS20 VS20",
+                "twice before the end",
+            ),
+            ("PU PA0,0 PD PA1,1 VS5 VS20", "right after a slower one"),
+            ("VS5 VS20", "in an empty job"),
+            ("VS20", "the first one's in an empty job"),
             ("VS5", "before the end of an empty job"),
             ("VS5 PA0,0 PU PA0,0 PD PA1,1", "a draw with no path"),
             ("PU PA0,0 PD PA1,1 VS5 PD PA2,2", "before PD"),
@@ -722,6 +739,34 @@ fn a_speed_stands_nowhere_else() {
         "IN PU1,1 PD2,2 VS5 PU3,3 PD4,4 PU0,0 PG",
     ] {
         assert_eq!(jinka(bad), "unrecognised", "{bad}");
+    }
+}
+
+/// A `VS` holds until the next one, also after the job (hpgl.md section 5).
+#[test]
+fn a_job_ends_at_the_speed_it_began_with() {
+    for v in pa_forms() {
+        let end = match v {
+            HpglVariant::PenSelect => "PU0,0 SP0",
+            _ => "PU0,0",
+        };
+        let p = host_plotter(v, Some(20));
+        let of = |speeds: &[u16]| commands(&emit_host(&[run_at(10., speeds)], &p).unwrap());
+        for slow_end in [&[20, 5][..], &[5, 5], &[20, 5, 20, 10]] {
+            let job = of(slow_end);
+            assert!(job.ends_with(&format!(" VS20 {end}")), "{v:?}: {job}");
+        }
+        for fast_end in [&[20, 20][..], &[5, 5, 20], &[]] {
+            let job = of(&[fast_end, &[20, 20]].concat());
+            assert!(!job.ends_with(&format!(" VS20 {end}")), "{v:?}: {job}");
+        }
+        // The check takes a job with it and one without it.
+        for body in ["PU PA0,0 PD PA1,1 VS5 PA2,2", "VS5 PU PA0,0 PD PA1,1"] {
+            for end in ["", " VS20"] {
+                let body = format!("{body}{end}");
+                assert_eq!(checked_body(v, Some("VS20"), &body), "ok", "{v:?} {body}");
+            }
+        }
     }
 }
 
@@ -828,6 +873,7 @@ proptest! {
             prop_assert_eq!(numbers(&job), numbers(&plain));
             let speeds = facts(job).speeds;
             prop_assert_eq!(speeds[0], 20);
+            prop_assert_eq!(speeds.last(), Some(&20));
             prop_assert!(speeds.iter().all(|s| *s <= 20));
             prop_assert!(speeds.windows(2).all(|w| w[0] != w[1]), "{:?}", speeds);
         }

@@ -79,8 +79,8 @@ fn then_of(preset: &PlotterProfile, mat: &str) -> Then {
     }
 }
 
-const CORNERS_ON: &str = "Corner speed was off then and is on now.";
-const CORNERS_OFF: &str = "Corner speed was on then and is off now.";
+const CORNERS_ON: &str = "Slowing down at corners was off then and is on now.";
+const CORNERS_OFF: &str = "Slowing down at corners was on then and is off now.";
 
 fn set_speed(p: &mut PlotterProfile, vs: Option<u16>) {
     match &mut p.protocol {
@@ -513,7 +513,7 @@ fn corner_speed_has_its_line_where_it_shapes_the_bytes() {
         let mat = then.media[0].id.clone();
         let mut got =
             compare(&then_of(&then, &mat), &now, &mat, 0, Tool::Blade, Some(BOX)).unwrap();
-        got.retain(|l| l.contains("Corner speed"));
+        got.retain(|l| l.contains("Slowing down at corners"));
         if got != Vec::from_iter(want.map(String::from)) {
             bad.push((what, got, want));
         }
@@ -4097,6 +4097,17 @@ fn an_hpgl_job_may_slow_down() {
         [
             ("slower and back", slower_inside("VS4", "VS20")),
             ("slower to the end", slower_inside("VS4", "VS3")),
+            (
+                // As FlatCraft writes it: the set speed again before the end.
+                "slower to the end, and back after it",
+                edit(|e| {
+                    slower_inside("VS4", "VS3")(e);
+                    commands(e, 0, |c| {
+                        let end = c.iter().rposition(|c| c == "PU0,0").unwrap();
+                        c.insert(end, "VS20".into());
+                    });
+                }),
+            ),
         ]
     };
     bad.extend(r.each_edit(&entry, &Try::Ran, &slow()));
@@ -5088,6 +5099,10 @@ fn values_outside_todays_range_are_refused() {
         if got != want {
             bad.push(format!("{what}: {got:?}"));
         }
+    }
+    // A person who sees an unchanged speed on the card finds the reason.
+    for text in [OUT_OF_RANGE, OUT_OF_RANGE_LATER, OUT_OF_RANGE_PAUSED] {
+        assert!(text.contains("the slower speed at its corners"), "{text}");
     }
 
     // HPGL: the speed the bytes hold, in the cutter's range of today.

@@ -104,13 +104,13 @@ pub fn past_the_mat_paused(mat: &str) -> String {
 }
 
 /// The refusal of values today's preset does not allow.
-pub const OUT_OF_RANGE: &str = "This plotter's preset does not allow the speed or force of this job any more, so nothing was sent. Use these settings makes it again with values that fit.";
+pub const OUT_OF_RANGE: &str = "This plotter's preset does not allow the speed or force of this job any more, or the slower speed at its corners, so nothing was sent. Use these settings makes it again with values that fit.";
 
 /// [`OUT_OF_RANGE`] before a step after the first.
-pub const OUT_OF_RANGE_LATER: &str = "This plotter's preset does not allow the speed or force of the rest of this job any more. The steps before this one are done, nothing more was sent. Pick the job in the journal, press Use these settings and run only the steps that are left with values that fit.";
+pub const OUT_OF_RANGE_LATER: &str = "This plotter's preset does not allow the speed or force of the rest of this job any more, or the slower speed at its corners. The steps before this one are done, nothing more was sent. Pick the job in the journal, press Use these settings and run only the steps that are left with values that fit.";
 
 /// [`OUT_OF_RANGE`] at a resume.
-pub const OUT_OF_RANGE_PAUSED: &str = "This plotter's preset does not allow the speed or force of this job any more. The job stays paused and nothing more was sent. Give the plotter preset its old ranges back, then resume, or stop the job.";
+pub const OUT_OF_RANGE_PAUSED: &str = "This plotter's preset does not allow the speed or force of this job any more, or the slower speed at its corners. The job stays paused and nothing more was sent. Give the plotter preset its old ranges back, then resume, or stop the job.";
 
 /// The refusal of a file whose parts do not fit each other, its log entry
 /// or its mat of then.
@@ -387,7 +387,9 @@ pub(super) fn differences(
     } else if slow_was != slow_now {
         let word = |on: bool| if on { "on" } else { "off" };
         let (a, b) = (word(slow_was), word(slow_now));
-        lines.push(format!("Corner speed was {a} then and is {b} now."));
+        lines.push(format!(
+            "Slowing down at corners was {a} then and is {b} now."
+        ));
     } else if slow_now {
         // Both ranges at the HPGL speed of now: a changed speed has its line
         // already. GPGL has the same lowest one at any speed.

@@ -181,6 +181,10 @@ fn pa_commands<'a>(
             }
         }
     }
+    // A `VS` holds until the next one, also after the job (hpgl.md section 6).
+    if sent != set {
+        commands.push((HpglCommand::Speed(set), None));
+    }
     commands.push((HpglCommand::EndAtOrigin, None));
     if pen_select {
         commands.push((HpglCommand::SelectPen(0), None));

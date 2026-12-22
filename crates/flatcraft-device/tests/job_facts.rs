@@ -403,6 +403,10 @@ fn hpgl_facts_list_every_speed() {
     let job = b"IN;VS20;PU;PA0,0;PD;PA40,0;VS5;PA80,0;VS20;PA80,40;PU0,0; ";
     let f = hpgl_facts(job, HpglVariant::Plain, false).unwrap();
     assert_eq!((f.speeds, f.strokes), (vec![20, 5, 20], 1));
+    // One before the end is no part of a line.
+    let job = b"IN;VS20;PU;PA0,0;PD;PA40,0;VS5;PA80,0;VS20;PU0,0; ";
+    let f = hpgl_facts(job, HpglVariant::Plain, false).unwrap();
+    assert_eq!((f.speeds, f.speeds_in_lines), (vec![20, 5, 20], 1));
 }
 
 /// The lines of a job in the words of each language: `M` goes, `D` draws, `V` sends a speed.

@@ -2673,6 +2673,23 @@ mod tests {
     use super::*;
     use flatcraft_path::plan;
 
+    /// A job at a speed below the preset's range is refused elsewhere. Here
+    /// the corner keeps the lowest speed of the range on GPGL, and on HPGL it
+    /// never gets faster than the job.
+    #[test]
+    fn the_slowest_corner_with_a_range_above_the_speed() {
+        let store = flatcraft_device::ProfileStore::system();
+        let mut gpgl = store.plotter("silhouette-cameo-2").unwrap();
+        gpgl.speed_range = [6, 10];
+        assert_eq!(slowest_corner(&gpgl, 4), 6);
+        let mut hpgl = store.plotter("file-output-hpgl").unwrap();
+        let Protocol::Hpgl { vs_range, .. } = &mut hpgl.protocol else {
+            unreachable!()
+        };
+        *vs_range = Some([30, 400]);
+        assert_eq!(slowest_corner(&hpgl, 20), 20);
+    }
+
     #[test]
     fn weed_box_warnings_read_right() {
         assert_eq!(
