@@ -178,7 +178,7 @@ pub fn object_colour(own: Option<[u8; 3]>, mat: [u8; 3]) -> [u8; 3] {
 fn lab(c: [u8; 3]) -> [f64; 3] {
     let [r, g, b] = c.map(linear);
     // X and Z relative to the white of the same matrix, so every grey has
-    // a* = b* = 0. Y is the luminance, 1 for white.
+    // a* and b* of 0, but for rounding. Y is the luminance, 1 for white.
     let x = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.9505;
     let z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.0890;
     let f = |t: f64| {
@@ -270,27 +270,27 @@ const NAMES: [(&str, &[[u8; 3]]); 26] = [
     ("Grey", &[[0x80, 0x80, 0x80], [0x99, 0x99, 0x99]]),
     ("Light grey", &[[0xCC, 0xCC, 0xCC]]),
     ("White", &[[0xFF, 0xFF, 0xFF], [0xF5, 0xF5, 0xF2]]),
-    ("Red", &[[0xFF, 0x00, 0x00], [0xD6, 0x28, 0x28]]),
+    ("Red", &[[0xFF, 0x00, 0x00], [0xD6, 0x28, 0x28], [0xFF, 0x66, 0x66], [0xCD, 0x5C, 0x5C]]),
     ("Dark red", &[[0x8B, 0x00, 0x00]]),
-    ("Orange", &[[0xFF, 0x80, 0x00], [0xFF, 0xA5, 0x00], [0xFF, 0x7F, 0x50]]),
+    ("Orange", &[[0xFF, 0x80, 0x00], [0xFF, 0xA5, 0x00], [0xFF, 0x7F, 0x50], [0xCC, 0x55, 0x00], [0xE2, 0x72, 0x5B]]),
     ("Yellow", &[[0xFF, 0xFF, 0x00], [0xF4, 0xC4, 0x30]]),
     ("Light yellow", &[[0xFF, 0xF9, 0xB0]]),
     ("Beige", &[[0xE8, 0xD5, 0xB0], [0xF5, 0xF5, 0xDC]]),
     ("Brown", &[[0x8B, 0x45, 0x13], [0x6B, 0x44, 0x23]]),
     ("Light brown", &[[0xC1, 0x9A, 0x6B]]),
     ("Dark green", &[[0x0B, 0x4F, 0x1E]]),
-    ("Olive", &[[0x80, 0x80, 0x00], [0x55, 0x6B, 0x2F]]),
+    ("Olive", &[[0x80, 0x80, 0x00], [0x55, 0x6B, 0x2F], [0xBD, 0xB7, 0x6B]]),
     ("Turquoise", &[[0x40, 0xE0, 0xD0], [0x00, 0xB5, 0xB5]]),
     ("Teal", &[[0x00, 0x70, 0x70]]),
-    ("Light blue", &[[0x87, 0xCE, 0xEB], [0x5A, 0xA9, 0xE6]]),
+    ("Light blue", &[[0x87, 0xCE, 0xEB], [0x5A, 0xA9, 0xE6], [0xCC, 0xE5, 0xFF]]),
     ("Blue", &[[0x00, 0x00, 0xFF], [0x25, 0x63, 0xC9], [0x1E, 0x90, 0xFF]]),
     ("Dark blue", &[[0x00, 0x00, 0x80], [0x1B, 0x2A, 0x5C]]),
-    ("Purple", &[[0x80, 0x00, 0x80], [0x7B, 0x2F, 0xBE]]),
-    ("Lilac", &[[0xC8, 0xA2, 0xC8], [0xB9, 0x9A, 0xE0], [0xE6, 0xE6, 0xFA]]),
-    ("Pink", &[[0xFF, 0x69, 0xB4], [0xFF, 0xC0, 0xCB], [0xFA, 0x80, 0x72]]),
+    ("Purple", &[[0x80, 0x00, 0x80], [0x7B, 0x2F, 0xBE], [0xBA, 0x55, 0xD3]]),
+    ("Lilac", &[[0xC8, 0xA2, 0xC8], [0xB9, 0x9A, 0xE0], [0xE6, 0xE6, 0xFA], [0xEE, 0x82, 0xEE], [0xDA, 0x70, 0xD6]]),
+    ("Pink", &[[0xFF, 0x69, 0xB4], [0xFF, 0xC0, 0xCB], [0xFA, 0x80, 0x72], [0xE7, 0x54, 0x80], [0xDE, 0x5D, 0x83]]),
     ("Magenta", &[[0xFF, 0x00, 0xFF], [0xE6, 0x00, 0x7E]]),
-    ("Green", &[[0x00, 0xA0, 0x00], [0x2A, 0x9D, 0x4B], [0x00, 0xFF, 0x00]]),
-    ("Light green", &[[0x90, 0xEE, 0x90], [0x66, 0xDD, 0x66], [0xA4, 0xD6, 0x5E]]),
+    ("Green", &[[0x00, 0xA0, 0x00], [0x2A, 0x9D, 0x4B], [0x00, 0xFF, 0x00], [0x00, 0xCC, 0x00]]),
+    ("Light green", &[[0x90, 0xEE, 0x90], [0x66, 0xDD, 0x66], [0xA4, 0xD6, 0x5E], [0xCC, 0xFF, 0x00], [0xBF, 0xFF, 0x00]]),
 ];
 
 /// The everyday name of a colour: "Red", "Dark blue". The name of the
@@ -517,6 +517,8 @@ mod tests {
     fn ciede2000_matches_the_published_pairs() {
         for (a, b, want) in [
             ([50.0, 2.6772, -79.7751], [50.0, 0.0, -82.7485], 2.0425),
+            // One of the two is a grey, which has no hue.
+            ([50.0, 0.0, 0.0], [50.0, -1.0, 2.0], 2.3669),
             ([50.0, 2.5, 0.0], [73.0, 25.0, -18.0], 27.1492),
             ([50.0, 2.49, -0.001], [50.0, -2.49, 0.0009], 7.1792),
             (
@@ -539,6 +541,7 @@ mod tests {
     fn the_difference_of_known_colours() {
         for (a, b, want) in [
             ("FF0000", "ED1C24", 5.49),
+            ("000000", "0A0A0A", 1.59),
             ("000000", "231F20", 7.98),
             ("ADD8E6", "87CEEB", 6.40),
             ("EEEEEE", "FFFFFF", 3.47),
@@ -562,6 +565,10 @@ mod tests {
             ("FFFFFF", "EEEEEE", true),
             ("ADD8E6", "87CEEB", false),
             ("000000", "333333", false),
+            ("000000", "330000", false),
+            // Just under and just over the threshold.
+            ("FF0000", "FF072B", true),
+            ("FF0000", "FF0F2C", false),
             ("000000", "000040", false),
             ("FF0000", "D40000", false),
             ("FF0000", "D62828", false),
@@ -596,5 +603,46 @@ mod tests {
         ] {
             assert_eq!(name(rgb(c)), want, "{c}");
         }
+    }
+
+    /// Every colour of the table has its own name, and none is missing.
+    #[test]
+    fn every_colour_of_the_table_has_its_name() {
+        let table = [
+            ("Black", "000000 1C1C1C"),
+            ("Dark grey", "4D4D4D"),
+            ("Grey", "808080 999999"),
+            ("Light grey", "CCCCCC"),
+            ("White", "FFFFFF F5F5F2"),
+            ("Red", "FF0000 D62828 FF6666 CD5C5C"),
+            ("Dark red", "8B0000"),
+            ("Orange", "FF8000 FFA500 FF7F50 CC5500 E2725B"),
+            ("Yellow", "FFFF00 F4C430"),
+            ("Light yellow", "FFF9B0"),
+            ("Beige", "E8D5B0 F5F5DC"),
+            ("Brown", "8B4513 6B4423"),
+            ("Light brown", "C19A6B"),
+            ("Dark green", "0B4F1E"),
+            ("Olive", "808000 556B2F BDB76B"),
+            ("Turquoise", "40E0D0 00B5B5"),
+            ("Teal", "007070"),
+            ("Light blue", "87CEEB 5AA9E6 CCE5FF"),
+            ("Blue", "0000FF 2563C9 1E90FF"),
+            ("Dark blue", "000080 1B2A5C"),
+            ("Purple", "800080 7B2FBE BA55D3"),
+            ("Lilac", "C8A2C8 B99AE0 E6E6FA EE82EE DA70D6"),
+            ("Pink", "FF69B4 FFC0CB FA8072 E75480 DE5D83"),
+            ("Magenta", "FF00FF E6007E"),
+            ("Green", "00A000 2A9D4B 00FF00 00CC00"),
+            ("Light green", "90EE90 66DD66 A4D65E CCFF00 BFFF00"),
+        ];
+        for (want, colours) in table {
+            for c in colours.split(' ') {
+                assert_eq!(name(rgb(c)), want, "{c}");
+            }
+        }
+        let listed = table.map(|(n, colours)| (n, colours.split(' ').map(rgb).collect()));
+        let anchors = NAMES.map(|(n, colours)| (n, colours.to_vec()));
+        assert_eq!(anchors, listed);
     }
 }
