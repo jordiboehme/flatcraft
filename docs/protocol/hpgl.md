@@ -288,6 +288,10 @@ from this document. All are FlatCraft rules.
   When a path begins at another speed, the `VS` comes before its `PU;`.
 - When the `VS` written last is not the speed of the preset, that speed is written once more, right before
   `PU0,0;`. This one is an end line of the listing.
+- A job that is stopped, or whose sending failed, does not get that last `VS`: after a part of a job
+  nothing more is sent. So the cutter can stay at the speed of a corner, until the next `VS`, `IN` or `DF`
+  (section 5). Every job of FlatCraft begins with `IN;`. On a cutter that writes the speed to its panel
+  (question 14) the panel can show the slow one.
 - A `PA` holds points of one speed only: the draws are cut at the speed changes first, and then into the
   `PA` of the form. A point that is left out takes its speed with it.
 - Every check runs before the first byte is built. A failed check writes nothing.
