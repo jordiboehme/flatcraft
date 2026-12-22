@@ -291,9 +291,9 @@ fn off_the_grid(lines: &[usize]) -> Vec<usize> {
         best
     };
     // A small distance fits lines of the design between those of a wider
-    // grid too, so it counts only where no wider one holds most lines.
+    // grid too, so it counts only where no wider one holds nearly all lines.
     let mut grid = best(WIDE_STEP);
-    if grid.0 * 4 < starts.len() * 3 {
+    if grid.0 * 10 < starts.len() * 9 {
         grid = best(MIN_STEP);
     }
     let (_, from, step) = grid;

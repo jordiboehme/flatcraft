@@ -175,18 +175,27 @@ fn the_design_is_found_on_an_old_picture_of_any_mat() {
 }
 
 /// On a longer mat or roll the lines of the grid are closer: 5 pixels on
-/// one of 24 inches.
+/// one of 24 inches, 5.9 on a roll that shows 545 mm, 5.5 on one that
+/// shows 580.
 #[test]
 fn the_design_is_found_on_an_old_picture_of_a_long_mat() {
-    let bee = r##"<ellipse cx="250" cy="530" rx="30" ry="18" stroke="#222"/><path d="M240 513 V547 M260 513 V547" stroke="#222"/>"##;
-    let mm = [220.0, 512.0, 280.0, 548.0];
+    let bee = |y: f64| {
+        let (top, low) = (y - 17.0, y + 17.0);
+        let svg = format!(
+            r##"<ellipse cx="250" cy="{y}" rx="30" ry="18" stroke="#222"/><path d="M240 {top} V{low} M260 {top} V{low}" stroke="#222"/>"##
+        );
+        (svg, [220.0, y - 18.0, 280.0, y + 18.0])
+    };
     let mut wrong = Vec::new();
-    for (plotter, media) in [
-        ("silhouette-cameo-2", "mat-12x24"),
-        ("silhouette-cameo-pro-mk2", "mat-24x24"),
-        ("silhouette-cameo-2", "no-mat"),
+    for (plotter, media, y) in [
+        ("silhouette-cameo-2", "mat-12x24", 530.0),
+        ("silhouette-cameo-pro-mk2", "mat-24x24", 530.0),
+        ("silhouette-cameo-2", "no-mat", 530.0),
+        ("silhouette-cameo-2", "no-mat", 512.0),
+        ("silhouette-cameo-2", "no-mat", 546.0),
     ] {
-        let (doc, plotter) = design_on(plotter, media, 600, bee);
+        let (svg, mm) = bee(y);
+        let (doc, plotter) = design_on(plotter, media, 600, &svg);
         for mat in MATS {
             let png = old(&doc, &plotter, mat);
             let pixels = Pixmap::decode_png(&png).unwrap();
@@ -197,7 +206,9 @@ fn the_design_is_found_on_an_old_picture_of_a_long_mat() {
             let part = design_part(&png, &pixels);
             let hidden = mat == [0x2B; 3] && part.is_none();
             if !(hidden || part.is_some_and(|p| holds(p, at))) {
-                wrong.push(format!("{media} {mat:02x?}: {part:?}, it is at {at:.0?}"));
+                wrong.push(format!(
+                    "{media} {y} {mat:02x?}: {part:?}, it is at {at:.0?}"
+                ));
             }
         }
     }
