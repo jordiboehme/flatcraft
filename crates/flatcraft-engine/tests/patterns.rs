@@ -2006,6 +2006,8 @@ fn a_pattern_wider_than_a_narrow_roll_says_why_and_is_not_scaled() {
     // offering to scale the tests or to fit a width it cannot reach.
     let dir = tempfile::tempdir().unwrap();
     let mut s = narrow_roll_session(&dir, 100.0);
+    // As Layout has it: at the origin the whole job gets one issue.
+    run(&mut s, "job.set_start_at_origin", json!({ "on": false }));
     let r = run(&mut s, "tools.test_patterns", json!({}));
     assert!(
         r["min_width_mm"].as_f64().unwrap() > area_of(&mut s).width(),

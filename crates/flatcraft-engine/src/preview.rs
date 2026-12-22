@@ -338,6 +338,9 @@ fn check_px(max_px: u32) -> Result<(), CommandError> {
     Ok(())
 }
 
+/// What a picture shows beside a roll, where a design may lie too.
+const BESIDE_THE_ROLL: [u8; 3] = [0xd8, 0xdc, 0xe2];
+
 /// The media as the image shows it: a roll cut to the used length of the
 /// design (see [`crate::roll`]) and to the job's width, a mat as it is.
 fn shown_media(
@@ -419,25 +422,51 @@ fn draw_lines(
         .map(|a| start.map_or_else(|| shown_area(media, a), |m| m.area))
         .ok_or_else(|| failed("no cutting area"))?;
 
+    // App coordinates start at the grid's 0,0, which lies at the grid origin on the mat.
+    let sheet = kurbo::Rect::from_origin_size(
+        (-media.grid.origin_x_mm, -media.grid.origin_y_mm),
+        (media.width_mm, media.height_mm),
+    );
+    // Where only the size counts, a design may lie beside the roll.
+    let frame = match &view {
+        View::Canvas(cut)
+            if start.is_none() && crate::start::only_size_counts(plotter, &doc.job) =>
+        {
+            let shown = doc.objects.iter().filter(|o| o.visible);
+            let pieces = shown.flat_map(|o| cut.pieces(o.id));
+            pieces
+                .map(|p| kurbo::Shape::bounding_box(&p.path))
+                .fold(sheet, |all, b| all.union(b))
+        }
+        _ => sheet,
+    };
+
     // The larger side is exactly max_px.
-    let scale = f64::from(max_px) / media.width_mm.max(media.height_mm);
+    let scale = f64::from(max_px) / frame.width().max(frame.height());
     let side = |mm: f64| ((mm * scale).round() as u32).clamp(1, max_px);
-    let (w, h) = if media.width_mm >= media.height_mm {
-        (max_px, side(media.height_mm))
+    let (w, h) = if frame.width() >= frame.height() {
+        (max_px, side(frame.height()))
     } else {
-        (side(media.width_mm), max_px)
+        (side(frame.width()), max_px)
     };
     let mut pm = Pixmap::new(w, h).ok_or_else(|| failed("the image is too large"))?;
     let sc = scale as f32;
-    // App coordinates start at the grid's 0,0, which lies at the grid origin on the mat.
-    let (ox, oy) = (media.grid.origin_x_mm as f32, media.grid.origin_y_mm as f32);
+    let (ox, oy) = (-frame.x0 as f32, -frame.y0 as f32);
     let mat = Transform::from_scale(sc, sc).pre_translate(ox, oy);
     let px = |n: f32| f64::from(n / sc); // pixel length in mm
 
     // The mat margin in a darker shade of the mat colour, the cutting area in
     // the mat colour itself, the printed grid in a contrast colour on top.
     let [mr, mg, mb] = flatcraft_core::colour::margin_colour(mat_colour);
-    pm.fill(color(mr, mg, mb));
+    if frame == sheet {
+        pm.fill(color(mr, mg, mb));
+    } else {
+        let [r, g, b] = BESIDE_THE_ROLL;
+        pm.fill(color(r, g, b));
+        if let Some(p) = rect_path(sheet) {
+            pm.fill_path(&p, &paint(color(mr, mg, mb)), FillRule::Winding, mat, None);
+        }
+    }
     let [r, g, b] = mat_colour;
     match rect_path(area) {
         Some(p) => pm.fill_path(&p, &paint(color(r, g, b)), FillRule::Winding, mat, None),

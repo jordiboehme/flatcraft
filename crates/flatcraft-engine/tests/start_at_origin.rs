@@ -1377,7 +1377,7 @@ fn nothing_moves_when_it_must_not() {
 }
 
 /// Too large: refused in the same words by the preview, the simulator and
-/// the send, also of a part.
+/// the send.
 #[test]
 fn a_job_that_is_too_large_is_refused_by_size() {
     let d = dirs();
@@ -1387,7 +1387,8 @@ fn a_job_that_is_too_large_is_refused_by_size() {
     let text = too_large(&s).text();
     let refusal = CommandError::Refused(text.clone());
     assert_eq!(try_frozen(&s, None, None).unwrap_err(), refusal);
-    assert_eq!(try_frozen(&s, None, Some(&[part])).unwrap_err(), refusal);
+    // A part that fits goes on its own.
+    assert!(try_frozen(&s, None, Some(&[part])).unwrap().on_its_own);
     let r = run(&mut s, "job.preview", json!({}));
     assert_eq!(r["ready"], false, "{r}");
     assert_eq!(r["reason"], text, "{r}");
@@ -2205,6 +2206,393 @@ fn the_largest_job_reaches_the_far_edge() {
                     }
                 }
             }
+        }
+    }
+}
+
+// ------------------------------------------- only the size counts (Task 2b)
+
+/// The codes of an answer's issues.
+fn codes(r: &Value) -> Vec<String> {
+    let issues = r["issues"].as_array().unwrap_or_else(|| panic!("{r}"));
+    let code = |i: &Value| i["code"].as_str().unwrap().to_string();
+    issues.iter().map(code).collect()
+}
+
+/// Every text of `v` that speaks of the cutting area or its edge.
+fn of_the_place(v: &Value) -> Vec<String> {
+    match v {
+        Value::String(t)
+            if ["cutting area", "off the mat", "outside_area", "sticks out"]
+                .iter()
+                .any(|w| t.contains(w)) =>
+        {
+            vec![t.clone()]
+        }
+        Value::Array(a) => a.iter().flat_map(of_the_place).collect(),
+        Value::Object(o) => o.values().flat_map(of_the_place).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Where a design may lie: left, right, above and far below a roll of
+/// 200 mm, and at both edges of it.
+const BESIDE: [(f64, f64); 6] = [
+    (-60.0, 50.0),
+    (400.0, 50.0),
+    (50.0, -90.0),
+    (50.0, 9000.0),
+    (-10.0, 50.0),
+    (-700.0, -800.0),
+];
+
+#[test]
+fn a_design_beside_the_roll_has_no_issue() {
+    for (preset, media) in FOUR {
+        for (x, y) in BESIDE {
+            let d = dirs();
+            let mut s = on(&d, preset, media);
+            width(&mut s, 200.0);
+            square_at(&mut s, x, y);
+            let what = format!("{preset} at {x}, {y}");
+            let check = run(&mut s, "document.check", json!({}));
+            assert_eq!(codes(&check), [""; 0], "{what}");
+            let preview = run(&mut s, "job.preview", json!({}));
+            assert_eq!(preview["ready"], true, "{what}: {preview}");
+            assert_eq!(codes(&preview), [""; 0], "{what}");
+            assert_eq!(of_the_place(&preview), [""; 0], "{what}");
+            // With the switch off it is the place that counts, as before.
+            set(&mut s, json!({ "on": false }));
+            for command in ["document.check", "job.preview"] {
+                let r = run(&mut s, command, json!({}));
+                assert_eq!(codes(&r), ["outside_area"], "{what} {command}");
+            }
+        }
+    }
+}
+
+/// Two steps, one left of the roll and one right of it: no word about the
+/// place, and they fit each other.
+#[test]
+fn steps_beside_the_roll_have_no_issue() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    square_at(&mut s, -60.0, 10.0);
+    let b = square_at(&mut s, 80.0, -30.0);
+    let two = step_with(&mut s, "blade", &[b]);
+    assert_eq!(codes(&run(&mut s, "document.check", json!({}))), [""; 0]);
+    for step in [1, two] {
+        let r = run(&mut s, "job.preview", json!({ "step": step }));
+        assert_eq!(r["ready"], true, "{r}");
+        assert_eq!(codes(&r), [""; 0]);
+    }
+}
+
+/// Too wide by 0.1 mm: one issue with the words of the refusal, everywhere.
+#[test]
+fn too_wide_is_one_issue_with_the_same_words() {
+    for (x, y) in BESIDE {
+        let d = dirs();
+        let mut s = jinka(&d);
+        // 200 mm less the inset at the far side and the blade offset.
+        let id = rect_at(&mut s, x, y, 194.87, 20.0);
+        let text = too_large(&s).text();
+        assert!(text.starts_with("The job is 0.1 mm too wide for the roll."));
+        let check = run(&mut s, "document.check", json!({}));
+        let preview = run(&mut s, "job.preview", json!({}));
+        for r in [&check, &preview] {
+            assert_eq!(codes(r), ["job_too_large"], "{r}");
+            let i = &r["issues"][0];
+            assert_eq!(i["message"], text);
+            assert_eq!(i["object_ids"], json!([id]));
+            assert_eq!(i["severity"], "error");
+            assert_eq!(
+                i["hint"],
+                "It does not matter where it lies in Layout, only how large it is."
+            );
+        }
+        assert_eq!(preview["reason"], text);
+        let refusal = CommandError::Refused(text.clone());
+        assert_eq!(try_frozen(&s, None, None).unwrap_err(), refusal);
+        // Its fix goes by size, wherever it lies.
+        let fix = &check["issues"][0]["fixes"][0];
+        assert_eq!(fix["label"], "Scale to fit the roll");
+        run(
+            &mut s,
+            fix["command"].as_str().unwrap(),
+            fix["args"].clone(),
+        );
+        assert_eq!(codes(&run(&mut s, "document.check", json!({}))), [""; 0]);
+        let r = run(&mut s, "job.preview", json!({}));
+        assert_eq!(r["ready"], true, "{r}");
+        let b = cut_box(&s, id);
+        assert!(b.width() > 194.5 && b.width() < 194.78, "{b:?}");
+    }
+}
+
+/// Only what is cut counts, and only in the direction that is too large.
+#[test]
+fn only_the_objects_that_are_too_large_are_named() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    let wide = rect_at(&mut s, 10.0, 10.0, 250.0, 20.0);
+    let fits = square_at(&mut s, 10.0, 50.0);
+    let skipped = rect_at(&mut s, 10.0, 100.0, 300.0, 20.0);
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [skipped], "cut": false }),
+    );
+    let r = run(&mut s, "job.preview", json!({}));
+    assert_eq!(codes(&r), ["job_too_large"]);
+    assert_eq!(r["issues"][0]["object_ids"], json!([wide]), "{r}");
+    let hint = r["issues"][0]["hint"].as_str().unwrap();
+    assert!(hint.contains("is too large on its own. You can still send the others"));
+    // Together too wide, each of them fits: both are named, no scaling.
+    run(&mut s, "object.delete", json!({ "ids": [wide] }));
+    let far = square_at(&mut s, 500.0, 50.0);
+    let r = run(&mut s, "job.preview", json!({}));
+    assert_eq!(r["issues"][0]["object_ids"], json!([fits, far]), "{r}");
+    assert_eq!(r["issues"][0]["fixes"], json!([]));
+    let hint = r["issues"][0]["hint"].as_str().unwrap();
+    assert!(hint.starts_with("Each object fits, but together"), "{hint}");
+    // Too long: an object as long as the roll is wide is not the reason.
+    run(&mut s, "object.delete", json!({ "ids": [far] }));
+    let long = square_at(&mut s, 10.0, 90_000.0);
+    let r = run(&mut s, "job.preview", json!({}));
+    assert_eq!(r["issues"][0]["object_ids"], json!([fits, long]), "{r}");
+    let text = r["reason"].as_str().unwrap();
+    assert!(text.contains("too long for the feed") && !text.contains("too wide"));
+}
+
+/// A test pattern is never scaled, and an outline follows its original.
+#[test]
+fn a_pattern_and_an_outline_get_their_own_hint() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    width(&mut s, 60.0);
+    run(&mut s, "tools.test_patterns", json!({}));
+    let r = run(&mut s, "document.check", json!({}));
+    let of_job = |r: &Value| {
+        let issues = r["issues"].as_array().unwrap();
+        let mut found = issues.iter().filter(|i| i["code"] == "job_too_large");
+        let one = found.next().unwrap_or_else(|| panic!("{r}")).clone();
+        assert!(found.next().is_none());
+        assert_eq!(one["fixes"], json!([]), "{one}");
+        one["hint"].as_str().unwrap().to_string()
+    };
+    assert!(of_job(&r).ends_with(flatcraft_engine::report::PATTERN_LARGER_HINT));
+
+    let d = dirs();
+    let mut s = jinka(&d);
+    let id = rect_at(&mut s, 0.0, 0.0, 190.0, 20.0);
+    run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [id], "distance_mm": 5.0 }),
+    );
+    let r = run(&mut s, "job.preview", json!({}));
+    assert!(of_job(&r).ends_with(start::OUTLINE_SIZE_HINT), "{r}");
+}
+
+/// The reason may lie in another step than the one that is asked.
+#[test]
+fn another_step_can_be_too_large() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    square_at(&mut s, 10.0, 10.0);
+    let wide = rect_at(&mut s, 10.0, 40.0, 250.0, 20.0);
+    step_with(&mut s, "blade", &[wide]);
+    let r = run(&mut s, "job.preview", json!({ "step": 1 }));
+    assert_eq!(codes(&r), ["job_too_large"], "{r}");
+    assert_eq!(r["issues"][0]["object_ids"], json!([wide]));
+}
+
+#[test]
+fn copies_beside_the_roll_get_no_warning() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    let id = square_at(&mut s, 90.0, 10.0);
+    let copies = json!({ "id": id, "count": 4, "layout": "row", "gap_mm": 40.0 });
+    for (on, warned) in [(true, 0), (false, 1)] {
+        set(&mut s, json!({ "on": on }));
+        let r = run(&mut s, "object.copies", copies.clone());
+        assert_eq!(r["warnings"].as_array().unwrap().len(), warned, "{r}");
+        assert_eq!(r["outside_area"].as_array().unwrap().is_empty(), on, "{r}");
+        run(&mut s, "edit.undo", json!({}));
+    }
+}
+
+/// An import that is too large says so by its size, one beside the roll
+/// says nothing.
+#[test]
+fn an_import_is_judged_by_its_size() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    let svg = |w: f64| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="20mm" viewBox="0 0 {w} 20"><path d="M0 0H{w}V20H0Z"/></svg>"#
+        )
+    };
+    let import = |s: &mut Session, w: f64| {
+        run(
+            s,
+            "object.import_svg",
+            json!({ "svg": svg(w), "name": "it" }),
+        )
+    };
+    // The cutting area of Layout is 190 mm wide, a moved job gets more.
+    let r = import(&mut s, 193.0);
+    assert_eq!(codes(&r["report"]), [""; 0], "{r}");
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    let id = r["id"].clone();
+    run(&mut s, "object.delete", json!({ "ids": [id] }));
+    let r = import(&mut s, 250.0);
+    assert_eq!(codes(&r["report"]), ["larger_than_area"], "{r}");
+    let message = r["report"]["issues"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("larger than the cutting area (194.7 mm x"),
+        "{message}"
+    );
+    assert!(
+        r["warnings"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("use a wider roll.")
+    );
+}
+
+/// What waits under an Auto-arrange group is not cut and counts for nothing.
+#[test]
+fn waiting_objects_do_not_count() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    let ids: Vec<u64> = (0..3)
+        .map(|i| square_at(&mut s, 10.0 + 30.0 * f64::from(i), 10.0))
+        .collect();
+    run(
+        &mut s,
+        "group.auto_arrange",
+        json!({ "ids": ids, "frame": { "x": -400.0, "y": -100.0, "w": 30.0, "h": 25.0 } }),
+    );
+    let r = run(&mut s, "document.check", json!({}));
+    assert_eq!(codes(&r), ["auto_arrange_overflow"], "{r}");
+    let r = run(&mut s, "job.preview", json!({}));
+    assert_eq!(r["ready"], true, "{r}");
+    let [f0, f1, c0, c1] = extent_of(&s);
+    // One square, not three.
+    assert!(close([f0, f1, c0, c1], [200, 1000, 200, 1000], SLACK));
+}
+
+/// A part of a job that is too large as a whole starts at the origin on its
+/// own, and the start check says it.
+#[test]
+fn a_part_of_a_too_large_job_starts_on_its_own() {
+    use flatcraft_engine::jobs::check::{self, STARTS_AT_ORIGIN, STARTS_ON_ITS_OWN};
+    use flatcraft_engine::jobs::state::{CheckReason, Setup};
+    let info = |job: &FrozenJob| {
+        check::build(CheckReason::Start, job, "It", true, 0, &Setup::default()).info
+    };
+    for (preset, media) in FOUR {
+        let d = dirs();
+        let mut s = on(&d, preset, media);
+        width(&mut s, 200.0);
+        let unit = s.profiles.plotter(preset).unwrap().units_per_mm as i64;
+        let a = square_at(&mut s, 50.0, 100.0);
+        let b = square_at(&mut s, 150.0, 130.0);
+        let at_origin = [5, 25, 5, 25].map(|mm| mm * unit);
+        let first = frozen(&s, Some(&[a]));
+        // The whole fits: one has its place beside the other.
+        let [f0, _, c0, _] = extent(&paths_of(result(&first, 0)));
+        let second = frozen(&s, Some(&[b]));
+        let [g0, _, e0, _] = extent(&paths_of(result(&second, 0)));
+        assert!(((f0 - g0).abs() - 30 * unit).abs() <= 1, "{preset}");
+        assert!(((c0 - e0).abs() - 100 * unit).abs() <= 1, "{preset}");
+        assert!(info(&first).contains(&STARTS_AT_ORIGIN.to_string()));
+        moved(&mut s, b, 400.0, 0.0);
+        for part in [a, b] {
+            let job = frozen(&s, Some(&[part]));
+            let got = extent(&paths_of(result(&job, 0)));
+            assert!(close(got, at_origin, SLACK), "{preset} {got:?}");
+            let lines = info(&job);
+            assert!(lines.contains(&STARTS_ON_ITS_OWN.to_string()), "{lines:?}");
+            assert!(!lines.contains(&STARTS_AT_ORIGIN.to_string()));
+        }
+        // The part is too large itself: refused by its size, at the click.
+        let wide = rect_at(&mut s, 0.0, 300.0, 250.0, 20.0);
+        let e = try_frozen(&s, None, Some(&[wide])).unwrap_err();
+        let CommandError::Refused(text) = &e else {
+            panic!("{e:?}")
+        };
+        assert!(text.contains("It is 250 mm x 20 mm"), "{text}");
+        s.machines.list[0].profile_id = preset.into();
+        let sent = s.execute("job.send", json!({ "ids": [wide] }), Origin::User);
+        if preset == "file-output-hpgl" {
+            assert_eq!(sent.unwrap_err(), e);
+        }
+    }
+}
+
+/// The picture of Layout an agent asks for shows a design beside the roll.
+#[test]
+fn the_canvas_picture_shows_what_lies_beside_the_roll() {
+    use flatcraft_engine::preview::{PreviewKind, render_png};
+    let size = |s: &Session| {
+        let png = render_png(s, PreviewKind::Canvas, 400).unwrap();
+        let i = image::load_from_memory(&png).unwrap();
+        (i.width(), i.height())
+    };
+    let d = dirs();
+    let mut s = jinka(&d);
+    let id = square_at(&mut s, 50.0, 10.0);
+    // As tall as its 50 mm of roll, and as wide as the 200 mm.
+    let (w, h) = size(&s);
+    assert!(w > 3 * h, "{w} x {h}");
+    moved(&mut s, id, 0.0, -200.0);
+    let (w, h) = size(&s);
+    assert!(h > w, "{w} x {h}");
+    set(&mut s, json!({ "on": false }));
+    let (w, h) = size(&s);
+    assert!(w > 3 * h, "{w} x {h}");
+}
+
+/// The first shape lies deep in a sticker, so there is no waste near it: the
+/// warm-up cut goes to the strip before the job.
+#[test]
+fn the_warm_up_cut_has_a_second_place_before_the_job() {
+    use flatcraft_path::Alignment;
+    for (preset, media) in STEERED {
+        for (gap, found) in [(5.0, true), (30.0, true), (0.0, false)] {
+            let d = dirs();
+            let mut s = on(&d, preset, media);
+            rect_at(&mut s, 20.0, 20.0, 120.0, 120.0);
+            rect_at(&mut s, 70.0, 70.0, 20.0, 20.0);
+            set(&mut s, json!({ "distance_mm": gap }));
+            let r = job_of(&s, StepId(1));
+            let what = format!("{preset} {gap}");
+            if !found {
+                assert_eq!(r.plan.alignment, Alignment::NoRoom, "{what}");
+                assert!(
+                    r.warnings
+                        .iter()
+                        .any(|w| w == flatcraft_engine::job::NO_ROOM_TO_ALIGN)
+                );
+                continue;
+            }
+            assert_eq!(r.plan.alignment, Alignment::Cut, "{what}");
+            let start = r.start.unwrap();
+            let strip = start.strip(&r.built_for);
+            let line = &r.plan.toolpaths[0].points;
+            let first = r.plan.toolpaths[1].points[0];
+            assert!(line[1].distance(first) > 20.0, "{what}");
+            // In the corner where the knife waits.
+            let far = line.iter().map(|p| p.distance(strip.corner));
+            assert!(far.fold(0.0, f64::max) < 7.0, "{what} {line:?}");
+            assert!(line.iter().all(|p| start.area.inset(-1.2).contains(*p)));
+            // With the switch off there is none, as before.
+            set(&mut s, json!({ "on": false }));
+            let r = job_of(&s, StepId(1));
+            assert_eq!(r.plan.alignment, Alignment::NoRoom, "{what}");
         }
     }
 }

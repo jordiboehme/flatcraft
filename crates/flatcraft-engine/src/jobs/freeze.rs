@@ -111,10 +111,8 @@ pub fn freeze(
     // other app mirrors it.
     let facts = crate::mirror::MirrorFacts::from_session(&doc, s);
     let export = matches!(profile.protocol, Protocol::Export { .. });
-    let place = crate::start::cut_place(&doc, &facts, &profile, knife, s.prefs.roll_start_gap());
-    if let Some(t) = &place.too_large {
-        return Err(CommandError::Refused(t.text()));
-    }
+    let gap = s.prefs.roll_start_gap();
+    let place = crate::start::cut_place(&doc, &facts, &profile, knife, gap);
 
     // On a mirroring roll every step, and a one-off send, mirrors across
     // the roll of the whole document, so a recut of a part lands where
@@ -124,6 +122,15 @@ pub fn freeze(
         Some(ids) => job::restrict(&mut doc, ids, knife, st.cached_cut_geometry())?,
         None => Vec::new(),
     };
+    // Only a part of a job that is too large as a whole starts on its own.
+    let (place, on_its_own) = if only.is_some() {
+        crate::start::part_place(place, &doc, &profile, knife, gap)
+    } else {
+        (place, false)
+    };
+    if let Some(t) = &place.too_large {
+        return Err(CommandError::Refused(t.size.text()));
+    }
     // The document's cut geometry and the Plan panel's plan are of the
     // whole document: never for a one-off send.
     let seed = if only.is_some() {
@@ -200,7 +207,9 @@ pub fn freeze(
         let runs = run
             .iter()
             .map(|r| (&r.step, r.doc.as_ref().unwrap_or(&doc)));
-        Sheet::of(&st.document).with_runs(runs)
+        // A part that starts on its own lies anywhere beside the others.
+        let around = if on_its_own { &doc } else { &st.document };
+        Sheet::of(around).with_runs(runs)
     });
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
@@ -441,6 +450,7 @@ pub fn freeze(
         roll_width_mm: doc.job.roll_width_mm,
         again: None,
         moved: moved(place.start.as_ref()),
+        on_its_own,
     })
 }
 
@@ -803,6 +813,7 @@ pub fn freeze_built(
         roll_width_mm: doc.job.roll_width_mm,
         again: None,
         moved: at_origin,
+        on_its_own: false,
     })
 }
 

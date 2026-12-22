@@ -590,6 +590,10 @@ pub struct FrozenJob {
     /// it, so the start check says so. A job run again repeats its bytes
     /// and has false; a stored job does not keep it.
     pub moved: bool,
+    /// A one-off send of a part whose whole job is too large for the roll:
+    /// it starts at the origin on its own, and no other part lines up with
+    /// it. Not stored either.
+    pub on_its_own: bool,
 }
 
 impl FrozenJob {

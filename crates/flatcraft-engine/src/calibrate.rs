@@ -231,7 +231,15 @@ pub struct Series {
 }
 
 /// The refusal when the row does not fit.
-fn no_room(size: Vec2) -> CommandError {
+fn no_room(size: Vec2, at_origin: bool) -> CommandError {
+    if at_origin {
+        return CommandError::Refused(format!(
+            "There is no free spot for the offset series: it needs a row of {} x {} with {} around it on the roll, beside your design. Use fewer offsets, or cut the series from a project of its own.",
+            crate::report::mm(size.x),
+            crate::report::mm(size.y),
+            crate::report::mm(GAP_MM)
+        ));
+    }
     CommandError::Refused(format!(
         "There is no free spot for the offset series: it needs a row of {} x {} with {} around it inside the cutting area. Use fewer offsets, move your design aside or pick a larger mat.",
         crate::report::mm(size.x),
@@ -433,13 +441,13 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
     let (origin, job_input, used) = match &job_input.start {
         Some(start) => {
             let (origin, start) = spot_on_moved_roll(plotter, start, area, &taken, size)
-                .ok_or_else(|| no_room(size))?;
+                .ok_or_else(|| no_room(size, true))?;
             on_moved_roll = job_input.clone().moved(&start);
             (origin, &on_moved_roll, start.area)
         }
         None => {
-            let origin =
-                row_spot(area, &taken, size, base.monotonic_feed).ok_or_else(|| no_room(size))?;
+            let origin = row_spot(area, &taken, size, base.monotonic_feed)
+                .ok_or_else(|| no_room(size, false))?;
             // On a mirroring roll the row is cut on the job's roll, as long
             // as the design or the row, whichever reaches further
             // (`job::cut_media`).
@@ -527,7 +535,7 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
     let emit_for = job::on_media(plotter, media);
     let emitted = job::emit_plan(&merged, &objects, &cut, &emit_for, &media.id, &settings)?;
     let mut warnings: Vec<String> = mat_warning.into_iter().collect();
-    warnings.extend(job::plan_warnings(&merged, false));
+    warnings.extend(job::plan_warnings(&merged, false, false));
     let not_cut = job::paths_not_cut(&merged, &emitted.collapsed);
     if not_cut > 0 {
         warnings.push(job::collapsed_warning(not_cut));

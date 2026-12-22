@@ -7,11 +7,14 @@
 
 use std::collections::BTreeMap;
 
-use flatcraft_core::document::{CutMode, CutOptions, Document, KeepMode, Object, StepId, Tool};
-use flatcraft_device::{KnifeCompensation, PlotterProfile, Protocol};
+use flatcraft_core::document::{
+    CutMode, CutOptions, Document, JobSettings, KeepMode, Object, ObjectId, StepId, Tool,
+};
+use flatcraft_device::{KnifeCompensation, Media, PlotterProfile, Protocol};
+use flatcraft_path::StartStrip;
 use flatcraft_path::plan::AREA_SLACK_MM;
 use flatcraft_path::weed::{HOST_EDGE_ROUNDING_MM, WEED_CLEARANCE_MM};
-use kurbo::{Point, Rect, Vec2};
+use kurbo::{Point, Rect, Size, Vec2};
 use serde_json::{Value, json};
 
 use crate::cutgeom::Knife;
@@ -56,6 +59,81 @@ pub struct Start {
     pub along_mm: f64,
     /// True distance of the first cut to the side edge, mm.
     pub across_mm: f64,
+}
+
+impl Start {
+    /// How much of the roll the job uses, from its start edge, mm.
+    pub fn used_mm(&self) -> f64 {
+        self.area.y1 - self.area.y0
+    }
+
+    /// The empty strip between the start edges and the job, where a warm-up
+    /// cut finds room when there is none near the first shape.
+    pub fn strip(&self, plotter: &PlotterProfile) -> StartStrip {
+        let r = self.area;
+        StartStrip {
+            corner: Point::new(
+                if plotter.axis.mirror_x { r.x1 } else { r.x0 },
+                match edge(plotter) {
+                    Edge::Top => r.y0,
+                    Edge::Bottom => r.y1,
+                },
+            ),
+            along_mm: self.along_mm,
+            across_mm: self.across_mm,
+        }
+    }
+}
+
+/// Whether only the size of a job of `job` counts on `plotter`, and not its
+/// place in Layout: on a roll with Start at the origin on. A machine that
+/// writes a file for another app has the place in it.
+pub fn only_size_counts(plotter: &PlotterProfile, job: &JobSettings) -> bool {
+    job.start_at_origin
+        && !matches!(plotter.protocol, Protocol::Export { .. })
+        && crate::commands::effective_media(plotter, job).is_ok_and(|(m, _)| m.is_roll())
+}
+
+/// The largest job a roll has room for, mm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Largest {
+    pub width_mm: f64,
+    pub height_mm: f64,
+    /// The width on the widest roll the machine takes.
+    pub widest_mm: f64,
+}
+
+impl Largest {
+    /// `size` beside the largest one.
+    fn measured(&self, size: Size) -> TooLarge {
+        TooLarge {
+            width_mm: size.width,
+            height_mm: size.height,
+            max_width_mm: self.width_mm,
+            max_height_mm: self.height_mm,
+            wider_roll: self.widest_mm - self.width_mm > AREA_SLACK_MM
+                && size.width <= self.widest_mm + AREA_SLACK_MM
+                && size.height <= self.height_mm + AREA_SLACK_MM,
+        }
+    }
+
+    /// How much `size` is too large, `None` when it fits.
+    pub fn too_large(&self, size: Size) -> Option<TooLarge> {
+        Some(self.measured(size)).filter(|t| t.too_wide() || t.too_long())
+    }
+}
+
+/// The largest job of `job` on the roll of `plotter`, `None` where not only
+/// the size counts ([`only_size_counts`]). `blade`: a blade cuts some of it.
+pub fn largest(plotter: &PlotterProfile, job: &JobSettings, blade: bool) -> Option<Largest> {
+    if !only_size_counts(plotter, job) {
+        return None;
+    }
+    let holder = match plotter.knife_compensation {
+        KnifeCompensation::Host { offset_mm, .. } if blade => offset_mm,
+        _ => 0.0,
+    };
+    Some(Roll::of(plotter, job, holder, 0.0)?.largest())
 }
 
 /// Why nothing moves.
@@ -117,6 +195,31 @@ impl TooLarge {
             ));
             is.push(format!("up to {} along", down(self.max_height_mm)));
         }
+        format!(
+            "The job is {}. It is {} x {}, and there is room for {}. {}",
+            too.join(" and "),
+            tenths(self.width_mm),
+            tenths(self.height_mm),
+            is.join(" and "),
+            self.advice(),
+        )
+    }
+
+    /// "'Logo' is 250 mm x 20 mm, larger than the cutting area (194.7 mm x
+    /// 2994.7 mm).", for one object called `name`.
+    pub fn of_object(&self, name: &str) -> String {
+        format!(
+            "{name} is {} x {}, larger than the cutting area ({} x {}).",
+            tenths(self.width_mm),
+            tenths(self.height_mm),
+            down(self.max_width_mm),
+            down(self.max_height_mm),
+        )
+    }
+
+    /// What to do: "Make it smaller, turn it by 90 degrees or use a wider
+    /// roll.", without what does not help.
+    pub fn advice(&self) -> String {
         let turned = Self {
             width_mm: self.height_mm,
             height_mm: self.width_mm,
@@ -126,20 +229,20 @@ impl TooLarge {
         if !turned.too_wide() && !turned.too_long() {
             fixes.push("turn it by 90 degrees");
         }
-        if wide && self.wider_roll {
+        if self.too_wide() && self.wider_roll {
             fixes.push("use a wider roll");
         }
-        let fixes = match fixes.as_slice() {
-            [rest @ .., last] if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
-            other => other.concat(),
-        };
-        format!(
-            "The job is {}. It is {} x {}, and there is room for {}. {fixes}.",
-            too.join(" and "),
-            tenths(self.width_mm),
-            tenths(self.height_mm),
-            is.join(" and "),
-        )
+        match fixes.as_slice() {
+            [rest @ .., last] if !rest.is_empty() => format!("{} or {last}.", rest.join(", ")),
+            other => format!("{}.", other.concat()),
+        }
+    }
+
+    /// Whether something of `size` is too large on its own, in a direction
+    /// the job is too large in.
+    fn is_too_large(&self, size: Size) -> bool {
+        self.too_wide() && size.width > self.max_width_mm + AREA_SLACK_MM
+            || self.too_long() && size.height > self.max_height_mm + AREA_SLACK_MM
     }
 }
 
@@ -241,6 +344,78 @@ struct Line {
     /// The room both ends of the job need: [`ahead_mm`], and what bridges
     /// may stick out ([`bridges_out`]).
     ahead: f64,
+}
+
+/// The two directions of a roll, before anybody knows the job.
+struct Roll<'a> {
+    media: &'a Media,
+    /// What a job of the roll may use at most, its inset on every side.
+    limit: Rect,
+    /// The whole roll.
+    width: f64,
+    length: f64,
+    /// Each axis is mirrored across the job's own roll.
+    mirrors: bool,
+    across: Line,
+    along: Line,
+}
+
+impl<'a> Roll<'a> {
+    /// The roll of `job` on `plotter`, `None` when its medium is none.
+    fn of(plotter: &'a PlotterProfile, job: &JobSettings, holder: f64, ahead: f64) -> Option<Self> {
+        let (media, _) = crate::commands::effective_media(plotter, job).ok()?;
+        if !media.is_roll() {
+            return None;
+        }
+        let limit = plotter.cutting_area_for(&media.id, job.roll_width_mm)?;
+        // The whole roll, its inset on both sides.
+        let (width, length) = (limit.x0 + limit.x1, limit.y0 + limit.y1);
+        // The medium of the transform, see `roll::cut_media`. Its grid origin
+        // lies before the start edge, or past the far one on a mirrored axis.
+        let mirrors = roll::mirrors_on_roll(plotter, media);
+        let line = |end, medium: f64, scale: f64, mirrored: bool, origin: f64| Line {
+            end,
+            reachable: medium / scale - if mirrored { 0.0 } else { origin },
+            before: if mirrored { 0.0 } else { origin },
+            size: 0.0,
+            near: 0.0,
+            far: 0.0,
+            holder,
+            ahead,
+        };
+        let (grid, axis) = (media.grid, plotter.axis);
+        let of = |used: f64, origin: f64, whole: f64| if mirrors { used + origin } else { whole };
+        Some(Self {
+            media,
+            limit,
+            width,
+            length,
+            mirrors,
+            across: line(
+                width - limit.x0,
+                of(width, grid.origin_x_mm, media.width_mm),
+                plotter.scale_x,
+                axis.mirror_x,
+                grid.origin_x_mm,
+            ),
+            along: line(
+                length - limit.y0,
+                of(length, grid.origin_y_mm, media.height_mm),
+                plotter.scale_y,
+                axis.mirror_y,
+                grid.origin_y_mm,
+            ),
+        })
+    }
+
+    fn largest(&self) -> Largest {
+        let width_mm = self.across.max_size();
+        Largest {
+            width_mm,
+            height_mm: self.along.max_size(),
+            widest_mm: width_mm + (self.media.grid.width_mm - self.width).max(0.0),
+        }
+    }
 }
 
 /// Where a job begins in one direction.
@@ -425,9 +600,6 @@ pub fn place(
     if matches!(plotter.protocol, Protocol::Export { .. }) {
         return Err(Stay::Export);
     }
-    let limit = plotter
-        .cutting_area_for(&media.id, job.roll_width_mm)
-        .ok_or(Stay::Mat)?;
     let left = left_out(doc);
     let margins: BTreeMap<StepId, f64> = job
         .steps
@@ -455,23 +627,19 @@ pub fn place(
     let ahead = ahead_mm(doc, plotter);
     let out = bridges_out(doc, &left, b);
     let holder = holder_mm(doc, plotter).unwrap_or(0.0);
-    // The whole roll, its inset on both sides.
-    let (width, length) = (limit.x0 + limit.x1, limit.y0 + limit.y1);
+    let roll = Roll::of(plotter, job, holder, ahead).ok_or(Stay::Mat)?;
+    let largest = roll.largest();
+    let Roll {
+        limit,
+        width,
+        length,
+        mirrors,
+        across,
+        along,
+        ..
+    } = roll;
     let origin = Vec2::new(media.grid.origin_x_mm, media.grid.origin_y_mm);
     let (mirror_x, start_edge) = (plotter.axis.mirror_x, edge(plotter));
-    // The medium of the transform, see `roll::cut_media`. Its grid origin
-    // lies before the start edge, or past the far one on a mirrored axis.
-    let mirrors = roll::mirrors_on_roll(plotter, media);
-    let line = |end, medium: f64, scale: f64, mirrored: bool, origin: f64| Line {
-        end,
-        reachable: medium / scale - if mirrored { 0.0 } else { origin },
-        before: if mirrored { 0.0 } else { origin },
-        size: 0.0,
-        near: 0.0,
-        far: 0.0,
-        holder,
-        ahead,
-    };
     // The lengths of a direction: what is cut from `from` to `to`, and with
     // its weed boxes from `first` to `last`.
     let filled = |line: Line, mirrored: bool, [first, from, to, last]: [f64; 4], out: f64| {
@@ -489,29 +657,7 @@ pub fn place(
             ..line
         }
     };
-    let across = line(
-        width - limit.x0,
-        if mirrors {
-            width + origin.x
-        } else {
-            media.width_mm
-        },
-        plotter.scale_x,
-        mirror_x,
-        origin.x,
-    );
     let across = filled(across, mirror_x, [outer.x0, b.x0, b.x1, outer.x1], out.x);
-    let along = line(
-        length - limit.y0,
-        if mirrors {
-            length + origin.y
-        } else {
-            media.height_mm
-        },
-        plotter.scale_y,
-        start_edge == Edge::Bottom,
-        origin.y,
-    );
     let along = filled(
         along,
         start_edge == Edge::Bottom,
@@ -520,17 +666,7 @@ pub fn place(
     );
     let (gap, side) = wanted(doc, default_mm);
     let (Some(x), Some(y)) = (across.begin(side), along.begin(gap)) else {
-        let more = media.grid.width_mm - width;
-        let widest = across.max_size() + more + AREA_SLACK_MM;
-        return Err(Stay::TooLarge(TooLarge {
-            width_mm: b.width(),
-            height_mm: b.height(),
-            max_width_mm: across.max_size(),
-            max_height_mm: along.max_size(),
-            wider_roll: more > AREA_SLACK_MM
-                && b.width() <= widest
-                && b.height() <= along.max_size() + AREA_SLACK_MM,
-        }));
+        return Err(Stay::TooLarge(largest.measured(b.size())));
     };
 
     let (by_x, x0, x1) = if mirror_x {
@@ -578,6 +714,127 @@ pub fn place(
     })
 }
 
+/// An object that counts for the size of a job.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Counted {
+    pub id: ObjectId,
+    pub name: String,
+    /// It is too large on its own.
+    pub alone: bool,
+    pub outline: bool,
+    pub pattern: bool,
+}
+
+/// A job that is larger than its roll, and the objects that make it so.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Oversize {
+    pub size: TooLarge,
+    /// Every object that is cut, of all steps.
+    pub counted: Vec<Counted>,
+}
+
+impl Oversize {
+    fn of(doc: &Document, knife: Knife, size: TooLarge) -> Self {
+        let left = left_out(doc);
+        let counted = doc
+            .objects
+            .iter()
+            .filter(|o| counts(o, &left))
+            .filter_map(|o| {
+                let b = drawn_bounds(doc, o, knife)?;
+                Some(Counted {
+                    id: o.id,
+                    name: o.name.clone(),
+                    alone: size.is_too_large(b.size()),
+                    outline: o.offset.is_some(),
+                    pattern: o.test_pattern.is_some(),
+                })
+            })
+            .collect();
+        Self { size, counted }
+    }
+
+    /// The ones that are too large on their own.
+    pub fn alone(&self) -> Vec<&Counted> {
+        self.counted.iter().filter(|c| c.alone).collect()
+    }
+
+    /// What the refusal ([`TooLarge::text`]) leaves out: which objects it is
+    /// about, and what helps besides its advice.
+    pub fn hint(&self) -> String {
+        let quoted = |c: &&Counted| crate::report::quoted(&c.name);
+        let alone = self.alone();
+        let several = self.counted.len() > 1;
+        match alone.as_slice() {
+            [] => "Each object fits, but together they need too much room. Move them closer together, or select a part of them and use Send selected only.".into(),
+            [one] => {
+                let mut text = if several {
+                    format!("{} is too large on its own. You can still send the others: select them and use Send selected only.", quoted(one))
+                } else {
+                    "It does not matter where it lies in Layout, only how large it is.".into()
+                };
+                if one.pattern {
+                    text = format!("{text} {}", crate::report::PATTERN_LARGER_HINT);
+                } else if one.outline {
+                    text = format!("{text} {OUTLINE_SIZE_HINT}");
+                }
+                text
+            }
+            [first, second] => format!(
+                "{} and {} are too large on their own.",
+                quoted(first),
+                quoted(second)
+            ),
+            [first, rest @ ..] => format!(
+                "{} and {} more objects are too large on their own.",
+                quoted(first),
+                rest.len()
+            ),
+        }
+    }
+}
+
+/// The hint of a linked outline that is larger than the roll.
+pub const OUTLINE_SIZE_HINT: &str =
+    "It is an outline: make its original smaller, or use a smaller distance.";
+
+/// How the job of a document lies on its roll, for Layout, where the objects
+/// stay as they are.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OnRoll {
+    /// Nothing is cut yet.
+    Empty,
+    Fits(Start),
+    TooLarge(Oversize),
+}
+
+/// [`OnRoll`] of `doc`, `None` where its place in Layout counts
+/// ([`only_size_counts`]).
+pub fn on_roll(
+    doc: &Document,
+    plotter: &PlotterProfile,
+    knife: Knife,
+    default_mm: f64,
+) -> Option<OnRoll> {
+    if !only_size_counts(plotter, &doc.job) {
+        return None;
+    }
+    // A mirror for iron-on changes no size.
+    Some(match place(doc, plotter, knife, default_mm, None) {
+        Ok(start) => OnRoll::Fits(start),
+        Err(Stay::TooLarge(t)) => OnRoll::TooLarge(Oversize::of(doc, knife, t)),
+        Err(_) => OnRoll::Empty,
+    })
+}
+
+/// [`on_roll`] of the active document of `s`.
+pub fn on_roll_now(s: &crate::session::Session) -> Option<OnRoll> {
+    let doc = &s.doc().document;
+    let p = s.profiles.plotter(&doc.job.plotter_id).ok()?;
+    let knife = crate::commands::knife_of_plotter(&p);
+    on_roll(doc, &p, knife, s.prefs.roll_start_gap())
+}
+
 /// How a cut lies on the material: the one place that says it, for the plan,
 /// the pictures, the simulator and the send.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -588,7 +845,7 @@ pub struct CutPlace {
     pub start: Option<Start>,
     /// The job is larger than the roll: it is refused
     /// ([`crate::job::build_classified`]).
-    pub too_large: Option<TooLarge>,
+    pub too_large: Option<Oversize>,
 }
 
 impl CutPlace {
@@ -614,7 +871,7 @@ pub fn cut_place(
     let flip = cut_flip(doc, facts, knife);
     let (start, too_large) = match place(doc, plotter, knife, default_mm, flip.as_ref()) {
         Ok(start) => (Some(start), None),
-        Err(Stay::TooLarge(t)) => (None, Some(t)),
+        Err(Stay::TooLarge(t)) => (None, Some(Oversize::of(doc, knife, t))),
         Err(_) => (None, None),
     };
     CutPlace {
@@ -622,6 +879,35 @@ pub fn cut_place(
         start,
         too_large,
     }
+}
+
+/// How a one-off send of `part` lies: `doc` is the whole document it was
+/// narrowed from, and `place` is [`cut_place`] of that one. A whole that fits
+/// gives the part its own move, so later parts fit beside it. The part of a
+/// whole that is too large starts at the origin on its own (`true`), when it
+/// fits.
+pub fn part_place(
+    place: CutPlace,
+    part: &Document,
+    plotter: &PlotterProfile,
+    knife: Knife,
+    default_mm: f64,
+) -> (CutPlace, bool) {
+    if place.too_large.is_none() {
+        return (place, false);
+    }
+    let flip = place.flip;
+    let (start, too_large) = match self::place(part, plotter, knife, default_mm, flip.as_ref()) {
+        Ok(start) => (Some(start), None),
+        Err(Stay::TooLarge(t)) => (None, Some(Oversize::of(part, knife, t))),
+        Err(_) => (None, None),
+    };
+    let place = CutPlace {
+        flip,
+        start,
+        too_large,
+    };
+    (place, true)
 }
 
 /// How the job of `doc` starts at the origin, as agents read it; null when

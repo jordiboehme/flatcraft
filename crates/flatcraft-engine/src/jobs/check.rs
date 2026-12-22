@@ -502,6 +502,9 @@ pub fn left_out_line(name: &str) -> String {
 /// The start check's line of a job that moved to the origin of the roll.
 pub const STARTS_AT_ORIGIN: &str = "This job starts at the origin, not where Layout shows it. Is something cut there already? Then move the roll to a clean spot first.";
 
+/// The same for a part whose whole job is too large for the roll.
+pub const STARTS_ON_ITS_OWN: &str = "The whole job is too large for the roll, so this part starts at the origin on its own. Other parts will not line up with it. Is something cut there already? Then move the roll to a clean spot first.";
+
 /// The check before step `i` of `job` on the machine `machine` (its name),
 /// with `before` what the machine held before the job (for step 0).
 pub fn build(
@@ -535,7 +538,11 @@ pub fn build(
             .filter(|s| s.hidden)
             .map(|s| hidden_line(&s.step.name))
             .chain(job.left_out.iter().map(|n| left_out_line(n)))
-            .chain(job.moved.then(|| STARTS_AT_ORIGIN.to_string()))
+            .chain(if job.on_its_own {
+                Some(STARTS_ON_ITS_OWN.to_string())
+            } else {
+                job.moved.then(|| STARTS_AT_ORIGIN.to_string())
+            })
             .chain(
                 (export && job.steps.iter().any(|s| s.ladder.is_some()))
                     .then(|| LADDER_EXPORT_LINE.to_string()),

@@ -18,9 +18,9 @@ use crate::{OnChange, SharedSession};
 /// What the server tells a connecting agent.
 pub const INSTRUCTIONS: &str = "FlatCraft prepares and sends cutting plotter jobs. \
 Every length is in millimetres. The origin 0,0 is the 0,0 of the grid printed on the selected mat, x runs right and y runs down. \
-Objects must stay inside the cutting area, which the document tool (document.state) reports as cutting_area_mm. \
+On a mat, or on a roll with Start at the origin off, objects must stay inside the cutting area, which the document tool (document.state) reports as cutting_area_mm. \
 On a roll (document.state mat.kind roll) the cutting area is as long as the design; limit_area_mm is how far it may grow. \
-On a roll the job starts at the origin by default: the cut moves, the objects in the document do not (job.set_start_at_origin). \
+On a roll the job starts at the origin by default: the cut moves, the objects in the document do not (job.set_start_at_origin). Then only the size of the whole job counts and not where the objects lie, also beside the roll or at negative coordinates. \
 Use list_commands to find commands, describe_command for the parameters of one, execute to run it, \
 document to read the state and preview to see the result as a PNG. \
 Materials: materials.list finds a material (search text, type, brand) with the person's own setting and FlatCraft's suggestion for a machine; \
@@ -42,11 +42,11 @@ and without a window the send is refused. You may always pause, stop or cancel a
 journal.list finds the jobs of the past (by date, machine, material or text), with their files and settings, so you can answer how something was made. \
 When the person tells you something about a cut (\"note: the vinyl lifted\"), journal.note keeps it with the job; you can only add notes, never change or remove them. \
 Problems come as issues you can act on: object.import and object.import_svg return report.issues, document.check checks objects again, \
-and job.preview returns issues (with ready false instead of an error) when nothing can be cut or objects are off the mat. \
+and job.preview returns issues (with ready false instead of an error) when nothing can be cut, objects are off the mat or the job is too large for the roll. \
 When an import's reply has colours, ask the person whether each colour should be its own step, then run object.split_by_colour. \
 Each issue has a stable code, a severity (info, warning or error), object_ids, paths, message (the text the person sees), hint, \
 and fixes: a list of {label, description, command, args}; run a fix with execute {command, params: args}. No fix means: follow the hint. \
-Codes: open_paths, hairline, below_min_feature, fill_ignored, thin_slivers, outside_area, larger_than_area, missing_font, clip_ignored, images_skipped, \
+Codes: open_paths, hairline, below_min_feature, fill_ignored, thin_slivers, outside_area, larger_than_area, job_too_large, missing_font, clip_ignored, images_skipped, \
 dashes_unusable, no_paths, nothing_traced, trace_downscaled, dpi_ignored, shapes_dropped, floating_islands, strokes_cut_once, objects_close, objects_overlap, group_objects_close, weld_split, offset_vanished, offset_parts_lost, offset_band_thin, shapes_cross, shapes_hidden, auto_arrange_overflow, auto_copy_overflow, bridge_thin, bridge_unused, dash_too_short, line_styles_unused, lines_cut_nowhere (import report and document.check; objects_close, objects_overlap and group_objects_close are hints \
 about close objects, never blocking, with \"Ignore for this object pair\" (document.ignore_issue) or \"Ignore for this group\" (document.ignore_group_hint)); \
 empty_document, hidden, skipped, cut_alone, too_small (job.preview, nothing to cut; cut_alone: a test pattern a job.send with ids cut on its own already, put it back with job.put_back). describe_command document.check explains each code. \

@@ -629,6 +629,16 @@ pub(crate) fn cutting_area(s: &Session) -> Result<Rect, CommandError> {
         .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))
 }
 
+/// The [`cutting_area`] an object has to lie in to be cut: `None` where only
+/// the size of the job counts ([`crate::start::only_size_counts`]).
+pub(crate) fn area_to_stay_in(s: &Session) -> Option<Rect> {
+    let job = &s.doc().document.job;
+    let plotter = s.profiles.plotter(&job.plotter_id).ok()?;
+    (!crate::start::only_size_counts(&plotter, job))
+        .then(|| cutting_area(s).ok())
+        .flatten()
+}
+
 /// True when the active document's media is a roll.
 pub(crate) fn on_roll(s: &Session) -> bool {
     let job = &s.doc().document.job;

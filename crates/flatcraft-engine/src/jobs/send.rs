@@ -32,6 +32,7 @@ use crate::gate::{self, GateDecision};
 use crate::job::{self, JobResult};
 use crate::machines::{self, Machine, MachineId, MachineKind, SaveTo};
 use crate::session::{CommandError, Origin, Session};
+use crate::start::OnRoll;
 use crate::unlocked::Planned;
 
 /// Failure of an instant job that was stopped or cancelled before it
@@ -303,6 +304,7 @@ pub fn click(
             let seed = s.docs[index].cached_cut_geometry();
             let mut doc = s.docs[index].document.clone();
             job::restrict(&mut doc, ids, knife, seed)?;
+            refuse_too_large_part(s, index, &doc, &profile, knife)?;
             Some(doc)
         }
         _ => None,
@@ -324,6 +326,28 @@ pub fn click(
         runner: Arc::clone(&s.jobs),
         snapshot: super::snapshot_of(s, doc_id)?,
     })
+}
+
+/// Refuses a one-off send of `part` that is larger than the roll on its own,
+/// at the click. The size of the whole document does not matter.
+fn refuse_too_large_part(
+    s: &Session,
+    index: usize,
+    part: &flatcraft_core::document::Document,
+    profile: &PlotterProfile,
+    knife: crate::cutgeom::Knife,
+) -> Result<(), CommandError> {
+    let on = |doc: &flatcraft_core::document::Document| {
+        crate::start::on_roll(doc, profile, knife, s.prefs.roll_start_gap())
+    };
+    // Every part of a job that fits does too.
+    if !matches!(on(&s.docs[index].document), Some(OnRoll::TooLarge(_))) {
+        return Ok(());
+    }
+    match on(part) {
+        Some(OnRoll::TooLarge(t)) => Err(CommandError::Refused(t.size.text())),
+        _ => Ok(()),
+    }
 }
 
 impl Click {

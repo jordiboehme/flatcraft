@@ -29,7 +29,7 @@ use flatcraft_device::{
 use flatcraft_materials::ValueSource;
 use flatcraft_path::align::{ALIGN_CLEAR_MM, ALIGN_MM, ALIGN_REACH_MM};
 use flatcraft_path::{Toolpath, ToolpathKind};
-use kurbo::{Line, ParamCurveNearest, Point};
+use kurbo::{Line, ParamCurveNearest, Point, Rect};
 
 use super::runner::MACHINE_GONE;
 use super::state::{Again, Bounds, FrozenJob, FrozenStep, Payload, Setup, Then};
@@ -690,6 +690,7 @@ pub fn rebuild(
             },
         }),
         moved: false,
+        on_its_own: false,
     })
 }
 
@@ -941,7 +942,7 @@ fn lies_in_the_box(
     then: &PlotterProfile,
 ) -> bool {
     let grid = device_grid(then, m);
-    let (Some(b), Some([x, y])) = (s.bounds, the_rest(f, s, paths, &grid, then)) else {
+    let (Some(b), Some([x, y])) = (s.bounds, the_rest(f, s, paths, m, &grid, then)) else {
         return false;
     };
     let mm = beside_mm(s, then);
@@ -962,6 +963,7 @@ fn the_rest(
     f: &JobFacts,
     s: &FrozenStep,
     (paths, beside): (&[Toolpath], &[&Toolpath]),
+    m: &Media,
     grid: &DeviceGrid,
     then: &PlotterProfile,
 ) -> Option<[[u32; 2]; 2]> {
@@ -971,7 +973,8 @@ fn the_rest(
     let [cut, design @ ..] = paths else {
         return None;
     };
-    let [a, b] = aligns_well(cut, design, beside, drawn::least_host_offset_mm(s, then)?)?;
+    let d = drawn::least_host_offset_mm(s, then)?;
+    let [a, b] = aligns_well(cut, design, beside, d, m.is_roll().then_some(then))?;
     let line = f.first_line.as_ref()?;
     // The planner puts an end on one of the units round it.
     let is = |p: Point, (x, y): (u32, u32)| {
@@ -984,7 +987,9 @@ fn the_rest(
 /// The ends of the alignment cut `cut`, when it is one as
 /// `flatcraft_path::align` makes them before the paths `design` with a blade
 /// offset of `d` mm: one short straight cut near the first path and clear of
-/// every path, also of those `beside` it from other steps.
+/// every path, also of those `beside` it from other steps. On the roll of a
+/// preset (`roll`) it may lie anywhere before the job instead, where the cut
+/// starts ([`before_the_job`]).
 ///
 /// The file does not say which side of a line is kept. So a cut inside the
 /// finished piece passes when it is clear of the lines.
@@ -993,6 +998,7 @@ fn aligns_well(
     design: &[Toolpath],
     beside: &[&Toolpath],
     d: f64,
+    roll: Option<&PlotterProfile>,
 ) -> Option<[Point; 2]> {
     let [a, b] = cut.points[..] else {
         return None;
@@ -1004,7 +1010,8 @@ fn aligns_well(
         && cut.pass == 1
         && a != b
         && a.distance(b) <= ALIGN_MM + drawn::MOVE_OFF_MM
-        && b.distance(*first) <= ALIGN_REACH_MM + drawn::MOVE_OFF_MM
+        && (b.distance(*first) <= ALIGN_REACH_MM + drawn::MOVE_OFF_MM
+            || roll.is_some_and(|p| before_the_job([a, b], design, beside, p)))
         && design.iter().chain(beside.iter().copied()).all(|t| {
             t.kind != ToolpathKind::Alignment
                 && t.points
@@ -1012,6 +1019,35 @@ fn aligns_well(
                     .all(|w| apart_mm(Line::new(a, b), Line::new(w[0], w[1])) >= clear)
         });
     good.then_some([a, b])
+}
+
+/// Whether the line `cut` lies between a start edge of the roll of `then` and
+/// everything the job cuts (`flatcraft_path::StartStrip`).
+fn before_the_job(
+    [a, b]: [Point; 2],
+    design: &[Toolpath],
+    beside: &[&Toolpath],
+    then: &PlotterProfile,
+) -> bool {
+    let all = design.iter().chain(beside.iter().copied());
+    let Some(job) = all
+        .flat_map(|t| &t.points)
+        .map(|p| Rect::from_points(*p, *p))
+        .reduce(|x, y| x.union(y))
+    else {
+        return false;
+    };
+    let cut = Rect::from_points(a, b);
+    let across = if then.axis.mirror_x {
+        cut.x0 > job.x1
+    } else {
+        cut.x1 < job.x0
+    };
+    let along = match crate::start::edge(then) {
+        crate::start::Edge::Top => cut.y1 < job.y0,
+        crate::start::Edge::Bottom => cut.y0 > job.y1,
+    };
+    across || along
 }
 
 /// The shortest way between two straight lines, 0 when they cross.

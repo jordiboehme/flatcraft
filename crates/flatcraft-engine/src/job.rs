@@ -35,7 +35,7 @@ use crate::gate::{self, GateDecision};
 use crate::report::{self, BuildFacts, Issue};
 use crate::session::{CommandError, JobSummary, Origin, Session};
 use crate::sheet::{self, Sheet};
-use crate::start::{CutPlace, Start, TooLarge};
+use crate::start::{CutPlace, Oversize, Start};
 
 /// Join tolerance of the pipeline: path ends closer than this are joined.
 pub const JOIN_TOLERANCE_MM: f64 = 0.01;
@@ -189,7 +189,9 @@ fn passes_text(pass: u32, laps: u32) -> String {
 }
 
 /// The warning when weed boxes do not fit inside the cutting area.
-pub(crate) fn weed_box_warning(dropped: usize, per_object: bool) -> String {
+/// `at_origin`: the job starts at the origin of a roll, where its place in
+/// Layout does not matter.
+pub(crate) fn weed_box_warning(dropped: usize, per_object: bool, at_origin: bool) -> String {
     let what = if per_object && dropped > 1 {
         format!("{dropped} weed boxes do not fit")
     } else if per_object {
@@ -198,6 +200,11 @@ pub(crate) fn weed_box_warning(dropped: usize, per_object: bool) -> String {
         "The weed box does not fit".to_string()
     };
     let it = if dropped > 1 { "they are" } else { "it is" };
+    if at_origin {
+        return format!(
+            "{what} on the roll with 1 mm to spare around the design, so {it} not cut. Make the design or the weed box margin smaller."
+        );
+    }
     format!(
         "{what} inside the cutting area with 1 mm to spare around the design, so {it} not cut. Move the design away from the edge or make the weed box margin smaller."
     )
@@ -245,13 +252,17 @@ pub(crate) fn dropped_short_warning(n: usize) -> String {
 /// rounding to plotter steps left
 /// ([`rounding_warnings`]). The job build and the offset series both use
 /// it.
-pub(crate) fn plan_warnings(plan: &CutPlan, per_object: bool) -> Vec<String> {
+pub(crate) fn plan_warnings(plan: &CutPlan, per_object: bool, at_origin: bool) -> Vec<String> {
     let mut out = Vec::new();
     if plan.dropped_short > 0 {
         out.push(dropped_short_warning(plan.dropped_short));
     }
     if plan.dropped_weed_boxes > 0 {
-        out.push(weed_box_warning(plan.dropped_weed_boxes, per_object));
+        out.push(weed_box_warning(
+            plan.dropped_weed_boxes,
+            per_object,
+            at_origin,
+        ));
     }
     if plan.blocked_weed_boxes > 0 {
         out.push(weed_box_blocked_warning(plan.blocked_weed_boxes));
@@ -835,7 +846,7 @@ pub struct JobInput {
     /// roll. Such an input is the cut's, never the document's.
     pub start: Option<Start>,
     /// The whole job is larger than the roll, so no part of it is built.
-    pub too_large: Option<TooLarge>,
+    pub too_large: Option<Oversize>,
 }
 
 /// The cut geometry of a [`JobInput`]: a cached build to start from (the
@@ -1601,7 +1612,7 @@ impl JobInput {
             roll_end_mm: self.roll_end_mm,
             sheet: Sheet::default(),
             start: self.start,
-            too_large: self.too_large,
+            too_large: self.too_large.clone(),
         }
     }
 
@@ -1732,7 +1743,7 @@ impl JobInput {
             Some(start) => input.moved(start),
             None => input,
         };
-        input.too_large = place.too_large;
+        input.too_large = place.too_large.clone();
         input
     }
 
@@ -2125,13 +2136,9 @@ pub(crate) fn build_planned_with(
         ..
     } = input;
     if let Some(t) = &input.too_large {
-        let ids: Vec<ObjectId> = objects.iter().map(|o| o.id).collect();
-        let mut issues = report::out_of_area(input, &ids);
-        // Where an object lies does not matter here.
-        issues.retain(|i| i.code == report::Code::LargerThanArea);
         return Err(BuildFailure {
-            issues,
-            ..CommandError::Refused(t.text()).into()
+            issues: vec![report::job_too_large(input, t)],
+            ..CommandError::Refused(t.size.text()).into()
         });
     }
     let cut = input.cut_geometry();
@@ -2302,6 +2309,7 @@ pub(crate) fn build_planned_with(
         h.device_grid = None;
     }
     if pipeline.align {
+        pipeline.start_strip = input.start.map(|start| start.strip(plotter));
         pipeline.other_steps = sheet::others(input, area, true).into();
     }
     tweak(&mut pipeline);
@@ -2353,11 +2361,17 @@ pub(crate) fn build_planned_with(
                         .map_or_else(|| format!("object {}", id.0), |n| one_line(n))
                 })
                 .collect();
+            let names = names.join(", ");
             BuildFailure {
-                error: CommandError::Refused(format!(
-                    "These objects are outside the cutting area: {}. Move or scale them, or pick a bigger mat.",
-                    names.join(", ")
-                )),
+                error: CommandError::Refused(if input.start.is_some() {
+                    format!(
+                        "These objects reach past the edge of the roll: {names}. Make them smaller, or give the job a larger distance from the edge."
+                    )
+                } else {
+                    format!(
+                        "These objects are outside the cutting area: {names}. Move or scale them, or pick a bigger mat."
+                    )
+                }),
                 nothing_to_cut: false,
                 issues: report::out_of_area(input, &objects),
                 warnings: warnings.clone(),
@@ -2367,7 +2381,11 @@ pub(crate) fn build_planned_with(
             CommandError::Refused(other.to_string()).into()
         }
     })?;
-    warnings.extend(plan_warnings(&cut_plan, job.primary().weed.per_object));
+    warnings.extend(plan_warnings(
+        &cut_plan,
+        job.primary().weed.per_object,
+        input.start.is_some(),
+    ));
 
     let settings = cut_settings(input);
     // A pen gets no knife compensation from the plotter either: `FC0`.
@@ -2930,8 +2948,8 @@ mod tests {
             "A weed box would cut through material you keep, so it is not cut."
         );
         assert!(weed_box_blocked_warning(2).starts_with("2 weed boxes would cut"));
-        assert!(weed_box_warning(1, false).starts_with("The weed box does not fit"));
-        assert!(weed_box_warning(3, true).starts_with("3 weed boxes do not fit"));
+        assert!(weed_box_warning(1, false, false).starts_with("The weed box does not fit"));
+        assert!(weed_box_warning(3, true, false).starts_with("3 weed boxes do not fit"));
     }
 
     #[test]
@@ -2999,11 +3017,11 @@ mod tests {
             kurbo::Point::ZERO,
         );
         let mut p = plan(&input, &s).unwrap();
-        assert!(plan_warnings(&p, false).is_empty());
+        assert!(plan_warnings(&p, false, false).is_empty());
         p.rounding.kept_left = 1;
         p.rounding.pushes_kept = 2;
         p.dropped_short = 1;
-        let w = plan_warnings(&p, false);
+        let w = plan_warnings(&p, false, false);
         assert_eq!(w.len(), 3, "{w:?}");
         assert_eq!(w[0], dropped_short_warning(1));
         assert!(
