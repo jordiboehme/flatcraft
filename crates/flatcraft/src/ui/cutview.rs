@@ -374,13 +374,19 @@ impl Shown {
             return "Objects in front of it cover all of it, and its line mode is Visible outline, so none of its lines are cut. Move it out from under them, bring it to the front, or pick another line mode.".into();
         }
         if self.geometry.facts(oid).slivers > 0 {
-            return format!(
-                "All of its filled shapes are thinner than {} mm, too thin to cut around, so the knife would only tear them and they are left out. Make them wider, or give the path a stroke cut as a centre line.",
-                flatcraft_engine::report::mm(self.geometry.min_width_mm)
-            );
+            return too_thin(self.geometry.min_width_mm);
         }
         "It has nothing to cut around: no filled area and no stroke cut as an outline. Give it a fill or a wider stroke, or pick All lines as its Line mode to cut the paths as drawn.".into()
     }
+}
+
+/// Why nothing of an object is cut whose filled shapes are all thinner than
+/// `min_width_mm`.
+pub fn too_thin(min_width_mm: f64) -> String {
+    format!(
+        "All of its filled shapes are thinner than {}, too thin to cut around, so the knife would only tear them and they are left out. Make them wider, or give the path a stroke cut as a centre line.",
+        flatcraft_engine::report::mm(min_width_mm)
+    )
 }
 
 /// Why a greyed original is not cut: its linked outline `outline` (the

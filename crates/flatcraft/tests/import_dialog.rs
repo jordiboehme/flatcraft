@@ -119,6 +119,43 @@ fn has_preview(h: &AppHarness) -> bool {
         .is_some_and(|d| d.preview.is_some() && !d.busy())
 }
 
+/// The card of Auto names the size the trace really leaves out on this
+/// plotter.
+#[test]
+fn the_auto_card_names_the_size_of_this_plotter() {
+    for (offset, want) in [
+        ("0.25", "cuts cleanly, 1.5 mm here."),
+        ("0.5", "cuts cleanly, 3 mm here."),
+        ("0.0", "no shape is too small for it."),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let plotters = dir.path().join("profiles").join("plotters");
+        std::fs::create_dir_all(&plotters).unwrap();
+        std::fs::write(
+            plotters.join("mine.toml"),
+            format!("id = \"mine\"\nname = \"mine\"\ninherits = \"file-output-hpgl\"\nknife_compensation = \"None\"\nblade_offset_mm = {offset}\n"),
+        )
+        .unwrap();
+        let s = session(&dir);
+        s.lock()
+            .unwrap()
+            .execute("job.set_plotter", json!({ "id": "mine" }), Origin::User)
+            .unwrap();
+        import_ring(&dir, &s);
+        let mut h = harness(&dir, s, false);
+        h.ctx
+            .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+        to_layout(&mut h);
+        open_trace(&mut h);
+        let at = h.get_by_label("Automatic minimum feature").rect().center();
+        h.hover_at(at);
+        for _ in 0..10 {
+            h.run_plan();
+        }
+        assert!(h.query_by_label_contains(want).is_some(), "{offset}");
+    }
+}
+
 #[test]
 fn trace_dialog_apply_retraces() {
     let dir = tempfile::tempdir().unwrap();

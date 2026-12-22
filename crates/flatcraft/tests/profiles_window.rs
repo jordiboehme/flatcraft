@@ -1606,7 +1606,8 @@ fn the_corner_switch_of_a_system_preset_names_both_reasons() {
     assert!(!ticked(&h, CORNERS));
     let card = card_of(&mut h, CORNERS);
     let why = no_corner_speed(flatcraft_device::NoCornerSpeed::FirmwareKnife);
-    assert!(card.contains(why), "{card}");
+    let next = format!("In your own copy, this comes next: {why}");
+    assert!(card.contains(&next), "{card}");
     assert!(card.contains(SYSTEM_READ_ONLY), "{card}");
 }
 
@@ -1642,6 +1643,93 @@ fn a_dimmed_switch_keeps_its_choice() {
     assert!(saved(&s));
     compensate(&mut h, "Host");
     assert!(ticked(&h, CORNERS));
+}
+
+/// A preset for a pen has a blade offset of 0. Host alone would start with
+/// that and could not be saved, so the card names the blade offset first.
+/// Following it ends in a saved preset with a switch that works.
+#[test]
+fn the_corner_switch_of_a_pen_preset_leads_to_a_usable_one() {
+    const PEN: &str = "The blade offset is 0, so this preset is for a pen, and a pen always draws at one speed. For a blade, set Blade offset first, then set Knife compensation to Host.";
+    const SPEED: &str = "Then turn on Send speed (VS).";
+    for (from, knives, speed) in [
+        ("Silhouette Cameo 2", &["None", "Firmware"][..], false),
+        ("File Output (HPGL)", &["None"], true),
+    ] {
+        for knife in knives {
+            let what = format!("{from}, {knife}");
+            let dir = tempfile::tempdir().unwrap();
+            let s = session(&dir);
+            let mut h = copy_of(&dir, &s, from);
+            // Firmware is what the copy starts with.
+            if *knife != "Firmware" {
+                compensate(&mut h, knife);
+            }
+            // A field out of sight takes no click.
+            h.get_by_label("Blade offset (mm)").scroll_to_me();
+            h.run_plan();
+            type_into(&mut h, "Blade offset (mm)", "0");
+            click(&mut h, "Save preset");
+            let p = store(&s).plotter("user-mine").unwrap();
+            assert_eq!(p.blade_offset_mm, 0.0, "{what}");
+            assert!(disabled(&h, CORNERS), "{what}");
+            let card = card_of(&mut h, CORNERS);
+            assert!(card.contains(PEN), "{what}: {card}");
+            assert_eq!(card.contains(SPEED), speed, "{what}: {card}");
+            // Label and field have the mark of a saved change by now.
+            let offset = h
+                .query_by_label("Blade offset (mm)")
+                .map_or("Blade offset (mm) (modified)", |_| "Blade offset (mm)");
+            type_into(&mut h, offset, "0.3");
+            assert!(!card_of(&mut h, CORNERS).contains(PEN), "{what}");
+            let knife = h
+                .query_by_role_and_label(Role::ComboBox, "Knife compensation")
+                .map_or("Knife compensation (modified)", |_| "Knife compensation");
+            h.get_by_role_and_label(Role::ComboBox, knife).click();
+            h.run_plan();
+            click(&mut h, "Host");
+            if speed {
+                click(&mut h, "Send speed (VS)");
+            }
+            assert!(!disabled(&h, CORNERS), "{what}");
+            assert!(ticked(&h, CORNERS), "{what}");
+            click(&mut h, "Save preset");
+            let p = store(&s).plotter("user-mine").unwrap();
+            assert_eq!(p.corner_speed_why(), None, "{what}");
+            assert!(p.corner_speed, "{what}");
+            assert_eq!(
+                p.knife_compensation,
+                flatcraft_device::KnifeCompensation::Host {
+                    offset_mm: 0.3,
+                    pivot_threshold_deg: 0.0
+                },
+                "{what}"
+            );
+        }
+    }
+}
+
+/// The one cutter whose switch is off at the start says why, also before a
+/// speed is set, and no other one does.
+#[test]
+fn the_vevor_eh_720ts_says_why_the_switch_starts_off() {
+    const WHY: &str = "This cutter stores every speed it gets in its panel, and nobody knows yet if many changes wear it out. That is why this is off at the start.";
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = copy_of(&dir, &s, "Vevor EH-720TS");
+    assert!(disabled(&h, CORNERS));
+    assert!(card_of(&mut h, CORNERS).contains(WHY));
+    click(&mut h, "Send speed (VS)");
+    assert!(!disabled(&h, CORNERS));
+    assert!(!ticked(&h, CORNERS), "off at the start");
+    let card = card_of(&mut h, CORNERS);
+    assert!(card.contains(WHY), "{card}");
+    click(&mut h, CORNERS);
+    assert!(ticked(&h, CORNERS), "the person can turn it on");
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = copy_of(&dir, &s, "Vevor SK-720T");
+    assert!(!card_of(&mut h, CORNERS).contains("wear it out"));
 }
 
 /// Host starts with the blade offset the page shows.

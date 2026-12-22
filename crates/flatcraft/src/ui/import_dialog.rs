@@ -20,7 +20,7 @@ use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_core::shapes::ShapeEdits;
 use flatcraft_engine::commands::sources::{FileKind, IMPORT_TYPES, is_importable};
 use flatcraft_import::ImportError;
-use flatcraft_import::trace::TraceResult;
+use flatcraft_import::trace::{MIN_FEATURE_BLADE_OFFSETS, TraceResult};
 use serde_json::json;
 
 use super::calc::{self, Number};
@@ -403,7 +403,7 @@ impl TraceDialog {
         let manual_min_feature = src
             .settings
             .min_feature_mm
-            .unwrap_or(6.0 * src.limit_offset_mm);
+            .unwrap_or(MIN_FEATURE_BLADE_OFFSETS * src.limit_offset_mm);
         let mut d = Self {
             doc_id: src.doc_id,
             id: src.id,
@@ -775,7 +775,7 @@ fn controls(ui: &mut Ui, d: &mut TraceDialog) -> bool {
             false,
         );
         let r = ui.checkbox(&mut auto, "Auto");
-        super::groups::card(&r, "Auto", Setting::AutoMinFeature.card(), None, false);
+        super::groups::card(&r, "Auto", &auto_card(d.limit_offset_mm), None, false);
         set_name(ui, &r, "Automatic minimum feature");
         if r.changed() {
             s.min_feature_mm = (!auto).then_some(d.manual_min_feature);
@@ -783,6 +783,18 @@ fn controls(ui: &mut Ui, d: &mut TraceDialog) -> bool {
         }
     });
     changed
+}
+
+/// The card of Auto, with the size a trace leaves out on this plotter.
+fn auto_card(limit_offset_mm: f64) -> String {
+    if limit_offset_mm == 0.0 {
+        return "Let FlatCraft pick it. The blade offset of your plotter is 0, so it counts as a pen, and no shape is too small for it.".into();
+    }
+    format!(
+        "{}, {} here.",
+        Setting::AutoMinFeature.card().trim_end_matches('.'),
+        flatcraft_engine::report::mm(MIN_FEATURE_BLADE_OFFSETS * limit_offset_mm)
+    )
 }
 
 /// The image with the traced outline on top.

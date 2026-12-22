@@ -67,7 +67,7 @@ pub fn no_corner_speed(why: NoCornerSpeed) -> &'static str {
             "Nobody steers the blade here, and FlatCraft slows down only while it steers the blade itself. Set Knife compensation to Host to use this."
         }
         NoCornerSpeed::NoSpeedSent => {
-            "This preset sends no speed, so there is nothing to slow down. Turn on Send speed (VS) first: then the speed comes from here and not from the cutter's panel."
+            "This preset sends no speed, so there is nothing to slow down. Turn on Send speed (VS) first."
         }
         NoCornerSpeed::UnknownSpeedUnit => {
             "Nobody has found out yet which speed unit this cutter reads, so FlatCraft sends it no speed and cannot slow it down. The speed on the cutter's own panel counts. If corners come out rough, set a lower one there."
@@ -80,6 +80,15 @@ pub fn no_corner_speed(why: NoCornerSpeed) -> &'static str {
         }
     }
 }
+/// The reason on a preset for a pen: Host would start with its blade offset
+/// of 0, which cannot be saved.
+pub const CORNERS_PEN: &str = "The blade offset is 0, so this preset is for a pen, and a pen always draws at one speed. For a blade, set Blade offset first, then set Knife compensation to Host.";
+/// Comes before the reason on the card of a system preset, which says first
+/// that it is read-only.
+pub const CORNERS_NEXT: &str = "In your own copy, this comes next:";
+/// What the card of Slow down at corners adds on a Vevor EH-720TS, whose
+/// preset has it off (hpgl.md question 14).
+pub const CORNERS_STORED: &str = "This cutter stores every speed it gets in its panel, and nobody knows yet if many changes wear it out. That is why this is off at the start.";
 /// What the card of Slow down at corners adds while two steps are missing.
 pub const CORNERS_THEN_SPEED: &str = "Then turn on Send speed (VS).";
 /// What the card of Slow down at corners adds on an HPGL preset.
@@ -89,9 +98,9 @@ pub const CORNERS_PANEL_NOTE: &str =
 /// What the Blade offset card adds where the size limits count from a value
 /// of their own (`detail_offset_mm`).
 pub const BLADE_ALONE: &str =
-    "How small a detail may be is counted separately, so this does not change it.";
+    "How small a detail may be is counted separately, so this does not change it (0 means a pen).";
 /// What it adds where they count from the blade offset.
-pub const BLADE_AND_DETAILS: &str = "How small a detail may be is counted from it too: with a bigger value, small shapes and thin strips are left out sooner.";
+pub const BLADE_AND_DETAILS: &str = "How small a detail may be is counted from it too: with a bigger value, FlatCraft warns about small shapes sooner, and leaves out more of the very thin ones.";
 
 /// Why a field of a system preset is dimmed, on its hover card.
 pub const SYSTEM_READ_ONLY: &str =
@@ -1649,7 +1658,13 @@ fn knife(ui: &mut Ui, f: &Form<'_>, p: &mut PlotterProfile) {
 /// it has no tick, and the choice of the person stays in the preset.
 fn corners(ui: &mut Ui, f: &Form<'_>, p: &mut PlotterProfile) {
     let why = p.corner_speed_why();
-    let mut reason = why.map(|w| no_corner_speed(w).to_string());
+    let pen = p.blade_offset_mm == 0.0;
+    let mut reason = why.map(|w| match w {
+        NoCornerSpeed::FirmwareKnife | NoCornerSpeed::NoKnifeCompensation if pen => {
+            CORNERS_PEN.to_string()
+        }
+        _ => no_corner_speed(w).to_string(),
+    });
     if why == Some(NoCornerSpeed::NoKnifeCompensation)
         && let Some(text) = &mut reason
     {
@@ -1664,15 +1679,23 @@ fn corners(ui: &mut Ui, f: &Form<'_>, p: &mut PlotterProfile) {
         }
     }
     let hpgl = matches!(p.protocol, Protocol::Hpgl { .. });
-    let extra = CardExtra {
-        reason: reason.as_deref(),
+    let mut notes: Vec<String> = Vec::new();
+    match &reason {
         // The card of a system preset says that it is read-only. A copy of
         // it still has the reason.
-        note: match &reason {
-            Some(text) if f.system => Some(text),
-            Some(_) => None,
-            None => hpgl.then_some(CORNERS_PANEL_NOTE),
-        },
+        Some(text) if f.system => notes.push(format!("{CORNERS_NEXT} {text}")),
+        Some(_) => {}
+        None if hpgl => notes.push(CORNERS_PANEL_NOTE.into()),
+        None => {}
+    }
+    // A copy keeps the vendor and the model of its preset.
+    if (p.vendor.as_str(), p.model.as_str()) == ("Vevor", "EH-720TS") {
+        notes.push(CORNERS_STORED.into());
+    }
+    let note = notes.join(" ");
+    let extra = CardExtra {
+        reason: reason.as_deref(),
+        note: (!note.is_empty()).then_some(note.as_str()),
     };
     let mut on = p.corner_speed && reason.is_none();
     f.check_noted(

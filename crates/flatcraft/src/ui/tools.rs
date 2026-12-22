@@ -2334,7 +2334,7 @@ impl Setting {
                 "Blade offset: the tip of a drag blade trails behind the centre of the holder by this much. With Host compensation FlatCraft steers around corners to make up for it."
             }
             Setting::CornerSpeed => {
-                "FlatCraft eases off before a sharp corner or a tight curve and speeds up again after it, like a driver who knows the road. The tip of a drag blade trails behind its holder, and this gives it time to turn. It helps most with small text, stars and other shapes with many corners. The price is time: a big shape takes hardly longer, but small shapes and small text can take about three times as long. It never goes faster than the speed you set. A pen always draws at one speed."
+                "FlatCraft slows down before sharp corners and tight curves and speeds up again after them, so the trailing tip of a drag blade has time to turn. This helps most with small text, stars and other shapes with many corners. Small shapes and small text can take about three times as long, big shapes hardly longer. It never goes faster than the speed you set, and at the plotter's lowest speed there is nothing left to slow down. A pen always draws at one speed."
             }
             Setting::Keep => {
                 "What you keep after cutting, so the blade starts and turns only in the waste, the part you throw away. Pieces keeps the cut shapes, like stickers you peel off the sheet. Stencil keeps the sheet with the holes, like a stencil you paint through: the shapes fall out. Both keeps both sides: the shapes and the sheet around them, like a puzzle you cut but take apart later. The blade never starts or overshoots there, it only turns on the spot. The sheet is shared, so other objects on it keep both sides too. A stencil with a cut frame around it uses Pieces: Stencil is for shapes cut out of a sheet that stays. Where objects meet, kept wins. Turn on Show kept and waste in View to see it on the mat. Not sure? The pipette button next to it lets you click the part that stays, right on the mat."
@@ -2359,7 +2359,7 @@ impl Setting {
                 "Shapes thinner than this are dropped, because the blade cannot cut such thin parts cleanly. They would tear or stay stuck."
             }
             Setting::AutoMinFeature => {
-                "Let FlatCraft pick it: the smallest shape the blade of your plotter cuts cleanly, about 1.5 mm for the usual blade."
+                "Let FlatCraft pick it: the smallest shape the blade of your plotter cuts cleanly."
             }
             Setting::KnifeCompensation => {
                 "Who steers the blade around corners. Firmware lets the plotter do it, Host lets FlatCraft do it, None cuts the plain lines."
@@ -2860,6 +2860,13 @@ mod tests {
         for s in Setting::ALL {
             plain(s.card(), &format!("{s:?}"));
         }
+        plain(
+            super::super::line_style::CUT_LENGTH_CARD,
+            "the cut length card",
+        );
+        let thin = super::super::cutview::too_thin(0.125);
+        plain(&thin, "a faint object");
+        assert!(thin.contains("thinner than 0.12 mm, too"), "{thin}");
     }
 
     #[test]
