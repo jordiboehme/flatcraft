@@ -16,7 +16,7 @@ use flatcraft_core::numexpr::{Field, Kind as NumKind};
 use flatcraft_device::profile::MAX_SIZE_MM;
 use flatcraft_device::{
     GpglDialect, Grid, HPGL_SPEED_RANGE, HpglVariant, KnifeCompensation, Media, MediaField,
-    MediaKind, PlotterProfile, PresetInfo, Protocol, RingDirection, TransportSpec,
+    MediaKind, NoCornerSpeed, PlotterProfile, PresetInfo, Protocol, RingDirection, TransportSpec,
 };
 
 use super::calc::{self, Number};
@@ -55,6 +55,43 @@ pub const HPGL_NO_FIRMWARE: &str = "HPGL has no command for the blade offset, so
 pub const SPEED_UNKNOWN: &str = "Nobody has found out yet which speed unit this cutter reads, so FlatCraft leaves the speed to its panel.";
 /// Why Speed (VS) is dimmed while Send speed (VS) is off.
 pub const SPEED_OFF: &str = "Turn on Send speed first.";
+
+/// Why Slow down at corners is dimmed, and what to do. None of them points
+/// to a control that is dimmed as well.
+pub fn no_corner_speed(why: NoCornerSpeed) -> &'static str {
+    match why {
+        NoCornerSpeed::FirmwareKnife => {
+            "Your plotter steers the blade itself right now, and a speed change in the middle of a cut would confuse it. Set Knife compensation to Host to use this: then FlatCraft steers the blade."
+        }
+        NoCornerSpeed::NoKnifeCompensation => {
+            "Nobody steers the blade here, and FlatCraft slows down only while it steers the blade itself. Set Knife compensation to Host to use this."
+        }
+        NoCornerSpeed::NoSpeedSent => {
+            "This preset sends no speed, so there is nothing to slow down. Turn on Send speed (VS) first: then the speed comes from here and not from the cutter's panel."
+        }
+        NoCornerSpeed::UnknownSpeedUnit => {
+            "Nobody has found out yet which speed unit this cutter reads, so FlatCraft sends it no speed and cannot slow it down. The speed on the cutter's own panel counts. If corners come out rough, set a lower one there."
+        }
+        NoCornerSpeed::FixedSpeedForm => {
+            "The Jinka form has no command for the speed: the cutter takes it only from its own panel. If corners come out rough, set a lower speed there."
+        }
+        NoCornerSpeed::Export => {
+            "An export writes a file for another program, and that program sets the speed. Set it there."
+        }
+    }
+}
+/// What the card of Slow down at corners adds while two steps are missing.
+pub const CORNERS_THEN_SPEED: &str = "Then turn on Send speed (VS).";
+/// What the card of Slow down at corners adds on an HPGL preset.
+pub const CORNERS_PANEL_NOTE: &str =
+    "Some cutters listen only to the speed on their panel. Then this changes nothing.";
+
+/// What the Blade offset card adds where the size limits count from a value
+/// of their own (`detail_offset_mm`).
+pub const BLADE_ALONE: &str =
+    "How small a detail may be is counted separately, so this does not change it.";
+/// What it adds where they count from the blade offset.
+pub const BLADE_AND_DETAILS: &str = "How small a detail may be is counted from it too: with a bigger value, small shapes and thin strips are left out sooner.";
 
 /// Why a field of a system preset is dimmed, on its hover card.
 pub const SYSTEM_READ_ONLY: &str =
@@ -725,13 +762,28 @@ impl Form<'_> {
         reason: Option<&str>,
         v: &mut bool,
     ) {
+        let extra = CardExtra { reason, note: None };
+        self.check_noted(ui, label, key, setting, extra, v);
+    }
+
+    /// Like [`Self::check_dimmed`], with the note of `extra` added to the
+    /// card's text.
+    fn check_noted(
+        &self,
+        ui: &mut Ui,
+        label: &str,
+        key: &str,
+        setting: Setting,
+        extra: CardExtra<'_>,
+        v: &mut bool,
+    ) {
         let dot = self.is_modified(key).then_some(self.t.accent_layout);
         let at = paint_text(ui, "", ui.visuals().text_color(), dot);
         let r = ui
-            .add_enabled_ui(reason.is_none(), |ui| ui.checkbox(v, label))
+            .add_enabled_ui(extra.reason.is_none(), |ui| ui.checkbox(v, label))
             .inner;
         set_name(ui, &r, &self.name(label, key));
-        self.card(&r, label, setting, reason, None);
+        self.card(&r, label, setting, extra.reason, extra.note);
         self.mark(ui, label, at.union(r.rect));
         ui.end_row();
     }
@@ -1365,11 +1417,22 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                         )
                     },
                 );
-                f.row(
+                // An offset of 0 is a pen, and then the limits are its own.
+                let separate = p.detail_offset_mm.is_some() && p.blade_offset_mm != 0.0;
+                let extra = CardExtra {
+                    reason: None,
+                    note: Some(if separate {
+                        BLADE_ALONE
+                    } else {
+                        BLADE_AND_DETAILS
+                    }),
+                };
+                f.row_noted(
                     ui,
                     "Blade offset (mm)",
                     "blade_offset_mm",
                     Setting::BladeOffset,
+                    extra,
                     |ui| num(ui, true, &mut p.blade_offset_mm, 3, NumKind::Length),
                 );
                 f.row(ui, "Speed min", "speed_range", Setting::SpeedRange, |ui| {
@@ -1578,6 +1641,50 @@ fn knife(ui: &mut Ui, f: &Form<'_>, p: &mut PlotterProfile) {
             );
         }
         KnifeCompensation::None => {}
+    }
+    corners(ui, f, p);
+}
+
+/// The switch that slows the plotter down at corners. Where it cannot apply
+/// it has no tick, and the choice of the person stays in the preset.
+fn corners(ui: &mut Ui, f: &Form<'_>, p: &mut PlotterProfile) {
+    let why = p.corner_speed_why();
+    let mut reason = why.map(|w| no_corner_speed(w).to_string());
+    if why == Some(NoCornerSpeed::NoKnifeCompensation)
+        && let Some(text) = &mut reason
+    {
+        // Host alone would dim it again with the next reason.
+        let mut steered = p.clone();
+        steered.knife_compensation = KnifeCompensation::Host {
+            offset_mm: p.blade_offset_mm,
+            pivot_threshold_deg: 0.0,
+        };
+        if steered.corner_speed_why() == Some(NoCornerSpeed::NoSpeedSent) {
+            *text = format!("{text} {CORNERS_THEN_SPEED}");
+        }
+    }
+    let hpgl = matches!(p.protocol, Protocol::Hpgl { .. });
+    let extra = CardExtra {
+        reason: reason.as_deref(),
+        // The card of a system preset says that it is read-only. A copy of
+        // it still has the reason.
+        note: match &reason {
+            Some(text) if f.system => Some(text),
+            Some(_) => None,
+            None => hpgl.then_some(CORNERS_PANEL_NOTE),
+        },
+    };
+    let mut on = p.corner_speed && reason.is_none();
+    f.check_noted(
+        ui,
+        "Slow down at corners",
+        "corner_speed",
+        Setting::CornerSpeed,
+        extra,
+        &mut on,
+    );
+    if reason.is_none() {
+        p.corner_speed = on;
     }
 }
 

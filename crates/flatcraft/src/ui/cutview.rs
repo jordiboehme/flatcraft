@@ -375,7 +375,7 @@ impl Shown {
         }
         if self.geometry.facts(oid).slivers > 0 {
             return format!(
-                "All of its filled shapes are thinner than {} mm (half the blade offset), so the knife would only tear them and they are left out. Make them wider, or give the path a stroke cut as a centre line.",
+                "All of its filled shapes are thinner than {} mm, too thin to cut around, so the knife would only tear them and they are left out. Make them wider, or give the path a stroke cut as a centre line.",
                 flatcraft_engine::report::mm(self.geometry.min_width_mm)
             );
         }

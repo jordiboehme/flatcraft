@@ -1460,7 +1460,7 @@ impl JobInput {
     }
 
     /// Whether FlatCraft steers the blade of this input's step itself.
-    pub(crate) fn steers_a_blade(&self) -> bool {
+    pub fn steers_a_blade(&self) -> bool {
         !self.pen()
             && matches!(
                 self.plotter.knife_compensation,
@@ -1659,9 +1659,24 @@ impl JobResult {
             .map(|(t, _)| t)
     }
 
-    /// The warnings that are real problems, not the person's own choices.
+    /// Whether the warning at `index` is only a fact for whoever reads all of
+    /// them: no room for the alignment cut. On a stencil or a full sheet it is
+    /// always there, so a window shows it with the numbers of the job.
+    pub fn is_quiet(&self, index: usize) -> bool {
+        self.warnings
+            .get(index)
+            .is_some_and(|w| w == NO_ROOM_TO_ALIGN)
+    }
+
+    /// The warnings that are real problems, not the person's own choices and
+    /// not quiet ([`Self::is_quiet`]).
     pub fn problem_warnings(&self) -> usize {
-        self.warnings.len().saturating_sub(self.choice_warnings)
+        let quiet = (0..self.warnings.len())
+            .filter(|i| self.is_quiet(*i))
+            .count();
+        self.warnings
+            .len()
+            .saturating_sub(self.choice_warnings + quiet)
     }
 }
 

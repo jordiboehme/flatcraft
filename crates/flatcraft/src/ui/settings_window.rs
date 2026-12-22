@@ -253,7 +253,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 34] = [
+pub const ROWS: [Row; 35] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -508,6 +508,14 @@ pub const ROWS: [Row; 34] = [
         "Knife compensation",
         Card::Setting(Setting::KnifeCompensation),
         "corner blade fc firmware host",
+    ),
+    other(
+        "plotter.corner_speed",
+        Page::Plotters,
+        "Preset",
+        "Slow down at corners",
+        Card::Setting(Setting::CornerSpeed),
+        "corner speed slow curve blade brake",
     ),
     other(
         "plotter.blade_offset",

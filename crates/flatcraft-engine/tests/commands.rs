@@ -1217,6 +1217,12 @@ fn every_command_has_schema_and_description() {
             "em-dash in schema of {}",
             c.id()
         );
+        // The size limits do not always count from the blade offset of the
+        // preset (`PlotterProfile::limit_offset_mm`).
+        for part in ["times the blade offset", "half the blade offset"] {
+            let said = text.contains(part) || c.description().contains(part);
+            assert!(!said, "'{part}' in {}", c.id());
+        }
         assert!(schema.is_object(), "{}", c.id());
         assert_eq!(schema["type"], "object", "{}: {schema}", c.id());
         assert!(registry::get(c.id()).is_some());

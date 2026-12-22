@@ -1,7 +1,8 @@
 # Knife compensation: the numbers behind the knobs
 
 A drag knife is a tiny caster wheel with a blade on it. The tip trails the
-holder axis by the blade offset `d` (about 0.25 to 0.3 mm), so a plotter that
+holder axis by the blade offset `d` (0.45 mm on the Cameo 2 we
+measured; the runs below use 0.25 and 0.3 mm), so a plotter that
 drives the axis along your drawing cuts a slightly different shape: corners
 get rounded, starts get a hook, and a closed shape may not quite close. Host
 compensation moves the axis so that the trailing tip lands on the line.

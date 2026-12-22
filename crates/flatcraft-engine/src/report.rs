@@ -1423,7 +1423,7 @@ fn dash_too_short(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Iss
                     if input.plotter.limit_offset_mm() == 0.0 {
                         "the shortest dash a pen draws"
                     } else {
-                        "4 times the blade offset"
+                        "the shortest cut the blade makes cleanly"
                     },
                     shared_note(shared)
                 ),
@@ -1867,11 +1867,11 @@ pub const THIN_STRIPS_HINT_PLAIN: &str = "Both edges of such a strip are cut, bu
 
 /// The hint of [`Code::ThinSlivers`] when it names both slivers and
 /// strips between two shapes.
-pub const THIN_SLIVERS_AND_STRIPS_HINT: &str = "A filled sliver is thinner than half the blade offset: both of its edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves it out. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app, or with Edit shapes.";
+pub const THIN_SLIVERS_AND_STRIPS_HINT: &str = "A filled sliver is too thin to cut around: both of its edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves it out. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app, or with Edit shapes.";
 
 /// [`THIN_SLIVERS_AND_STRIPS_HINT`] for an object that cannot be entered
 /// to edit its shapes (a linked outline): without Edit shapes.
-pub const THIN_SLIVERS_AND_STRIPS_HINT_PLAIN: &str = "A filled sliver is thinner than half the blade offset: both of its edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves it out. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app.";
+pub const THIN_SLIVERS_AND_STRIPS_HINT_PLAIN: &str = "A filled sliver is too thin to cut around: both of its edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves it out. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app.";
 
 /// [`THIN_STRIPS_HINT`] for a text: its letters are made in FlatCraft,
 /// so the advice is about the text's own settings. A text's strips lie
@@ -1932,7 +1932,7 @@ fn thin_slivers(
             (format!("{slivers} filled slivers are"), "are")
         };
         format!(
-            "{what} thinner than {}, half the blade offset, so {verb} not cut.",
+            "{what} thinner than {}, too thin to cut around, so {verb} not cut.",
             mm(limits.min_width_mm)
         )
     });

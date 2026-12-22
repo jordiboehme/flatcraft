@@ -395,6 +395,11 @@ fn no_room_says_so_once() {
     assert_eq!(cut(&r), None);
     let said = r.warnings.iter().filter(|w| *w == NO_ROOM_TO_ALIGN);
     assert_eq!(said.count(), 1, "{:?}", r.warnings);
+    // Nothing is wrong with the job: only the hidden object is worth a word.
+    assert_eq!((r.warnings.len(), r.choice_warnings), (2, 1));
+    assert_eq!(r.problem_warnings(), 0);
+    let quiet: Vec<bool> = (0..=2).map(|i| r.is_quiet(i)).collect();
+    assert_eq!(quiet, [false, true, false]);
 
     // The rest of the job is the one with a cut, without that cut.
     s.doc_mut().document.objects.pop();

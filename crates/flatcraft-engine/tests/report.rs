@@ -1587,7 +1587,7 @@ fn dash_too_short_warns_and_fixes() {
     assert_eq!(fix["label"], "Make the dashes longer");
     assert_eq!(
         fix["description"],
-        "Sets the cut length to 1 mm, 4 times the blade offset."
+        "Sets the cut length to 1 mm, the shortest cut the blade makes cleanly."
     );
     assert_eq!(fix["command"], "object.set_line_style");
     assert_eq!(
