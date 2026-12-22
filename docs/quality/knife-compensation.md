@@ -125,7 +125,12 @@ following the tip with the same model:
   it. Where a push cannot be avoided within that bound,
   the point stays and the push is counted; the simulator reports it.
 - The end of a run always stays: when the step onto it would push, the
-  points before it go instead.
+  points before it go instead, as long as the 0.05 mm bound holds.
+- The bound counts in the order of the path: a step may replace planned points
+  only if it passes each of them, one after the other, within 0.05 mm. Before
+  that fix a line cut out and back could lose its way back: 5 mm in the test
+  drawing. Losses of that size were seen only at blade offsets of 0.02 mm and
+  less.
 
 The plotter's units, grid origin, mirror and calibration scale come from
 one place (`flatcraft_core::device_grid::DeviceGrid`). The emitter, the
@@ -346,6 +351,56 @@ headings. Only the first path suffers; every later path stays within
 With an alignment stroke (a short cut in waste before the job) every cut
 stays within 0.0024 mm. The stroke itself is pushed once at 157.5 and
 202.5 deg, which is its job, and it lies entirely in waste.
+
+FlatCraft makes this stroke itself now (`flatcraft_path::align`; the app calls
+it the warm-up cut): 4 mm long, before the first path of every step that it
+steers a blade for. In the model the stroke leaves `2 * atan(tan(a / 2) *
+exp(-4 / d))` of an angle `a`: with d = 0.45 mm a blade that pointed 170 deg
+wrong is 0.2 deg off after it. It lies only where the material is surely
+waste, at least 1 mm from every cut, open line, kept piece and the edge of the
+cutting area, and ends at most 20 mm from the start of the first path. Without
+such a spot there is no stroke, and the job is cut as before.
+
+The bench saw the problem, not yet the cure. On the Cameo 2 the start corner
+had a small tail wherever the blade pointed another way than the plan assumed,
+and none where it pointed the right way (`t11-start` in
+`docs/protocol/bench/corner-speed-cameo2.md`). That 4 mm is enough on a real
+machine is an assumption; the bench job `t12-align` is there to check it.
+
+## 0.45 mm: the offset of the Silhouette blade
+
+The Silhouette USB presets have a blade offset of 0.45 mm. It was 0.25 mm up to
+FlatCraft 0.3. The number comes from one Cameo 2 with one original
+Silhouette blade: nine 15 mm squares on vinyl, planned for 0.15 to 0.55 mm in
+steps of 0.05 mm, judged by eye. 0.45 mm was the best, and its neighbours 0.40
+and 0.50 mm looked worse (`t10-offsets`). For the other Silhouette machines and
+for other blades it is a start value, so cut the offset calibration series
+for yours.
+
+The limits for small details still count with 0.25 mm in these presets, so
+that a small traced shape of an older project does not disappear. The tables on
+this page were made with 0.25 and 0.3 mm and were not run again for 0.45 mm.
+
+## Slower at corners
+
+With Host compensation FlatCraft can lower the speed round corners
+(`flatcraft_path::speed`; "Slow down at corners" in the plotter preset). It
+changes the speed only, not the path: at most it adds a point on a straight line
+where the speed changes, on a whole device unit at most half a unit beside the
+line.
+
+- The limit comes from the drawn path, not from the axis run: the 0.05 mm steps
+  of a rounded run look like corners. What counts is the turn within 1 mm. A
+  turn below 10 deg sets no limit, 90 deg allows 20 mm/s, a sharper one less.
+- The limit holds on the arc at the corner and 1 mm before and after it.
+- Every change of speed costs time, so the plan with the shortest total time
+  wins. Two corners close to each other are cut at one low speed.
+
+The 1 mm, the 20 mm/s and the 0.1 s for a change are assumptions. The simulator
+cannot check them: its blade follows the axis in the same way at every speed. The
+bench has not shown a gain yet: `t9-host-a`, `t9-host-b` and `t9-host-ref` looked
+alike, but they were cut with 0.25 mm, which was wrong for that blade. The
+bench jobs `t13-change` and `t14-corners` repeat the question with 0.45 mm.
 
 ## A wrong offset (R4)
 

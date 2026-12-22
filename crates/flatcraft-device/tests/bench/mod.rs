@@ -1,5 +1,6 @@
 //! Job builders for the Cameo 2 corner-speed bench tests T1 to T8 of
-//! `docs/protocol/research/corner-speed-cutters.md` section 6.1.
+//! `docs/protocol/research/corner-speed-cutters.md` section 6.1, and for T9
+//! to T16 of the checklist `docs/protocol/bench/corner-speed-cameo2.md`.
 //!
 //! This is a research tool, not part of the app. It lives under `tests/` so
 //! the normal test suite checks every job (`tests/bench_jobs.rs`), and the
@@ -17,6 +18,15 @@
 #![allow(dead_code)]
 
 use std::fmt::Write as _;
+
+use flatcraft_core::device_grid::DeviceGrid;
+use flatcraft_core::document::ObjectId;
+use flatcraft_path::plan::AlignmentStroke;
+use flatcraft_path::{
+    Compensation, CornerFeel, CornerMode, CornerSpeed, HostSettings, PathRef, PipelineSettings,
+    PlacedPath, Toolpath, WASTE_SEG, speed,
+};
+use kurbo::{Affine, BezPath, PathEl, Point, Rect, Size, Vec2};
 
 /// A point on the mat in mm: `(x, y)`, x across the carriage, y down the mat.
 pub type Mm = (f64, f64);
@@ -56,6 +66,8 @@ impl Tool {
 pub const PEN_FORCE: u8 = 10;
 /// A middle value for vinyl; raise it with `--force` for cardstock.
 pub const BLADE_FORCE: u8 = 10;
+/// The force of the vinyl jobs T12, T13, T14 and T16: what Jordi's vinyl took in T5, T9 and T10.
+pub const VINYL_FORCE: u8 = 8;
 /// The speed of T8, which section 6.1 does not fix.
 pub const T8_SPEED: u8 = 5;
 
@@ -123,8 +135,12 @@ pub enum Sheet {
     /// An A4 sheet of paper, portrait: jobs inside x 10 to 200, y 10 to 287 mm.
     Paper(u8),
     /// A piece of vinyl of about 12 x 16 cm: jobs inside x 10 to 110, y 10 to 150 mm.
+    /// Piece [`A4_VINYL`] is as large as an A4 sheet, because T13 needs 200 mm lines.
     Vinyl(u8),
 }
+
+/// The vinyl piece of T12, T13, T14 and T16: A4 size, jobs inside x 10 to 200, y 10 to 287 mm.
+pub const A4_VINYL: u8 = 4;
 
 impl Sheet {
     pub fn describe(self) -> String {
@@ -138,6 +154,9 @@ impl Sheet {
     pub fn material(self) -> &'static str {
         match self {
             Sheet::Paper(_) => "an A4 sheet of paper (portrait) at the top left of the mat",
+            Sheet::Vinyl(A4_VINYL) => {
+                "an A4 size piece of vinyl (21 x 29.7 cm, portrait) at the top left of the mat"
+            }
             Sheet::Vinyl(_) => "a piece of vinyl (about 12 x 16 cm) at the top left of the mat",
         }
     }
@@ -163,6 +182,8 @@ pub struct Spec {
     pub sheet: Sheet,
     /// The test fixes the FC value whatever the tool is.
     pub fc_fixed: Option<u8>,
+    /// The force without `--force`, where it is not the one of the tool.
+    pub default_force: Option<u8>,
 }
 
 const fn spec(
@@ -184,6 +205,7 @@ const fn spec(
         watch,
         sheet: Sheet::Paper(1),
         fc_fixed: None,
+        default_force: None,
     }
 }
 
@@ -213,6 +235,23 @@ const fn vinyl_3(mut s: Spec) -> Spec {
 /// The job goes on A4 paper sheet 2.
 const fn paper_2(mut s: Spec) -> Spec {
     s.sheet = Sheet::Paper(2);
+    s
+}
+
+/// The job goes on the A4 size vinyl piece 4: blade, `FC0`, force 8.
+const fn vinyl_4(mut s: Spec) -> Spec {
+    s.sheet = Sheet::Vinyl(A4_VINYL);
+    s.fc_fixed = Some(0);
+    s.tool_fixed = true;
+    s.default_force = Some(VINYL_FORCE);
+    s
+}
+
+/// The job goes on A4 paper sheet 3: always the pen, `FC0`.
+const fn paper_3(mut s: Spec) -> Spec {
+    s.sheet = Sheet::Paper(3);
+    s.fc_fixed = Some(0);
+    s.tool_fixed = true;
     s
 }
 
@@ -538,6 +577,54 @@ pub const JOBS: &[Spec] = &[
         "If FX works in a job: line 1 deeper, line 2 scored.",
         T8_WATCH,
     )))),
+    vinyl_4(spec(
+        "t12-align",
+        "T12 alignment",
+        "ten 10 mm squares, the blade 170 or 90 degrees off, then a short cut of 2, 3, 4, 5 mm or none",
+        B,
+        "A clean start corner from some length on, a tail in the last row.",
+        "The top-left corner of each square with a loupe: a tail, or a seam that stays open.",
+    )),
+    vinyl_4(spec(
+        "t13-change",
+        "T13 change",
+        "three 200 mm lines at speed 10 in 51 pieces: no ! between them, 50 times !10, 50 changes !9 / !10",
+        B,
+        "Line 1 about 2 s. Lines 2 and 3 take longer: the rest is the cost of 50 speed commands.",
+        "Film it. Time of each line. Stutter (sound).",
+    )),
+    vinyl_4(spec(
+        "t14-corners",
+        "T14 corners",
+        "square, star and \"Fox\" 10 mm high in three rows: speed 10, corner speed on, all at speed 2",
+        B,
+        "If corner speed helps: row 2 has better corners than row 1 and takes less time than row 3.",
+        "Film it: time of each row. Weed it, then compare the corners with a loupe.",
+    )),
+    vinyl_4(spec(
+        "t14-small",
+        "T14 small text",
+        "\"Fox\" 5 mm high, three times, in two rows: speed 10, corner speed on",
+        B,
+        "If the Cameo 2 brakes by itself in small text, row 1 takes much longer than its model time.",
+        "Film it: time of each row. Weed it, then compare the letters.",
+    )),
+    vinyl_4(spec(
+        "t16-travel",
+        "T16 travel",
+        "2 mm cuts with four travels of 180 mm between them, first after !1, then after !10",
+        B,
+        "If ! sets the travel speed too: about 18 s for each of the first four travels. If not: all eight alike.",
+        "The head with the knife up: time of the first four travels and of the last four.",
+    )),
+    paper_3(spec(
+        "t15-pen",
+        "T15 pen",
+        "\"Fox\" 5 and 10 mm high and a star with the pen, three rows: speed 10, slower at corners, all at speed 2",
+        P,
+        "If slowing down helps a pen: cleaner corners in row 2 than in row 1, and no ink dots.",
+        "Film it: time of each row. Ink dots where the speed changes, dark corners, overshoot, wobble.",
+    )),
 ];
 
 /// A job ready to check and send.
@@ -823,6 +910,31 @@ fn host_squares(
     host_paths(paths, offset_mm, shift, slow_arcs)
 }
 
+/// The device units of the bench: the whole mat, 20 per mm.
+fn bench_grid() -> DeviceGrid {
+    let mut grid = DeviceGrid::new(20.0, Point::ZERO);
+    grid.media_size = Size::new(f64::from(MAT_UNITS) / 20.0, f64::from(MAT_UNITS) / 20.0);
+    grid
+}
+
+/// FlatCraft's defaults on the bench mat.
+fn default_settings() -> PipelineSettings {
+    PipelineSettings::with_defaults(Rect::new(MIN_MM, MIN_MM, MAX_MM, MAX_MM), Point::ZERO)
+}
+
+/// Host compensation as the app plans it, for a blade offset `offset_mm`.
+fn host_settings(offset_mm: f64) -> PipelineSettings {
+    PipelineSettings {
+        compensation: Compensation::Host(HostSettings {
+            device_grid: Some(bench_grid()),
+            ..HostSettings::new(offset_mm, 0.0)
+        }),
+        corner_mode: CornerMode::Arc,
+        overcut_mm: 0.5,
+        ..default_settings()
+    }
+}
+
 /// The same for any paths; see [`host_squares`].
 fn host_paths(
     paths: Vec<kurbo::BezPath>,
@@ -830,13 +942,6 @@ fn host_paths(
     shift: Mm,
     slow_arcs: bool,
 ) -> Option<Vec<Cmd>> {
-    use flatcraft_core::device_grid::DeviceGrid;
-    use flatcraft_core::document::ObjectId;
-    use flatcraft_path::{
-        Compensation, CornerMode, HostSettings, PathRef, PipelineSettings, PlacedPath, WASTE_SEG,
-    };
-    use kurbo::{Point, Rect, Size};
-
     let placed: Vec<PlacedPath> = paths
         .into_iter()
         .enumerate()
@@ -848,17 +953,7 @@ fn host_paths(
             },
         })
         .collect();
-    let mut grid = DeviceGrid::new(20.0, Point::ZERO);
-    grid.media_size = Size::new(f64::from(MAT_UNITS) / 20.0, f64::from(MAT_UNITS) / 20.0);
-    let mut s =
-        PipelineSettings::with_defaults(Rect::new(MIN_MM, MIN_MM, MAX_MM, MAX_MM), Point::ZERO);
-    s.compensation = Compensation::Host(HostSettings {
-        device_grid: Some(grid),
-        ..HostSettings::new(offset_mm, 0.0)
-    });
-    s.corner_mode = CornerMode::Arc;
-    s.overcut_mm = 0.5;
-    let plan = flatcraft_path::plan(&placed, &s).ok()?;
+    let plan = flatcraft_path::plan(&placed, &host_settings(offset_mm)).ok()?;
     let mut out = Vec::new();
     let flush = |out: &mut Vec<Cmd>, pending: &mut Vec<Mm>| {
         out.extend(pending.chunks(D_MAX).map(|c| Cmd::Draw(c.to_vec())));
@@ -998,7 +1093,416 @@ fn t11_body() -> Option<Vec<Cmd>> {
     Some(out)
 }
 
-/// The lines `print` shows for a job: the tile map of the T10 and T11 jobs.
+/// The blade offset T10 found on Jordi's Cameo 2. T12 and T14 cut with it.
+pub const BLADE_OFFSET_MM: f64 = 0.45;
+
+/// T12: the length of the short cut in each row, 0 for none.
+pub const T12_LENGTHS: [f64; 5] = [2.0, 3.0, 4.0, 5.0, 0.0];
+/// T12: how far the blade points away from the short cut before it, degrees.
+pub const T12_OFF_DEG: [f64; 2] = [170.0, 90.0];
+/// The top-left corner of the first square, and the way to the next ones.
+const T12_AT: Mm = (26.0, 17.0);
+const T12_PITCH: Mm = (25.0, 17.0);
+const T12_SIDE: f64 = 10.0;
+/// The line that turns the blade away first.
+const T12_TURN_MM: f64 = 5.0;
+
+/// The short cut (if any) and the square of one place of T12, through
+/// FlatCraft's own knife stage: the square starts at its top-left corner and
+/// goes down, and so does the short cut, 3 mm left of it. It always ends at
+/// the height of that corner. The knife stage takes the blade to point down
+/// when the square starts, which is what the short cut is for.
+fn t12_square(length_mm: f64) -> Option<Vec<Cmd>> {
+    let (x, y) = T12_AT;
+    let down = Vec2::new(0.0, 1.0);
+    let mut s = host_settings(BLADE_OFFSET_MM);
+    s.start_heading = down;
+    s.alignment_stroke = (length_mm > 0.0).then_some(AlignmentStroke {
+        start: Point::new(x - 3.0, y - length_mm),
+        direction: down,
+        length_mm,
+    });
+    let square = Rect::new(x, y, x + T12_SIDE, y + T12_SIDE);
+    let shape = placed(1, vec![kurbo::Shape::to_path(&square, 0.01)]);
+    let plan = flatcraft_path::plan(&shape, &s).ok()?;
+    planned_row(&plan.toolpaths, Some(10), &mut 10)
+}
+
+/// The line before it: 5 mm that leave the blade `off_deg` degrees away from
+/// "down", left of the short cut.
+fn t12_turner(off_deg: f64) -> Vec<Cmd> {
+    let (sin, cos) = off_deg.to_radians().sin_cos();
+    let (dx, dy) = (T12_TURN_MM * sin, T12_TURN_MM * cos);
+    let from = (T12_AT.0 - 9.0, T12_AT.1 + 6.0);
+    path(&[from, (from.0 + dx, from.1 + dy)])
+}
+
+fn t12_body() -> Option<Vec<Cmd>> {
+    let mut out = fill("t12-align");
+    out.push(Cmd::Speed(10));
+    for (row, length) in T12_LENGTHS.into_iter().enumerate() {
+        let square = t12_square(length)?;
+        for (col, off) in T12_OFF_DEG.into_iter().enumerate() {
+            let by = (T12_PITCH.0 * col as f64, T12_PITCH.1 * row as f64);
+            out.extend(shifted(&t12_turner(off), by));
+            out.extend(shifted(&square, by));
+        }
+    }
+    Some(out)
+}
+
+/// `cmds` moved by whole millimetres, so the rounding stays the same.
+fn shifted(cmds: &[Cmd], by: Mm) -> Vec<Cmd> {
+    let to = |p: &Mm| (p.0 + by.0, p.1 + by.1);
+    cmds.iter()
+        .map(|c| match c {
+            Cmd::Move(p) => Cmd::Move(to(p)),
+            Cmd::Draw(points) => Cmd::Draw(points.iter().map(to).collect()),
+            other => other.clone(),
+        })
+        .collect()
+}
+
+/// T13: three lines down the mat, side by side, all from top to bottom.
+const T13_X: [f64; 3] = [180.0, 187.0, 194.0];
+const T13_Y0: f64 = 15.0;
+const T13_LEN: f64 = 200.0;
+
+/// One line in 51 pieces: 2 mm, 49 times 4 mm, 2 mm. `speeds` go in turn
+/// between the pieces, 50 in all.
+fn t13_line(x: f64, speeds: &[u8]) -> Vec<Cmd> {
+    let mut out = vec![Cmd::Move((x, T13_Y0))];
+    for i in 0..=50usize {
+        if let Some(s) = i.checked_sub(1).and_then(|k| speeds.iter().cycle().nth(k)) {
+            out.push(Cmd::Speed(*s));
+        }
+        let along = (2.0 + 4.0 * i as f64).min(T13_LEN);
+        out.push(Cmd::Draw(vec![(x, T13_Y0 + along)]));
+    }
+    out
+}
+
+fn t13_body() -> Vec<Cmd> {
+    [&[][..], &[10], &[9, 10]]
+        .iter()
+        .zip(T13_X)
+        .flat_map(|(speeds, x)| t13_line(x, speeds))
+        .collect()
+}
+
+/// "Fox" in IBM Plex Sans Regular (OFL-1.1, `assets/fonts`), the outlines of
+/// the three letters in font units, y up, with the start of each letter.
+const FOX: [(f64, &str); 3] = [
+    (0.0, "M93 0V698H509V624H177V390H480V316H177V0Z"),
+    (
+        559.0,
+        "M280 -12Q228 -12 185 7Q142 26 111.5 61.5Q81 97 64 146.5Q47 196 47 258Q47 319 64 369Q81 419 111.5 454.5Q142 490 185 509Q228 528 280 528Q332 528 374.5 509Q417 490 448 454.5Q479 419 496 369Q513 319 513 258Q513 196 496 146.5Q479 97 448 61.5Q417 26 374.5 7Q332 -12 280 -12ZM280 59Q345 59 386 99Q427 139 427 221V295Q427 377 386 417Q345 457 280 457Q215 457 174 417Q133 377 133 295V221Q133 139 174 99Q215 59 280 59Z",
+    ),
+    (
+        1119.0,
+        "M21 0 212 260 29 516H123L254 324H257L393 516H482L300 266L486 0H392L258 202H255L110 0Z",
+    ),
+];
+/// The height of a capital letter there, in font units.
+const FOX_CAP: f64 = 698.0;
+
+/// The rings of the word "Fox", its F `height` mm high with its foot at
+/// `(x, base)`.
+fn fox(x: f64, base: f64, height: f64) -> Vec<BezPath> {
+    let k = height / FOX_CAP;
+    let mut rings: Vec<BezPath> = Vec::new();
+    for (start, letter) in FOX {
+        let mut p = BezPath::from_svg(letter).expect("the letters are valid");
+        p.apply_affine(Affine::new([k, 0.0, 0.0, -k, x + k * start, base]));
+        for el in p {
+            if matches!(el, PathEl::MoveTo(_)) {
+                rings.push(BezPath::new());
+            }
+            rings
+                .last_mut()
+                .expect("a ring begins with a move")
+                .push(el);
+        }
+    }
+    rings
+}
+
+/// A five-pointed star with its points on a circle of radius `r`, one of
+/// them up, and straight lines from point to point.
+fn star(c: Mm, r: f64) -> BezPath {
+    let inner = r * 36f64.to_radians().cos().recip() * 72f64.to_radians().cos();
+    let mut p = BezPath::new();
+    for k in 0..10 {
+        let a = (f64::from(k) * 36.0 - 90.0).to_radians();
+        let r = if k % 2 == 0 { r } else { inner };
+        let at = (c.0 + r * a.cos(), c.1 + r * a.sin());
+        if k == 0 {
+            p.move_to(at);
+        } else {
+            p.line_to(at);
+        }
+    }
+    p.close_path();
+    p
+}
+
+/// `rings` as one object of a design.
+fn placed(object: u64, rings: Vec<BezPath>) -> Vec<PlacedPath> {
+    rings
+        .into_iter()
+        .enumerate()
+        .map(|(path_index, path)| PlacedPath {
+            path,
+            source: PathRef {
+                object: ObjectId(object),
+                path_index,
+            },
+        })
+        .collect()
+}
+
+/// The speeds of the corners as a FlatCraft job at speed 10 plans them on a
+/// Cameo 2.
+fn corner_speed() -> CornerSpeed {
+    CornerSpeed {
+        set: 10,
+        min: 1,
+        mm_s: 10.0,
+        feel: CornerFeel::default(),
+    }
+}
+
+/// The commands of planned `paths`, at the speed `one` or at the speeds of
+/// the plan. `sent` is the speed sent last: a `!` goes out only where it
+/// changes. A point in the same unit as the one before is left out.
+fn planned_row(paths: &[Toolpath], one: Option<u8>, sent: &mut u8) -> Option<Vec<Cmd>> {
+    let mut out = Vec::new();
+    for run in paths.iter().flat_map(Toolpath::runs) {
+        let speed = |j: usize| match one {
+            Some(s) => Some(s),
+            None => u8::try_from(*run.speed.get(j)?).ok(),
+        };
+        let mm: Vec<Mm> = run.points.iter().map(|p| (p.x, p.y)).collect();
+        // The speed of a path that begins at another one comes before its `M`.
+        let first = speed(1)?;
+        if first != *sent {
+            out.push(Cmd::Speed(first));
+            *sent = first;
+        }
+        let mut last = *mm.first()?;
+        out.push(Cmd::Move(last));
+        for (j, p) in mm.iter().enumerate().skip(1) {
+            if (units(p.0), units(p.1)) == (units(last.0), units(last.1)) {
+                continue;
+            }
+            last = *p;
+            let s = speed(j)?;
+            if s != *sent {
+                out.push(Cmd::Speed(s));
+                *sent = s;
+            }
+            match out.last_mut() {
+                Some(Cmd::Draw(points)) if points.len() < D_MAX => points.push(*p),
+                _ => out.push(Cmd::Draw(vec![*p])),
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Straight lines at speed 1 before the test itself. The Cameo 2 takes in
+/// 640 bytes per second, and curves at speed 10 need more. While it cuts
+/// these lines the rest of the job arrives, so that no row waits for data.
+fn fill(name: &str) -> Vec<Cmd> {
+    let (x0, x1, ys): (f64, f64, &[f64]) = match name {
+        "t12-align" => (16.0, 56.0, &[104.0]),
+        "t14-corners" => (84.0, 149.0, &[100.0, 103.0]),
+        "t14-small" => (80.0, 170.0, &[111.0, 114.0, 117.0]),
+        "t15-pen" => (20.0, 90.0, &[107.0]),
+        _ => return vec![],
+    };
+    ys.iter().flat_map(|y| line(*y, x0, x1)).collect()
+}
+
+/// What a row does with its speed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowSpeed {
+    /// This one from start to end.
+    One(u8),
+    /// Slower at the corners, by [`speed::apply`].
+    Corners,
+}
+
+const THREE_SPEEDS: [RowSpeed; 3] = [RowSpeed::One(10), RowSpeed::Corners, RowSpeed::One(2)];
+
+/// The same `shapes` in one row per speed, `pitch` mm apart, planned once at
+/// the place of the first row and moved. The blade gets host compensation
+/// and the warm-up cut of a real job in every row, so that no row starts
+/// better than another. The pen gets its lines as they are.
+fn speed_rows(
+    shapes: &[PlacedPath],
+    tool: Tool,
+    speeds: &[RowSpeed],
+    pitch: f64,
+) -> Option<Vec<Vec<Cmd>>> {
+    let settings = match tool {
+        Tool::Blade => PipelineSettings {
+            align: true,
+            ..host_settings(BLADE_OFFSET_MM)
+        },
+        Tool::Pen => PipelineSettings {
+            overcut_mm: 0.0,
+            ..default_settings()
+        },
+    };
+    let mut paths = flatcraft_path::plan(shapes, &settings).ok()?.toolpaths;
+    if tool == Tool::Pen {
+        // The planner of the speeds reads the runs of the knife stage. A pen
+        // has none, so its own path stands in for them.
+        for t in &mut paths {
+            t.axis = Some(t.runs());
+        }
+    }
+    let mut slowed = paths.clone();
+    speed::apply(&mut slowed, &corner_speed(), Some(&bench_grid()));
+    // The lines of [`fill`] go before the first row.
+    let mut sent = 1;
+    speeds
+        .iter()
+        .enumerate()
+        .map(|(row, s)| {
+            let cmds = match s {
+                RowSpeed::One(v) => planned_row(&paths, Some(*v), &mut sent),
+                RowSpeed::Corners => planned_row(&slowed, None, &mut sent),
+            };
+            Some(shifted(&cmds?, (0.0, pitch * row as f64)))
+        })
+        .collect()
+}
+
+/// T14: the top of the first row, and the way to the next one.
+const T14_Y: f64 = 17.0;
+const T14_PITCH: f64 = 28.0;
+
+/// The first row of `t14-corners`: a 10 mm square, a star, "Fox" 10 mm high.
+pub fn t14_shapes() -> Vec<PlacedPath> {
+    let base = T14_Y + 19.0;
+    let square = Rect::new(84.0, base - 10.0, 94.0, base);
+    [
+        placed(1, vec![kurbo::Shape::to_path(&square, 0.01)]),
+        placed(2, vec![star((111.0, T14_Y + 10.0), 10.0)]),
+        placed(3, fox(127.0, base, 10.0)),
+    ]
+    .concat()
+}
+
+/// The first row of `t14-small`: "Fox" 5 mm high, three times.
+const T14_SMALL_Y: f64 = 123.0;
+const T14_SMALL_PITCH: f64 = 13.0;
+
+pub fn t14_small_shapes() -> Vec<PlacedPath> {
+    (0..3u32)
+        .flat_map(|i| {
+            let x = 84.0 + 14.0 * f64::from(i);
+            placed(u64::from(i) + 1, fox(x, T14_SMALL_Y + 5.0, 5.0))
+        })
+        .collect()
+}
+
+/// T15 on paper: the first row, "Fox" 5 and 10 mm high and a star.
+const T15_Y: f64 = 20.0;
+const T15_PITCH: f64 = 30.0;
+
+pub fn t15_shapes() -> Vec<PlacedPath> {
+    let base = T15_Y + 19.0;
+    [
+        placed(1, fox(20.0, base, 5.0)),
+        placed(2, fox(40.0, base, 10.0)),
+        placed(3, vec![star((82.0, T15_Y + 10.0), 10.0)]),
+    ]
+    .concat()
+}
+
+/// T16: five short cuts, left and right in turn, so four long travels.
+const T16_X: [f64; 2] = [15.0, 195.0];
+const T16_Y: [f64; 2] = [224.0, 248.0];
+
+fn t16_half(y0: f64) -> Vec<Cmd> {
+    (0..5usize)
+        .flat_map(|i| {
+            let (x, y) = (T16_X[i % 2], y0 + 4.0 * i as f64);
+            path(&[(x, y), (x, y + 2.0)])
+        })
+        .collect()
+}
+
+/// The rows of T14 and T15, each with its name in the notes.
+fn rows_of(name: &str) -> Option<Vec<(&'static str, Vec<Cmd>)>> {
+    const NAMES: [&str; 3] = [
+        "row 1: speed 10 throughout",
+        "row 2: slower at corners",
+        "row 3: speed 2 throughout",
+    ];
+    let rows = match name {
+        "t14-corners" => speed_rows(&t14_shapes(), Tool::Blade, &THREE_SPEEDS, T14_PITCH),
+        "t14-small" => speed_rows(
+            &t14_small_shapes(),
+            Tool::Blade,
+            &THREE_SPEEDS[..2],
+            T14_SMALL_PITCH,
+        ),
+        "t15-pen" => speed_rows(&t15_shapes(), Tool::Pen, &THREE_SPEEDS, T15_PITCH),
+        _ => None,
+    }?;
+    Some(NAMES.into_iter().zip(rows).collect())
+}
+
+/// The rows as one job, with the lines of [`fill`] before them.
+fn rows_plan(name: &str, area: Area) -> Option<Plan> {
+    let rows = rows_of(name)?;
+    Some(Plan {
+        speed: 1,
+        force: None,
+        body: fill(name)
+            .into_iter()
+            .chain(rows.into_iter().flat_map(|(_, cmds)| cmds))
+            .collect(),
+        area,
+    })
+}
+
+/// What the time model says about each row: the way with the tool down, and
+/// how often the speed changes.
+fn row_notes(rows: &[(&str, Vec<Cmd>)]) -> Vec<String> {
+    let mut speed = 1;
+    let mut out = vec![
+        "The straight lines at speed 1 come first. They only give the plotter time to take in the job."
+            .to_string(),
+        "Rows, top to bottom (model time: tool down, no hesitation):".to_string(),
+    ];
+    for (name, cmds) in rows {
+        // The change before the first move is not one inside the row.
+        let inside = cmds.iter().skip_while(|c| !matches!(c, Cmd::Move(_)));
+        let changes = inside.filter(|c| matches!(c, Cmd::Speed(_))).count();
+        let runs = cmds.iter().filter(|c| matches!(c, Cmd::Move(_))).count();
+        out.push(format!(
+            "  {name}: {:.1} s, speed changes: {changes}, tool down {runs} times",
+            model_seconds(speed, cmds, true)
+        ));
+        speed = cmds
+            .iter()
+            .rev()
+            .find_map(|c| match c {
+                Cmd::Speed(s) => Some(*s),
+                _ => None,
+            })
+            .unwrap_or(speed);
+    }
+    out
+}
+
+/// The lines `print` shows for a job: the tile map of the T10 and T11 jobs,
+/// the rows of T12 to T16.
 fn notes(name: &str) -> Vec<String> {
     if name == "t11-start" {
         return vec![
@@ -1009,6 +1513,24 @@ fn notes(name: &str) -> Vec<String> {
             "  column 3 (x 59): starts in the middle of the top edge, runs 1.0 mm past it"
                 .to_string(),
         ];
+    }
+    if let Some(rows) = rows_of(name) {
+        return row_notes(&rows);
+    }
+    let fixed: &[&str] = match name {
+        "t12-align" => &[
+            "The straight line at speed 1 comes first. It only gives the plotter time to take in the job.",
+            "Rows, top to bottom: the short cut is 2, 3, 4, 5 mm long, and none in row 5.",
+            "Left column: the blade points 170 degrees away before it. Right column: 90 degrees.",
+        ],
+        "t13-change" => {
+            &["Lines, left to right: no ! inside, 50 times !10, 50 changes between !9 and !10."]
+        }
+        "t16-travel" => &["Upper five cuts: after !1. Lower five cuts: after !10."],
+        _ => &[],
+    };
+    if !fixed.is_empty() {
+        return fixed.iter().map(|l| (*l).to_string()).collect();
     }
     let tiles = match name {
         "t10-offsets" => t10_tiles(),
@@ -1355,6 +1877,30 @@ fn plan(name: &str) -> Option<Plan> {
                 T11_Y + T10_SIDE + 2.0,
             ),
         },
+        // Vinyl piece 4 (A4 size): T12 on the left, T14 in the middle, T13
+        // on the right, T16 below them.
+        "t12-align" => Plan {
+            speed: 1,
+            force: None,
+            body: t12_body()?,
+            area: area(13.0, 64.0, 10.0, 106.0),
+        },
+        "t13-change" => Plan {
+            speed: 10,
+            force: None,
+            body: t13_body(),
+            area: area(178.0, 196.0, 13.0, 217.0),
+        },
+        "t14-corners" => rows_plan(name, area(72.0, 153.0, 14.0, 105.0))?,
+        "t14-small" => rows_plan(name, area(72.0, 172.0, 108.0, 148.0))?,
+        "t16-travel" => Plan {
+            speed: 1,
+            force: None,
+            body: [t16_half(T16_Y[0]), vec![Cmd::Speed(10)], t16_half(T16_Y[1])].concat(),
+            area: area(13.0, 197.0, 222.0, 268.0),
+        },
+        // A4 paper 3: the pen.
+        "t15-pen" => rows_plan(name, area(16.0, 96.0, 17.0, 109.0))?,
         "t8" => t8(5, 20, T8_Y[0]),
         "t8-ctrl" => t8(20, 5, T8_Y[1]),
         _ => return None,
@@ -1417,6 +1963,7 @@ pub fn build(name: &str, opts: &Options) -> Result<BenchJob, String> {
     let force = plan
         .force
         .or(opts.force)
+        .or(spec.default_force)
         .unwrap_or_else(|| tool.default_force());
     let header = Header {
         speed: plan.speed,

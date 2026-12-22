@@ -1,5 +1,5 @@
-//! Bench tool for the Cameo 2 corner-speed tests T1 to T8
-//! (`docs/protocol/research/corner-speed-cutters.md` section 6.1, checklist
+//! Bench tool for the Cameo 2 corner-speed tests T1 to T16
+//! (T1 to T8: `docs/protocol/research/corner-speed-cutters.md` section 6.1, checklist
 //! `docs/protocol/bench/corner-speed-cameo2.md`). A developer tool, not part
 //! of the app.
 //!

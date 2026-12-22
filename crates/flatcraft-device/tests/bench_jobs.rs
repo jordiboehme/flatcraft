@@ -5,11 +5,17 @@
 mod bench;
 
 use bench::{
-    Area, BIG_PASSES, BIG_QUARTERS, BIG_R, BIG_TOL, Cmd, HOST_OFFSET_MM, Header, JOBS, Options,
-    Sheet, T9_ROWS, T9_X, T10_OFFSETS, T10_SIDE, Tool, big_circle_points, build, emit,
-    t10_row3_tiles, t10_tiles,
+    A4_VINYL, Area, BIG_PASSES, BIG_QUARTERS, BIG_R, BIG_TOL, Cmd, HOST_OFFSET_MM, Header, JOBS,
+    Options, Sheet, T9_ROWS, T9_X, T10_OFFSETS, T10_SIDE, Tool, big_circle_points, build, emit,
+    t10_row3_tiles, t10_tiles, t14_shapes, t14_small_shapes, t15_shapes,
 };
+use flatcraft_core::device_grid::DeviceGrid;
 use flatcraft_device::gpgl::check_safe;
+use flatcraft_path::{
+    AxisRun, Compensation, CornerFeel, CornerSpeed, HostSettings, PipelineSettings, PlacedPath,
+    Toolpath, speed,
+};
+use kurbo::{Point, Rect, Size, Vec2};
 
 const HEAD_TAIL: &str = "FY1\x03FN0\x03TB50,0\x03\\0,0\x03Z6096,6096\x03L0\x03FE0,0\x03FF0,0,0\x03";
 
@@ -601,7 +607,7 @@ fn every_job_lies_on_its_paper_or_vinyl() {
     for spec in JOBS {
         let job = build(spec.name, &default()).unwrap();
         let (x1, y1) = match spec.sheet {
-            Sheet::Paper(_) => (200.0, 287.0),
+            Sheet::Paper(_) | Sheet::Vinyl(A4_VINYL) => (200.0, 287.0),
             Sheet::Vinyl(_) => (110.0, 150.0),
         };
         let a = job.area;
@@ -618,7 +624,7 @@ fn every_job_lies_on_its_paper_or_vinyl() {
                 spec.name
             );
         }
-        let vinyl = ["t5", "t8", "t9", "t10", "t11"]
+        let vinyl = ["t5", "t8", "t9", "t10", "t11", "t12", "t13", "t14", "t16"]
             .iter()
             .any(|p| spec.name.starts_with(p));
         assert_eq!(
@@ -821,5 +827,476 @@ fn t11_tiles_start_at_a_corner_and_in_the_middle_of_an_edge() {
         assert_eq!(moves[i + 1], (units(81.0), units(x0 + 7.5 + 0.45)));
         let end = (units(81.0), units(x0 + 7.5 + [0.5, 1.0][i] + 0.45));
         assert!(motion(&job.bytes).0.contains(&end), "no end {end:?}");
+    }
+}
+
+/// The jobs of T12 to T16.
+const BLADE_JOBS: [&str; 5] = [
+    "t12-align",
+    "t13-change",
+    "t14-corners",
+    "t14-small",
+    "t16-travel",
+];
+const PEN_JOB: &str = "t15-pen";
+
+fn new_jobs() -> impl Iterator<Item = &'static str> {
+    BLADE_JOBS.into_iter().chain([PEN_JOB])
+}
+
+/// One tool-down run of a job as the plotter gets it: `(y, x)` in units, and
+/// the speed of the move to each point after the first.
+#[derive(Debug, Clone, PartialEq)]
+struct Run {
+    points: Vec<(i64, i64)>,
+    speeds: Vec<u8>,
+    /// The speed of the move to the first point, with the tool up.
+    travel: u8,
+}
+
+fn runs(bytes: &[u8]) -> Vec<Run> {
+    let mut out: Vec<Run> = Vec::new();
+    let mut speed = 0;
+    for c in commands(bytes) {
+        let (kind, rest) = c.split_at(1);
+        if kind == "!" {
+            speed = rest.parse().unwrap();
+        }
+        if kind != "M" && kind != "D" {
+            continue;
+        }
+        let n: Vec<i64> = rest.split(',').map(|v| v.parse().unwrap()).collect();
+        let points: Vec<_> = n.chunks(2).map(|p| (p[0], p[1])).collect();
+        if kind == "M" {
+            out.push(Run {
+                points,
+                speeds: vec![],
+                travel: speed,
+            });
+        } else {
+            let run = out.last_mut().unwrap();
+            run.speeds.extend(points.iter().map(|_| speed));
+            run.points.extend(points);
+        }
+    }
+    out
+}
+
+/// The points of `runs` from the first point of the first one on.
+fn shape(runs: &[Run]) -> Vec<Vec<(i64, i64)>> {
+    let (y0, x0) = runs[0].points[0];
+    let moved = |r: &Run| r.points.iter().map(|(y, x)| (y - y0, x - x0)).collect();
+    runs.iter().map(moved).collect()
+}
+
+fn length_mm(points: &[(i64, i64)]) -> f64 {
+    points
+        .windows(2)
+        .map(|w| ((w[1].0 - w[0].0) as f64).hypot((w[1].1 - w[0].1) as f64) / 20.0)
+        .sum()
+}
+
+/// The direction of the straight run `r`, `(x, y)`.
+fn heading(r: &Run) -> Vec2 {
+    let (a, b) = (r.points[0], *r.points.last().unwrap());
+    Vec2::new((b.1 - a.1) as f64, (b.0 - a.0) as f64)
+}
+
+fn angle_deg(a: Vec2, b: Vec2) -> f64 {
+    a.cross(b).atan2(a.dot(b)).to_degrees().abs()
+}
+
+/// The runs of a job without the straight lines at speed 1 that come first
+/// and only give the plotter time to take in the bytes.
+fn test_runs(name: &str) -> Vec<Run> {
+    let mut all = runs(&build(name, &default()).unwrap().bytes);
+    let lines = match name {
+        "t12-align" | PEN_JOB => 1,
+        "t14-corners" => 2,
+        "t14-small" => 3,
+        _ => 0,
+    };
+    for r in all.drain(..lines) {
+        assert_eq!((r.points.len(), r.speeds.as_slice()), (2, &[1][..]));
+        assert_eq!(r.points[0].0, r.points[1].0, "straight across");
+    }
+    all
+}
+
+/// The three (or two) rows of a job, which all have the same number of runs.
+fn rows(name: &str, count: usize) -> Vec<Vec<Run>> {
+    let all = test_runs(name);
+    assert_eq!(all.len() % count, 0, "{name}: {} runs", all.len());
+    all.chunks(all.len() / count).map(<[Run]>::to_vec).collect()
+}
+
+#[test]
+fn the_new_jobs_are_safe() {
+    for name in new_jobs() {
+        let job = build(name, &default()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        check_safe(&job.bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let c = commands(&job.bytes);
+        assert_eq!(c.last().unwrap(), "H", "{name}");
+        let force = if name == PEN_JOB { "FX10" } else { "FX8" };
+        assert_eq!(c[1..3], [force, "FC0"], "{name}");
+        // The setup is the one of every other job, and after it only moves,
+        // draws and speeds from 1 to 10.
+        assert!(
+            String::from_utf8(job.bytes.clone())
+                .unwrap()
+                .contains(HEAD_TAIL),
+            "{name}"
+        );
+        for body in &c[11..c.len() - 1] {
+            match body.as_bytes()[0] {
+                b'M' | b'D' => {}
+                b'!' => assert!((1..=10).contains(&body[1..].parse::<u8>().unwrap())),
+                _ => panic!("{name}: {body}"),
+            }
+        }
+        // The tool belongs to the test, the force to the material.
+        let with = |tool, force| build(name, &Options { tool, force });
+        let (right, wrong) = if name == PEN_JOB {
+            (Tool::Pen, Tool::Blade)
+        } else {
+            (Tool::Blade, Tool::Pen)
+        };
+        assert_eq!(job.tool, right, "{name}");
+        assert!(with(Some(wrong), None).is_err(), "{name}");
+        let forced = with(Some(right), Some(5)).unwrap();
+        assert_eq!(commands(&forced.bytes)[1..3], ["FX5", "FC0"], "{name}");
+    }
+}
+
+/// A speed is sent only where it changes. T13 is the one job that asks what
+/// a needless one costs.
+#[test]
+fn the_new_jobs_send_a_speed_only_where_it_changes() {
+    for name in new_jobs().filter(|n| *n != "t13-change") {
+        let c = commands(&build(name, &default()).unwrap().bytes);
+        let speeds: Vec<_> = c.iter().filter(|c| c.starts_with('!')).collect();
+        assert!(speeds.windows(2).all(|w| w[0] != w[1]), "{name}");
+    }
+}
+
+/// The new blade jobs have the A4 size piece of vinyl to themselves, the pen
+/// job a sheet of paper, and what they really cut lies at least 3 mm apart.
+#[test]
+fn they_fit_the_free_rows() {
+    let on = |sheet| -> Vec<&str> {
+        let specs = JOBS.iter().filter(|s| s.sheet == sheet);
+        specs.map(|s| s.name).collect()
+    };
+    let mut blade = on(Sheet::Vinyl(A4_VINYL));
+    blade.sort_unstable();
+    let mut want = BLADE_JOBS.to_vec();
+    want.sort_unstable();
+    assert_eq!(blade, want);
+    assert_eq!(on(Sheet::Paper(3)), [PEN_JOB]);
+    let cut = |name: &str| {
+        let job = build(name, &default()).unwrap();
+        let mut b = Rect::new(f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for &(x, y) in &job.points_mm {
+            b = b.union_pt(Point::new(x, y));
+        }
+        // The written area holds the cut and 1 mm round it.
+        let a = job.area;
+        assert!(
+            a.x0 <= b.x0 - 1.0 && a.x1 >= b.x1 + 1.0 && a.y0 <= b.y0 - 1.0 && a.y1 >= b.y1 + 1.0,
+            "{name}: {a:?} round {b:?}"
+        );
+        assert!(a.x0 >= 10.0 && a.y0 >= 10.0 && a.x1 <= 200.0 && a.y1 <= 287.0);
+        b
+    };
+    cut(PEN_JOB);
+    let all: Vec<_> = BLADE_JOBS.iter().map(|n| (n, cut(n))).collect();
+    for (i, (a, ra)) in all.iter().enumerate() {
+        for (b, rb) in &all[i + 1..] {
+            let near = ra.inflate(1.5, 1.5).intersect(rb.inflate(1.5, 1.5));
+            assert!(near.area() <= 0.0, "{a} {ra:?} and {b} {rb:?}");
+        }
+    }
+}
+
+/// Five rows that differ in the length of one short cut only, each with the
+/// blade 170 and 90 degrees off before it.
+#[test]
+fn t12_rows_differ_only_in_the_length_of_the_cut() {
+    let all = test_runs("t12-align");
+    assert_eq!(all.len(), 4 * 2 * 3 + 2 * 2);
+    assert!(all.iter().all(|r| r.speeds.iter().all(|s| *s == 10)));
+    let down = Vec2::new(0.0, 1.0);
+    let mut at = all.iter();
+    let mut squares = Vec::new();
+    let mut ends = Vec::new();
+    let mut turners = Vec::new();
+    for (row, len) in [2.0, 3.0, 4.0, 5.0, 0.0].into_iter().enumerate() {
+        for (col, off) in [170.0, 90.0].into_iter().enumerate() {
+            let turner = at.next().unwrap();
+            assert_eq!(turner.points.len(), 2);
+            assert!((length_mm(&turner.points) - 5.0).abs() < 0.05);
+            assert!((angle_deg(heading(turner), down) - off).abs() < 0.5);
+            // Wherever the blade pointed before, these 5 mm turn it: less
+            // than a degree is left of a blade that pointed 179 off.
+            let left = 2.0 * ((179f64 / 2.0).to_radians().tan() * (-5.0f64 / 0.45).exp()).atan();
+            assert!(left.to_degrees() < 1.0);
+            let stroke = (len > 0.0).then(|| at.next().unwrap());
+            if let Some(s) = stroke {
+                assert_eq!(s.points.len(), 2, "row {row}");
+                assert_eq!(length_mm(&s.points), len);
+                assert_eq!(angle_deg(heading(s), down), 0.0);
+            }
+            let square = at.next().unwrap();
+            let start = square.points[0];
+            // From one place in the row to the square: always the same.
+            let from = |p: (i64, i64)| (p.0 - start.0, p.1 - start.1);
+            turners.push((
+                col,
+                turner.points.iter().map(|p| from(*p)).collect::<Vec<_>>(),
+            ));
+            if let Some(s) = stroke {
+                ends.push(from(s.points[1]));
+            }
+            squares.push(shape(std::slice::from_ref(square)));
+            // The square starts along the short cut, with no arc before it.
+            let first = square.points[1];
+            assert_eq!(first.1, start.1, "straight down");
+            assert!(first.0 > start.0);
+        }
+    }
+    assert!(at.next().is_none());
+    assert!(squares.windows(2).all(|w| w[0] == w[1]));
+    assert!(ends.windows(2).all(|w| w[0] == w[1]));
+    for col in 0..2 {
+        let same: Vec<_> = turners.iter().filter(|t| t.0 == col).collect();
+        assert!(same.windows(2).all(|w| w[0] == w[1]));
+    }
+}
+
+/// The same 200 mm in 51 pieces three times: without a speed between them,
+/// with 50 that change nothing and with 50 real changes.
+#[test]
+fn t13_lines_differ_only_in_the_speeds_between_the_pieces() {
+    let c = commands(&build("t13-change", &default()).unwrap().bytes);
+    let lines: Vec<Vec<String>> = c[11..c.len() - 1]
+        .split(|c| c.starts_with('M'))
+        .skip(1)
+        .map(<[String]>::to_vec)
+        .collect();
+    let speeds = |l: &[String]| -> Vec<String> {
+        l.iter().filter(|c| c.starts_with('!')).cloned().collect()
+    };
+    assert_eq!(c[0], "!10");
+    assert_eq!(lines.len(), 3);
+    assert!(speeds(&lines[0]).is_empty());
+    assert_eq!(speeds(&lines[1]), vec!["!10"; 50]);
+    assert_eq!(speeds(&lines[2]), ["!9", "!10"].repeat(25));
+    for l in &lines {
+        assert_eq!(l.iter().filter(|c| c.starts_with('D')).count(), 51);
+        assert!(l[0].starts_with('D') && l.last().unwrap().starts_with('D'));
+    }
+    let all = runs(&build("t13-change", &default()).unwrap().bytes);
+    let first = shape(&all[..1]);
+    for (i, r) in all.iter().enumerate() {
+        assert_eq!(length_mm(&r.points), 200.0);
+        assert_eq!(shape(std::slice::from_ref(r)), first);
+        // The way back to the next start is a line's length.
+        if let Some(next) = all.get(i + 1) {
+            assert!(length_mm(&[*r.points.last().unwrap(), next.points[0]]) > 200.0);
+            assert_eq!(next.travel, 10);
+        }
+    }
+}
+
+/// What the app plans with for a Cameo 2 with a 0.45 mm blade.
+fn settings(host: bool) -> (PipelineSettings, DeviceGrid) {
+    let mut grid = DeviceGrid::new(20.0, Point::ZERO);
+    grid.media_size = Size::new(304.8, 304.8);
+    let mut s = PipelineSettings::with_defaults(Rect::new(10.0, 10.0, 290.0, 290.0), Point::ZERO);
+    if host {
+        s.compensation = Compensation::Host(HostSettings {
+            device_grid: Some(grid),
+            ..HostSettings::new(0.45, 0.0)
+        });
+        s.align = true;
+    } else {
+        s.overcut_mm = 0.0;
+    }
+    (s, grid)
+}
+
+const CORNERS: CornerSpeed = CornerSpeed {
+    set: 10,
+    min: 1,
+    mm_s: 10.0,
+    feel: CornerFeel {
+        v90_mm_s: speed::V90_MM_S,
+        ease_mm: speed::EASE_MM,
+        change_s: speed::CHANGE_S,
+    },
+};
+
+/// Toolpaths as the plotter gets them: whole units, no point twice, the
+/// speeds of `speed::apply` or `one` everywhere.
+fn sent(paths: &[Toolpath], one: u8) -> Vec<Run> {
+    let mut out = Vec::new();
+    for run in paths.iter().flat_map(Toolpath::runs) {
+        let at = |p: &Point| ((p.y * 20.0).round() as i64, (p.x * 20.0).round() as i64);
+        let speed = |r: &AxisRun, j: usize| r.speed.get(j).map_or(one, |s| *s as u8);
+        let mut r = Run {
+            points: vec![at(&run.points[0])],
+            speeds: vec![],
+            travel: speed(&run, 1),
+        };
+        for (j, p) in run.points.iter().enumerate().skip(1) {
+            if at(p) != *r.points.last().unwrap() {
+                r.points.push(at(p));
+                r.speeds.push(speed(&run, j));
+            }
+        }
+        out.push(r);
+    }
+    out
+}
+
+/// Moves a planned row to where the job has it.
+fn moved(mut planned: Vec<Run>, to: &[Run]) -> Vec<Run> {
+    let (a, b) = (planned[0].points[0], to[0].points[0]);
+    for p in planned.iter_mut().flat_map(|r| &mut r.points) {
+        *p = (p.0 + b.0 - a.0, p.1 + b.1 - a.1);
+    }
+    planned
+}
+
+/// The first row is the plan at one speed, the second one the same plan with
+/// the speeds of `speed::apply`, the third one (if any) the plan at speed 2.
+fn check_rows(name: &str, shapes: &[PlacedPath], host: bool, count: usize) {
+    let rows = rows(name, count);
+    let (s, grid) = settings(host);
+    let mut paths = flatcraft_path::plan(shapes, &s).unwrap().toolpaths;
+    let (plain, at_two) = (sent(&paths, 10), sent(&paths, 2));
+    assert_eq!(rows[0], moved(plain.clone(), &rows[0]), "{name}: row 1");
+    if !host {
+        // The pen has no axis runs: its own path stands in for them.
+        for t in &mut paths {
+            t.axis = Some(t.runs());
+        }
+    }
+    speed::apply(&mut paths, &CORNERS, Some(&grid));
+    let slow = sent(&paths, 10);
+    assert_eq!(rows[1], moved(slow.clone(), &rows[1]), "{name}: row 2");
+    let speeds: std::collections::BTreeSet<u8> =
+        slow.iter().flat_map(|r| r.speeds.clone()).collect();
+    assert!(speeds.contains(&10) && speeds.len() >= 2, "{speeds:?}");
+    // The points of row 1 are all in row 2, in order: only points for the
+    // changes are added.
+    for (a, b) in plain.iter().zip(&slow) {
+        let mut rest = b.points.iter();
+        assert!(a.points.iter().all(|p| rest.any(|q| q == p)), "{name}");
+    }
+    if let Some(third) = rows.get(2) {
+        assert_eq!(third, &moved(at_two, third), "{name}: row 3");
+    }
+}
+
+#[test]
+fn t14_uses_the_real_planner() {
+    let shapes = t14_shapes();
+    assert_eq!(
+        shapes.len(),
+        1 + 1 + 4,
+        "square, star, F, two rings of o, x"
+    );
+    check_rows("t14-corners", &shapes, true, 3);
+}
+
+#[test]
+fn t14_small_is_the_same_text_with_the_switch_off_and_on() {
+    check_rows("t14-small", &t14_small_shapes(), true, 2);
+}
+
+/// Every row of T14 turns the blade first with the short cut a real job
+/// has, so no row starts better than the others.
+#[test]
+fn every_t14_row_starts_with_the_warm_up_cut() {
+    for (name, count) in [("t14-corners", 3), ("t14-small", 2)] {
+        for row in rows(name, count) {
+            assert_eq!(row[0].points.len(), 2, "{name}");
+            assert_eq!(
+                length_mm(&row[0].points),
+                flatcraft_path::align::ALIGN_MM,
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn t15_is_the_pen_s_own_path_at_three_speeds() {
+    let shapes = t15_shapes();
+    assert_eq!(shapes.len(), 4 + 4 + 1, "two words and a star");
+    check_rows(PEN_JOB, &shapes, false, 3);
+    // No overcut and no warm-up cut: every closed line ends where it began.
+    for row in rows(PEN_JOB, 3) {
+        assert_eq!(row.len(), shapes.len());
+        for r in row {
+            assert_eq!(r.points[0], *r.points.last().unwrap());
+        }
+    }
+}
+
+/// The same marks and the same long travels twice, first after a `!1`, then
+/// after a `!10`.
+#[test]
+fn t16_travels_the_same_way_after_a_slow_and_a_fast_speed() {
+    let halves = rows("t16-travel", 2);
+    assert_eq!(shape(&halves[0]), shape(&halves[1]));
+    for (half, speed) in halves.iter().zip([1, 10]) {
+        assert_eq!(half.len(), 5, "four travels");
+        for r in half {
+            assert_eq!(r.travel, speed);
+            assert!(r.speeds.iter().all(|s| *s == speed));
+            assert_eq!(length_mm(&r.points), 2.0);
+        }
+        for w in half.windows(2) {
+            assert!(length_mm(&[*w[0].points.last().unwrap(), w[1].points[0]]) >= 180.0);
+        }
+    }
+}
+
+/// The Cameo 2 takes in 640 bytes per second. Were a row cut faster than its
+/// bytes arrive, the knife would stand still in the vinyl and the times of
+/// the rows would tell nothing. So every command, and the one after it, must
+/// be there before its turn with a tenth to spare. The clock is the time
+/// model without lifts, travel and hesitations, which only give more time.
+#[test]
+fn the_knife_never_waits_for_data() {
+    for name in new_jobs() {
+        let c = commands(&build(name, &default()).unwrap().bytes);
+        let mut arrived = Vec::new();
+        let mut bytes = 2;
+        for c in &c {
+            bytes += c.len() + 1;
+            arrived.push(bytes as f64 / bench::INTAKE_BPS);
+        }
+        let mut speed = 0.0;
+        let mut at = (0, 0);
+        let mut clock: Option<f64> = None;
+        for (i, c) in c.iter().enumerate() {
+            if let Some(s) = c.strip_prefix('!') {
+                speed = s.parse().unwrap();
+            }
+            let (points, _) = motion(format!("{c}\x03").as_bytes());
+            if points.is_empty() {
+                continue;
+            }
+            if c.starts_with('D') {
+                let t = clock.get_or_insert(arrived[i + 1]);
+                assert!(arrived[i + 1] <= *t, "{name}: {c} is late");
+                let way = [vec![at], points.clone()].concat();
+                *t += length_mm(&way) / (10.0 * speed) / 1.1;
+            }
+            at = *points.last().unwrap();
+        }
     }
 }
