@@ -1578,7 +1578,9 @@ fn the_corner_switch_dims_with_its_reason() {
         click(h, "Send speed (VS)");
         assert!(!disabled(h, CORNERS));
         assert!(ticked(h, CORNERS), "on by default");
-        assert!(card_of(h, CORNERS).contains(pw::CORNERS_PANEL_NOTE));
+        let card = card_of(h, CORNERS);
+        assert!(card.contains(pw::CORNERS_PANEL_NOTE), "{card}");
+        assert!(card.contains("A job you stop"), "{card}");
     });
     with("Jinka XL Pro 721", &mut |h| check(h, Why::FixedSpeedForm));
     // Nobody can turn on a speed here, so the card does not send the
@@ -1606,7 +1608,7 @@ fn the_corner_switch_of_a_system_preset_names_both_reasons() {
     assert!(!ticked(&h, CORNERS));
     let card = card_of(&mut h, CORNERS);
     let why = no_corner_speed(flatcraft_device::NoCornerSpeed::FirmwareKnife);
-    let next = format!("In your own copy, this comes next: {why}");
+    let next = format!("In your own copy, this still applies: {why}");
     assert!(card.contains(&next), "{card}");
     assert!(card.contains(SYSTEM_READ_ONLY), "{card}");
 }

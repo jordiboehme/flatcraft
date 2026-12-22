@@ -85,15 +85,14 @@ pub fn no_corner_speed(why: NoCornerSpeed) -> &'static str {
 pub const CORNERS_PEN: &str = "The blade offset is 0, so this preset is for a pen, and a pen always draws at one speed. For a blade, set Blade offset first, then set Knife compensation to Host.";
 /// Comes before the reason on the card of a system preset, which says first
 /// that it is read-only.
-pub const CORNERS_NEXT: &str = "In your own copy, this comes next:";
+pub const CORNERS_NEXT: &str = "In your own copy, this still applies:";
 /// What the card of Slow down at corners adds on a Vevor EH-720TS, whose
 /// preset has it off (hpgl.md question 14).
 pub const CORNERS_STORED: &str = "This cutter stores every speed it gets in its panel, and nobody knows yet if many changes wear it out. That is why this is off at the start.";
 /// What the card of Slow down at corners adds while two steps are missing.
 pub const CORNERS_THEN_SPEED: &str = "Then turn on Send speed (VS).";
 /// What the card of Slow down at corners adds on an HPGL preset.
-pub const CORNERS_PANEL_NOTE: &str =
-    "Some cutters listen only to the speed on their panel. Then this changes nothing.";
+pub const CORNERS_PANEL_NOTE: &str = "Some cutters listen only to the speed on their panel. Then this changes nothing. A job you stop can leave the cutter at its slow corner speed, so look at the panel then.";
 
 /// What the Blade offset card adds where the size limits count from a value
 /// of their own (`detail_offset_mm`).

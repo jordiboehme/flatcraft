@@ -261,7 +261,7 @@ fn every_blade_step_turns_the_blade() {
     let plans = plans(&job);
     let listed = |r: &JobResult| {
         let notes = r.job.listing.iter();
-        notes.filter(|l| l.note == "alignment stroke").count()
+        notes.filter(|l| l.note == "warm-up cut").count()
     };
     for (i, r) in plans.iter().enumerate() {
         assert_eq!(cut(r).is_some(), i < 2, "step {i}");

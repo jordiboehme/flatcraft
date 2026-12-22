@@ -159,7 +159,7 @@ pub const SIM_SPEEDS: [f64; 3] = [0.25, 1.0, 4.0];
 /// The hover card of the simulation time slider.
 pub const SIM_SLIDER_CARD: &str = "Drag to move the head along the job. Everything up to this point is drawn: the head's path in thin grey and the blade tip in green, amber or red. The clock beside it says how far into the job that is.";
 /// The hover card of the speed buttons.
-pub const SIM_SPEED_CARD: &str = "How fast Play runs. At 1x the job plays at about the real speed of the plotter: a minute here is about a minute of cutting. That speed is an estimate until the plotter is measured. Slow it to 0.25x to watch a corner, speed it up to 4x for a big job.";
+pub const SIM_SPEED_CARD: &str = "How fast Play runs. At 1x the whole job takes about as long here as on the plotter. The head moves at one even speed, so it does not show where the plotter slows down at corners. The time is an estimate until the plotter is measured. Slow it to 0.25x to watch a corner, speed it up to 4x for a big job.";
 /// The hover card of Play in Simulate.
 pub const SIM_PLAY_CARD: &str = "Plays the cut from the start, the head and the blade tip as they move. It starts over when it is at the end.";
 /// The hover card of the time slider in firmware mode, where the sent
@@ -170,11 +170,11 @@ pub const SENT_PLAY_CARD: &str = "Plays the path the plotter is sent, from the s
 /// The title of the clock beside the time slider.
 pub const CLOCK_TITLE: &str = "Job time (estimate)";
 /// The hover card of the clock beside the time slider.
-pub const CLOCK_CARD: &str = "How far into the job the head is, and how long the whole job takes on the plotter, in minutes and seconds. It is an estimate from a rough speed model until the plotter is measured, so a real cut can be a bit faster or slower.";
+pub const CLOCK_CARD: &str = "How far into the job the head is, and how long the whole job takes on the plotter, in minutes and seconds. The first number spreads the time evenly over the way of the head; the plotter takes more of it at corners and less on straight lines. It is an estimate from a rough speed model until the plotter is measured, so a real cut can be a bit faster or slower.";
 /// The note while a send to the simulator plays.
 pub const HOLODECK: &str = "Cutting on the holodeck...";
 /// The hover card of [`HOLODECK`].
-pub const HOLODECK_CARD: &str = "Your send to the Simulator is playing at about the real speed of the plotter. Nothing is cut, no material is used. When it reaches the end, a note says it is done. Stop playback or a drag on the time slider ends it quietly. The time is an estimate.";
+pub const HOLODECK_CARD: &str = "Your send to the Simulator is playing, and takes about as long as on the plotter. Nothing is cut, no material is used. When it reaches the end, a note says it is done. Stop playback or a drag on the time slider ends it quietly. The time is an estimate.";
 
 /// Why the simulation timeline is dimmed.
 pub const SIM_NOTHING: &str = "Nothing to play yet: the simulation has not finished.";
@@ -253,7 +253,8 @@ impl SimClock {
         }
     }
 
-    /// The plotter's time up to the head's place, seconds.
+    /// The plotter's time up to the head's place, seconds: the whole time
+    /// spread evenly over the travel, whatever the speed at a corner.
     pub fn elapsed_s(&self) -> f64 {
         self.t_mm.min(self.total_mm).max(0.0) / self.rate()
     }

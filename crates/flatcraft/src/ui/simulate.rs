@@ -2024,8 +2024,8 @@ pub const LEGEND_WASTE_MOVE: (&str, &str) = (
     "Dashed slate lines are blade-down moves in the waste on purpose: the turns and lead-ins that point the blade before a cut. They never touch what you keep.",
 );
 pub const LEGEND_ALIGNMENT: (&str, &str) = (
-    "Alignment stroke",
-    "The thick magenta line is the alignment stroke: a short first cut in the waste that turns the blade to a known direction.",
+    super::cut::WARM_UP,
+    "The thick magenta line is the warm-up cut: a short first cut in the waste that gives the tip of the blade a chance to turn.",
 );
 pub const LEGEND_RING: (&str, &str) = (
     "Worst spot",

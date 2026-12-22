@@ -192,7 +192,7 @@ fn a_host_job_turns_the_blade_first() {
         .listing
         .iter()
         .find(|l| l.command.starts_with('M'));
-    assert_eq!(first.unwrap().note, "alignment stroke");
+    assert_eq!(first.unwrap().note, "warm-up cut");
     // 4 mm in device units, and then the design.
     let sent = sent_paths(&result.job.bytes);
     assert_eq!(sent.len(), 2);

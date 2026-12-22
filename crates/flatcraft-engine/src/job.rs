@@ -462,7 +462,7 @@ impl<'a> NoteNames<'a> {
     fn note(&self, t: &Toolpath) -> String {
         match t.kind {
             ToolpathKind::Weed => weed_note(t, t.pass, t.laps),
-            ToolpathKind::Alignment => "alignment stroke".to_string(),
+            ToolpathKind::Alignment => "warm-up cut".to_string(),
             ToolpathKind::Cut => {
                 let id = t.source.object;
                 let name = self.names.get(&id).copied().unwrap_or("");

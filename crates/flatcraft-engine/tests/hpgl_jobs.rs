@@ -80,7 +80,7 @@ fn an_hpgl_host_job_has_an_alignment_cut_too() {
     assert!((a.distance(b) - 4.0).abs() < 1e-9);
     let notes: Vec<&str> = result.job.listing.iter().map(|l| &*l.note).collect();
     let at = |what: &str| notes.iter().position(|n| n.starts_with(what)).unwrap();
-    assert!(at("alignment stroke") < at("object "), "{notes:?}");
+    assert!(at("warm-up cut") < at("object "), "{notes:?}");
 }
 
 #[test]

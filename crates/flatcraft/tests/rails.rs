@@ -305,6 +305,15 @@ fn no_room_for_the_warm_up_cut_is_a_fact_and_no_warning() {
     hover(&mut h, "4.0 mm");
     assert!(has(&h, WARM_UP_CARD));
 
+    // The simulation has the same name for it.
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::ShowSimulation]);
+    h.run_plan();
+    assert!(app(&h).ui.cut.sim_view);
+    assert!(has(&h, WARM_UP), "in the legend");
+    assert!(!has(&h, "lignment"));
+    app_mut(&mut h).ui.cut.sim_view = false;
+
     // The plotter that steers the blade itself gets no such cut.
     run(
         &s,
