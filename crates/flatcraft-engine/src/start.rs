@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use flatcraft_core::document::{Document, KeepMode, Object, StepId, Tool};
+use flatcraft_core::document::{CutMode, CutOptions, Document, KeepMode, Object, StepId, Tool};
 use flatcraft_device::{KnifeCompensation, PlotterProfile, Protocol};
 use flatcraft_path::plan::AREA_SLACK_MM;
 use flatcraft_path::weed::{HOST_EDGE_ROUNDING_MM, WEED_CLEARANCE_MM};
@@ -175,6 +175,27 @@ fn counts(o: &Object, left: &LeftOut) -> bool {
     o.bridge.is_none() && is_cut_or_was(o, left)
 }
 
+/// Whether a pen draws `o`.
+fn is_drawn(doc: &Document, o: &Object) -> bool {
+    doc.job
+        .step(o.step)
+        .is_some_and(|step| step.tool == Tool::Pen)
+}
+
+/// The box of what is cut or drawn of `o`. A pen draws every line as it is
+/// ([`crate::job::JobInput::for_step`]).
+fn drawn_bounds(doc: &Document, o: &Object, knife: Knife) -> Option<Rect> {
+    if !is_drawn(doc, o) {
+        return crate::cutgeom::cut_bounds(o, knife);
+    }
+    let cut = CutOptions {
+        mode: CutMode::AllLines,
+        ..o.cut
+    };
+    let lines = Object::shape_only(o.geometry.clone(), o.local_bounds, o.transform, cut);
+    crate::cutgeom::cut_bounds(&lines, knife)
+}
+
 /// How far the holder of a steered blade runs outside the cut, `None`
 /// when no such step is cut.
 fn holder_mm(doc: &Document, plotter: &PlotterProfile) -> Option<f64> {
@@ -308,7 +329,9 @@ fn weed_margin(doc: &Document, left: &LeftOut, step: StepId) -> f64 {
 /// than this, about half the width of the bridge.
 fn bridges_out(doc: &Document, left: &LeftOut, b: Rect) -> Vec2 {
     let mut out = Vec2::ZERO;
-    for o in doc.objects.iter().filter(|o| is_cut_or_was(o, left)) {
+    // A pen draws without them.
+    let bridges = |o: &&Object| is_cut_or_was(o, left) && !is_drawn(doc, o);
+    for o in doc.objects.iter().filter(bridges) {
         let Some(bridge) = &o.bridge else { continue };
         let half = bridge.width_mm / 2.0;
         let line = crate::bridge::object::placed_points(o);
@@ -416,7 +439,7 @@ pub fn place(
         .objects
         .iter()
         .filter(|o| counts(o, &left))
-        .filter_map(|o| Some((o, crate::cutgeom::cut_bounds(o, knife)?)))
+        .filter_map(|o| Some((o, drawn_bounds(doc, o, knife)?)))
         .filter(|(_, b)| b.is_finite())
         .map(|(o, b)| {
             let b = match flip.and_then(|f| f.axes.get(&o.id)) {

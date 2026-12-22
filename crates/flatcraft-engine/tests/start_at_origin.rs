@@ -2063,6 +2063,39 @@ fn only_a_weed_box_that_is_cut_counts_for_the_distance() {
     }
 }
 
+/// A pen draws the lines themselves, whatever outline a blade would cut
+/// round a wide stroke, and no bridge changes them.
+#[test]
+fn a_pen_starts_at_the_line_it_draws() {
+    for (preset, media) in [(JINKA, "roll"), (CAMEO, "no-mat")] {
+        let d = dirs();
+        let mut s = on(&d, preset, media);
+        width(&mut s, 200.0);
+        let id = import_svg(
+            &mut s,
+            "frame",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><path fill="none" stroke="black" stroke-width="6" d="M20 20H50V60H20Z"/></svg>"#,
+        );
+        run(
+            &mut s,
+            "object.set_cut_options",
+            json!({ "ids": [id], "mode": "object_outlines", "strokes": "outline" }),
+        );
+        let b = cut_box(&s, id);
+        run(
+            &mut s,
+            "object.add_bridge",
+            json!({ "points_mm": [[b.x0 - 9.0, b.y0], [b.x1 + 9.0, b.y0]], "width_mm": 18.0 }),
+        );
+        for gap in [0.0, 5.0] {
+            set(&mut s, json!({ "distance_mm": gap }));
+            s.doc_mut().document.job.steps[0].tool = Tool::Pen;
+            let got = measured(&s);
+            assert!(near(got.0, gap) && near(got.1, gap), "{preset}: {got:?}");
+        }
+    }
+}
+
 /// A simulation that was started before the default changed comes too late:
 /// it is not kept, and not taken for the job.
 #[test]
