@@ -1038,6 +1038,10 @@ impl CutState {
         let plan = built.map_err(|f| f.error).map(Arc::new);
         let total = plan.as_ref().map_or(0, |r| r.plan.toolpaths.len());
         self.timeline.reset(total);
+        self.timeline.uncounted = plan.as_ref().map_or(0, |r| {
+            let paths = r.plan.toolpaths.iter();
+            paths.filter(|t| !is_numbered(t)).count()
+        });
         self.plan = Some(plan);
         self.plan_key = Some((doc, input));
         self.wanted = None;
@@ -3788,11 +3792,18 @@ fn step_inks(snap: &Snapshot, t: &Tokens, mat_rgb: [u8; 3]) -> HashMap<u64, (Col
         .collect()
 }
 
+/// Whether a toolpath gets an order number and counts as a path: the
+/// alignment cut in the waste is no part of the design.
+fn is_numbered(t: &Toolpath) -> bool {
+    t.kind != flatcraft_path::ToolpathKind::Alignment
+}
+
 /// Draws the first `visible` of the toolpaths `paths`: the cut lines, dotted
 /// travel moves from the device's `home`, a start dot, a direction arrow and the order
 /// number. `show` leaves out the order (numbers, dots and arrows), the
 /// travel and the weed paths. Returns true when the order numbers are
-/// left out because too many starts are on screen.
+/// left out because too many starts are on screen. The alignment cut has no
+/// number and no start dot.
 /// Cut moves, start dots and arrows are in the cut magenta (`cut`), weed
 /// paths dashed in the weed blue (`weed`), travel and the order numbers in
 /// the mat's contrast colour, so all read on any mat. With several steps
@@ -3824,7 +3835,9 @@ pub(crate) fn draw_toolpaths(
     // The active step's lines and start dots, drawn after the others.
     let mut on_top: Vec<(Vec<Pos2>, PlanLook, Color32, f32)> = Vec::new();
     let mut dots_on_top: Vec<(Pos2, Color32)> = Vec::new();
+    let mut number = 0;
     for (i, tp) in paths.iter().take(visible).enumerate() {
+        number += usize::from(is_numbered(tp));
         let Some(first) = tp.points.first().copied() else {
             continue;
         };
@@ -3868,7 +3881,7 @@ pub(crate) fn draw_toolpaths(
         } else {
             plan_stroke(painter, &pts, look, colour, width);
         }
-        if !show.order {
+        if !show.order || !is_numbered(tp) {
             continue;
         }
         if top {
@@ -3877,7 +3890,7 @@ pub(crate) fn draw_toolpaths(
             painter.circle_filled(start, 3.0, ink);
         }
         if rect.contains(start) {
-            starts.push((i + 1, start));
+            starts.push((number, start));
         }
     }
     for (pts, look, colour, width) in on_top {

@@ -2871,10 +2871,12 @@ impl FlatCraftApp {
                     return;
                 }
                 Some(
-                    flatcraft_engine::job::JobInput::from_parts(
+                    // The hints plan nothing: no sheet to read.
+                    flatcraft_engine::job::JobInput::from_parts_on(
                         &st.document,
                         plotter.clone(),
                         material,
+                        Some(&Default::default()),
                     )
                     .with_seed(st.cached_cut_geometry()),
                 )
@@ -2899,8 +2901,13 @@ impl FlatCraftApp {
             if st.id() != snap.doc_id || st.revision() != snap.doc_rev {
                 return;
             }
-            flatcraft_engine::job::JobInput::from_parts(&st.document, plotter.clone(), material)
-                .with_seed(st.cached_cut_geometry())
+            flatcraft_engine::job::JobInput::from_parts_on(
+                &st.document,
+                plotter.clone(),
+                material,
+                Some(&Default::default()),
+            )
+            .with_seed(st.cached_cut_geometry())
         };
         self.ui.prepare.bridge_preview.ask_waste(ctx, snap, input);
     }
@@ -2935,8 +2942,13 @@ impl FlatCraftApp {
                     doc_id,
                     revision: st.revision(),
                     material: job.primary().material_id.clone(),
-                    input: flatcraft_engine::job::JobInput::from_parts(&st.document, p, &m)
-                        .with_seed(st.cached_cut_geometry()),
+                    input: flatcraft_engine::job::JobInput::from_parts_on(
+                        &st.document,
+                        p,
+                        &m,
+                        Some(&Default::default()),
+                    )
+                    .with_seed(st.cached_cut_geometry()),
                     fixes_only,
                 }),
                 _ => None,
