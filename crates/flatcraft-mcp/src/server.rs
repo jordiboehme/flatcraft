@@ -42,6 +42,7 @@ journal.list finds the jobs of the past (by date, machine, material or text), wi
 When the person tells you something about a cut (\"note: the vinyl lifted\"), journal.note keeps it with the job; you can only add notes, never change or remove them. \
 Problems come as issues you can act on: object.import and object.import_svg return report.issues, document.check checks objects again, \
 and job.preview returns issues (with ready false instead of an error) when nothing can be cut or objects are off the mat. \
+When an import's reply has colours, ask the person whether each colour should be its own step, then run object.split_by_colour. \
 Each issue has a stable code, a severity (info, warning or error), object_ids, paths, message (the text the person sees), hint, \
 and fixes: a list of {label, description, command, args}; run a fix with execute {command, params: args}. No fix means: follow the hint. \
 Codes: open_paths, hairline, below_min_feature, fill_ignored, thin_slivers, outside_area, larger_than_area, missing_font, clip_ignored, images_skipped, \

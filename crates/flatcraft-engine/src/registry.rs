@@ -1,9 +1,9 @@
 //! Command registry. The GUI, the MCP server and tests call the same commands.
 
 use crate::commands::{
-    arrange, auto_group, basic_shape, bridge, check, clipboard, debug, edit, export, group, job,
-    jobs, journal, line_styles, machines, materials, notes, object, offset, paste, profiles,
-    project, selection, shapes, sources, steps, text, tools,
+    arrange, auto_group, basic_shape, bridge, check, clipboard, colours, debug, edit, export,
+    group, job, jobs, journal, line_styles, machines, materials, notes, object, offset, paste,
+    profiles, project, selection, shapes, sources, steps, text, tools,
 };
 use crate::session::{CommandError, Origin, Session};
 
@@ -91,6 +91,7 @@ static ALL: &[&dyn Command] = &[
     &line_styles::ShapeSetLineStyle,
     &line_styles::ShapeMoveToStep,
     &shapes::ObjectBreakApart,
+    &colours::ObjectSplitByColour,
     &steps::StepsList,
     &steps::StepsAdd,
     &steps::StepsSet,

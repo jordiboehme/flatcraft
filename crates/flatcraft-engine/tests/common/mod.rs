@@ -289,6 +289,7 @@ pub fn id_call(cmd: &str, id: u64) -> Option<Value> {
         | "group.auto_arrange" => serde_json::json!({ "ids": [id] }),
         "object.reorder" => serde_json::json!({ "ids": [id], "to": "front" }),
         "object.break_apart" => serde_json::json!({ "ids": [id] }),
+        "object.split_by_colour" => serde_json::json!({ "ids": [id] }),
         "object.set_visible" => serde_json::json!({ "ids": [id], "visible": true }),
         "object.set_cut" => serde_json::json!({ "ids": [id], "cut": true }),
         "object.set_step" | "object.project" => serde_json::json!({ "ids": [id], "step": 1 }),

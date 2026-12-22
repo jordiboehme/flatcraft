@@ -437,6 +437,15 @@ pub fn plan(doc: &Document, ids: &[ObjectId]) -> Result<SplitPlan, String> {
     find(doc, ids)?.plan(doc)
 }
 
+/// Every colour of the objects `ids`, before any had to share a step, and
+/// how many steps a split would use; `None` when [`plan`] refuses.
+pub(crate) fn colours_and_steps(doc: &Document, ids: &[ObjectId]) -> Option<(Vec<Colour>, usize)> {
+    let found = find(doc, ids).ok()?;
+    let colours = found.groups.iter().map(|g| found.colour(g)).collect();
+    let steps = found.plan(doc).ok()?.parts.len();
+    Some((colours, steps))
+}
+
 /// A name per colour: [`colour::name`], or [`MIXED`]. A name that `taken`
 /// or an earlier colour has gets " 2", " 3" and so on.
 pub fn labels(colours: &[Option<[u8; 3]>], taken: &[String]) -> Vec<String> {
