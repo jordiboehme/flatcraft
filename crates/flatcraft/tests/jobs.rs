@@ -424,6 +424,7 @@ fn start_check_of(step: usize) -> flatcraft_engine::jobs::state::Check {
         mat: "Standard 12 x 12".into(),
         mat_stays_loaded: false,
         material: "Cardstock".into(),
+        material_colour: None,
         values: "Cardstock: speed 3, force 18, 1 pass".into(),
         source: flatcraft_materials::ValueSource::Suggestion,
         speed: 3,

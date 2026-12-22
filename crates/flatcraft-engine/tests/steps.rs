@@ -862,6 +862,69 @@ fn the_refusal_names_the_kind_of_hand_action() {
 }
 
 #[test]
+fn a_colour_change_brings_the_pause_back() {
+    for (tool, what) in [("blade", "change the material"), ("pen", "swap the pen")] {
+        let d = dirs();
+        let mut s = session(&d);
+        let one = order(&mut s)[0];
+        let red = json!({ "id": one, "tool": tool, "material_colour": "#D62828" });
+        run(&mut s, "steps.set", red);
+        let add = json!({ "tool": tool, "material_colour": "#D62828" });
+        let two = run(&mut s, "steps.add", add)["id"].as_u64().unwrap();
+        let off = json!({ "id": two, "pause_before": false });
+        run(&mut s, "steps.set", off.clone());
+        assert_eq!(row(&mut s, two)["pause_before"], false, "{tool}");
+        let blue = json!({ "id": two, "material_colour": "#2563C9" });
+        run(&mut s, "steps.set", blue);
+        assert_eq!(row(&mut s, two)["pause_before"], true, "{tool}");
+        assert_eq!(
+            refused(&mut s, "steps.set", off),
+            format!("This step needs you to {what} first, so FlatCraft has to pause.")
+        );
+    }
+}
+
+/// The job leaves out a step with nothing to cut, so it is not the step
+/// before either: not its sheet, not its tool and not its mat.
+#[test]
+fn hand_actions_skip_a_step_with_nothing_to_cut() {
+    let d = dirs();
+    let mut s = session(&d);
+    let one = order(&mut s)[0];
+    let red = json!({ "id": one, "material_colour": "#D62828" });
+    run(&mut s, "steps.set", red);
+    rect(&mut s, "red", 10.0, 10.0, 10.0, 10.0);
+    // Empty, and on the way: a blue sheet, or a pen, and the mat comes out.
+    let blue = json!({ "after": one, "material_colour": "#2563C9" });
+    let empty = run(&mut s, "steps.add", blue)["id"].as_u64().unwrap();
+    let cut = rect(&mut s, "blue", 30.0, 10.0, 10.0, 10.0);
+    let last = json!({ "after": empty, "material_colour": "#2563C9", "ids": [cut] });
+    let last = run(&mut s, "steps.add", last)["id"].as_u64().unwrap();
+    let material = s.doc().document.job.primary().material_id.clone();
+    let material = common::resolved(&s, &material).name;
+    let want = json!([
+        format!("The sheet is now {material} in blue."),
+        "Leave the mat in the machine."
+    ]);
+    assert_eq!(row(&mut s, last)["hand_actions"], want);
+    for change in [
+        json!({ "id": empty, "mat_stays_loaded": false }),
+        json!({ "id": empty, "tool": "pen" }),
+        json!({ "id": empty, "material_id": "adhesive-vinyl-permanent" }),
+    ] {
+        run(&mut s, "steps.set", change.clone());
+        assert_eq!(row(&mut s, last)["hand_actions"], want, "{change}");
+    }
+    // The job's check says the same.
+    use flatcraft_engine::jobs::check::{hand_actions, setup_after};
+    let machine = s.machines.list[0].clone();
+    let job = flatcraft_engine::jobs::freeze(&s, s.doc().id(), &machine, None, None)
+        .unwrap_or_else(|e| panic!("freeze failed: {e}"));
+    assert_eq!(job.steps.len(), 2);
+    assert_eq!(json!(hand_actions(&setup_after(&job, 0), &job, 1)), want);
+}
+
+#[test]
 fn add_with_ids_moves_them_in_one_undo_step() {
     let d = dirs();
     let mut s = session(&d);

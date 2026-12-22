@@ -112,6 +112,10 @@ pub struct Check {
     /// The mat is still loaded from the step before: do not move it.
     pub mat_stays_loaded: bool,
     pub material: String,
+    /// The colour of the sheet the step is cut from, or of the pen it draws
+    /// with; `None` when nobody said it.
+    #[serde(with = "flatcraft_core::colour::hex_opt")]
+    pub material_colour: Option<[u8; 3]>,
     /// The material line with the values and their source
     /// ([`super::check::values_line`]).
     pub values: String,
@@ -488,6 +492,8 @@ pub struct Setup {
     pub blade: Option<String>,
     pub material_id: Option<String>,
     pub material: Option<String>,
+    /// The colour of the sheet, or of the pen when `tool` is one.
+    pub material_colour: Option<[u8; 3]>,
     pub mat_id: Option<String>,
     pub mat: Option<String>,
     pub speed: Option<u8>,

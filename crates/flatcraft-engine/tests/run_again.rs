@@ -2691,6 +2691,54 @@ fn one_step_runs_alone_and_waits_at_its_start_check() {
     assert_eq!(r.jobs().jobs().len(), jobs);
 }
 
+/// The colours are the ones of then, whatever the open document says now,
+/// and no reason to ask what changed.
+#[test]
+fn a_repeat_names_the_colours_of_then() {
+    let r = fox();
+    let paint = |colours: [[u8; 3]; 2]| {
+        let mut s = r.s();
+        let steps = &mut s.doc_mut().document.job.steps;
+        for (step, c) in steps.iter_mut().zip(colours) {
+            step.material_colour = Some(c);
+        }
+    };
+    let (red, blue) = ([0xD6, 0x28, 0x28], [0x25, 0x63, 0xC9]);
+    paint([red, blue]);
+    let first = r.send("Bench");
+    let entry = r.finish(first).entry_id;
+    let material = r.jobs().frozen(first).unwrap().steps[1].material.clone();
+    paint([[0x00, 0xA0, 0x00]; 2]);
+
+    let id = r.run(&entry, None).unwrap();
+    let c = r.check(id);
+    assert_eq!((c.material_colour, c.step_index), (Some(red), 0));
+    assert!(c.changed_since.is_empty(), "{:?}", c.changed_since);
+    r.jobs().start(id, Origin::User, false).unwrap();
+    let state = r.until(
+        "at the second check",
+        id,
+        |s| matches!(s, JobState::Waiting(c) if c.step_index == 1),
+    );
+    let JobState::Waiting(c) = state else {
+        unreachable!()
+    };
+    assert_eq!(c.material_colour, Some(blue));
+    assert!(c.changed_since.is_empty(), "{:?}", c.changed_since);
+    let sheet = format!("The sheet is now {material} in blue.");
+    assert!(c.hand_actions.contains(&sheet), "{:?}", c.hand_actions);
+    r.finish(id);
+
+    // The second step alone: nothing came before it.
+    let id = r.run(&entry, Some(1)).unwrap();
+    let c = r.check(id);
+    assert_eq!((c.material_colour, c.step_index), (Some(blue), 0));
+    assert!(c.changed_since.is_empty(), "{:?}", c.changed_since);
+    let sheet = |l: &String| l.starts_with("Load ") || l.starts_with("The sheet");
+    assert!(!c.hand_actions.iter().any(sheet), "{:?}", c.hand_actions);
+    r.finish(id);
+}
+
 #[test]
 fn a_file_job_writes_the_same_files_again() {
     let r = fox();

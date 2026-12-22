@@ -9,7 +9,7 @@ use flatcraft_core::colour;
 use flatcraft_core::document::{Document, JobSettings, ObjectId, Step, StepId, Tool};
 
 use crate::jobs::ToolLine;
-use crate::jobs::check::{ActionKind, Next, actions, pause_reason, sentences};
+use crate::jobs::check::{ActionKind, Next, actions, pause_reason, sentences, swap};
 use crate::jobs::state::Setup;
 use crate::session::{CommandError, Session};
 
@@ -50,21 +50,29 @@ pub fn active(doc: &Document) -> StepId {
 /// colour and the other one holds the "Mixed colours" of a split
 /// ([`crate::colours::is_mixed`]).
 ///
-/// The one rule for "another sheet": the split by colour takes the mat out
-/// by it, the hints about close and overlapping objects ask it
-/// ([`on_different_sheets`]), and what the person is asked to load has to
-/// follow it too. A step whose sheet nobody knows the colour of may be
-/// cut from the same one. The order of `a` and `b` does not matter.
+/// It answers "can what these two cut overlap": the hints about close and
+/// overlapping objects ask it ([`on_different_sheets`]), and the split by
+/// colour takes the mat out by it. It is false beside a pen step, so it does
+/// not answer "is the person told to load another sheet": that is
+/// [`crate::jobs::check::asks_for_another_sheet`]. Both share
+/// [`other_colour`]. A step whose sheet nobody knows the colour of may be cut
+/// from the same one. The order of `a` and `b` does not matter.
 pub fn another_sheet(a: &Step, b: &Step) -> bool {
     a.tool == Tool::Blade
         && b.tool == Tool::Blade
-        && (a.material_id != b.material_id
-            || match (a.material_colour, b.material_colour) {
-                (Some(x), Some(y)) => !colour::same(x, y),
-                (Some(_), None) => crate::colours::is_mixed(b),
-                (None, Some(_)) => crate::colours::is_mixed(a),
-                (None, None) => false,
-            })
+        && (a.material_id != b.material_id || other_colour(a, b))
+}
+
+/// Whether the material colours of `a` and `b` surely differ: the sheets of
+/// two blade steps, or the pens of two pen steps. What nobody knows does not
+/// differ, but the "Mixed colours" of a split are another one than any colour.
+pub(crate) fn other_colour(a: &Step, b: &Step) -> bool {
+    match (a.material_colour, b.material_colour) {
+        (Some(x), Some(y)) => !colour::same(x, y),
+        (Some(_), None) => crate::colours::is_mixed(b),
+        (None, Some(_)) => crate::colours::is_mixed(a),
+        (None, None) => false,
+    }
 }
 
 /// Whether steps `a` and `b` of `job` surely lie on two different sheets
@@ -256,9 +264,10 @@ fn tool_and_material(s: &Session, doc: &Document, step: &Step) -> (ToolLine, Str
 
 /// What the person does by hand before step `id` of `doc`, against the
 /// step before it in the document: the same sentences as the job's check
-/// (`jobs::check::hand_actions`). For the first step only its note: what
-/// the machine holds before a job is not known here. Empty for a step
-/// that does not exist.
+/// (`jobs::check::hand_actions`). A step before with nothing to cut does not
+/// count, as the job leaves it out, unless none before has anything to cut.
+/// For the first step only its note: what the machine holds before a job is
+/// not known here. Empty for a step that does not exist.
 pub fn hand_actions_of(s: &Session, doc: &Document, id: StepId) -> Vec<String> {
     sentences(kinds_of(s, doc, id))
 }
@@ -277,7 +286,8 @@ fn kinds_of(s: &Session, doc: &Document, id: StepId) -> Vec<(ActionKind, String)
         return Vec::new();
     };
     let step = &doc.job.steps[i];
-    let before = match i.checked_sub(1).map(|p| &doc.job.steps[p]) {
+    let earlier = steps_before(doc, i);
+    let before = match earlier.last() {
         Some(prev) => {
             let (tool, material) = tool_and_material(s, doc, prev);
             Setup {
@@ -285,13 +295,14 @@ fn kinds_of(s: &Session, doc: &Document, id: StepId) -> Vec<(ActionKind, String)
                 blade: tool.setting().map(str::to_string),
                 material_id: Some(prev.material_id.clone()),
                 material: Some(material),
+                material_colour: prev.material_colour,
                 ..Setup::default()
             }
         }
         None => Setup::default(),
     };
     let (tool, material) = tool_and_material(s, doc, step);
-    let mat_kept = (i > 0).then(|| doc.job.steps[i - 1].mat_stays_loaded);
+    let mat_kept = earlier.last().map(|prev| prev.mat_stays_loaded);
     // The mat's name is said only when the mat comes out.
     let mat = if mat_kept == Some(false) {
         s.profiles
@@ -313,11 +324,29 @@ fn kinds_of(s: &Session, doc: &Document, id: StepId) -> Vec<(ActionKind, String)
             tool: &tool,
             material_id: &step.material_id,
             material: &material,
+            material_colour: step.material_colour,
+            swap: swap(&earlier, step),
             mat_id: &doc.job.media_id,
             mat: &mat,
             mat_kept,
         },
     )
+}
+
+/// The steps the job runs before step `i` of `doc`, in order: those that
+/// hold something to cut. All of them while none does.
+fn steps_before(doc: &Document, i: usize) -> Vec<&Step> {
+    let all: Vec<&Step> = doc.job.steps[..i].iter().collect();
+    if i < 2 {
+        return all;
+    }
+    let left = crate::offset::links::left_out(doc);
+    let run: Vec<&Step> = all
+        .iter()
+        .copied()
+        .filter(|st| crate::jobs::freeze::holds_a_cut(doc, &left, st))
+        .collect();
+    if run.is_empty() { all } else { run }
 }
 
 /// Turns the pause back on before every step of the open document

@@ -238,6 +238,7 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
         mat: "Standard 12 x 12".into(),
         mat_stays_loaded: false,
         material: "Cardstock".into(),
+        material_colour: None,
         values: "Cardstock: speed 3, force 18, 1 pass, blade 3 (suggestion)".into(),
         source: flatcraft_materials::ValueSource::Suggestion,
         speed: 3,

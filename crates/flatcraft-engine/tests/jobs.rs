@@ -1375,6 +1375,396 @@ fn pause_card_lists_hand_actions_in_order() {
     b.wait_done(id);
 }
 
+/// The colour `RRGGBB`; `None` for anything else.
+fn rgb(hex: &str) -> Option<[u8; 3]> {
+    flatcraft_core::colour::parse_hex(&format!("#{hex}"))
+}
+
+const BLACK: &str = "1C1C1C";
+const RED: &str = "D62828";
+/// Red by name too, but not the same sheet or pen as [`RED`].
+const RED_TOO: &str = "FF6666";
+const BLUE: &str = "2563C9";
+/// The step of a split's gradients: no colour is known.
+const MIXED: &str = "Mixed colours";
+
+/// The hand actions of every step after the first of a job whose steps have
+/// the tool and the colour (`""` for none, [`MIXED`]) of `steps`, all in one
+/// material, with the material's and the mat's name. `kept`: the mat stays
+/// in.
+fn asked(steps: &[(Tool, &str)], kept: bool) -> (Vec<Vec<String>>, String, String) {
+    let steps: Vec<_> = steps
+        .iter()
+        .map(|(tool, colour)| (*tool, *colour, "adhesive-vinyl-permanent"))
+        .collect();
+    asked_of(&steps, kept)
+}
+
+/// [`asked`] with a material per step.
+fn asked_of(steps: &[(Tool, &str, &str)], kept: bool) -> (Vec<Vec<String>>, String, String) {
+    use flatcraft_engine::jobs::check::{asks_for_another_sheet, hand_actions, setup_after};
+    let mut b = bench();
+    for (i, (tool, colour, material)) in steps.iter().enumerate() {
+        let id = i as u32 + 1;
+        if i > 0 {
+            let step = b.blade_step(id, &format!("Step {id}"));
+            b.push_step(step);
+        }
+        let step = &mut b.s.doc_mut().document.job.steps[i];
+        step.tool = *tool;
+        step.material_id = (*material).into();
+        step.material_colour = rgb(colour);
+        step.mat_stays_loaded = kept;
+        // One setting everywhere, so no line is about the blade cap.
+        step.blade_setting = (*tool == Tool::Blade).then_some(3);
+        if *colour == MIXED {
+            step.name = MIXED.into();
+        }
+    }
+    let job = b.frozen("Bench", "colours");
+    let lines: Vec<Vec<String>> = (1..steps.len())
+        .map(|i| hand_actions(&setup_after(&job, i - 1), &job, i))
+        .collect();
+    // The step list of the document says the same as the job.
+    let doc = &b.s.doc().document;
+    for (i, lines) in lines.iter().enumerate() {
+        let id = doc.job.steps[i + 1].id;
+        let listed = flatcraft_engine::steps::hand_actions_of(&b.s, doc, id);
+        assert_eq!(&listed, lines, "step {id:?}");
+    }
+    // The one question others may ask, too.
+    let steps: Vec<&Step> = job.steps.iter().map(|s| &s.step).collect();
+    for (i, lines) in lines.iter().enumerate() {
+        let sheet = |l: &String| l.starts_with("Load ") || l.starts_with("The sheet");
+        assert_eq!(
+            asks_for_another_sheet(&steps[..=i], steps[i + 1]),
+            lines.iter().any(sheet),
+            "{lines:?}"
+        );
+    }
+    let vinyl = common::resolved(&b.s, "adhesive-vinyl-permanent").name;
+    (lines, vinyl, job.mat.clone())
+}
+
+#[test]
+fn another_sheet_colour_asks_for_the_sheet() {
+    use Tool::Blade;
+    let (lines, vinyl, mat) = asked(&[(Blade, BLACK), (Blade, RED)], false);
+    let reload = format!("Unload the mat, then load it again with {mat}.");
+    assert_eq!(
+        lines,
+        [[
+            format!("Load {vinyl} in red instead of {vinyl} in black."),
+            reload.clone()
+        ]]
+    );
+    let leave = "Leave the mat in the machine.".to_string();
+    let (lines, ..) = asked(&[(Blade, BLACK), (Blade, RED)], true);
+    assert_eq!(
+        lines,
+        [[format!("The sheet is now {vinyl} in red."), leave.clone()]]
+    );
+    // Two reds are two sheets.
+    let (lines, ..) = asked(&[(Blade, RED), (Blade, RED_TOO)], false);
+    assert_eq!(
+        lines,
+        [[format!("Load another {vinyl} in red."), reload.clone()]]
+    );
+    let (lines, ..) = asked(&[(Blade, RED), (Blade, RED_TOO)], true);
+    assert_eq!(
+        lines,
+        [[format!("The sheet is now another {vinyl} in red."), leave]]
+    );
+    // The same look, or a step nobody knows the colour of: no material line.
+    for two in [[BLACK, "000000"], ["", RED], [RED, ""], ["", ""]] {
+        let (lines, ..) = asked(&two.map(|c| (Blade, c)), false);
+        assert_eq!(lines, [[reload.clone()]], "{two:?}");
+        let (lines, ..) = asked(&two.map(|c| (Blade, c)), true);
+        assert!(lines[0].is_empty(), "{two:?}: {lines:?}");
+    }
+}
+
+#[test]
+fn a_sheet_colour_nobody_knows_does_not_break_the_chain() {
+    use Tool::{Blade, Pen};
+    // What each step says about its sheet, "" for nothing.
+    let sheets = |steps: &[(Tool, &str)]| -> (Vec<String>, String) {
+        let (lines, vinyl, _) = asked(steps, false);
+        let sheet = |l: &String| l.starts_with("Load ") || l.starts_with("The sheet");
+        let lines = lines
+            .into_iter()
+            .map(|l| l.into_iter().find(sheet).unwrap_or_default())
+            .collect();
+        (lines, vinyl)
+    };
+    let mixed = || "Load the sheet for Mixed colours.".to_string();
+    let none = String::new;
+    let (lines, vinyl) = sheets(&[(Blade, RED), (Blade, MIXED), (Blade, BLUE)]);
+    assert_eq!(lines, [mixed(), format!("Load {vinyl} in blue.")]);
+    // Back to the red one: it is not the one that is in.
+    let (lines, _) = sheets(&[(Blade, RED), (Blade, MIXED), (Blade, RED)]);
+    assert_eq!(lines, [mixed(), format!("Load {vinyl} in red.")]);
+    // Not the red one from before.
+    let (lines, _) = sheets(&[(Blade, RED), (Blade, MIXED), (Blade, RED_TOO)]);
+    assert_eq!(lines, [mixed(), format!("Load another {vinyl} in red.")]);
+    let (lines, _) = sheets(&[(Blade, RED), (Blade, BLUE), (Blade, RED_TOO)]);
+    assert_eq!(
+        lines[1],
+        format!("Load another {vinyl} in red instead of {vinyl} in blue.")
+    );
+    // A step without a colour asks nothing, and hides nothing.
+    let (lines, _) = sheets(&[(Blade, RED), (Blade, ""), (Blade, BLUE)]);
+    assert_eq!(lines, [none(), format!("Load {vinyl} in blue.")]);
+    let (lines, _) = sheets(&[(Blade, RED), (Blade, ""), (Blade, RED)]);
+    assert_eq!(lines, [none(), none()]);
+    // A pen's colour is no sheet's.
+    let (lines, _) = sheets(&[(Blade, RED), (Pen, BLUE), (Blade, RED)]);
+    assert_eq!(lines, [none(), none()]);
+    let (lines, _) = sheets(&[(Blade, RED), (Pen, BLACK), (Blade, BLUE)]);
+    assert_eq!(lines, [none(), format!("Load {vinyl} in blue.")]);
+    // The mat stays in: said without a claim about the sheet before.
+    let (lines, ..) = asked(&[(Blade, RED), (Blade, MIXED), (Blade, BLUE)], true);
+    assert_eq!(lines[0][0], "The sheet is now the one for Mixed colours.");
+    assert_eq!(lines[1][0], format!("The sheet is now {vinyl} in blue."));
+}
+
+#[test]
+fn another_material_names_the_sheet_colours_too() {
+    use Tool::{Blade, Pen};
+    let vinyl_id = "adhesive-vinyl-permanent";
+    let paper_id = "copy-paper";
+    let paper = common::resolved(&bench().s, paper_id).name;
+    // What the last step says about its sheet.
+    let last = |steps: &[(Tool, &str, &str)]| {
+        let (mut lines, vinyl, _) = asked_of(steps, false);
+        let mut last = lines.pop().unwrap();
+        last.retain(|l| l.starts_with("Load "));
+        (last, vinyl)
+    };
+    let (lines, vinyl) = last(&[(Blade, RED, vinyl_id), (Blade, BLUE, paper_id)]);
+    assert_eq!(
+        lines,
+        [format!("Load {paper} in blue instead of {vinyl} in red.")]
+    );
+    let (lines, _) = last(&[(Blade, "", vinyl_id), (Blade, BLUE, paper_id)]);
+    assert_eq!(lines, [format!("Load {paper} in blue instead of {vinyl}.")]);
+    // A pen's colour never stands with a material.
+    let (lines, _) = last(&[(Blade, RED, vinyl_id), (Pen, BLUE, paper_id)]);
+    assert_eq!(lines, [format!("Load {paper} instead of {vinyl}.")]);
+    let (lines, _) = last(&[(Pen, BLUE, paper_id), (Blade, RED, vinyl_id)]);
+    assert_eq!(lines, [format!("Load {vinyl} in red instead of {paper}.")]);
+    // Without any colour every pair reads as it always did, a pen too.
+    for (a, b) in [(Blade, Pen), (Pen, Pen), (Pen, Blade), (Blade, Blade)] {
+        let (lines, _) = last(&[(Blade, "", vinyl_id), (a, "", vinyl_id), (b, "", paper_id)]);
+        assert_eq!(
+            lines,
+            [format!("Load {paper} instead of {vinyl}.")],
+            "{a:?} {b:?}"
+        );
+    }
+    // A pen step between two sheets of the same vinyl.
+    let steps = [
+        (Blade, RED, vinyl_id),
+        (Pen, "", vinyl_id),
+        (Blade, BLUE, vinyl_id),
+    ];
+    let (lines, _, mat) = asked_of(&steps, false);
+    assert_eq!(
+        lines[1],
+        [
+            "Take out the pen and put in the blade (set to 3).".to_string(),
+            format!("Load {vinyl} in blue."),
+            format!("Unload the mat, then load it again with {mat}."),
+        ]
+    );
+    // The paper's own colour is not known, so nothing is said about it.
+    let (lines, _) = last(&[
+        (Blade, RED, vinyl_id),
+        (Blade, "", paper_id),
+        (Blade, BLUE, paper_id),
+    ]);
+    assert!(lines.is_empty(), "{lines:?}");
+}
+
+#[test]
+fn another_pen_colour_asks_for_the_pen() {
+    use Tool::{Blade, Pen};
+    // The last step says `text` first, and no step speaks of a sheet.
+    let asks = |steps: &[(Tool, &str)], text: &str| {
+        let (lines, ..) = asked(steps, true);
+        let leave = "Leave the mat in the machine.";
+        assert_eq!(lines.last().unwrap(), &[text, leave], "{steps:?}");
+        for line in lines.concat() {
+            assert!(!line.contains("sheet"), "{line}");
+        }
+    };
+    asks(
+        &[(Pen, BLACK), (Pen, RED)],
+        "Put in the red pen instead of the black one.",
+    );
+    asks(&[(Pen, RED), (Pen, RED_TOO)], "Put in the other red pen.");
+    asks(
+        &[(Blade, BLACK), (Pen, RED)],
+        "Take out the blade and put in the red pen.",
+    );
+    asks(
+        &[(Blade, BLACK), (Pen, "")],
+        "Take out the blade and put in the pen.",
+    );
+    // What is in the holder is not known: nothing is said about it.
+    asks(
+        &[(Pen, RED), (Pen, ""), (Pen, BLUE)],
+        "Put in the blue pen.",
+    );
+    asks(
+        &[(Pen, RED), (Pen, MIXED)],
+        "Put in the pen for Mixed colours.",
+    );
+    asks(
+        &[(Pen, RED), (Pen, MIXED), (Pen, BLUE)],
+        "Put in the blue pen.",
+    );
+    // Not the red pen from before.
+    asks(
+        &[(Pen, RED), (Pen, BLUE), (Pen, RED_TOO)],
+        "Put in the other red pen instead of the blue one.",
+    );
+    asks(
+        &[(Pen, RED), (Blade, ""), (Pen, RED_TOO)],
+        "Take out the blade and put in the other red pen.",
+    );
+    // The same pen, or a colour nobody knows.
+    for two in [[BLACK, "000000"], ["", RED], [RED, ""]] {
+        let (lines, ..) = asked(&two.map(|c| (Pen, c)), true);
+        assert!(lines[0].is_empty(), "{two:?}: {lines:?}");
+    }
+}
+
+#[test]
+fn a_name_with_its_colour_is_not_doubled() {
+    use flatcraft_engine::jobs::check::in_colour;
+    let red = rgb(RED);
+    let dark_red = rgb("8B0000");
+    assert_eq!(in_colour("Vinyl", red), "Vinyl in red");
+    assert_eq!(in_colour("Vinyl", dark_red), "Vinyl in dark red");
+    assert_eq!(in_colour("Vinyl", None), "Vinyl");
+    assert_eq!(in_colour("Vinyl Red", red), "Vinyl Red");
+    assert_eq!(in_colour("Vinyl (red, matt)", red), "Vinyl (red, matt)");
+    assert_eq!(in_colour("Vinyl Dark Red", dark_red), "Vinyl Dark Red");
+    // Only its own word counts.
+    assert_eq!(in_colour("Redwood", red), "Redwood in red");
+    assert_eq!(in_colour("Vinyl Dark Red", red), "Vinyl Dark Red in red");
+    assert_eq!(in_colour("Vinyl Red", rgb(BLACK)), "Vinyl Red in black");
+}
+
+#[test]
+fn a_name_with_both_colours_still_says_which() {
+    use flatcraft_engine::jobs::check::{hand_actions, setup_after};
+    let mut b = bench();
+    b.s.doc_mut().document.job.primary_mut().material_colour = rgb(RED);
+    b.s.doc_mut().document.job.primary_mut().mat_stays_loaded = false;
+    let mut two = b.blade_step(2, "Black");
+    two.material_colour = rgb(BLACK);
+    b.push_step(two);
+    let mut job = b.frozen("Bench", "colours");
+    for step in &mut job.steps {
+        step.material = "Red and black vinyl".into();
+    }
+    assert_eq!(
+        hand_actions(&setup_after(&job, 0), &job, 1)[0],
+        "Load Red and black vinyl in black instead of Red and black vinyl in red."
+    );
+}
+
+#[test]
+fn the_check_names_the_material_colour() {
+    let mut b = bench();
+    b.s.doc_mut().document.job.primary_mut().material_colour = rgb(RED);
+    let two = b.blade_step(2, "Rest");
+    b.push_step(two);
+    let id = b.submit("Bench", "sticker");
+    b.wait_waiting(id);
+    let colour = |b: &mut Bench| {
+        let v =
+            b.s.execute("jobs.get", json!({ "id": id.0 }), Origin::Agent)
+                .unwrap();
+        v["check"]["material_colour"].clone()
+    };
+    assert_eq!(colour(&mut b), "#D62828");
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_check(id, 1);
+    let v =
+        b.s.execute("jobs.get", json!({ "id": id.0 }), Origin::Agent)
+            .unwrap();
+    let check = v["check"].as_object().unwrap();
+    assert_eq!(
+        check.get("material_colour"),
+        Some(&serde_json::Value::Null),
+        "{v}"
+    );
+    b.s.jobs.cancel(id);
+}
+
+#[test]
+fn the_first_step_claims_nothing_about_the_colour_before() {
+    let mut b = bench();
+    let one = |b: &mut Bench, material: &str, colour| {
+        let step = b.s.doc_mut().document.job.primary_mut();
+        step.material_id = material.into();
+        step.material_colour = rgb(colour);
+        step.blade_setting = Some(3);
+        b.submit("Bench", "sticker")
+    };
+    let id = one(&mut b, "copy-paper", RED);
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    // As after a restart: the machine remembers no colour.
+    let id = one(&mut b, "copy-paper", BLUE);
+    let lines = b.wait_waiting(id).hand_actions;
+    assert!(lines.is_empty(), "{lines:?}");
+    b.s.jobs.cancel(id);
+    let id = one(&mut b, "adhesive-vinyl-permanent", BLUE);
+    let paper = common::resolved(&b.s, "copy-paper").name;
+    let vinyl = common::resolved(&b.s, "adhesive-vinyl-permanent").name;
+    assert_eq!(
+        b.wait_waiting(id).hand_actions,
+        [format!("Load {vinyl} in blue instead of {paper}.")]
+    );
+    b.s.jobs.cancel(id);
+}
+
+#[test]
+fn a_step_in_another_colour_never_starts_by_itself() {
+    let mut b = bench();
+    b.s.doc_mut().document.job.primary_mut().material_colour = rgb(RED);
+    let mut two = b.blade_step(2, "Blue");
+    two.material_colour = rgb(BLUE);
+    b.push_step(two);
+    let mut job = b.frozen("Bench", "colours");
+    // A job may be frozen with the pause off all the same.
+    job.steps[1].step.pause_before = false;
+    let id = b.s.jobs.submit(job);
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    let check = b.wait_check(id, 1);
+    assert_eq!(check.hand_actions.len(), 2, "{:?}", check.hand_actions);
+    // After a pause in the step nothing is swapped, and its colour is named.
+    b.fake.gate("Bench");
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.fake.wait_blocked("Bench", 1);
+    b.s.jobs.pause(id);
+    b.fake.release("Bench", 1);
+    b.wait_state(id, "paused", |s| matches!(s, JobState::Paused { .. }));
+    b.s.jobs.resume(id).unwrap();
+    let check = b.wait_check(id, 1);
+    assert_eq!(check.reason, CheckReason::Resume);
+    assert_eq!(check.material_colour, rgb(BLUE));
+    assert!(check.hand_actions.is_empty(), "{:?}", check.hand_actions);
+    b.s.jobs.stop(id);
+    b.fake.release("Bench", 10);
+}
+
 #[test]
 fn an_unloaded_mat_is_a_hand_action() {
     let mut b = bench();
