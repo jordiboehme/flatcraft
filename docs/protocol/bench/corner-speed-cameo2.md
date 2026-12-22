@@ -759,8 +759,8 @@ has 50 times `!10`, which changes nothing. Line 3 has 50 real changes between `!
 | Row | Speed | Model time |
 |---|---|---|
 | 1 | 10 throughout | 2.7 s |
-| 2 | slower at the corners, as FlatCraft plans it | 14.3 s, of that 3.8 s for 38 changes |
-| 3 | 2 throughout | 13.7 s |
+| 2 | slower at the corners, as FlatCraft plans it | 14.2 s, of that 3.8 s for 38 changes |
+| 3 | 2 throughout | 13.4 s |
 
 - Row 2 no better than row 1: then it is in question whether "Slow down at corners" should be on by default.
 - Row 3 better than row 2: slow down more, or for longer. Lower `V90_MM_S` or raise `EASE_MM`.
@@ -772,13 +772,13 @@ has 50 times `!10`, which changes nothing. Line 3 has 50 real changes between `!
 
 | Row | Speed | Model time |
 |---|---|---|
-| 1 | 10 throughout | 2.6 s |
-| 2 | slower at the corners | 19.1 s, of that 2.2 s for 22 changes |
-| 3 | 2 throughout | 13.1 s |
+| 1 | 10 throughout | 2.5 s |
+| 2 | slower at the corners | 18.5 s, of that 2.2 s for 22 changes |
+| 3 | 2 throughout | 12.3 s |
 
 - Each row lifts the knife 13 times, and that is not in the model times. So compare the difference between two rows, where the lifts cancel
   out.
-- Row 3 minus row 1 is 10.5 s in the model. Much less means that the plotter brakes by itself in small text at speed 10.
+- Row 3 minus row 1 is 9.8 s in the model. Much less means that the plotter brakes by itself in small text at speed 10.
   T6 with its small circles points that way.
 - Then the times FlatCraft shows for small text are wrong, and slower corners cost less there than it thinks.
 

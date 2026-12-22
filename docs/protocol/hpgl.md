@@ -50,7 +50,8 @@ command itself is known (mark), the value or the way FlatCraft uses it is our ch
   table, which gives the URL. `I53-SM` is the tester's answer in issue #53 (2026-12-18), a SignMaster
   Cut job that cut a 250 mm line on a Jinka. `I53-T2` is the tester's second answer in issue #53
   (2026-12-19): a FlatCraft 0.3.0 job on a Jinka XL Pro 1351 with a 200 mm roll that came out turned 180
-  degrees.
+  degrees. `I53-T3` is a design the tester exported from SignMaster and attached to issue #53
+  (2026-12-22) as an example of smooth motion. It is that person's design, so only facts are noted here.
 - spec: the FlatCraft 0.3.0 design, Parts 5 and 6 (`docs/superpowers/specs/2026-12-18-flatcraft-0-3-0-design.md`).
 
 ### Notation
@@ -212,6 +213,18 @@ Why the Jinka page form follows the tester's job: a job that cut on a real Jinka
 Cut, #53) beats the vendor tool's sample job, which ends `PU0,0;!PG;` after `IN;PA;` (H jinka 3,
 JI-T3). Controller ruling, 2026-12-18. The `!PG;` form stays a contradiction (H 8) and a tester question
 (section 9). Cost if wrong: a Jinka that takes only `!PG;` ignores the page end; the tester can confirm.
+
+How SignMaster steers the knife, read from the tester's file (`I53-T3`; one job, so the numbers are
+settings of that person, not limits of the cutter):
+
+| Fact | Conf. | Source |
+|---|---|---|
+| The job holds the way of the knife holder: SignMaster compensates on the host. The path runs past a corner by the blade offset and goes on round it on an arc of that radius. The arcs of the corners between long lines give 0.40 to 0.42 mm. | [M] | I53-T3 |
+| An arc has few points: one chord for a turn of about 35 to 45 degrees, two up to about 80, three for 90 to 120. Its chords are about 0.2 mm (8 units) long. | [M] | I53-T3 |
+| Turns below about 30 degrees get no arc. A curve has one point per vertex, about 0.013 mm off the curve in the middle of a chord, and the turn keeps its sense. | [M] | I53-T3 |
+| One `PD` with one point per command, no point twice. | [M] | I53-T3 |
+| The first line is 2 mm long and alone, near the origin. It looks like a cut that turns the blade. | [I] | I53-T3 |
+| 37 of 40 closed shapes end about 0.1 mm past their start. About half of them start 0.5 mm after a corner. | [M] | I53-T3 |
 
 ### Speed
 

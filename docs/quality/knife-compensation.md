@@ -124,6 +124,9 @@ following the tip with the same model:
   bound in millimetres, not in units) from the rounded run that replaces
   it. Where a push cannot be avoided within that bound,
   the point stays and the push is counted; the simulator reports it.
+- A run drops so that the tip, not the axis, lands where it was planned. The
+  blade comes from a rounded run and points a little off its plan. The drop
+  makes up for it by up to a unit.
 - The end of a run always stays: when the step onto it would push, the
   points before it go instead, as long as the 0.05 mm bound holds.
 - The bound counts in the order of the path: a step may replace planned points
@@ -152,6 +155,54 @@ picks reach the plotter unchanged. The float plan does not change at all.
 
 Every sheet shape and probe stays within 0.0024 mm in float mode, with no
 pushed blade.
+
+## One point per vertex on a curve
+
+The exact run round a flattened curve is a saw: at each vertex the axis goes
+`d` past it along the chord and then steps sideways on a pivot arc, by
+`d * sin(turn)`. On a small curve that step is one to three device units, so
+the head turned by about 90 deg at almost every point. A cutter without a
+look-ahead stops or twitches there (issue #53, small letters on a Jinka).
+
+So with the plotter's units known, a vertex that lies on a curve gets one axis
+point, `d` ahead along the curve's own heading
+(`flatcraft_path::knife`, `curve_heading`):
+
+- A chord of length `l` that leaves its arc by at most the flatten tolerance
+  `t` turns from the arc's heading at its end by at most `4 t / l`. A vertex
+  that turns more than its two chords allow together, or 30 deg and more, is a
+  corner and keeps its pivot arc. So lines that meet at an angle are corners,
+  however small the turn.
+- The turn is shared out by the lengths of the chords, and none takes more than
+  it may. So a long line that runs into a curve keeps its heading.
+- The points lie on the curve and the chords inside it, so the error would be on
+  one side only. The axis point moves out by half the height of its chords.
+  Over the shapes below that took about 10 % off the mean error at 40 units per mm
+  and 7 % at 20. The largest error stays: it comes from the rounding.
+- A curve that ends at a corner arrives there with its own heading. An overcut
+  ends with the heading the curve has at that place of the chord.
+- Without device units (the float plan) the run stays the exact inverse, and the
+  tables on this page that say "float" do not change.
+
+Measured with the Jinka preset (40 units per mm, d 0.23) on 6 positions of the
+grid (the 30 mm text on one). "Turn" is the median turn of the head at a point,
+"back and forth" the changes of the turn's sense per mm. "Mean off" is the root
+mean square distance of the cut from the drawn shape, "off" the largest one,
+both ways:
+
+| shape | points per mm | turn | back and forth | mean off, mm | off, mm |
+|---|---|---|---|---|---|
+| circle r 1 | 9.2 -> 3.9 | 69 -> 16 | 4.6 -> 0 | 0.0068 -> 0.0058 | 0.0169 -> 0.0120 |
+| circle r 2 | 5.8 -> 3.0 | 87 -> 9 | 4.6 -> 0 | 0.0060 -> 0.0053 | 0.0161 -> 0.0142 |
+| circle r 5 | 3.3 -> 1.8 | 81 -> 6 | 3.2 -> 0 | 0.0077 -> 0.0049 | 0.0178 -> 0.0154 |
+| tight S-curve | 4.7 -> 2.2 | 79 -> 10 | 3.4 -> 0 | 0.0070 -> 0.0069 | 0.0188 -> 0.0212 |
+| text, 5 mm | 7.7 -> 4.8 | 69 -> 18 | 4.3 -> 1.2 | 0.0054 -> 0.0067 | 0.0211 -> 0.0211 |
+| text, 10 mm | 4.7 -> 3.0 | 79 -> 12 | 3.2 -> 0.6 | 0.0049 -> 0.0065 | 0.0186 -> 0.0209 |
+| text, 30 mm | 2.2 -> 1.5 | 79 -> 6 | 1.5 -> 0.2 | 0.0051 -> 0.0062 | 0.0157 -> 0.0191 |
+
+A text is saved as short lines, so its rows compare with those lines and not
+with the letter's curve. The cut now lies between the two, and that counts as
+an error there. What goes back and forth in the text are its corners.
 
 ## Every grid position
 

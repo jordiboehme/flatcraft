@@ -157,19 +157,24 @@ pub fn apply_rounded(
         corner: s.corner_mode,
         kept,
         area: s.cutting_area,
+        // Without device units the run stays the exact inverse.
+        chord_mm: hs.device_grid.map_or(0.0, |_| s.flatten_tolerance_mm),
     };
     let mut heading = unit_or(start_heading, ASSUMED_START_HEADING);
     for t in paths.iter_mut() {
-        let runs = match t.kind {
-            ToolpathKind::Alignment => vec![AxisRun {
-                points: t.points.clone(),
-                seg: vec![WASTE_SEG; t.points.len()],
-                speed: Vec::new(),
-            }],
+        let (runs, end) = match t.kind {
+            ToolpathKind::Alignment => {
+                let run = AxisRun {
+                    points: t.points.clone(),
+                    seg: vec![WASTE_SEG; t.points.len()],
+                    speed: Vec::new(),
+                };
+                (vec![run], heading_after(t, heading))
+            }
             ToolpathKind::Cut | ToolpathKind::Weed => knife.runs(t, heading),
         };
         t.axis = Some(runs);
-        heading = heading_after(t, heading);
+        heading = end;
     }
     // A push it keeps (to hold the cut within `MAX_DROP_MM`) and a waste
     // move it cannot keep out of kept material are counted in the report:
@@ -340,6 +345,76 @@ impl Run {
     }
 }
 
+/// The heading of the curve at the vertex between its chords `a` and `b`,
+/// or `None` when the vertex is a corner.
+///
+/// A chord of length `l` that leaves its arc by at most `chord_mm` turns
+/// from the arc's heading at its end by at most `4 * chord_mm / l`. So the
+/// vertex lies on a curve when its turn is not more than both chords allow
+/// together, and below [`CORNER_DEG`]. The turn is shared out by the
+/// lengths (the circle through the three points), but no chord takes more
+/// than it may: a long line that runs into a curve keeps its heading.
+fn curve_heading(a: Vec2, b: Vec2, chord_mm: f64) -> Option<Vec2> {
+    let turn = signed_turn(a, b);
+    let (la, lb) = (a.hypot(), b.hypot());
+    let (most_a, most_b) = (4.0 * chord_mm / la, 4.0 * chord_mm / lb);
+    let angle = turn.abs();
+    if angle.to_degrees() >= CORNER_DEG || angle > most_a + most_b {
+        return None;
+    }
+    let share = (angle * la / (la + lb)).min(most_a).max(angle - most_b);
+    Some(rotate(a / la, turn.signum() * share))
+}
+
+/// The headings of the drawn line at the start and at the end of each of
+/// `chords`: that of the curve where two chords of one meet
+/// ([`curve_heading`]), and its mirror image at the other end of the chord
+/// when a corner or the end of the line is there. A chord between two
+/// corners is a straight line. `before` is the chord that ends where the
+/// first one starts, on a ring.
+fn headings(chords: &[Vec2], before: Option<Vec2>, chord_mm: f64) -> Vec<(Vec2, Vec2)> {
+    let joint = |k: usize| curve_heading(*chords.get(k)?, *chords.get(k + 1)?, chord_mm);
+    let mut start = before.and_then(|b| curve_heading(b, chords[0], chord_mm));
+    (0..chords.len())
+        .map(|k| {
+            let t = chords[k].normalize();
+            let end = joint(k);
+            let mirror = |h: Vec2| rotate(t, -signed_turn(t, h));
+            let here = (
+                start.or(end.map(mirror)).unwrap_or(t),
+                end.or(start.map(mirror)).unwrap_or(t),
+            );
+            start = end;
+            here
+        })
+        .collect()
+}
+
+/// How far the axis point of a vertex on a curve moves away from the curve's
+/// centre, for the chords `a` and `b` that meet there with the heading `at`:
+/// half the height of the arc over them. The vertices lie on the curve and
+/// its chords inside it, so without this every error is on the inside.
+fn half_height(a: Vec2, b: Vec2, at: Vec2) -> Vec2 {
+    let bow = |l: Vec2, turn: f64| l.hypot() * turn.abs() / 4.0;
+    let mean = (bow(a, signed_turn(a, at)) + bow(b, signed_turn(at, b))) / 2.0;
+    -signed_turn(a, b).signum() * mean / 2.0 * at.turn_90()
+}
+
+/// The segment of the first lap of the ring `t` on which `t` ends with its
+/// overcut, and how much of it the overcut cuts. `None` without an overcut
+/// at the end.
+fn overcut_end(t: &Toolpath) -> Option<(usize, f64)> {
+    let count = t.lap_range.len().saturating_sub(1);
+    let last = t.points.len().checked_sub(2)?;
+    if !t.closed || t.lap_range.start != 0 || count == 0 || last < count {
+        return None;
+    }
+    let len = |i: usize| t.points[i].distance(t.points[i + 1]);
+    let whole = last % count;
+    let part = len(last) / len(whole);
+    (part > 0.0 && part.is_finite()).then_some((whole, part.min(1.0)))
+}
+
 /// How a run start may be aligned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Start {
@@ -359,11 +434,15 @@ struct Knife<'a> {
     corner: CornerMode,
     kept: &'a KeptMaterial,
     area: Rect,
+    /// How far a chord of a flattened curve may lie from the curve, mm
+    /// ([`curve_heading`]).
+    chord_mm: f64,
 }
 
 impl Knife<'_> {
-    /// The axis runs of the `Cut` toolpath `t`, entered with heading `h`.
-    fn runs(&self, t: &Toolpath, h: Vec2) -> Vec<AxisRun> {
+    /// The axis runs of the `Cut` toolpath `t`, entered with heading `h`,
+    /// and the heading they end with.
+    fn runs(&self, t: &Toolpath, h: Vec2) -> (Vec<AxisRun>, Vec2) {
         let p = &t.points;
         let d = self.d;
         // The segments with length, with their unit tangents. A
@@ -382,7 +461,7 @@ impl Knife<'_> {
             if let Some(&p0) = p.first() {
                 run.push(p0 + d * h, WASTE_SEG);
             }
-            return vec![run.finish()];
+            return (vec![run.finish()], h);
         };
         let area = if t.closed {
             signed_area(rings::ring_of(t.lap()))
@@ -397,15 +476,46 @@ impl Knife<'_> {
             }
         };
         let (lead_end, closing) = lift_exempt(t);
+        let mut chords: Vec<Vec2> = segs.iter().map(|&(i, _)| p[i + 1] - p[i]).collect();
+        // An overcut ends somewhere along a chord that the lap cut whole.
+        let end = overcut_end(t);
+        if let (Some((i, _)), Some(last)) = (end, chords.last_mut()) {
+            *last = p[i + 1] - p[i];
+        }
+        let mut headings = headings(&chords, self.chord_before(t), self.chord_mm);
+        let on_lap = end.and_then(|(i, part)| {
+            let k = segs.binary_search_by_key(&i, |s| s.0).ok()?;
+            let (from, to) = headings[k];
+            // The curve turns evenly along the chord.
+            Some(rotate(from, signed_turn(from, to) * part))
+        });
+        let at_end = headings.len() - 1;
+        if let Some(end) = on_lap {
+            headings[at_end].1 = end;
+        }
+        let end_heading = headings[at_end].1;
 
         let mut runs = Vec::new();
         let mut run = Run::default();
         self.align(&mut run, p[first], h, t0, start);
+        // The start keeps to the chord, whose way in has more room. The
+        // blade then turns the bit to the heading of the curve.
+        self.arc(&mut run, p[first], t0, headings[0].0, WASTE_SEG);
         for (k, &(i, ti)) in segs.iter().enumerate() {
-            run.push(p[i + 1] + d * ti, i as u32);
+            // The headings into and out of the vertex. On a curve they are
+            // one, and the vertex gets a single point.
+            let into = headings[k].1;
+            let end = p[i + 1] + d * into;
             let Some(&(j, tj)) = segs.get(k + 1) else {
+                run.push(end, i as u32);
                 break;
             };
+            let out = headings[k + 1].0;
+            if into == out {
+                run.push(end + half_height(chords[k], chords[k + 1], into), i as u32);
+                continue;
+            }
+            run.push(end, i as u32);
             let v = p[j];
             let turn = signed_turn(ti, tj);
             let lift = match self.corner {
@@ -418,17 +528,27 @@ impl Knife<'_> {
                 .then_some(overshoot_mm),
                 CornerMode::Arc => None,
             };
-            let lift = lift.filter(|&e| self.in_area(v + (e + d) * ti));
+            let lift = lift.filter(|&e| self.in_area(v + (e + d) * into));
             if let Some(e) = lift {
-                run.push(v + (e + d) * ti, WASTE_SEG);
+                run.push(v + (e + d) * into, WASTE_SEG);
                 runs.push(std::mem::take(&mut run).finish());
-                self.align(&mut run, v, ti, tj, Start::Restart);
+                self.align(&mut run, v, into, out, Start::Restart);
             } else if turn.abs().to_degrees() > self.hs.pivot_threshold_deg {
-                self.arc(&mut run, v, ti, tj, i as u32);
+                self.arc(&mut run, v, into, out, i as u32);
             }
         }
         runs.push(run.finish());
-        runs
+        (runs, end_heading)
+    }
+
+    /// The last chord of the lap, when `t` starts with its lap: it ends
+    /// where the first one starts. `None` for an open path.
+    fn chord_before(&self, t: &Toolpath) -> Option<Vec2> {
+        if !t.closed || t.lap_range.start != 0 {
+            return None;
+        }
+        let mut back = t.lap().windows(2).rev().map(|w| w[1] - w[0]);
+        back.find(|v| v.hypot() > 0.0)
     }
 
     /// Whether a closed ring starts at a waste-side corner: `points[0]` is
@@ -436,16 +556,7 @@ impl Knife<'_> {
     /// forward extension lies in waste. A pass that starts on its overcut
     /// (a reversed pass) does not start at a corner.
     fn start_is_waste_corner(&self, t: &Toolpath, area: f64, t0: Vec2) -> bool {
-        if t.lap_range.start != 0 {
-            return false;
-        }
-        let Some(t_in) = t
-            .lap()
-            .windows(2)
-            .rev()
-            .map(|w| w[1] - w[0])
-            .find(|v| v.hypot() > 0.0)
-        else {
+        let Some(t_in) = self.chord_before(t) else {
             return false;
         };
         let t_in = t_in.normalize();
@@ -808,6 +919,140 @@ mod tests {
         );
     }
 
+    /// [`host`], for the units of a plotter with `units_per_mm`.
+    fn host_on_units(units_per_mm: f64) -> PipelineSettings {
+        let mut s = host(0.0);
+        let Compensation::Host(h) = &mut s.compensation else {
+            unreachable!()
+        };
+        h.device_grid = Some(DeviceGrid::new(units_per_mm, Point::ZERO));
+        s
+    }
+
+    /// The chords of a circle of radius `r`, `n` to the turn.
+    fn circle_line(r: f64, n: usize) -> Vec<Point> {
+        (0..=n)
+            .map(|k| p(50.0, 50.0) + r * heading(360.0 * k as f64 / n as f64))
+            .collect()
+    }
+
+    fn heading(deg: f64) -> Vec2 {
+        rotate(Vec2::new(1.0, 0.0), deg.to_radians())
+    }
+
+    /// On the plotter's units a vertex of a flattened curve gets one axis
+    /// point. The exact run there is a step sideways between two steps
+    /// ahead, so the head would turn by about 90 deg at every point.
+    #[test]
+    fn a_curve_gets_one_axis_point_per_vertex() {
+        // 23 chords of a circle of 1 mm leave it by 0.0093 mm.
+        let line = Toolpath::new(circle_line(1.0, 23), false, source());
+        let n = line.points.len();
+        let out = applied(
+            vec![line.clone()],
+            &host_on_units(40.0),
+            Vec2::new(0.0, 1.0),
+        );
+        let run = &out[0].axis.as_ref().unwrap()[0];
+        // One for each vertex; the swivel at the start may take one more.
+        assert!(
+            (n..=n + 2).contains(&run.points.len()),
+            "{}",
+            run.points.len()
+        );
+        // Without the way in, where the blade turns on the spot.
+        let turn: f64 = turns_of(&run.points[3..]).iter().map(|a| a.abs()).sum();
+        assert!(turn < 1.2 * 360.0, "{turn}");
+        // In floats the run stays the exact inverse.
+        let exact = applied(vec![line], &host(0.0), Vec2::new(0.0, 1.0));
+        let exact = &exact[0].axis.as_ref().unwrap()[0].points;
+        assert!(exact.len() > 2 * n, "{}", exact.len());
+    }
+
+    /// The turns of a polyline at its points, degrees.
+    fn turns_of(points: &[Point]) -> Vec<f64> {
+        let moves: Vec<Vec2> = points.windows(2).map(|w| w[1] - w[0]).collect();
+        moves
+            .windows(2)
+            .map(|m| signed_turn(m[0], m[1]).to_degrees())
+            .collect()
+    }
+
+    /// Lines that meet at an angle are no curve, however small the turn:
+    /// each vertex keeps its arc.
+    #[test]
+    fn lines_that_meet_at_an_angle_are_corners() {
+        for deg in [1.0, 5.0, 20.0, 29.0, 30.0, 90.0] {
+            let (a, b) = (10.0 * heading(0.0), 10.0 * heading(deg));
+            assert_eq!(curve_heading(a, b, 0.01), None, "{deg}");
+        }
+        // Short chords with a turn no arc within the tolerance has.
+        assert_eq!(
+            curve_heading(0.5 * heading(0.0), 0.5 * heading(20.0), 0.01),
+            None
+        );
+        // And a corner stays one between the shortest chords.
+        assert_eq!(
+            curve_heading(0.05 * heading(0.0), 0.05 * heading(90.0), 0.01),
+            None
+        );
+    }
+
+    /// Equal chords share the turn; a long line that runs into a curve
+    /// keeps its heading, and the chord takes the turn.
+    #[test]
+    fn a_curve_has_one_heading_at_a_vertex() {
+        let deg = |h: Vec2| h.y.atan2(h.x).to_degrees();
+        let even = curve_heading(0.3 * heading(0.0), 0.3 * heading(-14.0), 0.01).unwrap();
+        assert!((deg(even) + 7.0).abs() < 1e-9, "{}", deg(even));
+        let joint = curve_heading(20.0 * heading(0.0), 0.3 * heading(7.0), 0.01).unwrap();
+        assert!((0.0..0.2).contains(&deg(joint)), "{}", deg(joint));
+    }
+
+    /// Between the chords of a circle the axis point moves out by half their
+    /// height, whichever way round, and between straight pieces not at all.
+    #[test]
+    fn a_vertex_moves_out_by_half_the_height_of_its_chords() {
+        let (r, step) = (2.0f64, 10f64.to_radians());
+        let height = r * (1.0 - (step / 2.0).cos());
+        for sign in [1.0, -1.0] {
+            let chord = |k: f64| 2.0 * r * (step / 2.0).sin() * heading(sign * 10.0 * k);
+            let at = heading(sign * 5.0);
+            let out = half_height(chord(0.0), chord(1.0), at);
+            // The centre of a curve that turns to +y lies on the +y side.
+            assert!(out.dot(at).abs() < 1e-12 && out.y * sign < 0.0, "{out:?}");
+            assert!(
+                (out.hypot() - height / 2.0).abs() < 1e-5,
+                "{out:?} {height}"
+            );
+        }
+        let level = heading(0.0);
+        assert_eq!(half_height(level, level, level).hypot(), 0.0);
+    }
+
+    /// A curve that ends at a corner arrives there with its own heading:
+    /// the chord's, and half of its turn more.
+    #[test]
+    fn a_curve_keeps_its_heading_up_to_a_corner() {
+        let chords = [
+            5.0 * heading(0.0),
+            0.3 * heading(80.0),
+            0.3 * heading(94.0),
+            5.0 * heading(190.0),
+        ];
+        let deg = |h: Vec2| h.y.atan2(h.x).to_degrees();
+        let got = headings(&chords, None, 0.01);
+        for ((a, b), (from, to)) in
+            got.iter()
+                .zip([(0.0, 0.0), (73.0, 87.0), (87.0, 101.0), (-170.0, -170.0)])
+        {
+            assert!(
+                (deg(*a) - from).abs() < 1e-6 && (deg(*b) - to).abs() < 1e-6,
+                "{got:?}"
+            );
+        }
+    }
+
     /// Structural: a turn at or below the pivot threshold gets no arc.
     #[test]
     fn pivot_threshold_skips_small_turns() {
@@ -1020,6 +1265,7 @@ mod tests {
                 corner: CornerMode::Arc,
                 kept: &empty,
                 area: area(),
+                chord_mm: 0.0,
             };
             let mut run = Run::default();
             assert!(knife.hole_arc(&mut run, p0, h, t0));

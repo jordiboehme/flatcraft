@@ -1799,3 +1799,62 @@ fn end_to_end_on_curves_stays_within_the_limit() {
         pick(false, 0.025, 0.0375),
     ]);
 }
+
+/// The head goes round a curve in one sense: rounded to the plotter's units
+/// the axis turns about as much as the drawn line does. An exact run with
+/// an arc at every vertex goes back and forth there and turned 14 to 40
+/// times as much. The one step sideways that is left on the S-curve lies
+/// where two curves meet and a merged chord is longer than the tolerance
+/// allows. The cut stays within the end-to-end limit. The offsets are those
+/// of the Jinka, the other HPGL and the Silhouette presets.
+#[test]
+fn a_curve_is_steered_without_back_and_forth() {
+    let turned = |points: &[Point]| -> f64 {
+        points
+            .windows(3)
+            .map(|w| rings::turn_deg(w[0], w[1], w[2]))
+            .sum()
+    };
+    let mut cases = circle_cases();
+    cases.retain(|c| c.name != "circle-r0.5");
+    cases.push(case("s-curve", vec![placed(1, s_curve())]));
+    let mut fails = Vec::new();
+    table_header(&["case", "units", "d", "turn line", "turn head", "end to end"]);
+    for c in &cases {
+        for (units, d) in [(40.0, 0.23), (40.0, 0.25), (20.0, 0.45)] {
+            let g = DeviceGrid::new(units, p(0.31, 0.017));
+            let knob = Knob {
+                grid: Some(g),
+                ..Knob::pinned()
+            };
+            let out = planned(c, &settings(d, knob));
+            let (trace, m) = measured(&out, &SimSettings::device(d, g));
+            let (mut line, mut head) = (0.0, 0.0);
+            for t in &out.toolpaths {
+                line += turned(&t.points);
+                for r in t.runs() {
+                    // Without the way in, which is waste.
+                    let cut = r.seg.iter().rposition(|&s| s == WASTE_SEG).unwrap_or(0);
+                    head += turned(&r.points[cut..]);
+                }
+            }
+            let (over, under) = end_to_end(c, &out, &trace);
+            let off = over.max(under);
+            row(&[
+                c.name.clone(),
+                format!("{units}"),
+                format!("{d}"),
+                format!("{line:.0}"),
+                format!("{head:.0}"),
+                mm(off),
+            ]);
+            if head > line * 1.1 + 200.0 || off > END_TO_END_LIMIT_MM || m.pushed > 0 {
+                fails.push(format!(
+                    "{} {units} {d}: {line:.0} {head:.0} {off:.4}",
+                    c.name
+                ));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}

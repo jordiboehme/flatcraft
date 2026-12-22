@@ -417,7 +417,7 @@ fn star_hole_start_stays_out_of_the_piece_on_the_device_grid() {
 }
 
 /// A case where no unit point round a hole start keeps the tip fully out
-/// of the kept stencil sheet (found by the property, grid origin 0.0125):
+/// of the kept stencil sheet (found by a search over such holes, grid origin 0.025):
 /// the plan counts it (`rounding.kept_left`, which the engine turns into a
 /// job warning), and the simulator still finds nothing cut into kept
 /// material within its device tolerance.
@@ -431,19 +431,12 @@ fn a_start_the_rounding_cannot_keep_out_is_counted_in_the_plan() {
     };
     let layout = vec![vec![
         Piece {
-            w: 37.44558522050858,
-            h: 19.359574145472635,
+            w: 35.5,
+            h: 20.0,
             mode: KeepMode::Stencil,
             hole: Some(shapes::Star {
-                jitter: vec![
-                    0.0,
-                    0.16922390898996564,
-                    0.05150691899708112,
-                    0.06272148496303577,
-                    0.0,
-                    0.0,
-                ],
-                radius: vec![0.6, 0.8923311919259685, 0.9609781487785769, 0.6, 0.6, 0.6],
+                jitter: vec![0.0, 0.1586, 0.1164, 0.0, 0.0, 0.0],
+                radius: vec![0.6, 0.6132, 0.8168, 0.6, 0.6, 0.6],
             }),
         },
         small(),
@@ -456,10 +449,10 @@ fn a_start_the_rounding_cannot_keep_out_is_counted_in_the_plan() {
         lines: WeedLines::Off,
         spacing_mm: 5.0,
     };
-    let d = 0.27964536049389704;
+    let d = 0.279;
     let (input, keep_modes) = rows(&layout);
     let s = PipelineSettings {
-        compensation: host(d, Some(grid_at(0.0125))),
+        compensation: host(d, Some(grid_at(0.025))),
         corner_mode: LIFT,
         weed,
         keep_modes,
@@ -467,5 +460,5 @@ fn a_start_the_rounding_cannot_keep_out_is_counted_in_the_plan() {
     };
     let out = plan(&input, &s).unwrap();
     assert!(out.rounding.kept_left >= 1, "{:?}", out.rounding);
-    nothing_cut_into_kept(&layout, weed, false, d, Some(grid_at(0.0125))).unwrap();
+    nothing_cut_into_kept(&layout, weed, false, d, Some(grid_at(0.025))).unwrap();
 }
