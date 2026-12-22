@@ -580,3 +580,66 @@ fn a_design_that_goes_meanwhile_is_not_split() {
     };
     assert_eq!(toasts(&h), [why]);
 }
+
+/// The menu bar asks for the reason on every frame: with many objects
+/// picked it looks at each a few times, not at all of them for each.
+#[test]
+fn the_reason_is_cheap_with_many_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let first = flower(&s);
+    let ids = |s: &SharedSession| -> Vec<u64> {
+        let g = s.lock().unwrap();
+        g.doc().document.objects.iter().map(|o| o.id.0).collect()
+    };
+    run(&s, "object.duplicate", json!({ "ids": [first] }));
+    while ids(&s).len() < 200 {
+        run(&s, "object.duplicate", json!({ "ids": ids(&s) }));
+    }
+    let mut h = rig(&dir, &s);
+    let sn = snap(&mut h);
+    let ids = ids(&s);
+    let before = inside::looked_here();
+    assert_eq!(inside::split_by_colour_why(&sn, &ids), None);
+    let looked = inside::looked_here() - before;
+    let n = ids.len() as u64;
+    assert!(
+        (n..=5 * n).contains(&looked),
+        "{looked} looks at {n} objects"
+    );
+}
+
+/// The Undo of the notice is for the split alone: an edit of an agent that
+/// came after it is never undone in its place.
+#[test]
+fn an_edit_after_the_split_takes_the_undo_of_its_notice_away() {
+    for hidden in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let first = flower(&s);
+        run(&s, "object.split_by_colour", json!({ "ids": [first] }));
+        let id = flower(&s);
+        if hidden {
+            run(&s, "steps.show", json!({ "id": 2, "hidden": true }));
+        }
+        let mut h = rig(&dir, &s);
+        app_mut(&mut h).long.set_runner(|session, work| {
+            let reply = long::run(session, work)?;
+            session
+                .lock()
+                .unwrap()
+                .execute(
+                    "object.add_basic_shape",
+                    json!({ "kind": "star", "center_mm": [150.0, 150.0] }),
+                    Origin::Agent,
+                )
+                .unwrap();
+            Ok(reply)
+        });
+        apply(&mut h, vec![split(doc_id(&s), &[id])]);
+        h.run_plan();
+        assert_eq!(toasts(&h), ["3 colours, 3 steps. Assemble the team!"]);
+        assert_eq!(app(&h).ui.toasts[0].action, None, "hidden {hidden}");
+        assert_eq!(size(&s), (7, 3), "the parts and the star");
+    }
+}

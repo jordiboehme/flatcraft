@@ -874,6 +874,18 @@ fn card_rect(h: &AppHarness) -> egui::Rect {
     app(h).ui.prepare.report_rect.expect("the card shows")
 }
 
+/// Every text painted on the card in the last frame.
+fn card_texts(h: &AppHarness) -> Vec<String> {
+    let card = card_rect(h);
+    common::painted(h)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(t) if card.contains(t.pos) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The names of colours on the card, left to right and top to bottom.
 fn names(h: &AppHarness) -> Vec<String> {
     let card = card_rect(h);
@@ -920,12 +932,9 @@ fn a_design_of_three_colours_offers_a_step_per_colour() {
     );
     assert_eq!(names(&h), ["Yellow", "Red", "Blue"]);
     // The names are words: a code stands on the hover card only.
-    let card = card_rect(&h);
-    for shape in common::painted_in(&h, card) {
-        if let egui::Shape::Text(text) = shape {
-            assert!(!text.galley.text().contains('#'), "{}", text.galley.text());
-        }
-    }
+    let texts = card_texts(&h);
+    assert!(texts.contains(&"Blue".to_string()));
+    assert!(texts.iter().all(|t| !t.contains('#')), "{texts:?}");
     h.get_by_label("Red").hover();
     h.run_plan();
     h.run_plan();
@@ -1026,10 +1035,10 @@ fn fourteen_colours_say_that_some_share() {
     );
     let names = names(&h);
     assert_eq!(names.len(), 10, "{names:?}");
-    assert_eq!(names[9], "+5");
+    assert!(names[9].starts_with("5 more colours: "), "{names:?}");
     // The other five have their names on the card of "+5".
     let last = app(&h).ui.prepare.report.clone().unwrap().colours.unwrap();
-    h.get_by_label("+5").hover();
+    h.get_by_label(&names[9]).hover();
     h.run_plan();
     h.run_plan();
     assert!(h.query_by_label("5 more colours").is_some());
@@ -1240,4 +1249,188 @@ fn a_later_import_replaces_the_offer() {
     assert_eq!(offer.ids, [2]);
     assert_eq!(offer.colours[0].0, "Dark red");
     assert_eq!(offer.colours[1].1, None);
+}
+
+/// A file read again after the split, which left the card of the import
+/// hidden: its own report shows.
+#[test]
+fn a_reload_or_relink_after_the_split_has_its_report() {
+    for relink in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, mut h) = start(&dir);
+        let clean = r#"<rect x="60" y="60" width="30" height="30"/>"#;
+        drop_svg(&mut h, &dir, "frame", &page(clean));
+        let other = s.lock().unwrap().doc().document.objects[0].id.0;
+        drop_svg(&mut h, &dir, "flower", &page(&squares(&FLOWER)));
+        h.get_by_role_and_label(Role::Button, SPLIT_BUTTON).click();
+        wait_for_workers(&mut h);
+        let name = if relink { "new" } else { "frame" };
+        let path = dir.path().join(format!("{name}.svg"));
+        std::fs::write(&path, page(&format!("{clean}{TINY}"))).unwrap();
+        let (command, params) = if relink {
+            ("object.relink", json!({ "id": other, "path": path }))
+        } else {
+            ("object.reload", json!({ "ids": [other] }))
+        };
+        let doc_id = s.lock().unwrap().doc().id();
+        let ctx = h.ctx.clone();
+        app_mut(&mut h).apply(&ctx, vec![Action::run(doc_id, command, params)]);
+        wait_for_workers(&mut h);
+        assert!(h.query_by_label("Reload report").is_some(), "{command}");
+        assert!(h.query_by_label(TINY_TEXT).is_some(), "{command}");
+    }
+}
+
+/// A file read again with nothing to report leaves the hidden offer be: an
+/// Undo of both brings it back.
+#[test]
+fn a_clean_reload_keeps_the_offer_for_an_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    let rect = |w: u32| page(&format!(r#"<rect x="60" y="60" width="{w}" height="30"/>"#));
+    drop_svg(&mut h, &dir, "frame", &rect(30));
+    let other = s.lock().unwrap().doc().document.objects[0].id.0;
+    drop_svg(&mut h, &dir, "flower", &page(&squares(&FLOWER)));
+    h.get_by_role_and_label(Role::Button, SPLIT_BUTTON).click();
+    wait_for_workers(&mut h);
+    std::fs::write(dir.path().join("frame.svg"), rect(35)).unwrap();
+    let doc_id = s.lock().unwrap().doc().id();
+    let ctx = h.ctx.clone();
+    let reload = Action::run(doc_id, "object.reload", json!({ "ids": [other] }));
+    app_mut(&mut h).apply(&ctx, vec![reload]);
+    wait_for_workers(&mut h);
+    assert!(h.query_by_label("Reload report").is_none());
+    for _ in 0..2 {
+        run(&s, "edit.undo", json!({}));
+    }
+    wait_for_workers(&mut h);
+    assert!(offered(&h));
+}
+
+/// The question follows the steps the project has room for.
+#[test]
+fn the_question_follows_the_free_steps() {
+    const SHARE: &str = "This design has 3 colours. A project has at most 9 steps, so the closest colours share one. Split it?";
+    const EACH: &str = "This design has 3 colours. Make one step per colour?";
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    drop_svg(&mut h, &dir, "flower", &page(&squares(&FLOWER)));
+    let add = |h: &mut AppHarness, n: usize| {
+        for _ in 0..n {
+            run(&s, "steps.add", json!({}));
+        }
+        wait_for_workers(h);
+    };
+    add(&mut h, 6);
+    assert!(h.query_by_label(EACH).is_some(), "7 steps");
+    add(&mut h, 1);
+    assert!(h.query_by_label(SHARE).is_some(), "8 steps");
+    add(&mut h, 1);
+    assert!(!offered(&h), "9 steps: no room for two colours");
+    assert!(h.query_by_label("Import report").is_none());
+    run(&s, "edit.undo", json!({}));
+    wait_for_workers(&mut h);
+    assert!(h.query_by_label(SHARE).is_some(), "8 steps again");
+    h.get_by_role_and_label(Role::Button, SPLIT_BUTTON).click();
+    wait_for_workers(&mut h);
+    assert_eq!(size(&s), (2, 9));
+}
+
+/// While the shape of a big design is still read, nobody knows its
+/// colours: the button waits.
+#[test]
+fn the_offer_waits_for_a_shape_that_lands_late() {
+    use flatcraft::ui::inside::EDIT_READING;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    let big = |fills: &[&str]| {
+        let body: String = (0..1500)
+            .map(|i| {
+                let (x, y) = (i % 50 * 2, i / 50 * 2);
+                let fill = fills[i % fills.len()];
+                format!(r#"<path d="M{x} {y}h1v1h-1Z" fill="{fill}"/>"#)
+            })
+            .collect();
+        page(&body)
+    };
+    drop_svg(&mut h, &dir, "big", &big(&FLOWER));
+    let blocked = |h: &AppHarness| {
+        app(h)
+            .ui
+            .prepare
+            .report
+            .as_ref()
+            .unwrap()
+            .split_blocked
+            .clone()
+    };
+    assert!(offered(&h));
+    assert_eq!(blocked(&h), None);
+    let go = Arc::new(AtomicBool::new(false));
+    let g = go.clone();
+    app_mut(&mut h).ui.prepare.cache.set_builder(move |input| {
+        let end = std::time::Instant::now() + common::WORKER_TIMEOUT;
+        while !g.load(Ordering::SeqCst) && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        flatcraft::ui::prepare::build_shape(input)
+    });
+    std::fs::write(
+        dir.path().join("big.svg"),
+        big(&["#FFFF00", "#FF0000", "#00A000"]),
+    )
+    .unwrap();
+    let id = s.lock().unwrap().doc().document.objects[0].id.0;
+    run(&s, "object.reload", json!({ "ids": [id] }));
+    for _ in 0..3 {
+        h.step();
+    }
+    assert_eq!(blocked(&h).as_deref(), Some(EDIT_READING));
+    go.store(true, Ordering::SeqCst);
+    wait_for_workers(&mut h);
+    assert!(!offered(&h), "other colours now");
+}
+
+/// The newer import's offer comes with its own title and count of shapes.
+#[test]
+fn a_kept_card_takes_the_title_with_the_offer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    let import = |name: &str, body: &str| {
+        let svg = page(body);
+        let r = run(&s, "object.import_svg", json!({ "svg": svg, "name": name }));
+        ImportCard::from_result(
+            s.lock().unwrap().doc().id(),
+            format!("Imported '{name}'"),
+            &r,
+        )
+        .unwrap()
+    };
+    let old = import("frame", TINY);
+    let new = import(
+        "flower",
+        &format!(r#"<g transform="translate(0 40)">{}</g>"#, squares(&FLOWER)),
+    );
+    app_mut(&mut h).ui.prepare.report = Some(old.with_beside_of(new));
+    wait_for_workers(&mut h);
+    assert!(h.query_by_label(TINY_TEXT).is_some());
+    assert!(
+        h.query_by_label("Imported 'flower': 3 shapes. A few things to know before you cut.")
+            .is_some()
+    );
+}
+
+/// "+5" is a sign for the eye; a screen reader gets the words.
+#[test]
+fn the_other_colours_have_a_name_for_a_screen_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut h) = start(&dir);
+    drop_svg(&mut h, &dir, "parrot", &page(&squares(&FOURTEEN)));
+    let colours = app(&h).ui.prepare.report.clone().unwrap().colours.unwrap();
+    let others: Vec<&str> = colours.colours[9..].iter().map(|c| c.0.as_str()).collect();
+    let name = format!("5 more colours: {}", others.join(", "));
+    assert!(h.query_by_label(&name).is_some());
+    assert!(card_texts(&h).contains(&"+5".to_string()));
 }

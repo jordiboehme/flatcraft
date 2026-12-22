@@ -484,6 +484,44 @@ pub(crate) fn colours_and_steps(doc: &Document, ids: &[ObjectId]) -> Option<(Vec
     Some((colours, steps))
 }
 
+/// How many steps a split of the objects `ids` uses in the document as it is
+/// now; `None` when there is no room. `colours` are their colours as
+/// [`colours_and_steps`] found them, with how many paths each has, so the
+/// paths are not read again.
+pub fn steps_now(
+    doc: &Document,
+    ids: &[ObjectId],
+    colours: &[(Option<[u8; 3]>, usize)],
+) -> Option<usize> {
+    let ties = Ties::of(doc);
+    let objects: Vec<&Object> = doc
+        .objects
+        .iter()
+        .filter(|o| ids.contains(&o.id) && ties.why_not(o).is_none())
+        .collect();
+    let mut next = 0;
+    let groups = colours
+        .iter()
+        .enumerate()
+        .map(|(leader, (_, paths))| {
+            let from = next;
+            next += paths;
+            Group {
+                leader,
+                paths: (from..next).map(|p| (0, p)).collect(),
+            }
+        })
+        .collect();
+    let found = Found {
+        own: objects.first()?.step,
+        objects: objects.iter().map(|o| o.id).collect(),
+        leaders: colours.iter().map(|(c, _)| *c).collect(),
+        groups,
+        skipped: Vec::new(),
+    };
+    Some(found.plan(doc).ok()?.parts.len())
+}
+
 /// A name per colour: [`colour::name`], or [`MIXED`]. A name that `taken`
 /// or an earlier colour has gets " 2", " 3" and so on.
 pub fn labels(colours: &[Option<[u8; 3]>], taken: &[String]) -> Vec<String> {

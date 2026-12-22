@@ -3149,24 +3149,7 @@ impl FlatCraftApp {
                     .flat_map(ids)
                     .collect();
                 let reloaded = ids(&result["reloaded"]);
-                match &mut p.report {
-                    Some(card) if card.doc_id == doc_id => {
-                        card.reloaded(&reloaded, result);
-                        if card.is_empty() {
-                            p.report = None;
-                        }
-                    }
-                    _ if !reloaded.is_empty() => {
-                        let title = if reloaded.len() == 1 {
-                            "Reloaded 1 object".to_string()
-                        } else {
-                            format!("Reloaded {} objects", reloaded.len())
-                        };
-                        p.report = report::ImportCard::from_result(doc_id, title, result)
-                            .map(|c| c.with_header("Reload report"));
-                    }
-                    _ => {}
-                }
+                report::read_again(&mut p.report, doc_id, &reloaded, result);
                 p.sources.changed.retain(|i| !done.contains(i));
                 for id in ids(&result["missing"]) {
                     p.sources.changed.retain(|i| *i != id);
@@ -3184,24 +3167,7 @@ impl FlatCraftApp {
                     .flat_map(ids)
                     .collect();
                 let reloaded = ids(&result["reloaded"]);
-                match &mut p.report {
-                    Some(card) if card.doc_id == doc_id => {
-                        card.reloaded(&reloaded, result);
-                        if card.is_empty() {
-                            p.report = None;
-                        }
-                    }
-                    _ if !reloaded.is_empty() => {
-                        let title = if reloaded.len() == 1 {
-                            "Reloaded 1 object".to_string()
-                        } else {
-                            format!("Reloaded {} objects", reloaded.len())
-                        };
-                        p.report = report::ImportCard::from_result(doc_id, title, result)
-                            .map(|c| c.with_header("Reload report"));
-                    }
-                    _ => {}
-                }
+                report::read_again(&mut p.report, doc_id, &reloaded, result);
                 p.sources.forget(&done);
                 p.sources.also_found = result["also_found"]
                     .as_array()
@@ -3260,11 +3226,16 @@ impl FlatCraftApp {
 
     /// After Split by colour in document `doc_id`: every step that got a
     /// part shows, and a toast counts the steps, with an Undo while nothing
-    /// else changed. `elsewhere` is the name of a document that is not the
+    /// else changed since the split landed. `elsewhere` is the name of a document that is not the
     /// active one: Undo works on the active one only.
     fn split_done(&mut self, doc_id: u64, result: &Value, elsewhere: Option<&str>) {
         let revision = {
             let mut s = lock(&self.session);
+            let now = |s: &Session| s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
+            // An agent may have changed the document since the split landed.
+            let alone = result["revision"]
+                .as_u64()
+                .is_some_and(|r| now(&s) == Some(r));
             let hidden: Vec<u64> = s.doc_index(doc_id).map_or_else(
                 |_| Vec::new(),
                 |i| {
@@ -3283,7 +3254,7 @@ impl FlatCraftApp {
                 let show = json!({ "id": id, "hidden": false });
                 let _ = s.execute_in(doc_id, "steps.show", show, Origin::User);
             }
-            s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
+            now(&s).filter(|_| alone)
         };
         let text = inside::split_notice(result);
         let mut toast = Toast::info(match elsewhere {
@@ -3493,7 +3464,10 @@ impl FlatCraftApp {
                     })
                 })
                 .collect();
-            (st.revision(), notes, count(&shapes), count(&lines))
+            // The Undo is for this command alone: a result that landed off
+            // the lock says at which revision.
+            let revision = result["revision"].as_u64().unwrap_or(st.revision());
+            (revision, notes, count(&shapes), count(&lines))
         };
         self.ui.prepare.resets.extend(notes);
         let shape_text = from_file
@@ -5751,6 +5725,15 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             && let Some(card) = &mut app.ui.prepare.report
         {
             card.look_at_offer(snap);
+            if card.wants_steps(snap) {
+                let s = lock(&app.session);
+                // Changed since the snapshot: the next frame looks.
+                if let Ok(i) = s.doc_index(snap.doc_id)
+                    && s.docs[i].revision() == snap.doc_rev
+                {
+                    card.take_steps(&s.docs[i].document, snap.doc_rev);
+                }
+            }
         }
         if report_check && let Some(card) = &mut app.ui.prepare.report {
             card.refresh(snap);

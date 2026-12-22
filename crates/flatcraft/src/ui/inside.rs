@@ -526,6 +526,20 @@ pub fn break_apart_why(snap: &Snapshot, ids: &[u64]) -> Option<String> {
     }
 }
 
+thread_local! {
+    static LOOKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many objects [`split_by_colour_why`] looked at on this thread, for
+/// the test that it stays cheap: the menu bar asks on every frame.
+pub fn looked_here() -> u64 {
+    LOOKED.with(std::cell::Cell::get)
+}
+
+fn look(objects: usize) {
+    LOOKED.with(|n| n.set(n.get() + objects as u64));
+}
+
 /// Whether `o` does not come from a file with colours.
 pub fn without_file_colours(o: &ObjView) -> bool {
     o.is_pattern()
@@ -536,60 +550,61 @@ pub fn without_file_colours(o: &ObjView) -> bool {
         || o.is_outline()
 }
 
-/// Why Split by colour passes the object `o` by, whatever its colours
-/// are, as the engine says it (`colours::why_not`). A bridge that holds
-/// it is left to the engine.
-pub fn split_passes_by(snap: &Snapshot, o: &ObjView) -> Option<String> {
-    use flatcraft_engine::colours::{FOLLOWED, IN_GROUP, NO_COLOURS};
-    if without_file_colours(o) {
-        Some(NO_COLOURS.into())
-    } else if o.geometry.is_empty() {
-        Some(no_lines(&o.name))
-    } else if o.parent.is_some() {
-        Some(IN_GROUP.into())
-    } else if o.projection.is_some()
-        || snap.links.by_source.contains_key(&o.id)
-        || snap.objects.iter().any(|x| x.projection == Some(o.id))
-    {
-        Some(FOLLOWED.into())
-    } else {
-        None
-    }
-}
-
 /// Why Split by colour cannot split `ids` (objects, or groups for all the
 /// objects in them), as the engine says it and in its order: `None` when
-/// it can. Read from the colours each built shape holds, so it is cheap
-/// every frame; the engine stays the judge of what is not seen here (free
-/// steps, bridges), and of shapes still being read.
+/// it can. Read from the colours each built shape holds, and each object
+/// is looked at a few times whatever is picked, so it is cheap every
+/// frame; the engine stays the judge of what is not seen here (free steps,
+/// bridges), and of shapes still being read.
 pub fn split_by_colour_why(snap: &Snapshot, ids: &[u64]) -> Option<String> {
     use flatcraft_engine::colours::{
-        ONE_COLOUR, ONLY_MIXED, SEVERAL_STEPS, TOO_MANY_COLOURS, leaders_of,
+        FOLLOWED, IN_GROUP, NO_COLOURS, ONE_COLOUR, ONLY_MIXED, SEVERAL_STEPS, TOO_MANY_COLOURS,
+        leaders_of,
     };
     if snap.inside.is_some() {
         return Some(SPLIT_INSIDE.to_string());
     }
-    let mut first: Option<String> = None;
-    let mut picked: HashSet<u64> = HashSet::new();
-    for leaf in ids.iter().flat_map(|id| snap.leaves_of(*id)) {
-        let Some(o) = snap.object(leaf) else { continue };
-        match split_passes_by(snap, o) {
-            Some(why) => {
-                first.get_or_insert(why);
-            }
-            None => {
-                picked.insert(leaf);
-            }
+    let leaves: Vec<u64> = ids.iter().flat_map(|id| snap.leaves_of(*id)).collect();
+    if leaves.is_empty() {
+        return Some(SPLIT_SELECT.to_string());
+    }
+    look(snap.objects.len());
+    let projected: HashSet<u64> = snap.objects.iter().filter_map(|o| o.projection).collect();
+    // As the engine's `colours::why_not`.
+    let passes_by = |o: &ObjView| -> Option<String> {
+        if without_file_colours(o) {
+            Some(NO_COLOURS.into())
+        } else if o.geometry.is_empty() {
+            Some(no_lines(&o.name))
+        } else if o.parent.is_some() {
+            Some(IN_GROUP.into())
+        } else if o.projection.is_some()
+            || snap.links.by_source.contains_key(&o.id)
+            || projected.contains(&o.id)
+        {
+            Some(FOLLOWED.into())
+        } else {
+            None
         }
-    }
-    if picked.is_empty() {
-        return Some(first.unwrap_or_else(|| SPLIT_SELECT.to_string()));
-    }
-    let picked: Vec<&ObjView> = snap
+    };
+    let wanted: HashSet<u64> = leaves.iter().copied().collect();
+    look(snap.objects.len());
+    let (picked, passed): (Vec<&ObjView>, Vec<&ObjView>) = snap
         .objects
         .iter()
-        .filter(|o| picked.contains(&o.id))
-        .collect();
+        .filter(|o| wanted.contains(&o.id))
+        .partition(|o| passes_by(o).is_none());
+    if picked.is_empty() {
+        // The first one's reason, in the order they are named.
+        let first = leaves
+            .iter()
+            .find_map(|id| passed.iter().find(|o| o.id == *id));
+        return Some(
+            first
+                .and_then(|o| passes_by(o))
+                .unwrap_or_else(|| SPLIT_SELECT.to_string()),
+        );
+    }
     if picked.iter().any(|o| o.step != picked[0].step) {
         return Some(SEVERAL_STEPS.to_string());
     }

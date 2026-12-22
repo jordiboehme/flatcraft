@@ -1300,6 +1300,7 @@ fn a_split_by_colour_lands_on_the_document_as_it_is_now() {
     let r = unlocked_run(&s, "object.split_by_colour", json!({})).unwrap();
     assert_eq!(tries.load(Ordering::SeqCst), 1, "split once, then replayed");
     assert_eq!(r["colours_found"], 2, "{r}");
+    assert_eq!(r.get("revision"), None, "for the window only");
     assert_eq!(objects(&s), 3);
     assert_eq!(undo_len(&s), undo + 2, "the move and the split");
     let g = s.lock().unwrap();

@@ -839,6 +839,24 @@ impl Design {
     }
 }
 
+/// The reply `result` of a command of the window whose result was just
+/// stored in `st`, with the document's revision there (`"revision"`). The
+/// window takes the reply later, when an agent may have changed the document
+/// again, and its Undo is for this command alone.
+fn stored_at(
+    result: Result<Value, CommandError>,
+    st: &crate::session::DocState,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    let mut reply = result?;
+    if origin == Origin::User
+        && let Some(fields) = reply.as_object_mut()
+    {
+        fields.insert("revision".into(), st.revision().into());
+    }
+    Ok(reply)
+}
+
 /// A command that runs on a snapshot off the lock with its slow steps
 /// recorded (`crate::memo`). If the document is unchanged, that result is
 /// stored as it is. Else the command runs again under the lock on the
@@ -892,7 +910,7 @@ fn rebase(
         };
         if Key::of(&s, index) == key {
             s.docs[index].adopt(&base, twin);
-            return result;
+            return stored_at(result, &s.docs[index], origin);
         }
         if let Some(d) = &design
             && !d.is_same_in(&s.docs[index].document)
@@ -922,7 +940,7 @@ fn rebase(
                 .pop()
                 .expect("a scratch session has one document");
             s.docs[index].adopt(&current_base, twin);
-            return applied;
+            return stored_at(applied, &s.docs[index], origin);
         }
     }
     Err(changed_error(what))

@@ -231,6 +231,14 @@ pub struct ImportCard {
     /// [`ImportCard::colours`] fits the document as it is now
     /// ([`ImportCard::look_at_offer`]).
     offered: bool,
+    /// The project has room for the offer; [`ColourOffer::steps`] is what a
+    /// split makes at the revision in [`Self::steps_at`].
+    room: bool,
+    /// The document's revision the steps of the offer were worked out for.
+    steps_at: Option<u64>,
+    /// The objects the title is about, when the card also has the issues of
+    /// an earlier import.
+    titled: Option<Vec<u64>>,
     /// Why [`SPLIT_BUTTON`] is dimmed, `None` when it can run.
     pub split_blocked: Option<String>,
     parked: Parked,
@@ -288,6 +296,9 @@ impl ImportCard {
             key: None,
             wants_fixes: false,
             offered: colours.is_some(),
+            room: true,
+            steps_at: None,
+            titled: None,
             colours,
             split_blocked: None,
             parked: Parked::default(),
@@ -298,7 +309,8 @@ impl ImportCard {
     /// This card, with its issues, also offering [`BESIDE`] for the
     /// objects of `newer` (a later import into the same document that
     /// found nothing to report), so that import does not hide these
-    /// issues. The offer of a step per colour is the newer one's.
+    /// issues. The offer of a step per colour is the newer one's, and comes
+    /// with its title.
     pub fn with_beside_of(mut self, newer: ImportCard) -> Self {
         for id in &newer.ids {
             if !self.ids.contains(id) {
@@ -310,8 +322,15 @@ impl ImportCard {
         self.beside_send.clear();
         self.decided = self.beside_ids.is_empty();
         self.beside_stale = false;
+        if newer.colours.is_some() {
+            self.title = newer.title;
+            self.shapes = newer.shapes;
+            self.titled = Some(newer.ids);
+        }
         self.colours = newer.colours;
         self.offered = newer.offered;
+        self.room = newer.room;
+        self.steps_at = None;
         self.split_blocked = newer.split_blocked;
         self.parked = Parked::default();
         self.key = None;
@@ -363,7 +382,7 @@ impl ImportCard {
     /// Whether the card has anything to show now: an issue, [`BESIDE`] or
     /// the offer of a step per colour.
     pub fn shows(&self) -> bool {
-        !self.found.is_empty() || !self.issues.is_empty() || self.beside || self.offered
+        !self.found.is_empty() || !self.issues.is_empty() || self.beside || self.offer().is_some()
     }
 
     /// Whether the checks have to run: not for a card that only waits for
@@ -374,7 +393,7 @@ impl ImportCard {
 
     /// The offer of a step per colour, while it fits the document.
     pub fn offer(&self) -> Option<&ColourOffer> {
-        self.colours.as_ref().filter(|_| self.offered)
+        self.colours.as_ref().filter(|_| self.offered && self.room)
     }
 
     /// Looks whether the offer still fits the document of `snap`, on every
@@ -393,9 +412,45 @@ impl ImportCard {
         self.offered = fits;
         self.split_blocked = if snap.busy {
             Some(super::long::BUSY_CARD.to_string())
+        } else if snap
+            .objects
+            .iter()
+            .any(|o| o.shapes_pending && offer.ids.contains(&o.id))
+        {
+            // Nobody knows yet whether the colours are still the same.
+            Some(super::inside::EDIT_READING.to_string())
         } else {
             super::inside::split_by_colour_why(snap, &offer.ids)
         };
+    }
+
+    /// Whether [`Self::take_steps`] has to look at the document of `snap`:
+    /// the offer fits, its button can run and the document changed.
+    pub fn wants_steps(&self, snap: &Snapshot) -> bool {
+        snap.doc_id == self.doc_id
+            && self.offered
+            && self.split_blocked.is_none()
+            && self.steps_at != Some(snap.doc_rev)
+    }
+
+    /// Works out how many steps a split makes in `doc` at `revision`, so
+    /// the question stays true when steps come and go. Without room there
+    /// is no offer.
+    pub fn take_steps(&mut self, doc: &flatcraft_core::document::Document, revision: u64) {
+        let Some(offer) = &mut self.colours else {
+            return;
+        };
+        let ids: Vec<ObjectId> = offer.ids.iter().map(|id| ObjectId(*id)).collect();
+        let colours: Vec<_> = offer.colours.iter().map(|(_, c, n)| (*c, *n)).collect();
+        let steps = flatcraft_engine::colours::steps_now(doc, &ids, &colours);
+        if steps.is_some() && !self.room {
+            self.key = None;
+        }
+        self.room = steps.is_some();
+        self.steps_at = Some(revision);
+        if let Some(steps) = steps {
+            offer.steps = steps;
+        }
     }
 
     /// Takes the fixes of the parts that fall out from `issues`, a whole
@@ -463,7 +518,13 @@ impl ImportCard {
             }
             self.wants_fixes |=
                 self.key.is_some() && report.issues.iter().any(|i| i.code == floating);
-            self.shapes = report.shapes;
+            self.shapes = match &self.titled {
+                Some(ids) => {
+                    let ids: Vec<ObjectId> = ids.iter().map(|id| ObjectId(*id)).collect();
+                    report::check_light(input, Some(&ids)).shapes
+                }
+                None => report.shapes,
+            };
             self.issues = report.issues;
             self.key = Some(input.clone());
             self.beside_stale = true;
@@ -496,6 +557,37 @@ impl ImportCard {
             self.decided = true;
         }
         self.beside_stale = false;
+    }
+}
+
+/// The report of the files read again by a reload or relink (`result`) in
+/// the document `doc_id`: it goes into the card that shows, else into a
+/// card of its own. A card that waits unseen, for an Undo to bring its offer
+/// back, gives way only when there is something to report.
+pub fn read_again(card: &mut Option<ImportCard>, doc_id: u64, reloaded: &[u64], result: &Value) {
+    let waits = match card {
+        Some(c) if c.doc_id == doc_id && c.wants_check() => {
+            c.reloaded(reloaded, result);
+            if c.is_empty() {
+                *card = None;
+            }
+            return;
+        }
+        Some(c) => c.doc_id == doc_id,
+        None => false,
+    };
+    if reloaded.is_empty() {
+        return;
+    }
+    let title = if reloaded.len() == 1 {
+        "Reloaded 1 object".to_string()
+    } else {
+        format!("Reloaded {} objects", reloaded.len())
+    };
+    let new =
+        ImportCard::from_result(doc_id, title, result).map(|c| c.with_header("Reload report"));
+    if new.is_some() || !waits {
+        *card = new;
     }
 }
 
@@ -706,18 +798,20 @@ fn colour_offer(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(metrics::SPACE_12, metrics::SPACE_4);
         for c in named {
-            let r = colour_name(ui, &c.0, Some(c.1), t);
+            let r = colour_name(ui, &c.0, &c.0, Some(c.1), t);
             card(&r, &c.0, &colour_card(c), None, false);
         }
         if !others.is_empty() {
-            let r = colour_name(ui, &format!("+{}", others.len()), None, t);
             let names: Vec<&str> = others.iter().map(|(name, ..)| name.as_str()).collect();
             let more = if others.len() == 1 {
                 "1 more colour".to_string()
             } else {
                 format!("{} more colours", others.len())
             };
-            card(&r, &more, &format!("{}.", names.join(", ")), None, false);
+            let names = names.join(", ");
+            let sign = format!("+{}", others.len());
+            let r = colour_name(ui, &sign, &format!("{more}: {names}"), None, t);
+            card(&r, &more, &format!("{names}."), None, false);
         }
     });
     ui.add_space(metrics::SPACE_4);
@@ -731,10 +825,11 @@ fn colour_offer(
 
 /// `name` as one piece that never breaks over two lines, behind a swatch
 /// of `swatch` when there is one: a square of the colour, or a ring with a
-/// slash for no single colour.
+/// slash for no single colour. A screen reader says `spoken`.
 fn colour_name(
     ui: &mut Ui,
     name: &str,
+    spoken: &str,
     swatch: Option<Option<[u8; 3]>>,
     t: &Tokens,
 ) -> egui::Response {
@@ -749,7 +844,7 @@ fn colour_name(
         egui::vec2(slot + text.size().x, text.size().y),
         egui::Sense::hover(),
     );
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, name));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, spoken));
     let p = ui.painter();
     let side = metrics::MARKER_W;
     let edge = egui::Stroke::new(metrics::HAIRLINE, t.field_border);

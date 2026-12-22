@@ -1354,3 +1354,43 @@ fn a_second_snapshot_of_an_unchanged_document_reads_no_line_styles() {
     assert!(again_with_job.job_input.is_some());
     drop(s);
 }
+
+/// The Undo of the reset notice is for the reload alone: an edit of an
+/// agent that came after it takes it away.
+#[test]
+fn an_edit_after_the_reload_takes_the_undo_of_the_reset_notice_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pair.svg");
+    std::fs::write(&file, TWO_SQUARES).unwrap();
+    let (s, mut h, id) = window(&dir, |s| {
+        let id = import_file(s, &file);
+        run(
+            s,
+            "shape.set_line_style",
+            json!({ "id": id, "shapes": [{ "shape": 2 }], "style": "fold" }),
+        );
+        id
+    });
+    std::fs::write(&file, TWO_SQUARES.replace(" M70 20 H100 V50 H70 Z", "")).unwrap();
+    app_mut(&mut h).long.set_runner(|session, work| {
+        let reply = flatcraft::ui::long::run(session, work)?;
+        let star = json!({ "kind": "star", "center_mm": [150.0, 150.0] });
+        session
+            .lock()
+            .unwrap()
+            .execute("object.add_basic_shape", star, Origin::Agent)
+            .unwrap();
+        Ok(reply)
+    });
+    let doc_id = s.lock().unwrap().doc().id();
+    let ctx = h.ctx.clone();
+    let reload = flatcraft::ui::Action::run(doc_id, "object.reload", json!({ "ids": [id] }));
+    app_mut(&mut h).apply(&ctx, vec![reload]);
+    h.run_plan();
+    wait_for_long(&mut h);
+    let notes = &app(&h).ui.toasts;
+    let text = inside::line_reset_notice(1);
+    let note = notes.iter().find(|t| t.text == text).expect("a notice");
+    assert_eq!(note.action, None);
+    assert_eq!(s.lock().unwrap().doc().document.objects.len(), 2);
+}
