@@ -329,3 +329,59 @@ fn a_saved_pin_list_does_not_gain_the_new_pin() {
     assert_eq!(at("view.material_colours"), at("view.kept").map(|i| i + 1));
     assert!(at("view.kept").is_some());
 }
+
+/// The 0.1.0 and 0.3.0 shapes get 5 mm as the distance from the edge on a
+/// roll, and a broken value resets nothing else.
+#[test]
+fn old_preferences_get_5_mm_on_a_roll() {
+    let v010 = "theme = \"Dark\"\npanel_objects = \"collapsed\"\npanel_settings = \"open\"\npanel_cut = \"open\"\nribbon_pins = [\"zoom.fit\"]\nrecent_projects = [\"/tmp/a.flatcraft\"]\n";
+    let v030 = "theme = \"Light\"\npanel_objects = \"collapsed\"\npanel_settings = \"collapsed\"\npanel_cut = \"open\"\npanel_machines = \"collapsed\"\nribbon_pins = [\"panel.objects\"]\nmat_color_dark = \"#010203\"\nkeyboard_start = true\n\n[jobs_list]\ndays = 20\n\n[snap]\non = false\n";
+    for old in [v010, v030] {
+        let p = load(old);
+        assert_eq!(p.roll_start_gap(), 5.0);
+        assert_eq!(p.roll_start_gap_mm, 5.0);
+        // The value alone changes, whatever is in the file.
+        for (value, gap) in [
+            ("\"x\"", 5.0),
+            ("-3", 0.0),
+            ("-3.5", 0.0),
+            ("500", 100.0),
+            ("0", 0.0),
+            ("0.0", 0.0),
+            ("12", 12.0),
+            ("2.5", 2.5),
+            ("nan", 5.0),
+            ("inf", 5.0),
+            ("true", 5.0),
+            ("[1]", 5.0),
+        ] {
+            let with = load(&format!("roll_start_gap_mm = {value}\n{old}"));
+            assert_eq!(with.roll_start_gap(), gap, "{value}");
+            let rest = Preferences {
+                roll_start_gap_mm: p.roll_start_gap_mm,
+                ..with
+            };
+            assert_eq!(rest, p, "{value}");
+        }
+    }
+    let p = load(v010);
+    assert_eq!(p.recent_projects.len(), 1);
+    assert_eq!(p.theme, Theme::Dark);
+    let p = load(v030);
+    assert_eq!(p.jobs_list, JobsListLimit::Days(20));
+    assert!(p.keyboard_start && !p.snap.on);
+    assert_eq!(p.mat_color_dark, [1, 2, 3]);
+}
+
+#[test]
+fn the_distance_on_a_roll_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    for gap in [0.0, 2.5, 100.0] {
+        let p = Preferences {
+            roll_start_gap_mm: gap,
+            ..Preferences::default()
+        };
+        p.save(dir.path()).unwrap();
+        assert_eq!(Preferences::load(dir.path()).roll_start_gap(), gap);
+    }
+}

@@ -787,6 +787,24 @@ pub struct JobSettings {
     /// written while unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roll_width_mm: Option<f64>,
+    /// Start at the origin on a roll: the whole job moves to the corner
+    /// where the cut starts, whatever place it has in Layout. Not written
+    /// while on; new in 0.4.0 (older versions read the file and cut at the
+    /// place in Layout).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub start_at_origin: bool,
+    /// Distance from the edge of the roll to the first cut, mm, 0 included.
+    /// `None` takes the default of the preferences. Not written while unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_gap_mm: Option<f64>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(on: &bool) -> bool {
+    *on
 }
 
 impl JobSettings {
@@ -803,6 +821,8 @@ impl JobSettings {
             mirror: None,
             mirror_for_plain: false,
             roll_width_mm: None,
+            start_at_origin: true,
+            start_gap_mm: None,
         }
     }
 

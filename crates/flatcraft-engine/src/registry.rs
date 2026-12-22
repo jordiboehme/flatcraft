@@ -126,6 +126,7 @@ static ALL: &[&dyn Command] = &[
     &profiles::JobSetMaterial,
     &profiles::JobSetMedia,
     &profiles::JobSetRollWidth,
+    &profiles::JobSetStartAtOrigin,
     &profiles::JobSetOverrides,
     &profiles::JobSetStrategy,
     &profiles::JobSetWeeding,

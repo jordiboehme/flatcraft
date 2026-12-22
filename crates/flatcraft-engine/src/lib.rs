@@ -56,6 +56,7 @@ pub mod shapes;
 pub mod sheet;
 pub mod simulate;
 pub mod snapping;
+pub mod start;
 pub mod steps;
 pub mod test_project;
 pub mod text;

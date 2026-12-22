@@ -331,6 +331,68 @@ command!(
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct StartAtOriginParams {
+    /// Start at the origin (true) or cut where Layout has the job (false).
+    pub on: Option<bool>,
+    /// The distance from the edge of the roll to the first cut in mm, 0 to 1000; null takes the person's default.
+    #[serde(default, deserialize_with = "present")]
+    pub distance_mm: Option<Option<f64>>,
+}
+
+/// The refusal of a distance from the edge out of its range.
+pub fn start_gap_range() -> String {
+    format!(
+        "The distance from the edge is 0 to {} mm.",
+        crate::start::MAX_START_GAP_MM
+    )
+}
+
+fn run_set_start_at_origin(
+    s: &mut Session,
+    p: StartAtOriginParams,
+    _: Origin,
+) -> Result<Value, CommandError> {
+    if p.on.is_none() && p.distance_mm.is_none() {
+        return Err(CommandError::InvalidParams(
+            "give on, distance_mm or both".into(),
+        ));
+    }
+    let job = &s.doc().document.job;
+    let plotter = s
+        .profiles
+        .plotter(&job.plotter_id)
+        .map_err(super::profile_error)?;
+    let (media, _) = super::effective_media(&plotter, job)?;
+    if !media.is_roll() {
+        return Err(CommandError::Refused(NOT_A_ROLL.into()));
+    }
+    if let Some(Some(mm)) = p.distance_mm
+        && !(0.0..=crate::start::MAX_START_GAP_MM).contains(&mm)
+    {
+        return Err(CommandError::Refused(start_gap_range()));
+    }
+    let job = &mut s.doc_mut().document.job;
+    if let Some(on) = p.on {
+        job.start_at_origin = on;
+    }
+    if let Some(gap) = p.distance_mm {
+        job.start_gap_mm = gap;
+    }
+    Ok(crate::start::state_json(s))
+}
+
+command!(
+    JobSetStartAtOrigin,
+    id: "job.set_start_at_origin",
+    title: "Start at the origin",
+    mutates: true,
+    params: StartAtOriginParams,
+    run: run_set_start_at_origin,
+    description: "On a roll, moves the whole job to the corner where the cut starts (corner), so no material is wasted. on: true (the default) or false, then the job is cut where Layout has it. distance_mm: the room between the edge of the roll and the first cut, 0 to 1000; 0 is as close as the cutter can cut, null takes default_mm, the person's setting, which no command changes. More than default_mm only goes along the feed. true_distance_mm is what the cut really keeps: with FlatCraft's own blade correction 0 becomes about 0.3 mm, and a job nearly as large as the roll gets less than you asked for. All steps move together, and send with ids moves by the same amount. While it is on, the place of the objects in Layout does not matter, also beside the roll or at negative coordinates: only the size of the whole job counts. A job too large for the roll is not moved and not cut, and why says by how much. The objects in the document never move: add moved_by_mm to their positions to get the place on the roll. Saved with the project. Refused while the media is not a roll. Returns {on, distance_mm (the project's, or null), default_mm, corner (bottom_right, bottom_left, top_right or top_left, as seen on the canvas), moved_by_mm: {x, y} or null, true_distance_mm: {along, across} or null, why (why nothing moves, or null)}.",
+);
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct OverridesParams {
     /// Speed override; must be inside the plotter's speed_range. null removes the override, so the material value applies again.
     #[serde(default, deserialize_with = "present")]

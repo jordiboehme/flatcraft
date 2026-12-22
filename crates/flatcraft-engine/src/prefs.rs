@@ -23,6 +23,32 @@ fn lenient_jobs_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<JobsListL
         .unwrap_or_default())
 }
 
+/// A distance from the edge on a roll, held inside [`ROLL_START_GAP_MM`],
+/// else the default: a value that is no number never resets every other
+/// preference.
+fn lenient_gap<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let gap = match toml::Value::deserialize(d)? {
+        toml::Value::Float(v) => v,
+        toml::Value::Integer(v) => v as f64,
+        _ => f64::NAN,
+    };
+    Ok(held_gap(gap))
+}
+
+fn held_gap(mm: f64) -> f64 {
+    if mm.is_finite() {
+        mm.clamp(*ROLL_START_GAP_MM.start(), *ROLL_START_GAP_MM.end())
+    } else {
+        DEFAULT_ROLL_START_GAP_MM
+    }
+}
+
+/// The range of the distance from the edge on a roll, mm.
+pub const ROLL_START_GAP_MM: std::ops::RangeInclusive<f64> = 0.0..=100.0;
+
+/// That distance on a new install: room for the warm-up cut and a lead-in.
+const DEFAULT_ROLL_START_GAP_MM: f64 = 5.0;
+
 /// The counts the limit of Recent in Jobs takes: jobs or days.
 pub const JOBS_LIST_RANGE: std::ops::RangeInclusive<u32> = 1..=365;
 
@@ -237,6 +263,14 @@ pub struct Preferences {
     /// key has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_save_folder: Option<PathBuf>,
+    /// "Distance from the edge on a roll", mm: how far a job that starts at
+    /// the origin keeps from the edge of the roll, unless its project has a
+    /// distance of its own. Only the Settings window writes it; commands
+    /// read it and never change it. A file without the key (0.1.0 to 0.3.x)
+    /// or with a value that is no number gets 5. Read it with
+    /// [`Preferences::roll_start_gap`].
+    #[serde(deserialize_with = "lenient_gap")]
+    pub roll_start_gap_mm: f64,
 }
 
 /// The range of the snap distance, in screen pixels.
@@ -507,6 +541,7 @@ impl Default for Preferences {
             jobs_list: JobsListLimit::default(),
             offer_save: true,
             last_save_folder: None,
+            roll_start_gap_mm: DEFAULT_ROLL_START_GAP_MM,
         }
     }
 }
@@ -519,6 +554,11 @@ impl Preferences {
         } else {
             self.mat_color_light
         }
+    }
+
+    /// [`Preferences::roll_start_gap_mm`], held inside [`ROLL_START_GAP_MM`].
+    pub fn roll_start_gap(&self) -> f64 {
+        held_gap(self.roll_start_gap_mm)
     }
 
     /// Loads the preferences. A missing file gives the defaults; a broken file
