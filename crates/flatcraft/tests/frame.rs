@@ -158,17 +158,23 @@ fn the_workspaces_are_called_home_layout_and_prepare() {
     );
 }
 
-/// The keys in the switcher's card come from the order of the table.
+/// The keys in the switcher's card come in the order of the table, each
+/// number from the workspace's row of the shortcut table.
 #[test]
 fn the_keys_text_follows_the_table() {
-    use flatcraft::ui::{frame, switcher};
+    use flatcraft::ui::{frame, help, switcher};
     let keys = switcher::keys();
     assert_eq!(
         keys,
         "Keys: Cmd+1 Home, Cmd+2 Layout, Cmd+3 Prepare, Cmd+4 Jobs, Cmd+5 Journal (Ctrl instead of Cmd on Windows and Linux)."
     );
-    for (i, r) in frame::WORKSPACES.iter().enumerate() {
-        assert!(keys.contains(&format!("Cmd+{} {}", i + 1, r.name)));
+    for r in &frame::WORKSPACES {
+        let what = format!("Show {}", r.name);
+        let row = help::SHORTCUTS.iter().find(|s| s.what == what);
+        let key = row
+            .and_then(|s| s.key())
+            .unwrap_or_else(|| panic!("{what}"));
+        assert!(keys.contains(&format!("Cmd+{} {}", key.name(), r.name)));
     }
 }
 

@@ -5,7 +5,7 @@ use common::RunPlan;
 
 use common::{AppHarness, app, app_mut, harness, import_square, painted, session, to_layout};
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::{Workspace, switcher};
 use flatcraft_engine::session::Origin;
 use serde_json::json;
@@ -18,6 +18,32 @@ fn texts(h: &AppHarness) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// The rectangle of the list's row of `w`.
+fn row_rect(h: &AppHarness, w: Workspace) -> egui::Rect {
+    h.get_by_role_and_label(Role::Button, w.name()).rect()
+}
+
+/// The workspaces whose row has the focus.
+fn focused_rows(h: &AppHarness) -> Vec<Workspace> {
+    switcher::choices()
+        .filter(|w| h.get_by_role_and_label(Role::Button, w.name()).is_focused())
+        .collect()
+}
+
+fn tile_has_focus(h: &AppHarness) -> bool {
+    h.get_by_role_and_label(Role::Button, "Workspace")
+        .is_focused()
+}
+
+/// A window of `size` on Jobs, whose bar and view have no button with a
+/// workspace's name.
+fn on_jobs(dir: &tempfile::TempDir, size: [f32; 2]) -> AppHarness {
+    let mut h = common::harness_sized(dir, session(dir), size, 8, |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    h
 }
 
 fn open_list(h: &mut AppHarness) {
@@ -147,6 +173,180 @@ fn arrows_move_enter_picks_and_escape_closes() {
     h.run_plan();
     assert!(h.query_by_label("WORKSPACE").is_none());
     assert_eq!(app(&h).ui.workspace, Workspace::Layout);
+}
+
+#[test]
+fn the_list_fits_under_the_tile_in_the_smallest_window() {
+    for size in [flatcraft::ui::MIN_WINDOW, [1400.0, 900.0]] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = on_jobs(&dir, size);
+        open_list(&mut h);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+        let tile = h.get_by_role_and_label(Role::Button, "Workspace").rect();
+        let footer = h.get_by_label(switcher::FOOTER).rect();
+        let rows: Vec<egui::Rect> = switcher::choices().map(|w| row_rect(&h, w)).collect();
+        for r in rows.iter().chain([&footer]) {
+            assert!(window.contains_rect(*r), "{r:?} leaves {size:?}");
+            assert!(r.top() >= tile.bottom(), "{r:?} covers the tile {tile:?}");
+        }
+        for pair in rows.windows(2) {
+            assert!(pair[0].bottom() <= pair[1].top(), "{pair:?} overlap");
+        }
+        assert!(rows.last().unwrap().bottom() <= footer.top());
+        // Six workspaces fit the smallest window too: what is above the
+        // rows and below them, as measured here, and six rows.
+        let above = rows[0].top();
+        let popup = painted(&h)
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) if r.rect.contains_rect(footer) => Some(r.rect),
+                _ => None,
+            })
+            .filter(|r| r.contains_rect(rows[0]) && r.width() < rows[0].width() + 40.0)
+            .map(|r| r.bottom())
+            .fold(footer.bottom(), f32::max);
+        let below = popup - rows.last().unwrap().bottom();
+        let six = above + 6.0 * (56.0 + 4.0) + below;
+        assert!(six <= 600.0, "six rows need {six} pt");
+        assert!((rows[0].height() - 56.0).abs() < 0.5, "{:?}", rows[0]);
+    }
+}
+
+#[test]
+fn a_low_window_scrolls_to_every_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = on_jobs(&dir, [900.0, 380.0]);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 380.0));
+    open_list(&mut h);
+    let all: Vec<Workspace> = switcher::choices().collect();
+    // The heading and the footer stay on screen.
+    for text in ["WORKSPACE", switcher::FOOTER] {
+        assert!(window.contains_rect(h.get_by_label(text).rect()), "{text}");
+    }
+    // It starts on the current one, though the pointer is on the tile.
+    assert_eq!(focused_rows(&h), [Workspace::Jobs]);
+    for _ in &all {
+        h.key_press(egui::Key::ArrowUp);
+        h.run_plan();
+    }
+    for (i, w) in all.iter().enumerate() {
+        if i > 0 {
+            h.key_press(egui::Key::ArrowDown);
+            h.run_plan();
+        }
+        assert_eq!(focused_rows(&h), [*w]);
+        let (row, footer) = (row_rect(&h, *w), h.get_by_label(switcher::FOOTER).rect());
+        assert!(window.contains_rect(row), "{w:?} at {row:?}");
+        assert!(row.bottom() <= footer.top(), "{w:?} under the footer");
+        assert!(row.top() >= h.get_by_label("WORKSPACE").rect().bottom());
+    }
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, *all.last().unwrap());
+    assert!(h.query_by_label("WORKSPACE").is_none());
+}
+
+#[test]
+fn the_arrow_keys_move_the_focus_and_escape_gives_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = on_jobs(&dir, [1400.0, 900.0]);
+    open_list(&mut h);
+    let all: Vec<Workspace> = switcher::choices().collect();
+    assert_eq!(focused_rows(&h), [Workspace::Jobs], "the current one");
+    let mut at = all.iter().position(|w| *w == Workspace::Jobs).unwrap();
+    let last = all.len() - 1;
+    let shift = egui::Modifiers::SHIFT;
+    let none = egui::Modifiers::NONE;
+    for (modifiers, key, down) in [
+        (none, egui::Key::ArrowUp, false),
+        (none, egui::Key::ArrowUp, false),
+        (none, egui::Key::ArrowUp, false),
+        (none, egui::Key::ArrowDown, true),
+        (none, egui::Key::Tab, true),
+        (none, egui::Key::ArrowDown, true),
+        (shift, egui::Key::Tab, false),
+        (none, egui::Key::ArrowUp, false),
+        (none, egui::Key::Tab, true),
+        (none, egui::Key::Tab, true),
+        (none, egui::Key::Tab, true),
+    ] {
+        at = if down {
+            (at + 1).min(last)
+        } else {
+            at.saturating_sub(1)
+        };
+        h.key_press_modifiers(modifiers, key);
+        h.run_plan();
+        assert_eq!(focused_rows(&h), [all[at]], "after {key:?}");
+        assert!(!tile_has_focus(&h));
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(h.query_by_label("WORKSPACE").is_none());
+    assert!(tile_has_focus(&h), "Escape gives the focus back");
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    // The Enter that opens the list picks nothing from it.
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(focused_rows(&h), [Workspace::Jobs]);
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+}
+
+/// A pick by mouse leaves the keys to the canvas, as before: a focus on
+/// the tile would take Delete and the arrow keys from the design.
+#[test]
+fn a_mouse_pick_leaves_the_keys_to_the_canvas() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = on_jobs(&dir, [1400.0, 900.0]);
+    open_list(&mut h);
+    h.get_by_role_and_label(Role::Button, "Prepare").click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert!(h.query_by_label("WORKSPACE").is_none());
+    assert_eq!(h.ctx.memory(|m| m.focused()), None);
+}
+
+#[test]
+fn each_row_tells_a_screen_reader_what_it_is_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let machine = common::held::test_machine(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
+    h.run_plan();
+    let check = |h: &AppHarness, waits: Option<Workspace>| {
+        for w in switcher::choices() {
+            let row = h.get_by_role_and_label(Role::Button, w.name());
+            let node = row.accesskit_node();
+            let node = node.data();
+            assert_eq!(
+                node.toggled() == Some(egui::accesskit::Toggled::True),
+                w == Workspace::Journal,
+                "{w:?}"
+            );
+            let want = if waits == Some(w) {
+                format!("1 waits for you. {}", switcher::purpose(w))
+            } else {
+                switcher::purpose(w).to_string()
+            };
+            assert_eq!(node.description(), Some(want.as_str()), "{w:?}");
+        }
+    };
+    open_list(&mut h);
+    check(&h, None);
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    let job = common::held::send(&s, &machine);
+    common::held::step_until(&mut h, "the start check", |h| {
+        !app(h).ui.start_check.cards.is_empty()
+    });
+    // The send may have opened Jobs.
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
+    h.run_plan();
+    open_list(&mut h);
+    check(&h, Some(Workspace::Jobs));
+    common::held::runner(&s).stop(job);
 }
 
 #[test]

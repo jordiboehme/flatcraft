@@ -2,11 +2,14 @@
 //! ribbon block. Its popup lists the workspaces, one row each.
 
 use egui::accesskit::Role;
-use egui::{Align2, Color32, CornerRadius, Key, Modifiers, Rect, Sense, Ui, Vec2, WidgetInfo};
+use egui::{
+    Align2, Color32, CornerRadius, FocusDirection, Id, Key, Modifiers, Rect, Sense, Ui, Vec2,
+    WidgetInfo,
+};
 
 use super::icons::{self, Icon};
 use super::theme::Tokens;
-use super::{Action, FlatCraftApp, Workspace, frame, groups, metrics};
+use super::{Action, FlatCraftApp, Workspace, frame, groups, help, metrics};
 
 /// The workspaces the popup offers, in the order of the table.
 pub fn choices() -> impl Iterator<Item = Workspace> {
@@ -22,15 +25,25 @@ use super::metrics::TILE_PAD;
 /// The width of the rows of the list.
 const LIST_WIDTH: f32 = 380.0;
 /// The height of one row of the list.
-const ROW_HEIGHT: f32 = 76.0;
+///
+/// Six rows, the heading and the footer fit under the tile in the smallest
+/// window ([`super::MIN_WINDOW`]); in a lower one the rows scroll.
+const ROW_HEIGHT: f32 = 56.0;
 
-/// The workspace keys, in the switcher's card: Cmd and the place in
-/// [`frame::WORKSPACES`].
+/// The room of the line over the footer.
+const SEPARATOR: f32 = 6.0;
+
+/// The workspace keys, in the switcher's card: in the order of
+/// [`frame::WORKSPACES`], each with the key of its "Show ..." row in
+/// [`help::SHORTCUTS`]. A workspace without such a row is left out.
 pub fn keys() -> String {
     let keys: Vec<String> = frame::WORKSPACES
         .iter()
-        .enumerate()
-        .map(|(i, r)| format!("Cmd+{} {}", i + 1, r.name))
+        .filter_map(|r| {
+            let what = format!("Show {}", r.name);
+            let key = help::SHORTCUTS.iter().find(|s| s.what == what)?.key()?;
+            Some(format!("Cmd+{} {}", key.name(), r.name))
+        })
         .collect();
     format!(
         "Keys: {} (Ctrl instead of Cmd on Windows and Linux).",
@@ -47,6 +60,16 @@ pub fn purpose(w: Workspace) -> &'static str {
 /// with dots.
 pub fn holds(w: Workspace) -> String {
     frame::row(w).toolbar.group_names().join(" \u{b7} ")
+}
+
+/// What a screen reader says about a workspace's row besides its name:
+/// what it is for, after what waits there (`marker` > 0).
+fn row_description(w: Workspace, marker: usize) -> String {
+    if marker > 0 {
+        format!("{}. {}", marker_line(marker), purpose(w))
+    } else {
+        purpose(w).to_string()
+    }
 }
 
 /// What a workspace's marker says in its row of the list: how many
@@ -166,94 +189,208 @@ fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
     groups::card(&resp, "Workspace", &hint, None, false);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Workspace"));
 
-    let cursor_id = egui::Id::unique("flatcraft-workspace-cursor");
-    let open = egui::Popup::menu(&resp).show(|ui| {
+    list(ui, &t, &resp, current, &markers, actions);
+}
+
+/// The open list between two frames.
+#[derive(Clone, Copy)]
+struct ListState {
+    /// The row with the mark and the focus.
+    cursor: usize,
+    /// The tile had the focus when the list opened.
+    from_tile: bool,
+}
+
+/// The popup under the tile `tile`: the heading, one row per workspace and
+/// the footer. The rows scroll when the window is too low for all of them.
+///
+/// The marked row has egui's focus, so there is one mark and a screen
+/// reader follows it: Down and Tab go to the next row, Up and Shift+Tab to
+/// the one before.
+fn list(
+    ui: &mut Ui,
+    t: &Tokens,
+    tile: &egui::Response,
+    current: Workspace,
+    markers: &[(Workspace, usize)],
+    actions: &mut Vec<Action>,
+) {
+    let state_id = Id::unique("flatcraft-workspace-cursor");
+    let choices: Vec<Workspace> = choices().collect();
+    let row_id = |w: Workspace| state_id.with(w.name());
+    let step = ROW_HEIGHT + metrics::SPACE_4;
+    let window_bottom = ui.ctx().content_rect().bottom();
+    let mut picked = None;
+    let mut by_key = false;
+    let open = egui::Popup::menu(tile).show(|ui| {
         ui.set_width(LIST_WIDTH);
         ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
+        let content_top = ui.cursor().top();
         ui.label(
             egui::RichText::new("WORKSPACE")
                 .font(metrics::caption())
                 .color(t.text_dim),
         );
+        let heading_height = ui.cursor().top() - content_top;
+        let margin = egui::Frame::popup(ui.style()).total_margin();
         // The first frame only opens: the Enter that opened the list must
         // not also pick from it.
-        let choices: Vec<Workspace> = choices().collect();
-        let fresh = ui.data(|d| d.get_temp::<usize>(cursor_id)).is_none();
-        let mut cursor = ui
-            .data(|d| d.get_temp::<usize>(cursor_id))
-            .unwrap_or_else(|| {
-                // Start on the row under the pointer, else on the current one.
-                let top = ui.cursor().min;
-                let pointer = ui.input(|i| i.pointer.hover_pos());
-                (0..choices.len())
-                    .find(|i| {
-                        let y = top.y + *i as f32 * (ROW_HEIGHT + ui.spacing().item_spacing.y);
-                        let r = Rect::from_min_size(
-                            egui::pos2(top.x, y),
-                            Vec2::new(LIST_WIDTH, ROW_HEIGHT),
-                        );
-                        pointer.is_some_and(|p| r.contains(p))
-                    })
-                    .or_else(|| choices.iter().position(|w| *w == current))
-                    .unwrap_or(0)
-            });
-        let mut picked = None;
-        if !fresh {
-            let (down, up, enter) = ui.input_mut(|i| {
-                (
-                    i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                    i.consume_key(Modifiers::NONE, Key::ArrowUp),
-                    i.consume_key(Modifiers::NONE, Key::Enter),
-                )
-            });
-            if down {
-                cursor = (cursor + 1).min(choices.len() - 1);
+        let state = ui.data(|d| d.get_temp::<ListState>(state_id));
+        let fresh = state.is_none();
+        let mut state = state.unwrap_or_else(|| {
+            // Start on the row under the pointer, else on the current one.
+            // The menu's own place is not settled in this frame, so count
+            // from the tile.
+            let top =
+                tile.rect.left_bottom() + egui::vec2(margin.left, margin.top + heading_height);
+            let pointer = ui.input(|i| i.pointer.hover_pos());
+            let cursor = (0..choices.len())
+                .find(|i| {
+                    let r = Rect::from_min_size(
+                        egui::pos2(top.x, top.y + *i as f32 * step),
+                        Vec2::new(LIST_WIDTH, ROW_HEIGHT),
+                    );
+                    pointer.is_some_and(|p| r.contains(p))
+                })
+                .or_else(|| choices.iter().position(|w| *w == current))
+                .unwrap_or(0);
+            ListState {
+                cursor,
+                from_tile: tile.has_focus(),
             }
-            if up {
-                cursor = cursor.saturating_sub(1);
+        });
+        let focused = ui.memory(|m| m.focused());
+        if fresh && let Some(id) = focused {
+            // The list takes the keys in the next frame.
+            ui.memory_mut(|m| m.surrender_focus(id));
+        }
+        let on_row = choices.iter().position(|w| focused == Some(row_id(*w)));
+        // A dialog over the list, or a field clicked beside it, has the keys.
+        let active = !fresh
+            && (on_row.is_some() || focused.is_none_or(|id| id == tile.id))
+            && ui.memory(|m| m.allows_interaction(ui.layer_id()));
+        let mut scroll = false;
+        if active {
+            // A screen reader may have moved the focus to a row.
+            state.cursor = on_row.unwrap_or(state.cursor);
+            let (next, back, enter) = ui.input_mut(|i| {
+                let down = i.consume_key(Modifiers::NONE, Key::ArrowDown);
+                let up = i.consume_key(Modifiers::NONE, Key::ArrowUp);
+                // Shift+Tab first: a key without modifiers matches it too.
+                let shift_tab = i.consume_key(Modifiers::SHIFT, Key::Tab);
+                let tab = i.consume_key(Modifiers::NONE, Key::Tab);
+                let enter = i.consume_key(Modifiers::NONE, Key::Enter);
+                (down || tab, up || shift_tab, enter)
+            });
+            if next {
+                state.cursor = (state.cursor + 1).min(choices.len() - 1);
+            }
+            if back {
+                state.cursor = state.cursor.saturating_sub(1);
             }
             if enter {
-                picked = Some(choices[cursor]);
+                picked = Some(choices[state.cursor]);
+                by_key = true;
             }
+            let id = row_id(choices[state.cursor]);
+            scroll = focused != Some(id);
+            ui.memory_mut(|m| {
+                // These keys are the list's: egui does not move the focus too.
+                m.move_focus(FocusDirection::None);
+                if scroll {
+                    m.request_focus(id);
+                }
+            });
         }
-        for (i, w) in choices.into_iter().enumerate() {
-            let marker = markers.iter().find(|(m, _)| *m == w).map_or(0, |(_, n)| *n);
-            let r = row(ui, &t, w, w == current, i == cursor, marker);
-            r.widget_info(|| WidgetInfo::selected(Role::Button, true, w == current, w.name()));
-            if marker > 0 {
-                groups::card(
-                    &r,
-                    &marker_line(marker),
-                    &marker_card(w, marker),
-                    None,
-                    false,
-                );
-            }
-            if r.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
-                cursor = i;
-            }
-            if r.clicked() {
-                picked = Some(w);
-            }
-        }
-        ui.add_space(metrics::SPACE_2);
-        ui.separator();
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(FOOTER)
-                    .font(metrics::small())
-                    .color(t.text_dim),
+        // The rows get what the heading, the footer and the menu's margins
+        // leave of the room between the tile and the window's bottom.
+        let footer = egui::RichText::new(FOOTER)
+            .font(metrics::small())
+            .color(t.text_dim);
+        let footer_height = ui.fonts_mut(|f| {
+            f.layout(
+                FOOTER.to_owned(),
+                metrics::small(),
+                t.text_dim,
+                ui.available_width(),
             )
-            .wrap(),
-        );
-        ui.data_mut(|d| d.insert_temp(cursor_id, cursor));
-        if let Some(w) = picked {
-            actions.push(Action::SetWorkspace(w));
+            .size()
+            .y
+        });
+        let below = 2.0 * metrics::SPACE_4 + metrics::SPACE_2 + SEPARATOR + footer_height;
+        let room = window_bottom
+            - tile.rect.bottom()
+            - heading_height
+            - below
+            - margin.sum().y
+            - metrics::SPACE_8;
+        let mut rows = egui::ScrollArea::vertical()
+            .id_salt("flatcraft-workspace-rows")
+            .max_height(room.max(ROW_HEIGHT))
+            .min_scrolled_height(ROW_HEIGHT);
+        if fresh {
+            rows = rows.vertical_scroll_offset(0.0);
+        }
+        rows.show(ui, |ui| {
+            for (i, w) in choices.iter().copied().enumerate() {
+                let marker = markers.iter().find(|(m, _)| *m == w).map_or(0, |(_, n)| *n);
+                let marked = i == state.cursor;
+                let r = row(ui, t, w, row_id(w), w == current, marked, marker);
+                r.widget_info(|| WidgetInfo::selected(Role::Button, true, w == current, w.name()));
+                ui.ctx().accesskit_node_builder(r.id, |node| {
+                    node.set_description(row_description(w, marker));
+                });
+                if marked && scroll {
+                    r.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+                }
+                if marker > 0 {
+                    groups::card(
+                        &r,
+                        &marker_line(marker),
+                        &marker_card(w, marker),
+                        None,
+                        false,
+                    );
+                }
+                // The mark follows the pointer, not a pointer that rests
+                // while the keys move the mark.
+                let moved = ui.input(|i| {
+                    i.pointer.delta() != Vec2::ZERO || i.smooth_scroll_delta != Vec2::ZERO
+                });
+                if active && r.hovered() && moved && state.cursor != i {
+                    state.cursor = i;
+                    r.request_focus();
+                }
+                if r.clicked() {
+                    picked = Some(w);
+                    by_key |= !r.clicked_by(egui::PointerButton::Primary);
+                }
+            }
+        });
+        ui.add_space(metrics::SPACE_2);
+        ui.add(egui::Separator::default().spacing(SEPARATOR));
+        ui.add(egui::Label::new(footer).wrap());
+        ui.data_mut(|d| d.insert_temp(state_id, state));
+        if picked.is_some() {
             ui.close();
         }
+        state
     });
-    if open.is_none() {
-        ui.data_mut(|d| d.remove::<usize>(cursor_id));
+    let Some(open) = open else {
+        ui.data_mut(|d| d.remove::<ListState>(state_id));
+        return;
+    };
+    if let Some(w) = picked {
+        actions.push(Action::SetWorkspace(w));
+        // Back to where the keys were. After a pick by mouse nothing has
+        // the focus: the tile would take the keys from the canvas.
+        if by_key && open.inner.from_tile {
+            tile.request_focus();
+        } else {
+            ui.memory_mut(|m| m.surrender_focus(row_id(choices[open.inner.cursor])));
+        }
+    } else if ui.input(|i| i.key_pressed(Key::Escape)) {
+        tile.request_focus();
     }
 }
 
@@ -426,17 +563,19 @@ fn row(
     ui: &mut Ui,
     t: &Tokens,
     w: Workspace,
+    id: Id,
     current: bool,
     cursor: bool,
     marker: usize,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(LIST_WIDTH, ROW_HEIGHT), Sense::click());
+    let (_, rect) = ui.allocate_space(Vec2::new(LIST_WIDTH, ROW_HEIGHT));
+    let resp = ui.interact(rect, id, Sense::click());
     if !ui.is_rect_visible(rect) {
         return resp;
     }
     let accent = w.accent(t);
     let r = t.radius;
-    let fill = if cursor || resp.hovered() {
+    let fill = if cursor {
         t.surface
     } else if current {
         accent.gamma_multiply(0.08)
@@ -478,7 +617,7 @@ fn row(
     );
     let x = tile_rect.right() + 12.0;
     let name = painter.text(
-        egui::pos2(x, rect.top() + 10.0),
+        egui::pos2(x, rect.top() + 5.0),
         Align2::LEFT_TOP,
         w.name(),
         metrics::heading(),
@@ -509,14 +648,14 @@ fn row(
         );
     }
     painter.text(
-        egui::pos2(x, rect.top() + 31.0),
+        egui::pos2(x, rect.top() + 22.0),
         Align2::LEFT_TOP,
         purpose(w),
         metrics::secondary(),
         t.text,
     );
     painter.text(
-        egui::pos2(x, rect.top() + 51.0),
+        egui::pos2(x, rect.top() + 38.0),
         Align2::LEFT_TOP,
         holds(w),
         metrics::small(),
