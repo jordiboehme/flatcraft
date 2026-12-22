@@ -628,6 +628,53 @@ fn squares(h: &DialogHarness, colour: [u8; 3]) -> usize {
         .count()
 }
 
+/// The colour's square stands on the last line of the words `label`, right
+/// after the last one.
+fn square_after(h: &DialogHarness, label: &str) -> bool {
+    fn end_of(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().find_map(|s| end_of(s, label)),
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let row = t.galley.rows.last()?;
+                Some(row.rect().translate(t.pos.to_vec2()))
+            }
+            _ => None,
+        }
+    }
+    // output: what the last frame painted is the state to read
+    let mut shapes = h.output().shapes.iter();
+    let last = shapes.find_map(|c| end_of(&c.shape, label)).unwrap();
+    let square = h
+        .get_by_role_and_label(Role::Image, "Material colour: red")
+        .rect();
+    let gap = square.left() - last.right();
+    (0.0..=8.0).contains(&gap) && last.y_range().contains(square.center().y)
+}
+
+/// Whatever the length of the material's name, the square stays with its
+/// last word and inside the card.
+#[test]
+fn a_long_material_name_keeps_the_square_at_its_last_word() {
+    let red = [0xD6, 0x28, 0x28];
+    let mut c = next_step(ToolLine::Blade {
+        setting: Some("3".into()),
+    });
+    c.material_colour = Some(red);
+    for n in 0..40 {
+        c.material = format!("Adhesive vinyl {}(permanent)", "a".repeat(n));
+        let h = dialog(c.clone());
+        let label = format!("{} in red", c.material);
+        assert!(square_after(&h, &label), "{label}");
+        let square = h
+            .get_by_role_and_label(Role::Image, "Material colour: red")
+            .rect();
+        assert!(
+            square.right() <= flatcraft::ui::metrics::JOBS_PANEL_W,
+            "{label}"
+        );
+    }
+}
+
 #[test]
 fn the_check_shows_the_sheet_colour() {
     let red = [0xD6, 0x28, 0x28];
@@ -642,6 +689,7 @@ fn the_check_shows_the_sheet_colour() {
     h.get_by_label("Cardstock in red");
     h.get_by_role_and_label(Role::Image, "Material colour: red");
     assert_eq!(squares(&h, red), 1);
+    assert!(square_after(&h, "Cardstock in red"));
     // The values stay on their own line.
     h.get_by_label("speed 3, force 18, 1 pass, blade 3 (suggestion)");
 }
@@ -656,12 +704,7 @@ fn the_check_shows_the_pen_colour() {
     let h = dialog(c);
     h.get_by_label("Cardstock");
     h.get_by_label(start_check::PEN_LINE);
-    let sub = h.get_by_label("Colour: red").rect();
-    let swatch = h
-        .get_by_role_and_label(Role::Image, "Material colour: red")
-        .rect();
-    let pen = h.get_by_role_and_label(Role::CheckBox, "Pen").rect();
-    assert!(sub.top() > pen.top() && swatch.top() > pen.top());
+    assert!(square_after(&h, "Colour: red"));
     assert_eq!(squares(&h, red), 1);
     assert!(h.query_by_label_contains("in red").is_none());
 }

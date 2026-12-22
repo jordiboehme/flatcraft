@@ -723,6 +723,34 @@ impl StartChecks {
     }
 }
 
+/// `words` with the square of `swatch` right after the last one, also when
+/// they wrap: they leave its room free on every line.
+fn words(ui: &mut Ui, t: &Tokens, words: RichText, swatch: Option<&Swatch>) {
+    let Some(swatch) = swatch else {
+        ui.add(egui::Label::new(words).wrap());
+        return;
+    };
+    let side = metrics::MARKER_W;
+    let room = ui.available_width() - metrics::SPACE_4 - side;
+    let galley = egui::WidgetText::from(words).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        room,
+        egui::TextStyle::Body,
+    );
+    let last = galley.rows.last().map(|row| row.rect());
+    let r = ui.add(egui::Label::new(galley));
+    let last = last
+        .unwrap_or(egui::Rect::ZERO)
+        .translate(r.rect.min.to_vec2());
+    let at = egui::Rect::from_center_size(
+        last.right_center() + egui::vec2(metrics::SPACE_4 + side / 2.0, 0.0),
+        egui::Vec2::splat(side),
+    );
+    let square = ui.interact(at, r.id.with("swatch"), egui::Sense::hover());
+    super::jobs::panel::paint_swatch(ui, t, swatch, at, &square);
+}
+
 /// One line: a tick box with the line's name (without `ticked` only the
 /// name), then its value and a dimmed line under it.
 fn line(
@@ -732,6 +760,20 @@ fn line(
     name: &str,
     value: &str,
     sub: Option<&str>,
+    extra: impl FnOnce(&mut Ui),
+) {
+    line_with(ui, t, ticked, name, (value, None), (sub, None), extra);
+}
+
+/// [`line`], the value and the line under it each with the colour square it
+/// is about.
+fn line_with(
+    ui: &mut Ui,
+    t: &Tokens,
+    ticked: Option<&mut bool>,
+    name: &str,
+    (value, value_square): (&str, Option<&Swatch>),
+    (sub, sub_square): (Option<&str>, Option<&Swatch>),
     extra: impl FnOnce(&mut Ui),
 ) {
     ui.horizontal_top(|ui| {
@@ -752,9 +794,10 @@ fn line(
         );
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = metrics::SPACE_2;
-            ui.add(egui::Label::new(RichText::new(value).color(t.text).strong()).wrap());
+            let value = RichText::new(value).color(t.text).strong();
+            words(ui, t, value, value_square);
             if let Some(sub) = sub {
-                ui.add(egui::Label::new(RichText::new(sub).color(t.text_dim)).wrap());
+                words(ui, t, RichText::new(sub).color(t.text_dim), sub_square);
             }
             extra(ui);
         });
@@ -1122,31 +1165,33 @@ pub(crate) fn body(
                 ToolLine::Blade { .. } => (swatch, None),
                 ToolLine::Pen => (None, swatch),
             };
-            let square = |ui: &mut Ui, s: &Option<Swatch>| {
-                if let Some(s) = s {
-                    super::jobs::panel::swatch(ui, t, s);
-                }
-            };
             // A mirrored cut says so, for material cut from the back.
             let numbers = match (values, flatcraft_engine::mirror::line(c.mirror)) {
                 (Some(v), Some(how)) => Some(format!("{v}. {how}")),
                 (v, how) => v.or_else(|| how.map(str::to_string)),
             };
-            line(
+            let named = in_colour(&c.material, sheet.as_ref().map(|s| s.colour));
+            line_with(
                 ui,
                 t,
                 material,
                 "Material",
-                &in_colour(&c.material, sheet.as_ref().map(|s| s.colour)),
-                numbers.as_deref(),
-                |ui| square(ui, &sheet),
+                (&named, sheet.as_ref()),
+                (numbers.as_deref(), None),
+                |_| {},
             );
             match &c.tool {
                 ToolLine::Pen => {
                     let colour = pen.as_ref().map(|s| format!("Colour: {}", s.material));
-                    line(ui, t, tool, "Pen", PEN_LINE, colour.as_deref(), |ui| {
-                        square(ui, &pen);
-                    });
+                    line_with(
+                        ui,
+                        t,
+                        tool,
+                        "Pen",
+                        (PEN_LINE, None),
+                        (colour.as_deref(), pen.as_ref()),
+                        |_| {},
+                    );
                 }
                 ToolLine::Blade { setting } => {
                     let value = match setting {
