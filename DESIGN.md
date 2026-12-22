@@ -72,6 +72,8 @@ carry no green and no cream, so the teal and the magenta stand out. A value with
 | `quality_good` | #3FB950 | #1A7F45 | Simulation grade: within the limit. |
 | `quality_warn` | #E8B23A | #A86A00 | Simulation grade: within twice the limit. |
 | `quality_bad` | #E5484D | #C82E34 | Simulation grade: beyond. |
+| `start_band` | #FFDA1F | #FFDA1F | The band at the start of a roll in Prepare. No warning. |
+| `start_band_ink` | #14161A | #14161A | Its arrows, its edge and the ring of the origin dot. |
 | `icon_paper` | #EDF0F4 | #F4F7FB | Icons: the paper shapes. |
 | `icon_cut` | #FF3D8B | #B0145A | Icons: the cut line around the paper. |
 | `icon_accent` | #35C9B9 | #0F8A7E | Icons: the part that tells what happens. |

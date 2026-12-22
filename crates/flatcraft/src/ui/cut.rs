@@ -3626,8 +3626,21 @@ fn start_line_card(snap: &Snapshot) -> String {
     if moves { MOVED_CARD } else { NOT_MOVED_CARD }.into()
 }
 
-/// Draws the start line over the canvas `rect`: the line, the dot at the
-/// origin and, beyond the line, its words with their card.
+/// The height of the band at the start of a roll, at every zoom.
+const BAND_H: f32 = metrics::SPACE_12;
+/// The room from one arrow of the band to the next, counted from the origin.
+const BAND_PITCH: f32 = 22.0;
+/// Half the width and half the height of an arrow.
+const BAND_ARROW: Vec2 = Vec2::new(5.0, 2.5);
+/// With fewer arrows than this the band has none.
+const BAND_MIN_ARROWS: usize = 3;
+/// The dot at the origin.
+const ORIGIN_DOT: f32 = 5.0;
+
+/// Draws the start of the roll over the canvas `rect`: outside the roll a
+/// band along the start line with arrows the way the roll goes on, the dot
+/// at the origin and, beyond the band, the words. Band and words have the
+/// card.
 fn draw_start_line(
     ui: &Ui,
     painter: &egui::Painter,
@@ -3641,13 +3654,26 @@ fn draw_start_line(
     };
     let ends = [view.mm_to_screen(line.p0), view.mm_to_screen(line.p1)];
     let dot = view.mm_to_screen(dot);
-    painter.line_segment(ends, Stroke::new(metrics::SPACE_2, t.text));
-    painter.circle_filled(dot, metrics::SPACE_4, t.text);
-    // Out of view the words would name another place.
+    // Out of the roll: up from its top edge, down from its end.
+    let above = snap
+        .roll
+        .is_some_and(|r| r.edge == flatcraft_engine::start::Edge::Top);
+    let out = if above { -1.0 } else { 1.0 };
+    let y = dot.y;
+    let band = Rect::from_two_pos(ends[0], Pos2::new(ends[1].x, y + out * BAND_H));
     let inner = Rect::from_min_max(rect.min + Vec2::splat(canvas::RULER), rect.max);
-    if !inner.intersects(Rect::from_two_pos(ends[0], ends[1])) {
+    if !inner.intersects(band) {
         return;
     }
+    painter.rect_filled(band, 0.0, t.start_band);
+    draw_band_arrows(painter, band, dot.x, out, t);
+    // The edge itself, on the band's side of it.
+    let edge = y + out * metrics::HAIRLINE / 2.0;
+    let edge = [Pos2::new(ends[0].x, edge), Pos2::new(ends[1].x, edge)];
+    painter.line_segment(edge, Stroke::new(metrics::HAIRLINE, t.start_band_ink));
+    let ring = Stroke::new(metrics::SPACE_2, t.start_band_ink);
+    painter.circle(dot, ORIGIN_DOT, t.start_band, ring);
+
     let galley = painter.layout_no_wrap(START_LINE_UNKNOWN.into(), metrics::small(), t.text);
     let size = galley.size();
     let x = if dot.x > ends[0].x {
@@ -3655,38 +3681,72 @@ fn draw_start_line(
     } else {
         dot.x
     };
-    let above = snap
-        .roll
-        .is_some_and(|r| r.edge == flatcraft_engine::start::Edge::Top);
     let room = inner.shrink(metrics::SPACE_8);
-    let (over, under) = (dot.y - metrics::SPACE_8 - size.y, dot.y + metrics::SPACE_8);
-    // Beyond the line, and on the roll where the view has no room there:
-    // never over the line and its dot.
-    let y = if above && over >= room.top() || !above && under + size.y > room.bottom() {
+    // Beyond the band, and on the roll where the view has no room there:
+    // never over the band and the dot.
+    let beyond = BAND_H + metrics::SPACE_4;
+    let (over, under) = if above {
+        (y - beyond - size.y, y + metrics::SPACE_8)
+    } else {
+        (y - metrics::SPACE_8 - size.y, y + beyond)
+    };
+    let top = if above && over >= room.top() || !above && under + size.y > room.bottom() {
         over
     } else {
         under
     };
     let at = Pos2::new(
         x.min(room.right() - size.x).max(room.left()),
-        y.min(room.bottom() - size.y).max(room.top()),
+        top.min(room.bottom() - size.y).max(room.top()),
     );
     let words = Rect::from_min_size(at, size);
     // Readable on the roll too, where a zoomed view pushes them there.
     painter.rect_filled(words.expand(metrics::SPACE_2), 0.0, t.bg);
     painter.galley(at, galley, t.text);
+
+    let card = start_line_card(snap);
     let id = ui.scope_id().with("flatcraft-start-line");
     let resp = ui.interact(words, id, Sense::hover());
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, START_LINE_UNKNOWN)
     });
-    super::groups::card(
-        &resp,
-        START_LINE_UNKNOWN,
-        &start_line_card(snap),
-        None,
-        false,
+    super::groups::card(&resp, START_LINE_UNKNOWN, &card, None, false);
+    // As wide as the canvas, so its card opens at the pointer.
+    let resp = ui.interact(band.intersect(inner), id.with("band"), Sense::hover());
+    super::groups::card_at_pointer(&resp, START_LINE_UNKNOWN, &card, None, !above);
+}
+
+/// The arrows on `band`, against `out`: into the roll. They are counted from
+/// the origin at `from`, so they lie still on the roll while the view moves,
+/// and only whole ones in view are drawn. A narrow band has none.
+fn draw_band_arrows(painter: &egui::Painter, band: Rect, from: f32, out: f32, t: &Tokens) {
+    let to_far_end = if from > band.left() { -1.0 } else { 1.0 };
+    let fit = ((band.width() - BAND_ARROW.x) / BAND_PITCH)
+        .floor()
+        .max(0.0) as usize;
+    if fit < BAND_MIN_ARROWS {
+        return;
+    }
+    // How far from the origin the view reaches.
+    let clip = painter.clip_rect().expand(BAND_ARROW.x);
+    let (a, b) = (
+        (clip.left() - from) * to_far_end,
+        (clip.right() - from) * to_far_end,
     );
+    let first = (a.min(b) / BAND_PITCH).ceil().max(1.0) as usize;
+    let last = ((a.max(b) / BAND_PITCH).floor().max(0.0) as usize).min(fit);
+    let ink = Stroke::new(metrics::SPACE_2, t.start_band_ink);
+    let y = band.center().y + out * metrics::HAIRLINE / 2.0;
+    for i in first..=last {
+        let x = from + to_far_end * i as f32 * BAND_PITCH;
+        let foot = y + out * BAND_ARROW.y;
+        let points = vec![
+            Pos2::new(x - BAND_ARROW.x, foot),
+            Pos2::new(x, y - out * BAND_ARROW.y),
+            Pos2::new(x + BAND_ARROW.x, foot),
+        ];
+        painter.add(super::lines::line(points, false, ink));
+    }
 }
 
 /// The words at the start line.
@@ -3725,11 +3785,11 @@ fn cut_canvas(
     if st.fit_pending {
         if let Some(m) = &snap.mat {
             let mut room = canvas::fit_rect(rect);
-            // The words of the start line stand beyond the roll.
+            // The band at the start and its words stand beyond the roll.
             if start_line(snap).is_some() {
                 match snap.roll.map(|r| r.edge) {
-                    Some(flatcraft_engine::start::Edge::Top) => room.min.y += metrics::SPACE_12,
-                    _ => room.max.y -= metrics::SPACE_12,
+                    Some(flatcraft_engine::start::Edge::Top) => room.min.y += metrics::SPACE_24,
+                    _ => room.max.y -= metrics::SPACE_24,
                 }
             }
             st.view = CanvasView::fit(snap.view_rect(m), room);

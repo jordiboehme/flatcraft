@@ -112,12 +112,14 @@ fn planned(h: &AppHarness) -> Rect {
         .unwrap()
 }
 
-/// The filled boxes on the canvas as wide as the roll, in mm.
+/// The filled boxes on the canvas as wide as the roll, in mm, without the
+/// band at its start.
 fn sheets(h: &AppHarness, view: flatcraft::ui::canvas::CanvasView, width: f64) -> Vec<Rect> {
+    let band = app(h).tokens.start_band;
     painted(h)
         .iter()
         .filter_map(|s| match s {
-            egui::Shape::Rect(r) if r.fill != egui::Color32::TRANSPARENT => {
+            egui::Shape::Rect(r) if r.fill != egui::Color32::TRANSPARENT && r.fill != band => {
                 let (a, b) = (view.screen_to_mm(r.rect.min), view.screen_to_mm(r.rect.max));
                 Some(Rect::from_points(a, b))
             }
@@ -278,10 +280,13 @@ fn the_line_is_at_the_start_edge() {
     assert!(canvas.contains_rect(words), "{words:?} {canvas:?}");
     let origin = app(&h).ui.cut.view.mm_to_screen(Point::ZERO);
     assert!(words.bottom() <= origin.y);
-    let text = app(&h).tokens.text;
+    let t = app(&h).tokens;
     let dot = painted(&h).into_iter().any(|s| {
         matches!(s, egui::Shape::Circle(c)
-            if c.fill == text && c.radius == 4.0 && c.center.distance(origin) < 0.1)
+            if c.fill == t.start_band
+                && c.stroke == egui::Stroke::new(2.0, t.start_band_ink)
+                && c.radius == 5.0
+                && c.center.distance(origin) < 0.1)
     });
     assert!(dot);
     // Layout has none.
@@ -983,6 +988,182 @@ fn no_frame_of_prepare_builds_geometry() {
     assert!(app(&h).ui.cut.job().is_some());
 }
 
+/// The yellow band on the canvas and its arrows, each as its three points.
+fn band(h: &AppHarness) -> (Option<egui::Rect>, Vec<[egui::Pos2; 3]>) {
+    let t = app(h).tokens;
+    let shapes = painted(h);
+    let mut bands = shapes.iter().filter_map(|s| match s {
+        egui::Shape::Rect(r) if r.fill == t.start_band => Some(r.rect),
+        _ => None,
+    });
+    let ink = egui::epaint::ColorMode::Solid(t.start_band_ink);
+    let arrows = shapes.iter().filter_map(|s| match s {
+        egui::Shape::Path(p) if p.stroke.color == ink => p.points.clone().try_into().ok(),
+        _ => None,
+    });
+    let found = (bands.next(), arrows.collect());
+    assert!(bands.next().is_none(), "one band");
+    found
+}
+
+/// The band lies outside the roll along its start and points into it, at
+/// every zoom as high.
+#[test]
+fn the_band_lies_outside_the_roll_and_points_into_it() {
+    for (id, width) in [(JINKA, 200.0), (CAMEO, 304.8)] {
+        for gap in [0, 5, 40] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = if id == JINKA {
+                jinka(&dir)
+            } else {
+                cameo(&dir)
+            };
+            rect_at(&s, 90.0, 100.0, 20.0, 20.0);
+            run(&s, "job.set_start_at_origin", json!({ "distance_mm": gap }));
+            let mut h = prepare(&dir, &s);
+            let (y, dot) = line(&mut h);
+            let mut on_roll: Option<f64> = None;
+            for zoom in [1.0, 0.2, 6.0] {
+                let view = &mut app_mut(&mut h).ui.cut.view;
+                let at = view.mm_to_screen(dot);
+                view.zoom_about(at, zoom);
+                h.run_plan();
+                let view = app(&h).ui.cut.view;
+                let (Some(band), arrows) = band(&h) else {
+                    panic!("no band: {id} {gap} {zoom}");
+                };
+                let edge = view.mm_to_screen(Point::new(0.0, y)).y;
+                assert!((band.height() - 12.0).abs() < 0.01, "{band:?}");
+                let (inner, tip) = if id == JINKA {
+                    (band.top(), -1.0)
+                } else {
+                    (band.bottom(), 1.0)
+                };
+                assert!((inner - edge).abs() < 0.01, "{id} {zoom}: {band:?} {edge}");
+                let ends = (view.screen_to_mm(band.min).x, view.screen_to_mm(band.max).x);
+                assert!(
+                    ends.0.abs() < 0.05 && (ends.1 - width).abs() < 0.05,
+                    "{ends:?}"
+                );
+                // Whole arrows inside the band, their tips to the roll.
+                assert!(arrows.len() >= 3, "{id} {zoom}: {}", arrows.len());
+                for [a, b, c] in &arrows {
+                    assert!(
+                        [a, b, c].iter().all(|p| band.contains(**p)),
+                        "{a:?} {band:?}"
+                    );
+                    assert!((b.y - a.y) * tip > 2.0 && (b.y - c.y) * tip > 2.0);
+                }
+                // The nearest to the origin is always as far from it.
+                let origin = view.mm_to_screen(dot).x;
+                let near = arrows.iter().map(|a| (a[1].x - origin).abs());
+                let near = f64::from(near.fold(f32::INFINITY, f32::min));
+                assert!((near - on_roll.unwrap_or(near)).abs() < 0.01, "{near}");
+                on_roll = Some(near);
+                // Only what is in view.
+                assert!(arrows.len() < 80, "{}", arrows.len());
+                // Of the start only the dot reaches onto the roll.
+                let t = app(&h).tokens;
+                for shape in painted(&h) {
+                    let r = match &shape {
+                        egui::Shape::LineSegment { points, stroke }
+                            if stroke.color == t.start_band_ink =>
+                        {
+                            egui::Rect::from_two_pos(points[0], points[1])
+                                .expand2(egui::vec2(0.0, stroke.width / 2.0))
+                        }
+                        _ => continue,
+                    };
+                    assert!(r.top() >= band.top() - 0.01 && r.bottom() <= band.bottom() + 0.01);
+                    assert!((r.width() - band.width()).abs() < 0.1, "the exact edge");
+                }
+            }
+        }
+    }
+}
+
+/// The arrows stay on the roll while the view moves.
+#[test]
+fn the_arrows_do_not_slide() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = jinka(&dir);
+    rect_at(&s, 90.0, 100.0, 20.0, 20.0);
+    let mut h = prepare(&dir, &s);
+    let (_, before) = band(&h);
+    app_mut(&mut h).ui.cut.view.offset.x -= 137.0;
+    h.run_plan();
+    let (_, after) = band(&h);
+    assert!(before.len() > 3);
+    for a in &before {
+        // What left the view on the left is gone.
+        if a[0].x - 137.0 > app(&h).ui.cut.canvas_rect.left() + 10.0 {
+            let there = a[1] - egui::vec2(137.0, 0.0);
+            assert!(
+                after.iter().any(|b| b[1].distance(there) < 0.05),
+                "{there:?}"
+            );
+        }
+    }
+}
+
+/// On a roll too narrow on the screen for three arrows the band stands alone,
+/// and rolls of any size cost only what is in view.
+#[test]
+fn a_narrow_roll_has_the_band_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = jinka(&dir);
+    run(&s, "job.set_roll_width", json!({ "width_mm": 50 }));
+    rect_at(&s, 10.0, 10.0, 20.0, 2900.0);
+    let mut h = prepare(&dir, &s);
+    let (Some(narrow), arrows) = band(&h) else {
+        panic!("no band");
+    };
+    assert!(narrow.width() < 60.0 && arrows.is_empty(), "{narrow:?}");
+    // Zoomed far into the corner of a 3 m roll.
+    let (_, dot) = line(&mut h);
+    let view = &mut app_mut(&mut h).ui.cut.view;
+    let at = view.mm_to_screen(dot);
+    view.zoom_about(at, 5000.0);
+    h.run_plan();
+    let arrows = band(&h).1.len();
+    assert!((3..80).contains(&arrows), "{arrows}");
+}
+
+#[test]
+fn the_band_has_the_card_and_shows_only_in_prepare() {
+    for id in [JINKA, CAMEO] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = if id == JINKA {
+            jinka(&dir)
+        } else {
+            cameo(&dir)
+        };
+        let object = rect_at(&s, 90.0, 100.0, 20.0, 20.0);
+        let mut h = prepare(&dir, &s);
+        h.ctx
+            .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+        let at = band(&h).0.expect("a band").center();
+        h.event(egui::Event::PointerMoved(at));
+        h.run_plan();
+        assert!(h.query_by_label_contains(MOVED_CARD).is_some(), "{id}");
+        // It takes no drag from the canvas.
+        let before = app(&h).ui.cut.view.offset;
+        common::prepare::drag(&mut h, at, at + egui::vec2(30.0, 20.0));
+        let moved = app(&h).ui.cut.view.offset - before;
+        assert!((moved - egui::vec2(30.0, 20.0)).length() < 1.0, "{moved:?}");
+        switch(&mut h, &s, json!({ "on": false }));
+        assert!(band(&h).0.is_some(), "with the switch off too");
+        layout(&mut h);
+        assert_eq!(band(&h).0, None);
+        // A job that is too large has no start.
+        run(&s, "job.set_start_at_origin", json!({ "on": true }));
+        run(&s, "object.delete", json!({ "ids": [object] }));
+        rect_at(&s, 20.0, 20.0, 400.0, 20.0);
+        to_prepare(&mut h);
+        assert_eq!(band(&h).0, None);
+    }
+}
+
 /// The words stand beyond the line and never cover it or its dot, also where
 /// the view has no room there.
 #[test]
@@ -1011,9 +1192,13 @@ fn the_words_never_cover_the_line() {
             let at = app(&h).ui.cut.view.mm_to_screen(dot);
             let words = h.get_by_label(START_LINE_UNKNOWN).rect();
             assert!(canvas.contains_rect(words), "{words:?}");
+            let (Some(band), _) = band(&h) else {
+                panic!("no band");
+            };
+            assert!(!words.intersects(band), "{words:?} {band:?}");
             assert!((words.center().y - at.y).abs() > 8.0, "{words:?} {at:?}");
             let beyond = (words.center().y > at.y) == jinka_roll;
-            assert_eq!(beyond, !pushed);
+            assert_eq!(beyond, !pushed, "{words:?} {band:?} {canvas:?}");
         }
         // Out of view it says nothing.
         app_mut(&mut h).ui.cut.view.offset.y += if jinka_roll { 200.0 } else { -200.0 };
