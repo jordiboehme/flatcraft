@@ -376,7 +376,7 @@ pub(crate) struct Marked {
 
 /// What the person asked for in the panel this frame.
 #[derive(Debug, Clone, PartialEq)]
-enum Do {
+pub(crate) enum Do {
     /// "Show in Jobs" of this job.
     ShowJob(JobId),
     Reveal(PathBuf),
@@ -537,7 +537,7 @@ impl Plug {
 }
 
 /// One machine as its card shows it.
-struct Card {
+pub(crate) struct Card {
     id: MachineId,
     name: String,
     tag: String,
@@ -587,7 +587,7 @@ fn ago(last_used: &str, now: std::time::SystemTime) -> Option<String> {
 }
 
 /// The cards of the session's machines, with the jobs `jobs`.
-fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
+pub(crate) fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
     let now = (app.wall_clock)();
     // The name each job's row shows (every active job has one): a design
     // without a file goes by its tab.
@@ -941,6 +941,44 @@ pub(crate) fn mark_lines(
     button(ui, label, hint, None).then_some(act)
 }
 
+/// The lines under a machine's name: the connection, its mark with the
+/// button, its jobs and the button to its last file.
+pub(crate) fn state_lines(
+    ui: &mut Ui,
+    t: &Tokens,
+    exists: &mut HashMap<PathBuf, bool>,
+    c: &Card,
+    out: &mut Vec<Do>,
+) {
+    let dim = c.status == Status::NotConnected;
+    let meta = ui.add(
+        egui::Label::new(RichText::new(&c.meta).color(t.text_dim))
+            .wrap()
+            .sense(egui::Sense::hover()),
+    );
+    if let Some((title, text)) = &c.meta_card {
+        card(&meta, title, text, None, false);
+    }
+    match mark_lines(ui, t, &c.id, c.mark, c.back_again) {
+        Some(MarkAsk::Reset(id)) => out.push(Do::Reset(id)),
+        Some(MarkAsk::Eject(id)) => out.push(Do::Eject(id)),
+        None => {}
+    }
+    for (name, j) in &c.jobs {
+        job_line_ui(ui, t, name, j, out);
+    }
+    if c.jobs.is_empty() && !dim && c.mark.is_none() {
+        ui.label(RichText::new(NO_JOB).color(t.text_dim));
+    }
+    if let Some(file) = &c.file {
+        let there = *exists.entry(file.clone()).or_insert_with(|| file.exists());
+        let why = (!there).then_some(SHOWS_WHY);
+        if button(ui, super::files::show_in_label(), SHOW_HINT, why) {
+            out.push(Do::Reveal(file.clone()));
+        }
+    }
+}
+
 /// One machine's card.
 fn machine_card(
     ui: &mut Ui,
@@ -977,32 +1015,7 @@ fn machine_card(
                     }
                 });
             });
-            let meta = ui.add(
-                egui::Label::new(RichText::new(&c.meta).color(t.text_dim))
-                    .wrap()
-                    .sense(egui::Sense::hover()),
-            );
-            if let Some((title, text)) = &c.meta_card {
-                card(&meta, title, text, None, false);
-            }
-            match mark_lines(ui, t, &c.id, c.mark, c.back_again) {
-                Some(MarkAsk::Reset(id)) => out.push(Do::Reset(id)),
-                Some(MarkAsk::Eject(id)) => out.push(Do::Eject(id)),
-                None => {}
-            }
-            for (name, j) in &c.jobs {
-                job_line_ui(ui, t, name, j, out);
-            }
-            if c.jobs.is_empty() && !dim && c.mark.is_none() {
-                ui.label(RichText::new(NO_JOB).color(t.text_dim));
-            }
-            if let Some(file) = &c.file {
-                let there = *exists.entry(file.clone()).or_insert_with(|| file.exists());
-                let why = (!there).then_some(SHOWS_WHY);
-                if button(ui, super::files::show_in_label(), SHOW_HINT, why) {
-                    out.push(Do::Reveal(file.clone()));
-                }
-            }
+            state_lines(ui, t, exists, c, out);
         });
 }
 

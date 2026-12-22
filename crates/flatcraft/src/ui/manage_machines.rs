@@ -278,7 +278,7 @@ pub struct RemoveAsk {
 }
 
 /// What the person asked for in a frame.
-enum Do {
+pub(crate) enum Do {
     Close,
     Select(MachineId),
     /// The name typed for a machine; `true` when Enter stored it.
@@ -306,7 +306,7 @@ enum Do {
 }
 
 /// One machine as the dialog shows it.
-struct Row {
+pub(crate) struct Row {
     id: MachineId,
     name: String,
     kind: Option<MachineKind>,
@@ -337,7 +337,7 @@ struct Row {
 }
 
 /// The Plotter preset row of a machine over USB.
-struct PresetRow {
+pub(crate) struct PresetRow {
     /// The id of the preset the machine cuts with.
     current: String,
     /// The presets of its model ([`Machines::presets_for`]): id and name,
@@ -348,7 +348,7 @@ struct PresetRow {
 }
 
 /// The Plotter row of a machine over USB.
-struct PlotterRow {
+pub(crate) struct PlotterRow {
     /// The serial the machine is bound to, `None` for any one plugged in.
     current: Option<String>,
     /// The serials of the plotters of its model plugged in now that no
@@ -359,7 +359,7 @@ struct PlotterRow {
 }
 
 /// The Blade row of a machine.
-struct BladeRow {
+pub(crate) struct BladeRow {
     /// The blade ids and names the machine file lists; the first one is
     /// the default.
     options: Vec<(String, String)>,
@@ -370,7 +370,7 @@ struct BladeRow {
 }
 
 /// A kind the Add machine menu offers.
-struct Offer {
+pub(crate) struct Offer {
     kind: MachineKind,
     preset: PresetInfo,
     /// It writes HPGL: it goes into the HPGL submenu of the File group.
@@ -378,7 +378,7 @@ struct Offer {
 }
 
 /// A plotter on USB the Add machine menu offers.
-struct UsbOffer {
+pub(crate) struct UsbOffer {
     /// The preset's name, or [`super::devices::unknown_model`].
     label: String,
     /// Its USB vendor and product id.
@@ -408,7 +408,7 @@ struct UsbOffer {
 }
 
 /// One model of a USB id that several models share, in Add machine.
-struct ModelOffer {
+pub(crate) struct ModelOffer {
     /// Its system preset: id and name.
     id: String,
     name: String,
@@ -458,8 +458,18 @@ fn started(j: &JobView) -> bool {
         || (j.state.is_active() && j.steps.iter().any(|(_, s)| *s != StepState::Pending))
 }
 
+/// What the machine list, the bar and the details draw from.
+pub(crate) struct Shown {
+    pub rows: Vec<Row>,
+    pub offers: Vec<Offer>,
+    /// The plotters plugged in now.
+    pub usb: Vec<UsbOffer>,
+    /// The Developer switch is on.
+    pub developer: bool,
+}
+
 /// The rows and the Add machine offers, read under the session lock.
-fn read(app: &mut FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
+pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
     let jobs = app.ui.machines.jobs();
     let s = lock(&app.session);
     // Lock order: session, watch. Only the last listing is read here.
@@ -750,7 +760,12 @@ fn read(app: &mut FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
             m.presets = family(&m.id);
         }
     }
-    (rows, offers, usb, developer)
+    Shown {
+        rows,
+        offers,
+        usb,
+        developer,
+    }
 }
 
 /// The blade row of `m`: `None` for a machine whose plotter has no
@@ -798,26 +813,20 @@ pub fn window_size(screen: Vec2) -> Vec2 {
 
 // ---------------------------------------------------------------- drawing
 
-/// Draws the dialog and returns what the person asked for.
-fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
-    let mut out = Vec::new();
-    let (rows, offers, usb, developer) = read(app);
-    let t = app.tokens;
-    let st = &mut app.ui.manage;
-    // The picked machine: the first one when none is picked (or it left).
-    if !st
-        .selected
-        .as_ref()
-        .is_some_and(|id| rows.iter().any(|r| &r.id == id))
-    {
+/// The id of the name field.
+fn name_id() -> egui::Id {
+    egui::Id::unique("flatcraft-manage-machines-name")
+}
+
+/// Picks a machine when none is picked or the picked one left, and fills
+/// the name field.
+pub(crate) fn settle(ctx: &egui::Context, st: &mut ManageState, rows: &[Row]) {
+    // The first one when none is picked (or it left).
+    if picked(st, rows).is_none() {
         st.selected = rows.first().map(|r| r.id.clone());
     }
-    let name_id = egui::Id::unique("flatcraft-manage-machines-name");
-    let typing = ctx.memory(|m| m.has_focus(name_id));
-    if let Some(row) = st
-        .selected
-        .as_ref()
-        .and_then(|id| rows.iter().find(|r| &r.id == id))
+    let typing = ctx.memory(|m| m.has_focus(name_id()));
+    if let Some(row) = picked(st, rows)
         && (st.name_of.as_ref() != Some(&row.id) || (!typing && st.error.is_none()))
     {
         if st.name_of.as_ref() != Some(&row.id) {
@@ -826,6 +835,31 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
         st.name.clone_from(&row.name);
         st.name_of = Some(row.id.clone());
     }
+}
+
+/// The row of the picked machine.
+pub(crate) fn picked<'a>(st: &ManageState, rows: &'a [Row]) -> Option<&'a Row> {
+    let id = st.selected.as_ref()?;
+    rows.iter().find(|r| &r.id == id)
+}
+
+/// Why Remove is dimmed.
+pub(crate) fn remove_why(row: Option<&Row>) -> Option<&'static str> {
+    match row {
+        None => Some(PICK_ONE),
+        Some(r) if r.busy => Some(RUNNING_WHY),
+        Some(_) => None,
+    }
+}
+
+/// Draws the dialog and returns what the person asked for.
+fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
+    let mut out = Vec::new();
+    let shown = read(app);
+    let rows = &shown.rows;
+    let t = app.tokens;
+    let st = &mut app.ui.manage;
+    settle(ctx, st, rows);
     // Escape closes the dialog, unless a text field or a menu had it.
     let idle = !st.keys_taken && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
     let size = window_size(ctx.content_rect().size());
@@ -897,15 +931,7 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
                     egui::ScrollArea::vertical()
                         .id_salt("flatcraft-manage-list")
                         .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = metrics::SPACE_2;
-                            for r in &rows {
-                                let on = st.selected.as_ref() == Some(&r.id);
-                                if list_row(ui, &t, r, on) && !on {
-                                    out.push(Do::Select(r.id.clone()));
-                                }
-                            }
-                        });
+                        .show(ui, |ui| list_ui(ui, &t, st, rows, &mut out));
                 },
             );
             // The details.
@@ -915,12 +941,8 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
                     .layout(Layout::top_down(Align::Min)),
                 |ui| {
                     ui.set_clip_rect(details);
-                    let row = st
-                        .selected
-                        .as_ref()
-                        .and_then(|id| rows.iter().find(|r| &r.id == id));
-                    match row {
-                        Some(row) => details_ui(ui, &t, st, row, name_id, &mut out),
+                    match picked(st, rows) {
+                        Some(row) => details_ui(ui, &t, st, row, &mut out),
                         None => {
                             ui.label(
                                 RichText::new("No machines yet. Add one below.").color(t.text_dim),
@@ -936,16 +958,10 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
                     .max_rect(foot.shrink2(vec2(PAD, 0.0)))
                     .layout(Layout::left_to_right(Align::Center)),
                 |ui| {
-                    add_menu(ui, &t, &offers, &usb, developer, &mut out);
-                    let row = st
-                        .selected
-                        .as_ref()
-                        .and_then(|id| rows.iter().find(|r| &r.id == id));
-                    let why = match row {
-                        None => Some(PICK_ONE),
-                        Some(r) if r.busy => Some(RUNNING_WHY),
-                        Some(_) => None,
-                    };
+                    let add = ui.menu_button(ADD, |ui| add_items(ui, &t, &shown, &mut out));
+                    card(&add.response, ADD, ADD_HINT, None, false);
+                    let row = picked(st, rows);
+                    let why = remove_why(row);
                     let b = egui::Button::new(RichText::new(REMOVE).color(t.danger));
                     let r = ui.add_enabled(why.is_none(), b);
                     card(&r, REMOVE, REMOVE_HINT, why, false);
@@ -977,6 +993,17 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
     }
     st.keys_taken = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx);
     out
+}
+
+/// The machines, one row each; a click picks one.
+pub(crate) fn list_ui(ui: &mut Ui, t: &Tokens, st: &ManageState, rows: &[Row], out: &mut Vec<Do>) {
+    ui.spacing_mut().item_spacing.y = metrics::SPACE_2;
+    for r in rows {
+        let on = st.selected.as_ref() == Some(&r.id);
+        if list_row(ui, t, r, on) && !on {
+            out.push(Do::Select(r.id.clone()));
+        }
+    }
 }
 
 /// One machine in the list: its status dot, its name and its kind line.
@@ -1044,14 +1071,14 @@ fn label(ui: &mut Ui, t: &Tokens, text: &str) {
 }
 
 /// The picked machine: name, kind, where to save, the import hint.
-fn details_ui(
+pub(crate) fn details_ui(
     ui: &mut Ui,
     t: &Tokens,
     st: &mut ManageState,
     row: &Row,
-    name_id: egui::Id,
     out: &mut Vec<Do>,
 ) {
+    let name_id = name_id();
     ui.spacing_mut().item_spacing.y = metrics::ROW_GAP;
     // Name.
     ui.horizontal_top(|ui| {
@@ -1366,44 +1393,36 @@ fn where_to_save(ui: &mut Ui, t: &Tokens, st: &mut ManageState, row: &Row, out: 
     });
 }
 
-/// The Add machine menu, grouped by kind: the plotters on USB first.
-fn add_menu(
-    ui: &mut Ui,
-    t: &Tokens,
-    offers: &[Offer],
-    usb: &[UsbOffer],
-    developer: bool,
-    out: &mut Vec<Do>,
-) {
-    let r = ui.menu_button(ADD, |ui| {
-        heading(ui, t, MachineKind::Usb);
-        usb_offers(ui, t, usb, out);
-        let mut kinds = vec![MachineKind::File, MachineKind::Export];
-        if developer {
-            kinds.push(MachineKind::Test);
+/// The entries of the Add machine menu, without its button: the plotters
+/// on USB, then the other kinds, grouped, the developer's only with the
+/// Developer switch on.
+pub(crate) fn add_items(ui: &mut Ui, t: &Tokens, shown: &Shown, out: &mut Vec<Do>) {
+    heading(ui, t, MachineKind::Usb);
+    usb_offers(ui, t, &shown.usb, out);
+    let mut kinds = vec![MachineKind::File, MachineKind::Export];
+    if shown.developer {
+        kinds.push(MachineKind::Test);
+    }
+    for kind in kinds {
+        let mine: Vec<&Offer> = shown.offers.iter().filter(|o| o.kind == kind).collect();
+        if mine.is_empty() {
+            continue;
         }
-        for kind in kinds {
-            let mine: Vec<&Offer> = offers.iter().filter(|o| o.kind == kind).collect();
-            if mine.is_empty() {
-                continue;
-            }
-            ui.separator();
-            heading(ui, t, kind);
-            let (hpgl, plain): (Vec<&Offer>, Vec<&Offer>) = mine.into_iter().partition(|o| o.hpgl);
-            for o in plain {
-                offer_button(ui, o, out);
-            }
-            // The HPGL forms in one submenu, so the menu stays short.
-            if !hpgl.is_empty() {
-                hpgl_menu(ui, t.text_dim, |ui| {
-                    for o in hpgl {
-                        offer_button(ui, o, out);
-                    }
-                });
-            }
+        ui.separator();
+        heading(ui, t, kind);
+        let (hpgl, plain): (Vec<&Offer>, Vec<&Offer>) = mine.into_iter().partition(|o| o.hpgl);
+        for o in plain {
+            offer_button(ui, o, out);
         }
-    });
-    card(&r.response, ADD, ADD_HINT, None, false);
+        // The HPGL forms in one submenu, so the menu stays short.
+        if !hpgl.is_empty() {
+            hpgl_menu(ui, t.text_dim, |ui| {
+                for o in hpgl {
+                    offer_button(ui, o, out);
+                }
+            });
+        }
+    }
 }
 
 /// The "HPGL file" submenu of the HPGL File Output presets, with the
@@ -1624,6 +1643,15 @@ impl FlatCraftApp {
             return;
         }
         let asked = draw(ctx, self);
+        self.do_manage(ctx, asked);
+        if self.ui.manage.open {
+            self.remove_question(ctx);
+        }
+    }
+
+    /// Does what the person asked for in the machine list, the details or
+    /// the Add machine menu. Never call it while holding the session lock.
+    pub(crate) fn do_manage(&mut self, ctx: &egui::Context, asked: Vec<Do>) {
         for a in asked {
             match a {
                 // A name typed and not stored yet is stored first; a
@@ -1675,7 +1703,6 @@ impl FlatCraftApp {
             }
             ctx.request_repaint();
         }
-        self.remove_question(ctx);
     }
 
     /// Stores `change` to machine `id`, as [`Machines::update`] does, and
