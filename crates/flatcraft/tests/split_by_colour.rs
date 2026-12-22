@@ -432,6 +432,19 @@ fn the_notice_counts_colours_steps_and_what_stays() {
         reply(3, 3, 2),
         "3 colours, 3 steps. Assemble the team! 2 could not be split and stay as they are."
     );
+    let hidden = |n: usize| {
+        let steps = vec![json!({}); 3];
+        split_notice(&json!({ "steps": steps, "colours_found": 3, "dropped_hidden": n }))
+    };
+    assert_eq!(hidden(0), "3 colours, 3 steps. Assemble the team!");
+    assert_eq!(
+        hidden(1),
+        "3 colours, 3 steps. Assemble the team! 1 hidden shape was left out."
+    );
+    assert_eq!(
+        hidden(2),
+        "3 colours, 3 steps. Assemble the team! 2 hidden shapes were left out."
+    );
 }
 
 /// A hint in the reply is the second line of the notice, and it stays

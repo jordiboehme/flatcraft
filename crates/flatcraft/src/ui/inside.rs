@@ -714,7 +714,7 @@ pub fn break_notice(reply: &serde_json::Value, first_group: &str) -> String {
 }
 
 /// The notice after Split by colour, from the reply of
-/// `object.split_by_colour` (`{steps, colours_found, skipped}`).
+/// `object.split_by_colour` (`{steps, colours_found, skipped, dropped_hidden}`).
 pub fn split_notice(reply: &serde_json::Value) -> String {
     let steps = reply["steps"].as_array().map_or(0, Vec::len);
     let colours = reply["colours_found"].as_u64().unwrap_or_default() as usize;
@@ -727,6 +727,11 @@ pub fn split_notice(reply: &serde_json::Value) -> String {
         0 => {}
         1 => text.push_str(" 1 could not be split and stays as it is."),
         n => text.push_str(&format!(" {n} could not be split and stay as they are.")),
+    }
+    match reply["dropped_hidden"].as_u64().unwrap_or_default() {
+        0 => {}
+        1 => text.push_str(" 1 hidden shape was left out."),
+        n => text.push_str(&format!(" {n} hidden shapes were left out.")),
     }
     text
 }

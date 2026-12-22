@@ -246,6 +246,35 @@ fn a_step_heading_shows_its_sheet_colour() {
     assert_eq!(active_step(&s), 2);
 }
 
+/// The card of the square is about its colour, and the heading's own card
+/// stays away meanwhile.
+#[test]
+fn the_square_of_a_heading_has_its_card() {
+    use flatcraft::ui::jobs::panel::SWATCH_CARD;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    scene(&s);
+    let red = json!({ "id": 2, "material_colour": "#D62828" });
+    exec(&s, "steps.set", red);
+    let mut h = ready(&dir, s);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    let square = red_square(&h, heading_rect(&h, "Step 2")).unwrap();
+    h.hover_at(square.center());
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label_contains(SWATCH_CARD);
+    assert!(
+        h.query_by_label_contains(objects::STEP_HEADING_CARD)
+            .is_none()
+    );
+    h.hover_at(square.center() + egui::vec2(20.0, 0.0));
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label_contains(objects::STEP_HEADING_CARD);
+    assert!(h.query_by_label_contains(SWATCH_CARD).is_none());
+}
+
 #[test]
 fn click_heading_makes_it_active() {
     let dir = tempfile::tempdir().unwrap();

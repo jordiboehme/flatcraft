@@ -309,6 +309,27 @@ fn a_sent_job_shows_under_now_with_its_swatch_and_size() {
             egui::Shape::Rect(r) if r.fill == red && r.stroke.width > 0.0)),
         "a red square with an edge"
     );
+    // The card of the square names the colour, the row has its material.
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    let square = h
+        .query_all_by_role(Role::Image)
+        .find(|n| {
+            let label = n.accesskit_node().label();
+            label.is_some_and(|l| l.starts_with(panel::SWATCH_NAME))
+        })
+        .unwrap()
+        .rect();
+    h.hover_at(square.center());
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label("Material colour: red");
+    h.get_by_label_contains(panel::SWATCH_CARD);
+    assert!(
+        h.query_by_label_contains("Machine: Workbench test")
+            .is_none(),
+        "one card at a time"
+    );
 }
 
 #[test]

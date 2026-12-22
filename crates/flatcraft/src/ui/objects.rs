@@ -429,13 +429,14 @@ fn step_heading(
     text.set_left(dot.x + metrics::ICON_COMPACT / 2.0 + metrics::SPACE_2);
     text.set_right(rect.right() - TOGGLE - metrics::SPACE_8);
     let mut renamed = None;
+    let mut on_square = false;
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(text)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
             if let Some(colour) = step.material_colour {
-                super::jobs::panel::swatch(ui, t, &Swatch::named(colour));
+                on_square = super::jobs::panel::swatch(ui, t, &Swatch::named(colour));
             }
             if renaming {
                 renamed = rename_field(ui, st);
@@ -507,7 +508,9 @@ fn step_heading(
             json!({ "id": step.id, "hidden": !step.hidden }),
         ));
     }
-    super::groups::card(&row, &step.name, STEP_HEADING_CARD, None, false);
+    if !on_square {
+        super::groups::card(&row, &step.name, STEP_HEADING_CARD, None, false);
+    }
     if row.double_clicked() {
         // The first click of the double-click flipped All steps on the
         // active heading: a double-click only renames, so flip it back.

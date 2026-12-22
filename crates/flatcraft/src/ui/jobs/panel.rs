@@ -67,6 +67,8 @@ pub const NOT_SENT: &str = "Not sent";
 pub const NO_SIZE: &str = "FlatCraft 0.3 and earlier did not keep the size of a cut.";
 /// The accessible name of a material colour square starts so.
 pub const SWATCH_NAME: &str = "Material colour";
+/// The card of a material colour square, under "Material colour: red".
+pub const SWATCH_CARD: &str = "The colour of the sheet to load, or of the pen to put in.";
 /// The card of a caret.
 pub const CARET_CARD: &str =
     "Shows or hides the steps of this job: the material, the size and the state of each.";
@@ -647,10 +649,21 @@ fn word(ui: &mut Ui, text: RichText) -> egui::Response {
 
 /// A material colour square with a thin edge, so white and black read on
 /// both themes.
-pub(in crate::ui) fn swatch(ui: &mut Ui, t: &Tokens, s: &Swatch) {
+///
+/// It has a card of its own: true while the pointer is on it, so the row it
+/// lies on keeps its card back.
+pub(in crate::ui) fn swatch(ui: &mut Ui, t: &Tokens, s: &Swatch) -> bool {
     let (rect, r) =
         ui.allocate_exact_size(egui::Vec2::splat(metrics::MARKER_W), egui::Sense::hover());
     paint_swatch(ui, t, s, rect, &r);
+    swatch_card(ui, s, &r)
+}
+
+/// The card of the square `r` of `s`; true while the pointer is on it.
+pub(in crate::ui) fn swatch_card(ui: &Ui, s: &Swatch, r: &egui::Response) -> bool {
+    let title = swatch_name(&Swatch::named(s.colour));
+    card(r, &title, SWATCH_CARD, None, false);
+    ui.rect_contains_pointer(r.rect)
 }
 
 /// Paints the square of [`swatch`] at `rect` and names it on `r`, for a row
@@ -727,12 +740,13 @@ fn job_row(
     let on_button = [caret_r.rect, buttons]
         .into_iter()
         .any(|b| b.is_positive() && ui.rect_contains_pointer(b));
-    if !on_button {
-        card(&r, &row.name, &job_card(row, tz), None, true);
-    }
     let shown = row.swatches.len().min(MAX_SWATCHES);
+    let mut on_square = false;
     for s in &row.swatches[..shown] {
-        swatch(&mut left, t, s);
+        on_square |= swatch(&mut left, t, s);
+    }
+    if !on_button && !on_square {
+        card(&r, &row.name, &job_card(row, tz), None, true);
     }
     if row.swatches.len() > shown {
         self::word(
@@ -931,7 +945,6 @@ fn step_row(ui: &mut Ui, t: &Tokens, row: &JobRow, s: &StepRow, picked: bool, ou
     if r.clicked() {
         out.pick = Some(Pick::clicked(row.key.clone(), s.index));
     }
-    card(&r, &name, &step_card(row, s), None, true);
     let dim = if picked { t.text } else { t.text_dim };
     let (word, waits) = step_word(row, s);
     let ink = match (picked, waits) {
@@ -959,8 +972,9 @@ fn step_row(ui: &mut Ui, t: &Tokens, row: &JobRow, s: &StepRow, picked: bool, ou
         left.painter()
             .circle_filled(slot.center(), metrics::MARKER_W / 2.0, t.warn);
     }
-    if let Some(sw) = &s.swatch {
-        swatch(&mut left, t, sw);
+    let on_square = s.swatch.as_ref().is_some_and(|s| swatch(&mut left, t, s));
+    if !on_square {
+        card(&r, &name, &step_card(row, s), None, true);
     }
     text(&mut left, RichText::new(&name).color(t.text));
     let indent = metrics::INDENT + metrics::MARKER_W + ui.spacing().item_spacing.x;

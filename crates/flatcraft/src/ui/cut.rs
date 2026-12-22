@@ -1661,6 +1661,7 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
         let step_time = time_of(step.id);
         let time = step_time_text(step_time, export);
         let failed = step_time.blocks(export);
+        let mut on_square = false;
         if ui.is_rect_visible(rect) {
             let fill = if step.active {
                 colour.gamma_multiply(0.2)
@@ -1690,7 +1691,9 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
                     egui::Vec2::splat(metrics::MARKER_W),
                 );
                 let r = ui.interact(square, row.id.with("sheet"), Sense::hover());
-                super::jobs::panel::paint_swatch(ui, t, &Swatch::named(colour), square, &r);
+                let s = Swatch::named(colour);
+                super::jobs::panel::paint_swatch(ui, t, &s, square, &r);
+                on_square = super::jobs::panel::swatch_card(ui, &s, &r);
                 left = square.right() + metrics::SPACE_4;
             }
             blocks::one_line(
@@ -1711,7 +1714,9 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
         } else {
             STEP_PICK_CARD.to_string()
         };
-        super::groups::card(&row, &step.name, &card, None, false);
+        if !on_square {
+            super::groups::card(&row, &step.name, &card, None, false);
+        }
         if row.clicked() && !step.active {
             actions.push(Action::run(
                 snap.doc_id,

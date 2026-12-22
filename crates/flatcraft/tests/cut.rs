@@ -1055,8 +1055,18 @@ fn the_step_picker_shows_the_sheet_colour() {
             .collect()
     };
     assert_eq!(squares("Step 1"), []);
-    assert_eq!(squares("Step 2").len(), 1);
+    let square = squares("Step 2");
+    assert_eq!(square.len(), 1);
     h.get_by_role_and_label(Role::Image, "Material colour: red");
+    // Its card is about the colour, without the row's own.
+    use flatcraft::ui::{cut::STEP_PICK_CARD, jobs::panel::SWATCH_CARD};
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.hover_at(square[0].center());
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label_contains(SWATCH_CARD);
+    assert!(h.query_by_label_contains(STEP_PICK_CARD).is_none());
 }
 
 /// Send is the Cut workspace's one filled button: the cut magenta while it
