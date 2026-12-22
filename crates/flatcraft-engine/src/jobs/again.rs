@@ -40,7 +40,7 @@ use crate::job::{display_name, slowest_corner, slows_at_corners};
 use crate::machines::{self, Machine, SaveTo};
 use crate::roll::mirrors_on_roll;
 use crate::session::{CommandError, Origin, Session};
-use crate::sheet::{OnSheet, one_sheet};
+use crate::sheet::{OnSheet, on_the_sheet_of};
 
 /// The refusal of a job made for another plotter than the machine is now.
 pub const OTHER_PLOTTER: &str = "This machine is another plotter now, so this job does not fit it any more. Pick the job in the journal and press Use these settings to make it again for the plotter you have.";
@@ -750,8 +750,9 @@ fn beside(job: &FrozenJob, i: usize) -> Vec<&Toolpath> {
         return Vec::new();
     }
     let steps: Vec<OnSheet> = job.steps.iter().map(|s| OnSheet::of_run(&s.step)).collect();
+    let here = on_the_sheet_of(&steps, i);
     (0..steps.len())
-        .filter(|&k| k != i && one_sheet(&steps, i, k))
+        .filter(|&k| k != i && here[k])
         .filter_map(|k| job.steps[k].toolpaths())
         .flat_map(|(paths, _)| paths)
         // The cuts of two steps may meet: both lie in the waste.

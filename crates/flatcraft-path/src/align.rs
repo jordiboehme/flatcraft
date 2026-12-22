@@ -120,7 +120,7 @@ impl OtherStep {
     }
 
     /// Outlines nobody cuts as rings: a card cut in dashes, or drawn as
-    /// several lines ([`crate::chains`]). What lies in any of them is kept.
+    /// several lines ([`crate::touching`]). What lies in any of them is kept.
     pub fn outlines(rings: Vec<Vec<Point>>, sheet: Rect) -> Self {
         let rings: Vec<Toolpath> = rings
             .into_iter()

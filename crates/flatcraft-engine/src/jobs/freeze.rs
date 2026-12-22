@@ -21,6 +21,7 @@ use crate::export::{ExportLayer, collect, layer_colour, layer_name, write_layers
 use crate::job::{self, JobInput, JobResult};
 use crate::machines::{Machine, SaveTo};
 use crate::session::{CommandError, JobSummary, Origin, Session};
+use crate::sheet::Sheet;
 use crate::unlocked::Planned;
 
 /// The larger side of a job's thumbnail, in pixels: the start check
@@ -170,7 +171,8 @@ pub fn freeze(
     let whole = if several {
         let material = s.resolve_material(doc.job.primary(), &profile, Some(&machine.id))?;
         Some(
-            JobInput::from_parts(&doc, profile.clone(), &material)
+            // Only its lines are read.
+            JobInput::from_parts_on(&doc, profile.clone(), &material, Some(&Sheet::default()))
                 .with_seed(seed.clone())
                 .cut_geometry(),
         )
@@ -180,23 +182,22 @@ pub fn freeze(
     let step_seed = whole.clone().or_else(|| seed.clone());
     let run = with_ladder(&doc, run, profile.force_range)?;
     let blade = s.blade_for(&profile, Some(&machine.id));
-    // A selection, or a run of a force ladder, cuts something else than the
-    // document has. The rest of the document lies on the sheet all the same,
-    // and may be cut already. A blade the plotter steers itself needs none of
-    // this.
+    // Every step shares one sheet. A selection, or a run of a force ladder,
+    // cuts something else than the document has: the rest of the document
+    // lies on the sheet all the same, and may be cut already. A blade the
+    // plotter steers itself needs none of this.
     let host = matches!(
         profile.knife_compensation,
         flatcraft_device::KnifeCompensation::Host { .. }
     );
-    let sheet = (host && (only.is_some() || run.iter().any(|r| r.doc.is_some()))).then(|| {
+    let sheet = host.then(|| {
+        if only.is_none() && run.iter().all(|r| r.doc.is_none()) {
+            return Sheet::of(&doc);
+        }
         let runs = run
             .iter()
             .map(|r| (&r.step, r.doc.as_ref().unwrap_or(&doc)));
-        let sheet = crate::sheet::Sheet::of(&st.document).with_runs(runs);
-        match &flip {
-            Some(f) => sheet.flipped(f),
-            None => sheet,
-        }
+        Sheet::of(&st.document).with_runs(runs)
     });
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
@@ -218,19 +219,16 @@ pub fn freeze(
         // Nothing is known about this material and the step sets no force:
         // no force to cut with.
         crate::materials::refuse_no_data(step, &material)?;
-        let plain = JobInput::for_step(doc, step.id, profile.clone(), &material)
+        let plain = JobInput::for_step_on(doc, step.id, profile.clone(), &material, sheet.as_ref())
             .with_roll_end(roll_end)
             .with_seed(step_seed.clone())
             .with_mirror(facts.clone());
         // The start check's drawing shows the design as Layout does.
         let drawing = thumbnail.is_none().then(|| plain.clone());
-        let mut input = match &flip {
+        let input = match &flip {
             Some(f) => plain.flipped(f),
             None => plain,
         };
-        if let Some(sheet) = sheet.as_ref().filter(|_| input.steers_a_blade()) {
-            input.sheet = sheet.clone();
-        }
         // How the run is cut: as flipped (a run of test patterns alone,
         // like a force ladder run, is never mirrored); on an export, how
         // the other app should mirror it.

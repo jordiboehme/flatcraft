@@ -89,6 +89,20 @@ pub(crate) struct Next<'a> {
     pub mat_kept: Option<bool>,
 }
 
+/// What a step is cut from, as far as the person is told to load it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Loaded<'a> {
+    pub material_id: &'a str,
+}
+
+/// Whether FlatCraft asks for another sheet when a step cut from `next`
+/// comes after one cut from `before`. The one rule for the hand actions here
+/// and for what lies on the sheet of a step ([`crate::sheet`]): what the
+/// person is not told to load is not another sheet.
+pub(crate) fn asks_for_another_sheet(before: Loaded<'_>, next: Loaded<'_>) -> bool {
+    before.material_id != next.material_id
+}
+
 /// What kind of thing a hand action asks of the person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionKind {
@@ -165,8 +179,9 @@ pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<(ActionKind, Strin
             format!("Turn the blade cap from {a} to {b}."),
         ));
     }
+    let loaded = |material_id| Loaded { material_id };
     if let Some(a) = &before.material_id
-        && a != next.material_id
+        && asks_for_another_sheet(loaded(a), loaded(next.material_id))
     {
         let text = if next.mat_kept == Some(true) {
             format!("The sheet is now {}.", next.material)

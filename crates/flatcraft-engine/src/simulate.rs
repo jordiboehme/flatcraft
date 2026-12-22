@@ -245,16 +245,18 @@ pub fn snapshot_step(
         .plotter(&doc.job.plotter_id)
         .map_err(crate::commands::profile_error)?;
     let material = s.resolve_material(own, &plotter, None)?;
+    let sheet = st.sheet();
     let mut input = if doc.job.steps.len() == 1 {
-        JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry())
+        JobInput::from_parts_on(doc, plotter, &material, Some(&sheet))
     } else {
         // The step's part of the document's cut geometry, when the cache
         // holds the geometry of the document as it is.
-        JobInput::for_step(doc, step, plotter, &material).with_seed(st.cached_cut_geometry())
+        JobInput::for_step_on(doc, step, plotter, &material, Some(&sheet))
     }
+    .with_seed(st.cached_cut_geometry())
     // For "Compare with FlatCraft's correction" on a plotter that corrects
     // the knife itself.
-    .with_sheet_of(doc)
+    .with_sheet(&sheet)
     // The Simulator plays the cut: flipped as a send flips it.
     .for_cut(doc, &crate::mirror::MirrorFacts::from_session(doc, s));
     let strategy = strategy.unwrap_or(input.job.primary().strategy);

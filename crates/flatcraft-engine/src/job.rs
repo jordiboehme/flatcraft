@@ -668,6 +668,9 @@ pub struct JobObject {
     /// What the hints need of its shape edits; `None` for an object
     /// without them.
     pub shapes: Option<ShapeFacts>,
+    /// The shapes the person hid inside it, in its own mm: not cut, but they
+    /// may be cut already ([`crate::sheet`]).
+    pub hidden_shapes: Option<Arc<Vec<CutPath>>>,
     /// True for a text ([`flatcraft_core::document::Object::text`]): its
     /// shapes are not edited, so the hints do not offer Edit shapes.
     pub text: bool,
@@ -779,10 +782,19 @@ impl PartialEq for JobObject {
             && self.test_pattern == other.test_pattern
             && self.outline == other.outline
             && self.shapes == other.shapes
+            && same_shapes(self.hidden_shapes.as_ref(), other.hidden_shapes.as_ref())
             && self.text == other.text
             && self.basic_shape == other.basic_shape
             && self.bridge == other.bridge
             && crate::cutgeom::same_styles(self.line_styles.as_ref(), other.line_styles.as_ref())
+    }
+}
+
+/// Whether two objects hide the same shapes: the same `Arc` or none.
+pub(crate) fn same_shapes(a: Option<&Arc<Vec<CutPath>>>, b: Option<&Arc<Vec<CutPath>>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (a, b) => a.is_none() && b.is_none(),
     }
 }
 
@@ -1243,6 +1255,12 @@ impl JobInput {
                 test_pattern: o.test_pattern.clone(),
                 outline: OutlineFacts::of(doc, o),
                 shapes: ShapeFacts::of(o),
+                hidden_shapes: o
+                    .shapes
+                    .as_ref()
+                    .and_then(|s| s.basis.0.as_ref())
+                    .filter(|b| !b.hidden.is_empty())
+                    .map(|b| b.hidden.clone()),
                 text: o.text.is_some(),
                 basic_shape: o.basic_shape.is_some(),
                 bridge: o.bridge.as_ref().map(crate::bridge::BridgeFacts::of),
@@ -1378,12 +1396,24 @@ impl JobInput {
         plotter: PlotterProfile,
         material: &MaterialProfile,
     ) -> Self {
+        Self::for_step_on(doc, step, plotter, material, None)
+    }
+
+    /// [`JobInput::for_step`] with the [`Sheet`] of `doc`, when the caller
+    /// has it: the inputs of all steps share one.
+    pub fn for_step_on(
+        doc: &Document,
+        step: StepId,
+        plotter: PlotterProfile,
+        material: &MaterialProfile,
+        sheet: Option<&Sheet>,
+    ) -> Self {
         let Some(own) = doc.job.step(step) else {
-            return Self::from_parts(doc, plotter, material);
+            return Self::from_parts_on(doc, plotter, material, sheet);
         };
         let all_in_step = doc.objects.iter().all(|o| o.step == step);
         if doc.job.steps.len() == 1 && all_in_step && own.tool == Tool::Blade {
-            return Self::from_parts(doc, plotter, material);
+            return Self::from_parts_on(doc, plotter, material, sheet);
         }
         let mut one = doc.clone();
         one.job.steps = vec![own.clone()];
@@ -1421,7 +1451,7 @@ impl JobInput {
         let mut input =
             Self::with_nowhere(&one, plotter, material, nowhere).with_roll_end(roll_end_mm);
         if input.steers_a_blade() {
-            input.sheet = Sheet::of(doc);
+            input.sheet = sheet.map_or_else(|| Sheet::of(doc), Sheet::clone);
         }
         input
     }
@@ -1443,18 +1473,31 @@ impl JobInput {
     /// takes it. A job of a document of several steps is built step by
     /// step from [`JobInput::for_step`].
     pub fn from_parts(doc: &Document, plotter: PlotterProfile, material: &MaterialProfile) -> Self {
+        Self::from_parts_on(doc, plotter, material, None)
+    }
+
+    /// [`JobInput::from_parts`] with the [`Sheet`] of `doc`, when the caller
+    /// has it.
+    pub fn from_parts_on(
+        doc: &Document,
+        plotter: PlotterProfile,
+        material: &MaterialProfile,
+        sheet: Option<&Sheet>,
+    ) -> Self {
         let mut input = Self::with_nowhere(doc, plotter, material, report::cut_nowhere_issues(doc));
         if input.steers_a_blade() {
-            input.sheet = Sheet::of_objects(&doc.job.steps, &input.objects);
+            input.sheet = sheet.map_or_else(
+                || Sheet::of_objects(&doc.job.steps, &input.objects),
+                Sheet::clone,
+            );
         }
         input
     }
 
-    /// The input with the sheet of `doc` ([`crate::sheet`]), whatever the
-    /// plotter does with the blade.
-    pub(crate) fn with_sheet_of(mut self, doc: &Document) -> Self {
-        if !self.pen() && self.sheet == Sheet::default() {
-            self.sheet = Sheet::of(doc);
+    /// The input with `sheet`, whatever the plotter does with the blade.
+    pub(crate) fn with_sheet(mut self, sheet: &Sheet) -> Self {
+        if !self.pen() {
+            self.sheet = sheet.clone();
         }
         self
     }

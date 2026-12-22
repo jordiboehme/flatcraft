@@ -102,7 +102,7 @@ pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
 }
 
 /// The cells along `a`-`b` (both indexable), piece by piece.
-fn cells_along(a: Point, b: Point, mut f: impl FnMut(i64, i64)) {
+pub(crate) fn cells_along(a: Point, b: Point, mut f: impl FnMut(i64, i64)) {
     let pieces = (a.distance(b) / PIECE_MM).ceil().max(1.0) as usize;
     for k in 0..pieces {
         let p0 = a.lerp(b, k as f64 / pieces as f64);
