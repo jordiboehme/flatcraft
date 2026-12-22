@@ -5617,7 +5617,12 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // The import report checks again when the document changed, after a
     // drag or a nudge burst ended.
     let report_check = workspace == Workspace::Layout
-        && app.ui.prepare.report.is_some()
+        && app
+            .ui
+            .prepare
+            .report
+            .as_ref()
+            .is_some_and(report::ImportCard::wants_check)
         && app.ui.prepare.drag.is_none()
         && app.ui.prepare.nudge.is_none();
     // The kept and waste overlay in Layout reads the plan; not while a
@@ -5741,6 +5746,11 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 .asked(snap.doc_id, snap.doc_rev)
         {
             app.ask_bridge_waste(&ctx, snap);
+        }
+        if workspace == Workspace::Layout
+            && let Some(card) = &mut app.ui.prepare.report
+        {
+            card.look_at_offer(snap);
         }
         if report_check && let Some(card) = &mut app.ui.prepare.report {
             card.refresh(snap);

@@ -9,7 +9,10 @@ use common::{
 };
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use flatcraft::ui::report::{BESIDE, BESIDE_CARD, ImportCard};
+use flatcraft::ui::report::{
+    BESIDE, BESIDE_CARD, BESIDE_LEAD_ONE, ColourOffer, ImportCard, SPLIT_BUTTON, SPLIT_BUTTON_CARD,
+    colour_card, colours_lead,
+};
 use flatcraft::ui::{Action, Workspace};
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::commands::arrange::NO_ROOM;
@@ -831,4 +834,410 @@ fn place_beside_waits_for_a_shape_that_lands_late() {
     let card = app(&h).ui.prepare.report.clone().expect("a card");
     assert!(card.beside, "the late shape still gets the button");
     assert!(h.query_by_role_and_label(Role::Button, BESIDE).is_some());
+}
+
+// ---------------------------------------------------------------- the offer of a step per colour
+
+/// 10 mm squares side by side, one per fill, on the page of [`page`].
+fn squares(fills: &[&str]) -> String {
+    fills
+        .iter()
+        .enumerate()
+        .map(|(k, fill)| {
+            let (x, y) = (k % 8 * 12, k / 8 * 12);
+            format!(r#"<path d="M{x} {y}h10v10h-10Z" fill="{fill}"/>"#)
+        })
+        .collect()
+}
+
+const FLOWER: [&str; 3] = ["#FFFF00", "#FF0000", "#0000FF"];
+
+const FOURTEEN: [&str; 14] = [
+    "#FF0000", "#FF8000", "#FFFF00", "#00A000", "#006400", "#0000FF", "#000080", "#800080",
+    "#FF69B4", "#8B4513", "#808080", "#000000", "#FFFFFF", "#00FFFF",
+];
+
+/// How many objects and steps the document has.
+fn size(s: &SharedSession) -> (usize, usize) {
+    let g = s.lock().unwrap();
+    let d = &g.doc().document;
+    (d.objects.len(), d.job.steps.len())
+}
+
+fn offered(h: &AppHarness) -> bool {
+    h.query_by_role_and_label(Role::Button, SPLIT_BUTTON)
+        .is_some()
+}
+
+/// The part of the window the card takes.
+fn card_rect(h: &AppHarness) -> egui::Rect {
+    app(h).ui.prepare.report_rect.expect("the card shows")
+}
+
+/// The names of colours on the card, left to right and top to bottom.
+fn names(h: &AppHarness) -> Vec<String> {
+    let card = card_rect(h);
+    let lead = h
+        .query_all_by_label_contains(" colours. ")
+        .next()
+        .unwrap()
+        .rect()
+        .bottom();
+    let button = h
+        .get_by_role_and_label(Role::Button, SPLIT_BUTTON)
+        .rect()
+        .top();
+    let mut rows: Vec<(egui::Rect, String)> = h
+        .query_all_by_role(Role::Label)
+        .filter(|n| card.contains_rect(n.rect()))
+        .filter(|n| n.rect().top() >= lead - 1.0 && n.rect().bottom() <= button + 1.0)
+        .filter_map(|n| {
+            // The text of a label is its value.
+            let node = n.accesskit_node();
+            Some((n.rect(), node.value().or_else(|| node.label())?))
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        (a.0.top().round(), a.0.left())
+            .partial_cmp(&(b.0.top().round(), b.0.left()))
+            .unwrap()
+    });
+    rows.into_iter().map(|(_, name)| name).collect()
+}
+
+#[test]
+fn a_design_of_three_colours_offers_a_step_per_colour() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    h.ctx
+        .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    drop_svg(&mut h, &dir, "flower", &page(&squares(&FLOWER)));
+    assert!(h.query_by_label("Import report").is_some());
+    assert!(h.query_by_label("Imported 'flower': 3 shapes.").is_some());
+    assert!(
+        h.query_by_label("This design has 3 colours. Make one step per colour?")
+            .is_some()
+    );
+    assert_eq!(names(&h), ["Yellow", "Red", "Blue"]);
+    // The names are words: a code stands on the hover card only.
+    let card = card_rect(&h);
+    for shape in common::painted_in(&h, card) {
+        if let egui::Shape::Text(text) = shape {
+            assert!(!text.galley.text().contains('#'), "{}", text.galley.text());
+        }
+    }
+    h.get_by_label("Red").hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(h.query_by_label("Red, #FF0000: 1 shape.").is_some());
+    hover_button(&mut h, SPLIT_BUTTON);
+    assert!(h.query_by_label(SPLIT_BUTTON_CARD).is_some());
+    // Asking changes nothing.
+    assert_eq!(size(&s), (1, 1));
+}
+
+#[test]
+fn the_offer_splits_with_one_click() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    drop_svg(&mut h, &dir, "flower", &page(&squares(&FLOWER)));
+    let undo = common::undo_len(&s);
+    h.get_by_role_and_label(Role::Button, SPLIT_BUTTON).click();
+    wait_for_workers(&mut h);
+    assert_eq!(size(&s), (3, 3));
+    assert_eq!(common::undo_len(&s), undo + 1);
+    assert!(h.query_by_label("Import report").is_none());
+    let toasts: Vec<&str> = app(&h).ui.toasts.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(toasts, ["3 colours, 3 steps. Assemble the team!"]);
+}
+
+/// The button works with the keyboard alone, and a second press, like the
+/// second click of a double-click, splits nothing more.
+#[test]
+fn the_offer_splits_once_with_the_keyboard_and_a_double_click() {
+    for keyboard in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, mut h) = start(&dir);
+        drop_svg(&mut h, &dir, "flower", &page(&squares(&FLOWER)));
+        let undo = common::undo_len(&s);
+        let at = h
+            .get_by_role_and_label(Role::Button, SPLIT_BUTTON)
+            .rect()
+            .center();
+        if keyboard {
+            h.get_by_role_and_label(Role::Button, SPLIT_BUTTON).focus();
+            h.step();
+        }
+        for _ in 0..2 {
+            if keyboard {
+                h.key_press(egui::Key::Space);
+                h.step();
+            } else {
+                common::click_at(&mut h, at);
+            }
+        }
+        wait_for_workers(&mut h);
+        assert_eq!(size(&s), (3, 3), "keyboard {keyboard}");
+        assert_eq!(common::undo_len(&s), undo + 1, "keyboard {keyboard}");
+        let errors = app(&h).ui.toasts.len();
+        assert_eq!(errors, 1, "only the notice: {:?}", app(&h).ui.toasts);
+    }
+}
+
+#[test]
+fn dismiss_keeps_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    drop_svg(&mut h, &dir, "flower", &page(&squares(&FLOWER)));
+    let undo = common::undo_len(&s);
+    h.get_by_role_and_label(Role::Button, "Dismiss").click();
+    wait_for_workers(&mut h);
+    assert!(app(&h).ui.prepare.report.is_none());
+    assert_eq!(size(&s), (1, 1));
+    assert_eq!(common::undo_len(&s), undo);
+}
+
+#[test]
+fn one_colour_offers_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut h) = start(&dir);
+    drop_svg(
+        &mut h,
+        &dir,
+        "red",
+        &page(&squares(&["#FF0000", "#ED1C24"])),
+    );
+    assert!(!offered(&h));
+    assert!(app(&h).ui.prepare.report.is_none());
+}
+
+#[test]
+fn fourteen_colours_say_that_some_share() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    h.ctx
+        .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    drop_svg(&mut h, &dir, "parrot", &page(&squares(&FOURTEEN)));
+    assert!(
+        h.query_by_label(
+            "This design has 14 colours. A project has at most 9 steps, so the closest colours share one. Split it?"
+        )
+        .is_some()
+    );
+    let names = names(&h);
+    assert_eq!(names.len(), 10, "{names:?}");
+    assert_eq!(names[9], "+5");
+    // The other five have their names on the card of "+5".
+    let last = app(&h).ui.prepare.report.clone().unwrap().colours.unwrap();
+    h.get_by_label("+5").hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(h.query_by_label("5 more colours").is_some());
+    assert!(
+        h.query_all_by_label_contains(&last.colours[13].0)
+            .next()
+            .is_some()
+    );
+    h.get_by_role_and_label(Role::Button, SPLIT_BUTTON).click();
+    wait_for_workers(&mut h);
+    assert_eq!(size(&s), (9, 9));
+}
+
+#[test]
+fn mixed_colours_have_no_code() {
+    let card = |name: &str, colour, shapes| colour_card(&(name.to_string(), colour, shapes));
+    assert_eq!(
+        card("Red", Some([255, 0, 0]), 12),
+        "Red, #FF0000: 12 shapes."
+    );
+    assert_eq!(card("Mixed colours", None, 1), "Mixed colours: 1 shape.");
+    let offer = |steps, ids: &[u64]| ColourOffer {
+        colours: vec![(String::new(), None, 1); 3],
+        steps,
+        ids: ids.to_vec(),
+    };
+    assert_eq!(
+        colours_lead(&offer(3, &[1, 2])),
+        "These files have 3 colours. Make one step per colour?"
+    );
+    assert_eq!(
+        colours_lead(&offer(2, &[1, 2])),
+        "These files have 3 colours. A project has at most 9 steps, so the closest colours share one. Split it?"
+    );
+}
+
+#[test]
+fn the_offer_goes_when_the_design_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    drop_svg(&mut h, &dir, "flower", &page(&squares(&FLOWER)));
+    let id = s.lock().unwrap().doc().document.objects[0].id.0;
+    let change = |h: &mut AppHarness, command: &str, params: Value| {
+        run(&s, command, params);
+        wait_for_workers(h);
+    };
+    let undo = |h: &mut AppHarness| {
+        run(&s, "edit.undo", json!({}));
+        wait_for_workers(h);
+    };
+    assert!(offered(&h));
+    // Split from the Edit list.
+    h.get_by_role_and_label(Role::Button, "Edit").click();
+    h.run_plan();
+    h.get_by_label("Split by colour (Edit)").click();
+    wait_for_workers(&mut h);
+    assert_eq!(size(&s), (3, 3));
+    assert!(!offered(&h), "split");
+    assert!(h.query_by_label("Import report").is_none());
+    undo(&mut h);
+    assert!(offered(&h), "back");
+    // Grouped, a group stays in one step.
+    let other = import_square(&s);
+    change(&mut h, "object.group", json!({ "ids": [id, other] }));
+    assert!(!offered(&h), "in a group");
+    undo(&mut h);
+    assert!(offered(&h));
+    // A move changes nothing about its colours.
+    change(&mut h, "object.move", json!({ "ids": [id], "dx_mm": 5.0 }));
+    assert!(offered(&h));
+    change(&mut h, "object.delete", json!({ "ids": [id] }));
+    assert!(!offered(&h), "deleted");
+    assert!(h.query_by_label("Import report").is_none());
+}
+
+/// The file changed and was read again: the colours on the card are not
+/// the design's any more.
+#[test]
+fn the_offer_goes_when_the_file_has_other_colours() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    drop_svg(&mut h, &dir, "flower", &page(&squares(&FLOWER)));
+    assert!(offered(&h));
+    let other = page(&squares(&["#FFFF00", "#FF0000", "#00A000"]));
+    std::fs::write(dir.path().join("flower.svg"), other).unwrap();
+    let id = s.lock().unwrap().doc().document.objects[0].id.0;
+    run(&s, "object.reload", json!({ "ids": [id] }));
+    wait_for_workers(&mut h);
+    assert!(!offered(&h));
+}
+
+#[test]
+fn the_offer_waits_with_its_reason() {
+    use flatcraft_engine::colours::FOLLOWED;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    h.ctx
+        .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    drop_svg(&mut h, &dir, "flower", &page(&squares(&FLOWER)));
+    let id = s.lock().unwrap().doc().document.objects[0].id.0;
+    run(
+        &s,
+        "object.offset",
+        json!({ "ids": [id], "distance_mm": 3.0 }),
+    );
+    wait_for_workers(&mut h);
+    let button = h.get_by_role_and_label(Role::Button, SPLIT_BUTTON);
+    assert!(button.accesskit_node().is_disabled());
+    hover_button(&mut h, SPLIT_BUTTON);
+    assert!(h.query_by_label(FOLLOWED).is_some());
+}
+
+#[test]
+fn a_paste_offers_it_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let clipboard = common::FakeClipboard::working();
+    let svg = page(&squares(&FLOWER));
+    clipboard.copy_in_other_app(
+        &[(flatcraft::ui::sysclip::WRITE_NAMES.svg, svg.as_bytes())],
+        None,
+    );
+    let mut h = common::harness_with(&dir, s, move |app| app.with_system_clipboard(clipboard));
+    to_layout(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::V);
+    wait_for_workers(&mut h);
+    assert!(h.query_by_label("Pasted an SVG: 3 shapes.").is_some());
+    assert_eq!(names(&h), ["Yellow", "Red", "Blue"]);
+}
+
+#[test]
+fn an_offer_does_not_hide_issues() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    let body = format!(
+        "{}{}",
+        squares(&["#FFFF00", "#0000FF"]),
+        r##"<rect x="20" y="40" width="1" height="1" fill="#FF0000"/>"##
+    );
+    drop_svg(&mut h, &dir, "frame", &page(&body));
+    let both = |h: &AppHarness| offered(h) && h.query_by_label(TINY_TEXT).is_some();
+    assert!(both(&h));
+    assert!(
+        h.query_by_label("Imported 'frame': 3 shapes. A few things to know before you cut.")
+            .is_some()
+    );
+    // Both come back when the design does.
+    let id = s.lock().unwrap().doc().document.objects[0].id.0;
+    run(&s, "object.delete", json!({ "ids": [id] }));
+    wait_for_workers(&mut h);
+    assert!(h.query_by_label("Import report").is_none());
+    run(&s, "edit.undo", json!({}));
+    wait_for_workers(&mut h);
+    assert!(both(&h));
+}
+
+/// Place beside and the offer on one card: each button has its own line
+/// above it, and the last import's offer replaces the one before.
+#[test]
+fn the_offer_stands_above_place_beside() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    // In the way, but no issue, see
+    // `a_clean_import_on_a_frame_gets_a_card_with_place_beside`.
+    let ids: Vec<u64> = (0..3)
+        .map(|i| agent_rect(&s, "m", 150.0 + 30.0 * f64::from(i), 150.0, 20.0, 10.0))
+        .collect();
+    run(
+        &s,
+        "group.auto_arrange",
+        json!({ "ids": ids, "frame": { "x": 20.0, "y": 20.0, "w": 60.0, "h": 40.0 } }),
+    );
+    let at = |x: u32, fills: &[&str]| {
+        page(&format!(
+            r#"<g transform="translate({x} 25)">{}</g>"#,
+            squares(fills)
+        ))
+    };
+    drop_svg(&mut h, &dir, "flower", &at(0, &FLOWER));
+    drop_svg(&mut h, &dir, "leaf", &at(45, &["#00A000", "#8B4513"]));
+    assert_eq!(names(&h).len(), 2);
+    let lead = h.get_by_label(BESIDE_LEAD_ONE).rect();
+    let beside = h.get_by_role_and_label(Role::Button, BESIDE).rect();
+    let split = h.get_by_role_and_label(Role::Button, SPLIT_BUTTON).rect();
+    assert!(split.bottom() <= lead.top() && lead.bottom() <= beside.top());
+}
+
+/// An import into another tab: its card waits there, with the offer of
+/// the newer import.
+#[test]
+fn a_later_import_replaces_the_offer() {
+    let result = |id: u64, name: &str, issues: Value| {
+        json!({
+            "id": id,
+            "report": { "shapes": 2, "issues": issues },
+            "colours": [
+                { "name": name, "colour": "#FF0000", "shapes": 1 },
+                { "name": "Mixed colours", "colour": null, "shapes": 1 },
+            ],
+            "colour_steps": 2,
+        })
+    };
+    let card = |r: &Value| ImportCard::from_result(1, String::new(), r).unwrap();
+    let old = card(&result(1, "Red", json!([])));
+    assert!(old.shows() && !old.is_empty());
+    let new = card(&result(2, "Dark red", json!([])));
+    let offer = old.with_beside_of(new).colours.unwrap();
+    assert_eq!(offer.ids, [2]);
+    assert_eq!(offer.colours[0].0, "Dark red");
+    assert_eq!(offer.colours[1].1, None);
 }

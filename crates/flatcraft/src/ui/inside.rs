@@ -526,18 +526,22 @@ pub fn break_apart_why(snap: &Snapshot, ids: &[u64]) -> Option<String> {
     }
 }
 
-/// Why Split by colour passes the object `o` by, whatever its colours
-/// are, as the engine says it (`colours::why_not`). A bridge that holds
-/// it is left to the engine.
-pub fn split_passes_by(snap: &Snapshot, o: &ObjView) -> Option<String> {
-    use flatcraft_engine::colours::{FOLLOWED, IN_GROUP, NO_COLOURS};
-    if o.is_pattern()
+/// Whether `o` does not come from a file with colours.
+pub fn without_file_colours(o: &ObjView) -> bool {
+    o.is_pattern()
         || o.is_bridge()
         || o.basic_shape.is_some()
         || o.text.is_some()
         || o.raster()
         || o.is_outline()
-    {
+}
+
+/// Why Split by colour passes the object `o` by, whatever its colours
+/// are, as the engine says it (`colours::why_not`). A bridge that holds
+/// it is left to the engine.
+pub fn split_passes_by(snap: &Snapshot, o: &ObjView) -> Option<String> {
+    use flatcraft_engine::colours::{FOLLOWED, IN_GROUP, NO_COLOURS};
+    if without_file_colours(o) {
         Some(NO_COLOURS.into())
     } else if o.geometry.is_empty() {
         Some(no_lines(&o.name))
