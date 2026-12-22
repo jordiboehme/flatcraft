@@ -8,6 +8,7 @@ use std::time::Duration;
 use flatcraft_core::document::ObjectId;
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::commands::project::{SaveParams, begin_save, finish_save, save_unlocked};
+use flatcraft_engine::job::JobInput;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{CommandError, Origin, SaveWriteHook, Session};
 use serde_json::{Value, json};
@@ -324,4 +325,205 @@ fn a_split_project_reopens_the_same() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+// ---------------------------------------------------------------- small details
+
+/// A session whose plotter `mine` is a copy of File Output with `body`.
+fn session_on_copy(dir: &Path, body: &str) -> Session {
+    std::fs::create_dir_all(dir.join("plotters")).unwrap();
+    std::fs::write(
+        dir.join("plotters/mine.toml"),
+        format!("id = \"mine\"\nname = \"Mine\"\ninherits = \"file-output-gpgl-cameo2\"\n{body}"),
+    )
+    .unwrap();
+    session(dir)
+}
+
+/// What a person sees of the open project: the shapes, what is cut, the
+/// report, the warnings, the pictures and the bytes.
+fn seen(s: &mut Session) -> Vec<(&'static str, String)> {
+    let shapes: Vec<String> = s
+        .doc()
+        .document
+        .objects
+        .iter()
+        .map(|o| format!("{}: {:?}", o.name, o.geometry))
+        .collect();
+    let input = JobInput::of(s).unwrap();
+    let job = flatcraft_engine::job::build_input(&input).unwrap();
+    let cut: Vec<_> = job.plan.toolpaths.iter().map(|t| &t.points).collect();
+    let knife = flatcraft_engine::commands::knife_of(s);
+    let png =
+        flatcraft_engine::preview::document_cut_geometry(&input.plotter, &s.doc().document, None);
+    vec![
+        ("shapes", shapes.join("\n")),
+        ("cut", format!("{cut:?}")),
+        ("bytes", String::from_utf8(job.job.bytes.clone()).unwrap()),
+        ("knife", format!("{knife:?}")),
+        ("picture", format!("{png:?}")),
+        ("check", run(s, "document.check", json!({})).to_string()),
+        (
+            "preview",
+            run(s, "job.preview", json!({}))["warnings"].to_string(),
+        ),
+        (
+            "troubleshoot",
+            run(
+                s,
+                "job.troubleshoot",
+                json!({ "symptom": "tore_or_dragged" }),
+            )
+            .to_string(),
+        ),
+    ]
+}
+
+/// A project from the time of the 0.25 mm blade looks, reports and cuts the
+/// same on the 0.45 mm preset: the size limits still count from 0.25.
+#[test]
+fn small_details_survive_the_new_offset() {
+    // In it: a traced picture with a 1.8 mm detail (limit 1.5 mm), a strip
+    // 0.2 mm wide (0.125 mm), a 2 mm pen line (cut as an outline from
+    // 1.5 mm on), a circle of radius 0.35 mm (tight below 0.25 mm) and a
+    // fold line with cuts of 1.2 mm (at least 1 mm).
+    const ART: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="20" y="60" width="30" height="0.2"/><path d="M20 80 L60 80" stroke="#000" stroke-width="2" fill="none"/><circle cx="80" cy="80" r="0.35"/></svg>"##;
+    let old_dir = tempfile::tempdir().unwrap();
+    let new_dir = tempfile::tempdir().unwrap();
+    let picture = old_dir.path().join("picture.png");
+    let mut img = image::GrayImage::from_pixel(300, 300, image::Luma([255]));
+    for (x0, y0, size) in [(20, 20, 120), (200, 40, 21)] {
+        for y in y0..y0 + size {
+            for x in x0..x0 + size {
+                img.put_pixel(x, y, image::Luma([0]));
+            }
+        }
+    }
+    img.save(&picture).unwrap();
+
+    let mut old = session_on_copy(old_dir.path(), "blade_offset_mm = 0.25\n");
+    run(&mut old, "job.set_plotter", json!({ "id": "mine" }));
+    let traced = run(&mut old, "object.import", json!({ "path": picture }))["id"].clone();
+    run(
+        &mut old,
+        "object.import_svg",
+        json!({ "svg": ART, "name": "art" }),
+    );
+    let fold = import(&mut old);
+    run(
+        &mut old,
+        "object.set_line_style",
+        json!({ "ids": [fold], "style": "fold", "cut_mm": 1.2, "gap_mm": 2.0 }),
+    );
+    run(
+        &mut old,
+        "object.move",
+        json!({ "ids": [fold], "x_mm": 120.0, "y_mm": 120.0 }),
+    );
+    let project = old_dir.path().join("p.flatcraft");
+    run(&mut old, "project.save", json!({ "path": project }));
+
+    let mut new = session_on_copy(new_dir.path(), "");
+    let same = |step: &str, old: &mut Session, new: &mut Session, bad: &mut Vec<String>| {
+        for ((what, a), (_, b)) in seen(old).into_iter().zip(seen(new)) {
+            if a != b {
+                let clip = |s: &str| s.chars().take(300).collect::<String>();
+                bad.push(format!("{step}, {what}:\n  {}\n  {}", clip(&a), clip(&b)));
+            }
+        }
+    };
+    let mut bad = Vec::new();
+    let mut opened = Vec::new();
+    for s in [&mut old, &mut new] {
+        opened.push(run(s, "project.open", json!({ "path": project }))["warnings"].clone());
+        let blade = s.profiles.plotter("mine").unwrap().blade_offset_mm;
+        opened.push(json!(blade));
+    }
+    assert_eq!(opened[0], opened[2], "warnings of project.open");
+    assert_eq!((&opened[1], &opened[3]), (&json!(0.25), &json!(0.45)));
+    same("opened", &mut old, &mut new, &mut bad);
+    // Nothing is left out: both squares of the picture are there.
+    let shapes = |s: &Session| {
+        let id = ObjectId(traced.as_u64().unwrap());
+        s.doc().document.get(id).unwrap().geometry.len()
+    };
+    assert_eq!(shapes(&old), 2);
+
+    // A new trace, a reload and a new picture keep the detail as well.
+    for (id, params) in [
+        (
+            "object.retrace",
+            json!({ "id": traced, "settings": { "smoothing": 3 } }),
+        ),
+        ("object.import", json!({ "path": picture })),
+    ] {
+        for s in [&mut old, &mut new] {
+            run(s, id, params.clone());
+        }
+        same(id, &mut old, &mut new, &mut bad);
+    }
+    img.put_pixel(299, 299, image::Luma([254]));
+    img.save(&picture).unwrap();
+    for s in [&mut old, &mut new] {
+        run(s, "object.reload", json!({}));
+    }
+    same("object.reload", &mut old, &mut new, &mut bad);
+    // The picture of a project file on the Home page.
+    let thumb = |s: &Session| {
+        let doc = flatcraft_engine::commands::project::load_rebuilt(&s.profiles, &project).unwrap();
+        format!(
+            "{:?}",
+            doc.objects.iter().map(|o| &o.geometry).collect::<Vec<_>>()
+        )
+    };
+    if thumb(&old) != thumb(&new) {
+        bad.push("Home page: other shapes".into());
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The new blade offset typed into an old profile with a blade of 0.30 mm:
+/// details of 2.1 and 2.6 mm stay (limit 1.8 mm, 2.7 mm would drop them).
+#[test]
+fn a_new_blade_offset_in_an_old_profile_keeps_small_details() {
+    let dir = tempfile::tempdir().unwrap();
+    let picture = dir.path().join("picture.png");
+    let mut img = image::GrayImage::from_pixel(300, 300, image::Luma([255]));
+    for (x0, y0, size) in [(20, 20, 120), (200, 40, 25), (200, 100, 31)] {
+        for y in y0..y0 + size {
+            for x in x0..x0 + size {
+                img.put_pixel(x, y, image::Luma([0]));
+            }
+        }
+    }
+    img.save(&picture).unwrap();
+    let mut s = session_on_copy(dir.path(), "blade_offset_mm = 0.3\n");
+    run(&mut s, "job.set_plotter", json!({ "id": "mine" }));
+    let id = run(&mut s, "object.import", json!({ "path": picture }))["id"].clone();
+    let project = dir.path().join("p.flatcraft");
+    run(&mut s, "project.save", json!({ "path": project }));
+    let before = seen(&mut s);
+
+    let mut mine = s.profiles.plotter("mine").unwrap();
+    mine.blade_offset_mm = 0.45;
+    s.profiles
+        .save_user_plotter(&mine, "file-output-gpgl-cameo2")
+        .unwrap();
+    let mut s = session(dir.path());
+    assert_eq!(s.profiles.plotter("mine").unwrap().blade_offset_mm, 0.45);
+    run(&mut s, "project.open", json!({ "path": project }));
+    let shapes = |s: &Session| {
+        let id = ObjectId(id.as_u64().unwrap());
+        s.doc().document.get(id).unwrap().geometry.len()
+    };
+    assert_eq!(shapes(&s), 3);
+    for ((what, a), (_, b)) in before.iter().zip(seen(&mut s)) {
+        assert!(*a == b, "{what} changed");
+    }
+    run(
+        &mut s,
+        "object.retrace",
+        json!({ "id": id, "settings": {} }),
+    );
+    assert_eq!(shapes(&s), 3, "traced again");
 }

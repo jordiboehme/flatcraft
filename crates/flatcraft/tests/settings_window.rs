@@ -50,7 +50,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 34] = [
+const REACHABLE: [(&str, &[&str]); 35] = [
     ("hidden_tips", &["Show hidden tips again"]),
     (
         "snap_distance_px",
@@ -124,6 +124,7 @@ const REACHABLE: [(&str, &[&str]); 34] = [
         "plotter.knife",
         &["Silhouette Cameo 2", "Knife compensation"],
     ),
+    ("plotter.corner_speed", &["Slow down at corners"]),
     ("plotter.blade_offset", &["Blade offset (mm)"]),
     // The HPGL rows show on an HPGL preset: its entry in the preset list
     // leads there.

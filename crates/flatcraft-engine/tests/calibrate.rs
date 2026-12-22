@@ -170,6 +170,124 @@ fn offset_series_builds_one_tile_per_offset() {
     assert!(s.doc().document.objects.is_empty(), "nothing is added");
 }
 
+/// One alignment cut for the whole row, before its first tile. It touches no
+/// tile and nothing of the document, and stays in the feed band of the row.
+#[test]
+fn the_series_turns_the_blade_once() {
+    use flatcraft_path::{Alignment, ToolpathKind};
+    for offsets in [&OFFSETS[..], &[1.0, 0.05], &[0.05, 1.0, 0.5, 0.25]] {
+        for (roll, object) in [(false, false), (false, true), (true, false), (true, true)] {
+            let what = format!("{offsets:?}, roll {roll}, object {object}");
+            let d = dirs();
+            let mut s = host_session(&d, 0.45);
+            if roll {
+                run(&mut s, "job.set_media", json!({ "id": "no-mat" }));
+            }
+            // The row then lies right below a skipped object.
+            let shape = kurbo::Rect::new(10.0, 10.0, 200.0, 60.0);
+            if object {
+                let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="190mm" height="50mm" viewBox="0 0 190 50"><path d="M0 0H190V50H0Z"/></svg>"#;
+                let id = common::import_svg(&mut s, "part", svg);
+                run(
+                    &mut s,
+                    "object.move",
+                    json!({ "ids": [id], "x_mm": shape.x0, "y_mm": shape.y0 }),
+                );
+                s.doc_mut().document.objects[0].cut_enabled = false;
+            }
+            let area = cutting_area(&mut s);
+            let input = calibrate::prepare(&s, offsets, false, Origin::User).unwrap();
+            let series = calibrate::build(&input).unwrap();
+            let r = &series.job;
+            check_safe(&r.job.bytes).unwrap();
+            let cuts = r.plan.toolpaths.iter();
+            let cuts = cuts.filter(|t| t.kind == ToolpathKind::Alignment).count();
+            let told = r.warnings.iter();
+            let told = told.filter(|w| *w == flatcraft_engine::job::NO_ROOM_TO_ALIGN);
+            assert_eq!(told.count(), 1 - cuts, "{what}");
+            for t in &series.tiles[1..] {
+                assert_eq!(t.plan.alignment, Alignment::NotAsked, "{what}");
+            }
+            // A row at the corner of an empty sheet has room below it.
+            if !object {
+                assert_eq!(cuts, 1, "{what}");
+            }
+            if cuts == 0 {
+                continue;
+            }
+            assert_eq!(r.plan.toolpaths[0].kind, ToolpathKind::Alignment);
+            let [a, b] = r.plan.toolpaths[0].points[..] else {
+                panic!("{what}: one straight cut")
+            };
+            let top = series.tiles[0].bounds_mm.y0;
+            let band = |y: f64| (y / flatcraft_path::feed::BAND_MM).floor();
+            for k in 0..=40 {
+                let p = a.lerp(b, f64::from(k) / 40.0);
+                assert!(area.inset(-1.0).contains(p), "{what}: {p:?}");
+                assert!(
+                    !roll || band(p.y) == band(top),
+                    "{what}: {p:?}, row at {top}"
+                );
+                assert!(
+                    !object || !shape.inflate(1.0, 1.0).contains(p),
+                    "{what}: {p:?}"
+                );
+                for t in r.plan.toolpaths.iter().skip(1) {
+                    for w in t.points.windows(2) {
+                        use kurbo::ParamCurveNearest;
+                        let near = kurbo::Line::new(w[0], w[1]).nearest(p, 0.0);
+                        let mm = near.distance_sq.sqrt();
+                        assert!(mm >= 1.0 + offsets[0], "{what}: {mm}");
+                    }
+                }
+                for o in &series.tiles {
+                    assert!(!o.plan.kept.is_kept(p), "{what}: in a piece");
+                }
+            }
+        }
+    }
+}
+
+/// The series cuts like a real job, so the offset it finds fits one: its
+/// corners are slow too, and each tile begins at the speed of the job.
+#[test]
+fn offset_series_slows_at_corners_like_a_job() {
+    let speeds = |bytes: &[u8]| -> Vec<u8> {
+        let all = flatcraft_device::gpgl::decode(bytes);
+        let speeds = all.iter().filter_map(|c| c.raw.strip_prefix('!'));
+        speeds.map(|v| v.parse().unwrap()).collect()
+    };
+    let d = dirs();
+    let s = host_session(&d, 0.45);
+    let r = calibrate::offset_series(&s, &OFFSETS).unwrap();
+    check_safe(&r.job.bytes).unwrap();
+    let sent = speeds(&r.job.bytes);
+    let set = r.settings.speed;
+    assert_eq!(sent[0], set);
+    assert!(sent.iter().all(|v| *v <= set), "{sent:?}");
+    assert!(sent.iter().filter(|v| **v < set).count() >= 3, "{sent:?}");
+    assert!(sent.windows(2).all(|w| w[0] != w[1]), "{sent:?}");
+    let runs = r.plan.toolpaths.iter().flat_map(|t| t.runs());
+    assert!(runs.into_iter().all(|r| r.speed.len() == r.points.len()));
+
+    let d = dirs();
+    let plotters = d.config.path().join("plotters");
+    host_plotter(
+        d.config.path(),
+        "host",
+        "file-output-gpgl-cameo2",
+        0.45,
+        0.45,
+    );
+    let file = plotters.join("host.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{text}corner_speed = false\n")).unwrap();
+    let mut s = session_with(&d, false);
+    run(&mut s, "job.set_plotter", json!({ "id": "host" }));
+    let off = calibrate::offset_series(&s, &OFFSETS).unwrap();
+    assert_eq!(speeds(&off.job.bytes), [set]);
+}
+
 #[test]
 fn offset_series_needs_host_profile() {
     let d = dirs();

@@ -7,7 +7,7 @@ use super::command::{HpPoint, HpglCommand};
 use super::{points_per_command, trailer};
 use crate::gpgl::EmitError;
 use crate::gpgl::quantize::device_grid;
-use crate::job::{EmitPath, EmittedJob, GeometryKind, ListingLine};
+use crate::job::{EmitPath, EmittedJob, GeometryKind, ListingLine, at_one_speed};
 use crate::profile::{
     HPGL_SPEED_RANGE, HPGL_UNITS_PER_MM, HpglVariant, JobLanguage, KnifeCompensation, Media,
     PlotterProfile, Protocol, hpgl_units_error,
@@ -138,11 +138,17 @@ fn quantize_path(
 /// setup and end lines, which carry their description).
 type Line<'a> = (HpglCommand, Option<&'a str>);
 
-/// The commands of the five PA forms (hpgl.md section 5).
+/// One path to cut: its points, each with the speed of the move to it, and
+/// its note.
+type Cut<'a> = (Vec<(HpPoint, u16)>, &'a str);
+
+/// The commands of the five PA forms (hpgl.md section 5). `set` is the speed
+/// of a move without one of its own; without a `speed` every move has it.
 fn pa_commands<'a>(
-    cut: &[(Vec<HpPoint>, &'a str)],
+    cut: &[Cut<'a>],
     variant: HpglVariant,
     speed: Option<u16>,
+    set: u16,
 ) -> Vec<Line<'a>> {
     let pen_select = variant == HpglVariant::PenSelect;
     let chunk = points_per_command(variant);
@@ -153,14 +159,31 @@ fn pa_commands<'a>(
     if let Some(v) = speed {
         commands.push((HpglCommand::Speed(v), None));
     }
+    // The speed sent last, also across lifts: a `VS` goes out only where the
+    // speed changes, before the path's `PU;` or between two draws (hpgl.md
+    // section 6).
+    let mut sent = set;
     for (points, note) in cut {
         let note = Some(*note);
-        commands.push((HpglCommand::PenUp, note));
-        commands.push((HpglCommand::PlotAbsolute(vec![points[0]]), note));
-        commands.push((HpglCommand::PenDown, note));
-        for c in points[1..].chunks(chunk) {
-            commands.push((HpglCommand::PlotAbsolute(c.to_vec()), note));
+        let mut start = Some(points[0].0);
+        for (speed, to) in at_one_speed(&points[1..]) {
+            if speed != sent {
+                commands.push((HpglCommand::Speed(speed), note));
+                sent = speed;
+            }
+            if let Some(start) = start.take() {
+                commands.push((HpglCommand::PenUp, note));
+                commands.push((HpglCommand::PlotAbsolute(vec![start]), note));
+                commands.push((HpglCommand::PenDown, note));
+            }
+            for c in to.chunks(chunk) {
+                commands.push((HpglCommand::PlotAbsolute(c.to_vec()), note));
+            }
         }
+    }
+    // A `VS` holds until the next one, also after the job (hpgl.md section 6).
+    if sent != set {
+        commands.push((HpglCommand::Speed(set), None));
     }
     commands.push((HpglCommand::EndAtOrigin, None));
     if pen_select {
@@ -171,13 +194,14 @@ fn pa_commands<'a>(
 
 /// The commands of the Jinka page form (hpgl.md section 5): `IN;`, each
 /// path as `PU` to its first point and one `PD` per further point, then
-/// `PU0,0;` and `PG;` with its CR LF.
-fn jinka_commands<'a>(cut: &[(Vec<HpPoint>, &'a str)]) -> Vec<Line<'a>> {
+/// `PU0,0;` and `PG;` with its CR LF. The form has no `VS`; [`emit_job`]
+/// refuses speeds for it.
+fn jinka_commands<'a>(cut: &[Cut<'a>]) -> Vec<Line<'a>> {
     let mut commands: Vec<Line<'a>> = vec![(HpglCommand::Init, None)];
     for (points, note) in cut {
         let note = Some(*note);
-        commands.push((HpglCommand::PenUpTo(points[0]), note));
-        for p in &points[1..] {
+        commands.push((HpglCommand::PenUpTo(points[0].0), note));
+        for (p, _) in &points[1..] {
             commands.push((HpglCommand::PenDownTo(*p), note));
         }
     }
@@ -191,9 +215,12 @@ fn jinka_commands<'a>(cut: &[(Vec<HpPoint>, &'a str)]) -> Vec<Line<'a>> {
 /// `geometry` says what the points are; it must fit the plotter's knife
 /// compensation (hpgl.md section 6). Within a path, a point that rounds to
 /// the same `X,Y` as the one before it is left out; a path with fewer than 2
-/// points left is reported in `collapsed`. The trailer of the form (the
-/// padding space, the Vevor padding, or the CR LF after `PG;`) ends `bytes`
-/// and has no listing line. Listing lines hold no `;` and no line end.
+/// points left is reported in `collapsed`. The speeds of a path
+/// ([`EmitPath::speeds`]) need host compensation and a speed in the preset;
+/// without them, and in the Jinka page form, they are an error. The trailer
+/// of the form (the padding space, the Vevor padding, or the CR LF after
+/// `PG;`) ends `bytes` and has no listing line. Listing lines hold no `;` and
+/// no line end.
 pub fn emit_job(
     paths: &[EmitPath],
     geometry: GeometryKind,
@@ -255,11 +282,25 @@ pub fn emit_job(
     let width = media_limit(media.width_mm, "width")?;
     let height = media_limit(media.height_mm, "height")?;
 
-    let mut cut: Vec<(Vec<HpPoint>, &str)> = Vec::new();
+    let slowest = vs_range.unwrap_or(HPGL_SPEED_RANGE)[0];
+    // Without a speed no path has speeds of its own (checked below), so this
+    // value reaches no command.
+    let set = speed.unwrap_or_default();
+
+    let mut cut: Vec<Cut> = Vec::new();
     let mut collapsed = Vec::new();
     for (i, path) in paths.iter().enumerate() {
-        let mut points = quantize_path(path, plotter, media, width, height, swap_xy)?;
-        points.dedup();
+        if speed.is_none() && !path.speeds.is_empty() {
+            return Err(EmitError::SpeedInPath {
+                reason: format!(
+                    "{} has speeds of its own, but this preset sends no speed",
+                    path.note
+                ),
+            });
+        }
+        path.check_speeds(plotter.knife_compensation, slowest, set)?;
+        let points = quantize_path(path, plotter, media, width, height, swap_xy)?;
+        let points = path.with_speeds(points, set);
         if points.len() >= 2 {
             cut.push((points, &path.note));
         } else {
@@ -273,7 +314,7 @@ pub fn emit_job(
     let commands = if jinka {
         jinka_commands(&cut)
     } else {
-        pa_commands(&cut, variant, speed)
+        pa_commands(&cut, variant, speed, set)
     };
 
     let mut bytes = Vec::new();
@@ -351,6 +392,7 @@ mod tests {
         EmitPath {
             points: points.iter().copied().map(Point::from).collect(),
             note: note.into(),
+            speeds: Vec::new(),
         }
     }
 

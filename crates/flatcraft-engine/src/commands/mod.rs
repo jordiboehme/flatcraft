@@ -462,7 +462,7 @@ pub(crate) fn refuse_auto_pieces(
 
 /// What every box of what is cut is measured with: the active document's
 /// plotter's flatten tolerance and narrowest filled shape
-/// (`report::min_width_mm` of its blade offset), the same the cut geometry
+/// (`report::min_width_mm` of its limit offset), the same the cut geometry
 /// uses; the default plotter's when the plotter is unknown.
 pub fn knife_of(s: &Session) -> Knife {
     knife_for(&s.profiles, &s.doc().document.job.plotter_id)
@@ -482,7 +482,7 @@ pub fn knife_for(profiles: &flatcraft_device::ProfileStore, plotter_id: &str) ->
 pub fn knife_of_plotter(plotter: &PlotterProfile) -> Knife {
     Knife {
         tolerance_mm: plotter.flatten_tolerance_mm,
-        min_width_mm: crate::report::min_width_mm(plotter.blade_offset_mm),
+        min_width_mm: crate::report::min_width_mm(plotter.limit_offset_mm()),
     }
 }
 

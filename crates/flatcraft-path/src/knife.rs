@@ -164,6 +164,7 @@ pub fn apply_rounded(
             ToolpathKind::Alignment => vec![AxisRun {
                 points: t.points.clone(),
                 seg: vec![WASTE_SEG; t.points.len()],
+                speed: Vec::new(),
             }],
             ToolpathKind::Cut | ToolpathKind::Weed => knife.runs(t, heading),
         };
@@ -430,7 +431,8 @@ fn heading_after(t: &Toolpath, before: Vec2) -> Vec2 {
         .map_or(before, Vec2::normalize)
 }
 
-fn unit_or(v: Vec2, fallback: Vec2) -> Vec2 {
+/// `v` with length 1, or `fallback` when it has no direction.
+pub(crate) fn unit_or(v: Vec2, fallback: Vec2) -> Vec2 {
     let len = v.hypot();
     if len > 0.0 && len.is_finite() {
         v / len
@@ -442,7 +444,7 @@ fn unit_or(v: Vec2, fallback: Vec2) -> Vec2 {
 /// The signed turn in radians from `a` to `b`, in (-pi, pi]. An exact
 /// reversal turns -pi: counter-clockwise as seen on the canvas (y down),
 /// the sense of `RingDirection::Ccw`.
-fn signed_turn(a: Vec2, b: Vec2) -> f64 {
+pub(crate) fn signed_turn(a: Vec2, b: Vec2) -> f64 {
     let t = a.cross(b).atan2(a.dot(b));
     if t.abs() == std::f64::consts::PI {
         -std::f64::consts::PI
@@ -452,7 +454,7 @@ fn signed_turn(a: Vec2, b: Vec2) -> f64 {
 }
 
 /// `v` turned by `angle` radians (positive turns +x towards +y).
-fn rotate(v: Vec2, angle: f64) -> Vec2 {
+pub(crate) fn rotate(v: Vec2, angle: f64) -> Vec2 {
     let (sin, cos) = angle.sin_cos();
     Vec2::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos)
 }
@@ -485,6 +487,7 @@ impl Run {
         AxisRun {
             points: self.points,
             seg: self.seg,
+            speed: Vec::new(),
         }
     }
 }

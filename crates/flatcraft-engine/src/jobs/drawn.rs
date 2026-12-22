@@ -30,7 +30,7 @@ use crate::cutlog::Calibration;
 const OFF_MM: f64 = 0.000_51;
 
 /// What that does to the length of one move: both ends move.
-const MOVE_OFF_MM: f64 = 2.0 * SQRT_2 * OFF_MM;
+pub(super) const MOVE_OFF_MM: f64 = 2.0 * SQRT_2 * OFF_MM;
 
 /// The last bits of a sum.
 const EPS: f64 = 1e-3;
@@ -65,6 +65,17 @@ pub(super) fn is_the_plans(
 /// The offset host compensation cut step `s` with, `None` for a step it
 /// did not touch. Of an offset series the largest.
 pub(super) fn host_offset_mm(s: &FrozenStep, then: &PlotterProfile) -> Option<f64> {
+    host_offsets_mm(s, then).map(|[_, most]| most)
+}
+
+/// [`host_offset_mm`], of an offset series the smallest: which of its tiles
+/// the alignment cut was made for is not in the file.
+pub(super) fn least_host_offset_mm(s: &FrozenStep, then: &PlotterProfile) -> Option<f64> {
+    host_offsets_mm(s, then).map(|[least, _]| least)
+}
+
+/// The smallest and the largest offset.
+fn host_offsets_mm(s: &FrozenStep, then: &PlotterProfile) -> Option<[f64; 2]> {
     let KnifeCompensation::Host { offset_mm, .. } = then.knife_compensation else {
         return None;
     };
@@ -75,12 +86,11 @@ pub(super) fn host_offset_mm(s: &FrozenStep, then: &PlotterProfile) -> Option<f6
         Some(Calibration::OffsetSeries { offsets_mm }) => &offsets_mm[..],
         None => &[],
     };
-    Some(
-        tiles
-            .iter()
-            .fold(offset_mm, |a, b| a.max(*b))
-            .min(MAX_HOST_OFFSET_MM),
-    )
+    let of = |pick: fn(f64, f64) -> f64| {
+        let picked = tiles.iter().fold(offset_mm, |a, b| pick(a, *b));
+        picked.min(MAX_HOST_OFFSET_MM)
+    };
+    Some([of(f64::min), of(f64::max)])
 }
 
 /// A length, and how much less or more it may be.

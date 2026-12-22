@@ -26,8 +26,7 @@ use flatcraft_device::{KnifeCompensation, Media, PlotterProfile};
 use flatcraft_path::{CORNER_DEG, Toolpath, ToolpathKind};
 use flatcraft_sim::{
     ALGORITHM_LIMIT_MM, DEVICE_LIMIT_MM, DeviceGrid, DisplaySample, END_TO_END_LIMIT_MM, Grade,
-    SimError, SimResult, SimSettings, SpotKind, TimeModel, decimate, estimate_seconds,
-    measure_kept, simulate,
+    SimError, SimResult, SimSettings, SpotKind, decimate, measure_kept, simulate,
 };
 use kurbo::Point;
 use serde_json::{Value, json};
@@ -246,13 +245,18 @@ pub fn snapshot_step(
         .plotter(&doc.job.plotter_id)
         .map_err(crate::commands::profile_error)?;
     let material = s.resolve_material(own, &plotter, None)?;
+    let sheet = st.sheet();
     let mut input = if doc.job.steps.len() == 1 {
-        JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry())
+        JobInput::from_parts_on(doc, plotter, &material, Some(&sheet))
     } else {
         // The step's part of the document's cut geometry, when the cache
         // holds the geometry of the document as it is.
-        JobInput::for_step(doc, step, plotter, &material).with_seed(st.cached_cut_geometry())
+        JobInput::for_step_on(doc, step, plotter, &material, Some(&sheet))
     }
+    .with_seed(st.cached_cut_geometry())
+    // For "Compare with FlatCraft's correction" on a plotter that corrects
+    // the knife itself.
+    .with_sheet(&sheet)
     // The Simulator plays the cut: flipped as a send flips it.
     .for_cut(doc, &crate::mirror::MirrorFacts::from_session(doc, s));
     let strategy = strategy.unwrap_or(input.job.primary().strategy);
@@ -415,7 +419,7 @@ pub(crate) fn compute_with(
         .map(|&i| job.plan.toolpaths[i].clone())
         .collect();
     let home = job.plan.home;
-    let estimate_s = estimate_seconds(&cut, home, job.settings.speed, &TimeModel::PROVISIONAL);
+    let estimate_s = crate::jobs::freeze::estimate_of(&job, &cut);
     let notes = job::toolpath_notes(&job.plan, &input.objects, &input.cut_geometry());
     let mut warnings = job.warnings.clone();
     // A pen step's tip is the pen itself: nothing trails behind the head.

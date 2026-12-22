@@ -21,6 +21,7 @@ use crate::export::{ExportLayer, collect, layer_colour, layer_name, write_layers
 use crate::job::{self, JobInput, JobResult};
 use crate::machines::{Machine, SaveTo};
 use crate::session::{CommandError, JobSummary, Origin, Session};
+use crate::sheet::Sheet;
 use crate::unlocked::Planned;
 
 /// The larger side of a job's picture, in pixels: a person knows the job
@@ -173,7 +174,8 @@ pub fn freeze(
     let whole = if several {
         let material = s.resolve_material(doc.job.primary(), &profile, Some(&machine.id))?;
         Some(
-            JobInput::from_parts(&doc, profile.clone(), &material)
+            // Only its lines are read.
+            JobInput::from_parts_on(&doc, profile.clone(), &material, Some(&Sheet::default()))
                 .with_seed(seed.clone())
                 .cut_geometry(),
         )
@@ -183,6 +185,23 @@ pub fn freeze(
     let step_seed = whole.clone().or_else(|| seed.clone());
     let run = with_ladder(&doc, run, profile.force_range)?;
     let blade = s.blade_for(&profile, Some(&machine.id));
+    // Every step shares one sheet. A selection, or a run of a force ladder,
+    // cuts something else than the document has: the rest of the document
+    // lies on the sheet all the same, and may be cut already. A blade the
+    // plotter steers itself needs none of this.
+    let host = matches!(
+        profile.knife_compensation,
+        flatcraft_device::KnifeCompensation::Host { .. }
+    );
+    let sheet = host.then(|| {
+        if only.is_none() && run.iter().all(|r| r.doc.is_none()) {
+            return Sheet::of(&doc);
+        }
+        let runs = run
+            .iter()
+            .map(|r| (&r.step, r.doc.as_ref().unwrap_or(&doc)));
+        Sheet::of(&st.document).with_runs(runs)
+    });
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
     let mut thumbnail = None;
@@ -203,7 +222,7 @@ pub fn freeze(
         // Nothing is known about this material and the step sets no force:
         // no force to cut with.
         crate::materials::refuse_no_data(step, &material)?;
-        let plain = JobInput::for_step(doc, step.id, profile.clone(), &material)
+        let plain = JobInput::for_step_on(doc, step.id, profile.clone(), &material, sheet.as_ref())
             .with_roll_end(roll_end)
             .with_seed(step_seed.clone())
             .with_mirror(facts.clone());
@@ -786,16 +805,23 @@ fn at_click(st: &crate::session::DocState) -> DocAtClick {
 
 /// The estimated time of `result` in seconds, as the Simulator says it.
 pub fn estimate(result: &JobResult) -> f64 {
-    let cut: Vec<Toolpath> = job::cut_mask(result)
-        .into_iter()
-        .zip(&result.plan.toolpaths)
-        .filter(|(cut, _)| *cut)
-        .map(|(_, t)| t.clone())
-        .collect();
+    let cut: Vec<Toolpath> = result.cut_toolpaths().cloned().collect();
+    estimate_of(result, &cut)
+}
+
+/// [`estimate`], with the toolpaths of `result` that are really cut.
+pub(crate) fn estimate_of(result: &JobResult, cut: &[Toolpath]) -> f64 {
+    // HPGL has a speed of its own, in a unit nobody knows, and the speeds
+    // at corners are parts of that one.
+    let sent = match result.built_for.protocol {
+        Protocol::Hpgl { speed: Some(v), .. } => v,
+        _ => result.settings.speed.into(),
+    };
     estimate_seconds(
-        &cut,
+        cut,
         result.plan.home,
         result.settings.speed,
+        sent,
         &TimeModel::PROVISIONAL,
     )
 }

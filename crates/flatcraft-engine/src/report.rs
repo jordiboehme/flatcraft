@@ -358,11 +358,15 @@ pub fn issues_json(issues: &[Issue]) -> Value {
 
 // ---------------------------------------------------------------- thresholds
 
+// "Blade offset" below is the one the size limits count from
+// (`PlotterProfile::limit_offset_mm`), not always the one the blade really
+// trails by.
+
 /// The smallest shape the knife cuts cleanly, mm: the tracer's default
 /// minimum feature size for this blade offset. Every size check of the
 /// report uses it.
-pub fn min_feature_mm(blade_offset_mm: f64) -> f64 {
-    flatcraft_import::trace::MIN_FEATURE_BLADE_OFFSETS * blade_offset(blade_offset_mm)
+pub fn min_feature_mm(limit_offset_mm: f64) -> f64 {
+    flatcraft_import::trace::MIN_FEATURE_BLADE_OFFSETS * good_offset(limit_offset_mm)
 }
 
 /// The narrowest filled shape the knife cuts, mm: half the blade offset.
@@ -370,21 +374,21 @@ pub fn min_feature_mm(blade_offset_mm: f64) -> f64 {
 /// cut cannot follow them; the cut geometry drops such slivers. Every
 /// width limit follows from the blade offset like this one and
 /// [`min_feature_mm`].
-pub fn min_width_mm(blade_offset_mm: f64) -> f64 {
-    if blade_offset_mm == 0.0 {
+pub fn min_width_mm(limit_offset_mm: f64) -> f64 {
+    if limit_offset_mm == 0.0 {
         // No blade (a pen): nothing swings, so only shapes thinner than
         // the flatten tolerance are left out.
         return PEN_MIN_WIDTH_MM;
     }
-    MIN_WIDTH_BLADE_OFFSETS * blade_offset(blade_offset_mm)
+    MIN_WIDTH_BLADE_OFFSETS * good_offset(limit_offset_mm)
 }
 
 /// The shortest dash the knife cuts cleanly, mm: 4 times the blade
 /// offset (0.2 mm for a pen). A shorter cut of a line style is made this
 /// long when it is cut, so this is the length `dash_too_short` checks
 /// against and its fix sets.
-pub fn min_dash_mm(blade_offset_mm: f64) -> f64 {
-    cutgeom::dashes::min_dash_mm(min_width_mm(blade_offset_mm))
+pub fn min_dash_mm(limit_offset_mm: f64) -> f64 {
+    cutgeom::dashes::min_dash_mm(min_width_mm(limit_offset_mm))
 }
 
 /// [`min_width_mm`] for a blade offset of exactly 0 (a pen): the default
@@ -397,9 +401,9 @@ pub const MIN_WIDTH_BLADE_OFFSETS: f64 = 0.5;
 /// The blade offset, or the default 0.25 mm for a broken value (negative or
 /// not finite; 0, a pen, is handled where it matters, see
 /// [`min_width_mm`]).
-fn blade_offset(blade_offset_mm: f64) -> f64 {
-    if blade_offset_mm.is_finite() && blade_offset_mm > 0.0 {
-        blade_offset_mm
+fn good_offset(limit_offset_mm: f64) -> f64 {
+    if limit_offset_mm.is_finite() && limit_offset_mm > 0.0 {
+        limit_offset_mm
     } else {
         0.25
     }
@@ -907,7 +911,7 @@ impl Limits {
         Self {
             area,
             tolerance_mm: input.plotter.flatten_tolerance_mm,
-            min_feature_mm: min_feature_mm(input.plotter.blade_offset_mm),
+            min_feature_mm: min_feature_mm(input.plotter.limit_offset_mm()),
             min_width_mm: input.min_width_mm(),
         }
     }
@@ -1386,7 +1390,7 @@ fn has_exceptions(o: &JobObject) -> bool {
 /// style; a style of single lines or a pattern is the person's to change.
 fn dash_too_short(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Issue> {
     let styles = o.line_styles.as_deref()?;
-    let min = min_dash_mm(input.plotter.blade_offset_mm);
+    let min = min_dash_mm(input.plotter.limit_offset_mm());
     let scale = (o.transform.scale_x * o.transform.scale_y).abs().sqrt();
     let cut_of = |style: &flatcraft_core::line_style::LineStyle| {
         let v = style.shortest_cut_mm()?;
@@ -1416,10 +1420,10 @@ fn dash_too_short(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Iss
                 description: format!(
                     "Sets the cut length to {}, {}.{}",
                     mm(min),
-                    if input.plotter.blade_offset_mm == 0.0 {
+                    if input.plotter.limit_offset_mm() == 0.0 {
                         "the shortest dash a pen draws"
                     } else {
-                        "4 times the blade offset"
+                        "the shortest cut the blade makes cleanly"
                     },
                     shared_note(shared)
                 ),
@@ -1863,11 +1867,11 @@ pub const THIN_STRIPS_HINT_PLAIN: &str = "Both edges of such a strip are cut, bu
 
 /// The hint of [`Code::ThinSlivers`] when it names both slivers and
 /// strips between two shapes.
-pub const THIN_SLIVERS_AND_STRIPS_HINT: &str = "A filled sliver is thinner than half the blade offset: both of its edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves it out. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app, or with Edit shapes.";
+pub const THIN_SLIVERS_AND_STRIPS_HINT: &str = "A filled sliver is too thin to cut around: both of its edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves it out. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app, or with Edit shapes.";
 
 /// [`THIN_SLIVERS_AND_STRIPS_HINT`] for an object that cannot be entered
 /// to edit its shapes (a linked outline): without Edit shapes.
-pub const THIN_SLIVERS_AND_STRIPS_HINT_PLAIN: &str = "A filled sliver is thinner than half the blade offset: both of its edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves it out. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app.";
+pub const THIN_SLIVERS_AND_STRIPS_HINT_PLAIN: &str = "A filled sliver is too thin to cut around: both of its edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves it out. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app.";
 
 /// [`THIN_STRIPS_HINT`] for a text: its letters are made in FlatCraft,
 /// so the advice is about the text's own settings. A text's strips lie
@@ -1928,7 +1932,7 @@ fn thin_slivers(
             (format!("{slivers} filled slivers are"), "are")
         };
         format!(
-            "{what} thinner than {}, half the blade offset, so {verb} not cut.",
+            "{what} thinner than {}, too thin to cut around, so {verb} not cut.",
             mm(limits.min_width_mm)
         )
     });

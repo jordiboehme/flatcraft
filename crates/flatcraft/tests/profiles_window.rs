@@ -1495,6 +1495,288 @@ fn an_hpgl_user_preset_edits_its_form_and_speed() {
     assert_eq!(hpgl["speed"].as_integer(), Some(20));
 }
 
+/// The row that slows the plotter down at corners.
+const CORNERS: &str = "Slow down at corners";
+
+/// Whether the checkbox `label` has its tick.
+fn ticked(h: &AppHarness, label: &str) -> bool {
+    h.get_by_label(label).accesskit_node().toggled() == Some(Toggled::True)
+}
+
+/// The texts the hover card of `label` shows.
+fn card_of(h: &mut AppHarness, label: &str) -> String {
+    h.get_by_label(label).scroll_to_me();
+    h.run_plan();
+    let before = clear_hover(h);
+    let at = h.get_by_label(label).rect().center();
+    h.hover_at(egui::pos2(at.x, at.y));
+    for _ in 0..10 {
+        h.run_plan();
+    }
+    let shown: Vec<String> = texts(h).difference(&before).cloned().collect();
+    clear_hover(h);
+    shown.join("\n")
+}
+
+/// Picks `choice` as the knife compensation.
+fn compensate(h: &mut AppHarness, choice: &str) {
+    h.get_by_role_and_label(Role::ComboBox, "Knife compensation")
+        .click();
+    h.run_plan();
+    click(h, choice);
+}
+
+/// A window tall enough for every row, whose cards show at once, on the
+/// page of a user copy of the preset `from`.
+fn copy_of(dir: &tempfile::TempDir, s: &SharedSession, from: &str) -> AppHarness {
+    let mut h = common::harness_sized(dir, s.clone(), [1400.0, 2400.0], 8, |app| app);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    open(&mut h, "Plotters");
+    click(&mut h, from);
+    click(&mut h, "Save as user preset...");
+    type_into(&mut h, "Preset name", "Mine");
+    h
+}
+
+/// Every reason corner speed cannot apply: the row stays in view, dimmed
+/// and without its tick, and its card says why and what to do.
+#[test]
+fn the_corner_switch_dims_with_its_reason() {
+    use flatcraft::ui::profiles_window as pw;
+    use flatcraft_device::NoCornerSpeed as Why;
+    let check = |h: &mut AppHarness, why: Why| {
+        assert!(disabled(h, CORNERS), "{why:?}");
+        assert!(!ticked(h, CORNERS), "{why:?}: nothing slows down here");
+        let card = card_of(h, CORNERS);
+        assert!(card.contains(pw::no_corner_speed(why)), "{why:?}: {card}");
+    };
+    let with = |from: &str, cases: &mut dyn FnMut(&mut AppHarness)| {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        cases(&mut copy_of(&dir, &s, from));
+    };
+    with("Silhouette Cameo 2", &mut |h| {
+        check(h, Why::FirmwareKnife);
+        compensate(h, "None");
+        check(h, Why::NoKnifeCompensation);
+        assert!(!card_of(h, CORNERS).contains("Send speed"));
+        // What the card says to do works.
+        compensate(h, "Host");
+        assert!(!disabled(h, CORNERS));
+        assert!(ticked(h, CORNERS), "on by default");
+        let card = card_of(h, CORNERS);
+        assert!(!card.contains(pw::CORNERS_PANEL_NOTE), "{card}");
+    });
+    with("File Output (HPGL)", &mut |h| {
+        check(h, Why::NoSpeedSent);
+        // Two steps are missing, and the card names both.
+        compensate(h, "None");
+        check(h, Why::NoKnifeCompensation);
+        assert!(card_of(h, CORNERS).contains(pw::CORNERS_THEN_SPEED));
+        compensate(h, "Host");
+        click(h, "Send speed (VS)");
+        assert!(!disabled(h, CORNERS));
+        assert!(ticked(h, CORNERS), "on by default");
+        let card = card_of(h, CORNERS);
+        assert!(card.contains(pw::CORNERS_PANEL_NOTE), "{card}");
+        assert!(card.contains("A job you stop"), "{card}");
+    });
+    with("Jinka XL Pro 721", &mut |h| check(h, Why::FixedSpeedForm));
+    // Nobody can turn on a speed here, so the card does not send the
+    // person to a dimmed control.
+    with("USCutter MH MK2", &mut |h| {
+        check(h, Why::UnknownSpeedUnit);
+        assert!(disabled(h, "Send speed (VS)"));
+        assert!(!card_of(h, CORNERS).contains("Send speed"));
+        compensate(h, "None");
+        check(h, Why::UnknownSpeedUnit);
+    });
+    with("Cricut Design Space (SVG)", &mut |h| check(h, Why::Export));
+}
+
+/// On a system preset the card says both: that the preset is read-only, and
+/// what still dims the row in a copy of it.
+#[test]
+fn the_corner_switch_of_a_system_preset_names_both_reasons() {
+    use flatcraft::ui::profiles_window::{SYSTEM_READ_ONLY, no_corner_speed};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = copy_of(&dir, &s, "Silhouette Cameo 2");
+    click(&mut h, "Silhouette Cameo 2");
+    assert!(disabled(&h, CORNERS));
+    assert!(!ticked(&h, CORNERS));
+    let card = card_of(&mut h, CORNERS);
+    let why = no_corner_speed(flatcraft_device::NoCornerSpeed::FirmwareKnife);
+    let next = format!("In your own copy, this still applies: {why}");
+    assert!(card.contains(&next), "{card}");
+    assert!(card.contains(SYSTEM_READ_ONLY), "{card}");
+}
+
+#[test]
+fn a_dimmed_switch_keeps_its_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = copy_of(&dir, &s, "Silhouette Cameo 2");
+    let saved = |s: &SharedSession| store(s).plotter("user-mine").unwrap().corner_speed;
+    compensate(&mut h, "Host");
+    click(&mut h, CORNERS);
+    assert!(!ticked(&h, CORNERS));
+    for other in ["Firmware", "None"] {
+        compensate(&mut h, other);
+        assert!(disabled(&h, CORNERS), "{other}");
+        // A click on the dimmed box changes nothing.
+        click(&mut h, CORNERS);
+        compensate(&mut h, "Host");
+        assert!(!ticked(&h, CORNERS), "off, as before {other}");
+    }
+    // It is kept in the file too, while it is dimmed.
+    compensate(&mut h, "Firmware");
+    click(&mut h, "Save preset");
+    assert!(!saved(&s));
+    let t = plotter_toml(&dir, "user-mine");
+    assert_eq!(t["corner_speed"].as_bool(), Some(false), "{t}");
+    h.get_by_label(&format!("{CORNERS} (modified)"));
+    // On stays on, although the box shows no tick while it is dimmed.
+    compensate(&mut h, "Host");
+    click(&mut h, &format!("{CORNERS} (modified)"));
+    compensate(&mut h, "Firmware");
+    click(&mut h, "Save preset");
+    assert!(saved(&s));
+    compensate(&mut h, "Host");
+    assert!(ticked(&h, CORNERS));
+}
+
+/// A preset for a pen has a blade offset of 0. Host alone would start with
+/// that and could not be saved, so the card names the blade offset first.
+/// Following it ends in a saved preset with a switch that works.
+#[test]
+fn the_corner_switch_of_a_pen_preset_leads_to_a_usable_one() {
+    const PEN: &str = "The blade offset is 0, so this preset is for a pen, and a pen always draws at one speed. For a blade, set Blade offset first, then set Knife compensation to Host.";
+    const SPEED: &str = "Then turn on Send speed (VS).";
+    for (from, knives, speed) in [
+        ("Silhouette Cameo 2", &["None", "Firmware"][..], false),
+        ("File Output (HPGL)", &["None"], true),
+    ] {
+        for knife in knives {
+            let what = format!("{from}, {knife}");
+            let dir = tempfile::tempdir().unwrap();
+            let s = session(&dir);
+            let mut h = copy_of(&dir, &s, from);
+            // Firmware is what the copy starts with.
+            if *knife != "Firmware" {
+                compensate(&mut h, knife);
+            }
+            // A field out of sight takes no click.
+            h.get_by_label("Blade offset (mm)").scroll_to_me();
+            h.run_plan();
+            type_into(&mut h, "Blade offset (mm)", "0");
+            click(&mut h, "Save preset");
+            let p = store(&s).plotter("user-mine").unwrap();
+            assert_eq!(p.blade_offset_mm, 0.0, "{what}");
+            assert!(disabled(&h, CORNERS), "{what}");
+            let card = card_of(&mut h, CORNERS);
+            assert!(card.contains(PEN), "{what}: {card}");
+            assert_eq!(card.contains(SPEED), speed, "{what}: {card}");
+            // Label and field have the mark of a saved change by now.
+            let offset = h
+                .query_by_label("Blade offset (mm)")
+                .map_or("Blade offset (mm) (modified)", |_| "Blade offset (mm)");
+            type_into(&mut h, offset, "0.3");
+            assert!(!card_of(&mut h, CORNERS).contains(PEN), "{what}");
+            let knife = h
+                .query_by_role_and_label(Role::ComboBox, "Knife compensation")
+                .map_or("Knife compensation (modified)", |_| "Knife compensation");
+            h.get_by_role_and_label(Role::ComboBox, knife).click();
+            h.run_plan();
+            click(&mut h, "Host");
+            if speed {
+                click(&mut h, "Send speed (VS)");
+            }
+            assert!(!disabled(&h, CORNERS), "{what}");
+            assert!(ticked(&h, CORNERS), "{what}");
+            click(&mut h, "Save preset");
+            let p = store(&s).plotter("user-mine").unwrap();
+            assert_eq!(p.corner_speed_why(), None, "{what}");
+            assert!(p.corner_speed, "{what}");
+            assert_eq!(
+                p.knife_compensation,
+                flatcraft_device::KnifeCompensation::Host {
+                    offset_mm: 0.3,
+                    pivot_threshold_deg: 0.0
+                },
+                "{what}"
+            );
+        }
+    }
+}
+
+/// The one cutter whose switch is off at the start says why, also before a
+/// speed is set, and no other one does.
+#[test]
+fn the_vevor_eh_720ts_says_why_the_switch_starts_off() {
+    const WHY: &str = "This cutter stores every speed it gets in its panel, and nobody knows yet if many changes wear it out. That is why this is off at the start.";
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = copy_of(&dir, &s, "Vevor EH-720TS");
+    assert!(disabled(&h, CORNERS));
+    assert!(card_of(&mut h, CORNERS).contains(WHY));
+    click(&mut h, "Send speed (VS)");
+    assert!(!disabled(&h, CORNERS));
+    assert!(!ticked(&h, CORNERS), "off at the start");
+    let card = card_of(&mut h, CORNERS);
+    assert!(card.contains(WHY), "{card}");
+    click(&mut h, CORNERS);
+    assert!(ticked(&h, CORNERS), "the person can turn it on");
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = copy_of(&dir, &s, "Vevor SK-720T");
+    assert!(!card_of(&mut h, CORNERS).contains("wear it out"));
+}
+
+/// Host starts with the blade offset the page shows.
+#[test]
+fn picking_host_fills_in_0_45() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = copy_of(&dir, &s, "Silhouette Cameo 2");
+    compensate(&mut h, "Host");
+    click(&mut h, "Save preset");
+    let p = store(&s).plotter("user-mine").unwrap();
+    assert_eq!(p.blade_offset_mm, 0.45);
+    assert_eq!(
+        p.knife_compensation,
+        flatcraft_device::KnifeCompensation::Host {
+            offset_mm: 0.45,
+            pivot_threshold_deg: 0.0
+        }
+    );
+}
+
+/// What the Blade offset card says about small details is what the preset
+/// does.
+#[test]
+fn the_blade_offset_card_says_what_counts_from_it() {
+    use flatcraft::ui::profiles_window::{BLADE_ALONE, BLADE_AND_DETAILS};
+    for (from, separate) in [("Silhouette Cameo 2", true), ("File Output (HPGL)", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let mut h = copy_of(&dir, &s, from);
+        let card = card_of(&mut h, "Blade offset (mm)");
+        assert_eq!(card.contains(BLADE_ALONE), separate, "{from}: {card}");
+        assert_eq!(
+            card.contains(BLADE_AND_DETAILS),
+            !separate,
+            "{from}: {card}"
+        );
+        let limit = store(&s).plotter("user-mine").unwrap().limit_offset_mm();
+        type_into(&mut h, "Blade offset (mm)", "0.6");
+        click(&mut h, "Save preset");
+        let now = store(&s).plotter("user-mine").unwrap().limit_offset_mm();
+        assert_eq!(now, if separate { limit } else { 0.6 }, "{from}");
+    }
+}
+
 /// The Protocol of an export preset is a dimmed label that still shows
 /// its card on hover, as the HPGL one does.
 #[test]

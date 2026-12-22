@@ -367,6 +367,123 @@ fn out_of_area_disables_send() {
     assert!(files_in(&dir.path().join("output")).is_empty());
 }
 
+/// Puts the document of `s` on a File Output machine whose blade FlatCraft
+/// steers.
+fn steer(dir: &tempfile::TempDir, s: &SharedSession) {
+    let plotters = dir.path().join("profiles/plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("steered.toml"),
+        "id = \"steered\"\nname = \"Steered\"\ninherits = \"file-output-gpgl-cameo2\"\nknife_compensation = { Host = { offset_mm = 0.45, pivot_threshold_deg = 0.0 } }\nblade_offset_mm = 0.45\n",
+    )
+    .unwrap();
+    s.lock().unwrap().profiles.reload().unwrap();
+    run(s, "job.set_plotter", json!({ "id": "steered" }));
+}
+
+/// The alignment cut is drawn and played, but it is no path of the design:
+/// it has no number, and the counts leave it out.
+#[test]
+fn the_alignment_cut_is_no_numbered_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    steer(&dir, &s);
+    let id = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": THREE_SVG, "name": "three" }),
+    )["id"]
+        .clone();
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": 60, "y_mm": 60 }),
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    details(&mut h);
+    let job = app(&h).ui.cut.job().unwrap();
+    assert_eq!(
+        job.plan.toolpaths[0].kind,
+        flatcraft_path::ToolpathKind::Alignment
+    );
+    assert_eq!(job.toolpaths_cut(), 3);
+    // All four lines play.
+    assert_eq!(app(&h).ui.cut.timeline.total, 4);
+    assert!(h.query_by_label("3 of 3").is_some());
+    // The window paints numbers elsewhere too: those that stay without a
+    // path do not count.
+    let painted = |h: &mut AppHarness, index: usize| {
+        app_mut(h).ui.cut.timeline.index = index;
+        h.run_plan();
+        painted_texts(h)
+    };
+    let without = painted(&mut h, 0);
+    let numbers = |h: &mut AppHarness, index: usize| -> Vec<String> {
+        let mut texts = painted(h, index);
+        for t in &without {
+            if let Some(i) = texts.iter().position(|x| x == t) {
+                texts.remove(i);
+            }
+        }
+        texts.retain(|t| ["1", "2", "3", "4"].contains(&&**t));
+        texts.sort();
+        texts
+    };
+    assert_eq!(numbers(&mut h, 4), ["1", "2", "3"]);
+    for (index, text, seen) in [
+        (1, "0 of 3", &[][..]),
+        (2, "1 of 3", &["1"]),
+        (3, "2 of 3", &["1", "2"]),
+    ] {
+        assert_eq!(numbers(&mut h, index), seen, "{text}");
+        assert_eq!(app(&h).ui.cut.visible_toolpaths(), index);
+        assert!(h.query_by_label(text).is_some(), "{text}");
+    }
+}
+
+/// What lies on the sheets is read once per state of the document, for all
+/// steps, and not again while nothing changes.
+#[test]
+fn nine_steps_share_one_sheet() {
+    use flatcraft_engine::sheet::built_here;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    steer(&dir, &s);
+    for i in 0..9 {
+        let id = run(
+            &s,
+            "object.import_svg",
+            json!({ "svg": THREE_SVG, "name": format!("part {i}") }),
+        )["id"]
+            .clone();
+        run(
+            &s,
+            "object.move",
+            json!({ "ids": [id], "x_mm": 60, "y_mm": 10 + 30 * i }),
+        );
+        if i > 0 {
+            let step = run(&s, "steps.add", json!({ "tool": "blade" }))["id"].clone();
+            run(&s, "object.set_step", json!({ "ids": [id], "step": step }));
+        }
+    }
+    let mut h = harness(&dir, s.clone(), false);
+    let before = built_here();
+    to_cut(&mut h);
+    h.run_plan();
+    assert_eq!(built_here() - before, 1);
+    for _ in 0..5 {
+        h.run_plan();
+    }
+    assert_eq!(built_here() - before, 1);
+    let ids = s.lock().unwrap().doc().document.objects[0].id.0;
+    let before = built_here();
+    run(&s, "object.set_cut", json!({ "ids": [ids], "cut": false }));
+    let command = built_here() - before;
+    h.run_plan();
+    assert_eq!(built_here() - before - command, 1);
+}
+
 /// Three separate 20 mm squares.
 const THREE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="10" y="10" width="20" height="20"/><rect x="60" y="10" width="20" height="20"/><rect x="110" y="10" width="20" height="20"/></svg>"#;
 

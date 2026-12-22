@@ -25,6 +25,7 @@ use crate::cutgeom::CutGeometry;
 use crate::machines::Machines;
 use crate::prefs::Preferences;
 use crate::registry;
+use crate::sheet::Sheet;
 use crate::simulate::{SimRun, SimSummary};
 
 /// Who started a command. Agents get a few extra limits.
@@ -233,6 +234,9 @@ pub struct DocState {
     /// [`DocState::cut_geometry`]). Behind a lock so a reader that holds
     /// the session only for reading can fill it.
     cut_cache: Mutex<Option<(CacheKey, Arc<CutGeometry>)>>,
+    /// What lies on the sheets of the document at a revision
+    /// ([`DocState::sheet`]).
+    sheet_cache: Mutex<Option<(u64, Sheet)>>,
 }
 
 /// The document revision of a cut geometry seed's key: no document ever
@@ -339,6 +343,7 @@ impl Clone for DocState {
             bounds_cache: self.bounds_cache.clone(),
             burst: self.burst.clone(),
             cut_cache: Mutex::new(self.cut_cache_entry()),
+            sheet_cache: Mutex::default(),
         }
     }
 }
@@ -367,6 +372,7 @@ impl DocState {
             bounds_cache: HashMap::new(),
             burst: None,
             cut_cache: Mutex::default(),
+            sheet_cache: Mutex::default(),
         }
     }
 
@@ -380,9 +386,29 @@ impl DocState {
     /// Puts back the document a failed command started from. The revision
     /// stays: the document is the one it names again. The cut geometry
     /// cache cannot go stale by this, since it is checked object by object
-    /// (see [`DocState::cut_geometry`]).
+    /// (see [`DocState::cut_geometry`]). What was read of the failed state
+    /// for the sheets goes.
     pub(crate) fn restore_document(&mut self, document: Document) {
         self.document = document;
+        self.sheet_cache = Mutex::default();
+    }
+
+    /// What lies on the sheets of the document ([`crate::sheet`]), read once
+    /// per revision: the inputs of all steps share it. For what the window
+    /// shows. A send reads the document itself ([`crate::jobs::freeze`]).
+    pub fn sheet(&self) -> Sheet {
+        let mut cache = self
+            .sheet_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*cache {
+            Some((revision, sheet)) if *revision == self.revision => sheet.clone(),
+            _ => {
+                let sheet = Sheet::of(&self.document);
+                *cache = Some((self.revision, sheet.clone()));
+                sheet
+            }
+        }
     }
 
     fn cut_cache_entry(&self) -> Option<(CacheKey, Arc<CutGeometry>)> {
@@ -592,6 +618,7 @@ impl DocState {
             bounds_cache: self.bounds_cache.clone(),
             burst: None,
             cut_cache: Mutex::new(self.cut_cache_entry()),
+            sheet_cache: Mutex::default(),
         }
     }
 
@@ -1371,7 +1398,7 @@ impl Session {
             plotter_id: plotter.id.clone(),
             material_id: material_id.to_string(),
             tol: plotter.flatten_tolerance_mm,
-            min_width_mm: crate::report::min_width_mm(plotter.blade_offset_mm),
+            min_width_mm: crate::report::min_width_mm(plotter.limit_offset_mm()),
         }
     }
 
@@ -2425,6 +2452,7 @@ impl Session {
                     bounds_cache: HashMap::new(),
                     burst: None,
                     cut_cache: Mutex::default(),
+                    sheet_cache: Mutex::default(),
                 },
             };
             self.docs.push(st);

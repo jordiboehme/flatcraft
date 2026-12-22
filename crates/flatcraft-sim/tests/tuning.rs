@@ -1597,6 +1597,7 @@ fn emitted_host_job_is_the_planned_device_grid() {
                 .map(|points| EmitPath {
                     points: points.clone(),
                     note: "run".into(),
+                    speeds: Vec::new(),
                 })
                 .collect();
             let job = emit_job(

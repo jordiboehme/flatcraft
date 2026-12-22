@@ -532,9 +532,11 @@ fn numbers_that_make_no_sense_are_damaged() {
     let d = dirs();
     let mut s = session(&d);
     two_steps(&mut s);
-    let job = frozen_on(&s, CAMEO, None);
+    let mut job = frozen_on(&s, CAMEO, None);
+    job.profile.detail_offset_mm = Some(0.25);
     write(d.config.path(), &job, &logged()).unwrap();
-    let changes: [(&str, &str, Value); 13] = [
+    let changes: [(&str, &str, Value); 14] = [
+        ("job.json", "/profile/detail_offset_mm", json!(-0.25)),
         ("job.json", "/profile/units_per_mm", json!(0.0)),
         ("job.json", "/profile/scale_x", json!(50.0)),
         ("job.json", "/profile/media/0/width_mm", json!(-1.0)),
@@ -683,6 +685,9 @@ fn a_job_with_a_number_that_does_not_fit_is_not_written() {
     refused(&j);
     let mut j = job.clone();
     j.profile.blade_offset_mm = f64::NAN;
+    refused(&j);
+    let mut j = job.clone();
+    j.profile.detail_offset_mm = Some(f64::NAN);
     refused(&j);
     let mut j = job.clone();
     j.roll_width_mm = Some(f64::NAN);
@@ -1006,6 +1011,37 @@ fn an_unknown_field_does_not_stop_a_read() {
     assert_eq!(r, Ok(kept));
 }
 
+/// Such a job was cut at one speed, whatever its preset says today.
+#[test]
+fn a_job_stored_before_corner_speed_loads() {
+    use flatcraft_device::KnifeCompensation;
+    let d = dirs();
+    let mut job = small(&d);
+    job.profile.corner_speed = true;
+    // The offsets of its time, which no preset of today changes.
+    job.profile.knife_compensation = KnifeCompensation::Host {
+        offset_mm: 0.25,
+        pivot_threshold_deg: 0.0,
+    };
+    job.profile.blade_offset_mm = 0.25;
+    job.profile.detail_offset_mm = Some(0.25);
+    let kept = there_and_back(&d, &job);
+    assert_eq!(kept.frozen.profile, job.profile);
+    let old = after(&d, |e| {
+        edit_json(e, "job.json", |v| {
+            let profile = v["profile"].as_object_mut().unwrap();
+            for key in ["corner_speed", "detail_offset_mm"] {
+                assert!(profile.remove(key).is_some(), "{key}");
+            }
+        });
+    });
+    let mut want = kept;
+    let profile = &mut Arc::make_mut(&mut want.frozen).profile;
+    profile.corner_speed = false;
+    profile.detail_offset_mm = None;
+    assert_eq!(old, Ok(want));
+}
+
 // -------------------------------------------------------------- version 1
 
 /// `job.json` of version 1 as 0.4.0 writes it. Never change this text: it
@@ -1221,8 +1257,10 @@ fn a_version_1_file_reads_to_the_same_values_forever() {
                 offset_mm: 0.4,
                 pivot_threshold_deg: 5.0
             },
+            corner_speed: false,
             ring_direction: RingDirection::Cw,
             blade_offset_mm: 0.4,
+            detail_offset_mm: None,
             speed_range: [1, 10],
             force_range: [1, 33],
             tested: false,

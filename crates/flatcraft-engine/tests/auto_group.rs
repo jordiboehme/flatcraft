@@ -783,6 +783,8 @@ fn a_preset_edit_rearranges_once() {
     // The Settings window saves a preset: no command, only the revision moves.
     let mut p = s.profiles.plotter("blade").unwrap();
     p.blade_offset_mm = 0.9;
+    // The size limits count from this one; a new blade alone keeps them.
+    p.detail_offset_mm = Some(0.9);
     s.profiles
         .save_user_plotter(&p, "file-output-gpgl-cameo2")
         .unwrap();

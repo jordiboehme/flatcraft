@@ -45,7 +45,7 @@ pub const PER_LINE_UNUSED: &str = "Per-line styles work with Object outlines and
 
 /// The rows of the lengths, in the Lines section's Advanced part.
 pub const CUT_LENGTH: &str = "Cut length";
-pub const CUT_LENGTH_CARD: &str = "How long each cut is, in mm. FlatCraft fits the cuts to each line so the ends come out even. Never shorter than 4 times the blade offset.";
+pub const CUT_LENGTH_CARD: &str = "How long each cut is, in mm. FlatCraft fits the cuts to each line so the ends come out even. A cut that is too short for the blade is made a little longer.";
 pub const GAP_LENGTH: &str = "Gap length";
 pub const GAP_LENGTH_CARD: &str = "How much material stays between two cuts, in mm. Longer gaps hold better, shorter ones fold or tear easier.";
 pub const DASH_PATTERN: &str = "Dash pattern";

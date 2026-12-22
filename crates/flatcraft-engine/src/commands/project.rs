@@ -12,7 +12,7 @@ use kurbo::Rect;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::object::blade_offset_in;
+use super::object::limit_offset_in;
 use super::sources::{project_dir, relink_for_save, restore_links};
 use super::{NoParams, command, ids_json, point_arr, rect_json, used_area};
 use crate::offset::links::Links;
@@ -797,7 +797,7 @@ pub fn finish_save(
                 plotter_id: plotter.id.clone(),
                 material_id: job.document.job.primary().material_id.clone(),
                 tol: plotter.flatten_tolerance_mm,
-                min_width_mm: crate::report::min_width_mm(plotter.blade_offset_mm),
+                min_width_mm: crate::report::min_width_mm(plotter.limit_offset_mm()),
             };
             if let Some(st) = s.docs.iter().find(|d| d.id() == job.doc_id) {
                 st.store_cut_geometry(key, cut.clone());
@@ -928,7 +928,7 @@ fn run_open(s: &mut Session, p: OpenParams, _: Origin) -> Result<Value, CommandE
 
 /// The slow part of `project.open`, which needs no session: reads the
 /// file and rebuilds its shapes (an SVG import or a trace per source)
-/// with the blade offset of the document's plotter in `profiles`.
+/// with the limit offset of the document's plotter in `profiles`.
 /// Returns the document, ready to open, and what to say about it.
 pub(crate) fn load_open(
     profiles: &flatcraft_device::ProfileStore,
@@ -947,7 +947,7 @@ pub(crate) fn load_open(
             )
         )),
     })?;
-    let blade = blade_offset_in(profiles, &document.job.plotter_id);
+    let blade = limit_offset_in(profiles, &document.job.plotter_id);
     let notes = rebuild_loaded(&mut document, &unlinked, blade, &path.display().to_string())?;
     // A relative path in a project file is relative to that file.
     let anchor = project_dir(Some(path));
@@ -1009,7 +1009,7 @@ pub(crate) fn load_open_bytes(
 ) -> Result<(flatcraft_core::document::Document, LoadNotes), CommandError> {
     let (mut document, unlinked) =
         project::load_report_bytes(bytes).map_err(|e| CommandError::Failed(e.to_string()))?;
-    let blade = blade_offset_in(profiles, &document.job.plotter_id);
+    let blade = limit_offset_in(profiles, &document.job.plotter_id);
     let notes = rebuild_loaded(&mut document, &unlinked, blade, what)?;
     Ok((document, notes))
 }
@@ -1048,7 +1048,7 @@ fn rebuilt(
 ) -> Result<flatcraft_core::document::Document, CommandError> {
     let blade = profiles
         .plotter(&document.job.plotter_id)
-        .map(|p| p.blade_offset_mm)
+        .map(|p| p.limit_offset_mm())
         .unwrap_or(0.25);
     rebuild_loaded(&mut document, unlinked, blade, what)?;
     Ok(document)

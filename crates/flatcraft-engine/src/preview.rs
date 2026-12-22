@@ -309,7 +309,7 @@ pub fn document_cut_geometry(
     crate::cutgeom::objects_cut_geometry(
         &crate::job::JobInput::objects_of(doc),
         plotter.flatten_tolerance_mm,
-        crate::report::min_width_mm(plotter.blade_offset_mm),
+        crate::report::min_width_mm(plotter.limit_offset_mm()),
         seed,
     )
 }

@@ -65,6 +65,7 @@ fn square() -> Vec<EmitPath> {
             .map(Point::from)
             .collect(),
         note: "square".into(),
+        speeds: Vec::new(),
     }]
 }
 

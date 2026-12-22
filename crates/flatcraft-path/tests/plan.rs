@@ -2,7 +2,8 @@ use flatcraft_core::document::{CutStrategy, ObjectId};
 use flatcraft_path::clean::length;
 use flatcraft_path::strategy::StrategySettings;
 use flatcraft_path::{
-    KeepSide, PathRef, PipelineSettings, PlacedPath, PlanError, SettingsField, plan,
+    Compensation, CornerFeel, CornerSpeed, CutPlan, DeviceGrid, HostSettings, KeepSide, PathRef,
+    PipelineSettings, PlacedPath, PlanError, SettingsField, plan,
 };
 use kurbo::{BezPath, Circle, Point, Rect, Shape};
 use proptest::prelude::*;
@@ -788,10 +789,12 @@ fn explicit_axis_runs_are_returned_as_they_are() {
         flatcraft_path::AxisRun {
             points: vec![Point::new(10.0, 10.0), Point::new(20.0, 10.0)],
             seg: vec![flatcraft_path::WASTE_SEG, 0],
+            speed: Vec::new(),
         },
         flatcraft_path::AxisRun {
             points: vec![Point::new(20.0, 10.0), Point::new(20.0, 20.0)],
             seg: vec![flatcraft_path::WASTE_SEG, 1],
+            speed: Vec::new(),
         },
     ];
     t.axis = Some(runs.clone());
@@ -1235,4 +1238,94 @@ fn a_piece_overcut_wins_over_the_object_overcut() {
             ..
         })
     ));
+}
+
+/// Host compensation of 0.45 mm on 20 units per mm.
+fn host_settings() -> PipelineSettings {
+    let mut h = HostSettings::new(0.45, 0.0);
+    h.device_grid = Some(DeviceGrid::new(20.0, Point::ZERO));
+    PipelineSettings {
+        compensation: Compensation::Host(h),
+        ..PipelineSettings::with_defaults(Rect::new(5.0, 5.0, 295.0, 395.0), Point::ZERO)
+    }
+}
+
+const SPEED_10: CornerSpeed = CornerSpeed {
+    set: 10,
+    min: 1,
+    mm_s: 10.0,
+    feel: CornerFeel {
+        v90_mm_s: 20.0,
+        ease_mm: 1.0,
+        change_s: 0.1,
+    },
+};
+
+/// "FCS", 10 mm high: straight stems, wide curves and tight ones.
+fn text() -> Vec<PlacedPath> {
+    [
+        "M10 10 H16 V12 H12 V14 H15 V16 H12 V20 H10 Z",
+        "M27 12 L25.5 13.3 A3 3 0 1 0 25.5 16.7 L27 18 A5 5 0 1 1 27 12 Z",
+        "M36 12.5 C35 9 29 9 29.5 12.5 C30 16 35 15 34.6 17 C34 19 31 19 30.6 17 L29 17.5 \
+         C30 21 36 21 36.2 17 C36.4 13.5 31 14 31.1 12.4 C31.3 11 34 11 34.4 13 Z",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, d)| placed(i as u64 + 1, BezPath::from_svg(d).unwrap()))
+    .collect()
+}
+
+#[test]
+fn off_means_the_same_plan() {
+    assert_eq!(host_settings().corner_speed, None);
+    let off = plan(&text(), &host_settings()).unwrap();
+    assert_eq!(off.speed_work, 0);
+    let runs = |p: &CutPlan| {
+        p.toolpaths
+            .iter()
+            .flat_map(|t| t.runs())
+            .collect::<Vec<_>>()
+    };
+    assert!(runs(&off).iter().all(|r| r.speed.is_empty()));
+
+    // On, it only adds points and speeds.
+    let mut s = host_settings();
+    s.corner_speed = Some(SPEED_10);
+    let on = plan(&text(), &s).unwrap();
+    assert!(on.speed_work > 0);
+    assert_eq!((on.end, on.end_heading), (off.end, off.end_heading));
+    assert_eq!(on.travel_mm, off.travel_mm);
+    assert_eq!(on.rounding, off.rounding);
+    assert!((on.cut_mm - off.cut_mm).abs() < 0.1);
+    for (a, b) in runs(&off).iter().zip(&runs(&on)) {
+        assert_eq!(b.speed.len(), b.points.len());
+        let mut left = b.points.iter();
+        assert!(a.points.iter().all(|q| left.any(|r| r == q)));
+    }
+
+    // Without host compensation there is no run to give a speed to.
+    s.compensation = Compensation::Tip;
+    let tip = plan(&text(), &s).unwrap();
+    assert_eq!(tip.speed_work, 0);
+    s.corner_speed = None;
+    assert_eq!(tip, plan(&text(), &s).unwrap());
+}
+
+#[test]
+fn the_speed_work_of_a_text_is_small() {
+    let mut s = host_settings();
+    s.corner_speed = Some(SPEED_10);
+    let out = plan(&text(), &s).unwrap();
+    let points: usize = out
+        .toolpaths
+        .iter()
+        .flat_map(|t| t.runs())
+        .map(|r| r.points.len())
+        .sum();
+    assert!(out.speed_work > 0);
+    assert!(
+        out.speed_work <= 4 * points as u64 * 10,
+        "{} for {points} points",
+        out.speed_work
+    );
 }

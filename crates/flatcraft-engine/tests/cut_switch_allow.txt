@@ -65,3 +65,8 @@ flatcraft-engine/src/bridge/follow.rs | if !objects.iter().any(|x| x.id == o.id 
 flatcraft-engine/src/report.rs | if o.cut_enabled && status == crate::bridge::Status::NoWaste { | 1 | A hidden or skipped bridge is no unused bridge: reads the derived JobObject value.
 flatcraft-engine/src/report.rs | && x.cut_enabled | 1 | Per-line styles unused: the fix is offered only when no other cut object is near; reads the derived JobObject value.
 flatcraft-engine/src/cutgeom/dashes.rs | let bridged = o.cut_enabled | 1 | A JobObject (object_is_cut already): only a cut object has its dashes clipped to bridges, as for its other open cuts.
+flatcraft-engine/src/sheet.rs | (a.id, a.visible, a.cut_enabled, a.cut_alone, a.keep, a.unit) | 1 | same_lines compares the derived JobObject values.
+flatcraft-engine/src/sheet.rs | == (b.id, b.visible, b.cut_enabled, b.cut_alone, b.keep, b.unit) | 1 | same_lines compares the derived JobObject values.
+flatcraft-engine/src/sheet.rs | .any(|o| o.cut_enabled && o.bridge.is_none()) | 1 | Whether a job runs the step, as jobs/freeze.rs: reads the derived JobObject value.
+flatcraft-engine/src/sheet.rs | o.visible && o.cut_enabled && !o.cut_alone | 1 | Tells what this job cuts from what it leaves out on the sheet: reads the derived JobObject value.
+flatcraft-engine/src/sheet.rs | alone.cut_enabled = true; | 1 | A copy of an object the job leaves out: its lines are where it may be cut already.

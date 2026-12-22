@@ -8,11 +8,13 @@
 //! what the bytes do ([`CheckedJob::facts`]), else nothing is queued.
 //! Box, drawn length, speed, force, compensation and medium are compared,
 //! no points. So one thing stays unproven: another line of the same length
-//! inside the same box passes.
+//! inside the same box passes. The alignment cut is the exception: it lies
+//! outside that box, so its points are compared ([`the_rest`]).
 
 use std::collections::HashSet;
 use std::path::Path;
 
+use flatcraft_core::device_grid::DeviceGrid;
 use flatcraft_core::document::Tool;
 use flatcraft_core::limits::MAX_HOST_OFFSET_MM;
 use flatcraft_device::gpgl::command::{force_range, speed_range};
@@ -25,17 +27,20 @@ use flatcraft_device::{
     KnifeCompensation, Media, PlotterProfile, Protocol,
 };
 use flatcraft_materials::ValueSource;
-use kurbo::Point;
+use flatcraft_path::align::{ALIGN_CLEAR_MM, ALIGN_MM, ALIGN_REACH_MM};
+use flatcraft_path::{Toolpath, ToolpathKind};
+use kurbo::{Line, ParamCurveNearest, Point};
 
 use super::runner::MACHINE_GONE;
 use super::state::{Again, Bounds, FrozenJob, FrozenStep, Payload, Setup, Then};
 use super::stored::{self, StoredJob, Unusable};
 use super::{drawn, freeze, send};
 use crate::cutlog::CutEntry;
-use crate::job::display_name;
+use crate::job::{display_name, slowest_corner, slows_at_corners};
 use crate::machines::{self, Machine, SaveTo};
 use crate::roll::mirrors_on_roll;
 use crate::session::{CommandError, Origin, Session};
+use crate::sheet::{OnSheet, on_the_sheet_of};
 
 /// The refusal of a job made for another plotter than the machine is now.
 pub const OTHER_PLOTTER: &str = "This machine is another plotter now, so this job does not fit it any more. Pick the job in the journal and press Use these settings to make it again for the plotter you have.";
@@ -99,13 +104,13 @@ pub fn past_the_mat_paused(mat: &str) -> String {
 }
 
 /// The refusal of values today's preset does not allow.
-pub const OUT_OF_RANGE: &str = "This plotter's preset does not allow the speed or force of this job any more, so nothing was sent. Use these settings makes it again with values that fit.";
+pub const OUT_OF_RANGE: &str = "This plotter's preset does not allow the speed or force of this job any more, or the slower speed at its corners, so nothing was sent. Use these settings makes it again with values that fit.";
 
 /// [`OUT_OF_RANGE`] before a step after the first.
-pub const OUT_OF_RANGE_LATER: &str = "This plotter's preset does not allow the speed or force of the rest of this job any more. The steps before this one are done, nothing more was sent. Pick the job in the journal, press Use these settings and run only the steps that are left with values that fit.";
+pub const OUT_OF_RANGE_LATER: &str = "This plotter's preset does not allow the speed or force of the rest of this job any more, or the slower speed at its corners. The steps before this one are done, nothing more was sent. Pick the job in the journal, press Use these settings and run only the steps that are left with values that fit.";
 
 /// [`OUT_OF_RANGE`] at a resume.
-pub const OUT_OF_RANGE_PAUSED: &str = "This plotter's preset does not allow the speed or force of this job any more. The job stays paused and nothing more was sent. Give the plotter preset its old ranges back, then resume, or stop the job.";
+pub const OUT_OF_RANGE_PAUSED: &str = "This plotter's preset does not allow the speed or force of this job any more, or the slower speed at its corners. The job stays paused and nothing more was sent. Give the plotter preset its old ranges back, then resume, or stop the job.";
 
 /// The refusal of a file whose parts do not fit each other, its log entry
 /// or its mat of then.
@@ -203,17 +208,18 @@ const OFF_FROM_MM: f64 = 0.1;
 
 /// The lines of what differs for step `i`, or why it cannot run on this
 /// machine at all: another plotter, or its mat is gone. `now` is the
-/// machine's preset today, `mat_id` the job's mat and `bounds` the box of
-/// what the step cuts. Presets are compared with presets; the step's own
-/// medium serves only for how far the job lands off.
+/// machine's preset today, `mat_id` the job's mat, `tool` what the step cuts
+/// or draws with and `bounds` the box of that. Presets are compared with
+/// presets; the step's own medium serves only for how far the job lands off.
 pub fn compare(
     then: &Then,
     now: &PlotterProfile,
     mat_id: &str,
     i: usize,
+    tool: Tool,
     bounds: Option<Bounds>,
 ) -> Result<Vec<String>, String> {
-    differences(then, now, mat_id, i, bounds).map_err(|m| m.text(When::First))
+    differences(then, now, mat_id, i, tool, bounds).map_err(|m| m.text(When::First))
 }
 
 /// [`compare`], with the refusal still without its words.
@@ -222,6 +228,7 @@ pub(super) fn differences(
     now: &PlotterProfile,
     mat_id: &str,
     i: usize,
+    tool: Tool,
     bounds: Option<Bounds>,
 ) -> Result<Vec<String>, Misfit> {
     let was = &then.profile;
@@ -243,6 +250,7 @@ pub(super) fn differences(
         knife_compensation,
         ring_direction,
         blade_offset_mm,
+        corner_speed: _, // with what it depends on, in `slows_at_corners`
         flatten_tolerance_mm,
         capabilities:
             Capabilities {
@@ -258,12 +266,15 @@ pub(super) fn differences(
         notes: _,
         import_hint: _,
         tested: _,
+        // Its low end is the slowest a corner gets: `slowest_corner`.
+        speed_range: _,
         // They choose or limit the values of a new job; this one has its
         // values.
         material_machine: _,
-        speed_range: _,
         force_range: _,
         passes_range: _,
+        // It limits what is drawn, and a frozen job is drawn already.
+        detail_offset_mm: _,
     } = now;
     if (vendor, model, transport, holders)
         != (&was.vendor, &was.model, &was.transport, &was.holders)
@@ -336,11 +347,13 @@ pub(super) fn differences(
         ));
     }
 
+    // A pen drags no blade behind it, and keeps one speed.
+    let blade = tool == Tool::Blade;
     let (words_was, words_now) = (
         compensation(was.knife_compensation),
         compensation(*knife_compensation),
     );
-    if *knife_compensation != was.knife_compensation {
+    if *knife_compensation != was.knife_compensation && blade {
         lines.push(was_and_is(
             "blade compensation",
             &words_was,
@@ -354,7 +367,10 @@ pub(super) fn differences(
     let said = words_was != words_now
         && host_is(was.knife_compensation, was.blade_offset_mm)
         && host_is(*knife_compensation, *blade_offset_mm);
-    if *blade_offset_mm != was.blade_offset_mm && !said {
+    // Only FlatCraft's own compensation has to do with the blade offset.
+    let host = |k: KnifeCompensation| matches!(k, KnifeCompensation::Host { .. });
+    let in_the_bytes = host(was.knife_compensation) || host(*knife_compensation);
+    if *blade_offset_mm != was.blade_offset_mm && in_the_bytes && !said && blade {
         lines.push(changed("blade offset"));
     }
     let (speed_was, speed_now) = (hpgl_speed(was.protocol), hpgl_speed(*protocol));
@@ -364,6 +380,23 @@ pub(super) fn differences(
         lines.push(format!(
             "The preset's speed was {a} and is {b} now. This job still sends {a}."
         ));
+    }
+    let (slow_was, slow_now) = (slows_at_corners(was), slows_at_corners(now));
+    if !blade {
+        // Nothing of it is in the bytes.
+    } else if slow_was != slow_now {
+        let word = |on: bool| if on { "on" } else { "off" };
+        let (a, b) = (word(slow_was), word(slow_now));
+        lines.push(format!(
+            "Slowing down at corners was {a} then and is {b} now."
+        ));
+    } else if slow_now {
+        // Both ranges at the HPGL speed of now: a changed speed has its line
+        // already. GPGL has the same lowest one at any speed.
+        let set = speed_now.unwrap_or_default();
+        if slowest_corner(was, set) != slowest_corner(now, set) {
+            lines.push(changed("lowest speed"));
+        }
     }
     for (what, differs) in [
         ("ring direction", *ring_direction != was.ring_direction),
@@ -384,8 +417,9 @@ pub(super) fn differences(
 }
 
 /// Whether both write the same language in the same form. The HPGL speed
-/// has a line of its own; the pacing and the speed range are no part of
-/// the bytes.
+/// has a line of its own, and so has the low end of the speed range where
+/// corners slow down ([`slowest_corner`]); the pacing is no part of the
+/// bytes.
 fn same_language(was: Protocol, now: Protocol) -> bool {
     match (was, now) {
         (Protocol::Gpgl { dialect: a }, Protocol::Gpgl { dialect: b }) => a == b,
@@ -572,7 +606,8 @@ fn fits(stored: &StoredJob, now: &PlotterProfile) -> Result<(), CommandError> {
     if medium_of(&job.profile, &job.mat_id).is_none() {
         return Err(refused(DAMAGED));
     }
-    compare(&then, now, &job.mat_id, 0, None)
+    // Only whether it fits: the tool changes nothing of that.
+    compare(&then, now, &job.mat_id, 0, Tool::Blade, None)
         .map(|_| ())
         .map_err(CommandError::Refused)
 }
@@ -695,13 +730,34 @@ fn is_sound(stored: &StoredJob) -> bool {
                     && match (&s.payload, medium) {
                         (Payload::Commands(c), Some(m)) => {
                             is_medium_of(m, mat, &job.profile, job.roll_width_mm)
-                                && does_what_it_says(c, s, m, &job.profile)
+                                && does_what_it_says(c, s, m, &job.profile, &beside(job, i))
                         }
                         // The first step carries the one file.
                         (Payload::Export(bytes), None) => bytes.is_empty() == (i > 0),
                         _ => false,
                     }
             })
+}
+
+/// The lines of the other steps of `job` that may lie on the sheet of step
+/// `i`, as the alignment cut of a new job counts them ([`crate::sheet`]).
+fn beside(job: &FrozenJob, i: usize) -> Vec<&Toolpath> {
+    let aligns = |t: &Toolpath| t.kind == ToolpathKind::Alignment;
+    if !job.steps[i]
+        .toolpaths()
+        .is_some_and(|(paths, _)| paths.iter().any(aligns))
+    {
+        return Vec::new();
+    }
+    let steps: Vec<OnSheet> = job.steps.iter().map(|s| OnSheet::of_run(&s.step)).collect();
+    let here = on_the_sheet_of(&steps, i);
+    (0..steps.len())
+        .filter(|&k| k != i && here[k])
+        .filter_map(|k| job.steps[k].toolpaths())
+        .flat_map(|(paths, _)| paths)
+        // The cuts of two steps may meet: both lie in the waste.
+        .filter(|t| !aligns(t))
+        .collect()
 }
 
 /// The card and the numbers of the log have the same values, and somebody
@@ -747,8 +803,15 @@ fn is_medium_of(m: &Media, mat: &Media, then: &PlotterProfile, roll_width_mm: Op
 }
 
 /// Whether the bytes `c` of step `s` do what its card, listing and preview
-/// say, on the medium `m` of the preset `then`.
-fn does_what_it_says(c: &CheckedJob, s: &FrozenStep, m: &Media, then: &PlotterProfile) -> bool {
+/// say, on the medium `m` of the preset `then`. `beside` is what other steps
+/// have on its sheet.
+fn does_what_it_says(
+    c: &CheckedJob,
+    s: &FrozenStep,
+    m: &Media,
+    then: &PlotterProfile,
+    beside: &[&Toolpath],
+) -> bool {
     let Some((paths, _)) = s.toolpaths() else {
         return false;
     };
@@ -758,7 +821,7 @@ fn does_what_it_says(c: &CheckedJob, s: &FrozenStep, m: &Media, then: &PlotterPr
         && c.facts(swaps_xy(then.protocol)).is_some_and(|f| {
             has_the_values(&f, s, m, then)
                 && lies_on(&f, m, then.units_per_mm)
-                && lies_in_the_box(&f, s, m, then)
+                && lies_in_the_box(&f, s, (paths, beside), m, then)
                 && drawn::is_the_plans(&f, s, paths, &device_grid(then, m), then)
         })
 }
@@ -798,11 +861,22 @@ fn same_box(plan: Option<Bounds>, card: Option<Bounds>) -> bool {
 
 /// Whether the speed, the force, the compensation and the medium in the
 /// bytes are those of the card and the preset of then. HPGL sends no
-/// force, and only the preset's own speed.
+/// force, and begins with the preset's own speed or has none.
 fn has_the_values(f: &JobFacts, s: &FrozenStep, m: &Media, then: &PlotterProfile) -> bool {
+    // Only a cut FlatCraft compensates slows down: every other job has the
+    // one speed of its setup. A Cameo 2 that compensates itself goes to the
+    // left edge and back at a speed inside a line (gpgl.md section 7), and
+    // no job of FlatCraft has one between lines either (section 9). The
+    // safety check of the bytes lets both through, since a bench job sends
+    // them on purpose.
+    let one_speed = f.speeds_in_lines == 0 && f.speeds.len() <= 1;
+    if !one_speed && drawn::host_offset_mm(s, then).is_none() {
+        return false;
+    }
+    // Slower at places is no surprise, faster is.
+    let from = |set: u16| f.speeds.first() == Some(&set) && f.speeds.iter().all(|v| *v <= set);
     match then.protocol {
         Protocol::Gpgl { dialect } => {
-            let speed = u16::from(s.speed);
             // A pen drags no blade behind it.
             let fc = match s.tool.tool() {
                 Tool::Blade => then.knife_compensation.fc_value(),
@@ -815,16 +889,16 @@ fn has_the_values(f: &JobFacts, s: &FrozenStep, m: &Media, then: &PlotterProfile
                     Err(_) => return false,
                 },
             };
-            // Slower at places is no surprise, faster is.
-            f.speeds.first() == Some(&speed)
-                && f.speeds.iter().all(|v| *v <= speed)
+            from(s.speed.into())
                 && !f.forces.is_empty()
                 && f.forces.iter().all(|v| *v == s.force)
                 && f.fc == Some(fc)
                 && f.work_area == Some(size(m, then.units_per_mm))
                 && f.mat_code == code
         }
-        Protocol::Hpgl { speed, .. } => f.speeds.iter().copied().eq(speed),
+        // Without a speed the cutter's panel has it, and nobody could go back
+        // to that one.
+        Protocol::Hpgl { speed, .. } => speed.map_or(f.speeds.is_empty(), from),
         Protocol::Export { .. } => false,
     }
 }
@@ -857,19 +931,104 @@ fn beside_mm(s: &FrozenStep, then: &PlotterProfile) -> f64 {
 }
 
 /// Whether every move lies in the box the card and the preview show,
-/// [`beside_mm`] wider.
-fn lies_in_the_box(f: &JobFacts, s: &FrozenStep, m: &Media, then: &PlotterProfile) -> bool {
-    let Some(b) = s.bounds else {
+/// [`beside_mm`] wider. Only the alignment cut may lie outside.
+fn lies_in_the_box(
+    f: &JobFacts,
+    s: &FrozenStep,
+    paths: (&[Toolpath], &[&Toolpath]),
+    m: &Media,
+    then: &PlotterProfile,
+) -> bool {
+    let grid = device_grid(then, m);
+    let (Some(b), Some([x, y])) = (s.bounds, the_rest(f, s, paths, &grid, then)) else {
         return false;
     };
     let mm = beside_mm(s, then);
-    let grid = device_grid(then, m);
     let [p, q] = [(b.x0 - mm, b.y0 - mm), (b.x1 + mm, b.y1 + mm)]
         .map(|(x, y)| grid.rounded_units(Point::new(x, y)));
     // A mirrored axis swaps the corners.
     let within =
         |v: [u32; 2], a: f64, b: f64| a.min(b) <= f64::from(v[0]) && f64::from(v[1]) <= a.max(b);
-    within(f.x, p.x, q.x) && within(f.y, p.y, q.y)
+    within(x, p.x, q.x) && within(y, p.y, q.y)
+}
+
+/// The box of the bytes without their alignment cut, `[x, y]` in units: of
+/// all of them when the plan has none. `paths` is that plan and what other
+/// steps have on the sheet. `None` when the one of the
+/// plan is not as FlatCraft makes them ([`aligns_well`]), or the bytes do
+/// not begin with exactly that cut.
+fn the_rest(
+    f: &JobFacts,
+    s: &FrozenStep,
+    (paths, beside): (&[Toolpath], &[&Toolpath]),
+    grid: &DeviceGrid,
+    then: &PlotterProfile,
+) -> Option<[[u32; 2]; 2]> {
+    if paths.iter().all(|t| t.kind != ToolpathKind::Alignment) {
+        return Some([f.x, f.y]);
+    }
+    let [cut, design @ ..] = paths else {
+        return None;
+    };
+    let [a, b] = aligns_well(cut, design, beside, drawn::least_host_offset_mm(s, then)?)?;
+    let line = f.first_line.as_ref()?;
+    // The planner puts an end on one of the units round it.
+    let is = |p: Point, (x, y): (u32, u32)| {
+        let off = grid.to_units(p) - Point::new(x.into(), y.into());
+        off.x.abs().max(off.y.abs()) <= 1.0 + drawn::MOVE_OFF_MM * grid.units_per_mm
+    };
+    line.rest.filter(|_| is(a, line.from) && is(b, line.to))
+}
+
+/// The ends of the alignment cut `cut`, when it is one as
+/// `flatcraft_path::align` makes them before the paths `design` with a blade
+/// offset of `d` mm: one short straight cut near the first path and clear of
+/// every path, also of those `beside` it from other steps.
+///
+/// The file does not say which side of a line is kept. So a cut inside the
+/// finished piece passes when it is clear of the lines.
+fn aligns_well(
+    cut: &Toolpath,
+    design: &[Toolpath],
+    beside: &[&Toolpath],
+    d: f64,
+) -> Option<[Point; 2]> {
+    let [a, b] = cut.points[..] else {
+        return None;
+    };
+    let first = design.first()?.points.first()?;
+    let clear = ALIGN_CLEAR_MM + d;
+    let good = cut.kind == ToolpathKind::Alignment
+        && !cut.closed
+        && cut.pass == 1
+        && a != b
+        && a.distance(b) <= ALIGN_MM + drawn::MOVE_OFF_MM
+        && b.distance(*first) <= ALIGN_REACH_MM + drawn::MOVE_OFF_MM
+        && design.iter().chain(beside.iter().copied()).all(|t| {
+            t.kind != ToolpathKind::Alignment
+                && t.points
+                    .windows(2)
+                    .all(|w| apart_mm(Line::new(a, b), Line::new(w[0], w[1])) >= clear)
+        });
+    good.then_some([a, b])
+}
+
+/// The shortest way between two straight lines, 0 when they cross.
+fn apart_mm(a: Line, b: Line) -> f64 {
+    // Whether the ends of `m` lie on two sides of `l`.
+    let splits = |l: Line, m: Line| {
+        let side = |p: Point| (l.p1 - l.p0).cross(p - l.p0);
+        side(m.p0) * side(m.p1) < 0.0
+    };
+    if splits(a, b) && splits(b, a) {
+        return 0.0;
+    }
+    // Else an end of one is nearest to the other.
+    [(a, b.p0), (a, b.p1), (b, a.p0), (b, a.p1)]
+        .iter()
+        .map(|(l, p)| l.nearest(*p, 0.0).distance_sq)
+        .fold(f64::INFINITY, f64::min)
+        .sqrt()
 }
 
 /// Refuses bytes that reach past the mat of today, or hold a speed or force

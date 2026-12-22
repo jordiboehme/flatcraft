@@ -1,5 +1,6 @@
 //! The time estimate and the full simulation result.
 
+use flatcraft_path::speed::CHANGE_S;
 use flatcraft_path::{CutPlan, Toolpath};
 use kurbo::Point;
 
@@ -28,22 +29,53 @@ impl TimeModel {
 /// each axis segment and each travel move (from `home` on) takes
 /// `max(|dx|, |dy|) / (speed * mm_per_s_per_speed)`, plus `lift_s` per
 /// blade-down run. A speed of 0 counts as 1.
-pub fn estimate_seconds(toolpaths: &[Toolpath], home: Point, speed: u8, m: &TimeModel) -> f64 {
+///
+/// A run with speeds of its own ([`flatcraft_path::AxisRun::speed`]) takes
+/// as much longer for a move as that is slower than `sent`, and
+/// [`CHANGE_S`] for each change, also between two runs. Travel runs at
+/// `speed`. [A] Nobody knows whether `!` and `VS` also set the speed with
+/// the knife up (gpgl.md question 24, hpgl.md question 13).
+///
+/// `sent` is the speed the job starts with, in the unit of the runs: `speed`
+/// itself for GPGL, the `VS` of an HPGL job.
+pub fn estimate_seconds(
+    toolpaths: &[Toolpath],
+    home: Point,
+    speed: u8,
+    sent: u16,
+    m: &TimeModel,
+) -> f64 {
     let mm_per_s = f64::from(speed.max(1)) * m.mm_per_s_per_speed;
+    let set = sent.max(1);
     let chebyshev = |a: Point, b: Point| (a.x - b.x).abs().max((a.y - b.y).abs());
     let mut here = home;
-    let (mut mm, mut lifts) = (0.0, 0usize);
+    // `mm` at the set speed: a slower move counts as a longer one.
+    let (mut mm, mut lifts, mut changes) = (0.0, 0usize, 0usize);
+    let mut now = set;
     for run in toolpaths.iter().flat_map(Toolpath::runs) {
         if run.points.is_empty() {
             continue;
         }
         lifts += 1;
-        for &p in &run.points {
-            mm += chebyshev(here, p);
+        for (i, &p) in run.points.iter().enumerate() {
+            let far = chebyshev(here, p);
             here = p;
+            if i == 0 {
+                // The travel to the run.
+                mm += far;
+                continue;
+            }
+            let own = run.speed.get(i).map_or(set, |v| (*v).max(1));
+            changes += usize::from(own != now);
+            now = own;
+            mm += if own == set {
+                far
+            } else {
+                far * f64::from(set) / f64::from(own)
+            };
         }
     }
-    mm / mm_per_s + lifts as f64 * m.lift_s
+    mm / mm_per_s + lifts as f64 * m.lift_s + changes as f64 * CHANGE_S
 }
 
 /// A simulated job: the trace, the deviation of each sample (see
@@ -58,6 +90,8 @@ pub struct SimResult {
 }
 
 /// Simulate `toolpaths` from `home`, measure the trace and estimate the time.
+/// `speed` and the speeds of the paths are GPGL speeds (1 to 10, or 30). An
+/// HPGL job has its own unit: see [`estimate_seconds`].
 pub fn run(
     toolpaths: &[Toolpath],
     home: Point,
@@ -68,7 +102,7 @@ pub fn run(
     let trace = simulate(toolpaths, home, s)?;
     let (metrics, deviation_mm) = measure(toolpaths, &trace, s);
     Ok(SimResult {
-        seconds: estimate_seconds(toolpaths, home, speed, time),
+        seconds: estimate_seconds(toolpaths, home, speed, speed.into(), time),
         trace,
         deviation_mm,
         metrics,
@@ -76,7 +110,8 @@ pub fn run(
 }
 
 /// Simulate a planned job from its home, measure it with the plan's own
-/// kept material ([`measure_kept`]) and estimate the time.
+/// kept material ([`measure_kept`]) and estimate the time. The speeds are
+/// GPGL speeds, as in [`run`].
 pub fn run_plan(
     plan: &CutPlan,
     s: &SimSettings,
@@ -86,7 +121,7 @@ pub fn run_plan(
     let trace = simulate(&plan.toolpaths, plan.home, s)?;
     let (metrics, deviation_mm) = measure_kept(&plan.toolpaths, &trace, s, &plan.kept);
     Ok(SimResult {
-        seconds: estimate_seconds(&plan.toolpaths, plan.home, speed, time),
+        seconds: estimate_seconds(&plan.toolpaths, plan.home, speed, speed.into(), time),
         trace,
         deviation_mm,
         metrics,

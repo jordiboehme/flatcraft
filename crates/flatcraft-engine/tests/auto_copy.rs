@@ -690,6 +690,8 @@ fn a_whole_selected_group_stays_selected_when_a_preset_edit_adds_copies() {
     run(&mut s, "object.select", json!({ "ids": [g] }));
     let mut p = s.profiles.plotter("blade").unwrap();
     p.blade_offset_mm = 0.9;
+    // The size limits count from this one; a new blade alone keeps them.
+    p.detail_offset_mm = Some(0.9);
     s.profiles
         .save_user_plotter(&p, "file-output-gpgl-cameo2")
         .unwrap();

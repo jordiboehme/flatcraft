@@ -43,6 +43,9 @@ The files are in `tests/fixtures/bench`. They were drawn for FlatCraft.
   ring that goes round twice without lifting the blade (the default), once
   as two separate laps with a lift between them.
 
+The short warm-up cut that turns the blade before a real job is left out
+here: it is the same for every variant.
+
 ## What the columns mean
 
 - **score** and **grade**: the quality report's summary (100 is perfect).

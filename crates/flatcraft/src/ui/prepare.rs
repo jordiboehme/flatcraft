@@ -2890,9 +2890,15 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         cut_pending = match (cut_now, &plotter, &whole_material) {
             (Some(g), _, _) => Some(g),
             (None, Some(p), Some(m)) if ask_cut && !cut_view.asked(cut_key) => {
-                Some(Err(JobInput::from_parts(&st.document, p.clone(), m)
-                    .with_seed(st.cached_cut_geometry())
-                    .shared(cut_key)))
+                let no_sheet = Default::default();
+                Some(Err(JobInput::from_parts_on(
+                    &st.document,
+                    p.clone(),
+                    m,
+                    Some(&no_sheet),
+                )
+                .with_seed(st.cached_cut_geometry())
+                .shared(cut_key)))
             }
             _ => None,
         };
@@ -2978,15 +2984,29 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             Some(f) => input.with_mirror(mirror.clone()).flipped(f),
             None => input.with_mirror(mirror.clone()),
         };
+        // What lies on the sheets, for the alignment cut of a blade that
+        // FlatCraft steers: read once per document state, and all steps
+        // share it.
+        let steered = plotter.as_ref().is_some_and(|p| {
+            matches!(
+                p.knife_compensation,
+                flatcraft_device::KnifeCompensation::Host { .. }
+            )
+        });
+        let sheet = (want_job && steered).then(|| st.sheet());
         let job_input = want_job.then(|| match (&plotter, &whole_material) {
             // The document's cached cut geometry seeds the build,
             // which runs outside the lock (`CutState::update`).
             // The canvas worker builds under the same key: one build
             // serves both.
-            (Some(p), Some(m)) => Ok(JobInput::from_parts(&st.document, p.clone(), m)
-                .with_seed(st.cached_cut_geometry())
-                .shared(cut_key)
-                .with_mirror(mirror.clone())),
+            (Some(p), Some(m)) => {
+                Ok(
+                    JobInput::from_parts_on(&st.document, p.clone(), m, sheet.as_ref())
+                        .with_seed(st.cached_cut_geometry())
+                        .shared(cut_key)
+                        .with_mirror(mirror.clone()),
+                )
+            }
             _ => JobInput::of(&s),
         });
         // With several steps, or a pen step, the Prepare workspace plans the
@@ -3004,7 +3024,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         let step_input = if several || pen || cut_flip.is_some() {
             want_job.then(|| match (&plotter, &material) {
                 (Some(p), Some(m)) => Ok(for_cut(
-                    JobInput::for_step(&st.document, active, p.clone(), m)
+                    JobInput::for_step_on(&st.document, active, p.clone(), m, sheet.as_ref())
                         .with_seed(st.cached_cut_geometry()),
                 )),
                 _ => JobInput::of_step(&s, active),
@@ -3032,8 +3052,14 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                         .map(|step| {
                             let input = match (&plotter, resolve(step)) {
                                 (Some(p), Some(m)) => Ok(for_cut(
-                                    JobInput::for_step(&st.document, step.id, p.clone(), &m)
-                                        .with_seed(st.cached_cut_geometry()),
+                                    JobInput::for_step_on(
+                                        &st.document,
+                                        step.id,
+                                        p.clone(),
+                                        &m,
+                                        sheet.as_ref(),
+                                    )
+                                    .with_seed(st.cached_cut_geometry()),
                                 )),
                                 _ => JobInput::of_step(&s, step.id),
                             };

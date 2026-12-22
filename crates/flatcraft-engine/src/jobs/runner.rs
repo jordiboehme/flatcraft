@@ -1605,7 +1605,8 @@ impl JobRunner {
             return Err(Misfit::Unreadable.text(when));
         };
         let step = &job.steps[i];
-        let lines = again::differences(&repeat.then, &now, &job.mat_id, i, step.bounds)
+        let tool = step.tool.tool();
+        let lines = again::differences(&repeat.then, &now, &job.mat_id, i, tool, step.bounds)
             .and_then(|lines| match &step.payload {
                 Payload::Commands(c) => {
                     again::runs_on(c, &repeat.then.profile, &now, &job.mat_id).map(|()| lines)

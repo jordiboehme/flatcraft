@@ -227,6 +227,103 @@ fn the_dot_says_ready_warning_or_nothing_to_cut() {
     assert_eq!(both_dots(&mut h), (Dot::Nothing, Dot::Nothing));
 }
 
+/// The first warning that a stencil or a full sheet would always give is no
+/// warning: no free spot for the alignment cut keeps the dot green and
+/// shows as a fact in Details.
+#[test]
+fn no_room_for_the_warm_up_cut_is_a_fact_and_no_warning() {
+    use flatcraft::ui::cut::{NO_WARM_UP, NO_WARM_UP_CARD, WARM_UP, WARM_UP_CARD};
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("host.toml"),
+        "id = \"host\"\nname = \"host\"\ninherits = \"file-output-gpgl-cameo2\"\nknife_compensation = { Host = { offset_mm = 0.45, pivot_threshold_deg = 0.0 } }\n",
+    )
+    .unwrap();
+    let s = session(&dir);
+    run(&s, "job.set_plotter", json!({ "id": "host" }));
+    import_square(&s);
+    let frame = r#"<svg xmlns="http://www.w3.org/2000/svg" width="298mm" height="298mm" viewBox="0 0 298 298"><path d="M0 0H298V298H0Z"/></svg>"#;
+    let around = s
+        .lock()
+        .unwrap()
+        .execute(
+            "object.import_svg",
+            json!({ "svg": frame, "name": "around" }),
+            Origin::User,
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [around], "x_mm": 1.0, "y_mm": 1.0 }),
+    );
+    run(
+        &s,
+        "object.set_visible",
+        json!({ "ids": [around], "visible": false }),
+    );
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    let hover = |h: &mut AppHarness, value: &str| {
+        let at = h.get_by_label(value).rect().center();
+        h.hover_at(at);
+        for _ in 0..10 {
+            h.run_plan();
+        }
+    };
+    let quiet = flatcraft_engine::job::NO_ROOM_TO_ALIGN;
+    let job = app(&h).ui.cut.job().unwrap();
+    assert!(job.warnings.iter().any(|w| w == quiet), "agents read it");
+    assert_eq!(both_dots(&mut h).1, Dot::Ready);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    assert!(!has(&h, quiet), "no hint card");
+    assert!(h.query_by_label(WARM_UP).is_some());
+    hover(&mut h, NO_WARM_UP);
+    assert!(has(&h, NO_WARM_UP_CARD));
+
+    // The simulation says it quietly too, and counts no hint.
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::ShowSimulation]);
+    h.run_plan();
+    assert!(app(&h).ui.cut.sim_view);
+    assert!(!has(&h, quiet), "no hint card");
+    assert!(has(&h, flatcraft::ui::cut::NO_WARM_UP_LINE));
+    app_mut(&mut h).ui.cut.sim_view = false;
+
+    // With room the same row says how long the cut is.
+    run(&s, "object.delete", json!({ "ids": [around] }));
+    h.run_plan();
+    assert!(h.query_by_label(NO_WARM_UP).is_none());
+    hover(&mut h, "4.0 mm");
+    assert!(has(&h, WARM_UP_CARD));
+
+    // The simulation has the same name for it.
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::ShowSimulation]);
+    h.run_plan();
+    assert!(app(&h).ui.cut.sim_view);
+    assert!(has(&h, WARM_UP), "in the legend");
+    assert!(!has(&h, "lignment"));
+    app_mut(&mut h).ui.cut.sim_view = false;
+
+    // The plotter that steers the blade itself gets no such cut.
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    h.run_plan();
+    assert!(h.query_by_label(WARM_UP).is_none());
+}
+
 #[test]
 fn the_job_tells_choices_from_problems_and_nothing_to_cut() {
     let (_d, s, mut h, ids) = four(1400.0);

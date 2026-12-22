@@ -621,7 +621,7 @@ fn a_faint_object_says_why_nothing_of_it_is_cut() {
     h.hover_at(view.mm_to_screen(kurbo::Point::new(85.0, 80.05)));
     wait_for_text(&mut h, FAINT_TITLE);
     let width = flatcraft_engine::report::mm(0.125);
-    wait_for_text(&mut h, &format!("thinner than {width} mm"));
+    wait_for_text(&mut h, &format!("thinner than {width}, too thin"));
     // The covered square lies under the front one, so the pointer over
     // it hits the front: its reason is read from the shown geometry.
     let shown = app(&h).ui.prepare.cut_view.shown().unwrap().clone();

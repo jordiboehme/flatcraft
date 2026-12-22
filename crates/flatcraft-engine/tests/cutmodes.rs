@@ -1255,6 +1255,7 @@ fn objects(doc: &Document) -> Vec<job::JobObject> {
             test_pattern: o.test_pattern.clone(),
             outline: None,
             shapes: None,
+            hidden_shapes: None,
             text: false,
             basic_shape: false,
             bridge: None,

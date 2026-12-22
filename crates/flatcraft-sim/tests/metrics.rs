@@ -43,7 +43,11 @@ fn open(points: Vec<Point>) -> Toolpath {
 fn with_runs(mut t: Toolpath, runs: Vec<(Vec<Point>, Vec<u32>)>) -> Toolpath {
     t.axis = Some(
         runs.into_iter()
-            .map(|(points, seg)| AxisRun { points, seg })
+            .map(|(points, seg)| AxisRun {
+                points,
+                seg,
+                speed: Vec::new(),
+            })
             .collect(),
     );
     t
@@ -319,14 +323,70 @@ fn chebyshev_time() {
     let t = [open(pts(&[(0.0, 0.0), (30.0, 40.0)]))];
     let time = TimeModel::PROVISIONAL;
     // max(30, 40) / (5 * 10) + one lift
-    let secs = estimate_seconds(&t, Point::ZERO, 5, &time);
+    let secs = estimate_seconds(&t, Point::ZERO, 5, 5, &time);
     assert!((secs - 0.95).abs() < 1e-12, "{secs}");
     // Travel from the home counts the same way: 10 mm at 50 mm/s.
-    let secs = estimate_seconds(&t, Point::new(-10.0, 0.0), 5, &time);
+    let secs = estimate_seconds(&t, Point::new(-10.0, 0.0), 5, 5, &time);
     assert!((secs - 1.15).abs() < 1e-12, "{secs}");
     let r = run(&t, Point::ZERO, &SimSettings::float(0.25), 5, &time).unwrap();
     assert!((r.seconds - 0.95).abs() < 1e-12, "{}", r.seconds);
     assert_eq!(r.deviation_mm.len(), r.trace.samples.len());
+}
+
+/// The time of a run with speeds of its own: each move at its speed, and
+/// [`flatcraft_path::speed::CHANGE_S`] for each change.
+#[test]
+fn the_estimate_knows_the_slow_parts() {
+    let time = TimeModel::PROVISIONAL;
+    let with = |speed: &[u16]| {
+        let mut t = open(pts(&[(0.0, 0.0), (12.0, 0.0)]));
+        t.axis = Some(vec![AxisRun {
+            points: pts(&[(0.0, 0.0), (10.0, 0.0), (12.0, 0.0)]),
+            seg: vec![W, 0, 0],
+            speed: speed.to_vec(),
+        }]);
+        t
+    };
+    let secs = |paths: &[Toolpath], home: f64, speed: u8| {
+        estimate_seconds(paths, Point::new(home, 0.0), speed, speed.into(), &time)
+    };
+    let is = |got: f64, want: f64| assert!((got - want).abs() < 1e-12, "{got}, not {want}");
+    // 10 mm at 10, 2 mm at 2, one change and the lift.
+    is(secs(&[with(&[10, 10, 2])], 0.0, 10), 0.1 + 0.1 + 0.1 + 0.15);
+    // The speed stays as it is over a lift. The travel of 12 mm back runs at
+    // the set speed. Then 10 mm at 2, a change, and 2 mm at 10.
+    let two = [with(&[10, 10, 2]), with(&[2, 2, 10])];
+    is(secs(&two, 0.0, 10), 0.45 + 0.12 + 0.5 + 0.1 + 0.02 + 0.15);
+    // A run that begins slow changes once before its first move.
+    is(secs(&[with(&[2, 2, 2])], 0.0, 10), 0.6 + 0.1 + 0.15);
+    // A run without speeds goes back to the set one.
+    let back = [with(&[10, 10, 2]), with(&[])];
+    is(secs(&back, 0.0, 10), 0.45 + 0.12 + 0.1 + 0.12 + 0.15);
+    // One speed or none: bit for bit as before.
+    let before = 32.0 / (7.0 * 10.0) + 0.15;
+    assert_eq!(secs(&[with(&[])], -20.0, 7), before);
+    assert_eq!(secs(&[with(&[7, 7, 7])], -20.0, 7), before);
+}
+
+/// The speeds of a run can have another unit than the set speed: only their
+/// share of `sent`, the speed the job starts with, counts.
+#[test]
+fn the_estimate_takes_speeds_in_any_unit() {
+    let time = TimeModel::PROVISIONAL;
+    let of = |speed: [u16; 3], sent: u16| {
+        let mut t = open(pts(&[(0.0, 0.0), (12.0, 0.0)]));
+        t.axis = Some(vec![AxisRun {
+            points: pts(&[(0.0, 0.0), (10.0, 0.0), (12.0, 0.0)]),
+            seg: vec![W, 0, 0],
+            speed: speed.to_vec(),
+        }]);
+        estimate_seconds(&[t], Point::ZERO, 5, sent, &time)
+    };
+    let want = 0.2 + 0.2 + 0.1 + 0.15;
+    for (speed, sent) in [([5, 5, 1], 5), ([20, 20, 4], 20), ([400, 400, 80], 400)] {
+        let got = of(speed, sent);
+        assert!((got - want).abs() < 1e-12, "{sent}: {got}, not {want}");
+    }
 }
 
 #[test]
@@ -513,7 +573,7 @@ fn order_improvement_lowers_simulated_travel_and_time() {
         };
         let out = plan(&input, &settings).unwrap();
         let (_, m, _) = sim(&out.toolpaths, out.home, &s);
-        let secs = estimate_seconds(&out.toolpaths, out.home, 5, &time);
+        let secs = estimate_seconds(&out.toolpaths, out.home, 5, 5, &time);
         (m.travel_mm, secs)
     };
     let (nn_travel, nn_secs) = measured(0);

@@ -25,8 +25,17 @@ pub struct JobFacts {
     /// How many separate lines that is: how often the tool goes down and
     /// then travels.
     pub strokes: usize,
-    /// Every speed in order (`!`, or `VS`); empty when the job sends none.
+    /// The first line, when it is one straight draw: only an alignment cut is that and
+    /// nothing else, so what follows it can be told apart.
+    pub first_line: Option<FirstLine>,
+    /// Every speed in order (`!`, or `VS`); empty when the job sends none. The first is that
+    /// of the setup, and a job that slows down at corners has more. It is not known whether
+    /// one also sets the speed with the tool up (gpgl.md question 24, hpgl.md question 13).
     pub speeds: Vec<u16>,
+    /// How many of them come inside a line: after the move to its start and before its last
+    /// draw, also when the speed stays the same. With `FC18` a Cameo 2 goes to the left edge
+    /// of the mat and back there, in the middle of the cut (gpgl.md section 7).
+    pub speeds_in_lines: usize,
     /// Every `FX` in order; empty for HPGL.
     pub forces: Vec<u8>,
     /// The last `FC`; `None` for HPGL.
@@ -37,6 +46,16 @@ pub struct JobFacts {
     pub mat_code: Option<u8>,
 }
 
+/// The first line of a job, one straight draw, and the box of the rest. Points are (x, y).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FirstLine {
+    pub from: (u32, u32),
+    pub to: (u32, u32),
+    /// `x` and `y` of [`JobFacts`] without this line and the move to its start; `None` when
+    /// nothing else moves.
+    pub rest: Option<[[u32; 2]; 2]>,
+}
+
 /// The facts of `bytes`, or `None` when they move nowhere or cannot be read in full.
 pub(crate) fn read(bytes: &[u8], language: JobLanguage, swap_xy: bool) -> Option<JobFacts> {
     match language {
@@ -45,11 +64,25 @@ pub(crate) fn read(bytes: &[u8], language: JobLanguage, swap_xy: bool) -> Option
     }
 }
 
+/// `[x, y]` of a box, once there is a point.
+type Area = Option<[[u32; 2]; 2]>;
+
+fn widen(area: &mut Area, (x, y): (u32, u32)) {
+    let [ax, ay] = area.get_or_insert([[x, x], [y, y]]);
+    for (range, v) in [(ax, x), (ay, y)] {
+        range[0] = range[0].min(v);
+        range[1] = range[1].max(v);
+    }
+}
+
 /// The facts read so far.
 #[derive(Default)]
 struct Reader {
-    /// `[x, y]` of the box, once there is a point.
-    area: Option<[[u32; 2]; 2]>,
+    area: Area,
+    /// The first line, from and to, while it is one draw.
+    first: Option<[(u32, u32); 2]>,
+    /// The box without the first draw and the move to its start.
+    rest: Area,
     /// Where the last point was.
     at: Option<(u32, u32)>,
     drawn: f64,
@@ -57,6 +90,9 @@ struct Reader {
     /// The tool travelled since it went down.
     in_stroke: bool,
     speeds: Vec<u16>,
+    /// Speeds since the last move or draw. They are inside a line when a draw follows.
+    speeds_waiting: usize,
+    speeds_in_lines: usize,
     forces: Vec<u8>,
     fc: Option<u16>,
     work_area: Option<(u32, u32)>,
@@ -66,36 +102,58 @@ struct Reader {
 impl Reader {
     /// A move with the tool up.
     fn go(&mut self, x: u32, y: u32) {
-        self.in_stroke = false;
-        self.point(x, y);
+        self.lift();
+        widen(&mut self.area, (x, y));
+        self.at = Some((x, y));
+        if self.strokes > 0 {
+            widen(&mut self.rest, (x, y));
+        }
     }
 
     /// The way home: up, to a place that is not in the box.
     fn go_home(&mut self) {
-        self.in_stroke = false;
+        self.lift();
         self.at = None;
+    }
+
+    /// The tool goes up, or stays there.
+    fn lift(&mut self) {
+        // Nothing was drawn from the last place, so the first line does not start there.
+        if let Some(at) = self.at.filter(|_| self.strokes == 0) {
+            widen(&mut self.rest, at);
+        }
+        self.in_stroke = false;
+        self.speeds_waiting = 0;
     }
 
     /// A move with the tool down. `None` when nobody knows where it starts.
     fn draw(&mut self, x: u32, y: u32) -> Option<()> {
-        let (from_x, from_y) = self.at?;
-        let far = f64::from(x.abs_diff(from_x)).hypot(f64::from(y.abs_diff(from_y)));
+        let from = self.at?;
+        let to = (x, y);
+        self.speeds_in_lines += std::mem::take(&mut self.speeds_waiting);
+        let far = f64::from(x.abs_diff(from.0)).hypot(f64::from(y.abs_diff(from.1)));
         if far > 0.0 {
+            if self.strokes == 0 {
+                self.first = Some([from, to]);
+            } else {
+                if self.strokes == 1 && self.in_stroke {
+                    self.first = None;
+                }
+                widen(&mut self.rest, from);
+                widen(&mut self.rest, to);
+            }
             self.strokes += usize::from(!self.in_stroke);
             self.in_stroke = true;
             self.drawn += far;
         }
-        self.point(x, y);
+        widen(&mut self.area, to);
+        self.at = Some(to);
         Some(())
     }
 
-    fn point(&mut self, x: u32, y: u32) {
-        self.at = Some((x, y));
-        let [ax, ay] = self.area.get_or_insert([[x, x], [y, y]]);
-        for (range, v) in [(ax, x), (ay, y)] {
-            range[0] = range[0].min(v);
-            range[1] = range[1].max(v);
-        }
+    fn speed(&mut self, speed: u16) {
+        self.speeds.push(speed);
+        self.speeds_waiting += usize::from(self.at.is_some());
     }
 
     fn finish(self) -> Option<JobFacts> {
@@ -105,7 +163,13 @@ impl Reader {
             y,
             drawn: self.drawn,
             strokes: self.strokes,
+            first_line: self.first.map(|[from, to]| FirstLine {
+                from,
+                to,
+                rest: self.rest,
+            }),
             speeds: self.speeds,
+            speeds_in_lines: self.speeds_in_lines,
             forces: self.forces,
             fc: self.fc,
             work_area: self.work_area,
@@ -243,7 +307,7 @@ fn gpgl_command(
             let (y, x) = pair(size)?;
             only(&mut job.work_area, (x, y))?;
         }
-        [b'!', speed @ ..] => job.speeds.push(number(speed.strip_suffix(tool)?)?),
+        [b'!', speed @ ..] => job.speed(number(speed.strip_suffix(tool)?)?),
         [b'F', b'X', force @ ..] => job.forces.push(number(force.strip_suffix(tool)?)?),
         [b'F', b'C', fc @ ..] => {
             let fc = Some(number(fc.strip_suffix(fc_tool)?)?);
@@ -290,10 +354,10 @@ fn read_hpgl(bytes: &[u8], variant: HpglVariant, swap_xy: bool) -> Option<JobFac
             b"IN" | b"SP1" | b"SP0" | b"PG" => {}
             b"PU" => {
                 down = false;
-                job.in_stroke = false;
+                job.lift();
             }
             b"PD" => down = true,
-            [b'V', b'S', speed @ ..] => job.speeds.push(number(speed)?),
+            [b'V', b'S', speed @ ..] => job.speed(number(speed)?),
             [b'P', b'A', to @ ..] => {
                 for to in pairs(to)? {
                     point(&mut job, down, to)?;

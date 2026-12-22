@@ -26,7 +26,7 @@ use flatcraft_device::TransportSpec;
 use flatcraft_engine::CommandError;
 use flatcraft_engine::job::{BuildFailure, JobInput, JobResult, build_classified};
 use flatcraft_engine::preview::{LinePattern, PlanInk, PlanLine, PlanLook, plan_look};
-use flatcraft_path::Toolpath;
+use flatcraft_path::{Alignment, Toolpath, ToolpathKind};
 
 use super::canvas::{self, CanvasView};
 use super::inspector::blocks;
@@ -1039,6 +1039,10 @@ impl CutState {
         let plan = built.map_err(|f| f.error).map(Arc::new);
         let total = plan.as_ref().map_or(0, |r| r.plan.toolpaths.len());
         self.timeline.reset(total);
+        self.timeline.uncounted = plan.as_ref().map_or(0, |r| {
+            let paths = r.plan.toolpaths.iter();
+            paths.filter(|t| !is_numbered(t)).count()
+        });
         self.plan = Some(plan);
         self.plan_key = Some((doc, input));
         self.wanted = None;
@@ -1518,6 +1522,63 @@ const PLAN_ROW_CARDS: [&str; 4] = [
     "How far the head moves with the blade up, between cuts.",
 ];
 
+/// The name of the row of the alignment cut. It shows while FlatCraft steers
+/// the blade, with or without such a cut.
+pub const WARM_UP: &str = "Warm-up cut";
+/// Its card.
+pub const WARM_UP_CARD: &str = "A short cut in the waste, the part you throw away, right before the first shape. It gives the tip of the blade a chance to turn before the real work starts. It counts in Cut length, but not in Paths.";
+/// The value of that row when there is no such cut.
+pub const NO_WARM_UP: &str = "no free spot";
+/// What its card adds then.
+pub const NO_WARM_UP_CARD: &str = "This time there is no free spot near the first shape. The job is fine without it, only the first corner may get a tiny tail. To get one, leave some free space beside the first shape. Objects that are hidden, skipped or in another step take up space too, because they may be cut already.";
+/// The same in one line, for the simulation.
+pub const NO_WARM_UP_LINE: &str = "No free spot for a warm-up cut.";
+
+/// The row of the alignment cut. `job` is `None` while the plan is built.
+fn warm_up_row(ui: &mut Ui, job: Option<&JobResult>, snap: &Snapshot) {
+    let Some(job) = job else {
+        if let Some(Ok(input)) = &snap.job_input
+            && input.steers_a_blade()
+        {
+            blocks::data_row(ui, WARM_UP, WARM_UP_CARD, "...", Some(PLANNING_CARD));
+        }
+        return;
+    };
+    match job.plan.alignment {
+        Alignment::NotAsked => {}
+        Alignment::NoRoom => {
+            blocks::data_row(ui, WARM_UP, &no_warm_up_card(), NO_WARM_UP, None);
+        }
+        Alignment::Cut => {
+            let cut = job
+                .plan
+                .toolpaths
+                .iter()
+                .filter(|t| t.kind == ToolpathKind::Alignment);
+            let mm: f64 = cut
+                .flat_map(|t| t.points.windows(2))
+                .map(|w| w[0].distance(w[1]))
+                .sum();
+            blocks::data_row(ui, WARM_UP, WARM_UP_CARD, &mm_text(mm), None);
+        }
+    }
+}
+
+fn no_warm_up_card() -> String {
+    format!("{WARM_UP_CARD} {NO_WARM_UP_CARD}")
+}
+
+/// The simulation's line when there was no room for the alignment cut.
+/// Returns whether it showed.
+pub(super) fn no_warm_up_line(ui: &mut Ui, job: &JobResult, t: &Tokens) -> bool {
+    if job.plan.alignment != Alignment::NoRoom {
+        return false;
+    }
+    let r = blocks::status_line(ui, NO_WARM_UP_LINE, t.text_dim);
+    super::groups::card(&r, WARM_UP, &no_warm_up_card(), None, false);
+    true
+}
+
 /// "3 paths · 601.5 mm".
 fn plan_summary(job: &JobResult) -> String {
     let n = job.toolpaths_cut();
@@ -1544,14 +1605,16 @@ fn plan_rows(ui: &mut Ui, job: &JobResult, snap: &Snapshot) {
         let dim = if i == 1 { why } else { None };
         blocks::data_row(ui, name, PLAN_ROW_CARDS[i], &values[i], dim);
     }
+    warm_up_row(ui, Some(job), snap);
 }
 
 /// The plan rows while the plan of the latest change is built: the same
 /// rows (so nothing jumps), dimmed with "..." for every number.
-fn planning_rows(ui: &mut Ui) {
+fn planning_rows(ui: &mut Ui, snap: &Snapshot) {
     for (i, name) in PLAN_ROWS.into_iter().enumerate() {
         blocks::data_row(ui, name, PLAN_ROW_CARDS[i], "...", Some(PLANNING_CARD));
     }
+    warm_up_row(ui, None, snap);
 }
 
 /// "1 hint", "3 hints", "none".
@@ -2275,7 +2338,8 @@ fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
 /// The plan's hints as cards: its warnings, then its issues with their fix
 /// buttons, then one quiet note per kind of object the person left out
 /// (hidden, skipped; [`super::left_out::left_out_notes`]). A warning an
-/// issue or a note says again is left out. Returns whether it showed any.
+/// issue or a note says again is left out, and a quiet one is a row of
+/// Details ([`warm_up_row`]). Returns whether it showed any.
 fn hint_cards(
     ui: &mut Ui,
     job: &JobResult,
@@ -2296,7 +2360,11 @@ fn hint_cards(
         .warnings
         .iter()
         .enumerate()
-        .filter(|(i, _)| !job.covered_warnings.contains(i) && !super::left_out::in_a_note(job, *i))
+        .filter(|(i, _)| {
+            !job.covered_warnings.contains(i)
+                && !super::left_out::in_a_note(job, *i)
+                && !job.is_quiet(*i)
+        })
         .map(|(_, w)| w)
         .filter(|w| !cut_alone.contains(w))
         .collect();
@@ -2357,7 +2425,7 @@ fn details_section(
             blocks::labels(ui, &PLAN_ROWS);
             match &job {
                 Some(job) => plan_rows(ui, job, snap),
-                None if planning => planning_rows(ui),
+                None if planning => planning_rows(ui, snap),
                 // An export machine: the rows stay, dimmed, with why.
                 None if export => {
                     for (i, name) in PLAN_ROWS.into_iter().enumerate() {
@@ -3739,11 +3807,18 @@ fn step_inks(snap: &Snapshot, t: &Tokens, mat_rgb: [u8; 3]) -> HashMap<u64, (Col
         .collect()
 }
 
+/// Whether a toolpath gets an order number and counts as a path: the
+/// alignment cut in the waste is no part of the design.
+fn is_numbered(t: &Toolpath) -> bool {
+    t.kind != flatcraft_path::ToolpathKind::Alignment
+}
+
 /// Draws the first `visible` of the toolpaths `paths`: the cut lines, dotted
 /// travel moves from the device's `home`, a start dot, a direction arrow and the order
 /// number. `show` leaves out the order (numbers, dots and arrows), the
 /// travel and the weed paths. Returns true when the order numbers are
-/// left out because too many starts are on screen.
+/// left out because too many starts are on screen. The alignment cut has no
+/// number and no start dot.
 /// Cut moves, start dots and arrows are in the cut magenta (`cut`), weed
 /// paths dashed in the weed blue (`weed`), travel and the order numbers in
 /// the mat's contrast colour, so all read on any mat. With several steps
@@ -3775,7 +3850,9 @@ pub(crate) fn draw_toolpaths(
     // The active step's lines and start dots, drawn after the others.
     let mut on_top: Vec<(Vec<Pos2>, PlanLook, Color32, f32)> = Vec::new();
     let mut dots_on_top: Vec<(Pos2, Color32)> = Vec::new();
+    let mut number = 0;
     for (i, tp) in paths.iter().take(visible).enumerate() {
+        number += usize::from(is_numbered(tp));
         let Some(first) = tp.points.first().copied() else {
             continue;
         };
@@ -3819,7 +3896,7 @@ pub(crate) fn draw_toolpaths(
         } else {
             plan_stroke(painter, &pts, look, colour, width);
         }
-        if !show.order {
+        if !show.order || !is_numbered(tp) {
             continue;
         }
         if top {
@@ -3828,7 +3905,7 @@ pub(crate) fn draw_toolpaths(
             painter.circle_filled(start, 3.0, ink);
         }
         if rect.contains(start) {
-            starts.push((i + 1, start));
+            starts.push((number, start));
         }
     }
     for (pts, look, colour, width) in on_top {

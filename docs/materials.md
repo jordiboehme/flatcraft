@@ -212,7 +212,7 @@ The rule we follow is the one from our research: thick or dense material, about 
 
 Every type sets its corner mode in its file, so you can see it. None of this was checked on a real cut yet; the first test cuts on a real plotter decide.
 
-The minimum radius (`min_radius_mm`) is not set in any type: it then equals the plotter's blade offset. Curves tighter than it get a warning before the cut, with every knife compensation.
+The minimum radius (`min_radius_mm`) is not set in any type: it then equals the offset the plotter's size limits count from (`detail_offset_mm`, 0.25 mm for a Silhouette, else the blade offset). Curves tighter than it get a warning before the cut, with every knife compensation.
 
 ## Sources
 

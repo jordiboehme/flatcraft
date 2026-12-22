@@ -2098,6 +2098,7 @@ pub enum Setting {
     ReverseAlternatePasses,
     Overcut,
     BladeOffset,
+    CornerSpeed,
     Keep,
     Threshold,
     AutoThreshold,
@@ -2181,7 +2182,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 102] = [
+    pub const ALL: [Setting; 103] = [
         Setting::PositionX,
         Setting::PositionY,
         Setting::Width,
@@ -2204,6 +2205,7 @@ impl Setting {
         Setting::ReverseAlternatePasses,
         Setting::Overcut,
         Setting::BladeOffset,
+        Setting::CornerSpeed,
         Setting::Keep,
         Setting::Threshold,
         Setting::AutoThreshold,
@@ -2363,7 +2365,10 @@ impl Setting {
                 "Overcut: the blade cuts a little past the start, so the shape closes cleanly and the piece comes off the mat."
             }
             Setting::BladeOffset => {
-                "Blade offset: the tip of a drag blade trails behind the centre of the holder by this much. FlatCraft steers around corners to make up for it."
+                "Blade offset: the tip of a drag blade trails behind the centre of the holder by this much. With Host compensation FlatCraft steers around corners to make up for it."
+            }
+            Setting::CornerSpeed => {
+                "FlatCraft slows down before sharp corners and tight curves and speeds up again after them, so the trailing tip of a drag blade has more time to turn. It is meant for small text, stars and other shapes with many corners. Careful cutting takes longer. It never goes faster than the speed you set, and at the plotter's lowest speed there is nothing left to slow down. A pen always draws at one speed."
             }
             Setting::Keep => {
                 "What you keep after cutting, so the blade starts and turns only in the waste, the part you throw away. Pieces keeps the cut shapes, like stickers you peel off the sheet. Stencil keeps the sheet with the holes, like a stencil you paint through: the shapes fall out. Both keeps both sides: the shapes and the sheet around them, like a puzzle you cut but take apart later. The blade never starts or overshoots there, it only turns on the spot. The sheet is shared, so other objects on it keep both sides too. A stencil with a cut frame around it uses Pieces: Stencil is for shapes cut out of a sheet that stays. Where objects meet, kept wins. Turn on Show kept and waste in View to see it on the mat. Not sure? The pipette button next to it lets you click the part that stays, right on the mat."
@@ -2388,7 +2393,7 @@ impl Setting {
                 "Shapes thinner than this are dropped, because the blade cannot cut such thin parts cleanly. They would tear or stay stuck."
             }
             Setting::AutoMinFeature => {
-                "Use 6 times the blade offset of the plotter as the smallest shape."
+                "Let FlatCraft pick it: the smallest shape the blade of your plotter cuts cleanly."
             }
             Setting::KnifeCompensation => {
                 "Who steers the blade around corners. Firmware lets the plotter do it, Host lets FlatCraft do it, None cuts the plain lines."
@@ -2481,7 +2486,7 @@ impl Setting {
                 "The number FlatCraft sends to the plotter (the FC command) so its firmware steers the blade around corners. 18 is the usual value for the standard blade; 0 turns it off. FlatCraft accepts 0 to 100."
             }
             Setting::HostOffset => {
-                "How far the blade tip trails behind the centre of the holder, in millimetres, for Host compensation (FlatCraft steers the blade itself). FlatCraft steers with this value. The simulator and the tight curve warning use the blade offset, your real blade; when the two differ, the job says so."
+                "How far the blade tip trails behind the centre of the holder, in millimetres, for Host compensation (FlatCraft steers the blade itself). FlatCraft steers with this value. The simulator uses the blade offset, your real blade; when the two differ, the job says so."
             }
             Setting::PivotThreshold => {
                 "For Host compensation: at a corner that turns more than this many degrees, the blade swivels before the next line. 0 swivels at every corner. The Fast cut strategy uses at least 0.5 degrees."
@@ -2499,7 +2504,7 @@ impl Setting {
                 "The smallest curve radius this material cuts cleanly, in millimetres. The radius says how tight a curve is: a smaller radius is a tighter curve. Curves tighter than this get a warning before the cut, because the blade may round or tear them. This works with every knife compensation. Raise it after a test cut shows torn small curves."
             }
             Setting::MinRadiusOwn => {
-                "Tick this to give this material its own minimum radius. It starts at 0.25 mm, the usual blade offset. While it is off, the field shows blade offset: the blade offset of the plotter you cut with is used, which suits most materials."
+                "Tick this to give this material its own minimum radius. It starts at 0.25 mm, which suits most blades. While it is off, the plotter's usual value is used, which suits most materials."
             }
             Setting::MatName => "The name this mat shows in the mat lists.",
             Setting::MatKind => {
@@ -2854,6 +2859,10 @@ mod tests {
             assert!(!s.trim().is_empty(), "{what} has no card text");
             assert!(!s.contains('\u{2014}'), "{what} has an em-dash");
             assert!(s.ends_with(['.', '!']), "{what}: full sentences");
+            // The size limits do not always count from the blade offset a
+            // person sees.
+            assert!(!s.contains("times the blade offset"), "{what}");
+            assert!(!s.contains("half the blade offset"), "{what}");
         };
         for g in GROUPS {
             plain(g.description, g.title);
@@ -2885,6 +2894,13 @@ mod tests {
         for s in Setting::ALL {
             plain(s.card(), &format!("{s:?}"));
         }
+        plain(
+            super::super::line_style::CUT_LENGTH_CARD,
+            "the cut length card",
+        );
+        let thin = super::super::cutview::too_thin(0.125);
+        plain(&thin, "a faint object");
+        assert!(thin.contains("thinner than 0.12 mm, too"), "{thin}");
     }
 
     #[test]

@@ -1795,12 +1795,12 @@ fn panel_with(
     });
     // The job's warnings come first in `run.warnings`, at their own
     // indexes: the hidden and skipped objects among them are one note per
-    // kind, as in the Plan panel.
+    // kind, as in the Plan panel, and a quiet one is a line of its own.
     let warnings: Vec<&String> = run
         .warnings
         .iter()
         .enumerate()
-        .filter(|(i, _)| !super::left_out::in_a_note(&run.job, *i))
+        .filter(|(i, _)| !super::left_out::in_a_note(&run.job, *i) && !run.job.is_quiet(*i))
         .map(|(_, w)| w)
         .collect();
     let n = warnings.len() + super::left_out::note_count(&run.job);
@@ -1812,8 +1812,11 @@ fn panel_with(
         &super::cut::hints_summary(n),
         true,
         |ui| {
+            let quiet = super::cut::no_warm_up_line(ui, &run.job, t);
             if n == 0 {
-                blocks::status_line(ui, "Nothing to tell.", t.text_dim);
+                if !quiet {
+                    blocks::status_line(ui, "Nothing to tell.", t.text_dim);
+                }
                 return;
             }
             for (i, w) in warnings.iter().enumerate() {
@@ -2021,8 +2024,8 @@ pub const LEGEND_WASTE_MOVE: (&str, &str) = (
     "Dashed slate lines are blade-down moves in the waste on purpose: the turns and lead-ins that point the blade before a cut. They never touch what you keep.",
 );
 pub const LEGEND_ALIGNMENT: (&str, &str) = (
-    "Alignment stroke",
-    "The thick magenta line is the alignment stroke: a short first cut in the waste that turns the blade to a known direction.",
+    super::cut::WARM_UP,
+    "The thick magenta line is the warm-up cut: a short first cut in the waste that gives the tip of the blade a chance to turn.",
 );
 pub const LEGEND_RING: (&str, &str) = (
     "Worst spot",

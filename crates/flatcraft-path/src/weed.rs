@@ -693,6 +693,24 @@ pub fn sequence(design: Vec<Toolpath>, weeds: &Weeds, s: &PipelineSettings) -> V
     sequence_in_bands(design, &design_bands, weeds, s)
 }
 
+/// `weeds` as toolpaths, whole and in no cutting order: for who asks where
+/// they are.
+pub(crate) fn outlines(weeds: &Weeds, direction: RingDirection) -> Vec<Toolpath> {
+    let lines = weeds
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| weed_toolpath(l.to_vec(), false, i));
+    let boxes = weeds.boxes.iter().enumerate().map(|(i, r)| {
+        let mut ring = box_corners(*r, direction).to_vec();
+        ring.extend(ring.first().copied());
+        let mut t = weed_toolpath(ring, true, i);
+        t.source.object = WEED_BOX_OBJECT;
+        t
+    });
+    lines.chain(boxes).collect()
+}
+
 /// [`sequence`] with the design's feed bands given (`design_bands[i]` is
 /// the band the order put `design[i]` in; only read with feed bands).
 fn sequence_in_bands(
