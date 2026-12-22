@@ -4484,7 +4484,7 @@ fn run_it_again_after_a_restart() {
     assert!(kept, "an old file changed");
 }
 
-/// An entry of an earlier FlatCraft, "Bee", without stored data, that was
+/// An entry of an earlier FlatCraft, "Bee", without the data to run it again, that was
 /// sent from `path`.
 fn old_entry(dir: &tempfile::TempDir, path: Option<std::path::PathBuf>) {
     let mut bee = log_entry("bee");
