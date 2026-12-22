@@ -1601,7 +1601,7 @@ fn pick_row(h: &mut AppHarness, doc: &str, mods: egui::Modifiers) {
 }
 
 fn picked(h: &AppHarness) -> Vec<String> {
-    app(h).ui.journal.picked()
+    app(h).ui.journal.picked().to_vec()
 }
 
 /// Clicks the button `name` in the journal.
@@ -5368,6 +5368,235 @@ fn the_journal_keeps_its_place() {
     step_until(&mut h, "the pictures come back", |h| {
         app(h).ui.journal.thumbs_held() > 0
     });
+}
+
+/// A search, a filter or "All recipes" that hides the picked job keeps
+/// what the person wrote in its details, and the window settles.
+#[test]
+fn a_hidden_pick_keeps_its_half_written_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = jobs();
+    list[2].recipe = Some("Owl cards".into());
+    let (_s, mut h, _log) = journal_of(&dir, list, vec![]);
+    pick_only(&mut h, "Bee");
+    retype(&mut h, jn::NEW_NOTE, "half a no");
+    retype(&mut h, jn::RECIPE_NAME, "Best bee");
+    let kept = |h: &mut AppHarness, what: &str| {
+        assert_eq!(picked(h), ["bee"], "{what}");
+        assert_eq!(detail_field(h, jn::NEW_NOTE), "half a no", "{what}");
+        assert_eq!(detail_field(h, jn::RECIPE_NAME), "Best bee", "{what}");
+    };
+    let hidden = |h: &mut AppHarness, what: &str| {
+        assert!(picked(h).is_empty(), "{what}");
+        assert!(in_detail(h, jn::NONE_PICKED), "{what}");
+        // It settles: it does not ask for frame after frame.
+        h.run_plan();
+    };
+    retype(&mut h, jn::SEARCH_NAME, "owl");
+    hidden(&mut h, "a search");
+    retype(&mut h, jn::SEARCH_NAME, "");
+    kept(&mut h, "a search");
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo B");
+    hidden(&mut h, "a filter");
+    choose(&mut h, jn::FILTER_MACHINE, jn::ANY_MACHINE);
+    kept(&mut h, "a filter");
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::ShowRecipes]);
+    h.run_plan();
+    hidden(&mut h, "All recipes");
+    press(&mut h, jn::RECIPES);
+    kept(&mut h, "All recipes");
+    // Another pick starts with fields of its own.
+    pick_only(&mut h, "Fox");
+    assert_eq!(detail_field(&mut h, jn::NEW_NOTE), "");
+    assert_eq!(detail_field(&mut h, jn::RECIPE_NAME), "Fox");
+}
+
+/// An archive that could not be read for a moment is read again on the
+/// next visit; the rows that were there stay until then.
+#[cfg(unix)]
+#[test]
+fn a_partly_read_journal_is_read_again_on_the_next_visit() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    archive(&dir, 2025, &[entry("old", "Ant", "2025-06-01T10:00:00Z")]);
+    log(&dir, &entry("new", "Bee", "2026-12-01T10:00:00Z"));
+    let file = cutlog::archive_path(dir.path(), 2025);
+    let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
+    let (_s, mut h) = window(&dir);
+    let (calls, (go, wait)) = (Arc::new(Mutex::new(0)), mpsc::channel::<()>());
+    let (n, wait) = (calls.clone(), Mutex::new(wait));
+    with_reader(
+        &mut h,
+        Arc::new(move |p| {
+            let call = {
+                let mut n = n.lock().unwrap();
+                *n += 1;
+                *n
+            };
+            if call > 1 {
+                wait.lock().unwrap().recv().ok();
+            }
+            cutlog::read_all(p)
+        }),
+    );
+    mode(0o000);
+    open(&mut h);
+    mode(0o644);
+    assert_eq!(rows(&h), ["new"]);
+    assert!(shown(&h, jn::PARTLY_READ));
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(*calls.lock().unwrap(), 1, "not again by itself");
+    leave(&mut h, Workspace::Home);
+    enter(&mut h);
+    let n = calls.clone();
+    step_until(&mut h, "it is read again", |_| *n.lock().unwrap() == 2);
+    assert_eq!(rows(&h), ["new"], "the rows stay meanwhile");
+    assert!(!app(&h).ui.journal.loading());
+    // The read still runs: another visit starts no second one.
+    leave(&mut h, Workspace::Home);
+    enter(&mut h);
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(*calls.lock().unwrap(), 2, "one read at a time");
+    go.send(()).unwrap();
+    step_until(&mut h, "the archive is in", |h| rows(h) == ["new", "old"]);
+    h.run_plan();
+    assert!(!shown(&h, jn::PARTLY_READ));
+}
+
+/// A dialog or an open list has the arrow keys: the pick stays.
+#[test]
+fn a_dialog_and_an_open_list_keep_the_arrow_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    pick_only(&mut h, "Bee");
+    let down = |h: &mut AppHarness| {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_plan();
+        picked(h)
+    };
+    // The About window, which has no use for the key itself.
+    app_mut(&mut h).ui.about.open = true;
+    h.run_plan();
+    assert!(flatcraft::ui::modal_open(app(&h)));
+    assert_eq!(down(&mut h), ["bee"], "a dialog");
+    app_mut(&mut h).ui.about.open = false;
+    h.run_plan();
+    // The right-click menu or list of anything that leaves the focus.
+    let id = egui::Id::unique("a list of the test");
+    egui::Popup::open_id(&h.ctx, id);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    h.key_press(egui::Key::ArrowDown);
+    h.step();
+    assert_eq!(picked(&h), ["bee"], "an open list");
+    egui::Popup::close_all(&h.ctx);
+    h.run_plan();
+    assert_eq!(down(&mut h), ["redfox"], "back to the table");
+}
+
+/// What the bar changes shows in the table in the same frame.
+#[test]
+fn the_table_follows_the_bar_in_the_same_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    let painted = |h: &AppHarness| common::painted_texts(h).iter().any(|t| t == "Red fox");
+    assert!(painted(&h));
+    node(&h, Role::Button, jn::RECIPES).click();
+    for _ in 0..10 {
+        h.step();
+        if rows(&h).is_empty() {
+            assert!(!painted(&h), "the old rows in the frame of the click");
+            return;
+        }
+    }
+    panic!("the click never came");
+}
+
+/// "All recipes" shows all of them, from the first one on, whatever
+/// machine was picked and however far down the list stood.
+#[test]
+fn all_recipes_starts_at_the_top_and_on_any_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = foxes(&dir, 60);
+    for (i, e) in list.iter_mut().enumerate() {
+        e.recipe = Some(format!("Recipe {i:02}"));
+        e.machine = Some(if i == 0 { "Cameo B" } else { "Cameo A" }.into());
+    }
+    let (_s, mut h, _log) = journal_of(&dir, list, vec![]);
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo A");
+    assert_eq!(rows(&h).len(), 59);
+    scroll_down(&mut h, 900.0);
+    h.run_plan();
+    assert!(!in_journal(&h, "Recipe 01"), "scrolled away");
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::ShowRecipes]);
+    h.run_plan();
+    assert_eq!(rows(&h).len(), 60, "also the one of Cameo B");
+    assert!(in_journal(&h, "Recipe 00"), "the first one shows");
+}
+
+/// A frame in which nothing changed walks no list, with a job picked and
+/// with none, however many jobs there are.
+#[test]
+fn an_idle_frame_walks_no_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let list: Vec<CutEntry> = (0..500)
+        .map(|i| {
+            entry(
+                &format!("e{i}"),
+                &format!("Job {i}"),
+                "2026-12-01T10:00:00Z",
+            )
+        })
+        .collect();
+    let (_s, mut h, _log) = journal_of(&dir, list, vec![]);
+    let idle = |h: &mut AppHarness| {
+        h.run_plan();
+        let before = app(h).ui.journal.list_walks();
+        for _ in 0..5 {
+            h.step();
+        }
+        app(h).ui.journal.list_walks() - before
+    };
+    assert_eq!(idle(&mut h), 0, "nothing picked");
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_eq!(picked(&h).len(), 1);
+    assert_eq!(idle(&mut h), 0, "one picked");
+}
+
+/// A row says to a screen reader which job it is.
+#[test]
+fn a_row_has_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = jobs();
+    list[1].recipe = Some("Red fox cards".into());
+    let mut own = entry(
+        "own",
+        flatcraft_engine::job::DEFAULT_NAME,
+        "2026-10-01T10:00:00Z",
+    );
+    own.path = None;
+    list.push(own);
+    let (_s, h, _log) = journal_of(&dir, list, vec![]);
+    let tz = jiff::tz::TimeZone::system();
+    let when = |at: &str| jn::list_when(at, &tz);
+    let names: Vec<String> = h
+        .query_all_by_role(Role::Row)
+        .filter_map(|n| n.accesskit_node().label())
+        .collect();
+    let want = [
+        format!("Red fox cards, {}, Failed", when("2026-12-06T10:00:00Z")),
+        format!("Fox, {}, Done", when("2026-12-05T10:00:00Z")),
+        format!("Unsaved design, {}, Done", when("2026-10-01T10:00:00Z")),
+    ];
+    for name in want {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
 }
 
 /// A picture still being read when the person leaves is let go unseen.

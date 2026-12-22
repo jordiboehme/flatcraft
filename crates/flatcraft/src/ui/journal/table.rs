@@ -2,12 +2,13 @@
 //! pictures, and the lines that say why there are none.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use flatcraft_engine::cutlog::{self, CutEntry};
 use flatcraft_engine::journal::{self as log_view, Sort, SortBy};
 
-use super::detail::not_rated_why;
+use super::detail::{job_name, not_rated_why};
 use super::{
     COL_DOCUMENT, COL_END, COL_MACHINE, COL_MATERIAL, COL_RATING, COL_WHEN, EMPTY, FAILED_READ,
     JournalState, LOADING, NO_REMOVED, NONE_MATCH, PARTLY_READ, PARTLY_READ_LEAD, ROW_H, SORT_CARD,
@@ -303,13 +304,14 @@ fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz::TimeZone)
     // No room between rows, set before `show_rows`: it
     // counts a row as ROW_H plus this spacing.
     ui.spacing_mut().item_spacing.y = 0.0;
-    let shown = st.shown.clone();
+    let shown = Arc::clone(&st.shown);
     // The list the rows were built from: the toggle may
     // have changed above, and the rows follow next frame.
     let built_removed = st.built.as_ref().is_some_and(|b| b.2.removed);
     let list = listed(&log, built_removed);
-    let ids = st.ids.clone();
-    let order = || ids.clone();
+    let ids = Arc::clone(&st.ids);
+    let order = || ids.to_vec();
+    let mut clicked = false;
     let mut area = egui::ScrollArea::vertical()
         .id_salt("flatcraft-journal-rows")
         .auto_shrink([false, false]);
@@ -326,21 +328,32 @@ fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz::TimeZone)
                 selected: &mut st.picked,
                 anchor: &mut st.anchor,
             };
-            ui.push_id(&e.id, |ui| {
+            let name = format!(
+                "{}, {}, {}",
+                job_name(e),
+                list_when(&e.date, tz),
+                end_of(e, t).0
+            );
+            let row = ui.push_id(&e.id, |ui| {
                 pickable_row_with(
                     ui,
                     ROW_H,
                     e.id.clone(),
+                    &name,
                     &mut picks,
                     &order,
                     None,
                     |ui, on| row_ui(ui, t, pictures, dir, e, cols, tz, on),
-                );
+                )
             });
+            clicked |= row.inner;
         }
         st.thumbs.ask(ui.ctx());
         st.keep_thumbs_near(range);
     });
+    if clicked {
+        st.list_picks();
+    }
     st.view = Some((
         shown_area.state.clamped_offset().y,
         shown_area.inner_rect.height(),

@@ -36,7 +36,7 @@ pub(super) mod table;
 pub use detail::{UNKNOWN_MATERIAL, VS_CARD};
 pub use table::list_when;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
@@ -486,6 +486,21 @@ fn listed(log: &CutLog, removed: bool) -> &[CutEntry] {
     }
 }
 
+/// Where the entries of a read are, by id: whether in the removed ones,
+/// and at which place ([`listed`]).
+type Places = HashMap<String, (bool, usize)>;
+
+/// The [`Places`] of `log`, worked out on the thread that read it.
+fn places(log: &CutLog) -> Places {
+    let mut at = Places::with_capacity(log.entries.len() + log.removed_entries.len());
+    for removed in [false, true] {
+        for (i, e) in listed(log, removed).iter().enumerate() {
+            at.entry(e.id.clone()).or_insert((removed, i));
+        }
+    }
+    at
+}
+
 /// What reads the journal: [`cutlog::read_all`], or a test's stand-in.
 pub type Reader = Arc<dyn Fn(&Path) -> CutLog + Send + Sync>;
 /// Whether a job's file is there (tests and the screenshots put their own
@@ -507,9 +522,10 @@ pub struct JournalState {
     read_for: Option<Arc<CutLog>>,
     /// The read under way, the latest one. A newer read replaces it, and
     /// the older one's result then has nowhere to go.
-    pending: Option<mpsc::Receiver<Arc<CutLog>>>,
-    /// The journal as last read.
+    pending: Option<mpsc::Receiver<(Arc<CutLog>, Places)>>,
+    /// The journal as last read, and where its entries are.
     log: Option<Arc<CutLog>>,
+    at: Places,
     /// What the rows were built from: the read (held, so a new read is a
     /// new log), the Developer switch, the filters and the day.
     built: Option<(Arc<CutLog>, bool, Filters, jiff::civil::Date)>,
@@ -527,9 +543,9 @@ pub struct JournalState {
     /// after the bar or a head changed.
     last: Option<(bool, jiff::Timestamp)>,
     /// The listed entries, as indexes into [`listed`], in order.
-    shown: Vec<usize>,
-    /// The ids of the listed entries, in order.
-    ids: Vec<String>,
+    shown: Arc<[usize]>,
+    /// The ids of the listed entries, in order. A new list is a new one.
+    ids: Arc<[String]>,
     /// The config dir the last read was made in, for the thumbnails.
     config_dir: PathBuf,
     /// The thumbnails of the rows, by entry id.
@@ -542,6 +558,9 @@ pub struct JournalState {
     failed: bool,
     /// The picked rows, by entry id. Only those a row shows count.
     picked: BTreeSet<String>,
+    /// The picked rows that are listed, in their order: worked out when
+    /// the pick or the list changes ([`Self::list_picks`]).
+    pick: Vec<String>,
     /// Where the last plain click or Cmd-click picked: a Shift-click picks
     /// from here.
     anchor: Option<String>,
@@ -566,6 +585,8 @@ pub struct JournalState {
     /// What the person asked for in the Details panel, to do after the
     /// frame drew.
     pub(super) asked: Vec<Do>,
+    /// How often the whole list was walked ([`Self::list_walks`]).
+    walks: std::cell::Cell<usize>,
 }
 
 /// What [`JournalState::use_why`] was worked out for.
@@ -598,19 +619,21 @@ impl Default for JournalState {
             read_for: None,
             pending: None,
             log: None,
+            at: Places::new(),
             built: None,
             filters: Filters::default(),
             machines: Vec::new(),
             materials: Vec::new(),
             listable: 0,
             last: None,
-            shown: Vec::new(),
-            ids: Vec::new(),
+            shown: Arc::default(),
+            ids: Arc::default(),
             config_dir: PathBuf::new(),
             thumbs: RowPictures::default(),
             large: OnePicture::new(Shows::Design, job_picture::HOVER_PX),
             failed: false,
             picked: BTreeSet::new(),
+            pick: Vec::new(),
             anchor: None,
             scroll_to: None,
             view: None,
@@ -620,6 +643,7 @@ impl Default for JournalState {
             use_why: None,
             edits: Edits::default(),
             asked: Vec::new(),
+            walks: std::cell::Cell::new(0),
         }
     }
 }
@@ -649,16 +673,19 @@ impl JournalState {
     /// Picks nothing.
     fn unpick(&mut self) {
         self.picked.clear();
+        self.pick.clear();
         self.anchor = None;
     }
 
-    /// The person came: a moved file is seen, and a read that failed is
-    /// tried again.
+    /// The person came: a moved file is seen, and a read that failed or
+    /// missed a part is tried again, once the one under way is over. The
+    /// rows stay until the new one is in.
     fn arrive(&mut self) {
         self.looked = None;
         // It may have failed after they left.
         self.take_read();
-        if self.failed {
+        let partly = |l: &Arc<CutLog>| !l.plain_diagnostics.is_empty();
+        if self.pending.is_none() && (self.failed || self.log.as_ref().is_some_and(partly)) {
             self.failed = false;
             self.read_for = None;
         }
@@ -703,6 +730,18 @@ impl JournalState {
         self
     }
 
+    /// How often the entries or the rows were walked from end to end
+    /// (tests): a frame in which nothing changed walks none.
+    #[doc(hidden)]
+    pub fn list_walks(&self) -> usize {
+        self.walks.get()
+    }
+
+    /// Counts one walk over the whole list.
+    fn walked(&self) {
+        self.walks.set(self.walks.get() + 1);
+    }
+
     /// The ids of the listed entries, in order.
     pub fn rows(&self) -> &[String] {
         &self.ids
@@ -710,12 +749,15 @@ impl JournalState {
 
     /// The ids of the picked rows that are listed, in their order. A pick
     /// no row shows counts as none.
-    pub fn picked(&self) -> Vec<String> {
-        self.ids
-            .iter()
-            .filter(|id| self.picked.contains(*id))
-            .cloned()
-            .collect()
+    pub fn picked(&self) -> &[String] {
+        &self.pick
+    }
+
+    /// Works out [`Self::picked`], after the pick or the list changed.
+    fn list_picks(&mut self) {
+        self.walked();
+        let ids = self.ids.iter().filter(|id| self.picked.contains(*id));
+        self.pick = ids.cloned().collect();
     }
 
     /// Up or Down (`down`): one row picked, the one above the highest
@@ -737,6 +779,7 @@ impl JournalState {
         let id = self.ids[to].clone();
         self.picked.clear();
         self.picked.insert(id.clone());
+        self.pick = vec![id.clone()];
         self.anchor = Some(id);
         self.scroll_to = Some(to);
     }
@@ -762,23 +805,18 @@ impl JournalState {
 
     /// The entry `id` as read, also a removed one.
     pub fn loaded(&self, id: &str) -> Option<&CutEntry> {
-        let log = self.log.as_ref()?;
-        log.entries
-            .iter()
-            .chain(&log.removed_entries)
-            .find(|e| e.id == id)
+        let &(removed, i) = self.at.get(id)?;
+        listed(self.log.as_ref()?, removed).get(i)
     }
 
     /// The entry `id` is a removed one.
     fn is_removed(&self, id: &str) -> bool {
-        self.log
-            .as_ref()
-            .is_some_and(|l| l.removed_entries.iter().any(|e| e.id == id))
+        self.at.get(id).is_some_and(|(removed, _)| *removed)
     }
 
     /// The one picked entry's id, when exactly one is picked.
     fn one_picked(&self) -> Option<String> {
-        match self.picked().as_slice() {
+        match self.picked() {
             [id] => Some(id.clone()),
             _ => None,
         }
@@ -794,8 +832,9 @@ impl JournalState {
             .name("flatcraft-journal-read".into())
             .spawn(move || {
                 let log = reader(&config_dir);
+                let at = places(&log);
                 // Gone when a newer read started.
-                if tx.send(Arc::new(log)).is_ok() {
+                if tx.send((Arc::new(log), at)).is_ok() {
                     ctx.request_repaint();
                 }
             });
@@ -807,8 +846,9 @@ impl JournalState {
     fn take_read(&mut self) {
         let Some(rx) = &self.pending else { return };
         match rx.try_recv() {
-            Ok(log) => {
+            Ok((log, at)) => {
                 self.log = Some(log);
+                self.at = at;
                 self.pending = None;
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -849,11 +889,13 @@ impl JournalState {
         }
         let f = &self.filters;
         let list = listed(&log, removed);
-        self.shown = log_view::select(list, &f.filter(developer), f.sort, now, tz);
+        self.walked();
+        self.shown = log_view::select(list, &f.filter(developer), f.sort, now, tz).into();
         self.ids = self.shown.iter().map(|&i| list[i].id.clone()).collect();
         self.built = Some((Arc::clone(&log), developer, self.filters.clone(), today));
         let ids: std::collections::HashSet<&String> = self.ids.iter().collect();
         self.thumbs.retain(|k| ids.contains(k));
+        self.list_picks();
     }
 
     /// Lists again as the last [`Self::build`] did, after the bar or a head
@@ -1073,7 +1115,8 @@ impl FlatCraftApp {
     }
 
     /// What the detail area of the one picked job needs beyond the entry:
-    /// its text fields (filled once per pick), whether its file is there
+    /// its text fields (filled for each new pick; they stay while a search
+    /// or a filter hides the job), whether its file is there
     /// (asked on a thread, once per pick) and why Use on the open design is
     /// dimmed (worked out again when the pick or the open document changed).
     fn look_at_pick(&mut self, ctx: &egui::Context) {
@@ -1082,7 +1125,6 @@ impl FlatCraftApp {
         let Some(id) = w.one_picked() else {
             w.looked = None;
             w.use_why = None;
-            w.edits = Edits::default();
             return;
         };
         let Some(e) = w.loaded(&id).cloned() else {
@@ -1354,11 +1396,12 @@ impl FlatCraftApp {
         if !w.here {
             return;
         }
-        let before = w.ids.clone();
+        let before = Arc::clone(&w.ids);
         w.rebuild(&jiff::tz::TimeZone::system());
         // The details drew before the table: a new pick shows in the next
         // frame.
-        if w.ids != before || w.one_picked() != w.edits.id {
+        let new_pick = w.one_picked().filter(|id| w.edits.id.as_ref() != Some(id));
+        if !Arc::ptr_eq(&w.ids, &before) || new_pick.is_some() {
             ctx.request_repaint();
         }
         for a in std::mem::take(&mut w.asked) {

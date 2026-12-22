@@ -160,7 +160,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     );
     ui.spacing_mut().item_spacing.x = BUTTON_GAP;
     let st = &mut cx.app.ui.journal;
-    let picked = st.picked();
+    let picked = !st.picked().is_empty();
     let was_removed = st.filters.removed;
     let sig = signature(&st.filters);
     let mut bar = BarCx {
@@ -168,7 +168,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
         filters: &mut st.filters,
         machines: &st.machines,
         materials: &st.materials,
-        picked: !picked.is_empty(),
+        picked,
         act: false,
     };
     ui.scope_builder(
@@ -194,6 +194,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
         },
     );
     if bar.act {
+        let picked = st.picked().to_vec();
         st.asked.push(if was_removed {
             Do::PutBack(picked)
         } else {

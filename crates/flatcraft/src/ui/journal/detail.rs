@@ -85,8 +85,7 @@ pub const UNKNOWN_MATERIAL: &str = "Unknown material";
 fn material_names(app: &FlatCraftApp) -> Names {
     let w = &app.ui.journal;
     let mut names = Names::new();
-    let picked = w.picked();
-    let [id] = picked.as_slice() else {
+    let [id] = w.picked() else {
         return names;
     };
     let Some(e) = w.loaded(id) else {
@@ -459,9 +458,10 @@ pub(super) fn detail_facts(app: &FlatCraftApp) -> DetailFacts {
     }
 }
 
-/// The name of `e` on the rail: its recipe's, else its document's as Jobs
-/// shows it ("Unsaved design" without a file).
-fn rail_name(e: &CutEntry) -> String {
+/// The name of `e` on the rail and of its row for a screen reader: its
+/// recipe's, else its document's as Jobs shows it ("Unsaved design"
+/// without a file).
+pub(super) fn job_name(e: &CutEntry) -> String {
     e.recipe
         .clone()
         .unwrap_or_else(|| jobs::person_name(&e.document, e.path.is_some()))
@@ -471,11 +471,11 @@ fn rail_name(e: &CutEntry) -> String {
 /// many jobs are picked, or that none is.
 pub fn summary(cx: &FrameCx<'_>) -> Summary {
     let st = &cx.app.ui.journal;
-    let text = match st.picked().as_slice() {
+    let text = match st.picked() {
         [] => NONE_PICKED_RAIL.to_string(),
         [id] => st
             .loaded(id)
-            .map_or_else(|| NONE_PICKED_RAIL.to_string(), rail_name),
+            .map_or_else(|| NONE_PICKED_RAIL.to_string(), job_name),
         many => many_picked_rail(many.len()),
     };
     Summary {
@@ -571,8 +571,7 @@ pub(super) fn detail_ui(
     let dim = |ui: &mut Ui, s: &str| {
         ui.add(egui::Label::new(RichText::new(s).color(t.text_dim)).wrap());
     };
-    let picked = st.picked();
-    let id = match picked.as_slice() {
+    let id = match st.picked() {
         [] => return dim(ui, NONE_PICKED),
         [id] => id,
         many => return dim(ui, &many_picked(many.len())),
