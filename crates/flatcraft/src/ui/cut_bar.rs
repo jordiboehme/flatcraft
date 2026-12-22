@@ -30,6 +30,7 @@ use flatcraft_device::{PlotterProfile, PresetInfo, Protocol, TransportSpec};
 use flatcraft_engine::jobs::JobRunner;
 use flatcraft_engine::machines::{self, Machine, MachineId, SaveTo};
 use flatcraft_engine::session::Session;
+use flatcraft_engine::start::{MAX_START_GAP_MM, Stay, wanted};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -38,6 +39,7 @@ use super::collapse::{self, Fold, Group, Mode};
 use super::cut::CutState;
 use super::groups;
 use super::icons::Icon;
+use super::inspector::blocks::SourceValue;
 use super::inspector::{blocks, job};
 use super::metrics::{
     self, COMPACT_HEIGHT, CUT_ROW, CUT_TOOLS_ROW, GROUP_GAP, RIBBON_PAD, SIZE_GRID_GAP,
@@ -497,6 +499,38 @@ const SIMULATORS_CARD: &str = "A simulator plays the job of the plotter it is na
 /// The card of the kinds to add.
 pub const ADD_CARD: &str = "Kinds of machine you have none of yet. Pick one and FlatCraft adds a machine of that kind and picks it for this job. You can rename it later.";
 
+/// The switch beside the Mat, only on a roll.
+pub const START: &str = "Start at the origin";
+
+/// Its card.
+pub const START_CARD: &str = "Moves the whole job to the corner of the roll where the cut starts, so no material is wasted. All steps move together, and your objects in Layout stay where they are. Turn it off to cut everything where Layout shows it, for example on a roll that is partly used. Other programs call this Origin Point, and the other way WYSIWYG or Absolute.";
+
+/// The project's own distance, in the Machine group's list.
+pub const START_GAP: &str = "Distance from the edge";
+
+/// Its card; `default` is the distance of Settings ("5 mm").
+pub fn start_gap_card(default: &str) -> String {
+    format!(
+        "How much room stays between the edge of the roll and the first cut. Empty takes {default}, your default from Settings, Jobs. 0 starts right at the origin. More room only goes along the feed."
+    )
+}
+
+/// Added to the card where FlatCraft steers the blade; `{ahead}` is a
+/// length ("0.28 mm").
+pub const START_GAP_AHEAD: &str =
+    "The knife holder runs a little ahead of the tip, so with 0 the design still lies {ahead} in.";
+
+/// Why the distance is dimmed while the switch is off.
+pub const START_GAP_OFF: &str =
+    "The job is cut where Layout shows it. Turn on Start at the origin to set a distance.";
+
+/// Added to the card when the job leaves less room than wanted.
+pub fn start_gap_smaller(wanted: &str, along: &str, across: &str) -> String {
+    format!(
+        "There is no room for {wanted} beside this job. The first cut lies {along} from the start of the roll and {across} from its side."
+    )
+}
+
 /// Machine: the machine (yours, then the simulators, then the kinds to
 /// add) above the mat.
 fn machine(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
@@ -504,13 +538,26 @@ fn machine(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     let w = combo_w(ui, mode);
     let mut picked = None;
     let mut mat = None;
+    let mut start = false;
     grid(ui, mode, "flatcraft-cut-bar-machine", |ui| {
         label(ui, "Machine", MACHINE_CARD, None);
         picked = sized(ui, w, |ui| machine_combo(ui, snap, w));
         ui.end_row();
         let card = super::prepare::mat_card(snap);
         label(ui, "Mat", &card, None);
-        mat = sized(ui, w, |ui| mat_combo(ui, snap, w));
+        mat = if snap.roll.is_some() {
+            // The switch takes its room from the Mat: the group stays as wide.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = metrics::SPACE_4;
+                let w = w - groups::COMPACT_SWITCH_W - metrics::SPACE_4;
+                let mat = sized(ui, w, |ui| mat_combo(ui, snap, w));
+                start = start_switch(ui, snap);
+                mat
+            })
+            .inner
+        } else {
+            sized(ui, w, |ui| mat_combo(ui, snap, w))
+        };
         ui.end_row();
     });
     if let Some(p) = picked {
@@ -519,6 +566,98 @@ fn machine(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     if let Some(id) = mat {
         cx.run("job.set_media", json!({ "id": id }));
     }
+    if start {
+        cx.run(SET_START, json!({ "on": !snap.job.start_at_origin }));
+    }
+}
+
+const SET_START: &str = "job.set_start_at_origin";
+
+/// Why the job cannot start at the origin on this machine: it writes a file
+/// for another app.
+fn start_why(snap: &Snapshot) -> Option<String> {
+    snap.start_stay.filter(|s| *s == Stay::Export)?.why()
+}
+
+/// The switch's card, with what keeps the job where it is.
+fn start_card(snap: &Snapshot) -> String {
+    match snap.start_stay {
+        Some(stay @ (Stay::Nothing | Stay::TooLarge(_))) => {
+            format!("{START_CARD}\n\n{}", stay.why().unwrap_or_default())
+        }
+        _ => START_CARD.into(),
+    }
+}
+
+/// The switch beside the Mat, only its icon. Returns whether it was clicked.
+fn start_switch(ui: &mut Ui, snap: &Snapshot) -> bool {
+    let why = start_why(snap);
+    let on = snap.job.start_at_origin;
+    let r = groups::compact_switch(ui, Icon::StartAtOrigin, START, false, why.is_none(), on);
+    groups::card(&r, START, &start_card(snap), why.as_deref(), false);
+    r.clicked()
+}
+
+/// The Machine group's list on a roll: the switch with its name and the
+/// project's own distance from the edge.
+fn start_rows(ui: &mut Ui, cx: &mut BarCx) {
+    let snap = cx.snap;
+    let on = snap.job.start_at_origin;
+    let export = start_why(snap);
+    if blocks::switch_row(ui, START, &start_card(snap), on, export.as_deref()).clicked() {
+        cx.run(SET_START, json!({ "on": !on }));
+    }
+    let mm = |v: f64| format!("{} mm", super::tools::trim_number(v));
+    let default = f64::from_bits(snap.roll_gap);
+    let own = snap.job.start_gap_mm;
+    let mut card = start_gap_card(&mm(default));
+    if let Some(start) = &snap.place.start {
+        let (along, across) = wanted(&snap.job, default);
+        // The one of the two that did not fit.
+        let short = |real: f64, wanted: f64| (real < wanted - 0.01).then_some(wanted);
+        let missed = short(start.along_mm, along).or_else(|| short(start.across_mm, across));
+        if let Some(missed) = missed {
+            let real = start_gap_smaller(&mm(missed), &mm(start.along_mm), &mm(start.across_mm));
+            card = format!("{card} {real}");
+        }
+        if start.ahead_mm > 0.0 {
+            let ahead = START_GAP_AHEAD.replace("{ahead}", &mm(start.ahead_mm));
+            card = format!("{card} {ahead}");
+        }
+    }
+    let card = calc::with_hint(&card, Kind::Length);
+    let off = export.or_else(|| (!on).then(|| START_GAP_OFF.into()));
+    let source = SourceValue {
+        label: "your default".into(),
+        value: mm(default),
+        changed: own.is_some(),
+        reset: Action::run(snap.doc_id, SET_START, json!({ "distance_mm": null })),
+    };
+    let mut set = None;
+    let row = blocks::row_dimmed(ui, START_GAP, &card, off.as_deref(), Some(source), |ui| {
+        let mut v = own.unwrap_or(default);
+        let empty = std::cell::Cell::new(false);
+        let w = ui.available_width() - job::mm_unit_width(ui) - ui.spacing().item_spacing.x;
+        let spec = Number::new(Field::length().range(0.0, MAX_START_GAP_MM))
+            .unit("mm")
+            .width(w)
+            .empty(default)
+            .dim(own.is_none());
+        let salt = "flatcraft-start-gap";
+        let (r, typed) = calc::number_seen(ui, salt, off.is_none(), &mut v, &spec, |n| {
+            empty.set(n.is_nan());
+        });
+        if empty.get() {
+            set = own.map(|_| None);
+        } else if typed {
+            set = Some(Some(v));
+        }
+        r
+    });
+    if let Some(mm) = set {
+        cx.run(SET_START, json!({ "distance_mm": mm }));
+    }
+    cx.actions.extend(row.reset);
 }
 
 /// What a pick in the machine list does, in the Prepare bar and on Layout's
@@ -1661,7 +1800,12 @@ fn footer_list(ui: &mut Ui, g: BarGroup, cx: &mut BarCx) {
     blocks::panel_spacing(ui);
     match g {
         BarGroup::Machine => {
-            blocks::labels(ui, &["Sends to"]);
+            let roll = cx.snap.roll.is_some();
+            if roll {
+                blocks::labels_whole(ui, &["Sends to", START_GAP]);
+            } else {
+                blocks::labels(ui, &["Sends to"]);
+            }
             match &cx.snap.plotter {
                 Some(p) => {
                     let to = super::cut::transport_text(&p.transport, cx.snap);
@@ -1670,6 +1814,9 @@ fn footer_list(ui: &mut Ui, g: BarGroup, cx: &mut BarCx) {
                 None => {
                     blocks::note(ui, "Pick a machine first.", t.text_dim);
                 }
+            }
+            if roll {
+                start_rows(ui, cx);
             }
         }
         BarGroup::Material => material_list(ui, cx, &t),

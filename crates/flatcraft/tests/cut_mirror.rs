@@ -155,14 +155,14 @@ fn canvas_stays_right_way_round() {
     assert!(!doc_mirror);
     // The objects under the toolpaths flip with the cut, in place: the
     // line is the middle of the L's cut box.
-    let flip = snap.cut_flip.as_ref().expect("the cut flips");
+    let flip = snap.place.flip.as_ref().expect("the cut flips");
     let x = flip.axes[&flatcraft_core::document::ObjectId(id)];
     assert!((x - 55.0).abs() < 0.5, "{x}");
     // Back in Prepare, the objects are as they are.
     app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     let snap = snapshot(&mut h);
-    assert!(snap.cut_flip.is_none());
+    assert!(snap.place.flip.is_none());
 }
 
 #[test]
@@ -372,7 +372,7 @@ fn an_export_machine_says_its_file_is_not_flipped() {
     // Nothing is flipped in Cut.
     run(&s, "job.set_mirror", json!({ "mirror": "layout" }));
     h.run_plan();
-    assert!(snapshot(&mut h).cut_flip.is_none());
+    assert!(snapshot(&mut h).place.flip.is_none());
     // The group's card says so too.
     let snap = snapshot(&mut h);
     assert_eq!(
@@ -432,7 +432,10 @@ fn the_simulation_draws_and_plays_the_flipped_cut() {
     // It plays the flipped cut, and the objects under the knife are drawn
     // flipped with it (the same flip as the plan's).
     assert_eq!(run.job.cut_mirror, Some(Mirror::Layout));
-    assert!(snap.cut_flip.is_some(), "the objects under the knife flip");
+    assert!(
+        snap.place.flip.is_some(),
+        "the objects under the knife flip"
+    );
 }
 
 /// Prepare plans a roll job where a send cuts it, at once after the switch
@@ -452,7 +455,7 @@ fn prepare_plans_the_job_at_the_origin() {
         let (layout, none) = at(&snap.job_input);
         assert!(none.is_none());
         let (cut, start) = at(&snap.step_input);
-        assert_eq!(start, snap.cut_start);
+        assert_eq!(start, snap.place.start);
         assert_eq!(cut, layout + start.map_or(Default::default(), |m| m.by));
         let step = snap.step_input.unwrap().unwrap();
         let sent = {
@@ -481,5 +484,5 @@ fn prepare_plans_the_job_at_the_origin() {
     run(&s, "job.set_start_at_origin", json!({ "on": true }));
     app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
-    assert!(snapshot(&mut h).cut_start.is_none());
+    assert!(snapshot(&mut h).place.start.is_none());
 }

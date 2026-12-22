@@ -175,6 +175,8 @@ pub enum Icon {
     AutoBridges,
     /// The Prepare bar's Mirror group: Off (a ban sign).
     MirrorOff,
+    /// The switch Start at the origin in the Prepare bar.
+    StartAtOrigin,
     /// Mirror the whole layout: arrows away from one dashed line.
     MirrorLayout,
     /// Mirror each group in place: two shapes on both sides of a dashed
@@ -208,7 +210,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 124] = [
+    pub const ALL: [Icon; 125] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -322,6 +324,7 @@ impl Icon {
         Icon::Bridge,
         Icon::AutoBridges,
         Icon::MirrorOff,
+        Icon::StartAtOrigin,
         Icon::MirrorLayout,
         Icon::MirrorEachGroup,
         Icon::Shapes,
@@ -414,6 +417,7 @@ impl Icon {
             Icon::Bridge => svg!("bridge"),
             Icon::AutoBridges => svg!("waypoints"),
             Icon::MirrorOff => svg!("ban"),
+            Icon::StartAtOrigin => svg!("locate-fixed"),
             Icon::MirrorLayout => svg!("arrows-from-axis-dashed-vertical"),
             Icon::MirrorEachGroup => svg!("carets-from-axis-dashed-vertical"),
             Icon::RotateLeft => svg!("rotate-ccw"),

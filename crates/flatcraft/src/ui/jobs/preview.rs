@@ -28,6 +28,7 @@ use flatcraft_engine::jobs::stored::Unusable;
 use flatcraft_engine::jobs::{Bounds, FrozenJob, FrozenStep};
 use flatcraft_engine::lasso::OUTLINE_TOLERANCE_MM;
 use flatcraft_engine::roll::{self, RollExtent};
+use flatcraft_engine::start::Edge;
 use flatcraft_path::ToolpathKind;
 use kurbo::PathEl;
 
@@ -216,7 +217,7 @@ fn media(frozen: &FrozenJob) -> Option<(MediaDraw, kurbo::Rect)> {
     let m = p.media.iter().find(|m| m.id == frozen.mat_id)?;
     if m.is_roll() {
         let r = roll_extent(frozen, m)?;
-        let fit = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.used.y1 + r.used.y0);
+        let fit = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.length_mm);
         let draw = MediaDraw {
             mat_rect: fit,
             area: Some(r.used),
@@ -285,17 +286,45 @@ pub fn no_plan_reason(frozen: &FrozenJob, only: Option<usize>) -> Option<&'stati
     }
 }
 
-/// The roll the job `frozen` cuts: as wide as the job's roll, as long as
-/// all its steps plus the feed out.
+/// The roll the job `frozen` cuts: as wide as the job's roll and as long as
+/// it was planned. Where the feed is mirrored that is the medium of its
+/// steps, else all its steps plus the feed out.
 fn roll_extent(frozen: &FrozenJob, m: &flatcraft_device::Media) -> Option<RollExtent> {
     let width = frozen.roll_width_mm;
     let limit = frozen.made_for().cutting_area_for(&m.id, width)?;
-    let bottom = picked_bounds(frozen, None).map(|b| b.y1);
+    let bounds = picked_bounds(frozen, None);
+    let width_mm = limit.x1 + limit.x0;
+    let start = frozen.steps.iter().find_map(|s| s.result.as_ref()?.start);
+    let (used, length_mm) = if let Some(start) = start {
+        (start.area, start.length_mm)
+    } else {
+        let mut used = roll::used_area(limit, bounds.map(|b| b.y1));
+        if roll::mirrors_on_roll(frozen.made_for(), m)
+            && let Some(medium) = frozen.steps.iter().find_map(FrozenStep::media)
+        {
+            used.y1 = medium.grid.height_mm - limit.y0;
+        }
+        let length_mm = used.y1 + limit.y0;
+        // The data on disk does not say that a job started at the origin.
+        // Where it cuts in the band there was none.
+        if let Some(b) = bounds {
+            let to_edge = |out: bool, edge: f64, at: f64| if out { edge } else { at };
+            used = kurbo::Rect::new(
+                to_edge(b.x0 < used.x0, 0.0, used.x0),
+                to_edge(b.y0 < used.y0, 0.0, used.y0),
+                to_edge(b.x1 > used.x1, width_mm, used.x1),
+                to_edge(b.y1 > used.y1, length_mm, used.y1),
+            );
+        }
+        (used, length_mm)
+    };
     Some(RollExtent {
-        width_mm: limit.x1 + limit.x0,
+        width_mm,
         max_width_mm: m.grid.width_mm,
-        used: roll::used_area(limit, bottom),
+        used,
         limit,
+        length_mm,
+        edge: flatcraft_engine::start::edge(frozen.made_for()),
     })
 }
 
@@ -872,10 +901,11 @@ fn plan_view(
         0,
         (Rect::from_min_size(at, galley.size()), label.to_string()),
     );
-    // Over the mat (the view is closer than the whole mat) it stands on a
-    // plate, readable on any mat.
+    // Over the mat (the view is closer than the whole mat, or a roll goes on
+    // above) it stands on a plate, readable on any mat.
     let on = Rect::from_min_size(at, galley.size()).expand(metrics::SPACE_2);
-    if on.intersects(top) {
+    let goes_on_above = m.roll.is_some_and(|r| r.edge == Edge::Bottom);
+    if goes_on_above || on.intersects(top) {
         painter.rect_filled(on, t.radius, t.panel);
     }
     painter.galley(at, galley, t.text_dim);

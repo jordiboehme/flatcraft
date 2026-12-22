@@ -260,6 +260,12 @@ pub struct Number<'a> {
     pub hex: Option<usize>,
     /// A value outside the range is clamped into it instead of refused.
     pub clamp: bool,
+    /// An empty text counts as this value; `seen` of [`number_seen`] gets
+    /// NaN for it, so a caller can tell it from the same number typed.
+    pub empty: Option<f64>,
+    /// The value is not the field's own but one it takes from elsewhere:
+    /// drawn in the dim colour until something is typed.
+    pub dim: bool,
     /// The selected things have different values: the field is empty
     /// (with "Mixed" in it, dimmed), and any typed value is a change.
     pub mixed: bool,
@@ -274,6 +280,8 @@ impl<'a> Number<'a> {
             width: 48.0,
             hex: None,
             clamp: false,
+            empty: None,
+            dim: false,
             mixed: false,
         }
     }
@@ -301,6 +309,18 @@ impl<'a> Number<'a> {
 
     pub const fn clamp(mut self) -> Self {
         self.clamp = true;
+        self
+    }
+
+    /// See [`Number::empty`].
+    pub const fn empty(mut self, v: f64) -> Self {
+        self.empty = Some(v);
+        self
+    }
+
+    /// See [`Number::dim`].
+    pub const fn dim(mut self, dim: bool) -> Self {
+        self.dim = dim;
         self
     }
 
@@ -339,6 +359,9 @@ impl<'a> Number<'a> {
 
     /// [`Number::read`], with the value before a clamping field clamps it.
     fn read_raw(&self, text: &str, current: f64) -> Result<(f64, f64), String> {
+        if let Some(v) = self.empty.filter(|_| text.trim().is_empty()) {
+            return Ok((f64::NAN, v));
+        }
         if let Some(digits) = self.hex {
             return read_hex(text, digits, self.field.max).map(|v| (v, v));
         }
@@ -447,6 +470,7 @@ pub fn number_seen<T: Numeric>(
     let mut text = edit
         .as_ref()
         .map_or_else(|| shown.clone(), |e| e.text.clone());
+    let as_shown = text == shown;
     // As wide as its text, so no digit is cut.
     let width = spec.width.max(super::ribbon::field_width(ui, &text));
     let resp = ui
@@ -462,6 +486,9 @@ pub fn number_seen<T: Numeric>(
                 .min_size(egui::vec2(width, 0.0));
             if spec.mixed {
                 field = field.hint_text(MIXED);
+            }
+            if spec.dim && as_shown {
+                field = field.text_color(Tokens::of(ui.visuals()).text_dim);
             }
             let r = ui.add_enabled(enabled, field);
             if !spec.unit.is_empty() {

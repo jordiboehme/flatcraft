@@ -62,9 +62,16 @@ pub struct Start {
     pub along_mm: f64,
     /// True distance of the first cut to the side edge, mm.
     pub across_mm: f64,
+    /// How far the machine's path runs ahead of the cut ([`ahead_mm`]).
+    pub ahead_mm: f64,
 }
 
 impl Start {
+    /// Whether the job lies elsewhere than in Layout.
+    pub fn moves(&self) -> bool {
+        self.by != Vec2::ZERO
+    }
+
     /// How much of the roll the job uses, from its start edge, mm.
     pub fn used_mm(&self) -> f64 {
         self.area.y1 - self.area.y0
@@ -603,14 +610,13 @@ fn clipped(p: Point, q: Point, r: Rect) -> Option<(Point, Point)> {
 /// The distance from the edge the job asks for, along the feed and across.
 /// More than the default goes only along the feed: across it would just
 /// make the roll narrower.
-fn wanted(doc: &Document, default_mm: f64) -> (f64, f64) {
+pub fn wanted(job: &JobSettings, default_mm: f64) -> (f64, f64) {
     let default_mm = if default_mm.is_finite() {
         default_mm.clamp(0.0, MAX_START_GAP_MM)
     } else {
         0.0
     };
-    let along = doc
-        .job
+    let along = job
         .start_gap_mm
         .filter(|g| g.is_finite())
         .map_or(default_mm, |g| g.clamp(0.0, MAX_START_GAP_MM));
@@ -725,7 +731,7 @@ pub fn place(
         [outer.y0, b.y0, b.y1, outer.y1],
         out.y,
     );
-    let (gap, side) = wanted(doc, default_mm);
+    let (gap, side) = wanted(job, default_mm);
     let (Some(x), Some(y)) = (across.begin(side), along.begin(gap)) else {
         return Err(Stay::TooLarge(largest.measured(b.size())));
     };
@@ -772,6 +778,7 @@ pub fn place(
         length_mm,
         along_mm: y.at,
         across_mm: x.at,
+        ahead_mm: ahead,
     })
 }
 

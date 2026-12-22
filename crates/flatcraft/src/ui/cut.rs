@@ -530,6 +530,8 @@ pub struct CutState {
     pub fit_pending: bool,
     /// The document the view was fitted for.
     pub view_doc: Option<u64>,
+    /// The move and the length of the roll the view was fitted for.
+    view_start: Option<(kurbo::Vec2, f64)>,
     /// The canvas area of the last frame, in points.
     pub canvas_rect: Rect,
     /// The compact Send block on the canvas in this frame, if it shows:
@@ -759,6 +761,7 @@ impl Default for CutState {
             view: CanvasView::default(),
             fit_pending: true,
             view_doc: None,
+            view_start: None,
             canvas_rect: Rect::NOTHING,
             compact_send_rect: None,
             timeline: Timeline::default(),
@@ -3572,16 +3575,132 @@ fn draw_step_lines(
     }
 }
 
-/// Where the cut puts object `id` when it is mirrored: the reflection
-/// across its line ([`Snapshot::cut_flip`]), `None` when it is not.
-fn flipped_at(snap: &Snapshot, id: u64) -> Option<kurbo::Affine> {
-    let x = *snap
-        .cut_flip
-        .as_ref()?
-        .axes
-        .get(&flatcraft_core::document::ObjectId(id))?;
-    Some(kurbo::Affine::new([-1.0, 0.0, 0.0, 1.0, 2.0 * x, 0.0]))
+/// Where the cut puts object `id` ([`Snapshot::place`]): mirrored across its
+/// line, then moved to the origin of the roll. `None` where it lies as in
+/// Layout.
+pub fn placed_at(snap: &Snapshot, id: u64) -> Option<kurbo::Affine> {
+    let id = flatcraft_core::document::ObjectId(id);
+    let axis = snap.place.flip.as_ref().and_then(|f| f.axes.get(&id));
+    let flip = axis.map(|x| kurbo::Affine::new([-1.0, 0.0, 0.0, 1.0, 2.0 * x, 0.0]));
+    let moved = snap.place.start.map(|s| kurbo::Affine::translate(s.by));
+    match (flip, moved) {
+        (Some(flip), Some(moved)) => Some(moved * flip),
+        (flip, moved) => flip.or(moved),
+    }
 }
+
+/// The edge of the roll where the cut begins, across the roll, and the corner
+/// of the origin on it, in mm. `None` on a mat, outside Prepare, on an export
+/// (the other app says where it cuts) and for a job that is too large, which
+/// is not sent.
+pub fn start_line(snap: &Snapshot) -> Option<(kurbo::Line, kurbo::Point)> {
+    use flatcraft_engine::start::{Edge, Stay};
+    let hidden = matches!(
+        snap.start_stay,
+        Some(Stay::Mat | Stay::Export | Stay::TooLarge(_))
+    );
+    if hidden || !snap.in_prepare {
+        return None;
+    }
+    let (roll, plotter) = (snap.roll?, snap.plotter.as_ref()?);
+    let y = match roll.edge {
+        Edge::Top => 0.0,
+        Edge::Bottom => roll.length_mm,
+    };
+    let x = if plotter.axis.mirror_x {
+        roll.width_mm
+    } else {
+        0.0
+    };
+    let line = kurbo::Line::new((0.0, y), (roll.width_mm, y));
+    Some((line, kurbo::Point::new(x, y)))
+}
+
+/// What the card of the start line says.
+fn start_line_card(snap: &Snapshot) -> String {
+    use flatcraft_engine::start::Stay;
+    if let Some(why) = snap.start_stay.and_then(Stay::why) {
+        return format!("{START_DOT} {why}");
+    }
+    let moves = snap.place.start.is_some_and(|s| s.moves());
+    if moves { MOVED_CARD } else { NOT_MOVED_CARD }.into()
+}
+
+/// Draws the start line over the canvas `rect`: the line, the dot at the
+/// origin and, beyond the line, its words with their card.
+fn draw_start_line(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    view: &CanvasView,
+    snap: &Snapshot,
+    t: &Tokens,
+) {
+    let Some((line, dot)) = start_line(snap) else {
+        return;
+    };
+    let ends = [view.mm_to_screen(line.p0), view.mm_to_screen(line.p1)];
+    let dot = view.mm_to_screen(dot);
+    painter.line_segment(ends, Stroke::new(metrics::SPACE_2, t.text));
+    painter.circle_filled(dot, metrics::SPACE_4, t.text);
+    // Out of view the words would name another place.
+    let inner = Rect::from_min_max(rect.min + Vec2::splat(canvas::RULER), rect.max);
+    if !inner.intersects(Rect::from_two_pos(ends[0], ends[1])) {
+        return;
+    }
+    let galley = painter.layout_no_wrap(START_LINE_UNKNOWN.into(), metrics::small(), t.text);
+    let size = galley.size();
+    let x = if dot.x > ends[0].x {
+        dot.x - size.x
+    } else {
+        dot.x
+    };
+    let above = snap
+        .roll
+        .is_some_and(|r| r.edge == flatcraft_engine::start::Edge::Top);
+    let room = inner.shrink(metrics::SPACE_8);
+    let (over, under) = (dot.y - metrics::SPACE_8 - size.y, dot.y + metrics::SPACE_8);
+    // Beyond the line, and on the roll where the view has no room there:
+    // never over the line and its dot.
+    let y = if above && over >= room.top() || !above && under + size.y > room.bottom() {
+        over
+    } else {
+        under
+    };
+    let at = Pos2::new(
+        x.min(room.right() - size.x).max(room.left()),
+        y.min(room.bottom() - size.y).max(room.top()),
+    );
+    let words = Rect::from_min_size(at, size);
+    // Readable on the roll too, where a zoomed view pushes them there.
+    painter.rect_filled(words.expand(metrics::SPACE_2), 0.0, t.bg);
+    painter.galley(at, galley, t.text);
+    let id = ui.scope_id().with("flatcraft-start-line");
+    let resp = ui.interact(words, id, Sense::hover());
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, START_LINE_UNKNOWN)
+    });
+    super::groups::card(
+        &resp,
+        START_LINE_UNKNOWN,
+        &start_line_card(snap),
+        None,
+        false,
+    );
+}
+
+/// The words at the start line.
+pub const START_LINE: &str = "Start of the roll";
+/// The words while FlatCraft does not know where the roll comes from.
+pub const START_LINE_UNKNOWN: &str = "The cut starts here";
+/// The card of the start line when the job lies elsewhere than in Layout.
+pub const MOVED_CARD: &str = "The cut starts at the dot. FlatCraft moved your job there, so it lies elsewhere than in Layout. Turn off Start at the origin beside the Mat to cut it where Layout shows it.";
+/// The card of the start line when the job lies as in Layout.
+pub const NOT_MOVED_CARD: &str =
+    "The cut starts at the dot. Your job is cut where Layout shows it.";
+
+/// What the card says before anything is cut, with the reason after it.
+const START_DOT: &str = "The cut starts at the dot.";
 
 fn cut_canvas(
     ui: &mut Ui,
@@ -3597,9 +3716,23 @@ fn cut_canvas(
         st.view_doc = Some(snap.doc_id);
         st.fit_pending = true;
     }
+    // Another start puts the job somewhere else: the view goes with it.
+    let start = snap.place.start.map(|s| (s.by, s.length_mm));
+    if st.view_start != start {
+        st.view_start = start;
+        st.fit_pending = true;
+    }
     if st.fit_pending {
         if let Some(m) = &snap.mat {
-            st.view = CanvasView::fit(snap.view_rect(m), canvas::fit_rect(rect));
+            let mut room = canvas::fit_rect(rect);
+            // The words of the start line stand beyond the roll.
+            if start_line(snap).is_some() {
+                match snap.roll.map(|r| r.edge) {
+                    Some(flatcraft_engine::start::Edge::Top) => room.min.y += metrics::SPACE_12,
+                    _ => room.max.y -= metrics::SPACE_12,
+                }
+            }
+            st.view = CanvasView::fit(snap.view_rect(m), room);
         }
         st.fit_pending = false;
     }
@@ -3612,7 +3745,8 @@ fn cut_canvas(
 
     let painter = ui.painter_at(rect);
     let view = st.view;
-    let (mat_rgb, contrast) = canvas::draw_mat(&painter, rect, snap, &view, show_grid, t);
+    let (mat_rgb, contrast) =
+        canvas::draw_mat(&painter, rect, snap, snap.roll, &view, show_grid, t);
     let sim_view = st.sim_view;
     // Kept material and waste, under everything the plan draws, unless
     // the Show group hides it (the simulation always shows it).
@@ -3626,7 +3760,7 @@ fn cut_canvas(
     // the simulation: a fill would hide which part is kept.
     if show_material_colours && !sim_view {
         let fills = canvas::material_fills_of(snap, &strengths, None, &mut st.fills, |id| {
-            flipped_at(snap, id)
+            placed_at(snap, id)
         });
         canvas::draw_material_fills(&painter, &view, &fills, &mut st.fills.painted);
     }
@@ -3653,7 +3787,7 @@ fn cut_canvas(
     }
     let faded = if job.is_some() { 0.3 } else { 1.0 };
     // The toolpaths on top are the cut; under them the objects show as
-    // drawn, so the two read apart. A mirrored cut flips them with it.
+    // drawn, so the two read apart. They lie where the cut puts them.
     canvas::draw_objects(
         &painter,
         snap,
@@ -3664,13 +3798,15 @@ fn cut_canvas(
         layer,
         &strengths,
         None,
-        |id| flipped_at(snap, id),
+        |id| placed_at(snap, id),
         None,
     );
     // The test numbers, to read the guide against; never in the
     // simulation, which shows only what the knife does.
     if !sim_view {
-        canvas::draw_pattern_numbers(&painter, snap, &view, t, true, None, |_| None);
+        canvas::draw_pattern_numbers(&painter, snap, &view, t, true, None, |id| {
+            placed_at(snap, id)
+        });
     }
     if !sim_view && snap.several_steps() {
         let key = (
@@ -3740,6 +3876,7 @@ fn cut_canvas(
         }
     }
     canvas::draw_area(&painter, snap, &view, t, contrast);
+    draw_start_line(ui, &painter, rect, &view, snap, t);
     canvas::draw_rulers(&painter, rect, &view, t);
 }
 

@@ -23,7 +23,7 @@ use flatcraft_engine::auto_group::copies;
 use flatcraft_engine::commands::{placed_bounds, sources};
 use flatcraft_engine::cutgeom::CutGeometry;
 use flatcraft_engine::job::JobInput;
-use flatcraft_engine::start::OnRoll;
+use flatcraft_engine::start::{OnRoll, Stay};
 use flatcraft_materials::MaterialProfile;
 use serde_json::json;
 
@@ -1762,13 +1762,14 @@ pub struct Snapshot {
     /// Everything that draws on the mat or picks a contrast colour from it
     /// reads this, never `Media::color`.
     pub mat_colour: [u8; 3],
-    /// The cutting area, in mm: on a roll the part the design uses.
+    /// The cutting area, in mm: on a roll the part the design uses, in
+    /// Prepare where it is cut ([`Snapshot::place`]).
     pub area: Option<kurbo::Rect>,
-    /// The roll, when the media is one.
+    /// The roll, when the media is one, as long as `area` needs it.
     pub roll: Option<flatcraft_engine::roll::RollExtent>,
     /// How the job lies on the roll, where only its size counts and not its
     /// place in Layout (`flatcraft_engine::start::only_size_counts`); `None`
-    /// where the place counts. The roll is then only a guide.
+    /// where the place counts. See [`Snapshot::roll_is_guide`].
     pub on_roll: Option<flatcraft_engine::start::OnRoll>,
     /// Set when the document's mat is gone and the plotter's first mat is
     /// used instead.
@@ -1808,14 +1809,17 @@ pub struct Snapshot {
     /// What the job knows about mirroring material cut from the back:
     /// the answer, and which steps are cut from the back.
     pub mirror: flatcraft_engine::mirror::MirrorFacts,
-    /// The flip of the cut the Prepare workspace plans and draws, `None`
-    /// outside Prepare, on an export machine (its file is written the right
-    /// way round) or when nothing flips. The objects under the toolpaths
-    /// flip with it; the Layout canvas never does.
-    pub cut_flip: Option<flatcraft_engine::mirror::CutFlip>,
-    /// How that cut starts at the origin of the roll, `None` where nothing
-    /// moves. The objects under the toolpaths move with it.
-    pub cut_start: Option<flatcraft_engine::start::Start>,
+    /// How the cut lies that the Prepare workspace plans and draws: its
+    /// flip, then its move to the origin of the roll. As in Layout outside
+    /// Prepare, on an export machine (its file is written the right way
+    /// round) and when nothing flips or moves. The objects under the
+    /// toolpaths go with it (`cut::placed_at`); the Layout canvas never does.
+    pub place: flatcraft_engine::start::CutPlace,
+    /// The Prepare workspace shows it. Only there the cut lies where `place`
+    /// says, and only there the start line shows.
+    pub in_prepare: bool,
+    /// Why the job does not start at the origin; `None` when it does.
+    pub start_stay: Option<flatcraft_engine::start::Stay>,
     /// How many cut objects are mirrored by hand in a cut that mirrors
     /// them again (`flatcraft_engine::mirror::mirrored_twice`).
     pub mirrored_twice: usize,
@@ -2047,10 +2051,10 @@ impl Snapshot {
     /// What lies beside a roll that is only a guide shows too.
     pub fn view_rect(&self, m: &Media) -> kurbo::Rect {
         let media = match self.roll {
-            Some(r) => kurbo::Rect::new(0.0, 0.0, r.width_mm, r.used.y1 + r.used.y0),
+            Some(r) => kurbo::Rect::new(0.0, 0.0, r.width_mm, r.length_mm),
             None => return self.mat_rect(m),
         };
-        if self.on_roll.is_none() {
+        if !self.roll_is_guide() {
             return media;
         }
         let shown = self.objects.iter().filter(|o| o.shown());
@@ -2058,6 +2062,12 @@ impl Snapshot {
             .filter_map(ObjView::bounds)
             .filter(|b| b.is_finite())
             .fold(media, |all, b| all.union(b))
+    }
+
+    /// Whether the roll only shows how wide the material is, and the design
+    /// may lie anywhere. Not where Prepare shows the job at the origin.
+    pub fn roll_is_guide(&self) -> bool {
+        self.on_roll.is_some() && self.place.start.is_none()
     }
 
     /// The job that is too large for the roll.
@@ -3047,6 +3057,26 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             }
             None => None,
         };
+        let start_stay = match &on_roll {
+            _ if roll.is_none() => Some(Stay::Mat),
+            _ if exports => Some(Stay::Export),
+            None => Some(Stay::Off),
+            Some(OnRoll::Empty) => Some(Stay::Nothing),
+            Some(OnRoll::TooLarge(job)) => Some(Stay::TooLarge(job.size)),
+            Some(OnRoll::Fits(_)) => None,
+        };
+        // Prepare shows the part of the roll the moved job uses.
+        let (roll, area) = match &cut_place.start {
+            Some(start) => (
+                roll.map(|r| flatcraft_engine::roll::RollExtent {
+                    used: start.area,
+                    length_mm: start.length_mm,
+                    ..r
+                }),
+                Some(start.area),
+            ),
+            None => (roll, area),
+        };
         // Layout's own plan (what stays) is of the job as it is cut too, but
         // never mirrored. The canvas draws it back where the objects are.
         let plan_place = match &on_roll {
@@ -3233,8 +3263,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             step_input,
             step_inputs,
             mirror,
-            cut_flip: cut_place.flip,
-            cut_start: cut_place.start,
+            place: cut_place,
+            in_prepare: in_cut,
+            start_stay,
             mirrored_twice,
             output_dir: choice.folder(),
             choice,

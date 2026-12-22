@@ -456,7 +456,7 @@ pub fn freeze(
 
 /// Whether a job that starts at `start` lies elsewhere than in Layout.
 fn moved(start: Option<&crate::start::Start>) -> bool {
-    start.is_some_and(|m| m.by != kurbo::Vec2::ZERO)
+    start.is_some_and(crate::start::Start::moves)
 }
 
 /// One run of a frozen job: a step of the document, or a run of the

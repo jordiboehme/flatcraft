@@ -8,6 +8,7 @@
 use kurbo::Rect;
 
 use crate::session::Session;
+use crate::start::Edge;
 
 /// Roll left below the lowest object, so the end of the design clears the
 /// rollers and the material can be cut off.
@@ -87,6 +88,10 @@ pub struct RollExtent {
     pub used: Rect,
     /// How far it may grow: the roll width by the longest feed.
     pub limit: Rect,
+    /// The end of the drawn sheet, from the top edge.
+    pub length_mm: f64,
+    /// The end where the cut begins. The roll goes on at the other one.
+    pub edge: Edge,
 }
 
 impl RollExtent {
@@ -111,11 +116,14 @@ pub fn extent(s: &mut Session) -> Option<RollExtent> {
     let reach = weed_reach(job);
     let knife = crate::commands::knife_of_plotter(&plotter);
     let bottom = crate::commands::design_bottom_with(s, knife);
+    let used = used_area(limit, bottom.map(|b| b + reach));
     Some(RollExtent {
         width_mm: limit.x1 + limit.x0,
         max_width_mm,
-        used: used_area(limit, bottom.map(|b| b + reach)),
+        used,
         limit,
+        length_mm: used.y1 + limit.y0,
+        edge: crate::start::edge(&plotter),
     })
 }
 

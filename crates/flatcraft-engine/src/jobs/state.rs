@@ -420,9 +420,20 @@ pub struct StoredPlan {
     pub home: kurbo::Point,
     /// What a calibration job tested.
     pub calibration: Option<Calibration>,
+    /// The medium the step was emitted on (`JobResult::media`).
+    pub media: Option<flatcraft_device::Media>,
 }
 
 impl FrozenStep {
+    /// The medium the step was emitted on, from the built job or the plan
+    /// read back from disk; `None` for an export.
+    pub fn media(&self) -> Option<&flatcraft_device::Media> {
+        match &self.result {
+            Some(r) => Some(&r.media),
+            None => self.stored.as_ref()?.media.as_ref(),
+        }
+    }
+
     /// The step's toolpaths and where the first travel move starts, from
     /// the built job or the plan read back from disk; `None` for an
     /// export.

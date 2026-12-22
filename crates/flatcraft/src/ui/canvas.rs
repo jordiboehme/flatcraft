@@ -8,6 +8,8 @@ use crate::ui::metrics;
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use flatcraft_device::MediaKind;
 use flatcraft_engine::placement;
+use flatcraft_engine::roll::RollExtent;
+use flatcraft_engine::start::Edge;
 use serde_json::json;
 
 use super::help::{self, PrepareKey};
@@ -1754,7 +1756,12 @@ pub fn show(
 
     let painter = ui.painter_at(rect);
     let view = st.view;
-    let (mat_rgb, contrast) = draw_mat(&painter, rect, snap, &view, st.show_grid, t);
+    // Here the roll always goes on below: there is room to drop things.
+    let roll = snap.roll.map(|r| RollExtent {
+        edge: Edge::Top,
+        ..r
+    });
+    let (mat_rgb, contrast) = draw_mat(&painter, rect, snap, roll, &view, st.show_grid, t);
     // The keep picker shows what a click under the pointer would keep,
     // whatever the View toggle says.
     if let (Some(pick), Some(job), Some(area)) = (&mut st.keep_pick, cut.job(), snap.area) {
@@ -2066,11 +2073,13 @@ pub fn mat_rgb(snap: &Snapshot) -> [u8; 3] {
 
 /// Fills the canvas, draws the mat (the margin in a darker shade of its
 /// colour, the cutting area in the mat colour itself) and the printed grid.
-/// Returns the mat colour and its contrast colour.
+/// `roll` is the snapshot's, going on where this canvas shows it. Returns the
+/// mat colour and its contrast colour.
 pub(crate) fn draw_mat(
     painter: &egui::Painter,
     rect: Rect,
     snap: &Snapshot,
+    roll: Option<RollExtent>,
     view: &CanvasView,
     show_grid: bool,
     t: &Tokens,
@@ -2088,8 +2097,8 @@ pub(crate) fn draw_mat(
             .mat
             .as_ref()
             .map(|m| (m.grid.width_mm, m.grid.height_mm)),
-        roll: snap.roll,
-        guide: snap.on_roll.is_some(),
+        roll,
+        guide: snap.roll_is_guide(),
         mat_rgb: mat_rgb(snap),
     };
     draw_media(painter, rect, view, m, show_grid, t)
@@ -2106,7 +2115,7 @@ pub(crate) struct MediaDraw {
     /// The printed grid's width and height.
     pub grid: Option<(f64, f64)>,
     /// The roll, when the media is one: drawn instead of the mat.
-    pub roll: Option<flatcraft_engine::roll::RollExtent>,
+    pub roll: Option<RollExtent>,
     /// The roll only shows how wide the material is: the design may lie
     /// anywhere, so it has no band to keep free and no end of the cut.
     pub guide: bool,
@@ -2571,21 +2580,21 @@ fn fill_mesh_within(
 }
 
 /// A roll: no printed grid. The part the design uses in the mat colour
-/// (its uncalibrated band around it in the margin colour), below it a
-/// faded strip one view high to show the roll goes on, and a dashed line
-/// where the cut ends. As a `guide` it has neither the band nor the line.
+/// (its uncalibrated band around it in the margin colour), a faded strip one
+/// view high to show the roll goes on, away from the edge where the cut
+/// begins, and a dashed line where the cut ends. As a `guide` it has neither
+/// the band nor the line.
 fn draw_roll(
     painter: &egui::Painter,
     rect: Rect,
     view: &CanvasView,
-    r: flatcraft_engine::roll::RollExtent,
+    r: RollExtent,
     guide: bool,
     mat_rgb: [u8; 3],
     contrast: Color32,
 ) {
     let margin = rgb(margin_colour(mat_rgb));
-    let inset = r.used.x0;
-    let sheet = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.used.y1 + inset);
+    let sheet = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.length_mm);
     if guide {
         painter.rect_filled(view.rect_to_screen(sheet), 0.0, rgb(mat_rgb));
     } else {
@@ -2593,15 +2602,22 @@ fn draw_roll(
         painter.rect_filled(view.rect_to_screen(r.used), 0.0, rgb(mat_rgb));
     }
     let view_mm = f64::from(rect.height() / view.px_per_mm.max(f32::EPSILON));
-    let end = (sheet.y1 + view_mm).min(r.limit.y1 + inset);
-    if end > sheet.y1 {
-        let strip = kurbo::Rect::new(0.0, sheet.y1, r.width_mm, end);
+    let more = view_mm.min(r.limit.y0 + r.limit.y1 - r.length_mm);
+    if more > 0.0 {
+        let from = match r.edge {
+            Edge::Top => sheet.y1,
+            Edge::Bottom => -more,
+        };
+        let strip = kurbo::Rect::new(0.0, from, r.width_mm, from + more);
         painter.rect_filled(view.rect_to_screen(strip), 0.0, margin.gamma_multiply(0.5));
     }
     if guide {
         return;
     }
-    let y = r.used.y1;
+    let y = match r.edge {
+        Edge::Top => r.used.y1,
+        Edge::Bottom => r.used.y0,
+    };
     let pts = [
         view.mm_to_screen(kurbo::Point::new(0.0, y)),
         view.mm_to_screen(kurbo::Point::new(r.width_mm, y)),
@@ -2624,7 +2640,7 @@ fn ground_rgb(
     t: &Tokens,
     mat_rgb: [u8; 3],
 ) -> [u8; 3] {
-    let (Some(roll), Some(b)) = (snap.roll.filter(|_| snap.on_roll.is_some()), o.bounds()) else {
+    let (Some(roll), Some(b)) = (snap.roll.filter(|_| snap.roll_is_guide()), o.bounds()) else {
         return mat_rgb;
     };
     let b = drag.map_or(b, |a| a.transform_rect_bbox(b));
@@ -3317,7 +3333,7 @@ pub(crate) fn draw_area(
     t: &Tokens,
     contrast: Color32,
 ) {
-    if let Some(area) = snap.area.filter(|_| snap.on_roll.is_none()) {
+    if let Some(area) = snap.area.filter(|_| !snap.roll_is_guide()) {
         let a = view.rect_to_screen(area);
         let uncalibrated = snap
             .mat

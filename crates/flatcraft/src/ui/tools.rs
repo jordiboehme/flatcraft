@@ -1129,7 +1129,7 @@ pub const TOOLS: [Tool; 70] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 84] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 85] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -1242,6 +1242,8 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 84] = [
     // The Prepare bar's Mirror choices: the bar of the ban sign, the arrows
     // that go apart, and the line the two shapes flip across.
     (Icon::MirrorOff, &[], &[1]),
+    // The point in the middle is where the cut starts.
+    (Icon::StartAtOrigin, &[], &[5]),
     (Icon::MirrorLayout, &[], &[4, 5, 6, 7]),
     (Icon::MirrorEachGroup, &[4, 5], &[0, 1, 2, 3]),
 ];
