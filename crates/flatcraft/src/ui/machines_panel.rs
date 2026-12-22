@@ -69,6 +69,21 @@ pub const MANAGE: &str = super::manage_machines::OPEN;
 const MANAGE_HINT: &str = super::manage_machines::OPEN_HINT;
 /// Why the indicator is dimmed in Jobs.
 pub const NO_DOCK: &str = "Jobs has no Machines panel: every job and every machine that needs you is in the list on the right.";
+/// Why the indicator is dimmed in another workspace without the panel.
+pub const NO_DOCK_ELSEWHERE: &str = "This workspace has no Machines panel. Go to Jobs to see every job and every machine that needs you.";
+
+/// Why the indicator is dimmed in the workspace `w`, `None` where the
+/// panel docks.
+pub fn no_dock(w: super::Workspace) -> Option<&'static str> {
+    if super::frame::row(w).machines_dock {
+        None
+    } else if w == super::Workspace::Jobs {
+        Some(NO_DOCK)
+    } else {
+        Some(NO_DOCK_ELSEWHERE)
+    }
+}
+
 /// The button of a job's line, and its card.
 pub const SHOW_IN_JOBS: &str = super::toasts::SHOW_JOB;
 pub const SHOW_IN_JOBS_HINT: &str = "Opens Jobs with this job picked: its steps, its start check and the buttons to pause or stop it.";
@@ -1300,7 +1315,7 @@ impl FlatCraftApp {
 /// The indicator in the app bar: the machines icon while nothing is
 /// going on, else what runs and what waits. It looks pressed while the
 /// panel is `open`. Dimmed with `why` where the panel does not dock
-/// ([`NO_DOCK`]); it still shows its counts. Returns its response.
+/// ([`no_dock`]); it still shows its counts. Returns its response.
 pub fn indicator(
     ui: &mut Ui,
     t: &Tokens,

@@ -113,8 +113,8 @@ pub enum ToastAction {
         card: &'static str,
     },
     /// Puts the cut log entries `ids` back into the journal, removed a
-    /// moment ago in the Journal. Only while the Journal is open: closing
-    /// it drops the toast.
+    /// moment ago in the Journal. Only while the Journal shows: another
+    /// workspace drops the toast.
     RestoreEntries { ids: Vec<String> },
     /// Rate the cut `entry`: `step: Some(i)` draws Too shallow, Worked,
     /// Too deep and More... for its one blade step; `None` draws Rate...
@@ -395,6 +395,20 @@ pub struct Place {
     pub debug: Option<egui::Rect>,
 }
 
+impl Place {
+    /// Over `canvas`, with nothing on it to leave free.
+    pub fn over(canvas: egui::Rect) -> Self {
+        Self {
+            canvas,
+            report: None,
+            pills: None,
+            bar: None,
+            banner: None,
+            debug: None,
+        }
+    }
+}
+
 /// The smallest height the stack needs for one notice. With less room
 /// over the canvas the notices fold into one line ([`folded_label`]).
 pub const MIN_STACK_HEIGHT: f32 = 48.0;
@@ -426,20 +440,11 @@ pub fn layer() -> egui::LayerId {
     )
 }
 
-/// Puts the notice stack above a dialog drawn this frame (the Journal), so
-/// its buttons, like Undo, can be clicked while the dialog stays open.
-/// egui raises an area only when it shows up or is pressed: a stack that
-/// was already up when the dialog opened would stay below it.
-pub fn bring_to_front(ctx: &egui::Context) {
-    ctx.move_to_top(layer());
-}
-
 fn behind_id() -> egui::Id {
     egui::Id::unique("flatcraft-toasts-behind")
 }
 
-/// Whether a dialog the window knows of stands over the notices this frame
-/// (the Journal on top does not count: its notices stay usable).
+/// Whether a dialog the window knows of stands over the notices this frame.
 pub fn set_behind_dialog(ctx: &egui::Context, behind: bool) {
     ctx.data_mut(|d| d.insert_temp(behind_id(), behind));
 }

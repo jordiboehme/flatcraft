@@ -60,6 +60,8 @@ carry no green and no cream, so the teal and the magenta stand out. A value with
 | `cut_ink` | #FF8DBB | #B0145A | Magenta text and thin lines. |
 | `accent_jobs` | #8B7CF6 | #8B7CF6 | Jobs violet: fills, bars, icons. Provisional. |
 | `jobs_ink` | #B4A8FF | #5B47D6 | Violet text and thin lines, 4.5:1 on the panels. Provisional. |
+| `accent_journal` | #B08968 | #B08968 | Journal brown: fills, bars, icons. Provisional. |
+| `journal_ink` | #D9B38C | #7A5230 | Brown text and thin lines, 4.5:1 on the panels. Provisional. |
 | `on_cut` | #2B0616 | #2B0616 | Text on a magenta fill. |
 | `danger` | #E5484D | #C82E34 | Errors. |
 | `weed_path` | #4A86E8 | #2563EB | Weed paths: a blue, apart from teal and magenta. |

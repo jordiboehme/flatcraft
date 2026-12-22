@@ -239,7 +239,7 @@ enum SaveFirst {
     Save(flatcraft_engine::save_offer::SaveTarget),
 }
 
-/// The four places of the app.
+/// The places of the app, each a row of [`frame::WORKSPACES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Workspace {
     #[default]
@@ -248,6 +248,8 @@ pub enum Workspace {
     Prepare,
     /// Every job: what runs now, what waits next and what ran lately.
     Jobs,
+    /// Every job ever sent, and how it went.
+    Journal,
 }
 
 impl Workspace {
@@ -261,13 +263,13 @@ impl Workspace {
 
     /// Whether this workspace shows the open document. The one question
     /// every action on the document asks before it runs: Undo, Redo,
-    /// Export, the Journal's and the Materials window's values.
+    /// Export and the Materials window's values.
     pub fn shows_document(self) -> bool {
         frame::row(self).document
     }
 
     /// Why an action on the document is dimmed here: `home` on Home,
-    /// `elsewhere` in another workspace that does not show it (Jobs),
+    /// `elsewhere` in another workspace that does not show it,
     /// `None` where it shows.
     pub fn away_why(self, home: &'static str, elsewhere: &'static str) -> Option<&'static str> {
         if self.shows_document() {
@@ -279,12 +281,12 @@ impl Workspace {
         }
     }
 
-    /// The text a recent project's last workspace is stored as. Home and
-    /// Jobs are never stored: neither shows the document.
+    /// The text a recent project's last workspace is stored as. Only one
+    /// that shows the document is ever stored.
     pub fn saved_key(self) -> Option<&'static str> {
         use flatcraft_engine::prefs::{RECENT_LAYOUT, RECENT_PREPARE};
         match self {
-            Workspace::Home | Workspace::Jobs => None,
+            Workspace::Home | Workspace::Jobs | Workspace::Journal => None,
             Workspace::Layout => Some(RECENT_LAYOUT),
             Workspace::Prepare => Some(RECENT_PREPARE),
         }
@@ -292,7 +294,7 @@ impl Workspace {
 
     /// Reads a stored workspace. Files from 0.1.0 to 0.3.x hold "Prepare"
     /// (now Layout) or "Cut" (now Prepare); new files hold the keys of
-    /// [`Workspace::saved_key`]. It never gives Home or Jobs.
+    /// [`Workspace::saved_key`], so it never gives another workspace.
     pub fn from_saved(text: &str) -> Option<Workspace> {
         use flatcraft_engine::prefs::{RECENT_LAYOUT, RECENT_PREPARE};
         match text {
@@ -376,7 +378,7 @@ pub struct UiState {
     pub manage: manage_machines::ManageState,
     /// The jobs and their rows (Now, Next, Recent).
     pub jobs: jobs::JobsState,
-    /// The Journal window.
+    /// The Journal: its table, its filters and its details.
     pub journal: journal::JournalState,
     /// The "It didn't cut right..." helper.
     pub troubleshoot: troubleshoot::TroubleshootState,
@@ -776,9 +778,9 @@ pub enum Action {
     OpenMaterials {
         select: Option<String>,
     },
-    /// Open the Journal (Window menu, the Jobs bar's "Open the
-    /// journal").
-    OpenJournal,
+    /// Home's "All recipes (n)": goes to the Journal and lists only the
+    /// recipes.
+    ShowRecipes,
     /// "Save as my setting" on the Job card: `values` become the person's
     /// setting for `material` (named `name`) on `machine`. Not a command:
     /// agents cannot make a setting.
@@ -3864,7 +3866,7 @@ impl FlatCraftApp {
                     Some(Err(e)) => self.toast(Toast::error(person_text(&e))),
                 }
             }
-            // Where the design does not show (Home, Jobs) the key and a
+            // Where the design does not show (Home, Jobs, the Journal) the key and a
             // late click change nothing: the person would not see it.
             Action::Undo(_) | Action::Redo(_) if !self.ui.workspace.shows_document() => {}
             // Undo with a bridge line in progress drops its last point
@@ -4042,7 +4044,7 @@ impl FlatCraftApp {
             Action::ShowSettings => self.ui.show_settings = true,
             Action::ManageMachines => self.ui.manage.show(),
             Action::OpenMaterials { select } => self.ui.materials.show(select),
-            Action::OpenJournal => self.open_journal(),
+            Action::ShowRecipes => self.open_recipes(),
             Action::SaveSetting {
                 material,
                 name,
@@ -4987,10 +4989,8 @@ impl FlatCraftApp {
             }
         };
         match asked {
-            // The person asked for it: over the Journal it opens at once,
-            // as the Journal's own Rate... does. Behind any other dialog
-            // it waits its turn.
-            Ok(d) if journal_on_top(&self.ui) => self.ui.outcome = Some(d),
+            // It opens in the next frame; behind a dialog it waits its
+            // turn.
             Ok(d) => self.ui.outcome_next.push_back(d),
             Err(why) => self.toast(Toast::error(why)),
         }
@@ -5161,7 +5161,7 @@ impl FlatCraftApp {
         }
         .saved_key()
         .expect("Layout and Prepare have a key");
-        // A workspace that does not show the document (Home, Jobs) keeps
+        // A workspace that does not show the document (Home, Jobs, the Journal) keeps
         // the one stored; a new entry starts in Layout.
         let keep = !self.ui.workspace.shows_document();
         let result = lock(&self.session).update_prefs(|p| {
@@ -5482,6 +5482,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_machines();
     app.pump_devices(&ctx);
     app.pump_jobs();
+    app.pump_journal(&ctx);
     app.pump_kept_jobs(&ctx);
     app.take_job_pictures(&ctx);
     app.pump_held_design();
@@ -5869,6 +5870,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     );
     app.machines_panel(&ctx);
     app.jobs_panel(&ctx);
+    app.journal_asks(&ctx);
     app.ui.debug.window_rect = None;
     if app.ui.show_debug && frame::row(workspace).debug {
         debug::show(&ctx, app, &mut actions);
@@ -5882,8 +5884,6 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     }
     // Over the Settings window when it opened from there.
     app.manage_machines(&ctx);
-    // Opened from the Jobs bar in this frame, it shows at once.
-    app.draw_journal(&ctx);
     let now = (app.clock)();
     let t = app.tokens;
     if app.ui.about.open {
@@ -5943,12 +5943,6 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let now = (app.clock)();
     app.check_sources(&ctx, now);
     app.keep_resets_current();
-    // The Undo of a Remove in the Journal lasts while the Journal is open.
-    if !app.ui.journal.open {
-        app.ui
-            .toasts
-            .retain(|t| !matches!(t.action, Some(toasts::ToastAction::RestoreEntries { .. })));
-    }
     app.drop_stale_ratings(now);
     // Behind Materials or Manage machines a notice cannot be clicked: its
     // clock stands until the dialog closes, so it does not fade unread.
@@ -5980,11 +5974,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // notices keep their keys and clicks while it is open.
     toasts::set_behind_dialog(&ctx, notices_behind(&app.ui));
     let events = toasts::show(&ctx, &mut app.ui.toasts, &t, now, reduce, place, right_free);
-    // Only while no dialog stands over the Journal: the Stop question or
-    // "How did it go?" stays above the notices.
-    if journal_on_top(&app.ui) && !app.ui.toasts.is_empty() {
-        toasts::bring_to_front(&ctx);
-    } else if app.ui.toasts.iter().any(|t| {
+    if app.ui.toasts.iter().any(|t| {
         matches!(
             t.action,
             Some(toasts::ToastAction::Rate { .. } | toasts::ToastAction::ChangeRating { .. })
@@ -6102,33 +6092,22 @@ impl FlatCraftApp {
 }
 
 /// A dialog that owns the keyboard is open: About, Settings, Materials, Trace, Rename, Export, unsaved changes,
-/// the "How did it go?" question or the Journal: while one is open, "How
-/// did it go?" after a cut, the Stop question and the folder picker wait.
+/// or the "How did it go?" question: while one is open, "How did it go?"
+/// after a cut, the Stop question and the folder picker wait. The Trace
+/// window counts too.
 /// The tool cards and the start check cards in Jobs are not dialogs.
 pub fn modal_open(app: &FlatCraftApp) -> bool {
-    other_modal_open(&app.ui) || app.ui.journal.open
-}
-
-/// The Journal is open and no other dialog stands over it (the Stop
-/// question, "How did it go?", Settings and the rest of
-/// [`other_modal_open`]): its keys and the notices above it are its own.
-pub(crate) fn journal_on_top(ui: &UiState) -> bool {
-    ui.journal.open && !other_modal_open(ui)
-}
-
-/// The dialogs and the Trace window.
-pub(crate) fn other_modal_open(ui: &UiState) -> bool {
-    ui.trace.is_some() || modal_dialog_open(ui)
+    app.ui.trace.is_some() || modal_dialog_open(&app.ui)
 }
 
 /// True when a dialog stands over the notices: they take no keys and no
-/// clicks then. The Journal on top keeps its notices usable, and so does
-/// the Trace window, which stands beside the document, not over it.
+/// clicks then. The Trace window stands beside the document, not over it,
+/// and keeps them usable.
 pub(crate) fn notices_behind(ui: &UiState) -> bool {
     modal_dialog_open(ui)
 }
 
-/// [`other_modal_open`] without the Trace window.
+/// [`modal_open`] without the Trace window.
 fn modal_dialog_open(ui: &UiState) -> bool {
     ui.about.open
         || ui.show_settings

@@ -40,7 +40,7 @@ pub const HEADING_CARD: &str = "Your recipes: jobs you kept in the journal to cu
 pub const MAKE_AGAIN: &str = "Make it again";
 pub const MAKE_AGAIN_CARD: &str = "Opens the file of this job and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Check the mat, then send.";
 /// The card of the link to the Journal with only the recipes.
-pub const ALL_RECIPES_CARD: &str = "Opens the journal with only your recipes.";
+pub const ALL_RECIPES_CARD: &str = "Goes to the Journal and shows only your recipes.";
 
 /// How many recipes Home shows.
 pub const SHOWN_RECIPES: usize = 4;
@@ -311,7 +311,7 @@ pub fn section(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, actions: &mut Ve
         let r = ui.add(egui::Button::new(RichText::new(&label).color(t.layout_ink)).frame(false));
         groups::card(&r, &label, ALL_RECIPES_CARD, None, false);
         if r.clicked() {
-            app.open_recipes();
+            actions.push(Action::ShowRecipes);
         }
     }
     ui.add_space(metrics::SPACE_24);
@@ -417,8 +417,8 @@ fn recipe_row(
 impl FlatCraftApp {
     /// "All recipes (n)": the Journal, with only the recipes listed.
     pub(crate) fn open_recipes(&mut self) {
-        self.open_journal();
         self.ui.journal.only_recipes();
+        self.show_journal();
     }
 
     /// The open document of the file `path`, if any, and whether it is

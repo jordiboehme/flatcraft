@@ -10,9 +10,10 @@ use flatcraft_engine::journal::{self as log_view, Sort, SortBy};
 use super::detail::not_rated_why;
 use super::{
     COL_DOCUMENT, COL_END, COL_MACHINE, COL_MATERIAL, COL_RATING, COL_WHEN, EMPTY, FAILED_READ,
-    JournalState, LOADING, NO_REMOVED, NONE_MATCH, ROW_H, SORT_CARD, SORTED_DOWN, SORTED_UP,
-    end_of, listed, recipe_of,
+    JournalState, LOADING, NO_REMOVED, NONE_MATCH, PARTLY_READ, PARTLY_READ_LEAD, ROW_H, SORT_CARD,
+    SORTED_DOWN, SORTED_UP, end_of, listed, recipe_of,
 };
+use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
 use crate::ui::icons::{self, Icon};
 use crate::ui::job_picture::{self, OnePicture, Picture};
@@ -21,8 +22,7 @@ use crate::ui::theme::Tokens;
 use crate::ui::{jobs, metrics, outcome};
 
 /// The columns (fixed sizes, see docs/design/ui-rules.md). Each holds the
-/// room before its text ([`GAP`]), so together with the thumbnail they
-/// fill the table of a window at [`SIZE`].
+/// room before its text ([`GAP`]).
 const WHEN_W: f32 = 128.0;
 const DOC_W: f32 = 176.0;
 const MACHINE_W: f32 = 128.0;
@@ -34,7 +34,7 @@ const THUMB: f32 = metrics::ROW;
 /// The room before a column's text.
 const GAP: f32 = metrics::SPACE_8;
 
-/// The widths of the columns that change with the window: Document takes
+/// The widths of the columns that change with the room: Document takes
 /// what the others leave; Material, then Machine, give way when Document
 /// would get less than [`DOC_W`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,7 +46,7 @@ struct Cols {
 
 fn columns(width: f32) -> Cols {
     let fixed = THUMB + WHEN_W + END_W + RATING_W;
-    // Half a point of slack for a window drawn at exactly its size.
+    // Half a point of slack for a table drawn at exactly that width.
     let fits = |others: f32| width - fixed - others + 0.5 >= DOC_W;
     let material = fits(MACHINE_W + MATERIAL_W);
     let machine = material || fits(MACHINE_W);
@@ -248,9 +248,32 @@ fn recipe_cell(ui: &mut Ui, t: &Tokens, name: &str, document: &str, dim: egui::C
     });
 }
 
+/// The main view of the Journal: the table on the `panel` fill, and above
+/// it a line when some of the journal was skipped.
+pub fn view(ui: &mut Ui, cx: &mut FrameCx<'_>) {
+    let t = cx.app.tokens;
+    let st = &mut cx.app.ui.journal;
+    let frame = egui::Frame::new()
+        .fill(t.panel)
+        .inner_margin(egui::Margin::symmetric(
+            metrics::WINDOW_PAD as i8,
+            metrics::SPACE_8 as i8,
+        ));
+    let drawn = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+        let skipped = st.log.as_ref().map(|l| l.plain_diagnostics.as_slice());
+        if let Some(skipped) = skipped.filter(|s| !s.is_empty()) {
+            let r = ui.label(RichText::new(PARTLY_READ).color(t.text_dim));
+            let what = format!("{PARTLY_READ_LEAD}\n{}", skipped.join("\n"));
+            card(&r, PARTLY_READ, &what, None, false);
+        }
+        show(ui, &t, st, &jiff::tz::TimeZone::system());
+    });
+    st.rect = Some(drawn.response.rect);
+}
+
 /// The table: the column heads, then the rows, or the line that says why
 /// there are none.
-pub(super) fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz::TimeZone) {
+fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz::TimeZone) {
     let room = ui.max_rect();
     let cols = columns(room.width());
     let stroke = egui::Stroke::new(metrics::HAIRLINE, t.border);

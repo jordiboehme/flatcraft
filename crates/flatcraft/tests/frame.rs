@@ -82,7 +82,7 @@ fn every_panel_row_sits_at_its_index() {
 }
 
 #[test]
-fn the_workspace_table_has_todays_four_rows() {
+fn the_workspace_table_has_todays_rows() {
     use flatcraft::ui::{
         Workspace,
         frame::{self, MainView, Toolbar},
@@ -95,7 +95,8 @@ fn the_workspace_table_has_todays_four_rows() {
             Workspace::Home,
             Workspace::Layout,
             Workspace::Prepare,
-            Workspace::Jobs
+            Workspace::Jobs,
+            Workspace::Journal
         ]
     );
     for r in &frame::WORKSPACES {
@@ -144,7 +145,12 @@ fn the_workspaces_are_called_home_layout_and_prepare() {
     assert_eq!(switcher::holds(Workspace::Layout), "Layout \u{b7} View");
     assert_eq!(
         switcher::choices().collect::<Vec<_>>(),
-        [Workspace::Layout, Workspace::Prepare, Workspace::Jobs]
+        [
+            Workspace::Layout,
+            Workspace::Prepare,
+            Workspace::Jobs,
+            Workspace::Journal
+        ]
     );
     assert_eq!(
         switcher::HOME_BAND_LINE,
@@ -159,7 +165,7 @@ fn the_keys_text_follows_the_table() {
     let keys = switcher::keys();
     assert_eq!(
         keys,
-        "Keys: Cmd+1 Home, Cmd+2 Layout, Cmd+3 Prepare, Cmd+4 Jobs (Ctrl instead of Cmd on Windows and Linux)."
+        "Keys: Cmd+1 Home, Cmd+2 Layout, Cmd+3 Prepare, Cmd+4 Jobs, Cmd+5 Journal (Ctrl instead of Cmd on Windows and Linux)."
     );
     for (i, r) in frame::WORKSPACES.iter().enumerate() {
         assert!(keys.contains(&format!("Cmd+{} {}", i + 1, r.name)));
@@ -238,8 +244,6 @@ fn jobs_is_the_fourth_workspace() {
         rails::SidePanel,
         switcher,
     };
-    let order: Vec<_> = frame::WORKSPACES.iter().map(|r| r.workspace).collect();
-    assert_eq!(order, [W::Home, W::Layout, W::Prepare, W::Jobs]);
     let j = frame::row(W::Jobs);
     assert_eq!(j.name, "Jobs");
     assert!(matches!(
@@ -254,21 +258,48 @@ fn jobs_is_the_fourth_workspace() {
             && !frame::row(W::Home).document
     );
     assert_eq!(
-        switcher::choices().collect::<Vec<_>>(),
-        [W::Layout, W::Prepare, W::Jobs]
-    );
-    assert_eq!(
         switcher::purpose(W::Jobs),
         "What runs now, what waits next, and what ran lately."
     );
     assert_eq!(switcher::holds(W::Jobs), "Job \u{b7} Again \u{b7} List");
     assert_eq!(
         switcher::FOOTER,
-        "Layout and Prepare work on the open document. Jobs follows what your machines do."
+        "Layout and Prepare work on the open document. Jobs follows what your machines do, and the Journal remembers every job."
     );
     assert_eq!(W::Jobs.saved_key(), None);
     assert_eq!(W::from_saved("Jobs"), None);
     assert_eq!(W::from_saved("jobs"), None);
+}
+
+#[test]
+fn the_journal_is_the_fifth_workspace() {
+    use flatcraft::ui::{
+        Workspace as W,
+        frame::{self, MainView, Toolbar},
+        icons::Icon,
+        rails::SidePanel,
+        switcher,
+    };
+    let order: Vec<_> = frame::WORKSPACES.iter().map(|r| r.workspace).collect();
+    assert_eq!(order, [W::Home, W::Layout, W::Prepare, W::Jobs, W::Journal]);
+    let j = frame::row(W::Journal);
+    assert_eq!((j.name, j.icon), ("Journal", Icon::Journal));
+    assert_eq!(
+        switcher::purpose(W::Journal),
+        "Every job you ever sent, and how it went."
+    );
+    assert_eq!(
+        (j.toolbar, j.main),
+        (Toolbar::JournalBar, MainView::Journal)
+    );
+    assert_eq!((j.left, j.right), (&[][..], &[SidePanel::Journal][..]));
+    assert!(!j.machines_dock && !j.debug && j.in_switcher && !j.document);
+    assert!(!W::Journal.shows_document());
+    assert_eq!(switcher::holds(W::Journal), "Find \u{b7} Filter");
+    // Never a recent project's workspace.
+    assert_eq!(W::Journal.saved_key(), None);
+    assert_eq!(W::from_saved("Journal"), None);
+    assert_eq!(W::from_saved("journal"), None);
 }
 
 #[test]
@@ -421,10 +452,17 @@ fn export_in_jobs_says_where_it_works() {
     );
 }
 
-/// Jobs is never stored as a recent project's workspace: going there
-/// keeps the workspace it was last in.
+/// Jobs and the Journal are never stored as a recent project's workspace:
+/// going there keeps the workspace it was last in.
 #[test]
 fn being_in_jobs_never_writes_the_recent_workspace() {
+    use flatcraft::ui::Workspace;
+    for away in [Workspace::Jobs, Workspace::Journal] {
+        never_writes_the_recent_workspace(away);
+    }
+}
+
+fn never_writes_the_recent_workspace(away: flatcraft::ui::Workspace) {
     use flatcraft::ui::{Action, Workspace};
     use flatcraft_engine::session::Origin;
     use serde_json::json;
@@ -450,15 +488,15 @@ fn being_in_jobs_never_writes_the_recent_workspace() {
             .map(|d| d.workspace.clone())
     };
     assert_eq!(stored(&s).as_deref(), Some("layout"));
-    common::app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    common::app_mut(&mut h).ui.workspace = away;
     common::RunPlan::run_plan(&mut h);
     common::RunPlan::run_plan(&mut h);
     assert_eq!(stored(&s).as_deref(), Some("layout"));
-    // In Prepare it is stored as Prepare; a Save from Jobs keeps that.
+    // In Prepare it is stored as Prepare; a Save from `away` keeps that.
     common::app_mut(&mut h).ui.workspace = Workspace::Prepare;
     common::RunPlan::run_plan(&mut h);
     assert_eq!(stored(&s).as_deref(), Some("prepare-job"));
-    common::app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    common::app_mut(&mut h).ui.workspace = away;
     common::RunPlan::run_plan(&mut h);
     let doc_id = s.lock().unwrap().doc().id();
     common::app_mut(&mut h).apply(&ctx, vec![Action::Save { doc_id }]);
@@ -546,7 +584,7 @@ fn undoable(
     (dir, s, h)
 }
 
-/// Undo and Redo work on the design. Home and Jobs do not show it, so
+/// Undo and Redo work on the design. Home, Jobs and the Journal do not show it, so
 /// there the buttons and the menu items are dimmed with the way out, and
 /// neither the keys nor a late click change it.
 #[test]

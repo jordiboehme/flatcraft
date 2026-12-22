@@ -73,7 +73,7 @@ pub const NOTHING_TO_UNDO: &str =
     "Nothing to bring back yet. After a Clear, this puts the cleared rows back.";
 /// "Open the journal" and its card.
 pub const OPEN_JOURNAL: &str = "Open the journal";
-pub const OPEN_JOURNAL_CARD: &str = "Opens the journal: every job you ever sent, with its settings and where its project file is. Use it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again.";
+pub const OPEN_JOURNAL_CARD: &str = "Goes to the Journal: every job you ever sent, with its settings and where its project file is. Use it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again.";
 /// What a job of a design without a file reads as once its tab is
 /// closed: never the engine's own name for it.
 pub const UNSAVED: &str = "Unsaved design";
@@ -97,7 +97,7 @@ fn unsaved_name(rest: &str) -> String {
 
 /// The name a person sees for a job of the design `name`: [`UNSAVED`] for
 /// the engine's own name of a design without a file, else `name`.
-fn person_name(name: &str, has_file: bool) -> String {
+pub(crate) fn person_name(name: &str, has_file: bool) -> String {
     match default_rest(name) {
         Some(rest) if !has_file => unsaved_name(rest),
         _ => name.to_string(),
@@ -780,7 +780,7 @@ impl FlatCraftApp {
                     self.ui.jobs.undo_clear();
                     self.pump_jobs();
                 }
-                Ask::OpenJournal => self.open_journal(),
+                Ask::OpenJournal => self.show_journal(),
             }
         }
         ctx.request_repaint();

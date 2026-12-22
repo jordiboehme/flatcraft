@@ -13,14 +13,14 @@ use super::rails::{self, Side, SidePanel, Summary};
 use super::{Action, FlatCraftApp};
 
 /// What a frame's parts draw with: the app, the open document's snapshot
-/// (None on Home and Jobs), whether a modal window is open, and the
-/// actions to apply after the frame.
+/// (None on Home, in Jobs and in the Journal), whether a modal window is
+/// open, and the actions to apply after the frame.
 pub struct FrameCx<'a> {
     pub app: &'a mut FlatCraftApp,
-    /// The open document's snapshot: None on Home and Jobs, the
-    /// workspaces whose row has no `document`. Their panels (Machines,
-    /// Jobs) and main views never read it; every other panel and main
-    /// view expects one (a debug build asserts it).
+    /// The open document's snapshot: None on Home, in Jobs and in the
+    /// Journal, the workspaces whose row has no `document`. Their panels
+    /// (Machines, Jobs, Details) and main views never read it; every other
+    /// panel and main view expects one (a debug build asserts it).
     pub snap: Option<&'a Snapshot>,
     /// A modal window is open: it owns the keys.
     pub modal: bool,
@@ -43,6 +43,9 @@ pub struct Panel {
     /// What the panel holds, for the hover cards of its rail and its
     /// collapse button.
     pub what: &'static str,
+    /// What gets more room while it is folded, for the card of its collapse
+    /// button.
+    pub room: &'static str,
     /// The `Preferences` field that keeps the person's choice.
     pub pref_key: &'static str,
     /// The egui id of the open panel (egui keeps its width by it).
@@ -69,6 +72,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         side: Side::Left,
         title: "Objects",
         what: "the list of everything on the mat and the project's notes",
+        room: "the canvas",
         pref_key: "panel_objects",
         egui_id: "flatcraft-objects",
         rail_id: "flatcraft-objects-rail",
@@ -85,6 +89,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         side: Side::Right,
         title: "Object and Job",
         what: "the settings of the selected object and the job: line mode, plotter, mat, material, speed and force",
+        room: "the canvas",
         pref_key: "panel_settings",
         egui_id: "flatcraft-settings",
         rail_id: "flatcraft-settings-rail",
@@ -101,6 +106,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         side: Side::Right,
         title: "Plan",
         what: "the hints for this job, its details and the Send button",
+        room: "the canvas",
         pref_key: "panel_cut",
         egui_id: "flatcraft-cut-panel",
         rail_id: "flatcraft-cut-panel-rail",
@@ -117,6 +123,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         side: Side::Right,
         title: "Machines",
         what: "what each machine is doing, its jobs and the way to manage your machines",
+        room: "the canvas",
         pref_key: "panel_machines",
         egui_id: "flatcraft-machines-panel",
         rail_id: "flatcraft-machines-rail",
@@ -133,6 +140,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         side: Side::Right,
         title: "Jobs",
         what: "every job: what runs now, what waits its turn, and the latest ones that ended",
+        room: "the canvas",
         pref_key: "panel_jobs",
         egui_id: "flatcraft-jobs-panel",
         rail_id: "flatcraft-jobs-rail",
@@ -149,6 +157,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         side: Side::Right,
         title: "Details",
         what: "how the picked job was made: its file, its settings, how it went and your notes",
+        room: "the table",
         pref_key: "panel_journal",
         egui_id: "flatcraft-journal-panel",
         rail_id: "flatcraft-journal-rail",
@@ -158,7 +167,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         margin: metrics::panel_margin,
         summary: super::journal::detail::summary,
         content: super::journal::detail::content,
-        shown: no_shown,
+        shown: super::journal::detail::shown,
     },
 ];
 

@@ -195,6 +195,8 @@ pub enum Icon {
     Star,
     /// The Jobs workspace: a list with ticks.
     Jobs,
+    /// The Journal workspace: a notebook.
+    Journal,
     /// Pause a job.
     Pause,
     /// Stop a job.
@@ -208,7 +210,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 124] = [
+    pub const ALL: [Icon; 125] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -331,6 +333,7 @@ impl Icon {
         Icon::Polygon,
         Icon::Star,
         Icon::Jobs,
+        Icon::Journal,
         Icon::Pause,
         Icon::Stop,
     ];
@@ -472,6 +475,7 @@ impl Icon {
             Icon::Export => svg!("share"),
             Icon::WeedBox => svg!("square-bottom-dashed-scissors"),
             Icon::Jobs => svg!("list-checks"),
+            Icon::Journal => svg!("notebook-text"),
             Icon::Pause => svg!("pause"),
             Icon::Stop => svg!("circle-stop"),
             Icon::AlignLeftArea

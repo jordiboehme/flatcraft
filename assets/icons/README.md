@@ -136,6 +136,7 @@ except the two files below.
 | Polygon | hexagon |
 | Star | star |
 | Jobs (workspace) | list-checks |
+| Journal (workspace) | notebook-text |
 | Pause (Jobs) | pause |
 | Stop (Jobs) | circle-stop |
 

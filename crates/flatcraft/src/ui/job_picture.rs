@@ -171,7 +171,7 @@ impl<T: Send + 'static> Work<T> {
         std::thread::Builder::new()
             .name("flatcraft-job-picture".into())
             .spawn(move || {
-                // Nobody waits for it once its window closed.
+                // Nobody waits for it once its list is dropped.
                 if tx.send(work()).is_ok() {
                     ctx.request_repaint();
                 }
@@ -266,6 +266,12 @@ impl OnePicture {
         picture.clone().filter(|_| of == key)
     }
 
+    /// Lets go of the picture held; one still being read is let go unseen.
+    pub fn let_go(&mut self) {
+        self.held = None;
+        self.wanted.clear();
+    }
+
     /// The picture of `key` is still on its way.
     pub fn waits_for(&self, key: &str) -> bool {
         !self.held.as_ref().is_some_and(|(of, _)| of == key)
@@ -300,6 +306,8 @@ pub(crate) struct RowPictures {
     running: Option<Work<Rows>>,
     /// The rows drawn without their picture since the last read started.
     wanted: Vec<(String, PathBuf)>,
+    /// The list went away: what is still being read is let go unseen.
+    gone: bool,
 }
 
 impl Default for RowPictures {
@@ -309,6 +317,7 @@ impl Default for RowPictures {
             held: HashMap::new(),
             running: None,
             wanted: Vec::new(),
+            gone: false,
         }
     }
 }
@@ -317,6 +326,7 @@ impl RowPictures {
     /// The picture of the row `id`, once it is there; `file` says where it
     /// is. Call [`RowPictures::ask`] once the rows are drawn.
     pub fn get(&mut self, id: &str, file: impl FnOnce() -> Option<PathBuf>) -> Option<Picture> {
+        self.gone = false;
         if let Some(held) = self.held.get(id) {
             return held.clone();
         }
@@ -335,6 +345,9 @@ impl RowPictures {
             return;
         };
         self.running = None;
+        if self.gone {
+            return;
+        }
         for (id, picture) in answer.into_iter().flatten() {
             let picture = upload(ctx, texture_name(&id), picture);
             self.held.insert(id, picture);
@@ -362,6 +375,14 @@ impl RowPictures {
             }
         }
         self.wanted.clear();
+    }
+
+    /// Lets go of every picture, also of those still being read: the read
+    /// itself goes on, so a drive that hangs never holds a second one.
+    pub fn let_go(&mut self) {
+        self.held.clear();
+        self.wanted.clear();
+        self.gone = true;
     }
 
     /// Lets go of the pictures of the rows that are not to `keep`.

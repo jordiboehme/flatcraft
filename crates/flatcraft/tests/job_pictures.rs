@@ -568,7 +568,8 @@ fn journal(size: [f32; 2], n: usize, picture: (u32, u32)) -> (tempfile::TempDir,
 }
 
 fn open(h: &mut AppHarness) {
-    app_mut(h).ui.journal.show();
+    app_mut(h).ui.workspace = Workspace::Journal;
+    h.step();
     step_until(h, "the journal is read", |h| !app(h).ui.journal.loading());
     h.run_plan();
     h.run_plan();
@@ -736,7 +737,7 @@ fn a_drive_that_hangs_holds_no_frame() {
     let (go, slow, reader) = slow();
     let w = std::mem::take(&mut app_mut(&mut h).ui.journal);
     app_mut(&mut h).ui.journal = w.with_picture_reader(reader);
-    app_mut(&mut h).ui.journal.show();
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
     // The window goes on: the rows come while no picture does.
     // Until they are drawn: a window is not visible in its first frame.
     step_until(&mut h, "the rows", |h| {

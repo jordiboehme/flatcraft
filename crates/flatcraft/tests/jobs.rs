@@ -1670,17 +1670,20 @@ fn clear_and_undo_clear_work_from_the_bar() {
 fn open_the_journal_from_the_bar() {
     let (_dir, _s, mut h) = one_done_job();
     assert!(card_says(&mut h, jb::OPEN_JOURNAL, jb::OPEN_JOURNAL_CARD));
-    // A Clear before keeps its undo: Jobs stays behind the journal.
+    // A Clear before keeps its undo: it works after a look in the Journal.
     h.get_by_role_and_label(Role::Button, jb::CLEAR).click();
     h.run_plan();
     assert!(app(&h).ui.jobs.can_undo());
-    assert!(!app(&h).ui.journal.open);
     h.get_by_role_and_label(Role::Button, jb::OPEN_JOURNAL)
         .click();
     h.run_plan();
-    assert!(app(&h).ui.journal.open, "the journal opens");
-    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
-    assert!(app(&h).ui.jobs.can_undo(), "the undo stays");
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
+    to_jobs(&mut h);
+    assert_eq!(app(&h).ui.jobs.count(), 0);
+    h.get_by_role_and_label(Role::Button, jb::UNDO_CLEAR)
+        .click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.count(), 1, "Undo clear still works");
 }
 
 /// The bar folds List first and Job last, and Job never becomes a tile
@@ -4569,7 +4572,10 @@ fn pick_in_the_journal(h: &mut AppHarness, name: &str) {
     app_mut(h).ui.workspace = Workspace::Layout;
     h.run_plan();
     let ctx = h.ctx.clone();
-    app_mut(h).apply(&ctx, vec![flatcraft::ui::Action::OpenJournal]);
+    app_mut(h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::SetWorkspace(Workspace::Journal)],
+    );
     step_patiently(h, "the job in the Journal", |h| {
         h.query_all_by_label(name).next().is_some()
     });

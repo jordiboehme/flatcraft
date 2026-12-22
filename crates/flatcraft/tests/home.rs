@@ -1190,7 +1190,7 @@ fn the_make_it_again_texts_are_as_written() {
     assert_eq!(recipes::all_recipes(7), "All recipes (7)");
     assert_eq!(
         recipes::ALL_RECIPES_CARD,
-        "Opens the journal with only your recipes."
+        "Goes to the Journal and shows only your recipes."
     );
     assert_eq!(recipes::SHOWN_RECIPES, 4);
     for text in [
@@ -1475,8 +1475,9 @@ fn more_recipes_than_shown_link_to_the_journal() {
         recipes::ALL_RECIPES_CARD
     ));
     h.get_by_role_and_label(Role::Button, &all).click();
-    h.run_plan();
-    assert!(app(&h).ui.journal.open);
+    h.step();
+    h.step();
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
     wait_until(&mut h, |a| a.ui.journal.loading());
     h.run_plan();
     assert_eq!(app(&h).ui.journal.rows().len(), 6);
@@ -1488,6 +1489,55 @@ fn more_recipes_than_shown_link_to_the_journal() {
         toggle.accesskit_node().toggled(),
         Some(egui::accesskit::Toggled::True)
     );
+}
+
+/// "All recipes (6)" lists the six it names, whatever the person left in
+/// the Journal: every filter goes back, the order stays.
+#[test]
+fn all_recipes_shows_all_of_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    for i in 0..6 {
+        let at = format!("2026-12-1{i}T10:00:00Z");
+        let e = cut(&format!("c-{i}"), &format!("Doc {i}"), &at, None);
+        pinned(&dir, &e, &format!("Fox {i}"));
+    }
+    let mut h = home_window(&dir, &s);
+    let go = |h: &mut common::AppHarness, to: Workspace| {
+        app_mut(h).ui.workspace = to;
+        h.step();
+        wait_until(h, |a| a.ui.journal.loading());
+        h.run_plan();
+    };
+    let press = |h: &mut common::AppHarness, role: Role, name: &str| {
+        h.get_by_role_and_label(role, name).click();
+        h.run_plan();
+    };
+    go(&mut h, Workspace::Journal);
+    press(&mut h, Role::Button, jn::COL_DOCUMENT);
+    press(&mut h, Role::Button, jn::COL_DOCUMENT);
+    let order: Vec<String> = app(&h).ui.journal.rows().to_vec();
+    assert_eq!(order.first().map(String::as_str), Some("c-5"));
+    press(&mut h, Role::ComboBox, jn::FILTER_MACHINE);
+    // The combo's list: its item is a button, the cells are labels.
+    press(&mut h, Role::Button, "File Output");
+    press(&mut h, Role::Button, jn::REMOVED);
+    press(&mut h, Role::TextInput, jn::SEARCH_NAME);
+    h.get_by_role_and_label(Role::TextInput, jn::SEARCH_NAME)
+        .type_text("zzz");
+    h.run_plan();
+    assert!(app(&h).ui.journal.rows().is_empty());
+    go(&mut h, Workspace::Home);
+    press(&mut h, Role::Button, &recipes::all_recipes(6));
+    wait_until(&mut h, |a| a.ui.journal.loading());
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
+    assert_eq!(app(&h).ui.journal.rows(), order, "all six, the order stays");
+    let on = |h: &common::AppHarness, name: &str| {
+        let n = h.get_by_role_and_label(Role::Button, name);
+        n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(on(&h, jn::RECIPES) && !on(&h, jn::REMOVED));
 }
 
 #[test]

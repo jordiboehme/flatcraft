@@ -745,7 +745,8 @@ pub fn collapse_name(kind: SidePanel) -> String {
 /// The hover card of the button that collapses the panel `kind`.
 pub fn collapse_card(kind: SidePanel) -> String {
     format!(
-        "Folds this panel into a thin strip to give the canvas more room. The strip still shows a short summary. Click it to open the panel again. This is {}.",
+        "Folds this panel into a thin strip to give {} more room. The strip still shows a short summary. Click it to open the panel again. This is {}.",
+        super::panel::panel(kind).room,
         kind.what()
     )
 }

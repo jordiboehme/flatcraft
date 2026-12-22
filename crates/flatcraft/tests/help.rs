@@ -1048,6 +1048,12 @@ fn readme_names_the_materials_window() {
     }
 }
 
+/// The table grew by the Journal's key.
+#[test]
+fn the_shortcuts_table_has_79_rows() {
+    assert_eq!(SHORTCUTS.len(), 79);
+}
+
 /// Cmd+4 opens Jobs; the Shortcuts table has its row.
 #[test]
 fn cmd_4_opens_jobs() {

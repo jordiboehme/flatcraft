@@ -1439,6 +1439,14 @@ fn no_text_names_the_jobs_list_window_or_the_start_check_dialog() {
     assert!(bad.is_empty(), "texts name the old jobs list: {bad:#?}");
 }
 
+/// The Journal is a workspace: no text and no comment calls it a window.
+#[test]
+fn no_text_names_the_journal_window() {
+    const OLD: [&str; 3] = ["Journal window", "journal window", "JournalWindow"];
+    let bad = lines_with(&OLD, |_, _| false);
+    assert!(bad.is_empty(), "texts name the Journal's window: {bad:#?}");
+}
+
 /// A name is neutral when it is about any job: it says "cut" or "draw"
 /// only where the app knows the tool, so FlatCraft fits a pen plotter
 /// too. No text (and no comment) holds a name that was only for a knife.

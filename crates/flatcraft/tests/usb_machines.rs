@@ -3481,16 +3481,15 @@ fn a_ladder_only_job_shows_only_rate() {
     assert_eq!(d.ladders.len(), 1);
 }
 
-/// More... on the end note while the Journal is open: "How did it go?"
-/// opens over the Journal at once.
+/// More... on the end note in the Journal: "How did it go?" opens there.
 #[test]
-fn more_opens_how_did_it_go_over_the_journal() {
+fn more_opens_how_did_it_go_in_the_journal() {
     let (_dir, s, mut h, _clock, _machine) = usb_job_done();
     let entry = newest_entry(&s);
-    app_mut(&mut h).ui.journal.show();
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Journal;
     h.run_plan();
     tap(&mut h, outcome::MORE_TAP);
     let d = app(&h).ui.outcome.as_ref().expect("How did it go? opens");
     assert_eq!(d.entry, entry.id);
-    assert!(app(&h).ui.journal.open, "over the Journal");
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Journal);
 }
