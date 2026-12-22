@@ -167,6 +167,23 @@ pub fn cut_media(
     }
 }
 
+/// `media` cut to the roll a job uses that starts at the origin: `width_mm`
+/// wide (the job's roll) and as long as `start` says, the grid origin
+/// around it. Unlike [`job_media`] it adds no inset: at the start edges
+/// such a job has none.
+pub fn moved_media(
+    media: &flatcraft_device::Media,
+    width_mm: f64,
+    start: &crate::start::Start,
+) -> flatcraft_device::Media {
+    let mut m = media.clone();
+    m.grid.width_mm = width_mm;
+    m.grid.height_mm = start.length_mm;
+    m.width_mm = m.grid.width_mm + m.grid.origin_x_mm;
+    m.height_mm = m.grid.height_mm + m.grid.origin_y_mm;
+    m
+}
+
 /// The end of the whole design of `doc` on the roll, the weed box reach
 /// included, as the preview measures it, when `plotter` mirrors on the
 /// document's roll; `None` otherwise or for an empty design. Every step

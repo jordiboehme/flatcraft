@@ -3,13 +3,21 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use common::*;
-use flatcraft_core::document::ObjectId;
-use flatcraft_device::PlotterProfile;
+use flatcraft_core::document::{ObjectId, StepId};
+use flatcraft_device::{KnifeCompensation, PlotterProfile};
 use flatcraft_engine::cutgeom::cut_bounds;
+use flatcraft_engine::job::{JobInput, JobResult, build_input};
+use flatcraft_engine::jobs::freeze::freeze;
+use flatcraft_engine::jobs::state::{Bounds, FrozenJob, Payload};
+use flatcraft_engine::machines::Machine;
 use flatcraft_engine::start::{self, Edge, Start, Stay, TooLarge};
 use flatcraft_engine::{CommandError, Origin, Session};
 use kurbo::Rect;
+use proptest::prelude::*;
 use serde_json::{Value, json};
 
 const JINKA: &str = "jinka-xl-pro-1351";
@@ -522,7 +530,7 @@ fn each_stay_has_its_reason() {
     let mut s = jinka(&d);
     assert_eq!(placed(&s), Err(Stay::Nothing));
     let why = |stay: Stay| stay.why().unwrap();
-    assert_eq!(why(Stay::Nothing), "There is nothing to cut yet.");
+    assert_eq!(why(Stay::Nothing), "There is nothing to send yet.");
     square_at(&mut s, 50.0, 50.0);
     set(&mut s, json!({ "on": false }));
     assert_eq!(placed(&s), Err(Stay::Off));
@@ -672,4 +680,1039 @@ fn a_mat_refuses_it() {
     }
     let state = run(&mut s, "document.state", json!({}));
     assert_eq!(state["mat"]["roll"], Value::Null);
+}
+
+// ---------------------------------------------------------------- the bytes
+
+/// What the bytes of a job cut or draw, read by the test itself: paths of
+/// (feed, carriage) in units. Without the warm-up cut before them and the
+/// way home after them.
+fn written(bytes: &[u8], swapped: bool) -> Vec<Vec<(i64, i64)>> {
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    let numbers = |p: &str| -> Option<Vec<(i64, i64)>> {
+        let n: Vec<i64> = p
+            .split(',')
+            .map(|v| v.trim().parse().ok())
+            .collect::<Option<_>>()?;
+        (n.len() >= 2 && n.len().is_multiple_of(2))
+            .then(|| n.chunks(2).map(|c| (c[0], c[1])).collect())
+    };
+    let gpgl = bytes.starts_with(b"\x1b");
+    let mut paths: Vec<Vec<(i64, i64)>> = Vec::new();
+    let mut down = false;
+    let end = if gpgl { '\u{3}' } else { ';' };
+    for c in text.split(end).map(str::trim) {
+        // `PU` and `PD` move the pen, with points of their own or with
+        // those of the next `PA`; `M` and `D` are the same in GPGL.
+        let (pen, points) = if gpgl {
+            match c.split_at_checked(1) {
+                Some(("M", p)) => (Some(false), p),
+                Some(("D", p)) => (Some(true), p),
+                _ => continue,
+            }
+        } else {
+            match c.split_at_checked(2) {
+                Some(("PU", p)) => (Some(false), p),
+                Some(("PD", p)) => (Some(true), p),
+                Some(("PA", p)) => (None, p),
+                _ => continue,
+            }
+        };
+        down = pen.unwrap_or(down);
+        let Some(points) = numbers(points) else {
+            continue;
+        };
+        if down {
+            paths.last_mut().expect("a way there first").extend(points);
+        } else {
+            paths.push(points);
+        }
+    }
+    if !gpgl {
+        assert_eq!(paths.pop(), Some(vec![(0, 0)]), "{text}");
+        // The warm-up cut is the one line that comes first.
+        if paths[0].len() == 2 {
+            paths.remove(0);
+        }
+    }
+    // GPGL writes the feed first, and so does HPGL with the axes swapped.
+    if !gpgl && !swapped {
+        for p in paths.iter_mut().flatten() {
+            *p = (p.1, p.0);
+        }
+    }
+    paths
+}
+
+fn swapped(p: &PlotterProfile) -> bool {
+    matches!(
+        p.protocol,
+        flatcraft_device::Protocol::Hpgl { swap_xy: true, .. }
+    )
+}
+
+/// The box of what is written: feed from, to, carriage from, to.
+fn extent(paths: &[Vec<(i64, i64)>]) -> [i64; 4] {
+    let feed = paths.iter().flatten().map(|p| p.0);
+    let carriage = paths.iter().flatten().map(|p| p.1);
+    [
+        feed.clone().min().unwrap(),
+        feed.max().unwrap(),
+        carriage.clone().min().unwrap(),
+        carriage.max().unwrap(),
+    ]
+}
+
+/// The job of step `step`, as `job.preview` builds it.
+fn job_of(s: &Session, step: StepId) -> JobResult {
+    let input = JobInput::of_step(s, step).unwrap();
+    build_input(&input).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn paths_of(r: &JobResult) -> Vec<Vec<(i64, i64)>> {
+    written(&r.job.bytes, swapped(&r.built_for))
+}
+
+fn extent_of(s: &Session) -> [i64; 4] {
+    extent(&paths_of(&job_of(s, StepId(1))))
+}
+
+fn close(got: [i64; 4], want: [i64; 4], slack: i64) -> bool {
+    got.iter().zip(want).all(|(a, b)| (a - b).abs() <= slack)
+}
+
+/// The holder runs 0.23 or 0.25 mm ahead of the cut, 40 units per mm.
+const SLACK: i64 = 20;
+
+/// The document's own job frozen for a machine on its preset, or only the
+/// objects `only` of it.
+fn frozen(s: &Session, only: Option<&[u64]>) -> FrozenJob {
+    try_frozen(s, None, only).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn try_frozen(
+    s: &Session,
+    planned: Option<flatcraft_engine::unlocked::Planned>,
+    only: Option<&[u64]>,
+) -> Result<FrozenJob, CommandError> {
+    let preset = s.doc().document.job.plotter_id.clone();
+    let knife = flatcraft_engine::commands::knife_for(&s.profiles, &preset);
+    let machine = Machine {
+        profile_id: preset,
+        ..s.machines.list[0].clone()
+    };
+    let ids: Option<BTreeSet<ObjectId>> =
+        only.map(|ids| ids.iter().map(|i| ObjectId(*i)).collect());
+    freeze(
+        s,
+        s.doc().id(),
+        &machine,
+        planned,
+        ids.as_ref().map(|i| (i, knife)),
+    )
+}
+
+fn result(job: &FrozenJob, step: usize) -> &JobResult {
+    job.steps[step].result.as_deref().expect("a built step")
+}
+
+fn step_with(s: &mut Session, tool: &str, objects: &[u64]) -> u64 {
+    let id = run(s, "steps.add", json!({ "tool": tool }))["id"]
+        .as_u64()
+        .unwrap();
+    run(s, "object.set_step", json!({ "ids": objects, "step": id }));
+    id
+}
+
+/// The rolls whose blade FlatCraft steers.
+const STEERED: [(&str, &str); 6] = [
+    (JINKA, "roll"),
+    ("jinka-xl-pro-721", "roll"),
+    ("vevor-sk-720t", "roll"),
+    ("skycut-makercraft", "roll"),
+    ("uscutter-mh-mk2", "roll-28in"),
+    ("file-output-hpgl", "roll"),
+];
+
+#[test]
+fn the_bytes_start_at_the_origin() {
+    for (preset, media) in STEERED {
+        for calibrated in [false, true] {
+            let d = dirs();
+            let mut s = on(&d, preset, media);
+            if calibrated {
+                own_copy(&mut s, preset, |p| {
+                    for m in &mut p.media {
+                        m.calibrated = true;
+                    }
+                });
+            }
+            if preset == JINKA {
+                width(&mut s, 200.0);
+            }
+            square_at(&mut s, 100.0, 500.0);
+            let got = extent_of(&s);
+            assert!(
+                close(got, [200, 1000, 200, 1000], SLACK),
+                "{preset}: {got:?}"
+            );
+            if preset == JINKA {
+                set(&mut s, json!({ "distance_mm": 40 }));
+                let got = extent_of(&s);
+                assert!(close(got, [1600, 2400, 200, 1000], SLACK), "{got:?}");
+            }
+        }
+    }
+    let d = dirs();
+    let mut s = on(&d, CAMEO, "no-mat");
+    square_at(&mut s, 100.0, 500.0);
+    // With the overcut of 0.5 mm along the first edge.
+    let got = extent_of(&s);
+    assert!(close(got, [100, 500, 100, 500], 1), "{got:?}");
+}
+
+/// Distance 0: the machine's own path starts at 0, never below.
+#[test]
+fn zero_starts_at_the_origin() {
+    let least = |s: &Session, step: u32| {
+        let r = job_of(s, StepId(step));
+        let all = String::from_utf8_lossy(&r.job.bytes).into_owned();
+        assert!(!all.contains('-'), "no number below 0: {all}");
+        let [feed, _, carriage, _] = extent(&paths_of(&r));
+        [feed, carriage]
+    };
+    for (preset, media) in STEERED {
+        for calibrated in [false, true] {
+            let d = dirs();
+            let mut s = on(&d, preset, media);
+            own_copy(&mut s, preset, |p| {
+                for m in &mut p.media {
+                    m.calibrated = calibrated;
+                }
+            });
+            set(&mut s, json!({ "distance_mm": 0 }));
+            let id = square_at(&mut s, 60.0, 100.0);
+            for margin in [None, Some(1.0), Some(30.0)] {
+                if let Some(mm) = margin {
+                    weed_box(&mut s, mm);
+                }
+                let got = least(&s, 1);
+                // The path of the box itself lies at 0.28 or 0.3 mm. Where
+                // the feed bands cut it into open pieces, no corner of it
+                // takes the holder nearer.
+                let most = if margin == Some(30.0) { 12 } else { 4 };
+                assert!(
+                    got.iter().all(|v| (0..=most).contains(v)),
+                    "{preset} {margin:?}: {got:?}"
+                );
+                let r = job_of(&s, StepId(1));
+                assert_eq!(r.plan.dropped_weed_boxes, 0);
+            }
+            // A pen draws right at the edge.
+            run(
+                &mut s,
+                "job.set_weeding",
+                json!({ "box": false, "margin_mm": 5 }),
+            );
+            let pen = step_with(&mut s, "pen", &[id]);
+            assert_eq!(least(&s, pen as u32), [0, 0], "{preset}");
+        }
+    }
+    // A plotter that steers the blade itself, and one nobody steers.
+    let d = dirs();
+    let mut s = on(&d, CAMEO, "no-mat");
+    square_at(&mut s, 60.0, 100.0);
+    set(&mut s, json!({ "distance_mm": 0 }));
+    assert_eq!(least(&s, 1), [0, 0]);
+    weed_box(&mut s, 30.0);
+    assert_eq!(least(&s, 1), [0, 0]);
+    let mut s = on(&d, "file-output-hpgl", "roll");
+    own_copy(&mut s, "file-output-hpgl", |p| {
+        p.knife_compensation = KnifeCompensation::None;
+    });
+    square_at(&mut s, 60.0, 100.0);
+    set(&mut s, json!({ "distance_mm": 0 }));
+    assert_eq!(least(&s, 1), [0, 0]);
+
+    // A large blade offset, and a material whose corners overshoot.
+    for (preset, media) in STEERED {
+        let d = dirs();
+        let mut s = on(&d, preset, media);
+        own_copy(&mut s, preset, |p| {
+            p.blade_offset_mm = 2.0;
+            p.knife_compensation = KnifeCompensation::Host {
+                offset_mm: 2.0,
+                pivot_threshold_deg: 0.0,
+            };
+        });
+        rect_at(&mut s, 60.0, 100.0, 50.0, 50.0);
+        set(&mut s, json!({ "distance_mm": 0 }));
+        let got = least(&s, 1);
+        assert!(got.iter().all(|v| (0..=4).contains(v)), "{preset}: {got:?}");
+    }
+    let mut s = jinka(&d);
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "cardstock-light" }),
+    );
+    square_at(&mut s, 60.0, 100.0);
+    set(&mut s, json!({ "distance_mm": 0 }));
+    let got = least(&s, 1);
+    assert!(got.iter().all(|v| (0..=4).contains(v)), "{got:?}");
+}
+
+#[test]
+fn two_squares_keep_their_places() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    square_at(&mut s, 170.0, 20.0);
+    square_at(&mut s, 10.0, 60.0);
+    let corners = |s: &Session| {
+        let paths = paths_of(&job_of(s, StepId(1)));
+        let (near, far): (Vec<_>, Vec<_>) = paths
+            .into_iter()
+            .partition(|p| p.iter().all(|q| q.1 < 3000));
+        (extent(&near), extent(&far))
+    };
+    let got = extent_of(&s);
+    assert!(close(got, [200, 2600, 200, 7400], SLACK), "{got:?}");
+    let (a, b) = corners(&s);
+    set(&mut s, json!({ "on": false }));
+    let (c, e) = corners(&s);
+    for i in 0..4 {
+        assert!(((a[i] - b[i]) - (c[i] - e[i])).abs() <= 1, "{a:?} {b:?}");
+    }
+}
+
+/// The four rolls of `the_place_in_layout_makes_no_difference` and of the
+/// random jobs.
+const FOUR: [(&str, &str); 4] = [
+    (JINKA, "roll"),
+    ("vevor-sk-720t", "roll"),
+    ("file-output-hpgl", "roll"),
+    (CAMEO, "no-mat"),
+];
+
+#[test]
+fn the_place_in_layout_makes_no_difference() {
+    for (preset, media) in FOUR {
+        let d = dirs();
+        let mut s = on(&d, preset, media);
+        width(&mut s, 200.0);
+        let id = square_at(&mut s, 50.0, 100.0);
+        let there = paths_of(&job_of(&s, StepId(1)));
+        // On the roll, and beside, above and far below it.
+        let xs = [5.0, 100.0, 0.0, -300.0, 2000.0];
+        for (x, y) in xs
+            .iter()
+            .flat_map(|x| [5.0, 2900.0, -400.0, 9000.0].map(|y| (*x, y)))
+        {
+            moved(&mut s, id, x - 50.0, y - 100.0);
+            let r = job_of(&s, StepId(1));
+            let here = paths_of(&r);
+            let same = here.len() == there.len()
+                && here.iter().zip(&there).all(|(a, b)| {
+                    a.len() == b.len()
+                        && a.iter()
+                            .zip(b)
+                            .all(|(a, b)| (a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1)
+                });
+            assert!(same, "{preset} at {x}, {y}: {here:?} is not {there:?}");
+            // A send cuts the same.
+            assert_eq!(result(&frozen(&s, None), 0).job.bytes, r.job.bytes);
+            moved(&mut s, id, 50.0 - x, 100.0 - y);
+        }
+    }
+}
+
+/// One step on the roll, one above it, one far beside it: all go to the
+/// origin together.
+#[test]
+fn steps_that_lie_beside_the_roll_fit_each_other() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    let a = square_at(&mut s, -60.0, -300.0);
+    let b = square_at(&mut s, 80.0, -280.0);
+    let two = step_with(&mut s, "blade", &[b]);
+    let [f0, f1, c0, c1] = extent(&paths_of(&job_of(&s, StepId(1))));
+    let [g0, g1, e0, e1] = extent(&paths_of(&job_of(&s, StepId(two as u32))));
+    // `b` is nearer to the origin both ways, 20 mm along and 140 across.
+    assert!(close([g0, g1, e0, e1], [200, 1000, 200, 1000], SLACK));
+    assert!(((f0 - g0) - 800).abs() <= 1 && ((f1 - g1) - 800).abs() <= 1);
+    assert!(((c0 - e0) - 5600).abs() <= 1 && ((c1 - e1) - 5600).abs() <= 1);
+    let whole = frozen(&s, None);
+    assert_eq!(whole.steps.len(), 2);
+    let one = frozen(&s, Some(&[a]));
+    let got = extent(&paths_of(result(&one, 0)));
+    assert!(close(got, [f0, f1, c0, c1], 1), "{got:?}");
+}
+
+/// Taken from 0.4.0 before Start at the origin was there.
+#[test]
+fn off_cuts_as_before() {
+    let jinka_before = "IN;PU440,3520;PD600,3520;PU609,3600;PD1409,3600;PD1409,3602;PD1409,3603;PD1408,3605;PD1407,3606;PD1406,3607;PD1405,3608;PD1403,3609;PD1402,3609;PD1400,3609;PD1400,4409;PD1398,4409;PD1397,4409;PD1395,4408;PD1394,4407;PD1393,4406;PD1392,4405;PD1391,4403;PD1391,4402;PD1391,4400;PD591,4400;PD591,4398;PD591,4397;PD592,4395;PD593,4394;PD594,4393;PD595,4392;PD597,4391;PD598,4391;PD600,4391;PD600,3591;PD602,3591;PD603,3591;PD605,3592;PD606,3593;PD607,3594;PD608,3595;PD609,3597;PD609,3598;PD609,3600;PD629,3600;PU0,0;PG;\r\n";
+    let cameo_before = "\u{1b}\u{4}!5\u{3}FX10\u{3}FC18\u{3}FY1\u{3}FN0\u{3}TB50,0\u{3}\\0,0\u{3}Z60000,6096\u{3}L0\u{3}FE0,0\u{3}FF0,0,0\u{3}M10000,2000\u{3}D10400,2000,10400,2400,10000,2400,10000,2000,10010,2000\u{3}H\u{3}";
+    let d = dirs();
+    let mut s = jinka(&d);
+    square_at(&mut s, 90.0, 100.0);
+    set(&mut s, json!({ "on": false }));
+    let bytes = |s: &Session| {
+        let r = job_of(s, StepId(1));
+        assert_eq!(result(&frozen(s, None), 0).job.bytes, r.job.bytes);
+        String::from_utf8(r.job.bytes).unwrap()
+    };
+    assert_eq!(bytes(&s), jinka_before);
+    let mut s = on(&d, CAMEO, "no-mat");
+    square_at(&mut s, 100.0, 500.0);
+    set(&mut s, json!({ "on": false }));
+    assert_eq!(bytes(&s), cameo_before);
+}
+
+#[test]
+fn a_skipped_object_moves_nothing() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    square_at(&mut s, 90.0, 100.0);
+    let alone = job_of(&s, StepId(1)).job.bytes;
+    let id = square_at(&mut s, 10.0, 300.0);
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [id], "cut": false }),
+    );
+    assert_eq!(job_of(&s, StepId(1)).job.bytes, alone);
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [id], "visible": false }),
+    );
+    assert_eq!(job_of(&s, StepId(1)).job.bytes, alone);
+}
+
+#[test]
+fn every_part_gets_the_same_move() {
+    for (preset, media) in [(JINKA, "roll"), (CAMEO, "no-mat")] {
+        let d = dirs();
+        let mut s = on(&d, preset, media);
+        width(&mut s, 200.0);
+        let a = square_at(&mut s, 20.0, 100.0);
+        let b = rect_at(&mut s, 60.0, 300.0, 30.0, 10.0);
+        let c = square_at(&mut s, 120.0, 200.0);
+        step_with(&mut s, "blade", &[c]);
+        let whole = frozen(&s, None);
+        let by = result(&whole, 0).start.expect("it moves").by;
+        assert_eq!(result(&whole, 1).start.unwrap().by, by);
+        for (id, step) in [(a, 0), (b, 0), (c, 1)] {
+            let part = frozen(&s, Some(&[id]));
+            assert_eq!(part.steps.len(), 1);
+            let r = result(&part, 0);
+            assert_eq!(r.start.unwrap().by, by, "{preset} {id}");
+            // The drawn line of the part is a line of the whole job, on
+            // the same medium. Only where it begins may differ.
+            let all = result(&whole, step);
+            assert_eq!(r.media, all.media, "{preset} {id}");
+            let line = |t: &flatcraft_path::Toolpath| {
+                let b = Bounds::of_points(&t.points).unwrap();
+                [b.x0, b.y0, b.x1, b.y1]
+            };
+            let cuts = |r: &JobResult| -> Vec<[f64; 4]> {
+                let own = |t: &&flatcraft_path::Toolpath| {
+                    t.kind == flatcraft_path::ToolpathKind::Cut && t.source.object == ObjectId(id)
+                };
+                r.plan.toolpaths.iter().filter(own).map(line).collect()
+            };
+            let (a, b) = (cuts(r), cuts(all));
+            assert!(!a.is_empty() && a.len() == b.len(), "{a:?} {b:?}");
+            assert!(
+                a.iter()
+                    .flatten()
+                    .zip(b.iter().flatten())
+                    .all(|(a, b)| near(*a, *b)),
+                "{preset} {id}: {a:?} {b:?}"
+            );
+        }
+    }
+    // The runs of a force ladder.
+    let d = dirs();
+    let mut s = on(&d, CAMEO, "no-mat");
+    square_at(&mut s, 20.0, 400.0);
+    run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel", "force_ladder"], "width_mm": 200 }),
+    );
+    let job = frozen(&s, None);
+    assert!(job.steps.iter().filter(|s| s.ladder.is_some()).count() > 1);
+    let by = result(&job, 0).start.unwrap().by;
+    for i in 0..job.steps.len() {
+        assert_eq!(result(&job, i).start.unwrap().by, by, "run {i}");
+    }
+}
+
+/// A test pattern is sent alone and cut, then the job: the job does not
+/// come down on the finished test.
+#[test]
+fn a_test_cut_alone_keeps_its_place_free() {
+    let d = dirs();
+    let mut s = on(&d, "file-output-gpgl-cameo2", "no-mat");
+    square_at(&mut s, 30.0, 40.0);
+    let pattern = pattern_at(&mut s, 200.0, 300.0);
+    let sent = |s: &mut Session, params: Value| {
+        let r = run(s, "job.send", params);
+        let file = r["files"][0].as_str().expect("a file").to_string();
+        extent(&written(&std::fs::read(file).unwrap(), false))
+    };
+    let before = placed(&s).unwrap().by;
+    let test = sent(&mut s, json!({ "ids": [pattern] }));
+    let o = s.doc().document.get(ObjectId(pattern)).unwrap();
+    assert!(o.cut_alone, "it is out of the next job");
+    assert_eq!(placed(&s).unwrap().by, before);
+    let job = sent(&mut s, json!({}));
+    let apart = test[0] > job[1] || job[0] > test[1] || test[2] > job[3] || job[2] > test[3];
+    assert!(apart, "{test:?} {job:?}");
+}
+
+#[test]
+fn mirror_then_move() {
+    for mirror in ["layout", "each_group"] {
+        for (preset, media, unit) in [(JINKA, "roll", 40), (CAMEO, "no-mat", 20)] {
+            let d = dirs();
+            let mut s = on(&d, preset, media);
+            width(&mut s, 200.0);
+            // A triangle without its bottom right corner.
+            import_svg(
+                &mut s,
+                "corner",
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><path d="M20 30H50L20 70Z"/></svg>"#,
+            );
+            let missing = |s: &Session| {
+                let paths = paths_of(&job_of(s, StepId(1)));
+                let [f0, f1, c0, c1] = extent(&paths);
+                assert!((f0 - 5 * unit).abs() <= SLACK, "{f0}");
+                assert!((c0 - 5 * unit).abs() <= SLACK, "{c0}");
+                let there = |f: i64, c: i64| {
+                    paths
+                        .iter()
+                        .flatten()
+                        .any(|p| (p.0 - f).abs() + (p.1 - c).abs() <= 2 * SLACK)
+                };
+                let corners = [(f0, c0), (f0, c1), (f1, c0), (f1, c1)];
+                let gone: Vec<usize> = (0..4)
+                    .filter(|i| !there(corners[*i].0, corners[*i].1))
+                    .collect();
+                assert_eq!(gone.len(), 1, "{paths:?}");
+                gone[0]
+            };
+            let plain = missing(&s);
+            run(&mut s, "job.set_mirror", json!({ "mirror": mirror }));
+            // Left and right change places: along the carriage.
+            assert_eq!(missing(&s), plain ^ 1, "{preset} {mirror}");
+            // As far as the send of it.
+            let r = job_of(&s, StepId(1));
+            assert_eq!(result(&frozen(&s, None), 0).job.bytes, r.job.bytes);
+        }
+    }
+}
+
+#[test]
+fn preview_simulator_and_send_cut_the_same() {
+    use flatcraft_engine::simulate::{SimGrid, compute, snapshot_step};
+    for (preset, media) in FOUR {
+        let d = dirs();
+        let mut s = on(&d, preset, media);
+        width(&mut s, 250.0);
+        square_at(&mut s, 20.0, 100.0);
+        let star = run(
+            &mut s,
+            "object.add_basic_shape",
+            json!({ "kind": "star", "settings": { "width_mm": 50, "height_mm": 30 },
+                    "center_mm": [120, 160] }),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        for steps in 1..=2 {
+            if steps == 2 {
+                step_with(&mut s, "blade", &[star]);
+            }
+            run(&mut s, "job.set_mirror", json!({ "mirror": "layout" }));
+            let job = frozen(&s, None);
+            assert_eq!(job.steps.len(), steps);
+            for (i, step) in job.steps.iter().enumerate() {
+                let id = step.step.id;
+                let shown = JobInput::of_step(&s, id).unwrap();
+                let played = snapshot_step(&s, None, SimGrid::Device, Some(id)).unwrap();
+                assert!(shown.start.is_some());
+                if steps == 1 && shown.steers_a_blade() {
+                    assert!(played.input == shown, "{preset}");
+                }
+                assert_eq!(played.input.start, shown.start);
+                assert!(played.input.objects == shown.objects, "{preset}");
+                let preview = build_input(&shown).unwrap();
+                let run = compute(played).unwrap();
+                assert_eq!(preview.job.bytes, result(&job, i).job.bytes, "{preset}");
+                assert_eq!(run.job.job.bytes, result(&job, i).job.bytes, "{preset}");
+                assert_eq!(run.job.start, result(&job, i).start);
+            }
+        }
+    }
+}
+
+/// A plan of the design where Layout has it is not the plan of the job.
+#[test]
+fn an_unmoved_plan_is_never_sent() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    square_at(&mut s, 90.0, 100.0);
+    let layout = JobInput::of(&s).unwrap();
+    let there = Arc::new(build_input(&layout).unwrap());
+    let job = try_frozen(&s, Some((layout, Arc::clone(&there))), None).unwrap();
+    assert_ne!(result(&job, 0).job.bytes, there.job.bytes);
+    assert!(result(&job, 0).start.is_some());
+    // The plan of the job as it is cut is sent as it is.
+    let input = JobInput::of_step(&s, StepId(1)).unwrap();
+    let here = Arc::new(build_input(&input).unwrap());
+    let job = try_frozen(&s, Some((input, Arc::clone(&here))), None).unwrap();
+    assert!(Arc::ptr_eq(job.steps[0].result.as_ref().unwrap(), &here));
+}
+
+/// The window's Send: it plans again only what is not the job.
+#[test]
+fn the_windows_send_takes_the_moved_plan() {
+    let d = dirs();
+    let mut s = on(&d, "file-output-gpgl-cameo2", "no-mat");
+    square_at(&mut s, 90.0, 400.0);
+    let doc = s.doc().id();
+    let layout = JobInput::of(&s).unwrap();
+    let there = Arc::new(build_input(&layout).unwrap());
+    let input = JobInput::of_step(&s, StepId(1)).unwrap();
+    let here = Arc::new(build_input(&input).unwrap());
+    let runner = Arc::clone(&s.jobs);
+    let s = std::sync::Mutex::new(s);
+    for (planned, taken) in [
+        ((layout, Arc::clone(&there)), false),
+        ((input, Arc::clone(&here)), true),
+    ] {
+        let id = flatcraft_engine::unlocked::queue_window_send(
+            &s,
+            doc,
+            "file-output-gpgl-cameo2",
+            None,
+            Some(planned),
+        )
+        .unwrap();
+        runner.wait_finished(id).unwrap();
+        let job = runner.frozen(id).unwrap();
+        assert_eq!(result(&job, 0).job.bytes, here.job.bytes);
+        let same = Arc::ptr_eq(job.steps[0].result.as_ref().unwrap(), &here);
+        assert_eq!(same, taken);
+    }
+}
+
+#[test]
+fn nothing_moves_when_it_must_not() {
+    let both = |make: &dyn Fn(&Dirs) -> Session| {
+        [true, false].map(|on| {
+            let d = dirs();
+            let mut s = make(&d);
+            s.doc_mut().document.job.start_at_origin = on;
+            let job = try_frozen(&s, None, None).map_err(|e| e.to_string());
+            job.map(|j| {
+                assert!(!j.moved);
+                j.steps
+                    .iter()
+                    .map(|st| match &st.payload {
+                        Payload::Commands(c) => c.bytes.clone(),
+                        Payload::Export(b) => b.clone(),
+                        Payload::Simulate(r) => r.job.bytes.clone(),
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+    };
+    for (preset, media) in [
+        (CAMEO, "mat-12x12"),
+        ("cricut-design-space-svg", "mat-12x12"),
+        ("silhouette-studio-basic-dxf", "mat-12x12"),
+    ] {
+        let [a, b] = both(&|d| {
+            let mut s = on(d, preset, media);
+            square_at(&mut s, 50.0, 60.0);
+            s
+        });
+        assert!(a.is_ok(), "{preset}: {a:?}");
+        assert_eq!(a, b, "{preset}");
+        // Outside is outside there.
+        let [a, b] = both(&|d| {
+            let mut s = on(d, preset, media);
+            square_at(&mut s, -50.0, 60.0);
+            s
+        });
+        assert_eq!(a, b, "{preset}");
+    }
+    // With the switch off, a roll refuses what lies outside, as before.
+    let d = dirs();
+    let mut s = jinka(&d);
+    square_at(&mut s, -5.0, 100.0);
+    set(&mut s, json!({ "on": false }));
+    let e = try_frozen(&s, None, None).unwrap_err().to_string();
+    assert!(e.contains("outside the cutting area"), "{e}");
+}
+
+/// Too large: refused in the same words by the preview, the simulator and
+/// the send, also of a part.
+#[test]
+fn a_job_that_is_too_large_is_refused_by_size() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    rect_at(&mut s, 20.0, 100.0, 250.0, 20.0);
+    let part = square_at(&mut s, 20.0, 200.0);
+    let text = too_large(&s).text();
+    let refusal = CommandError::Refused(text.clone());
+    assert_eq!(try_frozen(&s, None, None).unwrap_err(), refusal);
+    assert_eq!(try_frozen(&s, None, Some(&[part])).unwrap_err(), refusal);
+    let r = run(&mut s, "job.preview", json!({}));
+    assert_eq!(r["ready"], false, "{r}");
+    assert_eq!(r["reason"], text, "{r}");
+    assert_eq!(r["start_at_origin"]["why"], text, "{r}");
+    let e = s
+        .execute("job.simulate", json!({}), Origin::User)
+        .unwrap_err();
+    assert_eq!(e, refusal);
+    width(&mut s, 300.0);
+    assert_eq!(run(&mut s, "job.preview", json!({}))["ready"], true);
+}
+
+/// The most a device takes: a scale above 1 stretches the job past the
+/// roll it is on.
+#[test]
+fn a_scale_fits_the_job_on_the_medium() {
+    for (preset, media) in FOUR {
+        for (scale, long) in [(1.02, 2400.0), (0.98, 2400.0), (1.5, 900.0)] {
+            for gap in [0.0, 5.0] {
+                let d = dirs();
+                let mut s = on(&d, preset, media);
+                own_copy(&mut s, preset, |p| {
+                    p.scale_x = scale;
+                    p.scale_y = scale;
+                });
+                width(&mut s, 150.0);
+                rect_at(&mut s, 20.0, 900.0, 60.0, long);
+                set(&mut s, json!({ "distance_mm": gap }));
+                let r = job_of(&s, StepId(1));
+                let [feed, to, carriage, _] = extent(&paths_of(&r));
+                let unit = r.built_for.units_per_mm;
+                let at = (gap * scale * unit) as i64;
+                assert!((feed - at).abs() <= 2 * SLACK, "{preset} {scale}: {feed}");
+                assert!((carriage - at).abs() <= 2 * SLACK, "{preset} {scale}");
+                let far = ((gap + long) * scale * unit) as i64;
+                assert!((to - far).abs() <= 2 * SLACK, "{preset} {scale}: {to}");
+            }
+        }
+    }
+}
+
+/// At distance 0 nothing may stick out of the box a job was measured with:
+/// the outline of a wide stroke with a sharp turn, and a bridge over a
+/// notch in the edge.
+#[test]
+fn what_sticks_out_of_the_box_still_starts_at_the_origin() {
+    // Found with random designs. Turned, each edge gets its turn.
+    let stroke = r#"<path fill="none" stroke="black" stroke-width="1.4085" d="M30 70C75 20 78 24 40 66L52 40"/>"#;
+    let heart = r#"<path d="M20 40H60V20L41 36L20 20Z"/>"#;
+    for (preset, media) in [
+        (CAMEO, "no-mat"),
+        (JINKA, "roll"),
+        ("skycut-makercraft", "roll"),
+    ] {
+        for tool in ["blade", "pen"] {
+            for turn in (0..360).step_by(30) {
+                for bridged in [false, true] {
+                    let d = dirs();
+                    let mut s = on(&d, preset, media);
+                    let shape = if bridged { heart } else { stroke };
+                    let id = import_svg(
+                        &mut s,
+                        "o",
+                        &format!(
+                            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">{shape}</svg>"#
+                        ),
+                    );
+                    run(&mut s, "steps.set", json!({ "id": 1, "tool": tool }));
+                    let mode = if bridged {
+                        "all_lines"
+                    } else {
+                        "merged_outline"
+                    };
+                    run(
+                        &mut s,
+                        "object.set_cut_options",
+                        json!({ "ids": [id], "mode": mode, "strokes": "outline" }),
+                    );
+                    if bridged {
+                        run(
+                            &mut s,
+                            "object.add_bridge",
+                            json!({ "points_mm": [[35.0, 31.0], [47.0, 31.0]], "width_mm": 20.0 }),
+                        );
+                    }
+                    run(
+                        &mut s,
+                        "object.rotate",
+                        json!({ "ids": [id], "degrees": turn }),
+                    );
+                    set(&mut s, json!({ "distance_mm": 0 }));
+                    let input = JobInput::of_step(&s, StepId(1)).unwrap();
+                    let r = build_input(&input)
+                        .unwrap_or_else(|e| panic!("{preset} {tool} {turn} {bridged}: {e}"));
+                    let [feed, _, carriage, _] = extent(&paths_of(&r));
+                    assert!(feed >= 0 && carriage >= 0);
+                    if !bridged {
+                        assert!(feed <= 40 && carriage <= 40, "{turn}: {feed} {carriage}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_default_moves_the_next_plan() {
+    for own in [None, Some(8.0)] {
+        let d = dirs();
+        let mut s = jinka(&d);
+        square_at(&mut s, 90.0, 100.0);
+        if let Some(mm) = own {
+            set(&mut s, json!({ "distance_mm": mm }));
+        }
+        for gap in [5.0, 20.0] {
+            s.prefs.roll_start_gap_mm = gap;
+            let along = own.unwrap_or(gap);
+            let across = along.min(gap);
+            let r = run(&mut s, "job.simulate", json!({}));
+            let at = &r["start_at_origin"]["true_distance_mm"];
+            assert_eq!(at["along"], along, "{r}");
+            assert_eq!(at["across"], across, "{r}");
+            // The run kept is of this distance, not of the one before.
+            let start = |r: &JobResult| {
+                let m = r.start.unwrap();
+                (m.along_mm, m.across_mm)
+            };
+            assert_eq!(start(&s.last_sim().unwrap().job), (along, across));
+            assert_eq!(start(&job_of(&s, StepId(1))), (along, across));
+            let sent = frozen(&s, None);
+            assert_eq!(start(result(&sent, 0)), (along, across));
+            let [f, _, c, _] = extent(&paths_of(result(&sent, 0)));
+            assert!((f - (along * 40.0) as i64).abs() <= SLACK, "{f}");
+            assert!((c - (across * 40.0) as i64).abs() <= SLACK, "{c}");
+        }
+        // Another distance: the stored run is not this job's any more.
+        s.prefs.roll_start_gap_mm = 30.0;
+        assert!(s.last_sim().is_none());
+    }
+}
+
+#[test]
+fn the_warm_up_cut_finds_room() {
+    use flatcraft_path::{Alignment, ToolpathKind};
+    for gap in [5.0, 0.0] {
+        for (preset, media) in STEERED {
+            let d = dirs();
+            let mut s = on(&d, preset, media);
+            // At 0 the free spot is on the far side of the design, and it
+            // is looked for only near the first corner.
+            let side = if gap == 0.0 { 12.0 } else { 20.0 };
+            rect_at(&mut s, 60.0, 100.0, side, side);
+            set(&mut s, json!({ "distance_mm": gap }));
+            let r = job_of(&s, StepId(1));
+            assert_eq!(r.plan.alignment, Alignment::Cut, "{preset} {gap}");
+            let area = r.start.unwrap().area;
+            let first = &r.plan.toolpaths[0];
+            assert_eq!(first.kind, ToolpathKind::Alignment);
+            assert!(first.points.iter().all(|p| area.contains(*p)), "{preset}");
+        }
+    }
+    // Too far to the other side of a larger one: it is cut all the same.
+    let d = dirs();
+    let mut s = jinka(&d);
+    square_at(&mut s, 60.0, 100.0);
+    set(&mut s, json!({ "distance_mm": 0 }));
+    let r = job_of(&s, StepId(1));
+    assert_eq!(r.plan.alignment, Alignment::NoRoom);
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w == flatcraft_engine::job::NO_ROOM_TO_ALIGN)
+    );
+}
+
+/// The row of an offset series lies beside the design where a cut puts it,
+/// on the canvas and in the bytes, wherever Layout has the design.
+#[test]
+fn a_series_lies_beside_the_moved_design() {
+    use flatcraft_engine::calibrate::{build, offset_series, prepare};
+    for (preset, media) in STEERED {
+        for (roll, at) in [
+            (200.0, [30.0, 200.0]),
+            (190.0, [900.0, -300.0]),
+            (150.0, [5.0, 5.0]),
+        ] {
+            let d = dirs();
+            let mut s = on(&d, preset, media);
+            width(&mut s, roll);
+            rect_at(&mut s, at[0], at[1], 110.0, 40.0);
+            let input = prepare(&s, &[0.2, 0.3, 0.4], false, Origin::User).unwrap();
+            let row = build(&input).unwrap_or_else(|e| panic!("{preset} {roll}: {e}"));
+            let start = row.job.start.expect("it starts at the origin");
+            let design = Rect::from_origin_size((at[0], at[1]), (110.0, 40.0)) + start.by;
+            for t in &row.tiles {
+                let b = t.bounds_mm;
+                let clear =
+                    b.x1 < design.x0 || b.x0 > design.x1 || b.y1 < design.y0 || b.y0 > design.y1;
+                assert!(clear, "{preset} {roll}: {b:?} {design:?}");
+            }
+            // The job cut after the row does not touch it.
+            let r = offset_series(&s, &[0.2, 0.3, 0.4]).unwrap();
+            assert_eq!(r.job.bytes, row.job.job.bytes);
+            let (a, b) = (extent(&paths_of(&r)), extent_of(&s));
+            let apart = a[0] > b[1] || b[0] > a[1] || a[2] > b[3] || b[2] > a[3];
+            assert!(apart, "{preset} {roll}: {a:?} {b:?}");
+            // Near the origin, not at the other end of the roll.
+            assert!(a[0] < 100 * 40, "{preset} {roll}: {a:?}");
+        }
+    }
+}
+
+/// The simulator's what-if for a plotter that steers the blade itself: the
+/// holder runs ahead of a cut right at the edge.
+#[test]
+fn a_cut_at_the_edge_compares_with_flatcrafts_correction() {
+    use flatcraft_engine::simulate::{SimGrid, compute, snapshot, with_host_compensation};
+    let d = dirs();
+    let mut s = on(&d, CAMEO, "no-mat");
+    square_at(&mut s, 60.0, 100.0);
+    set(&mut s, json!({ "distance_mm": 0 }));
+    let input = snapshot(&s, None, SimGrid::Device).unwrap();
+    let run = compute(with_host_compensation(input)).unwrap();
+    assert!(run.result.is_some());
+}
+
+/// A design beside the roll is as good for picking what stays.
+#[test]
+fn keep_at_takes_a_point_in_a_design_beside_the_roll() {
+    let d = dirs();
+    let mut s = jinka(&d);
+    let id = square_at(&mut s, -300.0, -100.0);
+    let r = run(
+        &mut s,
+        "object.keep_at",
+        json!({ "ids": [id], "points": [{ "x_mm": -290.0, "y_mm": -90.0 }] }),
+    );
+    assert_eq!(r["regions"], json!(["shape"]), "{r}");
+}
+
+/// The picture of a job and of its plan is the roll it is cut on.
+#[test]
+fn the_pictures_show_the_moved_roll() {
+    use flatcraft_engine::preview::{PreviewKind, render_png};
+    let size = |png: &[u8]| {
+        let be = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+        f64::from(be(16)) / f64::from(be(20))
+    };
+    for (preset, media) in [(JINKA, "roll"), (CAMEO, "no-mat")] {
+        let d = dirs();
+        let mut s = on(&d, preset, media);
+        width(&mut s, 200.0);
+        let id = square_at(&mut s, 90.0, 100.0);
+        for (dx, dy) in [(0.0, 0.0), (-700.0, 1200.0)] {
+            moved(&mut s, id, dx, dy);
+            let m = placed(&s).unwrap();
+            let want = 200.0 / m.length_mm;
+            let near = |png: &[u8]| (size(png) / want - 1.0).abs() < 0.02;
+            let job = frozen(&s, None);
+            assert!(near(&job.thumbnail), "{preset}: {}", size(&job.thumbnail));
+            for kind in [PreviewKind::Path, PreviewKind::Simulation] {
+                let png = render_png(&s, kind, 1000).unwrap();
+                assert!(near(&png), "{preset} {kind:?}: {}", size(&png));
+            }
+        }
+        // The lines of the design are on the picture, wherever Layout has
+        // it: the same picture as from its first place.
+        let far = frozen(&s, None).thumbnail;
+        moved(&mut s, id, 700.0, -1200.0);
+        assert_eq!(far, frozen(&s, None).thumbnail, "{preset}");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// Whatever is cut with the switch off is cut with it on, on the roll
+    /// and with its weed boxes.
+    #[test]
+    fn the_move_never_refuses_a_job(
+        roll in 0usize..5,
+        squares in prop::collection::vec((0.0..1.0f64, 0.0..1.0f64, 5.0..60.0f64), 1..=4),
+        margin in prop::option::of(1.0..50.0f64),
+        own in prop_oneof![Just(None), Just(Some(0.0)), (0.0..1000.0f64).prop_map(Some)],
+        default in 0.0..100.0f64,
+        long in prop::bool::ANY,
+    ) {
+        let d = dirs();
+        let mut s = if let Some((preset, media)) = FOUR.get(roll) {
+            on(&d, preset, media)
+        } else {
+            let mut s = on(&d, JINKA, "roll");
+            own_copy(&mut s, JINKA, |p| {
+                p.media[0].calibrated = true;
+                p.blade_offset_mm = 2.0;
+                p.knife_compensation = KnifeCompensation::Host {
+                    offset_mm: 2.0,
+                    pivot_threshold_deg: 0.0,
+                };
+            });
+            s
+        };
+        width(&mut s, 200.0);
+        let plotter = s.profiles.plotter(&s.doc().document.job.plotter_id).unwrap();
+        let media = s.doc().document.job.media_id.clone();
+        let area = plotter.cutting_area_for(&media, Some(200.0)).unwrap();
+        let depth = if long { area.height() } else { 300.0 };
+        for (x, y, side) in squares {
+            let at = |t: f64, room: f64| t * (room - side);
+            rect_at(
+                &mut s,
+                area.x0 + at(x, area.width()),
+                area.y0 + at(y, depth),
+                side,
+                side,
+            );
+        }
+        if let Some(mm) = margin {
+            weed_box(&mut s, mm);
+        }
+        s.prefs.roll_start_gap_mm = default;
+        set(&mut s, json!({ "on": false, "distance_mm": own }));
+        let build = |s: &Session| build_input(&JobInput::of_step(s, StepId(1)).unwrap());
+        let off = build(&s);
+        set(&mut s, json!({ "on": true }));
+        let on = build(&s);
+        if let Ok(off) = off {
+            let on = match on {
+                Ok(on) => on,
+                Err(e) => return Err(TestCaseError::fail(e.to_string())),
+            };
+            prop_assert!(on.plan.dropped_weed_boxes <= off.plan.dropped_weed_boxes);
+            let paths = paths_of(&on);
+            let [f0, f1, c0, c1] = extent(&paths);
+            let unit = plotter.units_per_mm;
+            prop_assert!(f0 >= 0 && c0 >= 0);
+            prop_assert!(c1 as f64 <= 200.0 * unit);
+            prop_assert!(f1 as f64 <= (area.y0 + area.y1) * unit);
+        }
+    }
 }

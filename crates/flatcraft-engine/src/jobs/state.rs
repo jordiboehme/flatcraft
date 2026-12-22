@@ -586,6 +586,10 @@ pub struct FrozenJob {
     /// made for [`Again::then`], not for `profile`. `None` for a job frozen
     /// from a document.
     pub again: Option<Again>,
+    /// The job starts at the origin of the roll and not where Layout has
+    /// it, so the start check says so. A job run again repeats its bytes
+    /// and has false; a stored job does not keep it.
+    pub moved: bool,
 }
 
 impl FrozenJob {

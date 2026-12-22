@@ -1250,6 +1250,7 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
             at_click: None,
             roll_width_mm: job.roll_width_mm,
             again: None,
+            moved: false,
         }),
         media,
     })

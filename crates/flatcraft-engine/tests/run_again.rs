@@ -1037,6 +1037,7 @@ fn a_mirroring_roll_compares_the_jobs_own_roll() {
         json!({ "ids": [id], "x_mm": 30, "y_mm": 40 }),
     );
     run(&mut s, "job.set_roll_width", json!({ "width_mm": 600 }));
+    run(&mut s, "job.set_start_at_origin", json!({ "on": false }));
     let job = again(frozen_on(&s, JINKA));
     let then = &job.again.as_ref().unwrap().then;
     let own = then.media[0].as_ref().unwrap();
@@ -2592,6 +2593,34 @@ fn every_fresh_job_passes_its_own_checks() {
         String::new(),
         make(roll),
     ));
+    // At the origin, as close as it goes, and with room; and where Layout
+    // has it.
+    for (what, from) in [("the Cameo", CAMEO), ("the Jinka", JINKA), ("HPGL", HPGL)] {
+        for (at, on, gap) in [("0", true, 0.0), ("40", true, 40.0), ("no", false, 0.0)] {
+            for (rest, blade) in [
+                ("", "its own blade"),
+                ("scale_x = 1.01\nscale_y = 1.02\n", "scaled"),
+            ] {
+                cases.push((
+                    format!("at the origin, {at} mm, {what}, {blade}"),
+                    from.into(),
+                    rest.into(),
+                    Box::new(move |s| {
+                        mixed(s);
+                        run(s, "job.set_plotter", json!({ "id": from }));
+                        let media = if from == CAMEO { "no-mat" } else { "roll" };
+                        run(s, "job.set_media", json!({ "id": media }));
+                        run(s, "job.set_roll_width", json!({ "width_mm": 200 }));
+                        run(
+                            s,
+                            "job.set_start_at_origin",
+                            json!({ "on": on, "distance_mm": gap }),
+                        );
+                    }),
+                ));
+            }
+        }
+    }
     cases.push((
         "a mirroring roll with an origin, no width set".into(),
         JINKA.into(),
@@ -3212,6 +3241,50 @@ fn the_whole_job_runs_again_byte_for_byte() {
     assert_eq!(e.steps, log.get(&entry).unwrap().steps);
 }
 
+/// A job that started at the origin repeats its bytes, whatever the switch
+/// and the setting are now, and says nothing about a move.
+#[test]
+fn a_job_at_the_origin_runs_again_as_it_was() {
+    use flatcraft_engine::jobs::check::STARTS_AT_ORIGIN;
+    for from in [HPGL, JINKA] {
+        let mut b = bench();
+        run(&mut b.s, "job.set_plotter", json!({ "id": from }));
+        run(&mut b.s, "job.set_media", json!({ "id": "roll" }));
+        let square = b.s.doc().document.objects[0].id;
+        run(
+            &mut b.s,
+            "object.move",
+            json!({ "ids": [square], "x_mm": 70, "y_mm": 90 }),
+        );
+        let r = Recent::new(b);
+        r.preset("File Output", from, "");
+        let first = r.send("File Output");
+        let entry = r.finish(first).entry_id;
+        let was = r.jobs().frozen(first).unwrap();
+        assert!(was.moved);
+        {
+            let mut s = r.s();
+            s.prefs.roll_start_gap_mm = 30.0;
+            s.doc_mut().document.job.start_at_origin = false;
+        }
+        let id = r.run(&entry, None).unwrap();
+        r.finish(id);
+        let is = r.jobs().frozen(id).unwrap();
+        assert_eq!(bytes_of(&is), bytes_of(&was), "{from}");
+        assert_eq!(is.thumbnail, was.thumbnail);
+        assert!(!is.moved);
+        let check = flatcraft_engine::jobs::check::build(
+            CheckReason::Start,
+            &is,
+            "it",
+            true,
+            0,
+            &Default::default(),
+        );
+        assert!(!check.info.iter().any(|l| l == STARTS_AT_ORIGIN));
+    }
+}
+
 /// The design is named as the log names it, which anybody can edit too.
 #[test]
 fn a_long_design_name_in_the_log_is_cut() {
@@ -3549,6 +3622,7 @@ fn bytes_past_the_mat_are_refused() {
 
     // A plotter without a reported size: 1200 x 5000 mm at 40 units.
     let r = Recent::on("File Output", HPGL, "");
+    r.s().doc_mut().document.job.start_at_origin = false;
     let entry = r.ran("File Output");
     bad.extend(r.each_edit(
         &entry,
@@ -4303,6 +4377,9 @@ fn turn_first(e: &mut Entries, u: Units, line: &[Mm]) {
 /// Leaves no room for an alignment cut: a hidden frame round the sheet, which
 /// may be cut already.
 fn no_alignment(s: &mut Session) {
+    // Where Layout has it, also on a roll: at the origin there is room
+    // between the frame and the edge.
+    s.doc_mut().document.job.start_at_origin = false;
     let frame = r#"<svg xmlns="http://www.w3.org/2000/svg" width="300mm" height="300mm" viewBox="0 0 300 300"><path d="M0 0H300V300H0Z"/></svg>"#;
     let id = import_svg(s, "frame", frame);
     let id = flatcraft_core::document::ObjectId(id);

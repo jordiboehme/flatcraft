@@ -104,17 +104,17 @@ pub fn freeze(
     let (media, _) = effective_media(&profile, &doc.job)?;
     let (mat_id, mat) = (media.id.clone(), media.name.clone());
     let mut page_mm = (0.0, 0.0);
-    // Mirror for iron-on: one flip for the whole job, worked out on the
-    // whole document the right way round, before a one-off send narrows
-    // it, so a recut of a part lands where the whole cut puts it. An
-    // export is written the right way round: the other app mirrors it.
+    // Mirror for iron-on, then the move to the origin of a roll: one for
+    // the whole job, worked out on the whole document the right way round,
+    // before a one-off send narrows it, so a recut of a part lands where
+    // the whole cut puts it. An export is written as Layout has it: the
+    // other app mirrors it.
     let facts = crate::mirror::MirrorFacts::from_session(&doc, s);
     let export = matches!(profile.protocol, Protocol::Export { .. });
-    let flip = if export {
-        None
-    } else {
-        crate::mirror::cut_flip(&doc, &facts, knife)
-    };
+    let place = crate::start::cut_place(&doc, &facts, &profile, knife, s.prefs.roll_start_gap());
+    if let Some(t) = &place.too_large {
+        return Err(CommandError::Refused(t.text()));
+    }
 
     // On a mirroring roll every step, and a one-off send, mirrors across
     // the roll of the whole document, so a recut of a part lands where
@@ -212,6 +212,7 @@ pub fn freeze(
             whole,
             THUMBNAIL_PX,
             s.prefs.mat_color_light,
+            place.start.as_ref(),
         )
         .ok();
     }
@@ -226,12 +227,10 @@ pub fn freeze(
             .with_roll_end(roll_end)
             .with_seed(step_seed.clone())
             .with_mirror(facts.clone());
-        // The start check's drawing shows the design as Layout does.
+        // The start check's drawing shows the design the right way round,
+        // at its place on the roll.
         let drawing = thumbnail.is_none().then(|| plain.clone());
-        let input = match &flip {
-            Some(f) => plain.flipped(f),
-            None => plain,
-        };
+        let input = plain.placed(&place);
         // How the run is cut: as flipped (a run of test patterns alone,
         // like a force ladder run, is never mirrored); on an export, how
         // the other app should mirror it.
@@ -312,6 +311,7 @@ pub fn freeze(
                         doc_revision: st.revision(),
                         profiles_revision: s.profiles.revision(),
                         materials_revision: s.materials_revision(),
+                        roll_gap: s.prefs.roll_start_gap().to_bits(),
                         strategy: input.job.primary().strategy,
                         grid: crate::simulate::SimGrid::Device,
                         step: step.id,
@@ -365,6 +365,7 @@ pub fn freeze(
                 &drawing.cut_geometry(),
                 THUMBNAIL_PX,
                 s.prefs.mat_color_light,
+                place.start.as_ref(),
             )
             .ok();
         }
@@ -439,7 +440,13 @@ pub fn freeze(
         at_click: Some(at_click(st)),
         roll_width_mm: doc.job.roll_width_mm,
         again: None,
+        moved: moved(place.start.as_ref()),
     })
+}
+
+/// Whether a job that starts at `start` lies elsewhere than in Layout.
+fn moved(start: Option<&crate::start::Start>) -> bool {
+    start.is_some_and(|m| m.by != kurbo::Vec2::ZERO)
 }
 
 /// One run of a frozen job: a step of the document, or a run of the
@@ -704,17 +711,21 @@ pub fn freeze_built(
         Vec::new()
     } else {
         let input = JobInput::from_parts(&doc, profile.clone(), &material);
-        let input = match result.cut_mirror {
-            Some(_) => {
+        let place = crate::start::CutPlace {
+            flip: result.cut_mirror.and_then(|_| {
                 let facts = crate::mirror::MirrorFacts::from_session(&doc, s);
-                input.for_cut(&doc, &facts)
-            }
-            None => input,
+                crate::mirror::cut_flip(&doc, &facts, input.knife())
+            }),
+            start: result.start,
+            too_large: None,
         };
+        let input = input.placed(&place);
         StepShape::of_step(&step, &input.objects)
     };
     let source = crate::materials::source_against(&step, &material, &plain);
     let blade_on = step.tool == Tool::Blade;
+    // A calibration series has no place in Layout.
+    let at_origin = result.calibration.is_none() && moved(result.start.as_ref());
     let summary = job::summary(&result);
     let mirror = result.cut_mirror;
     let payload = if profile.transport == TransportSpec::Simulator {
@@ -791,6 +802,7 @@ pub fn freeze_built(
         at_click: Some(at_click(st)),
         roll_width_mm: doc.job.roll_width_mm,
         again: None,
+        moved: at_origin,
     })
 }
 

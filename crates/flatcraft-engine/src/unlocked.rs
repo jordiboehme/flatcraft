@@ -132,6 +132,9 @@ struct Key {
     profiles_revision: u64,
     /// [`Session::materials_revision`]: what the job cuts with.
     materials_revision: u64,
+    /// `Preferences::roll_start_gap()` as bits: where a job on a roll
+    /// starts.
+    roll_gap: u64,
     /// A save gives the document a path without changing its revision; a
     /// new link is relative to it.
     path: Option<PathBuf>,
@@ -146,6 +149,7 @@ impl Key {
             revision: st.revision(),
             profiles_revision: s.profiles.revision(),
             materials_revision: s.materials_revision(),
+            roll_gap: s.prefs.roll_start_gap().to_bits(),
             path: st.path.clone(),
         }
     }
@@ -621,7 +625,10 @@ pub fn queue_window_send(
     let (click, planned) = {
         let mut s = lock(session);
         let click = window_click(&mut s, doc_id, plotter_id, machine_id, None)?;
-        let now = crate::job::JobInput::unbuilt(&s)?;
+        // As the cut lies, like the plan the window shows.
+        let doc = &s.doc().document;
+        let facts = crate::mirror::MirrorFacts::from_session(doc, &s);
+        let now = crate::job::JobInput::unbuilt(&s)?.for_cut(doc, &facts, s.prefs.roll_start_gap());
         let planned = planned.filter(|(input, _)| *input == now);
         (click, planned)
     };

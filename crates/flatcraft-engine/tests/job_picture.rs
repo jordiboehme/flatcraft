@@ -61,7 +61,7 @@ fn old(doc: &Document, plotter: &PlotterProfile, mat: [u8; 3]) -> Vec<u8> {
 
 fn new(doc: &Document, plotter: &PlotterProfile, mat: [u8; 3]) -> Vec<u8> {
     let cut = document_cut_geometry(plotter, doc, None);
-    render_job_png(plotter, doc, &cut, 1024, mat).unwrap()
+    render_job_png(plotter, doc, &cut, 1024, mat, None).unwrap()
 }
 
 fn part(png: &[u8]) -> Option<PixelBox> {

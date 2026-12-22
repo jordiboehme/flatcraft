@@ -3501,8 +3501,22 @@ fn run_keep_at(s: &mut Session, p: KeepAtParams, _: Origin) -> Result<Value, Com
             "these objects are hidden or skipped, so nothing of them is cut: show them or cut them again first".into()
         }));
     }
-    // The window's picker reads the same plan: its rings and its sheet.
-    let job = crate::job::build(s).map_err(|e| {
+    // The window's picker reads the same plan: its rings and its sheet. A
+    // design beside the roll is planned where it starts at the origin.
+    let mut by = kurbo::Vec2::ZERO;
+    let job = crate::job::build(s).or_else(|e| {
+        let input = crate::job::JobInput::of(s)?;
+        let gap = s.prefs.roll_start_gap();
+        let doc = &s.doc().document;
+        match crate::start::place(doc, &input.plotter, input.knife(), gap) {
+            Ok(start) => {
+                by = start.by;
+                crate::job::build_input(&input.moved(&start))
+            }
+            Err(_) => Err(e),
+        }
+    });
+    let job = job.map_err(|e| {
         CommandError::Failed(format!(
             "the job cannot be planned, so the shape and the sheet cannot be told apart: {e}"
         ))
@@ -3523,7 +3537,7 @@ fn run_keep_at(s: &mut Session, p: KeepAtParams, _: Origin) -> Result<Value, Com
     let mut regions = Vec::new();
     for (k, q) in p.points.iter().enumerate() {
         let at = Point::new(q.x_mm, q.y_mm);
-        let Some(hit) = kept.region_at(at, |o| reach.contains(&o)) else {
+        let Some(hit) = kept.region_at(at + by, |o| reach.contains(&o)) else {
             return Err(CommandError::InvalidParams(format!(
                 "point {k} ({}, {}) lies on a cut line or outside the cutting area; give a point clearly inside the shape or on the sheet around it",
                 q.x_mm, q.y_mm

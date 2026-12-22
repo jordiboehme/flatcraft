@@ -9,11 +9,12 @@ use flatcraft_core::document::{Document, Object, Tool};
 use flatcraft_device::{KnifeCompensation, PlotterProfile, Protocol};
 use flatcraft_path::plan::AREA_SLACK_MM;
 use flatcraft_path::weed::HOST_EDGE_ROUNDING_MM;
-use kurbo::{Rect, Vec2};
+use kurbo::{Point, Rect, Vec2};
 use serde_json::{Value, json};
 
 use crate::cutgeom::Knife;
-use crate::offset::links::{LeftOut, left_out};
+use crate::mirror::{CutFlip, MirrorFacts, cut_flip};
+use crate::offset::links::{LeftOut, is_cut_or_was, left_out};
 use crate::roll;
 
 /// The largest distance from the edge a project can have, mm.
@@ -159,7 +160,7 @@ impl Stay {
             Self::Export => {
                 Some("This machine writes a file for another app. Place the design there.".into())
             }
-            Self::Nothing => Some("There is nothing to cut yet.".into()),
+            Self::Nothing => Some("There is nothing to send yet.".into()),
             Self::TooLarge(t) => Some(t.text()),
         }
     }
@@ -169,11 +170,7 @@ impl Stay {
 /// been cut on its own already. The finished test lies on the roll, so the
 /// job must not move onto it.
 fn counts(o: &Object, left: &LeftOut) -> bool {
-    o.bridge.is_none()
-        && o.visible
-        && o.cut_enabled
-        && !left.greyed.contains_key(&o.id)
-        && !left.overflow.contains_key(&o.id)
+    o.bridge.is_none() && is_cut_or_was(o, left)
 }
 
 /// How far the holder of a steered blade runs outside the cut, `None`
@@ -215,8 +212,10 @@ struct Line {
     size: f64,
     /// How far a weed box goes past it.
     reach: f64,
-    /// See [`holder_mm`] and [`ahead_mm`].
+    /// See [`holder_mm`].
     holder: f64,
+    /// The room both ends of the job need: [`ahead_mm`], and what bridges
+    /// may stick out ([`bridges_out`]).
     ahead: f64,
 }
 
@@ -275,6 +274,55 @@ impl Line {
             reach: 0.0,
         })
     }
+}
+
+/// How far the bridges of `doc` can carry a cut out of the box `b` around
+/// what is cut, across and along: a bridge over a notch in the edge fills
+/// it, as wide as it is. The box does not know that, and the exact cut takes
+/// too long to work out for a frame. It matters only for a distance smaller
+/// than this, about half the width of the bridge.
+fn bridges_out(doc: &Document, left: &LeftOut, b: Rect) -> Vec2 {
+    let mut out = Vec2::ZERO;
+    for o in doc.objects.iter().filter(|o| is_cut_or_was(o, left)) {
+        let Some(bridge) = &o.bridge else { continue };
+        let half = bridge.width_mm / 2.0;
+        let line = crate::bridge::object::placed_points(o);
+        for w in line.windows(2) {
+            let (p, q) = (Point::new(w[0][0], w[0][1]), Point::new(w[1][0], w[1][1]));
+            // A bridge holds nothing further from the design than that.
+            let Some((p, q)) = clipped(p, q, b.inflate(half, half)) else {
+                continue;
+            };
+            let along = q - p;
+            if along.hypot() <= NOISE_MM {
+                continue;
+            }
+            let side = Vec2::new(-along.y, along.x) * (half / along.hypot());
+            for c in [p + side, p - side, q + side, q - side] {
+                out.x = out.x.max(b.x0 - c.x).max(c.x - b.x1);
+                out.y = out.y.max(b.y0 - c.y).max(c.y - b.y1);
+            }
+        }
+    }
+    out
+}
+
+/// The part of the line from `p` to `q` inside `r`.
+fn clipped(p: Point, q: Point, r: Rect) -> Option<(Point, Point)> {
+    let d = q - p;
+    let (mut from, mut to) = (0.0_f64, 1.0_f64);
+    for (at, step, lo, hi) in [(p.x, d.x, r.x0, r.x1), (p.y, d.y, r.y0, r.y1)] {
+        if step == 0.0 {
+            if at < lo || at > hi {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((lo - at) / step, (hi - at) / step);
+        from = from.max(a.min(b));
+        to = to.min(a.max(b));
+    }
+    (from <= to).then(|| (p.lerp(q, from), p.lerp(q, to)))
 }
 
 /// The distance from the edge the job asks for, along the feed and across.
@@ -341,6 +389,7 @@ pub fn place(
         .ok_or(Stay::Nothing)?;
 
     let ahead = ahead_mm(doc, plotter);
+    let out = bridges_out(doc, &left, b);
     let holder = holder_mm(doc, plotter).unwrap_or(0.0);
     let reach = roll::weed_reach(job);
     // The whole roll, its inset on both sides.
@@ -350,14 +399,14 @@ pub fn place(
     // The medium of the transform, see `roll::cut_media`. Its grid origin
     // lies before the start edge, or past the far one on a mirrored axis.
     let mirrors = roll::mirrors_on_roll(plotter, media);
-    let line = |end, medium: f64, scale: f64, mirrored: bool, origin: f64, size| Line {
+    let line = |end, medium: f64, scale: f64, mirrored: bool, origin: f64, size, out: f64| Line {
         end,
         reachable: medium / scale - if mirrored { 0.0 } else { origin },
         before: if mirrored { 0.0 } else { origin },
         size,
         reach,
         holder,
-        ahead,
+        ahead: ahead + out,
     };
     let across = line(
         width - limit.x0,
@@ -370,6 +419,7 @@ pub fn place(
         mirror_x,
         origin.x,
         b.width(),
+        out.x,
     );
     let along = line(
         length - limit.y0,
@@ -382,6 +432,7 @@ pub fn place(
         start_edge == Edge::Bottom,
         origin.y,
         b.height(),
+        out.y,
     );
     let (gap, side) = wanted(doc, default_mm);
     let (Some(x), Some(y)) = (across.begin(side), along.begin(gap)) else {
@@ -405,7 +456,7 @@ pub fn place(
     // On a medium as long as the used roll, `origin` before it, that is how
     // long it must be for the plotter to get `far` from the start edge.
     let scale = plotter.scale_y;
-    let far = y.at + b.height() + 2.0 * y.reach + ahead;
+    let far = y.at + b.height() + 2.0 * y.reach + along.ahead;
     let (by_y, y0, y1, length_mm) = match start_edge {
         Edge::Top => {
             let end = y.at + b.height() + 2.0 * y.reach;
@@ -437,6 +488,51 @@ pub fn place(
         along_mm: y.at,
         across_mm: x.at,
     })
+}
+
+/// How a cut lies on the material: the one place that says it, for the plan,
+/// the pictures, the simulator and the send.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CutPlace {
+    /// Mirrored for iron-on, first.
+    pub flip: Option<CutFlip>,
+    /// Then moved to the origin.
+    pub start: Option<Start>,
+    /// The job is larger than the roll: it is refused
+    /// ([`crate::job::build_classified`]).
+    pub too_large: Option<TooLarge>,
+}
+
+impl CutPlace {
+    /// Whether the cut lies as Layout has it and nothing is refused.
+    pub fn is_layout(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// How the cut of `doc` lies on `plotter`. `doc` is the whole document,
+/// before a one-off send narrows it. An export machine writes its file as
+/// Layout has it.
+pub fn cut_place(
+    doc: &Document,
+    facts: &MirrorFacts,
+    plotter: &PlotterProfile,
+    knife: Knife,
+    default_mm: f64,
+) -> CutPlace {
+    if matches!(plotter.protocol, Protocol::Export { .. }) {
+        return CutPlace::default();
+    }
+    let (start, too_large) = match place(doc, plotter, knife, default_mm) {
+        Ok(start) => (Some(start), None),
+        Err(Stay::TooLarge(t)) => (None, Some(t)),
+        Err(_) => (None, None),
+    };
+    CutPlace {
+        flip: cut_flip(doc, facts, knife),
+        start,
+        too_large,
+    }
 }
 
 /// How the job of `doc` starts at the origin, as agents read it; null when

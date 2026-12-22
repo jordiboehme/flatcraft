@@ -499,6 +499,9 @@ pub fn left_out_line(name: &str) -> String {
     format!("{name} has nothing to cut, so it is left out.")
 }
 
+/// The start check's line of a job that moved to the origin of the roll.
+pub const STARTS_AT_ORIGIN: &str = "This job starts at the origin, not where Layout shows it. Is something cut there already? Then move the roll to a clean spot first.";
+
 /// The check before step `i` of `job` on the machine `machine` (its name),
 /// with `before` what the machine held before the job (for step 0).
 pub fn build(
@@ -532,6 +535,7 @@ pub fn build(
             .filter(|s| s.hidden)
             .map(|s| hidden_line(&s.step.name))
             .chain(job.left_out.iter().map(|n| left_out_line(n)))
+            .chain(job.moved.then(|| STARTS_AT_ORIGIN.to_string()))
             .chain(
                 (export && job.steps.iter().any(|s| s.ladder.is_some()))
                     .then(|| LADDER_EXPORT_LINE.to_string()),

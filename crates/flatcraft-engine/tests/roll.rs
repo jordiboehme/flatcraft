@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 fn roll_session(d: &Dirs) -> flatcraft_engine::Session {
     let mut s = session(d);
     run(&mut s, "job.set_media", json!({ "id": "no-mat" }));
+    // Where Layout has it: these tests are about the area there.
+    run(&mut s, "job.set_start_at_origin", json!({ "on": false }));
     s
 }
 

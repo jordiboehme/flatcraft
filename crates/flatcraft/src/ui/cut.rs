@@ -191,15 +191,17 @@ impl std::fmt::Debug for PlanWorker {
     }
 }
 
-/// The document, its revision, the profiles' revision and the materials
+/// The document, its revision, the profiles' revision, the materials
 /// revision (`Session::materials_revision`: a new setting changes the
-/// speed) the times of the steps are worked out for.
-pub type EstimateKey = (u64, u64, u64, u64);
+/// speed) and the default distance on a roll ([`Snapshot::roll_gap`]) the
+/// times of the steps are worked out for.
+pub type EstimateKey = (u64, u64, u64, u64, u64);
 
-/// What the flip of a cut is worked out from: the document, its revision
+/// What the place of a cut is worked out from: the document, its revision
 /// (the mirror answer is in it), the profiles' revision, the materials
-/// revision (which materials are cut from the back) and the plotter.
-pub type FlipKey = (u64, u64, u64, u64, String);
+/// revision (which materials are cut from the back), the default distance
+/// on a roll ([`Snapshot::roll_gap`]) and the plotter.
+pub type PlaceKey = (u64, u64, u64, u64, u64, String);
 
 /// What the Plan panel's "what differs from the last good cut" was worked
 /// out from: the document, its revision, the profiles' revision, the
@@ -579,10 +581,9 @@ pub struct CutState {
         super::cut_bar::ChoiceKey,
         Arc<super::cut_bar::MachineChoice>,
     )>,
-    /// The flip of the last snapshot's cut and what it was worked out
-    /// from (document, its revision, the profiles' revision, the
-    /// plotter): worked out again only when that changed.
-    pub flip_cache: Option<(FlipKey, Option<flatcraft_engine::mirror::CutFlip>)>,
+    /// How the last snapshot's cut lies and what it was worked out from:
+    /// worked out again only when that changed.
+    pub place_cache: Option<(PlaceKey, flatcraft_engine::start::CutPlace)>,
     /// The Plan panel's recall of the last snapshot and what it was worked
     /// out from: worked out again only when that changed, never by reading
     /// the cut log every frame.
@@ -777,7 +778,7 @@ impl Default for CutState {
             machine_pick: HashMap::new(),
             last_job: HashMap::new(),
             machine_cache: None,
-            flip_cache: None,
+            place_cache: None,
             recall_cache: None,
             pending_selected: None,
             estimates: Estimates::default(),
@@ -1696,6 +1697,7 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
         snap.doc_rev,
         snap.profiles_rev,
         snap.materials_rev,
+        snap.roll_gap,
     );
     let times = st.estimates.of(key);
     let time_of = |id: u32| -> StepTime {
@@ -2670,6 +2672,7 @@ fn other_steps(st: &CutState, snap: &Snapshot) -> Others {
         snap.doc_rev,
         snap.profiles_rev,
         snap.materials_rev,
+        snap.roll_gap,
     );
     let Some(times) = st.estimates.of(key) else {
         return Others::Unknown;
@@ -3674,6 +3677,7 @@ fn cut_canvas(
             snap.doc_rev,
             snap.profiles_rev,
             snap.materials_rev,
+            snap.roll_gap,
         );
         let inks = step_inks(snap, t, mat_rgb);
         for plan in st.estimates.other_plans(key, snap.active_step.0) {

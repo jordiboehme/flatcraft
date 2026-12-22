@@ -107,6 +107,9 @@ pub struct SimKey {
     /// [`Session::materials_revision`]: a new result line or an own-layer
     /// change changes what the job cuts with.
     pub materials_revision: u64,
+    /// `Preferences::roll_start_gap()` as bits: where a job on a roll
+    /// starts.
+    pub roll_gap: u64,
     /// The strategy the job was planned with.
     pub strategy: CutStrategy,
     pub grid: SimGrid,
@@ -257,8 +260,12 @@ pub fn snapshot_step(
     // For "Compare with FlatCraft's correction" on a plotter that corrects
     // the knife itself.
     .with_sheet(&sheet)
-    // The Simulator plays the cut: flipped as a send flips it.
-    .for_cut(doc, &crate::mirror::MirrorFacts::from_session(doc, s));
+    // The Simulator plays the cut: flipped and moved as a send does it.
+    .for_cut(
+        doc,
+        &crate::mirror::MirrorFacts::from_session(doc, s),
+        s.prefs.roll_start_gap(),
+    );
     let strategy = strategy.unwrap_or(input.job.primary().strategy);
     input.job.primary_mut().strategy = strategy;
     Ok(SimInput {
@@ -269,6 +276,7 @@ pub fn snapshot_step(
             doc_revision: st.revision(),
             profiles_revision: s.profiles.revision(),
             materials_revision: s.materials_revision(),
+            roll_gap: s.prefs.roll_start_gap().to_bits(),
             strategy,
             grid,
             step,
@@ -303,6 +311,7 @@ pub(crate) fn frozen_input(input: JobInput, key: SimKey, mat_light: [u8; 3]) -> 
 pub fn with_host_compensation(mut input: SimInput) -> SimInput {
     if input.mode == SimMode::Firmware {
         let offset_mm = input.input.plotter.blade_offset_mm;
+        make_room(&mut input.input, offset_mm);
         input.input.plotter.knife_compensation = KnifeCompensation::Host {
             offset_mm,
             pivot_threshold_deg: 0.0,
@@ -310,6 +319,26 @@ pub fn with_host_compensation(mut input: SimInput) -> SimInput {
         input.mode = SimMode::Host;
     }
     input
+}
+
+/// Room on the medium for the holder, which runs `offset_mm` ahead of a cut
+/// the plotter's firmware may put right at the edge of a roll. The run is
+/// only shown, so the grid just starts a little further in.
+fn make_room(input: &mut JobInput, offset_mm: f64) {
+    /// Whole units on every plotter.
+    const ROOM_MM: f64 = 2.0;
+    let Some(start) = &input.start else { return };
+    if start.along_mm.min(start.across_mm)
+        >= offset_mm + flatcraft_path::weed::HOST_EDGE_ROUNDING_MM
+    {
+        return;
+    }
+    for m in &mut input.plotter.media {
+        m.grid.origin_x_mm += ROOM_MM;
+        m.grid.origin_y_mm += ROOM_MM;
+        m.width_mm += 2.0 * ROOM_MM;
+        m.height_mm += 2.0 * ROOM_MM;
+    }
 }
 
 pub(crate) fn sim_error(e: SimError) -> CommandError {
@@ -474,6 +503,7 @@ fn fresh(s: &Session, key: &SimKey) -> bool {
         s.docs[i].revision() == key.doc_revision
             && s.profiles.revision() == key.profiles_revision
             && s.materials_revision() == key.materials_revision
+            && s.prefs.roll_start_gap().to_bits() == key.roll_gap
     })
 }
 

@@ -36,6 +36,7 @@ use crate::cutgeom;
 use crate::gate::{self, GateDecision};
 use crate::job::{self, JobInput, JobObject, JobResult};
 use crate::session::{CommandError, Origin, Session};
+use crate::start::{Edge, Start};
 
 /// Side of one test tile, mm.
 pub const TILE_MM: f64 = 25.0;
@@ -190,8 +191,15 @@ pub fn prepare(
         return Err(CommandError::Refused(NEEDS_HOST.into()));
     }
     let material = s.resolve_material(doc.job.primary(), &plotter, None)?;
+    let input = JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry());
+    // The row lies beside the design where a cut puts it on the roll. It
+    // is never mirrored, and neither is the design for it.
+    let start = crate::start::place(doc, &input.plotter, input.knife(), s.prefs.roll_start_gap());
     Ok(SeriesInput {
-        input: JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry()),
+        input: match start {
+            Ok(start) => input.moved(&start),
+            Err(_) => input,
+        },
         offsets_mm: offsets_mm.to_vec(),
     })
 }
@@ -246,6 +254,60 @@ fn row_spot(area: Rect, taken: &[Rect], size: Vec2, banded: bool) -> Option<Poin
             let band = Rect::new(area.x0, area.y0.max(y), area.x1, area.y1.min(y + BAND_MM));
             crate::placement::free_spot(band, taken, size, GAP_MM)
         })
+}
+
+/// Where the row of `size` goes on a roll whose job starts at the origin as
+/// `start` says, and that start for the row and the design together. The
+/// row takes the free spot nearest to the origin, so the design still fits
+/// beside it afterwards.
+fn spot_on_moved_roll(
+    plotter: &flatcraft_device::PlotterProfile,
+    start: &Start,
+    limit: Rect,
+    taken: &[Rect],
+    size: Vec2,
+) -> Option<(Point, Start)> {
+    let on_roll = |length_mm: f64, by_y: f64| Start {
+        by: Vec2::new(0.0, by_y),
+        area: Rect::new(limit.x0, limit.y0, limit.x1, length_mm - limit.y0),
+        length_mm,
+        ..*start
+    };
+    match crate::start::edge(plotter) {
+        Edge::Top => {
+            let spot = row_spot(limit, taken, size, true)?;
+            let used = crate::roll::used_area(limit, Some(spot.y + size.y));
+            let length = start.length_mm.max(used.y1 + limit.y0);
+            Some((spot, on_roll(length, 0.0)))
+        }
+        // The feed is counted from the end of the used roll, so that is
+        // where the search begins. A row past the design's first end makes
+        // the roll longer: then the design lies further from its canvas
+        // top, at the same place on the roll.
+        Edge::Bottom => {
+            let from_origin =
+                |r: &Rect| Rect::new(r.x0, start.length_mm - r.y1, r.x1, start.length_mm - r.y0);
+            let taken: Vec<Rect> = taken.iter().map(from_origin).collect();
+            let spot = row_spot(limit, &taken, size, true)?;
+            let end = spot.y + size.y;
+            let room = (end + MAX_OFFSET_MM) * plotter.scale_y.max(1.0) + limit.y0;
+            let length = start.length_mm.max(room.min(limit.y1 + limit.y0));
+            let at = Point::new(spot.x, length - end);
+            Some((at, on_roll(length, length - start.length_mm)))
+        }
+    }
+}
+
+/// The top of the feed band the row at `y` lies in, on a roll as long as
+/// `length_mm` whose feed counts from its end, else from its top.
+fn band_top(y: f64, from_end_of: Option<f64>) -> f64 {
+    match from_end_of {
+        None => (y / BAND_MM).floor() * BAND_MM,
+        Some(length_mm) => {
+            let end = length_mm - y - TILE_MM;
+            length_mm - ((end / BAND_MM).floor() + 1.0) * BAND_MM
+        }
+    }
 }
 
 /// The tile objects of a series whose row starts at `origin`.
@@ -365,10 +427,24 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
         .iter()
         .filter_map(|o| crate::report::object_bounds(job_input, o))
         .collect();
-    let origin = row_spot(area, &taken, size, base.monotonic_feed).ok_or_else(|| no_room(size))?;
-    // On a mirroring roll the row is cut on the job's roll, as long as the
-    // design or the row, whichever reaches further (`job::cut_media`).
-    let used = crate::roll::used_area(area, Some(origin.y + size.y));
+    let on_moved_roll;
+    let (origin, job_input, used) = match &job_input.start {
+        Some(start) => {
+            let (origin, start) = spot_on_moved_roll(plotter, start, area, &taken, size)
+                .ok_or_else(|| no_room(size))?;
+            on_moved_roll = job_input.clone().moved(&start);
+            (origin, &on_moved_roll, start.area)
+        }
+        None => {
+            let origin =
+                row_spot(area, &taken, size, base.monotonic_feed).ok_or_else(|| no_room(size))?;
+            // On a mirroring roll the row is cut on the job's roll, as long
+            // as the design or the row, whichever reaches further
+            // (`job::cut_media`).
+            let used = crate::roll::used_area(area, Some(origin.y + size.y));
+            (origin, job_input, used)
+        }
+    };
     let media = &job::cut_media(job_input, media, used);
     if crate::roll::mirrors_on_roll(plotter, media) {
         base = job::pipeline_settings(job_input, media, area)?;
@@ -403,7 +479,11 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
         used,
     ));
     let near = if base.monotonic_feed {
-        let top = (origin.y / BAND_MM).floor() * BAND_MM;
+        let from_end = job_input
+            .start
+            .filter(|_| crate::start::edge(plotter) == Edge::Bottom)
+            .map(|m| m.length_mm);
+        let top = band_top(origin.y, from_end);
         used.intersect(Rect::new(used.x0, top, used.x1, top + BAND_MM))
     } else {
         used
@@ -469,6 +549,7 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
             simulation_only: false,
             cut_mirror: None,
             media: media.clone(),
+            start: job_input.start,
         },
         tiles,
     })

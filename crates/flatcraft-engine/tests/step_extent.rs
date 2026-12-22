@@ -350,6 +350,7 @@ fn a_step_on_a_roll_that_mirrors_y_keeps_its_box_in_mat_coordinates() {
         "job.set_plotter",
         json!({ "id": "jinka-xl-pro-721" }),
     );
+    run(&mut s, "job.set_start_at_origin", json!({ "on": false }));
     run(
         &mut s,
         "job.set_material",

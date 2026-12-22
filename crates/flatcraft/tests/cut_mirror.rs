@@ -434,3 +434,52 @@ fn the_simulation_draws_and_plays_the_flipped_cut() {
     assert_eq!(run.job.cut_mirror, Some(Mirror::Layout));
     assert!(snap.cut_flip.is_some(), "the objects under the knife flip");
 }
+
+/// Prepare plans a roll job where a send cuts it, at once after the switch
+/// or the default in Settings changed. The canvas's own input stays.
+#[test]
+fn prepare_plans_the_job_at_the_origin() {
+    let (_d, s, mut h, id) = iron_on_ell("copy-paper");
+    run(&s, "job.set_media", json!({ "id": "no-mat" }));
+    to_cut(&mut h);
+    let center = |h: &mut AppHarness| {
+        let snap = snapshot(h);
+        let at = |r: &Option<Result<flatcraft_engine::job::JobInput, _>>| {
+            let input = r.as_ref().unwrap().as_ref().unwrap();
+            let o = input.objects.iter().find(|o| o.id.0 == id).unwrap();
+            (o.transform.center_mm, input.start)
+        };
+        let (layout, none) = at(&snap.job_input);
+        assert!(none.is_none());
+        let (cut, start) = at(&snap.step_input);
+        assert_eq!(start, snap.cut_start);
+        assert_eq!(cut, layout + start.map_or(Default::default(), |m| m.by));
+        let step = snap.step_input.unwrap().unwrap();
+        let sent = {
+            let s = s.lock().unwrap();
+            flatcraft_engine::job::JobInput::of_step(&s, snap.active_step).unwrap()
+        };
+        assert!(step == sent, "the send cuts what Prepare plans");
+        start.map(|m| (m.along_mm, m.across_mm))
+    };
+    assert_eq!(center(&mut h), Some((5.0, 5.0)));
+    s.lock().unwrap().prefs.roll_start_gap_mm = 20.0;
+    assert_eq!(center(&mut h), Some((20.0, 20.0)));
+    wait_for_workers(&mut h);
+    wait(&mut h, "the plan at 20 mm", |h| {
+        app(h)
+            .ui
+            .cut
+            .job()
+            .is_some_and(|j| j.start.is_some_and(|m| m.along_mm == 20.0))
+    });
+    run(&s, "job.set_start_at_origin", json!({ "distance_mm": 0 }));
+    assert_eq!(center(&mut h), Some((0.0, 0.0)));
+    run(&s, "job.set_start_at_origin", json!({ "on": false }));
+    assert_eq!(center(&mut h), None);
+    // In Layout nothing moves.
+    run(&s, "job.set_start_at_origin", json!({ "on": true }));
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
+    h.run_plan();
+    assert!(snapshot(&mut h).cut_start.is_none());
+}

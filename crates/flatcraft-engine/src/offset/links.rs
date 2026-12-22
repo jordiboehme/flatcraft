@@ -275,9 +275,14 @@ pub fn object_is_cut(doc: &Document, o: &Object) -> bool {
 
 /// [`object_is_cut`] with the document's [`left_out`] read already.
 pub fn is_cut(o: &Object, left: &LeftOut) -> bool {
+    !o.cut_alone && is_cut_or_was(o, left)
+}
+
+/// [`is_cut`], and also a test cut on its own already: it is out of the
+/// job, but its cut lies on the material.
+pub fn is_cut_or_was(o: &Object, left: &LeftOut) -> bool {
     o.visible
         && o.cut_enabled
-        && !o.cut_alone
         && !left.greyed.contains_key(&o.id)
         && !left.overflow.contains_key(&o.id)
 }

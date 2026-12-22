@@ -18,7 +18,7 @@ use flatcraft_core::document::{
 use flatcraft_core::line_style::LineStyle;
 use flatcraft_path::touching::touching_outlines;
 use flatcraft_path::{Compensation, OtherStep, PipelineSettings, PlacedPath, Polyline};
-use kurbo::{Point, Rect};
+use kurbo::{Point, Rect, Vec2};
 
 use crate::cutgeom::{self, CutGeometry, CutPiece};
 use crate::job::{JOIN_TOLERANCE_MM, JobInput, JobObject, place_pieces, plan_area};
@@ -93,13 +93,15 @@ impl Part {
                 .all(|(a, b)| same_lines(a, b))
     }
 
-    /// The part with its objects reflected across the lines of `flip`.
-    fn placed(&self, flip: Option<&BTreeMap<ObjectId, f64>>) -> Self {
+    /// The part with its objects reflected across the lines of `flip`, then
+    /// moved by `by`.
+    fn placed(&self, flip: Option<&BTreeMap<ObjectId, f64>>, by: Vec2) -> Self {
         let mut out = self.clone();
         for o in &mut out.objects {
             if let Some(x) = flip.and_then(|f| f.get(&o.id)) {
                 crate::mirror::reflect(&mut o.transform, *x);
             }
+            o.transform.center_mm += by;
         }
         out
     }
@@ -152,11 +154,14 @@ pub struct Sheet {
     layouts: Vec<Arc<Layout>>,
     /// The line each object is reflected across in a mirrored cut.
     flip: Option<Arc<BTreeMap<ObjectId, f64>>>,
+    /// The move of a job that starts at the origin, after the flip.
+    by: Vec2,
 }
 
 impl PartialEq for Sheet {
     fn eq(&self, other: &Self) -> bool {
         self.flip == other.flip
+            && self.by == other.by
             && self.layouts.len() == other.layouts.len()
             && self
                 .layouts
@@ -179,6 +184,7 @@ impl Sheet {
         Self {
             layouts: vec![Arc::new(Layout { parts })],
             flip: None,
+            by: Vec2::ZERO,
         }
     }
 
@@ -202,6 +208,12 @@ impl Sheet {
         self
     }
 
+    /// The sheets as a cut has them that moves by `by`.
+    pub(crate) fn moved(mut self, by: Vec2) -> Self {
+        self.by += by;
+        self
+    }
+
     /// The parts that may lie on the sheet of step `own`, each once, where
     /// the cut puts them.
     fn parts_for(&self, own: StepId) -> Vec<Part> {
@@ -213,7 +225,7 @@ impl Sheet {
             let own = parts.iter().position(|p| p.step.id == own);
             let here = own.map_or(vec![true; parts.len()], |i| on_the_sheet_of(&steps, i));
             for (part, _) in parts.iter().zip(here).filter(|(_, here)| *here) {
-                let part = part.placed(self.flip.as_deref());
+                let part = part.placed(self.flip.as_deref(), self.by);
                 if !out.iter().any(|p| p.cuts_the_same(&part)) {
                     out.push(part);
                 }

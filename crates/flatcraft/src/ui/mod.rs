@@ -182,6 +182,7 @@ fn valid_sim(
                 && r.key.doc_revision == d.revision()
                 && r.key.profiles_revision == s.profiles.revision()
                 && r.key.materials_revision == s.materials_revision()
+                && r.key.roll_gap == s.prefs.roll_start_gap().to_bits()
         })
         .cloned()
 }

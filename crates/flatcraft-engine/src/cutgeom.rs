@@ -487,6 +487,44 @@ impl CutGeometry {
             .cloned()
     }
 
+    /// What each object gives on its own, at a place `by` further: the seed
+    /// for a build of the same objects moved by it. Everything that looks
+    /// across objects, and all that is worked out on demand, is left empty,
+    /// so such a build works it out again.
+    pub(crate) fn moved_seed(&self, by: kurbo::Vec2) -> Arc<CutGeometry> {
+        let to = Affine::translate(by);
+        let solo = self.solo.iter().map(|(id, s)| {
+            let mut key = s.key.clone();
+            // The same sum as the object's own, so the key fits it.
+            key.transform.center_mm += by;
+            let pieces = s.pieces.iter().map(|p| CutPiece {
+                path: to * &p.path,
+                ..p.clone()
+            });
+            let styled = s.styled.iter().map(|l| StyledLine {
+                path: to * &l.path,
+                ..l.clone()
+            });
+            let moved = Solo {
+                key,
+                pieces: Arc::new(pieces.collect()),
+                facts: s.facts,
+                bounds: s.bounds.map(|b| b + by),
+                clipped: s.clipped,
+                painted: Default::default(),
+                styled: Arc::new(styled.collect()),
+                dashes: Default::default(),
+            };
+            (*id, moved)
+        });
+        Arc::new(CutGeometry {
+            solo: solo.collect(),
+            tolerance_mm: self.tolerance_mm,
+            min_width_mm: self.min_width_mm,
+            ..CutGeometry::default()
+        })
+    }
+
     /// The keep mode object `id` was built with, `None` for an unknown id.
     pub(crate) fn keep_of(&self, id: ObjectId) -> Option<KeepMode> {
         self.order

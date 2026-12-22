@@ -689,6 +689,7 @@ pub fn rebuild(
                 media: stored.media[run].to_vec(),
             },
         }),
+        moved: false,
     })
 }
 

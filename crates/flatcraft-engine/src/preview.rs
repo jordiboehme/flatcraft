@@ -21,6 +21,7 @@ use tiny_skia::{
 };
 
 use crate::session::{CommandError, Session};
+use crate::start::Start;
 
 /// Smallest and largest image side, px.
 pub const MIN_PX: u32 = 64;
@@ -199,7 +200,21 @@ pub fn render_png(s: &Session, kind: PreviewKind, max_px: u32) -> Result<Vec<u8>
             )
         }
         PreviewKind::Path => {
-            let job = crate::job::build(s)?;
+            let facts = crate::mirror::MirrorFacts::from_session(doc, s);
+            let input = crate::job::JobInput::of(s)?;
+            let place = crate::start::CutPlace {
+                // The plan of the whole document is drawn as Layout has it,
+                // never mirrored.
+                flip: None,
+                ..crate::start::cut_place(
+                    doc,
+                    &facts,
+                    &plotter,
+                    input.knife(),
+                    s.prefs.roll_start_gap(),
+                )
+            };
+            let job = crate::job::build_input(&input.placed(&place))?;
             draw(
                 &plotter,
                 doc,
@@ -271,13 +286,15 @@ const JOB_LINES_PX: u32 = 320;
 /// their share of the picture. It is made large to be seen in a large
 /// window, and drawn small in a list: lines of a fixed width would be
 /// hair-thin in one and gone in the other. The grid stays thin, so the
-/// design stands out.
+/// design stands out. With `start` the job is drawn where it starts at the
+/// origin, on the roll it uses.
 pub fn render_job_png(
     plotter: &flatcraft_device::PlotterProfile,
     doc: &flatcraft_core::document::Document,
     cut: &crate::cutgeom::CutGeometry,
     max_px: u32,
     mat_light: [u8; 3],
+    start: Option<&Start>,
 ) -> Result<Vec<u8>, CommandError> {
     check_px(max_px)?;
     let thicker = f64::from(max_px) / f64::from(JOB_LINES_PX);
@@ -288,6 +305,7 @@ pub fn render_job_png(
         View::Canvas(cut),
         max_px,
         mat_light,
+        start,
         (thicker as f32, &mut lines),
     )?;
     // Where they are on it, for who shows only that part.
@@ -359,7 +377,8 @@ fn shown_area(media: &flatcraft_device::Media, area: kurbo::Rect) -> kurbo::Rect
     }
 }
 
-/// The canvas, path or simulation view of `doc`.
+/// The canvas, path or simulation view of `doc`. The canvas view shows
+/// what Layout does, the others the cut where it lies on the roll.
 fn draw(
     plotter: &flatcraft_device::PlotterProfile,
     doc: &flatcraft_core::document::Document,
@@ -367,28 +386,40 @@ fn draw(
     max_px: u32,
     mat_light: [u8; 3],
 ) -> Result<Vec<u8>, CommandError> {
-    draw_lines(plotter, doc, view, max_px, mat_light, (1.0, &mut None))
+    let start = match &view {
+        View::Canvas(_) => None,
+        View::Path(job) => job.start,
+        View::Simulation(run) => run.job.start,
+    };
+    let lines = (1.0, &mut None);
+    draw_lines(plotter, doc, view, max_px, mat_light, start.as_ref(), lines)
 }
 
 /// [`draw`] with the lines of the objects `thicker` times as wide. Says in
 /// `lines` where the lines of the objects that are cut lie on the picture;
-/// `None` when nothing is cut.
+/// `None` when nothing is cut. With `start` the media is the roll a job
+/// uses that starts at the origin, and the objects are moved onto it.
 fn draw_lines(
     plotter: &flatcraft_device::PlotterProfile,
     doc: &flatcraft_core::document::Document,
     view: View<'_>,
     max_px: u32,
     mat_light: [u8; 3],
+    start: Option<&Start>,
     (thicker, lines): (f32, &mut Option<crate::job_picture::PixelBox>),
 ) -> Result<Vec<u8>, CommandError> {
     let (media, _) = crate::commands::effective_media(plotter, &doc.job)?;
-    let media = &shown_media(plotter, doc, media);
+    let limit = plotter.cutting_area_for(&media.id, doc.job.roll_width_mm);
+    let start = start.filter(|_| media.is_roll());
+    let media = &match (start, limit) {
+        (Some(start), Some(l)) => crate::roll::moved_media(media, l.x0 + l.x1, start),
+        _ => shown_media(plotter, doc, media),
+    };
     // An image has no theme: a mat without a colour of its own takes the
     // light theme's default from the preferences.
     let mat_colour = media.color_or(mat_light);
-    let area = plotter
-        .cutting_area_for(&media.id, doc.job.roll_width_mm)
-        .map(|a| shown_area(media, a))
+    let area = limit
+        .map(|a| start.map_or_else(|| shown_area(media, a), |m| m.area))
         .ok_or_else(|| failed("no cutting area"))?;
 
     // The larger side is exactly max_px.
@@ -454,6 +485,8 @@ fn draw_lines(
 
     match view {
         View::Canvas(cut) => {
+            let by = start.map_or(kurbo::Vec2::ZERO, |m| m.by);
+            let placed = mat.pre_translate(by.x as f32, by.y as f32);
             let left = crate::offset::links::left_out(doc);
             for o in doc.objects.iter().filter(|o| o.visible) {
                 // What is cut of the object, in the colour of the source
@@ -496,7 +529,7 @@ fn draw_lines(
                                 let on = (mm + f64::from(at)) * f64::from(sc);
                                 on.clamp(0.0, f64::from(side))
                             };
-                            let r = kurbo::Shape::bounding_box(path).inflate(half, half);
+                            let r = (kurbo::Shape::bounding_box(path) + by).inflate(half, half);
                             let now = [
                                 on(r.x0, ox, w).floor() as u32,
                                 on(r.y0, oy, h).floor() as u32,
@@ -515,7 +548,7 @@ fn draw_lines(
                             }
                         }
                         let ink = paint(Color::from_rgba8(c[0], c[1], c[2], alpha));
-                        pm.stroke_path(&p, &ink, &stroke, mat, None);
+                        pm.stroke_path(&p, &ink, &stroke, placed, None);
                     }
                 }
             }

@@ -20,6 +20,7 @@ pub const INSTRUCTIONS: &str = "FlatCraft prepares and sends cutting plotter job
 Every length is in millimetres. The origin 0,0 is the 0,0 of the grid printed on the selected mat, x runs right and y runs down. \
 Objects must stay inside the cutting area, which the document tool (document.state) reports as cutting_area_mm. \
 On a roll (document.state mat.kind roll) the cutting area is as long as the design; limit_area_mm is how far it may grow. \
+On a roll the job starts at the origin by default: the cut moves, the objects in the document do not (job.set_start_at_origin). \
 Use list_commands to find commands, describe_command for the parameters of one, execute to run it, \
 document to read the state and preview to see the result as a PNG. \
 Materials: materials.list finds a material (search text, type, brand) with the person's own setting and FlatCraft's suggestion for a machine; \

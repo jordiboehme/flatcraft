@@ -559,13 +559,16 @@ impl DocState {
 
     /// Drops the last simulation's run when its key no longer matches the
     /// document's revision (or the profiles' and the material data's
-    /// revisions, when given), keeping only its summary.
-    pub(crate) fn drop_stale_sim(&mut self, revisions: Option<(u64, u64)>) {
+    /// revisions and the default distance on a roll, when given), keeping
+    /// only its summary.
+    pub(crate) fn drop_stale_sim(&mut self, revisions: Option<(u64, u64, u64)>) {
         let stale = self.last_sim.as_ref().is_some_and(|r| {
             r.key.doc_id != self.id
                 || r.key.doc_revision != self.revision
-                || revisions.is_some_and(|(p, m)| {
-                    p != r.key.profiles_revision || m != r.key.materials_revision
+                || revisions.is_some_and(|(p, m, gap)| {
+                    p != r.key.profiles_revision
+                        || m != r.key.materials_revision
+                        || gap != r.key.roll_gap
                 })
         });
         if stale {
@@ -1434,8 +1437,9 @@ impl Session {
     /// one step as a send cuts it (`JobInput::for_step`): one step of a
     /// document of several steps lacks the other steps' objects, and a pen
     /// step's objects are drawn as they are, not as the document shows
-    /// them, and an input flipped for a cut that mirrors
-    /// ([`crate::job::JobInput::flipped`]) is the cut's, not the canvas's.
+    /// them, and an input flipped for a cut that mirrors or moved to the
+    /// origin ([`crate::job::JobInput::placed`]) is the cut's, not the
+    /// canvas's.
     /// Returns true if stored.
     pub fn offer_cut_geometry(
         &self,
@@ -1448,10 +1452,11 @@ impl Session {
             return false;
         };
         let st = &self.docs[index];
-        // A flipped input is the cut's, never the document's.
+        // A flipped or moved input is the cut's, never the document's.
         if input.job.steps.len() != st.document.job.steps.len()
             || input.pen()
             || input.cut_mirror.is_some()
+            || input.start.is_some()
         {
             return false;
         }
@@ -1476,6 +1481,7 @@ impl Session {
                 && r.key.doc_revision == st.revision()
                 && r.key.profiles_revision == self.profiles.revision()
                 && r.key.materials_revision == self.materials_revision()
+                && r.key.roll_gap == self.prefs.roll_start_gap().to_bits()
         })
     }
 
@@ -1921,7 +1927,11 @@ impl Session {
     /// Drops every stale simulation run (see [`DocState::drop_stale_sim`]),
     /// also those a profile or material data change made stale.
     pub fn drop_stale_sims(&mut self) {
-        let revisions = (self.profiles.revision(), self.materials_revision());
+        let revisions = (
+            self.profiles.revision(),
+            self.materials_revision(),
+            self.prefs.roll_start_gap().to_bits(),
+        );
         for st in &mut self.docs {
             st.drop_stale_sim(Some(revisions));
         }

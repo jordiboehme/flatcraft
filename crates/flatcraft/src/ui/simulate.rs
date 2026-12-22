@@ -109,7 +109,7 @@ type Simulated = (SimKey, Result<SimRun, CommandError>);
 
 /// The document state a strategy comparison is valid for: the document,
 /// its revision, the profiles' revision and the step it simulates.
-type CompareKey = (u64, u64, u64, u32);
+type CompareKey = (u64, u64, u64, u64, u32);
 
 /// A worst spot as the window shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -307,6 +307,7 @@ pub fn key_of(snap: &Snapshot) -> SimKey {
         doc_revision: snap.doc_rev,
         profiles_revision: snap.profiles_rev,
         materials_revision: snap.materials_rev,
+        roll_gap: snap.roll_gap,
         strategy: snap.step().strategy,
         grid: SimGrid::Device,
         step: snap.active_step,
@@ -318,6 +319,7 @@ fn compare_key(snap: &Snapshot) -> CompareKey {
         snap.doc_id,
         snap.doc_rev,
         snap.profiles_rev,
+        snap.roll_gap,
         snap.active_step.0,
     )
 }

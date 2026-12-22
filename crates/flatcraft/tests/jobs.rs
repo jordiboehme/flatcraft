@@ -1430,6 +1430,7 @@ fn a_roll_that_mirrors_y_shows_its_own_width_and_the_box_where_the_lines_are() {
     };
     run(&s, "job.set_plotter", json!({ "id": "jinka-xl-pro-721" }));
     run(&s, "job.set_roll_width", json!({ "width_mm": 400.0 }));
+    run(&s, "job.set_start_at_origin", json!({ "on": false }));
     let f = frozen_on(&s, &machine);
     assert!(f.profile.axis.mirror_y);
     assert_eq!(preview::label(&f, "Jinka"), "Jinka · Roll 400 mm wide");

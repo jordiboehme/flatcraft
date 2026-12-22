@@ -1691,6 +1691,9 @@ pub struct Snapshot {
     /// The materials revision (`Session::materials_revision`): what the
     /// steps cut with changes with it.
     pub materials_rev: u64,
+    /// `Preferences::roll_start_gap()` as bits: part of every key of a
+    /// planned cut.
+    pub roll_gap: u64,
     /// What the canvas's cut geometry is for now (`CutView::is_current`).
     pub cut_key: cutview::GeomKey,
     pub objects: Vec<ObjView>,
@@ -1801,6 +1804,9 @@ pub struct Snapshot {
     /// way round) or when nothing flips. The objects under the toolpaths
     /// flip with it; the Layout canvas never does.
     pub cut_flip: Option<flatcraft_engine::mirror::CutFlip>,
+    /// How that cut starts at the origin of the roll, `None` where nothing
+    /// moves. The objects under the toolpaths move with it.
+    pub cut_start: Option<flatcraft_engine::start::Start>,
     /// How many cut objects are mirrored by hand in a cut that mirrors
     /// them again (`flatcraft_engine::mirror::mirrored_twice`).
     pub mirrored_twice: usize,
@@ -2547,7 +2553,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let last_jobs = app.ui.cut.last_job.clone();
     let rate_log;
     let cached = app.ui.cut.machine_cache.take();
-    let flip_cached = app.ui.cut.flip_cache.take();
+    let place_cached = app.ui.cut.place_cache.take();
     let recall_cached = app.ui.cut.recall_cache.take();
     // A choice made under the lock whose jobs are still to be read.
     let mut fresh_choice = None;
@@ -2945,45 +2951,46 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             &st.selection.iter().map(|i| i.0).collect::<Vec<_>>(),
         );
         // Mirror for iron-on: the answer and the steps cut from the back.
-        // Only the Prepare workspace's plan is flipped (and the objects under
-        // its toolpaths); the canvas's input stays as the document is.
+        // Only the Prepare workspace's plan is flipped and moved to the
+        // origin of a roll; the canvas's input stays as the document is.
         let mirror = flatcraft_engine::mirror::MirrorFacts::from_session(&st.document, &s);
         let exports = plotter
             .as_ref()
             .is_some_and(|p| matches!(p.protocol, flatcraft_device::Protocol::Export { .. }));
         // Worked out once per document state, profiles and plotter: it
         // measures every object's cut box.
-        let cut_flip = match &plotter {
+        let roll_gap = s.prefs.roll_start_gap().to_bits();
+        let cut_place = match &plotter {
             Some(p) if want_job && in_cut && !exports => {
                 let key = (
                     doc_id,
                     st.revision(),
                     s.profiles.revision(),
                     s.materials_revision(),
+                    roll_gap,
                     p.id.clone(),
                 );
-                let flip = match flip_cached {
-                    Some((k, flip)) if k == key => flip,
-                    _ => flatcraft_engine::mirror::cut_flip(
+                let place = match place_cached {
+                    Some((k, place)) if k == key => place,
+                    _ => flatcraft_engine::start::cut_place(
                         &st.document,
                         &mirror,
-                        flatcraft_engine::commands::knife_for(&s.profiles, &p.id),
+                        p,
+                        flatcraft_engine::commands::knife_of_plotter(p),
+                        s.prefs.roll_start_gap(),
                     ),
                 };
-                app.ui.cut.flip_cache = Some((key, flip.clone()));
-                flip
+                app.ui.cut.place_cache = Some((key, place.clone()));
+                place
             }
-            _ => None,
+            _ => Default::default(),
         };
         let mirrored_twice = if in_cut && !exports {
             flatcraft_engine::mirror::mirrored_twice(&st.document, &mirror).len()
         } else {
             0
         };
-        let for_cut = |input: JobInput| match &cut_flip {
-            Some(f) => input.with_mirror(mirror.clone()).flipped(f),
-            None => input.with_mirror(mirror.clone()),
-        };
+        let for_cut = |input: JobInput| input.with_mirror(mirror.clone()).placed(&cut_place);
         // What lies on the sheets, for the alignment cut of a blade that
         // FlatCraft steers: read once per document state, and all steps
         // share it.
@@ -3020,8 +3027,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             .job
             .step(active)
             .is_some_and(|s| s.tool == flatcraft_core::document::Tool::Pen);
-        // A flipped cut is not the document's either.
-        let step_input = if several || pen || cut_flip.is_some() {
+        // A flipped or moved cut is not the document's either.
+        let step_input = if several || pen || !cut_place.is_layout() {
             want_job.then(|| match (&plotter, &material) {
                 (Some(p), Some(m)) => Ok(for_cut(
                     JobInput::for_step_on(&st.document, active, p.clone(), m, sheet.as_ref())
@@ -3039,6 +3046,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             st.revision(),
             s.profiles.revision(),
             s.materials_revision(),
+            roll_gap,
         );
         let step_inputs =
             (several && want_job && in_cut && !estimates_known(estimate_key)).then(|| {
@@ -3077,6 +3085,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             doc_rev: st.revision(),
             profiles_rev: s.profiles.revision(),
             materials_rev: s.materials_revision(),
+            roll_gap,
             cut_key,
             objects,
             tree,
@@ -3152,7 +3161,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             step_input,
             step_inputs,
             mirror,
-            cut_flip,
+            cut_flip: cut_place.flip,
+            cut_start: cut_place.start,
             mirrored_twice,
             output_dir: choice.folder(),
             choice,

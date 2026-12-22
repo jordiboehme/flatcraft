@@ -2171,7 +2171,8 @@ mod tests {
             // the panels, changed by a click on them; the tool card values
             // are what the cards last ran with, kept by the cards themselves;
             // the snapping switches are kept by the ribbon; the last save
-            // folder is where a save went (history).
+            // folder is where a save went (history). The distance from the
+            // edge on a roll gets its row with the switch in Prepare.
             if matches!(
                 key.as_str(),
                 "recent_projects"
@@ -2179,6 +2180,7 @@ mod tests {
                     | "panel_sections"
                     | "tool_cards"
                     | "last_save_folder"
+                    | "roll_start_gap_mm"
             ) {
                 continue;
             }
@@ -2235,6 +2237,7 @@ mod tests {
             jobs_list: JobsListLimit::Days(30),
             offer_save: false,
             last_save_folder: None,
+            roll_start_gap_mm: 12.0,
         };
         for f in fields() {
             assert!(differs(f, &other, &def), "{f} is not copied");

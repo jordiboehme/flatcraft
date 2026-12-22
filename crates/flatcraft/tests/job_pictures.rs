@@ -290,7 +290,7 @@ fn drawn(mm: f64, at: [f64; 2], old: bool) -> (Vec<u8>, Rect) {
     let png = if old {
         preview::render_document_png_cut(&plotter, &doc, &cut, 320, white)
     } else {
-        preview::render_job_png(&plotter, &doc, &cut, 1024, white)
+        preview::render_job_png(&plotter, &doc, &cut, 1024, white, None)
     };
     let m = plotter.media_or_first(&doc.job.media_id).unwrap().0;
     let on = |x: f64, y: f64| {
