@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use common::*;
-use flatcraft_core::document::{ObjectId, StepId};
+use flatcraft_core::document::{ObjectId, StepId, Tool};
 use flatcraft_device::{KnifeCompensation, PlotterProfile};
 use flatcraft_engine::cutgeom::cut_bounds;
 use flatcraft_engine::job::{JobInput, JobResult, build_input};
@@ -1860,5 +1860,50 @@ fn a_bridge_holds_the_same_wherever_the_design_lies() {
                 assert!((a - b).abs() < 0.01, "{seed} {by:?}: {a} {b}");
             }
         }
+    }
+}
+
+/// A pen as the only step is played as it is drawn: without the bridges,
+/// the outlines and the weed box of a cut.
+#[test]
+fn the_simulator_draws_a_lone_pen_step_as_a_send_does() {
+    use flatcraft_engine::simulate::{SimGrid, compute, snapshot};
+    for (preset, media) in [(JINKA, "roll"), (CAMEO, "mat-12x12")] {
+        let d = dirs();
+        let mut s = on(&d, preset, media);
+        let id = import_svg(
+            &mut s,
+            "ring",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><path fill-rule="evenodd" stroke="black" stroke-width="4" d="M20 20H80V80H20Z M40 40V60H60V40Z"/></svg>"#,
+        );
+        run(
+            &mut s,
+            "object.set_cut_options",
+            json!({ "ids": [id], "mode": "object_outlines", "strokes": "outline" }),
+        );
+        run(
+            &mut s,
+            "object.set_keep",
+            json!({ "ids": [id], "keep": "stencil" }),
+        );
+        let b = cut_box(&s, id);
+        let y = b.center().y;
+        run(
+            &mut s,
+            "object.add_bridge",
+            json!({ "points_mm": [[b.x0 - 5.0, y], [b.x1 + 5.0, y]], "width_mm": 3.0 }),
+        );
+        weed_box(&mut s, 8.0);
+        s.doc_mut().document.job.steps[0].tool = Tool::Pen;
+        let played = snapshot(&s, None, SimGrid::Device).unwrap();
+        let shown = JobInput::of_step(&s, StepId(1)).unwrap();
+        assert!(played.input.objects == shown.objects, "{preset}");
+        let sent = frozen(&s, None);
+        let run = compute(played).unwrap();
+        assert_eq!(run.job.job.bytes, result(&sent, 0).job.bytes, "{preset}");
+        assert_eq!(
+            build_input(&shown).unwrap().job.bytes,
+            result(&sent, 0).job.bytes
+        );
     }
 }

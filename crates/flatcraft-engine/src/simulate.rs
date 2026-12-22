@@ -21,7 +21,7 @@
 
 use std::sync::Arc;
 
-use flatcraft_core::document::CutStrategy;
+use flatcraft_core::document::{CutStrategy, Tool};
 use flatcraft_device::{KnifeCompensation, Media, PlotterProfile};
 use flatcraft_path::{CORNER_DEG, Toolpath, ToolpathKind};
 use flatcraft_sim::{
@@ -249,7 +249,8 @@ pub fn snapshot_step(
         .map_err(crate::commands::profile_error)?;
     let material = s.resolve_material(own, &plotter, None)?;
     let sheet = st.sheet();
-    let mut input = if doc.job.steps.len() == 1 {
+    // As `JobInput::of_step`: a pen draws its lines as they are.
+    let mut input = if doc.job.steps.len() == 1 && own.tool == Tool::Blade {
         JobInput::from_parts_on(doc, plotter, &material, Some(&sheet))
     } else {
         // The step's part of the document's cut geometry, when the cache
