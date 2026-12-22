@@ -1410,7 +1410,16 @@ fn a_gone_file_offers_only_the_settings() {
     assert!(make_again_buttons(&h).is_empty());
     let use_ = h.get_by_role_and_label(Role::Button, jn::USE);
     assert!(use_.accesskit_node().is_disabled());
-    assert!(card_shows(&mut h, Role::Button, jn::USE, jn::NO_DOC));
+    assert!(card_shows(
+        &mut h,
+        Role::Button,
+        jn::USE,
+        recipes::NO_FILE_WHY
+    ));
+    assert_eq!(
+        recipes::NO_FILE_WHY,
+        "There is no file to open. Open a design first, then pick this recipe in the Journal and press Use on the open design."
+    );
 }
 
 #[test]

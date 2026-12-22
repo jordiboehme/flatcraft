@@ -10,10 +10,10 @@
 //!
 //! "Make it again" opens the recipe's file (or goes to its tab when it is
 //! open), then puts the job's settings on it as one `steps.apply` (one
-//! undo step), as the Journal's "Use these settings" does
-//! ([`flatcraft_engine::journal::use_plan`]). A recipe whose file is gone
-//! offers only "Use these settings", which needs a document, so on Home
-//! it is dimmed.
+//! undo step), as "Use these settings" does
+//! ([`flatcraft_engine::journal::use_plan`]); [`PutBack`] says where the
+//! two differ. A recipe whose file is gone shows "Use these settings" on
+//! Home, dimmed: there is no file to open.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -28,8 +28,8 @@ use super::home::{self, Thumb};
 use super::journal as jn;
 use super::metrics;
 use super::theme::Tokens;
-use super::toasts::Toast;
-use super::{Action, FlatCraftApp, lock};
+use super::toasts::{Toast, ToastAction, UNDO_SETTINGS_CARD};
+use super::{Action, FlatCraftApp, Workspace, lock};
 
 // ---------------------------------------------------------------- texts
 
@@ -44,6 +44,10 @@ pub const ALL_RECIPES_CARD: &str = "Goes to the Journal and shows only your reci
 
 /// How many recipes Home shows.
 pub const SHOWN_RECIPES: usize = 4;
+
+/// Why "Use these settings" of a recipe without its file is dimmed on
+/// Home.
+pub const NO_FILE_WHY: &str = "There is no file to open. Open a design first, then pick this recipe in the Journal and press Use on the open design.";
 
 /// The notice after "Make it again".
 pub fn made_again(name: &str) -> String {
@@ -74,6 +78,45 @@ pub fn row_line_in(e: &CutEntry, tz: &jiff::tz::TimeZone) -> String {
         |ts| tz.to_datetime(ts).strftime("%-d %b %Y").to_string(),
     );
     format!("{} - {day}", e.document)
+}
+
+// ---------------------------------------------------------------- what follows
+
+/// What follows once a job's settings are back on a design.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PutBack {
+    /// The workspace that shows the design then.
+    pub to: Workspace,
+    /// The notice.
+    pub said: String,
+    /// The notice when the design had these settings already; `None`: the
+    /// same as `said`.
+    pub same: Option<String>,
+    /// The notice has an Undo, when something changed.
+    pub undo: bool,
+}
+
+impl PutBack {
+    /// "Make it again" of the recipe `name`: to Layout, to check the mat.
+    pub fn recipe(name: &str) -> Self {
+        Self {
+            to: Workspace::Layout,
+            said: made_again(name),
+            same: None,
+            undo: false,
+        }
+    }
+
+    /// "Use these settings" of the job `job`: to Prepare, where they show
+    /// and are sent.
+    pub fn settings(job: &str) -> Self {
+        Self {
+            to: Workspace::Prepare,
+            said: jn::used(job),
+            same: Some(jn::same(job)),
+            undo: true,
+        }
+    }
 }
 
 // ---------------------------------------------------------------- reading
@@ -322,8 +365,8 @@ pub const NEVER_SAVED: &str = "This cut was never saved, so FlatCraft has no fil
 
 /// One recipe row: the picture, the recipe name, "{document} - {day}"
 /// under it, and Make it again. A recipe whose file is gone (or that had
-/// none) says so in place of the second line and offers only Use these
-/// settings, dimmed on Home: there is no document to put them on.
+/// none) says so in place of the second line and shows Use these settings,
+/// dimmed: there is no file to open.
 fn recipe_row(
     ui: &mut Ui,
     t: &Tokens,
@@ -396,11 +439,10 @@ fn recipe_row(
             actions.push(Action::MakeAgain(Box::new(e.clone())));
         }
     } else {
-        // Settings only, and they go on the open document: Home has none.
         let b = ui
             .add_enabled_ui(false, |ui| ui.place(at, egui::Button::new(jn::USE)))
             .inner;
-        groups::card(&b, jn::USE, jn::USE_CARD, Some(jn::NO_DOC), false);
+        groups::card(&b, jn::USE, jn::USE_CARD, Some(NO_FILE_WHY), false);
     }
 
     let mut card = jn::recipe_of(&e.document);
@@ -445,12 +487,13 @@ impl FlatCraftApp {
         self.doc_job_holds_now(doc_id)
     }
 
-    /// "Make it again" of the recipe `e`: its file's tab becomes the
-    /// active one, in Layout as after an open, and the settings go on it
-    /// at once; a file that is not open opens first (off the session
-    /// lock), and the settings follow ([`super::long::Then::MakeAgain`],
-    /// [`Self::made_again_opened`]).
-    pub(crate) fn make_again(&mut self, e: CutEntry, said: String) {
+    /// Puts the settings of the job `e` on its own design ("Make it again",
+    /// "Use these settings"): its file's tab becomes the active one, in
+    /// Layout as after an open, and the settings go on it at once; a file
+    /// that is not open opens first (off the session lock), and the
+    /// settings follow ([`super::long::Then::MakeAgain`],
+    /// [`Self::made_again_opened`]). `after` says what the person sees then.
+    pub(crate) fn make_again(&mut self, e: CutEntry, after: PutBack) {
         let Some(path) = e.path.clone() else {
             self.toast(Toast::warning(NEVER_SAVED));
             return;
@@ -474,70 +517,92 @@ impl FlatCraftApp {
                     }
                 }
                 // Where an open lands, also from Prepare.
-                self.ui.workspace = super::Workspace::Layout;
-                self.make_again_here(&e, said);
+                self.ui.workspace = Workspace::Layout;
+                self.put_back_here(doc_id, &e, after);
             }
             None => self.run_long(super::long::LongJob {
                 work: super::long::Work::Open(path.clone()),
                 then: super::long::Then::MakeAgain {
                     path,
                     entry: Box::new(e),
-                    said,
+                    after,
                 },
             }),
         }
     }
 
-    /// The file of the recipe `e` opened (`v`, the reply of
-    /// `project.open`): the usual follow-up of an open, then its settings
-    /// on the document that opened, while it is the active one.
+    /// The file of the job `e` opened (`v`, the reply of `project.open`):
+    /// the usual follow-up of an open, then its settings on the document
+    /// that opened, while it is the active one.
     pub(crate) fn made_again_opened(
         &mut self,
         path: &Path,
         e: &CutEntry,
-        said: String,
+        after: PutBack,
         v: &serde_json::Value,
     ) {
         self.opened(path, v);
-        let (opened, active) = {
+        let opened = {
             let s = lock(&self.session);
-            let opened = v["doc_id"].as_u64().or_else(|| {
+            v["doc_id"].as_u64().or_else(|| {
                 v["index"]
                     .as_u64()
                     .and_then(|i| s.docs.get(usize::try_from(i).ok()?))
                     .map(|d| d.id())
-            });
-            (opened, s.doc().id())
+            })
         };
-        if opened != Some(active) {
-            // The reply names no document, or another tab became active
-            // meanwhile (an agent): the settings never go on a document
-            // the person did not pick.
-            self.toast(Toast::warning(flatcraft_engine::unlocked::NOT_ACTIVE));
-            return;
+        match opened {
+            Some(doc_id) => {
+                self.put_back_here(doc_id, e, after);
+            }
+            // The reply names no document.
+            None => self.toast(Toast::warning(flatcraft_engine::unlocked::NOT_ACTIVE)),
         }
-        self.make_again_here(e, said);
     }
 
-    /// Puts the settings of the recipe `e` on the active document as one
-    /// undo step, then the notice `said` with what was left out, and when
-    /// the job was sent with unsaved changes, that the file may differ. A
-    /// plan that does not fit is a warning with why; the file stays open.
-    fn make_again_here(&mut self, e: &CutEntry, said: String) {
-        match self.apply_entry(e) {
-            jn::Applied::Done { detail } => {
-                let mut lines: Vec<String> = detail.into_iter().collect();
-                if e.unsaved_changes {
-                    lines.push(jn::UNSAVED_CHANGES.to_string());
-                }
-                let mut toast = Toast::info(said);
-                if !lines.is_empty() {
-                    toast = toast.with_detail(lines.join("\n"));
-                }
-                self.toast(toast);
-            }
-            jn::Applied::Refused(why) => self.toast(Toast::warning(why)),
-            jn::Applied::Failed => {}
+    /// Puts the settings of the job `e` on the document `doc_id`, only
+    /// while it is the active one: the settings never go on a design the
+    /// person did not mean. Then goes where `after` says, with its notice,
+    /// what was left out, and that the file may differ when the job was
+    /// sent with unsaved changes. The notice's Undo takes back this change
+    /// and shows only when there was one. False when nothing was put back:
+    /// a warning says why, and the workspace stays.
+    pub(crate) fn put_back_here(&mut self, doc_id: u64, e: &CutEntry, after: PutBack) -> bool {
+        // The click may come from a frame drawn before a job of the design
+        // waited, and a file may take long to open.
+        if let Some(why) = self.doc_job_holds_now(doc_id) {
+            self.toast(Toast::warning(why));
+            return false;
         }
+        let (detail, undo) = match self.apply_entry(doc_id, e) {
+            jn::Applied::Done { detail, undo } => (detail, undo),
+            jn::Applied::Refused(why) => {
+                self.toast(Toast::warning(why));
+                return false;
+            }
+            jn::Applied::Failed => return false,
+        };
+        self.ui.workspace = after.to;
+        let said = match after.same {
+            Some(same) if undo.is_none() => same,
+            _ => after.said,
+        };
+        let mut lines: Vec<String> = detail.into_iter().collect();
+        if e.unsaved_changes {
+            lines.push(jn::UNSAVED_CHANGES.to_string());
+        }
+        let mut toast = Toast::info(said);
+        if !lines.is_empty() {
+            toast = toast.with_detail(lines.join("\n"));
+        }
+        if let (true, Some((doc_id, revision))) = (after.undo, undo) {
+            toast = toast.with_action(ToastAction::Undo {
+                doc_id,
+                revision,
+                card: UNDO_SETTINGS_CARD,
+            });
+        }
+        self.toast(toast);
+        true
     }
 }

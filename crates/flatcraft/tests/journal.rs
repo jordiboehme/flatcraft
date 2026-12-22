@@ -2357,11 +2357,29 @@ fn the_detail_texts_are_as_written() {
     assert_eq!(jn::USE, "Use these settings");
     assert_eq!(
         jn::USE_CARD,
-        "Puts this job's material and passes on the open document, step by step, and speed and force where FlatCraft sent them, as one change you can undo. Use it to cut the same thing again the same way."
+        "Opens this job's project file and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Then change what you like and send it from Prepare."
+    );
+    // One name, one text, also in Jobs.
+    assert_eq!(
+        [jb::again::USE, jb::again::USE_CARD],
+        [jn::USE, jn::USE_CARD]
     );
     assert_eq!(
-        jn::NO_DOC,
-        "Open a document first: the settings go onto the document that is open."
+        jn::USE_NO_FILE,
+        "This design had no project file when the job was sent. Press Use on the open design to put the settings on the design you have open."
+    );
+    assert_eq!(
+        jn::USE_GONE,
+        "The project file is not there any more. Press Use on the open design to put the settings on the design you have open."
+    );
+    assert_eq!(jn::USE_HERE, "Use on the open design");
+    assert_eq!(
+        jn::USE_HERE_OWN,
+        "The open design is the one of this job. Press Use these settings."
+    );
+    assert_eq!(
+        jn::USE_HERE_EMPTY,
+        "The open design is empty. Open a design or import one first."
     );
     assert_eq!(
         jn::NONE_PICKED,
@@ -2377,7 +2395,7 @@ fn the_detail_texts_are_as_written() {
     );
     assert_eq!(
         jn::OLD_NOT_RATED,
-        "FlatCraft 0.1.0 did not write down how this job ended, so it cannot be rated. Use these settings still works."
+        "FlatCraft 0.1.0 did not write down how this job ended, so it cannot be rated. You can still use its settings."
     );
     assert_eq!(
         jn::NEW_MATERIAL_VALUES,
@@ -2866,14 +2884,15 @@ fn a_job_from_0_1_0_cannot_be_rated_but_can_be_used() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = filed("o", "Old fox", None);
     e.end = None;
-    let (_s, mut h, _log) = journal_of(&dir, vec![e], vec![]);
+    let (s, mut h, _log) = journal_of(&dir, vec![e], vec![]);
+    common::import_square(&s);
     pick_only(&mut h, "Old fox");
     assert!(in_detail(&h, jb::DONE), "it shows Done");
     assert!(!in_detail(&h, jb::NO_END));
     assert!(dimmed(&mut h, jb::RATE), "Rate... stays, dimmed");
     assert!(detail_card(&mut h, jb::RATE, jn::OLD_NOT_RATED));
     assert!(!detail_card(&mut h, jb::RATE, cutlog::NOT_DONE_NOT_RATED));
-    assert!(!dimmed(&mut h, jn::USE), "Use these settings still works");
+    assert!(!dimmed(&mut h, jn::USE_HERE), "its settings still work");
 }
 
 #[test]
@@ -2889,7 +2908,7 @@ fn a_removed_job_cannot_be_rated_or_used() {
     open(&mut h);
     press(&mut h, jn::REMOVED);
     pick_only(&mut h, "Gone fox");
-    for name in [jb::RATE, jn::USE] {
+    for name in [jb::RATE, jn::USE, jn::USE_HERE] {
         assert!(dimmed(&mut h, name), "{name}");
         assert!(detail_card(&mut h, name, jn::REMOVED_WHY), "{name}");
     }
@@ -3032,7 +3051,7 @@ fn use_window(dir: &tempfile::TempDir, s: &SharedSession, entries: Vec<CutEntry>
 }
 
 #[test]
-fn use_these_settings_is_one_undo_step() {
+fn use_on_the_open_design_is_one_undo_step() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let two = two_steps(&s);
@@ -3056,10 +3075,14 @@ fn use_these_settings_is_one_undo_step() {
     );
     let mut h = use_window(&dir, &s, vec![e]);
     pick_only(&mut h, "Two steps");
-    assert!(!dimmed(&mut h, jn::USE));
-    assert!(detail_card(&mut h, jn::USE, jn::USE_CARD));
+    assert!(!dimmed(&mut h, jn::USE_HERE));
+    assert!(detail_card(
+        &mut h,
+        jn::USE_HERE,
+        &jn::use_here_card("Untitled 1")
+    ));
     let undo = common::undo_len(&s);
-    detail_button(&mut h, jn::USE).click();
+    detail_button(&mut h, jn::USE_HERE).click();
     h.run_plan();
     assert_eq!(common::undo_len(&s), undo + 1, "one undo step");
     let one = step_row(&s, 1);
@@ -3070,7 +3093,7 @@ fn use_these_settings_is_one_undo_step() {
         (&4.into(), &9.into(), &2.into())
     );
     let toast = app(&h).ui.toasts.last().unwrap();
-    assert_eq!(toast.text, "Used the settings of Two steps.");
+    assert_eq!(toast.text, jn::used("Two steps"));
     assert_eq!(toast.detail, None, "nothing left out");
     exec(&s, "edit.undo", serde_json::json!({}));
     assert_eq!(step_row(&s, 1)["speed"], 8, "the hand values again");
@@ -3078,7 +3101,7 @@ fn use_these_settings_is_one_undo_step() {
 }
 
 #[test]
-fn use_these_settings_names_what_it_left_out() {
+fn use_on_the_open_design_names_what_it_left_out() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let two = two_steps(&s);
@@ -3095,10 +3118,10 @@ fn use_these_settings_names_what_it_left_out() {
     let e = two_step_job(two, ("glitter-vinyl-gone", "Glitter vinyl"));
     let mut h = use_window(&dir, &s, vec![e]);
     pick_only(&mut h, "Two steps");
-    detail_button(&mut h, jn::USE).click();
+    detail_button(&mut h, jn::USE_HERE).click();
     h.run_plan();
     let toast = app(&h).ui.toasts.last().unwrap();
-    assert_eq!(toast.text, "Used the settings of Two steps.");
+    assert_eq!(toast.text, jn::used("Two steps"));
     assert_eq!(
         toast.detail.as_deref(),
         Some("Left out: material Glitter vinyl (not there any more).")
@@ -3126,7 +3149,7 @@ fn a_new_material_with_a_value_left_out_says_where_values_come_from() {
     e.steps[1].force = 99;
     let mut h = use_window(&dir, &s, vec![e]);
     pick_only(&mut h, "Two steps");
-    detail_button(&mut h, jn::USE).click();
+    detail_button(&mut h, jn::USE_HERE).click();
     h.run_plan();
     let toast = app(&h).ui.toasts.last().unwrap();
     let detail = toast.detail.clone().unwrap();
@@ -3156,24 +3179,24 @@ fn a_new_material_with_a_value_left_out_says_where_values_come_from() {
     e.steps[1].force = 99;
     let mut h = use_window(&dir, &s, vec![e]);
     pick_only(&mut h, "Two steps");
-    detail_button(&mut h, jn::USE).click();
+    detail_button(&mut h, jn::USE_HERE).click();
     h.run_plan();
     let detail = app(&h).ui.toasts.last().unwrap().detail.clone().unwrap();
     assert!(!detail.contains(jn::NEW_MATERIAL_VALUES), "{detail}");
 }
 
 #[test]
-fn use_these_settings_is_dimmed_when_the_steps_differ() {
+fn use_on_the_open_design_is_dimmed_when_the_steps_differ() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     common::import_square(&s);
     let e = two_step_job(2, (PAPER, "Copy paper"));
     let mut h = use_window(&dir, &s, vec![e]);
     pick_only(&mut h, "Two steps");
-    assert!(dimmed(&mut h, jn::USE));
+    assert!(dimmed(&mut h, jn::USE_HERE));
     assert!(detail_card(
         &mut h,
-        jn::USE,
+        jn::USE_HERE,
         "This job had 2 steps and the open document has 1, so FlatCraft cannot tell which settings go where."
     ));
     // A second step makes it fit, without picking again.
@@ -3192,7 +3215,424 @@ fn use_these_settings_is_dimmed_when_the_steps_differ() {
         serde_json::json!({ "ids": [sq], "step": two }),
     );
     h.run_plan();
+    assert!(!dimmed(&mut h, jn::USE_HERE));
+}
+
+// ---------------------------------------------------------------- use these settings
+
+/// A project "Fox" with one square at speed 5, force 18, 1 pass, saved
+/// and closed; an empty project is open.
+fn saved_fox(dir: &tempfile::TempDir, s: &SharedSession) -> std::path::PathBuf {
+    let path = dir.path().join("Fox.flatcraft");
+    common::import_square(s);
+    exec(s, "job.set_material", serde_json::json!({ "id": VINYL }));
+    exec(
+        s,
+        "steps.apply",
+        serde_json::json!({ "steps": [{ "id": 1, "speed": 5, "force": 18, "passes": 1 }] }),
+    );
+    exec(s, "project.save", serde_json::json!({ "path": path }));
+    let id = s.lock().unwrap().doc().id();
+    exec(s, "document.new", serde_json::json!({}));
+    exec(s, "document.close", serde_json::json!({ "doc_id": id }));
+    path
+}
+
+/// The job of Fox at speed 3, force 15.
+fn fox_job(path: Option<&std::path::Path>) -> CutEntry {
+    let mut e = filed("f", "Fox", path);
+    e.material_id = VINYL.into();
+    e.steps[0].material_id = VINYL.into();
+    e.steps[0].speed = 3;
+    e.steps[0].force = 15;
+    e
+}
+
+/// Presses `name` in the details and waits until its file is open.
+fn use_it(h: &mut AppHarness, name: &str) {
+    detail_button(h, name).click();
+    h.run_plan();
+    common::wait_for_long(h);
+    h.run_plan();
+}
+
+/// Speed and force of step 1 of the active document.
+fn speed_force(s: &SharedSession) -> (Option<u8>, Option<u8>) {
+    let s = s.lock().unwrap();
+    let step = &s.doc().document.job.steps[0];
+    (step.speed, step.force)
+}
+
+fn active_file(s: &SharedSession) -> Option<std::path::PathBuf> {
+    s.lock().unwrap().doc().path.clone()
+}
+
+/// The last notice: its words, and the card of its Undo if it has one.
+fn notice(h: &AppHarness) -> (String, Option<&'static str>) {
+    use flatcraft::ui::toasts::ToastAction;
+    let t = app(h).ui.toasts.last().expect("a notice");
+    let undo = match &t.action {
+        Some(ToastAction::Undo { card, .. }) => Some(*card),
+        None => None,
+        other => panic!("{other:?}"),
+    };
+    (t.text.clone(), undo)
+}
+
+const UNDO_CARD: Option<&str> = Some("Puts the settings back as they were before.");
+
+#[test]
+fn use_opens_the_file_and_puts_the_settings_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path))]);
+    pick_only(&mut h, "Fox");
     assert!(!dimmed(&mut h, jn::USE));
+    assert!(detail_card(&mut h, jn::USE, jn::USE_CARD));
+    use_it(&mut h, jn::USE);
+    assert_eq!(active_file(&s).as_deref(), Some(&*path));
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+    assert_eq!(common::undo_len(&s), 1);
+    assert_eq!(
+        notice(&h),
+        ("Settings from Fox put back.".to_string(), UNDO_CARD)
+    );
+    assert_eq!(app(&h).ui.toasts.last().unwrap().detail, None);
+    // The app bar has an Undo of its own, above.
+    let undos = h.query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO);
+    let at = undos
+        .map(|n| n.rect().center())
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap();
+    common::click_at(&mut h, at);
+    h.run_plan();
+    assert_eq!(speed_force(&s), (Some(5), Some(18)));
+    assert_eq!(common::undo_len(&s), 0);
+    assert_eq!(notice(&h).1, None, "the button is gone");
+}
+
+#[test]
+fn use_goes_to_the_tab_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    exec(&s, "project.open", serde_json::json!({ "path": path }));
+    let (fox, square) = {
+        let g = s.lock().unwrap();
+        (g.doc().id(), g.doc().document.objects[0].id.0)
+    };
+    let moved = serde_json::json!({ "ids": [square], "x_mm": 77.0, "y_mm": 88.0 });
+    exec(&s, "object.move", moved);
+    let place = |s: &SharedSession| {
+        let s = s.lock().unwrap();
+        let i = s.doc_index(fox).unwrap();
+        format!("{:?}", s.docs[i].document.objects[0].transform)
+    };
+    let there = place(&s);
+    let undo = common::undo_len(&s);
+    exec(&s, "document.new", serde_json::json!({}));
+    let docs = s.lock().unwrap().docs.len();
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path))]);
+    pick_only(&mut h, "Fox");
+    use_it(&mut h, jn::USE);
+    assert_eq!(s.lock().unwrap().docs.len(), docs, "no second Fox");
+    assert_eq!(s.lock().unwrap().doc().id(), fox);
+    assert_eq!(place(&s), there, "the move is there");
+    assert_eq!(common::undo_len(&s), undo + 1);
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(notice(&h).1, UNDO_CARD);
+}
+
+/// The last real change is another one, so an Undo would take that back.
+#[test]
+fn settings_that_are_there_already_offer_no_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    exec(&s, "project.open", serde_json::json!({ "path": path }));
+    let new = serde_json::json!({ "steps": [{ "id": 1, "speed": 3, "force": 15 }] });
+    exec(&s, "steps.apply", new);
+    let (undo, revision) = (common::undo_len(&s), s.lock().unwrap().doc().revision());
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path))]);
+    pick_only(&mut h, "Fox");
+    use_it(&mut h, jn::USE);
+    assert_eq!(
+        notice(&h),
+        (
+            "The settings from Fox are on the design already.".to_string(),
+            None
+        )
+    );
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(common::undo_len(&s), undo);
+    assert_eq!(s.lock().unwrap().doc().revision(), revision);
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+}
+
+#[test]
+fn the_undo_goes_when_the_design_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path))]);
+    pick_only(&mut h, "Fox");
+    use_it(&mut h, jn::USE);
+    assert_eq!(notice(&h).1, UNDO_CARD);
+    exec(&s, "steps.set", serde_json::json!({ "id": 1, "passes": 2 }));
+    h.run_plan();
+    assert_eq!(
+        notice(&h),
+        ("Settings from Fox put back.".to_string(), None)
+    );
+}
+
+#[test]
+fn use_without_a_file_points_to_the_open_design() {
+    for (what, saved, why) in [
+        ("never saved", false, jn::USE_NO_FILE),
+        ("moved", true, jn::USE_GONE),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        common::import_square(&s);
+        let gone = dir.path().join("moved/Fox.flatcraft");
+        let job = fox_job(saved.then_some(gone.as_path()));
+        let mut h = use_window(&dir, &s, vec![job]);
+        pick_only(&mut h, "Fox");
+        assert!(dimmed(&mut h, jn::USE), "{what}");
+        assert!(detail_card(&mut h, jn::USE, why), "{what}");
+        assert!(why.contains(jn::USE_HERE), "{why}");
+        assert!(!dimmed(&mut h, jn::USE_HERE), "{what}");
+        let undo = common::undo_len(&s);
+        use_it(&mut h, jn::USE_HERE);
+        assert_eq!(speed_force(&s), (Some(3), Some(15)), "{what}");
+        assert_eq!(app(&h).ui.workspace, Workspace::Prepare, "{what}");
+        assert_eq!(common::undo_len(&s), undo + 1, "{what}");
+        let said = "Settings from Fox put back.".to_string();
+        assert_eq!(notice(&h), (said, UNDO_CARD), "{what}");
+    }
+}
+
+#[test]
+fn use_on_the_open_design_says_which_and_when_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    let mut two = two_step_job(2, (PAPER, "Copy paper"));
+    two.id = "two".into();
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path)), two]);
+    pick_only(&mut h, "Fox");
+    // A new project.
+    assert!(dimmed(&mut h, jn::USE_HERE));
+    assert!(detail_card(&mut h, jn::USE_HERE, jn::USE_HERE_EMPTY));
+    // Another design with one step.
+    common::import_square(&s);
+    let owl = dir.path().join("Owl.flatcraft");
+    exec(&s, "project.save", serde_json::json!({ "path": owl }));
+    h.run_plan();
+    assert!(!dimmed(&mut h, jn::USE_HERE));
+    assert!(detail_card(
+        &mut h,
+        jn::USE_HERE,
+        "Puts this job's material and passes on Owl, step by step, and speed and force where FlatCraft sent them, as one change you can undo. Use it to make another design the same way."
+    ));
+    // Fox itself.
+    exec(&s, "project.open", serde_json::json!({ "path": path }));
+    h.run_plan();
+    assert!(dimmed(&mut h, jn::USE_HERE));
+    assert!(detail_card(&mut h, jn::USE_HERE, jn::USE_HERE_OWN));
+    assert!(!dimmed(&mut h, jn::USE));
+    // The steps do not fit.
+    pick_only(&mut h, "Two steps");
+    assert!(dimmed(&mut h, jn::USE_HERE));
+    assert!(detail_card(&mut h, jn::USE_HERE, TWO_AND_ONE));
+}
+
+const TWO_AND_ONE: &str = "This job had 2 steps and the open document has 1, so FlatCraft cannot tell which settings go where.";
+
+/// The file is gone, but its design is open in a tab: the two buttons
+/// never point at each other while both are dimmed.
+#[test]
+fn use_works_on_an_open_design_whose_file_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    exec(&s, "project.open", serde_json::json!({ "path": path }));
+    std::fs::remove_file(&path).unwrap();
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path))]);
+    pick_only(&mut h, "Fox");
+    assert!(dimmed(&mut h, jn::OPEN_FILE), "the file is gone");
+    assert!(detail_card(&mut h, jn::USE_HERE, jn::USE_HERE_OWN));
+    assert!(!dimmed(&mut h, jn::USE));
+    use_it(&mut h, jn::USE);
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+    assert_eq!(notice(&h).1, UNDO_CARD);
+}
+
+#[test]
+fn settings_that_do_not_fit_leave_the_design_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    let mut e = two_step_job(2, (PAPER, "Copy paper"));
+    e.document = "Fox".into();
+    e.path = Some(path.clone());
+    let mut h = use_window(&dir, &s, vec![e]);
+    pick_only(&mut h, "Fox");
+    use_it(&mut h, jn::USE);
+    assert_eq!(active_file(&s).as_deref(), Some(&*path));
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
+    let t = app(&h).ui.toasts.last().unwrap();
+    assert_eq!(t.text, TWO_AND_ONE);
+    assert_eq!(t.kind, flatcraft::ui::toasts::ToastKind::Warning);
+    assert_eq!(common::undo_len(&s), 0);
+    assert_eq!(speed_force(&s), (Some(5), Some(18)));
+}
+
+#[test]
+fn a_file_that_vanishes_after_the_look_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let gone = dir.path().join("Fox.flatcraft");
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&gone))]);
+    let w = std::mem::take(&mut app_mut(&mut h).ui.journal);
+    app_mut(&mut h).ui.journal = w.with_file_check(Arc::new(|_| true));
+    pick_only(&mut h, "Fox");
+    assert!(!dimmed(&mut h, jn::USE));
+    use_it(&mut h, jn::USE);
+    let t = app(&h).ui.toasts.last().unwrap();
+    assert_eq!(t.text, jb::again::FILE_GONE);
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
+}
+
+/// Another tab becomes active while the button is held down: nothing
+/// lands on a design the card did not name when the press began.
+#[test]
+fn use_on_the_open_design_never_lands_on_another_one() {
+    for switch in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        common::import_square(&s);
+        let first = s.lock().unwrap().doc().id();
+        exec(&s, "document.new", serde_json::json!({}));
+        common::import_square(&s);
+        let mut h = use_window(&dir, &s, vec![fox_job(None)]);
+        pick_only(&mut h, "Fox");
+        let at = detail_button(&mut h, jn::USE_HERE).rect().center();
+        h.drag_at(at);
+        h.step();
+        if switch {
+            exec(
+                &s,
+                "document.switch",
+                serde_json::json!({ "doc_id": first }),
+            );
+            h.step();
+        }
+        h.drop_at(at);
+        h.step();
+        h.run_plan();
+        // Without the switch the same press and release count.
+        let undos: Vec<usize> = {
+            let s = s.lock().unwrap();
+            s.docs.iter().map(|d| d.undo.undo_len()).collect()
+        };
+        assert_eq!(undos, if switch { [1, 1] } else { [1, 2] });
+        assert_eq!(app(&h).ui.workspace == Workspace::Journal, switch);
+    }
+}
+
+/// The project may be on a drive that does not answer: the window draws
+/// on, only what needs the file waits, and another job's file answers.
+#[test]
+fn a_drive_that_hangs_never_holds_the_journal() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let near = saved_fox(&dir, &s);
+    common::import_square(&s);
+    let far = std::path::PathBuf::from("/Volumes/Away/Bat.flatcraft");
+    let mut bat = fox_job(Some(&far));
+    bat.id = "b".into();
+    bat.document = "Bat".into();
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&near)), bat]);
+    let (answer, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let (asked, late) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (n, ran_out) = (asked.clone(), late.clone());
+    let slow = far.clone();
+    let w = std::mem::take(&mut app_mut(&mut h).ui.journal);
+    app_mut(&mut h).ui.journal = w.with_file_check(Arc::new(move |file| {
+        if file == slow {
+            n.fetch_add(1, Ordering::SeqCst);
+            // On the window's own thread this runs out.
+            let late = wait.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            ran_out.store(late.is_err(), Ordering::SeqCst);
+        }
+        true
+    }));
+    // Frames without waiting for the disk.
+    let pick = |h: &mut AppHarness, doc: &str| {
+        let rect = app(h).ui.journal.rect.expect("the journal is drawn");
+        h.query_all_by_label(doc)
+            .find(|n| rect.contains(n.rect().center()) && n.accesskit_node().role() == Role::Label)
+            .expect("the row")
+            .click();
+        for _ in 0..4 {
+            h.step();
+        }
+    };
+    let off =
+        |h: &AppHarness, name: &str| node(h, Role::Button, name).accesskit_node().is_disabled();
+    pick(&mut h, "Bat");
+    assert!(app(&h).ui.journal.looks_for_files());
+    for name in [jn::USE, jn::SHOW_FILE, jn::OPEN_FILE] {
+        assert!(off(&h, name), "{name}");
+        node(&h, Role::Button, name).hover();
+        for _ in 0..4 {
+            h.step();
+        }
+        let says = h.query_all_by_label_contains(jb::again::FILE_LOOKING);
+        assert!(says.count() > 0, "{name}");
+    }
+    assert!(!off(&h, jn::USE_HERE), "a way on");
+    // Another drive answers.
+    h.hover_at(egui::pos2(1.0, 1.0));
+    pick(&mut h, "Fox");
+    step_until(&mut h, "the near file", |h| !off(h, jn::USE));
+    // Back on it, also after another workspace: not asked twice.
+    pick(&mut h, "Bat");
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.step();
+    enter(&mut h);
+    h.step();
+    assert!(off(&h, jn::USE));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(!late.load(Ordering::SeqCst), "the window waited");
+    answer.send(()).unwrap();
+    step_until(&mut h, "the far file", |h| !off(h, jn::USE));
+}
+
+#[test]
+fn make_it_again_still_lands_in_layout() {
+    use flatcraft::ui::recipes;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    let mut e = fox_job(Some(&path));
+    e.recipe = Some("Fox stickers".into());
+    let mut h = use_window(&dir, &s, vec![e]);
+    pick_only(&mut h, "Fox stickers");
+    use_it(&mut h, recipes::MAKE_AGAIN);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+    assert_eq!(notice(&h), (recipes::made_again("Fox stickers"), None));
 }
 
 #[test]
@@ -3207,7 +3647,13 @@ fn the_detail_buttons_take_tab() {
     h.hover_at(egui::pos2(1.0, 1.0));
     node(&h, Role::TextInput, jn::SEARCH_NAME).click();
     h.run_plan();
-    let names = [jn::SHOW_FILE, jn::OPEN_FILE, jb::RATE, jn::USE];
+    let names = [
+        jn::SHOW_FILE,
+        jn::OPEN_FILE,
+        jn::USE,
+        jn::USE_HERE,
+        jb::RATE,
+    ];
     let mut seen = std::collections::HashSet::new();
     for _ in 0..40 {
         let rect = app(&h).ui.journal.detail.unwrap();
@@ -4639,7 +5085,7 @@ fn use_and_make_again_wait_for_a_job_of_the_document() {
     e.path = Some(path);
     e.recipe = Some("Line again".into());
     let log_ = Arc::new(Mutex::new(CutLog {
-        entries: vec![e.clone()],
+        entries: vec![e.clone(), bladed(entry("o", "Owl", "2026-12-09T10:00:00Z"))],
         ..CutLog::default()
     }));
     common::to_layout(&mut w.h);
@@ -4662,6 +5108,11 @@ fn use_and_make_again_wait_for_a_job_of_the_document() {
         recipes::MAKE_AGAIN,
         recall::WAITING_LINE_WHY
     ));
+    // The settings of another job do not go on it either.
+    pick_only(&mut w.h, "Owl");
+    assert!(dimmed(&mut w.h, jn::USE_HERE));
+    let why = recall::WAITING_LINE_WHY;
+    assert!(detail_card(&mut w.h, jn::USE_HERE, why));
     // A click drawn before the job waited.
     let ctx = w.h.ctx.clone();
     app_mut(&mut w.h).apply(&ctx, vec![Action::MakeAgain(Box::new(e))]);

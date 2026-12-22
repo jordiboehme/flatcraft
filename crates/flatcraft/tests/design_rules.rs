@@ -1442,7 +1442,12 @@ fn no_text_names_the_jobs_list_window_or_the_start_check_dialog() {
 /// The Journal is a workspace: no text and no comment calls it a window.
 #[test]
 fn no_text_names_the_journal_window() {
-    const OLD: [&str; 3] = ["Journal window", "journal window", "JournalWindow"];
+    const OLD: [&str; 4] = [
+        "Journal window",
+        "journal window",
+        "JournalWindow",
+        "Journal in the Window menu",
+    ];
     let bad = lines_with(&OLD, |_, _| false);
     assert!(bad.is_empty(), "texts name the Journal's window: {bad:#?}");
 }

@@ -4529,10 +4529,23 @@ fn a_row_that_cannot_run_says_why_and_offers_the_settings() {
     let s = app(&h).session.clone();
     let step = s.lock().unwrap().doc().document.job.steps[0].clone();
     assert_eq!((step.speed, step.force), (Some(7), Some(21)));
-    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
-    let used = jn::used("Bee");
-    assert!(app(&h).ui.toasts.iter().any(|t| t.text == used));
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(undo_of(&h, "Settings from Bee put back."), Some(true));
     assert!(runner_jobs(&s).is_empty(), "nothing is sent");
+}
+
+/// Whether the notice `text` has the Undo of settings put back; `None`
+/// without such a notice.
+fn undo_of(h: &AppHarness, text: &str) -> Option<bool> {
+    use flatcraft::ui::toasts::{ToastAction, UNDO_SETTINGS_CARD};
+    let t = app(h).ui.toasts.iter().find(|t| t.text == text)?;
+    Some(matches!(
+        t.action,
+        Some(ToastAction::Undo {
+            card: UNDO_SETTINGS_CARD,
+            ..
+        })
+    ))
 }
 
 #[test]
@@ -4550,7 +4563,7 @@ fn use_these_settings_needs_the_file() {
             wrong.push(what);
         }
         // What to do, too, and it works: the Journal needs no file.
-        for way in ["Layout", "Journal in the Window menu", ra::USE] {
+        for way in ["Layout", "go to the Journal", jn::USE_HERE] {
             assert!(why.contains(way), "{way:?} is not in {why:?}");
         }
         let s = app(&h).session.clone();
@@ -4583,15 +4596,15 @@ fn pick_in_the_journal(h: &mut AppHarness, name: &str) {
     h.run_plan();
 }
 
-/// Presses "Use these settings" of the job `name` in the Journal.
+/// Presses "Use on the open design" of the job `name` in the Journal.
 fn use_in_the_journal(h: &mut AppHarness, name: &str) {
     pick_in_the_journal(h, name);
-    step_patiently(h, "the button in the Journal", |h| offered(h, jn::USE));
+    step_patiently(h, "the button in the Journal", |h| offered(h, jn::USE_HERE));
     // It can stand below the end of the detail area.
-    h.get_by_role_and_label(Role::Button, jn::USE)
+    h.get_by_role_and_label(Role::Button, jn::USE_HERE)
         .scroll_to_me();
     h.run_plan();
-    press_bar(h, jn::USE);
+    press_bar(h, jn::USE_HERE);
 }
 
 /// The way over the Journal needs an open design with as many steps as
@@ -4627,13 +4640,14 @@ fn the_way_over_the_journal_needs_as_many_steps() {
     pick_in_the_journal(&mut h, "Bee");
     let why = "This job had 2 steps and the open document has 1, so FlatCraft cannot tell which settings go where.";
     step_patiently(&mut h, "the dimmed button", |h| {
-        h.query_by_role_and_label(Role::Button, jn::USE).is_some()
+        h.query_by_role_and_label(Role::Button, jn::USE_HERE)
+            .is_some()
     });
-    h.get_by_role_and_label(Role::Button, jn::USE)
+    h.get_by_role_and_label(Role::Button, jn::USE_HERE)
         .scroll_to_me();
     h.run_plan();
-    assert!(bar_dimmed(&h, jn::USE), "one step");
-    assert!(card_says(&mut h, jn::USE, why));
+    assert!(bar_dimmed(&h, jn::USE_HERE), "one step");
+    assert!(card_says(&mut h, jn::USE_HERE, why));
 
     let svg = RECT_SVG.replace("x=\"20\"", "x=\"100\"");
     let params = json!({ "name": "rect", "svg": svg });
@@ -5758,16 +5772,16 @@ fn use_these_settings_instead_cancels_and_opens_the_design() {
             picked,
             b.opened(),
             cutlog::read(b.dir.path()).entries.len(),
-            error_toasts(&b.h),
+            (error_toasts(&b.h), undo_of(&b.h, &jn::used("Rect"))),
         );
         let want = (
             1,
-            Workspace::Layout,
+            Workspace::Prepare,
             true,
             Some(RowKey::Entry(b.entry.clone())),
             opened,
             logged,
-            Vec::new(),
+            (Vec::new(), Some(true)),
         );
         if got != want {
             wrong.push(format!("open {open}: {got:?}"));

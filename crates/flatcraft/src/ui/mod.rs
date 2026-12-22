@@ -22,6 +22,7 @@ pub mod debug;
 pub mod devices;
 pub mod dialog;
 pub mod export_dialog;
+pub(crate) mod file_looks;
 pub mod files;
 pub mod fonts;
 pub mod frame;
@@ -2744,8 +2745,8 @@ impl FlatCraftApp {
                     }
                 }
             }
-            long::Then::MakeAgain { path, entry, said } => {
-                self.made_again_opened(&path, &entry, said, &v);
+            long::Then::MakeAgain { path, entry, after } => {
+                self.made_again_opened(&path, &entry, after, &v);
             }
             long::Then::Sample => {
                 for w in v["warnings"].as_array().into_iter().flatten() {
@@ -3938,8 +3939,8 @@ impl FlatCraftApp {
                 params,
             } => self.use_last_good(ctx, job, doc_id, params),
             Action::MakeAgain(entry) => {
-                let said = recipes::made_again(recipes::name(&entry));
-                self.make_again(*entry, said);
+                let after = recipes::PutBack::recipe(recipes::name(&entry));
+                self.make_again(*entry, after);
             }
             Action::PutBack { doc_id } => {
                 self.run_on(doc_id, "job.put_back", json!({}));

@@ -43,16 +43,19 @@ use std::sync::{Arc, mpsc};
 use egui::{Rect, Ui};
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, JobEnd};
 use flatcraft_engine::journal::{self as log_view, EndKind, Filter, Kind, RatingKind, Sort, When};
+use flatcraft_engine::session::Origin;
 
 use self::detail::Edits;
 use crate::ui::cut_bar;
+use crate::ui::file_looks::{self, FileLooks};
 use crate::ui::frame::FrameCx;
 use crate::ui::job_picture::{self, OnePicture, RowPictures, Shows};
 use crate::ui::jobs;
 use crate::ui::outcome;
+use crate::ui::recipes::PutBack;
 use crate::ui::theme::Tokens;
 use crate::ui::toasts::{Toast, ToastAction};
-use crate::ui::{Action, FlatCraftApp, Workspace, lock};
+use crate::ui::{Action, FlatCraftApp, Workspace, lock, person_text};
 
 // ---------------------------------------------------------------- texts
 
@@ -182,9 +185,17 @@ pub const NO_FILE: &str =
 pub const UNSAVED_CHANGES: &str = "Sent with unsaved changes: the file may differ.";
 /// "Use these settings" in the detail area.
 pub const USE: &str = "Use these settings";
-pub const USE_CARD: &str = "Puts this job's material and passes on the open document, step by step, and speed and force where FlatCraft sent them, as one change you can undo. Use it to cut the same thing again the same way.";
-/// Why Use these settings is dimmed on Home.
-pub const NO_DOC: &str = "Open a document first: the settings go onto the document that is open.";
+pub const USE_CARD: &str = "Opens this job's project file and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Then change what you like and send it from Prepare.";
+/// Why it is dimmed for a job of a design without a project file.
+pub const USE_NO_FILE: &str = "This design had no project file when the job was sent. Press Use on the open design to put the settings on the design you have open.";
+/// Why it is dimmed when the project file is gone.
+pub const USE_GONE: &str = "The project file is not there any more. Press Use on the open design to put the settings on the design you have open.";
+/// "Use on the open design" beside it.
+pub const USE_HERE: &str = "Use on the open design";
+/// Why it is dimmed on the job's own design.
+pub const USE_HERE_OWN: &str = "The open design is the one of this job. Press Use these settings.";
+/// Why it is dimmed while the open design has no object.
+pub const USE_HERE_EMPTY: &str = "The open design is empty. Open a design or import one first.";
 /// The detail area with no job picked.
 pub const NONE_PICKED: &str = "Pick a job to see how it was made and to make it again.";
 /// The rail of the Details panel with no job picked.
@@ -192,7 +203,7 @@ pub const NONE_PICKED_RAIL: &str = "No job picked";
 /// The card of a "-" in the step table of an HPGL job.
 pub const NOT_SENT: &str = "Set on the cutter's panel. FlatCraft did not send it.";
 /// Why a job FlatCraft 0.1.0 logged (no `end`) cannot be rated.
-pub const OLD_NOT_RATED: &str = "FlatCraft 0.1.0 did not write down how this job ended, so it cannot be rated. Use these settings still works.";
+pub const OLD_NOT_RATED: &str = "FlatCraft 0.1.0 did not write down how this job ended, so it cannot be rated. You can still use its settings.";
 /// Added to the Use toast's detail when a step gets a new material and
 /// something was left out: `steps.apply` starts such a step from the new
 /// material's values.
@@ -296,12 +307,24 @@ pub fn many_picked_rail(n: usize) -> String {
     format!("{n} jobs picked")
 }
 
-/// The toast after Use these settings.
-pub fn used(document: &str) -> String {
-    format!("Used the settings of {document}.")
+/// The card of [`USE_HERE`] while the design `design` is open.
+pub fn use_here_card(design: &str) -> String {
+    format!(
+        "Puts this job's material and passes on {design}, step by step, and speed and force where FlatCraft sent them, as one change you can undo. Use it to make another design the same way."
+    )
 }
 
-/// Why Use these settings is dimmed when nothing of the job fits.
+/// The notice once the settings of the job `job` are back on a design.
+pub fn used(job: &str) -> String {
+    format!("Settings from {job} put back.")
+}
+
+/// The same when the design had them already.
+pub fn same(job: &str) -> String {
+    format!("The settings from {job} are on the design already.")
+}
+
+/// Why Use on the open design is dimmed when nothing of the job fits.
 pub fn nothing_to_use(left_out: &[String]) -> String {
     format!(
         "None of this job's settings fit the open document. Left out: {}.",
@@ -466,8 +489,8 @@ fn listed(log: &CutLog, removed: bool) -> &[CutEntry] {
 /// What reads the journal: [`cutlog::read_all`], or a test's stand-in.
 pub type Reader = Arc<dyn Fn(&Path) -> CutLog + Send + Sync>;
 /// Whether a job's file is there (tests and the screenshots put their own
-/// in place of `Path::exists`).
-pub type FileCheck = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+/// in place of `Path::exists`). It runs on a thread.
+pub type FileCheck = file_looks::There;
 
 /// The Journal's state.
 pub struct JournalState {
@@ -530,10 +553,12 @@ pub struct JournalState {
     /// Where the details were drawn last frame, under the panel's header;
     /// `None` while the panel is folded and in another workspace.
     pub detail: Option<Rect>,
-    /// The picked entry whose file was looked at, and whether it is there:
-    /// looked at once per pick.
-    there: Option<(String, bool)>,
-    /// Why Use these settings is dimmed (`None`: it is not), worked out
+    /// Whether the picked jobs' files are there, asked on threads
+    /// ([`FileLooks`]).
+    files: FileLooks,
+    /// The picked entry whose file was asked for: once per pick.
+    looked: Option<String>,
+    /// Why Use on the open design is dimmed (`None`: it is not), worked out
     /// for (entry id, document id, document revision).
     use_why: Option<(UseKey, Option<String>)>,
     /// The detail's text fields.
@@ -549,9 +574,15 @@ type UseKey = (String, u64, u64);
 /// What putting a job's settings on the open document came to
 /// ([`FlatCraftApp::apply_entry`]).
 pub(crate) enum Applied {
-    /// Done, as one undo step; `detail` names what was left out.
-    Done { detail: Option<String> },
-    /// Nothing changed: why (the steps do not match, or nothing fits).
+    /// Done. `detail` names what was left out. `undo` is the document and
+    /// its revision after this one undo step; `None`: nothing changed, the
+    /// settings were there already.
+    Done {
+        detail: Option<String>,
+        undo: Option<(u64, u64)>,
+    },
+    /// Not done: why (another document is active, the steps do not match,
+    /// or nothing fits).
     Refused(String),
     /// `steps.apply` failed; a toast said why already.
     Failed,
@@ -584,7 +615,8 @@ impl Default for JournalState {
             scroll_to: None,
             view: None,
             detail: None,
-            there: None,
+            files: FileLooks::default(),
+            looked: None,
             use_why: None,
             edits: Edits::default(),
             asked: Vec::new(),
@@ -623,7 +655,7 @@ impl JournalState {
     /// The person came: a moved file is seen, and a read that failed is
     /// tried again.
     fn arrive(&mut self) {
-        self.there = None;
+        self.looked = None;
         // It may have failed after they left.
         self.take_read();
         if self.failed {
@@ -647,6 +679,11 @@ impl JournalState {
     pub fn with_reader(mut self, f: Reader) -> Self {
         self.reader = f;
         self
+    }
+
+    /// A thread still looks whether a job's file is there.
+    pub fn looks_for_files(&self) -> bool {
+        self.files.looking()
     }
 
     /// Asks `f` whether a job's file is there, in place of `Path::exists`
@@ -962,9 +999,11 @@ pub(super) enum Do {
     MakeAgain(String),
     /// "How did it go?" for the loaded entry with this id.
     Rate(String),
-    /// Put the settings of the loaded entry with this id on the open
-    /// document.
+    /// Put the settings of the loaded entry with this id back on its own
+    /// design.
     Use(String),
+    /// Put them on the open design.
+    UseHere(String),
     /// Keep the loaded entry `id` as a recipe named `name`, or rename it.
     Pin { id: String, name: String },
     /// Take the pin off the loaded entry with this id.
@@ -993,7 +1032,7 @@ pub(crate) fn before_panels(ui: &mut Ui, cx: &mut FrameCx<'_>) {
         }
     }
     st.rebuild(&jiff::tz::TimeZone::system());
-    cx.app.look_at_pick();
+    cx.app.look_at_pick(ui.ctx());
 }
 
 // ---------------------------------------------------------------- app
@@ -1035,12 +1074,13 @@ impl FlatCraftApp {
 
     /// What the detail area of the one picked job needs beyond the entry:
     /// its text fields (filled once per pick), whether its file is there
-    /// (looked at once per pick) and why Use these settings is dimmed (worked out again when the pick or the
-    /// open document changed).
-    fn look_at_pick(&mut self) {
+    /// (asked on a thread, once per pick) and why Use on the open design is
+    /// dimmed (worked out again when the pick or the open document changed).
+    fn look_at_pick(&mut self, ctx: &egui::Context) {
         let w = &mut self.ui.journal;
+        w.files.take();
         let Some(id) = w.one_picked() else {
-            w.there = None;
+            w.looked = None;
             w.use_why = None;
             w.edits = Edits::default();
             return;
@@ -1061,10 +1101,13 @@ impl FlatCraftApp {
                 note: String::new(),
             };
         }
-        if w.there.as_ref().is_none_or(|(at, _)| *at != id) {
-            let there = e.path.as_ref().is_some_and(|p| (w.file_check)(p));
-            w.there = Some((id.clone(), there));
+        if let Some(file) = &e.path {
+            if w.looked.as_ref() != Some(&id) {
+                w.files.forget(file);
+            }
+            w.files.ask(file, &w.file_check, ctx);
         }
+        w.looked = Some(id.clone());
         if w.is_removed(&id) {
             return;
         }
@@ -1104,82 +1147,92 @@ impl FlatCraftApp {
         }
     }
 
-    /// "Use these settings": the plan of the entry `id` for the open
-    /// document, as one `steps.apply` (one undo step), then a notice that
-    /// names what was left out.
+    /// "Use these settings": puts the settings of the entry `id` back on its
+    /// own design, whose tab comes to the front or whose file opens
+    /// ([`Self::make_again`]).
     fn use_settings(&mut self, id: &str) {
-        if self.ui.journal.is_removed(id) {
-            return;
-        }
-        let Some(e) = self.ui.journal.loaded(id).cloned() else {
-            return;
-        };
-        // The click may come from a frame drawn before a job of the open
-        // document waited.
-        let doc = lock(&self.session).doc().id();
-        if let Some(why) = self.doc_job_holds_now(doc) {
-            self.toast(Toast::info(why));
-            return;
-        }
-        match self.apply_entry(&e) {
-            Applied::Done { detail } => {
-                let mut toast = Toast::info(used(&e.document));
-                if let Some(detail) = detail {
-                    toast = toast.with_detail(detail);
-                }
-                self.toast(toast);
-            }
-            Applied::Refused(why) => self.toast(Toast::info(why)),
-            Applied::Failed => {}
+        if let Some((e, after)) = self.settings_of(id) {
+            self.make_again(e, after);
         }
     }
 
-    /// Puts the settings of the job `e` on the active document: its plan
-    /// ([`log_view::use_plan`]) as one `steps.apply` (one undo step). Used
-    /// by Use these settings and Make it again, which say it in their own
-    /// words.
-    pub(crate) fn apply_entry(&mut self, e: &CutEntry) -> Applied {
-        let (plan, doc_id, new_material) = {
-            let s = lock(&self.session);
-            let plan = log_view::use_plan(&s, e);
+    /// "Use on the open design": the same on the design the details named.
+    /// Refused, the person stays here.
+    fn use_here(&mut self, id: &str) {
+        let shown = self.ui.journal.use_why.as_ref();
+        let Some(doc_id) = shown.filter(|(k, _)| k.0 == id).map(|(k, _)| k.1) else {
+            return;
+        };
+        if let Some((e, after)) = self.settings_of(id) {
+            self.put_back_here(doc_id, &e, after);
+        }
+    }
+
+    /// The loaded entry `id` and what follows once its settings are back;
+    /// `None` for a removed job.
+    fn settings_of(&self, id: &str) -> Option<(CutEntry, PutBack)> {
+        let w = &self.ui.journal;
+        let e = w.loaded(id).filter(|_| !w.is_removed(id))?.clone();
+        let name = jobs::person_name(&e.document, e.path.is_some());
+        Some((e, PutBack::settings(&name)))
+    }
+
+    /// Puts the settings of the job `e` on the document `doc_id` while it is
+    /// the active one: its plan ([`log_view::use_plan`]) as one
+    /// `steps.apply` (one undo step). Planned, done and compared under one
+    /// lock, so a change of an agent never counts as this one. Used by
+    /// [`Self::put_back_here`], which says it.
+    pub(crate) fn apply_entry(&mut self, doc_id: u64, e: &CutEntry) -> Applied {
+        let (result, left_out, new_material, undo) = {
+            let mut s = lock(&self.session);
+            if s.doc().id() != doc_id {
+                return Applied::Refused(flatcraft_engine::unlocked::NOT_ACTIVE.into());
+            }
+            let plan = match log_view::use_plan(&s, e) {
+                Ok(p) if p.applied > 0 => p,
+                Ok(p) => return Applied::Refused(nothing_to_use(&p.left_out)),
+                Err(why) => return Applied::Refused(why),
+            };
             let job = &s.doc().document.job;
             // A step whose material changes starts from that material's
             // values (`steps.apply`).
-            let new_material = plan.as_ref().is_ok_and(|p| {
-                p.params["steps"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|it| {
-                        let step = it["id"]
-                            .as_u64()
-                            .and_then(|n| u32::try_from(n).ok())
-                            .and_then(|n| job.step(flatcraft_core::document::StepId(n)));
-                        match (it["material_id"].as_str(), step) {
-                            (Some(m), Some(st)) => st.material_id != m,
-                            _ => false,
-                        }
-                    })
-            });
-            (plan, s.doc().id(), new_material)
+            let new_material = plan.params["steps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|it| {
+                    let step = it["id"]
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .and_then(|n| job.step(flatcraft_core::document::StepId(n)));
+                    match (it["material_id"].as_str(), step) {
+                        (Some(m), Some(st)) => st.material_id != m,
+                        _ => false,
+                    }
+                });
+            let before = s.doc().revision();
+            let result = s.execute("steps.apply", plan.params, Origin::User);
+            let after = s.doc().revision();
+            // The same revision: nothing changed and there is no undo step.
+            let undo = (after != before).then_some((doc_id, after));
+            (result, plan.left_out, new_material, undo)
         };
-        let plan = match plan {
-            Ok(p) if p.applied > 0 => p,
-            Ok(p) => return Applied::Refused(nothing_to_use(&p.left_out)),
-            Err(why) => return Applied::Refused(why),
-        };
-        if self.run_on(doc_id, "steps.apply", plan.params).is_none() {
-            return Applied::Failed;
+        match result {
+            Ok(v) => self.after_command("steps.apply", &v),
+            Err(why) => {
+                self.toast(Toast::error(person_text(&why)));
+                return Applied::Failed;
+            }
         }
-        let detail = (!plan.left_out.is_empty()).then(|| {
-            let mut detail = format!("Left out: {}.", plan.left_out.join(", "));
+        let detail = (!left_out.is_empty()).then(|| {
+            let mut detail = format!("Left out: {}.", left_out.join(", "));
             if new_material {
                 detail.push(' ');
                 detail.push_str(NEW_MATERIAL_VALUES);
             }
             detail
         });
-        Applied::Done { detail }
+        Applied::Done { detail, undo }
     }
 
     /// Keep as a recipe and Rename (`name`), Stop keeping it (`None`) for
@@ -1323,6 +1376,7 @@ impl FlatCraftApp {
                 }
                 Do::Rate(id) => self.rate_loaded(&id),
                 Do::Use(id) => self.use_settings(&id),
+                Do::UseHere(id) => self.use_here(&id),
                 Do::Pin { id, name } => self.pin_loaded(&id, Some(&name)),
                 Do::Unpin(id) => self.pin_loaded(&id, None),
                 Do::AddNote { id, text } => self.note_loaded(&id, &text),

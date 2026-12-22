@@ -100,13 +100,13 @@ pub enum Then {
         path: PathBuf,
         replaces: Option<PathBuf>,
     },
-    /// What [`Then::Open`] does, then the settings of the recipe `entry`
-    /// on the document that opened ("Make it again").
+    /// What [`Then::Open`] does, then the settings of the job `entry` on
+    /// the document that opened ("Make it again", "Use these settings").
     MakeAgain {
         path: PathBuf,
         entry: Box<flatcraft_engine::cutlog::CutEntry>,
-        /// The notice once the settings are on it.
-        said: String,
+        /// What follows once the settings are on it.
+        after: super::recipes::PutBack,
     },
     /// The warnings and Layout.
     Sample,

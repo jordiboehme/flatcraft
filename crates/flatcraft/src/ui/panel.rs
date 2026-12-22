@@ -55,7 +55,8 @@ pub struct Panel {
     pub default_width: f32,
     /// The narrowest its edge drags it.
     pub min_width: f32,
-    /// The room beside it that its edge never takes; 0: none is kept.
+    /// The room beside it that its edge never takes, once it is wider than
+    /// `default_width`; 0: none is kept.
     pub leaves: f32,
     /// The panel folds on its own below this window width.
     pub auto_below: f32,
@@ -205,7 +206,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>, id: SidePanel) {
             Side::Left => egui::Panel::left(p.egui_id),
             Side::Right => egui::Panel::right(p.egui_id),
         };
-        let widest = (ui.available_width() - p.leaves).max(p.min_width);
+        let widest = (ui.available_width() - p.leaves).max(p.default_width);
         let shown = frame
             .resizable(true)
             .default_size(p.default_width)

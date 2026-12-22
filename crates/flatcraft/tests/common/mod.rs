@@ -264,6 +264,7 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.sysclip.busy()
         || app.ui.start_check.looking()
         || app.ui.jobs.kept.looking()
+        || app.ui.journal.looks_for_files()
         || reads_job_pictures(app)
 }
 

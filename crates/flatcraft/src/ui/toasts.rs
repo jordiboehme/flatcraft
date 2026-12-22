@@ -60,6 +60,10 @@ pub const UNDO_BOTH_RESET_CARD: &str =
 pub const UNDO_MATERIAL_CARD: &str =
     "Takes back the material change, with the values you set by hand.";
 
+/// The hover card of [`UNDO`] on the notice of a job's settings that are
+/// back on a design.
+pub const UNDO_SETTINGS_CARD: &str = "Puts the settings back as they were before.";
+
 /// The hover card of [`UNDO`] on the notice of a paste.
 pub const UNDO_PASTE_CARD: &str = "Takes the pasted objects away again.";
 
