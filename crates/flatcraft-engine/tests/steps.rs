@@ -884,6 +884,46 @@ fn a_colour_change_brings_the_pause_back() {
     }
 }
 
+/// What the warm-up cut goes by: only sheets that are surely two may count
+/// as two, whatever the person is told to load.
+#[test]
+fn surely_another_sheet_needs_two_known_colours() {
+    use flatcraft_core::document::{Step, Tool};
+    use flatcraft_engine::steps::surely_another_sheet;
+    let step = |colour: Option<[u8; 3]>| {
+        let mut s = Step::new(StepId(1), "Step 1", "vinyl");
+        s.material_colour = colour;
+        s
+    };
+    let red = step(Some([0xD6, 0x28, 0x28]));
+    let blue = step(Some([0x25, 0x63, 0xC9]));
+    let none = step(None);
+    let mut mixed = step(None);
+    mixed.name = "Mixed colours".into();
+    let mut pen = blue.clone();
+    pen.tool = Tool::Pen;
+    let mut paper = step(None);
+    paper.material_id = "paper".into();
+    let mut drawn = paper.clone();
+    drawn.tool = Tool::Pen;
+    for (a, b, two) in [
+        (&red, &blue, true),
+        (&red, &paper, true),
+        (&red, &drawn, true),
+        // The same red comes back.
+        (&red, &red, false),
+        // Nobody knows.
+        (&none, &red, false),
+        (&none, &none, false),
+        (&mixed, &red, false),
+        // A pen's colour is no sheet's.
+        (&red, &pen, false),
+    ] {
+        assert_eq!(surely_another_sheet(a, b), two, "{a:?} {b:?}");
+        assert_eq!(surely_another_sheet(b, a), two, "{b:?} {a:?}");
+    }
+}
+
 /// The job leaves out a step with nothing to cut, so it is not the step
 /// before either: not its sheet, not its tool and not its mat.
 #[test]

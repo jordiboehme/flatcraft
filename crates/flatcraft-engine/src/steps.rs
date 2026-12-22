@@ -52,15 +52,36 @@ pub fn active(doc: &Document) -> StepId {
 ///
 /// It answers "can what these two cut overlap": the hints about close and
 /// overlapping objects ask it ([`on_different_sheets`]), and the split by
-/// colour takes the mat out by it. It is false beside a pen step, so it does
-/// not answer "is the person told to load another sheet": that is
-/// [`crate::jobs::check::asks_for_another_sheet`]. Both share
-/// [`other_colour`]. A step whose sheet nobody knows the colour of may be cut
+/// colour takes the mat out by it. It is false beside a pen step, and it
+/// takes "Mixed colours" for a sheet of their own, so it is not for a cut
+/// that must stay clear of what lies on a sheet: that is
+/// [`surely_another_sheet`]. What the person is told to load is a third
+/// question (`jobs::check::swap`), about the sheet that is in now. A step
+/// whose sheet nobody knows the colour of may be cut
 /// from the same one. The order of `a` and `b` does not matter.
 pub fn another_sheet(a: &Step, b: &Step) -> bool {
     a.tool == Tool::Blade
         && b.tool == Tool::Blade
         && (a.material_id != b.material_id || other_colour(a, b))
+}
+
+/// Whether steps `a` and `b` surely need two different sheets: another
+/// material, whatever the tools, or two blade steps with two known colours
+/// that do not look the same. In any doubt they share one: no colour, "Mixed
+/// colours", or a pen, whose colour says nothing about the sheet.
+///
+/// It answers "may a cut of `a` ignore what `b` has on the mat", once the
+/// mat came out between them: the warm-up cut goes by it. The sentences for
+/// the person must not be used for that: they say what is not in now, and a
+/// sheet that comes back still has its pieces on it.
+pub fn surely_another_sheet(a: &Step, b: &Step) -> bool {
+    a.material_id != b.material_id
+        || a.tool == Tool::Blade
+            && b.tool == Tool::Blade
+            && matches!(
+                (a.material_colour, b.material_colour),
+                (Some(x), Some(y)) if !colour::same(x, y)
+            )
 }
 
 /// Whether the material colours of `a` and `b` surely differ: the sheets of

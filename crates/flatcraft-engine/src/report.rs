@@ -3997,6 +3997,10 @@ pub(crate) mod tests {
     /// bars) on a grid at 9.2 mm, 25 to a row, so neighbouring squares are
     /// 1.2 mm apart: the same density whatever `n`.
     fn sheet(n: usize) -> JobInput {
+        input_of(&sheet_doc(n))
+    }
+
+    fn sheet_doc(n: usize) -> flatcraft_core::document::Document {
         use flatcraft_core::document::{Document, JobSettings, Source};
         use flatcraft_core::geometry::CutPath;
         let mut doc = Document::new(JobSettings::single(
@@ -4035,6 +4039,10 @@ pub(crate) mod tests {
             let o = doc.get_mut(id).unwrap();
             o.transform.center_mm = o.local_bounds.center();
         }
+        doc
+    }
+
+    fn input_of(doc: &flatcraft_core::document::Document) -> JobInput {
         let dir = tempfile::tempdir().unwrap();
         let store = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
         let plotter = store.plotter("file-output-gpgl-cameo2").unwrap();
@@ -4047,7 +4055,29 @@ pub(crate) mod tests {
         let material = s
             .resolve_material(doc.job.primary(), &plotter, None)
             .unwrap();
-        JobInput::from_parts(&doc, plotter, &material)
+        JobInput::from_parts(doc, plotter, &material)
+    }
+
+    /// The steps the hints count are the steps a send runs: a hidden,
+    /// skipped or already cut object and a bridge cut nothing.
+    #[test]
+    fn the_hints_and_a_send_know_the_same_steps() {
+        use flatcraft_core::bridge::Bridge;
+        use flatcraft_core::document::Step;
+        let mut doc = sheet_doc(6);
+        for k in 1..6 {
+            let id = StepId(k as u32 + 1);
+            doc.job.steps.push(Step::new(id, "Step", "copy-paper"));
+            doc.objects[k].step = id;
+        }
+        doc.objects[1].visible = false;
+        doc.objects[2].cut_enabled = false;
+        doc.objects[3].cut_alone = true;
+        doc.objects[4].bridge = Some(Bridge::new(vec![[0.0, 0.0], [5.0, 0.0]], 2.0));
+        let run = crate::journal::cutting_steps(&doc);
+        assert_eq!(run, [StepId(1), StepId(6)]);
+        let hints: Vec<StepId> = cutting_steps(&input_of(&doc)).into_iter().collect();
+        assert_eq!(hints, run);
     }
 
     /// The pair check compares boxes only within grid cells: twice the
