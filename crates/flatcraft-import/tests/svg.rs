@@ -352,6 +352,55 @@ fn mm_page(body: &str) -> SvgImport {
     ))
 }
 
+#[test]
+fn an_invisible_fill_leaves_the_stroke_colour() {
+    use flatcraft_core::geometry::FillRule;
+    let square = |fill: &str| {
+        mm_page(&format!(
+            r##"<rect x="10" y="10" width="20" height="20" {fill} stroke="#ff0000" stroke-width="0.5"/>"##
+        ))
+    };
+    // What is cut and how it is painted do not depend on the opacity.
+    let hidden = square(r##"fill="#00ff00" fill-opacity="0""##);
+    let seen = square(r##"fill="#00ff00""##);
+    assert_eq!(hidden.paths.len(), 1);
+    assert_eq!(hidden.paths[0].paint, seen.paths[0].paint);
+    assert_eq!(hidden.paths[0].paint.fill, Some(FillRule::NonZero));
+    assert!(hidden.paths[0].paint.stroke.is_some());
+    assert_eq!(hidden.paths[0].path, seen.paths[0].path);
+
+    assert_eq!(seen.paths[0].color, Some([0, 255, 0]));
+    assert_eq!(hidden.paths[0].color, Some([255, 0, 0]));
+    // The opacity in the colour itself counts the same.
+    let clear = square(r#"fill="rgba(0, 255, 0, 0)""#);
+    assert_eq!(clear.paths[0].color, Some([255, 0, 0]));
+    // Nothing else shows: no colour, and the path is still there.
+    let bare = mm_page(r##"<rect width="20" height="20" fill="#00ff00" fill-opacity="0"/>"##);
+    assert_eq!(bare.paths.len(), 1);
+    assert_eq!(bare.paths[0].color, None);
+}
+
+#[test]
+fn a_colour_is_inherited_and_read_from_css() {
+    let r = mm_page(
+        r##"<style>.b { fill: #0000ff }</style><g fill="#ff0000"><rect width="20" height="20"/></g><rect class="b" x="30" width="20" height="20"/><rect x="60" width="20" height="20" fill="#00ff00" opacity="0.5"/>"##,
+    );
+    let colours: Vec<_> = r.paths.iter().map(|p| p.color).collect();
+    assert_eq!(
+        colours,
+        [Some([255, 0, 0]), Some([0, 0, 255]), Some([0, 255, 0])]
+    );
+}
+
+#[test]
+fn a_gradient_has_no_single_colour() {
+    let r = mm_page(
+        r##"<linearGradient id="g"><stop offset="0" stop-color="#0000ff"/><stop offset="1" stop-color="#00ff00"/></linearGradient><rect width="20" height="20" fill="url(#g)" stroke="#ff0000"/>"##,
+    );
+    assert_eq!(r.paths.len(), 1);
+    assert_eq!(r.paths[0].color, None);
+}
+
 /// `got` is `want` within 1e-6 mm.
 fn assert_dash(got: &Option<FileDash>, pattern: &[f64], offset: f64) {
     let d = got.as_ref().expect("a dash");

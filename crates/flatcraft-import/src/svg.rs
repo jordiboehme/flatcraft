@@ -356,11 +356,7 @@ fn walk_group(group: &usvg::Group, label: Option<&str>, walk: &mut Walk) {
                 if !p.is_visible() {
                     continue;
                 }
-                let color = match (p.fill().map(|f| f.paint()), p.stroke().map(|s| s.paint())) {
-                    (Some(usvg::Paint::Color(c)), _) => Some([c.red, c.green, c.blue]),
-                    (None, Some(usvg::Paint::Color(c))) => Some([c.red, c.green, c.blue]),
-                    _ => None,
-                };
+                let color = color(p);
                 let paint = paint(p);
                 if paint.fill.is_none() && paint.stroke.is_none() {
                     continue;
@@ -482,6 +478,20 @@ fn map(p: usvg::tiny_skia_path::Point, ts: Transform) -> Point {
     let mut p = p;
     ts.map_point(&mut p);
     Point::new(f64::from(p.x), f64::from(p.y))
+}
+
+/// The one colour a usvg path shows: its fill's, or its stroke's when it
+/// has no fill or one nobody sees (opacity 0). `None` when that paint is a
+/// gradient or a pattern.
+fn color(p: &usvg::Path) -> Option<[u8; 3]> {
+    let fill = p.fill().filter(|f| f.opacity().get() > 0.0);
+    let paint = fill
+        .map(|f| f.paint())
+        .or_else(|| p.stroke().map(|s| s.paint()))?;
+    match paint {
+        usvg::Paint::Color(c) => Some([c.red, c.green, c.blue]),
+        _ => None,
+    }
 }
 
 /// Fill rule and stroke of a usvg path. The stroke width is converted to
