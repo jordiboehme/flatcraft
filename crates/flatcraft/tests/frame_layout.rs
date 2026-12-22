@@ -283,6 +283,11 @@ fn jobs_two_jobs_1400() {
         let s = app(h).session.clone();
         import_square(&s);
         let machine = test_machine(&s);
+        // The test machine sleeps through the estimated time of a job, 8 s
+        // here; this one ends its jobs at once.
+        let at_once = common::held::Hold::default();
+        at_once.release();
+        s.lock().unwrap().use_transports(Box::new(at_once));
         let runner = s.lock().unwrap().jobs.clone();
         let done = send_to(&s, &machine.0);
         runner.start(done, Origin::User, false).unwrap();

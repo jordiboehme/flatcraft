@@ -15,7 +15,7 @@ use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::json;
 
-use super::{AppHarness, RunPlan as _, app_mut, harness_with};
+use super::{AppHarness, RunPlan as _, app, app_mut, harness_with};
 
 /// Adds a machine of the test machine's preset named `name`.
 fn add_test_machine(s: &SharedSession, name: &str) -> MachineId {
@@ -72,11 +72,16 @@ pub fn harness_with_clock(dir: &tempfile::TempDir, s: SharedSession) -> (AppHarn
     (h, clock)
 }
 
-/// Steps frames until `done` holds; fails after 10 s.
+/// Steps frames until `done` holds; fails after 10 s and says how far each
+/// job got.
 pub fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool) {
     let start = Instant::now();
     while !done(h) {
-        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        if start.elapsed() >= Duration::from_secs(10) {
+            let runner = app(h).session.lock().unwrap().jobs.clone();
+            let jobs: Vec<_> = runner.jobs().into_iter().map(|j| (j.id, j.state)).collect();
+            panic!("{what}: {jobs:?}");
+        }
         h.step();
         std::thread::sleep(Duration::from_millis(5));
     }
