@@ -22,6 +22,11 @@ fn window(dir: &tempfile::TempDir, media: &str) -> (SharedSession, AppHarness) {
     let s = session(dir);
     s.lock().unwrap().prefs.panel_settings = PanelUser::Open;
     run(&s, "job.set_media", json!({ "id": media }));
+    if media != "mat-12x12" {
+        // The roll as it is cut where Layout has it. With the switch on it
+        // is only a guide: `beside_the_roll.rs`.
+        run(&s, "job.set_start_at_origin", json!({ "on": false }));
+    }
     run(
         &s,
         "object.add_basic_shape",

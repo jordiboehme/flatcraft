@@ -23,6 +23,7 @@ use flatcraft_engine::auto_group::copies;
 use flatcraft_engine::commands::{placed_bounds, sources};
 use flatcraft_engine::cutgeom::CutGeometry;
 use flatcraft_engine::job::JobInput;
+use flatcraft_engine::start::OnRoll;
 use flatcraft_materials::MaterialProfile;
 use serde_json::json;
 
@@ -424,6 +425,9 @@ pub struct PrepareState {
     pub sheet_kept: bool,
     /// The keep picker on the canvas ("Pick what stays"), while it is on.
     pub keep_pick: Option<super::keep_pick::KeepPick>,
+    /// [`Snapshot::on_roll`], worked out once per document state, profiles
+    /// and plotter: it measures every object's cut box.
+    pub on_roll_cache: Option<(super::cut::PlaceKey, Option<OnRoll>)>,
     pub fields: Fields,
     /// The search hits stay open (see `ribbon::search_box`).
     pub search_open: bool,
@@ -759,6 +763,7 @@ impl Default for PrepareState {
             show_material_colours: true,
             fills: Default::default(),
             keep_pick: None,
+            on_roll_cache: None,
             sheet_kept: false,
             stencil_told: Default::default(),
             fields: Fields::default(),
@@ -1761,6 +1766,10 @@ pub struct Snapshot {
     pub area: Option<kurbo::Rect>,
     /// The roll, when the media is one.
     pub roll: Option<flatcraft_engine::roll::RollExtent>,
+    /// How the job lies on the roll, where only its size counts and not its
+    /// place in Layout (`flatcraft_engine::start::only_size_counts`); `None`
+    /// where the place counts. The roll is then only a guide.
+    pub on_roll: Option<flatcraft_engine::start::OnRoll>,
     /// Set when the document's mat is gone and the plotter's first mat is
     /// used instead.
     pub mat_warning: Option<String>,
@@ -2035,10 +2044,27 @@ impl Snapshot {
 
     /// What Fit shows: the mat, or on a roll the part the design uses with
     /// the roll's band around it.
+    /// What lies beside a roll that is only a guide shows too.
     pub fn view_rect(&self, m: &Media) -> kurbo::Rect {
-        match self.roll {
+        let media = match self.roll {
             Some(r) => kurbo::Rect::new(0.0, 0.0, r.width_mm, r.used.y1 + r.used.y0),
-            None => self.mat_rect(m),
+            None => return self.mat_rect(m),
+        };
+        if self.on_roll.is_none() {
+            return media;
+        }
+        let shown = self.objects.iter().filter(|o| o.shown());
+        shown
+            .filter_map(ObjView::bounds)
+            .filter(|b| b.is_finite())
+            .fold(media, |all, b| all.union(b))
+    }
+
+    /// The job that is too large for the roll.
+    pub fn too_large(&self) -> Option<&flatcraft_engine::start::Oversize> {
+        match &self.on_roll {
+            Some(flatcraft_engine::start::OnRoll::TooLarge(t)) => Some(t),
+            _ => None,
         }
     }
 
@@ -2398,8 +2424,12 @@ impl Snapshot {
         })
     }
 
-    /// Visible objects that are cut and not inside the cutting area.
+    /// Visible objects that are cut and not inside the cutting area. None
+    /// where the place does not count.
     pub fn outside_area(&self) -> usize {
+        if self.on_roll.is_some() {
+            return 0;
+        }
         let Some(a) = self.area else {
             return 0;
         };
@@ -2441,7 +2471,11 @@ impl Snapshot {
 /// calibrated: the note lives here (the Mat row of the Job panel and the
 /// Mat label and list of the Prepare bar), not in a pill that cannot be fixed.
 pub fn mat_card(snap: &Snapshot) -> String {
-    let card = super::inspector::job::MAT_CARD;
+    let card = if snap.on_roll.is_some() {
+        super::inspector::job::MAT_CARD_ROLL
+    } else {
+        super::inspector::job::MAT_CARD
+    };
     let mut card = if snap.uncalibrated_mat() {
         format!("{card} {UNCALIBRATED_NOTE}")
     } else {
@@ -2449,7 +2483,10 @@ pub fn mat_card(snap: &Snapshot) -> String {
     };
     if let Some(r) = snap.roll {
         card.push(' ');
-        card.push_str(&roll_used_line(r.used_length_mm()));
+        card.push_str(&roll_used_line(match &snap.on_roll {
+            Some(OnRoll::Fits(start)) => start.used_mm(),
+            _ => r.used_length_mm(),
+        }));
     }
     card
 }
@@ -2554,6 +2591,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let rate_log;
     let cached = app.ui.cut.machine_cache.take();
     let place_cached = app.ui.cut.place_cache.take();
+    let on_roll_cached = app.ui.prepare.on_roll_cache.take();
     let recall_cached = app.ui.cut.recall_cache.take();
     // A choice made under the lock whose jobs are still to be read.
     let mut fresh_choice = None;
@@ -2985,12 +3023,45 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             }
             _ => Default::default(),
         };
+        let on_roll = match &plotter {
+            Some(p) => {
+                let key = (
+                    doc_id,
+                    st.revision(),
+                    s.profiles.revision(),
+                    s.materials_revision(),
+                    roll_gap,
+                    p.id.clone(),
+                );
+                let found = match on_roll_cached {
+                    Some((k, found)) if k == key => found,
+                    _ => flatcraft_engine::start::on_roll(
+                        &st.document,
+                        p,
+                        flatcraft_engine::commands::knife_of_plotter(p),
+                        s.prefs.roll_start_gap(),
+                    ),
+                };
+                app.ui.prepare.on_roll_cache = Some((key, found.clone()));
+                found
+            }
+            None => None,
+        };
+        // Layout's own plan (what stays) is of the job as it is cut too, but
+        // never mirrored. The canvas draws it back where the objects are.
+        let plan_place = match &on_roll {
+            Some(OnRoll::Fits(start)) if want_job && !in_cut => flatcraft_engine::start::CutPlace {
+                start: Some(*start),
+                ..Default::default()
+            },
+            _ => cut_place.clone(),
+        };
         let mirrored_twice = if in_cut && !exports {
             flatcraft_engine::mirror::mirrored_twice(&st.document, &mirror).len()
         } else {
             0
         };
-        let for_cut = |input: JobInput| input.with_mirror(mirror.clone()).placed(&cut_place);
+        let for_cut = |input: JobInput| input.with_mirror(mirror.clone()).placed(&plan_place);
         // What lies on the sheets, for the alignment cut of a blade that
         // FlatCraft steers: read once per document state, and all steps
         // share it.
@@ -3028,7 +3099,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             .step(active)
             .is_some_and(|s| s.tool == flatcraft_core::document::Tool::Pen);
         // A flipped or moved cut is not the document's either.
-        let step_input = if several || pen || !cut_place.is_layout() {
+        let step_input = if several || pen || !plan_place.is_layout() {
             want_job.then(|| match (&plotter, &material) {
                 (Some(p), Some(m)) => Ok(for_cut(
                     JobInput::for_step_on(&st.document, active, p.clone(), m, sheet.as_ref())
@@ -3139,6 +3210,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             mat_colour,
             area,
             roll,
+            on_roll,
             mat_warning,
             profile_problem,
             auto_reload: s.prefs.auto_reload,
@@ -3666,6 +3738,7 @@ fn pills(
         rect.max - egui::vec2(metrics::SPACE_8, metrics::SPACE_8),
     );
     let doc_id = snap.doc_id;
+    let danger = t.danger;
     // The changed files to reload, asked for this frame.
     let mut reload: Option<Vec<u64>> = None;
     let src = &mut st.sources;
@@ -3674,15 +3747,18 @@ fn pills(
             .max_rect(area)
             .layout(egui::Layout::bottom_up(egui::Align::Min)),
         |ui| {
-            let pill = |ui: &mut Ui, colour: egui::Color32, add: &mut dyn FnMut(&mut Ui)| {
+            let framed = |ui: &mut Ui, colour: egui::Color32, add: &mut dyn FnMut(&mut Ui)| {
                 egui::Frame::new()
                     .fill(t.surface)
                     .stroke(egui::Stroke::new(1.0, colour))
                     .corner_radius(t.radius * 2)
                     .inner_margin(egui::Margin::symmetric(metrics::SPACE_16 as i8, metrics::SPACE_4 as i8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| add(ui));
-                    });
+                    .show(ui, |ui| add(ui));
+            };
+            let pill = |ui: &mut Ui, colour: egui::Color32, add: &mut dyn FnMut(&mut Ui)| {
+                framed(ui, colour, &mut |ui| {
+                    ui.horizontal(|ui| add(ui));
+                });
             };
             if let Some(w) = &snap.profile_problem {
                 pill(ui, t.danger, &mut |ui| {
@@ -3698,6 +3774,29 @@ fn pills(
                 pill(ui, t.warn, &mut |ui| {
                     let r = ui.label(INSET_BAND_WARNING);
                     super::groups::card(&r, INSET_BAND_WARNING, INSET_BAND_CARD, None, false);
+                });
+            }
+            if let Some(t) = snap.too_large() {
+                // The words of the refusal.
+                let text = t.size.text();
+                framed(ui, danger, &mut |ui| {
+                    // It takes two lines on a narrow canvas. The pills stack
+                    // upwards, so the row has to know its height first.
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let width = ui.available_width();
+                    let galley = ui
+                        .painter()
+                        .layout(text.clone(), font, egui::Color32::PLACEHOLDER, width);
+                    let size = egui::vec2(
+                        galley.size().x.ceil(),
+                        galley.size().y.max(ui.spacing().interact_size.y),
+                    );
+                    let row = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.allocate_ui_with_layout(size, row, |ui| {
+                        let r = ui.add(egui::Label::new(text.as_str()).wrap());
+                        let title = flatcraft_engine::report::Code::JobTooLarge.title();
+                        super::groups::card(&r, title, &t.hint(), None, false);
+                    });
                 });
             }
             let outside = snap.outside_area();

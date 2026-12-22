@@ -270,7 +270,8 @@ impl Dot {
 ///
 /// Grey: no visible object is set to be cut ("Nothing to send"). Amber: a
 /// real problem of the job: no plotter or material, a plotter or mat
-/// problem, a cut object outside the cutting area, or a warning of the
+/// problem, a cut object outside the cutting area, a job too large for the
+/// roll, or a warning of the
 /// job builder that is not the person's own choice. A hidden or a skipped
 /// object is the person's choice and never turns it amber. Amber too
 /// ([`Dot::Quality`]), for a job that is otherwise ready, when the quiet
@@ -316,6 +317,7 @@ fn plan_dot(snap: &Snapshot, cut: Option<&CutState>) -> Dot {
         || snap.profile_problem.is_some()
         || snap.mat_warning.is_some()
         || snap.outside_area() > 0
+        || snap.too_large().is_some()
     {
         return Dot::Warning;
     }

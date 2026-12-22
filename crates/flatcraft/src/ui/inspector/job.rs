@@ -305,6 +305,8 @@ pub fn roll_width_card(max_mm: f64) -> String {
 
 /// The card of the Mat row.
 pub const MAT_CARD: &str = "The carrier sheet the material sits on, or the Roll when the material goes in without one. A mat's printed grid is where FlatCraft's 0,0 is, and the grid is the area that can be cut. A roll starts at its top edge, takes the Roll width below and is as long as your design.";
+/// [`MAT_CARD`] on a roll where only the size of the design counts.
+pub const MAT_CARD_ROLL: &str = "The carrier sheet the material sits on, or the Roll when the material goes in without one. On a roll the whole job starts at the origin, the corner where the knife waits. So it does not matter where your design lies in Layout, also beside the roll. Only its size counts.";
 /// The card of the Strategy row.
 pub const STRATEGY_CARD: &str = "The order this document cuts in. Quality cleans up the corners, Fast keeps the travel short, and Outlines last cuts every outline after the holes and inner pieces. New documents take it from Settings, Jobs.";
 

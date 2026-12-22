@@ -41,6 +41,12 @@ pub const BESIDE_LEAD: &str =
 /// [`BESIDE_LEAD`] for one new object.
 pub const BESIDE_LEAD_ONE: &str =
     "It landed on your design or past the cutting area. Want it next door instead?";
+/// [`BESIDE_CARD`] where only the size of a job counts and not its place.
+pub const BESIDE_CARD_ROLL: &str = "Moves the new objects to the nearest free spot, so they do not cover or cross your design. Undo puts them back.";
+/// [`BESIDE_LEAD`] there.
+pub const BESIDE_LEAD_ROLL: &str = "They landed on your design. Want them next door instead?";
+/// [`BESIDE_LEAD_ONE`] there.
+pub const BESIDE_LEAD_ONE_ROLL: &str = "It landed on your design. Want it next door instead?";
 /// The button that splits a design of several colours
 /// (`object.split_by_colour`).
 pub const SPLIT_BUTTON: &str = "Make one step per colour";
@@ -203,6 +209,9 @@ pub struct ImportCard {
     /// the cutting area: the card offers [`BESIDE`]. Worked out in
     /// [`ImportCard::refresh`].
     pub beside: bool,
+    /// Only the size of the job counts and not its place, so [`BESIDE`] is
+    /// about the design alone.
+    pub anywhere: bool,
     /// Why [`BESIDE`] is dimmed (no free spot), `None` when it can run.
     pub beside_blocked: Option<&'static str>,
     /// The objects the import added, which [`BESIDE`] moves (`ids` also
@@ -288,6 +297,7 @@ impl ImportCard {
             found,
             issues,
             beside: false,
+            anywhere: false,
             beside_blocked: None,
             decided: beside_ids.is_empty(),
             beside_ids,
@@ -546,7 +556,12 @@ impl ImportCard {
                 return;
             };
             self.beside_send = send;
-            self.beside = beside.as_ref().is_some_and(|(b, area)| b.needed(*area));
+            self.anywhere = snap.on_roll.is_some();
+            self.beside = beside.as_ref().is_some_and(|(b, area)| {
+                // Beside the roll is as good as on it.
+                let anywhere = kurbo::Rect::new(-1e9, -1e9, 1e9, 1e9);
+                b.needed(if self.anywhere { anywhere } else { *area })
+            });
             self.beside_blocked = match &beside {
                 Some((b, area)) if self.beside => b
                     .shift(*area, flatcraft_core::auto_arrange::DEFAULT_SPACING_MM)
@@ -926,10 +941,16 @@ pub fn import_card(
                     format!("{} shapes", c.shapes)
                 };
                 let clean = c.all().is_empty();
-                let beside_lead = if c.beside_ids.len() == 1 {
-                    BESIDE_LEAD_ONE
+                let beside_lead = match (c.beside_ids.len() == 1, c.anywhere) {
+                    (true, false) => BESIDE_LEAD_ONE,
+                    (true, true) => BESIDE_LEAD_ONE_ROLL,
+                    (false, false) => BESIDE_LEAD,
+                    (false, true) => BESIDE_LEAD_ROLL,
+                };
+                let beside_card = if c.anywhere {
+                    BESIDE_CARD_ROLL
                 } else {
-                    BESIDE_LEAD
+                    BESIDE_CARD
                 };
                 let mut title = format!("{}: {shapes}.", c.title);
                 if worst == Severity::Error {
@@ -952,7 +973,7 @@ pub fn import_card(
                 }
                 if c.beside {
                     let r = ui.add_enabled(c.beside_blocked.is_none(), egui::Button::new(BESIDE));
-                    card(&r, BESIDE, BESIDE_CARD, c.beside_blocked, false);
+                    card(&r, BESIDE, beside_card, c.beside_blocked, false);
                     if r.clicked() {
                         actions.push(Action::run(
                             c.doc_id,

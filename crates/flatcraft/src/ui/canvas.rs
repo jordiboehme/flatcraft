@@ -1659,7 +1659,11 @@ pub fn show(
         let job = cut.job();
         let mut picked = None;
         if let Some(pick) = &mut st.keep_pick {
-            picked = pick.pointer(ui.ctx(), job.as_ref(), &st.view, hover, modifiers, clicked);
+            let none = kurbo::Rect::ZERO;
+            let plan = job
+                .as_ref()
+                .map_or(st.view, |j| plan_in_layout(j, &st.view, none).0);
+            picked = pick.pointer(ui.ctx(), job.as_ref(), &plan, hover, modifiers, clicked);
             if pick.hover.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -1754,10 +1758,11 @@ pub fn show(
     // The keep picker shows what a click under the pointer would keep,
     // whatever the View toggle says.
     if let (Some(pick), Some(job), Some(area)) = (&mut st.keep_pick, cut.job(), snap.area) {
+        let (plan, area) = plan_in_layout(&job, &view, area);
         pick.draw(
             ui.ctx(),
             &painter,
-            &view,
+            &plan,
             &job,
             area,
             &mut cut.kept,
@@ -1773,8 +1778,9 @@ pub fn show(
         && st.nudge.is_none()
         && let (Some(job), Some(area)) = (cut.job(), snap.area)
     {
+        let (plan, area) = plan_in_layout(&job, &view, area);
         cut.kept
-            .draw(ui.ctx(), &painter, &view, &job, area, mat_rgb, t);
+            .draw(ui.ctx(), &painter, &plan, &job, area, mat_rgb, t);
     } else if !picking
         && st.show_kept_waste
         && matches!(cut.plan, Some(Err(_)))
@@ -2083,6 +2089,7 @@ pub(crate) fn draw_mat(
             .as_ref()
             .map(|m| (m.grid.width_mm, m.grid.height_mm)),
         roll: snap.roll,
+        guide: snap.on_roll.is_some(),
         mat_rgb: mat_rgb(snap),
     };
     draw_media(painter, rect, view, m, show_grid, t)
@@ -2100,6 +2107,9 @@ pub(crate) struct MediaDraw {
     pub grid: Option<(f64, f64)>,
     /// The roll, when the media is one: drawn instead of the mat.
     pub roll: Option<flatcraft_engine::roll::RollExtent>,
+    /// The roll only shows how wide the material is: the design may lie
+    /// anywhere, so it has no band to keep free and no end of the cut.
+    pub guide: bool,
     pub mat_rgb: [u8; 3],
 }
 
@@ -2120,7 +2130,7 @@ pub(crate) fn draw_media(
     let mat_rgb = m.mat_rgb;
     let contrast = rgb(contrast_colour(mat_rgb));
     if let Some(r) = m.roll {
-        draw_roll(painter, rect, view, r, mat_rgb, contrast);
+        draw_roll(painter, rect, view, r, m.guide, mat_rgb, contrast);
         return (mat_rgb, contrast);
     }
     if let Some(area) = m.area {
@@ -2563,25 +2573,33 @@ fn fill_mesh_within(
 /// A roll: no printed grid. The part the design uses in the mat colour
 /// (its uncalibrated band around it in the margin colour), below it a
 /// faded strip one view high to show the roll goes on, and a dashed line
-/// where the cut ends.
+/// where the cut ends. As a `guide` it has neither the band nor the line.
 fn draw_roll(
     painter: &egui::Painter,
     rect: Rect,
     view: &CanvasView,
     r: flatcraft_engine::roll::RollExtent,
+    guide: bool,
     mat_rgb: [u8; 3],
     contrast: Color32,
 ) {
     let margin = rgb(margin_colour(mat_rgb));
     let inset = r.used.x0;
     let sheet = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.used.y1 + inset);
-    painter.rect_filled(view.rect_to_screen(sheet), 0.0, margin);
-    painter.rect_filled(view.rect_to_screen(r.used), 0.0, rgb(mat_rgb));
+    if guide {
+        painter.rect_filled(view.rect_to_screen(sheet), 0.0, rgb(mat_rgb));
+    } else {
+        painter.rect_filled(view.rect_to_screen(sheet), 0.0, margin);
+        painter.rect_filled(view.rect_to_screen(r.used), 0.0, rgb(mat_rgb));
+    }
     let view_mm = f64::from(rect.height() / view.px_per_mm.max(f32::EPSILON));
     let end = (sheet.y1 + view_mm).min(r.limit.y1 + inset);
     if end > sheet.y1 {
         let strip = kurbo::Rect::new(0.0, sheet.y1, r.width_mm, end);
         painter.rect_filled(view.rect_to_screen(strip), 0.0, margin.gamma_multiply(0.5));
+    }
+    if guide {
+        return;
     }
     let y = r.used.y1;
     let pts = [
@@ -2594,6 +2612,28 @@ fn draw_roll(
         6.0,
         4.0,
     ));
+}
+
+/// The colour under object `o`, moved by `drag`, which its lines contrast
+/// with: the mat's, or the canvas background's when it lies wholly beside a
+/// roll that is only a guide.
+fn ground_rgb(
+    snap: &Snapshot,
+    o: &ObjView,
+    drag: Option<kurbo::Affine>,
+    t: &Tokens,
+    mat_rgb: [u8; 3],
+) -> [u8; 3] {
+    let (Some(roll), Some(b)) = (snap.roll.filter(|_| snap.on_roll.is_some()), o.bounds()) else {
+        return mat_rgb;
+    };
+    let b = drag.map_or(b, |a| a.transform_rect_bbox(b));
+    if b.x1 <= 0.0 || b.x0 >= roll.width_mm || b.y1 <= 0.0 {
+        let [r, g, b, _] = t.bg.to_array();
+        [r, g, b]
+    } else {
+        mat_rgb
+    }
 }
 
 /// Where [`draw_objects`] draws.
@@ -2662,11 +2702,12 @@ pub(crate) fn draw_objects(
         if cut_preview && !o.is_cut() {
             continue;
         }
+        let drag = extra(o.id);
+        let mat_rgb = ground_rgb(snap, o, drag, t, mat_rgb);
         let cut_rgb = step_rgb(t, snap.step_colour(o.step), mat_rgb);
         let strength = strengths.of(o);
         let (look, faint) = (strength.look, strength.faint);
         let alpha = alpha * strength.alpha;
-        let drag = extra(o.id);
         match look {
             Some(Look::Nothing) => continue,
             Some(Look::Pieces(moved, lines, n, none)) => {
@@ -3276,7 +3317,7 @@ pub(crate) fn draw_area(
     t: &Tokens,
     contrast: Color32,
 ) {
-    if let Some(area) = snap.area {
+    if let Some(area) = snap.area.filter(|_| snap.on_roll.is_none()) {
         let a = view.rect_to_screen(area);
         let uncalibrated = snap
             .mat
@@ -3300,6 +3341,23 @@ pub(crate) fn draw_area(
         }
         painter.rect_stroke(a, 0.0, Stroke::new(1.0, contrast), egui::StrokeKind::Middle);
     }
+}
+
+/// The view that draws the plan `job` over the objects of Layout, and the
+/// area it is of. A job that starts at the origin of a roll is planned there,
+/// and the objects stay where they are.
+fn plan_in_layout(
+    job: &flatcraft_engine::job::JobResult,
+    view: &CanvasView,
+    area: kurbo::Rect,
+) -> (CanvasView, kurbo::Rect) {
+    let Some(start) = job.start else {
+        return (*view, area);
+    };
+    let by = start.by * f64::from(view.px_per_mm);
+    let mut there = *view;
+    there.offset -= vec2(by.x as f32, by.y as f32);
+    (there, start.area)
 }
 
 /// The rect the view fits the mat into: the canvas minus rulers and a margin.

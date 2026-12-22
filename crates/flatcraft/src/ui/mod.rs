@@ -3301,7 +3301,7 @@ impl FlatCraftApp {
             .flatten()
             .filter_map(Value::as_u64)
             .collect();
-        let (revision, mat, arranged, hidden) = {
+        let (revision, mat, arranged, hidden, guide) = {
             let s = lock(&self.session);
             let revision = s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
             let job = &s.doc().document.job;
@@ -3314,6 +3314,11 @@ impl FlatCraftApp {
                         .ok()
                         .map(|(m, _)| prepare::media_rect(m))
                 });
+            // Beside a roll that is only a guide Zoom to fit reaches too.
+            let guide = s
+                .profiles
+                .plotter(&job.plotter_id)
+                .is_ok_and(|p| flatcraft_engine::start::only_size_counts(&p, job));
             // Pasted into an Auto-arrange group, the group placed them after
             // `bounds_mm` was taken: no claim about where they are.
             let tree = s.doc().document.tree();
@@ -3330,7 +3335,7 @@ impl FlatCraftApp {
                 .filter_map(Value::as_u64)
                 .filter_map(|id| doc.get(flatcraft_core::document::ObjectId(id)))
                 .all(|o| !o.visible);
-            (revision, mat, arranged, hidden)
+            (revision, mat, arranged, hidden, guide)
         };
         let p = &self.ui.prepare;
         let landed = match ["x0", "y0", "x1", "y1"].map(|k| b[k].as_f64()) {
@@ -3348,7 +3353,7 @@ impl FlatCraftApp {
                     clipboard::Landed::InView
                 } else {
                     match mat {
-                        Some(m) if meets(m) => clipboard::Landed::OffView,
+                        Some(m) if meets(m) || guide && !hidden => clipboard::Landed::OffView,
                         Some(_) if hidden => clipboard::Landed::OffMatHidden,
                         Some(_) => clipboard::Landed::OffMat,
                         None => clipboard::Landed::InView,

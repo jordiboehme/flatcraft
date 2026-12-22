@@ -3026,6 +3026,9 @@ pub const SIMULATOR_WHOLE: &str = "The simulator plays the whole job. Pick a mac
 /// [`NOTHING_SELECTED`], says what to do).
 pub const CUT_SELECTED_NONE_CARD: &str = "Sends only what you selected in Layout, once. Skip stays as it is on every object. A test pattern sent this way is left out of your next full Send.";
 
+/// What that card adds while the whole job is too large for the roll.
+pub const CUT_SELECTED_ALONE: &str = "The whole job is too large for the roll, so this part starts at the origin on its own. Other parts will not line up with it.";
+
 /// The card of Send selected only, naming what it cuts: up to three names,
 /// then how many more ("Rocket, Tag 1, Tag 2 and 3 more").
 pub fn cut_selected_card(names: &[String]) -> String {
@@ -3168,13 +3171,11 @@ fn cut_selected_item(
         .iter()
         .map(|o| o.name.clone())
         .collect();
-    super::groups::card(
-        &r,
-        CUT_SELECTED,
-        &cut_selected_card(&names),
-        selected.err(),
-        true,
-    );
+    let mut card = cut_selected_card(&names);
+    if snap.too_large().is_some() {
+        card = format!("{card} {CUT_SELECTED_ALONE}");
+    }
+    super::groups::card(&r, CUT_SELECTED, &card, selected.err(), true);
     settings::set_name(ui, &r, CUT_SELECTED);
     if r.clicked() {
         actions.push(Action::SendSelected {

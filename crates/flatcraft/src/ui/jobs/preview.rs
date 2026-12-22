@@ -222,6 +222,7 @@ fn media(frozen: &FrozenJob) -> Option<(MediaDraw, kurbo::Rect)> {
             area: Some(r.used),
             grid: None,
             roll: Some(r),
+            guide: false,
             mat_rgb: [0; 3],
         };
         return Some((draw, fit));
@@ -232,6 +233,7 @@ fn media(frozen: &FrozenJob) -> Option<(MediaDraw, kurbo::Rect)> {
         area: Some(p.cutting_area(&m.id).unwrap_or(mat_rect)),
         grid: Some((m.grid.width_mm, m.grid.height_mm)),
         roll: None,
+        guide: false,
         mat_rgb: [0; 3],
     };
     Some((draw, mat_rect))
