@@ -344,8 +344,12 @@ pub fn build(input: TreeInput<'_>, cleared: &HashSet<RowKey>) -> Vec<JobRow> {
     let mut now_rows = Vec::new();
     let mut next = Vec::new();
     let mut ended = Vec::new();
+    // A job is in the log a moment before it is over: until then its own
+    // row is the only one.
+    let mut not_over: HashSet<String> = HashSet::new();
     for j in jobs {
         if j.state.is_active() {
+            not_over.insert(j.entry_id.clone());
             let row = job_row(j, frozen, log);
             if row.group == Group::Now {
                 now_rows.push(row);
@@ -364,7 +368,7 @@ pub fn build(input: TreeInput<'_>, cleared: &HashSet<RowKey>) -> Vec<JobRow> {
         ended.push(job_row(j, frozen, log));
     }
     for e in log.entries.iter().rev() {
-        if e.is_test() && !developer {
+        if (e.is_test() && !developer) || not_over.contains(&e.id) {
             continue;
         }
         let of_this_run = by_entry.get(&e.id);
@@ -1138,6 +1142,20 @@ mod tests {
             matches!(rows[1].source, Source::Logged),
             "an entry of an earlier run has no frozen job"
         );
+    }
+
+    #[test]
+    fn a_job_that_is_logged_but_not_over_shows_once() {
+        // Its entry is in the log a moment before the job is over.
+        let log = log_of(vec![entry("e-1", 0, vec![]), entry("e-0", 120, vec![])]);
+        let rows = rows_of(
+            vec![one(1, running())],
+            &no_frozen,
+            &log,
+            JobsListLimit::Last(7),
+        );
+        let keys: Vec<_> = rows.iter().map(|r| r.key.clone()).collect();
+        assert_eq!(keys, [RowKey::Job(JobId(1)), RowKey::Entry("e-0".into())]);
     }
 
     #[test]

@@ -4382,6 +4382,37 @@ fn an_ended_job_keeps_only_a_step_the_person_clicked() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A job writes its log entry before it is over (its data and what its
+/// machine remembers follow). Until then it shows once, as the job that
+/// runs: no second row in Recent, and the pick goes over when it ended.
+#[test]
+fn a_job_that_is_still_being_logged_shows_once() {
+    let (dir, s, mut h, _clock) = two_steps(|a| a);
+    let id = send(&s, &test_machine(&s));
+    wait_for_its_check(&s, id);
+    to_jobs(&mut h);
+    // The job cannot note what its machine remembers while this is held.
+    let lock = flatcraft_engine::locks::MachinesFileLock::wait(dir.path()).unwrap();
+    step_patiently(&mut h, "the log entry", |_| {
+        let j = runner(&s).get(id).unwrap();
+        if matches!(j.state, JobState::Waiting(_)) {
+            let _ = runner(&s).start(id, Origin::User, false);
+        }
+        j.cut_log_entry.is_some()
+    });
+    h.run_plan();
+    let j = runner(&s).get(id).unwrap();
+    assert!(j.state.is_active(), "it is not over: {:?}", j.state);
+    let entry = RowKey::Entry(j.cut_log_entry.unwrap());
+    let keys = |h: &AppHarness| -> Vec<RowKey> {
+        app(h).ui.jobs.rows.iter().map(|r| r.key.clone()).collect()
+    };
+    assert_eq!(keys(&h), [RowKey::Job(id)]);
+    drop(lock);
+    step_patiently(&mut h, "the end", |h| keys(h) == [entry.clone()]);
+    assert_eq!(app(&h).ui.jobs.picked, Some(Pick::new(entry, None)));
+}
+
 #[test]
 fn run_it_again_after_a_restart() {
     let (dir, _) = fox_sent();
