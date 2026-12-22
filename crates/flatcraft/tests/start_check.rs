@@ -617,6 +617,55 @@ fn pause_card_head_uses_the_step_colour() {
     assert!(!t.step_colours.iter().any(|c| has_dot(&h, *c)));
 }
 
+/// The filled squares of `colour` the last frame painted.
+fn squares(h: &DialogHarness, colour: [u8; 3]) -> usize {
+    let [r, g, b] = colour;
+    let fill = egui::Color32::from_rgb(r, g, b);
+    // output: every frame paints the swatch again
+    let shapes = h.output().shapes.iter();
+    shapes
+        .filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == fill))
+        .count()
+}
+
+#[test]
+fn the_check_shows_the_sheet_colour() {
+    let red = [0xD6, 0x28, 0x28];
+    let mut c = next_step(ToolLine::Blade {
+        setting: Some("3".into()),
+    });
+    let plain = dialog(c.clone());
+    plain.get_by_label("Cardstock");
+    assert!(plain.query_by_label_contains("Material colour").is_none());
+    c.material_colour = Some(red);
+    let h = dialog(c);
+    h.get_by_label("Cardstock in red");
+    h.get_by_role_and_label(Role::Image, "Material colour: red");
+    assert_eq!(squares(&h, red), 1);
+    // The values stay on their own line.
+    h.get_by_label("speed 3, force 18, 1 pass, blade 3 (suggestion)");
+}
+
+#[test]
+fn the_check_shows_the_pen_colour() {
+    let red = [0xD6, 0x28, 0x28];
+    let mut c = next_step(ToolLine::Pen);
+    let plain = dialog(c.clone());
+    assert!(plain.query_by_label_contains("Colour:").is_none());
+    c.material_colour = Some(red);
+    let h = dialog(c);
+    h.get_by_label("Cardstock");
+    h.get_by_label(start_check::PEN_LINE);
+    let sub = h.get_by_label("Colour: red").rect();
+    let swatch = h
+        .get_by_role_and_label(Role::Image, "Material colour: red")
+        .rect();
+    let pen = h.get_by_role_and_label(Role::CheckBox, "Pen").rect();
+    assert!(sub.top() > pen.top() && swatch.top() > pen.top());
+    assert_eq!(squares(&h, red), 1);
+    assert!(h.query_by_label_contains("in red").is_none());
+}
+
 #[test]
 fn pen_step_button_says_start_drawing() {
     let h = dialog(next_step(ToolLine::Pen));

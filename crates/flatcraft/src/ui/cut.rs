@@ -30,6 +30,7 @@ use flatcraft_path::Toolpath;
 
 use super::canvas::{self, CanvasView};
 use super::inspector::blocks;
+use super::jobs::tree::Swatch;
 use super::prepare::Snapshot;
 use super::rails::{self, Side, SidePanel};
 use super::save_offer::{NO_FOLDER_FILE, OfferState, SAVE_BUSY, SAVING_FIRST, Where};
@@ -1623,8 +1624,8 @@ fn export_machine(snap: &Snapshot) -> bool {
 }
 
 /// The step picker at the top of the Plan panel of a document of several
-/// steps: a row per step in cut order, in its colour, with its estimated
-/// time; a click makes that step active, so its plan shows. Under it the
+/// steps: a row per step in cut order, in its colour, with the square of its
+/// material colour when it has one and its estimated time; a click makes that step active, so its plan shows. Under it the
 /// time of the whole job.
 fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let key = (
@@ -1682,7 +1683,16 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
                 font.clone(),
                 if failed { t.warn_text } else { t.text_dim },
             );
-            let left = dot.x + metrics::ICON_COMPACT / 2.0 + metrics::SPACE_4;
+            let mut left = dot.x + metrics::ICON_COMPACT / 2.0 + metrics::SPACE_4;
+            if let Some(colour) = step.material_colour {
+                let square = egui::Rect::from_center_size(
+                    egui::pos2(left + metrics::MARKER_W / 2.0, rect.center().y),
+                    egui::Vec2::splat(metrics::MARKER_W),
+                );
+                let r = ui.interact(square, row.id.with("sheet"), Sense::hover());
+                super::jobs::panel::paint_swatch(ui, t, &Swatch::named(colour), square, &r);
+                left = square.right() + metrics::SPACE_4;
+            }
             blocks::one_line(
                 p,
                 &step.name,

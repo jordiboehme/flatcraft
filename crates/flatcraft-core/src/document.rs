@@ -696,9 +696,10 @@ pub struct Step {
     /// Not written while empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub material_name: String,
-    /// The colour of the sheet this step is cut from, so the person can
-    /// tell the sheets apart. Not a step marker colour, and nothing in the
-    /// cut depends on it. `"#RRGGBB"` in the file, not written while unset;
+    /// The colour of the sheet this step is cut from, or of the pen it
+    /// draws with, so the person can tell them apart and is asked for the
+    /// right one. Not a step marker colour, and it changes no line of the
+    /// design. `"#RRGGBB"` in the file, not written while unset;
     /// new in 0.4.0 (older versions read the file and drop it).
     #[serde(
         default,

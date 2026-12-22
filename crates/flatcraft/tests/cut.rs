@@ -1034,6 +1034,31 @@ fn fills_in(h: &AppHarness, rect: egui::Rect) -> Vec<(egui::Color32, egui::Rect)
         .collect()
 }
 
+#[test]
+fn the_step_picker_shows_the_sheet_colour() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let b = import_square(&s);
+    run(&s, "steps.add", json!({ "ids": [b] }));
+    let red = json!({ "id": 2, "material_colour": "#D62828" });
+    run(&s, "steps.set", red);
+    let mut h = harness(&dir, s, false);
+    to_cut(&mut h);
+    let squares = |step: &str| -> Vec<egui::Rect> {
+        let label = flatcraft::ui::cut::step_pick_label(step);
+        let row = h.get_by_role_and_label(Role::Button, &label).rect();
+        fills_in(&h, row)
+            .into_iter()
+            .filter(|(fill, _)| *fill == egui::Color32::from_rgb(0xD6, 0x28, 0x28))
+            .map(|(_, rect)| rect)
+            .collect()
+    };
+    assert_eq!(squares("Step 1"), []);
+    assert_eq!(squares("Step 2").len(), 1);
+    h.get_by_role_and_label(Role::Image, "Material colour: red");
+}
+
 /// Send is the Cut workspace's one filled button: the cut magenta while it
 /// can be pressed, a plain dimmed button while it cannot.
 #[test]

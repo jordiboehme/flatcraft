@@ -55,6 +55,7 @@ use egui::{RichText, Ui};
 use flatcraft_device::TransportSpec;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::JobRunner;
+use flatcraft_engine::jobs::check::in_colour;
 use flatcraft_engine::jobs::runner::OTHER_CHECK;
 use flatcraft_engine::jobs::state::{Change, Check, CheckReason, JobState, ToolLine};
 use flatcraft_engine::recall::{StepNow, StepRecall, blade_differs, use_params};
@@ -67,6 +68,7 @@ use super::files::FileRequest;
 use super::groups::card;
 use super::inspector::blocks::{HintButton, Tone, tone_card, tone_card_with};
 use super::job_picture::{self, OnePicture, Picture, Shows, Source};
+use super::jobs::tree::Swatch;
 use super::jobs::{again, picture_size};
 use super::metrics;
 use super::save_offer::{
@@ -1114,6 +1116,17 @@ pub(crate) fn body(
                 .values
                 .strip_prefix(&format!("{}: ", c.material))
                 .map(str::to_string);
+            // The colour is the sheet's, or the pen's for a pen step.
+            let swatch = c.material_colour.map(Swatch::named);
+            let (sheet, pen) = match c.tool {
+                ToolLine::Blade { .. } => (swatch, None),
+                ToolLine::Pen => (None, swatch),
+            };
+            let square = |ui: &mut Ui, s: &Option<Swatch>| {
+                if let Some(s) = s {
+                    super::jobs::panel::swatch(ui, t, s);
+                }
+            };
             // A mirrored cut says so, for material cut from the back.
             let numbers = match (values, flatcraft_engine::mirror::line(c.mirror)) {
                 (Some(v), Some(how)) => Some(format!("{v}. {how}")),
@@ -1124,12 +1137,17 @@ pub(crate) fn body(
                 t,
                 material,
                 "Material",
-                &c.material,
+                &in_colour(&c.material, sheet.as_ref().map(|s| s.colour)),
                 numbers.as_deref(),
-                |_| {},
+                |ui| square(ui, &sheet),
             );
             match &c.tool {
-                ToolLine::Pen => line(ui, t, tool, "Pen", PEN_LINE, None, |_| {}),
+                ToolLine::Pen => {
+                    let colour = pen.as_ref().map(|s| format!("Colour: {}", s.material));
+                    line(ui, t, tool, "Pen", PEN_LINE, colour.as_deref(), |ui| {
+                        square(ui, &pen);
+                    });
+                }
                 ToolLine::Blade { setting } => {
                     let value = match setting {
                         Some(n) => format!("Set to {n}"),

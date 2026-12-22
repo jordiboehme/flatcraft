@@ -647,9 +647,21 @@ fn word(ui: &mut Ui, text: RichText) -> egui::Response {
 
 /// A material colour square with a thin edge, so white and black read on
 /// both themes.
-fn swatch(ui: &mut Ui, t: &Tokens, s: &Swatch) {
+pub(in crate::ui) fn swatch(ui: &mut Ui, t: &Tokens, s: &Swatch) {
     let (rect, r) =
         ui.allocate_exact_size(egui::Vec2::splat(metrics::MARKER_W), egui::Sense::hover());
+    paint_swatch(ui, t, s, rect, &r);
+}
+
+/// Paints the square of [`swatch`] at `rect` and names it on `r`, for a row
+/// that is painted and has its places worked out already.
+pub(in crate::ui) fn paint_swatch(
+    ui: &Ui,
+    t: &Tokens,
+    s: &Swatch,
+    rect: egui::Rect,
+    r: &egui::Response,
+) {
     let [red, green, blue] = s.colour;
     ui.painter().rect(
         rect,

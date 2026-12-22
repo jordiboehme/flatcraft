@@ -197,6 +197,55 @@ fn two_steps_show_headings_in_cut_order() {
     assert!(h.query_by_role_and_label(Role::Button, "three").is_some());
 }
 
+/// Whether a square of the colour D62828 is painted inside `rect`.
+fn red_square(h: &AppHarness, rect: egui::Rect) -> Option<egui::Rect> {
+    let red = egui::Color32::from_rgb(0xD6, 0x28, 0x28);
+    painted(h).into_iter().find_map(|s| match s {
+        egui::Shape::Rect(r) if r.fill == red && rect.contains_rect(r.rect) => Some(r.rect),
+        _ => None,
+    })
+}
+
+/// Where the text `text` is painted inside `rect`.
+fn text_left(h: &AppHarness, rect: egui::Rect, text: &str) -> f32 {
+    painted(h)
+        .into_iter()
+        .find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == text && rect.contains(t.pos) => {
+                Some(t.pos.x)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{text} is not painted"))
+}
+
+#[test]
+fn a_step_heading_shows_its_sheet_colour() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    scene(&s);
+    let mut h = ready(&dir, s.clone());
+    let (one, two) = (heading_rect(&h, "Step 1"), heading_rect(&h, "Step 2"));
+    let before = [text_left(&h, one, "Step 1"), text_left(&h, two, "Step 2")];
+    assert!(red_square(&h, one).is_none() && red_square(&h, two).is_none());
+    exec(
+        &s,
+        "steps.set",
+        json!({ "id": 2, "material_colour": "#D62828" }),
+    );
+    h.run_plan();
+    let square = red_square(&h, two).expect("the swatch of step 2");
+    assert!(red_square(&h, one).is_none(), "step 1 has no colour");
+    assert!(square.right() < text_left(&h, two, "Step 2"));
+    assert_eq!(text_left(&h, one, "Step 1"), before[0], "nothing moves");
+    assert_eq!(square.left(), before[1], "right after the dot");
+    h.get_by_role_and_label(Role::Image, "Material colour: red");
+    // The swatch is part of its row: a click on it makes the step active.
+    click_at(&mut h, square.center());
+    h.run_plan();
+    assert_eq!(active_step(&s), 2);
+}
+
 #[test]
 fn click_heading_makes_it_active() {
     let dir = tempfile::tempdir().unwrap();

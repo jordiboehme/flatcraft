@@ -22,6 +22,7 @@ use serde_json::json;
 
 use super::context_menu;
 use super::icons::{self, Icon};
+use super::jobs::tree::Swatch;
 use super::prepare::{ObjView, PrepareState, Snapshot};
 use super::rails::{Side, SidePanel};
 use super::theme::Tokens;
@@ -174,9 +175,10 @@ pub const STEP_COLOUR_CARD: &str = "The colour of this step's lines on the mat a
 /// The row label of a step's material colour.
 pub const MATERIAL_COLOUR: &str = "Material colour";
 /// The card of the material colour row and of its named colours.
-pub const MATERIAL_COLOUR_CARD: &str = "The colour of the sheet this step is cut from, like red vinyl for step 1 and gold for step 2. Jobs shows it on the step and in the preview, so you load the right sheet. Handy when a design is cut from several coloured sheets; with one sheet you can leave it at None. It changes nothing in the cut.";
+pub const MATERIAL_COLOUR_CARD: &str = "The colour of the sheet this step is cut from, or of the pen it draws with, like red vinyl for step 1 and gold for step 2. FlatCraft shows it in Layout, Prepare and Jobs and asks for it when the step's turn comes. With one sheet you can leave it at None. It changes no line of your design.";
 /// The card of the None choice of the material colour.
-pub const MATERIAL_COLOUR_NONE_CARD: &str = "No colour: Jobs shows no swatch for this step.";
+pub const MATERIAL_COLOUR_NONE_CARD: &str =
+    "No colour: FlatCraft shows no swatch for this step and does not ask for a colour.";
 /// The name of the button that picks any material colour.
 pub const MATERIAL_COLOUR_OTHER: &str = "Other colour...";
 /// The card of [`MATERIAL_COLOUR_OTHER`].
@@ -316,7 +318,8 @@ fn add_step_button(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 }
 
 /// The heading of the step `step` (number `i` in the cut order): the fold
-/// arrow, the colour dot, the name, the tool, the object count and the
+/// arrow, the colour dot, the square of its material colour when it has
+/// one, the name, the tool, the object count and the
 /// eye. The active step's heading is filled in its colour.
 #[allow(clippy::too_many_arguments)]
 fn step_heading(
@@ -431,6 +434,9 @@ fn step_heading(
             .max_rect(text)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
+            if let Some(colour) = step.material_colour {
+                super::jobs::panel::swatch(ui, t, &Swatch::named(colour));
+            }
             if renaming {
                 renamed = rename_field(ui, st);
                 return;

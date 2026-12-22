@@ -123,6 +123,17 @@ pub struct Swatch {
     pub colour: [u8; 3],
 }
 
+impl Swatch {
+    /// The swatch of a line that names the material itself or has none: it
+    /// goes by the colour's own name, "red".
+    pub fn named(colour: [u8; 3]) -> Self {
+        Self {
+            material: flatcraft_core::colour::name(colour).to_lowercase(),
+            colour,
+        }
+    }
+}
+
 /// One step of a job row.
 #[derive(Debug, Clone)]
 pub struct StepRow {
