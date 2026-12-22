@@ -67,7 +67,7 @@ use super::files::FileRequest;
 use super::groups::card;
 use super::inspector::blocks::{HintButton, Tone, tone_card, tone_card_with};
 use super::job_picture::{self, OnePicture, Picture, Shows, Source};
-use super::jobs::{again, png_size};
+use super::jobs::{again, picture_size};
 use super::metrics;
 use super::save_offer::{
     After, OfferState, PICKER_TITLE, SAVE_BUSY, SAVING_WHY, SaveWork, Saved, WAY_OUT_FILE_CHANGES,
@@ -500,7 +500,7 @@ impl StartCheck {
     /// comes from a file anybody can edit.
     fn drawing(&mut self, ctx: &egui::Context) -> Option<(egui::Vec2, Option<Picture>)> {
         let png = self.drawing.as_ref()?;
-        let (w, h) = png_size(png)?;
+        let (w, h) = picture_size(png)?;
         let key = format!("start-check-{}", self.job.0);
         let picture = self.picture.get(ctx, &key, || Source::Png(Arc::clone(png)));
         if picture.is_none() && !self.picture.waits_for(&key) {
@@ -624,6 +624,13 @@ impl StartChecks {
     /// folder is there.
     pub fn looking(&self) -> bool {
         self.cards.iter().any(|c| c.look.is_some())
+    }
+
+    /// Takes the mat drawings that came in.
+    pub(crate) fn take_drawings(&mut self, ctx: &egui::Context) {
+        for card in &mut self.cards {
+            card.picture.take(ctx);
+        }
     }
 
     /// The mat drawing of a card is being decoded.

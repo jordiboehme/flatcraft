@@ -142,6 +142,18 @@ const GRID: f64 = GRID_ALPHA as f64 / 255.0 + 0.03;
 /// The most the edge of the cutting area with a grid line under it does.
 const EDGE: f64 = 0.75;
 
+/// How far the edge of the cutting area may lie from the first row or
+/// column that is all mat: a line of the grid can stand between them.
+const BORDER: usize = 4;
+/// The least distance of the grid's lines, in pixels: 10 mm on a mat of
+/// 24 inches have 5. Closer ones (a roll used for 700 mm and more) run
+/// into each other.
+const MIN_STEP: f64 = 4.5;
+/// The distance that is looked for first; on a mat of 12 inches it is 10.
+const WIDE_STEP: f64 = 6.0;
+/// A find this narrow is no design.
+const SPECK: u32 = 2;
+
 /// The most lines looked at for the grid's distance: a mat of 96 cm.
 const MAX_GRID: usize = 96;
 
@@ -220,7 +232,7 @@ impl Bands {
         let last = colour.iter().rposition(|c| *c == mat)?;
         // The edge is drawn on the border of the cutting area. As strong a
         // line anywhere else is one of the design.
-        let border = |i: usize| i.abs_diff(first).min(i.abs_diff(last)) <= 3;
+        let border = |i: usize| i.abs_diff(first).min(i.abs_diff(last)) <= BORDER;
         for (i, c) in colour.iter_mut().enumerate() {
             if !border(i) && back.tint(*c, OFF).is_some_and(|t| t > GRID) {
                 *c = mat;
@@ -260,22 +272,31 @@ fn off_the_grid(lines: &[usize]) -> Vec<usize> {
         let k = (at - from) / step;
         (k - k.round()).abs() * step <= 1.1
     };
-    let mut best = (0, 0.0, 1.0);
-    for (a, from) in starts.iter().enumerate() {
-        // The distance over many lines says it best.
-        for to in &starts[a + 1..] {
-            let first = to - from;
-            for n in 1..=(first / 6.0) as usize {
-                let step = first / n as f64;
-                let on = starts.iter().filter(|at| fits(*from, step, **at)).count();
-                // As many lines at a larger distance: that is the grid.
-                if (on, step) > (best.0, best.2) {
-                    best = (on, *from, step);
+    let best = |least: f64| {
+        let mut best = (0, 0.0, 1.0);
+        for (a, from) in starts.iter().enumerate() {
+            // The distance over many lines says it best.
+            for to in &starts[a + 1..] {
+                let first = to - from;
+                for n in 1..=(first / least) as usize {
+                    let step = first / n as f64;
+                    let on = starts.iter().filter(|at| fits(*from, step, **at)).count();
+                    // As many lines at a larger distance: that is the grid.
+                    if (on, step) > (best.0, best.2) {
+                        best = (on, *from, step);
+                    }
                 }
             }
         }
+        best
+    };
+    // A small distance fits lines of the design between those of a wider
+    // grid too, so it counts only where no wider one holds most lines.
+    let mut grid = best(WIDE_STEP);
+    if grid.0 * 4 < starts.len() * 3 {
+        grid = best(MIN_STEP);
     }
-    let (_, from, step) = best;
+    let (_, from, step) = grid;
     let on = |bands: &[usize]| fits(from, step, middle(bands));
     let mut off = Vec::new();
     for bands in touching {
@@ -344,5 +365,15 @@ fn find_lines(p: &Pixmap) -> Option<PixelBox> {
             *b = [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)];
         }
     }
-    found
+    found.filter(|b| (b[2] - b[0]).min(b[3] - b[1]) > SPECK)
+}
+
+#[cfg(test)]
+mod tests {
+    /// The check value of CRC-32, and the chunk every PNG ends with.
+    #[test]
+    fn the_checksum_is_the_one_of_a_png() {
+        assert_eq!(super::crc(b"123456789"), 0xCBF4_3926);
+        assert_eq!(super::crc(b"IEND"), 0xAE42_6082);
+    }
 }

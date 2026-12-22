@@ -9,9 +9,26 @@ use flatcraft_engine::session::{Origin, Session};
 use serde_json::json;
 use tiny_skia::{Color, Pixmap};
 
-/// The document with `body` on a 300 mm mat, its plotter, and pixels per
-/// mm and the grid's origin on a picture of one pixel.
+/// The document with `body` on a mat of 12 x 12 in, its plotter, and pixels
+/// per mm and the grid's origin on a picture of one pixel.
 fn design(body: &str) -> (Document, PlotterProfile, [f64; 3]) {
+    let (doc, plotter) = design_on("silhouette-cameo-2", "mat-12x12", 300, body);
+    let place = place(&doc, &plotter, None);
+    (doc, plotter, place)
+}
+
+/// Pixels per mm and the grid's origin on a picture of one pixel, of a mat
+/// or of a roll used up to `used` mm.
+fn place(doc: &Document, plotter: &PlotterProfile, used: Option<f64>) -> [f64; 3] {
+    let media = plotter.media_or_first(&doc.job.media_id).unwrap().0;
+    let long = used.unwrap_or(media.height_mm);
+    let scale = 1.0 / media.width_mm.max(long);
+    [scale, media.grid.origin_x_mm, media.grid.origin_y_mm]
+}
+
+/// The document with `body`, drawn on a page of `page` mm, on the media
+/// `media` of `plotter`.
+fn design_on(plotter: &str, media: &str, page: u32, body: &str) -> (Document, PlotterProfile) {
     let dir = tempfile::tempdir().unwrap();
     let profiles = ProfileStore::load(dir.path()).unwrap();
     let mut s = Session::new(
@@ -21,17 +38,19 @@ fn design(body: &str) -> (Document, PlotterProfile, [f64; 3]) {
         dir.path().to_path_buf(),
     );
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="300mm" height="300mm" viewBox="0 0 300 300"><g fill="none">{body}</g></svg>"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{page}mm" height="{page}mm" viewBox="0 0 {page} {page}"><g fill="none">{body}</g></svg>"#
     );
+    // Before the import: it moves what lies off the mat.
+    let job = &mut s.doc_mut().document.job;
+    job.plotter_id = plotter.into();
+    job.media_id = media.into();
     let import = json!({ "svg": svg, "name": "x" });
     s.execute("object.import_svg", import, Origin::User)
         .unwrap();
     let doc = s.doc().document.clone();
-    let plotter = s.profiles.plotter(&doc.job.plotter_id).unwrap();
-    let media = plotter.media_or_first(&doc.job.media_id).unwrap().0.clone();
-    let scale = 1.0 / media.width_mm.max(media.height_mm);
-    let grid = [media.grid.origin_x_mm, media.grid.origin_y_mm];
-    (doc, plotter, [scale, grid[0], grid[1]])
+    let plotter = s.profiles.plotter(plotter).unwrap();
+    assert!(plotter.media.iter().any(|m| m.id == media), "{media}");
+    (doc, plotter)
 }
 
 /// A picture as FlatCraft up to 0.3.1 drew it.
@@ -153,6 +172,58 @@ fn the_design_is_found_on_an_old_picture_of_any_mat() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// On a longer mat or roll the lines of the grid are closer: 5 pixels on
+/// one of 24 inches.
+#[test]
+fn the_design_is_found_on_an_old_picture_of_a_long_mat() {
+    let bee = r##"<ellipse cx="250" cy="530" rx="30" ry="18" stroke="#222"/><path d="M240 513 V547 M260 513 V547" stroke="#222"/>"##;
+    let mm = [220.0, 512.0, 280.0, 548.0];
+    let mut wrong = Vec::new();
+    for (plotter, media) in [
+        ("silhouette-cameo-2", "mat-12x24"),
+        ("silhouette-cameo-pro-mk2", "mat-24x24"),
+        ("silhouette-cameo-2", "no-mat"),
+    ] {
+        let (doc, plotter) = design_on(plotter, media, 600, bee);
+        for mat in MATS {
+            let png = old(&doc, &plotter, mat);
+            let pixels = Pixmap::decode_png(&png).unwrap();
+            // A roll shows as far as it is used.
+            let used = 304.8 * f64::from(pixels.height()) / f64::from(pixels.width());
+            let used = (media == "no-mat").then_some(used);
+            let at = on(mm, place(&doc, &plotter, used), 320.0);
+            let part = design_part(&png, &pixels);
+            let hidden = mat == [0x2B; 3] && part.is_none();
+            if !(hidden || part.is_some_and(|p| holds(p, at))) {
+                wrong.push(format!("{media} {mat:02x?}: {part:?}, it is at {at:.0?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A find of a pixel or two is no design: the lines of one in nearly the
+/// mat's own colour are found in pieces.
+#[test]
+fn a_speck_is_no_design() {
+    let (mut doc, plotter, _) = design(DESIGNS[0].1);
+    doc.objects.clear();
+    let empty = Pixmap::decode_png(&old(&doc, &plotter, MATS[0])).unwrap();
+    for (w, h, found) in [
+        (1, 1, false),
+        (2, 40, false),
+        (40, 2, false),
+        (12, 12, true),
+    ] {
+        let mut p = empty.clone();
+        let speck = tiny_skia::Rect::from_xywh(100.0, 120.0, w as f32, h as f32).unwrap();
+        let ink = tiny_skia::Paint::default();
+        p.fill_rect(speck, &ink, tiny_skia::Transform::identity(), None);
+        let part = part(&p.encode_png().unwrap());
+        assert_eq!(part.is_some(), found, "{w} x {h}: {part:?}");
+    }
 }
 
 #[test]

@@ -13,12 +13,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::thread::JoinHandle;
 
 use egui::{RectAlign, Response, RichText, TextureHandle, Vec2, vec2};
 
 use flatcraft_engine::job_picture::design_part;
 
+use super::FlatCraftApp;
 use super::jobs;
 use super::metrics;
 use super::theme::Tokens;
@@ -161,7 +161,6 @@ fn upload(ctx: &egui::Context, name: String, picture: Option<Arc<Decoded>>) -> O
 /// Work on a thread of its own, with a repaint once it is done.
 struct Work<T> {
     answer: Receiver<T>,
-    thread: JoinHandle<()>,
 }
 
 impl<T: Send + 'static> Work<T> {
@@ -169,7 +168,7 @@ impl<T: Send + 'static> Work<T> {
     fn start(ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) -> Option<Self> {
         let (tx, answer) = mpsc::channel();
         let ctx = ctx.clone();
-        let thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("flatcraft-job-picture".into())
             .spawn(move || {
                 // Nobody waits for it once its window closed.
@@ -178,11 +177,17 @@ impl<T: Send + 'static> Work<T> {
                 }
             })
             .ok()?;
-        Some(Self { answer, thread })
+        Some(Self { answer })
     }
 
-    fn busy(&self) -> bool {
-        !self.thread.is_finished()
+    /// What came of it: `None` while it runs, and nothing inside when it
+    /// ended without an answer.
+    fn answer(&self) -> Option<Option<T>> {
+        match self.answer.try_recv() {
+            Ok(answer) => Some(Some(answer)),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(None),
+        }
     }
 }
 
@@ -197,6 +202,8 @@ pub(crate) struct OnePicture {
     /// What it is a picture of, and `None` when there is none to show.
     held: Option<(String, Option<Picture>)>,
     running: Option<(String, Work<Option<Arc<Decoded>>>)>,
+    /// What was asked for last.
+    wanted: String,
 }
 
 impl OnePicture {
@@ -207,6 +214,25 @@ impl OnePicture {
             reader: from_disk(),
             held: None,
             running: None,
+            wanted: String::new(),
+        }
+    }
+
+    /// Takes the picture that came in, in every frame: also when nobody
+    /// asks for one any more.
+    pub fn take(&mut self, ctx: &egui::Context) {
+        let Some((of, answer)) = self
+            .running
+            .as_ref()
+            .and_then(|(of, work)| Some((of.clone(), work.answer()?)))
+        else {
+            return;
+        };
+        self.running = None;
+        // One nobody waits for any more is let go unseen.
+        if of == self.wanted {
+            let picture = upload(ctx, texture_name(&of), answer.flatten());
+            self.held = Some((of, picture));
         }
     }
 
@@ -218,20 +244,10 @@ impl OnePicture {
         key: &str,
         source: impl FnOnce() -> Source,
     ) -> Option<Picture> {
-        if let Some((of, work)) = &self.running {
-            let answer = match work.answer.try_recv() {
-                Ok(answer) => Some(answer),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(None),
-            };
-            if let Some(answer) = answer {
-                // One nobody waits for any more is let go unseen.
-                if of == key {
-                    self.held = Some((key.to_string(), upload(ctx, texture_name(key), answer)));
-                }
-                self.running = None;
-            }
+        if self.wanted != key {
+            self.wanted = key.to_string();
         }
+        self.take(ctx);
         if !self.held.as_ref().is_some_and(|(of, _)| of == key) && self.running.is_none() {
             let (shows, max) = (self.shows, self.max);
             let reader = Arc::clone(&self.reader);
@@ -255,9 +271,9 @@ impl OnePicture {
         !self.held.as_ref().is_some_and(|(of, _)| of == key)
     }
 
-    /// A picture is being read.
+    /// A picture is being read, or was read and not taken yet.
     pub fn busy(&self) -> bool {
-        self.running.as_ref().is_some_and(|(_, work)| work.busy())
+        self.running.is_some()
     }
 
     /// The size in pixels of the texture held, and what it shows.
@@ -299,7 +315,7 @@ impl Default for RowPictures {
 
 impl RowPictures {
     /// The picture of the row `id`, once it is there; `file` says where it
-    /// is. Call [`RowPictures::pump`] once the rows are drawn.
+    /// is. Call [`RowPictures::ask`] once the rows are drawn.
     pub fn get(&mut self, id: &str, file: impl FnOnce() -> Option<PathBuf>) -> Option<Picture> {
         if let Some(held) = self.held.get(id) {
             return held.clone();
@@ -313,24 +329,21 @@ impl RowPictures {
         None
     }
 
-    /// Takes the pictures that came in and asks for those of the rows just
-    /// drawn, at most [`ROWS_AT_ONCE`] in one go.
-    pub fn pump(&mut self, ctx: &egui::Context) {
-        if let Some(work) = &self.running {
-            match work.answer.try_recv() {
-                Ok(rows) => {
-                    for (id, picture) in rows {
-                        let picture = upload(ctx, texture_name(&id), picture);
-                        self.held.insert(id, picture);
-                    }
-                    self.running = None;
-                    // The rows just drawn did not have them yet.
-                    ctx.request_repaint();
-                }
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => self.running = None,
-            }
+    /// Takes the pictures that came in, in every frame.
+    pub fn take(&mut self, ctx: &egui::Context) {
+        let Some(answer) = self.running.as_ref().and_then(Work::answer) else {
+            return;
+        };
+        self.running = None;
+        for (id, picture) in answer.into_iter().flatten() {
+            let picture = upload(ctx, texture_name(&id), picture);
+            self.held.insert(id, picture);
         }
+    }
+
+    /// Asks for the pictures of the rows just drawn, at most
+    /// [`ROWS_AT_ONCE`] in one go.
+    pub fn ask(&mut self, ctx: &egui::Context) {
         let held = &self.held;
         self.wanted.retain(|(id, _)| !held.contains_key(id));
         if self.running.is_none() && !self.wanted.is_empty() {
@@ -356,9 +369,9 @@ impl RowPictures {
         self.held.retain(|id, _| keep(id));
     }
 
-    /// Pictures are being read.
+    /// Pictures are being read, or were read and not taken yet.
     pub fn busy(&self) -> bool {
-        self.running.as_ref().is_some_and(Work::busy)
+        self.running.is_some()
     }
 
     /// How many pictures are held.
@@ -438,4 +451,16 @@ pub(crate) fn hover_card(
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, picture_name(name)));
         ui.add(egui::Label::new(RichText::new(name).font(font).color(t.text)).truncate());
     });
+}
+
+// ---------------------------------------------------------------- app
+
+impl FlatCraftApp {
+    /// Takes the job pictures that were read, wherever they show. Call it
+    /// in every frame, before the window is drawn.
+    pub(crate) fn take_job_pictures(&mut self, ctx: &egui::Context) {
+        self.ui.journal.take_pictures(ctx);
+        self.ui.jobs.preview.take_picture(ctx);
+        self.ui.start_check.take_drawings(ctx);
+    }
 }

@@ -915,6 +915,12 @@ impl JournalWindow {
         self.large.held()
     }
 
+    /// Takes the pictures that came in.
+    pub(crate) fn take_pictures(&mut self, ctx: &egui::Context) {
+        self.thumbs.take(ctx);
+        self.large.take(ctx);
+    }
+
     /// Pictures are being read.
     pub fn reads_pictures(&self) -> bool {
         self.thumbs.busy() || self.large.busy()
@@ -2092,7 +2098,7 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
                                 );
                             });
                         }
-                        st.thumbs.pump(ui.ctx());
+                        st.thumbs.ask(ui.ctx());
                         st.keep_thumbs_near(range);
                     });
                     st.view = Some((

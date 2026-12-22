@@ -738,7 +738,10 @@ fn a_drive_that_hangs_holds_no_frame() {
     app_mut(&mut h).ui.journal = w.with_picture_reader(reader);
     app_mut(&mut h).ui.journal.show();
     // The window goes on: the rows come while no picture does.
-    step_until(&mut h, "the rows", |h| !app(h).ui.journal.rows().is_empty());
+    // Until they are drawn: a window is not visible in its first frame.
+    step_until(&mut h, "the rows", |h| {
+        (20..30).all(|i| !images(h, &format!("Job {i}")).is_empty())
+    });
     for i in (20..30).rev() {
         let at = thumb(&h, &format!("Job {i}")).center();
         h.hover_at(at);
@@ -756,6 +759,41 @@ fn a_drive_that_hangs_holds_no_frame() {
     rest_on(&mut h, "Job 25");
     // The rows' read and the one large picture, never more.
     assert!(slow.most.load(Ordering::SeqCst) <= 2);
+}
+
+/// The mouse goes over the rows faster than their pictures are read: each
+/// card shows the picture of its own row.
+#[test]
+fn each_card_shows_the_picture_of_its_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let height = |i: usize| 100 + 60 * i;
+    for i in 0..8 {
+        let own = png(400, height(i) as u32);
+        log(&dir, i, &format!("Job {i}"), Some(&own));
+    }
+    let mut h = window(&dir, [1400.0, 900.0]);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    open(&mut h);
+    for round in 0..3 {
+        for i in 0..8 {
+            let name = format!("Job {i}");
+            let at = thumb(&h, &name).center();
+            h.hover_at(at);
+            h.step();
+            if (i + round) % 3 != 0 {
+                continue;
+            }
+            h.run_plan();
+            rest_on(&mut h, &name);
+            let r = card(&h, &name).unwrap();
+            let want = 400.0 / height(i) as f32;
+            let is = r.width() / r.height();
+            assert!((is / want - 1.0).abs() < 0.03, "{name}: {r:?}");
+            let (_, held) = app(&h).ui.journal.large_held().unwrap();
+            assert_eq!(held, [400, height(i)], "{name}");
+        }
+    }
 }
 
 #[test]

@@ -3352,14 +3352,21 @@ fn what_changed_stands_first_on_every_kind_of_check() {
 fn a_picture_over_the_limits_is_not_drawn() {
     let png = |side: u32| {
         let p = tiny_skia::Pixmap::new(side, side).unwrap();
-        Some(Arc::new(p.encode_png().unwrap()))
+        p.encode_png().unwrap()
     };
-    let shows = |side| {
+    // In the card's first frames, decoded or not.
+    let shows = |png: Vec<u8>| {
         let c = check(CheckReason::Start, ToolLine::Pen);
-        let h = dialog_of(StartCheck::new(JobId(7), c, png(side)));
+        let h = dialog_of(StartCheck::new(JobId(7), c, Some(Arc::new(png))));
         h.query_by_role_and_label(Role::Image, start_check::DRAWING_NAME)
             .is_some()
     };
-    assert!(shows(320));
-    assert!(!shows(2049));
+    assert!(shows(png(320)));
+    assert!(!shows(png(2049)));
+    let mut long = png(320);
+    long.resize(8 * 1024 * 1024 + 1, 0);
+    assert!(!shows(long));
+    assert!(!shows(
+        b"no picture at all, but a long line of text".to_vec()
+    ));
 }

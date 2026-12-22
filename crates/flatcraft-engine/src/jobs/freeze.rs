@@ -24,7 +24,7 @@ use crate::session::{CommandError, JobSummary, Origin, Session};
 use crate::unlocked::Planned;
 
 /// The larger side of a job's picture, in pixels: a person knows the job
-/// by it in the main view of Jobs, also in a large window. Up to 0.3.0 it
+/// by it in the main view of Jobs, also in a large window. Up to 0.3.1 it
 /// was 320. Its lines are as thick for the picture as they were then
 /// ([`crate::preview::render_job_png`]). Who draws it small makes a small
 /// one of it.

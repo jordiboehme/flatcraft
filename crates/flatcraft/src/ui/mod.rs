@@ -5437,6 +5437,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_devices(&ctx);
     app.pump_jobs();
     app.pump_kept_jobs(&ctx);
+    app.take_job_pictures(&ctx);
     app.pump_held_design();
     // A cut's "How did it go?" waits until no other dialog is open;
     // held-back questions come one after another.

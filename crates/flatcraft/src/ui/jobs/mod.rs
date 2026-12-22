@@ -149,7 +149,7 @@ pub const THUMB: f32 = metrics::ROW;
 /// sharp on a Retina screen.
 pub const THUMB_TEXTURE_PX: usize = 2 * metrics::ROW as usize;
 /// The largest job picture FlatCraft decodes. Its own have 1024 pixels on
-/// the longer side (320 up to 0.3.0); anybody can put another file in
+/// the longer side (320 up to 0.3.1); anybody can put another file in
 /// their place.
 const MAX_PICTURE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PICTURE_PIXELS: u64 = 2048 * 2048;
@@ -175,14 +175,10 @@ pub(crate) fn picture_image(png: &[u8], max: u32) -> Option<egui::ColorImage> {
     Some(shrunk(picture_pixels(png)?, max))
 }
 
-/// Decodes a job picture (a PNG). `None` when the bytes are not a PNG, and
-/// for one over [`MAX_PICTURE_BYTES`] or [`MAX_PICTURE_PIXELS`]: its size
-/// is read before it is decoded.
+/// Decodes a job picture (a PNG). `None` for one [`picture_size`] refuses,
+/// and for one that is broken.
 pub(crate) fn picture_pixels(png: &[u8]) -> Option<tiny_skia::Pixmap> {
-    let (w, h) = png_size(png)?;
-    if png.len() as u64 > MAX_PICTURE_BYTES || u64::from(w) * u64::from(h) > MAX_PICTURE_PIXELS {
-        return None;
-    }
+    picture_size(png)?;
     tiny_skia::Pixmap::decode_png(png).ok()
 }
 
@@ -192,8 +188,19 @@ pub(crate) fn shrunk(pixels: tiny_skia::Pixmap, max: u32) -> egui::ColorImage {
     egui::ColorImage::from_rgba_premultiplied([p.width() as usize, p.height() as usize], p.data())
 }
 
+/// The width and height of the job picture `png`, from its head alone:
+/// quick enough for the window's thread. `None` for one that is never
+/// drawn: no PNG, without a pixel, or over [`MAX_PICTURE_BYTES`] or
+/// [`MAX_PICTURE_PIXELS`]. So no place is kept for it.
+pub(crate) fn picture_size(png: &[u8]) -> Option<(u32, u32)> {
+    let (w, h) = png_size(png)?;
+    let pixels = u64::from(w) * u64::from(h);
+    let fits = png.len() as u64 <= MAX_PICTURE_BYTES && (1..=MAX_PICTURE_PIXELS).contains(&pixels);
+    fits.then_some((w, h))
+}
+
 /// The width and height in the head of a PNG, always its first chunk.
-pub(crate) fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     let head = png.strip_prefix(b"\x89PNG\r\n\x1a\n")?.get(4..16)?;
     let side = |at: usize| Some(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?));
     head.starts_with(b"IHDR")

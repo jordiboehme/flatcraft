@@ -159,6 +159,11 @@ impl Default for PreviewState {
 }
 
 impl PreviewState {
+    /// Takes the picture that came in.
+    pub(crate) fn take_picture(&mut self, ctx: &egui::Context) {
+        self.picture.take(ctx);
+    }
+
     /// The picture is being read.
     pub fn busy(&self) -> bool {
         self.picture.busy()
