@@ -202,7 +202,8 @@ fn put_steps(doc: &mut Document, plan: &SplitPlan, names: &[String]) -> Vec<Step
 /// each part). The steps the split made stand in the place of the one step
 /// there was, so it stays in between them, and after the last one it is as
 /// it was after the own step (`stayed`). Then it comes out wherever another
-/// sheet follows, next to a step the split made.
+/// sheet follows, next to a step the split made. A blade step without a
+/// colour that is no part of the split counts as one: nobody knows its sheet.
 fn put_mats(doc: &mut Document, plan: &SplitPlan, ids: &[StepId], stayed: bool) {
     let at = |wanted: Place| {
         plan.parts
@@ -233,13 +234,15 @@ fn put_mats(doc: &mut Document, plan: &SplitPlan, ids: &[StepId], stayed: bool) 
     let mixed = at(Place::Own).any(|(_, colour)| colour.is_none());
     let mixed_beside =
         |a: &Step, b: &Step| mixed && a.id == plan.own && b.material_colour.is_some();
+    let of_others = |s: &Step| s.material_colour.is_none() && !ids.contains(&s.id);
     for i in 1..doc.job.steps.len() {
         let (a, b) = (&doc.job.steps[i - 1], &doc.job.steps[i]);
         if !(made.contains(&a.id) || made.contains(&b.id)) {
             continue;
         }
         let blades = a.tool == Tool::Blade && b.tool == Tool::Blade;
-        if another_sheet(a, b) || blades && (mixed_beside(a, b) || mixed_beside(b, a)) {
+        let unknown = of_others(a) || of_others(b) || mixed_beside(a, b) || mixed_beside(b, a);
+        if another_sheet(a, b) || blades && unknown {
             doc.job.steps[i - 1].mat_stays_loaded = false;
         }
     }

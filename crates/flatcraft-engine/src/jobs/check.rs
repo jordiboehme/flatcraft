@@ -98,54 +98,69 @@ pub(crate) struct Next<'a> {
 /// about its pen.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Swap<'a> {
-    /// Another one than the last one known has to go in.
+    /// Another one than the last one known has to go in, or the first one
+    /// with a known colour.
     another: bool,
-    /// The last one with a colour of the same name is not the same one: the
-    /// name alone would send the person back to it.
-    same_name: bool,
+    twin: Twin<'a>,
     /// The step's name when it holds the "Mixed colours" of a split: nobody
     /// knows which sheet or pen the person takes for it.
     mixed: Option<&'a str>,
 }
 
-/// The [`Swap`] of `step` after the steps `before` of the same job. A step
-/// without a colour in between hides nothing: the last known one before it
-/// counts. For a sheet only as far back as the material is the same, since a
-/// change of the material asks for the sheet anyway.
-pub(crate) fn swap<'a>(before: &[&Step], step: &'a Step) -> Swap<'a> {
-    let pen = step.tool == Tool::Pen;
-    let back = || before.iter().rev().copied();
-    let last = back()
-        .take_while(|s| pen || s.material_id == step.material_id)
-        .find(|s| {
-            s.tool == step.tool && (s.material_colour.is_some() || crate::colours::is_mixed(s))
-        });
-    let named = step.material_colour.and_then(|c| {
-        back()
-            .filter(|s| s.tool == step.tool && (pen || s.material_id == step.material_id))
-            .filter_map(|s| s.material_colour)
-            .find(|b| colour::name(*b) == colour::name(c))
-            .map(|b| !colour::same(b, c))
-    });
-    Swap {
-        another: last.is_some_and(|s| crate::steps::other_colour(s, step)),
-        same_name: named == Some(true),
-        mixed: crate::colours::is_mixed(step).then_some(step.name.as_str()),
-    }
+/// Whether the name of a step's colour alone would send the person to the
+/// wrong sheet or pen: one before has another colour of the same name.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Twin<'a> {
+    #[default]
+    None,
+    /// The step's own was not in yet.
+    New,
+    /// It was in before, in the step of this name.
+    Of(&'a str),
 }
 
-/// Whether the person is told to load another sheet before `step`, after the
-/// steps `before` of the same job: another material than the step right
-/// before, whatever the tools, or between blade steps another colour of it
-/// than the last one known. The rule of the [`ActionKind::Material`] line of
-/// the hand actions. Ask this for what a step finds on the mat, as the
-/// alignment cuts of corner speed do; whether two steps can cut into each
-/// other is [`crate::steps::another_sheet`].
-pub fn asks_for_another_sheet(before: &[&Step], step: &Step) -> bool {
-    before
-        .last()
-        .is_some_and(|s| s.material_id != step.material_id)
-        || step.tool == Tool::Blade && swap(before, step).another
+/// The [`Swap`] of `step` after the steps `before` of the same job, for the
+/// sentences only. A step without a colour in between hides nothing: the
+/// last known one before it counts, and when none is known, a known colour
+/// is asked for. For a sheet only as far back as the material is the same,
+/// since a change of the material asks for the sheet anyway.
+///
+/// It says what is not in now, not what never was: after red and blue it
+/// asks for red again. Where a cut must stay clear of what lies on a sheet,
+/// ask [`crate::steps::surely_another_sheet`], never this.
+pub(crate) fn swap<'a>(before: &[&'a Step], step: &'a Step) -> Swap<'a> {
+    let pen = step.tool == Tool::Pen;
+    let known = |s: &Step| s.material_colour.is_some() || crate::colours::is_mixed(s);
+    let last = || {
+        before
+            .iter()
+            .rev()
+            .take_while(|s| pen || s.material_id == step.material_id)
+            .filter(|s| s.tool == step.tool)
+    };
+    let another = match last().find(|s| known(s)) {
+        Some(s) => crate::steps::other_colour(s, step),
+        None => known(step) && last().next().is_some(),
+    };
+    let twin = step.material_colour.map_or(Twin::None, |c| {
+        let all = || {
+            before
+                .iter()
+                .filter(|s| s.tool == step.tool && (pen || s.material_id == step.material_id))
+                .filter_map(|s| Some((s.name.as_str(), s.material_colour?)))
+        };
+        if !all().any(|(_, b)| colour::name(b) == colour::name(c) && !colour::same(b, c)) {
+            return Twin::None;
+        }
+        all()
+            .find(|(_, b)| colour::same(*b, c))
+            .map_or(Twin::New, |(name, _)| Twin::Of(name))
+    });
+    Swap {
+        another,
+        twin,
+        mixed: crate::colours::is_mixed(step).then_some(step.name.as_str()),
+    }
 }
 
 /// "red": the name of a colour inside a sentence.
@@ -239,7 +254,10 @@ pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<(ActionKind, Strin
     let is_in = before.material_colour.filter(|_| before.tool == Some(tool));
     // "the red pen", as far as FlatCraft knows it.
     let pen = || match (next.material_colour, swap.mixed) {
-        (Some(c), _) if swap.same_name => format!("the other {} pen", word(c)),
+        (Some(c), _) if let Twin::Of(step) = swap.twin => {
+            format!("the {} pen of '{step}' again", word(c))
+        }
+        (Some(c), _) if swap.twin == Twin::New => format!("the other {} pen", word(c)),
         (Some(c), _) => format!("the {} pen", word(c)),
         (None, Some(step)) if swap.another => format!("the pen for {step}"),
         _ => "the pen".to_string(),
@@ -268,6 +286,7 @@ pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<(ActionKind, Strin
     }
     if !tool_changed && tool == Tool::Pen && swap.another {
         let text = match (is_in, next.material_colour) {
+            (_, Some(_)) if matches!(swap.twin, Twin::Of(_)) => format!("Put in {}.", pen()),
             // "the other red pen" says it already.
             (Some(a), Some(b)) if colour::name(a) != colour::name(b) => {
                 format!("Put in {} instead of the {} one.", pen(), word(a))
@@ -318,8 +337,13 @@ fn sheet(before: &Setup, next: &Next<'_>, other_material: bool) -> String {
         };
     }
     let mut to = in_colour(next.material, next.material_colour.filter(|_| blade));
-    if blade && next.swap.same_name {
-        to = format!("another {to}");
+    match next.swap.twin {
+        Twin::Of(step) if blade && kept => {
+            return format!("The sheet is now {to} again, the one of '{step}'.");
+        }
+        Twin::Of(step) if blade => return format!("Load {to} again, the sheet of '{step}'."),
+        Twin::New if blade => to = format!("another {to}"),
+        _ => {}
     }
     if kept {
         return format!("The sheet is now {to}.");

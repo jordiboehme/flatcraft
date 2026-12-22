@@ -1402,7 +1402,7 @@ fn asked(steps: &[(Tool, &str)], kept: bool) -> (Vec<Vec<String>>, String, Strin
 
 /// [`asked`] with a material per step.
 fn asked_of(steps: &[(Tool, &str, &str)], kept: bool) -> (Vec<Vec<String>>, String, String) {
-    use flatcraft_engine::jobs::check::{asks_for_another_sheet, hand_actions, setup_after};
+    use flatcraft_engine::jobs::check::{hand_actions, setup_after};
     let mut b = bench();
     for (i, (tool, colour, material)) in steps.iter().enumerate() {
         let id = i as u32 + 1;
@@ -1431,16 +1431,6 @@ fn asked_of(steps: &[(Tool, &str, &str)], kept: bool) -> (Vec<Vec<String>>, Stri
         let id = doc.job.steps[i + 1].id;
         let listed = flatcraft_engine::steps::hand_actions_of(&b.s, doc, id);
         assert_eq!(&listed, lines, "step {id:?}");
-    }
-    // The one question others may ask, too.
-    let steps: Vec<&Step> = job.steps.iter().map(|s| &s.step).collect();
-    for (i, lines) in lines.iter().enumerate() {
-        let sheet = |l: &String| l.starts_with("Load ") || l.starts_with("The sheet");
-        assert_eq!(
-            asks_for_another_sheet(&steps[..=i], steps[i + 1]),
-            lines.iter().any(sheet),
-            "{lines:?}"
-        );
     }
     let vinyl = common::resolved(&b.s, "adhesive-vinyl-permanent").name;
     (lines, vinyl, job.mat.clone())
@@ -1476,7 +1466,7 @@ fn another_sheet_colour_asks_for_the_sheet() {
         [[format!("The sheet is now another {vinyl} in red."), leave]]
     );
     // The same look, or a step nobody knows the colour of: no material line.
-    for two in [[BLACK, "000000"], ["", RED], [RED, ""], ["", ""]] {
+    for two in [[BLACK, "000000"], [RED, ""], ["", ""]] {
         let (lines, ..) = asked(&two.map(|c| (Blade, c)), false);
         assert_eq!(lines, [[reload.clone()]], "{two:?}");
         let (lines, ..) = asked(&two.map(|c| (Blade, c)), true);
@@ -1577,13 +1567,95 @@ fn another_material_names_the_sheet_colours_too() {
             format!("Unload the mat, then load it again with {mat}."),
         ]
     );
-    // The paper's own colour is not known, so nothing is said about it.
+    // The paper's own colour is not known: the blue one is asked for, and
+    // nothing is said about the one that is in.
     let (lines, _) = last(&[
         (Blade, RED, vinyl_id),
         (Blade, "", paper_id),
         (Blade, BLUE, paper_id),
     ]);
-    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(lines, [format!("Load {paper} in blue.")]);
+}
+
+/// A black title in a step without a colour, then the red of a logo: the
+/// red is not cut into the title's sheet, and not drawn with its pen.
+#[test]
+fn the_first_colour_after_a_step_without_one_is_asked_for() {
+    use Tool::{Blade, Pen};
+    let (lines, vinyl, mat) = asked(&[(Blade, ""), (Blade, RED), (Blade, "")], false);
+    let reload = format!("Unload the mat, then load it again with {mat}.");
+    assert_eq!(
+        lines,
+        [
+            vec![format!("Load {vinyl} in red."), reload.clone()],
+            vec![reload.clone()]
+        ]
+    );
+    let (lines, ..) = asked(&[(Blade, ""), (Blade, RED)], true);
+    assert_eq!(lines[0][0], format!("The sheet is now {vinyl} in red."));
+    let (lines, ..) = asked(&[(Blade, ""), (Blade, MIXED)], false);
+    assert_eq!(lines[0][0], "Load the sheet for Mixed colours.");
+    let (lines, ..) = asked(&[(Pen, ""), (Pen, RED)], true);
+    assert_eq!(lines[0][0], "Put in the red pen.");
+    // The title was drawn: no sheet was cut yet.
+    let (lines, ..) = asked(&[(Pen, ""), (Blade, RED)], false);
+    assert_eq!(
+        lines[0],
+        [
+            "Take out the pen and put in the blade (set to 3).".to_string(),
+            reload
+        ]
+    );
+}
+
+/// Two reds in one job: the way back to one of them names its step.
+#[test]
+fn back_to_one_of_two_reds_names_its_step() {
+    use Tool::{Blade, Pen};
+    let last = |steps: &[(Tool, &str)], kept: bool| {
+        let (mut lines, vinyl, _) = asked(steps, kept);
+        (lines.pop().unwrap().remove(0), vinyl)
+    };
+    let sheets = [(Blade, RED), (Blade, RED_TOO), (Blade, BLUE), (Blade, RED)];
+    let (line, vinyl) = last(&sheets, false);
+    assert_eq!(
+        line,
+        format!("Load {vinyl} in red again, the sheet of 'Step 1'.")
+    );
+    let (line, _) = last(&sheets, true);
+    assert_eq!(
+        line,
+        format!("The sheet is now {vinyl} in red again, the one of 'Step 1'.")
+    );
+    let (line, _) = last(
+        &[
+            (Blade, RED),
+            (Blade, RED_TOO),
+            (Blade, BLUE),
+            (Blade, RED_TOO),
+        ],
+        false,
+    );
+    assert_eq!(
+        line,
+        format!("Load {vinyl} in red again, the sheet of 'Step 2'.")
+    );
+    let (line, _) = last(&[(Pen, RED), (Pen, RED_TOO), (Pen, RED)], true);
+    assert_eq!(line, "Put in the red pen of 'Step 1' again.");
+    let pens = [(Pen, RED), (Pen, RED_TOO), (Pen, BLUE), (Pen, RED)];
+    let (line, _) = last(&pens, true);
+    assert_eq!(line, "Put in the red pen of 'Step 1' again.");
+    let (line, _) = last(&[(Pen, RED), (Pen, RED_TOO), (Blade, ""), (Pen, RED)], true);
+    assert_eq!(
+        line,
+        "Take out the blade and put in the red pen of 'Step 1' again."
+    );
+    // One red alone needs no step.
+    let (line, _) = last(&[(Blade, RED), (Blade, BLUE), (Blade, RED)], false);
+    assert_eq!(
+        line,
+        format!("Load {vinyl} in red instead of {vinyl} in blue.")
+    );
 }
 
 #[test]
@@ -1634,7 +1706,7 @@ fn another_pen_colour_asks_for_the_pen() {
         "Take out the blade and put in the other red pen.",
     );
     // The same pen, or a colour nobody knows.
-    for two in [[BLACK, "000000"], ["", RED], [RED, ""]] {
+    for two in [[BLACK, "000000"], [RED, ""]] {
         let (lines, ..) = asked(&two.map(|c| (Pen, c)), true);
         assert!(lines[0].is_empty(), "{two:?}: {lines:?}");
     }

@@ -35,7 +35,7 @@ A machine set to ask on every send keeps that: it is the person's choice, and ma
 A send to a machine with no usable folder (it asks on every send, has no folder yet, or its folder is gone) is queued and waits for the person to pick a folder at the window \
 (jobs.get shows state waiting and \"Waiting for you: pick a folder\"); jobs.start does not answer it, but you may cancel it. \
 Without a window nobody can pick, so such a send is refused: set a folder with machines.set_folder first. \
-A job on a plotter or the test machine waits at its start check. Read the check first with jobs.get (machine, mat, material, tool and blade setting, hand_actions: what the person does by hand, machine_changes: what FlatCraft changes on its own), tell the person what it says, \
+A job on a plotter or the test machine waits at its start check. Read the check first with jobs.get (machine, mat, material, material_colour: the colour of the sheet or pen to load, for the first step only this says it, tool and blade setting, hand_actions: what the person does by hand, machine_changes: what FlatCraft changes on its own), tell the person what it says, \
 and only then confirm it with jobs.start. jobs.start works only if the person turned on 'Allow agents to start jobs'; otherwise the person starts the job at the FlatCraft window, \
 and without a window the send is refused. You may always pause, stop or cancel a job (jobs.pause, jobs.stop, jobs.cancel). jobs.list shows the queue and the history. \
 journal.list finds the jobs of the past (by date, machine, material or text), with their files and settings, so you can answer how something was made. \

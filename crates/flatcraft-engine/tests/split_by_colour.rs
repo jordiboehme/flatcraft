@@ -586,6 +586,38 @@ fn the_mat_comes_out_after_the_last_pen() {
     assert_eq!(row, [false, false, false, false]);
 }
 
+/// A title in the design's step has a sheet of its own: the first colour is
+/// not cut into it, nor a later step without a colour into the last one's.
+#[test]
+fn the_mat_comes_out_beside_a_step_without_a_colour() {
+    let d = dirs();
+    let (mut s, id) = flower(&d);
+    import_svg(&mut s, "title", &squares(&["000000"]));
+    run(&mut s, "steps.add", json!({}));
+    split(&mut s, &[id]);
+    let row: Vec<bool> = mats(&s).into_iter().map(|(_, m)| m).collect();
+    assert_eq!(row, [false, false, false, false, true]);
+    let list = run(&mut s, "steps.list", json!({}));
+    let first = list["steps"][1]["hand_actions"][0].as_str().unwrap();
+    assert!(
+        first.starts_with("Load ") && first.ends_with(" in yellow."),
+        "{first}"
+    );
+    assert_eq!(list["steps"][1]["pause_before"], true);
+
+    // A pen: the paper stays, and the pen is asked for.
+    let (mut s, id) = flower(&d);
+    import_svg(&mut s, "title", &squares(&["000000"]));
+    run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    split(&mut s, &[id]);
+    assert!(steps(&s).iter().all(|s| s.mat_stays_loaded));
+    let list = run(&mut s, "steps.list", json!({}));
+    assert_eq!(
+        list["steps"][1]["hand_actions"][0],
+        "Put in the yellow pen."
+    );
+}
+
 /// A blade step and a pen step side by side need no other sheet, and
 /// neither do two sheets that look the same.
 #[test]
@@ -783,11 +815,8 @@ fn the_mat_comes_out_before_the_next_sheet_colour() {
             json!({ "after": after, "material_colour": hex }),
         );
     }
-    run(
-        &mut s,
-        "steps.set",
-        json!({ "id": 2, "pause_before": false }),
-    );
+    // Off before the split, as in a file of an earlier build.
+    s.doc_mut().document.job.steps[1].pause_before = false;
     split(&mut s, &[id]);
     let row: Vec<(&str, bool)> = steps(&s)
         .iter()
