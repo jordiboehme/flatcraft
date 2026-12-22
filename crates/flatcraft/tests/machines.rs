@@ -14,7 +14,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::devices::{self as usb_ui, Polling};
 use flatcraft::ui::manage_machines as manage;
 use flatcraft::ui::menu_model::Cmd;
-use flatcraft::ui::rails::SidePanel;
+use flatcraft::ui::rails::{self, SidePanel};
 use flatcraft::ui::{Action, Workspace, help, machines, machines_panel, settings_window};
 use flatcraft_device::PresetInfo;
 use flatcraft_device::link::fake::{FakeEvent, FakeFinder};
@@ -554,6 +554,16 @@ fn the_rail_names_the_picked_machine() {
     h.run_plan();
     assert!(h.query_by_label(machines::list::TITLE).is_none());
     assert!(shows(&h, "File Output"));
+    h.get_by_role_and_label(Role::Button, "Open the machine list. File Output");
+    assert_eq!(
+        rails::collapse_name(SidePanel::MachineList),
+        "Collapse the machine list"
+    );
+    // The other panels keep their words.
+    assert_eq!(
+        rails::collapse_name(SidePanel::Objects),
+        "Collapse the Objects panel"
+    );
 }
 
 /// The metres a blade cut are summed from the whole cut log: a frame in

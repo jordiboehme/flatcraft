@@ -222,7 +222,10 @@ fn list(
     let window_bottom = ui.ctx().content_rect().bottom();
     let mut picked = None;
     let mut by_key = false;
-    let open = egui::Popup::menu(tile).show(|ui| {
+    // A click on the scroll bar is no pick: only a pick closes the list.
+    let popup =
+        egui::Popup::menu(tile).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let open = popup.show(|ui| {
         ui.set_width(LIST_WIDTH);
         ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
         let content_top = ui.cursor().top();
@@ -293,11 +296,13 @@ fn list(
                 by_key = true;
             }
             let id = row_id(choices[state.cursor]);
-            scroll = focused != Some(id);
+            // Also when the mark stays on its row (Up on the first one): the
+            // scroll bar may have moved it out of view.
+            scroll = focused != Some(id) || next || back;
             ui.memory_mut(|m| {
                 // These keys are the list's: egui does not move the focus too.
                 m.move_focus(FocusDirection::None);
-                if scroll {
+                if focused != Some(id) {
                     m.request_focus(id);
                 }
             });
@@ -380,17 +385,19 @@ fn list(
         ui.data_mut(|d| d.remove::<ListState>(state_id));
         return;
     };
+    let escape = picked.is_none() && ui.input(|i| i.key_pressed(Key::Escape));
     if let Some(w) = picked {
         actions.push(Action::SetWorkspace(w));
-        // Back to where the keys were. After a pick by mouse nothing has
-        // the focus: the tile would take the keys from the canvas.
-        if by_key && open.inner.from_tile {
-            tile.request_focus();
-        } else {
-            ui.memory_mut(|m| m.surrender_focus(row_id(choices[open.inner.cursor])));
-        }
-    } else if ui.input(|i| i.key_pressed(Key::Escape)) {
+    } else if !escape {
+        return;
+    }
+    // Back to where the keys were. When the mouse opened the list or picked
+    // from it, nothing has the focus: the tile would take the keys from the
+    // canvas.
+    if (by_key || escape) && open.inner.from_tile {
         tile.request_focus();
+    } else {
+        ui.memory_mut(|m| m.surrender_focus(row_id(choices[open.inner.cursor])));
     }
 }
 

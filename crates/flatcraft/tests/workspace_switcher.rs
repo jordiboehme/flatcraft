@@ -59,6 +59,35 @@ fn open_list(h: &mut AppHarness) {
     h.run_plan();
 }
 
+/// Opens the list with Enter on the tile.
+fn open_list_by_key(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::Button, "Workspace").focus();
+    h.run_plan();
+    assert!(tile_has_focus(h));
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    h.run_plan();
+    assert!(is_open(h));
+}
+
+fn is_open(h: &AppHarness) -> bool {
+    h.query_by_label("WORKSPACE").is_some()
+}
+
+/// Drags the scroll bar of a low list from its top by `by` and lets go.
+fn drag_the_bar(h: &mut AppHarness, by: f32) {
+    let row = row_rect(h, switcher::choices().next().unwrap());
+    let from = egui::pos2(row.right() - 3.0, row.top() + 12.0);
+    h.hover_at(from);
+    h.run_plan();
+    h.drag_at(from);
+    h.run_plan();
+    h.hover_at(from + egui::vec2(0.0, by));
+    h.run_plan();
+    h.drop_at(from + egui::vec2(0.0, by));
+    h.run_plan();
+}
+
 #[test]
 fn the_closed_tile_is_narrow_and_as_tall_as_the_ribbon() {
     let dir = tempfile::tempdir().unwrap();
@@ -259,7 +288,7 @@ fn a_low_window_scrolls_to_every_workspace() {
 fn the_arrow_keys_move_the_focus_and_escape_gives_it_back() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = on_jobs(&dir, [1400.0, 900.0]);
-    open_list(&mut h);
+    open_list_by_key(&mut h);
     let all: Vec<Workspace> = switcher::choices().collect();
     assert_eq!(focused_rows(&h), [Workspace::Jobs], "the current one");
     let mut at = all.iter().position(|w| *w == Workspace::Jobs).unwrap();
@@ -299,6 +328,122 @@ fn the_arrow_keys_move_the_focus_and_escape_gives_it_back() {
     h.run_plan();
     assert_eq!(focused_rows(&h), [Workspace::Jobs]);
     assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+}
+
+/// Opened by mouse, nothing has the focus after Escape: Delete and the
+/// arrows go to the canvas, and Space does not open the list again.
+#[test]
+fn escape_leaves_no_focus_when_the_mouse_opened_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = on_jobs(&dir, [1400.0, 900.0]);
+    open_list(&mut h);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(!is_open(&h));
+    assert_eq!(h.ctx.memory(|m| m.focused()), None);
+    h.key_press(egui::Key::Space);
+    h.run_plan();
+    assert!(!is_open(&h));
+}
+
+/// The scroll bar moves the rows and keeps the list open, and a key brings
+/// the mark back into view, also when it has no further row to go to.
+#[test]
+fn a_key_brings_the_mark_back_after_the_scroll_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = on_jobs(&dir, [900.0, 380.0]);
+    open_list(&mut h);
+    let all: Vec<Workspace> = switcher::choices().collect();
+    for _ in &all {
+        h.key_press(egui::Key::ArrowUp);
+        h.run_plan();
+    }
+    let first = row_rect(&h, all[0]);
+    // A plain click on the bar, then a drag.
+    let bar = egui::pos2(first.right() - 3.0, first.top() + 12.0);
+    h.hover_at(bar);
+    h.run_plan();
+    h.drag_at(bar);
+    h.drop_at(bar);
+    h.step();
+    h.run_plan();
+    assert!(is_open(&h), "a click on the scroll bar keeps the list");
+    drag_the_bar(&mut h, 90.0);
+    assert!(is_open(&h), "a drag keeps the list");
+    assert!(
+        row_rect(&h, all[0]).top() < first.top() - 40.0,
+        "the bar moved the rows"
+    );
+    assert_eq!(focused_rows(&h), [all[0]], "the mark stays on its row");
+    h.key_press(egui::Key::ArrowUp);
+    h.run_plan();
+    assert_eq!(focused_rows(&h), [all[0]]);
+    let now = row_rect(&h, all[0]);
+    assert!((now.top() - first.top()).abs() < 1.0, "{now:?} {first:?}");
+}
+
+#[test]
+fn a_pick_by_key_gives_the_focus_back_to_the_tile() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = on_jobs(&dir, [1400.0, 900.0]);
+    open_list_by_key(&mut h);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
+    assert!(!is_open(&h));
+    assert!(tile_has_focus(&h));
+}
+
+/// A field beside the open list, or a dialog over it, keeps the keys.
+#[test]
+fn a_field_or_a_dialog_keeps_the_keys_from_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = on_jobs(&dir, [1400.0, 900.0]);
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
+    h.run_plan();
+    open_list(&mut h);
+    let field = h.get_all_by_role(Role::TextInput).next().unwrap();
+    field.focus();
+    h.run_plan();
+    assert!(is_open(&h));
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert!(focused_rows(&h).is_empty(), "the list took the focus");
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
+
+    let mut h = on_jobs(&dir, [1400.0, 900.0]);
+    open_list(&mut h);
+    app_mut(&mut h).ui.about.open = true;
+    h.run_plan();
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+}
+
+/// Only a pointer that moves takes the mark.
+#[test]
+fn a_resting_pointer_does_not_move_the_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = on_jobs(&dir, [1400.0, 900.0]);
+    open_list(&mut h);
+    let all: Vec<Workspace> = switcher::choices().collect();
+    h.hover_at(row_rect(&h, all[1]).center());
+    h.run_plan();
+    assert_eq!(focused_rows(&h), [all[1]], "the mark follows the pointer");
+    for w in &all[2..4] {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_plan();
+        h.run_plan();
+        assert_eq!(focused_rows(&h), [*w], "the pointer rests on {:?}", all[1]);
+    }
 }
 
 /// A pick by mouse leaves the keys to the canvas, as before: a focus on

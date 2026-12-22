@@ -40,6 +40,9 @@ pub struct Panel {
     pub side: Side,
     /// The name of the panel in the words of the tooltips.
     pub title: &'static str,
+    /// What the sentences of its rail and its collapse button call it;
+    /// `None`: "the <title> panel".
+    pub called: Option<&'static str>,
     /// What the panel holds, for the hover cards of its rail and its
     /// collapse button.
     pub what: &'static str,
@@ -74,6 +77,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         id: SidePanel::Objects,
         side: Side::Left,
         title: "Objects",
+        called: None,
         what: "the list of everything on the mat and the project's notes",
         room: "the canvas",
         pref_key: "panel_objects",
@@ -92,6 +96,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         id: SidePanel::Settings,
         side: Side::Right,
         title: "Object and Job",
+        called: None,
         what: "the settings of the selected object and the job: line mode, plotter, mat, material, speed and force",
         room: "the canvas",
         pref_key: "panel_settings",
@@ -110,6 +115,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         id: SidePanel::Cut,
         side: Side::Right,
         title: "Plan",
+        called: None,
         what: "the hints for this job, its details and the Send button",
         room: "the canvas",
         pref_key: "panel_cut",
@@ -128,6 +134,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         id: SidePanel::Machines,
         side: Side::Right,
         title: "Machines",
+        called: None,
         what: "what each machine is doing, its jobs and the way to manage your machines",
         room: "the canvas",
         pref_key: "panel_machines",
@@ -146,6 +153,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         id: SidePanel::Jobs,
         side: Side::Right,
         title: "Jobs",
+        called: None,
         what: "every job: what runs now, what waits its turn, and the latest ones that ended",
         room: "the canvas",
         pref_key: "panel_jobs",
@@ -164,6 +172,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         id: SidePanel::Journal,
         side: Side::Right,
         title: "Details",
+        called: None,
         what: "how the picked job was made: its file, its settings, how it went and your notes",
         room: "the table",
         pref_key: "panel_journal",
@@ -182,6 +191,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         id: SidePanel::MachineList,
         side: Side::Left,
         title: super::machines::list::TITLE,
+        called: Some("the machine list"),
         what: "your machines, with what each one is doing",
         room: "the picked machine",
         pref_key: "panel_machine_list",

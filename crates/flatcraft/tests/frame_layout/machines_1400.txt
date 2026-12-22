@@ -14,7 +14,7 @@ Button	Debug panel	1354 70 1380 92
 Button	Add machine	123 58 196 104
 Button	Remove	200 58 248 104
 Button	Machine actions	123 115 248 129
-Button	Collapse the Your machines panel	197 147 219 169
+Button	Collapse the machine list	197 147 219 169
 Button	File Output	16 182 223 223
 Splitter	Resize panel	229 136 235 892
 TextInput	Name	368 228 608 253
