@@ -9,7 +9,7 @@ use flatcraft_core::document::ObjectId;
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::commands::project::{SaveParams, begin_save, finish_save, save_unlocked};
 use flatcraft_engine::prefs::Preferences;
-use flatcraft_engine::session::{Origin, SaveWriteHook, Session};
+use flatcraft_engine::session::{CommandError, Origin, SaveWriteHook, Session};
 use serde_json::{Value, json};
 
 fn session(dir: &Path) -> Session {
@@ -271,4 +271,57 @@ fn the_registry_save_refuses_while_another_save_writes() {
         )
         .unwrap_err();
     assert!(e.to_string().contains("another save"), "{e}");
+}
+
+/// A design split by colour, saved and opened again: the same objects in
+/// the same steps, and a part has nothing left to split.
+#[test]
+fn a_split_project_reopens_the_same() {
+    const FLOWER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><path d="M10 10h30v30h-30Z" fill="#FFFF00"/><path d="M15 15h20v20h-20Z" fill="#FF0000"/><circle cx="60" cy="25" r="10" fill="#0000FF"/></svg>"##;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path());
+    let import = json!({ "svg": FLOWER, "name": "flower" });
+    let id = run(&mut s, "object.import_svg", import)["id"].clone();
+    run(&mut s, "object.split_by_colour", json!({ "ids": [id] }));
+    let path = dir.path().join("flower.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let archive = flatcraft_core::project::Archive::read(&path).unwrap();
+    assert_eq!(archive.project["format_version"], 1);
+
+    let mut again = session(dir.path());
+    let r = run(&mut again, "project.open", json!({ "path": path }));
+    assert_eq!(r["warnings"], json!([]));
+    let (was, is) = (&s.doc().document, &again.doc().document);
+    let steps: Vec<_> = is
+        .job
+        .steps
+        .iter()
+        .map(|s| (s.name.as_str(), s.material_colour))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("Yellow", Some([0xFF, 0xFF, 0x00])),
+            ("Red", Some([0xFF, 0x00, 0x00])),
+            ("Blue", Some([0x00, 0x00, 0xFF])),
+        ]
+    );
+    assert_eq!(is.job, was.job);
+    assert_eq!(is.objects.len(), 3);
+    for (a, b) in is.objects.iter().zip(&was.objects) {
+        assert_eq!((a.id, &a.name, a.step), (b.id, &b.name, b.step));
+        assert_eq!(a.geometry, b.geometry, "{}", a.name);
+        assert_eq!(a.transform, b.transform, "{}", a.name);
+    }
+    let part = is.objects[0].id.0;
+    match again.execute(
+        "object.split_by_colour",
+        json!({ "ids": [part] }),
+        Origin::User,
+    ) {
+        Err(CommandError::Refused(why)) => {
+            assert_eq!(why, flatcraft_engine::colours::ONE_COLOUR);
+        }
+        other => panic!("{other:?}"),
+    }
 }

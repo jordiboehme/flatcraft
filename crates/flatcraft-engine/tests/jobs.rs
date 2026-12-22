@@ -1765,6 +1765,79 @@ fn a_step_in_another_colour_never_starts_by_itself() {
     b.fake.release("Bench", 10);
 }
 
+/// Three colours, from the import to the last byte: three steps, each asked
+/// for by its colour, and together the lines of the design before the split.
+#[test]
+fn a_split_design_runs_step_by_step() {
+    let mut b = bench();
+    let user = |b: &mut Bench, id: &str, params: serde_json::Value| {
+        b.s.execute(id, params, Origin::User)
+            .unwrap_or_else(|e| panic!("{id}: {e:?}"))
+    };
+    let square = b.s.doc().document.objects[0].id.0;
+    user(&mut b, "object.delete", json!({ "ids": [square] }));
+    // A yellow ring under a red one of the same size, and two blue shapes.
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><path d="M10 10h20v20h-20Z" fill="#FFFF00"/><path d="M10 10h20v20h-20Z" fill="none" stroke="#FF0000" stroke-width="0.2"/><path d="M50 10h12v9h-12Z" fill="#0000FF"/><path d="M50 40L80 45" fill="none" stroke="#0000FF" stroke-width="0.2"/></svg>"##;
+    let import = json!({ "svg": svg, "name": "flower" });
+    let id = user(&mut b, "object.import_svg", import)["id"].clone();
+    // No overcut: a ring may start at another corner after the split.
+    let all_lines = json!({ "ids": [id], "mode": "all_lines", "overcut_mm": 0.0 });
+    user(&mut b, "object.set_cut_options", all_lines);
+    /// What the steps of `job` cut: every straight piece, in no order and
+    /// whichever way it is cut.
+    fn lines(job: &FrozenJob) -> Vec<String> {
+        let mut out = Vec::new();
+        for step in &job.steps {
+            let plan = &step.result.as_ref().expect("a plotter step").plan;
+            for t in &plan.toolpaths {
+                assert_eq!(t.kind, flatcraft_path::ToolpathKind::Cut, "weeding is off");
+                let at = |p: &kurbo::Point| format!("{:.3},{:.3}", p.x + 0.0, p.y + 0.0);
+                for ab in t.points.windows(2) {
+                    let mut ends = [at(&ab[0]), at(&ab[1])];
+                    ends.sort();
+                    out.push(ends.join(" to "));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+    let whole = b.frozen("Bench", "flower");
+    assert_eq!(whole.steps.len(), 1);
+    user(&mut b, "object.split_by_colour", json!({ "ids": [id] }));
+    let split = b.frozen("Bench", "flower");
+    assert_eq!(split.steps.len(), 3);
+    // Three rings of four sides and one open line.
+    assert_eq!(lines(&split).len(), 13);
+    assert_eq!(lines(&split), lines(&whole));
+
+    let material = split.steps[0].material.clone();
+    let id = b.s.jobs.submit(split);
+    let colours = ["FFFF00", "FF0000", "0000FF"].map(rgb);
+    let loads = [
+        None,
+        Some(format!(
+            "Load {material} in red instead of {material} in yellow."
+        )),
+        Some(format!(
+            "Load {material} in blue instead of {material} in red."
+        )),
+    ];
+    for (k, (colour, load)) in colours.iter().zip(loads).enumerate() {
+        let check = b.wait_check(id, k);
+        assert_eq!(check.material_colour, *colour, "step {k}");
+        assert_eq!(check.hand_actions.first(), load.as_ref(), "step {k}");
+        assert_eq!(b.fake.sent().len(), k, "nothing goes out before its check");
+        b.s.jobs.start(id, Origin::User, false).unwrap();
+    }
+    b.wait_done(id);
+    let sent = b.fake.sent();
+    assert_eq!(sent.len(), 3);
+    for (_, _, bytes) in &sent {
+        assert!(bytes.ends_with(b"H\x03"), "a complete job ends with H");
+    }
+}
+
 #[test]
 fn an_unloaded_mat_is_a_hand_action() {
     let mut b = bench();

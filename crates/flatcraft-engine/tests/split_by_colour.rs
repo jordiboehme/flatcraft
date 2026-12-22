@@ -10,6 +10,7 @@ use common::{
 use flatcraft_core::colour::parse_hex;
 use flatcraft_core::document::{Document, KeepMode, Object, ObjectId, Source, Step, StepId};
 use flatcraft_core::line_style::LineStyle;
+use flatcraft_core::project::{self, Archive};
 use flatcraft_engine::colours::{
     FOLLOWED, IN_GROUP, MIXED, NO_COLOURS, NO_ROOM, ONE_COLOUR, TOO_MANY_COLOURS,
 };
@@ -1222,4 +1223,88 @@ fn an_agent_may_split() {
             "{id}"
         );
     }
+}
+
+/// Reads the project file `path`, lets `change` edit its `project.json`, and
+/// writes it back.
+fn edit_project(path: &std::path::Path, change: impl FnOnce(&mut Value)) {
+    let mut archive = Archive::read(path).unwrap();
+    change(&mut archive.project);
+    archive.write(path).unwrap();
+}
+
+/// The cut points of every step of `s`, each planned as a job plans it.
+fn points_per_step(s: &Session) -> Vec<Vec<Vec<Point>>> {
+    let machine = s.machines.list[0].clone();
+    let job = flatcraft_engine::jobs::freeze(s, s.doc().id(), &machine, None, None)
+        .unwrap_or_else(|e| panic!("freeze failed: {e}"));
+    let plan = |step: &flatcraft_engine::jobs::FrozenStep| {
+        let plan = &step.result.as_ref().expect("a plotter step").plan;
+        plan.toolpaths.iter().map(|t| t.points.clone()).collect()
+    };
+    job.steps.iter().map(plan).collect()
+}
+
+/// FlatCraft 0.1.0 to 0.3.0 read the file and drop the colour: they cut the
+/// same, step by step.
+#[test]
+fn an_older_flatcraft_cuts_the_same() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", &coloured_donkey());
+    move_in(&mut s, id);
+    split(&mut s, &[id]);
+    let was = points_per_step(&s);
+    assert_eq!(was.len(), 3);
+    assert!(was.iter().all(|step| !step.is_empty()));
+    let path = d.out.path().join("p.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    edit_project(&path, |p| {
+        for step in p["job"]["steps"].as_array_mut().unwrap() {
+            let dropped = step.as_object_mut().unwrap().remove("material_colour");
+            assert!(dropped.is_some(), "{step}");
+        }
+    });
+    let mut old = session(&d);
+    let r = run(&mut old, "project.open", json!({ "path": path }));
+    assert_eq!(r["warnings"], json!([]));
+    assert!(steps(&old).iter().all(|s| s.material_colour.is_none()));
+    assert_eq!(points_per_step(&old), was);
+}
+
+/// A project as 0.1.0 wrote it (see `projects_of_0_1_0_and_0_3_0_load_without_a_material_colour`
+/// in flatcraft-core), with its one object read from `SOURCE`.
+const PROJECT_0_1_0: &str = r#"{"format_version":1,"objects":[{"id":1,"name":"flower","source":{"Svg":{"name":"flower.svg","file":"SOURCE"}},"transform":{"center_mm":{"x":50.0,"y":40.0},"scale_x":1.0,"scale_y":1.0,"rotation_deg":0.0,"mirror":false},"visible":true}],"job":{"plotter_id":"silhouette-cameo-2","media_id":"mat-12x12","steps":[{"id":1,"name":"Step 1","material_id":"cardstock-light","speed":null,"force":null,"passes":null,"strategy":"quality"}]},"next_id":2}"#;
+
+#[test]
+fn a_project_of_0_1_0_splits() {
+    let d = dirs();
+    let path = d.out.path().join("old.flatcraft");
+    let svg = squares(&["FF0000", "0000FF"]);
+    let bytes: std::sync::Arc<[u8]> = svg.as_bytes().into();
+    let name = project::source_file(&Source::Svg {
+        name: "flower.svg".into(),
+        bytes: bytes.clone(),
+    });
+    Archive {
+        project: serde_json::from_str(&PROJECT_0_1_0.replace("SOURCE", &name)).unwrap(),
+        sources: [(name, bytes)].into(),
+        thumbnail: None,
+    }
+    .write(&path)
+    .unwrap();
+    let mut s = session(&d);
+    run(&mut s, "project.open", json!({ "path": path }));
+    assert_eq!(steps(&s).len(), 1);
+    assert_eq!(steps(&s)[0].material_colour, None);
+    let rings = placed_rings(&s, 1);
+    assert_eq!(rings.len(), 2);
+    let reply = split(&mut s, &[1]);
+    assert_eq!(names(&reply), ["Red", "Blue"]);
+    assert_same_rings(&rings, &rings_of(&s, &all_objects(&reply)), "split");
+    let colours: Vec<_> = steps(&s).iter().map(|s| s.material_colour).collect();
+    assert_eq!(colours, [Some(rgb("FF0000")), Some(rgb("0000FF"))]);
+    // Saved, it is still a file 0.1.0 opens.
+    run(&mut s, "project.save", json!({ "path": path }));
+    assert_eq!(Archive::read(&path).unwrap().project["format_version"], 1);
 }
