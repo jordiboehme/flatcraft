@@ -3772,7 +3772,10 @@ fn cut_canvas(
         _ => None,
     };
     if let Some(prev) = &previous {
-        draw_previous(&painter, &view, prev, contrast);
+        // Never at another place than the objects.
+        if prev.start == snap.place.start {
+            draw_previous(&painter, &view, prev, contrast);
+        }
         let galley = painter.layout_no_wrap(
             PLANNING.to_string(),
             fonts::medium(metrics::TEXT_SECONDARY),

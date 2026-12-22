@@ -527,7 +527,7 @@ pub const START_GAP_OFF: &str =
 /// Added to the card when the job leaves less room than wanted.
 pub fn start_gap_smaller(wanted: &str, along: &str, across: &str) -> String {
     format!(
-        "There is no room for {wanted} beside this job. The first cut lies {along} from the start of the roll and {across} from its side."
+        "There is no room for {wanted} with this job. The first cut lies {along} from the start of the roll and {across} from its side."
     )
 }
 

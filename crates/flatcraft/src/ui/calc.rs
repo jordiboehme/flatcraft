@@ -264,7 +264,8 @@ pub struct Number<'a> {
     /// NaN for it, so a caller can tell it from the same number typed.
     pub empty: Option<f64>,
     /// The value is not the field's own but one it takes from elsewhere:
-    /// drawn in the dim colour until something is typed.
+    /// drawn in the dim colour until something is typed. A typed number
+    /// counts as a change, also the one that is shown.
     pub dim: bool,
     /// The selected things have different values: the field is empty
     /// (with "Mixed" in it, dimmed), and any typed value is a change.
@@ -412,6 +413,8 @@ struct Edit {
     shown: String,
     /// The value then, for a relative edit.
     start: f64,
+    /// Something was typed, maybe the same text again.
+    typed: bool,
     pass: u64,
 }
 
@@ -503,11 +506,13 @@ pub fn number_seen<T: Numeric>(
             text: text.clone(),
             shown: shown.clone(),
             start: current,
+            typed: false,
             pass,
         });
     }
     let mut changed = false;
     if let Some(e) = edit.as_mut() {
+        e.typed |= resp.changed();
         e.text = text;
         e.pass = pass;
     }
@@ -516,14 +521,16 @@ pub fn number_seen<T: Numeric>(
     {
         edit = None;
         let (enter, escape) = keys(&ctx);
-        if escape || e.text.trim() == e.shown.trim() {
+        // A dim value is not the field's own: typed, the same number is.
+        let own = spec.dim && e.typed;
+        if escape || (e.text.trim() == e.shown.trim() && !own) {
             set_message(&ctx, id, None);
         } else {
             match spec.read_raw(&e.text, e.start) {
                 Ok((raw, v)) => {
                     seen(raw);
                     *value = T::from_f64(v);
-                    changed = value.to_f64() != current || spec.mixed;
+                    changed = value.to_f64() != current || spec.mixed || own;
                     set_message(&ctx, id, None);
                 }
                 Err(msg) if enter && enabled => {

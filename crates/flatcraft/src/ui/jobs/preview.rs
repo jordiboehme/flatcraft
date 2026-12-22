@@ -328,18 +328,19 @@ fn roll_extent(frozen: &FrozenJob, m: &flatcraft_device::Media) -> Option<RollEx
     })
 }
 
+/// The roll the preview draws for `frozen`; `None` on a mat, or when the
+/// profile no longer knows it.
+pub fn roll_of(frozen: &FrozenJob) -> Option<RollExtent> {
+    let media = &frozen.made_for().media;
+    let m = media.iter().find(|m| m.id == frozen.mat_id)?;
+    m.is_roll().then(|| roll_extent(frozen, m))?
+}
+
 /// "<machine> · <mat name>", or on a roll "<machine> · Roll <w> mm wide":
 /// what stands above the media. `machine` is the machine's name as the
 /// person sees it (the row's).
 pub fn label(frozen: &FrozenJob, machine: &str) -> String {
-    let roll = frozen
-        .made_for()
-        .media
-        .iter()
-        .find(|m| m.id == frozen.mat_id)
-        .filter(|m| m.is_roll())
-        .and_then(|m| roll_extent(frozen, m));
-    match roll {
+    match roll_of(frozen) {
         Some(r) => format!("{machine} · Roll {} mm wide", r.width_mm.round() as i64),
         // A file can hold any name.
         None => match frozen.mat.char_indices().nth(MAX_MAT_NAME) {
@@ -519,7 +520,8 @@ fn readable(ui: &Ui, texts: impl IntoIterator<Item = (Rect, String)>) {
 }
 
 /// The arrows with the width and height of `bounds` (mat mm): the width
-/// above the box, the height right of it, each with its whole
+/// above the box, the height right of it (left of it where only there is
+/// room for its text), each with its whole
 /// millimetres, "<w> mm" and "<h> mm" (as the rows say the size).
 /// Returns where the two texts stand, with the texts.
 pub fn dimension_arrows(
@@ -554,19 +556,25 @@ pub fn dimension_arrows(
         format!("{} mm", bounds.width().round() as i64),
         t,
     );
-    // The height, right of the box.
-    let x = r.right() + gap;
+    // The height, beside the box.
+    let text = format!("{} mm", bounds.height().round() as i64);
+    let font = fonts::medium(metrics::TEXT_SMALL);
+    let text_w = painter.layout_no_wrap(text.clone(), font, t.text).size().x;
+    let room = gap + head + metrics::SPACE_4 + text_w + metrics::SPACE_2;
+    let clip = painter.clip_rect();
+    let left = r.right() + room > clip.right() && r.left() - room > clip.left() + canvas::RULER;
+    let (edge, out, align) = if left {
+        (r.left(), -1.0, Align2::RIGHT_CENTER)
+    } else {
+        (r.right(), 1.0, Align2::LEFT_CENTER)
+    };
+    let x = edge + out * gap;
     for y in [r.top(), r.bottom()] {
-        mark_line(painter, [pos2(r.right(), y), pos2(x + head, y)], t);
+        mark_line(painter, [pos2(edge, y), pos2(x + out * head, y)], t);
     }
     arrow(pos2(x, r.top()), pos2(x, r.bottom()));
-    let height = plate(
-        painter,
-        pos2(x + head + metrics::SPACE_4, r.center().y),
-        Align2::LEFT_CENTER,
-        format!("{} mm", bounds.height().round() as i64),
-        t,
-    );
+    let at = pos2(x + out * (head + metrics::SPACE_4), r.center().y);
+    let height = plate(painter, at, align, text, t);
     [width, height]
 }
 

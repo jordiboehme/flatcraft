@@ -243,6 +243,31 @@ fn ciede2000(a: [f64; 3], b: [f64; 3]) -> f64 {
     (dl * dl + dc * dc + dh * dh + rt * dc * dh).sqrt()
 }
 
+/// `c` when it reads at 3:1 on every one of `grounds`, else the tint or shade
+/// of it that reads best on all of them.
+pub fn reads_on_all(c: [u8; 3], grounds: &[[u8; 3]]) -> [u8; 3] {
+    const STEPS: u32 = 20;
+    let weakest = |c: [u8; 3]| {
+        let ratios = grounds.iter().map(|g| contrast_ratio(c, *g));
+        ratios.fold(f64::INFINITY, f64::min)
+    };
+    let mut best = (weakest(c), c);
+    if best.0 >= 3.0 {
+        return c;
+    }
+    for i in 1..=STEPS {
+        let part = f64::from(i) / f64::from(STEPS);
+        for end in [255.0, 0.0] {
+            let mixed = c.map(|v| (f64::from(v) * (1.0 - part) + end * part).round() as u8);
+            let ratio = weakest(mixed);
+            if ratio > best.0 {
+                best = (ratio, mixed);
+            }
+        }
+    }
+    best.1
+}
+
 /// How different two colours look: CIEDE2000 (kL = kC = kH = 1) of the sRGB
 /// colours in CIELAB, white point D65.
 pub fn difference(a: [u8; 3], b: [u8; 3]) -> f64 {
@@ -351,6 +376,38 @@ pub mod hex_opt {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_colour_across_two_grounds_reads_on_both() {
+        // The default mats with the canvas beside them, dark and light.
+        for grounds in [
+            [[0xE8, 0xE9, 0xEB], [0x0A, 0x0F, 0x14]],
+            [[0xFF, 0xFF, 0xFF], [0xF0, 0xF4, 0xF8]],
+        ] {
+            for c in [
+                super::CUT_DEEP,
+                [0x1B, 0x1E, 0x22],
+                [0x1E, 0x40, 0xAF],
+                [0xFF; 3],
+            ] {
+                let got = super::reads_on_all(c, &grounds);
+                for g in grounds {
+                    let r = super::contrast_ratio(got, g);
+                    assert!(r >= 3.0, "{c:?} -> {got:?} on {g:?}: {r:.2}");
+                }
+                // One that reads already stays.
+                assert_eq!(super::reads_on_all(got, &grounds), got);
+            }
+        }
+        // As easy to see on one as on the other, not just enough on one.
+        let ink = super::reads_on_all([0x1B, 0x1E, 0x22], &[[0xE8; 3], [0x0A, 0x0F, 0x14]]);
+        for g in [[0xE8; 3], [0x0A, 0x0F, 0x14]] {
+            assert!(super::contrast_ratio(ink, g) >= 3.7, "{ink:?} on {g:?}");
+        }
+        // It keeps its hue: still a magenta.
+        let [r, g, b] = super::reads_on_all(super::CUT_DEEP, &[[0xE8; 3], [0x0A; 3]]);
+        assert!(r > b && b > g, "{r} {g} {b}");
+    }
+
     #[test]
     fn hex_reads_only_rrggbb() {
         assert_eq!(super::parse_hex("#D62828"), Some([0xD6, 0x28, 0x28]));

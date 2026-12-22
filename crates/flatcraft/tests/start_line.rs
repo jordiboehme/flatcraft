@@ -470,6 +470,25 @@ fn the_default_comes_from_settings() {
     h.get_by_label("Reset distance from the edge").click();
     wait_for_workers(&mut h);
     assert_eq!(gap(&s), None);
+    // The number that is shown can be typed: then it is the project's own.
+    // Going through the field without typing changes nothing.
+    let undo = undo_len(&s);
+    h.get_by_label(START_GAP).click();
+    h.run_plan();
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!((gap(&s), undo_len(&s)), (None, undo));
+    for text in ["7", "7.0"] {
+        type_gap(&mut h, START_GAP, text);
+        assert_eq!(gap(&s), Some(7.0), "{text}");
+        assert_eq!(field_text(&h, &own), "7");
+        run(
+            &s,
+            "job.set_start_at_origin",
+            json!({ "distance_mm": null }),
+        );
+        wait_for_workers(&mut h);
+    }
     // Nothing to set while the job stays where Layout has it.
     switch(&mut h, &s, json!({ "on": false }));
     assert!(disabled(&h, START_GAP));
@@ -576,41 +595,350 @@ fn the_switch_is_dimmed_on_an_export() {
     assert!(start_line(&snap(&mut h)).is_none());
 }
 
-/// Jobs draws the roll of the job that was sent, live and from disk.
+/// `job` as it comes back from disk: without the built job.
+fn from_disk(job: &flatcraft_engine::jobs::FrozenJob) -> flatcraft_engine::jobs::FrozenJob {
+    let mut back = job.clone();
+    for step in &mut back.steps {
+        let built = step.result.take().unwrap();
+        step.stored = Some(std::sync::Arc::new(flatcraft_engine::jobs::StoredPlan {
+            toolpaths: built.plan.toolpaths.clone(),
+            home: built.plan.home,
+            calibration: None,
+            media: Some(built.media.clone()),
+        }));
+    }
+    back
+}
+
+/// Jobs draws the roll of the job that was sent, live and from disk: its
+/// length, where it goes on, and the band at the edges only where the job
+/// keeps it free.
 #[test]
 fn jobs_draws_the_same_roll() {
-    for (gap, on, end) in [
-        (5, true, 30.28),
-        (0, true, 25.56),
-        (40, true, 65.28),
-        (5, false, 135.0),
-    ] {
+    // Distance, switch, length, the part in use live and from disk.
+    type Case = (i32, bool, f64, [f64; 4], [f64; 4]);
+    let on_jinka: [Case; 4] = [
+        (
+            5,
+            true,
+            30.28,
+            [5.0, 5.0, 200.0, 30.28],
+            [5.0, 5.0, 195.0, 25.28],
+        ),
+        (
+            0,
+            true,
+            25.56,
+            [5.0, 5.0, 200.0, 25.56],
+            [5.0, 5.0, 200.0, 25.56],
+        ),
+        (
+            40,
+            true,
+            65.28,
+            [5.0, 5.0, 200.0, 65.28],
+            [5.0, 5.0, 195.0, 60.28],
+        ),
+        (
+            5,
+            false,
+            135.0,
+            [5.0, 5.0, 195.0, 130.0],
+            [5.0, 5.0, 195.0, 130.0],
+        ),
+    ];
+    let on_cameo: [Case; 3] = [
+        (
+            5,
+            true,
+            60.0,
+            [0.0, 0.0, 299.8, 55.0],
+            [5.0, 5.0, 299.8, 55.0],
+        ),
+        (
+            0,
+            true,
+            60.0,
+            [0.0, 0.0, 299.8, 55.0],
+            [0.0, 0.0, 299.8, 55.0],
+        ),
+        (
+            5,
+            false,
+            135.0,
+            [5.0, 5.0, 299.8, 130.0],
+            [5.0, 5.0, 299.8, 130.0],
+        ),
+    ];
+    let cases = on_jinka.map(|c| (JINKA, c)).into_iter();
+    for (id, (gap, on, length, live, disk)) in cases.chain(on_cameo.map(|c| (CAMEO, c))) {
         let dir = tempfile::tempdir().unwrap();
-        let s = jinka(&dir);
+        let s = if id == JINKA {
+            jinka(&dir)
+        } else {
+            cameo(&dir)
+        };
         rect_at(&s, 90.0, 100.0, 20.0, 20.0);
         let params = json!({ "on": on, "distance_mm": gap });
         run(&s, "job.set_start_at_origin", params);
         let g = s.lock().unwrap();
         let machine = flatcraft_engine::machines::Machine {
-            profile_id: JINKA.into(),
+            profile_id: id.into(),
             ..g.machines.list.first().unwrap().clone()
         };
-        let live = flatcraft_engine::jobs::freeze(&g, g.doc().id(), &machine, None, None).unwrap();
+        let job = flatcraft_engine::jobs::freeze(&g, g.doc().id(), &machine, None, None).unwrap();
         drop(g);
-        let r = preview::media_rect(&live).unwrap();
-        assert!((r.height() - end).abs() < 1e-6, "{gap} {on}: {r:?}");
-        // As it comes back from disk: without the built job.
-        let mut back = live.clone();
-        for step in &mut back.steps {
-            let built = step.result.take().unwrap();
-            step.stored = Some(std::sync::Arc::new(flatcraft_engine::jobs::StoredPlan {
-                toolpaths: built.plan.toolpaths.clone(),
-                home: built.plan.home,
-                calibration: None,
-                media: Some(built.media.clone()),
-            }));
+        let edge = if id == JINKA { Edge::Bottom } else { Edge::Top };
+        for (job, [x0, y0, x1, y1], what) in
+            [(&job, live, "live"), (&from_disk(&job), disk, "disk")]
+        {
+            let r = preview::roll_of(job).unwrap();
+            assert_eq!(r.edge, edge);
+            assert!(
+                (r.length_mm - length).abs() < 1e-6,
+                "{id} {gap} {on} {what}: {r:?}"
+            );
+            assert!(
+                near(r.used, Rect::new(x0, y0, x1, y1)),
+                "{id} {gap} {on} {what}: {r:?}"
+            );
+            let whole = Rect::new(0.0, 0.0, r.width_mm, r.length_mm);
+            assert_eq!(preview::media_rect(job), Some(whole));
         }
-        assert_eq!(preview::media_rect(&back), Some(r));
+    }
+}
+
+/// A window on Jobs with the job sent to the simulator of `s`'s plotter.
+fn jobs_of_a_send(dir: &tempfile::TempDir, s: &SharedSession, machine: &str) -> AppHarness {
+    let roll = s.lock().unwrap().doc().document.job.media_id.clone();
+    run(
+        s,
+        "job.set_plotter",
+        json!({ "id": format!("simulator:{machine}") }),
+    );
+    run(s, "job.set_media", json!({ "id": roll }));
+    if machine == JINKA {
+        run(s, "job.set_roll_width", json!({ "width_mm": 200 }));
+    }
+    let mut h = prepare(dir, s);
+    let send = h
+        .query_all_by_label_contains("Send to Simulator")
+        .next()
+        .unwrap();
+    let at = send.rect().center();
+    click_at(&mut h, at);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    let start = std::time::Instant::now();
+    while h.query_all_by_label("20 mm").next().is_none() {
+        assert!(start.elapsed() < WORKER_TIMEOUT, "the job does not show");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h
+}
+
+/// In Jobs a roll goes on away from its start too, and the size of the job
+/// stays inside the preview: at the origin of a Jinka there is no room for
+/// the height on its right.
+#[test]
+fn jobs_shows_a_job_at_the_origin() {
+    for (id, width) in [(JINKA, 200.0), (CAMEO, 304.8)] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = if id == JINKA {
+            jinka(&dir)
+        } else {
+            cameo(&dir)
+        };
+        rect_at(&s, 50.0, 100.0, 60.0, 20.0);
+        let h = jobs_of_a_send(&dir, &s, id);
+        let st = &app(&h).ui.jobs.preview;
+        let (view, rect) = (st.view, st.rect.unwrap());
+        let drawn = sheets(&h, view, width);
+        let on_above = drawn.iter().filter(|r| r.y0 < -1.0).count();
+        assert_eq!(on_above, usize::from(id == JINKA), "{id}: {drawn:?}");
+        let label = h.get_by_label("20 mm").rect();
+        assert!(rect.contains_rect(label), "{id}: {label:?} {rect:?}");
+        // Beside the job, on the side with room.
+        let job = if id == JINKA {
+            (135.0, 195.0)
+        } else {
+            (5.0, 65.0)
+        };
+        let x = |mm| view.mm_to_screen(Point::new(mm, 0.0)).x;
+        if id == JINKA {
+            assert!(label.right() < x(job.0), "{label:?}");
+        } else {
+            assert!(label.left() > x(job.1), "{label:?}");
+        }
+    }
+}
+
+/// Prepare draws a dashed line where the roll in use ends, away from the
+/// start.
+#[test]
+fn the_end_of_the_roll_is_dashed_at_the_far_end() {
+    for (id, width, end) in [(JINKA, 200.0, 5.0), (CAMEO, 304.8, 55.0)] {
+        for gap in [5, 0] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = if id == JINKA {
+                jinka(&dir)
+            } else {
+                cameo(&dir)
+            };
+            rect_at(&s, 90.0, 100.0, 20.0, 20.0);
+            run(&s, "job.set_start_at_origin", json!({ "distance_mm": gap }));
+            let h = prepare(&dir, &s);
+            let view = app(&h).ui.cut.view;
+            let dashes = |y: f64| {
+                let on = |p: &egui::Pos2| {
+                    let p = view.screen_to_mm(*p);
+                    (p.y - y).abs() < 0.05 && p.x > -0.05 && p.x < width + 0.05
+                };
+                let shapes = painted(&h);
+                let lines = shapes.iter().filter(|s| match s {
+                    egui::Shape::LineSegment { points, .. } => {
+                        points.iter().all(on) && points[0].distance(points[1]) < 8.0
+                    }
+                    _ => false,
+                });
+                lines.count()
+            };
+            assert!(dashes(end) > 20, "{id} {gap}: {}", dashes(end));
+        }
+    }
+}
+
+/// While a slow plan is built, the plan before shows faded only where the
+/// job still starts at the same place.
+#[test]
+fn an_old_plan_never_shows_at_another_start() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let s = cameo(&dir);
+    rect_at(&s, 90.0, 100.0, 20.0, 20.0);
+    let hold = std::sync::Arc::new(AtomicBool::new(false));
+    let held = hold.clone();
+    let mut h = harness_with(&dir, s.clone(), move |mut app| {
+        app.ui.cut.set_builder(move |input| {
+            let start = std::time::Instant::now();
+            while held.load(Ordering::SeqCst) && start.elapsed() < WORKER_TIMEOUT {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            flatcraft_engine::job::build_classified(input)
+        });
+        app
+    });
+    to_prepare(&mut h);
+    for (cmd, params, shows) in [
+        ("job.set_overrides", json!({ "speed": 3 }), true),
+        (
+            "job.set_start_at_origin",
+            json!({ "distance_mm": 40 }),
+            false,
+        ),
+        ("job.set_start_at_origin", json!({ "on": false }), false),
+    ] {
+        hold.store(true, Ordering::SeqCst);
+        run(&s, cmd, params.clone());
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(app(&h).ui.cut.job().is_none(), "{params}: not built yet");
+        assert!(painted_texts(&h).iter().any(|t| t.starts_with("Planning")));
+        let mat = snap(&mut h).mat_colour;
+        let [r, g, b] = flatcraft_core::colour::contrast_colour(mat);
+        let faded = egui::Color32::from_rgb(r, g, b).gamma_multiply(0.35);
+        let old = painted(&h).into_iter().any(|s| {
+            matches!(s, egui::Shape::Path(p)
+                if p.stroke.color == egui::epaint::ColorMode::Solid(faded))
+        });
+        assert_eq!(old, shows, "{params}");
+        hold.store(false, Ordering::SeqCst);
+        wait_for_workers(&mut h);
+    }
+}
+
+/// The picture of what stays is never the one of another place.
+#[test]
+fn what_stays_is_never_drawn_at_the_old_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = cameo(&dir);
+    rect_at(&s, 100.0, 500.0, 20.0, 20.0);
+    let mut h = prepare(&dir, &s);
+    run(&s, "job.set_start_at_origin", json!({ "on": false }));
+    let start = std::time::Instant::now();
+    loop {
+        h.step();
+        let area = snap(&mut h).area.unwrap();
+        let cut = &app(&h).ui.cut;
+        let (view, kept) = (cut.view, cut.kept.texture_id());
+        for shape in painted(&h) {
+            let r = match &shape {
+                egui::Shape::Rect(r)
+                    if r.brush.as_ref().map(|b| b.fill_texture_id) == kept && kept.is_some() =>
+                {
+                    r.rect
+                }
+                egui::Shape::Mesh(m) if Some(m.texture_id) == kept => m.calc_bounds(),
+                _ => continue,
+            };
+            let at = Rect::from_points(view.screen_to_mm(r.min), view.screen_to_mm(r.max));
+            assert!((at.y1 - area.y1).abs() < 0.5, "{at:?}, not {area:?}");
+        }
+        if cut.job().is_some() && !cut.kept.pending() && kept.is_some() {
+            break;
+        }
+        assert!(start.elapsed() < WORKER_TIMEOUT);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// An object of a too large job lies on the roll and on the canvas beside
+/// it: its line reads on both.
+#[test]
+fn a_too_large_job_reads_beside_the_roll() {
+    use flatcraft_engine::prefs::Theme;
+    for theme in [Theme::Dark, Theme::Light] {
+        for in_layout in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = jinka(&dir);
+            s.lock().unwrap().prefs.theme = theme;
+            let id = rect_at(&s, 20.0, 40.0, 260.0, 30.0);
+            let mut h = prepare(&dir, &s);
+            if in_layout {
+                layout(&mut h);
+            }
+            let sn = snap(&mut h);
+            let b = sn.object(id).unwrap().bounds().unwrap();
+            let ui = &app(&h).ui;
+            let view = if in_layout {
+                ui.prepare.view
+            } else {
+                ui.cut.view
+            };
+            let [r, g, bl, _] = app(&h).tokens.bg.to_array();
+            let line = painted(&h).into_iter().find_map(|s| match s {
+                egui::Shape::Path(p) if p.points.len() > 3 => {
+                    let mm = p.points.iter().map(|p| view.screen_to_mm(*p));
+                    let all = mm
+                        .map(|p| Rect::from_points(p, p))
+                        .reduce(|a, b| a.union(b))?;
+                    match p.stroke.color {
+                        egui::epaint::ColorMode::Solid(c) if (all.x1 - b.x1).abs() < 0.3 => Some(c),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            });
+            let [x, y, z, _] = line.expect("the object's line").to_array();
+            for ground in [sn.mat_colour, [r, g, bl]] {
+                let c = flatcraft_core::colour::contrast_ratio([x, y, z], ground);
+                assert!(
+                    c >= 3.0,
+                    "{theme:?} layout {in_layout}: {x} {y} {z} on {ground:?}: {c:.2}"
+                );
+            }
+        }
     }
 }
 

@@ -131,7 +131,7 @@ impl CanvasView {
 
 pub use flatcraft_core::colour::{
     contrast_colour, contrast_ratio, cut_colour, luminance, margin_colour, object_colour,
-    selection_colour, weed_colour,
+    reads_on_all, selection_colour, weed_colour,
 };
 
 /// The weed path colour on `mat` for the theme `t` (see [`weed_colour`]).
@@ -2630,25 +2630,28 @@ fn draw_roll(
     ));
 }
 
-/// The colour under object `o`, moved by `drag`, which its lines contrast
-/// with: the mat's, or the canvas background's when it lies wholly beside a
-/// roll that is only a guide.
-fn ground_rgb(
+/// The colours under object `o`, moved by `drag`, which its lines contrast
+/// with: the mat's. Around a roll that is only a guide the canvas
+/// background's when it lies wholly beside it, and both when it sticks out.
+fn grounds_of(
     snap: &Snapshot,
     o: &ObjView,
     drag: Option<kurbo::Affine>,
     t: &Tokens,
     mat_rgb: [u8; 3],
-) -> [u8; 3] {
+) -> ([u8; 3], Option<[u8; 3]>) {
     let (Some(roll), Some(b)) = (snap.roll.filter(|_| snap.roll_is_guide()), o.bounds()) else {
-        return mat_rgb;
+        return (mat_rgb, None);
     };
     let b = drag.map_or(b, |a| a.transform_rect_bbox(b));
+    let [red, green, blue, _] = t.bg.to_array();
+    let canvas = [red, green, blue];
     if b.x1 <= 0.0 || b.x0 >= roll.width_mm || b.y1 <= 0.0 {
-        let [r, g, b, _] = t.bg.to_array();
-        [r, g, b]
+        (canvas, None)
+    } else if b.x0 < 0.0 || b.x1 > roll.width_mm || b.y0 < 0.0 {
+        (mat_rgb, Some(canvas))
     } else {
-        mat_rgb
+        (mat_rgb, None)
     }
 }
 
@@ -2719,8 +2722,16 @@ pub(crate) fn draw_objects(
             continue;
         }
         let drag = extra(o.id);
-        let mat_rgb = ground_rgb(snap, o, drag, t, mat_rgb);
-        let cut_rgb = step_rgb(t, snap.step_colour(o.step), mat_rgb);
+        let (mat_rgb, beside) = grounds_of(snap, o, drag, t, mat_rgb);
+        // A line that leaves the roll reads on both sides of its edge.
+        let reads = |c: [u8; 3]| match beside {
+            Some(canvas) => rgb(reads_on_all(c, &[mat_rgb, canvas])),
+            None => rgb(c),
+        };
+        let [red, green, blue, _] = step_rgb(t, snap.step_colour(o.step), mat_rgb).to_array();
+        let cut_rgb = reads([red, green, blue]);
+        // The colour of the last line: most lines of an object share one.
+        let mut own: Option<(Option<[u8; 3]>, Color32)> = None;
         let strength = strengths.of(o);
         let (look, faint) = (strength.look, strength.faint);
         let alpha = alpha * strength.alpha;
@@ -2821,7 +2832,14 @@ pub(crate) fn draw_objects(
             let colour = if as_cut && o.is_cut() && !faint {
                 cut_rgb
             } else {
-                rgb(object_colour(line.colour, mat_rgb))
+                match own {
+                    Some((of, c)) if of == line.colour => c,
+                    _ => {
+                        let c = reads(object_colour(line.colour, mat_rgb));
+                        own = Some((line.colour, c));
+                        c
+                    }
+                }
             }
             .gamma_multiply(alpha);
             let pts: Vec<Pos2> = line
