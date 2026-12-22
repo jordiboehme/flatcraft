@@ -17,6 +17,7 @@ pub mod bench;
 pub mod bridge;
 pub mod calibrate;
 pub mod clipboard;
+pub mod colours;
 pub mod commands;
 pub mod cutgeom;
 pub mod cutlog;
