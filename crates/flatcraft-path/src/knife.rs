@@ -1208,6 +1208,45 @@ mod tests {
         assert_eq!(lifts, vec![1, 2, 3]);
     }
 
+    /// A tiny curve runs into a corner, and the knife runs past it with the
+    /// heading of the curve, 7 deg off its last chord. The piece beside the
+    /// corner lies in that way, but not in the way straight on from the
+    /// chord. So there is no lift at that corner.
+    #[test]
+    fn an_overshoot_looks_along_the_way_the_knife_takes() {
+        let v = p(30.0, 30.0);
+        let mut curve = vec![v];
+        for deg in [0.0, -14.0, -28.0] {
+            curve.insert(0, curve[0] - 0.3 * heading(deg));
+        }
+        let start = p(24.0, 36.0);
+        let mut points = vec![start, p(24.0, 32.0)];
+        points.extend(curve);
+        points.extend([p(30.0, 36.0), start]);
+        let mut piece = Toolpath::new(points, true, source());
+        piece.keep = KeepSide::Inside;
+        let beside = |y: f64| {
+            let (a, b) = (p(31.2, y), p(31.8, y + 1.0));
+            let ring = vec![a, p(b.x, a.y), b, p(a.x, b.y), a];
+            let mut t = Toolpath::new(ring, true, source());
+            t.keep = KeepSide::Inside;
+            t
+        };
+        let s = PipelineSettings {
+            corner_mode: CornerMode::LiftOvershoot { overshoot_mm: 1.5 },
+            ..host_on_units(40.0)
+        };
+        // The vertices of the piece the knife lifts at.
+        let lifts = |y: f64| -> Vec<usize> {
+            let out = applied(vec![piece.clone(), beside(y)], &s, heading(90.0));
+            let runs = out[0].axis.as_ref().unwrap();
+            runs[..runs.len() - 1].iter().map(lift_index).collect()
+        };
+        let corner = piece.points.iter().position(|q| *q == v).unwrap();
+        assert!(lifts(33.0).contains(&corner));
+        assert!(!lifts(30.12).contains(&corner));
+    }
+
     /// The mirror of `no_lift_inside_the_overcut`: a reversed pass starts
     /// with its overcut stretch, and nothing up to and including the lap
     /// start lifts.

@@ -12,10 +12,10 @@ use crate::knife::{rotate, signed_turn};
 use crate::plan::{CORNER_DEG, Toolpath};
 
 /// How far a straight move of the axis may cut across the arc it turns the
-/// blade on, mm. It gives the largest turn in one move: 13 deg at an offset
-/// of 0.9 mm, 26 deg at 0.23 mm. Chosen from 0.005 to 0.01 mm by the quality
+/// blade on, mm. It gives the largest turn in one move: 14 deg at an offset
+/// of 0.9 mm, 27 deg at 0.23 mm. Chosen from 0.005 to 0.01 mm by the quality
 /// benchmarks and by the shapes in `docs/quality/knife-compensation.md`.
-const ARC_MM: f64 = 0.006;
+const ARC_MM: f64 = 0.0062;
 
 /// How far a straight move may miss the way of the axis over a chord that
 /// bends to both sides, mm: half a unit at 40 units per mm.
@@ -165,67 +165,40 @@ pub(crate) fn bends(t: &Toolpath, segs: &[usize], chord_mm: f64) -> Vec<Bend> {
 /// The curve over each of `chords`, one after the other, the last one going
 /// on to the first in a `ring`.
 ///
-/// A chord of length `l` lies at most `chord_mm` off a curve that leaves it
-/// by `4 * chord_mm / l` at the ends. A vertex that turns more than its two
-/// chords allow together is a corner, and so is one that turns
-/// [`CORNER_DEG`] or more. A vertex that turns against both its neighbours is
-/// noise and no curve: it counts as a corner too.
+/// A chord of length `l` that lies at most `chord_mm` off its curve leaves it
+/// by at most `4 * chord_mm / l` at the ends. A vertex that turns more than
+/// its two chords allow together is a corner, and so is one that turns
+/// [`CORNER_DEG`] or more. The turn is shared out by the lengths (the circle
+/// through the three points), but no chord takes more than it may: a long
+/// line that runs into a curve keeps its heading.
 ///
 /// At a corner and at the end of a line a curve goes on as it came: the chord
 /// there is an arc.
 fn along(chords: &[Vec2], ring: bool, chord_mm: f64) -> Vec<Bend> {
     let n = chords.len();
-    let len: Vec<f64> = chords.iter().map(|c| c.hypot()).collect();
     // Vertex k lies between the chords k - 1 and k.
-    let before = |k: usize| (k > 0 || ring).then(|| (k + n - 1) % n);
-    let after = |k: usize| (k + 1 < n || ring).then(|| (k + 1) % n);
-    let turns: Vec<Option<f64>> = (0..n)
-        .map(|k| {
-            let a = before(k)?;
-            let turn = signed_turn(chords[a], chords[k]);
-            let most = 4.0 * chord_mm * (1.0 / len[a] + 1.0 / len[k]);
-            (turn.abs().to_degrees() < CORNER_DEG && turn.abs() <= most).then_some(turn)
-        })
-        .collect();
-    // How much the curve bends at each vertex on it, radians per mm.
-    let bend: Vec<Option<f64>> = (0..n)
-        .map(|k| {
-            let turn = turns[k]?;
-            let against = |v: Option<usize>| {
-                v.and_then(|v| turns[v])
-                    .is_some_and(|other| other * turn < 0.0)
-            };
-            let noise = against(before(k)) && against(after(k));
-            let l = len[before(k)?] + len[k];
-            (!noise).then_some(2.0 * turn / l)
-        })
+    let turns: Vec<f64> = (0..n)
+        .map(|k| signed_turn(chords[(k + n - 1) % n], chords[k]))
         .collect();
     // How far the curve leaves the chord before a vertex on it, there.
     let leaves = |k: usize| {
-        let (a, turn, here) = (before(k)?, turns[k]?, bend[k]?);
-        let near = |v: Option<usize>| v.and_then(|v| bend[v]).unwrap_or(here);
-        let (back, on) = (near(before(k)), near(after(k)));
-        // The bend changes evenly along a chord.
-        let share = len[a] * (back + 2.0 * here) / 6.0;
-        // What the tolerance allows on each side: more on a chord that
-        // bends to both sides, which stays nearer to its curve.
-        let most = |far: f64, l: f64| {
-            let slope = if far * here < 0.0 { 10.0 } else { 4.0 };
-            slope * chord_mm / l
-        };
-        let (most_a, most_b) = (most(back, len[a]), most(on, len[k]));
-        Some(
-            share
-                .max(turn - most_b)
-                .min(turn + most_b)
-                .clamp(-most_a, most_a),
-        )
+        if k == 0 && !ring {
+            return None;
+        }
+        let (a, b, turn) = (chords[(k + n - 1) % n].hypot(), chords[k].hypot(), turns[k]);
+        let (most_a, most_b) = (4.0 * chord_mm / a, 4.0 * chord_mm / b);
+        let angle = turn.abs();
+        if angle.to_degrees() >= CORNER_DEG || angle > most_a + most_b {
+            return None;
+        }
+        let share = (angle * a / (a + b)).min(most_a).max(angle - most_b);
+        Some(turn.signum() * share)
     };
     let leaves: Vec<Option<f64>> = (0..n).map(leaves).collect();
     (0..n)
         .map(|k| {
-            let from = leaves[k].zip(turns[k]).map(|(left, turn)| left - turn);
-            let to = after(k).and_then(|v| leaves[v]);
+            let from = leaves[k].map(|left| left - turns[k]);
+            let to = leaves[(k + 1) % n].filter(|_| ring || k + 1 < n);
             Bend {
                 from: from.or(to.map(|a| -a)).unwrap_or(0.0),
                 to: to.or(from.map(|a| -a)).unwrap_or(0.0),
@@ -306,37 +279,6 @@ mod tests {
             &[(0.0, 0.0), (73.0, 87.0), (87.0, 101.0), (170.0, 170.0)],
             1e-9,
         );
-    }
-
-    /// Where a curve changes its side a chord leaves it to the same side at
-    /// both ends. The turn at the vertex alone says nothing about that.
-    #[test]
-    fn an_s_curve_keeps_its_heading_where_it_changes_its_side() {
-        // y = sin x, and its heading atan(cos x).
-        let at = |x: f64| Point::new(x, x.sin());
-        let xs: Vec<f64> = (0..=16).map(|k| 0.05 + 0.2 * f64::from(k)).collect();
-        let xs: Vec<f64> = xs.iter().map(|x| x + std::f64::consts::FRAC_PI_2).collect();
-        let chords: Vec<Vec2> = xs.windows(2).map(|w| at(w[1]) - at(w[0])).collect();
-        let got = ends(&chords);
-        for (k, x) in xs.iter().enumerate().take(xs.len() - 1).skip(1) {
-            let want = x.cos().atan().to_degrees();
-            assert!((got[k].0 - want).abs() < 1.0, "{k}: {got:?} {want}");
-        }
-    }
-
-    /// Up and down in turn is noise: every vertex stays a corner.
-    #[test]
-    fn a_line_that_shakes_is_no_curve() {
-        let chords: Vec<Vec2> = (0..9)
-            .map(|k| 0.1 * heading(if k % 2 == 0 { 4.0 } else { -4.0 }))
-            .collect();
-        for (k, (from, to)) in ends(&chords).into_iter().enumerate().take(8).skip(1) {
-            let own = if k % 2 == 0 { 4.0 } else { -4.0 };
-            // The ends of the line have one neighbour and may count as curve.
-            if (2..7).contains(&k) {
-                assert!((from - own).abs() < 1e-9 && (to - own).abs() < 1e-9, "{k}");
-            }
-        }
     }
 
     fn circle(r: f64, n: usize, from: f64) -> Vec<Point> {

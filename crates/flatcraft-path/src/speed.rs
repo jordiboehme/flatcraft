@@ -1484,7 +1484,7 @@ mod tests {
         }
         assert!(slow_moves > 5_000, "{slow_moves}");
         assert!(lifts > 500, "{lifts}");
-        assert!(other_lifts < 16, "{other_lifts}");
+        assert!(other_lifts <= 3, "{other_lifts}");
     }
 
     /// A path of tiny steps, so many of them lie in one window.

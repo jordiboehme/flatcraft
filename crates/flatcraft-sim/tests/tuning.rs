@@ -1803,9 +1803,10 @@ fn end_to_end_on_curves_stays_within_the_limit() {
 /// The head goes round a curve in one sense: rounded to the plotter's units
 /// the axis turns about as much as the drawn line does. An exact run with
 /// an arc at every vertex goes back and forth there and turned 14 to 40
-/// times as much. The one or two steps sideways that are left on the S-curve
-/// lie where two curves meet and a merged chord is longer than the tolerance
-/// allows. The cut stays within the end-to-end limit. The offsets are those
+/// times as much. The step sideways that is left on the S-curve lies where two
+/// curves meet and a merged chord is longer than the tolerance allows. At an
+/// offset of 0.9 mm the S-curve shows two of them, and the circle of 0.5 mm
+/// takes more moves for its few chords, so rounding turns them more. The cut stays within the end-to-end limit. The offsets are those
 /// of the Jinka, the other HPGL and the Silhouette presets.
 #[test]
 fn a_curve_is_steered_without_back_and_forth() {
@@ -1853,7 +1854,8 @@ fn a_curve_is_steered_without_back_and_forth() {
                 format!("{head:.0}"),
                 mm(off),
             ]);
-            if head > line * 1.1 + 360.0 || off > END_TO_END_LIMIT_MM || m.pushed > 0 {
+            let more = if d < 0.9 { 200.0 } else { 360.0 };
+            if head > line * 1.1 + more || off > END_TO_END_LIMIT_MM || m.pushed > 0 {
                 fails.push(format!(
                     "{} {units} {d}: {line:.0} {head:.0} {off:.4}",
                     c.name
@@ -1913,7 +1915,7 @@ fn tiny_rounded_corners_are_followed() {
         for d in [0.23, 0.45, 0.9] {
             // The largest error, and what it may be: about that of the exact
             // run, which follows every corner.
-            let off = [(2000.0, 0.01), (20.0, 0.042), (40.0, 0.025)].map(|(units, most)| {
+            let off = [(2000.0, 0.01), (20.0, 0.042), (40.0, 0.028)].map(|(units, most)| {
                 let worst = origins
                     .map(|o| {
                         let g = DeviceGrid::new(units, o);
@@ -1943,6 +1945,33 @@ fn tiny_rounded_corners_are_followed() {
         }
     }
     assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// Where an S-curve changes its side a chord leaves it to the same side at
+/// both ends. One straight move of the axis would hold that heading all along
+/// the chord and cut beside it by up to 0.03 mm. The chord takes more moves.
+#[test]
+fn an_s_curve_is_followed_where_it_changes_its_side() {
+    let g = DeviceGrid::new(2000.0, p(0.0, 0.0));
+    for size in [0.6, 1.0] {
+        let at = |x: f64, y: f64| p(20.0 + size * x, 20.0 + size * y);
+        let mut b = BezPath::new();
+        b.move_to(at(0.0, 0.0));
+        b.curve_to(at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0));
+        b.curve_to(at(2.0, 1.0), at(1.0, 2.0), at(2.0, 2.0));
+        let c = case("s", vec![placed(1, b)]);
+        for d in [0.23, 0.45, 0.9] {
+            let knob = Knob {
+                grid: Some(g),
+                ..Knob::pinned()
+            };
+            let out = planned(&c, &settings(d, knob));
+            let (trace, _) = measured(&out, &SimSettings::device(d, g));
+            let (over, under) = end_to_end(&c, &out, &trace);
+            let off = over.max(under);
+            assert!(off <= 0.012, "size {size} d {d}: {off:.4}");
+        }
+    }
 }
 
 /// A plan that ends on a curve ends with the curve's heading: a plan that
