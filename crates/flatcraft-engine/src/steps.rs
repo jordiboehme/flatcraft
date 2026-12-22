@@ -5,7 +5,8 @@
 
 use std::collections::HashMap;
 
-use flatcraft_core::document::{Document, ObjectId, Step, StepId};
+use flatcraft_core::colour;
+use flatcraft_core::document::{Document, JobSettings, ObjectId, Step, StepId, Tool};
 
 use crate::jobs::ToolLine;
 use crate::jobs::check::{ActionKind, Next, actions, pause_reason, sentences};
@@ -41,6 +42,43 @@ pub fn exists(doc: &Document, id: StepId) -> Result<(), CommandError> {
 /// The step new objects go into: the active step.
 pub fn active(doc: &Document) -> StepId {
     doc.active_step()
+}
+
+/// Whether steps `a` and `b` are cut from two different sheets: both are
+/// blade steps, and they have another material, or both have a material
+/// colour and these do not look the same ([`colour::same`]), or one has a
+/// colour and the other one holds the "Mixed colours" of a split
+/// ([`crate::colours::is_mixed`]).
+///
+/// The one rule for "another sheet": the split by colour takes the mat out
+/// by it, the hints about close and overlapping objects ask it
+/// ([`on_different_sheets`]), and what the person is asked to load has to
+/// follow it too. A step whose sheet nobody knows the colour of may be
+/// cut from the same one. The order of `a` and `b` does not matter.
+pub fn another_sheet(a: &Step, b: &Step) -> bool {
+    a.tool == Tool::Blade
+        && b.tool == Tool::Blade
+        && (a.material_id != b.material_id
+            || match (a.material_colour, b.material_colour) {
+                (Some(x), Some(y)) => !colour::same(x, y),
+                (Some(_), None) => crate::colours::is_mixed(b),
+                (None, Some(_)) => crate::colours::is_mixed(a),
+                (None, None) => false,
+            })
+}
+
+/// Whether steps `a` and `b` of `job` surely lie on two different sheets
+/// when they are cut: they need different ones ([`another_sheet`]), and the
+/// mat comes out somewhere between them. While it stays in, both cut what
+/// lies on it. False for a step the job does not have.
+pub fn on_different_sheets(job: &JobSettings, a: StepId, b: StepId) -> bool {
+    let (Some(i), Some(j)) = (job.index_of(a), job.index_of(b)) else {
+        return false;
+    };
+    another_sheet(&job.steps[i], &job.steps[j])
+        && job.steps[i.min(j)..i.max(j)]
+            .iter()
+            .any(|s| !s.mat_stays_loaded)
 }
 
 /// Puts the new objects `ids` into the active step. A group id stands

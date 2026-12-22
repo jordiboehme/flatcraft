@@ -282,6 +282,19 @@ fn find(doc: &Document, ids: &[ObjectId]) -> Result<Found, String> {
     })
 }
 
+/// True for a step of the gradients and patterns of a split: it has the
+/// name [`MIXED`], maybe with a number ([`labels`]), and no material colour.
+/// A person who renames it makes it a step like any other.
+pub fn is_mixed(step: &Step) -> bool {
+    step.material_colour.is_none()
+        && step.name.strip_prefix(MIXED).is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix(' ')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
 /// How far the material colour of a step is from the colour `c` with the
 /// name `name`; `None` when it is not a step for that colour. `sheet`: the
 /// step's material colour and its name.
@@ -488,4 +501,36 @@ pub fn labels(colours: &[Option<[u8; 3]>], taken: &[String]) -> Vec<String> {
             label
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two pairs as close as each other: the pair whose colours come first
+    /// in the drawing joins, whatever order the distances are in.
+    #[test]
+    fn the_earlier_pair_joins_on_a_tie() {
+        let red = |r: u8| Some([r, 0, 0]);
+        for close in [
+            [(1.0, 2, 3), (1.0, 0, 3), (1.0, 0, 1)],
+            [(1.0, 0, 1), (1.0, 0, 3), (1.0, 2, 3)],
+        ] {
+            let mut found = Found {
+                own: StepId(1),
+                objects: vec![ObjectId(1)],
+                leaders: vec![red(0), red(60), red(120), red(180)],
+                groups: (0..4)
+                    .map(|k| Group {
+                        leader: k,
+                        paths: vec![(0, k)],
+                    })
+                    .collect(),
+                skipped: Vec::new(),
+            };
+            found.join_closest(&close, &[None; 4]).unwrap();
+            let paths: Vec<_> = found.groups.iter().map(|g| g.paths.clone()).collect();
+            assert_eq!(paths, [vec![(0, 0), (0, 1)], vec![(0, 2)], vec![(0, 3)]]);
+        }
+    }
 }

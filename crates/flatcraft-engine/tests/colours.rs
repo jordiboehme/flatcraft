@@ -234,16 +234,21 @@ fn the_mixed_step_is_used_again() {
 
 #[test]
 fn the_closest_step_wins() {
-    let d = dirs();
-    let mut s = session(&d);
-    let bright = step(&mut s, "FF0000");
-    let dark = step(&mut s, "D62828");
     assert_eq!(name(rgb("FF0000")), name(rgb("D62828")));
-    let id = design(&mut s, &["D62828", "FF0000"]);
-    assert_eq!(
-        places(&planned(&s, &[id])),
-        [Place::Step(dark), Place::Step(bright)]
-    );
+    // In both orders of the steps, so neither the first nor the last fits
+    // by chance.
+    for hex in [["FF0000", "D62828"], ["D62828", "FF0000"]] {
+        let d = dirs();
+        let mut s = session(&d);
+        let steps = hex.map(|h| step(&mut s, h));
+        let of = |h: &str| Place::Step(steps[hex.iter().position(|x| *x == h).unwrap()]);
+        let id = design(&mut s, &["D62828", "FF0000"]);
+        assert_eq!(
+            places(&planned(&s, &[id])),
+            [of("D62828"), of("FF0000")],
+            "{hex:?}"
+        );
+    }
 }
 
 #[test]

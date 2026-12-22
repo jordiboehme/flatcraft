@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use flatcraft_core::colour::{same, to_hex};
-use flatcraft_core::document::{Document, Object, ObjectId, StepId, Tool};
+use flatcraft_core::colour::to_hex;
+use flatcraft_core::document::{Document, Mirror, Object, ObjectId, Step, StepId, Tool};
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::line_style::LineStyle;
 use serde::Deserialize;
@@ -12,9 +12,11 @@ use serde_json::{Value, json};
 
 use super::{command, resolve_ids};
 use crate::colours::{self, Colour, Place, SplitPlan, labels};
+use crate::mirror::MirrorFacts;
 use crate::session::{CommandError, Origin, Session};
-use crate::shapes::part::{Built, build, place};
+use crate::shapes::part::{Built, build, hidden_shapes, place};
 use crate::shapes::subpaths;
+use crate::steps::another_sheet;
 
 /// The fields `colours` and `colour_steps` of an import's reply for the new
 /// objects `ids`: every colour of the design before any had to share a
@@ -192,27 +194,59 @@ fn put_steps(doc: &mut Document, plan: &SplitPlan, names: &[String]) -> Vec<Step
         });
     }
     doc.step_view.active = active;
-    // Another sheet has to go on the mat between two sheet colours.
-    let made: BTreeSet<StepId> = plan
-        .parts
-        .iter()
-        .zip(&ids)
-        .filter(|((_, place), _)| !matches!(place, Place::Step(_)))
-        .map(|(_, id)| *id)
+    put_mats(doc, plan, &ids, from.mat_stays_loaded);
+    ids
+}
+
+/// Whether the mat stays in after the steps of `plan` (`ids`, the step of
+/// each part). The steps the split made stand in the place of the one step
+/// there was, so it stays in between them, and after the last one it is as
+/// it was after the own step (`stayed`). Then it comes out wherever another
+/// sheet follows, next to a step the split made.
+fn put_mats(doc: &mut Document, plan: &SplitPlan, ids: &[StepId], stayed: bool) {
+    let at = |wanted: Place| {
+        plan.parts
+            .iter()
+            .zip(ids)
+            .filter(move |((_, place), _)| *place == wanted)
+            .map(|((c, _), id)| (*id, c.colour))
+    };
+    let took_own = at(Place::Own).next().is_some();
+    let new: Vec<StepId> = at(Place::New).map(|(id, _)| id).collect();
+    if let Some((last, others)) = new.split_last() {
+        for step in &mut doc.job.steps {
+            if step.id == *last {
+                step.mat_stays_loaded = stayed;
+            } else if others.contains(&step.id) {
+                step.mat_stays_loaded = true;
+            } else if step.id == plan.own && (took_own || step.tool == Tool::Pen) {
+                // A sheet that is no part of the split comes out as before.
+                step.mat_stays_loaded = true;
+            }
+        }
+    }
+    let made: BTreeSet<StepId> = at(Place::Own)
+        .chain(at(Place::New))
+        .map(|(id, _)| id)
         .collect();
+    // The own step may hold the mixed colours under a name of its own.
+    let mixed = at(Place::Own).any(|(_, colour)| colour.is_none());
+    let mixed_beside =
+        |a: &Step, b: &Step| mixed && a.id == plan.own && b.material_colour.is_some();
     for i in 1..doc.job.steps.len() {
         let (a, b) = (&doc.job.steps[i - 1], &doc.job.steps[i]);
-        if (made.contains(&a.id) || made.contains(&b.id))
-            && a.tool == Tool::Blade
-            && b.tool == Tool::Blade
-            && let (Some(x), Some(y)) = (a.material_colour, b.material_colour)
-            && !same(x, y)
-        {
+        if !(made.contains(&a.id) || made.contains(&b.id)) {
+            continue;
+        }
+        let blades = a.tool == Tool::Blade && b.tool == Tool::Blade;
+        if another_sheet(a, b) || blades && (mixed_beside(a, b) || mixed_beside(b, a)) {
             doc.job.steps[i - 1].mat_stays_loaded = false;
         }
     }
-    ids
 }
+
+/// The note of a split when the job flips each group on its own.
+pub const EACH_FLIPS: &str = "Mirror is set to Each group in place, so every colour flips on its own. Pick Whole layout to keep them together.";
 
 fn run_split(s: &mut Session, p: SplitByColourParams, _: Origin) -> Result<Value, CommandError> {
     let ids = resolve_ids(s, &p.ids)?;
@@ -220,6 +254,17 @@ fn run_split(s: &mut Session, p: SplitByColourParams, _: Origin) -> Result<Value
     let plan = colours::plan(doc, &ids).map_err(CommandError::Refused)?;
     let names = step_names(doc, &plan);
     let (whole, apart) = sorted(doc, &plan)?;
+    let dropped_hidden: usize = apart
+        .iter()
+        .filter_map(|a| doc.get(a.id))
+        .map(hidden_shapes)
+        .sum();
+    // An object flips as one; its parts each on their own.
+    let each_flips = !apart.is_empty()
+        && doc.job.mirror == Some(Mirror::EachGroup)
+        && MirrorFacts::from_session(doc, s)
+            .mirrored()
+            .contains(&plan.own);
 
     let st = s.doc_mut();
     let doc = &mut st.document;
@@ -285,11 +330,16 @@ fn run_split(s: &mut Session, p: SplitByColourParams, _: Origin) -> Result<Value
         .iter()
         .map(|(id, why)| json!({ "id": id.0, "why": why }))
         .collect();
-    Ok(json!({
+    let mut out = json!({
         "steps": rows,
         "colours_found": plan.found,
+        "dropped_hidden": dropped_hidden,
         "skipped": skipped,
-    }))
+    });
+    if each_flips {
+        out["note"] = EACH_FLIPS.into();
+    }
+    Ok(out)
 }
 
 command!(
@@ -299,5 +349,5 @@ command!(
     mutates: true,
     params: SplitByColourParams,
     run: run_split,
-    description: "Splits imported designs into one step per colour, in one undo step (the window's Split by colour). ids are objects; an empty list means the current selection. The colour of a shape is its fill, else its line colour; colours that look the same count as one; gradients and patterns go together into a step named \"Mixed colours\". Each colour gets a step with the settings of the step the objects are in, named after the colour, with it as material_colour: the sheet or pen to load. A step with the same tool and material and that colour is used again. With more colours than a project has room for (9 steps), the closest colours share one. A shape under another colour is still cut whole. The parts are plain shapes: no file link, no linked copies. Between two sheet colours mat_stays_loaded is turned off. When an import's reply has colours, ask the person whether they want one step per colour before you run this. Returns {steps: [{id, name, material_colour, objects, new}], colours_found, skipped: [{id, why}]}. Refused, and nothing changes, when nothing can be split.",
+    description: "Splits imported designs into one step per colour, in one undo step (the window's Split by colour). ids are objects; an empty list means the current selection. The colour of a shape is its fill, else its line colour; colours that look the same count as one; gradients and patterns go together into a step named \"Mixed colours\". Each colour gets a step with the settings of the step the objects are in, named after the colour, with it as material_colour: the sheet or pen to load. A step with the same tool and material and that colour is used again. With more colours than a project has room for (9 steps), the closest colours share one. A shape under another colour is still cut whole. The parts are plain shapes: no file link, no linked copies. An object of one colour is only moved and keeps its file link. Hidden shapes are left out of the parts and counted in dropped_hidden. Between two sheets (another colour, another material, or \"Mixed colours\" beside a colour) mat_stays_loaded is turned off. When the cut is mirrored with Each group in place (job.set_mirror each_group), every part flips on its own, so the reply has a note that says to pick Whole layout. When an import's reply has colours, ask the person whether they want one step per colour before you run this. Returns {steps: [{id, name, material_colour, objects, new}], colours_found, dropped_hidden, skipped: [{id, why}]}, plus note when the mirror flips every colour on its own. Refused, and nothing changes, when nothing can be split.",
 );

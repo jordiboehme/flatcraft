@@ -1091,6 +1091,106 @@ fn overlapping_objects_are_a_hint() {
     assert_eq!(pair_codes(&check(&mut t.s)), ["objects_overlap"]);
 }
 
+/// Puts `b` into a new step after the first, with `step` set on the first
+/// step and `next` on the new one.
+fn second_step(s: &mut Session, b: u64, step: Value, next: Value) {
+    run(s, "steps.add", json!({ "ids": [b] }));
+    for (id, more) in [(1, step), (2, next)] {
+        let mut p = json!({ "id": id });
+        p.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        run(s, "steps.set", p);
+    }
+}
+
+/// Two objects are a pair only when they lie on one sheet: in one step, or
+/// in two whose sheet is the same or that the mat stays in between.
+#[test]
+fn objects_on_two_sheets_are_no_pair() {
+    let none = Vec::<String>::new();
+    let red = json!({ "material_colour": "#FF0000", "mat_stays_loaded": false });
+    let blue = json!({ "material_colour": "#0000FF" });
+    let out = json!({ "mat_stays_loaded": false });
+    for (gap, code) in [(-5.0, "objects_overlap"), (0.3, "objects_close")] {
+        let codes = |step: Value, next: Value| {
+            let mut t = self::t();
+            let (_, b) = two_squares(&mut t.s, gap);
+            second_step(&mut t.s, b, step, next);
+            pair_codes(&check(&mut t.s))
+        };
+        // Another colour, another material, and the mat comes out.
+        assert_eq!(codes(red.clone(), blue.clone()), none, "{code}");
+        let card = json!({ "material_id": "heat-transfer-vinyl" });
+        assert_eq!(codes(out.clone(), card.clone()), none, "{code}");
+        // The mixed colours of a split beside a colour.
+        let mixed = json!({ "name": "Mixed colours" });
+        assert_eq!(codes(red.clone(), mixed.clone()), none, "{code}");
+        // The same sheet again.
+        assert_eq!(codes(out.clone(), json!({})), [code]);
+        assert_eq!(codes(out.clone(), mixed), [code]);
+        let alike = json!({ "material_colour": "#ED1C24" });
+        assert_eq!(codes(red.clone(), alike), [code]);
+        // Nobody knows the colour of the second sheet.
+        assert_eq!(codes(red.clone(), json!({})), [code]);
+        // The mat stays in, so both are cut from what lies on it.
+        let stays = json!({ "material_colour": "#FF0000" });
+        assert_eq!(codes(stays, blue.clone()), [code]);
+        assert_eq!(codes(json!({}), card), [code]);
+    }
+}
+
+/// Merging works among the objects of one step only, so it is not offered
+/// across steps.
+#[test]
+fn merging_is_offered_in_one_step_only() {
+    let mut t = self::t();
+    let (_, b) = two_squares(&mut t.s, -5.0);
+    second_step(&mut t.s, b, json!({}), json!({}));
+    let i = issue(&check(&mut t.s), "objects_overlap");
+    assert_eq!(i["fixes"].as_array().unwrap().len(), 1, "{i}");
+    assert_eq!(i["fixes"][0]["label"], "Ignore for this object pair");
+}
+
+/// A pen cuts through nothing and tears no strip.
+#[test]
+fn a_pen_draws_over_what_overlaps() {
+    let mut t = self::t();
+    two_squares(&mut t.s, -5.0);
+    run(&mut t.s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    let c = check(&mut t.s);
+    well_formed(&c);
+    let i = issue(&c, "objects_overlap");
+    assert_eq!(
+        i["message"],
+        "'left' and 'right' overlap, so the pen draws both, one over the other."
+    );
+    let merge = &i["fixes"][0];
+    assert_eq!(merge["label"], "Merge into one outline");
+    assert_eq!(
+        merge["description"],
+        "Sets both objects to Merged outline, so they are drawn as one shape: one line around both and none where they overlap. One undo step."
+    );
+    apply(&mut t.s, merge);
+    assert_eq!(pair_codes(&check(&mut t.s)), Vec::<String>::new());
+
+    let none = Vec::<String>::new();
+    let pen = json!({ "tool": "pen" });
+    // Two close lines, a pen and a blade, two pens.
+    let mut t = self::t();
+    two_squares(&mut t.s, 0.3);
+    run(&mut t.s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    assert_eq!(pair_codes(&check(&mut t.s)), none);
+    for next in [json!({}), pen.clone()] {
+        for gap in [-5.0, 0.3] {
+            let mut t = self::t();
+            let (_, b) = two_squares(&mut t.s, gap);
+            second_step(&mut t.s, b, pen.clone(), next.clone());
+            assert_eq!(pair_codes(&check(&mut t.s)), none, "{next} {gap}");
+        }
+    }
+}
+
 #[test]
 fn move_apart_clears_the_hint_in_one_undo_step() {
     let mut t = self::t();
@@ -2231,4 +2331,19 @@ fn nothing_to_cut_fixes_are_the_shared_ones() {
     );
     assert_eq!(cut_fix(&[1]).command, "object.set_cut");
     assert_eq!(cut_fix(&[1]).args, json!({ "ids": [1], "cut": true }));
+}
+
+/// The group hint speaks of strips a blade cannot cut, so it is not for a
+/// group a pen draws.
+#[test]
+fn a_group_a_pen_draws_has_no_hint_about_strips() {
+    for (tool, count) in [("blade", 1), ("pen", 0)] {
+        let mut t = self::t();
+        let (a, b) = two_squares(&mut t.s, -5.0);
+        run(&mut t.s, "object.group", json!({ "ids": [a, b] }));
+        run(&mut t.s, "steps.set", json!({ "id": 1, "tool": tool }));
+        let c = codes(&check(&mut t.s));
+        let found = c.iter().filter(|c| *c == "group_objects_close").count();
+        assert_eq!(found, count, "{tool}: {c:?}");
+    }
 }

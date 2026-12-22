@@ -192,6 +192,7 @@ fn each_colour_gets_its_step() {
     let reply = split(&mut s, &[id]);
     assert_eq!(names(&reply), ["Yellow", "Red", "Blue"]);
     assert_eq!(reply["colours_found"], 3);
+    assert_eq!(reply["dropped_hidden"], 0);
     assert_eq!(reply["skipped"], json!([]));
     let parts: Vec<u64> = (0..3).map(|k| only(&reply, k)).collect();
     assert_eq!(
@@ -387,6 +388,7 @@ fn line_styles_and_shape_changes_are_kept() {
     );
     let rings = placed_rings(&s, id);
     let reply = split(&mut s, &[id]);
+    assert_eq!(reply["dropped_hidden"], 1);
     assert_eq!(names(&reply), ["Red", "Blue"], "no step for a hidden shape");
     let (red, blue) = (only(&reply, 0), only(&reply, 1));
     assert_same_rings(&rings, &rings_of(&s, &[red, blue]), "split");
@@ -488,6 +490,242 @@ fn a_pen_keeps_the_paper_in() {
         assert!(step.mat_stays_loaded, "{}", step.name);
         assert_eq!((step.speed, step.force), (Some(5), Some(10)));
     }
+}
+
+/// The names of the steps and whether the mat stays in after each.
+fn mats(s: &Session) -> Vec<(&str, bool)> {
+    steps(s)
+        .iter()
+        .map(|s| (s.name.as_str(), s.mat_stays_loaded))
+        .collect()
+}
+
+/// A page with a red square, one with a gradient and a blue one.
+fn red_mixed_blue() -> String {
+    page(concat!(
+        r##"<linearGradient id="g"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient>"##,
+        r##"<path d="M0 0h20v20h-20Z" fill="#FF0000"/><path d="M30 0h20v20h-20Z" fill="url(#g)"/><path d="M60 0h20v20h-20Z" fill="#0000FF"/>"##
+    ))
+}
+
+/// Gradient shapes are not cut out of the red sheet, nor blue ones out of
+/// theirs: the mat comes out on both sides of the mixed colours, also when
+/// the step they go into has a name of its own.
+#[test]
+fn mixed_colours_are_another_sheet() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "sunset", &red_mixed_blue());
+    split(&mut s, &[id]);
+    assert_eq!(mats(&s), [("Red", false), (MIXED, false), ("Blue", true)]);
+
+    let mut s = session(&d);
+    run(&mut s, "steps.set", json!({ "id": 1, "name": "Front" }));
+    let svg = page(concat!(
+        r##"<linearGradient id="g"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient>"##,
+        r##"<path d="M30 0h20v20h-20Z" fill="url(#g)"/><path d="M60 0h20v20h-20Z" fill="#0000FF"/>"##
+    ));
+    let id = import_svg(&mut s, "sunset", &svg);
+    split(&mut s, &[id]);
+    assert_eq!(mats(&s), [("Front", false), ("Blue", true)]);
+
+    // One pen after the other: the paper stays.
+    let mut s = session(&d);
+    run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    let id = import_svg(&mut s, "sunset", &red_mixed_blue());
+    split(&mut s, &[id]);
+    assert_eq!(mats(&s), [("Red", true), (MIXED, true), ("Blue", true)]);
+}
+
+/// The person set the mat to come out after the pen step: it does after
+/// the last pen, not between two.
+#[test]
+fn the_mat_comes_out_after_the_last_pen() {
+    let d = dirs();
+    let (mut s, id) = flower(&d);
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "tool": "pen", "mat_stays_loaded": false }),
+    );
+    run(&mut s, "steps.add", json!({ "tool": "blade" }));
+    split(&mut s, &[id]);
+    assert_eq!(
+        mats(&s),
+        [
+            ("Yellow", true),
+            ("Red", true),
+            ("Blue", false),
+            ("Step 2", true)
+        ]
+    );
+
+    // The same when the pen's own step keeps something else.
+    let (mut s, id) = flower(&d);
+    import_svg(&mut s, "other", &squares(&["00A000"]));
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "tool": "pen", "mat_stays_loaded": false }),
+    );
+    split(&mut s, &[id]);
+    let row: Vec<bool> = mats(&s).into_iter().map(|(_, m)| m).collect();
+    assert_eq!(row, [true, true, true, false]);
+
+    // A sheet without a colour stays a sheet of its own.
+    let (mut s, id) = flower(&d);
+    import_svg(&mut s, "other", &squares(&["00A000"]));
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "mat_stays_loaded": false }),
+    );
+    split(&mut s, &[id]);
+    let row: Vec<bool> = mats(&s).into_iter().map(|(_, m)| m).collect();
+    assert_eq!(row, [false, false, false, false]);
+}
+
+/// A blade step and a pen step side by side need no other sheet, and
+/// neither do two sheets that look the same.
+#[test]
+fn the_mat_stays_in_beside_a_pen_and_the_same_sheet() {
+    let d = dirs();
+    let (mut s, id) = flower(&d);
+    run(
+        &mut s,
+        "steps.add",
+        json!({ "tool": "pen", "material_colour": "#00A000" }),
+    );
+    split(&mut s, &[id]);
+    assert_eq!(mats(&s)[2], ("Blue", true));
+    assert_eq!(mats(&s).len(), 4);
+
+    // A red between two others: one takes its step, the other one gets the
+    // step before it, and those two sheets look the same.
+    use flatcraft_core::colour::same;
+    let (a, b, between) = (rgb("FF0000"), rgb("D40000"), rgb("EA0000"));
+    assert!(same(a, between) && same(b, between) && !same(a, b));
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "roses", &squares(&["FF0000", "D40000"]));
+    run(&mut s, "steps.add", json!({ "material_colour": "#EA0000" }));
+    split(&mut s, &[id]);
+    assert_eq!(mats(&s), [("Red", true), ("Step 2", true)]);
+}
+
+/// The pause of the first step may be off: each new step has its own on.
+#[test]
+fn a_new_step_waits_and_is_shown() {
+    let d = dirs();
+    let (mut s, id) = flower(&d);
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "tool": "pen", "pause_before": false }),
+    );
+    // Step ids are used again: a hidden step had the id of a new one.
+    s.doc_mut().document.step_view.hidden.insert(StepId(2));
+    split(&mut s, &[id]);
+    let pauses: Vec<bool> = steps(&s).iter().map(|s| s.pause_before).collect();
+    assert_eq!(pauses, [false, true, true]);
+    assert_eq!(steps(&s)[1].id, StepId(2));
+    assert!(doc(&s).step_view.hidden.is_empty());
+}
+
+/// "Each group in place" flips each part on its own: the reply says so,
+/// and the person's answer stays.
+#[test]
+fn a_mirror_per_group_is_named() {
+    const NOTE: &str = "Mirror is set to Each group in place, so every colour flips on its own. Pick Whole layout to keep them together.";
+    let d = dirs();
+    for (mirror, pen, note) in [
+        ("each_group", false, true),
+        ("each_group", true, true),
+        ("layout", false, false),
+        ("off", false, false),
+    ] {
+        let (mut s, id) = flower(&d);
+        if pen {
+            run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+        } else {
+            run(
+                &mut s,
+                "steps.set",
+                json!({ "id": 1, "material_id": "heat-transfer-vinyl" }),
+            );
+        }
+        run(&mut s, "job.set_mirror", json!({ "mirror": mirror }));
+        let was = doc(&s).job.mirror;
+        let reply = split(&mut s, &[id]);
+        assert_eq!(
+            reply.get("note").and_then(Value::as_str),
+            note.then_some(NOTE),
+            "{mirror}, pen {pen}"
+        );
+        assert_eq!(doc(&s).job.mirror, was);
+    }
+    // The answer was for iron-on, and this step is not cut from the back.
+    let (mut s, id) = flower(&d);
+    run(
+        &mut s,
+        "steps.add",
+        json!({ "material_id": "heat-transfer-vinyl" }),
+    );
+    run(&mut s, "job.set_mirror", json!({ "mirror": "each_group" }));
+    assert!(split(&mut s, &[id]).get("note").is_none());
+    // Two objects that flipped on their own before: nothing is new.
+    let mut s = session(&d);
+    let a = import_svg(&mut s, "a", &squares(&["FF0000"]));
+    let b = import_svg(&mut s, "b", &squares(&["0000FF"]));
+    run(&mut s, "job.set_mirror", json!({ "mirror": "each_group" }));
+    assert!(split(&mut s, &[a, b]).get("note").is_none());
+}
+
+/// The codes of `document.check`, as an agent gets them.
+fn hints(s: &mut Session) -> Vec<String> {
+    let r = s
+        .execute("document.check", json!({}), Origin::Agent)
+        .unwrap();
+    r["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["code"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A yellow square under a red one, and one with a gradient on both.
+fn stacked() -> String {
+    page(concat!(
+        r##"<linearGradient id="g"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient>"##,
+        r##"<path d="M0 0h40v40h-40Z" fill="#FFFF00"/><path d="M10 10h30.2v20h-30.2Z" fill="#FF0000"/><path d="M20 15h40v10h-40Z" fill="url(#g)"/>"##
+    ))
+}
+
+/// Stacked colours lie on sheets of their own: nothing is cut through
+/// twice, so there is no hint about it.
+#[test]
+fn stacked_colours_are_no_overlap() {
+    let d = dirs();
+    for tool in ["blade", "pen"] {
+        let mut s = session(&d);
+        run(&mut s, "steps.set", json!({ "id": 1, "tool": tool }));
+        let id = import_svg(&mut s, "flower", &stacked());
+        split(&mut s, &[id]);
+        assert_eq!(steps(&s).len(), 3);
+        assert_eq!(hints(&mut s), Vec::<String>::new(), "{tool}");
+    }
+    // The mat stays in: one sheet after all, as today.
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "flower", &stacked());
+    split(&mut s, &[id]);
+    for step in 1..=3 {
+        run(
+            &mut s,
+            "steps.set",
+            json!({ "id": step, "mat_stays_loaded": true }),
+        );
+    }
+    assert_eq!(hints(&mut s), ["objects_overlap"; 3]);
 }
 
 /// The mat comes out only next to a step the split made: two other steps
@@ -749,7 +987,7 @@ fn gradients_go_to_mixed_colours() {
         assert_eq!(names(&reply), [MIXED, "Red"]);
         assert_eq!(reply["steps"][0]["material_colour"], Value::Null);
         assert_eq!(steps(&s)[0].material_colour, None);
-        assert!(steps(&s)[0].mat_stays_loaded, "no sheet to change for");
+        assert!(!steps(&s)[0].mat_stays_loaded, "the red sheet comes next");
         let mixed = only(&reply, 0);
         assert_eq!(object(&s, mixed).name, "sunset Mixed colours");
 
@@ -930,6 +1168,9 @@ fn an_agent_may_split() {
         "skipped",
         "material_colour",
         "ask the person",
+        "dropped_hidden",
+        "An object of one colour is only moved and keeps its file link.",
+        "Each group in place",
     ] {
         assert!(c.description().contains(word), "{word}");
     }

@@ -11,7 +11,7 @@
 //! The thresholds live here only ([`min_feature_mm`], [`gap_limit_mm`]), so
 //! a later tuning of the minimum feature size changes every check at once.
 
-use flatcraft_core::document::{CutMode, CutOptions, KeepMode, ObjectId};
+use flatcraft_core::document::{CutMode, CutOptions, KeepMode, ObjectId, Tool};
 use flatcraft_import::ImportWarning;
 use kurbo::{BezPath, PathEl, Point, Rect, Shape};
 use serde::{Deserialize, Serialize};
@@ -3102,10 +3102,28 @@ fn touching_boxes(boxes: &[Rect]) -> Vec<(usize, usize)> {
     out.into_iter().collect()
 }
 
+/// True when what is cut of `a` and `b` can meet on one sheet: they are in
+/// one step, or in two blade steps that are not on different sheets
+/// ([`crate::steps::on_different_sheets`]). A pen cuts nothing, so what it
+/// draws never meets what another step cuts or draws.
+fn on_one_sheet(input: &JobInput, a: &JobObject, b: &JobObject) -> bool {
+    a.step == b.step
+        || !(drawn(input, a)
+            || drawn(input, b)
+            || crate::steps::on_different_sheets(&input.job, a.step, b.step))
+}
+
+/// True when `o` is in a pen step.
+fn drawn(input: &JobInput, o: &JobObject) -> bool {
+    input.job.step(o.step).is_some_and(|s| s.tool == Tool::Pen)
+}
+
 /// The hints about pairs of objects that nearly touch or overlap, for
 /// the pairs with at least one object of `ids` (every pair when `None`).
 /// Only objects that are cut count: a hidden or skipped object is not on
-/// the sheet. Pairs inside one top-level group (letters set as separate
+/// the sheet. Objects on two different sheets are no pair ([`on_one_sheet`]),
+/// and of the objects a pen draws in one step only an overlap is named: a
+/// pen tears no thin strip. Pairs inside one top-level group (letters set as separate
 /// objects) come as one `group_objects_close` hint per group, so a tight
 /// word does not flood the report; pairs across groups or with a loose
 /// object stay one hint each. Pairs and groups the person turned off
@@ -3178,9 +3196,10 @@ fn pair_issues(
         if !wanted(a) && !wanted(b) {
             continue;
         }
-        if follows(a, b) || follows(b, a) {
+        if follows(a, b) || follows(b, a) || !on_one_sheet(input, a, b) {
             continue;
         }
+        let pen = drawn(input, a);
         // Two objects one bridge holds together are meant to touch.
         if held
             .iter()
@@ -3206,6 +3225,9 @@ fn pair_issues(
                 thin = thin_seen_strip(&cut, back, front, limit).map(|w| (w, back, front));
             }
         }
+        if pen && !matches!(pair, Some(Pair::Overlap)) {
+            continue;
+        }
         let group = (a.unit == b.unit && a.unit != a.id && b.unit != b.id).then_some(a.unit);
         let in_group = match (&pair, thin) {
             (Some(Pair::Overlap), _) => Some(Code::ObjectsOverlap),
@@ -3213,7 +3235,8 @@ fn pair_issues(
             (None, None) => None,
         };
         if let (Some(g), Some(code)) = (group, in_group) {
-            if input.ignored_groups.contains(&g) || ignored(code, a, b) {
+            // The group hint is about strips a blade cannot cut.
+            if pen || input.ignored_groups.contains(&g) || ignored(code, a, b) {
                 continue;
             }
             let at = match in_groups.iter().position(|(x, _, _)| *x == g) {
@@ -3240,9 +3263,14 @@ fn pair_issues(
                     object_ids: vec![a.id.0, b.id.0],
                     paths: 0,
                     message: format!(
-                        "{} and {} overlap, so the knife cuts through both.",
+                        "{} and {} overlap, so {}.",
                         capitalized(&seen_name(&cut, a)),
-                        seen_name(&cut, b)
+                        seen_name(&cut, b),
+                        if pen {
+                            "the pen draws both, one over the other"
+                        } else {
+                            "the knife cuts through both"
+                        }
                     ),
                     hint: OBJECTS_OVERLAP_HINT.into(),
                     fixes: merge_fix(input, a, b)
@@ -3405,8 +3433,8 @@ fn capitalized(text: &str) -> String {
 
 /// "Merge into one outline": sets `a` and `b` to merged outline, so they
 /// are cut as one welded shape and the knife no longer cuts through both.
-/// Offered only when they would weld (shown, cut, the same keep mode,
-/// painted areas that overlap): then the hint is gone after it. Not
+/// Offered only when they would weld (shown, cut, in one step, the same
+/// keep mode, painted areas that overlap): then the hint is gone after it. Not
 /// offered for objects that are only close: merging does not bridge a gap,
 /// so the hint would stay. Not offered when either object is in visible
 /// outline, which the person chose for overlaps, nor when either has
@@ -3416,7 +3444,8 @@ fn merge_fix(input: &JobInput, a: &JobObject, b: &JobObject) -> Option<Fix> {
     // A visible outline is a choice about overlaps already: merging would
     // undo it.
     let visible = |o: &JobObject| o.cut.mode == CutMode::VisibleOutline;
-    if visible(a)
+    if a.step != b.step
+        || visible(a)
         || visible(b)
         || has_exceptions(a)
         || has_exceptions(b)
@@ -3433,7 +3462,12 @@ fn merge_fix(input: &JobInput, a: &JobObject, b: &JobObject) -> Option<Fix> {
     Some(Fix {
         label: "Merge into one outline".into(),
         description: format!(
-            "Sets both objects to Merged outline, so they are cut as one piece: one cut around both and none where they overlap. One undo step.{note}"
+            "Sets both objects to Merged outline, so they are {} where they overlap. One undo step.{note}",
+            if drawn(input, a) {
+                "drawn as one shape: one line around both and none"
+            } else {
+                "cut as one piece: one cut around both and none"
+            }
         ),
         command: "object.set_cut_options".into(),
         args: json!({ "ids": [a.id.0, b.id.0], "mode": "merged_outline" }),
@@ -3606,6 +3640,7 @@ fn creates_a_pair<'a>(
         let grown = ctx.grown[m] + d;
         (0..ctx.cuttable.len())
             .filter(|k| !moved.contains(k))
+            .filter(|&k| on_one_sheet(ctx.input, ctx.cuttable[m].0, ctx.cuttable[k].0))
             .filter(|&k| {
                 let g = ctx.grown[k];
                 g.x0 <= grown.x1 && grown.x0 <= g.x1 && g.y0 <= grown.y1 && grown.y0 <= g.y1
