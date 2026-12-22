@@ -18,9 +18,7 @@ use kurbo::Vec2;
 
 pub use display::{DisplaySample, decimate, is_cut_move};
 pub use metrics::{Grade, JobMetrics, PathMetrics, Spot, SpotKind, measure, measure_kept};
-pub use report::{
-    SimResult, TimeModel, estimate_seconds, estimate_seconds_in_units, run, run_plan,
-};
+pub use report::{SimResult, TimeModel, estimate_seconds, run, run_plan};
 pub use trace::{Sample, SimTrace, simulate};
 
 /// The drag knife model. It lives in `flatcraft-path`, whose knife stage

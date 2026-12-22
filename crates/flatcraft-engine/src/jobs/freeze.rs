@@ -10,7 +10,7 @@ use flatcraft_core::test_pattern::PatternTest;
 use flatcraft_device::gpgl::CheckedJob;
 use flatcraft_device::{PlotterProfile, Protocol, TransportError, TransportSpec};
 use flatcraft_path::Toolpath;
-use flatcraft_sim::{TimeModel, estimate_seconds_in_units};
+use flatcraft_sim::{TimeModel, estimate_seconds};
 
 use super::state::{
     Bounds, DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay, StepShape, ToolLine,
@@ -814,7 +814,7 @@ pub(crate) fn estimate_of(result: &JobResult, cut: &[Toolpath]) -> f64 {
         Protocol::Hpgl { speed: Some(v), .. } => v,
         _ => result.settings.speed.into(),
     };
-    estimate_seconds_in_units(
+    estimate_seconds(
         cut,
         result.plan.home,
         result.settings.speed,

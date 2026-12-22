@@ -31,18 +31,14 @@ impl TimeModel {
 /// blade-down run. A speed of 0 counts as 1.
 ///
 /// A run with speeds of its own ([`flatcraft_path::AxisRun::speed`]) takes
-/// as much longer for a move as that is slower than `speed`, and
+/// as much longer for a move as that is slower than `sent`, and
 /// [`CHANGE_S`] for each change, also between two runs. Travel runs at
 /// `speed`. [A] Nobody knows whether `!` and `VS` also set the speed with
 /// the knife up (gpgl.md question 24, hpgl.md question 13).
-pub fn estimate_seconds(toolpaths: &[Toolpath], home: Point, speed: u8, m: &TimeModel) -> f64 {
-    estimate_seconds_in_units(toolpaths, home, speed, speed.into(), m)
-}
-
-/// [`estimate_seconds`] of runs whose speeds count in another unit than
-/// `speed`: there it is `sent`, the speed the job starts with (the `VS` of
-/// an HPGL job).
-pub fn estimate_seconds_in_units(
+///
+/// `sent` is the speed the job starts with, in the unit of the runs: `speed`
+/// itself for GPGL, the `VS` of an HPGL job.
+pub fn estimate_seconds(
     toolpaths: &[Toolpath],
     home: Point,
     speed: u8,
@@ -95,7 +91,7 @@ pub struct SimResult {
 
 /// Simulate `toolpaths` from `home`, measure the trace and estimate the time.
 /// `speed` and the speeds of the paths are GPGL speeds (1 to 10, or 30). An
-/// HPGL job has its own unit: see [`estimate_seconds_in_units`].
+/// HPGL job has its own unit: see [`estimate_seconds`].
 pub fn run(
     toolpaths: &[Toolpath],
     home: Point,
@@ -106,7 +102,7 @@ pub fn run(
     let trace = simulate(toolpaths, home, s)?;
     let (metrics, deviation_mm) = measure(toolpaths, &trace, s);
     Ok(SimResult {
-        seconds: estimate_seconds(toolpaths, home, speed, time),
+        seconds: estimate_seconds(toolpaths, home, speed, speed.into(), time),
         trace,
         deviation_mm,
         metrics,
@@ -125,7 +121,7 @@ pub fn run_plan(
     let trace = simulate(&plan.toolpaths, plan.home, s)?;
     let (metrics, deviation_mm) = measure_kept(&plan.toolpaths, &trace, s, &plan.kept);
     Ok(SimResult {
-        seconds: estimate_seconds(&plan.toolpaths, plan.home, speed, time),
+        seconds: estimate_seconds(&plan.toolpaths, plan.home, speed, speed.into(), time),
         trace,
         deviation_mm,
         metrics,

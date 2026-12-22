@@ -4,7 +4,7 @@ use flatcraft_path::{
 };
 use flatcraft_sim::{
     DeviceGrid, Grade, JobMetrics, SimSettings, SimTrace, SpotKind, TimeModel, UNCUT_LIMIT_MM,
-    estimate_seconds, estimate_seconds_in_units, measure, run, simulate,
+    estimate_seconds, measure, run, simulate,
 };
 use kurbo::{BezPath, Circle, Point, Rect, Shape, Vec2};
 
@@ -323,10 +323,10 @@ fn chebyshev_time() {
     let t = [open(pts(&[(0.0, 0.0), (30.0, 40.0)]))];
     let time = TimeModel::PROVISIONAL;
     // max(30, 40) / (5 * 10) + one lift
-    let secs = estimate_seconds(&t, Point::ZERO, 5, &time);
+    let secs = estimate_seconds(&t, Point::ZERO, 5, 5, &time);
     assert!((secs - 0.95).abs() < 1e-12, "{secs}");
     // Travel from the home counts the same way: 10 mm at 50 mm/s.
-    let secs = estimate_seconds(&t, Point::new(-10.0, 0.0), 5, &time);
+    let secs = estimate_seconds(&t, Point::new(-10.0, 0.0), 5, 5, &time);
     assert!((secs - 1.15).abs() < 1e-12, "{secs}");
     let r = run(&t, Point::ZERO, &SimSettings::float(0.25), 5, &time).unwrap();
     assert!((r.seconds - 0.95).abs() < 1e-12, "{}", r.seconds);
@@ -348,7 +348,7 @@ fn the_estimate_knows_the_slow_parts() {
         t
     };
     let secs = |paths: &[Toolpath], home: f64, speed: u8| {
-        estimate_seconds(paths, Point::new(home, 0.0), speed, &time)
+        estimate_seconds(paths, Point::new(home, 0.0), speed, speed.into(), &time)
     };
     let is = |got: f64, want: f64| assert!((got - want).abs() < 1e-12, "{got}, not {want}");
     // 10 mm at 10, 2 mm at 2, one change and the lift.
@@ -380,7 +380,7 @@ fn the_estimate_takes_speeds_in_any_unit() {
             seg: vec![W, 0, 0],
             speed: speed.to_vec(),
         }]);
-        estimate_seconds_in_units(&[t], Point::ZERO, 5, sent, &time)
+        estimate_seconds(&[t], Point::ZERO, 5, sent, &time)
     };
     let want = 0.2 + 0.2 + 0.1 + 0.15;
     for (speed, sent) in [([5, 5, 1], 5), ([20, 20, 4], 20), ([400, 400, 80], 400)] {
@@ -573,7 +573,7 @@ fn order_improvement_lowers_simulated_travel_and_time() {
         };
         let out = plan(&input, &settings).unwrap();
         let (_, m, _) = sim(&out.toolpaths, out.home, &s);
-        let secs = estimate_seconds(&out.toolpaths, out.home, 5, &time);
+        let secs = estimate_seconds(&out.toolpaths, out.home, 5, 5, &time);
         (m.travel_mm, secs)
     };
     let (nn_travel, nn_secs) = measured(0);

@@ -796,7 +796,7 @@ proptest! {
         let other = other.and_then(|o| Some((o.plan(settings.clone())?, o)));
         let aligned = PipelineSettings {
             align: true,
-            other_steps: other.iter().map(|(out, _)| OtherStep::from(out)).collect(),
+            other_steps: other.iter().map(|(out, _)| OtherStep { paths: out.toolpaths.clone(), kept: out.kept.clone() }).collect(),
             ..settings
         };
         let out = step.plan(aligned);

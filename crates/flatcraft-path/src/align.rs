@@ -20,8 +20,7 @@ use crate::containment::{KeepMode, KeptMaterial, Regions};
 use crate::grid::{CELL_MM, SegmentGrid};
 use crate::knife::{self, Compensation, HostSettings};
 use crate::plan::{
-    self, ASSUMED_START_HEADING, AlignmentStroke, CutPlan, PathRef, PipelineSettings, PlacedPath,
-    Toolpath,
+    self, ASSUMED_START_HEADING, AlignmentStroke, PathRef, PipelineSettings, PlacedPath, Toolpath,
 };
 use crate::quantize::DeviceGrid;
 use crate::weed;
@@ -96,15 +95,6 @@ pub struct OtherStep {
     pub paths: Vec<Toolpath>,
     /// What it keeps.
     pub kept: Arc<KeptMaterial>,
-}
-
-impl From<&CutPlan> for OtherStep {
-    fn from(plan: &CutPlan) -> Self {
-        Self {
-            paths: plan.toolpaths.clone(),
-            kept: plan.kept.clone(),
-        }
-    }
 }
 
 impl OtherStep {
@@ -400,8 +390,16 @@ fn clip(a: Point, b: Point, r: Rect) -> Option<(Point, Point)> {
 mod tests {
     use super::*;
     use crate::model::drag;
-    use crate::plan::{ToolpathKind, plan, plan_with_regions};
+    use crate::plan::{CutPlan, ToolpathKind, plan, plan_with_regions};
     use kurbo::BezPath;
+
+    /// The step of `plan` as another step meets it.
+    fn as_other(plan: &CutPlan) -> OtherStep {
+        OtherStep {
+            paths: plan.toolpaths.clone(),
+            kept: plan.kept.clone(),
+        }
+    }
 
     const D: f64 = 0.45;
 
@@ -550,7 +548,7 @@ mod tests {
                 align: false,
                 ..s.clone()
             };
-            let other = OtherStep::from(&planned(&paths[..1], &other));
+            let other = as_other(&planned(&paths[..1], &other));
             let s = PipelineSettings {
                 other_steps: [other].into(),
                 ..settings()
@@ -733,7 +731,7 @@ mod tests {
         if tip {
             s.compensation = Compensation::Tip;
         }
-        let other = OtherStep::from(&planned(other, &s));
+        let other = as_other(&planned(other, &s));
         let with = PipelineSettings {
             other_steps: [other].into(),
             ..settings()
@@ -803,7 +801,7 @@ mod tests {
                 let line = path(2, &[p(80.0, y + gap), p(130.0, y + gap)], false);
                 let tip = PipelineSettings::with_defaults(area(), Point::ZERO);
                 let s = PipelineSettings {
-                    other_steps: [OtherStep::from(&planned(&[line], &tip))].into(),
+                    other_steps: [as_other(&planned(&[line], &tip))].into(),
                     ..s.clone()
                 };
                 let with = cut_of(&planned(&design, &s));
