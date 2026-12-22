@@ -340,7 +340,10 @@ fn machines_is_a_workspace_of_its_own() {
     );
     assert_eq!((m.left, m.right), (&[SidePanel::MachineList][..], &[][..]));
     assert!(!m.machines_dock && m.debug && m.in_switcher && !m.document);
-    assert_eq!(switcher::holds(W::Machines), "Machine");
+    assert_eq!(
+        switcher::holds(W::Machines),
+        "Machine \u{b7} Presets \u{b7} Mats"
+    );
     for t in [Tokens::dark(), Tokens::light()] {
         assert_eq!((m.accent)(&t), t.accent_machines);
         assert_eq!((m.ink)(&t), t.machines_ink);

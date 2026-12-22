@@ -50,7 +50,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 37] = [
+const REACHABLE: [(&str, &[&str]); 29] = [
     ("hidden_tips", &["Show hidden tips again"]),
     (
         "snap_distance_px",
@@ -122,25 +122,6 @@ const REACHABLE: [(&str, &[&str]); 37] = [
     ),
     ("shortcuts", &["Select all objects"]),
     ("calculations", &["3/4in + 1cm"]),
-    (
-        "plotter.knife",
-        &["Silhouette Cameo 2", "Knife compensation"],
-    ),
-    ("plotter.corner_speed", &["Slow down at corners"]),
-    ("plotter.blade_offset", &["Blade offset (mm)"]),
-    // The HPGL rows show on an HPGL preset: its entry in the preset list
-    // leads there.
-    ("plotter.hpgl_form", &["File Output (HPGL)"]),
-    ("plotter.hpgl_speed", &["File Output (HPGL)"]),
-    ("plotter.units", &["Units per mm", "Save as user preset..."]),
-    (
-        "mat.origin",
-        &["Mat name", "Grid origin x (mm)", "Mat colour (hex)"],
-    ),
-    (
-        "mat.calibration",
-        &[flatcraft::ui::profiles_window::CALIBRATION_LATER],
-    ),
 ];
 
 #[test]
@@ -186,8 +167,51 @@ fn settings_has_no_materials_page() {
         ROWS.iter().all(|r| !r.id.starts_with("material.")),
         "no material setting rows"
     );
-    assert!(h.query_by_role_and_label(Role::Tab, "Plotters").is_some());
-    assert!(h.query_by_role_and_label(Role::Tab, "Mats").is_some());
+}
+
+/// The plotter presets and the mats are in Machines.
+#[test]
+fn settings_has_no_preset_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "General");
+    let names: Vec<&str> = Page::ALL.iter().map(|p| p.name()).collect();
+    let pages = [
+        "General",
+        "Appearance",
+        "Panels",
+        "Jobs",
+        "Agents",
+        "Shortcuts",
+    ];
+    assert_eq!(names, pages);
+    let tabs: Vec<String> = h
+        .get_all_by_role(Role::Tab)
+        .filter_map(|n| n.accesskit_node().label())
+        .filter(|n| ["Plotters", "Presets", "Mats"].contains(&n.as_str()))
+        .collect();
+    assert_eq!(tabs, Vec::<String>::new());
+    assert!(!common::painted_texts(&h).iter().any(|t| t == "PROFILES"));
+    let old = |id: &str| id.starts_with("plotter.") || id.starts_with("mat.");
+    assert!(ROWS.iter().all(|r| !old(r.id)), "no preset rows");
+}
+
+/// Who looks for a value of a preset in Settings finds the way to
+/// Machines.
+#[test]
+fn preset_words_find_the_machines_row() {
+    for query in [
+        "blade offset",
+        "knife",
+        "calibration",
+        "grid origin",
+        "hpgl",
+        "corner speed",
+    ] {
+        let hits = settings_window::search(query);
+        assert_eq!(hits.first().map(|r| r.id), Some("machines"), "{query}");
+    }
 }
 
 #[test]
@@ -280,55 +304,6 @@ fn restore_page_defaults_only_touches_that_page() {
 }
 
 #[test]
-fn a_preset_page_has_no_page_defaults_and_apply_stores_the_other_pages() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut h = harness(&dir, &s);
-    open(&mut h, "General");
-    click(&mut h, "Reload changed files automatically");
-    h.get_by_role_and_label(Role::Tab, "Plotters").click();
-    h.run_plan();
-    assert!(disabled(&h, "Restore page defaults"));
-    // Apply stores the staged preferences; the preset keeps its own Save.
-    click(&mut h, "Apply");
-    assert!(stored_prefs(&dir).auto_reload);
-    assert!(!dir.path().join("profiles").exists());
-}
-
-#[test]
-fn ok_with_an_unsaved_preset_asks_first() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut h = harness(&dir, &s);
-    open(&mut h, "General");
-    click(&mut h, "Reload changed files automatically");
-    h.get_by_role_and_label(Role::Tab, "Plotters").click();
-    h.run_plan();
-    click(&mut h, "Silhouette Cameo 2");
-    click(&mut h, "Save as user preset...");
-    h.get_by_label("Preset name").type_text(" X");
-    h.run_plan();
-    click(&mut h, "Create");
-    let edit = &mut app_mut(&mut h).ui.profiles.plotter.as_mut().unwrap().edit;
-    edit.scale_x = 1.5;
-    h.run_plan();
-    click(&mut h, "OK");
-    assert!(is_open(&h));
-    h.get_by_label("Discard your changes?");
-    // Moving between the Plotters and the Mats page keeps the edit.
-    h.get_by_role_and_label(Role::Tab, "Mats").click();
-    h.run_plan();
-    assert_eq!(
-        app(&h).ui.profiles.plotter.as_ref().unwrap().edit.scale_x,
-        1.5
-    );
-    click(&mut h, "Discard");
-    assert!(!is_open(&h));
-    // OK stored the staged preference after the question.
-    assert!(stored_prefs(&dir).auto_reload);
-}
-
-#[test]
 fn the_theme_previews_live_and_cancel_takes_it_back() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -368,16 +343,16 @@ fn search_finds_a_setting_by_a_word_from_its_card() {
     assert!(st.search.is_empty());
     h.get_by_label("Turn and scale each object about its own centre");
 
-    // Enter takes the best result, also on a preset page.
+    // Enter takes the best result.
     h.get_by_label(SEARCH_NAME).click();
     h.run_plan();
-    h.get_by_label(SEARCH_NAME).type_text("resolution");
+    h.get_by_label(SEARCH_NAME).type_text("blade offset");
     h.run_plan();
     h.key_press(egui::Key::Enter);
     h.run_plan();
     let st = &app(&h).ui.settings;
-    assert_eq!(st.page, Page::Plotters);
-    assert_eq!(st.highlight.map(|(id, _)| id), Some("plotter.units"));
+    assert_eq!(st.page, Page::Cutting);
+    assert_eq!(st.highlight.map(|(id, _)| id), Some("machines"));
 }
 
 #[test]
@@ -544,56 +519,6 @@ fn opening_settings_never_changes_a_stored_value() {
 }
 
 #[test]
-fn cancel_with_unsaved_preset_edits_keeps_everything_until_discard() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut h = harness(&dir, &s);
-    open(&mut h, "General");
-    click(&mut h, "Reload changed files automatically");
-    h.get_by_role_and_label(Role::Tab, "Plotters").click();
-    h.run_plan();
-    click(&mut h, "Silhouette Cameo 2");
-    click(&mut h, "Save as user preset...");
-    h.get_by_label("Preset name").type_text(" X");
-    h.run_plan();
-    click(&mut h, "Create");
-    app_mut(&mut h)
-        .ui
-        .profiles
-        .plotter
-        .as_mut()
-        .unwrap()
-        .edit
-        .scale_x = 1.5;
-    h.run_plan();
-    for how in ["cancel", "escape"] {
-        click(&mut h, "Cancel");
-        h.get_by_label("Discard your changes?");
-        // The staged preference waits for the answer.
-        assert!(app(&h).ui.settings.dirty(), "{how}");
-        if how == "cancel" {
-            click(&mut h, "Keep editing");
-        } else {
-            // Escape on the question means Keep editing.
-            h.key_press(egui::Key::Escape);
-            h.run_plan();
-        }
-        assert!(is_open(&h), "{how}");
-        assert!(h.query_by_label("Discard your changes?").is_none(), "{how}");
-        assert!(app(&h).ui.settings.dirty(), "{how}");
-        assert_eq!(
-            app(&h).ui.profiles.plotter.as_ref().unwrap().edit.scale_x,
-            1.5
-        );
-    }
-    // Discard after Cancel drops both.
-    click(&mut h, "Cancel");
-    click(&mut h, "Discard");
-    assert!(!is_open(&h));
-    assert!(!stored_prefs(&dir).auto_reload);
-}
-
-#[test]
 fn command_f_alone_gives_the_search_field_the_keyboard() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -610,36 +535,6 @@ fn command_f_alone_gives_the_search_field_the_keyboard() {
     h.run_plan();
     assert_eq!(app(&h).ui.settings.search, "theme");
     h.get_by_label("Theme (Appearance)");
-}
-
-#[test]
-fn search_scrolls_to_the_calibration_note() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut h = harness_sized(&dir, s.clone(), [900.0, 600.0], 8, |app| app);
-    h.get_by_role_and_label(Role::Button, "Settings").click();
-    h.run_plan();
-    let window: Rect = h
-        .ctx
-        .memory(|m| m.area_rect(egui::Id::unique("flatcraft-settings")))
-        .unwrap();
-    h.get_by_label(SEARCH_NAME).click();
-    h.run_plan();
-    h.get_by_label(SEARCH_NAME).type_text("wizard");
-    h.run_plan();
-    click(&mut h, "Calibration (Mats)");
-    assert_eq!(app(&h).ui.settings.page, Page::Mats);
-    let note = h
-        .get_by_label(flatcraft::ui::profiles_window::CALIBRATION_LATER)
-        .rect();
-    // Far below the mat form at this size: in view only after the scroll.
-    assert!(window.contains_rect(note), "{note:?} not in {window:?}");
-    let t = app(&h).tokens;
-    let outlined = common::painted(&h).iter().any(|shape| match shape {
-        egui::Shape::Rect(r) => r.stroke.color == t.accent_layout && r.rect.contains_rect(note),
-        _ => false,
-    });
-    assert!(outlined, "the calibration note is not highlighted");
 }
 
 #[test]
@@ -1002,19 +897,6 @@ fn restoring_the_cutting_page_resets_only_the_snap_distance() {
     assert_eq!(d.distance_px, 8.0);
     assert_eq!(d.on, kept.on);
     assert_eq!(d.targets, kept.targets);
-}
-
-/// The HPGL rows of a plotter preset are in the Settings search.
-#[test]
-fn search_finds_the_hpgl_rows() {
-    for (query, id) in [
-        ("HPGL form", "plotter.hpgl_form"),
-        ("Send speed (VS)", "plotter.hpgl_speed"),
-    ] {
-        let hits = settings_window::search(query);
-        assert_eq!(hits.first().map(|r| r.id), Some(id), "{query}");
-        assert_eq!(hits[0].page, Page::Plotters);
-    }
 }
 
 #[test]

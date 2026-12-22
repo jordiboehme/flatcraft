@@ -1,14 +1,19 @@
-//! The main view of Machines: the picked machine, its name on top, what it
-//! does now (the lines of the Machines panel, with the same buttons and
-//! guards) and what it is.
+//! The main view of Machines: its tabs, and under them the picked machine,
+//! the plotter presets or the mats. The Machine tab has the machine's name
+//! on top, what it does now (the lines of the Machines panel, with the same
+//! buttons and guards) and what it is.
 
-use egui::{RichText, Ui};
+use egui::{Key, Modifiers, Rect, RichText, Role, Sense, Ui, WidgetInfo, vec2};
 
+use crate::ui::calc;
+use crate::ui::groups::card;
+use crate::ui::machines::Tab;
 use crate::ui::machines_panel;
 use crate::ui::manage_machines::{self as manage, Row};
 use crate::ui::metrics;
 use crate::ui::panel::FrameCx;
-use crate::ui::{FlatCraftApp, theme::Tokens};
+use crate::ui::profiles_window::{self as presets, Leave};
+use crate::ui::{Action, FlatCraftApp, Toast, theme::Tokens};
 
 /// What the view says without a machine.
 pub const EMPTY: &str = "No machines yet. Press Add machine in the toolbar.";
@@ -18,16 +23,116 @@ pub const NOW: &str = "Now";
 /// its text (a fixed size, see docs/design/ui-rules.md).
 const WIDTH: f32 = 640.0;
 
-/// Draws the picked machine into the room the panels leave.
+/// Draws the open tab into the room the panels leave.
 pub(crate) fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let t = cx.app.tokens;
     let frame = egui::Frame::new()
         .fill(t.panel)
         .inner_margin(metrics::WINDOW_PAD);
-    let r = egui::CentralPanel::default()
-        .frame(frame)
-        .show(ui, |ui| machine(ui, cx.app, &t));
+    let r = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+        let app = &mut *cx.app;
+        if !cx.modal {
+            escape(ui, &mut app.ui.profiles);
+        }
+        presets::discard_banner(ui, &mut app.ui.profiles, &t);
+        let tab = app.ui.manage.tab;
+        let picked = tabs(ui, &t, tab);
+        match tab {
+            Tab::Machine => machine(ui, app, &t),
+            Tab::Presets | Tab::Mats => preset(ui, app, &t, tab, cx.actions),
+        }
+        // After the content: a field the click left hands over what
+        // was typed when it draws.
+        app.ui.manage.tab = picked.unwrap_or(tab);
+    });
     cx.app.ui.manage.rect = Some(r.response.rect);
+}
+
+/// Escape on "Discard your changes?" over the tabs means Keep editing. A
+/// field and an open list have their own Escape.
+fn escape(ui: &Ui, st: &mut presets::ProfilesState) {
+    let ctx = ui.ctx();
+    if matches!(st.leave, Some(Leave::Plotter(_)))
+        && ctx.memory(|m| m.focused().is_none())
+        && !egui::Popup::is_any_open(ctx)
+        && calc::editing(ctx).is_none()
+        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+    {
+        st.leave = None;
+    }
+}
+
+/// The tabs on a line, the open one underlined. Returns the tab that was
+/// clicked.
+fn tabs(ui: &mut Ui, t: &Tokens, open: Tab) -> Option<Tab> {
+    let mut picked = None;
+    let row = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = metrics::SPACE_4;
+            for tab in Tab::ALL {
+                let on = tab == open;
+                let font = metrics::section_title();
+                let text = |ui: &Ui, colour| {
+                    ui.painter()
+                        .layout_no_wrap(tab.name().to_string(), font.clone(), colour)
+                };
+                let w = text(ui, t.text).size().x + 2.0 * metrics::SPACE_12;
+                let (rect, r) = ui.allocate_exact_size(vec2(w, metrics::ROW), Sense::click());
+                r.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, tab.name()));
+                let lit = r.hovered() || r.has_focus();
+                if lit && !on {
+                    ui.painter().rect_filled(rect, t.radius, t.surface);
+                }
+                if r.has_focus() {
+                    ui.painter().rect_stroke(
+                        rect,
+                        t.radius,
+                        ui.visuals().selection.stroke,
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                let galley = text(ui, if on || lit { t.text } else { t.text_dim });
+                let at = rect.center() - galley.size() / 2.0;
+                ui.painter().galley(at, galley, t.text);
+                if on {
+                    let line = Rect::from_min_max(
+                        rect.left_bottom() - vec2(0.0, metrics::SPACE_2),
+                        rect.right_bottom(),
+                    );
+                    ui.painter().rect_filled(line, 0.0, t.accent_machines);
+                }
+                card(&r, tab.name(), tab.card(), None, false);
+                if r.clicked() {
+                    picked = Some(tab);
+                }
+            }
+        })
+        .response
+        .rect;
+    let line = egui::Stroke::new(metrics::HAIRLINE, t.border);
+    ui.painter()
+        .hline(ui.max_rect().x_range(), row.bottom(), line);
+    ui.add_space(metrics::SPACE_8);
+    picked
+}
+
+/// The plotter presets or their mats: the preset list and the form of the
+/// open preset, with their dialogs.
+fn preset(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, tab: Tab, actions: &mut Vec<Action>) {
+    let view = presets::load(app);
+    let st = &app.ui.manage;
+    let row = st.shown.as_ref().and_then(|s| manage::picked(st, &s.rows));
+    let mine = row.map(Row::preset_ids).unwrap_or_default();
+    presets::diagnostics(ui, &view, t, actions);
+    let st = &mut app.ui.profiles;
+    match tab {
+        Tab::Mats => presets::mats_page(ui, st, &view, &mine, t, actions),
+        _ => presets::plotters_page(ui, st, &view, &mine, t, actions),
+    }
+    presets::dialogs(ui.ctx(), st, &view, t, actions);
+    if let Some(n) = presets::take_notice(st) {
+        app.toast(Toast::warning(n));
+    }
 }
 
 /// The picked machine in a scroll area of its own.

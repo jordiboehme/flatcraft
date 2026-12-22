@@ -653,7 +653,7 @@ pub enum Action {
     /// link, the quality check's "Show in Simulator" and a send to the
     /// simulator that landed.
     ShowSimulation,
-    /// Open this plotter in Settings, in the presets (the reading guide
+    /// Open this plotter in Machines, in the presets (the reading guide
     /// of a test sheet, for the blade offset, the scale and the mirror).
     EditPlotter(String),
     /// Send this document's job (`job.send`, as the person) to the
@@ -3909,11 +3909,7 @@ impl FlatCraftApp {
             }
             Action::SetWorkspace(w) => self.ui.workspace = w,
             Action::ShowSimulation => self.show_simulation(),
-            Action::EditPlotter(id) => {
-                self.ui.settings.page = settings_window::Page::Plotters;
-                self.ui.profiles.want_plotter = Some(id);
-                self.ui.show_settings = true;
-            }
+            Action::EditPlotter(id) => self.show_preset(id),
             Action::TestPatterns => {
                 if let Some(doc_id) = self.new_project() {
                     self.run_on(doc_id, "tools.test_patterns", json!({}));
@@ -5451,7 +5447,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let mut actions = Vec::new();
     let (active, open) = {
         let mut s = lock(&app.session);
-        // A preset edit in Settings may change the knife: Auto-arrange
+        // A preset edit in Machines may change the knife: Auto-arrange
         // groups arrange again, once per edit.
         s.refresh_arrangements();
         let open: Vec<u64> = s.docs.iter().map(|d| d.id()).collect();
@@ -5543,6 +5539,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_awake();
     app.pump_os_quit(&ctx);
     app.ui.prepare.panels.window_w = ctx.content_rect().width();
+    app.guard_preset();
     // A dialog keeps the keys: Escape closes or cancels it, and Delete or
     // Cmd+Z must not change the document behind it.
     let modal = modal_open(app);
@@ -5953,10 +5950,12 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.check_sources(&ctx, now);
     app.keep_resets_current();
     app.drop_stale_ratings(now);
-    // Behind Materials or the Remove question of Machines a notice cannot
-    // be clicked: its clock stands until the dialog closes, so it does not
-    // fade unread.
-    let behind = app.ui.materials.open || app.ui.manage.remove.is_some();
+    // Behind Materials or a question of Machines (Remove, or about a
+    // preset) a notice cannot be clicked: its clock stands until the
+    // dialog closes, so it does not fade unread.
+    let behind = app.ui.materials.open
+        || app.ui.manage.remove.is_some()
+        || profiles_window::asking(&app.ui.profiles);
     for t in &mut app.ui.toasts {
         t.set_behind(behind, now);
     }
@@ -6102,6 +6101,7 @@ impl FlatCraftApp {
 }
 
 /// A dialog that owns the keyboard is open: About, Settings, Materials, Trace, Rename, Export, unsaved changes,
+/// a question about a preset,
 /// or the "How did it go?" question: while one is open, "How did it go?"
 /// after a cut, the Stop question and the folder picker wait. The Trace
 /// window counts too.
@@ -6131,6 +6131,7 @@ fn modal_dialog_open(ui: &UiState) -> bool {
         || ui.manage.remove.is_some()
         || ui.materials.open
         || ui.home.discard.is_some()
+        || profiles_window::asking(&ui.profiles)
 }
 
 /// Keeps the window open while documents have unsaved changes, a long

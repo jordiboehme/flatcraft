@@ -1009,7 +1009,22 @@ fn the_rules_name_tests_that_exist() {
         "machines_is_a_workspace_of_its_own",
         "every_way_leads_to_machines",
         "the_way_from_settings_closes_settings",
-        "the_way_from_settings_asks_about_preset_edits",
+        "the_tabs_have_names_and_cards",
+        "picking_a_machine_shows_its_preset",
+        "a_machine_without_its_preset_changes_no_tab",
+        "the_reading_guide_opens_the_preset",
+        "every_preset_stays_reachable_and_none_shows_twice",
+        "none_yet_says_it_only_without_an_own_preset",
+        "presets_are_built_in_or_yours",
+        "presets_are_called_built_in_or_yours",
+        "another_machine_with_preset_changes_asks_first",
+        "the_question_over_the_tabs_goes_with_the_changes",
+        "leaving_with_preset_changes_asks",
+        "the_question_waits_for_another_dialog",
+        "a_number_still_being_typed_is_not_dropped",
+        "no_preset_question_stays_behind_when_machines_is_left",
+        "settings_has_no_preset_pages",
+        "preset_words_find_the_machines_row",
         "no_dock_in_machines_and_the_card_says_why",
         "the_pick_starts_on_the_machine_of_the_design",
         "the_machine_tab_shows_the_eject_mark_and_clears_it",
@@ -1350,7 +1365,7 @@ fn the_release_texts_say_what_is_true() {
     use flatcraft::ui::{cut, cut_bar, home, materials_window::text, settings_window, simulate};
     let mat = settings_window::row("mat_color_light").card.text();
     assert!(
-        !mat.contains("Devices") && mat.contains("Settings under Mats"),
+        !mat.contains("Devices") && mat.contains("Machines under Mats"),
         "{mat}"
     );
     let device = settings_window::row("default_plotter").card.text();
@@ -1617,4 +1632,27 @@ fn lines_with(phrases: &[&str], allowed: impl Fn(&std::path::Path, &str) -> bool
         }
     }
     bad
+}
+
+/// A preset that comes with FlatCraft is built-in, the others are the
+/// person's: no text a person reads says it another way. Comments do not
+/// count, and ids and code names stay.
+#[test]
+fn presets_are_built_in_or_yours() {
+    let old = [
+        "system preset",
+        "System preset",
+        "System Preset",
+        "SYSTEM PRESET",
+        "user preset",
+        "User preset",
+        "User Preset",
+        "USER PRESET",
+    ];
+    let texts = std::path::Path::new("crates/flatcraft/src");
+    let found = lines_with(&old, |file, line| {
+        let file = file.to_string_lossy().replace('\\', "/");
+        !file.contains(&*texts.to_string_lossy()) || line.trim_start().starts_with("//")
+    });
+    assert!(found.is_empty(), "{found:#?}");
 }

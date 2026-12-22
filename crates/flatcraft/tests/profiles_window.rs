@@ -1,5 +1,6 @@
-//! The preset pages of the Settings window, and the preferences that
-//! moved there from the old App tab, driven through egui_kittest.
+//! The tabs Presets and Mats of Machines, and the preferences of the
+//! Settings window that came from the old App tab, driven through
+//! egui_kittest.
 
 mod common;
 use common::RunPlan;
@@ -9,6 +10,7 @@ use egui::accesskit::{Role, Toggled};
 use egui::{Color32, Modifiers, Shape};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
+use flatcraft::ui::profiles_window::SAVE_AS;
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::Origin;
@@ -20,25 +22,48 @@ fn harness(dir: &tempfile::TempDir, s: &SharedSession) -> AppHarness {
     harness_steps(dir, s.clone(), 8, |app| app)
 }
 
+/// Goes to Machines and opens a tab there: "Plotters" is Presets.
+fn to_tab(h: &mut AppHarness, tab: &str) {
+    let ctx = h.ctx.clone();
+    let go = flatcraft::ui::Action::SetWorkspace(flatcraft::ui::Workspace::Machines);
+    app_mut(h).apply(&ctx, vec![go]);
+    h.run_plan();
+    let tab = if tab == "Plotters" { "Presets" } else { tab };
+    h.get_by_role_and_label(Role::Tab, tab).click();
+    h.run_plan();
+}
+
+/// Opens "Plotters" and "Mats" in Machines, any other page in Settings.
 fn open(h: &mut AppHarness, tab: &str) {
+    if matches!(tab, "Plotters" | "Mats") {
+        return to_tab(h, tab);
+    }
     h.get_by_role_and_label(Role::Button, "Settings").click();
     h.run_plan();
     h.get_by_role_and_label(Role::Tab, tab).click();
     h.run_plan();
 }
 
-/// Shows another page of the open window.
+/// Shows another tab of Machines, or another page of the open window.
 fn page(h: &mut AppHarness, name: &str) {
-    h.get_by_role_and_label(Role::Tab, name).click();
-    h.run_plan();
+    open(h, name);
+}
+
+/// The control `label`. The machine list says the preset of a machine
+/// too, as plain text: then the button is meant.
+fn control<'a>(h: &'a AppHarness, label: &'a str) -> egui_kittest::Node<'a> {
+    if h.query_all_by_label(label).count() > 1 {
+        return h.get_by_role_and_label(Role::Button, label);
+    }
+    h.get_by_label(label)
 }
 
 fn click(h: &mut AppHarness, label: &str) {
-    // The material page is taller than the window: scroll the control into
-    // view first, so the click lands on it.
-    h.get_by_label(label).scroll_to_me();
+    // The form is taller than the window: scroll the control into view
+    // first, so the click lands on it.
+    control(h, label).scroll_to_me();
     h.run_plan();
-    h.get_by_label(label).click();
+    control(h, label).click();
     h.run_plan();
 }
 
@@ -61,7 +86,7 @@ fn disabled(h: &AppHarness, label: &str) -> bool {
 fn save_as_my_cameo(h: &mut AppHarness) {
     open(h, "Plotters");
     click(h, "Silhouette Cameo 2");
-    click(h, "Save as user preset...");
+    click(h, SAVE_AS);
     // Enter in the name field creates it.
     type_into(h, "Preset name", "My Cameo");
 }
@@ -87,14 +112,12 @@ fn presets(s: &SharedSession) -> usize {
     store(s).plotters().iter().filter(|p| !p.simulator).count()
 }
 
-/// Makes `id` the plotter of the active document, closes the Profiles
-/// window and goes to Prepare.
+/// Makes `id` the plotter of the active document and goes to Layout.
 fn use_plotter(h: &mut AppHarness, s: &SharedSession, id: &str) {
     s.lock()
         .unwrap()
         .execute("job.set_plotter", json!({ "id": id }), Origin::User)
         .unwrap();
-    app_mut(h).ui.show_settings = false;
     app_mut(h).ui.workspace = Workspace::Layout;
     h.run_plan();
 }
@@ -153,7 +176,7 @@ fn system_preset_fields_are_read_only() {
         }
         assert!(h.query_by_label("Save preset").is_none());
         assert!(h.query_by_label("Delete preset").is_none());
-        assert!(!disabled(&h, "Save as user preset..."));
+        assert!(!disabled(&h, SAVE_AS));
         // The mats of the same preset, on the Mats page.
         page(&mut h, "Mats");
         for field in ["Mat name", "Grid origin y (mm)"] {
@@ -607,7 +630,7 @@ fn save_as_a_taken_name_gets_the_next_id() {
     let s = session(&dir);
     let mut h = harness(&dir, &s);
     save_as_my_cameo(&mut h);
-    click(&mut h, "Save as user preset...");
+    click(&mut h, SAVE_AS);
     type_into(&mut h, "Preset name", "My Cameo");
     assert!(store(&s).plotter("user-my-cameo-2").is_ok());
     assert_eq!(presets(&s), 29);
@@ -649,7 +672,7 @@ fn invalid_field_blocks_save_and_save_as() {
     type_into(&mut h, "Scale x", "0");
     h.get_by_label("The scale must be above 0.");
     assert!(disabled(&h, "Save preset"));
-    assert!(disabled(&h, "Save as user preset..."));
+    assert!(disabled(&h, SAVE_AS));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
     assert_eq!(presets(&s), 28);
 }
@@ -820,26 +843,6 @@ fn switching_presets_asks_before_dropping_edits() {
 }
 
 #[test]
-fn closing_asks_before_dropping_edits() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut h = harness(&dir, &s);
-    save_as_my_cameo(&mut h);
-    type_into(&mut h, "Scale x", "1.5");
-    click(&mut h, flatcraft::ui::settings_window::CLOSE_NAME);
-    assert!(app(&h).ui.show_settings);
-    h.get_by_label("Discard your changes?");
-    click(&mut h, "Discard");
-    assert!(!app(&h).ui.show_settings);
-    // Opening again shows the stored values.
-    open(&mut h, "Plotters");
-    assert_eq!(
-        app(&h).ui.profiles.plotter.as_ref().unwrap().edit.scale_x,
-        1.0
-    );
-}
-
-#[test]
 fn theme_buttons_offer_system_and_follow_the_os() {
     use flatcraft_engine::prefs::Theme;
     let dir = tempfile::tempdir().unwrap();
@@ -871,26 +874,43 @@ struct Control {
     disabled: bool,
 }
 
+/// The main view of Machines, for [`window_controls`].
+const MAIN_VIEW: &str = "";
+
 /// The controls of the window (an accesskit dialog) that holds a node
-/// named `anchor`: buttons, text and number fields, choices and
+/// named `anchor`, or of the [`MAIN_VIEW`]: buttons, text and number fields, choices and
 /// checkboxes. Only that window's own nodes count, so a control of the
 /// same name elsewhere in the app neither hides nor adds one.
 fn window_controls(h: &AppHarness, anchor: &str) -> Vec<Control> {
-    let window = h
-        .root()
-        .children_recursive()
-        .filter(|n| n.accesskit_node().role() == Role::Dialog)
-        .find(|d| {
-            d.children_recursive()
-                .any(|n| n.accesskit_node().label().as_deref() == Some(anchor))
-        })
-        .unwrap_or_else(|| panic!("no window holds {anchor}"));
+    let (window, area) = if anchor == MAIN_VIEW {
+        let area = app(h).ui.manage.rect.expect("Machines shows");
+        (h.root(), area)
+    } else {
+        let window = h
+            .root()
+            .children_recursive()
+            .filter(|n| n.accesskit_node().role() == Role::Dialog)
+            .find(|d| {
+                d.children_recursive()
+                    .any(|n| n.accesskit_node().label().as_deref() == Some(anchor))
+            })
+            .unwrap_or_else(|| panic!("no window holds {anchor}"));
+        (window, egui::Rect::EVERYTHING)
+    };
     window
         .children_recursive()
+        .filter(|n| n.accesskit_node().bounding_box().is_some() && area.contains_rect(n.rect()))
+        // The notices stand over the main view and are no part of it.
+        .filter(|n| n.accesskit_node().label().as_deref() != Some("Close message"))
         .filter(|n| {
             matches!(
                 n.accesskit_node().role(),
-                Role::Button | Role::TextInput | Role::SpinButton | Role::ComboBox | Role::CheckBox
+                Role::Button
+                    | Role::Tab
+                    | Role::TextInput
+                    | Role::SpinButton
+                    | Role::ComboBox
+                    | Role::CheckBox
             )
         })
         .map(|n| {
@@ -981,7 +1001,6 @@ fn controls_without_a_card(h: &mut AppHarness, anchor: &str) -> (usize, usize, V
 
 #[test]
 fn every_control_in_the_preset_pages_has_a_hover_card() {
-    let close = flatcraft::ui::settings_window::CLOSE_NAME;
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     // Tall enough that every control of a page is on screen to hover.
@@ -1001,10 +1020,10 @@ fn every_control_in_the_preset_pages_has_a_hover_card() {
         "File Output (HPGL)",
     ] {
         click(&mut h, preset);
-        check(&mut h, close, preset);
+        check(&mut h, MAIN_VIEW, preset);
     }
     // The Save as question.
-    click(&mut h, "Save as user preset...");
+    click(&mut h, SAVE_AS);
     check(&mut h, "Create", "the Save as question");
     h.root()
         .children_recursive()
@@ -1016,17 +1035,17 @@ fn every_control_in_the_preset_pages_has_a_hover_card() {
     h.run_plan();
     // The system mats: Add mat and Copy mat dimmed.
     page(&mut h, "Mats");
-    check(&mut h, close, "Mats of a system preset");
+    check(&mut h, MAIN_VIEW, "Mats of a system preset");
     // A user plotter with a changed field and a mat of its own: Save
     // preset, Revert and Delete mat show.
     page(&mut h, "Plotters");
-    click(&mut h, "Save as user preset...");
+    click(&mut h, SAVE_AS);
     type_into(&mut h, "Preset name", "My Cameo");
     type_into(&mut h, "Scale x", "1.01");
-    check(&mut h, close, "a changed user plotter");
+    check(&mut h, MAIN_VIEW, "a changed user plotter");
     page(&mut h, "Mats");
     click(&mut h, "Add mat");
-    check(&mut h, close, "Mats of a user preset");
+    check(&mut h, MAIN_VIEW, "Mats of a user preset");
     // The Delete question.
     page(&mut h, "Plotters");
     click(&mut h, "Delete preset");
@@ -1035,11 +1054,12 @@ fn every_control_in_the_preset_pages_has_a_hover_card() {
     // Picking another preset with unsaved changes asks first.
     page(&mut h, "Plotters");
     click(&mut h, "Silhouette Cameo 2");
-    check(&mut h, "Discard", "the Discard question");
-    // 241 controls today, 84 of them dimmed: the counts catch a page that
+    h.get_by_label("Discard your changes?");
+    check(&mut h, MAIN_VIEW, "the Discard question");
+    // 415 controls today, 111 of them dimmed: the counts catch a page that
     // stopped showing its controls.
-    assert!(seen >= 241, "{seen}");
-    assert!(dimmed >= 84, "{dimmed}");
+    assert!(seen >= 415, "{seen}");
+    assert!(dimmed >= 111, "{dimmed}");
 }
 
 #[test]
@@ -1084,7 +1104,7 @@ fn dimmed_buttons_say_why_on_their_card() {
     assert!(h.query_by_label(SYSTEM_READ_ONLY).is_some());
     // A fresh user preset has nothing to save.
     page(&mut h, "Plotters");
-    click(&mut h, "Save as user preset...");
+    click(&mut h, SAVE_AS);
     type_into(&mut h, "Preset name", "My Cameo");
     assert!(disabled(&h, "Save preset"));
     hover(&mut h, "Save preset");
@@ -1095,7 +1115,7 @@ fn dimmed_buttons_say_why_on_their_card() {
     hover(&mut h, "Save preset");
     assert!(h.query_by_label(FIX_PROBLEMS_FIRST).is_some());
     assert!(h.query_by_label(NOTHING_TO_SAVE).is_none());
-    hover(&mut h, "Save as user preset...");
+    hover(&mut h, SAVE_AS);
     assert!(h.query_by_label(FIX_PROBLEMS_FIRST).is_some());
 }
 
@@ -1275,6 +1295,8 @@ fn profiles_window_lists_no_simulator() {
             Origin::User,
         )
         .unwrap();
+    // Without a machine the preset of the open design shows.
+    s.lock().unwrap().machines.list.clear();
     let mut h = harness(&dir, &s);
     open(&mut h, "Plotters");
     h.get_by_label("Silhouette Cameo 2");
@@ -1288,19 +1310,19 @@ fn profiles_window_lists_no_simulator() {
     assert!(app(&h).ui.profiles.load_error.is_none());
 }
 
-/// A system preset says it is read-only with a closed lock in its header,
+/// A built-in preset has a closed lock in its header,
 /// and the list shows short names with the detail dimmed, keeping the
 /// whole name as the row's name.
 #[test]
 fn system_presets_show_a_lock_and_the_list_short_names() {
-    use flatcraft::ui::profiles_window::{READ_ONLY_CARD, READ_ONLY_MARK};
+    use flatcraft::ui::profiles_window::READ_ONLY_CARD;
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
     open(&mut h, "Plotters");
     let line = h
-        .query_by_label_contains(READ_ONLY_MARK)
-        .expect("the read-only line");
+        .query_by_label_contains("Built-in preset, based on ")
+        .expect("the line with the lock");
     line.hover();
     h.run_plan();
     h.run_plan();
@@ -1389,7 +1411,7 @@ fn resizing_the_grid_of_a_mat_drops_its_mat_code() {
     let mut h = harness(&dir, &s);
     open(&mut h, "Plotters");
     click(&mut h, "Silhouette Cameo 4 Plus");
-    click(&mut h, "Save as user preset...");
+    click(&mut h, SAVE_AS);
     type_into(&mut h, "Preset name", "My Plus");
     page(&mut h, "Mats");
     click(&mut h, "Mat 15x15");
@@ -1433,7 +1455,7 @@ fn an_hpgl_user_preset_edits_its_form_and_speed() {
     // A system preset keeps every row read-only.
     assert!(disabled(&h, "HPGL form"));
     assert!(disabled(&h, "Send speed (VS)"));
-    click(&mut h, "Save as user preset...");
+    click(&mut h, SAVE_AS);
     type_into(&mut h, "Preset name", "My Vinyl Cutter");
     assert!(h.query_by_label("Dialect").is_none());
     // The Protocol is a label, which a label query leaves out.
@@ -1534,7 +1556,7 @@ fn copy_of(dir: &tempfile::TempDir, s: &SharedSession, from: &str) -> AppHarness
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     open(&mut h, "Plotters");
     click(&mut h, from);
-    click(&mut h, "Save as user preset...");
+    click(&mut h, SAVE_AS);
     type_into(&mut h, "Preset name", "Mine");
     h
 }
@@ -1819,7 +1841,7 @@ fn an_hpgl_usb_preset_dims_speed_without_a_range() {
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     open(&mut h, "Plotters");
     click(&mut h, "Jinka XL Pro 721");
-    click(&mut h, "Save as user preset...");
+    click(&mut h, SAVE_AS);
     type_into(&mut h, "Preset name", "My Jinka");
     assert!(!disabled(&h, "HPGL form"));
     assert!(disabled(&h, "Send speed (VS)"), "no speed unit known");
@@ -1866,7 +1888,7 @@ fn an_hpgl_usb_preset_dims_speed_without_a_range() {
     // A Vevor knows its speed unit: Send speed (VS) is on offer, and its
     // first speed is in its range.
     click(&mut h, "Vevor EH-720TS");
-    click(&mut h, "Save as user preset...");
+    click(&mut h, SAVE_AS);
     type_into(&mut h, "Preset name", "My Vevor");
     assert!(!disabled(&h, "Send speed (VS)"));
     click(&mut h, "Send speed (VS)");

@@ -2024,7 +2024,7 @@ pub const USB_NO_SPEED: &str =
     "FlatCraft sends no speed to this cutter. Set the speed on its panel.";
 /// Why Speed is dimmed on an HPGL cutter over USB that could take a
 /// speed, while its preset sends none.
-pub const USB_NO_SPEED_YET: &str = "FlatCraft sends no speed to this cutter, so it cuts at the speed on its panel. A user preset can send one (VS) in Profiles.";
+pub const USB_NO_SPEED_YET: &str = "FlatCraft sends no speed to this cutter, so it cuts at the speed on its panel. Your own preset can send one (VS) in Profiles.";
 
 /// Why Speed is dimmed on an HPGL cutter over USB whose preset sends
 /// `VS{v}`.
@@ -2057,7 +2057,7 @@ pub fn hpgl_reason(plotter: &PlotterProfile, value: CutValue) -> Option<String> 
         (CutValue::Force, _) => {
             "An HPGL file has no force in it. Set the force on your cutter.".into()
         }
-        (CutValue::Speed, None) => "This file sends no speed, so your cutter uses its own. A user preset can send one (VS) in Profiles.".into(),
+        (CutValue::Speed, None) => "This file sends no speed, so your cutter uses its own. Your own preset can send one (VS) in Profiles.".into(),
         (CutValue::Speed, Some(v)) => {
             format!("This file sends speed VS{v} from its preset. Change it in Profiles.")
         }
@@ -2109,7 +2109,7 @@ mod tests {
     }
 
     const FORCE: &str = "An HPGL file has no force in it. Set the force on your cutter.";
-    const NO_SPEED: &str = "This file sends no speed, so your cutter uses its own. A user preset can send one (VS) in Profiles.";
+    const NO_SPEED: &str = "This file sends no speed, so your cutter uses its own. Your own preset can send one (VS) in Profiles.";
 
     #[test]
     fn hpgl_reason_names_what_the_file_leaves_to_the_cutter() {

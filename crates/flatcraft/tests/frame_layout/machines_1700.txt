@@ -17,12 +17,15 @@ Button	Machine actions	123 115 248 129
 Button	Collapse the machine list	197 147 219 169
 Button	File Output	16 182 223 223
 Splitter	Resize panel	229 136 235 892
-TextInput	Name	368 228 608 253
-ComboBox	Format	368 285 608 310
-Button	I put in a new blade	368 337 499 362
-RadioButton	Always ask	368 385 451 405
-RadioButton	In this folder	368 407 461 427
-Button	Choose...	368 448 438 473
+Tab	Machine	248 152 323 180
+Tab	Presets	327 152 396 180
+Tab	Mats	400 152 453 180
+TextInput	Name	368 270 608 295
+ComboBox	Format	368 327 608 352
+Button	I put in a new blade	368 379 499 404
+RadioButton	Always ask	368 427 451 447
+RadioButton	In this folder	368 449 461 469
+Button	Choose...	368 490 438 515
 canvas.prepare	inf inf -inf -inf
 canvas.cut	inf inf -inf -inf
 canvas.jobs	none

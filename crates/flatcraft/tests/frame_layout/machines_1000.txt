@@ -15,12 +15,15 @@ Button	Add machine	123 58 196 104
 Button	Remove	200 58 248 104
 Button	Machine actions	123 115 248 129
 Button	Open the machine list. File Output	8 136 35 892
-TextInput	Name	172 228 412 253
-ComboBox	Format	172 285 412 310
-Button	I put in a new blade	172 337 303 362
-RadioButton	Always ask	172 385 255 405
-RadioButton	In this folder	172 407 265 427
-Button	Choose...	172 448 242 473
+Tab	Machine	52 152 127 180
+Tab	Presets	131 152 200 180
+Tab	Mats	204 152 257 180
+TextInput	Name	172 270 412 295
+ComboBox	Format	172 327 412 352
+Button	I put in a new blade	172 379 303 404
+RadioButton	Always ask	172 427 255 447
+RadioButton	In this folder	172 449 265 469
+Button	Choose...	172 490 242 515
 canvas.prepare	inf inf -inf -inf
 canvas.cut	inf inf -inf -inf
 canvas.jobs	none

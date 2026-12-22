@@ -134,7 +134,7 @@ pub const PRESET: &str = "Plotter preset";
 pub const PRESET_HINT: &str = "The preset this machine cuts with: the values FlatCraft sends to the plotter, like the FC value and the speed and force ranges. Pick your own copy to try other values. Only presets made for this plotter model are listed.";
 /// Added to the card of [`PRESET`] while the model has only its system
 /// preset.
-pub const PRESET_ONLY_SYSTEM: &str = "To try other values, make your own copy: Settings, Plotters, pick this preset, then Save as user preset. It shows up here.";
+pub const PRESET_ONLY_SYSTEM: &str = "To try other values, make your own copy: Machines, Presets, pick this preset, then Save as my own preset. It shows up here.";
 /// The Plotter row of a machine with no serial: any one plotter of its
 /// model that is plugged in alone.
 pub const ANY_PLOTTER: &str = "The one plugged in";
@@ -248,6 +248,13 @@ pub struct ManageState {
     refocus: bool,
     /// The open Remove question.
     pub remove: Option<RemoveAsk>,
+    /// The tab over the main view.
+    pub tab: super::machines::Tab,
+    /// The pick the other tabs follow: the machine and its preset. They
+    /// show its preset anew only when one of the two changed.
+    pub(crate) followed: Option<(MachineId, String)>,
+    /// A preset was asked for by itself: the next pick does not replace it.
+    pub(crate) keep_preset: bool,
     /// The folder each machine had before "Always ask", so "In this
     /// folder" brings it back.
     folders: HashMap<MachineId, PathBuf>,
@@ -369,6 +376,21 @@ pub(crate) struct Row {
     /// The Format choices of a File Output machine: the File presets, id
     /// and name. Empty for the other kinds.
     formats: Vec<(String, String)>,
+}
+
+impl Row {
+    /// The presets that fit the machine: the choices of its Plotter preset
+    /// or its Format row, else its own preset.
+    pub(crate) fn preset_ids(&self) -> Vec<String> {
+        let choices = self
+            .preset_row
+            .as_ref()
+            .map_or(&self.formats, |p| &p.choices);
+        if choices.is_empty() {
+            return vec![self.preset_id.clone()];
+        }
+        choices.iter().map(|(id, _)| id.clone()).collect()
+    }
 }
 
 /// The Plotter preset row of a machine over USB.
@@ -1543,10 +1565,7 @@ impl FlatCraftApp {
     pub(crate) fn do_manage(&mut self, ctx: &egui::Context, asked: Vec<Do>) {
         for a in asked {
             match a {
-                Do::Select(id) => {
-                    self.store_typed_name();
-                    self.ui.manage.selected = Some(id);
-                }
+                Do::Select(id) => self.pick_machine_row(id),
                 Do::Rename(id, name, enter) => match self.rename_machine(&id, &name) {
                     Ok(()) => self.ui.manage.error = None,
                     // Enter: the reason under the field, which keeps the

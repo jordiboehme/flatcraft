@@ -28,7 +28,8 @@ pub enum Toolbar {
     JobsBar,
     /// The Journal's bar: the search field and the filters.
     JournalBar,
-    /// The Machines bar: Add machine and Remove.
+    /// The Machines bar: Add machine and Remove. The switcher's list names
+    /// the tabs of the main view instead: they are what Machines holds.
     MachinesBar,
 }
 
@@ -41,7 +42,7 @@ impl Toolbar {
             Toolbar::CutBar => cut_bar::GROUPS.iter().map(|g| g.title()).collect(),
             Toolbar::JobsBar => jobs::bar::GROUPS.iter().map(|g| g.title()).collect(),
             Toolbar::JournalBar => journal::bar::GROUPS.iter().map(|g| g.title()).collect(),
-            Toolbar::MachinesBar => vec![machines::bar::GROUP],
+            Toolbar::MachinesBar => machines::Tab::ALL.iter().map(|t| t.name()).collect(),
         }
     }
 

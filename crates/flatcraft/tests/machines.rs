@@ -1,5 +1,6 @@
-//! The Machines workspace: your machines on the left, the picked one in
-//! the middle, "Add machine" and "Remove" in the bar.
+//! The Machines workspace: your machines on the left, the picked one, the
+//! plotter presets and the mats as tabs in the middle, "Add machine" and
+//! "Remove" in the bar.
 
 mod common;
 use common::RunPlan as _;
@@ -12,8 +13,10 @@ use common::{AppHarness, app, app_mut, harness, import_square, session};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::devices::{self as usb_ui, Polling};
+use flatcraft::ui::machines::Tab;
 use flatcraft::ui::manage_machines as manage;
 use flatcraft::ui::menu_model::Cmd;
+use flatcraft::ui::profiles_window::{self as presets, Leave};
 use flatcraft::ui::rails::{self, SidePanel};
 use flatcraft::ui::{Action, Workspace, help, machines, machines_panel, settings_window};
 use flatcraft_device::PresetInfo;
@@ -349,28 +352,6 @@ fn the_way_from_settings_closes_settings() {
     assert_eq!(Preferences::load(dir.path()).theme, before.theme);
 }
 
-/// Preset edits in Settings are not dropped by the way to Machines either:
-/// the question comes first, and Keep editing keeps them.
-#[test]
-fn the_way_from_settings_asks_about_preset_edits() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut h = harness(&dir, s, false);
-    h.get_by_role_and_label(Role::Button, "Settings").click();
-    h.run_plan();
-    h.get_by_role_and_label(Role::Tab, "Plotters").click();
-    h.run_plan();
-    let draft = app_mut(&mut h).ui.profiles.plotter.as_mut();
-    draft.expect("a preset is loaded").edit.name.push_str(" 2");
-    h.get_by_role_and_label(Role::Tab, "Jobs").click();
-    h.run_plan();
-    h.get_by_role_and_label(Role::Button, manage::SETTINGS_OPEN)
-        .click();
-    h.run_plan();
-    assert!(app(&h).ui.show_settings, "Settings stays for the question");
-    assert!(app(&h).ui.profiles.leave.is_some());
-}
-
 /// Going to Machines asks the bus at once, not at the next poll.
 #[test]
 fn the_plotters_are_listed_when_machines_opens() {
@@ -588,4 +569,638 @@ fn an_idle_frame_walks_no_cut_log() {
     s.lock().unwrap().mark_new_blade(&id).unwrap();
     h.run_plan();
     assert!(app(&h).ui.manage.walks() >= walks);
+}
+
+// ---------------------------------------------------------------- presets
+
+const CAMEO: &str = "silhouette-cameo-2";
+const MINE: &str = "user-mine";
+
+/// Writes the own preset "Mine", a copy of the Cameo 2, and returns its
+/// file. Before the session is made.
+fn own_preset(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    let plotters = dir.path().join("profiles/plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    let file = plotters.join("user-mine.toml");
+    let text = "id = \"user-mine\"\nname = \"Mine\"\ninherits = \"silhouette-cameo-2\"\n";
+    std::fs::write(&file, text).unwrap();
+    file
+}
+
+fn to_tab(h: &mut AppHarness, tab: Tab) {
+    h.get_by_role_and_label(Role::Tab, tab.name()).click();
+    h.run_plan();
+    assert_eq!(app(h).ui.manage.tab, tab);
+}
+
+/// The id of the preset the tabs show, and its scale x with the edits.
+fn draft(h: &AppHarness) -> (String, f64) {
+    let d = app(h).ui.profiles.plotter.as_ref().expect("a preset");
+    (d.id.clone(), d.edit.scale_x)
+}
+
+fn shows_preset(h: &AppHarness, id: &str) -> bool {
+    app(h).ui.profiles.plotter.as_ref().map(|d| d.id.as_str()) == Some(id)
+}
+
+/// The row of a machine in the list on the left.
+fn click_machine(h: &mut AppHarness, name: &str) {
+    h.query_all_by_role_and_label(Role::Button, name)
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .expect("a machine")
+        .click();
+    h.run_plan();
+}
+
+/// A row of the preset list.
+fn click_preset(h: &mut AppHarness, name: &str) {
+    h.get_by_role_and_label(Role::Button, name).scroll_to_me();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, name).click();
+    h.run_plan();
+}
+
+fn click_button(h: &mut AppHarness, name: &str) {
+    h.get_by_role_and_label(Role::Button, name).click();
+    h.run_plan();
+}
+
+/// Types a scale x without leaving the field.
+fn type_scale(h: &mut AppHarness, text: &str) {
+    h.get_by_label("Scale x").scroll_to_me();
+    h.run_plan();
+    h.get_by_label("Scale x").click();
+    h.run_plan();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_plan();
+    h.get_by_label("Scale x").type_text(text);
+    h.run_plan();
+}
+
+/// Machines, Presets, on the own preset "Mine" with a changed scale x.
+fn changed(h: &mut AppHarness) {
+    go(h, Workspace::Machines);
+    to_tab(h, Tab::Presets);
+    click_preset(h, "Mine");
+    type_scale(h, "1.01");
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(draft(h), (MINE.to_string(), 1.01));
+}
+
+fn asks(h: &AppHarness) -> bool {
+    h.query_by_label(&presets::leave_body("Mine")).is_some()
+}
+
+#[test]
+fn the_tabs_have_names_and_cards() {
+    assert_eq!(Tab::ALL.map(Tab::name), ["Machine", "Presets", "Mats"]);
+    assert_eq!(
+        flatcraft::ui::frame::Toolbar::MachinesBar.group_names(),
+        ["Machine", "Presets", "Mats"]
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, session(&dir), false);
+    no_tooltip_delay(&h);
+    go(&mut h, Workspace::Machines);
+    assert_eq!(app(&h).ui.manage.tab, Tab::Machine, "the first one");
+    for tab in Tab::ALL {
+        to_tab(&mut h, tab);
+        let n = h.get_by_role_and_label(Role::Tab, tab.name());
+        let on = n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+            || n.accesskit_node().is_selected() == Some(true);
+        assert!(on, "{tab:?} is the open one");
+        n.hover();
+        h.run_plan();
+        h.run_plan();
+        assert!(shows(&h, tab.card()), "{tab:?}");
+        let name = h.query_by_role_and_label(Role::TextInput, manage::NAME);
+        assert!(name.is_some() || tab != Tab::Machine);
+    }
+    // With the keyboard too.
+    h.get_by_role_and_label(Role::Tab, "Presets").focus();
+    h.run_plan();
+    h.key_press(egui::Key::Space);
+    h.run_plan();
+    assert_eq!(app(&h).ui.manage.tab, Tab::Presets);
+}
+
+#[test]
+fn picking_a_machine_shows_its_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    own_preset(&dir);
+    let (s, _bus, _) = usb(&dir, MINE);
+    let mut h = usb_window(&dir, &s);
+    go(&mut h, Workspace::Machines);
+    to_tab(&mut h, Tab::Presets);
+    assert!(
+        shows_preset(&h, "file-output-gpgl-cameo2"),
+        "the first pick"
+    );
+    click_machine(&mut h, "Cameo");
+    assert!(shows_preset(&h, MINE));
+    // Also when it is picked on the Machine tab, and in Mats.
+    to_tab(&mut h, Tab::Machine);
+    click_machine(&mut h, "File Output");
+    to_tab(&mut h, Tab::Mats);
+    assert!(shows_preset(&h, "file-output-gpgl-cameo2"));
+    // Another preset may show meanwhile: the pick stays, and so does the
+    // preset over a visit elsewhere.
+    to_tab(&mut h, Tab::Presets);
+    click_preset(&mut h, "Jinka XL Pro 721");
+    let shown = draft(&h).0;
+    assert_ne!(shown, "file-output-gpgl-cameo2");
+    go(&mut h, Workspace::Layout);
+    go(&mut h, Workspace::Machines);
+    assert_eq!(draft(&h).0, shown);
+    // The machine gets another preset: the tabs follow.
+    click_machine(&mut h, "Cameo");
+    let id = picked(&h).unwrap();
+    app_mut(&mut h).pick_preset(&id, CAMEO);
+    h.run_plan();
+    h.run_plan();
+    assert!(shows_preset(&h, CAMEO));
+}
+
+/// Its preset is missing: the other tabs stay as they are.
+#[test]
+fn a_machine_without_its_preset_changes_no_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _bus, _) = usb(&dir, "gone-plotter");
+    let mut h = usb_window(&dir, &s);
+    go(&mut h, Workspace::Machines);
+    to_tab(&mut h, Tab::Presets);
+    let before = draft(&h);
+    click_machine(&mut h, "Cameo");
+    assert_eq!(draft(&h), before);
+    assert!(app(&h).ui.profiles.load_error.is_none());
+    assert!(h.query_by_label(presets::FOR_THIS_MACHINE).is_none());
+}
+
+/// The names of the preset list under each heading, from top to bottom.
+fn preset_groups(h: &AppHarness, all: &[PresetInfo]) -> Vec<(String, Vec<String>)> {
+    let left = app(h).ui.manage.rect.unwrap().left();
+    let mut rows: Vec<(f32, bool, String)> = Vec::new();
+    for heading in [presets::FOR_THIS_MACHINE, presets::BUILT_IN, presets::YOURS] {
+        for n in h.query_all_by_label(heading) {
+            if n.rect().left() < left + 60.0 {
+                rows.push((n.rect().top(), true, heading.to_string()));
+            }
+        }
+    }
+    for p in all {
+        for n in h.query_all_by_role_and_label(Role::Button, &p.name) {
+            if n.rect().left() > left {
+                rows.push((n.rect().top(), false, p.name.clone()));
+            }
+        }
+    }
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for (_, heading, text) in rows {
+        if heading {
+            out.push((text, Vec::new()));
+        } else {
+            out.last_mut().expect("a heading first").1.push(text);
+        }
+    }
+    out
+}
+
+#[test]
+fn every_preset_stays_reachable_and_none_shows_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    own_preset(&dir);
+    let other = dir.path().join("profiles/plotters/user-other.toml");
+    let text = "id = \"user-other\"\nname = \"Other\"\ninherits = \"file-output-hpgl\"\n";
+    std::fs::write(other, text).unwrap();
+    let (s, _bus, _) = usb(&dir, CAMEO);
+    let all: Vec<PresetInfo> = {
+        let g = s.lock().unwrap();
+        let all = g.profiles.plotters().into_iter();
+        all.filter(|p| !p.simulator).collect()
+    };
+    let mut names: Vec<String> = all.iter().map(|p| p.name.clone()).collect();
+    names.sort();
+    let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 1600.0], 8, |a| a);
+    go(&mut h, Workspace::Machines);
+    to_tab(&mut h, Tab::Presets);
+    for (machine, fits, own) in [
+        ("Cameo", vec!["Silhouette Cameo 2", "Mine"], vec!["Other"]),
+        ("File Output", vec![], vec!["Mine"]),
+    ] {
+        click_machine(&mut h, machine);
+        let groups = preset_groups(&h, &all);
+        let heads: Vec<&str> = groups.iter().map(|(g, _)| g.as_str()).collect();
+        assert_eq!(
+            heads,
+            ["For this machine", "Built-in", "Yours"],
+            "{machine}"
+        );
+        if machine == "Cameo" {
+            assert_eq!(groups[0].1, fits, "the built-in one first");
+        } else {
+            assert!(groups[0].1.len() > 1, "each format: {:?}", groups[0].1);
+            for format in ["File Output (HPGL)", "Other"] {
+                assert!(groups[0].1.contains(&format.to_string()), "{format}");
+            }
+        }
+        assert_eq!(groups[2].1, own, "{machine}");
+        let mut listed: Vec<String> = groups.into_iter().flat_map(|(_, l)| l).collect();
+        listed.sort();
+        assert_eq!(listed, names, "{machine}: each preset once");
+    }
+    // Without a machine: the two groups, with everything.
+    s.lock().unwrap().machines.list.clear();
+    h.run_plan();
+    h.run_plan();
+    let groups = preset_groups(&h, &all);
+    let heads: Vec<&str> = groups.iter().map(|(g, _)| g.as_str()).collect();
+    assert_eq!(heads, ["Built-in", "Yours"]);
+    let mut listed: Vec<String> = groups.into_iter().flat_map(|(_, l)| l).collect();
+    listed.sort();
+    assert_eq!(listed, names);
+}
+
+/// "None yet" shows only while the person has no preset at all, not while
+/// every one of theirs stands under "For this machine".
+#[test]
+fn none_yet_says_it_only_without_an_own_preset() {
+    for own in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        if own {
+            own_preset(&dir);
+        }
+        let (s, _bus, _) = usb(&dir, CAMEO);
+        let mut h = common::harness_sized(&dir, s, [1400.0, 1600.0], 8, |a| a);
+        go(&mut h, Workspace::Machines);
+        to_tab(&mut h, Tab::Presets);
+        click_machine(&mut h, "Cameo");
+        assert_eq!(h.query_by_label(presets::NONE_YET).is_none(), own);
+        assert_eq!(h.query_by_label(presets::YOURS).is_none(), own);
+    }
+}
+
+#[test]
+fn leaving_with_preset_changes_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = own_preset(&dir);
+    let before = std::fs::read(&file).unwrap();
+    let mut h = harness(&dir, session(&dir), false);
+    no_tooltip_delay(&h);
+    changed(&mut h);
+    go(&mut h, Workspace::Layout);
+    // The question stands over the place the person went to.
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
+    h.get_by_label("Discard your changes?");
+    h.get_by_label("You changed the plotter preset Mine and did not save it.");
+    assert!(flatcraft::ui::modal_open(app(&h)));
+    for (button, card) in [
+        (
+            "Discard",
+            "Drops the changes. The preset stays as it was stored.",
+        ),
+        (
+            "Keep editing",
+            "Goes back to Machines with your changes, so you can save them.",
+        ),
+    ] {
+        h.get_by_role_and_label(Role::Button, button).hover();
+        h.run_plan();
+        h.run_plan();
+        assert!(shows(&h, card), "{button}");
+    }
+    // Escape: back, with the changes.
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(here(&h));
+    assert_eq!(app(&h).ui.manage.tab, Tab::Presets);
+    assert_eq!(draft(&h), (MINE.to_string(), 1.01));
+    assert!(!flatcraft::ui::modal_open(app(&h)));
+    // Enter keeps them too: only a click discards.
+    go(&mut h, Workspace::Jobs);
+    assert!(asks(&h));
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert!(here(&h));
+    assert_eq!(draft(&h).1, 1.01);
+    // From the Machine tab as well, and Mats comes back as Mats.
+    to_tab(&mut h, Tab::Machine);
+    go(&mut h, Workspace::Layout);
+    click_button(&mut h, "Keep editing");
+    assert_eq!(app(&h).ui.manage.tab, Tab::Presets);
+    to_tab(&mut h, Tab::Mats);
+    go(&mut h, Workspace::Home);
+    click_button(&mut h, "Keep editing");
+    assert_eq!(app(&h).ui.manage.tab, Tab::Mats);
+    assert_eq!(draft(&h).1, 1.01);
+    // Discard: the person stays where they went.
+    go(&mut h, Workspace::Layout);
+    click_button(&mut h, "Discard");
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
+    assert!(!flatcraft::ui::modal_open(app(&h)));
+    assert_eq!(draft(&h), (MINE.to_string(), 1.0));
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        before,
+        "the file is as it was"
+    );
+    go(&mut h, Workspace::Machines);
+    go(&mut h, Workspace::Layout);
+    assert!(!asks(&h), "nothing left to ask about");
+}
+
+/// A number that was typed and not left yet is a change too, also when a
+/// key or the menu bar switches the workspace under the field.
+#[test]
+fn a_number_still_being_typed_is_not_dropped() {
+    // On a Mac the menu bar has the keys of the workspaces.
+    let ways = ["menu", "key"];
+    for how in &ways[..if cfg!(target_os = "macos") { 1 } else { 2 }] {
+        let dir = tempfile::tempdir().unwrap();
+        own_preset(&dir);
+        let mut h = harness(&dir, session(&dir), false);
+        go(&mut h, Workspace::Machines);
+        to_tab(&mut h, Tab::Presets);
+        click_preset(&mut h, "Mine");
+        type_scale(&mut h, "1.0");
+        assert!(!asks(&h));
+        h.get_by_label("Scale x").type_text("2");
+        h.run_plan();
+        assert_eq!(draft(&h).1, 1.0, "it does not count yet");
+        if *how == "key" {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num2);
+            h.run_plan();
+        } else {
+            go(&mut h, Workspace::Layout);
+        }
+        assert_eq!(app(&h).ui.workspace, Workspace::Layout, "{how}");
+        assert!(asks(&h), "{how}");
+        click_button(&mut h, "Keep editing");
+        assert_eq!(draft(&h), (MINE.to_string(), 1.02), "{how}");
+    }
+    // A click on another preset, a tab or a machine takes it as well.
+    let dir = tempfile::tempdir().unwrap();
+    own_preset(&dir);
+    let mut h = harness(&dir, session(&dir), false);
+    go(&mut h, Workspace::Machines);
+    to_tab(&mut h, Tab::Presets);
+    click_preset(&mut h, "Mine");
+    type_scale(&mut h, "1.02");
+    click_preset(&mut h, "Jinka XL Pro 721");
+    assert!(matches!(app(&h).ui.profiles.leave, Some(Leave::Plotter(_))));
+    assert_eq!(draft(&h), (MINE.to_string(), 1.02));
+    click_button(&mut h, "Keep editing");
+    type_scale(&mut h, "1.03");
+    to_tab(&mut h, Tab::Machine);
+    assert_eq!(draft(&h).1, 1.03);
+    // Esc in the field takes the typing back: no change of it stays.
+    to_tab(&mut h, Tab::Presets);
+    type_scale(&mut h, "1.04");
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    go(&mut h, Workspace::Layout);
+    assert_eq!(draft(&h).1, 1.03);
+}
+
+/// A file dropped on the window.
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// A dropped picture lands in Layout with the question over it, and the
+/// Trace dialog that is open there keeps its picture: the question comes
+/// after it.
+#[test]
+fn the_question_waits_for_another_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    own_preset(&dir);
+    let png = dir.path().join("ring.png");
+    let mut px = tiny_skia::Pixmap::new(60, 60).unwrap();
+    px.fill(tiny_skia::Color::WHITE);
+    let black = tiny_skia::Rect::from_xywh(10.0, 10.0, 40.0, 40.0).unwrap();
+    let paint = tiny_skia::Paint::default();
+    px.fill_rect(black, &paint, tiny_skia::Transform::identity(), None);
+    px.save_png(&png).unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s.clone(), false);
+    changed(&mut h);
+    let file = Arc::new(Dropped(png));
+    h.input_mut().dropped_files.push(file);
+    common::wait_for_source_check(&mut h);
+    step_until(&mut h, "the question over Layout", |h| {
+        app(h).ui.workspace == Workspace::Layout && asks(h)
+    });
+    let (doc_id, id) = {
+        let g = s.lock().unwrap();
+        let doc = g.doc();
+        (
+            doc.id(),
+            doc.document.objects.last().expect("the picture").id.0,
+        )
+    };
+    click_button(&mut h, "Keep editing");
+    assert_eq!(draft(&h).1, 1.01);
+    // Back to Layout, where Trace opens at once.
+    let ctx = h.ctx.clone();
+    let trace = Action::TraceDialog { doc_id, id };
+    app_mut(&mut h).apply(&ctx, vec![Action::SetWorkspace(Workspace::Layout), trace]);
+    for _ in 0..5 {
+        h.step();
+        assert!(app(&h).ui.trace.is_some(), "Trace keeps its picture");
+        assert!(!asks(&h), "one dialog at a time");
+    }
+    h.key_press(egui::Key::Escape);
+    step_until(&mut h, "the question", asks);
+    assert!(app(&h).ui.trace.is_none());
+    // The same when the other dialog opens over the question.
+    app_mut(&mut h).ui.about.open = true;
+    h.step();
+    h.step();
+    assert!(!asks(&h), "it steps back");
+    app_mut(&mut h).ui.about.open = false;
+    h.step();
+    h.step();
+    assert!(asks(&h));
+    assert_eq!(draft(&h).1, 1.01);
+}
+
+/// Save as and Delete are drawn by the tabs only: left open they would
+/// lock the window unseen.
+#[test]
+fn no_preset_question_stays_behind_when_machines_is_left() {
+    for open in [presets::SAVE_AS, "Delete preset"] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = own_preset(&dir);
+        let mut h = harness(&dir, session(&dir), false);
+        go(&mut h, Workspace::Machines);
+        to_tab(&mut h, Tab::Presets);
+        click_preset(&mut h, "Mine");
+        click_button(&mut h, open);
+        assert!(flatcraft::ui::modal_open(app(&h)), "{open}");
+        go(&mut h, Workspace::Layout);
+        assert!(!flatcraft::ui::modal_open(app(&h)), "{open}");
+        // Nor on the Machine tab.
+        go(&mut h, Workspace::Machines);
+        click_button(&mut h, open);
+        assert!(flatcraft::ui::modal_open(app(&h)), "{open}");
+        app_mut(&mut h).ui.manage.tab = Tab::Machine;
+        h.run_plan();
+        assert!(!flatcraft::ui::modal_open(app(&h)), "{open}");
+        assert!(file.exists());
+        // With changes as well the one question shows.
+        changed(&mut h);
+        click_button(&mut h, open);
+        go(&mut h, Workspace::Layout);
+        assert!(asks(&h), "{open}");
+        assert!(app(&h).ui.profiles.save_as.is_none());
+        assert!(app(&h).ui.profiles.confirm_delete.is_none());
+        click_button(&mut h, "Discard");
+        assert!(!flatcraft::ui::modal_open(app(&h)), "{open}");
+    }
+}
+
+#[test]
+fn the_reading_guide_opens_the_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    own_preset(&dir);
+    let (s, _bus, cameo) = usb(&dir, CAMEO);
+    let mut h = usb_window(&dir, &s);
+    let guide = |h: &mut AppHarness, id: &str| {
+        let ctx = h.ctx.clone();
+        app_mut(h).apply(&ctx, vec![Action::EditPlotter(id.into())]);
+        h.run_plan();
+        h.run_plan();
+        assert!(here(h) && !app(h).ui.show_settings);
+        assert_eq!(app(h).ui.manage.tab, Tab::Presets);
+    };
+    // Its machine is picked, also when it cuts with another preset of the
+    // same model, and the preset asked for shows.
+    guide(&mut h, MINE);
+    assert_eq!(picked(&h), Some(cameo.clone()));
+    assert!(shows_preset(&h, MINE));
+    // A preset without a machine: the pick stays.
+    guide(&mut h, "cricut-design-space-svg");
+    assert_eq!(picked(&h), Some(cameo));
+    assert!(shows_preset(&h, "cricut-design-space-svg"));
+    // The job on a simulator leads to the plotter it imitates.
+    guide(&mut h, "simulator:silhouette-cameo-2");
+    assert!(shows_preset(&h, CAMEO));
+    // As the first way into Machines, without a pick, too.
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, session(&dir), false);
+    guide(&mut h, "cricut-design-space-svg");
+    assert!(picked(&h).is_some());
+    assert!(shows_preset(&h, "cricut-design-space-svg"));
+}
+
+#[test]
+fn another_machine_with_preset_changes_asks_first() {
+    let dir = tempfile::tempdir().unwrap();
+    own_preset(&dir);
+    let (s, _bus, cameo) = usb(&dir, CAMEO);
+    let mut h = usb_window(&dir, &s);
+    changed(&mut h);
+    let banner = |h: &AppHarness| h.query_by_label("Discard your changes?").map(|n| n.rect());
+    for tab in Tab::ALL {
+        to_tab(&mut h, tab);
+        click_machine(&mut h, "Cameo");
+        assert_eq!(picked(&h), Some(cameo.clone()), "the machine is picked");
+        assert_eq!(
+            app(&h).ui.profiles.leave,
+            Some(Leave::Plotter(CAMEO.into()))
+        );
+        // Over the tabs, whichever is open, and no dialog.
+        for other in Tab::ALL {
+            to_tab(&mut h, other);
+            let tabs = h.get_by_role_and_label(Role::Tab, "Mats").rect();
+            assert!(banner(&h).expect("the question").bottom() <= tabs.top());
+        }
+        assert!(!flatcraft::ui::modal_open(app(&h)));
+        assert_eq!(draft(&h), (MINE.to_string(), 1.01));
+        // Keep editing, by the button or with Escape.
+        if tab == Tab::Mats {
+            h.key_press(egui::Key::Escape);
+            h.run_plan();
+        } else {
+            click_button(&mut h, "Keep editing");
+        }
+        assert!(banner(&h).is_none(), "{tab:?}");
+        assert_eq!(draft(&h), (MINE.to_string(), 1.01));
+        click_machine(&mut h, "File Output");
+        click_button(&mut h, "Keep editing");
+    }
+    // Leaving with the banner open asks the other question.
+    click_machine(&mut h, "Cameo");
+    go(&mut h, Workspace::Layout);
+    assert!(asks(&h));
+    click_button(&mut h, "Keep editing");
+    assert_eq!(draft(&h).1, 1.01);
+    // Discard shows the preset of the machine.
+    click_machine(&mut h, "File Output");
+    no_tooltip_delay(&h);
+    h.get_by_role_and_label(Role::Button, "Discard").hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(
+        &h,
+        "Drops the changes you did not save and shows the preset you picked."
+    ));
+    click_button(&mut h, "Discard");
+    to_tab(&mut h, Tab::Presets);
+    assert!(shows_preset(&h, "file-output-gpgl-cameo2"));
+    assert!(banner(&h).is_none());
+}
+
+/// Saved, or taken back by hand: the question over the tabs has nothing to
+/// ask about any more.
+#[test]
+fn the_question_over_the_tabs_goes_with_the_changes() {
+    for how in ["Save preset", "Revert"] {
+        let dir = tempfile::tempdir().unwrap();
+        own_preset(&dir);
+        let mut h = harness(&dir, session(&dir), false);
+        changed(&mut h);
+        click_preset(&mut h, "Jinka XL Pro 721");
+        assert!(h.query_by_label("Discard your changes?").is_some());
+        click_button(&mut h, how);
+        h.run_plan();
+        assert!(h.query_by_label("Discard your changes?").is_none(), "{how}");
+        assert!(shows_preset(&h, MINE), "{how}");
+        let want = if how == "Revert" { 1.0 } else { 1.01 };
+        assert_eq!(draft(&h).1, want);
+        // A save and a switch in one go: nothing to ask.
+        go(&mut h, Workspace::Layout);
+        assert!(!asks(&h), "{how}");
+    }
+}
+
+#[test]
+fn presets_are_called_built_in_or_yours() {
+    let dir = tempfile::tempdir().unwrap();
+    own_preset(&dir);
+    let mut h = harness(&dir, session(&dir), false);
+    no_tooltip_delay(&h);
+    go(&mut h, Workspace::Machines);
+    to_tab(&mut h, Tab::Presets);
+    click_preset(&mut h, "Silhouette Cameo 2");
+    h.get_by_label("Built-in preset").hover();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(presets::READ_ONLY_CARD);
+    h.get_by_label("Built-in presets stay as they are. Make your own copy to change a value. It keeps up with this one for everything you leave alone.");
+    click_preset(&mut h, "Mine");
+    h.get_by_label("Your preset, based on silhouette-cameo-2");
+    assert_eq!(presets::SAVE_AS, "Save as my own preset...");
+    click_button(&mut h, presets::SAVE_AS);
+    h.get_by_label("Save as my own preset");
 }

@@ -1,6 +1,5 @@
-//! The Settings window: one frame for the app preferences and the plotter
-//! and mat presets. It opens from the Settings button and the
-//! Settings menu item (Cmd+,).
+//! The Settings window: the app preferences. It opens from the Settings
+//! button and the Settings menu item (Cmd+,).
 //!
 //! - The header has the title, a search field (Cmd+F, Ctrl+F elsewhere)
 //!   and a ×. The sidebar lists the pages under group headings. Each page
@@ -11,9 +10,8 @@
 //!   Apply and OK store the fields the draft changed (read-modify-write
 //!   through `Session::update_prefs`), Cancel, × and Escape drop them. The
 //!   theme shows at once while it is staged; Cancel takes it back.
-//! - The preset pages keep their own Save preset, Save as, Revert and
-//!   Delete. Apply and OK store only the staged preferences; closing with
-//!   unsaved preset edits asks "Discard your changes?" first.
+//! - The plotter presets and the mats are in Machines
+//!   ([`super::machines`]); the Machines row has their words for the search.
 //!
 //! Every preference has a row in [`ROWS`]: the sidebar pages, the ⓘ
 //! cards, search and "Restore page defaults" read it. No registry command
@@ -34,7 +32,7 @@ use flatcraft_engine::prefs::{
 
 use super::calc;
 use super::icons::{self, Icon};
-use super::profiles_window::{self, Leave};
+use super::profiles_window;
 use super::settings::set_name;
 use super::theme::{self, Tokens};
 use super::tools::Setting;
@@ -76,20 +74,16 @@ pub enum Page {
     Cutting,
     Agents,
     Shortcuts,
-    Plotters,
-    Mats,
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 6] = [
         Page::General,
         Page::Appearance,
         Page::Panels,
         Page::Cutting,
         Page::Agents,
         Page::Shortcuts,
-        Page::Plotters,
-        Page::Mats,
     ];
 
     pub fn name(self) -> &'static str {
@@ -100,8 +94,6 @@ impl Page {
             Page::Cutting => "Jobs",
             Page::Agents => "Agents",
             Page::Shortcuts => "Shortcuts",
-            Page::Plotters => "Plotters",
-            Page::Mats => "Mats",
         }
     }
 
@@ -112,7 +104,6 @@ impl Page {
             Page::Appearance | Page::Panels => "LOOK",
             Page::Cutting | Page::Agents => "WORK",
             Page::Shortcuts => "INPUT",
-            Page::Plotters | Page::Mats => "PROFILES",
         }
     }
 
@@ -133,8 +124,6 @@ impl Page {
             Page::Cutting => Icon::Cut,
             Page::Agents => Icon::Bot,
             Page::Shortcuts => Icon::Keyboard,
-            Page::Plotters => Icon::Plotter,
-            Page::Mats => Icon::Grid,
         }
     }
 
@@ -155,14 +144,7 @@ impl Page {
                 "Let an AI agent drive FlatCraft over MCP, and decide how far it may go."
             }
             Page::Shortcuts => "Every keyboard shortcut FlatCraft knows. Fewer clicks, more cuts.",
-            Page::Plotters => "How FlatCraft talks to each plotter and how it steers the blade.",
-            Page::Mats => "The mats of each plotter and where their printed grid starts.",
         }
-    }
-
-    /// A preset page with its own Save buttons.
-    pub fn is_profile(self) -> bool {
-        matches!(self, Page::Plotters | Page::Mats)
     }
 }
 
@@ -189,7 +171,7 @@ pub struct Row {
     pub id: &'static str,
     pub page: Page,
     pub section: &'static str,
-    /// The label on the left. On a preset page, the label of the form row.
+    /// The label on the left.
     pub label: &'static str,
     pub card: Card,
     /// More words search finds it by.
@@ -253,7 +235,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 37] = [
+pub const ROWS: [Row; 29] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -298,7 +280,7 @@ pub const ROWS: [Row; 37] = [
         "Mat",
         "Mat colour, light theme",
         Card::Text(
-            "The colour of the cutting mat on the canvas while the Light theme is on. It is the colour of every mat that has none of its own: a mat can still have its own colour, in Settings under Mats. White by default. Pick a tint that looks like your real mat. It only changes how the canvas looks, never the cut.",
+            "The colour of the cutting mat on the canvas while the Light theme is on. It is the colour of every mat that has none of its own: a mat can still have its own colour, in Machines under Mats. White by default. Pick a tint that looks like your real mat. It only changes how the canvas looks, never the cut.",
         ),
         "mat colour color canvas white cream paper background swatch",
     ),
@@ -443,7 +425,7 @@ pub const ROWS: [Row; 37] = [
         "Machines",
         "Machines",
         Card::Text(super::manage_machines::OPEN_HINT),
-        "machine plotter file output export cricut silhouette scanncut folder rename add remove manage",
+        "machine plotter file output export cricut silhouette scanncut folder rename add remove manage preset profile knife compensation corner blade offset hpgl form speed vs units scale mat grid origin calibration slow down curve brake",
     ),
     other(
         "materials",
@@ -520,76 +502,6 @@ pub const ROWS: [Row; 37] = [
             "Every number field takes a calculation, like 100/3 or 2in. The examples show what you can type.",
         ),
         "calculate math formula expression units inch mm",
-    ),
-    other(
-        "plotter.knife",
-        Page::Plotters,
-        "Preset",
-        "Knife compensation",
-        Card::Setting(Setting::KnifeCompensation),
-        "corner blade fc firmware host",
-    ),
-    other(
-        "plotter.corner_speed",
-        Page::Plotters,
-        "Preset",
-        "Slow down at corners",
-        Card::Setting(Setting::CornerSpeed),
-        "corner speed slow curve blade brake",
-    ),
-    other(
-        "plotter.blade_offset",
-        Page::Plotters,
-        "Preset",
-        "Blade offset (mm)",
-        Card::Setting(Setting::BladeOffset),
-        "blade tip trail",
-    ),
-    other(
-        "plotter.hpgl_form",
-        Page::Plotters,
-        "Preset",
-        "HPGL form",
-        Card::Setting(Setting::HpglForm),
-        "hpgl plt vinyl cutter layout pen select line",
-    ),
-    other(
-        "plotter.hpgl_speed",
-        Page::Plotters,
-        "Preset",
-        "Send speed (VS)",
-        Card::Setting(Setting::HpglSpeed),
-        "hpgl plt vinyl cutter speed vs",
-    ),
-    other(
-        "plotter.units",
-        Page::Plotters,
-        "Preset",
-        "Units per mm",
-        Card::Text(
-            "How many plotter steps make one millimetre. The Cameo 2 uses 20. Change it only for another plotter model. For small size errors, use Scale x and Scale y.",
-        ),
-        "steps resolution scale size",
-    ),
-    other(
-        "mat.origin",
-        Page::Mats,
-        "Mats",
-        "Grid origin x (mm)",
-        Card::Text(
-            "Where the printed grid starts on the mat, from its top left corner. FlatCraft's 0,0 is the grid's 0,0.",
-        ),
-        "mat grid origin offset printed",
-    ),
-    other(
-        "mat.calibration",
-        Page::Mats,
-        "Calibration",
-        "Calibration",
-        Card::Text(
-            "The calibration wizard and the mat assistant are coming soon. Until then a mat is used 5 mm inside its grid.",
-        ),
-        "calibrate wizard assistant",
     ),
 ];
 
@@ -753,9 +665,6 @@ pub struct SettingsState {
     collapsed: BTreeSet<String>,
     /// The staged theme, shown while the window is open.
     pub preview_theme: Option<Theme>,
-    /// Store the staged preferences once "Discard your changes?" lets the
-    /// window close.
-    close_apply: bool,
     focus_search: bool,
 }
 
@@ -819,7 +728,7 @@ const LABEL_W: f32 = 200.0;
 
 /// Draws the window when it is open.
 pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Action>) {
-    let view = profiles_window::load(app);
+    let choices = profiles_window::choices(app);
     if app.ui.settings.draft.is_none() {
         let p = lock(&app.session).prefs.clone();
         app.ui.settings.base = Some(p.clone());
@@ -844,16 +753,6 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
         ctx.request_repaint_after(HIGHLIGHT_FOR.saturating_sub(now.saturating_duration_since(at)));
     }
     let lit = active.map(|(id, _)| id);
-    // The preset forms highlight by their row label.
-    let ps = &mut app.ui.profiles;
-    let label = lit
-        .map(row)
-        .filter(|r| r.page == st.page && r.page.is_profile())
-        .map(|r| r.label);
-    if ps.highlight.label != label {
-        ps.highlight.label = label;
-        ps.highlight.scroll.set(label.is_some());
-    }
 
     let mut draft = st.draft.take().unwrap_or_default();
     let base = st.base.clone().unwrap_or_default();
@@ -894,11 +793,8 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                     .layout(Layout::top_down(Align::Min)),
                 |ui| {
                     ui.set_clip_rect(content);
-                    if ps.leave.is_some() {
-                        profiles_window::discard_banner(ui, ps, &t);
-                    }
                     if st.search.trim().is_empty() {
-                        page_ui(ui, st, ps, &mut draft, &view, lit, &t, actions);
+                        page_ui(ui, st, &mut draft, &choices, lit, &t, actions);
                     } else {
                         results(ui, st, now, &t);
                     }
@@ -909,19 +805,10 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     // The staged theme shows while the window is open.
     st.preview_theme = (draft.theme != base.theme).then_some(draft.theme);
     st.draft = Some(draft);
-    profiles_window::dialogs(ctx, ps, &view, &t, actions);
 
     if idle && modal.is_top_modal && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
     {
-        if app.ui.profiles.leave.is_some() {
-            // Escape on "Discard your changes?" means Keep editing.
-            app.ui.profiles.leave = None;
-        } else {
-            close = true;
-        }
-    }
-    if let Some(n) = profiles_window::take_notice(&mut app.ui.profiles) {
-        app.toast(Toast::warning(n));
+        close = true;
     }
     match footer {
         Some(Footer::Restore) => {
@@ -931,48 +818,24 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
             }
         }
         Some(Footer::Apply) => apply_staged(app, ctx),
-        Some(Footer::Ok) => request_close(app, ctx, true),
+        Some(Footer::Ok) => finish(app, ctx, true),
         Some(Footer::Cancel) => close = true,
         None => {}
     }
     if close {
-        request_close(app, ctx, false);
-    }
-    // "Discard" answered the question a close asked.
-    if app.ui.profiles.closing {
-        let apply = app.ui.settings.close_apply;
-        finish(app, ctx, apply);
-    }
-}
-
-/// Closes the window, storing the staged preferences when `apply`. With
-/// unsaved preset edits it asks "Discard your changes?" first.
-fn request_close(app: &mut FlatCraftApp, ctx: &egui::Context, apply: bool) {
-    if profiles_window::unsaved(&app.ui.profiles) {
-        app.ui.profiles.leave = Some(Leave::Close);
-        // The staged preferences wait for the answer: Keep editing keeps
-        // them, Discard closes (and stores them after OK).
-        app.ui.settings.close_apply = apply;
-    } else {
-        finish(app, ctx, apply);
+        finish(app, ctx, false);
     }
 }
 
 /// Closes the window for a way out of it ([`FlatCraftApp::show_machines`]):
-/// nothing staged is stored, and with unsaved preset edits it asks
-/// "Discard your changes?" first, as its close button does.
+/// nothing staged is stored.
 pub(crate) fn leave(app: &mut FlatCraftApp) {
-    if !app.ui.show_settings {
-        return;
-    }
-    if profiles_window::unsaved(&app.ui.profiles) {
-        app.ui.profiles.leave = Some(Leave::Close);
-        app.ui.settings.close_apply = false;
-    } else {
+    if app.ui.show_settings {
         close(app);
     }
 }
 
+/// Closes the window, storing the staged preferences when `apply`.
 fn finish(app: &mut FlatCraftApp, ctx: &egui::Context, apply: bool) {
     if apply {
         apply_staged(app, ctx);
@@ -982,7 +845,6 @@ fn finish(app: &mut FlatCraftApp, ctx: &egui::Context, apply: bool) {
 
 fn close(app: &mut FlatCraftApp) {
     app.ui.settings.reset();
-    profiles_window::closed(&mut app.ui.profiles);
     app.ui.show_settings = false;
 }
 
@@ -1224,10 +1086,8 @@ fn footer_ui(
             .max_rect(rect.shrink2(vec2(PAD, 0.0)))
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
-            let can_restore = !page.is_profile() && page != Page::Shortcuts && page_differs(page, draft);
-            let why = if page.is_profile() {
-                "Presets have no page defaults. Revert drops your edits to a preset, and a system preset always keeps its values."
-            } else if page == Page::Shortcuts {
+            let can_restore = page != Page::Shortcuts && page_differs(page, draft);
+            let why = if page == Page::Shortcuts {
                 "Shortcuts cannot be changed yet, so there is nothing to restore."
             } else {
                 "This page already shows the defaults."
@@ -1255,7 +1115,13 @@ fn footer_ui(
                         .fill(fill)
                         .min_size(vec2(metrics::BUTTON_MIN_W, 0.0)),
                 );
-                super::groups::card(&ok, "OK", "Store your changes and close Settings.", None, false);
+                super::groups::card(
+                    &ok,
+                    "OK",
+                    "Store your changes and close Settings.",
+                    None,
+                    false,
+                );
                 if calc::click(ui, &ok) {
                     out = Some(Footer::Ok);
                 }
@@ -1264,7 +1130,7 @@ fn footer_ui(
                 super::groups::card(
                     &apply,
                     "Apply",
-                    "Store your changes and keep Settings open. Presets have their own Save preset button.",
+                    "Store your changes and keep Settings open.",
                     (!dirty).then_some(apply_why),
                     false,
                 );
@@ -1272,7 +1138,13 @@ fn footer_ui(
                     out = Some(Footer::Apply);
                 }
                 let cancel = ui.button("Cancel");
-                super::groups::card(&cancel, "Cancel", "Close Settings and drop the changes you did not apply.", None, false);
+                super::groups::card(
+                    &cancel,
+                    "Cancel",
+                    "Close Settings and drop the changes you did not apply.",
+                    None,
+                    false,
+                );
                 if cancel.clicked() {
                     out = Some(Footer::Cancel);
                 }
@@ -1299,9 +1171,8 @@ struct Cx<'a> {
 fn page_ui(
     ui: &mut Ui,
     st: &mut SettingsState,
-    ps: &mut profiles_window::ProfilesState,
     draft: &mut Preferences,
-    view: &profiles_window::View,
+    choices: &profiles_window::Choices,
     lit: Option<&'static str>,
     t: &Tokens,
     actions: &mut Vec<Action>,
@@ -1321,14 +1192,6 @@ fn page_ui(
     );
     ui.add(egui::Label::new(RichText::new(page.purpose()).color(t.text_dim)).wrap());
     ui.add_space(metrics::SPACE_8);
-    if page.is_profile() {
-        profiles_window::diagnostics(ui, view, t, actions);
-        match page {
-            Page::Plotters => profiles_window::plotters_page(ui, ps, view, t, actions),
-            _ => profiles_window::mats_page(ui, ps, view, t, actions),
-        }
-        return;
-    }
     let base = st.base.as_ref();
     let dirty = base.is_some_and(|b| fields().any(|f| differs(f, draft, b)));
     let mut cx = Cx {
@@ -1350,7 +1213,7 @@ fn page_ui(
                 Page::General => general(ui, &mut cx, draft),
                 Page::Appearance => appearance(ui, &mut cx, draft),
                 Page::Panels => panels(ui, &mut cx, draft),
-                Page::Cutting => cutting(ui, &mut cx, draft, view, actions),
+                Page::Cutting => cutting(ui, &mut cx, draft, choices, actions),
                 Page::Agents => agents(ui, &mut cx, draft),
                 _ => shortcuts(ui, &mut cx),
             }
@@ -1411,18 +1274,6 @@ fn section(ui: &mut Ui, cx: &mut Cx<'_>, title: &str, add: impl FnOnce(&mut Ui, 
         add(ui, cx);
     }
     ui.add_space(metrics::SPACE_8);
-}
-
-/// Paints the outline and tint of a row a search jumped to.
-pub(crate) fn paint_highlight(ui: &Ui, rect: Rect, t: &Tokens) {
-    let r = rect.expand(4.0);
-    ui.painter().rect(
-        r,
-        t.ribbon_radius,
-        t.accent_layout.gamma_multiply(0.12),
-        egui::Stroke::new(1.5, t.accent_layout),
-        egui::StrokeKind::Outside,
-    );
 }
 
 /// A row: the label with its ⓘ on the left, the control on the right. The
@@ -1709,7 +1560,7 @@ fn appearance(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
         page_note(
             ui,
             &t,
-            "A mat preset can still have its own colour. Pick Custom on its Mat colour row under Profiles, Mats.",
+            "A mat can still have its own colour. Pick Custom on its Mat colour row in Machines, under Mats.",
         );
     });
 }
@@ -1805,12 +1656,12 @@ fn cutting(
     ui: &mut Ui,
     cx: &mut Cx<'_>,
     d: &mut Preferences,
-    view: &profiles_window::View,
+    choices: &profiles_window::Choices,
     actions: &mut Vec<Action>,
 ) {
     section(ui, cx, "New documents", |ui, cx| {
         let t = *cx.t;
-        let plotters: Vec<(String, String)> = view
+        let plotters: Vec<(String, String)> = choices
             .plotters
             .iter()
             .map(|p| (p.id.clone(), p.name.clone()))
@@ -1824,7 +1675,7 @@ fn cutting(
             ))
         });
         row_ui(ui, cx, "default_material", |ui| {
-            let text = view
+            let text = choices
                 .material_cards
                 .iter()
                 .find(|c| c.id == d.default_material)
@@ -1834,7 +1685,7 @@ fn cutting(
                 egui::IdSalt::new(("flatcraft-settings", "Default material")),
                 &d.default_material,
                 text,
-                &view.material_cards,
+                &choices.material_cards,
                 &super::materials::Picks::default(),
                 &t,
                 metrics::SETTINGS_COMBO_WIDTH,
