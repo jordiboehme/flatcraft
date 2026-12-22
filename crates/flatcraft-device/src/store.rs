@@ -53,7 +53,7 @@ pub enum ProfileError {
     Inheritance { id: String, reason: String },
     #[error("preset '{id}' is invalid: {reason}")]
     Invalid { id: String, reason: String },
-    #[error("user preset '{id}' would shadow a system preset: a built-in preset has this id")]
+    #[error("your preset '{id}' has the id of a built-in preset")]
     ShadowsSystem { id: String },
     #[error("preset file {path} has no id")]
     MissingId { path: PathBuf },
@@ -1501,7 +1501,7 @@ impl ProfileStore {
         if entry.system {
             return Err(ProfileError::Invalid {
                 id: id.to_string(),
-                reason: "system presets cannot be deleted".into(),
+                reason: "built-in presets cannot be deleted".into(),
             });
         }
         let children: Vec<&str> = self

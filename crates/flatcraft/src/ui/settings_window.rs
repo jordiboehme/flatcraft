@@ -425,7 +425,7 @@ pub const ROWS: [Row; 29] = [
         "Machines",
         "Machines",
         Card::Text(super::manage_machines::OPEN_HINT),
-        "machine plotter file output export cricut silhouette scanncut folder rename add remove manage preset profile knife compensation corner blade offset hpgl form speed vs units scale mat grid origin calibration slow down curve brake",
+        "machine plotter file output export cricut silhouette scanncut folder rename add remove manage preset presets profile profiles plotters knife compensation corner corners blade tip trail offset offset (mm) fc firmware host pivot hpgl plt form layout pen select line vinyl cutter send speed (vs) units per mm steps resolution scale size mat mats grid origin x (mm) printed calibration calibrate wizard assistant slow down at corners curve brake",
     ),
     other(
         "materials",

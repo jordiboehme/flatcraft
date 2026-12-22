@@ -1010,6 +1010,9 @@ fn the_rules_name_tests_that_exist() {
         "every_way_leads_to_machines",
         "the_way_from_settings_closes_settings",
         "the_tabs_have_names_and_cards",
+        "a_click_on_the_picked_machine_shows_its_preset",
+        "a_deleted_preset_gives_way_to_the_machines",
+        "a_number_that_cannot_be_read_is_said",
         "the_picked_machine_is_in_view",
         "a_mark_makes_the_dots_amber_without_the_preset_too",
         "quitting_keeps_a_typed_name",
@@ -1612,6 +1615,7 @@ fn lines_with(phrases: &[&str], allowed: impl Fn(&std::path::Path, &str) -> bool
     ui_sources(&root.join("crates/flatcraft-engine/src"), &mut files);
     ui_sources(&root.join("crates/flatcraft-core/src"), &mut files);
     ui_sources(&root.join("crates/flatcraft-mcp/src"), &mut files);
+    ui_sources(&root.join("crates/flatcraft-device/src"), &mut files);
     files.push(root.join("docs/design/ui-rules.md"));
     files.push(root.join("DESIGN.md"));
     files.push(root.join("assets/icons/README.md"));
@@ -1621,6 +1625,7 @@ fn lines_with(phrases: &[&str], allowed: impl Fn(&std::path::Path, &str) -> bool
         "flatcraft-engine/src/lib.rs",
         "flatcraft-core/src/document.rs",
         "flatcraft-mcp/src/lib.rs",
+        "flatcraft-device/src/store.rs",
         "DESIGN.md",
         "assets/icons/README.md",
     ] {
@@ -1658,10 +1663,10 @@ fn presets_are_built_in_or_yours() {
         "User Preset",
         "USER PRESET",
     ];
-    let texts = std::path::Path::new("crates/flatcraft/src");
+    let texts = ["crates/flatcraft/src/", "crates/flatcraft-device/src/"];
     let found = lines_with(&old, |file, line| {
         let file = file.to_string_lossy().replace('\\', "/");
-        !file.contains(&*texts.to_string_lossy()) || line.trim_start().starts_with("//")
+        !texts.iter().any(|t| file.contains(t)) || line.trim_start().starts_with("//")
     });
     assert!(found.is_empty(), "{found:#?}");
 }

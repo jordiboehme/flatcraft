@@ -66,7 +66,7 @@ impl FlatCraftApp {
     /// the session lock.
     pub(crate) fn pump_manage(&mut self, ctx: &egui::Context) {
         if self.ui.workspace != Workspace::Machines || self.ui.manage.tab == Tab::Machine {
-            presets::away(&mut self.ui.profiles);
+            presets::away(ctx, &mut self.ui.profiles);
         }
         if self.ui.workspace != Workspace::Machines {
             if self.ui.manage.name_of.is_some() {
@@ -87,10 +87,12 @@ impl FlatCraftApp {
         self.follow_pick();
     }
 
-    /// Picks `id` in Machines; its preset shows in Presets and Mats.
+    /// Picks `id` in Machines; its preset shows in Presets and Mats, also
+    /// when it is the pick already and they show another one.
     pub(crate) fn pick_machine_row(&mut self, id: MachineId) {
         self.store_typed_name();
         self.ui.manage.selected = Some(id);
+        self.ui.manage.followed = None;
         self.follow_pick();
     }
 

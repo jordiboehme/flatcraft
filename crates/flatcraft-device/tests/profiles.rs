@@ -229,7 +229,7 @@ fn user_preset_cannot_shadow_system() {
     let s = ProfileStore::load(d.path()).unwrap();
     assert_eq!(s.diagnostics().len(), 1);
     assert!(
-        s.diagnostics()[0].reason.contains("shadow"),
+        s.diagnostics()[0].reason.contains("built-in preset"),
         "{:?}",
         s.diagnostics()
     );

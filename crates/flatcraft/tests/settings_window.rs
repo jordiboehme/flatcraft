@@ -208,9 +208,41 @@ fn preset_words_find_the_machines_row() {
         "grid origin",
         "hpgl",
         "corner speed",
+        // The labels of the rows Settings had.
+        "Knife compensation",
+        "Slow down at corners",
+        "Blade offset (mm)",
+        "HPGL form",
+        "Send speed (VS)",
+        "Units per mm",
+        "Grid origin x (mm)",
+        "Calibration",
+        // Its pages.
+        "Plotters",
+        "Profiles",
     ] {
         let hits = settings_window::search(query);
         assert_eq!(hits.first().map(|r| r.id), Some("machines"), "{query}");
+    }
+    // Words that other rows have too: it is among the hits.
+    for query in [
+        "Mats",
+        "firmware",
+        "fc",
+        "host",
+        "pivot",
+        "plt",
+        "steps",
+        "resolution",
+        "wizard",
+        "calibrate",
+        "vinyl cutter",
+        "pen select",
+        "blade tip",
+        "brake",
+    ] {
+        let hits = settings_window::search(query);
+        assert!(hits.iter().any(|r| r.id == "machines"), "{query}");
     }
 }
 

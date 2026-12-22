@@ -1060,16 +1060,21 @@ fn click_button(h: &mut AppHarness, name: &str) {
     h.run_plan();
 }
 
-/// Types a scale x without leaving the field.
-fn type_scale(h: &mut AppHarness, text: &str) {
-    h.get_by_label("Scale x").scroll_to_me();
+/// Types into the number field `label` without leaving it.
+fn type_number(h: &mut AppHarness, label: &str, text: &str) {
+    h.get_by_label(label).scroll_to_me();
     h.run_plan();
-    h.get_by_label("Scale x").click();
+    h.get_by_label(label).click();
     h.run_plan();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run_plan();
-    h.get_by_label("Scale x").type_text(text);
+    h.get_by_label(label).type_text(text);
     h.run_plan();
+}
+
+/// Types a scale x without leaving the field.
+fn type_scale(h: &mut AppHarness, text: &str) {
+    type_number(h, "Scale x", text);
 }
 
 /// Machines, Presets, on the own preset "Mine" with a changed scale x.
@@ -1157,19 +1162,205 @@ fn picking_a_machine_shows_its_preset() {
     assert!(shows_preset(&h, CAMEO));
 }
 
-/// Its preset is missing: the other tabs stay as they are.
+/// Its preset is missing: the other tabs stay as they are, whatever they
+/// show.
 #[test]
 fn a_machine_without_its_preset_changes_no_tab() {
     let dir = tempfile::tempdir().unwrap();
+    own_preset(&dir);
     let (s, _bus, _) = usb(&dir, "gone-plotter");
     let mut h = usb_window(&dir, &s);
     go(&mut h, Workspace::Machines);
     to_tab(&mut h, Tab::Presets);
+    // A preset of no machine, neither the design's nor the pick's.
+    click_preset(&mut h, "Jinka XL Pro 721");
     let before = draft(&h);
+    assert_ne!(before.0, "file-output-gpgl-cameo2");
     click_machine(&mut h, "Cameo");
     assert_eq!(draft(&h), before);
     assert!(app(&h).ui.profiles.load_error.is_none());
     assert!(h.query_by_label(presets::FOR_THIS_MACHINE).is_none());
+    // With changes: they stay, and nothing is asked.
+    changed(&mut h);
+    click_machine(&mut h, "Cameo");
+    assert_eq!(draft(&h), (MINE.to_string(), 1.01));
+    assert_eq!(app(&h).ui.profiles.leave, None);
+}
+
+/// A click on a machine always shows its preset, whatever the tabs show.
+#[test]
+fn a_click_on_the_picked_machine_shows_its_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    own_preset(&dir);
+    let (s, _bus, _) = usb(&dir, CAMEO);
+    let mut h = usb_window(&dir, &s);
+    go(&mut h, Workspace::Machines);
+    to_tab(&mut h, Tab::Presets);
+    click_machine(&mut h, "Cameo");
+    click_preset(&mut h, "Jinka XL Pro 721");
+    assert!(!shows_preset(&h, CAMEO));
+    click_machine(&mut h, "Cameo");
+    assert!(shows_preset(&h, CAMEO), "after a look at another one");
+    // With changes it asks, as often as it is clicked.
+    changed(&mut h);
+    for _ in 0..2 {
+        click_machine(&mut h, "Cameo");
+        assert_eq!(
+            app(&h).ui.profiles.leave,
+            Some(Leave::Plotter(CAMEO.into()))
+        );
+        click_button(&mut h, "Keep editing");
+        assert_eq!(draft(&h), (MINE.to_string(), 1.01));
+    }
+    click_button(&mut h, "Save preset");
+    h.run_plan();
+    click_machine(&mut h, "Cameo");
+    assert!(shows_preset(&h, CAMEO), "after Keep editing and Save");
+}
+
+#[test]
+fn a_deleted_preset_gives_way_to_the_machines() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = own_preset(&dir);
+    // The design is for File Output: its preset is not the one to show.
+    let (s, _bus, _) = usb(&dir, CAMEO);
+    let mut h = usb_window(&dir, &s);
+    go(&mut h, Workspace::Machines);
+    to_tab(&mut h, Tab::Presets);
+    click_machine(&mut h, "Cameo");
+    click_preset(&mut h, "Mine");
+    click_button(&mut h, "Delete preset");
+    click_button(&mut h, "Yes, delete");
+    h.run_plan();
+    assert!(!file.exists());
+    assert!(shows_preset(&h, CAMEO));
+}
+
+/// The reading guide of a simulator job asks for the simulator: the preset
+/// it imitates is open already, with its changes.
+#[test]
+fn the_preset_that_is_open_is_not_asked_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _bus, _) = usb(&dir, CAMEO);
+    let mut h = usb_window(&dir, &s);
+    go(&mut h, Workspace::Machines);
+    to_tab(&mut h, Tab::Presets);
+    click_preset(&mut h, "Silhouette Cameo 2");
+    let draft = app_mut(&mut h).ui.profiles.plotter.as_mut().unwrap();
+    draft.edit.notes = Some("Tap it.".into());
+    h.run_plan();
+    let ctx = h.ctx.clone();
+    let guide = Action::EditPlotter("simulator:silhouette-cameo-2".into());
+    app_mut(&mut h).apply(&ctx, vec![guide]);
+    h.run_plan();
+    assert_eq!(app(&h).ui.profiles.leave, None);
+    assert!(shows_preset(&h, CAMEO));
+    let d = app(&h).ui.profiles.plotter.as_ref().unwrap();
+    assert_eq!(d.edit.notes.as_deref(), Some("Tap it."));
+}
+
+/// A text that is no number is dropped when the workspace switches under
+/// its field, with the notice the field gives when it is left.
+#[test]
+fn a_number_that_cannot_be_read_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    own_preset(&dir);
+    let mut h = harness(&dir, session(&dir), false);
+    go(&mut h, Workspace::Machines);
+    to_tab(&mut h, Tab::Presets);
+    click_preset(&mut h, "Mine");
+    type_scale(&mut h, "1.0x");
+    go(&mut h, Workspace::Layout);
+    assert!(!asks(&h), "nothing to save");
+    let toasts: Vec<&str> = app(&h).ui.toasts.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(toasts.len(), 1, "{toasts:?}");
+    assert!(
+        toasts[0].contains("1.0x") && toasts[0].ends_with("Nothing changed."),
+        "{toasts:?}"
+    );
+    go(&mut h, Workspace::Machines);
+    assert_eq!(draft(&h).1, 1.0);
+    assert_eq!(app(&h).ui.toasts.len(), 1, "said once");
+}
+
+/// An export machine has no list of formats: its own preset comes first.
+#[test]
+fn an_export_machine_shows_its_own_preset_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    held::add_machine(&s, "cricut-design-space-svg", "Cricut", None);
+    let all = s.lock().unwrap().profiles.plotters();
+    let mut h = common::harness_sized(&dir, s, [1400.0, 1600.0], 8, |a| a);
+    go(&mut h, Workspace::Machines);
+    to_tab(&mut h, Tab::Presets);
+    click_machine(&mut h, "Cricut");
+    let groups = preset_groups(&h, &all);
+    assert_eq!(groups[0].0, presets::FOR_THIS_MACHINE);
+    assert_eq!(groups[0].1, ["Cricut Design Space (SVG)"]);
+    let shown: usize = groups.iter().map(|(_, l)| l.len()).sum();
+    assert_eq!(shown, all.iter().filter(|p| !p.simulator).count());
+}
+
+/// Discard answers for good: leaving right after it, before the picked
+/// preset was read, asks nothing.
+#[test]
+fn discard_in_the_banner_asks_no_second_time() {
+    let dir = tempfile::tempdir().unwrap();
+    own_preset(&dir);
+    let (s, _bus, _) = usb(&dir, CAMEO);
+    let mut h = usb_window(&dir, &s);
+    changed(&mut h);
+    click_machine(&mut h, "Cameo");
+    // On the Machine tab no preset is read.
+    to_tab(&mut h, Tab::Machine);
+    click_button(&mut h, "Discard");
+    go(&mut h, Workspace::Layout);
+    assert!(!asks(&h));
+    assert!(!flatcraft::ui::modal_open(app(&h)));
+    go(&mut h, Workspace::Machines);
+    to_tab(&mut h, Tab::Presets);
+    assert!(shows_preset(&h, CAMEO));
+}
+
+/// The numbers of the Mats tab count as those of Presets do.
+#[test]
+fn a_mat_number_still_being_typed_is_not_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    own_preset(&dir);
+    let mut h = harness(&dir, session(&dir), false);
+    go(&mut h, Workspace::Machines);
+    to_tab(&mut h, Tab::Mats);
+    click_preset(&mut h, "Mine");
+    click_button(&mut h, "Mat 12x12");
+    type_number(&mut h, "Grid origin y (mm)", "7");
+    go(&mut h, Workspace::Layout);
+    assert!(asks(&h));
+    click_button(&mut h, "Keep editing");
+    assert_eq!(app(&h).ui.manage.tab, Tab::Mats);
+    let d = app(&h).ui.profiles.plotter.as_ref().unwrap();
+    assert_eq!(d.edit.media[0].grid.origin_y_mm, 7.0);
+    assert_eq!(d.saved.media[0].grid.origin_y_mm, 0.0);
+}
+
+/// Escape in a field is the field's own, also with the question over the
+/// tabs: the next one answers it.
+#[test]
+fn a_field_keeps_its_escape_from_the_banner() {
+    let dir = tempfile::tempdir().unwrap();
+    own_preset(&dir);
+    let (s, _bus, _) = usb(&dir, CAMEO);
+    let mut h = usb_window(&dir, &s);
+    changed(&mut h);
+    click_machine(&mut h, "Cameo");
+    type_scale(&mut h, "1.5");
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert_eq!(draft(&h).1, 1.01, "the typing is taken back");
+    assert!(app(&h).ui.profiles.leave.is_some(), "the question stays");
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert_eq!(app(&h).ui.profiles.leave, None);
+    assert_eq!(draft(&h).1, 1.01);
 }
 
 /// The names of the preset list under each heading, from top to bottom.
@@ -1634,7 +1825,7 @@ fn presets_are_called_built_in_or_yours() {
     h.get_by_label(presets::READ_ONLY_CARD);
     h.get_by_label("Built-in presets stay as they are. Make your own copy to change a value. It keeps up with this one for everything you leave alone.");
     click_preset(&mut h, "Mine");
-    h.get_by_label("Your preset, based on silhouette-cameo-2");
+    h.get_by_label("Your preset, based on Silhouette Cameo 2");
     assert_eq!(presets::SAVE_AS, "Save as my own preset...");
     click_button(&mut h, presets::SAVE_AS);
     h.get_by_label("Save as my own preset");

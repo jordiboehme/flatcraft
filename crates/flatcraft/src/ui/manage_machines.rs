@@ -966,7 +966,8 @@ pub(crate) fn remove_why(row: Option<&Row>, rows: &[Row]) -> Option<&'static str
     }
 }
 
-/// The machines, one row each; a click picks one.
+/// The machines, one row each; a click picks one. A click on the picked
+/// one counts too: it brings its preset back into the other tabs.
 pub(crate) fn list_ui(ui: &mut Ui, t: &Tokens, st: &ManageState, rows: &[Row], out: &mut Vec<Do>) {
     // A row's fill reaches SPACE_4 past its text on every side, so the
     // fills meet and never cover each other's lines.
@@ -977,7 +978,7 @@ pub(crate) fn list_ui(ui: &mut Ui, t: &Tokens, st: &ManageState, rows: &[Row], o
         if on && st.scroll_to_pick {
             resp.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
         }
-        if resp.clicked() && !on {
+        if resp.clicked() {
             out.push(Do::Select(r.id.clone()));
         }
     }

@@ -197,6 +197,8 @@ pub struct ProfilesState {
     /// The draft with the number being typed in it, as leaving its field
     /// now would store it there ([`keep_typed`]).
     typed: Option<PlotterProfile>,
+    /// Why the number being typed cannot be read.
+    unread: Option<String>,
     /// A message for a toast, from a widget that cannot reach the app.
     notice: Option<String>,
     /// "Save notes" of a system preset was clicked in a form, which has no
@@ -443,6 +445,7 @@ pub(crate) fn asking(st: &ProfilesState) -> bool {
 /// that leaves the field no frame to do it itself: a key or a menu item
 /// that switches the workspace.
 pub(crate) fn keep_typed(st: &mut ProfilesState) {
+    st.unread = None;
     if let (Some(p), Some(d)) = (st.typed.take(), st.plotter.as_mut()) {
         d.edit = p;
     }
@@ -451,6 +454,8 @@ pub(crate) fn keep_typed(st: &mut ProfilesState) {
 /// Shows the preset `id`, or asks first when the open one has changes that
 /// are not saved ([`discard_banner`]).
 pub(crate) fn show_plotter(st: &mut ProfilesState, id: String) {
+    // A simulator shows the plotter it imitates, as in [`load`].
+    let id = flatcraft_device::imitated_or_self(&id).to_string();
     keep_typed(st);
     if !unsaved(st) {
         st.leave = None;
@@ -475,9 +480,13 @@ pub(crate) fn dialogs(
     delete_dialog(ctx, st, t, actions);
 }
 
-/// The tabs do not show any more: a number being typed counts, and Save as
-/// and Delete, which only they draw, close.
-pub(crate) fn away(st: &mut ProfilesState) {
+/// The tabs do not show any more: a number being typed counts (one that
+/// cannot be read is said, as when its field is left), and Save as and
+/// Delete, which only they draw, close.
+pub(crate) fn away(ctx: &egui::Context, st: &mut ProfilesState) {
+    if let Some(why) = st.unread.take() {
+        calc::toast(ctx, calc::dropped(&why));
+    }
     keep_typed(st);
     st.save_as = None;
     st.confirm_delete = None;
@@ -898,8 +907,20 @@ fn hex_id(ui: &mut Ui, on: bool, v: &mut u16) -> Response {
     number(ui, salt, on, v, &spec)
 }
 
-/// Set while a form draws with the number being typed in its draft
-/// ([`with_typed`]); true once a field put it there.
+/// What the field being typed into says while a form draws for
+/// [`with_typed`].
+#[derive(Debug, Clone, Default, PartialEq)]
+enum Typing {
+    /// Nothing yet.
+    #[default]
+    Asked,
+    /// The draft holds the number.
+    Put,
+    /// Its text cannot be read, for this reason.
+    Unread(String),
+}
+
+/// Where a form keeps its [`Typing`].
 fn typing_id() -> egui::Id {
     egui::Id::unique("flatcraft-preset-typing")
 }
@@ -914,10 +935,16 @@ fn number<T: egui::emath::Numeric>(
     spec: &Number<'_>,
 ) -> Response {
     let r = calc::number(ui, salt, on, v, spec).0;
-    let wanted = ui.data(|d| d.get_temp::<bool>(typing_id()).is_some());
+    let wanted = ui.data(|d| d.get_temp::<Typing>(typing_id()).is_some());
     if wanted && let Some(typed) = calc::typed(ui.ctx(), r.id, spec) {
-        *v = typed;
-        ui.data_mut(|d| d.insert_temp(typing_id(), true));
+        let said = match typed {
+            Ok(typed) => {
+                *v = typed;
+                Typing::Put
+            }
+            Err(why) => Typing::Unread(why),
+        };
+        ui.data_mut(|d| d.insert_temp(typing_id(), said));
     }
     r
 }
@@ -938,12 +965,17 @@ fn with_typed(ui: &mut Ui, st: &mut ProfilesState, add: impl FnOnce(&mut Ui, &mu
         _ => None,
     };
     if before.is_some() {
-        ui.data_mut(|d| d.insert_temp(typing_id(), false));
+        ui.data_mut(|d| d.insert_temp(typing_id(), Typing::Asked));
     }
     add(ui, st);
-    let typed = ui.data_mut(|d| d.remove_temp::<bool>(typing_id())) == Some(true);
+    let typing = ui.data_mut(|d| d.remove_temp::<Typing>(typing_id()));
+    let put = typing == Some(Typing::Put);
+    st.unread = match typing {
+        Some(Typing::Unread(why)) => Some(why),
+        _ => None,
+    };
     st.typed = match (before, st.plotter.as_mut()) {
-        (Some(before), Some(d)) if typed => Some(std::mem::replace(&mut d.edit, before)),
+        (Some(before), Some(d)) if put => Some(std::mem::replace(&mut d.edit, before)),
         _ => None,
     };
 }
@@ -1057,10 +1089,11 @@ pub fn list_name(ui: &Ui, name: &str, t: &Tokens) -> egui::text::LayoutJob {
     job
 }
 
-/// The name Save as offers for a copy of the preset `name`: "My ..." for a
+/// The name for a copy of the preset `name`, for Save as and every other
+/// way to make one: "My ..." for a
 /// built-in one, the name itself for an own one, each with the next free
 /// number when a preset of `presets` has it ("My Cameo (2)", then "(3)").
-fn copy_name(name: &str, system: bool, presets: &[PresetInfo]) -> String {
+pub(crate) fn copy_name(name: &str, system: bool, presets: &[PresetInfo]) -> String {
     let free = |n: &str| {
         let n = n.to_lowercase();
         presets.iter().all(|p| p.name.to_lowercase() != n)
@@ -1275,7 +1308,12 @@ fn plotter_page(
         let changed = d.changed();
         let mut revert = false;
         ui.vertical(|ui| {
-            header(ui, &name, parent.as_deref(), system, t);
+            // The parent by its name, as the list shows it.
+            let based_on = parent.as_deref().map(|id| {
+                let info = view.plotters.iter().find(|p| p.id == id);
+                info.map_or(id, |p| p.name.as_str())
+            });
+            header(ui, &name, based_on, system, t);
             preset_buttons(
                 ui,
                 PresetLine {
@@ -2720,6 +2758,8 @@ fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
                     st.plotter = None;
                     st.want_plotter = None;
                     st.leave = None;
+                    // The tabs go back to the preset of the picked machine.
+                    app.ui.manage.followed = None;
                 }
             }
             app.toast(Toast::info(format!("Deleted {name}.")));

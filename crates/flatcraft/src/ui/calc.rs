@@ -221,9 +221,13 @@ pub fn editing(ctx: &egui::Context) -> Option<Id> {
 }
 
 /// The value typed into the field `id` that does not count yet, as leaving
-/// the field now would take it: `None` when nobody types there, when the
-/// text is the one it began with, and when it cannot be read.
-pub fn typed<T: Numeric>(ctx: &egui::Context, id: Id, spec: &Number<'_>) -> Option<T> {
+/// the field now would take it, or why it cannot be read: `None` when
+/// nobody types there or when the text is the one it began with.
+pub fn typed<T: Numeric>(
+    ctx: &egui::Context,
+    id: Id,
+    spec: &Number<'_>,
+) -> Option<Result<T, String>> {
     if editing(ctx) != Some(id) {
         return None;
     }
@@ -231,8 +235,7 @@ pub fn typed<T: Numeric>(ctx: &egui::Context, id: Id, spec: &Number<'_>) -> Opti
     if e.text.trim() == e.shown.trim() {
         return None;
     }
-    let v = spec.of::<T>().read(&e.text, e.start).ok()?;
-    Some(T::from_f64(v))
+    Some(spec.of::<T>().read(&e.text, e.start).map(T::from_f64))
 }
 
 /// A dialog button's click (OK, Apply, Save preset). While a number field
