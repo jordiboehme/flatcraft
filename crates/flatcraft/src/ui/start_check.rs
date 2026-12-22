@@ -66,7 +66,7 @@ use super::dialog::Held;
 use super::files::FileRequest;
 use super::groups::card;
 use super::inspector::blocks::{HintButton, Tone, tone_card, tone_card_with};
-use super::job_picture::{self, OnePicture, Picture, Source};
+use super::job_picture::{self, OnePicture, Picture, Shows, Source};
 use super::jobs::{again, png_size};
 use super::metrics;
 use super::save_offer::{
@@ -428,7 +428,7 @@ impl StartCheck {
             writes_file: false,
             instead: None,
             drawing: drawing.filter(|d| !d.is_empty()),
-            picture: OnePicture::new(DRAWING_PX),
+            picture: OnePicture::new(Shows::Whole, DRAWING_PX),
         }
     }
 

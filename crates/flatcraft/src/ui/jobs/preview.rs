@@ -38,7 +38,7 @@ use crate::ui::canvas::{self, CanvasView, FillBudget, MaterialFill, MediaDraw};
 use crate::ui::cut::{self, CutShow, LabelCache};
 use crate::ui::frame::FrameCx;
 use crate::ui::icons::Icon;
-use crate::ui::job_picture::{OnePicture, Source as PictureSource};
+use crate::ui::job_picture::{OnePicture, Shows, Source as PictureSource};
 use crate::ui::theme::Tokens;
 use crate::ui::{IconLook, fonts, icon_button, icon_button_width, lock, metrics};
 
@@ -67,14 +67,12 @@ pub const NO_PLAN_MAT: &str = "The machine no longer has the mat this job was cu
 /// button in Layout that does the same.
 pub const ZOOM_TO_FIT: &str = "Zoom to fit";
 pub const ZOOM_TO_FIT_CARD: &str = "Shows the whole mat again. A double-click on the preview goes back and forth between the job and the mat.";
-pub const ZOOM_TO_FIT_PICTURE_CARD: &str =
-    "Shows the whole picture again. A double-click on the picture does the same.";
+pub const ZOOM_TO_FIT_PICTURE_CARD: &str = "Shows the whole picture again. A double-click on the picture goes back and forth between the job and the whole picture.";
 /// Fits what the picked job or step cuts into the view.
 pub const ZOOM_TO_JOB: &str = "Zoom to the job";
-pub const ZOOM_TO_JOB_CARD: &str = "Shows what the picked job or step cuts as large as it fits, so you see its details. A double-click on the preview does the same, and one more shows the whole mat again.";
+pub const ZOOM_TO_JOB_CARD: &str = "Shows what the picked job or step cuts as large as it fits, so you see its details. A double-click on the preview does the same, and one more goes back.";
 /// Why Zoom to the job is dimmed.
-pub const ONLY_A_PICTURE: &str =
-    "There is only a picture of this job. Scroll with the mouse wheel to zoom in on a part of it.";
+pub const NO_PART: &str = "FlatCraft finds no smaller part of this picture with the job on it. Scroll with the mouse wheel to zoom in.";
 pub const CUTS_NOTHING: &str = "What you picked cuts nothing, so there is nothing to zoom to.";
 
 /// Why a job with too much to draw shows its picture.
@@ -143,6 +141,8 @@ enum FitTo {
     Job,
     /// The picture of a job without a plan.
     Picture,
+    /// The part of that picture with the design.
+    Design,
 }
 
 impl Default for PreviewState {
@@ -153,7 +153,7 @@ impl Default for PreviewState {
             rect: None,
             fills: None,
             painted: canvas::PaintedFills::default(),
-            picture: OnePicture::new(PICTURE_PX),
+            picture: OnePicture::new(Shows::WholeAndDesign, PICTURE_PX),
         }
     }
 }
@@ -566,8 +566,8 @@ fn shown_of(
     read: Option<&Picked>,
 ) -> Shown {
     let read_picture = || {
-        let image = read.and_then(|r| r.picture.as_ref())?;
-        Some(PictureSource::Image(Arc::clone(image)))
+        let picture = read.and_then(|r| r.picture.as_ref())?;
+        Some(PictureSource::Decoded(Arc::clone(picture)))
     };
     // A job still being prepared has none yet.
     let png = |png: &Arc<Vec<u8>>| (!png.is_empty()).then(|| PictureSource::Png(Arc::clone(png)));
@@ -922,7 +922,10 @@ fn navigate(ui: &Ui, st: &mut PreviewState, picked: Option<&Pick>, rect: Rect, f
     );
     canvas::navigate(ui, &resp, &mut st.view);
     if resp.double_clicked() {
-        let at_job = st.fitted_to(picked) == Some((FitTo::Job, false));
+        let at_job = matches!(
+            st.fitted_to(picked),
+            Some((FitTo::Job | FitTo::Design, false))
+        );
         let next = if at_job { fits[0] } else { fits[1].or(fits[0]) };
         if let Some((to, what, room)) = next {
             st.fit_to(picked, to, what, room);
@@ -1040,7 +1043,15 @@ fn picture_view(
         let mm = picture.fitted(Vec2::splat(PICTURE_MM as f32));
         let whole = kurbo::Rect::new(0.0, 0.0, f64::from(mm.x), f64::from(mm.y));
         let inside = room.shrink2(vec2(metrics::SPACE_24, 0.0));
-        let fits = [Some((FitTo::Picture, whole, inside)), None];
+        let all = Rect::from_min_size(Pos2::ZERO, mm);
+        let design = picture.design_in(all).map(|r| {
+            let [x0, y0, x1, y1] = [r.min.x, r.min.y, r.max.x, r.max.y].map(f64::from);
+            kurbo::Rect::new(x0, y0, x1, y1)
+        });
+        let fits = [
+            Some((FitTo::Picture, whole, inside)),
+            design.map(|part| (FitTo::Design, part, inside)),
+        ];
         navigate(ui, st, picked, rect, fits);
         let at = st.view.rect_to_screen(whole);
         painter.with_clip_rect(room).image(
@@ -1056,7 +1067,10 @@ fn picture_view(
             ui.interact(shows, id, Sense::hover())
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, PICTURE_NAME));
         }
-        let texts = (ZOOM_TO_FIT_PICTURE_CARD, Some(ONLY_A_PICTURE));
+        let texts = (
+            ZOOM_TO_FIT_PICTURE_CARD,
+            design.is_none().then_some(NO_PART),
+        );
         zoom_buttons(ui, st, picked, rect, fits, texts);
     }
     let mut texts = Vec::new();

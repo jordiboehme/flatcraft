@@ -39,7 +39,7 @@ use flatcraft_engine::journal::{self, EndKind, Filter, Kind, RatingKind, Sort, S
 
 use super::groups::card;
 use super::icons::Icon;
-use super::job_picture::{self, OnePicture, Picture, RowPictures};
+use super::job_picture::{self, OnePicture, Picture, RowPictures, Shows};
 use super::jobs;
 use super::metrics;
 use super::outcome;
@@ -614,7 +614,7 @@ impl Default for JournalWindow {
             ids: Vec::new(),
             config_dir: PathBuf::new(),
             thumbs: RowPictures::default(),
-            large: OnePicture::new(job_picture::HOVER_PX),
+            large: OnePicture::new(Shows::Design, job_picture::HOVER_PX),
             failed: false,
             picked: BTreeSet::new(),
             anchor: None,

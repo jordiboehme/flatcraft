@@ -36,6 +36,7 @@ use flatcraft_engine::unlocked;
 use super::tree::{JobRow, RowKey, Source, Thumb};
 use super::{FlatCraftApp, again, preview};
 use crate::ui::canvas::MaterialFill;
+use crate::ui::job_picture::{Decoded, Shows, decode};
 use crate::ui::{Workspace, lock};
 
 /// Whether the data of an entry (by its id, in the config dir) is there.
@@ -84,7 +85,7 @@ pub(super) struct Picked {
     /// The material colour fills of each step of `job`.
     pub fills: StepFills,
     /// The picture, when `job` has no plan to draw.
-    pub picture: Option<Arc<egui::ColorImage>>,
+    pub picture: Option<Arc<Decoded>>,
     /// Why there is no `job`.
     pub unusable: Option<Unusable>,
 }
@@ -494,11 +495,11 @@ fn work(files: &Files, task: Task, config_dir: &Path) -> Answer {
 
 /// The picture of an entry whose `job` has no plan to draw: the job's own,
 /// else the `file` in the log.
-fn picture_of(job: Option<&FrozenJob>, file: Option<&Path>) -> Option<egui::ColorImage> {
+fn picture_of(job: Option<&FrozenJob>, file: Option<&Path>) -> Option<Decoded> {
     if job.is_some_and(|job| preview::no_plan_reason(job, None).is_none()) {
         return None;
     }
-    let decode = |png: &[u8]| super::picture_image(png, preview::PICTURE_PX);
+    let decode = |png: &[u8]| decode(png, Shows::WholeAndDesign, preview::PICTURE_PX);
     job.and_then(|job| decode(&job.thumbnail))
         .or_else(|| decode(&super::read_picture(file?)?))
 }

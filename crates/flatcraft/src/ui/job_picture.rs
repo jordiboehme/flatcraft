@@ -17,6 +17,8 @@ use std::thread::JoinHandle;
 
 use egui::{RectAlign, Response, RichText, TextureHandle, Vec2, vec2};
 
+use flatcraft_engine::job_picture::design_part;
+
 use super::jobs;
 use super::metrics;
 use super::theme::Tokens;
@@ -39,15 +41,18 @@ pub(crate) enum Source {
     /// A PNG in memory.
     Png(Arc<Vec<u8>>),
     /// Decoded already, on another thread.
-    Image(Arc<egui::ColorImage>),
+    Decoded(Arc<Decoded>),
 }
 
 /// A picture to draw.
 #[derive(Clone)]
 pub(crate) struct Picture {
     pub tex: TextureHandle,
-    /// Its size in the file, in pixels: the texture may be smaller.
+    /// The size in the file of what shows, in pixels: the texture may be
+    /// smaller.
     px: Vec2,
+    /// The part of `px` with the design, where it was asked for and found.
+    design: Option<egui::Rect>,
 }
 
 impl Picture {
@@ -55,6 +60,15 @@ impl Picture {
     /// pixels when there is room.
     pub fn fitted(&self, room: Vec2) -> Vec2 {
         fitted(self.px, room)
+    }
+
+    /// The part with the design on the picture drawn at `at`.
+    pub fn design_in(&self, at: egui::Rect) -> Option<egui::Rect> {
+        let to = egui::emath::RectTransform::from_to(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, self.px),
+            at,
+        );
+        Some(to.transform_rect(self.design?))
     }
 }
 
@@ -66,34 +80,82 @@ pub(crate) fn fitted(px: Vec2, room: Vec2) -> Vec2 {
     (px * (room.x / px.x).min(room.y / px.y)).max(Vec2::ZERO)
 }
 
-/// A decoded picture and its size in the file.
-type Decoded = (Arc<egui::ColorImage>, Vec2);
+/// What shows of a job picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shows {
+    /// All of it: the mat with the design.
+    Whole,
+    /// All of it, and where the design is.
+    WholeAndDesign,
+    /// Only the part with the design, so a small one can be known by it;
+    /// all of it when that part is not known or about as large.
+    Design,
+}
 
-/// Reads (with `reader`) and decodes `source`, its larger side at most
-/// `max` pixels. `None` when that is not possible: no file, no PNG, too large, or a
-/// crash over it.
-fn decode(source: Source, max: u32, reader: &Reader) -> Option<Decoded> {
+/// A decoded picture.
+pub(crate) struct Decoded {
+    image: Arc<egui::ColorImage>,
+    /// The size in the file of what shows, in pixels.
+    px: Vec2,
+    /// The part of `px` with the design ([`Shows::WholeAndDesign`]).
+    design: Option<egui::Rect>,
+}
+
+/// Decodes the job picture `png` for a texture with a larger side of at
+/// most `max` pixels. `None` for one [`jobs::picture_pixels`] leaves out.
+/// It may search the whole picture for its design, so do it on a thread.
+pub(crate) fn decode(png: &[u8], shows: Shows, max: u32) -> Option<Decoded> {
+    let mut pixels = jobs::picture_pixels(png)?;
+    let part = match shows {
+        Shows::Whole => None,
+        Shows::WholeAndDesign | Shows::Design => design_part(png, &pixels),
+    };
+    let mut design = None;
+    if let Some([x0, y0, x1, y1]) = part {
+        if shows == Shows::Design {
+            let part = tiny_skia::IntRect::from_ltrb(x0 as i32, y0 as i32, x1 as i32, y1 as i32);
+            pixels = pixels.clone_rect(part?)?;
+        } else {
+            let at = |x: u32, y: u32| egui::pos2(x as f32, y as f32);
+            design = Some(egui::Rect::from_min_max(at(x0, y0), at(x1, y1)));
+        }
+    }
+    Some(Decoded {
+        px: vec2(pixels.width() as f32, pixels.height() as f32),
+        design,
+        image: Arc::new(jobs::shrunk(pixels, max)),
+    })
+}
+
+/// Reads (with `reader`) and decodes `source`. `None` when that is not
+/// possible: no file, no PNG, too large, or a crash over it.
+fn read(source: Source, shows: Shows, max: u32, reader: &Reader) -> Option<Arc<Decoded>> {
     catch_unwind(AssertUnwindSafe(|| {
         let png = match source {
-            Source::Image(image) => {
-                let px = [image.width(), image.height()];
-                return Some((image, vec2(px[0] as f32, px[1] as f32)));
-            }
+            Source::Decoded(picture) => return Some(picture),
             Source::File(file) => Arc::new(reader(&file)?),
             Source::Png(png) => png,
         };
-        let (w, h) = jobs::png_size(&png)?;
-        let image = jobs::picture_image(&png, max)?;
-        Some((Arc::new(image), vec2(w as f32, h as f32)))
+        decode(&png, shows, max).map(Arc::new)
     }))
     .ok()
     .flatten()
 }
 
-fn upload(ctx: &egui::Context, name: String, picture: Option<Decoded>) -> Option<Picture> {
-    let (image, px) = picture?;
-    let tex = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
-    Some(Picture { tex, px })
+/// The pixels the card shows of the job picture `png` (tests).
+#[doc(hidden)]
+pub fn for_card(png: &[u8]) -> Option<Arc<egui::ColorImage>> {
+    Some(decode(png, Shows::Design, HOVER_PX)?.image)
+}
+
+fn upload(ctx: &egui::Context, name: String, picture: Option<Arc<Decoded>>) -> Option<Picture> {
+    let picture = picture?;
+    let image = Arc::clone(&picture.image);
+    Some(Picture {
+        tex: ctx.load_texture(name, image, egui::TextureOptions::LINEAR),
+        px: picture.px,
+        design: picture.design,
+    })
 }
 
 /// Work on a thread of its own, with a repaint once it is done.
@@ -128,17 +190,19 @@ impl<T: Send + 'static> Work<T> {
 
 /// One large picture, the one asked for last.
 pub(crate) struct OnePicture {
+    shows: Shows,
     /// The largest side of its texture, in pixels.
     max: u32,
     pub reader: Reader,
     /// What it is a picture of, and `None` when there is none to show.
     held: Option<(String, Option<Picture>)>,
-    running: Option<(String, Work<Option<Decoded>>)>,
+    running: Option<(String, Work<Option<Arc<Decoded>>>)>,
 }
 
 impl OnePicture {
-    pub fn new(max: u32) -> Self {
+    pub fn new(shows: Shows, max: u32) -> Self {
         Self {
+            shows,
             max,
             reader: from_disk(),
             held: None,
@@ -169,13 +233,14 @@ impl OnePicture {
             }
         }
         if !self.held.as_ref().is_some_and(|(of, _)| of == key) && self.running.is_none() {
-            let (max, reader) = (self.max, Arc::clone(&self.reader));
+            let (shows, max) = (self.shows, self.max);
+            let reader = Arc::clone(&self.reader);
             match source() {
-                source @ Source::Image(_) => {
-                    let picture = upload(ctx, texture_name(key), decode(source, max, &reader));
+                source @ Source::Decoded(_) => {
+                    let picture = upload(ctx, texture_name(key), read(source, shows, max, &reader));
                     self.held = Some((key.to_string(), picture));
                 }
-                source => match Work::start(ctx, move || decode(source, max, &reader)) {
+                source => match Work::start(ctx, move || read(source, shows, max, &reader)) {
                     Some(work) => self.running = Some((key.to_string(), work)),
                     None => self.held = Some((key.to_string(), None)),
                 },
@@ -209,9 +274,10 @@ fn texture_name(key: &str) -> String {
 // ---------------------------------------------------------------- rows
 
 /// What came of the row pictures read in one go, by row.
-type Rows = Vec<(String, Option<Decoded>)>;
+type Rows = Vec<(String, Option<Arc<Decoded>>)>;
 
-/// The small pictures of the rows of a list, by the id of the row.
+/// The small pictures of the rows of a list, by the id of the row: each
+/// shows the design ([`Shows::Design`]).
 pub(crate) struct RowPictures {
     pub reader: Reader,
     held: HashMap<String, Option<Picture>>,
@@ -275,7 +341,7 @@ impl RowPictures {
             self.running = Work::start(ctx, move || {
                 let max = jobs::THUMB_TEXTURE_PX as u32;
                 rows.into_iter()
-                    .map(|(id, file)| (id, decode(Source::File(file), max, &reader)))
+                    .map(|(id, file)| (id, read(Source::File(file), Shows::Design, max, &reader)))
                     .collect()
             });
             if self.running.is_none() {

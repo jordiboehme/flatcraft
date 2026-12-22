@@ -281,14 +281,20 @@ pub fn render_job_png(
 ) -> Result<Vec<u8>, CommandError> {
     check_px(max_px)?;
     let thicker = f64::from(max_px) / f64::from(JOB_LINES_PX);
-    draw_lines(
+    let mut lines = None;
+    let png = draw_lines(
         plotter,
         doc,
         View::Canvas(cut),
         max_px,
         mat_light,
-        thicker as f32,
-    )
+        (thicker as f32, &mut lines),
+    )?;
+    // Where they are on it, for who shows only that part.
+    Ok(match lines {
+        Some(lines) => crate::job_picture::with_lines(png, lines),
+        None => png,
+    })
 }
 
 /// The cut geometry of `doc`'s objects for `plotter`, with the same
@@ -361,17 +367,19 @@ fn draw(
     max_px: u32,
     mat_light: [u8; 3],
 ) -> Result<Vec<u8>, CommandError> {
-    draw_lines(plotter, doc, view, max_px, mat_light, 1.0)
+    draw_lines(plotter, doc, view, max_px, mat_light, (1.0, &mut None))
 }
 
-/// [`draw`] with the lines of the objects `thicker` times as wide.
+/// [`draw`] with the lines of the objects `thicker` times as wide. Says in
+/// `lines` where the lines of the objects that are cut lie on the picture;
+/// `None` when nothing is cut.
 fn draw_lines(
     plotter: &flatcraft_device::PlotterProfile,
     doc: &flatcraft_core::document::Document,
     view: View<'_>,
     max_px: u32,
     mat_light: [u8; 3],
-    thicker: f32,
+    (thicker, lines): (f32, &mut Option<crate::job_picture::PixelBox>),
 ) -> Result<Vec<u8>, CommandError> {
     let (media, _) = crate::commands::effective_media(plotter, &doc.job)?;
     let media = &shown_media(plotter, doc, media);
@@ -482,6 +490,30 @@ fn draw_lines(
                             dash,
                             ..Stroke::default()
                         };
+                        if alpha == 255 {
+                            let half = px(0.75 * thicker);
+                            let on = |mm: f64, at: f32, side: u32| {
+                                let on = (mm + f64::from(at)) * f64::from(sc);
+                                on.clamp(0.0, f64::from(side))
+                            };
+                            let r = kurbo::Shape::bounding_box(path).inflate(half, half);
+                            let now = [
+                                on(r.x0, ox, w).floor() as u32,
+                                on(r.y0, oy, h).floor() as u32,
+                                on(r.x1, ox, w).ceil() as u32,
+                                on(r.y1, oy, h).ceil() as u32,
+                            ];
+                            // One outside the picture has no line on it.
+                            if now[0] < now[2] && now[1] < now[3] {
+                                let b = lines.get_or_insert(now);
+                                *b = [
+                                    b[0].min(now[0]),
+                                    b[1].min(now[1]),
+                                    b[2].max(now[2]),
+                                    b[3].max(now[3]),
+                                ];
+                            }
+                        }
                         let ink = paint(Color::from_rgba8(c[0], c[1], c[2], alpha));
                         pm.stroke_path(&p, &ink, &stroke, mat, None);
                     }

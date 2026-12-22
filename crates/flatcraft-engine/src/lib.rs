@@ -26,6 +26,7 @@ pub mod devices;
 pub mod export;
 pub mod gate;
 pub mod job;
+pub mod job_picture;
 pub mod jobs;
 pub mod journal;
 pub mod lasso;

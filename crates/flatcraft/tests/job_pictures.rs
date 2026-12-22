@@ -260,6 +260,157 @@ fn a_job_without_a_picture_says_so_in_the_middle() {
     assert!(h.query_by_label(preview::ZOOM_TO_FIT).is_none());
 }
 
+// ---------------------------------------------------------------- the design on the picture
+
+/// A job picture as FlatCraft draws it: a circle of `mm` millimetres at
+/// the middle `at` of a mat of 305 x 330 mm. `old`: as up to 0.3.1, with
+/// 320 pixels and without a word where the design is. With it, the
+/// smallest box (in shares of the picture) that holds the circle.
+fn drawn(mm: f64, at: [f64; 2], old: bool) -> (Vec<u8>, Rect) {
+    use flatcraft_engine::preview;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut s = s.lock().unwrap();
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="300mm" height="300mm" viewBox="0 0 300 300"><circle cx="{}" cy="{}" r="{}" fill="none" stroke="#222"/></svg>"##,
+        at[0],
+        at[1],
+        mm / 2.0
+    );
+    s.execute(
+        "object.import_svg",
+        json!({ "svg": svg, "name": "circle" }),
+        Origin::User,
+    )
+    .unwrap();
+    let doc = s.doc().document.clone();
+    let plotter = s.profiles.plotter(&doc.job.plotter_id).unwrap();
+    let cut = preview::document_cut_geometry(&plotter, &doc, None);
+    let white = [255; 3];
+    let png = if old {
+        preview::render_document_png_cut(&plotter, &doc, &cut, 320, white)
+    } else {
+        preview::render_job_png(&plotter, &doc, &cut, 1024, white)
+    };
+    let m = plotter.media_or_first(&doc.job.media_id).unwrap().0;
+    let on = |x: f64, y: f64| {
+        egui::pos2(
+            ((x + m.grid.origin_x_mm) / m.width_mm) as f32,
+            ((y + m.grid.origin_y_mm) / m.height_mm) as f32,
+        )
+    };
+    let r = mm / 2.0;
+    let on = Rect::from_min_max(on(at[0] - r, at[1] - r), on(at[0] + r, at[1] + r));
+    (png.unwrap(), on)
+}
+
+/// The box of the ink (nearly black) on `image`, in shares of it.
+fn ink(image: &egui::ColorImage) -> Rect {
+    let mut b = Rect::NOTHING;
+    for (i, c) in image.pixels().iter().enumerate() {
+        if c.r().max(c.g()).max(c.b()) < 0x50 {
+            let (x, y) = (i % image.width(), i / image.width());
+            b.extend_with(egui::pos2(
+                x as f32 / image.width() as f32,
+                y as f32 / image.height() as f32,
+            ));
+        }
+    }
+    b
+}
+
+/// Hovers the one job of a journal with the picture `png` and gives the
+/// card's rect and the ink on its picture.
+fn card_of(png: &[u8]) -> (Rect, Rect) {
+    let dir = tempfile::tempdir().unwrap();
+    log(&dir, 1, "Bee", Some(png));
+    let mut h = window(&dir, [1400.0, 900.0]);
+    open(&mut h);
+    rest_on(&mut h, "Bee");
+    let r = card_is_right(&h, "Bee");
+    let image = job_picture::for_card(png).unwrap();
+    let (_, held) = app(&h).ui.journal.large_held().unwrap();
+    assert_eq!(held, [image.width(), image.height()], "the same picture");
+    (r, ink(&image))
+}
+
+/// A person looks for the bee, not for the mat: a small design in the
+/// corner of a large mat fills the card, on a new picture and on an old
+/// one.
+#[test]
+fn the_card_shows_the_design_and_not_the_mat() {
+    for old in [false, true] {
+        let (png, _) = drawn(60.0, [45.0, 50.0], old);
+        let (card, ink) = card_of(&png);
+        assert!(near(card.width(), 320.0) && near(card.height(), 320.0));
+        assert!(ink.width() > 0.7 && ink.height() > 0.7, "{old}: {ink:?}");
+        // There is a little of the mat around it.
+        assert!(ink.min.x > 0.02 && ink.max.x < 0.98, "{old}: {ink:?}");
+        assert!(ink.min.y > 0.02 && ink.max.y < 0.98, "{old}: {ink:?}");
+    }
+}
+
+#[test]
+fn a_tiny_design_is_not_blown_up_without_limit() {
+    // 6 mm are 6 pixels of an old picture: at most 4 points for each.
+    let (png, _) = drawn(6.0, [150.0, 150.0], true);
+    let (_, ink) = card_of(&png);
+    assert!((0.05..0.15).contains(&ink.width()), "{ink:?}");
+}
+
+#[test]
+fn a_design_as_large_as_the_mat_shows_whole() {
+    for old in [false, true] {
+        let (png, _) = drawn(280.0, [150.0, 150.0], old);
+        let (card, _) = card_of(&png);
+        // The whole mat is higher than wide; a part would be square.
+        let p = tiny_skia::Pixmap::decode_png(&png).unwrap();
+        let want = p.width() as f32 / p.height() as f32;
+        assert!(want < 0.95);
+        let is = card.width() / card.height();
+        assert!((is - want).abs() < 0.01, "{old}: {is} not {want}");
+    }
+}
+
+/// "Zoom to the job" and the double-click show the design on the picture
+/// of a job without a plan, and the whole picture again.
+#[test]
+fn the_picture_in_jobs_fits_the_design_too() {
+    for old in [false, true] {
+        let (png, on) = drawn(40.0, [60.0, 230.0], old);
+        let dir = tempfile::tempdir().unwrap();
+        log(&dir, 1, "Bee", Some(&png));
+        let mut h = window(&dir, LARGE_WINDOW);
+        to_jobs(&mut h);
+        let middle = area(&h).center();
+        let whole = app(&h).ui.jobs.preview.view;
+        let first = picture(&h);
+        assert!(first.height() > 700.0, "the whole picture comes first");
+        let button = h.get_by_label(preview::ZOOM_TO_JOB);
+        assert!(!button.accesskit_node().is_disabled());
+        button.click();
+        h.run_plan();
+        let job = app(&h).ui.jobs.preview.view;
+        // The box of the design on the screen, from the fitted picture.
+        let zoom = job.px_per_mm / whole.px_per_mm;
+        let to = |p: egui::Pos2| {
+            let on_whole = first.min + p.to_vec2() * first.size();
+            job.offset.to_pos2() + (on_whole - whole.offset.to_pos2()) * zoom
+        };
+        let at = Rect::from_min_max(to(on.min), to(on.max));
+        let room = Rect::from_min_max(
+            egui::pos2(area(&h).left(), text(&h, LABEL).bottom()),
+            egui::pos2(area(&h).right(), text(&h, preview::NO_PLAN_LOGGED).top()),
+        );
+        assert!(room.contains_rect(at), "{at:?} in {room:?}");
+        assert!(at.height() > 0.4 * room.height(), "{at:?} in {room:?}");
+        double_click(&mut h, middle);
+        assert_eq!(app(&h).ui.jobs.preview.view, whole);
+        double_click(&mut h, middle);
+        assert_eq!(app(&h).ui.jobs.preview.view, job);
+    }
+}
+
 // ---------------------------------------------------------------- the plan in Jobs
 
 /// Jobs with a job of a 40 x 30 mm rectangle that went to a file.
@@ -378,7 +529,7 @@ fn the_zoom_buttons_say_what_they_do_and_why_one_is_dimmed() {
         },
         {
             let (d, h) = old_job(LARGE_WINDOW, 320, 320);
-            (h, d, preview::ZOOM_TO_JOB, preview::ONLY_A_PICTURE)
+            (h, d, preview::ZOOM_TO_JOB, preview::NO_PART)
         },
         {
             let (d, h) = old_job(LARGE_WINDOW, 320, 320);
@@ -393,7 +544,7 @@ fn the_zoom_buttons_say_what_they_do_and_why_one_is_dimmed() {
         h.ctx
             .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
         let dimmed = h.get_by_label(name).accesskit_node().is_disabled();
-        assert_eq!(dimmed, card == preview::ONLY_A_PICTURE, "{name}");
+        assert_eq!(dimmed, card == preview::NO_PART, "{name}");
         h.get_by_label(name).hover();
         h.run_plan();
         h.run_plan();

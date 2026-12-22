@@ -170,19 +170,26 @@ pub(crate) fn decode_thumbnail(
 }
 
 /// Decodes a job picture (a PNG), shrunk so its larger side is at most
-/// `max` pixels. `None` when the bytes are not a PNG, and for one over
-/// [`MAX_PICTURE_BYTES`] or [`MAX_PICTURE_PIXELS`]: its size is read
-/// before it is decoded.
+/// `max` pixels. `None` for one [`picture_pixels`] leaves out.
 pub(crate) fn picture_image(png: &[u8], max: u32) -> Option<egui::ColorImage> {
+    Some(shrunk(picture_pixels(png)?, max))
+}
+
+/// Decodes a job picture (a PNG). `None` when the bytes are not a PNG, and
+/// for one over [`MAX_PICTURE_BYTES`] or [`MAX_PICTURE_PIXELS`]: its size
+/// is read before it is decoded.
+pub(crate) fn picture_pixels(png: &[u8]) -> Option<tiny_skia::Pixmap> {
     let (w, h) = png_size(png)?;
     if png.len() as u64 > MAX_PICTURE_BYTES || u64::from(w) * u64::from(h) > MAX_PICTURE_PIXELS {
         return None;
     }
-    let p = shrink(tiny_skia::Pixmap::decode_png(png).ok()?, max);
-    Some(egui::ColorImage::from_rgba_premultiplied(
-        [p.width() as usize, p.height() as usize],
-        p.data(),
-    ))
+    tiny_skia::Pixmap::decode_png(png).ok()
+}
+
+/// `pixels` for a texture, shrunk so the larger side is at most `max`.
+pub(crate) fn shrunk(pixels: tiny_skia::Pixmap, max: u32) -> egui::ColorImage {
+    let p = shrink(pixels, max);
+    egui::ColorImage::from_rgba_premultiplied([p.width() as usize, p.height() as usize], p.data())
 }
 
 /// The width and height in the head of a PNG, always its first chunk.
