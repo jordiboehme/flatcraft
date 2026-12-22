@@ -379,6 +379,20 @@ impl CutGeometry {
         self.per_object.get(&id).map_or(&[], |p| p.as_slice())
     }
 
+    /// What `o` cut on its own with `options` gives and leaves out, as
+    /// [`object_pieces`] would work it out again: before other objects,
+    /// bridges and dashes. `None` when it was built for other options; a
+    /// threshold that follows the blade is the same as its value.
+    pub(crate) fn alone(
+        &self,
+        o: &JobObject,
+        options: &CutOptions,
+    ) -> Option<(Arc<Vec<CutPiece>>, PieceFacts)> {
+        let solo = self.solo.get(&o.id).filter(|s| s.key.fits(o))?;
+        let knife = |c: &CutOptions| for_knife(c, self.min_width_mm);
+        (knife(options) == knife(&o.cut)).then(|| (solo.pieces.clone(), solo.facts))
+    }
+
     /// The box of what is cut of object `id`.
     pub fn bounds(&self, id: ObjectId) -> Option<Rect> {
         self.bounds.get(&id).copied().flatten()

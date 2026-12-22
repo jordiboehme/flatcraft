@@ -728,6 +728,11 @@ fn pieces_as(
             return (p.clone(), g.facts(o.id));
         }
     }
+    // A check fills in the Auto threshold, which changes nothing of the
+    // cut: a design of thousands of points is not cut a second time.
+    if let Some(own) = input.cut_geometry().alone(o, options) {
+        return own;
+    }
     let affine = o.transform.affine(o.local_bounds);
     // The lines that are not cut solid stay out, as in the shared cut,
     // unless the object's own mode cuts across objects.
@@ -4060,6 +4065,46 @@ pub(crate) mod tests {
             .resolve_material(doc.job.primary(), &plotter, None)
             .unwrap();
         JobInput::from_parts(doc, plotter, &material)
+    }
+
+    /// The check reads the cut geometry that is there. It cuts no object
+    /// again, and says the same as with a fresh cut.
+    #[test]
+    fn a_check_does_not_cut_a_design_twice() {
+        use crate::cutgeom::tests::NECK_OPENINGS;
+        let mut doc = sheet_doc(1);
+        let id = doc.objects[0].id;
+        // Two squares joined by a bar thinner than the knife can cut.
+        let bell = "M10 10H20V14.97H40V10H50V20H40V15.03H20V20H10Z";
+        let o = doc.get_mut(id).unwrap();
+        let mut path = o.geometry[0].clone();
+        path.path = BezPath::from_svg(bell).unwrap();
+        path.paint.fill = Some(flatcraft_core::geometry::FillRule::NonZero);
+        o.geometry = std::sync::Arc::new(vec![path]);
+        let input = input_of(&doc);
+        let o = &input.objects[0];
+        assert_eq!(o.cut.auto_threshold_mm, None, "it follows the blade");
+        let built = input.cut_geometry();
+        assert_eq!(built.facts(id).slivers, 1);
+        let filled_in = CutOptions {
+            auto_threshold_mm: Some(o.cut.threshold_or(Limits::of(&input).min_feature_mm)),
+            ..o.cut
+        };
+        let affine = o.transform.affine(o.local_bounds);
+        let (tol, width) = (input.tolerance_mm(), input.min_width_mm());
+        let (fresh, facts, _) = cutgeom::object_pieces(&o.geometry, &filled_in, affine, tol, width);
+        NECK_OPENINGS.set(0);
+        let report = check_light(&input, None);
+        assert!(report.issues.iter().any(|i| i.code == Code::ThinSlivers));
+        assert_eq!(NECK_OPENINGS.get(), 0, "nothing is cut again");
+        let (pieces, found) = pieces_as(&input, o, &filled_in);
+        assert_eq!((&*pieces, found), (&fresh, facts));
+        // Another mode is another cut.
+        let other = CutOptions {
+            mode: CutMode::AllLines,
+            ..o.cut
+        };
+        assert!(built.alone(o, &other).is_none());
     }
 
     /// The steps the hints count are the steps a send runs: a hidden,
