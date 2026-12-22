@@ -2432,6 +2432,15 @@ fn breaks_in_place(extra: Value) -> usize {
         }
     }
     assert_eq!(common::cut_lines(&s).len(), before_cut);
+    for p in s
+        .doc()
+        .document
+        .objects
+        .iter()
+        .flat_map(|o| o.geometry.iter())
+    {
+        assert_eq!(p.color, Some([0, 0, 0]), "letters are black, no gradient");
+    }
     parts.len()
 }
 

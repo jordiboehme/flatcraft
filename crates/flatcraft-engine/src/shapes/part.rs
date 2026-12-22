@@ -205,8 +205,8 @@ pub fn page_of(bounds: Rect) -> Rect {
 pub(crate) struct Built {
     /// Its paths in the original's local mm.
     paths: Vec<CutPath>,
-    /// The style of each of its rings in the original, in the order its
-    /// subpaths are written.
+    /// The style of each of its rings in the original, one per ring, in the
+    /// order its subpaths are written.
     styles: Vec<LineStyle>,
     /// Its page in the original's local mm.
     page: Rect,
@@ -216,9 +216,10 @@ pub(crate) struct Built {
 }
 
 /// Writes `paths` (in `o`'s local mm) as an SVG and imports it. `styles`:
-/// the style of each subpath, in the order they are written. A path of an
-/// SVG that has no single colour stays without one; those of a picture or
-/// a text have no colour at all and become black.
+/// one per ring, in the order the subpaths are written. A path of an SVG
+/// or a PDF without a colour has a gradient or a pattern and stays without
+/// one; those of a traced picture become black. (The letters of a text are
+/// black already.)
 pub(crate) fn build(
     o: &Object,
     paths: Vec<CutPath>,
@@ -226,8 +227,8 @@ pub(crate) fn build(
 ) -> Result<Built, CommandError> {
     let page = page_of(geometry::bounds(&paths).unwrap_or(Rect::ZERO));
     let colourless = match o.source {
-        Source::Svg { .. } => Colourless::Mixed,
-        _ => Colourless::Black,
+        Source::Svg { .. } | Source::Pdf { .. } => Colourless::Mixed,
+        Source::Raster { .. } => Colourless::Black,
     };
     let bytes: Arc<[u8]> = Arc::from(part_svg(&paths, page, colourless).into_bytes());
     let import = memo::svg(&bytes, memo::Fonts::ForDocument).map_err(|e| {
@@ -247,7 +248,12 @@ pub(crate) fn build(
 
 /// Puts `parts` (name, step, part) in the place of object `id`, in order,
 /// each with the object's placement, visibility, cut switch, cut options,
-/// keep mode and parent. The object is gone afterwards.
+/// keep mode and parent. The object is gone afterwards; it must exist.
+///
+/// Left to the caller, who knows what the parts are to each other: a group
+/// around them, and that no group ends up in two steps; the outlines
+/// (their sources), bridges (their hosts) and projections that name the
+/// object; and the selection.
 pub(crate) fn place(
     doc: &mut Document,
     id: ObjectId,
@@ -295,8 +301,15 @@ pub(crate) fn place(
 /// subpaths are written): one style for all of them becomes the part's
 /// own, else the part takes `object` (the original's style) and each ring
 /// of another style an exception by its key. When the part's rings do not
-/// match `styles` one to one, it keeps `object` alone.
+/// match `styles` one to one, which is an internal error, it keeps
+/// `object` alone.
 fn style_part(o: &mut Object, object: &LineStyle, styles: &[LineStyle]) {
+    debug_assert_eq!(
+        index_now(o).rings.len(),
+        styles.len(),
+        "one style per ring of '{}'",
+        o.name
+    );
     if let Some(first) = styles.first()
         && styles.iter().all(|s| s == first)
     {
@@ -350,9 +363,9 @@ pub fn part_svg(paths: &[CutPath], frame: Rect, colourless: Colourless) -> Strin
     let mixed = (colourless == Colourless::Mixed && paths.iter().any(|p| p.color.is_none()))
         .then(|| mixed_id(paths));
     if let Some(id) = &mixed {
-        // In page units with two different stops: usvg drops a gradient in
-        // box units on a flat line, and turns one of a single colour into
-        // that colour.
+        // In page units with two stops: usvg drops a gradient in box units
+        // on a flat line, and turns one with fewer than two stops into a
+        // plain colour.
         let x1 = x0 + w;
         let _ = write!(
             svg,

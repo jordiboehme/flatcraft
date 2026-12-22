@@ -792,6 +792,8 @@ fn run_text_to_paths(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, 
         if let Some(shape) = o.basic_shape.take() {
             o.frame = crate::basic_shape::page(&shape);
         }
+        // Its colour is the one its source draws it in from now on.
+        crate::offset::object::take_black(o);
         // Its lines are named by key from now on, as in any drawing.
         crate::line_styles::index_to_ring(o);
         // Its linked copies stay texts or shapes.

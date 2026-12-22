@@ -799,6 +799,37 @@ fn a_detached_outline_reopens_with_the_same_lines() {
     assert!(!s2.doc().document.get(ObjectId(a)).unwrap().cut_enabled);
 }
 
+/// A plain outline has the colour its SVG has, at once and not only after
+/// the project was opened again, however it became plain.
+#[test]
+fn a_plain_outline_has_the_same_colour_before_and_after_a_save() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 10.0, 10.0);
+    let b = square(&mut s, "b", 20.0, 60.0, 10.0);
+    let o = outline(&mut s, json!({ "ids": [a], "distance_mm": 3 }));
+    let o2 = outline(&mut s, json!({ "ids": [b], "distance_mm": 3 }));
+    run(&mut s, "object.detach_offset", json!({ "ids": [o] }));
+    run(&mut s, "object.delete", json!({ "ids": [b] }));
+    let colours = |s: &Session| -> Vec<Option<[u8; 3]>> {
+        [o, o2]
+            .iter()
+            .flat_map(|id| {
+                let o = s.doc().document.get(ObjectId(*id)).unwrap();
+                assert!(o.offset.is_none());
+                o.geometry.iter().map(|p| p.color).collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let now = colours(&s);
+    assert_eq!(now, [Some([0, 0, 0]); 2]);
+    let path = d.config.path().join("plain.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut s2 = common::session(&d);
+    run(&mut s2, "project.open", json!({ "path": path }));
+    assert_eq!(colours(&s2), now);
+}
+
 #[test]
 fn set_and_detach_describe_themselves() {
     let set = flatcraft_engine::registry::get("object.set_offset").unwrap();

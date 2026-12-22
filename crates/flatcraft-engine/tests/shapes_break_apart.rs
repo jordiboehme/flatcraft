@@ -924,3 +924,94 @@ fn the_parts_of_a_traced_picture_are_black() {
         }
     }
 }
+
+/// A PDF page of 60 x 40 mm with a square filled with a gradient from red
+/// to blue and a red square.
+fn gradient_pdf() -> Vec<u8> {
+    let content = "/Pattern cs /P1 scn 10 10 50 50 re f 1 0 0 rg 90 10 50 50 re f";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 170 113] /Contents 4 0 R /Resources << /Pattern << /P1 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Pattern /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [10 0 60 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >>".to_string(),
+    ];
+    let mut pdf = String::from("%PDF-1.7\n");
+    let mut at = Vec::new();
+    for (k, o) in objects.iter().enumerate() {
+        at.push(pdf.len());
+        pdf.push_str(&format!("{} 0 obj\n{o}\nendobj\n", k + 1));
+    }
+    let xref = pdf.len();
+    pdf.push_str("xref\n0 6\n0000000000 65535 f \n");
+    for a in at {
+        pdf.push_str(&format!("{a:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    ));
+    pdf.into_bytes()
+}
+
+/// The gradients of a PDF are gradients in the parts too, never black.
+#[test]
+fn a_gradient_of_a_pdf_stays_without_a_colour() {
+    let d = dirs();
+    let mut s = session(&d);
+    let file = d.out.path().join("sunset.pdf");
+    std::fs::write(&file, gradient_pdf()).unwrap();
+    let id = run(&mut s, "object.import", json!({ "path": file }))["id"]
+        .as_u64()
+        .unwrap();
+    assert!(matches!(object(&s, id).source, Source::Pdf { .. }));
+    let want = [None, Some([255, 0, 0])];
+    let was: Vec<_> = object(&s, id).geometry.iter().map(|p| p.color).collect();
+    assert_eq!(was, want);
+    let parts = parts_of(&break_apart(&mut s, &[id]));
+    let colours = |s: &Session| -> Vec<_> {
+        parts
+            .iter()
+            .flat_map(|p| object(s, *p).geometry.iter().map(|p| p.color))
+            .collect()
+    };
+    assert_eq!(colours(&s), want, "broken apart");
+
+    let path = d.out.path().join("p.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut s2 = session(&d);
+    run(&mut s2, "project.open", json!({ "path": path }));
+    assert_eq!(colours(&s2), want, "opened again");
+}
+
+/// What the person set on the object holds for its parts: hidden, Skip
+/// and what is kept.
+#[test]
+fn the_parts_keep_hidden_skip_and_keep() {
+    use flatcraft_core::document::KeepMode;
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [id], "keep": "stencil" }),
+    );
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [id], "cut": false }),
+    );
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [id], "visible": false }),
+    );
+    let parts = parts_of(&break_apart(&mut s, &[id]));
+    assert_eq!(parts.len(), 3);
+    for p in parts {
+        let o = object(&s, p);
+        assert!(!o.visible, "part {p}");
+        assert!(!o.cut_enabled, "part {p}");
+        assert_eq!(o.keep, KeepMode::Stencil, "part {p}");
+    }
+}

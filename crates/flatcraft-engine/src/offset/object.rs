@@ -82,9 +82,10 @@ pub fn build(o: &mut Object, sources: &[&Object]) {
 /// transform places the centre of `local_bounds`, so every placed point
 /// stays where it was. Afterwards the geometry, box and frame are what an
 /// import of the cache SVG gives (its viewBox starts at the frame's
-/// origin). An object whose frame already starts at the origin is left
-/// as it is.
+/// origin), and so is its colour ([`take_black`]). An object whose frame
+/// already starts at the origin only takes the colour.
 pub fn rebase(o: &mut Object) {
+    take_black(o);
     let by = -o.frame.origin().to_vec2();
     if by == kurbo::Vec2::ZERO {
         return;
@@ -102,6 +103,19 @@ pub fn rebase(o: &mut Object) {
     );
     o.local_bounds = o.local_bounds + by;
     o.frame = o.frame + by;
+}
+
+/// Gives the paths of `o` without a colour the black their own SVG draws
+/// them in, for an outline or a basic shape that becomes a plain object:
+/// made from its settings it has no colour, and an open would give
+/// it this one.
+pub(crate) fn take_black(o: &mut Object) {
+    if o.geometry.iter().all(|p| p.color.is_some()) {
+        return;
+    }
+    for p in Arc::make_mut(&mut o.geometry) {
+        p.color.get_or_insert([0, 0, 0]);
+    }
 }
 
 /// The transform whose `affine(local)` is the rigid motion `d` (a turn, a

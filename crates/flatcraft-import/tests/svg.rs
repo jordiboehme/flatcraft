@@ -380,6 +380,24 @@ fn an_invisible_fill_leaves_the_stroke_colour() {
     assert_eq!(bare.paths[0].color, None);
 }
 
+/// A gradient nobody sees is an invisible fill, too: all its stops are
+/// clear. One stop that shows is enough for it to count.
+#[test]
+fn an_invisible_gradient_leaves_the_stroke_colour() {
+    let square = |kind: &str, first: &str, last: &str| {
+        mm_page(&format!(
+            r##"<{kind} id="g"><stop offset="0" stop-color="#0000ff" stop-opacity="{first}"/><stop offset="1" stop-color="#00ff00" stop-opacity="{last}"/></{kind}><rect width="20" height="20" fill="url(#g)" stroke="#ff0000"/>"##
+        ))
+    };
+    for kind in ["linearGradient", "radialGradient"] {
+        let clear = square(kind, "0", "0");
+        assert_eq!(clear.paths.len(), 1, "{kind}");
+        assert!(clear.paths[0].paint.fill.is_some(), "{kind}");
+        assert_eq!(clear.paths[0].color, Some([255, 0, 0]), "{kind}");
+        assert_eq!(square(kind, "0", "1").paths[0].color, None, "{kind}");
+    }
+}
+
 #[test]
 fn a_colour_is_inherited_and_read_from_css() {
     let r = mm_page(

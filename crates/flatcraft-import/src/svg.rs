@@ -480,11 +480,23 @@ fn map(p: usvg::tiny_skia_path::Point, ts: Transform) -> Point {
     Point::new(f64::from(p.x), f64::from(p.y))
 }
 
+/// True when a fill can be seen: its opacity is not 0, and neither is that
+/// of every stop of its gradient.
+fn is_seen(fill: &usvg::Fill) -> bool {
+    let any = |stops: &[usvg::Stop]| stops.iter().any(|s| s.opacity().get() > 0.0);
+    fill.opacity().get() > 0.0
+        && match fill.paint() {
+            usvg::Paint::LinearGradient(g) => any(g.stops()),
+            usvg::Paint::RadialGradient(g) => any(g.stops()),
+            usvg::Paint::Color(_) | usvg::Paint::Pattern(_) => true,
+        }
+}
+
 /// The one colour a usvg path shows: its fill's, or its stroke's when it
-/// has no fill or one nobody sees (opacity 0). `None` when that paint is a
-/// gradient or a pattern.
+/// has no fill or one nobody sees ([`is_seen`]). `None` when that paint is
+/// a gradient or a pattern.
 fn color(p: &usvg::Path) -> Option<[u8; 3]> {
-    let fill = p.fill().filter(|f| f.opacity().get() > 0.0);
+    let fill = p.fill().filter(|f| is_seen(f));
     let paint = fill
         .map(|f| f.paint())
         .or_else(|| p.stroke().map(|s| s.paint()))?;
