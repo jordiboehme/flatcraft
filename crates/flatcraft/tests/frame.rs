@@ -295,7 +295,10 @@ fn the_journal_is_the_fifth_workspace() {
     assert_eq!((j.left, j.right), (&[][..], &[SidePanel::Journal][..]));
     assert!(!j.machines_dock && !j.debug && j.in_switcher && !j.document);
     assert!(!W::Journal.shows_document());
-    assert_eq!(switcher::holds(W::Journal), "Find \u{b7} Filter");
+    assert_eq!(
+        switcher::holds(W::Journal),
+        "Find \u{b7} Filter \u{b7} Picked"
+    );
     // Never a recent project's workspace.
     assert_eq!(W::Journal.saved_key(), None);
     assert_eq!(W::from_saved("Journal"), None);

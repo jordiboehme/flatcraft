@@ -29,7 +29,7 @@
 //!
 //! Test machine jobs show only with the Developer switch on.
 
-pub(super) mod bar;
+pub mod bar;
 pub(super) mod detail;
 pub(super) mod table;
 
@@ -45,6 +45,7 @@ use flatcraft_engine::cutlog::{self, CutEntry, CutLog, JobEnd};
 use flatcraft_engine::journal::{self as log_view, EndKind, Filter, Kind, RatingKind, Sort, When};
 
 use self::detail::Edits;
+use crate::ui::cut_bar;
 use crate::ui::frame::FrameCx;
 use crate::ui::job_picture::{self, OnePicture, RowPictures, Shows};
 use crate::ui::jobs;
@@ -82,7 +83,12 @@ pub const SORTED_UP: &str = "Sorted ascending";
 pub const SORT_CARD: &str = "Sorts the jobs by this column. Click again to turn the order around. Newest first is where it starts.";
 /// What the table says when jobs are there but none passes the search
 /// and the filters.
-pub const NONE_MATCH: &str = "No job matches. Clear the search or set a filter back to Any.";
+pub const NONE_MATCH: &str = "No job matches. Press Clear filters to see every job again.";
+/// The button that shows every job again, and its card.
+pub const CLEAR_FILTERS: &str = "Clear filters";
+pub const CLEAR_FILTERS_CARD: &str = "Shows every job again: empties the search, sets every filter back and turns Recipes and Show removed off. The order stays.";
+/// Why Clear filters is dimmed.
+pub const NOTHING_FILTERED: &str = "Nothing is filtered. You see every job.";
 /// The search field's name and its card.
 pub const SEARCH_NAME: &str = "Search the journal";
 pub const SEARCH_CARD: &str =
@@ -386,6 +392,34 @@ fn day(text: &str) -> Result<Option<jiff::civil::Date>, ()> {
 }
 
 impl Filters {
+    /// How many of time, machine, material, end, rating and kind are set.
+    fn set(&self) -> usize {
+        [
+            self.when != WhenPick::Any,
+            self.machine.is_some(),
+            self.material.is_some(),
+            self.end.is_some(),
+            self.rating.is_some(),
+            self.kind.is_some(),
+        ]
+        .into_iter()
+        .filter(|set| *set)
+        .count()
+    }
+
+    /// Something hides jobs: a filter, the search, Recipes or Show removed.
+    fn hides(&self) -> bool {
+        self.set() > 0 || !self.text.trim().is_empty() || self.recipes || self.removed
+    }
+
+    /// Everything back, the order stays.
+    fn clear(&mut self) {
+        *self = Filters {
+            sort: self.sort,
+            ..Filters::default()
+        };
+    }
+
     /// The engine's filter. A day field that does not read turns the
     /// dates off; an empty one leaves that end open.
     fn filter(&self, developer: bool) -> Filter {
@@ -575,11 +609,8 @@ impl JournalState {
         if self.filters.removed {
             self.unpick();
         }
-        self.filters = Filters {
-            recipes: true,
-            sort: self.filters.sort,
-            ..Filters::default()
-        };
+        self.filters.clear();
+        self.filters.recipes = true;
         self.scroll_to = Some(0);
     }
 
@@ -945,13 +976,15 @@ pub(super) enum Do {
 }
 
 /// Before the panels draw: Up and Down move the pick, unless a dialog
-/// (`cx.modal`), a text field or an open list has the keys. Then the rows
+/// (`cx.modal`), a text field or an open list has the keys, also one of
+/// the bar's footers ([`cut_bar::list_open`]). Then the rows
 /// follow what the bar changed in this frame, and the details what is
 /// picked now.
 pub(crate) fn before_panels(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let ctx = ui.ctx();
     let st = &mut cx.app.ui.journal;
-    if !cx.modal && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx) {
+    let list_open = egui::Popup::is_any_open(ctx) || cut_bar::list_open(ctx);
+    if !cx.modal && !ctx.egui_wants_keyboard_input() && !list_open {
         for (key, down) in [(egui::Key::ArrowUp, false), (egui::Key::ArrowDown, true)] {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
                 st.step_pick(down);

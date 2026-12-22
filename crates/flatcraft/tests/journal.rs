@@ -776,10 +776,33 @@ fn retype(h: &mut AppHarness, name: &str, with: &str) {
 }
 
 #[test]
-fn the_tool_row_texts_are_as_written() {
+fn the_bar_texts_are_as_written() {
     assert_eq!(
         jn::NONE_MATCH,
-        "No job matches. Clear the search or set a filter back to Any."
+        "No job matches. Press Clear filters to see every job again."
+    );
+    assert_eq!(jn::CLEAR_FILTERS, "Clear filters");
+    assert_eq!(
+        jn::CLEAR_FILTERS_CARD,
+        "Shows every job again: empties the search, sets every filter back and turns Recipes and Show removed off. The order stays."
+    );
+    assert_eq!(
+        jn::NOTHING_FILTERED,
+        "Nothing is filtered. You see every job."
+    );
+    assert_eq!(
+        jn::bar::GROUPS.map(|g| (g.title(), g.card())),
+        [
+            (
+                "Find",
+                "Find jobs by their name, material, machine or your notes, and choose which list you see."
+            ),
+            (
+                "Filter",
+                "Show only some jobs: of a time, a machine, a material, or by how it went."
+            ),
+            ("Picked", "What to do with the jobs you picked in the list."),
+        ]
     );
     assert_eq!(jn::SEARCH_NAME, "Search the journal");
     assert_eq!(
@@ -1027,56 +1050,6 @@ fn filters_stay_over_a_new_read() {
 }
 
 #[test]
-fn every_filter_and_head_has_a_card_and_takes_tab() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
-    choose(&mut h, jn::FILTER_WHEN, "Dates...");
-    let controls = [
-        (Role::TextInput, jn::SEARCH_NAME, jn::SEARCH_CARD),
-        (Role::ComboBox, jn::FILTER_WHEN, jn::WHEN_CARD),
-        (Role::TextInput, jn::FROM, jn::DATE_CARD),
-        (Role::TextInput, jn::TO, jn::DATE_CARD),
-        (Role::ComboBox, jn::FILTER_MACHINE, jn::MACHINE_CARD),
-        (Role::ComboBox, jn::FILTER_MATERIAL, jn::MATERIAL_CARD),
-        (Role::ComboBox, jn::FILTER_END, jn::END_CARD),
-        (Role::ComboBox, jn::FILTER_RATING, jn::RATING_CARD),
-        (Role::ComboBox, jn::FILTER_KIND, jn::KIND_CARD),
-        (Role::Button, jn::COL_WHEN, jn::SORT_CARD),
-        (Role::Button, jn::COL_DOCUMENT, jn::SORT_CARD),
-        (Role::Button, jn::COL_MACHINE, jn::SORT_CARD),
-        (Role::Button, jn::COL_MATERIAL, jn::SORT_CARD),
-        (Role::Button, jn::COL_END, jn::SORT_CARD),
-        (Role::Button, jn::COL_RATING, jn::SORT_CARD),
-    ];
-    for (role, name, card) in controls {
-        node(&h, role, name).hover();
-        h.run_plan();
-        h.run_plan();
-        assert!(
-            h.query_all_by_label_contains(card).next().is_some(),
-            "{name}: its card"
-        );
-    }
-    // Tab from the search field reaches each of them.
-    h.hover_at(egui::pos2(1.0, 1.0));
-    node(&h, Role::TextInput, jn::SEARCH_NAME).click();
-    h.run_plan();
-    let mut reached = std::collections::HashSet::new();
-    for _ in 0..40 {
-        for (role, name, _) in controls {
-            if node(&h, role, name).accesskit_node().is_focused() {
-                reached.insert(name);
-            }
-        }
-        h.key_press(egui::Key::Tab);
-        h.run_plan();
-    }
-    for (_, name, _) in controls {
-        assert!(reached.contains(name), "Tab never reaches {name}");
-    }
-}
-
-#[test]
 fn a_partly_read_journal_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let (_s, mut h, _log) =
@@ -1096,6 +1069,453 @@ fn a_partly_read_journal_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let (_s, h, _log) = journal_of(&dir, jobs(), vec![]);
     assert!(!shown(&h, jn::PARTLY_READ));
+}
+
+// ---------------------------------------------------------------- the bar
+
+use flatcraft::ui::collapse::{self, Level};
+use flatcraft::ui::jobs::bar as jobs_bar;
+use jn::bar::JournalGroup;
+
+/// The six combos of Filter, row by row.
+const COMBOS: [&str; 6] = [
+    jn::FILTER_WHEN,
+    jn::FILTER_MACHINE,
+    jn::FILTER_MATERIAL,
+    jn::FILTER_END,
+    jn::FILTER_RATING,
+    jn::FILTER_KIND,
+];
+
+/// Makes the window `width` wide.
+fn widen(h: &mut AppHarness, width: f32) {
+    h.set_size(egui::vec2(width, 900.0));
+    h.run_plan();
+}
+
+/// The panel the bar is painted on, right of the workspace tile.
+fn bar_panel(h: &AppHarness) -> egui::Rect {
+    let area = bar(h);
+    common::painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) => Some(r.rect),
+            _ => None,
+        })
+        .filter(|r| {
+            (r.height() - metrics::TILE_HEIGHT).abs() < 0.5
+                && r.left() >= area.left() - 0.5
+                && r.width() > 100.0
+        })
+        .max_by(|a, b| a.width().total_cmp(&b.width()))
+        .expect("the bar's panel")
+}
+
+/// The controls on the bar itself: name, role and rect.
+fn on_bar(h: &AppHarness) -> Vec<(String, Role, egui::Rect)> {
+    let area = bar(h);
+    let mut out = Vec::new();
+    for role in [Role::Button, Role::ComboBox, Role::TextInput] {
+        for n in h.query_all_by_role(role) {
+            let r = n.rect();
+            if area.contains(r.center()) {
+                out.push((n.accesskit_node().label().unwrap_or_default(), role, r));
+            }
+        }
+    }
+    out
+}
+
+/// The control `name` on the bar itself.
+fn bar_rect(h: &AppHarness, name: &str) -> Option<egui::Rect> {
+    on_bar(h)
+        .into_iter()
+        .find(|(n, ..)| n == name)
+        .map(|(_, _, r)| r)
+}
+
+/// A footer of the bar, not a tile: as tall as a footer.
+fn is_footer(h: &AppHarness, name: &str) -> bool {
+    bar_rect(h, name).is_some_and(|r| r.height() <= metrics::GROUP_FOOTER + 0.5)
+}
+
+/// Every control stands inside the bar and over no other one.
+fn nothing_cut_off(h: &AppHarness, what: &str) {
+    let panel = bar_panel(h);
+    let all = on_bar(h);
+    for (i, (name, _, r)) in all.iter().enumerate() {
+        assert!(
+            panel.expand(0.5).contains_rect(*r),
+            "{what}: {name} {r:?} is not in {panel:?}"
+        );
+        for (other, _, o) in &all[i + 1..] {
+            assert!(
+                !r.shrink(0.5).intersects(o.shrink(0.5)),
+                "{what}: {name} {r:?} over {other} {o:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_journal_bar_fits_at_every_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    for dates in [false, true] {
+        if dates {
+            widen(&mut h, 1400.0);
+            choose(&mut h, jn::FILTER_WHEN, "Dates...");
+            h.hover_at(egui::pos2(1.0, 1.0));
+        }
+        for width in (900..=1700).step_by(50) {
+            widen(&mut h, width as f32);
+            let what = format!("{width}, dates {dates}");
+            nothing_cut_off(&h, &what);
+            assert!(is_footer(&h, "Find"), "{what}");
+            assert!(is_footer(&h, "Picked"), "{what}");
+            for name in [jn::SEARCH_NAME, jn::RECIPES, jn::REMOVED, jn::REMOVE] {
+                assert!(bar_rect(&h, name).is_some(), "{what}: {name}");
+            }
+            let filter = if dates { "Filter (1)" } else { "Filter" };
+            if !is_footer(&h, filter) {
+                assert!(bar_rect(&h, filter).is_some(), "{what}: no tile");
+                assert!(dates, "{what}: without days every filter shows");
+                continue;
+            }
+            for name in COMBOS {
+                assert!(bar_rect(&h, name).is_some(), "{what}: {name}");
+            }
+            // With its label, so one click clears them.
+            let clear = bar_rect(&h, jn::CLEAR_FILTERS).expect("the button");
+            assert!(clear.width() > metrics::BIG_MIN_WIDTH, "{what}: {clear:?}");
+            assert_eq!(bar_rect(&h, jn::FROM).is_some(), dates, "{what}");
+            assert_eq!(bar_rect(&h, jn::TO).is_some(), dates, "{what}");
+        }
+    }
+}
+
+#[test]
+fn the_journal_bar_folds_filter_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    let widths = |h: &AppHarness| COMBOS.map(|c| bar_rect(h, c).expect(c).width().round());
+    let level = |h: &AppHarness| collapse::level(&h.ctx, jn::bar::bar_id()).expect("drawn");
+    assert_eq!(level(&h), Level::Full);
+    assert_eq!(widths(&h), [176.0, 128.0, 176.0, 176.0, 128.0, 176.0]);
+    // Time, machine and material over end, rating and kind.
+    let at = |h: &AppHarness, c: &str| bar_rect(h, c).unwrap();
+    for i in 0..3 {
+        let (top, under) = (at(&h, COMBOS[i]), at(&h, COMBOS[i + 3]));
+        assert!((top.left() - under.left()).abs() < 0.5, "{}", COMBOS[i]);
+        assert!(top.bottom() <= under.top(), "{}", COMBOS[i]);
+        assert!((top.height() - metrics::COMPACT_HEIGHT).abs() < 0.5);
+    }
+    let search = at(&h, jn::SEARCH_NAME);
+    assert!((search.width() - 200.0).abs() < 0.5, "{search:?}");
+    assert!((search.height() - metrics::COMPACT_HEIGHT).abs() < 0.5);
+    assert!(search.bottom() <= at(&h, jn::RECIPES).top());
+    // Narrower, every combo gives way first; the field keeps its width.
+    choose(&mut h, jn::FILTER_WHEN, "Dates...");
+    widen(&mut h, 1050.0);
+    assert_eq!(level(&h), Level::Folded(1));
+    assert_eq!(widths(&h), [112.0; 6]);
+    assert!((at(&h, jn::SEARCH_NAME).width() - 200.0).abs() < 0.5);
+    // At the smallest window Filter is its tile, with all of it in its list.
+    widen(&mut h, flatcraft::ui::MIN_WINDOW[0]);
+    assert_eq!(level(&h), Level::Folded(3));
+    assert!(!is_footer(&h, "Filter (1)"));
+    assert!(h.query_by_label(jn::FILTER_KIND).is_none());
+    press(&mut h, "Filter (1)");
+    h.run_plan();
+    for c in COMBOS {
+        node(&h, Role::ComboBox, c);
+        // With its name beside it.
+        assert!(common::painted_texts(&h).iter().any(|t| t == c), "{c}");
+    }
+    node(&h, Role::TextInput, jn::FROM);
+    node(&h, Role::TextInput, jn::TO);
+    node(&h, Role::Button, jn::CLEAR_FILTERS);
+    // A pick there filters, and the list stays open.
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo B");
+    assert_eq!(rows(&h), ["redfox"]);
+    // It stays open.
+    node(&h, Role::ComboBox, jn::FILTER_KIND);
+}
+
+/// The arrows move the pick, but not while a list of the bar is open.
+#[test]
+fn an_open_list_of_the_journal_bar_keeps_the_arrows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    pick_row(&mut h, "Bee", egui::Modifiers::NONE);
+    press(&mut h, "Filter");
+    h.run_plan();
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_eq!(picked(&h), ["bee"]);
+}
+
+#[test]
+fn clear_filters_brings_every_job_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    let clear_dimmed = |h: &AppHarness| {
+        node(h, Role::Button, jn::CLEAR_FILTERS)
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(clear_dimmed(&h));
+    node(&h, Role::Button, jn::COL_DOCUMENT).click();
+    h.run_plan();
+    assert!(clear_dimmed(&h), "an order hides nothing");
+    // Each of these alone wakes it.
+    retype(&mut h, jn::SEARCH_NAME, "fox");
+    assert!(!clear_dimmed(&h), "a search");
+    retype(&mut h, jn::SEARCH_NAME, "");
+    press(&mut h, jn::REMOVED);
+    assert!(!clear_dimmed(&h), "Show removed");
+    press(&mut h, jn::CLEAR_FILTERS);
+    assert!(clear_dimmed(&h));
+    assert!(node_missing(&h, jn::PUT_BACK), "Show removed is off");
+    retype(&mut h, jn::SEARCH_NAME, "fox");
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo B");
+    press(&mut h, jn::RECIPES);
+    assert!(rows(&h).is_empty());
+    // What the empty table says to press.
+    assert!(shown(&h, jn::NONE_MATCH));
+    assert!(card_shows(
+        &mut h,
+        jn::CLEAR_FILTERS,
+        jn::CLEAR_FILTERS_CARD
+    ));
+    press(&mut h, jn::CLEAR_FILTERS);
+    assert_eq!(rows(&h), ["bee", "fox", "cal", "owl", "redfox"]);
+    assert_eq!(arrow(&h, jn::COL_DOCUMENT).as_deref(), Some("^"));
+    assert!(clear_dimmed(&h));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    assert!(card_shows(&mut h, jn::CLEAR_FILTERS, jn::NOTHING_FILTERED));
+    let field = node(&h, Role::TextInput, jn::SEARCH_NAME);
+    assert_eq!(field.value().unwrap_or_default(), "");
+}
+
+/// Clear filters turns Show removed off, and the pick of the other list
+/// goes, as with the toggle.
+#[test]
+fn clear_filters_leaves_the_removed_list_without_its_pick() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = three_logged(&dir);
+    remove_ant_and_bat(&mut h);
+    press(&mut h, jn::REMOVED);
+    pick_row(&mut h, "Bat", egui::Modifiers::NONE);
+    press(&mut h, jn::CLEAR_FILTERS);
+    assert_eq!(rows(&h), ["c"]);
+    assert!(picked(&h).is_empty());
+}
+
+#[test]
+fn the_filter_group_says_how_many_are_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    assert!(is_footer(&h, "Filter"));
+    retype(&mut h, jn::SEARCH_NAME, "fox");
+    assert!(is_footer(&h, "Filter"), "the search does not count");
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo B");
+    assert!(is_footer(&h, "Filter (1)"));
+    choose(&mut h, jn::FILTER_KIND, "Designs");
+    assert!(is_footer(&h, "Filter (2)"));
+    assert!(bar_rect(&h, "Filter (1)").is_none());
+    press(&mut h, jn::CLEAR_FILTERS);
+    assert!(is_footer(&h, "Filter"));
+}
+
+/// The footers of Find and Picked open their controls as a list too.
+#[test]
+fn the_find_and_picked_footers_open_their_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    let under_bar = |h: &AppHarness, role: Role, name: &str| {
+        let bottom = bar(h).bottom();
+        h.query_all_by_role_and_label(role, name)
+            .map(|n| n.rect())
+            .find(|r| r.top() >= bottom - 1.0 && inside(h, r.center()))
+    };
+    press(&mut h, "Find");
+    h.run_plan();
+    let field = under_bar(&h, Role::TextInput, jn::SEARCH_NAME).expect("the search field");
+    under_bar(&h, Role::Button, jn::REMOVED).expect("Show removed");
+    let recipes = under_bar(&h, Role::Button, jn::RECIPES).expect("Recipes");
+    // One per line, and typing there keeps the list.
+    assert!(recipes.top() >= field.bottom());
+    common::click_at(&mut h, field.center());
+    h.event(egui::Event::Text("owl".into()));
+    h.run_plan();
+    assert_eq!(rows(&h), ["owl"]);
+    assert!(under_bar(&h, Role::TextInput, jn::SEARCH_NAME).is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(under_bar(&h, Role::TextInput, jn::SEARCH_NAME).is_none());
+    pick_row(&mut h, "Owl", egui::Modifiers::NONE);
+    press(&mut h, "Picked");
+    h.run_plan();
+    let remove = under_bar(&h, Role::Button, jn::REMOVE).expect("Remove");
+    common::click_at(&mut h, remove.center());
+    h.run_plan();
+    assert_eq!(restore_toasts(&h), [["owl"]]);
+    assert!(under_bar(&h, Role::Button, jn::REMOVE).is_none(), "closed");
+}
+
+#[test]
+fn every_control_of_the_journal_bar_has_a_card_and_takes_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut es = jobs();
+    let redfox = es.remove(1);
+    let (_s, mut h) = window(&dir);
+    let log_ = Arc::new(Mutex::new(CutLog {
+        entries: es,
+        removed_entries: vec![redfox],
+        ..CutLog::default()
+    }));
+    shared_reader(&mut h, &log_);
+    open(&mut h);
+    // Nothing picked: dimmed, with why.
+    assert!(card_shows(&mut h, jn::REMOVE, jn::NOTHING_PICKED));
+    press(&mut h, jn::REMOVED);
+    assert!(card_shows(&mut h, jn::PUT_BACK, jn::NOTHING_PICKED));
+    press(&mut h, jn::REMOVED);
+    choose(&mut h, jn::FILTER_WHEN, "Dates...");
+    pick_row(&mut h, "Owl", egui::Modifiers::NONE);
+    let find = JournalGroup::Find.card();
+    let filter = JournalGroup::Filter.card();
+    let of_picked = JournalGroup::Picked.card();
+    // In the order Tab takes them.
+    let controls = [
+        (Role::TextInput, jn::SEARCH_NAME, jn::SEARCH_CARD),
+        (Role::Button, jn::RECIPES, jn::RECIPES_CARD),
+        (Role::Button, jn::REMOVED, jn::REMOVED_CARD),
+        (Role::Button, "Find", find),
+        (Role::ComboBox, jn::FILTER_WHEN, jn::WHEN_CARD),
+        (Role::ComboBox, jn::FILTER_MACHINE, jn::MACHINE_CARD),
+        (Role::ComboBox, jn::FILTER_MATERIAL, jn::MATERIAL_CARD),
+        (Role::ComboBox, jn::FILTER_END, jn::END_CARD),
+        (Role::ComboBox, jn::FILTER_RATING, jn::RATING_CARD),
+        (Role::ComboBox, jn::FILTER_KIND, jn::KIND_CARD),
+        (Role::TextInput, jn::FROM, jn::DATE_CARD),
+        (Role::TextInput, jn::TO, jn::DATE_CARD),
+        (Role::Button, jn::CLEAR_FILTERS, jn::CLEAR_FILTERS_CARD),
+        (Role::Button, "Filter (1)", filter),
+        (Role::Button, jn::REMOVE, jn::REMOVE_CARD),
+        (Role::Button, "Picked", of_picked),
+        (Role::Button, jn::COL_WHEN, jn::SORT_CARD),
+        (Role::Button, jn::COL_DOCUMENT, jn::SORT_CARD),
+        (Role::Button, jn::COL_MACHINE, jn::SORT_CARD),
+        (Role::Button, jn::COL_MATERIAL, jn::SORT_CARD),
+        (Role::Button, jn::COL_END, jn::SORT_CARD),
+        (Role::Button, jn::COL_RATING, jn::SORT_CARD),
+    ];
+    for (role, name, card) in controls {
+        node(&h, role, name).hover();
+        h.run_plan();
+        h.run_plan();
+        assert!(
+            h.query_all_by_label_contains(card).next().is_some(),
+            "{name}: its card"
+        );
+    }
+    h.hover_at(egui::pos2(1.0, 1.0));
+    node(&h, Role::TextInput, jn::SEARCH_NAME).click();
+    h.run_plan();
+    let mut reached: Vec<&str> = Vec::new();
+    for _ in 0..60 {
+        for (role, name, _) in controls {
+            if node(&h, role, name).accesskit_node().is_focused() && !reached.contains(&name) {
+                reached.push(name);
+            }
+        }
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+    }
+    let bar_order: Vec<&str> = reached
+        .iter()
+        .copied()
+        .filter(|n| controls[..16].iter().any(|(_, c, _)| c == n))
+        .collect();
+    let want: Vec<&str> = controls[..16].iter().map(|(_, n, _)| *n).collect();
+    assert_eq!(bar_order, want, "Tab walks the bar from left to right");
+    for (_, name, _) in controls {
+        assert!(reached.contains(&name), "Tab never reaches {name}");
+    }
+    // Put back, once a removed job is picked.
+    press(&mut h, jn::REMOVED);
+    pick_row(&mut h, "Red fox", egui::Modifiers::NONE);
+    assert!(card_shows(&mut h, jn::PUT_BACK, jn::PUT_BACK_CARD));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    node(&h, Role::TextInput, jn::SEARCH_NAME).click();
+    h.run_plan();
+    let on_it = (0..40).any(|_| {
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+        node(&h, Role::Button, jn::PUT_BACK)
+            .accesskit_node()
+            .is_focused()
+    });
+    assert!(on_it, "Tab never reaches Put back");
+}
+
+/// The Journal's bar draws its groups like its sisters: footers on one
+/// line at the same height as those of Jobs.
+#[test]
+fn the_journal_bar_looks_like_the_jobs_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    let foot = |h: &AppHarness, name: &str| h.get_by_role_and_label(Role::Button, name).rect();
+    let ours: Vec<_> = jn::bar::GROUPS
+        .iter()
+        .map(|g| foot(&h, g.title()).y_range())
+        .collect();
+    leave(&mut h, Workspace::Jobs);
+    let theirs = foot(&h, &jobs_bar::footer_name(jobs_bar::JobsGroup::Job)).y_range();
+    assert!(ours.iter().all(|y| *y == theirs), "{ours:?} {theirs:?}");
+}
+
+/// Dragged as wide as it goes, the Details panel leaves the table its
+/// columns: Material goes, then Machine, and the rest shows whole.
+#[test]
+fn a_wide_details_panel_leaves_the_table_usable() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    let edge = h.get_by_label("Resize panel").rect().center();
+    h.drag_at(edge);
+    h.run_plan();
+    h.hover_at(egui::pos2(100.0, edge.y));
+    h.run_plan();
+    h.drop_at(egui::pos2(100.0, edge.y));
+    h.run_plan();
+    for width in [1400.0, 1700.0, 1100.0, 900.0] {
+        widen(&mut h, width);
+        let table = app(&h).ui.journal.rect.expect("the table");
+        for head in [jn::COL_WHEN, jn::COL_DOCUMENT, jn::COL_END, jn::COL_RATING] {
+            let r = node(&h, Role::Button, head).rect();
+            assert!(table.contains_rect(r), "{width}: {head} {r:?} in {table:?}");
+        }
+        // The column under the last head shows whole too.
+        let rating = node(&h, Role::Button, jn::COL_RATING).rect();
+        let not_rated = h
+            .query_all_by_label(jb::NOT_RATED)
+            .map(|n| n.rect())
+            .find(|r| table.contains(r.center()))
+            .expect("a cell of Rating");
+        assert!(not_rated.right() <= table.right(), "{width}: {not_rated:?}");
+        assert!(rating.left() - table.left() > 400.0, "{width}: {rating:?}");
+        if width <= 1400.0 {
+            assert!(node_missing(&h, jn::COL_MATERIAL), "{width}");
+            assert!(node_missing(&h, jn::COL_MACHINE), "{width}");
+        }
+        let detail = app(&h).ui.journal.detail.expect("the details");
+        assert!(detail.width() > 250.0, "{width}: {detail:?}");
+    }
 }
 
 // ---------------------------------------------------------------- fix round 1 (Task 9)
@@ -1680,51 +2100,6 @@ fn put_back_is_dimmed_with_nothing_picked() {
             .is_disabled()
     );
     assert!(card_shows(&mut h, jn::PUT_BACK, jn::PUT_BACK_CARD));
-}
-
-#[test]
-fn removed_remove_and_put_back_have_cards_and_take_tab() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut es = jobs();
-    let redfox = es.remove(1);
-    let (_s, mut h) = window(&dir);
-    let log_ = Arc::new(Mutex::new(CutLog {
-        entries: es,
-        removed_entries: vec![redfox],
-        ..CutLog::default()
-    }));
-    shared_reader(&mut h, &log_);
-    open(&mut h);
-    assert!(card_shows(&mut h, jn::REMOVED, jn::REMOVED_CARD));
-    pick_row(&mut h, "Owl", egui::Modifiers::NONE);
-    let reached = |h: &mut AppHarness, names: &[&str]| {
-        h.hover_at(egui::pos2(1.0, 1.0));
-        node(h, Role::TextInput, jn::SEARCH_NAME).click();
-        h.run_plan();
-        let mut seen = std::collections::HashSet::new();
-        for _ in 0..30 {
-            for n in names {
-                if h.query_all_by_role_and_label(Role::Button, n)
-                    .any(|x| inside(h, x.rect().center()) && x.accesskit_node().is_focused())
-                {
-                    seen.insert(n.to_string());
-                }
-            }
-            h.key_press(egui::Key::Tab);
-            h.run_plan();
-        }
-        seen
-    };
-    let seen = reached(&mut h, &[jn::REMOVED, jn::REMOVE]);
-    assert!(
-        seen.contains(jn::REMOVED) && seen.contains(jn::REMOVE),
-        "{seen:?}"
-    );
-    // Put back, once a removed job is picked.
-    press(&mut h, jn::REMOVED);
-    pick_row(&mut h, "Red fox", egui::Modifiers::NONE);
-    let seen = reached(&mut h, &[jn::PUT_BACK]);
-    assert!(seen.contains(jn::PUT_BACK), "{seen:?}");
 }
 
 /// Makes the cut log read-only (`true`) or writable again.
@@ -3176,11 +3551,11 @@ fn the_recipes_toggle_shows_only_recipes() {
         Some(egui::accesskit::Toggled::False),
         "the toggle shows it is off"
     );
-    // Right after the search field.
+    // Right under the search field, before the filters.
     let search = node(&h, Role::TextInput, jn::SEARCH_NAME).rect();
     let toggle = node(&h, Role::Button, jn::RECIPES).rect();
     let when = node(&h, Role::ComboBox, jn::FILTER_WHEN).rect();
-    assert!(search.right() <= toggle.left() && toggle.right() <= when.left());
+    assert!(search.bottom() <= toggle.top() && toggle.right() <= when.left());
 }
 
 /// The detail's labels that contain `text`.

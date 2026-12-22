@@ -85,7 +85,7 @@ fn the_list_has_a_heading_rows_a_badge_and_a_footer() {
         "What runs now, what waits next, and what ran lately.",
         "Job \u{b7} Again \u{b7} List",
         "Every job you ever sent, and how it went.",
-        "Find \u{b7} Filter",
+        "Find \u{b7} Filter \u{b7} Picked",
     ] {
         assert!(t.iter().any(|s| s == want), "missing {want:?} in {t:?}");
     }

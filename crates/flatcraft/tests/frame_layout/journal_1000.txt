@@ -10,16 +10,20 @@ Button	Untitled 1	378 11 471 37
 Button	Close Untitled 1	450 16 466 32
 Button	New document	473 11 507 37
 Button	Workspace	16 44 111 132
-TextInput	Search the journal	123 47 323 68
-Button	Recipes	331 47 385 68
-ComboBox	Filter by time	393 47 505 68
-ComboBox	Filter by machine	513 47 641 68
-ComboBox	Filter by material	649 47 777 68
-ComboBox	Filter by how it ended	785 47 961 68
-ComboBox	Filter by rating	123 74 227 95
-ComboBox	Filter by kind	235 74 411 95
-Button	Show removed	419 74 514 95
-Button	Remove	522 74 577 95
+TextInput	Search the journal	123 57 323 79
+Button	Recipes	123 83 177 105
+Button	Show removed	181 83 276 105
+Button	Find	123 115 323 129
+ComboBox	Filter by time	337 57 513 79
+ComboBox	Filter by machine	517 57 645 79
+ComboBox	Filter by material	649 57 825 79
+ComboBox	Filter by how it ended	337 83 513 105
+ComboBox	Filter by rating	517 83 645 105
+ComboBox	Filter by kind	649 83 825 105
+Button	Clear filters	829 58 894 104
+Button	Filter	337 115 894 129
+Button	Remove	908 58 956 104
+Button	Picked	908 115 961 129
 Button	Collapse the Details panel	958 147 980 169
 Splitter	Resize panel	669 136 675 892
 Button	When	60 152 90 172

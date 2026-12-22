@@ -38,7 +38,7 @@ impl Toolbar {
             Toolbar::Ribbon => RibbonTab::ALL.iter().map(|t| t.name()).collect(),
             Toolbar::CutBar => cut_bar::GROUPS.iter().map(|g| g.title()).collect(),
             Toolbar::JobsBar => jobs::bar::GROUPS.iter().map(|g| g.title()).collect(),
-            Toolbar::JournalBar => journal::bar::GROUPS.to_vec(),
+            Toolbar::JournalBar => journal::bar::GROUPS.iter().map(|g| g.title()).collect(),
         }
     }
 

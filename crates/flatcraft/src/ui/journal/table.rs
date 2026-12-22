@@ -34,6 +34,10 @@ const THUMB: f32 = metrics::ROW;
 /// The room before a column's text.
 const GAP: f32 = metrics::SPACE_8;
 
+/// The narrowest the table gets beside the Details panel: every column
+/// but Machine and Material, whole.
+pub const MIN_W: f32 = THUMB + WHEN_W + DOC_W + END_W + RATING_W + 2.0 * metrics::WINDOW_PAD;
+
 /// The widths of the columns that change with the room: Document takes
 /// what the others leave; Material, then Machine, give way when Document
 /// would get less than [`DOC_W`].

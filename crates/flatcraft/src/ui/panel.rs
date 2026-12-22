@@ -55,6 +55,8 @@ pub struct Panel {
     pub default_width: f32,
     /// The narrowest its edge drags it.
     pub min_width: f32,
+    /// The room beside it that its edge never takes; 0: none is kept.
+    pub leaves: f32,
     /// The panel folds on its own below this window width.
     pub auto_below: f32,
     pub margin: fn() -> egui::Margin,
@@ -78,6 +80,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         rail_id: "flatcraft-objects-rail",
         default_width: metrics::LEFT_PANEL_W,
         min_width: metrics::PANEL_MIN_W,
+        leaves: 0.0,
         auto_below: rails::LEFT_BELOW,
         margin: metrics::panel_margin,
         summary: objects_summary,
@@ -95,6 +98,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         rail_id: "flatcraft-settings-rail",
         default_width: metrics::RIGHT_PANEL_W,
         min_width: metrics::PANEL_MIN_W,
+        leaves: 0.0,
         auto_below: rails::RIGHT_BELOW,
         margin: settings_margin,
         summary: settings_summary,
@@ -112,6 +116,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         rail_id: "flatcraft-cut-panel-rail",
         default_width: metrics::RIGHT_PANEL_W,
         min_width: metrics::PANEL_MIN_W,
+        leaves: 0.0,
         auto_below: rails::RIGHT_BELOW,
         margin: metrics::panel_margin,
         summary: cut_summary,
@@ -129,6 +134,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         rail_id: "flatcraft-machines-rail",
         default_width: metrics::MACHINES_PANEL_W,
         min_width: metrics::PANEL_MIN_W,
+        leaves: 0.0,
         auto_below: rails::MACHINES_BELOW,
         margin: metrics::panel_margin,
         summary: machines_summary,
@@ -146,6 +152,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         rail_id: "flatcraft-jobs-rail",
         default_width: metrics::JOBS_PANEL_W,
         min_width: metrics::JOBS_PANEL_MIN_W,
+        leaves: 0.0,
         auto_below: rails::RIGHT_BELOW,
         margin: metrics::panel_margin,
         summary: super::jobs::panel::summary,
@@ -163,6 +170,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         rail_id: "flatcraft-journal-rail",
         default_width: metrics::JOURNAL_PANEL_W,
         min_width: metrics::JOURNAL_PANEL_MIN_W,
+        leaves: super::journal::table::MIN_W,
         auto_below: rails::JOURNAL_BELOW,
         margin: metrics::panel_margin,
         summary: super::journal::detail::summary,
@@ -197,10 +205,12 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>, id: SidePanel) {
             Side::Left => egui::Panel::left(p.egui_id),
             Side::Right => egui::Panel::right(p.egui_id),
         };
+        let widest = (ui.available_width() - p.leaves).max(p.min_width);
         let shown = frame
             .resizable(true)
             .default_size(p.default_width)
             .min_size(p.min_width)
+            .max_size(widest)
             .frame(egui::Frame::new().fill(t.panel).inner_margin((p.margin)()))
             .show(ui, |ui| {
                 rails::panel_body(ui, |ui| (p.content)(ui, cx));

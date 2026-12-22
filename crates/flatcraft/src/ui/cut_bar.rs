@@ -335,7 +335,7 @@ fn footer_title(g: BarGroup, snap: &Snapshot) -> &'static str {
 /// picked there, and closes on a click on the window outside it, on its
 /// footer again, or Escape. Its open state is its own, not egui's one
 /// open popup, so a combo box inside it does not close it.
-fn list_popup(resp: &Response, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn list_popup(resp: &Response, add: impl FnOnce(&mut Ui)) {
     let id = resp.id.with("list-open");
     let ctx = resp.ctx.clone();
     let mut open: bool = ctx.data(|d| d.get_temp(id)).unwrap_or(false);
@@ -413,7 +413,7 @@ fn combo_w(ui: &Ui, mode: Mode) -> f32 {
 /// is given, and a grid gives a cell the width its column had last
 /// frame, so without this a combo box would keep its Full width when its
 /// group goes icon-only.
-fn sized<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(crate) fn sized<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.allocate_ui(egui::vec2(w, ui.spacing().interact_size.y), |ui| {
         ui.set_max_width(w);
         add(ui)
@@ -423,7 +423,7 @@ fn sized<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// A field's label: its text, dimmed when the field is, with the field's
 /// card. Painted only, so its name never clashes with the field's.
-fn label(ui: &mut Ui, text: &str, card: &str, why: Option<&str>) {
+pub(crate) fn label(ui: &mut Ui, text: &str, card: &str, why: Option<&str>) {
     let color = if why.is_none() {
         ui.visuals().text_color()
     } else {
@@ -455,7 +455,7 @@ fn lead_label(ui: &mut Ui, text: &str, card: &str, why: Option<&str>) {
 /// A column of `rows` rows of the bar, [`COMPACT_HEIGHT`] each and
 /// [`SIZE_GRID_GAP`] apart, in the middle of the bar's row (a grid does
 /// not centre itself in a row). In a list it starts at the top.
-fn block<R>(ui: &mut Ui, mode: Mode, rows: usize, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(crate) fn block<R>(ui: &mut Ui, mode: Mode, rows: usize, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = SIZE_GRID_GAP.y;
         if mode != Mode::List {

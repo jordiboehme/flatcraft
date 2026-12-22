@@ -197,6 +197,10 @@ pub enum Icon {
     Jobs,
     /// The Journal workspace: a notebook.
     Journal,
+    /// The Filter group of the Journal bar: a funnel.
+    Filter,
+    /// Clear filters: a funnel with an x.
+    FilterClear,
     /// Pause a job.
     Pause,
     /// Stop a job.
@@ -210,7 +214,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 125] = [
+    pub const ALL: [Icon; 127] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -334,6 +338,8 @@ impl Icon {
         Icon::Star,
         Icon::Jobs,
         Icon::Journal,
+        Icon::Filter,
+        Icon::FilterClear,
         Icon::Pause,
         Icon::Stop,
     ];
@@ -476,6 +482,8 @@ impl Icon {
             Icon::WeedBox => svg!("square-bottom-dashed-scissors"),
             Icon::Jobs => svg!("list-checks"),
             Icon::Journal => svg!("notebook-text"),
+            Icon::Filter => svg!("funnel"),
+            Icon::FilterClear => svg!("funnel-x"),
             Icon::Pause => svg!("pause"),
             Icon::Stop => svg!("circle-stop"),
             Icon::AlignLeftArea
