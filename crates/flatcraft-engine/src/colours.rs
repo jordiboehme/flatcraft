@@ -21,6 +21,9 @@ pub const MAX_COLOURS: usize = 64;
 pub const MIXED: &str = "Mixed colours";
 /// Refused: all shapes have one colour.
 pub const ONE_COLOUR: &str = "This design has only one colour, so there is nothing to split.";
+/// Refused: all shapes have gradients or patterns.
+pub const ONLY_MIXED: &str =
+    "This design has only gradients and patterns, so there is nothing to split.";
 /// Refused: the object does not come from a file with colours.
 pub const NO_COLOURS: &str = "Only designs from an SVG or PDF file bring their colours along.";
 /// Refused: more than [`MAX_COLOURS`] colours.
@@ -259,7 +262,8 @@ fn find(doc: &Document, ids: &[ObjectId]) -> Result<Found, String> {
         }
     }
     if groups.len() < 2 {
-        return Err(ONE_COLOUR.into());
+        let mixed = colours.leaders.first() == Some(&None);
+        return Err(if mixed { ONLY_MIXED } else { ONE_COLOUR }.into());
     }
     Ok(Found {
         own,
@@ -332,7 +336,7 @@ impl Found {
                 break (steps, free);
             }
             let close = close.get_or_insert_with(|| self.distances());
-            self.join_closest(close)?;
+            self.join_closest(close, &steps)?;
         };
 
         let parts = self
@@ -397,20 +401,29 @@ impl Found {
         out
     }
 
-    /// Joins the two closest real colours of `close` ([`distances`]), the
-    /// earlier pair on a tie: the one with more paths gives the colour, the
-    /// earlier one the place. [`NO_ROOM`] when that would leave fewer than
-    /// two groups, or when there are no two real colours any more.
+    /// Joins the two closest real colours of `close` ([`distances`]) of
+    /// which at least one has no step in `steps`, the earlier pair on a
+    /// tie: two that have their steps would make no room. The earlier one
+    /// gives the place. The one with a step gives the colour, so it keeps
+    /// that step; of two without, the one with more paths. [`NO_ROOM`] when
+    /// no such pair is left (only gradients still need a step), or when
+    /// fewer than two groups would be.
     ///
     /// [`distances`]: Self::distances
-    fn join_closest(&mut self, close: &[(f64, usize, usize)]) -> Result<(), String> {
+    fn join_closest(
+        &mut self,
+        close: &[(f64, usize, usize)],
+        steps: &[Option<StepId>],
+    ) -> Result<(), String> {
         let at = |l: usize| self.groups.iter().position(|g| g.leader == l);
         let mut best: Option<(f64, (usize, usize))> = None;
         for &(d, a, b) in close {
             if best.is_some_and(|(least, _)| d > least) {
                 break;
             }
-            if let (Some(a), Some(b)) = (at(a), at(b)) {
+            if let (Some(a), Some(b)) = (at(a), at(b))
+                && (steps[a].is_none() || steps[b].is_none())
+            {
                 let pair = (a.min(b), a.max(b));
                 if best.is_none_or(|(_, p)| pair < p) {
                     best = Some((d, pair));
@@ -422,7 +435,11 @@ impl Found {
         };
         let later = self.groups.remove(b);
         let earlier = &mut self.groups[a];
-        if later.paths.len() > earlier.paths.len() {
+        let later_leads = match (steps[a], steps[b]) {
+            (None, None) => later.paths.len() > earlier.paths.len(),
+            (_, step) => step.is_some(),
+        };
+        if later_leads {
             earlier.leader = later.leader;
         }
         earlier.paths.extend(later.paths);

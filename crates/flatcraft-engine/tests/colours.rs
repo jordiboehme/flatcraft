@@ -8,8 +8,8 @@ use flatcraft_core::colour::{difference, name, parse_hex, same};
 use flatcraft_core::document::{Document, ObjectId, Source, StepId, Tool};
 use flatcraft_core::geometry::{CutPath, FillRule, Paint};
 use flatcraft_engine::colours::{
-    FOLLOWED, IN_GROUP, MAX_COLOURS, MIXED, NO_COLOURS, NO_ROOM, ONE_COLOUR, Place, SEVERAL_STEPS,
-    SplitPlan, TOO_MANY_COLOURS, labels, leaders, plan, why_not,
+    FOLLOWED, IN_GROUP, MAX_COLOURS, MIXED, NO_COLOURS, NO_ROOM, ONE_COLOUR, ONLY_MIXED, Place,
+    SEVERAL_STEPS, SplitPlan, TOO_MANY_COLOURS, labels, leaders, plan, why_not,
 };
 use flatcraft_engine::commands::shapes::no_lines;
 use flatcraft_engine::session::Session;
@@ -173,7 +173,11 @@ fn gradients_are_one_group() {
     let p = planned(&s, &[id]);
     assert_eq!(found(&p), [(None, 2), (Some(rgb("FF0000")), 1)]);
     let id = design(&mut s, &["g1", "g2"]);
-    assert_eq!(refused(&s, &[id]), ONE_COLOUR);
+    assert_eq!(refused(&s, &[id]), ONLY_MIXED);
+    assert_eq!(
+        ONLY_MIXED,
+        "This design has only gradients and patterns, so there is nothing to split."
+    );
 }
 
 #[test]
@@ -306,6 +310,71 @@ fn colours_join_until_they_fit() {
     assert_eq!(p.parts[0].0.colour, Some(crimson));
     // Brown is the next closest to this darker red, so it joins, too.
     assert_eq!(p.parts[0].0.paths, [(id, 0), (id, 1), (id, 10), (id, 12)]);
+}
+
+/// Nine steps have their colours and the design comes again with a new
+/// one: each known colour lands in its own step, also two that are closer
+/// to each other than to anything else, and only the new one shares. The
+/// step keeps its colour, however many shapes the new one has.
+#[test]
+fn a_new_colour_shares_a_step_and_the_known_ones_keep_theirs() {
+    let d = dirs();
+    let mut s = session(&d);
+    let known = &TWELVE[..9];
+    let id = design(&mut s, known);
+    run(&mut s, "object.split_by_colour", json!({ "ids": [id.0] }));
+    run(&mut s, "object.delete", json!({}));
+    let steps: Vec<Place> = doc(&s)
+        .job
+        .steps
+        .iter()
+        .map(|s| Place::Step(s.id))
+        .collect();
+    assert_eq!(steps.len(), 9);
+
+    let mut fills = known.to_vec();
+    fills.extend(["FF69B4"; 3]);
+    let id = design(&mut s, &fills);
+    let p = planned(&s, &[id]);
+    assert_eq!((p.found, p.parts.len()), (10, 9));
+    assert_eq!(places(&p), steps);
+    let nearest = (0..9)
+        .min_by(|a, b| {
+            let d = |k: usize| difference(rgb(known[k]), rgb("FF69B4"));
+            d(*a).total_cmp(&d(*b))
+        })
+        .unwrap();
+    for (k, hex) in known.iter().enumerate() {
+        let paths = if k == nearest { 4 } else { 1 };
+        assert_eq!(found(&p)[k], (Some(rgb(hex)), paths), "{hex}");
+    }
+}
+
+/// Two known colours that are the closest pair do not join, so two parts
+/// are left where joining them would have ended in no room.
+#[test]
+fn known_colours_leave_room_for_a_split() {
+    let d = dirs();
+    let mut s = session(&d);
+    let red = step(&mut s, "FF0000");
+    let crimson = step(&mut s, "D40000");
+    design(&mut s, &["808080"]);
+    for _ in 0..6 {
+        run(&mut s, "steps.add", json!({}));
+    }
+    assert_eq!(doc(&s).job.steps.len(), 9);
+    let id = design(&mut s, &["FF0000", "D40000", "00A000"]);
+    let p = planned(&s, &[id]);
+    assert_eq!(p.found, 3);
+    let mut to = places(&p);
+    to.sort_by_key(|p| *p != Place::Step(red));
+    assert_eq!(to, [Place::Step(red), Place::Step(crimson)]);
+    assert_eq!(p.parts.iter().map(|(c, _)| c.paths.len()).sum::<usize>(), 3);
+
+    // Every colour has its step and only the gradients have none: joining
+    // colours would make no place for them.
+    let id = design(&mut s, &["FF0000", "D40000", "g1"]);
+    assert_eq!(refused(&s, &[id]), NO_ROOM);
 }
 
 /// Gradients never join a colour, so they need a place of their own.
