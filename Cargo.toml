@@ -73,11 +73,16 @@ embed-resource = "=3.0.12"
 nusb = "=0.2.9"
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
+# Line tables give file and line in a panic and a backtrace. Full debug data
+# makes every link slower and the target folder several times larger. For a
+# debugger: CARGO_PROFILE_DEV_DEBUG=full cargo build
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 [profile.release]
 strip = true

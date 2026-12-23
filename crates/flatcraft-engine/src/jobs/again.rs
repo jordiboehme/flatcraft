@@ -714,7 +714,7 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
 
 /// Whether all parts of the file say the same as its bytes. A job FlatCraft
 /// froze itself must always pass: `every_fresh_job_passes_its_own_checks`
-/// (`tests/run_again.rs`) builds many kinds of them.
+/// (`tests/all/run_again.rs`) builds many kinds of them.
 fn is_sound(stored: &StoredJob) -> bool {
     let job = &*stored.frozen;
     let Some(mat) = medium_of(&job.profile, &job.mat_id) else {

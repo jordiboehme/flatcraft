@@ -43,7 +43,7 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, method=Image.Q
   `gift-tags` sample with a traced rocket (a PNG drawn by the test, imported, then unlinked so no
   file path shows), saved as `Rocket tags` in the temp dir.
   The Materials shots and the `materials` slot load the shipped material data with three cut
-  reports and add a few own cuts (`tests/common/materials.rs`), so the list has settings and the
+  reports and add a few own cuts (`tests/all/common/materials.rs`), so the list has settings and the
   graph has marks. The graph leaves the other settings out: a type with one own cut has a narrow
   area. Every cut in the cut log of these shots is moved to 3 Dec 2026
   (`common::materials::pin_days`), so a run on another day gives the same pictures.
@@ -73,7 +73,7 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, method=Image.Q
   which say they are ready to every question, and the window polls the bus on the frame thread, so
   the machines show as connected. Every shot sets the Machines panel to folded (a slim rail), so the
   crops keep their framing.
-- The Machines shot also adds a Cricut export machine (`tests/common/held.rs`); File Output asks
+- The Machines shot also adds a Cricut export machine (`tests/all/common/held.rs`); File Output asks
   where to save, so no temp folder shows.
 - The Jobs shot sends "Moon shot" to the fake Cameo 2 and starts the first step. The job waits at the
   start check of the second step, nobody starts it, and it is cancelled after the shot. The rating

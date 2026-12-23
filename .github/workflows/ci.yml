@@ -39,7 +39,7 @@ jobs:
   # site/assets/css/** (the brand colours) and
   # site/assets/shots/.frames/** (git-ignored; the xtask reads it). A change
   # to one of them runs every test, so it cannot merge green and leave
-  # main red. crates/flatcraft/tests/ci_paths.rs keeps this list true: it
+  # main red. crates/flatcraft/tests/all/ci_paths.rs keeps this list true: it
   # fails when a test reads a file this classifier calls documentation.
   #
   # The classifier fails safe: an unknown event, a missing or zeroed base, a
