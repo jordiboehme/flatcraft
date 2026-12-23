@@ -440,6 +440,15 @@ impl StartCheck {
         title_as(&self.check, self.name.as_deref().unwrap_or(&self.check.job))
     }
 
+    /// What the start button starts, with its machine: the title, which
+    /// names no machine between steps.
+    pub fn starts(&self) -> String {
+        match self.check.reason {
+            CheckReason::NextStep => format!("{} on {}", self.title(), self.check.machine),
+            _ => self.title(),
+        }
+    }
+
     /// Names the job `name` in the title (see [`StartCheck::name`]).
     pub fn with_name(mut self, name: Option<String>) -> Self {
         self.name = name;
@@ -970,17 +979,15 @@ pub(crate) fn card_in(
 
 /// Draws the buttons `foot` of a card at the foot of the Jobs panel, with
 /// the card's own rules: the same guard, and nothing in its quiet moment.
-/// While another card is open too, its title stands over them: nobody may
-/// start the machine of the other one by mistake.
+/// What they start stands over them, always: another row may be picked, and
+/// the card may be scrolled away.
 pub(crate) fn foot_ui(ui: &mut Ui, sc: &mut StartChecks, foot: Foot, t: &Tokens) {
     let (k, too_soon) = (foot.key, foot.too_soon);
     let Some(card) = sc.cards.iter().find(|c| c.key() == k) else {
         return;
     };
     ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
-    if sc.cards.iter().any(|c| c.key() != k && !sc.folded(c.job)) {
-        card_title(ui, card, t);
-    }
+    foot_title(ui, card, t);
     if let Some(a) = card_buttons(ui, card, foot, t).filter(|_| !too_soon) {
         sc.answers.push((k, a));
     }
@@ -1008,7 +1015,17 @@ fn card_buttons(ui: &mut Ui, card: &StartCheck, f: Foot, t: &Tokens) -> Option<C
                 }
             }
             let label = start_label(c);
-            if super::dialog::start_button(ui, &label, start_hint(c), blocked, f.guard, t) {
+            let starts = card.starts();
+            let start = super::dialog::start_button;
+            if start(
+                ui,
+                &label,
+                Some(&starts),
+                start_hint(c),
+                blocked,
+                f.guard,
+                t,
+            ) {
                 answer = Some(CardAnswer::Start);
             }
         });
@@ -1034,29 +1051,45 @@ fn card_buttons(ui: &mut Ui, card: &StartCheck, f: Foot, t: &Tokens) -> Option<C
 /// material colour, or the dot of its step colour when it has none, then
 /// the title.
 fn card_title(ui: &mut Ui, card: &StartCheck, t: &Tokens) {
+    ui.horizontal_top(|ui| {
+        step_mark(ui, card, t);
+        ui.add(egui::Label::new(RichText::new(card.title()).color(t.text).strong()).wrap());
+    });
+}
+
+/// [`StartCheck::starts`] over the buttons at the foot of the panel. Only
+/// painted: a screen reader hears it with the start button.
+fn foot_title(ui: &mut Ui, card: &StartCheck, t: &Tokens) {
+    ui.horizontal_top(|ui| {
+        step_mark(ui, card, t);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let width = ui.available_width();
+        let text = ui.painter().layout(card.starts(), font, t.text, width);
+        let (rect, _) = ui.allocate_exact_size(text.size(), egui::Sense::hover());
+        ui.painter().galley(rect.min, text, t.text);
+    });
+}
+
+/// The mark before a title between steps.
+fn step_mark(ui: &mut Ui, card: &StartCheck, t: &Tokens) {
     let sheet = card.colour.and(card.check.material_colour);
     let head = card
         .colour
         .and_then(|i| t.step_colours.get(usize::from(i)).copied());
-    ui.horizontal_top(|ui| {
-        if let Some(colour) = head {
-            // The square itself has its name at the material's words.
-            let h = metrics::line_height(ui, &egui::TextStyle::Body.resolve(ui.style()));
-            let (slot, _) =
-                ui.allocate_exact_size(egui::vec2(metrics::MARKER_W, h), egui::Sense::hover());
-            if let Some(sheet) = sheet {
-                let at = egui::Rect::from_center_size(
-                    slot.center(),
-                    egui::Vec2::splat(metrics::MARKER_W),
-                );
-                super::jobs::panel::paint_square(ui, t, sheet, at);
-            } else {
-                ui.painter()
-                    .circle_filled(slot.center(), metrics::MARKER_W / 2.0, colour);
-            }
+    if let Some(colour) = head {
+        // The square itself has its name at the material's words.
+        let h = metrics::line_height(ui, &egui::TextStyle::Body.resolve(ui.style()));
+        let (slot, _) =
+            ui.allocate_exact_size(egui::vec2(metrics::MARKER_W, h), egui::Sense::hover());
+        if let Some(sheet) = sheet {
+            let at =
+                egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(metrics::MARKER_W));
+            super::jobs::panel::paint_square(ui, t, sheet, at);
+        } else {
+            ui.painter()
+                .circle_filled(slot.center(), metrics::MARKER_W / 2.0, colour);
         }
-        ui.add(egui::Label::new(RichText::new(card.title()).color(t.text).strong()).wrap());
-    });
+    }
 }
 
 /// What changed on the machine since the job of `open` ran, and "Use these
@@ -1116,10 +1149,30 @@ pub(crate) fn body(
     let (job_saving, saver_busy) = (open.job_saving, open.saver_busy);
     let use_why = open.use_why;
     let mut use_clicked = false;
+    let mut other_way = false;
+    if !c.changed_since.is_empty() {
+        ui.add_space(metrics::SPACE_8);
+        other_way = changed_block(ui, open, t);
+    }
+    // Before the save area, which is tall: in a low window it would push
+    // what the person has to do below the edge.
+    if !c.hand_actions.is_empty() {
+        ui.add_space(metrics::SPACE_8);
+        tone_card(
+            ui,
+            t,
+            None,
+            Some((DO_THIS_NOW, DO_THIS_NOW_CARD)),
+            &numbered(&c.hand_actions),
+            &[],
+            None,
+            Tone::Warn,
+            &[],
+        );
+    }
     // The room before the next block: SPACE_8, SPACE_12 after the line.
     let mut gap = metrics::SPACE_8;
-    // What happens to the design first: above everything else, apart
-    // from the check below by a hairline.
+    // What happens to the design, apart from the check below by a hairline.
     let parted = if let Some(offer) = open.offer.as_mut() {
         ui.add_space(metrics::SPACE_8);
         super::save_offer::area(ui, t, offer, Where::Knife);
@@ -1142,25 +1195,6 @@ pub(crate) fn body(
         gap = metrics::SPACE_12;
     }
     let mut space = |ui: &mut Ui| ui.add_space(std::mem::replace(&mut gap, metrics::SPACE_8));
-    let mut other_way = false;
-    if !c.changed_since.is_empty() {
-        space(ui);
-        other_way = changed_block(ui, open, t);
-    }
-    if !c.hand_actions.is_empty() {
-        space(ui);
-        tone_card(
-            ui,
-            t,
-            None,
-            Some((DO_THIS_NOW, DO_THIS_NOW_CARD)),
-            &numbered(&c.hand_actions),
-            &[],
-            None,
-            Tone::Warn,
-            &[],
-        );
-    }
     // What differs from the last good cut: only a hint.
     let recalls = &open.recall;
     if !recalls.is_empty() {

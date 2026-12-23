@@ -495,6 +495,7 @@ impl Dialog {
                                         start_button(
                                             ui,
                                             label,
+                                            None,
                                             &self.primary_hint,
                                             primary_blocked.as_deref(),
                                             g,
@@ -685,11 +686,12 @@ pub(crate) struct StartGuard {
     pub new_question: bool,
 }
 
-/// The filled start button: a click starts; with `keyboard`, a focused button takes Enter or Space
+/// The filled start button (`about`: what it starts, for a screen reader): a click starts; with `keyboard`, a focused button takes Enter or Space
 /// only as a fresh press, focused last frame, with no focus move this frame, past `quiet`, same question.
 pub(crate) fn start_button(
     ui: &mut Ui,
     label: &str,
+    about: Option<&str>,
     hint: &str,
     blocked: Option<&str>,
     g: StartGuard,
@@ -705,6 +707,9 @@ pub(crate) fn start_button(
         b = b.sense(egui::Sense::CLICK);
     }
     let r = ui.add_enabled(blocked.is_none(), b);
+    if let Some(about) = about {
+        ctx.accesskit_node_builder(r.id, |node| node.set_description(about));
+    }
     // A key press on it counts only when it is a fresh press (no
     // auto-repeat of a held key), the question is armed, the button had
     // the focus before this frame, no key moved the focus now (Tab,

@@ -428,7 +428,8 @@ pub(super) struct FootPlace {
 
 /// The job of [`FootPlace`] in a panel with `room` points under its header:
 /// the only open card. With more open cards each keeps its buttons while
-/// everything fits, else the picked one's stand at the foot.
+/// everything fits, else the picked one's stand at the foot, or the first
+/// one's while another row is picked.
 fn foot_job(st: &JobsState, sc: &StartChecks, room: f32) -> Option<JobId> {
     let open: Vec<JobId> = sc
         .cards
@@ -439,14 +440,17 @@ fn foot_job(st: &JobsState, sc: &StartChecks, room: f32) -> Option<JobId> {
     if let [] | [_] = open[..] {
         return open.first().copied();
     }
-    let picked = st.picked_row()?.live.as_ref()?.id;
+    let picked = st.picked_row().and_then(|r| r.live.as_ref()).map(|j| j.id);
+    let job = picked
+        .filter(|j| open.contains(j))
+        .or(open.first().copied())?;
     // On a card the buttons may take two lines more than at the foot, so
     // they go back only with room to spare, never to and fro.
     let spare = match st.foot.job {
         Some(_) => 3.0 * metrics::ROW,
         None => 0.0,
     };
-    (open.contains(&picked) && st.foot.all + spare > room).then_some(picked)
+    (st.foot.all + spare > room).then_some(job)
 }
 
 /// The start check cards, drawn under the steps their jobs wait at.

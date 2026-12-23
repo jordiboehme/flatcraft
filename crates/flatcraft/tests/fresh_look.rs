@@ -220,17 +220,11 @@ fn of_two_start_checks_the_picked_one_has_its_buttons_at_the_foot() {
     foot(&small);
     app_mut(&mut small).ui.jobs.picked = Some(Pick::new(RowKey::Job(second), Some(0)));
     past_quiet(&mut small, &clock);
-    let at = foot(&small).center();
+    let at = foot(&small);
     // Its title is over them, so nobody takes them for the other card's.
     let title = app(&small).ui.start_check.card(second).unwrap().title();
-    let over = small
-        .query_all_by_label(&title)
-        .map(|n| at.y - n.rect().bottom());
-    assert!(
-        over.into_iter().any(|d| (0.0..30.0).contains(&d)),
-        "{title}"
-    );
-    click_at(&mut small, at);
+    assert_eq!(over_the_foot(&small, at), Some(title));
+    click_at(&mut small, at.center());
     step_until(&mut small, "the picked one starts", |_| {
         waits_at(&s, second).is_none()
     });
@@ -270,6 +264,182 @@ fn a_click_meant_for_one_start_check_never_answers_the_next() {
     past_quiet(&mut h, &clock);
     click_at(&mut h, foot.center());
     step_until(&mut h, "then it starts", |_| waits_at(&s, second).is_none());
+}
+
+// ------------------- 1 again: which machine the pinned button starts
+
+/// The title over the buttons at the foot of the panel: painted, right
+/// above the start button `at`.
+fn over_the_foot(h: &AppHarness, at: Rect) -> Option<String> {
+    let above = |s| match s {
+        Shape::Text(t) => {
+            let r = t.galley.rect.translate(t.pos.to_vec2());
+            let near = (0.0..12.0).contains(&(at.top() - r.bottom()));
+            (near && r.left() < at.right() && t.galley.text().contains("Workbench"))
+                .then(|| t.galley.text().to_string())
+        }
+        _ => None,
+    };
+    common::painted(h).into_iter().find_map(above)
+}
+
+/// A job of the design on `machine` run to its end; its row.
+fn ended(h: &mut AppHarness, s: &SharedSession, m: &flatcraft_engine::machines::MachineId) {
+    let id = send(s, m);
+    let runner = s.lock().unwrap().jobs.clone();
+    step_until(h, "it waits", |_| waits_at(s, id).is_some());
+    runner.start(id, Origin::User, false).unwrap();
+    runner.wait_finished(id);
+}
+
+/// Clicks the first job row of Recent.
+fn click_recent(h: &mut AppHarness) {
+    let top = h.get_by_label("RECENT").rect().bottom();
+    let rows = h.get_all_by_role(Role::ListItem).map(|n| n.rect());
+    let row = rows.filter(|r| r.top() >= top - 1.0);
+    let row = row.min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    click_at(h, egui::pos2(row.center().x, row.top() + 8.0));
+    h.run_plan();
+}
+
+/// Whatever is picked, the start button at the foot says which machine it
+/// starts: an ended job while another one waits, and with two that wait.
+#[test]
+fn the_pinned_start_names_its_machine_while_another_row_is_picked() {
+    for both in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        let one = test_machine(&s);
+        let two = second_test_machine(&s);
+        quick(&s);
+        let (mut h, clock) = window(&dir, &s, LARGE);
+        ended(&mut h, &s, &one);
+        go(&mut h, Workspace::Jobs);
+        click_recent(&mut h);
+        let first = send(&s, &two);
+        let second = both.then(|| send(&s, &one));
+        step_until(&mut h, "they wait", |_| {
+            waits_at(&s, first).is_some() && second.is_none_or(|id| waits_at(&s, id).is_some())
+        });
+        h.set_size(SMALL.into());
+        past_quiet(&mut h, &clock);
+        assert!(!app(&h).ui.jobs.picks(first), "the ended job is picked");
+        let title = app(&h).ui.start_check.card(first).unwrap().title();
+        assert!(title.ends_with("on Workbench test 2?"), "{title}");
+        let at = foot(&h);
+        assert_eq!(over_the_foot(&h, at), Some(title), "both: {both}");
+        click_at(&mut h, at.center());
+        step_until(&mut h, "that one starts", |_| waits_at(&s, first).is_none());
+        if let Some(second) = second {
+            keeps_waiting(&s, second, "the other one");
+        }
+    }
+}
+
+/// "Not now" on the picked one of two: the other one's button comes to the
+/// same place, and says so.
+#[test]
+fn the_pinned_start_names_its_machine_after_not_now() {
+    let (_d, s, mut h, _clock, [first, second]) = two_waits(SMALL);
+    let title = |h: &AppHarness, id| app(h).ui.start_check.card(id).unwrap().title();
+    let at = foot(&h);
+    assert_eq!(over_the_foot(&h, at), Some(title(&h, first)));
+    let bottom = h.ctx.content_rect().bottom();
+    let not_now = buttons(&h, NOT_NOW);
+    let not_now = not_now
+        .iter()
+        .find(|r| bottom - r.bottom() < 20.0)
+        .unwrap()
+        .center();
+    click_at(&mut h, not_now);
+    h.run_plan();
+    assert!(app(&h).ui.start_check.folded(first));
+    let at = foot(&h);
+    assert_eq!(over_the_foot(&h, at), Some(title(&h, second)));
+    keeps_waiting(&s, second, "Not now");
+}
+
+/// Between steps too, where the card's title names only the step.
+#[test]
+fn the_pinned_start_names_its_machine_between_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    two_steps(&s);
+    let machine = test_machine(&s);
+    quick(&s);
+    let (mut h, _clock) = window(&dir, &s, SMALL);
+    let id = send(&s, &machine);
+    go(&mut h, Workspace::Jobs);
+    step_until(&mut h, "step 1 waits", |_| waits_at(&s, id) == Some(0));
+    let runner = s.lock().unwrap().jobs.clone();
+    runner.start(id, Origin::User, false).unwrap();
+    step_until(&mut h, "step 2 waits", |_| waits_at(&s, id) == Some(1));
+    h.run_plan();
+    let at = buttons(&h, "Start step 2");
+    assert_eq!(at.len(), 1);
+    let want = "Step 2 of 2 - Step 2 on Workbench test";
+    assert_eq!(over_the_foot(&h, at[0]).as_deref(), Some(want));
+    runner.stop(id);
+}
+
+/// What the person does by hand is on the screen beside the live start
+/// button, also with the save area, in the smallest window.
+#[test]
+fn do_this_now_stands_above_the_save_area() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let machine = test_machine(&s);
+    let step = steps(&s)[0];
+    let note = "Clean the mat";
+    run(&s, "steps.set", json!({ "id": step, "note": note }));
+    let folder = dir.path().to_path_buf();
+    s.lock()
+        .unwrap()
+        .update_prefs(|p| {
+            p.offer_save = true;
+            p.last_save_folder = Some(folder);
+        })
+        .unwrap();
+    let (mut h, clock) = window(&dir, &s, SMALL);
+    let id = send(&s, &machine);
+    go(&mut h, Workspace::Jobs);
+    step_until(&mut h, "the card", |h| h.query_by_label(START).is_some());
+    past_quiet(&mut h, &clock);
+    let todo = h.get_by_label("Do this now").rect();
+    let line = h.get_by_label_contains(note).rect();
+    assert!(line.bottom() < foot(&h).top(), "{line:?}");
+    let area = h
+        .get_by_label("Save the project before the job starts")
+        .rect();
+    assert!(todo.bottom() < area.top(), "{todo:?} {area:?}");
+    s.lock().unwrap().jobs.clone().stop(id);
+}
+
+/// A dropped file that went away, is a folder or is too large.
+#[test]
+fn a_file_that_cannot_be_opened_is_named_in_plain_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (mut h, _) = window(&dir, &s, LARGE);
+    std::fs::create_dir(dir.path().join("folder.svg")).unwrap();
+    let large = std::fs::File::create(dir.path().join("large.svg")).unwrap();
+    large.set_len(51 * 1024 * 1024).unwrap();
+    for (name, why) in [
+        ("gone.svg", "The file was not found."),
+        ("folder.svg", "It is not a regular file."),
+        ("large.svg", "The file is larger than 50 MB."),
+    ] {
+        app_mut(&mut h).ui.toasts.clear();
+        let ctx = h.ctx.clone();
+        let drop = flatcraft::ui::Action::Dropped(vec![dir.path().join(name)]);
+        app_mut(&mut h).apply(&ctx, vec![drop]);
+        step_until(&mut h, name, |h| !app(h).ui.toasts.is_empty());
+        let toast = &app(&h).ui.toasts[0];
+        assert_eq!(toast.text, format!("FlatCraft cannot read {name}."));
+        assert_eq!(toast.detail.as_deref(), Some(why));
+    }
 }
 
 /// The picture of the mat is whole in the narrowest Jobs panel.
@@ -748,4 +918,23 @@ fn a_recipe_named_like_its_design_says_the_name_once() {
     use flatcraft::ui::journal::recipe_line;
     assert_eq!(recipe_line("Best fox", "Fox"), "Recipe of Fox");
     assert_eq!(recipe_line("Fox", "Fox"), "Recipe");
+}
+
+/// Jobs has "Use these settings" on every job that ended, also on a recipe,
+/// where the Journal has "Make it again": the advice goes to Jobs.
+#[test]
+fn the_way_to_use_these_settings_goes_over_jobs() {
+    use flatcraft_engine::jobs::again as a;
+    let mat = "Mat 12x12";
+    let texts = [
+        a::OTHER_PLOTTER.to_string(),
+        a::OTHER_PLOTTER_LATER.to_string(),
+        a::OUT_OF_RANGE_LATER.to_string(),
+        a::mat_gone_later(mat),
+        a::past_the_mat_later(mat),
+    ];
+    for text in texts {
+        assert!(text.contains("Pick the job in Jobs"), "{text}");
+        assert!(text.contains("press Use these settings"), "{text}");
+    }
 }
