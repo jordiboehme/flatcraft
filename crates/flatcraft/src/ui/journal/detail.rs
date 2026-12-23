@@ -255,9 +255,11 @@ fn rating_ui(ui: &mut Ui, t: &Tokens, e: &CutEntry, removed: bool, out: &mut Vec
 }
 
 /// A one-line text field named `name` with its card, dimmed with `why`,
-/// as wide as the detail area; at most `limit` characters.
+/// as wide as the detail area; at most `limit` characters. It is a field of
+/// its own for every `job`, so its undo brings back no words of another.
 fn detail_field(
     ui: &mut Ui,
+    job: &str,
     value: &mut String,
     name: &str,
     hint: &str,
@@ -267,6 +269,7 @@ fn detail_field(
     let r = ui.add_enabled(
         why.is_none(),
         egui::TextEdit::singleline(value)
+            .id_salt((name, job))
             .hint_text(name)
             .char_limit(limit)
             .desired_width(ui.available_width()),
@@ -291,6 +294,7 @@ fn recipe_ui(
     let gone = removed.then_some(REMOVED_WHY);
     detail_field(
         ui,
+        &e.id,
         &mut edits.recipe,
         RECIPE_NAME,
         RECIPE_NAME_CARD,
@@ -396,6 +400,7 @@ fn notes_ui(
     ui.add_space(metrics::SPACE_4);
     detail_field(
         ui,
+        &e.id,
         &mut edits.note,
         NEW_NOTE,
         NEW_NOTE_CARD,
