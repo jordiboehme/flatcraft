@@ -699,3 +699,30 @@ fn the_view_fits_when_the_start_changes_ends() {
     assert!(app(&h).ui.cut.canvas_rect.contains_rect(words));
     assert_ne!(app(&h).ui.cut.view, fitted, "the room is at the other end");
 }
+
+/// Another FlatCraft put a machine with a waiting job on the preset: the
+/// Undo sees it, as the change itself does.
+#[test]
+fn the_undo_sees_what_another_flatcraft_shares() {
+    use flatcraft_engine::machines::Machines;
+    let dir = tempfile::tempdir().unwrap();
+    let body = format!("inherits = \"{JINKA}\"\n");
+    own_preset(dir.path(), "user-shop", "Shop", &body);
+    let s = session(&dir);
+    let id = add_machine(&s, "user-shop", "Shed", None);
+    let attic = add_machine(&s, JINKA, "Attic", None);
+    an_f(&s, "user-shop");
+    let mut h = window(&dir, &s);
+    assert!(app_mut(&mut h).turn_roll(&id, RollFrom::Front));
+    let job = send(&s, &attic);
+    runner(&s).wait_settled(job);
+    h.run_plan();
+    let there = Machines::read(dir.path()).unwrap();
+    let (_, written) = Machines::update(dir.path(), &there, |m| {
+        m.put_profile(&attic, "user-shop");
+    });
+    written.unwrap();
+    click_undo(&mut h);
+    assert_eq!(from(&s, &id), Some(RollFrom::Front));
+    assert_eq!(notices(&h, PRESET_BUSY), 1);
+}

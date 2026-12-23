@@ -933,6 +933,8 @@ impl FlatCraftApp {
         before: &PlotterProfile,
         after: &PlotterProfile,
     ) {
+        // Another FlatCraft may have given the preset to a machine.
+        self.reload_machines();
         let done = {
             let mut s = lock(&self.session);
             if job_on(&s, after) {
