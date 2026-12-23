@@ -1275,6 +1275,26 @@ impl JobRunner {
         self.lock().jobs.iter().find(|e| e.id == id)?.job.clone()
     }
 
+    /// The document the cut `entry` of the log was sent from in this
+    /// process, as it was at the click. A job run again has none of its
+    /// own: then it is the one of the job it repeats.
+    pub fn sent_from(&self, entry: &str) -> Option<super::state::DocAtClick> {
+        let g = self.lock();
+        let mut entry = entry.to_string();
+        // Each step goes to an older job, so it ends.
+        for e in g.jobs.iter().rev() {
+            if e.entry_id != entry {
+                continue;
+            }
+            let job = e.job.as_ref()?;
+            if job.at_click.is_some() {
+                return job.at_click;
+            }
+            entry.clone_from(&job.again.as_ref()?.of);
+        }
+        None
+    }
+
     pub fn get(&self, id: JobId) -> Option<JobView> {
         self.lock()
             .jobs

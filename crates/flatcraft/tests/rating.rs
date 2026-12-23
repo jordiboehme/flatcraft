@@ -1071,6 +1071,98 @@ fn an_old_entry_without_a_step_id_is_not_guessed() {
     );
 }
 
+/// Two steps with the names and the vinyl they start with, both sent.
+fn two_plain_sent() -> (tempfile::TempDir, flatcraft_mcp::SharedSession, u32) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": VINYL }));
+    let two = add_step(&s);
+    run(&s, "steps.show", json!({ "id": two, "active": true }));
+    import_square(&s);
+    run(&s, "job.send", json!({}));
+    assert_eq!(newest(&s).steps.len(), 2);
+    (dir, s, two)
+}
+
+/// Adds a step at the end: its id.
+fn add_step(s: &flatcraft_mcp::SharedSession) -> u32 {
+    run(s, "steps.add", json!({}));
+    let s = s.lock().unwrap();
+    s.doc().document.job.steps.last().unwrap().id.0
+}
+
+/// A new step gets the id, the name and the material of the removed one:
+/// only when it was made tells them apart.
+#[test]
+fn a_new_step_like_the_removed_one_is_not_it() {
+    let (_dir, s, two) = two_plain_sent();
+    let remove = json!({ "id": two, "objects": "delete" });
+    run(&s, "steps.remove", remove);
+    assert_eq!(add_step(&s), two);
+    let g = s.lock().unwrap();
+    let now = &g.doc().document.job.steps[1];
+    let cut = &g.cut_log().entries.last().unwrap().steps[1].clone();
+    assert_eq!((&now.name, &now.material_id), (&cut.name, &cut.material_id));
+    drop(g);
+    assert_eq!(found(&s, 1), Err(rated_step::STEP_CHANGED));
+    assert!(found(&s, 0).is_ok());
+    // A cut of the new one is about it.
+    import_square(&s);
+    run(&s, "steps.show", json!({ "id": two, "active": true }));
+    import_square(&s);
+    run(&s, "job.send", json!({}));
+    assert_eq!(found(&s, 1).map(|r| r.step), Ok(two));
+}
+
+/// A job run again has no tab of its own: the job it repeats has.
+#[test]
+fn an_unsaved_design_is_found_for_a_job_run_again() {
+    let (_dir, s) = sent(VINYL);
+    let (doc_id, step) = (doc_id(&s), active_step(&s));
+    for _ in 0..2 {
+        let before = newest(&s).id;
+        let id = flatcraft_engine::unlocked::run_again(&s, &before, None).unwrap();
+        let runner = std::sync::Arc::clone(&s.lock().unwrap().jobs);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while runner.get(id).unwrap().cut_log_entry.is_none() {
+            assert!(std::time::Instant::now() < until, "{:?}", runner.get(id));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(newest(&s).again_of, Some(before));
+        assert_eq!(found(&s, 0), Ok(RatedStep { doc_id, step }));
+    }
+}
+
+#[test]
+fn a_removed_step_that_undo_brought_back_is_it() {
+    let (_dir, s, two) = two_plain_sent();
+    run(&s, "steps.remove", json!({ "id": two }));
+    assert!(found(&s, 1).is_err());
+    run(&s, "edit.undo", json!({}));
+    assert_eq!(found(&s, 1).map(|r| r.step), Ok(two));
+}
+
+/// The same in a file opened again: the job knows only the tab it had.
+#[test]
+fn a_new_step_in_a_design_opened_again_is_not_it() {
+    let (dir, s, two) = two_plain_sent();
+    let path = dir.path().join("two.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    run(&s, "job.send", json!({}));
+    let id = doc_id(&s);
+    run(&s, "document.close", json!({ "doc_id": id }));
+    run(&s, "project.open", json!({ "path": path }));
+    assert!(found(&s, 1).is_ok());
+    run(
+        &s,
+        "steps.remove",
+        json!({ "id": two, "objects": "delete" }),
+    );
+    assert_eq!(add_step(&s), two);
+    assert_eq!(found(&s, 1), Err(rated_step::STEP_CHANGED));
+}
+
 // ------------------------------------------ the helper for the rated step
 
 /// Answers block `i`: through only in places, with the backing cut.
