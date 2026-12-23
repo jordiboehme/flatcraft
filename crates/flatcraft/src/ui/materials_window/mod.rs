@@ -182,8 +182,8 @@ impl Seen {
         self.design == other.design && self.job == other.job
     }
 
-    /// Whether the details say the same but for the notes: leaving the
-    /// notes field saves them, and the click that left it still counts.
+    /// Whether the details have the same numbers for the same machine and
+    /// blade. The notes and the tips are no numbers.
     fn same_numbers(&self, other: &Self) -> bool {
         let (Some((a, x)), Some((b, y))) = (&self.numbers, &other.numbers) else {
             return self.numbers.is_none() && other.numbers.is_none();

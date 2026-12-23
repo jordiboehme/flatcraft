@@ -4607,24 +4607,25 @@ fn a_value_an_agent_set_meanwhile_is_never_taken() {
 fn a_machine_an_agent_picked_meanwhile_is_never_taken() {
     for from in [Workspace::Prepare, Workspace::Home] {
         let dir = tempfile::tempdir().unwrap();
+        // The same model as File Output's, so every value stays: only the
+        // machine changes.
+        let plotters = dir.path().join("profiles/plotters");
+        std::fs::create_dir_all(&plotters).unwrap();
+        std::fs::write(
+            plotters.join("desk.toml"),
+            "id = \"desk\"\nname = \"Desk\"\ninherits = \"silhouette-cameo-2\"\n",
+        )
+        .unwrap();
         let s = session(&dir);
         import_square(&s);
         set_material(&s, "copy-paper");
-        let other = add_named_machine(&s, "silhouette-cameo-4", "Desk Cameo");
-        let preset = s
-            .lock()
-            .unwrap()
-            .machines
-            .get(&other)
-            .unwrap()
-            .profile_id
-            .clone();
+        add_named_machine(&s, "desk", "Desk Cameo");
         let mut h = tall(&dir, &s);
         go(&mut h, from);
         open(&mut h);
         pick(&mut h, "vellum");
         let agent = || {
-            run_cmd(&s, "job.set_plotter", json!({ "id": preset }));
+            run_cmd(&s, "job.set_plotter", json!({ "id": "desk" }));
         };
         let name = if from == Workspace::Home {
             text::LADDER
