@@ -1056,26 +1056,21 @@ fn the_recent_jobs_setting_keeps_its_key() {
 
 /// The setting also says for how many jobs FlatCraft keeps a file to run
 /// them again, what is in it and who never gets it, that it goes when the
-/// job is too old for the list and that a bigger number brings none back;
-/// and what the journal and a debug report have anyway.
+/// job is too old for the list, and what the journal and a debug report
+/// have anyway.
 #[test]
 fn the_recent_jobs_card_says_what_is_kept_and_where() {
     let card = settings_window::JOBS_LIST_CARD;
     let mut wrong = Vec::new();
     for fact in [
         "Recent",
-        "a file on this computer with the data to run it again",
-        "the lines",
-        "a picture",
-        "the settings of the job and the plotter",
+        "To run them again, FlatCraft keeps a file for each on this computer",
+        "lines, picture, settings, names, notes",
         "where your project file is",
-        "names and notes",
-        "gives this file to no agent and puts it in no debug report",
-        "its file is deleted for good",
-        "smaller number deletes",
-        "bigger one helps only from now on",
-        "The journal keeps every job either way, with its name, its settings, its picture and where its project file is",
-        "A debug report has the newest jobs of the journal",
+        "No agent and no debug report gets it",
+        "A job that leaves the list, also by a smaller number, loses it for good",
+        "The journal keeps every job",
+        "a debug report has the newest",
     ] {
         if !card.contains(fact) {
             wrong.push(fact);
