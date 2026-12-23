@@ -53,6 +53,7 @@ fn outline_of(s: &mut Session, ids: &[u64], d: f64, side: Side) -> u64 {
         distance_mm: d,
         side,
         corners: Corners::Round,
+        ends: None,
         fill_holes: true,
         cut_original: false,
         basis: Basis::default(),

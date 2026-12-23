@@ -418,6 +418,7 @@ fn the_range_text_is_the_same_from_the_schema_and_from_the_data() {
             distance_mm: distance,
             side: Default::default(),
             corners: Default::default(),
+            ends: None,
             fill_holes: true,
             cut_original: false,
             basis: Default::default(),

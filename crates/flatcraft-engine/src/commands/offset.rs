@@ -194,6 +194,7 @@ fn run_offset(s: &mut Session, p: OffsetParams, _: Origin) -> Result<Value, Comm
         distance_mm: p.distance_mm,
         side: p.side.into(),
         corners: p.corners.into(),
+        ends: None,
         fill_holes: p.fill_holes,
         cut_original: p.cut_original,
         basis: Basis::default(),

@@ -595,6 +595,7 @@ fn apply_makes_an_unpainted_outline_object_built_at_identity() {
         distance_mm: 3.0,
         side: Side::Outside,
         corners: Corners::Round,
+        ends: None,
         fill_holes: true,
         cut_original: false,
         basis: Default::default(),
