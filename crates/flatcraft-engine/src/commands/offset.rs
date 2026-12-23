@@ -133,7 +133,6 @@ pub struct OffsetParams {
     pub ends: Option<EndsParam>,
     /// true: holes in the shape are left out, so the outline goes only around the outer edge. When not given: true, but false for an outline of lines only, so loops stay open.
     #[serde(default)]
-    #[schemars(with = "bool", extend("default" = true))]
     pub fill_holes: Option<bool>,
     /// false (default): one outline per unit. true: one outline around every unit together.
     #[serde(default)]
@@ -451,7 +450,7 @@ command!(
     mutates: true,
     params: SetOffsetParams,
     run: run_set_offset,
-    description: "Changes the settings of one linked outline (the window's Outline section), in one undo step; a change of cut_original alone is one undo step too, and the stored values change nothing and record no step. id is the outline. Give at least one of distance_mm (0.1 to 40 mm, for a line half its thickness; out of range is refused, never clamped), side (outside, inside or both), corners (round or sharp), ends (of lines: round, square or flat), fill_holes and cut_original (see object.offset); the others stay. Its sources and one_outline cannot change: make a new outline with object.offset for that. A change of distance, side, corners, ends or fill_holes makes the outline again from its sources; cut_original alone does not. Refused, and nothing changes, for: no setting given, an id that is not a linked outline, a distance out of range, and an inside outline that leaves nothing. Returns {created: [] (always empty), outlines: [{id, sources: [id], bounds_mm: {x0,y0,x1,y1}, rings, parts_lost}], report: {shapes, issues} (see document.check)}.",
+    description: "Changes the settings of one linked outline (the window's Outline section), in one undo step; a change of cut_original alone is one undo step too, and the stored values change nothing and record no step. id is the outline. Give at least one of distance_mm (0.1 to 40 mm, for a line half its thickness; out of range is refused, never clamped), side (outside, inside or both), corners (round or sharp), ends (of lines: round, square or flat), fill_holes and cut_original (see object.offset); the others stay. Its sources and one_outline cannot change: make a new outline with object.offset for that. A change of distance, side, corners, ends or fill_holes makes the outline again from its sources; cut_original alone does not. Ends that were never given follow the corners, so give ends too when only the corners of a line shall change. Refused, and nothing changes, for: no setting given, an id that is not a linked outline, a distance out of range, and an inside outline that leaves nothing. Returns {created: [] (always empty), outlines: [{id, sources: [id], bounds_mm: {x0,y0,x1,y1}, rings, parts_lost}], report: {shapes, issues} (see document.check)}.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

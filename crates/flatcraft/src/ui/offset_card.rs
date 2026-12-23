@@ -36,11 +36,16 @@ const START_THICKNESS_MM: f64 = 1.5;
 pub const NO_SIDE_FOR_LINES: &str = "Lines have no inside, so there is no side to pick.";
 /// Why Ends is dimmed for filled shapes.
 pub const NO_ENDS_FOR_SHAPES: &str = "Filled shapes have no ends. Select a line to use this.";
-/// The dimmed lines under the card's title for lines.
-pub const LINES_DESCRIPTION: &str =
-    "Makes the line a shape with a thickness. The line itself is not cut.";
+/// The dimmed lines under the card's title for lines. At most two lines
+/// long: "Working it out..." takes its place, and OK must not jump.
+pub const LINES_DESCRIPTION: &str = "Makes the line a shape with a thickness, so you can cut it.";
 /// The card of Cut the original too for lines.
 pub const CUT_THE_LINE_CARD: &str = "Off: only the thick shape is cut. On: the line is cut too, right through the middle of it. Only useful when a pen draws the line.";
+
+/// The card of Cut the original too for lines beside shapes.
+pub const CUT_THE_LINES_CARD: &str = "Off: only the outline is cut, and the originals show greyed out as a guide. On: the originals are cut too, and that cuts the lines right through the middle of their thick shape. Only useful when a pen draws them.";
+/// The card of Fill holes for lines.
+pub const FILL_LOOPS_CARD: &str = "Off: loops stay open, like the middle of an o. On: loops are filled, so only the outer edge is cut.";
 
 /// What an outline goes around.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -79,6 +84,21 @@ impl Around {
 
     pub fn no_ends(self) -> Option<&'static str> {
         (self == Around::Shapes).then_some(NO_ENDS_FOR_SHAPES)
+    }
+
+    /// The card of Cut the original too when a line is among the
+    /// originals: a blade would go through the middle of it.
+    pub fn cut_card(self) -> Option<&'static str> {
+        match self {
+            Around::Shapes => None,
+            Around::Lines => Some(CUT_THE_LINE_CARD),
+            Around::Both => Some(CUT_THE_LINES_CARD),
+        }
+    }
+
+    /// The card of Fill holes for lines: it speaks of their loops.
+    pub fn fill_card(self) -> Option<&'static str> {
+        (self == Around::Lines).then_some(FILL_LOOPS_CARD)
     }
 }
 
@@ -121,13 +141,16 @@ pub fn open(card: &mut CardState, snap: &Snapshot) {
         }
     };
     start(card, COMMAND, "ends", "round".into());
+    start(card, COMMAND, "fill_holes", true.into());
     start(card, LINES, THICKNESS, START_THICKNESS_MM.into());
     start(card, LINES, "ends", "round".into());
     start(card, LINES, "corners", "round".into());
     start(card, LINES, "one_outline", false.into());
     if card.around == Around::Lines {
-        // Loops open and the line not cut, whatever was used last.
         card.set(COMMAND, "fill_holes", false);
+    }
+    if card.around != Around::Shapes {
+        // No line is cut because of the last sticker.
         card.set(COMMAND, "cut_original", false);
     }
 }
@@ -158,10 +181,17 @@ pub fn trim(around: Around, params: &mut Value) {
     }
 }
 
-/// The values the next card starts with: for lines only their own.
+/// The values the next card starts with: for lines only their own. With a
+/// line among shapes the switch of the shapes stays as it was.
 pub fn remembered(kind: PanelKind, card: &CardState, mut values: Values) -> Values {
-    if kind == PanelKind::Offset && card.around == Around::Lines {
-        values.retain(|k, _| k.split(' ').next() == Some(LINES));
+    if kind == PanelKind::Offset {
+        match card.around {
+            Around::Shapes => {}
+            Around::Lines => values.retain(|k, _| k.split(' ').next() == Some(LINES)),
+            Around::Both => {
+                values.remove(&tool_card::key(COMMAND, "cut_original"));
+            }
+        }
     }
     values
 }
@@ -192,7 +222,10 @@ pub fn draw_rows(ui: &mut Ui, card: &mut CardState, _: &Snapshot) {
             "ends" => around.no_ends(),
             _ => None,
         };
-        if let Some(s) = field(card, path) {
+        if let Some(mut s) = field(card, path) {
+            if *path == "fill_holes" {
+                s.card = around.fill_card().or(s.card);
+            }
             tool_card::field_row(ui, &s, card, why);
         }
     }
@@ -208,13 +241,11 @@ pub fn draw_one_outline(ui: &mut Ui, card: &mut CardState, snap: &Snapshot) {
     }
 }
 
-/// "Cut the original too": for lines its card warns that the blade would
+/// "Cut the original too": with a line its card warns that the blade would
 /// go through the middle.
 pub fn draw_cut_original(ui: &mut Ui, card: &mut CardState, _: &Snapshot) {
     if let Some(mut s) = field(card, "cut_original") {
-        if card.around == Around::Lines {
-            s.card = Some(CUT_THE_LINE_CARD);
-        }
+        s.card = card.around.cut_card().or(s.card);
         tool_card::field_row(ui, &s, card, None);
     }
 }

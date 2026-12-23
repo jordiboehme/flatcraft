@@ -264,8 +264,10 @@ fn a_command_in_the_table_gets_a_working_card_from_it_alone() {
         for m in meta::fields_of(c) {
             // Left out, the command takes its own default: the selection's
             // centre, Turn about as one group (the window opens it with
-            // the Each object switch), and Ends by the corners.
-            if m.path.starts_with("center_mm") || ["about", "ends"].contains(&m.path) {
+            // the Each object switch), Ends by the corners and
+            // Fill holes by the sources.
+            if m.path.starts_with("center_mm") || ["about", "ends", "fill_holes"].contains(&m.path)
+            {
                 continue;
             }
             assert!(

@@ -343,7 +343,8 @@ pub fn canonical<'a>(command: &'a str, path: &'a str) -> (&'a str, &'a str) {
 /// default, else the start value of the table (of the parameter it is
 /// the same field as, if any). `None` when there is neither: the centre
 /// of a circle (the selection's), Turn about (the window's Each object
-/// switch) or the ends of an outline (by its corners).
+/// switch) the ends of an outline (by its corners)
+/// or its Fill holes (by its sources).
 pub fn start_value(command: &str, path: &str) -> Option<Value> {
     let (command, path) = canonical(command, path);
     if let Some(d) = param_info(command, path)?.default.filter(|d| !d.is_null()) {

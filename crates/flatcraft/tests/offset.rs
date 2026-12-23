@@ -1699,6 +1699,8 @@ fn the_texts_of_the_lines_card_are_plain() {
         offset_card::NO_ENDS_FOR_SHAPES,
         offset_card::LINES_DESCRIPTION,
         offset_card::CUT_THE_LINE_CARD,
+        offset_card::CUT_THE_LINES_CARD,
+        offset_card::FILL_LOOPS_CARD,
     ] {
         assert!(!t.contains('\u{2014}') && !t.contains("object."), "{t}");
     }
@@ -1828,4 +1830,44 @@ fn a_vanished_inside_outline_can_go_outside() {
     pick(&mut h, "Side", "Outside");
     assert_eq!(offset_state(&s, o)["vanished"], false);
     assert!(disabled(&h, "Side"));
+}
+
+/// Jordi's condition holds for a line beside a shape too: the switch of
+/// the last sticker never cuts a line, and the sticker keeps its switch.
+#[test]
+fn a_line_beside_a_shape_is_not_cut_because_of_the_last_sticker() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (a, b) = (line_at(&s, 90.0), import_square(&s));
+    let mut h = window(&dir, &s);
+    open_on(&mut h, &s, &[b]);
+    values(&mut h).set("object.offset", "cut_original", true);
+    click_ok(&mut h);
+    open_on(&mut h, &s, &[a, b]);
+    assert_eq!(sent(&mut h)["cut_original"], false);
+    let label = "Cut the original too";
+    assert!(hover_shows(&mut h, label, "right through the middle"));
+    click_ok(&mut h);
+    open_on(&mut h, &s, &[b]);
+    assert_eq!(sent(&mut h)["cut_original"], true);
+}
+
+#[test]
+fn fill_holes_speaks_of_loops_for_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = line_at(&s, 40.0);
+    let mut h = window(&dir, &s);
+    open_on(&mut h, &s, &[a]);
+    assert!(hover_shows(
+        &mut h,
+        "Fill holes",
+        offset_card::FILL_LOOPS_CARD
+    ));
+    click_ok(&mut h);
+    assert!(hover_shows(
+        &mut h,
+        "Fill holes",
+        offset_card::FILL_LOOPS_CARD
+    ));
 }

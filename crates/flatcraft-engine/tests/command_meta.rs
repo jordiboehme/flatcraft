@@ -118,9 +118,10 @@ fn every_field_has_one_start_value() {
             ),
             // The centre of a circle starts at the selection's, Turn about
             // with the window's Each object switch. Ends follow the
-            // corners when they are not given.
+            // corners and Fill holes the sources when not given.
             (None, None) => assert!(
-                m.path.starts_with("center_mm") || ["about", "ends"].contains(&m.path),
+                m.path.starts_with("center_mm")
+                    || ["about", "ends", "fill_holes"].contains(&m.path),
                 "{what}: no start"
             ),
         }

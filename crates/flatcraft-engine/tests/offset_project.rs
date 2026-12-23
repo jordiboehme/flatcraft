@@ -306,13 +306,18 @@ fn a_sharp_outline_without_ends_opens_with_the_same_rings() {
     );
     let id = r["created"][0].as_u64().unwrap();
     let path = d.out.path().join("old.flatcraft");
+    let rings = |s: &Session| -> Vec<String> {
+        let o = s.doc().document.get(ObjectId(id)).unwrap();
+        o.geometry.iter().map(|p| p.path.to_svg()).collect()
+    };
+    let before = rings(&s);
     run(&mut s, "project.save", json!({ "path": path }));
-    edit_outline(&path, |x| {
-        x["offset"].as_object_mut().unwrap().remove("ends");
-    });
+    // Never set, so it is not in the file: the file is one of 0.4.0.
+    edit_outline(&path, |x| assert!(x["offset"].get("ends").is_none()));
     let (mut s, _) = open(&d, &path);
     let o = s.doc().document.get(ObjectId(id)).unwrap();
     assert_eq!(o.offset.as_ref().unwrap().ends, None);
+    assert_eq!(rings(&s), before);
     let b = &state_of(&mut s, id)["bounds_mm"];
     let side = |a: &str, z: &str| b[z].as_f64().unwrap() - b[a].as_f64().unwrap();
     let (w, h) = (side("x0", "x1"), side("y0", "y1"));

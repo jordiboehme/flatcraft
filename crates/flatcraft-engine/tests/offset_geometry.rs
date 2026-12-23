@@ -933,3 +933,24 @@ fn has_lines_finds_a_line_beside_a_shape() {
     assert!(has_lines(&[get(a)]) && has_lines(&[get(b), get(a)]));
     assert!(!has_lines(&[get(b)]) && !has_lines(&[]));
 }
+
+/// The square of a short stroke turns with the stroke, so an outline that
+/// followed a turn is the same when it is built again.
+#[test]
+fn the_square_of_a_short_stroke_turns_with_it() {
+    let bent = [[5.0, 5.0], [5.3, 5.1], [5.5, 5.0]];
+    let turn = |p: [f64; 2]| {
+        let (s, c) = 0.7f64.sin_cos();
+        [c * p[0] - s * p[1], s * p[0] + c * p[1]]
+    };
+    for ends in [Ends::Square, Ends::Flat] {
+        let made = |points| thick(points, false, Corners::Round, Some(ends));
+        let flat = made(bent.to_vec());
+        let turned = made(bent.map(turn).to_vec());
+        assert_eq!((flat.rings[0].len(), turned.rings[0].len()), (4, 4));
+        for p in flat.rings[0].iter().map(|p| turn(*p)) {
+            let near = |q: &[f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) < 0.01;
+            assert!(turned.rings[0].iter().any(near), "{p:?} {turned:?}");
+        }
+    }
+}

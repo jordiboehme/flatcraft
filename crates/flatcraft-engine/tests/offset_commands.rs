@@ -1243,3 +1243,19 @@ fn the_descriptions_name_the_ends_and_the_thickness() {
     let st = flatcraft_engine::registry::get("document.state").unwrap();
     assert!(st.description().contains("ends: round|square|flat"));
 }
+
+/// The schema states no default that is wrong for lines, and an agent
+/// reads what a change of the corners does to ends that were never set.
+#[test]
+fn the_schema_and_the_help_say_what_is_not_given() {
+    use flatcraft_engine::commands::meta;
+    for path in ["ends", "fill_holes"] {
+        let info = meta::param_info("object.offset", path).unwrap();
+        assert!(info.default.is_none_or(|d| d.is_null()), "{path}");
+    }
+    let c = flatcraft_engine::registry::get("object.set_offset").unwrap();
+    assert!(
+        c.description()
+            .contains("Ends that were never given follow the corners")
+    );
+}

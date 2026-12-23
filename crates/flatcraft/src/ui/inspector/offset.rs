@@ -144,7 +144,7 @@ fn body(
         side,
         corners,
         ends,
-        fill_holes,
+        mut fill_holes,
         mut cut_original,
     ] = KEYS.map(row_of);
     // Lines show twice the distance: how thick they get.
@@ -152,8 +152,13 @@ fn body(
     if lines {
         let s = offset_card::thickness_spec();
         distance = (s.label, tool_card::card_text(&s));
-        cut_original.1 = offset_card::CUT_THE_LINE_CARD.into();
         times = 2.0;
+    }
+    if let Some(card) = around.fill_card() {
+        fill_holes.1 = card.into();
+    }
+    if let Some(card) = around.cut_card() {
+        cut_original.1 = card.into();
     }
     blocks::labels(ui, &[distance.0, side.0, corners.0, ends.0]);
 

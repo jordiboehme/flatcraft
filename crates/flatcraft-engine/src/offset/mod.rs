@@ -481,6 +481,8 @@ fn line_areas(lines: &[Line], p: &Params) -> Vec<Contour> {
     let short_is_a_dot = matches!(p.ends, Some(Ends::Square | Ends::Flat));
     let mut out = Vec::new();
     // Repeated points say nothing; a line left with one point is a dot.
+    // The short lines that are dots keep their direction.
+    let mut dots: Vec<([f64; 2], [f64; 2])> = Vec::new();
     let lines: Vec<(Contour, bool)> = lines
         .iter()
         .map(|l| {
@@ -490,7 +492,8 @@ fn line_areas(lines: &[Line], p: &Params) -> Vec<Contour> {
                 points.pop();
             }
             if short_is_a_dot && !l.closed && points.len() > 1 && length(&points) < d {
-                points = vec![middle(&points)];
+                dots.push(along(&points));
+                points.clear();
             }
             (points, l.closed)
         })
@@ -499,8 +502,9 @@ fn line_areas(lines: &[Line], p: &Params) -> Vec<Contour> {
         lines
             .iter()
             .filter(|(points, _)| points.len() == 1)
-            .map(|(points, _)| dot(points[0], d, ends)),
+            .map(|(points, _)| dot(points[0], d, ends, [1.0, 0.0])),
     );
+    out.extend(dots.iter().map(|(u, c)| dot(*c, d, ends, *u)));
     for closed in [false, true] {
         let paths: Vec<&Contour> = lines
             .iter()
@@ -537,25 +541,37 @@ fn length(points: &Contour) -> f64 {
         .sum()
 }
 
-/// The middle of the box around `points`.
-fn middle(points: &Contour) -> [f64; 2] {
-    [0, 1].map(|k| {
-        let of = |f: fn(f64, f64) -> f64, start| points.iter().map(|p| p[k]).fold(start, f);
-        (of(f64::min, f64::INFINITY) + of(f64::max, f64::NEG_INFINITY)) / 2.0
-    })
+/// The direction of a short open line, from its first to its last point,
+/// and the middle of the box around it that lies along that direction. So
+/// the dot of a turned line is the turned dot.
+fn along(points: &Contour) -> ([f64; 2], [f64; 2]) {
+    let (a, b) = (points[0], points[points.len() - 1]);
+    let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+    let u = if len > 0.0 {
+        [(b[0] - a[0]) / len, (b[1] - a[1]) / len]
+    } else {
+        [1.0, 0.0]
+    };
+    let mid = |axis: [f64; 2]| {
+        let at = points.iter().map(|p| p[0] * axis[0] + p[1] * axis[1]);
+        let (lo, hi) = at.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(v), hi.max(v))
+        });
+        (lo + hi) / 2.0
+    };
+    let (m, n) = (mid(u), mid([-u[1], u[0]]));
+    (u, [m * u[0] - n * u[1], m * u[1] + n * u[0]])
 }
 
 /// The dot at `c`: a disc of radius `d` with its points on the circle,
-/// `round_step(d)` apart, for round ends, else a square of side `2 d`.
+/// `round_step(d)` apart, for round ends, else a square of side `2 d`
+/// along the direction `u`.
 /// Counter-clockwise, like the outer contours i_overlay gives.
-fn dot(c: [f64; 2], d: f64, ends: Ends) -> Contour {
+fn dot(c: [f64; 2], d: f64, ends: Ends, u: [f64; 2]) -> Contour {
     match ends {
-        Ends::Square | Ends::Flat => vec![
-            [c[0] - d, c[1] - d],
-            [c[0] + d, c[1] - d],
-            [c[0] + d, c[1] + d],
-            [c[0] - d, c[1] + d],
-        ],
+        Ends::Square | Ends::Flat => [(-d, -d), (d, -d), (d, d), (-d, d)]
+            .map(|(x, y)| [c[0] + x * u[0] - y * u[1], c[1] + x * u[1] + y * u[0]])
+            .to_vec(),
         Ends::Round => {
             let n = (std::f64::consts::TAU / round_step(d)).ceil() as usize;
             (0..n)
