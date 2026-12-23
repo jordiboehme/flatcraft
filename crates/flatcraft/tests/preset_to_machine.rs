@@ -1378,7 +1378,7 @@ fn combo_text(h: &AppHarness) -> String {
     let mut found = common::painted(h).into_iter().filter_map(|s| match s {
         egui::Shape::Text(t) => {
             let at = t.galley.rect.translate(t.pos.to_vec2());
-            rect.contains(at.left_center()).then(|| (t, at))
+            rect.contains(at.left_center()).then_some((t, at))
         }
         _ => None,
     });
