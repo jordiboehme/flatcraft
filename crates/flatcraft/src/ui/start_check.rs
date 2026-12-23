@@ -1429,8 +1429,9 @@ impl super::FlatCraftApp {
                 .blade(id)
                 .map_or_else(|| id.to_string(), |b| b.name.clone())
         };
-        check.recall =
-            flatcraft_engine::recall::recall(&log, &job.profile.id, &job.machine, &now, &name);
+        if let Some(here) = s.cuts_of(&job.profile, Some(&job.machine)) {
+            check.recall = flatcraft_engine::recall::recall(&log, &here, &now, &name);
+        }
         check
     }
 

@@ -35,12 +35,9 @@ fn pick(h: &mut AppHarness, symptom: Symptom) {
 fn engine_list(s: &flatcraft_mcp::SharedSession, symptom: Symptom) -> Checklist {
     let s = s.lock().unwrap();
     let input = JobInput::of(&s).unwrap();
-    let log = s.cut_log();
-    checklist(
-        &input,
-        symptom,
-        log.last_good(&input.job.primary().material_id),
-    )
+    let material = &input.job.primary().material_id;
+    let good = s.last_good_cut(s.doc().id(), material, None);
+    checklist(&input, symptom, good.as_ref())
 }
 
 fn job_force(s: &flatcraft_mcp::SharedSession) -> Option<u8> {

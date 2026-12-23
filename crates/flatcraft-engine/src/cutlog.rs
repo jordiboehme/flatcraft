@@ -51,6 +51,7 @@
 //! is skipped and named in [`CutLog::diagnostics`]; the rest of the log
 //! still counts.
 
+use std::collections::{BTreeSet, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -62,6 +63,8 @@ use flatcraft_materials::Materials;
 use flatcraft_materials::facts::CutIntent;
 use flatcraft_materials::record::{CutResult, Local, OwnRecord, RecordOrigin, ResultRecord};
 use serde::{Deserialize, Serialize};
+
+use crate::machines::MachineId;
 
 /// The log's file name in the config dir.
 pub const FILE: &str = "cut-log.jsonl";
@@ -533,6 +536,64 @@ fn same_ladder(s: &LoggedStep, step_id: Option<u32>) -> bool {
     s.ladder.is_some() && step_id.is_some() && s.step_id == step_id
 }
 
+/// A machine of the person as the cut log knows it: which cuts are its own
+/// ([`Session::cuts_of`] makes it).
+///
+/// [`Session::cuts_of`]: crate::session::Session::cuts_of
+#[derive(Debug, Clone, PartialEq)]
+pub struct Here {
+    /// The machine; `None` for a preset no machine uses.
+    pub machine: Option<MachineId>,
+    /// The other machines in the list: their cuts are theirs.
+    pub others: HashSet<MachineId>,
+    /// The presets of its plotter model, its own ones too.
+    pub presets: BTreeSet<String>,
+    /// Its material machine, as a result names it; "" without one.
+    pub model: String,
+    /// The language it is sent now.
+    pub language: CutLanguage,
+    /// It writes files.
+    pub file: bool,
+    /// What its preset takes now.
+    pub speed: [u8; 2],
+    pub force: [u8; 2],
+    pub passes: [u32; 2],
+}
+
+impl Here {
+    /// Whether the cut `e` was made on this machine; `model` is the machine
+    /// model of its rating. The preset may be another one by now, the plotter
+    /// model and the language may not. Two plotters of one model press
+    /// differently, so a cut of another machine in the list is none of this
+    /// one. An entry too old to name its machine, or whose machine is gone (it
+    /// was removed and added again, say), counts by its model.
+    pub fn has(&self, e: &CutEntry, model: &str) -> bool {
+        if e.language != self.language {
+            return false;
+        }
+        let same_preset = self.presets.contains(&e.plotter_id);
+        match &e.machine_id {
+            Some(m) if self.machine.as_ref() == Some(m) => same_preset || model == self.model,
+            Some(m) if self.others.contains(m) => false,
+            // Its own preset may be gone with the machine.
+            _ => {
+                let file = matches!(e.target, Target::File { .. });
+                same_preset || (!model.is_empty() && model == self.model && file == self.file)
+            }
+        }
+    }
+
+    /// Whether the preset takes the values of `e` now. An HPGL cutter gets
+    /// only the passes of it.
+    fn takes(&self, e: &CutEntry) -> bool {
+        let within = |v: u8, r: [u8; 2]| (r[0]..=r[1]).contains(&v);
+        let [lo, hi] = self.passes;
+        (lo.max(1)..=hi).contains(&e.passes)
+            && (e.language == CutLanguage::Hpgl
+                || (within(e.speed, self.speed) && within(e.force, self.force)))
+    }
+}
+
 impl CutLog {
     /// The own results, oldest first.
     pub fn records(&self) -> &[OwnRecord] {
@@ -559,27 +620,26 @@ impl CutLog {
     /// force ladder whose first run is step 0 is no such rating): the
     /// troubleshooter's "Last good cut with this material".
     pub fn last_good(&self, material_id: &str) -> Option<&CutEntry> {
-        self.last_good_where(material_id, false, |_| true)
+        // An export's values were the other app's.
+        self.last_good_where(material_id, |_, r| !r.machine.is_empty())
     }
 
-    /// `last_good`, but only a cut of this very machine: sent to the plotter
-    /// preset `plotter_id` on `machine` (an entry too old to name its machine
-    /// counts) and, when both `intent` and the entry's `cut_intent` are set,
-    /// of that cut intent. Two plotters of one model press differently, so a
-    /// cut of the other one is none of this. A cut of an HPGL cutter counts,
-    /// though FlatCraft has no material machine for it. The filter runs
-    /// inside the lookup, so an older cut that fits is found when the newest
-    /// good cut does not.
+    /// The newest good cut with this material on the machine `here`
+    /// ([`Here::has`]) that its preset can cut again and, when both `intent`
+    /// and the entry's `cut_intent` are set, of that cut intent. It takes a
+    /// cut of an HPGL cutter, too, though FlatCraft has no material machine
+    /// for it. The filter runs inside the lookup, so an older cut that fits is
+    /// found when the newest good cut does not.
     pub fn last_good_here(
         &self,
         material_id: &str,
-        plotter_id: &str,
-        machine: &crate::machines::MachineId,
+        here: &Here,
         intent: Option<CutIntent>,
     ) -> Option<&CutEntry> {
-        self.last_good_where(material_id, true, |e| {
-            e.plotter_id == plotter_id
-                && e.machine_id.as_ref().is_none_or(|m| m == machine)
+        self.last_good_where(material_id, |e, r| {
+            (!r.machine.is_empty() || e.language == CutLanguage::Hpgl)
+                && here.has(e, &r.machine)
+                && here.takes(e)
                 && match (intent, e.cut_intent) {
                     (Some(want), Some(was)) => want == was,
                     _ => true,
@@ -587,26 +647,21 @@ impl CutLog {
         })
     }
 
-    /// The newest entry of [`CutLog::last_good`]'s rule that `keep` also
-    /// takes; with `hpgl` also one of an HPGL cutter without a material
-    /// machine.
+    /// The newest design cut with this material whose step 0 was rated
+    /// worked and that `keep` takes, with the record of that rating.
     fn last_good_where(
         &self,
         material_id: &str,
-        hpgl: bool,
-        keep: impl Fn(&CutEntry) -> bool,
+        keep: impl Fn(&CutEntry, &ResultRecord) -> bool,
     ) -> Option<&CutEntry> {
         self.entries.iter().rev().find(|e| {
             e.design_cut_with(material_id)
-                && keep(e)
                 && self.records.iter().any(|r| {
                     r.local.entry.as_deref() == Some(e.id.as_str())
                         && r.local.step == Some(0)
                         && r.record.origin == RecordOrigin::Send
-                        // An export's values were the other app's.
-                        && (!r.record.machine.is_empty()
-                            || (hpgl && e.language == CutLanguage::Hpgl))
                         && r.record.cut.iter().any(|c| c.result == CutResult::Worked)
+                        && keep(e, &r.record)
                 })
         })
     }

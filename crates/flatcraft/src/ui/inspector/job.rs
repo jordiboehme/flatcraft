@@ -1725,7 +1725,9 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
             );
         });
     }
-    if let Some(note) = &m.note {
+    // A pen draws every line once: nobody asks how its passes cut.
+    let note = if pen.is_some() { &base.note } else { &m.note };
+    if let Some(note) = note {
         card_line(ui, note, t.text_dim, QUIET_NOTE_TITLE, QUIET_NOTE_HINT);
     }
     blocks::buttons_line(ui, |ui| {

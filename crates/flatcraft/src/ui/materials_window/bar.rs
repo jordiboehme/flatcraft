@@ -139,6 +139,7 @@ struct BarCx<'a> {
 /// for is done after the frame drew
 /// ([`crate::ui::FlatCraftApp::materials_workspace`]).
 pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
+    super::keep_off(ui, &cx.app.ui.materials);
     theme::tight(ui.style_mut());
     let t = cx.app.tokens;
     let mut full = ui.available_rect_before_wrap();

@@ -41,7 +41,7 @@ A test keeps the two together: the speed mapping of the Cameo 2 at 1, 5 and 10 m
 
 ## How to add a report
 
-Cut a force ladder (or a few cuts) on the machine, and rate each cut in the Materials window. Then write the result as one TOML file:
+Cut a force ladder (or a few cuts) on the machine, and rate each cut: with Rate this cut in Prepare or Rate... in Jobs. Then write the result as one TOML file:
 
 1. Pick the folder: `reports/<product id>/` when you know the product, else `reports/_type/<type id>/`.
 2. Name the file freely, for example `2026-12-jordi-1.toml`. The folder must match the product or type inside the file.

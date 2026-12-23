@@ -26,7 +26,7 @@ For a step, FlatCraft looks for values in this order:
 2. FlatCraft's suggestion: what all rated cuts say for that material (your own cuts, the reports shipped with the app, and the starting value of the type). With no cuts at all it is the starting value of the type. The suggestion stays visible next to your setting, so you can always see what FlatCraft would pick.
 3. Nothing: a material that has no values for this machine yet. FlatCraft does not invent a force. Set the speed and force by hand for the step, or cut a force ladder first.
 
-Speed, force and passes set on the step itself win over all of them, for that job only. Values sent to a plotter are always kept inside the plotter's own ranges, and the card says so when it clipped one.
+Speed, force and passes set on the step itself win over all of them, for that step only. Values sent to a plotter are always kept inside the plotter's own ranges, and the card says so when it clipped one.
 
 The material's card says where its values come from: "Your setting: speed 5, force 10, 1 pass, blade 1." or "FlatCraft suggests speed 5, force 8, 1 pass, blade 1." The start check names the same values and their source before the knife moves.
 
