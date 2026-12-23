@@ -6,7 +6,7 @@
 mod common;
 
 use common::{own_type, resolved};
-use flatcraft_core::document::ObjectId;
+use flatcraft_core::document::{ObjectId, Tool};
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::cutlog;
 use flatcraft_engine::job::JobInput;
@@ -1648,4 +1648,117 @@ fn the_list_of_a_pen_step_has_the_pens_values() {
     let c = list(&mut s, Symptom::NotThrough);
     assert_eq!((c.settings.step, c.settings.force), (card, 21));
     assert!(c.last_good.is_some());
+}
+
+/// Two steps, the second one drawn with a pen and active: its id and the
+/// other one's.
+fn pen_step(dir: &tempfile::TempDir) -> (Session, u32, u32) {
+    let (mut s, [card, paper]) = two_steps(dir);
+    run(&mut s, "steps.set", json!({ "id": paper, "tool": "pen" }));
+    run(&mut s, "steps.show", json!({ "id": paper, "active": true }));
+    (s, paper, card)
+}
+
+#[test]
+fn a_pen_step_gets_no_blade_checks() {
+    use Check::*;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, _, _) = pen_step(&dir);
+    for (symptom, want) in [
+        (Symptom::NotThrough, vec![Notes, Pen, Force, Speed, Mat]),
+        (
+            Symptom::TornOrDragged,
+            vec![Notes, Pen, Force, Speed, TinyDetails, Mat],
+        ),
+        (Symptom::PiecesMoved, vec![Notes, Mat, Speed, Pen]),
+        (
+            Symptom::WrongPlaceOrSize,
+            vec![Notes, Scale, Position, Mirror, Mat],
+        ),
+    ] {
+        let c = list(&mut s, symptom);
+        assert_eq!(checks(&c), want, "{symptom:?}");
+        for it in &c.items {
+            let words = format!("{} {} {:?} {:?}", it.message, it.hint, it.fixes, it.blocked);
+            let words = words.to_lowercase();
+            for no in ["blade", "knife", "peel", "cut a test", "tear", "ladder"] {
+                assert!(!words.contains(no), "{symptom:?} {no}: {words}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pen_step_is_told_to_check_the_pen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, _, _) = pen_step(&dir);
+    let c = list(&mut s, Symptom::NotThrough);
+    let pen = item(&c, Check::Pen);
+    assert_eq!(pen.title, "The pen");
+    assert_eq!(
+        pen.message,
+        "Take the cap off, try the pen on paper and check that its tip touches the material when it is down."
+    );
+    assert_eq!(Check::Pen.as_str(), "pen");
+    // What the material database knows is about cutting.
+    let v = run(
+        &mut s,
+        "job.troubleshoot",
+        json!({ "symptom": "not_through" }),
+    );
+    assert_eq!(v["settings"]["tool"], "pen");
+    for of_a_blade in ["suggestion", "your_setting", "range"] {
+        assert_eq!(v["settings"][of_a_blade], Value::Null, "{of_a_blade}");
+    }
+}
+
+#[test]
+fn the_first_symptom_speaks_of_the_line_for_a_pen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, _, card) = pen_step(&dir);
+    assert_eq!(
+        list(&mut s, Symptom::NotThrough).title,
+        "The line is faint or has gaps"
+    );
+    for symptom in Symptom::ALL {
+        let words = format!(
+            "{} {}",
+            symptom.label_for(Tool::Pen),
+            symptom.description_for(Tool::Pen)
+        );
+        assert!(!words.contains("knife"), "{words}");
+        assert!(!words.contains('\u{2014}'), "{words}");
+        assert_eq!(symptom.label_for(Tool::Blade), symptom.label());
+    }
+    // Agents pass the same name for both tools.
+    assert_eq!(Symptom::NotThrough.as_str(), "not_through");
+    run(&mut s, "steps.show", json!({ "id": card, "active": true }));
+    assert_eq!(
+        list(&mut s, Symptom::NotThrough).title,
+        "It did not cut through"
+    );
+}
+
+/// The blade step beside a pen step keeps its whole list.
+#[test]
+fn a_blade_step_has_the_list_it_had() {
+    use Check::*;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, _, card) = pen_step(&dir);
+    run(&mut s, "steps.show", json!({ "id": card, "active": true }));
+    assert_eq!(
+        checks(&list(&mut s, Symptom::NotThrough)),
+        [
+            Notes,
+            LastGood,
+            BladeDepth,
+            Force,
+            Passes,
+            Blade,
+            Speed,
+            Mat,
+            MaterialFace,
+            TestCut
+        ]
+    );
 }

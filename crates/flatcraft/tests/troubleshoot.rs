@@ -782,3 +782,37 @@ fn a_long_step_name_fits_the_title() {
         assert!(h.ctx.content_rect().contains_rect(close));
     }
 }
+
+/// A pen step is asked about its line, gets the pen's checks, and no way
+/// to Materials: the force there is for cutting.
+#[test]
+fn a_pen_step_gets_the_pens_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    {
+        let mut s = s.lock().unwrap();
+        let id = s.doc().document.active_step().0;
+        s.execute(
+            "steps.set",
+            json!({ "id": id, "tool": "pen" }),
+            Origin::User,
+        )
+        .unwrap();
+    }
+    let mut h = harness(&dir, s.clone(), false);
+    open_from_send(&mut h);
+    let of_a_blade = Symptom::NotThrough.label();
+    assert!(
+        h.query_by_role_and_label(Role::Button, of_a_blade)
+            .is_none()
+    );
+    h.get_by_role_and_label(Role::Button, "The line is faint or has gaps")
+        .click();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label("1. The pen");
+    h.get_by_role_and_label(Role::Button, "Force +2");
+    let open = flatcraft::ui::materials_window::text::TROUBLESHOOT_OPEN;
+    assert!(h.query_by_role_and_label(Role::Button, open).is_none());
+}

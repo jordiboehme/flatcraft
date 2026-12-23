@@ -15,7 +15,7 @@
 //!
 //! `job.troubleshoot` returns the same checklist to agents.
 
-use flatcraft_core::document::CutStrategy;
+use flatcraft_core::document::{CutStrategy, Tool};
 use flatcraft_device::MediaKind;
 use flatcraft_materials::MaterialProfile;
 use kurbo::{Rect, Vec2};
@@ -98,6 +98,33 @@ impl Symptom {
 }
 
 impl Symptom {
+    /// [`Symptom::label`] for a step that `tool` works on.
+    pub fn label_for(self, tool: Tool) -> &'static str {
+        match (self, tool) {
+            (Symptom::NotThrough, Tool::Pen) => "The line is faint or has gaps",
+            _ => self.label(),
+        }
+    }
+
+    /// [`Symptom::description`] for a step that `tool` works on.
+    pub fn description_for(self, tool: Tool) -> &'static str {
+        if tool == Tool::Blade {
+            return self.description();
+        }
+        match self {
+            Symptom::NotThrough => "The pen skips, draws too light or draws only in places.",
+            Symptom::TornOrDragged => {
+                "The pen scratched or tore the material, smeared, or pulled the material along."
+            }
+            Symptom::PiecesMoved => {
+                "The material shifted or lifted while it drew, so later lines miss."
+            }
+            Symptom::WrongPlaceOrSize => {
+                "The drawing sits in the wrong spot on the material, has the wrong size, or comes out backwards."
+            }
+        }
+    }
+
     /// The symptom with this name, as `job.troubleshoot` takes it.
     pub fn parse(name: &str) -> Option<Symptom> {
         Symptom::ALL.into_iter().find(|s| s.as_str() == name)
@@ -120,6 +147,8 @@ pub enum Check {
     Speed,
     /// A worn or dirty blade.
     Blade,
+    /// The pen of a pen step: its cap, its ink and its height.
+    Pen,
     /// The mat's grip (or the rollers without a mat).
     Mat,
     /// Which side of the material faces up, and which way it goes in.
@@ -149,6 +178,7 @@ impl Check {
             Check::Passes => "passes",
             Check::Speed => "speed",
             Check::Blade => "blade",
+            Check::Pen => "pen",
             Check::Mat => "mat",
             Check::MaterialFace => "material_face",
             Check::TinyDetails => "tiny_details",
@@ -234,6 +264,8 @@ pub struct Settings {
     /// The step they are of.
     pub step: u32,
     pub step_name: String,
+    /// What the step works with: a pen gets no checks of a blade.
+    pub tool: Tool,
     pub material_id: String,
     pub material: String,
     pub plotter_id: String,
@@ -285,14 +317,26 @@ pub const OFF_MAT_MIRROR: &str =
 
 /// The lead line of every checklist.
 pub const LEAD: &str = "Work from the top: the first things are the most likely. Change one thing at a time, then cut a test.";
+/// The lead line for a pen step.
+pub const LEAD_PEN: &str = "Work from the top: the first things are the most likely. Change one thing at a time, then draw a test on scrap paper.";
 
 /// The words every override fix ends with.
 const OVERRIDE_TAIL: &str = "Only this job changes, not the material. Undo takes it back.";
 
-/// The checks for `symptom`, in the order to work through them. Notes and
-/// the last good cut come first when there are any.
-pub fn order(symptom: Symptom) -> &'static [Check] {
+/// The checks for `symptom` of a step that `tool` works on, in the order
+/// to work through them. Notes and the last good cut come first when there
+/// are any. A pen has no blade to set, loosens no pieces and is not rated,
+/// so its lists are shorter.
+pub fn order(symptom: Symptom, tool: Tool) -> &'static [Check] {
     use Check::*;
+    if tool == Tool::Pen {
+        return match symptom {
+            Symptom::NotThrough => &[Notes, Pen, Force, Speed, Mat],
+            Symptom::TornOrDragged => &[Notes, Pen, Force, Speed, TinyDetails, Mat],
+            Symptom::PiecesMoved => &[Notes, Mat, Speed, Pen],
+            Symptom::WrongPlaceOrSize => &[Notes, Scale, Position, Mirror, Mat],
+        };
+    }
     match symptom {
         Symptom::NotThrough => &[
             Notes,
@@ -339,6 +383,7 @@ pub fn settings(input: &JobInput) -> Settings {
     Settings {
         step: job.primary().id.0,
         step_name: job.primary().name.clone(),
+        tool: job.primary().tool,
         material_id: m.id.clone(),
         material: m.name.clone(),
         plotter_id: p.id.clone(),
@@ -453,7 +498,7 @@ fn blocked(label: &str, reason: String) -> Blocked {
 pub fn checklist(input: &JobInput, symptom: Symptom, last_good: Option<&CutEntry>) -> Checklist {
     let set = settings(input);
     let last_good = last_good.map(LastGood::of);
-    let mut items: Vec<Item> = order(symptom)
+    let mut items: Vec<Item> = order(symptom, set.tool)
         .iter()
         .filter_map(|c| make(*c, symptom, input, &set, last_good.as_ref()))
         .collect();
@@ -489,8 +534,12 @@ pub fn checklist(input: &JobInput, symptom: Symptom, last_good: Option<&CutEntry
     }
     Checklist {
         symptom,
-        title: symptom.label().to_string(),
-        lead: LEAD.to_string(),
+        title: symptom.label_for(set.tool).to_string(),
+        lead: match set.tool {
+            Tool::Blade => LEAD,
+            Tool::Pen => LEAD_PEN,
+        }
+        .to_string(),
         settings: set,
         last_good,
         items,
@@ -516,6 +565,7 @@ fn make(
         Check::Notes => notes(input)?,
         Check::LastGood => last_good_item(set, last_good?),
         Check::BladeDepth => blade_depth(symptom, set),
+        Check::Force if set.tool == Tool::Pen => pen_force(symptom, set),
         Check::Force => force(symptom, set),
         Check::Passes => passes(set),
         Check::Speed => speed(symptom, set),
@@ -525,12 +575,24 @@ fn make(
             "Take the blade out and look at the tip. Bits of material in the cap stop it from turning, and a worn tip drags and tears. Clean it, or put in a new blade.".into(),
             "FlatCraft cannot see the blade, so this one is up to you. A blade that cannot turn freely cuts like a butter knife.",
         ),
+        Check::Pen => item(
+            Check::Pen,
+            "The pen",
+            "Take the cap off, try the pen on paper and check that its tip touches the material when it is down.".into(),
+            "FlatCraft cannot see the pen, so this one is up to you. The plotter lowers the pen only a little: a pen that sits too high in its holder writes in the air, and one that sits too low also draws on the way to the next line.",
+        ),
         Check::Mat => mat(input),
         Check::MaterialFace => item(
             Check::MaterialFace,
             "Material face and direction",
             "Put the material on the right side up: vinyl with its colour up, heat transfer vinyl with the shiny carrier sheet down. The top edge of the mat, where the grid's 0,0 is, goes into the plotter first, and the canvas shows the mat the same way up.".into(),
             "The face is the side the knife meets first. Cut from the wrong side, the knife goes into the backing or the carrier sheet instead of the material.",
+        ),
+        Check::TinyDetails if set.tool == Tool::Pen => item(
+            Check::TinyDetails,
+            "Tiny details",
+            "Shapes and gaps about as small as the tip of the pen fill up with ink. Make them bigger, or take a finer pen.".into(),
+            "A pen draws a line as wide as its tip. FlatCraft does not know how wide yours is.",
         ),
         Check::TinyDetails => tiny_details(input),
         Check::CutOrder => cut_order(input),
@@ -699,6 +761,48 @@ fn force(symptom: Symptom, set: &Settings) -> Item {
     }
 }
 
+/// The force of a pen: how hard its tip presses on the material.
+fn pen_force(symptom: Symptom, set: &Settings) -> Item {
+    let [lo, hi] = set.force_range;
+    let harder = symptom != Symptom::TornOrDragged;
+    let mut it = item(
+        Check::Force,
+        "Force",
+        format!(
+            "Force is {} now (this plotter takes {lo} to {hi}). {}",
+            set.force,
+            if harder {
+                format!("A pen that presses too lightly skips. Raise it by {FORCE_STEP}.")
+            } else {
+                format!(
+                    "A pen that presses too hard scratches and smears. Lower it by {FORCE_STEP}."
+                )
+            }
+        ),
+        "Force is how hard the pen presses. A pen needs far less than cutting does: only enough that its tip keeps touching the material.",
+    );
+    let (label, end, v) = if harder {
+        ("Force +2", hi, set.force.saturating_add(FORCE_STEP).min(hi))
+    } else {
+        ("Force -2", lo, set.force.saturating_sub(FORCE_STEP).max(lo))
+    };
+    let at_the_end = if harder {
+        set.force >= end
+    } else {
+        set.force <= end
+    };
+    if at_the_end {
+        let word = if harder { "maximum" } else { "minimum" };
+        it.blocked.push(blocked(
+            label,
+            format!("Force is at this plotter's {word}, {end}. Try another pen, or set it at another height in its holder."),
+        ));
+    } else {
+        it.fixes.push(override_fix(label, "force", v, "force"));
+    }
+    it
+}
+
 fn passes(set: &Settings) -> Item {
     let [_, hi] = set.passes_range;
     let mut it = item(
@@ -730,7 +834,13 @@ fn passes(set: &Settings) -> Item {
 
 fn speed(symptom: Symptom, set: &Settings) -> Item {
     let [lo, hi] = set.speed_range;
+    let pen = set.tool == Tool::Pen;
     let why = match symptom {
+        Symptom::NotThrough if pen => "The ink needs time to flow: a slower pen leaves fewer gaps.",
+        Symptom::PiecesMoved if pen => {
+            "A fast pen can pull light material along. Slower is gentler."
+        }
+        _ if pen => "Slower lines smear less and turn cleaner at corners.",
         Symptom::NotThrough => "Thick or dense material cuts deeper when the blade moves slower.",
         Symptom::PiecesMoved => {
             "A fast blade can push light material and small pieces around. Slower holds them better."
@@ -741,10 +851,20 @@ fn speed(symptom: Symptom, set: &Settings) -> Item {
         Check::Speed,
         "Speed",
         format!(
-            "Speed is {} now (the material says {}, this plotter takes {lo} to {hi}). {why}",
-            set.speed, set.material_speed
+            "Speed is {} now ({}this plotter takes {lo} to {hi}). {why}",
+            set.speed,
+            // A material's speed is for cutting it.
+            if pen {
+                String::new()
+            } else {
+                format!("the material says {}, ", set.material_speed)
+            }
         ),
-        "Speed is how fast the blade moves while it cuts. Slower takes longer but is gentler and more exact.",
+        if pen {
+            "Speed is how fast the pen moves while it draws. Slower takes longer but is gentler and more exact."
+        } else {
+            "Speed is how fast the blade moves while it cuts. Slower takes longer but is gentler and more exact."
+        },
     );
     let label = "Slower";
     if set.speed <= lo {
@@ -766,8 +886,11 @@ fn media_name_kind(input: &JobInput) -> Option<(String, MediaKind, bool)> {
 }
 
 fn mat(input: &JobInput) -> Item {
-    let hint =
-        "The mat's grip (its tack) is what holds the material still while the knife pulls on it.";
+    let hint = if input.job.primary().tool == Tool::Pen {
+        "The mat's grip (its tack) is what holds the material still while the pen moves over it."
+    } else {
+        "The mat's grip (its tack) is what holds the material still while the knife pulls on it."
+    };
     match media_name_kind(input) {
         Some((_, MediaKind::Roll, _)) => item(
             Check::Mat,
@@ -1167,22 +1290,34 @@ fn patterns_in_the_way(input: &JobInput, design: &[&JobObject]) -> Vec<u64> {
 
 fn scale(input: &JobInput) -> Item {
     let p = &input.plotter;
-    let mut message = format!(
-        "Check the size of your design in Layout, on the Layout tab. Some apps save SVG files at 72 or 96 dots per inch, so a design can come in at another size. Then cut the peel test and measure it: each of its two squares is {} wide.",
-        report::mm(PEEL_SQUARE_MM)
-    );
+    let pen = input.job.primary().tool == Tool::Pen;
+    let mut message = "Check the size of your design in Layout, on the Layout tab. Some apps save SVG files at 72 or 96 dots per inch, so a design can come in at another size.".to_string();
+    if !pen {
+        message.push_str(&format!(
+            " Then cut the peel test and measure it: each of its two squares is {} wide.",
+            report::mm(PEEL_SQUARE_MM)
+        ));
+    }
     if (p.scale_x - 1.0).abs() > 1e-9 || (p.scale_y - 1.0).abs() > 1e-9 {
         message.push_str(&format!(
             " {} stretches x by {} and y by {}.",
             p.name, p.scale_x, p.scale_y
         ));
     }
-    message.push_str(" For an exact check, make a test pattern (Home, Test patterns), pick Everything in its Test pattern section so it holds both 100 mm rulers, cut it and measure them: 1 mm off there is 1 % off. If the plotter cuts a little too long or too short, change Scale x or Scale y of the plotter in Machines, under Presets (save it as your own preset first).");
+    message.push_str(if pen {
+        " For an exact check, draw a square of 100 mm and measure it: 1 mm off there is 1 % off. If the plotter draws a little too long or too short, change Scale x or Scale y of the plotter in Machines, under Presets (save it as your own preset first)."
+    } else {
+        " For an exact check, make a test pattern (Home, Test patterns), pick Everything in its Test pattern section so it holds both 100 mm rulers, cut it and measure them: 1 mm off there is 1 % off. If the plotter cuts a little too long or too short, change Scale x or Scale y of the plotter in Machines, under Presets (save it as your own preset first)."
+    });
     item(
         Check::Scale,
         "Size",
         message,
-        "Scale x and Scale y stretch every cut by a factor: 1 is true size, 1.01 is 1 % longer. Change them only after measuring a test cut.",
+        if pen {
+            "Scale x and Scale y stretch every line by a factor: 1 is true size, 1.01 is 1 % longer. Change them only after measuring a test."
+        } else {
+            "Scale x and Scale y stretch every cut by a factor: 1 is true size, 1.01 is 1 % longer. Change them only after measuring a test cut."
+        },
     )
 }
 
