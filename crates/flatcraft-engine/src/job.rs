@@ -2592,7 +2592,9 @@ pub fn display_name(name: &str) -> String {
 }
 
 /// `name` reduced to `[A-Za-z0-9._-]`: a letter with a mark becomes plain
-/// (ä ae, ß ss, é e) and any other character `_`; without leading dots, at most 100 characters; empty gives `flatcraft-job`.
+/// (ä ae, ß ss, é e, ł l) and any other character `_`; without leading
+/// dots, at most 100 characters; empty gives `flatcraft-job`, and a name
+/// Windows keeps for a device gets a `_`.
 pub fn sanitize_name(name: &str) -> String {
     let mut mapped = String::with_capacity(name.len());
     for c in name.nfc() {
@@ -2607,7 +2609,18 @@ pub fn sanitize_name(name: &str) -> String {
             'Ä' => mapped.push_str("Ae"),
             'Ö' => mapped.push_str("Oe"),
             'Ü' => mapped.push_str("Ue"),
-            'ß' => mapped.push_str("ss"),
+            'ß' | 'ẞ' => mapped.push_str("ss"),
+            'æ' => mapped.push_str("ae"),
+            'Æ' => mapped.push_str("Ae"),
+            'œ' => mapped.push_str("oe"),
+            'Œ' => mapped.push_str("Oe"),
+            'ł' => mapped.push('l'),
+            'Ł' => mapped.push('L'),
+            'ø' => mapped.push('o'),
+            'Ø' => mapped.push('O'),
+            'đ' => mapped.push('d'),
+            'Đ' => mapped.push('D'),
+            'ı' => mapped.push('i'),
             _ => {
                 let plain = std::iter::once(c).nfd().next();
                 mapped.push(plain.filter(char::is_ascii_alphanumeric).unwrap_or('_'));
@@ -2620,11 +2633,21 @@ pub fn sanitize_name(name: &str) -> String {
         .take(MAX_NAME_LEN)
         .collect();
     if trimmed.is_empty() {
-        DEFAULT_NAME.to_string()
-    } else {
-        trimmed
+        return DEFAULT_NAME.to_string();
+    }
+    // Windows keeps some names for devices, with any ending.
+    let stem = trimmed.split('.').next().unwrap_or_default();
+    match RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
+        true => format!("{stem}_{}", &trimmed[stem.len()..]),
+        false => trimmed,
     }
 }
+
+/// The names Windows gives no file.
+const RESERVED: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
 
 /// True if an agent may write into the folder `given`, which resolves
 /// to `target` (see `resolve_strict`): anywhere outside the config dir,

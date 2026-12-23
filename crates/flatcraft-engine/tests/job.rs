@@ -522,6 +522,13 @@ fn names_are_sanitised() {
     ] {
         assert_eq!(sanitize_name(name), "Gewuerzglaeser_gross_Oel");
     }
+    let plain = "l L o O i ae Ae oe Oe ss d D".replace(' ', "_");
+    assert_eq!(sanitize_name("ł Ł ø Ø ı æ Æ œ Œ ẞ đ Đ"), plain);
+    // Windows keeps these for devices, with any ending.
+    for (name, file) in [("aux", "aux_"), ("CON.v2", "CON_.v2"), ("Lpt1", "Lpt1_")] {
+        assert_eq!(sanitize_name(name), file);
+    }
+    assert_eq!(sanitize_name("Console"), "Console");
     assert_eq!(sanitize_name("Café Señor Čaj 日本"), "Cafe_Senor_Caj___");
     assert_eq!(sanitize_name("../../mcp-token"), "_.._mcp-token");
     assert_eq!(sanitize_name("..\\x"), "_x");
