@@ -821,12 +821,20 @@ pub fn sliver_warning(name: &str, n: usize, width_mm: f64) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    let (what, verb) = if n == 1 {
-        ("1 filled sliver is".to_string(), "is")
+    format!("'{name}': {}", too_thin(n, &format!("{width_mm} mm")))
+}
+
+/// What the person reads about `n` parts thinner than `width`: what is left
+/// out, why, and that nothing is wrong.
+pub(crate) fn too_thin(n: usize, width: &str) -> String {
+    let (parts, them) = if n == 1 {
+        ("1 part".to_string(), "it")
     } else {
-        (format!("{n} filled slivers are"), "are")
+        (format!("{n} parts"), "them")
     };
-    format!("'{name}': {what} thinner than {width_mm} mm and {verb} not cut.")
+    format!(
+        "FlatCraft leaves out {parts} thinner than {width}, because a blade cannot cut around {them}. That is normal for very fine details."
+    )
 }
 
 /// The pieces of `o` cut with `options` (placed with `affine`), as
