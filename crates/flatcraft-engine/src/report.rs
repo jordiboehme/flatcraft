@@ -1888,7 +1888,7 @@ fn round_factor(f: f64) -> String {
 }
 
 /// The hint of [`Code::ThinSlivers`].
-pub const THIN_SLIVERS_HINT: &str = "Both edges of such a thin strip lie inside the swing of the blade tip, so the knife cannot follow them. Make the shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out, so the shape comes out as several pieces.";
+pub const THIN_SLIVERS_HINT: &str = "Both edges of such a thin strip lie inside the swing of the blade tip, so the knife cannot follow them. Make the shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out, so the shape may come out as several pieces.";
 
 /// The hint of [`Code::ThinSlivers`] when it names only strips between
 /// two shapes ([`thin_strips`]).

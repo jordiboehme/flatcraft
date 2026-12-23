@@ -1750,6 +1750,10 @@ fn a_dropped_bar_is_named_in_the_sliver_hint() {
         hint.contains("narrow bridge between two wide parts"),
         "{hint}"
     );
+    assert!(
+        hint.contains("so the shape may come out as several pieces"),
+        "{hint}"
+    );
     assert!(!hint.contains('\u{2014}'), "{hint}");
 }
 
@@ -1758,7 +1762,7 @@ fn a_dropped_bar_is_named_in_the_sliver_hint() {
 /// preview and the warning, and only then.
 #[test]
 fn a_shape_that_falls_apart_says_so() {
-    const APART: &str = "It is a narrow bridge, so the shape comes out as several pieces.";
+    const APART: &str = "It is a narrow bridge, so the shape may come out as several pieces.";
     let bell = r#"<path d="M10 10 H20 V14.97 H40 V10 H50 V20 H40 V15.03 H20 V20 H10 Z"/>"#;
     // A frame that is thin along a part of one side: without that part it
     // is open, but still one piece.

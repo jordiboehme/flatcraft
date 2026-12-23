@@ -143,8 +143,9 @@ pub struct PieceFacts {
     pub no_area: usize,
     /// Filled shapes dropped as slivers (see [`fill_edges`]).
     pub slivers: usize,
-    /// Shapes that surely come out as several pieces, since a thin bridge
-    /// between their wide parts is one of the `slivers`.
+    /// Shapes that lose a thin bridge between their wide parts, one of the
+    /// `slivers`: they come out as several pieces, unless a bridge of the
+    /// person's or another object holds them together.
     pub fell_apart: usize,
     /// Necks the weld of a merged outline made: places where parts of
     /// different paths meet only along a strip thinner than the knife's
@@ -841,7 +842,7 @@ pub(crate) fn too_thin(facts: PieceFacts, width: &str) -> String {
     );
     if facts.fell_apart > 0 {
         text.push_str(&format!(
-            " {bridge}, so the shape comes out as several pieces."
+            " {bridge}, so the shape may come out as several pieces."
         ));
     }
     text
