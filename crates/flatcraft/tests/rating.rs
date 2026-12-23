@@ -10,6 +10,7 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
 use flatcraft::ui::outcome::{self, BlockState, RatingDialog, counts_as};
+use flatcraft::ui::rated_step::{self, RatedStep};
 use flatcraft_core::document::Tool;
 use flatcraft_engine::cutlog::{self, CutEntry};
 use flatcraft_engine::materials::{Backing, Through};
@@ -899,4 +900,437 @@ fn the_rating_cards_say_an_hpgl_job_changes_no_setting() {
         "{ask}"
     );
     assert!(!ask.contains(". It stays"), "{ask}");
+}
+
+// ---------------------------------------------- the step a cut was made from
+
+fn doc_id(s: &flatcraft_mcp::SharedSession) -> u64 {
+    s.lock().unwrap().doc().id()
+}
+
+fn active_step(s: &flatcraft_mcp::SharedSession) -> u32 {
+    s.lock().unwrap().doc().document.active_step().0
+}
+
+/// Where the step `index` of the newest cut is now.
+fn found(s: &flatcraft_mcp::SharedSession, index: u32) -> Result<RatedStep, &'static str> {
+    let e = newest(s);
+    rated_step::find(&s.lock().unwrap(), &e, index)
+}
+
+/// Two steps on vinyl, "One" and "Two", each with a square, sent once:
+/// their ids.
+fn two_sent() -> (tempfile::TempDir, flatcraft_mcp::SharedSession, [u32; 2]) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": VINYL }));
+    let one = active_step(&s);
+    run(&s, "steps.add", json!({}));
+    let two = s.lock().unwrap().doc().document.job.steps[1].id.0;
+    for (id, name) in [(one, "One"), (two, "Two")] {
+        run(
+            &s,
+            "steps.set",
+            json!({ "id": id, "name": name, "material_id": VINYL }),
+        );
+    }
+    run(&s, "steps.show", json!({ "id": two, "active": true }));
+    import_square(&s);
+    run(&s, "steps.show", json!({ "id": one, "active": true }));
+    run(&s, "job.send", json!({}));
+    assert_eq!(newest(&s).steps.len(), 2);
+    (dir, s, [one, two])
+}
+
+#[test]
+fn an_open_design_that_was_never_saved_is_found() {
+    let (_dir, s) = sent(VINYL);
+    let (doc_id, step) = (doc_id(&s), active_step(&s));
+    assert_eq!(newest(&s).path, None);
+    assert_eq!(found(&s, 0), Ok(RatedStep { doc_id, step }));
+}
+
+#[test]
+fn a_design_in_another_tab_is_found() {
+    let (_dir, s) = sent(VINYL);
+    let (doc_id, step) = (doc_id(&s), active_step(&s));
+    run(&s, "document.new", json!({}));
+    assert_ne!(self::doc_id(&s), doc_id);
+    assert_eq!(found(&s, 0), Ok(RatedStep { doc_id, step }));
+}
+
+/// A square on vinyl, saved as `sign.flatcraft` and sent.
+fn saved_and_sent() -> (
+    tempfile::TempDir,
+    flatcraft_mcp::SharedSession,
+    std::path::PathBuf,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": VINYL }));
+    let path = dir.path().join("sign.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    run(&s, "job.send", json!({}));
+    (dir, s, path)
+}
+
+#[test]
+fn a_saved_design_is_found_by_its_file_when_it_is_opened_again() {
+    let (_dir, s, path) = saved_and_sent();
+    let before = doc_id(&s);
+    run(
+        &s,
+        "document.close",
+        json!({ "doc_id": before, "discard_changes": true }),
+    );
+    assert_eq!(found(&s, 0), Err(rated_step::OPEN_FIRST));
+    run(&s, "project.open", json!({ "path": path }));
+    let (doc_id, step) = (doc_id(&s), active_step(&s));
+    assert_ne!(doc_id, before);
+    assert_eq!(found(&s, 0), Ok(RatedStep { doc_id, step }));
+}
+
+#[test]
+fn a_closed_design_that_was_not_saved_says_so() {
+    let (_dir, s) = sent(VINYL);
+    let id = doc_id(&s);
+    run(
+        &s,
+        "document.close",
+        json!({ "doc_id": id, "discard_changes": true }),
+    );
+    assert_eq!(found(&s, 0), Err(rated_step::CLOSED_UNSAVED));
+}
+
+/// The id of a removed last step goes to the next new one.
+#[test]
+fn a_step_that_took_the_id_of_a_removed_one_is_not_it() {
+    let (_dir, s, [_, two]) = two_sent();
+    assert!(found(&s, 1).is_ok());
+    run(&s, "steps.remove", json!({ "id": two }));
+    assert_eq!(found(&s, 1), Err(rated_step::STEP_CHANGED), "removed");
+    run(&s, "steps.add", json!({}));
+    let new = s.lock().unwrap().doc().document.job.steps[1].id.0;
+    assert_eq!(new, two, "the id is used again");
+    assert_eq!(found(&s, 1), Err(rated_step::STEP_CHANGED), "a new step");
+}
+
+#[test]
+fn a_step_with_another_material_name_or_tool_is_not_it() {
+    let (_dir, s, [one, _]) = two_sent();
+    for (change, back) in [
+        (json!({ "name": "Other" }), json!({ "name": "One" })),
+        (
+            json!({ "material_id": PAPER }),
+            json!({ "material_id": VINYL }),
+        ),
+        (json!({ "tool": "pen" }), json!({ "tool": "blade" })),
+    ] {
+        let set = |mut v: serde_json::Value| {
+            v["id"] = json!(one);
+            run(&s, "steps.set", v);
+        };
+        assert!(found(&s, 0).is_ok(), "{change}");
+        set(change.clone());
+        assert_eq!(found(&s, 0), Err(rated_step::STEP_CHANGED), "{change}");
+        set(back);
+    }
+    // Its speed and force may change: that is what the helper does.
+    run(&s, "job.set_overrides", json!({ "force": 5, "step": one }));
+    assert!(found(&s, 0).is_ok());
+}
+
+#[test]
+fn two_steps_with_one_name_are_told_apart_by_their_id() {
+    let (_dir, s, [one, two]) = two_sent();
+    for id in [one, two] {
+        run(&s, "steps.set", json!({ "id": id, "name": "Cut" }));
+    }
+    run(&s, "job.send", json!({}));
+    assert_eq!(found(&s, 0).map(|r| r.step), Ok(one));
+    assert_eq!(found(&s, 1).map(|r| r.step), Ok(two));
+}
+
+#[test]
+fn an_old_entry_without_a_step_id_is_not_guessed() {
+    let (_dir, s) = sent(VINYL);
+    let mut e = newest(&s);
+    e.steps[0].step_id = None;
+    let s = s.lock().unwrap();
+    assert_eq!(
+        rated_step::find(&s, &e, 0),
+        Err(rated_step::STEP_CHANGED),
+        "no id"
+    );
+    assert_eq!(
+        rated_step::find(&s, &e, 7),
+        Err(rated_step::STEP_CHANGED),
+        "no such step"
+    );
+}
+
+/// Two steps with the names and the vinyl they start with, both sent.
+fn two_plain_sent() -> (tempfile::TempDir, flatcraft_mcp::SharedSession, u32) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": VINYL }));
+    let two = add_step(&s);
+    run(&s, "steps.show", json!({ "id": two, "active": true }));
+    import_square(&s);
+    run(&s, "job.send", json!({}));
+    assert_eq!(newest(&s).steps.len(), 2);
+    (dir, s, two)
+}
+
+/// Adds a step at the end: its id.
+fn add_step(s: &flatcraft_mcp::SharedSession) -> u32 {
+    run(s, "steps.add", json!({}));
+    let s = s.lock().unwrap();
+    s.doc().document.job.steps.last().unwrap().id.0
+}
+
+/// A new step gets the id, the name and the material of the removed one:
+/// only when it was made tells them apart.
+#[test]
+fn a_new_step_like_the_removed_one_is_not_it() {
+    let (_dir, s, two) = two_plain_sent();
+    let remove = json!({ "id": two, "objects": "delete" });
+    run(&s, "steps.remove", remove);
+    assert_eq!(add_step(&s), two);
+    let g = s.lock().unwrap();
+    let now = &g.doc().document.job.steps[1];
+    let cut = &g.cut_log().entries.last().unwrap().steps[1].clone();
+    assert_eq!((&now.name, &now.material_id), (&cut.name, &cut.material_id));
+    drop(g);
+    assert_eq!(found(&s, 1), Err(rated_step::STEP_CHANGED));
+    assert!(found(&s, 0).is_ok());
+    // A cut of the new one is about it.
+    import_square(&s);
+    run(&s, "steps.show", json!({ "id": two, "active": true }));
+    import_square(&s);
+    run(&s, "job.send", json!({}));
+    assert_eq!(found(&s, 1).map(|r| r.step), Ok(two));
+}
+
+/// A job run again has no tab of its own: the job it repeats has.
+#[test]
+fn an_unsaved_design_is_found_for_a_job_run_again() {
+    let (_dir, s) = sent(VINYL);
+    let (doc_id, step) = (doc_id(&s), active_step(&s));
+    for _ in 0..2 {
+        let before = newest(&s).id;
+        let id = flatcraft_engine::unlocked::run_again(&s, &before, None).unwrap();
+        let runner = std::sync::Arc::clone(&s.lock().unwrap().jobs);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while runner.get(id).unwrap().cut_log_entry.is_none() {
+            assert!(std::time::Instant::now() < until, "{:?}", runner.get(id));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(newest(&s).again_of, Some(before));
+        assert_eq!(found(&s, 0), Ok(RatedStep { doc_id, step }));
+    }
+}
+
+#[test]
+fn a_removed_step_that_undo_brought_back_is_it() {
+    let (_dir, s, two) = two_plain_sent();
+    run(&s, "steps.remove", json!({ "id": two }));
+    assert!(found(&s, 1).is_err());
+    run(&s, "edit.undo", json!({}));
+    assert_eq!(found(&s, 1).map(|r| r.step), Ok(two));
+}
+
+/// The same in a file opened again: the job knows only the tab it had.
+#[test]
+fn a_new_step_in_a_design_opened_again_is_not_it() {
+    let (dir, s, two) = two_plain_sent();
+    let path = dir.path().join("two.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    run(&s, "job.send", json!({}));
+    let id = doc_id(&s);
+    run(&s, "document.close", json!({ "doc_id": id }));
+    run(&s, "project.open", json!({ "path": path }));
+    assert!(found(&s, 1).is_ok());
+    run(
+        &s,
+        "steps.remove",
+        json!({ "id": two, "objects": "delete" }),
+    );
+    assert_eq!(add_step(&s), two);
+    assert_eq!(found(&s, 1), Err(rated_step::STEP_CHANGED));
+}
+
+// ------------------------------------------ the helper for the rated step
+
+/// Answers block `i`: through only in places, with the backing cut.
+fn uneven(h: &mut AppHarness, i: usize) {
+    pick(h, outcome::THROUGH_PLACES, i);
+    pick(h, outcome::BACKING_YES, i);
+}
+
+/// The `i`-th button that leads to the helper.
+fn helper_button(h: &AppHarness, i: usize) -> egui_kittest::Node<'_> {
+    the_dialog(h)
+        .query_all_by_role_and_label(Role::Button, outcome::TROUBLESHOOT)
+        .nth(i)
+        .expect("the button to the helper")
+}
+
+/// The force the active document's step `id` is set to.
+fn force_of(s: &flatcraft_mcp::SharedSession, doc: u64, id: u32) -> Option<u8> {
+    let s = s.lock().unwrap();
+    let doc = s.docs.iter().find(|d| d.id() == doc).unwrap();
+    let step = flatcraft_core::document::StepId(id);
+    doc.document.job.step(step).unwrap().force
+}
+
+#[test]
+fn the_helper_opens_for_the_rated_design() {
+    let (dir, s) = sent(VINYL);
+    let (rated, step) = (doc_id(&s), active_step(&s));
+    run(&s, "document.new", json!({}));
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": PAPER }));
+    let other = doc_id(&s);
+    let mut h = tall(&dir, &s);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    open(&mut h, &s);
+    uneven(&mut h, 0);
+    helper_button(&h, 0).click();
+    h.run_plan();
+    h.run_plan();
+    assert_eq!(doc_id(&s), rated);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert!(app(&h).ui.troubleshoot.open);
+    // Its buttons change the rated design and leave the other alone.
+    let symptom = flatcraft_engine::troubleshoot::Symptom::NotThrough;
+    h.get_by_role_and_label(Role::Button, symptom.label())
+        .click();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Force +2").click();
+    h.run_plan();
+    assert!(force_of(&s, rated, step).is_some());
+    let first = flatcraft_core::document::StepId(1).0;
+    assert_eq!(force_of(&s, other, first), None);
+}
+
+#[test]
+fn the_helper_opens_for_the_rated_step() {
+    let (dir, s, [one, two]) = two_sent();
+    let mut h = tall(&dir, &s);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    assert_eq!(active_step(&s), one);
+    open(&mut h, &s);
+    uneven(&mut h, 0);
+    uneven(&mut h, 1);
+    // Two steps are more than the question shows at once.
+    helper_button(&h, 1).scroll_to_me();
+    h.run_plan();
+    h.run_plan();
+    helper_button(&h, 1).click();
+    h.run_plan();
+    h.run_plan();
+    assert_eq!(active_step(&s), two);
+    h.get_by_label("It didn't cut right? - Two");
+}
+
+#[test]
+fn the_button_is_dimmed_with_the_reason() {
+    let (dir, s, path) = saved_and_sent();
+    let id = doc_id(&s);
+    run(&s, "document.close", json!({ "doc_id": id }));
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    uneven(&mut h, 0);
+    let b = helper_button(&h, 0);
+    assert!(b.accesskit_node().is_disabled());
+    b.hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, rated_step::OPEN_FIRST));
+    // Save works without the helper, and the design can be opened meanwhile.
+    assert!(
+        !in_dialog(&h, outcome::SAVE)
+            .unwrap()
+            .accesskit_node()
+            .is_disabled()
+    );
+    run(&s, "project.open", json!({ "path": path }));
+    h.run_plan();
+    assert!(!helper_button(&h, 0).accesskit_node().is_disabled());
+}
+
+/// "Answer first" comes before any other reason.
+#[test]
+fn an_open_question_is_the_first_reason() {
+    let (dir, s, [one, _]) = two_sent();
+    run(&s, "steps.set", json!({ "id": one, "name": "Other" }));
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    uneven(&mut h, 0);
+    helper_button(&h, 0).hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, outcome::ANSWER_FIRST));
+    assert!(!shows(&h, rated_step::STEP_CHANGED));
+}
+
+/// The design goes away between the frame and the click: a note says why
+/// there is no helper.
+#[test]
+fn a_design_closed_meanwhile_gives_a_toast() {
+    let (dir, s) = sent(VINYL);
+    let id = doc_id(&s);
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    uneven(&mut h, 0);
+    run(
+        &s,
+        "document.close",
+        json!({ "doc_id": id, "discard_changes": true }),
+    );
+    // What the button of the last frame asks for.
+    let e = newest(&s);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::TroubleshootRated {
+            entry: e.id,
+            index: 0,
+            loaded: None,
+        }],
+    );
+    h.run_plan();
+    assert!(!app(&h).ui.troubleshoot.open);
+    assert!(toasts(&h).contains(&rated_step::CLOSED_UNSAVED.to_string()));
+}
+
+/// The Journal hands its own copy of an entry on, also one that is only
+/// in an archive.
+#[test]
+fn the_helper_opens_from_the_journals_copy() {
+    let (dir, s) = sent(VINYL);
+    let rated = doc_id(&s);
+    let e = newest(&s);
+    run(&s, "document.new", json!({}));
+    let mut h = tall(&dir, &s);
+    let d = RatingDialog::about(&e, &s.lock().unwrap())
+        .unwrap()
+        .with_loaded(&e);
+    app_mut(&mut h).ui.outcome = Some(d);
+    // The log itself does not have it any more.
+    std::fs::write(cutlog::path(dir.path()), "").unwrap();
+    h.run_plan();
+    uneven(&mut h, 0);
+    helper_button(&h, 0).click();
+    h.run_plan();
+    h.run_plan();
+    assert_eq!(doc_id(&s), rated);
+    assert!(app(&h).ui.troubleshoot.open);
 }

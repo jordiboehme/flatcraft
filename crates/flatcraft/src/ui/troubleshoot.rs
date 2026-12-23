@@ -11,6 +11,7 @@
 
 use crate::ui::metrics;
 use egui::{RichText, Ui};
+use flatcraft_core::document::Tool;
 use flatcraft_engine::cutlog::CutEntry;
 use flatcraft_engine::patterns::peel_page;
 use flatcraft_engine::test_project::{TestRoom, room_for};
@@ -199,9 +200,11 @@ pub fn show(
     let answer = dialog.show(ctx, t, |ui| {
         ui.add_space(metrics::SPACE_4);
         ui.horizontal_wrapped(|ui| {
+            let tool = snap.step().tool;
             for s in Symptom::ALL {
-                let r = ui.add(egui::Button::new(s.label()).selected(st.symptom == Some(s)));
-                card(&r, s.label(), s.description(), None, false);
+                let label = s.label_for(tool);
+                let r = ui.add(egui::Button::new(label).selected(st.symptom == Some(s)));
+                card(&r, label, s.description_for(tool), None, false);
                 if r.clicked() {
                     st.symptom = Some(s);
                 }
@@ -297,10 +300,12 @@ fn item_row(
             RichText::new(format!("Cut on {}", super::outcome::day(&g.date))).color(t.text_dim),
         );
     }
+    // What Materials knows about force is for cutting.
+    let opens_materials = it.check == Check::Force && list.settings.tool == Tool::Blade;
     let buttons = !it.fixes.is_empty()
         || !it.blocked.is_empty()
         || !it.object_ids.is_empty()
-        || it.check == Check::Force;
+        || opens_materials;
     if !buttons {
         return false;
     }
@@ -339,7 +344,7 @@ fn item_row(
                 false,
             );
         }
-        if it.check == Check::Force {
+        if opens_materials {
             use super::materials_window::text::{TROUBLESHOOT_OPEN, TROUBLESHOOT_OPEN_HINT};
             let r = ui.button(TROUBLESHOOT_OPEN);
             card(&r, TROUBLESHOOT_OPEN, TROUBLESHOOT_OPEN_HINT, None, false);

@@ -12,7 +12,7 @@ const TOO_LARGE: &str = "That would put an object more than 1 km from the mat, o
 /// A command result whose linked copies no longer match (a bug).
 const LINKS_DRIFTED: &str = "That would make linked copies differ from each other, so nothing was changed. This is a bug, please report it.";
 
-use flatcraft_core::document::{CutOptions, Document, JobSettings, Object, ObjectId};
+use flatcraft_core::document::{CutOptions, Document, JobSettings, Object, ObjectId, StepId};
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::transform::Transform;
 use flatcraft_core::undo::UndoStack;
@@ -217,6 +217,9 @@ pub struct DocState {
     pub(crate) history: Option<u64>,
     /// Where its speed, force and passes were in use.
     pub(crate) in_use: crate::in_use::InUse,
+    /// The revision that added each step since the document was opened
+    /// ([`DocState::step_added_at`]).
+    steps_added: HashMap<StepId, u64>,
     /// The job last built by `job.preview` or `job.send`.
     last_job: Option<Arc<JobResult>>,
     /// The job last sent from this document, kept apart from previews.
@@ -342,6 +345,7 @@ impl Clone for DocState {
             saved_from: self.saved_from,
             history: None,
             in_use: self.in_use.clone(),
+            steps_added: self.steps_added.clone(),
             last_job: self.last_job.clone(),
             last_sent: self.last_sent.clone(),
             last_sim: self.last_sim.clone(),
@@ -373,6 +377,7 @@ impl DocState {
             saved_from: None,
             history: None,
             in_use: Default::default(),
+            steps_added: HashMap::new(),
             last_job: None,
             last_sent: None,
             last_sim: None,
@@ -519,6 +524,14 @@ impl DocState {
             .collect()
     }
 
+    /// The revision that added step `id` to this open document; `None` for
+    /// a step it was opened with. The id of a removed last step goes to
+    /// the next new one, and its name and material often too: this tells
+    /// them apart. Undo and redo add no step.
+    pub fn step_added_at(&self, id: StepId) -> Option<u64> {
+        self.steps_added.get(&id).copied()
+    }
+
     /// Notes a change of the document.
     pub(crate) fn touch(&mut self) {
         self.revision += 1;
@@ -630,6 +643,7 @@ impl DocState {
             saved_from: self.saved_from,
             history: None,
             in_use: Default::default(),
+            steps_added: self.steps_added.clone(),
             last_job: self.last_job.clone(),
             last_sent: self.last_sent.clone(),
             last_sim: self.last_sim.clone(),
@@ -702,6 +716,7 @@ impl DocState {
             // is here stays, but for steps the new document does not have.
             let view = self.document.step_view.clone();
             self.document = twin.document;
+            self.steps_added = twin.steps_added;
             self.document.step_view = view;
             self.document.prune_step_view();
             self.revision = twin.revision;
@@ -2377,6 +2392,10 @@ impl Session {
                     _ => None,
                 };
                 let joining = joined.is_some();
+                // Every recorded change passes here, undo and redo do not.
+                let steps = &state.document.job.steps;
+                let new = steps.iter().map(|s| s.id);
+                let new: Vec<StepId> = new.filter(|id| before.job.step(*id).is_none()).collect();
                 let (dirty_before, redo_before) = match joined {
                     Some(b) => (b.dirty_before, b.redo_before),
                     None => {
@@ -2392,6 +2411,10 @@ impl Session {
                     }
                 };
                 state.touch();
+                let revision = state.revision;
+                state
+                    .steps_added
+                    .extend(new.into_iter().map(|id| (id, revision)));
                 state.dirty = true;
                 if joining
                     && state
@@ -2491,6 +2514,7 @@ impl Session {
                 None => DocState {
                     history: None,
                     in_use: Default::default(),
+                    steps_added: HashMap::new(),
                     id: d.id,
                     document: d.document,
                     selection: d.selection,

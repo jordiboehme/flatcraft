@@ -60,6 +60,7 @@ pub mod picks;
 pub mod prepare;
 pub mod profiles_window;
 pub mod rails;
+pub mod rated_step;
 pub mod recall;
 pub mod recipes;
 pub mod report;
@@ -765,6 +766,14 @@ pub enum Action {
     /// Open the "It didn't cut right..." helper (Prepare workspace, Help
     /// menu). From Home it goes to Prepare first.
     Troubleshoot,
+    /// Open that helper for the step that made the run `index` of the cut
+    /// `entry`, in its own design ([`rated_step::find`]). `loaded` is the
+    /// Journal's copy of the entry, for one the log does not hold.
+    TroubleshootRated {
+        entry: String,
+        index: u32,
+        loaded: Option<Box<flatcraft_engine::cutlog::CutEntry>>,
+    },
     /// Record the person's answers about a cut in the cut log: the two
     /// questions of each blade step (`blocks`), the rated squares of each
     /// force ladder (`(first run, squares)`), the note and whether a new
@@ -4229,6 +4238,11 @@ impl FlatCraftApp {
                 self.ui.settings.page = settings_window::Page::Shortcuts;
                 self.ui.show_settings = true;
             }
+            Action::TroubleshootRated {
+                entry,
+                index,
+                loaded,
+            } => self.troubleshoot_rated(&entry, index, loaded.as_deref()),
             Action::Troubleshoot => {
                 // It reads the document's job: from Home or Jobs it opens
                 // in Prepare.
@@ -6019,7 +6033,11 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     }
     // What was asked for in Materials, and its open form.
     app.materials_workspace(&ctx, &mut actions);
-    outcome::show(&ctx, &mut app.ui.outcome, &t, &mut actions);
+    let session = std::sync::Arc::clone(&app.session);
+    let helper_why = |d: &outcome::RatingDialog, index: u32| {
+        rated_step::find_logged(&lock(&session), &d.entry, d.loaded.as_deref(), index).err()
+    };
+    outcome::show(&ctx, &mut app.ui.outcome, &helper_why, &t, &mut actions);
     app.stop_question(&ctx);
     app.start_check_cards(&ctx);
     app.tell_agent_gone();
