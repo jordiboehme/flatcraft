@@ -492,6 +492,15 @@ pub(crate) fn own_values(s: &Session, m: &machines::Machine) -> bool {
     !system && s.machines.followers_of(&infos, &m.profile_id).len() == 1
 }
 
+/// True while a job of a machine that follows `preset` runs or waits. A
+/// machine that writes files does not count, as for the change itself.
+fn job_on(s: &Session, preset: &PlotterProfile) -> bool {
+    let infos = s.profiles.plotters();
+    let on = s.machines.followers_of(&infos, &preset.id);
+    machines::kind(preset) != MachineKind::File
+        && on.iter().any(|m| s.preset_held(&m.id) == Some(PRESET_BUSY))
+}
+
 /// Leaves the speed, force and passes of the design as they are now: another
 /// blade is in the machine, and they were chosen for the one before.
 fn keep_values(d: &mut DesignChange) {
@@ -915,7 +924,9 @@ impl FlatCraftApp {
     }
 
     /// Undo of the notice `toast`: the preset gets the values `before` back,
-    /// while it is still what the change left.
+    /// while it is still what the change left. Refused while a job of a
+    /// plotter on it waits, which was sent with the values of now: the
+    /// notice stays for later.
     pub(crate) fn values_back(
         &mut self,
         toast: u64,
@@ -924,6 +935,11 @@ impl FlatCraftApp {
     ) {
         let done = {
             let mut s = lock(&self.session);
+            if job_on(&s, after) {
+                drop(s);
+                self.toast(Toast::warning(PRESET_BUSY));
+                return;
+            }
             let now = s.profiles.plotter_unchecked(&after.id);
             now.is_ok_and(|now| now == *after)
                 .then(|| presets::change_stored(&mut s, &after.id, |p| *p = before.clone()))

@@ -638,3 +638,64 @@ fn the_mirror_cards_lead_to_the_row() {
         );
     }
 }
+
+/// A job that waits was sent with the values of now: the Undo of a change in
+/// place waits for it too, and its notice stays.
+#[test]
+fn the_undo_waits_for_a_job() {
+    for of_another in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let body = format!("inherits = \"{JINKA}\"\n");
+        own_preset(dir.path(), "user-shop", "Shop", &body);
+        let s = session(&dir);
+        let id = add_machine(&s, "user-shop", "Shed", None);
+        let attic = add_machine(&s, JINKA, "Attic", None);
+        an_f(&s, "user-shop");
+        let mut h = window(&dir, &s);
+        assert!(app_mut(&mut h).turn_roll(&id, RollFrom::Front));
+        // Another machine that came on the preset meanwhile counts too.
+        let busy = if of_another {
+            let mut g = s.lock().unwrap();
+            g.set_machine_preset(&attic, "user-shop").unwrap();
+            drop(g);
+            &attic
+        } else {
+            &id
+        };
+        let job = send(&s, busy);
+        runner(&s).wait_settled(job);
+        h.run_plan();
+        click_undo(&mut h);
+        assert_eq!(from(&s, &id), Some(RollFrom::Front), "{of_another}");
+        assert_eq!(notices(&h, PRESET_BUSY), 1);
+        assert_eq!(notices(&h, "Shed: the roll comes from the front now."), 1);
+        runner(&s).cancel(job);
+        runner(&s).wait_settled(job);
+        app_mut(&mut h).ui.toasts.retain(|t| t.action.is_some());
+        h.run_plan();
+        click_undo(&mut h);
+        assert_eq!(from(&s, &id), Some(RollFrom::Behind), "{of_another}");
+        assert_eq!(notices(&h, "Shed: the roll comes from the front now."), 0);
+    }
+}
+
+/// The band and its words need their room at the other end, also with the
+/// switch off, when nothing else moves the view.
+#[test]
+fn the_view_fits_when_the_start_changes_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, VEVOR, "Shed", None);
+    an_f(&s, VEVOR);
+    run(&s, "job.set_start_at_origin", json!({ "on": false }));
+    let mut h = window(&dir, &s);
+    let fitted = app(&h).ui.cut.view;
+    app_mut(&mut h).ui.cut.view.offset.y += 5000.0;
+    h.run_plan();
+    assert!(h.query_by_label("Start of the roll").is_none());
+    assert!(app_mut(&mut h).turn_roll(&id, RollFrom::Behind));
+    wait_for_workers(&mut h);
+    let words = h.get_by_label("Start of the roll").rect();
+    assert!(app(&h).ui.cut.canvas_rect.contains_rect(words));
+    assert_ne!(app(&h).ui.cut.view, fitted, "the room is at the other end");
+}
