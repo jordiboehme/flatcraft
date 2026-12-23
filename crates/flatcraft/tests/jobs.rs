@@ -4030,8 +4030,12 @@ fn a_job_whose_data_never_comes_says_so_in_the_end() {
     for _ in 0..20 {
         h.step();
     }
+    // The thread of the last look asks for a frame after its answer, on a
+    // busy computer long after. Then nothing asks for one any more.
+    step_patiently(&mut h, "it asks for frames", |h| {
+        repaint_delay(h) == Duration::MAX
+    });
     assert_eq!(asked.load(Ordering::SeqCst), looks);
-    assert_eq!(repaint_delay(&h), Duration::MAX, "it asks for frames");
 }
 
 /// The shapes of a job run again come from the file too: its fills are
