@@ -336,7 +336,13 @@ fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz::TimeZone)
     let mut area = egui::ScrollArea::vertical()
         .id_salt("flatcraft-journal-rows")
         .auto_shrink([false, false]);
-    if let Some(offset) = st.scroll_to.take().and_then(|to| st.offset_for(to)) {
+    if st.view.is_some_and(|(.., rows)| rows != shown.len()) {
+        // egui springs back from an offset beyond the rows it drew last: with
+        // others the table scrolls in the next frame.
+        if st.scroll_to.is_some() {
+            ui.ctx().request_repaint();
+        }
+    } else if let Some(offset) = st.scroll_to.take().and_then(|to| st.offset_for(&to)) {
         area = area.vertical_scroll_offset(offset);
     }
     let shown_area = area.show_rows(ui, ROW_H, shown.len(), |ui, range| {
@@ -375,5 +381,6 @@ fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz::TimeZone)
     st.view = Some((
         shown_area.state.clamped_offset().y,
         shown_area.inner_rect.height(),
+        shown.len(),
     ));
 }

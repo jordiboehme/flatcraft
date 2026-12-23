@@ -6267,8 +6267,7 @@ fn a_repeated_job_says_so_and_leads_to_the_earlier_one() {
     assert_eq!(picked(&h), ["c"]);
     assert!(in_detail(&h, jn::AGAIN_FROM));
     assert!(detail_card(&mut h, &to_b, jn::AGAIN_FROM_CARD));
-    // As a click on another row does: the half note goes, the fields
-    // start from the new pick.
+    // As a click on another row does: the fields start from the new pick.
     retype(&mut h, jn::NEW_NOTE, "half a no");
     detail_button(&mut h, &to_b).click();
     h.run_plan();
@@ -6535,4 +6534,124 @@ fn a_one_step_repeat_says_where_the_other_settings_are() {
         assert_eq!((t.text.as_str(), t.detail.as_deref()), (why, detail));
         open(&mut h);
     }
+}
+
+/// One half-written note per job stays while the Journal does something
+/// else, and goes once it is added or emptied.
+#[test]
+fn each_job_keeps_its_half_written_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = repeats();
+    list[2].document = "Owl".into();
+    list[1].document = "Bee".into();
+    let (_s, mut h, _log) = journal_of(&dir, list, vec![]);
+    let note = |h: &mut AppHarness, doc: &str| {
+        pick_only(h, doc);
+        detail_field(h, jn::NEW_NOTE)
+    };
+    pick_only(&mut h, "Owl");
+    retype(&mut h, jn::NEW_NOTE, "half an owl");
+    assert_eq!(note(&mut h, "Bee"), "");
+    retype(&mut h, jn::NEW_NOTE, "half a bee");
+    // The link leads away from Bee, too.
+    detail_button(&mut h, &fox_link("2026-12-10T10:00:00Z")).click();
+    h.run_plan();
+    assert_eq!(detail_field(&mut h, jn::NEW_NOTE), "");
+    leave(&mut h, Workspace::Home);
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
+    h.run_plan();
+    assert_eq!(note(&mut h, "Bee"), "half a bee");
+    assert_eq!(note(&mut h, "Owl"), "half an owl");
+    // An emptied one is gone.
+    retype(&mut h, jn::NEW_NOTE, "");
+    assert_eq!(note(&mut h, "Bee"), "half a bee");
+    assert_eq!(note(&mut h, "Owl"), "");
+}
+
+/// Two designs: Fox opens slowly, then the person asks for Owl, which is
+/// open already. Owl was asked for last, so it is in front at the end.
+#[test]
+fn the_last_click_decides_which_design_is_in_front() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fox = saved_fox(&dir, &s);
+    let owl = dir.path().join("Owl.flatcraft");
+    std::fs::copy(&fox, &owl).unwrap();
+    exec(&s, "project.open", serde_json::json!({ "path": owl }));
+    let mut b = fox_job(Some(&owl));
+    b.id = "o".into();
+    b.document = "Owl".into();
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&fox)), b]);
+    let go = hold_opens(&mut h, |_| {});
+    for doc in ["Fox", "Owl"] {
+        app_mut(&mut h).ui.workspace = Workspace::Journal;
+        pick_only_now(&mut h, doc);
+        node(&h, Role::Button, jn::USE).click();
+        for _ in 0..3 {
+            h.step();
+        }
+    }
+    for _ in 0..2 {
+        let _ = go.send(());
+    }
+    step_until(&mut h, "both are done", |h| !app(h).long.busy());
+    h.run_plan();
+    let front = active_file(&s).unwrap();
+    assert_eq!(front.file_name(), owl.file_name());
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+}
+
+/// Jobs come in between a pick and the frame that scrolls to it: the table
+/// shows the picked row, not the one that stands in its old place.
+#[test]
+fn the_pick_scrolls_into_view_when_jobs_come_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = foxes(&dir, 60);
+    let tz = jiff::tz::TimeZone::system();
+    let link = format!("Fox 59, {}", jn::list_when(&list[59].date, &tz));
+    for i in 0..8 {
+        let mut t = entry(&format!("t{i}"), "Test run", "2026-12-24T10:00:00Z");
+        t.target = Target::Test;
+        list.push(t);
+    }
+    let repeat = bladed(entry("b", "Fox again", "2026-12-20T10:00:00Z"));
+    list.push(again(repeat, "e59"));
+    let (s, mut h, _log) = journal_of(&dir, list, vec![]);
+    pick_only(&mut h, "Fox again");
+    detail_button(&mut h, &link).click();
+    for _ in 0..10 {
+        if picked(&h) == ["e59"] {
+            break;
+        }
+        h.step();
+    }
+    assert_eq!(picked(&h), ["e59"]);
+    // The test jobs stand for jobs that end in this very moment.
+    s.lock().unwrap().prefs.developer = true;
+    h.run_plan();
+    assert_eq!(rows(&h).len(), 69);
+    assert!(row_in_view(&h, "Fox 59, "));
+}
+
+/// The search and the Document head go by the name the table shows; the
+/// engine's own name of an unsaved design still finds it.
+#[test]
+fn an_unsaved_design_is_found_and_sorted_by_its_shown_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = flatcraft_engine::job::DEFAULT_NAME;
+    let list = vec![
+        filed("u", own, None),
+        filed("a", "Ant", None),
+        filed("g", "Goose", None),
+        filed("z", "Zebra", None),
+    ];
+    let (_s, mut h, _log) = journal_of(&dir, list, vec![]);
+    retype(&mut h, jn::SEARCH_NAME, "unsaved");
+    assert_eq!(rows(&h), ["u"]);
+    retype(&mut h, jn::SEARCH_NAME, own);
+    assert_eq!(rows(&h), ["u"]);
+    retype(&mut h, jn::SEARCH_NAME, "");
+    node(&h, Role::Button, jn::COL_DOCUMENT).click();
+    h.run_plan();
+    assert_eq!(rows(&h), ["a", "g", "u", "z"]);
 }

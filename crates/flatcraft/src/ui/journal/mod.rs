@@ -23,8 +23,8 @@
 //! one shows it large ([`job_picture`]).
 //!
 //! The person finds it as they left it: what was read, the search, the
-//! filters, the order, the pick, the scroll place and a half-written note
-//! stay while FlatCraft runs. Only the pictures are let go elsewhere, and
+//! filters, the order, the pick, the scroll place and the half-written note
+//! of each job stay while FlatCraft runs. Only the pictures are let go elsewhere, and
 //! the notice of a Remove goes ([`FlatCraftApp::pump_journal`]).
 //!
 //! Test machine jobs show only with the Developer switch on.
@@ -590,11 +590,11 @@ pub struct JournalState {
     /// Where the last plain click or Cmd-click picked: a Shift-click picks
     /// from here.
     anchor: Option<String>,
-    /// The row (an index into the listed rows) the arrow keys moved the
-    /// pick to: the table scrolls it into view.
-    scroll_to: Option<usize>,
-    /// The table's scroll offset and height when it was drawn last.
-    view: Option<(f32, f32)>,
+    /// The row to scroll into view when the table draws next.
+    scroll_to: Option<ScrollTo>,
+    /// The table's scroll offset and height when it was drawn last, and how
+    /// many rows it had.
+    view: Option<(f32, f32, usize)>,
     /// Where the details were drawn last frame, under the panel's header;
     /// `None` while the panel is folded and in another workspace.
     pub detail: Option<Rect>,
@@ -608,11 +608,22 @@ pub struct JournalState {
     use_why: Option<(UseKey, Option<String>)>,
     /// The detail's text fields.
     edits: Edits,
+    /// The half-written notes of the jobs that are not picked, by entry id.
+    drafts: HashMap<String, String>,
     /// What the person asked for in the Details panel, to do after the
     /// frame drew.
     pub(super) asked: Vec<Do>,
     /// How often the whole list was walked ([`Self::list_walks`]).
     walks: std::cell::Cell<usize>,
+}
+
+/// Where the table scrolls to.
+#[derive(Debug, Clone, PartialEq)]
+enum ScrollTo {
+    Top,
+    /// The row of the entry with this id: jobs may come in before the table
+    /// draws, so its place is looked up then.
+    Row(String),
 }
 
 /// What [`JournalState::use_why`] was worked out for.
@@ -668,6 +679,7 @@ impl Default for JournalState {
             looked: None,
             use_why: None,
             edits: Edits::default(),
+            drafts: HashMap::new(),
             asked: Vec::new(),
             walks: std::cell::Cell::new(0),
         }
@@ -693,7 +705,7 @@ impl JournalState {
         }
         self.filters.clear();
         self.filters.recipes = true;
-        self.scroll_to = Some(0);
+        self.scroll_to = Some(ScrollTo::Top);
     }
 
     /// Picks nothing.
@@ -813,14 +825,18 @@ impl JournalState {
         self.picked.clear();
         self.picked.insert(id.clone());
         self.pick = vec![id.clone()];
-        self.anchor = Some(id);
-        self.scroll_to = Some(to);
+        self.anchor = Some(id.clone());
+        self.scroll_to = Some(ScrollTo::Row(id));
     }
 
     /// The scroll offset that shows the row `to` whole, from the table's
-    /// last offset and height; `None` when it shows already.
-    fn offset_for(&self, to: usize) -> Option<f32> {
-        let (offset, height) = self.view?;
+    /// last offset and height; `None` when it shows already or is not listed.
+    fn offset_for(&self, to: &ScrollTo) -> Option<f32> {
+        let (offset, height, _) = self.view?;
+        let to = match to {
+            ScrollTo::Top => 0,
+            ScrollTo::Row(id) => self.ids.iter().position(|i| i == id)?,
+        };
         let top = to as f32 * ROW_H;
         if top < offset {
             Some(top)
@@ -854,8 +870,7 @@ impl JournalState {
 
     /// Picks the entry `id` alone and scrolls to it. Turns Show removed on
     /// or off as it needs, and clears the filters when they hide it. For
-    /// the rest it is a pick like a click on the row: the text fields start
-    /// again.
+    /// the rest it is a pick like a click on the row.
     fn go_to(&mut self, id: &str, tz: &jiff::tz::TimeZone) {
         if self.loaded(id).is_none() {
             return;
@@ -873,7 +888,7 @@ impl JournalState {
         self.picked = BTreeSet::from([id.to_string()]);
         self.anchor = Some(id.to_string());
         self.list_picks();
-        self.scroll_to = self.ids.iter().position(|i| i == id);
+        self.scroll_to = Some(ScrollTo::Row(id.to_string()));
     }
 
     /// The entry `id` is a removed one.
@@ -1185,8 +1200,8 @@ impl FlatCraftApp {
     }
 
     /// What the detail area of the one picked job needs beyond the entry:
-    /// its text fields (filled for each new pick; they stay while a search
-    /// or a filter hides the job), whether its file is there
+    /// its text fields (filled for each new pick, with the note begun there;
+    /// they stay while a search or a filter hides the job), whether its file is there
     /// (asked on a thread, once per pick) and why Use on the open design is
     /// dimmed (worked out again when the pick or the open document changed).
     fn look_at_pick(&mut self, ctx: &egui::Context) {
@@ -1201,6 +1216,11 @@ impl FlatCraftApp {
             return;
         };
         if w.edits.id.as_deref() != Some(id.as_str()) {
+            let begun = w.drafts.remove(&id).unwrap_or_default();
+            let left = std::mem::take(&mut w.edits);
+            if let Some(job) = left.id.filter(|_| !left.note.trim().is_empty()) {
+                w.drafts.insert(job, left.note);
+            }
             w.edits = Edits {
                 id: Some(id.clone()),
                 // A document name may be longer than a recipe name.
@@ -1210,7 +1230,7 @@ impl FlatCraftApp {
                         .take(flatcraft_engine::session::MAX_RECIPE_NAME_CHARS)
                         .collect()
                 }),
-                note: String::new(),
+                note: begun,
             };
         }
         if let Some(file) = &e.path {
