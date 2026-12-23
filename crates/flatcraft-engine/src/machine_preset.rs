@@ -4,6 +4,7 @@
 //! the window: no registry command sets a machine's preset.
 
 use flatcraft_core::document::{Document, JobSettings, Step};
+use flatcraft_device::PlotterProfile;
 
 use crate::jobs::JobRunner;
 use crate::machines::{MachineId, Machines};
@@ -59,7 +60,8 @@ impl Session {
     /// material, tool or blade setting or another value, or have been gone:
     /// a force for paper must never end up on vinyl. The undo steps of the
     /// design say so; when they do not reach back to the change, only the
-    /// plotter preset goes back. The mat goes back by the same rule.
+    /// plotter preset goes back. The mat goes back by the same rule. A value
+    /// outside the ranges of the preset as it is now stays out too.
     pub fn design_back(
         &mut self,
         doc: u64,
@@ -76,14 +78,18 @@ impl Session {
         };
         let moves = now.plotter_id != before.plotter_id;
         if moves {
+            self.on_the_way(doc);
             let id = serde_json::json!({ "id": before.plotter_id });
             self.execute_in(doc, "job.set_plotter", id, Origin::User)?;
         }
-        let mats = self
-            .profiles
-            .plotter(&before.plotter_id)
-            .map(|p| p.media)
-            .unwrap_or_default();
+        // The preset it is cut with, which may allow less now than it did
+        // then.
+        let plotter = self.destination(doc).ok().map(|to| to.plotter);
+        let allows = |value: Option<u32>, range: &dyn Fn(&PlotterProfile) -> [u32; 2]| {
+            let range = plotter.as_ref().map(range);
+            value.is_none_or(|v| range.is_none_or(|[lo, hi]| (lo..=hi).contains(&v)))
+        };
+        let mats = plotter.as_ref().map_or(&[][..], |p| &p.media);
         let state = &mut self.docs[index];
         let document = state.document.clone();
         let job = &mut state.document.job;
@@ -99,9 +105,12 @@ impl Session {
             let stayed = |same: &dyn Fn(&Step) -> bool| {
                 always(&|j| of(j).is_some_and(|s| same_cut(&s, &was) && same(&s)))
             };
-            let speed = stayed(&|s| s.speed == left.speed);
-            let force = stayed(&|s| s.force == left.force);
-            let passes = stayed(&|s| s.passes == left.passes);
+            let speed = stayed(&|s| s.speed == left.speed)
+                && allows(was.speed.map(u32::from), &|p| p.speed_range.map(u32::from));
+            let force = stayed(&|s| s.force == left.force)
+                && allows(was.force.map(u32::from), &|p| p.force_range.map(u32::from));
+            let passes =
+                stayed(&|s| s.passes == left.passes) && allows(was.passes, &|p| p.passes_range);
             if speed {
                 step.speed = was.speed;
             }

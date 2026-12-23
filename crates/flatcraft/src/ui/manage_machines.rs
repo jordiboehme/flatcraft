@@ -151,7 +151,7 @@ pub const PRESET: &str = "Plotter preset";
 pub const PRESET_HINT: &str = "The preset this machine cuts with: the values FlatCraft sends to the plotter, like the FC value and the speed and force ranges. Pick your own copy to try other values. Only presets made for this plotter model are listed.";
 /// Added to the card of [`PRESET`] while the model has only its system
 /// preset.
-pub const PRESET_ONLY_SYSTEM: &str = "To try other values, press Change its settings.";
+pub const PRESET_ONLY_SYSTEM: &str = "To try other values, press Show its settings.";
 /// The Plotter row of a machine with no serial: any one plotter of its
 /// model that is plugged in alone.
 pub const ANY_PLOTTER: &str = "The one plugged in";
@@ -385,8 +385,10 @@ pub(crate) enum Do {
     PickPreset(MachineId, String),
     /// "Use it for ..." on the page of this preset.
     UsePreset(MachineId, String),
-    /// "Change its settings".
-    ChangeSettings(MachineId),
+    /// "Show its settings": this preset in Presets.
+    ShowPreset(String),
+    /// "Save for ...": the changes of the open preset for this machine.
+    SaveFor(MachineId),
     /// The Format choice of a File Output machine: the File preset it
     /// writes with.
     Format(MachineId, String),
@@ -446,10 +448,6 @@ impl Row {
         self.kind
     }
 
-    pub(crate) fn preset_id(&self) -> &str {
-        &self.preset_id
-    }
-
     /// Why the machine keeps its preset now: a job, or a mark.
     pub(crate) fn preset_why(&self) -> Option<&'static str> {
         self.preset_row.as_ref()?.why
@@ -466,9 +464,6 @@ pub(crate) struct PresetRow {
     choices: Vec<(String, String)>,
     /// Why the choice waits: a job, or a mark.
     why: Option<&'static str>,
-    /// "Change its settings" makes a copy first: the preset is built-in, or
-    /// another machine uses it too.
-    copies: bool,
 }
 
 /// The Plotter row of a machine over USB.
@@ -720,8 +715,6 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
                 } else {
                     None
                 },
-                copies: info.is_some_and(|i| i.system)
-                    || s.machines.followers_of(&infos, &m.profile_id).len() > 1,
             }),
             formats: if kind == Some(MachineKind::File) {
                 formats.clone()
@@ -1283,7 +1276,7 @@ pub fn add_preset_card(preset: &str, label: &str) -> String {
 
 /// The Plotter preset row of a machine over USB: a choice of its model's
 /// presets when there are two or more, else the preset's name with a card
-/// that says how to make a copy. "Change its settings" beside it.
+/// that says how to try other values. "Show its settings" beside it.
 fn preset_ui(ui: &mut Ui, t: &Tokens, row: &Row, p: &PresetRow, out: &mut Vec<Do>) {
     ui.horizontal_top(|ui| {
         label(ui, t, PRESET);
@@ -1312,7 +1305,7 @@ fn preset_ui(ui: &mut Ui, t: &Tokens, row: &Row, p: &PresetRow, out: &mut Vec<Do
             set_name(ui, &r, PRESET);
             card(&r, PRESET, PRESET_HINT, p.why, false);
         } else {
-            // Only the system preset: the card says how to make a copy. A
+            // Only the system preset: the card says how to try others. A
             // preset that left its model's family has no choice at all.
             let hint = if p.choices.is_empty() {
                 PRESET_HINT.to_string()
@@ -1327,11 +1320,10 @@ fn preset_ui(ui: &mut Ui, t: &Tokens, row: &Row, p: &PresetRow, out: &mut Vec<Do
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
             card(&r, PRESET, &hint, None, false);
         }
-        let why = p.why.filter(|_| p.copies);
-        let r = ui.add_enabled(why.is_none(), egui::Button::new(uses::CHANGE));
-        card(&r, uses::CHANGE, uses::CHANGE_CARD, why, false);
+        let r = ui.button(uses::SHOW);
+        card(&r, uses::SHOW, uses::SHOW_CARD, None, false);
         if r.clicked() {
-            out.push(Do::ChangeSettings(row.id.clone()));
+            out.push(Do::ShowPreset(p.current.clone()));
         }
     });
 }
@@ -1709,7 +1701,12 @@ impl FlatCraftApp {
                 Do::PickPlotter(id, serial) => self.pick_plotter(&id, serial),
                 Do::PickPreset(id, preset) => self.pick_preset(&id, &preset),
                 Do::UsePreset(id, preset) => self.use_shown_preset(&id, &preset),
-                Do::ChangeSettings(id) => self.change_machine_settings(&id),
+                Do::ShowPreset(preset) => {
+                    // The picked machine stays the picked one.
+                    self.ui.manage.tab = super::machines::Tab::Presets;
+                    super::profiles_window::show_plotter(&mut self.ui.profiles, preset);
+                }
+                Do::SaveFor(id) => self.save_for(&id),
                 Do::Format(id, preset) => self.pick_format(&id, &preset),
                 Do::NewBlade(id) => {
                     let done = lock(&self.session).mark_new_blade(&id);

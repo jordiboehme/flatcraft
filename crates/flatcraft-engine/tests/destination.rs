@@ -300,3 +300,93 @@ fn the_reply_of_a_send_names_the_machine() {
         );
     }
 }
+
+/// Naming a preset can move the design to another machine, so the reply
+/// says where it goes and what it is planned with, and a refused value
+/// names whose range it left.
+#[test]
+fn a_plotter_and_a_refused_value_name_the_machine() {
+    let d = dirs();
+    let mut s = session(&d);
+    let mut p = s.profiles.plotter("silhouette-cameo-2").unwrap();
+    p.id = "thick".into();
+    p.force_range = [1, 20];
+    p.speed_range = [1, 6];
+    p.passes_range = [1, 3];
+    s.profiles
+        .save_user_plotter(&p, "silhouette-cameo-2")
+        .unwrap();
+    let garage = add(&mut s, "thick", "Garage");
+    let r = run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "silhouette-cameo-2" }),
+    );
+    assert_eq!(r["plotter_id"], "silhouette-cameo-2");
+    assert_eq!(r["planned_plotter_id"], "thick");
+    assert_eq!(r["machine_id"], json!(garage.0));
+    assert_eq!(r["machine"], "Garage");
+    for (what, v, range) in [
+        ("speed", 9, "1 to 6"),
+        ("force", 26, "1 to 20"),
+        ("passes", 5, "1 to 3"),
+    ] {
+        let e = s
+            .execute("job.set_overrides", json!({ what: v }), Origin::Agent)
+            .unwrap_err()
+            .to_string();
+        let want = format!(
+            "{what} {v} is outside the range {range} of Garage's plotter preset \"{}\"",
+            p.name
+        );
+        assert!(e.contains(&want), "{e}");
+    }
+    let r = run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "simulator:silhouette-cameo-2" }),
+    );
+    assert_eq!(r["machine"], Value::Null);
+    let d = flatcraft_engine::registry::get("job.set_plotter")
+        .unwrap()
+        .description();
+    assert!(d.contains("can move the design to that machine"), "{d}");
+}
+
+/// A simulator is no machine, but it plays with the blade and the settings
+/// of one: another one, or another blade in it, is another simulation.
+#[test]
+fn a_simulation_ends_with_the_machine_whose_values_it_played() {
+    let d = dirs();
+    let mut s = session(&d);
+    let ids = ["Kitchen", "Garage"].map(|n| add(&mut s, "silhouette-cameo-2", n));
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "simulator:silhouette-cameo-2" }),
+    );
+    run(
+        &mut s,
+        "object.add_basic_shape",
+        json!({ "kind": "rectangle", "settings": { "width_mm": 20.0, "height_mm": 10.0 },
+                "center_mm": [100.0, 100.0] }),
+    );
+    let doc = s.doc().id();
+    let used = |s: &mut Session, id: &MachineId, day: u8| {
+        let m = s.machines.list.iter_mut().find(|m| &m.id == id).unwrap();
+        m.remembered.last_used = Some(format!("2026-12-{day}T08:00:00Z"));
+    };
+    used(&mut s, &ids[0], 20);
+    run(&mut s, "job.simulate", json!({}));
+    assert!(s.last_sim().is_some());
+    let before = s.goes_to(doc);
+    used(&mut s, &ids[1], 21);
+    assert_eq!(s.values_machine(doc).as_ref(), Some(&ids[1]));
+    assert_ne!(s.goes_to(doc), before);
+    assert!(s.last_sim().is_none(), "it played Kitchen's values");
+    run(&mut s, "job.simulate", json!({}));
+    assert!(s.last_sim().is_some());
+    let m = s.machines.list.iter_mut().find(|m| m.id == ids[1]).unwrap();
+    m.new_blade_at = Some("2026-12-22T08:00:00Z".into());
+    assert!(s.last_sim().is_none(), "another blade is in Garage");
+}

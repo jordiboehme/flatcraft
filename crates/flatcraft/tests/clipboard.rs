@@ -655,6 +655,45 @@ fn a_paste_off_the_mat_never_promises_zoom_to_fit() {
     assert!(b["x1"].as_f64().unwrap() < 1000.0, "{b}");
 }
 
+/// The mat is the one of the preset the machine cuts with, not the one of
+/// the preset the design names.
+#[test]
+fn a_paste_is_on_the_mat_of_the_machines_preset() {
+    const CAMEO: &str = "silhouette-cameo-2";
+    let (_d, s, mut h, id) = rig();
+    {
+        let mut g = s.lock().unwrap();
+        let mut p = g.profiles.plotter(CAMEO).unwrap();
+        p.id = "wide-mats".into();
+        for m in &mut p.media {
+            m.width_mm = 6000.0;
+            m.height_mm = 6000.0;
+            m.grid.width_mm = 5000.0;
+            m.grid.height_mm = 5000.0;
+        }
+        g.profiles.save_user_plotter(&p, CAMEO).unwrap();
+    }
+    common::held::run(&s, "job.set_plotter", serde_json::json!({ "id": CAMEO }));
+    common::held::run(
+        &s,
+        "job.set_media",
+        serde_json::json!({ "id": "mat-12x12" }),
+    );
+    copy(&s, &[id]);
+    for (machine, landed) in [(None, Landed::OffMat), (Some("wide-mats"), Landed::OffView)] {
+        if let Some(preset) = machine {
+            common::held::add_machine(&s, preset, "Garage", None);
+        }
+        h.run_plan();
+        app_mut(&mut h).ui.toasts.clear();
+        paste_with(&mut h, &s, serde_json::json!({ "at_mm": [3000.0, 3000.0] }));
+        h.run_plan();
+        let texts = toast_texts(&h);
+        let want = clipboard::pasted_text(1, landed);
+        assert!(texts.contains(&want), "{machine:?}: {texts:?}");
+    }
+}
+
 #[test]
 fn no_view_no_claim_about_it() {
     let (_d, s, mut h, id) = rig();

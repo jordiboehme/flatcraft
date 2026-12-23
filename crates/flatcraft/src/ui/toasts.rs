@@ -133,9 +133,16 @@ pub enum ToastAction {
         design: Option<Box<super::machines::designs::DesignChange>>,
         copy: Option<CopyMade>,
         /// The blade that was in the machine the design went to.
-        blade: Option<BladeIn>,
+        blade: Option<flatcraft_engine::in_use::BladeIn>,
         /// The name of `preset`, also once it is deleted.
         name: String,
+        card: String,
+    },
+    /// Puts the values `before` of an own preset back while it is still
+    /// `after` ([`super::FlatCraftApp::change_preset_of`]).
+    ValuesBack {
+        before: Box<flatcraft_device::PlotterProfile>,
+        after: Box<flatcraft_device::PlotterProfile>,
         card: String,
     },
     /// Puts the cut log entries `ids` back into the journal, removed a
@@ -152,19 +159,14 @@ pub enum ToastAction {
     ChangeRating { entry: String },
 }
 
-/// A copy of a preset "Change its settings" made: its id, and all of it as
+/// A copy of a preset made for a machine: its id, and all of it as
 /// it was stored.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CopyMade {
     pub id: String,
     pub stored: Box<flatcraft_device::PlotterProfile>,
-}
-
-/// The blade in a machine at one moment: its id, and when a new one went in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BladeIn {
-    pub id: Option<String>,
-    pub new_at: Option<String>,
+    /// The changes of a page that were saved in it, for its Undo.
+    pub typed: Option<Box<super::profiles_window::Typed>>,
 }
 
 /// What a one-tap rating button picked.
@@ -181,7 +183,10 @@ impl ToastAction {
         match self {
             Self::PickFolder(_) => PICK_FOLDER,
             Self::ShowJob(_) => SHOW_JOB,
-            Self::Undo { .. } | Self::PresetBack { .. } | Self::RestoreEntries { .. } => UNDO,
+            Self::Undo { .. }
+            | Self::PresetBack { .. }
+            | Self::ValuesBack { .. }
+            | Self::RestoreEntries { .. } => UNDO,
             Self::Rate { .. } => super::outcome::RATE_TAP,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
         }
@@ -193,7 +198,7 @@ impl ToastAction {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
             Self::ShowJob(_) => SHOW_JOB_CARD,
             Self::Undo { card, .. } => card,
-            Self::PresetBack { card, .. } => card,
+            Self::PresetBack { card, .. } | Self::ValuesBack { card, .. } => card,
             Self::RestoreEntries { .. } => RESTORE_CARD,
             Self::Rate { .. } => super::outcome::RATE_TAP_CARD,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP_CARD,

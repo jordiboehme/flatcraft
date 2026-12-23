@@ -27,6 +27,7 @@ pub mod destination;
 pub mod devices;
 pub mod export;
 pub mod gate;
+pub mod in_use;
 pub mod job;
 pub mod job_picture;
 pub mod jobs;

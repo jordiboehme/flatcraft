@@ -913,6 +913,27 @@ fn the_cameo_2_family_is_its_system_preset_and_the_copies_that_stay_a_cameo_2() 
     }
 }
 
+/// The speed and the form an own preset sends are the person's choice for
+/// the same cutter; its USB ids tell which one it is.
+#[test]
+fn an_hpgl_cutter_with_a_speed_of_its_own_stays_in_its_family() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ProfileStore::load(dir.path()).unwrap();
+    let mut p = store.plotter("vevor-eh-720ts").unwrap();
+    p.id = "slow".into();
+    p.name = "slow".into();
+    let flatcraft_device::Protocol::Hpgl { speed, .. } = &mut p.protocol else {
+        panic!("HPGL");
+    };
+    assert_eq!(*speed, None);
+    *speed = Some(20);
+    store.save_user_plotter(&p, "vevor-eh-720ts").unwrap();
+    assert_eq!(
+        machines::family_root(&store, "slow").as_deref(),
+        Some("vevor-eh-720ts")
+    );
+}
+
 #[test]
 fn file_output_and_the_test_machine_are_not_in_the_cameo_2_family() {
     let p = ProfileStore::load(tempfile::tempdir().unwrap().path()).unwrap();

@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use common::held::{self, run, runner, step_until};
+use common::preset_page::{ask_save_as, press, unfold, value};
 use common::{AppHarness, app, app_mut, harness, import_square, session};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -1022,7 +1023,9 @@ fn own_preset(dir: &tempfile::TempDir) -> std::path::PathBuf {
     file
 }
 
+/// Opens a tab, with every group and the whole preset list open.
 fn to_tab(h: &mut AppHarness, tab: Tab) {
+    unfold(h);
     h.get_by_role_and_label(Role::Tab, tab.name()).click();
     h.run_plan();
     assert_eq!(app(h).ui.manage.tab, tab);
@@ -1062,6 +1065,7 @@ fn click_button(h: &mut AppHarness, name: &str) {
 
 /// Types into the number field `label` without leaving it.
 fn type_number(h: &mut AppHarness, label: &str, text: &str) {
+    let label = &value(h, label);
     h.get_by_label(label).scroll_to_me();
     h.run_plan();
     h.get_by_label(label).click();
@@ -1212,7 +1216,7 @@ fn a_click_on_the_picked_machine_shows_its_preset() {
         click_button(&mut h, "Keep editing");
         assert_eq!(draft(&h), (MINE.to_string(), 1.01));
     }
-    click_button(&mut h, "Save preset");
+    press(&mut h, "Save");
     h.run_plan();
     click_machine(&mut h, "Cameo");
     assert!(shows_preset(&h, CAMEO), "after Keep editing and Save");
@@ -1229,6 +1233,8 @@ fn a_deleted_preset_gives_way_to_the_machines() {
     to_tab(&mut h, Tab::Presets);
     click_machine(&mut h, "Cameo");
     click_preset(&mut h, "Mine");
+    h.get_by_label("Delete preset").scroll_to_me();
+    h.run_plan();
     click_button(&mut h, "Delete preset");
     click_button(&mut h, "Yes, delete");
     h.run_plan();
@@ -1363,12 +1369,20 @@ fn a_field_keeps_its_escape_from_the_banner() {
     assert_eq!(draft(&h).1, 1.01);
 }
 
+/// How the heading of the fold in the preset list begins.
+const OTHER: &str = "Other presets (";
+
 /// The names of the preset list under each heading, from top to bottom.
 fn preset_groups(h: &AppHarness, all: &[PresetInfo]) -> Vec<(String, Vec<String>)> {
     let left = app(h).ui.manage.rect.unwrap().left();
     let mut rows: Vec<(f32, bool, String)> = Vec::new();
-    for heading in [presets::FOR_THIS_MACHINE, presets::BUILT_IN, presets::YOURS] {
-        for n in h.query_all_by_label(heading) {
+    for heading in [
+        presets::FOR_THIS_MACHINE,
+        presets::BUILT_IN,
+        presets::YOURS,
+        OTHER,
+    ] {
+        for n in h.query_all_by_label_contains(heading) {
             if n.rect().left() < left + 60.0 {
                 rows.push((n.rect().top(), true, heading.to_string()));
             }
@@ -1418,11 +1432,7 @@ fn every_preset_stays_reachable_and_none_shows_twice() {
         click_machine(&mut h, machine);
         let groups = preset_groups(&h, &all);
         let heads: Vec<&str> = groups.iter().map(|(g, _)| g.as_str()).collect();
-        assert_eq!(
-            heads,
-            ["For this machine", "Built-in", "Yours"],
-            "{machine}"
-        );
+        assert_eq!(heads, ["For this machine", "Yours", OTHER], "{machine}");
         if machine == "Cameo" {
             assert_eq!(groups[0].1, fits, "the built-in one first");
         } else {
@@ -1431,7 +1441,7 @@ fn every_preset_stays_reachable_and_none_shows_twice() {
                 assert!(groups[0].1.contains(&format.to_string()), "{format}");
             }
         }
-        assert_eq!(groups[2].1, own, "{machine}");
+        assert_eq!(groups[1].1, own, "{machine}");
         let mut listed: Vec<String> = groups.into_iter().flat_map(|(_, l)| l).collect();
         listed.sort();
         assert_eq!(listed, names, "{machine}: each preset once");
@@ -1442,14 +1452,14 @@ fn every_preset_stays_reachable_and_none_shows_twice() {
     h.run_plan();
     let groups = preset_groups(&h, &all);
     let heads: Vec<&str> = groups.iter().map(|(g, _)| g.as_str()).collect();
-    assert_eq!(heads, ["Built-in", "Yours"]);
+    assert_eq!(heads, ["Yours", "Built-in"]);
     let mut listed: Vec<String> = groups.into_iter().flat_map(|(_, l)| l).collect();
     listed.sort();
     assert_eq!(listed, names);
 }
 
-/// "None yet" shows only while the person has no preset at all, not while
-/// every one of theirs stands under "For this machine".
+/// "None yet" shows only without a machine and without a preset of the
+/// person: next to a machine the way is to change its preset.
 #[test]
 fn none_yet_says_it_only_without_an_own_preset() {
     for own in [false, true] {
@@ -1458,12 +1468,17 @@ fn none_yet_says_it_only_without_an_own_preset() {
             own_preset(&dir);
         }
         let (s, _bus, _) = usb(&dir, CAMEO);
-        let mut h = common::harness_sized(&dir, s, [1400.0, 1600.0], 8, |a| a);
+        let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 1600.0], 8, |a| a);
         go(&mut h, Workspace::Machines);
         to_tab(&mut h, Tab::Presets);
         click_machine(&mut h, "Cameo");
+        assert!(h.query_by_label(presets::NONE_YET).is_none());
+        assert!(h.query_by_label(presets::YOURS).is_none());
+        s.lock().unwrap().machines.list.clear();
+        h.run_plan();
+        h.run_plan();
         assert_eq!(h.query_by_label(presets::NONE_YET).is_none(), own);
-        assert_eq!(h.query_by_label(presets::YOURS).is_none(), own);
+        assert!(h.query_by_label(presets::YOURS).is_some());
     }
 }
 
@@ -1551,7 +1566,8 @@ fn a_number_still_being_typed_is_not_dropped() {
         click_preset(&mut h, "Mine");
         type_scale(&mut h, "1.0");
         assert!(!asks(&h));
-        h.get_by_label("Scale x").type_text("2");
+        let field = value(&h, "Scale x");
+        h.get_by_label(&field).type_text("2");
         h.run_plan();
         assert_eq!(draft(&h).1, 1.0, "it does not count yet");
         if *how == "key" {
@@ -1664,6 +1680,15 @@ fn the_question_waits_for_another_dialog() {
 /// lock the window unseen.
 #[test]
 fn no_preset_question_stays_behind_when_machines_is_left() {
+    // The dialogs behind the menu of the save bar and at the foot.
+    let click_open = |h: &mut AppHarness, open: &str| match open {
+        "Delete preset" => {
+            h.get_by_role_and_label(Role::Button, open).scroll_to_me();
+            h.run_plan();
+            click_button(h, open);
+        }
+        _ => ask_save_as(h),
+    };
     for open in [presets::SAVE_AS, "Delete preset"] {
         let dir = tempfile::tempdir().unwrap();
         let file = own_preset(&dir);
@@ -1671,13 +1696,13 @@ fn no_preset_question_stays_behind_when_machines_is_left() {
         go(&mut h, Workspace::Machines);
         to_tab(&mut h, Tab::Presets);
         click_preset(&mut h, "Mine");
-        click_button(&mut h, open);
+        click_open(&mut h, open);
         assert!(flatcraft::ui::modal_open(app(&h)), "{open}");
         go(&mut h, Workspace::Layout);
         assert!(!flatcraft::ui::modal_open(app(&h)), "{open}");
         // Nor on the Machine tab.
         go(&mut h, Workspace::Machines);
-        click_button(&mut h, open);
+        click_open(&mut h, open);
         assert!(flatcraft::ui::modal_open(app(&h)), "{open}");
         app_mut(&mut h).ui.manage.tab = Tab::Machine;
         h.run_plan();
@@ -1685,7 +1710,7 @@ fn no_preset_question_stays_behind_when_machines_is_left() {
         assert!(file.exists());
         // With changes as well the one question shows.
         changed(&mut h);
-        click_button(&mut h, open);
+        click_open(&mut h, open);
         go(&mut h, Workspace::Layout);
         assert!(asks(&h), "{open}");
         assert!(app(&h).ui.profiles.save_as.is_none());
@@ -1791,15 +1816,14 @@ fn another_machine_with_preset_changes_asks_first() {
 /// ask about any more.
 #[test]
 fn the_question_over_the_tabs_goes_with_the_changes() {
-    for how in ["Save preset", "Revert"] {
+    for how in ["Save", "Revert"] {
         let dir = tempfile::tempdir().unwrap();
         own_preset(&dir);
         let mut h = harness(&dir, session(&dir), false);
         changed(&mut h);
         click_preset(&mut h, "Jinka XL Pro 721");
         assert!(h.query_by_label("Discard your changes?").is_some());
-        click_button(&mut h, how);
-        h.run_plan();
+        press(&mut h, how);
         assert!(h.query_by_label("Discard your changes?").is_none(), "{how}");
         assert!(shows_preset(&h, MINE), "{how}");
         let want = if how == "Revert" { 1.0 } else { 1.01 };
@@ -1819,16 +1843,16 @@ fn presets_are_called_built_in_or_yours() {
     go(&mut h, Workspace::Machines);
     to_tab(&mut h, Tab::Presets);
     click_preset(&mut h, "Silhouette Cameo 2");
-    h.get_by_label("Built-in preset").hover();
-    h.run_plan();
-    h.run_plan();
-    h.get_by_label(presets::READ_ONLY_CARD);
-    h.get_by_label("Built-in presets stay as they are. Make your own copy to change a value. It keeps up with this one for everything you leave alone.");
+    h.get_by_label("Built-in preset");
     click_preset(&mut h, "Mine");
     h.get_by_label("Your preset, based on Silhouette Cameo 2");
-    assert_eq!(presets::SAVE_AS, "Save as my own preset...");
-    click_button(&mut h, presets::SAVE_AS);
-    h.get_by_label("Save as my own preset");
+    assert_eq!(presets::SAVE_AS, "Save as a new preset...");
+    type_scale(&mut h, "1.01");
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    press(&mut h, flatcraft::ui::machines::save_bar::MORE);
+    press(&mut h, presets::SAVE_AS);
+    h.get_by_label("Save as a new preset");
     // An own preset is offered its own name with a number.
     let name = app(&h).ui.profiles.save_as.as_ref().unwrap().name.clone();
     assert_eq!(name, "Mine (2)");

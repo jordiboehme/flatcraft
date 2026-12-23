@@ -268,8 +268,8 @@ pub fn kind(profile: &PlotterProfile) -> MachineKind {
 
 /// The family of a USB plotter model: the id of the nearest system preset
 /// in the inheritance chain of `id` (`id` itself when it is one), when that
-/// preset is a USB plotter and `id` resolves to the same protocol and the
-/// same transport as it (a copy that still talks to that model). `None` for
+/// preset is a USB plotter and `id` still talks to that model
+/// ([`same_plotter_talk`]). `None` for
 /// an unknown id, a simulator, a preset that does not resolve, a file,
 /// export or test preset, and a copy re-aimed at another dialect or USB id.
 pub fn family_root(profiles: &ProfileStore, id: &str) -> Option<String> {
@@ -300,7 +300,18 @@ pub fn family_root(profiles: &ProfileStore, id: &str) -> Option<String> {
         return None;
     }
     let own = profiles.plotter(id).ok()?;
-    (own.protocol == base.protocol && own.transport == base.transport).then_some(root)
+    same_plotter_talk(&own, &base).then_some(root)
+}
+
+/// True if `a` and `b` talk to the same plotter in the same language. An
+/// HPGL cutter is told by its USB ids alone: which form of HPGL it gets and
+/// whether a speed goes with it is the person's choice for that cutter.
+pub fn same_plotter_talk(a: &PlotterProfile, b: &PlotterProfile) -> bool {
+    let language = match (&a.protocol, &b.protocol) {
+        (Protocol::Hpgl { .. }, Protocol::Hpgl { .. }) => true,
+        (x, y) => x == y,
+    };
+    language && a.transport == b.transport
 }
 
 /// The chain of the preset `id` in `infos`: itself, what it inherits from,

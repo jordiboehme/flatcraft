@@ -2,12 +2,13 @@
 //! Mats of Machines (see [`super::machines::view`], which draws the tabs
 //! and what goes around them).
 //!
-//! Built-in presets are read-only; "Save as my own preset..." makes a
-//! preset of the person's own that inherits from them. The widgets only edit a draft in
-//! [`ProfilesState`] and push [`Request`]s; [`apply`] writes presets under
-//! the session lock, one short step each, so the MCP thread never sees half
-//! a change. The Presets and Mats tabs edit the same plotter draft, and
-//! "Save preset" stores both.
+//! Every value can be changed. The files of the built-in presets never do:
+//! their changes are saved in a preset of the person's own that inherits
+//! from them ([`super::machines::save_bar`]). The widgets only edit a draft
+//! in [`ProfilesState`] and push [`Request`]s; [`apply`] writes presets
+//! under the session lock, one short step each, so the MCP thread never
+//! sees half a change. The Presets and Mats tabs edit the same plotter
+//! draft, and saving stores both.
 
 use super::tools::Setting;
 use crate::ui::metrics;
@@ -22,7 +23,10 @@ use flatcraft_device::{
 use flatcraft_engine::machines;
 
 use super::calc::{self, Number};
-use super::machines::uses::Uses;
+use super::inspector::blocks;
+use super::machines::save_bar::{Asked, Bar, Way};
+use super::machines::uses::{EXPORT_NO_VALUES, Uses};
+use super::machines::values::{self, Group, MatValue, Part, Value};
 use super::manage_machines::Do;
 use super::settings::set_name;
 use super::theme::Tokens;
@@ -87,9 +91,6 @@ pub fn no_corner_speed(why: NoCornerSpeed) -> &'static str {
 /// The reason on a preset for a pen: Host would start with its blade offset
 /// of 0, which cannot be saved.
 pub const CORNERS_PEN: &str = "The blade offset is 0, so this preset is for a pen, and a pen always draws at one speed. For a blade, set Blade offset first, then set Knife compensation to Host.";
-/// Comes before the reason on the card of a built-in preset, which says
-/// first that it stays as it is.
-pub const CORNERS_NEXT: &str = "In your own copy, this still applies:";
 /// What the card of Slow down at corners adds on a Vevor EH-720TS, whose
 /// preset has it off (hpgl.md question 14).
 pub const CORNERS_STORED: &str = "This cutter stores every speed it gets in its panel, and nobody knows yet if many changes wear it out. That is why this is off at the start.";
@@ -105,16 +106,9 @@ pub const BLADE_ALONE: &str =
 /// What it adds where they count from the blade offset.
 pub const BLADE_AND_DETAILS: &str = "How small a detail may be is counted from it too: with a bigger value, FlatCraft warns about small shapes sooner, and leaves out more of the very thin ones.";
 
-/// Why a field of a built-in preset is dimmed, on its hover card.
-pub const SYSTEM_READ_ONLY: &str =
-    "This is a built-in preset, so it stays as it is. Make your own copy to change it.";
-
-/// Why Save preset or Save as is dimmed while a field needs a fix.
+/// Why a machine cannot get a preset whose values cannot be read.
 pub const FIX_PROBLEMS_FIRST: &str =
-    "A field needs a fix first: the red lines above say which one and why.";
-
-/// Why Save preset is dimmed when nothing changed.
-pub const NOTHING_TO_SAVE: &str = "Nothing changed yet, so there is nothing to save.";
+    "A value of this preset needs a fix first. It is marked in red.";
 
 /// Why Copy mat is dimmed with no mat picked.
 pub const PICK_A_MAT: &str = "No mat is picked. Pick one in the list first.";
@@ -137,27 +131,37 @@ pub enum Kind {
 pub struct Draft<T> {
     pub id: String,
     pub system: bool,
-    /// The preset this one inherits from; a user preset saves against it.
-    /// A user preset without `inherits` is read-only here: the store saves
-    /// a user preset only as the difference to a parent, so Save stays
-    /// disabled and the window says to edit its file instead.
+    /// The preset this one inherits from; an own preset saves against it,
+    /// and one without a parent is saved whole.
     pub parent: Option<String>,
     pub saved: T,
     pub edit: T,
-    /// `ProfileStore::modified_plotter_fields` of the stored preset.
-    pub modified: Vec<String>,
+    /// The built-in preset at its root, itself for a built-in one: what the
+    /// dots compare with and the arrows go back to.
+    pub root: Option<Box<T>>,
 }
 
 impl<T: PartialEq> Draft<T> {
     pub fn changed(&self) -> bool {
         self.saved != self.edit
     }
+
+    /// Its notes have a button of their own: it is built-in, or a whole
+    /// preset.
+    fn own_notes(&self) -> bool {
+        self.system || self.parent.is_none()
+    }
+
+    /// What the dots compare with: the built-in root, else what is stored.
+    fn base(&self) -> &T {
+        self.root.as_deref().unwrap_or(&self.saved)
+    }
 }
 
-/// The button that makes a preset of the person's own from the open one.
-pub const SAVE_AS: &str = "Save as my own preset...";
-/// The title of its card and of its dialog.
-pub const SAVE_AS_TITLE: &str = "Save as my own preset";
+/// The way to a preset under a name of the person's choice.
+pub const SAVE_AS: &str = "Save as a new preset...";
+/// The title of its dialog.
+pub const SAVE_AS_TITLE: &str = "Save as a new preset";
 
 /// The card of [`SAVE_AS`] on a built-in preset, and on one of the person's.
 pub const SAVE_AS_CARD: &str = "Saves this preset under a new name as your own preset. It inherits from this one, so everything you leave alone keeps up with it.";
@@ -170,10 +174,18 @@ pub const SAVE_AS_LINE: &str = "This makes a new plotter preset. Your machines s
 pub const FOR_THIS_MACHINE: &str = "For this machine";
 pub const BUILT_IN: &str = "Built-in";
 pub const YOURS: &str = "Yours";
+/// The id of the fold with the presets for other machines, and its card.
+pub const OTHERS: &str = "presets.others";
+const OTHERS_CARD: &str = "The built-in presets for other machines.";
+
+/// The heading of the fold with `n` presets.
+pub fn other_presets(n: usize) -> String {
+    format!("Other presets ({n})")
+}
 /// Under "Yours" while the person has no preset of their own.
 pub const NONE_YET: &str = "None yet. Make one from a built-in preset.";
 
-/// The open "Save as my own preset" dialog.
+/// The open "Save as a new preset" dialog.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SaveAs {
     pub kind: Option<Kind>,
@@ -202,11 +214,20 @@ pub struct ProfilesState {
     pub confirm_delete: Option<(Kind, String, String)>,
     /// Waiting for "Discard your changes?".
     pub leave: Option<Leave>,
+    /// The machine that was picked when the open preset got its changes.
+    /// They stay that machine's, whichever is picked later
+    /// ([`super::machines`], `keep_changes`).
+    pub(crate) made_for: Option<machines::MachineId>,
+    /// Changes an Undo brings back when the page draws next.
+    again: Option<Typed>,
     /// The draft with the number being typed in it, as leaving its field
     /// now would store it there ([`keep_typed`]).
     typed: Option<PlotterProfile>,
     /// Why the number being typed cannot be read.
     unread: Option<String>,
+    /// The save bar shows. Until this pass it stays while nothing counts as
+    /// changed: a click on it waits for the number being typed.
+    bar: Option<u64>,
     /// A message for a toast, from a widget that cannot reach the app.
     notice: Option<String>,
     /// "Save notes" of a system preset was clicked in a form, which has no
@@ -215,6 +236,17 @@ pub struct ProfilesState {
     /// The text of the hex colour field while it has the keyboard.
     hex: String,
     hex_editing: bool,
+}
+
+/// The changes of a page: the preset `id` with the values `edit`, for
+/// `machine`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Typed {
+    pub id: String,
+    pub edit: PlotterProfile,
+    pub machine: machines::MachineId,
+    /// The preset that was asked for before the page drew them.
+    pub then: Option<String>,
 }
 
 /// What waits for "Discard your changes?".
@@ -230,7 +262,7 @@ pub enum Leave {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     /// Store a user plotter preset that inherits from `parent`. `new` is
-    /// true for "Save as my own preset": an existing id is refused then.
+    /// true for a new one: an existing id is refused then.
     SavePlotter {
         profile: Box<PlotterProfile>,
         parent: Option<String>,
@@ -270,6 +302,15 @@ pub(crate) struct View {
 }
 
 impl View {
+    /// The ids no new preset of `kind` can have: a file that cannot be read
+    /// keeps its own.
+    fn taken(&self, kind: Kind) -> Vec<&str> {
+        let listed = match kind {
+            Kind::Plotter => self.plotters.iter().map(|p| p.id.as_str()),
+        };
+        listed.chain(self.broken_ids(kind)).collect()
+    }
+
     /// Ids of unreadable preset files of `kind` (their file stems).
     fn broken_ids(&self, kind: Kind) -> impl Iterator<Item = &str> {
         let folder = match kind {
@@ -304,7 +345,7 @@ fn mats_in_use(s: &flatcraft_engine::session::Session) -> Vec<(String, String)> 
     out
 }
 
-/// The prefix of every id "Save as my own preset" makes. No built-in preset
+/// The prefix of every id of a new preset. No built-in preset
 /// id starts with it, so a user preset never collides with one that ships
 /// later.
 pub const USER_ID_PREFIX: &str = "user-";
@@ -371,47 +412,71 @@ fn sentence(text: &str) -> String {
 
 /// Problems of a plotter draft that block Save.
 pub fn plotter_problems(p: &PlotterProfile) -> Vec<String> {
+    let all = problems(p, p).into_iter();
+    all.map(|(_, text)| text).collect()
+}
+
+/// The problems of `p`, each with the value it is about; `None` for the
+/// mats. `good` is a preset without problems, to find that value with.
+fn problems(p: &PlotterProfile, good: &PlotterProfile) -> Vec<(Option<Value>, String)> {
     let mut out = Vec::new();
+    let mut add = |v: Option<Value>, text: String| {
+        // One line for each value.
+        if v.is_none() || out.iter().all(|(has, _)| *has != v) {
+            out.push((v, text));
+        }
+    };
     let pos = |v: f64| v.is_finite() && v > 0.0;
     if p.name.trim().is_empty() {
-        out.push("Give the preset a name.".into());
+        add(Some(Value::Name), "Give the preset a name.".into());
     }
     if !pos(p.units_per_mm) {
-        out.push("Units per mm must be above 0.".into());
+        let text = "Units per mm must be above 0.".into();
+        add(Some(Value::Units), text);
     }
-    if !pos(p.scale_x) || !pos(p.scale_y) {
-        out.push("The scale must be above 0.".into());
+    for (v, scale) in [(Value::ScaleX, p.scale_x), (Value::ScaleY, p.scale_y)] {
+        if !pos(scale) {
+            add(Some(v), "The scale must be above 0.".into());
+        }
     }
     if !(p.blade_offset_mm.is_finite() && p.blade_offset_mm >= 0.0) {
-        out.push("The blade offset must not be negative.".into());
+        let text = "The blade offset must not be negative.".into();
+        add(Some(Value::BladeOffset), text);
     }
-    if let Err(e) = p.validate_values() {
-        out.push(sentence(&e));
-    }
+    let backwards =
+        |what: &str| format!("The {what} range must start at 1 or more and not run backwards.");
     if p.speed_range[0] > p.speed_range[1] || p.speed_range[0] == 0 {
-        out.push("The speed range must start at 1 or more and not run backwards.".into());
+        add(Some(Value::SpeedMax), backwards("speed"));
     }
     if p.force_range[0] > p.force_range[1] || p.force_range[0] == 0 {
-        out.push("The force range must start at 1 or more and not run backwards.".into());
+        add(Some(Value::ForceMax), backwards("force"));
     }
     if p.passes_range[0] > p.passes_range[1] || p.passes_range[0] == 0 {
-        out.push("The passes range must start at 1 or more and not run backwards.".into());
+        add(Some(Value::PassesMax), backwards("passes"));
     }
     if let TransportSpec::File { extension, .. } = &p.transport
         && extension.trim().is_empty()
     {
-        out.push("File Output needs a file extension.".into());
+        let text = "File Output needs a file extension.".into();
+        add(Some(Value::Extension), text);
+    }
+    if let Err(e) = p.validate_values() {
+        add(Value::culprit(p, good), sentence(&e));
     }
     if p.media.is_empty() {
-        out.push("Keep at least one mat.".into());
+        add(None, "Keep at least one mat.".into());
     }
     if p.media.iter().any(|m| m.validate().is_err()) {
-        out.push("A mat has a problem. Check the mats marked \"needs a fix\".".into());
+        add(None, MATS_NEED_A_FIX.into());
     } else if let Err(e) = flatcraft_device::store::validate_media(&p.id, p) {
-        out.push(e.to_string());
+        add(None, e.to_string());
     }
     out
 }
+
+/// A mat of the preset has a problem; its row on the Mats tab says which.
+const MATS_NEED_A_FIX: &str =
+    "A mat has a problem. Check the mats marked \"needs a fix\" on the Mats tab.";
 
 /// The unreadable preset files and "Reload presets", over a preset page.
 pub(crate) fn diagnostics(ui: &mut Ui, view: &View, t: &Tokens, actions: &mut Vec<Action>) {
@@ -439,7 +504,7 @@ pub(crate) fn diagnostics(ui: &mut Ui, view: &View, t: &Tokens, actions: &mut Ve
 }
 
 /// Whether a preset draft holds edits that are not saved. A draft that is
-/// about to be loaded again (after Save preset or Discard) holds none.
+/// about to be loaded again (after a save or Discard) holds none.
 pub(crate) fn unsaved(st: &ProfilesState) -> bool {
     st.want_plotter.is_none() && st.plotter.as_ref().is_some_and(Draft::changed)
 }
@@ -465,7 +530,10 @@ pub(crate) fn show_plotter(st: &mut ProfilesState, id: String) {
     // A simulator shows the plotter it imitates, as in [`load`].
     let id = flatcraft_device::imitated_or_self(&id).to_string();
     keep_typed(st);
-    if !unsaved(st) {
+    if let Some(back) = st.again.as_mut() {
+        // Its changes come first, then the question about them.
+        back.then = (back.id != id).then_some(id);
+    } else if !unsaved(st) {
         st.leave = None;
         st.want_plotter = Some(id);
     } else if st.plotter.as_ref().is_some_and(|d| d.id == id) {
@@ -473,6 +541,39 @@ pub(crate) fn show_plotter(st: &mut ProfilesState, id: String) {
         st.leave = None;
     } else {
         st.leave = Some(Leave::Plotter(id));
+    }
+}
+
+/// Undo of a save: the changes `typed` come back into their page, not
+/// saved.
+pub(crate) fn type_again(st: &mut ProfilesState, typed: Typed) {
+    st.leave = None;
+    st.want_plotter = Some(typed.id.clone());
+    st.again = Some(typed);
+}
+
+/// The changes of the open preset went into the preset `id`: that one shows
+/// now, and nothing is left to ask about.
+pub(crate) fn saved_elsewhere(st: &mut ProfilesState, id: String) {
+    st.typed = None;
+    if let Some(d) = st.plotter.as_mut() {
+        d.edit = d.saved.clone();
+    }
+    st.leave = None;
+    st.want_plotter = Some(id);
+}
+
+/// The stored preset changed from `old` to `new` behind its open page: what
+/// is not saved there stays, and all else follows.
+pub(crate) fn follow_stored(st: &mut ProfilesState, old: &PlotterProfile, new: &PlotterProfile) {
+    let Some(d) = st.plotter.as_mut().filter(|d| d.id == new.id) else {
+        return;
+    };
+    if d.changed() {
+        values::follow(&mut d.edit, old, new);
+        d.saved = new.clone();
+    } else {
+        st.want_plotter = Some(new.id.clone());
     }
 }
 
@@ -651,18 +752,24 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
                     st.mat = p.media.first().map(|m| m.id.clone());
                 }
                 st.parent_media = parent_media;
+                // The preset may be read, but its root may be gone.
+                let root = machines::built_in_root(&plotters, &id)
+                    .and_then(|r| s.profiles.plotter_unchecked(r).ok());
                 st.plotter = Some(Draft {
                     id: id.clone(),
                     system: info.system,
                     parent: info.inherits.clone(),
                     saved: p.clone(),
                     edit: p,
-                    // Without a parent there is nothing to differ from.
-                    modified: match &info.inherits {
-                        Some(_) => s.profiles.modified_plotter_fields(&id),
-                        None => Vec::new(),
-                    },
+                    root: root.map(Box::new),
                 });
+                if let Some(back) = st.again.take().filter(|b| b.id == id)
+                    && let Some(d) = st.plotter.as_mut()
+                {
+                    d.edit = back.edit;
+                    st.made_for = Some(back.machine);
+                    st.leave = back.then.map(Leave::Plotter);
+                }
                 st.load_error = None;
             }
             (_, Err(e)) => {
@@ -694,155 +801,186 @@ fn header(ui: &mut Ui, name: &str, parent: Option<&str>, system: bool, t: &Token
         (Some(p), false) => format!("Your preset, based on {p}"),
         (None, false) => "Your preset".to_string(),
     };
-    if system {
-        // A closed lock before the line: it stays as it is, at a glance.
-        let r = ui
-            .horizontal(|ui| {
-                let (slot, _) = ui
-                    .allocate_exact_size(egui::Vec2::splat(metrics::ICON_COMPACT), Sense::hover());
-                let shape =
-                    super::ribbon::lock_shape(slot.center(), false, ui.ctx().pixels_per_point());
-                ui.painter().rect_filled(shape.body, 1.0, t.text_dim);
-                ui.painter()
-                    .line(shape.shackle, egui::Stroke::new(1.0, t.text_dim));
-                ui.label(RichText::new(origin).color(t.text_dim));
-            })
-            .response;
-        super::groups::card(&r, BUILT_IN, READ_ONLY_CARD, None, false);
-    } else {
-        ui.label(RichText::new(origin).color(t.text_dim));
-    }
+    ui.label(RichText::new(origin).color(t.text_dim));
     ui.add_space(metrics::SPACE_4);
-}
-
-/// The card of the lock line.
-pub const READ_ONLY_CARD: &str = "Built-in presets come with FlatCraft and stay as they are, so you can always go back to them. To change a value, press Save as my own preset: your copy keeps up with this one for everything you leave alone.";
-
-/// Text painted without an accessibility node, so the widget next to it
-/// is the only node with that name. `dot` marks a modified field.
-fn paint_text(ui: &mut Ui, text: &str, color: Color32, dot: Option<Color32>) -> egui::Rect {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
-    let extra = if dot.is_some() {
-        metrics::DOT_SLOT
-    } else {
-        0.0
-    };
-    let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(extra, 0.0), Sense::hover());
-    ui.painter().galley(rect.left_top(), galley, color);
-    if let Some(c) = dot {
-        ui.painter()
-            .circle_filled(egui::pos2(rect.right() - 4.0, rect.center().y), 3.5, c);
-    }
-    rect
 }
 
 /// What a row's card says beyond its setting: why the row is dimmed, and
 /// a note after the setting's text.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct CardExtra<'a> {
     reason: Option<&'a str>,
     note: Option<&'a str>,
 }
 
-/// Rows of a form with "modified" dots from the modified fields of the
-/// stored preset.
-struct Form<'a> {
-    modified: &'a [String],
+/// The rows of a page: the label, a dot while the value differs from the
+/// built-in one, the value, and the arrow that puts it back.
+struct Form<'a, T, P> {
     t: &'a Tokens,
-    /// A built-in preset: every field is dimmed and its card says why.
-    system: bool,
+    /// What the values are compared with: `None` for a mat only this preset
+    /// has.
+    base: Option<&'a T>,
+    /// The name of the built-in preset `base` is of; `None` when it is what
+    /// is stored.
+    of: Option<&'a str>,
+    /// Why every row is dimmed: an export has no plotter values.
+    locked: Option<&'a str>,
+    /// What is wrong, under the row of each value.
+    problems: &'a [(P, String)],
 }
 
-impl Form<'_> {
-    fn is_modified(&self, key: &str) -> bool {
-        self.modified
-            .iter()
-            .any(|m| m == key || m.strip_prefix(key).is_some_and(|r| r.starts_with('.')))
+/// The card of the arrow of a row.
+fn back_card(value: &str, of: Option<&str>) -> String {
+    match of {
+        Some(name) => format!("Back to {value}, the value of {name}."),
+        None => format!("Back to {value}, the stored value."),
+    }
+}
+
+/// The room for the labels of the rows, the dot after them not counted (a
+/// fixed size, see docs/design/ui-rules.md): the lines of all groups line
+/// up.
+const LABEL_W: f32 = 144.0;
+
+impl<T, P: Part<T>> Form<'_, T, P> {
+    /// The value `part` of the built-in preset, when `v` has another one.
+    fn differs(&self, part: P, v: &T) -> Option<String> {
+        let (base, now) = (part.shown(self.base?)?, part.shown(v)?);
+        (base != now).then_some(base)
     }
 
-    fn name(&self, label: &str, key: &str) -> String {
-        if self.is_modified(key) {
-            format!("{label} (modified)")
-        } else {
-            label.to_string()
-        }
-    }
-
-    /// A label cell, the widget, its accessible name, end of row, with the
-    /// hover card of `setting`. Every row has one.
+    /// A row with its accessible name and the hover card of `setting`. Every
+    /// row has one.
     fn row(
         &self,
         ui: &mut Ui,
         label: &str,
-        key: &str,
+        part: P,
         setting: Setting,
-        add: impl FnOnce(&mut Ui) -> Response,
+        v: &mut T,
+        add: impl FnOnce(&mut Ui, &mut T) -> Response,
     ) {
-        self.row_dimmed(ui, label, key, setting, None, add);
+        self.row_noted(ui, label, part, setting, CardExtra::default(), v, add);
     }
 
     /// Like [`Self::row`], for a widget that `reason` says is dimmed.
+    #[allow(clippy::too_many_arguments)]
     fn row_dimmed(
         &self,
         ui: &mut Ui,
         label: &str,
-        key: &str,
+        part: P,
         setting: Setting,
         reason: Option<&str>,
-        add: impl FnOnce(&mut Ui) -> Response,
+        v: &mut T,
+        add: impl FnOnce(&mut Ui, &mut T) -> Response,
     ) {
         let extra = CardExtra { reason, note: None };
-        self.row_noted(ui, label, key, setting, extra, add);
+        self.row_noted(ui, label, part, setting, extra, v, add);
     }
 
     /// Like [`Self::row_dimmed`], with the note of `extra` added to the
     /// card's text.
+    #[allow(clippy::too_many_arguments)]
     fn row_noted(
         &self,
         ui: &mut Ui,
         label: &str,
-        key: &str,
+        part: P,
         setting: Setting,
         extra: CardExtra<'_>,
-        add: impl FnOnce(&mut Ui) -> Response,
+        v: &mut T,
+        add: impl FnOnce(&mut Ui, &mut T) -> Response,
     ) {
-        let dot = self.is_modified(key).then_some(self.t.accent_layout);
-        paint_text(ui, label, ui.visuals().text_color(), dot);
-        let r = add(ui);
-        set_name(ui, &r, &self.name(label, key));
-        self.card(&r, label, setting, extra.reason, extra.note);
-        ui.end_row();
+        self.line(ui, label, label, part, setting, extra, v, add);
     }
 
-    /// The hover card of an action on `r`. On a built-in preset it says why
-    /// the action is dimmed; otherwise `reason` does, when there is one.
-    fn card_text(&self, r: &Response, title: &str, text: &str, reason: Option<&str>) {
-        let reason = if self.system {
-            Some(SYSTEM_READ_ONLY)
-        } else {
-            reason
-        };
-        action_card(r, title, text, reason);
-    }
-
-    /// The hover card of `setting` on `r`, with `note` after its text. On
-    /// a built-in preset it says why the field is dimmed; otherwise `reason`
-    /// does, when there is one.
-    fn card(
+    /// A checkbox where the other rows have their value, with the hover
+    /// card of `setting`. Every checkbox has one.
+    fn check(
         &self,
-        r: &Response,
+        ui: &mut Ui,
         label: &str,
+        part: P,
         setting: Setting,
-        reason: Option<&str>,
-        note: Option<&str>,
+        v: &mut T,
+        of: impl FnOnce(&mut T) -> &mut bool,
     ) {
-        let reason = if self.system {
-            Some(SYSTEM_READ_ONLY)
-        } else {
-            reason
-        };
-        let base = match note {
+        self.check_noted(ui, label, part, setting, CardExtra::default(), v, of);
+    }
+
+    /// Like [`Self::check`], dimmed while `extra` has a reason, with its
+    /// note added to the card's text.
+    #[allow(clippy::too_many_arguments)]
+    fn check_noted(
+        &self,
+        ui: &mut Ui,
+        label: &str,
+        part: P,
+        setting: Setting,
+        extra: CardExtra<'_>,
+        v: &mut T,
+        of: impl FnOnce(&mut T) -> &mut bool,
+    ) {
+        self.line(ui, "", label, part, setting, extra, v, |ui, v| {
+            ui.add_enabled_ui(extra.reason.is_none(), |ui| ui.checkbox(of(v), label))
+                .inner
+        });
+    }
+
+    /// One row: `text` in the label column, the value named `label`, and
+    /// what is wrong with it under them. It takes the same number of ids
+    /// with and without a problem or an arrow, so a field below that is
+    /// being typed into stays the same field.
+    #[allow(clippy::too_many_arguments)]
+    fn line(
+        &self,
+        ui: &mut Ui,
+        text: &str,
+        label: &str,
+        part: P,
+        setting: Setting,
+        extra: CardExtra<'_>,
+        v: &mut T,
+        add: impl FnOnce(&mut Ui, &mut T) -> Response,
+    ) {
+        let back = self.differs(part, v);
+        let mut reset = false;
+        ui.horizontal(|ui| {
+            label_cell(ui, text, back.as_ref().map(|_| self.t.accent_layout));
+            let r = ui
+                .add_enabled_ui(self.locked.is_none(), |ui| add(ui, v))
+                .inner;
+            let name = match back {
+                Some(_) => format!("{label} (modified)"),
+                None => label.to_string(),
+            };
+            set_name(ui, &r, &name);
+            self.card(&r, label, setting, extra);
+            if let Some(value) = &back {
+                let name = format!("Reset {}", label.to_lowercase());
+                let r = blocks::reset_button(ui, &name);
+                action_card(&r, &name, &back_card(value, self.of), None);
+                reset = r.clicked();
+            }
+        });
+        match self.problems.iter().find(|(p, _)| *p == part) {
+            Some((_, wrong)) => {
+                ui.horizontal(|ui| {
+                    label_cell(ui, "", None);
+                    ui.add(egui::Label::new(RichText::new(wrong).color(self.t.danger)).wrap());
+                });
+            }
+            None => ui.skip_ahead_auto_ids(1),
+        }
+        if reset && let Some(base) = self.base {
+            part.put(v, base);
+        }
+    }
+
+    /// The hover card of `setting` on `r`.
+    fn card(&self, r: &Response, label: &str, setting: Setting, extra: CardExtra<'_>) {
+        let base = match extra.note {
             Some(note) => format!("{} {note}", setting.card()),
             None => setting.card().to_string(),
         };
@@ -850,49 +988,43 @@ impl Form<'_> {
             Some(kind) => calc::with_hint(&base, kind),
             None => base,
         };
-        super::groups::card(r, label, &text, reason, false);
+        super::groups::card(r, label, &text, self.locked.or(extra.reason), false);
     }
 
-    /// A checkbox in the widget column, with the hover card of `setting`.
-    /// Every checkbox has one.
-    fn check(&self, ui: &mut Ui, label: &str, key: &str, setting: Setting, v: &mut bool) {
-        self.check_dimmed(ui, label, key, setting, None, v);
+    /// A value nobody changes, as plain text. For a screen reader it is a
+    /// label named after the row.
+    fn text(&self, ui: &mut Ui, label: &str, setting: Setting, value: &str) {
+        ui.horizontal(|ui| {
+            label_cell(ui, label, None);
+            let r = ui.add(egui::Label::new(value).sense(Sense::hover()));
+            set_name(ui, &r, label);
+            self.card(&r, label, setting, CardExtra::default());
+        });
+        ui.skip_ahead_auto_ids(1);
     }
+}
 
-    /// Like [`Self::check`], dimmed while `reason` says why.
-    fn check_dimmed(
-        &self,
-        ui: &mut Ui,
-        label: &str,
-        key: &str,
-        setting: Setting,
-        reason: Option<&str>,
-        v: &mut bool,
-    ) {
-        let extra = CardExtra { reason, note: None };
-        self.check_noted(ui, label, key, setting, extra, v);
+/// The label column of a row, painted without an accessibility node, so the
+/// widget next to it is the only node with that name. `dot` marks a value
+/// that differs.
+fn label_cell(ui: &mut Ui, text: &str, dot: Option<Color32>) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
+    let size = vec2(LABEL_W + metrics::DOT_SLOT, metrics::CONTROL);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let at = rect.left_center() - vec2(0.0, galley.size().y / 2.0);
+    ui.painter().galley(at, galley, color);
+    if let Some(c) = dot {
+        let at = rect.right_center() - vec2(metrics::DOT_SLOT / 2.0, 0.0);
+        ui.painter().circle_filled(at, 3.5, c);
     }
+}
 
-    /// Like [`Self::check_dimmed`], with the note of `extra` added to the
-    /// card's text.
-    fn check_noted(
-        &self,
-        ui: &mut Ui,
-        label: &str,
-        key: &str,
-        setting: Setting,
-        extra: CardExtra<'_>,
-        v: &mut bool,
-    ) {
-        let dot = self.is_modified(key).then_some(self.t.accent_layout);
-        paint_text(ui, "", ui.visuals().text_color(), dot);
-        let r = ui
-            .add_enabled_ui(extra.reason.is_none(), |ui| ui.checkbox(v, label))
-            .inner;
-        set_name(ui, &r, &self.name(label, key));
-        self.card(&r, label, setting, extra.reason, extra.note);
-        ui.end_row();
-    }
+/// The spacing of the rows of a page: a control and the gap to the next.
+fn row_spacing(ui: &mut Ui) {
+    ui.spacing_mut().interact_size.y = metrics::CONTROL;
+    ui.spacing_mut().item_spacing = vec2(metrics::SPACE_8, metrics::ROW_GAP);
 }
 
 /// The hover card of an action button: what it does, and why it is dimmed
@@ -1018,14 +1150,20 @@ fn combo<T: PartialEq + Clone>(
         .response
 }
 
-/// The groups of the preset list, each with its heading: the presets
-/// `mine` that fit the picked machine, then the other built-in ones and the
-/// other ones of the person. No preset is in two of them. A group without
-/// a preset is left out, but for "Yours" while the person has none at all.
-fn groups<'a>(
-    presets: &'a [PresetInfo],
-    mine: &[String],
-) -> Vec<(&'static str, Vec<&'a PresetInfo>)> {
+/// A group of the preset list.
+struct ListGroup<'a> {
+    heading: String,
+    presets: Vec<&'a PresetInfo>,
+    /// It opens and folds.
+    folds: bool,
+}
+
+/// The groups of the preset list: the presets `mine` that fit the picked
+/// machine, the other ones of the person, and all the rest folded. Without
+/// a machine (`mine` is empty) the person's and the built-in ones. No preset
+/// is in two of them, and a group without one is left out, but for "Yours"
+/// while there is no machine: it says how to make one.
+fn groups<'a>(presets: &'a [PresetInfo], mine: &[String]) -> Vec<ListGroup<'a>> {
     let fits: Vec<&PresetInfo> = mine
         .iter()
         .filter_map(|id| presets.iter().find(|p| p.id == *id))
@@ -1036,33 +1174,53 @@ fn groups<'a>(
             .filter(|p| p.system == system && !mine.contains(&p.id))
             .collect()
     };
-    let none_own = presets.iter().all(|p| p.system);
+    let group = |heading: &str, presets| ListGroup {
+        heading: heading.to_string(),
+        presets,
+        folds: false,
+    };
+    if fits.is_empty() {
+        return vec![group(YOURS, rest(false)), group(BUILT_IN, rest(true))];
+    }
+    let others = rest(true);
     let mut out = vec![
-        (FOR_THIS_MACHINE, fits),
-        (BUILT_IN, rest(true)),
-        (YOURS, rest(false)),
+        group(FOR_THIS_MACHINE, fits),
+        group(YOURS, rest(false)),
+        ListGroup {
+            heading: other_presets(others.len()),
+            presets: others,
+            folds: true,
+        },
     ];
-    out.retain(|(heading, list)| !list.is_empty() || (*heading == YOURS && none_own));
+    out.retain(|g| !g.presets.is_empty());
     out
 }
 
-/// The preset list: the groups under their headings. Returns the preset
-/// that was clicked.
+/// The preset list: the groups under their headings. A folded group still
+/// shows the preset that is open. Returns the preset that was clicked.
 fn preset_list(
     ui: &mut Ui,
-    groups: &[(&str, Vec<&PresetInfo>)],
+    groups: &[ListGroup<'_>],
     selected: Option<&str>,
     t: &Tokens,
 ) -> Option<String> {
     let mut picked = None;
-    for (heading, presets) in groups {
-        ui.label(
-            RichText::new(*heading)
-                .font(metrics::section_title())
-                .color(t.text_dim),
-        );
-        for p in presets {
+    for g in groups {
+        let mut open = true;
+        if g.folds {
+            open = blocks::section(ui, OTHERS, &g.heading, OTHERS_CARD, "", false, |_| {}, None);
+        } else {
+            ui.label(
+                RichText::new(&g.heading)
+                    .font(metrics::section_title())
+                    .color(t.text_dim),
+            );
+        }
+        for p in &g.presets {
             let on = selected == Some(p.id.as_str());
+            if !open && !on {
+                continue;
+            }
             let r = ui.add(egui::Button::selectable(on, list_name(ui, &p.name, t)));
             // The whole name stays the row's name.
             set_name(ui, &r, &p.name);
@@ -1076,7 +1234,7 @@ fn preset_list(
                 picked = Some(p.id.clone());
             }
         }
-        if presets.is_empty() {
+        if g.presets.is_empty() {
             ui.label(RichText::new(NONE_YET).color(t.text_dim));
         }
         ui.add_space(metrics::SPACE_8);
@@ -1134,127 +1292,6 @@ pub(crate) fn copy_name(name: &str, system: bool, presets: &[PresetInfo]) -> Str
         .unwrap_or(base)
 }
 
-/// The preset an editor shows, for its buttons.
-struct PresetLine<'a> {
-    kind: Kind,
-    id: &'a str,
-    name: &'a str,
-    system: bool,
-    changed: bool,
-    problems: &'a [String],
-    /// Every preset, for the name Save as offers.
-    presets: &'a [PresetInfo],
-}
-
-/// What the buttons under an editor ask for: the Save as and the Delete
-/// dialog, a revert, and the actions to run.
-struct PresetAsks<'a> {
-    save_as: &'a mut Option<SaveAs>,
-    delete: &'a mut Option<(Kind, String, String)>,
-    revert: &'a mut bool,
-    actions: &'a mut Vec<Action>,
-}
-
-/// Save, Save as, Delete and Revert under an editor.
-fn preset_buttons(
-    ui: &mut Ui,
-    preset: PresetLine<'_>,
-    t: &Tokens,
-    save: impl FnOnce() -> Request,
-    asks: PresetAsks<'_>,
-) {
-    let PresetLine {
-        kind,
-        id,
-        name,
-        system,
-        changed,
-        problems,
-        presets,
-    } = preset;
-    let PresetAsks {
-        save_as: st_save_as,
-        delete: st_delete,
-        revert,
-        actions,
-    } = asks;
-    for p in problems {
-        ui.label(RichText::new(p).color(t.danger));
-    }
-    ui.horizontal(|ui| {
-        if !system {
-            // A value still being typed counts as a change: the click
-            // waits for it (see `calc::click`).
-            let typing = calc::editing(ui.ctx()).is_some();
-            let ok = problems.is_empty() && (changed || typing);
-            let r = ui.add_enabled(ok, egui::Button::new("Save preset"));
-            let why = if !problems.is_empty() {
-                Some(FIX_PROBLEMS_FIRST)
-            } else if !changed {
-                Some(NOTHING_TO_SAVE)
-            } else {
-                None
-            };
-            action_card(
-                &r,
-                "Save preset",
-                "Writes your changes into your preset's file.",
-                why,
-            );
-            if calc::click(ui, &r) {
-                actions.push(Action::Profiles(save()));
-            }
-        }
-        // Save as writes too, so it waits for valid fields like Save.
-        let r = ui.add_enabled(problems.is_empty(), egui::Button::new(SAVE_AS));
-        action_card(
-            &r,
-            SAVE_AS_TITLE,
-            if system { SAVE_AS_CARD } else { SAVE_AS_OWN_CARD },
-            (!problems.is_empty()).then_some(FIX_PROBLEMS_FIRST),
-        );
-        if calc::click(ui, &r) {
-            *st_save_as = Some(SaveAs {
-                kind: Some(kind),
-                name: copy_name(name, system, presets),
-                error: None,
-            });
-        }
-        if changed {
-            let r = ui.button("Revert");
-            action_card(
-                &r,
-                "Revert",
-                "Takes back every change you did not save yet.",
-                None,
-            );
-            if r.clicked() {
-                *revert = true;
-            }
-        }
-        if !system {
-            let r = ui.button("Delete preset");
-            action_card(
-                &r,
-                "Delete preset",
-                "Removes your preset's file, after you say yes. A preset that an open document or the default uses is not deleted, and neither is one that other presets inherit from.",
-                None,
-            );
-            if r.clicked() {
-                *st_delete = Some((kind, id.to_string(), name.to_string()));
-            }
-        }
-    });
-    if system {
-        ui.label(
-            RichText::new(
-                "Built-in presets stay as they are. Make your own copy to change a value. It keeps up with this one for everything you leave alone.",
-            )
-            .color(t.text_dim),
-        );
-    }
-}
-
 /// The plotter preset list in the left column. Returns the preset that was
 /// clicked.
 fn plotter_list(
@@ -1292,9 +1329,141 @@ pub(crate) struct Fits<'a> {
     pub(crate) asked: &'a mut Vec<Do>,
 }
 
-/// The name, origin and Save buttons of the selected plotter preset with
-/// the machines that use it, then `body` with the draft. The Presets and
-/// the Mats tab share it.
+/// What the page of a preset does after it drew, from what was clicked in
+/// its save bar.
+struct Page<'a, 'b> {
+    st: &'a mut ProfilesState,
+    view: &'a View,
+    asked: &'a mut Vec<Do>,
+    actions: &'b mut Vec<Action>,
+}
+
+/// The save bar of the open preset: it shows while something in it is
+/// changed, also by the number that is being typed. Where the notes have a
+/// button of their own they do not count.
+fn bar_shows(ctx: &egui::Context, st: &mut ProfilesState) -> Option<usize> {
+    let d = st.plotter.as_ref()?;
+    let mut now = st.typed.as_ref().unwrap_or(&d.edit).clone();
+    if d.own_notes() {
+        now.notes.clone_from(&d.saved.notes);
+    }
+    let changed = now != d.saved;
+    let pass = ctx.cumulative_pass_nr();
+    // The click on Save leaves the field first and counts two passes
+    // later, also when the field then takes its text back.
+    let typing = st.bar.is_some() && calc::editing(ctx).is_some();
+    if changed || typing {
+        st.bar = Some(pass + 2);
+    } else if st.bar.is_some_and(|until| until < pass) {
+        st.bar = None;
+    }
+    st.bar.map(|_| values::changes(&d.saved, &now))
+}
+
+/// Where the save bar stands: in the place of the line that says who uses
+/// the preset, and as tall with and without it. So nothing below moves when
+/// it comes, and the click that brought it lands where it was aimed.
+fn save_slot(
+    ui: &mut Ui,
+    page: &mut Page<'_, '_>,
+    uses: Option<&Uses>,
+    wrong: &[(Option<Value>, String)],
+    t: &Tokens,
+) {
+    let count = bar_shows(ui.ctx(), page.st);
+    let Some(d) = page.st.plotter.as_ref() else {
+        return;
+    };
+    let note = uses.and_then(Uses::note);
+    let mut height = metrics::ROW;
+    if let Some(note) = &note {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let w = ui.available_width();
+        let text = ui.painter().layout(note.clone(), font, t.text_dim, w);
+        height += ui.spacing().item_spacing.y + text.size().y;
+    }
+    let size = vec2(ui.available_width(), height);
+    let mut clicked = None;
+    ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_min_height(height);
+        ui.spacing_mut().interact_size.y = metrics::CONTROL;
+        let Some(count) = count else {
+            if let Some(uses) = uses {
+                uses.line(ui, t, page.asked);
+            }
+            return;
+        };
+        let root = d.root.as_deref();
+        let way = match uses {
+            Some(uses) => uses.way(&d.edit, root),
+            None if d.system => Way::New,
+            None => Way::Stored,
+        };
+        let copy = copy_name(&d.edit.name, d.system, &page.view.plotters);
+        clicked = Bar {
+            count,
+            way,
+            only: uses.and_then(|u| u.only(&d.edit, root)),
+            note: note.as_deref(),
+            why: wrong.first().map(|(_, text)| text.as_str()),
+            name: &d.saved.name,
+            copy: &copy,
+            system: d.system,
+        }
+        .show(ui, t);
+    });
+    if let Some(clicked) = clicked {
+        page.bar_clicked(clicked);
+    }
+}
+
+impl Page<'_, '_> {
+    fn bar_clicked(&mut self, clicked: Asked) {
+        let Some(d) = self.st.plotter.as_mut() else {
+            return;
+        };
+        match clicked {
+            Asked::Revert => {
+                let notes = d.own_notes().then(|| d.edit.notes.clone());
+                d.edit = d.saved.clone();
+                if let Some(notes) = notes {
+                    d.edit.notes = notes;
+                }
+                self.st.typed = None;
+                self.st.hex_editing = false;
+                self.st.bar = None;
+            }
+            Asked::Named => {
+                self.st.save_as = Some(SaveAs {
+                    kind: Some(Kind::Plotter),
+                    name: copy_name(&d.edit.name, d.system, &self.view.plotters),
+                    error: None,
+                });
+            }
+            // The number that was being typed took its text back.
+            _ if !d.changed() => {}
+            Asked::Stored => {
+                let save = Request::SavePlotter {
+                    profile: Box::new(d.edit.clone()),
+                    parent: d.parent.clone(),
+                    new: false,
+                };
+                self.actions.push(Action::Profiles(save));
+            }
+            Asked::For(id) => self.asked.push(Do::SaveFor(id)),
+            Asked::New => {
+                let name = copy_name(&d.edit.name, d.system, &self.view.plotters);
+                let id = new_preset_id(&name, &self.view.taken(Kind::Plotter));
+                let copy = save_as_request(d, &self.view.plotters, id, name);
+                self.actions.push(Action::Profiles(copy));
+            }
+        }
+    }
+}
+
+/// The name, origin and save bar of the selected plotter preset with the
+/// machines that use it, then `body` with the draft and what is wrong in
+/// it. The Presets and the Mats tab share it.
 fn plotter_page(
     ui: &mut Ui,
     st: &mut ProfilesState,
@@ -1302,7 +1471,7 @@ fn plotter_page(
     fits: Fits<'_>,
     t: &Tokens,
     actions: &mut Vec<Action>,
-    body: impl FnOnce(&mut Ui, &mut ProfilesState, &View, &Tokens),
+    body: impl FnOnce(&mut Ui, &mut ProfilesState, &View, &[(Option<Value>, String)], &Tokens),
 ) {
     let mut picked = None;
     ui.horizontal_top(|ui| {
@@ -1314,59 +1483,30 @@ fn plotter_page(
             }
             return;
         };
-        let problems = plotter_problems(&d.edit);
-        let (id, name, system, parent) = (
-            d.id.clone(),
-            d.saved.name.clone(),
-            d.system,
-            d.parent.clone(),
-        );
-        let edit = d.edit.clone();
-        let changed = d.changed();
-        let mut revert = false;
+        let wrong = problems(&d.edit, d.base());
         ui.vertical(|ui| {
-            // The parent by its name, as the list shows it.
-            let based_on = parent.as_deref().map(|id| {
-                let info = view.plotters.iter().find(|p| p.id == id);
-                info.map_or(id, |p| p.name.as_str())
-            });
-            header(ui, &name, based_on, system, t);
-            if let Some(uses) = fits.uses {
-                uses.line(ui, t, fits.asked);
+            if let Some(d) = &st.plotter {
+                // The parent by its name, as the list shows it.
+                let based_on = d.parent.as_deref().map(|id| {
+                    let info = view.plotters.iter().find(|p| p.id == id);
+                    info.map_or(id, |p| p.name.as_str())
+                });
+                header(ui, &d.saved.name, based_on, d.system, t);
             }
-            preset_buttons(
-                ui,
-                PresetLine {
-                    kind: Kind::Plotter,
-                    id: &id,
-                    name: &name,
-                    system,
-                    changed,
-                    problems: &problems,
-                    presets: &view.plotters,
-                },
-                t,
-                || Request::SavePlotter {
-                    profile: Box::new(edit),
-                    parent: parent.clone(),
-                    new: false,
-                },
-                PresetAsks {
-                    save_as: &mut st.save_as,
-                    delete: &mut st.confirm_delete,
-                    revert: &mut revert,
-                    actions,
-                },
-            );
+            let mut page = Page {
+                st: &mut *st,
+                view,
+                asked: &mut *fits.asked,
+                actions,
+            };
+            save_slot(ui, &mut page, fits.uses, &wrong, t);
             if let Some(uses) = fits.uses {
+                let changed = st.plotter.as_ref().is_some_and(Draft::changed);
                 uses.offer(ui, t, changed, fits.asked);
             }
-            ui.separator();
-            with_typed(ui, st, |ui, st| body(ui, st, view, t));
+            ui.add_space(metrics::SPACE_4);
+            with_typed(ui, st, |ui, st| body(ui, st, view, &wrong, t));
         });
-        if revert && let Some(d) = st.plotter.as_mut() {
-            d.edit = d.saved.clone();
-        }
     });
     // After the form: a number field the click left counts by now.
     if let Some(id) = picked {
@@ -1383,15 +1523,33 @@ pub(crate) fn plotters_page(
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    plotter_page(ui, st, view, fits, t, actions, |ui, st, _, t| {
+    plotter_page(ui, st, view, fits, t, actions, |ui, st, view, wrong, t| {
+        // What is wrong on the other tab: no row here says it.
+        for (_, text) in wrong.iter().filter(|(v, _)| v.is_none()) {
+            ui.label(RichText::new(text).color(t.danger));
+        }
         let Some(d) = st.plotter.as_mut() else { return };
         let out = &mut st.notes_request;
+        let delete = &mut st.confirm_delete;
         egui::ScrollArea::vertical()
             .id_salt("flatcraft-profiles-plotter-form")
             .max_height(ui.available_height())
             .show(ui, |ui| {
-                plotter_form(ui, d, t);
+                plotter_form(ui, d, view, wrong, t);
                 *out = notes_field(ui, Kind::Plotter, d).or(out.take());
+                if !d.system {
+                    ui.add_space(metrics::SPACE_16);
+                    let r = ui.button("Delete preset");
+                    action_card(
+                        &r,
+                        "Delete preset",
+                        "Removes your preset's file, after you say yes. A preset that an open document or the default uses is not deleted, and neither is one that other presets inherit from.",
+                        None,
+                    );
+                    if r.clicked() {
+                        *delete = Some((Kind::Plotter, d.id.clone(), d.saved.name.clone()));
+                    }
+                }
             });
     });
     if let Some(req) = st.notes_request.take() {
@@ -1400,7 +1558,7 @@ pub(crate) fn plotters_page(
 }
 
 /// The Mats tab: the preset list and the mats of the selected plotter
-/// preset, which "Save preset" stores with it.
+/// preset, which are saved with it.
 pub(crate) fn mats_page(
     ui: &mut Ui,
     st: &mut ProfilesState,
@@ -1409,7 +1567,12 @@ pub(crate) fn mats_page(
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    plotter_page(ui, st, view, fits, t, actions, |ui, st, view, t| {
+    plotter_page(ui, st, view, fits, t, actions, |ui, st, view, wrong, t| {
+        for (_, text) in wrong.iter().filter(|(v, _)| v.is_none()) {
+            if text != MATS_NEED_A_FIX {
+                ui.label(RichText::new(text).color(t.danger));
+            }
+        }
         let ProfilesState {
             plotter: Some(d),
             notice,
@@ -1438,6 +1601,7 @@ pub(crate) fn mats_page(
                     MatsView {
                         in_use: &in_use,
                         parent: parent_media,
+                        of: root_name(d, view),
                         default_colour: if t.is_dark() {
                             view.mat_default.1
                         } else {
@@ -1468,344 +1632,450 @@ pub(crate) fn mats_page(
 /// What the Mats tab says about calibration.
 pub const CALIBRATION_LATER: &str = "The calibration wizard is coming soon.";
 
-fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, t: &Tokens) {
+/// A group of the page. One with a value that needs a fix opens.
+fn group(
+    ui: &mut Ui,
+    g: Group,
+    summary: &str,
+    wrong: &[(Value, String)],
+    body: impl FnOnce(&mut Ui),
+) {
+    if wrong.iter().any(|(v, _)| v.group() == Some(g))
+        && !blocks::is_open(ui.ctx(), g.id(), g != Group::Connection)
+    {
+        blocks::set_open(ui.ctx(), g.id(), true);
+    }
+    let open = g != Group::Connection;
+    blocks::section(ui, g.id(), g.title(), g.card(), summary, open, body, None);
+}
+
+fn plotter_form(
+    ui: &mut Ui,
+    d: &mut Draft<PlotterProfile>,
+    view: &View,
+    wrong: &[(Option<Value>, String)],
+    t: &Tokens,
+) {
+    let of = root_name(d, view);
+    let wrong: Vec<(Value, String)> = wrong
+        .iter()
+        .filter_map(|(v, text)| Some(((*v)?, text.clone())))
+        .collect();
+    let export = matches!(d.edit.protocol, Protocol::Export { .. });
+    let base = d.base().clone();
     let f = Form {
-        modified: &d.modified,
         t,
-        system: d.system,
+        base: Some(&base),
+        of: of.as_deref(),
+        locked: (export && d.system).then_some(EXPORT_NO_VALUES),
+        problems: &wrong,
     };
+    let system = d.system;
     let p = &mut d.edit;
-    ui.add_enabled_ui(!d.system, |ui| {
-        egui::Grid::new("flatcraft-profiles-plotter")
-            .num_columns(2)
-            .spacing([metrics::SPACE_8, metrics::ROW_GAP])
-            .min_row_height(metrics::CONTROL)
-            .show(ui, |ui| {
-                f.row(ui, "Name", "name", Setting::PresetName, |ui| {
-                    ui.text_edit_singleline(&mut p.name)
-                });
-                f.row(ui, "Vendor", "vendor", Setting::Vendor, |ui| {
-                    ui.text_edit_singleline(&mut p.vendor)
-                });
-                f.row(ui, "Model", "model", Setting::Model, |ui| {
-                    ui.text_edit_singleline(&mut p.model)
-                });
-                if let Protocol::Export { format, .. } = &p.protocol {
-                    // Fixed for an export preset; the card says why.
-                    let text = match format {
-                        flatcraft_device::profile::ExportFile::Svg => "Export (SVG file)",
-                        flatcraft_device::profile::ExportFile::Dxf => "Export (DXF file)",
-                    };
-                    f.row_dimmed(
-                        ui,
-                        "Protocol",
-                        "protocol",
-                        Setting::Protocol,
-                        Some(EXPORT_PROTOCOL_FIXED),
-                        |ui| ui.add_enabled(false, egui::Label::new(text).sense(Sense::hover())),
-                    );
-                } else if let Protocol::Hpgl { .. } = &p.protocol {
-                    // Fixed for an HPGL preset; the card says why.
-                    f.row_dimmed(
-                        ui,
-                        "Protocol",
-                        "protocol",
-                        Setting::Protocol,
-                        Some(HPGL_PROTOCOL_FIXED),
-                        |ui| ui.add_enabled(false, egui::Label::new("HPGL").sense(Sense::hover())),
-                    );
-                } else {
-                    f.row(ui, "Protocol", "protocol", Setting::Protocol, |ui| {
-                        let mut v = 0;
-                        combo(ui, "protocol", &mut v, &[(0, "GPGL")])
-                    });
-                }
-                if let Protocol::Gpgl { dialect } = &mut p.protocol {
-                    f.row(ui, "Dialect", "protocol", Setting::Dialect, |ui| {
-                        combo(
-                            ui,
-                            "dialect",
-                            dialect,
-                            &[
-                                (GpglDialect::Cameo12, "Cameo 1 and 2"),
-                                (GpglDialect::Cameo3Plus, "Cameo 3"),
-                                (GpglDialect::Cameo4Plus, "Cameo 4"),
-                            ],
-                        )
-                    });
-                }
-                let usb_hpgl = p.is_send_only();
-                if let Protocol::Hpgl {
-                    variant,
-                    speed,
-                    vs_range,
-                    ..
-                } = &mut p.protocol
-                {
-                    hpgl_rows(ui, &f, variant, speed, usb_hpgl.then_some(*vs_range));
-                }
-                let hpgl = matches!(p.protocol, Protocol::Hpgl { .. });
-                let mut usb = matches!(p.transport, TransportSpec::Usb { .. });
-                // An HPGL preset keeps its transport: a file, or the USB
-                // ids of the printer-class cutters FlatCraft knows.
-                let fixed = match (hpgl, usb_hpgl) {
-                    (true, true) => Some(flatcraft_device::store::HPGL_USB_IDS_ONLY),
-                    (true, false) => Some(HPGL_FILE_ONLY),
-                    _ => None,
-                };
-                f.row_dimmed(
-                    ui,
-                    "Transport",
-                    "transport",
-                    Setting::Transport,
-                    fixed,
-                    |ui| {
-                        ui.add_enabled_ui(!hpgl, |ui| {
-                            combo(ui, "transport", &mut usb, &[(true, "USB"), (false, "File")])
-                        })
-                        .inner
-                    },
-                );
-                // The ids of a known cutter stay: the Transport card's
-                // advice cannot be followed on these rows.
-                let ids_fixed = fixed.map(|_| HPGL_USB_IDS_FIXED);
-                match (&mut p.transport, usb) {
-                    (TransportSpec::Usb { vid, pid }, true) => {
-                        f.row_dimmed(
-                            ui,
-                            "USB vendor id",
-                            "transport",
-                            Setting::UsbVendorId,
-                            ids_fixed,
-                            |ui| hex_id(ui, fixed.is_none(), vid),
-                        );
-                        f.row_dimmed(
-                            ui,
-                            "USB product id",
-                            "transport",
-                            Setting::UsbProductId,
-                            ids_fixed,
-                            |ui| hex_id(ui, fixed.is_none(), pid),
-                        );
-                    }
-                    (TransportSpec::File { extension }, false) => {
-                        f.row(
-                            ui,
-                            "File extension",
-                            "transport",
-                            Setting::FileExtension,
-                            |ui| ui.text_edit_singleline(extension),
-                        );
-                    }
-                    // The test machine keeps its transport.
-                    (TransportSpec::Test, _) => {}
-                    (_, true) => {
-                        p.transport = TransportSpec::Usb {
-                            vid: 0x0b4d,
-                            pid: 0x112b,
-                        }
-                    }
-                    (_, false) => {
-                        p.transport = TransportSpec::File {
-                            extension: "gpgl".into(),
-                        }
-                    }
-                }
-                f.row_dimmed(
-                    ui,
-                    "Units per mm",
-                    "units_per_mm",
-                    Setting::UnitsPerMm,
-                    hpgl.then_some(HPGL_UNITS_FIXED),
-                    |ui| num(ui, !hpgl, &mut p.units_per_mm, 3, NumKind::Plain),
-                );
-                f.check(
-                    ui,
-                    "Mirror x",
-                    "axis.mirror_x",
-                    Setting::MirrorX,
-                    &mut p.axis.mirror_x,
-                );
-                f.check(
-                    ui,
-                    "Mirror y",
-                    "axis.mirror_y",
-                    Setting::MirrorY,
-                    &mut p.axis.mirror_y,
-                );
-                f.row(ui, "Scale x", "scale_x", Setting::ScaleX, |ui| {
-                    num(ui, true, &mut p.scale_x, 5, NumKind::Plain)
-                });
-                f.row(ui, "Scale y", "scale_y", Setting::ScaleY, |ui| {
-                    num(ui, true, &mut p.scale_y, 5, NumKind::Plain)
-                });
-                knife(ui, &f, p);
-                f.row(
-                    ui,
-                    "Ring direction",
-                    "ring_direction",
-                    Setting::RingDirection,
-                    |ui| {
-                        combo(
-                            ui,
-                            "ring-direction",
-                            &mut p.ring_direction,
-                            &[
-                                (RingDirection::Ccw, "Counter-clockwise"),
-                                (RingDirection::Cw, "Clockwise"),
-                            ],
-                        )
-                    },
-                );
-                // An offset of 0 is a pen, and then the limits are its own.
-                let separate = p.detail_offset_mm.is_some() && p.blade_offset_mm != 0.0;
-                let extra = CardExtra {
-                    reason: None,
-                    note: Some(if separate {
-                        BLADE_ALONE
-                    } else {
-                        BLADE_AND_DETAILS
-                    }),
-                };
-                f.row_noted(
-                    ui,
-                    "Blade offset (mm)",
-                    "blade_offset_mm",
-                    Setting::BladeOffset,
-                    extra,
-                    |ui| num(ui, true, &mut p.blade_offset_mm, 3, NumKind::Length),
-                );
-                f.row(ui, "Speed min", "speed_range", Setting::SpeedRange, |ui| {
-                    int(ui, true, &mut p.speed_range[0])
-                });
-                f.row(ui, "Speed max", "speed_range", Setting::SpeedRange, |ui| {
-                    int(ui, true, &mut p.speed_range[1])
-                });
-                f.row(ui, "Force min", "force_range", Setting::ForceRange, |ui| {
-                    int(ui, true, &mut p.force_range[0])
-                });
-                f.row(ui, "Force max", "force_range", Setting::ForceRange, |ui| {
-                    int(ui, true, &mut p.force_range[1])
-                });
-                f.row(
-                    ui,
-                    "Passes min",
-                    "passes_range",
-                    Setting::PassesRange,
-                    |ui| int(ui, true, &mut p.passes_range[0]),
-                );
-                f.row(
-                    ui,
-                    "Passes max",
-                    "passes_range",
-                    Setting::PassesRange,
-                    |ui| int(ui, true, &mut p.passes_range[1]),
-                );
-                let c = &mut p.capabilities;
-                f.check(
-                    ui,
-                    STEADY_FEED,
-                    "capabilities.track_enhancing",
-                    Setting::TrackEnhancingSupport,
-                    &mut c.track_enhancing,
-                );
-                f.check(
-                    ui,
-                    "Registration marks",
-                    "capabilities.registration_marks",
-                    Setting::RegistrationMarks,
-                    &mut c.registration_marks,
-                );
-                f.check(
-                    ui,
-                    "Auto blade",
-                    "capabilities.auto_blade",
-                    Setting::AutoBlade,
-                    &mut c.auto_blade,
-                );
-                f.row(
-                    ui,
-                    "Flatten tolerance (mm)",
-                    "flatten_tolerance_mm",
-                    Setting::FlattenTolerance,
-                    |ui| num(ui, true, &mut p.flatten_tolerance_mm, 4, NumKind::Length),
-                );
-            });
+    row_spacing(ui);
+    if !system {
+        // Its name is its own: nothing to compare it with.
+        let name = Form { base: None, ..f };
+        name.row(ui, "Name", Value::Name, Setting::PresetName, p, |ui, p| {
+            ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(TEXT_W))
+        });
+    }
+    group(ui, Group::Blade, "", &wrong, |ui| blade_rows(ui, &f, p));
+    group(ui, Group::Speed, "", &wrong, |ui| speed_rows(ui, &f, p));
+    group(ui, Group::Size, "", &wrong, |ui| {
+        f.row(ui, "Scale x", Value::ScaleX, Setting::ScaleX, p, |ui, p| {
+            num(ui, true, &mut p.scale_x, 5, NumKind::Plain)
+        });
+        f.row(ui, "Scale y", Value::ScaleY, Setting::ScaleY, p, |ui, p| {
+            num(ui, true, &mut p.scale_y, 5, NumKind::Plain)
+        });
+    });
+    group(ui, Group::Direction, "", &wrong, |ui| {
+        f.check(ui, "Mirror x", Value::MirrorX, Setting::MirrorX, p, |p| {
+            &mut p.axis.mirror_x
+        });
+        f.check(ui, "Mirror y", Value::MirrorY, Setting::MirrorY, p, |p| {
+            &mut p.axis.mirror_y
+        });
+        let rings = [RingDirection::Ccw, RingDirection::Cw].map(|r| (r, values::ring(r)));
+        f.row(
+            ui,
+            "Ring direction",
+            Value::Ring,
+            Setting::RingDirection,
+            p,
+            |ui, p| combo(ui, "ring-direction", &mut p.ring_direction, &rings),
+        );
+    });
+    let said = [Value::Language, Value::Transport].map(|v| v.shown(p).unwrap_or_default());
+    group(ui, Group::Connection, &said.join(" · "), &wrong, |ui| {
+        connection_rows(ui, &f, p, system);
     });
 }
 
-/// The rows of an HPGL preset: its form, whether the file sends a speed
-/// (`VS`), and that speed, dimmed while none is sent. `usb` is the speed
-/// range of an HPGL cutter over USB (`Some(vs_range)`), `None` for a file:
-/// a cutter over USB lists every form, and takes a speed only when its
-/// range is known.
-fn hpgl_rows(
-    ui: &mut Ui,
-    f: &Form<'_>,
-    variant: &mut HpglVariant,
-    speed: &mut Option<u16>,
-    usb: Option<Option<[u16; 2]>>,
-) {
-    f.row(ui, "HPGL form", "protocol", Setting::HpglForm, |ui| {
-        let forms: Vec<(HpglVariant, &str)> = if usb.is_some() {
-            HpglVariant::ALL.iter().map(|v| (*v, v.label())).collect()
+/// The width of a text field of a page (a fixed size, see
+/// docs/design/ui-rules.md).
+const TEXT_W: f32 = 176.0;
+
+/// The name of the built-in preset the values of `d` go back to.
+fn root_name(d: &Draft<PlotterProfile>, view: &View) -> Option<String> {
+    d.root.as_ref()?;
+    let id = machines::built_in_root(&view.plotters, &d.id)?;
+    let info = view.plotters.iter().find(|p| p.id == id);
+    info.map(|p| p.name.clone())
+}
+
+type PlotterForm<'a> = Form<'a, PlotterProfile, Value>;
+
+fn blade_rows(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
+    knife(ui, f, p);
+    // An offset of 0 is a pen, and then the limits are its own.
+    let separate = p.detail_offset_mm.is_some() && p.blade_offset_mm != 0.0;
+    let extra = CardExtra {
+        reason: None,
+        note: Some(if separate {
+            BLADE_ALONE
         } else {
-            [
+            BLADE_AND_DETAILS
+        }),
+    };
+    f.row_noted(
+        ui,
+        "Blade offset (mm)",
+        Value::BladeOffset,
+        Setting::BladeOffset,
+        extra,
+        p,
+        |ui, p| num(ui, true, &mut p.blade_offset_mm, 3, NumKind::Length),
+    );
+    corners(ui, f, p);
+}
+
+fn speed_rows(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
+    type Range = fn(&mut PlotterProfile) -> &mut u8;
+    let ranges: [(&str, Value, Setting, Range); 4] = [
+        (
+            "Speed min",
+            Value::SpeedMin,
+            Setting::SpeedRange,
+            |p: &mut PlotterProfile| &mut p.speed_range[0],
+        ),
+        (
+            "Speed max",
+            Value::SpeedMax,
+            Setting::SpeedRange,
+            |p: &mut PlotterProfile| &mut p.speed_range[1],
+        ),
+        (
+            "Force min",
+            Value::ForceMin,
+            Setting::ForceRange,
+            |p: &mut PlotterProfile| &mut p.force_range[0],
+        ),
+        (
+            "Force max",
+            Value::ForceMax,
+            Setting::ForceRange,
+            |p: &mut PlotterProfile| &mut p.force_range[1],
+        ),
+    ];
+    for (label, value, setting, of) in ranges {
+        f.row(ui, label, value, setting, p, |ui, p| int(ui, true, of(p)));
+    }
+    for (i, label, value) in [
+        (0, "Passes min", Value::PassesMin),
+        (1, "Passes max", Value::PassesMax),
+    ] {
+        f.row(ui, label, value, Setting::PassesRange, p, |ui, p| {
+            int(ui, true, &mut p.passes_range[i])
+        });
+    }
+    if matches!(p.protocol, Protocol::Hpgl { .. }) {
+        sent_speed(ui, f, p);
+    }
+    f.check(
+        ui,
+        STEADY_FEED,
+        Value::SteadyFeed,
+        Setting::TrackEnhancingSupport,
+        p,
+        |p| &mut p.capabilities.track_enhancing,
+    );
+}
+
+/// How FlatCraft talks to the plotter, and what else nobody changes often.
+fn connection_rows(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile, system: bool) {
+    if system {
+        f.text(ui, "Vendor", Setting::Vendor, &p.vendor);
+        f.text(ui, "Model", Setting::Model, &p.model);
+    } else {
+        f.row(ui, "Vendor", Value::Vendor, Setting::Vendor, p, |ui, p| {
+            ui.add(egui::TextEdit::singleline(&mut p.vendor).desired_width(TEXT_W))
+        });
+        f.row(ui, "Model", Value::Model, Setting::Model, p, |ui, p| {
+            ui.add(egui::TextEdit::singleline(&mut p.model).desired_width(TEXT_W))
+        });
+    }
+    // Fixed for an export and an HPGL preset; the card says why.
+    let fixed = match &p.protocol {
+        Protocol::Export { format, .. } => Some((
+            match format {
+                flatcraft_device::profile::ExportFile::Svg => "Export (SVG file)",
+                flatcraft_device::profile::ExportFile::Dxf => "Export (DXF file)",
+            },
+            EXPORT_PROTOCOL_FIXED,
+        )),
+        Protocol::Hpgl { .. } => Some(("HPGL", HPGL_PROTOCOL_FIXED)),
+        Protocol::Gpgl { .. } => None,
+    };
+    f.row_dimmed(
+        ui,
+        "Protocol",
+        Value::Language,
+        Setting::Protocol,
+        fixed.map(|(_, why)| why),
+        p,
+        |ui, _| match fixed {
+            Some((text, _)) => ui.add_enabled(false, egui::Label::new(text).sense(Sense::hover())),
+            None => combo(ui, "protocol", &mut 0, &[(0, "GPGL")]),
+        },
+    );
+    if matches!(p.protocol, Protocol::Gpgl { .. }) {
+        let dialects = [
+            GpglDialect::Cameo12,
+            GpglDialect::Cameo3Plus,
+            GpglDialect::Cameo4Plus,
+        ]
+        .map(|d| (d, values::dialect_name(d)));
+        f.row(
+            ui,
+            "Dialect",
+            Value::Dialect,
+            Setting::Dialect,
+            p,
+            |ui, p| {
+                let mut other = GpglDialect::Cameo12;
+                let dialect = match &mut p.protocol {
+                    Protocol::Gpgl { dialect } => dialect,
+                    _ => &mut other,
+                };
+                combo(ui, "dialect", dialect, &dialects)
+            },
+        );
+    }
+    let usb_hpgl = p.is_send_only();
+    let hpgl = matches!(p.protocol, Protocol::Hpgl { .. });
+    if hpgl {
+        // A cutter over USB lists every form.
+        let forms: &[HpglVariant] = if usb_hpgl {
+            &HpglVariant::ALL
+        } else {
+            &[
                 HpglVariant::Plain,
                 HpglVariant::PenSelect,
                 HpglVariant::LinePerCommand,
             ]
-            .iter()
-            .map(|v| (*v, v.label()))
-            .collect()
         };
-        combo(ui, "hpgl-form", variant, &forms)
-    });
-    // Over USB, a speed needs a known unit (`vs_range`); a file takes any.
-    let [lo, hi] = match usb {
-        Some(Some(range)) => range,
-        _ => HPGL_SPEED_RANGE,
-    };
-    let unknown = usb.is_some_and(|r| r.is_none()) && speed.is_none();
-    let mut send = speed.is_some();
-    f.check_dimmed(
-        ui,
-        "Send speed (VS)",
-        "protocol",
-        Setting::HpglSpeed,
-        unknown.then_some(SPEED_UNKNOWN),
-        &mut send,
-    );
-    let first = HPGL_SPEED_DEFAULT.clamp(lo, hi);
-    if send != speed.is_some() {
-        *speed = send.then_some(first);
+        let forms: Vec<(HpglVariant, &str)> = forms.iter().map(|v| (*v, v.label())).collect();
+        f.row(
+            ui,
+            "HPGL form",
+            Value::HpglForm,
+            Setting::HpglForm,
+            p,
+            |ui, p| {
+                let mut other = HpglVariant::Plain;
+                let variant = match &mut p.protocol {
+                    Protocol::Hpgl { variant, .. } => variant,
+                    _ => &mut other,
+                };
+                combo(ui, "hpgl-form", variant, &forms)
+            },
+        );
     }
-    let mut v = speed.unwrap_or(first);
+    let mut usb = matches!(p.transport, TransportSpec::Usb { .. });
+    // An HPGL preset keeps its transport: a file, or the USB
+    // ids of the printer-class cutters FlatCraft knows.
+    let fixed = match (hpgl, usb_hpgl) {
+        (true, true) => Some(flatcraft_device::store::HPGL_USB_IDS_ONLY),
+        (true, false) => Some(HPGL_FILE_ONLY),
+        _ => None,
+    };
+    let was_usb = usb;
+    f.row_dimmed(
+        ui,
+        "Transport",
+        Value::Transport,
+        Setting::Transport,
+        fixed,
+        p,
+        |ui, _| {
+            ui.add_enabled_ui(!hpgl, |ui| {
+                combo(ui, "transport", &mut usb, &[(true, "USB"), (false, "File")])
+            })
+            .inner
+        },
+    );
+    if usb != was_usb {
+        p.transport = match usb {
+            true => TransportSpec::Usb {
+                vid: 0x0b4d,
+                pid: 0x112b,
+            },
+            false => TransportSpec::File {
+                extension: "gpgl".into(),
+            },
+        };
+    }
+    // The ids of a known cutter stay: the Transport card's
+    // advice cannot be followed on these rows.
+    let ids_fixed = fixed.map(|_| HPGL_USB_IDS_FIXED);
+    match p.transport {
+        TransportSpec::Usb { .. } => {
+            f.row_dimmed(
+                ui,
+                "USB vendor id",
+                Value::UsbVendor,
+                Setting::UsbVendorId,
+                ids_fixed,
+                p,
+                |ui, p| match &mut p.transport {
+                    TransportSpec::Usb { vid, .. } => hex_id(ui, fixed.is_none(), vid),
+                    _ => ui.label(""),
+                },
+            );
+            f.row_dimmed(
+                ui,
+                "USB product id",
+                Value::UsbProduct,
+                Setting::UsbProductId,
+                ids_fixed,
+                p,
+                |ui, p| match &mut p.transport {
+                    TransportSpec::Usb { pid, .. } => hex_id(ui, fixed.is_none(), pid),
+                    _ => ui.label(""),
+                },
+            );
+        }
+        TransportSpec::File { .. } => f.row(
+            ui,
+            "File extension",
+            Value::Extension,
+            Setting::FileExtension,
+            p,
+            |ui, p| match &mut p.transport {
+                TransportSpec::File { extension } => {
+                    ui.add(egui::TextEdit::singleline(extension).desired_width(TEXT_W))
+                }
+                _ => ui.label(""),
+            },
+        ),
+        // The test machine keeps its transport.
+        _ => {}
+    }
+    f.row_dimmed(
+        ui,
+        "Units per mm",
+        Value::Units,
+        Setting::UnitsPerMm,
+        hpgl.then_some(HPGL_UNITS_FIXED),
+        p,
+        |ui, p| num(ui, !hpgl, &mut p.units_per_mm, 3, NumKind::Plain),
+    );
+    f.check(
+        ui,
+        "Registration marks",
+        Value::Marks,
+        Setting::RegistrationMarks,
+        p,
+        |p| &mut p.capabilities.registration_marks,
+    );
+    f.check(
+        ui,
+        "Auto blade",
+        Value::AutoBlade,
+        Setting::AutoBlade,
+        p,
+        |p| &mut p.capabilities.auto_blade,
+    );
+    f.row(
+        ui,
+        "Flatten tolerance (mm)",
+        Value::Flatten,
+        Setting::FlattenTolerance,
+        p,
+        |ui, p| num(ui, true, &mut p.flatten_tolerance_mm, 4, NumKind::Length),
+    );
+}
+
+/// Whether an HPGL preset sends a speed (`VS`), and that speed, dimmed
+/// while none is sent. A cutter over USB takes a speed only when its range
+/// is known (`vs_range`); a file takes any.
+fn sent_speed(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
+    let usb = p.is_send_only();
+    let Protocol::Hpgl {
+        speed, vs_range, ..
+    } = p.protocol
+    else {
+        return;
+    };
+    let [lo, hi] = vs_range.filter(|_| usb).unwrap_or(HPGL_SPEED_RANGE);
+    let unknown = usb && vs_range.is_none() && speed.is_none();
+    let first = HPGL_SPEED_DEFAULT.clamp(lo, hi);
+    let set = |p: &mut PlotterProfile, to: Option<u16>| {
+        if let Protocol::Hpgl { speed, .. } = &mut p.protocol {
+            *speed = to;
+        }
+    };
+    let extra = CardExtra {
+        reason: unknown.then_some(SPEED_UNKNOWN),
+        note: None,
+    };
+    let label = "Send speed (VS)";
+    let (part, setting) = (Value::SendSpeed, Setting::HpglSpeed);
+    f.line(ui, "", label, part, setting, extra, p, |ui, p| {
+        let mut send = speed.is_some();
+        let r = ui
+            .add_enabled_ui(!unknown, |ui| ui.checkbox(&mut send, label))
+            .inner;
+        if send != speed.is_some() {
+            set(p, send.then_some(first));
+        }
+        r
+    });
+    let send = match p.protocol {
+        Protocol::Hpgl { speed, .. } => speed,
+        _ => None,
+    };
+    let why = if unknown { SPEED_UNKNOWN } else { SPEED_OFF };
     f.row_dimmed(
         ui,
         "Speed (VS)",
-        "protocol",
+        Value::SentSpeed,
         Setting::HpglSpeed,
-        (!send).then_some(if unknown { SPEED_UNKNOWN } else { SPEED_OFF }),
-        |ui| {
+        send.is_none().then_some(why),
+        p,
+        |ui, p| {
             let salt = ui.next_auto_id();
             let field = Field {
                 min: f64::from(lo),
                 max: f64::from(hi),
                 ..Field::plain()
             };
-            number(ui, salt, send, &mut v, &Number::new(field))
+            let mut v = send.unwrap_or(first);
+            let r = number(ui, salt, send.is_some(), &mut v, &Number::new(field));
+            if send.is_some() {
+                set(p, Some(v));
+            }
+            r
         },
     );
-    if let Some(s) = speed {
-        *s = v;
-    }
 }
 
 /// The speed Send speed (VS) starts with.
 const HPGL_SPEED_DEFAULT: u16 = 20;
 
-fn knife(ui: &mut Ui, f: &Form<'_>, p: &mut PlotterProfile) {
+fn knife(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
     #[derive(Clone, Copy, PartialEq)]
     enum K {
         Firmware,
@@ -1832,13 +2102,14 @@ fn knife(ui: &mut Ui, f: &Form<'_>, p: &mut PlotterProfile) {
     f.row_noted(
         ui,
         "Knife compensation",
-        "knife_compensation",
+        Value::Knife,
         Setting::KnifeCompensation,
         CardExtra {
             reason: None,
             note: hpgl.then_some(HPGL_NO_FIRMWARE),
         },
-        |ui| combo(ui, "knife", &mut k, choices),
+        p,
+        |ui, _| combo(ui, "knife", &mut k, choices),
     );
     if k != before {
         p.knife_compensation = match k {
@@ -1851,43 +2122,51 @@ fn knife(ui: &mut Ui, f: &Form<'_>, p: &mut PlotterProfile) {
             K::None => KnifeCompensation::None,
         };
     }
-    match &mut p.knife_compensation {
-        KnifeCompensation::Firmware { fc } => {
-            f.row(
-                ui,
-                "FC value",
-                "knife_compensation",
-                Setting::FcValue,
-                |ui| int(ui, true, fc),
-            );
+    match p.knife_compensation {
+        KnifeCompensation::Firmware { mut fc } => {
+            f.row(ui, "FC value", Value::Fc, Setting::FcValue, p, |ui, p| {
+                let r = int(ui, true, &mut fc);
+                p.knife_compensation = KnifeCompensation::Firmware { fc };
+                r
+            });
         }
-        KnifeCompensation::Host {
-            offset_mm,
-            pivot_threshold_deg,
-        } => {
+        KnifeCompensation::Host { .. } => {
+            type Of = fn(&mut PlotterProfile) -> Option<&mut f64>;
+            let offset: Of = |p| match &mut p.knife_compensation {
+                KnifeCompensation::Host { offset_mm, .. } => Some(offset_mm),
+                _ => None,
+            };
+            let pivot: Of = |p| match &mut p.knife_compensation {
+                KnifeCompensation::Host {
+                    pivot_threshold_deg,
+                    ..
+                } => Some(pivot_threshold_deg),
+                _ => None,
+            };
             f.row(
                 ui,
                 "Host offset (mm)",
-                "knife_compensation",
+                Value::HostOffset,
                 Setting::HostOffset,
-                |ui| num(ui, true, offset_mm, 3, NumKind::Length),
+                p,
+                |ui, p| num(ui, true, offset(p).unwrap_or(&mut 0.0), 3, NumKind::Length),
             );
             f.row(
                 ui,
                 "Pivot threshold (deg)",
-                "knife_compensation",
+                Value::Pivot,
                 Setting::PivotThreshold,
-                |ui| num(ui, true, pivot_threshold_deg, 1, NumKind::Angle),
+                p,
+                |ui, p| num(ui, true, pivot(p).unwrap_or(&mut 0.0), 1, NumKind::Angle),
             );
         }
         KnifeCompensation::None => {}
     }
-    corners(ui, f, p);
 }
 
 /// The switch that slows the plotter down at corners. Where it cannot apply
 /// it has no tick, and the choice of the person stays in the preset.
-fn corners(ui: &mut Ui, f: &Form<'_>, p: &mut PlotterProfile) {
+fn corners(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
     let why = p.corner_speed_why();
     let pen = p.blade_offset_mm == 0.0;
     let mut reason = why.map(|w| match w {
@@ -1911,13 +2190,8 @@ fn corners(ui: &mut Ui, f: &Form<'_>, p: &mut PlotterProfile) {
     }
     let hpgl = matches!(p.protocol, Protocol::Hpgl { .. });
     let mut notes: Vec<String> = Vec::new();
-    match &reason {
-        // The card of a built-in preset says that it stays as it is. A copy of
-        // it still has the reason.
-        Some(text) if f.system => notes.push(format!("{CORNERS_NEXT} {text}")),
-        Some(_) => {}
-        None if hpgl => notes.push(CORNERS_PANEL_NOTE.into()),
-        None => {}
+    if hpgl && reason.is_none() {
+        notes.push(CORNERS_PANEL_NOTE.into());
     }
     // A copy keeps the vendor and the model of its preset.
     if (p.vendor.as_str(), p.model.as_str()) == ("Vevor", "EH-720TS") {
@@ -1928,18 +2202,19 @@ fn corners(ui: &mut Ui, f: &Form<'_>, p: &mut PlotterProfile) {
         reason: reason.as_deref(),
         note: (!note.is_empty()).then_some(note.as_str()),
     };
-    let mut on = p.corner_speed && reason.is_none();
-    f.check_noted(
-        ui,
-        "Slow down at corners",
-        "corner_speed",
-        Setting::CornerSpeed,
-        extra,
-        &mut on,
-    );
-    if reason.is_none() {
-        p.corner_speed = on;
-    }
+    let label = "Slow down at corners";
+    let (part, setting) = (Value::Corners, Setting::CornerSpeed);
+    let free = reason.is_none();
+    f.line(ui, "", label, part, setting, extra, p, |ui, p| {
+        let mut on = p.corner_speed && free;
+        let r = ui
+            .add_enabled_ui(free, |ui| ui.checkbox(&mut on, label))
+            .inner;
+        if free {
+            p.corner_speed = on;
+        }
+        r
+    });
 }
 
 /// An id not used by any mat in `taken`, from `base`.
@@ -1958,6 +2233,8 @@ fn fresh_mat_id(base: &str, taken: &[&str]) -> String {
 struct MatsView<'a> {
     in_use: &'a [&'a str],
     parent: &'a [Media],
+    /// The name of the built-in preset at the root.
+    of: Option<String>,
     default_colour: [u8; 3],
 }
 
@@ -1982,6 +2259,7 @@ fn mats(
     let MatsView {
         in_use,
         parent,
+        of,
         default_colour,
     } = view;
     let MatsState {
@@ -1990,16 +2268,12 @@ fn mats(
         hex_text,
         hex_editing,
     } = state;
-    let f = Form {
-        modified: &d.modified,
-        t,
-        system: d.system,
-    };
+    let base = d.base().media.clone();
+    let base = |id: &str| base.iter().find(|m| m.id == id);
     ui.label(
         RichText::new("Measure twice, cut once. The grid's 0,0 is FlatCraft's 0,0.")
             .color(t.text_dim),
     );
-    let system = d.system;
     let media = &mut d.edit.media;
     let builtin = |id: &str| parent.iter().any(|m| m.id == id);
     // Visible mats in their order, then the hidden built-in ones.
@@ -2021,7 +2295,7 @@ fn mats(
             if m.validate().is_err() && !is_hidden {
                 notes.push("needs a fix");
             }
-            if f.is_modified(&format!("media.{}", m.id)) {
+            if base(&m.id).is_some_and(|b| values::mat_differs(b, m)) {
                 notes.push("modified");
             }
             let label = if notes.is_empty() {
@@ -2038,8 +2312,7 @@ fn mats(
             }
         }
     });
-    ui.add_enabled_ui(!system, |ui| {
-        ui.horizontal(|ui| {
+    ui.horizontal(|ui| {
             let owned: Vec<String> = media
                 .iter()
                 .chain(parent.iter())
@@ -2047,7 +2320,7 @@ fn mats(
                 .collect();
             let taken: Vec<&str> = owned.iter().map(String::as_str).collect();
             let r = ui.button("Add mat");
-            f.card_text(
+            action_card(
                 &r,
                 "Add mat",
                 "Adds a new mat to this plotter with a 12 by 12 inch grid. Then set its fields below to match your mat.",
@@ -2077,7 +2350,7 @@ fn mats(
                 .as_ref()
                 .and_then(|s| media.iter().position(|m| &m.id == s));
             let r = ui.add_enabled(sel.is_some(), egui::Button::new("Copy mat"));
-            f.card_text(
+            action_card(
                 &r,
                 "Copy mat",
                 "Adds a copy of the picked mat, so you can change it and keep the original.",
@@ -2102,7 +2375,7 @@ fn mats(
             // Only your own mats can be deleted; built-in ones are hidden.
             let delete = own.map(|i| {
                 let r = ui.button("Delete mat");
-                f.card_text(
+                action_card(
                     &r,
                     "Delete mat",
                     "Removes this mat of your own. Built-in mats cannot be deleted, only hidden. A mat in use is not deleted: pick another mat in the job first.",
@@ -2119,7 +2392,6 @@ fn mats(
                 }
             }
         });
-    });
     ui.add_space(metrics::SPACE_4);
 
     let Some(id) = selected.clone() else {
@@ -2127,43 +2399,39 @@ fn mats(
     };
     let is_builtin = builtin(&id);
     let at = media.iter().position(|m| m.id == id);
-    ui.add_enabled_ui(!system, |ui| {
-        if is_builtin {
-            let mut hide = at.is_none();
-            let r = ui.checkbox(&mut hide, "Hidden");
-            set_name(ui, &r, "Hidden");
-            f.card(&r, "Hidden", Setting::HiddenMat, None, None);
-            if r.changed() {
-                match (hide, at) {
-                    (true, Some(_)) if in_use.contains(&id.as_str()) => {
-                        *notice = Some(MAT_IN_USE.into());
-                    }
-                    (true, Some(i)) => {
-                        media.remove(i);
-                    }
-                    (false, None) => {
-                        if let Some(m) = parent.iter().find(|m| m.id == id) {
-                            // Back where the parent lists it.
-                            let rank = |x: &str| parent.iter().position(|p| p.id == x);
-                            let mine = rank(&id);
-                            let pos = media
-                                .iter()
-                                .position(|o| match (rank(&o.id), mine) {
-                                    (Some(r), Some(me)) => r > me,
-                                    _ => true,
-                                })
-                                .unwrap_or(media.len());
-                            media.insert(pos, m.clone());
-                        }
-                    }
-                    _ => {}
+    if is_builtin {
+        let mut hide = at.is_none();
+        let r = ui.checkbox(&mut hide, "Hidden");
+        set_name(ui, &r, "Hidden");
+        action_card(&r, "Hidden", Setting::HiddenMat.card(), None);
+        if r.changed() {
+            match (hide, at) {
+                (true, Some(_)) if in_use.contains(&id.as_str()) => {
+                    *notice = Some(MAT_IN_USE.into());
                 }
+                (true, Some(i)) => {
+                    media.remove(i);
+                }
+                (false, None) => {
+                    if let Some(m) = parent.iter().find(|m| m.id == id) {
+                        // Back where the parent lists it.
+                        let rank = |x: &str| parent.iter().position(|p| p.id == x);
+                        let mine = rank(&id);
+                        let pos = media
+                            .iter()
+                            .position(|o| match (rank(&o.id), mine) {
+                                (Some(r), Some(me)) => r > me,
+                                _ => true,
+                            })
+                            .unwrap_or(media.len());
+                        media.insert(pos, m.clone());
+                    }
+                }
+                _ => {}
             }
-            ui.label(
-                RichText::new("Built-in mats can be hidden, never deleted.").color(t.text_dim),
-            );
         }
-    });
+        ui.label(RichText::new("Built-in mats can be hidden, never deleted.").color(t.text_dim));
+    }
     let Some(i) = media.iter().position(|m| m.id == id) else {
         if is_builtin {
             ui.label(
@@ -2173,32 +2441,18 @@ fn mats(
         }
         return;
     };
-    // The dots mark the fields of the stored mat that differ from the
-    // parent's mat with the same id (`media.<id>` in `modified_plotter_fields`).
-    let mat_modified: Vec<String> = match (
-        f.is_modified(&format!("media.{id}")),
-        d.saved.media.iter().find(|m| m.id == id),
-        parent.iter().find(|m| m.id == id),
-    ) {
-        (true, Some(s), Some(p)) => mat_differences(s, p),
-        _ => Vec::new(),
-    };
-    let f = Form {
-        modified: &mat_modified,
-        t,
-        system,
-    };
     let m = &mut media[i];
-    let problem = mat_problem(m);
-    // The error goes on the row right under the field it names.
-    let show_problem = |ui: &mut Ui, g: MediaField| {
-        if let Some((pg, text)) = &problem
-            && *pg == g
-        {
-            paint_text(ui, "", t.danger, None);
-            ui.label(RichText::new(text).color(t.danger));
-            ui.end_row();
-        }
+    // The error goes under the row it is about.
+    let wrong: Vec<(MatValue, String)> = mat_problem(m)
+        .and_then(|(field, text)| Some((MatValue::of(field)?, text)))
+        .into_iter()
+        .collect();
+    let f = Form {
+        t,
+        base: base(&id),
+        of: of.as_deref(),
+        locked: None,
+        problems: &wrong,
     };
     let grid_before = (m.grid.width_mm, m.grid.height_mm);
     // The drawing goes beside the fields when there is room, else under them.
@@ -2208,141 +2462,10 @@ fn mats(
         egui::Layout::top_down(egui::Align::Min)
     };
     ui.with_layout(layout, |ui| {
-        ui.add_enabled_ui(!system, |ui| {
-            egui::Grid::new("flatcraft-profiles-mat")
-                .num_columns(2)
-                .spacing([metrics::SPACE_8, metrics::ROW_GAP])
-                .min_row_height(metrics::CONTROL)
-                .show(ui, |ui| {
-                    f.row(ui, "Mat name", "name", Setting::MatName, |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(160.0))
-                    });
-                    f.row(ui, "Mat kind", "kind", Setting::MatKind, |ui| {
-                        combo(
-                            ui,
-                            "mat-kind",
-                            &mut m.kind,
-                            &[(MediaKind::Mat, "Mat"), (MediaKind::Roll, "Roll")],
-                        )
-                    });
-                    f.row(
-                        ui,
-                        "Physical width (mm)",
-                        "width",
-                        Setting::MatWidth,
-                        |ui| num(ui, true, &mut m.width_mm, 2, NumKind::Length),
-                    );
-                    show_problem(ui, MediaField::Width);
-                    f.row(
-                        ui,
-                        "Physical height (mm)",
-                        "height",
-                        Setting::MatHeight,
-                        |ui| num(ui, true, &mut m.height_mm, 2, NumKind::Length),
-                    );
-                    show_problem(ui, MediaField::Height);
-                    f.row(
-                        ui,
-                        "Grid origin x (mm)",
-                        "origin_x",
-                        Setting::GridOriginX,
-                        |ui| num(ui, true, &mut m.grid.origin_x_mm, 2, NumKind::Length),
-                    );
-                    show_problem(ui, MediaField::OriginX);
-                    f.row(
-                        ui,
-                        "Grid origin y (mm)",
-                        "origin_y",
-                        Setting::GridOriginY,
-                        |ui| num(ui, true, &mut m.grid.origin_y_mm, 2, NumKind::Length),
-                    );
-                    show_problem(ui, MediaField::OriginY);
-                    f.row(
-                        ui,
-                        "Grid width (mm)",
-                        "grid_width",
-                        Setting::GridWidth,
-                        |ui| num(ui, true, &mut m.grid.width_mm, 2, NumKind::Length),
-                    );
-                    show_problem(ui, MediaField::GridWidth);
-                    f.row(
-                        ui,
-                        "Grid height (mm)",
-                        "grid_height",
-                        Setting::GridHeight,
-                        |ui| num(ui, true, &mut m.grid.height_mm, 2, NumKind::Length),
-                    );
-                    show_problem(ui, MediaField::GridHeight);
-                    // A mat code was set for the old grid size. A resized grid derives its
-                    // code again (or has none), never keeps a code that was meant for another
-                    // mat.
-                    if (m.grid.width_mm, m.grid.height_mm) != grid_before {
-                        m.mat_code = None;
-                    }
-                    f.check(
-                        ui,
-                        "Calibrated",
-                        "calibrated",
-                        Setting::Calibrated,
-                        &mut m.calibrated,
-                    );
-                    f.row(ui, "Mat colour", "color", Setting::MatColour, |ui| {
-                        ui.horizontal(|ui| {
-                            let own = m.color.is_some();
-                            if ui.selectable_label(!own, "Use default").clicked() {
-                                m.color = None;
-                            }
-                            if ui.selectable_label(own, "Custom").clicked() && !own {
-                                m.color = Some(default_colour);
-                            }
-                            let mut shown = m.color.unwrap_or(default_colour);
-                            if own {
-                                if ui.color_edit_button_srgb(&mut shown).changed() {
-                                    m.color = Some(shown);
-                                }
-                            } else {
-                                // The default, shown as a swatch.
-                                let (r, _) = ui.allocate_exact_size(
-                                    egui::Vec2::splat(metrics::ICON_COMPACT),
-                                    Sense::hover(),
-                                );
-                                ui.painter().rect_filled(r, 3.0, canvas::rgb(shown));
-                                ui.painter().rect_stroke(
-                                    r,
-                                    3.0,
-                                    egui::Stroke::new(1.0, t.border),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                        })
-                        .response
-                    });
-                    f.row_dimmed(
-                        ui,
-                        "Mat colour (hex)",
-                        "color",
-                        Setting::MatColourHex,
-                        m.color.is_none().then_some(MAT_COLOUR_DEFAULT_WHY),
-                        |ui| {
-                            let own = m.color.is_some();
-                            if !*hex_editing {
-                                *hex_text = hex(m.color.unwrap_or(default_colour));
-                            }
-                            let r = ui.add_enabled(
-                                own,
-                                egui::TextEdit::singleline(hex_text).desired_width(90.0),
-                            );
-                            *hex_editing = r.has_focus();
-                            if own
-                                && (r.changed() || r.lost_focus())
-                                && let Some(c) = parse_hex(hex_text)
-                            {
-                                m.color = Some(c);
-                            }
-                            r
-                        },
-                    );
-                });
+        ui.vertical(|ui| {
+            row_spacing(ui);
+            mat_rows(ui, &f, m, grid_before);
+            colour_rows(ui, &f, m, default_colour, (hex_text, hex_editing));
         });
         mat_drawing(ui, m, default_colour, t);
     });
@@ -2351,25 +2474,141 @@ fn mats(
     }
 }
 
-/// The fields of mat `a` that differ from mat `b`, as the mat form keys them.
-fn mat_differences(a: &Media, b: &Media) -> Vec<String> {
-    let (ga, gb) = (&a.grid, &b.grid);
-    [
-        ("name", a.name != b.name),
-        ("kind", a.kind != b.kind),
-        ("width", a.width_mm != b.width_mm),
-        ("height", a.height_mm != b.height_mm),
-        ("origin_x", ga.origin_x_mm != gb.origin_x_mm),
-        ("origin_y", ga.origin_y_mm != gb.origin_y_mm),
-        ("grid_width", ga.width_mm != gb.width_mm),
-        ("grid_height", ga.height_mm != gb.height_mm),
-        ("calibrated", a.calibrated != b.calibrated),
-        ("color", a.color != b.color),
-    ]
-    .into_iter()
-    .filter(|(_, differs)| *differs)
-    .map(|(k, _)| k.to_string())
-    .collect()
+/// The rows of a mat but for its colour. `grid_before`: the size of its
+/// grid before this frame.
+fn mat_rows(ui: &mut Ui, f: &Form<'_, Media, MatValue>, m: &mut Media, grid_before: (f64, f64)) {
+    use MatValue as V;
+    f.row(ui, "Mat name", V::Name, Setting::MatName, m, |ui, m| {
+        ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(160.0))
+    });
+    f.row(ui, "Mat kind", V::Kind, Setting::MatKind, m, |ui, m| {
+        combo(
+            ui,
+            "mat-kind",
+            &mut m.kind,
+            &[(MediaKind::Mat, "Mat"), (MediaKind::Roll, "Roll")],
+        )
+    });
+    type Of = fn(&mut Media) -> &mut f64;
+    let sizes: [(&str, V, Setting, Of); 6] = [
+        ("Physical width (mm)", V::Width, Setting::MatWidth, |m| {
+            &mut m.width_mm
+        }),
+        ("Physical height (mm)", V::Height, Setting::MatHeight, |m| {
+            &mut m.height_mm
+        }),
+        (
+            "Grid origin x (mm)",
+            V::OriginX,
+            Setting::GridOriginX,
+            |m| &mut m.grid.origin_x_mm,
+        ),
+        (
+            "Grid origin y (mm)",
+            V::OriginY,
+            Setting::GridOriginY,
+            |m| &mut m.grid.origin_y_mm,
+        ),
+        ("Grid width (mm)", V::GridWidth, Setting::GridWidth, |m| {
+            &mut m.grid.width_mm
+        }),
+        (
+            "Grid height (mm)",
+            V::GridHeight,
+            Setting::GridHeight,
+            |m| &mut m.grid.height_mm,
+        ),
+    ];
+    for (label, value, setting, of) in sizes {
+        f.row(ui, label, value, setting, m, |ui, m| {
+            let r = num(ui, true, of(m), 2, NumKind::Length);
+            // A mat code was set for the old grid size. A resized grid
+            // derives its code again (or has none), never keeps a code that
+            // was meant for another mat.
+            if (m.grid.width_mm, m.grid.height_mm) != grid_before {
+                m.mat_code = None;
+            }
+            r
+        });
+    }
+    f.check(
+        ui,
+        "Calibrated",
+        V::Calibrated,
+        Setting::Calibrated,
+        m,
+        |m| &mut m.calibrated,
+    );
+}
+
+/// The two rows of a mat's colour. `hex`: the text of the hex field and
+/// whether it has the keyboard.
+fn colour_rows(
+    ui: &mut Ui,
+    f: &Form<'_, Media, MatValue>,
+    m: &mut Media,
+    default_colour: [u8; 3],
+    (hex_text, hex_editing): (&mut String, &mut bool),
+) {
+    let (value, border) = (MatValue::Colour, f.t.border);
+    f.row(ui, "Mat colour", value, Setting::MatColour, m, |ui, m| {
+        ui.horizontal(|ui| {
+            let own = m.color.is_some();
+            if ui.selectable_label(!own, "Use default").clicked() {
+                m.color = None;
+            }
+            if ui.selectable_label(own, "Custom").clicked() && !own {
+                m.color = Some(default_colour);
+            }
+            let mut shown = m.color.unwrap_or(default_colour);
+            if own {
+                if ui.color_edit_button_srgb(&mut shown).changed() {
+                    m.color = Some(shown);
+                }
+            } else {
+                // The default, shown as a swatch.
+                let size = egui::Vec2::splat(metrics::ICON_COMPACT);
+                let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+                ui.painter().rect_filled(r, 3.0, canvas::rgb(shown));
+                ui.painter().rect_stroke(
+                    r,
+                    3.0,
+                    egui::Stroke::new(1.0, border),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        })
+        .response
+    });
+    let why = m.color.is_none().then_some(MAT_COLOUR_DEFAULT_WHY);
+    // The same value again, in digits: the row above has its arrow.
+    let digits = Form { base: None, ..*f };
+    digits.row_dimmed(
+        ui,
+        "Mat colour (hex)",
+        value,
+        Setting::MatColourHex,
+        why,
+        m,
+        |ui, m| {
+            let own = m.color.is_some();
+            if !*hex_editing {
+                *hex_text = hex(m.color.unwrap_or(default_colour));
+            }
+            let r = ui.add_enabled(
+                own,
+                egui::TextEdit::singleline(hex_text).desired_width(90.0),
+            );
+            *hex_editing = r.has_focus();
+            if own
+                && (r.changed() || r.lost_focus())
+                && let Some(c) = parse_hex(hex_text)
+            {
+                m.color = Some(c);
+            }
+            r
+        },
+    );
 }
 
 /// The physical mat in its colour, the grid area and the origin, to scale.
@@ -2423,11 +2662,10 @@ pub const CUT_PAST_CORNERS: &str = "Cut past corners (mm)";
 pub const NOTES_UNCHANGED: &str = "The notes did not change, so there is nothing to save.";
 
 /// The notes of a preset, under its form. They are always the person's
-/// own, so the field is open on a built-in preset too: there "Save notes"
-/// stores them beside the preset, which stays as it ships. On a user
-/// preset "Save preset" stores them with the rest, and on one without a
-/// parent (where Save preset is dimmed) "Save notes" writes them into its
-/// file.
+/// own and make no copy of a built-in preset: there "Save notes" stores
+/// them beside the preset, which stays as it ships. On an own preset "Save"
+/// stores them with the rest, and on one without a parent "Save notes"
+/// writes them alone into its file.
 fn notes_field<T: PresetNotes + PartialEq>(
     ui: &mut Ui,
     kind: Kind,
@@ -2447,9 +2685,7 @@ fn notes_field<T: PresetNotes + PartialEq>(
     if r.changed() {
         *d.edit.notes_mut() = (!text.is_empty()).then_some(text);
     }
-    // A user preset with a parent saves its notes with "Save preset"; one
-    // without a parent cannot use that, so it gets "Save notes" too.
-    if !d.system && d.parent.is_some() {
+    if !d.own_notes() {
         return None;
     }
     let changed = d.edit.notes() != d.saved.notes();
@@ -2541,23 +2777,13 @@ fn save_as_dialog(
             );
             if c.clicked() || enter {
                 let name = dialog.name.trim().to_string();
-                let same_kind = match kind {
-                    Kind::Plotter => &view.plotters,
-                };
-                // A file that can't be read keeps its id taken.
-                let taken: Vec<&str> = same_kind
-                    .iter()
-                    .map(|p| p.id.as_str())
-                    .chain(view.broken_ids(kind))
-                    .collect();
-                let id = new_preset_id(&name, &taken);
+                let id = new_preset_id(&name, &view.taken(kind));
                 if id.is_empty() {
                     dialog.error =
                         Some("Give the preset a name with at least one letter or digit.".into());
-                } else if let Some(r) =
-                    save_as_request(st_draft(kind, &st.plotter), &view.plotters, id, name)
-                {
-                    actions.push(Action::Profiles(r));
+                } else if let Some(d) = &st.plotter {
+                    let copy = save_as_request(d, &view.plotters, id, name);
+                    actions.push(Action::Profiles(copy));
                     close = true;
                 }
             }
@@ -2573,39 +2799,26 @@ fn save_as_dialog(
     }
 }
 
-/// The draft to save from, as the plotter request input.
-enum Source<'a> {
-    Plotter(&'a Draft<PlotterProfile>),
-}
-
-fn st_draft<'a>(kind: Kind, plotter: &'a Option<Draft<PlotterProfile>>) -> Option<Source<'a>> {
-    match kind {
-        Kind::Plotter => plotter.as_ref().map(Source::Plotter),
-    }
-}
-
 /// A copy of an own preset inherits from the built-in one at its root and
 /// never from another own one, which would change it later. Without a root
-/// it is a whole preset.
+/// it is a whole preset. What its size limits count from stays that of the
+/// stored preset, whatever its blade offset is now ([`keep_limits`]).
 fn save_as_request(
-    src: Option<Source<'_>>,
+    d: &Draft<PlotterProfile>,
     listed: &[PresetInfo],
     id: String,
     name: String,
-) -> Option<Request> {
-    Some(match src? {
-        Source::Plotter(d) => {
-            let mut p = d.edit.clone();
-            p.id = id;
-            p.name = name;
-            p.inherits = machines::built_in_root(listed, &d.id).map(str::to_string);
-            Request::SavePlotter {
-                parent: p.inherits.clone(),
-                profile: Box::new(p),
-                new: true,
-            }
-        }
-    })
+) -> Request {
+    let mut p = d.edit.clone();
+    p.id = id;
+    p.name = name;
+    p.inherits = machines::built_in_root(listed, &d.id).map(str::to_string);
+    keep_limits(&mut p, &d.saved, d.root.as_deref());
+    Request::SavePlotter {
+        parent: p.inherits.clone(),
+        profile: Box::new(p),
+        new: true,
+    }
 }
 
 fn delete_dialog(
@@ -2637,18 +2850,22 @@ fn delete_dialog(
     }
 }
 
-/// Saves a copy of the preset `id` for one machine, as "Save as my own
-/// preset..." would: with the same name, id and values, inheriting from the
-/// built-in preset at its root ([`save_as_request`]).
+/// Saves a copy of the preset `id` with `change` in it, for one machine: as
+/// "Save as a new preset..." would, inheriting from the built-in preset at
+/// its root. A name that `change` gives it is its name, else the one the
+/// person knows from Save as.
 pub(crate) fn make_copy(
     s: &mut flatcraft_engine::session::Session,
     id: &str,
+    change: impl FnOnce(&mut PlotterProfile),
 ) -> Result<super::toasts::CopyMade, String> {
     let listed = presets(s);
-    let mut p = s
+    let stored = s
         .profiles
         .plotter_unchecked(id)
         .map_err(|e| e.to_string())?;
+    let mut p = stored.clone();
+    change(&mut p);
     let system = listed.iter().any(|i| i.id == id && i.system);
     let name = copy_name(&p.name, system, &listed);
     let mut taken: Vec<&str> = listed.iter().map(|i| i.id.as_str()).collect();
@@ -2659,26 +2876,66 @@ pub(crate) fn make_copy(
     p.id.clone_from(&new);
     p.name.clone_from(&name);
     p.inherits = machines::built_in_root(&listed, id).map(str::to_string);
-    keep_limits(&s.profiles, &mut p);
-    store_plotter(&mut s.profiles, &p).map_err(|e| format!("Cannot save {name}: {e}"))?;
+    let root = p.inherits.as_ref();
+    let root = root.and_then(|r| s.profiles.plotter_unchecked(r).ok());
+    keep_limits(&mut p, &stored, root.as_ref());
+    let cannot = |e: String| format!("Cannot save {name}: {e}");
+    if let Some(wrong) = plotter_problems(&p).into_iter().next() {
+        return Err(cannot(wrong));
+    }
+    store_plotter(&mut s.profiles, &p).map_err(|e| cannot(e.to_string()))?;
     let stored = s.profiles.plotter_unchecked(&new);
     Ok(super::toasts::CopyMade {
         id: new,
         stored: Box::new(stored.map_err(|e| e.to_string())?),
+        typed: None,
     })
 }
 
-/// Writes what the size limits of the new copy `p` count from into it, when
-/// the preset it was made from says it only by its blade offset (a file of
-/// 0.3) and the built-in one has a value of its own, which would win now.
-fn keep_limits(store: &flatcraft_device::ProfileStore, p: &mut PlotterProfile) {
-    let root = p.inherits.as_ref();
-    let own = root.is_some_and(|id| {
-        let root = store.plotter_unchecked(id);
-        root.is_ok_and(|r| r.detail_offset_mm.is_some())
-    });
-    if own && p.detail_offset_mm.is_none() && p.blade_offset_mm > 0.0 {
-        p.detail_offset_mm = Some(p.limit_offset_mm());
+/// Changes the own preset `id` in its file. Returns it as it was and as it
+/// is now.
+pub(crate) fn change_stored(
+    s: &mut flatcraft_engine::session::Session,
+    id: &str,
+    change: impl FnOnce(&mut PlotterProfile),
+) -> Result<(PlotterProfile, PlotterProfile), String> {
+    let read = |s: &flatcraft_engine::session::Session| {
+        let p = s.profiles.plotter_unchecked(id);
+        p.map_err(|e| e.to_string())
+    };
+    let before = read(s)?;
+    let mut p = before.clone();
+    change(&mut p);
+    if p == before {
+        return Ok((before, p));
+    }
+    // What the designs cut with was allowed until now.
+    s.note_in_use();
+    p.id = id.to_string();
+    let infos = s.profiles.plotters();
+    let info = infos.into_iter().find(|i| i.id == id);
+    p.inherits = info.and_then(|i| i.inherits);
+    let cannot = |e: String| format!("Cannot save {}: {e}", before.name);
+    if let Some(wrong) = plotter_problems(&p).into_iter().next() {
+        return Err(cannot(wrong));
+    }
+    store_plotter(&mut s.profiles, &p).map_err(|e| cannot(e.to_string()))?;
+    let after = read(s)?;
+    Ok((before, after))
+}
+
+/// Writes what the size limits of the new copy `p` count from into it: what
+/// they count from in the preset `stored` it was made from. A file of 0.3
+/// says that only by its blade offset, and the copy may have another one, or
+/// the built-in preset `root` a value of its own, which would win. For HPGL
+/// they follow the blade.
+fn keep_limits(p: &mut PlotterProfile, stored: &PlotterProfile, root: Option<&PlotterProfile>) {
+    let separate = match root {
+        Some(root) => root.detail_offset_mm.is_some(),
+        None => matches!(p.protocol, Protocol::Gpgl { .. }),
+    };
+    if separate && p.detail_offset_mm.is_none() && stored.blade_offset_mm > 0.0 {
+        p.detail_offset_mm = Some(stored.limit_offset_mm());
     }
 }
 
@@ -2696,13 +2953,15 @@ fn store_plotter(
 /// Deletes the copy `copy` again while it is what it was when it was made:
 /// no value, name or note of it changed, none is waiting to be saved, and
 /// nothing uses it. Else it stays, without a word: it is a preset of the
-/// person's like any other.
+/// person's like any other. The changes that were saved in it are back in
+/// their page then; while another page has some that are not saved it stays
+/// too, so neither are lost.
 pub(crate) fn drop_copy(app: &mut FlatCraftApp, copy: &super::toasts::CopyMade) {
     let id = copy.id.as_str();
     let st = &mut app.ui.profiles;
     keep_typed(st);
     let open = st.plotter.as_ref().is_some_and(|d| d.id == id);
-    if open && unsaved(st) {
+    if (open || copy.typed.is_some()) && unsaved(st) {
         return;
     }
     {
@@ -2720,6 +2979,11 @@ pub(crate) fn drop_copy(app: &mut FlatCraftApp, copy: &super::toasts::CopyMade) 
     }
     if open {
         forget_open(app);
+    }
+    if let Some(typed) = &copy.typed {
+        app.ui.manage.selected = Some(typed.machine.clone());
+        app.ui.manage.keep_preset = true;
+        type_again(&mut app.ui.profiles, (**typed).clone());
     }
 }
 
@@ -2763,9 +3027,6 @@ pub fn apply(app: &mut FlatCraftApp, req: Request) {
                 } else {
                     let mut profile = *profile.clone();
                     profile.inherits = parent;
-                    if new {
-                        keep_limits(&s.profiles, &mut profile);
-                    }
                     store_plotter(&mut s.profiles, &profile).map_err(|e| e.to_string())
                 }
             };
