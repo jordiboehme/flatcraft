@@ -4,7 +4,8 @@
 //! how they hang together, but its line follows pixels, so a stem wobbles
 //! by a fraction of one. This module keeps the strokes and draws them from
 //! the letter's edges: where a stroke lies between two straight edges, its
-//! line is exactly the middle of the two. Every other part keeps the
+//! line is exactly the middle of the two. Where such strokes meet, they
+//! meet in one point (`redraw/joints.rs`). Every other part keeps the
 //! points of the skeleton.
 //!
 //! All lengths are shares of `w`, the mean stroke width of the letter, so
@@ -15,6 +16,10 @@ use kurbo::{Point, Vec2};
 
 use crate::grid::{SegmentGrid, segment_distance};
 use crate::skeleton::{Branch, End, Skeleton};
+
+mod joints;
+
+use joints::Traced;
 
 /// Neighbouring pieces of an edge that turn less than this are one edge,
 /// degrees: flattening and uniting leave points on straight edges.
@@ -80,28 +85,25 @@ const SAME_POINT: f64 = 1e-6;
 /// The skeleton `s` of the letter `rings` (closed rings, even-odd rule)
 /// drawn again from its edges. `w` is the letter's mean stroke width
 /// (`2 x area / perimeter`). The branches and junctions stay the same ones,
-/// in the same order. `None` when there is nothing to draw: no branch, a
-/// `w` that is not a positive number or does not fit the letter, or a
-/// point that is not finite.
+/// in the same order, but for the short bridges in the middle of an "X" or
+/// a "K": they go, and their two junctions are one. `None` when there is
+/// nothing to draw: no branch, a `w` that is not a positive number or does
+/// not fit the letter, or a point that is not finite.
 pub fn redraw<R: AsRef<[[f64; 2]]>>(s: &Skeleton, rings: &[R], w: f64) -> Option<Skeleton> {
     if s.branches.is_empty() || !(w.is_finite() && w > 0.0) {
         return None;
     }
     let edges = Edges::of(rings, w);
-    let branches = s
+    let traced = s
         .branches
         .iter()
-        .map(|b| redraw_branch(b, &edges, w))
+        .map(|b| trace(b, &edges, w))
         .collect::<Option<Vec<_>>>()?;
+    let new = joints::draw(s, &traced, &edges, w);
     let finite = |p: &[f64; 2]| p[0].is_finite() && p[1].is_finite();
-    let all_finite = s.junctions.iter().all(finite)
-        && branches
-            .iter()
-            .all(|b: &Branch| b.points.iter().all(finite));
-    all_finite.then(|| Skeleton {
-        branches,
-        junctions: s.junctions.clone(),
-    })
+    let all_finite = new.junctions.iter().all(finite)
+        && new.branches.iter().all(|b| b.points.iter().all(finite));
+    all_finite.then_some(new)
 }
 
 /// A straight line without ends.
@@ -138,6 +140,9 @@ struct Run {
     width: f64,
     /// The edges to its left and right, by their index in [`Edges`].
     edges: [usize; 2],
+    /// The same at its beginning and at its end: a slight kink in an edge
+    /// makes two of it.
+    end_edges: [[usize; 2]; 2],
 }
 
 /// What the edges say at one place of a branch.
@@ -221,6 +226,20 @@ impl Edges {
         }
         let curved = curved(&self.ends[begin..], w);
         self.curved.extend(curved);
+    }
+
+    /// How far inside the letter `p` lies: its distance to the edge,
+    /// negative outside.
+    fn depth(&self, p: Point) -> f64 {
+        let (mut near, mut inside) = (f64::INFINITY, false);
+        for &(a, b) in &self.ends {
+            near = near.min(segment_distance(p, a, b));
+            // Even-odd: the edges a ray to the right crosses.
+            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * ((p.y - a.y) / (b.y - a.y)) {
+                inside = !inside;
+            }
+        }
+        if inside { near } else { -near }
     }
 
     /// The straight stroke around `p`, a point near its middle, on a
@@ -467,7 +486,7 @@ fn runs(samples: &[Sample], w: f64) -> Vec<Run> {
 /// line is that of the pair of edges most samples lie between (the first
 /// such pair): a stem goes on past a bar that splits one of its edges.
 fn run_of(samples: &[(f64, Stroke)], w: f64) -> Option<Run> {
-    let (from, to) = (samples.first()?.0, samples.last()?.0);
+    let ((from, first), (to, last)) = (samples.first()?, samples.last()?);
     if to - from <= RUN * w {
         return None;
     }
@@ -483,22 +502,26 @@ fn run_of(samples: &[(f64, Stroke)], w: f64) -> Option<Run> {
     let mut widths: Vec<f64> = samples.iter().map(|(_, s)| s.width).collect();
     widths.sort_by(f64::total_cmp);
     Some(Run {
-        from,
-        to,
+        from: *from,
+        to: *to,
         line: stroke.line,
         width: widths[widths.len() / 2],
         edges: stroke.edges,
+        end_edges: [first.edges, last.edges],
     })
 }
 
-/// The branch `b` with its straight parts on the middle between their
-/// edges. `None` when `w` does not fit it (see [`samples`]).
-fn redraw_branch(b: &Branch, edges: &Edges, w: f64) -> Option<Branch> {
+/// The branch `b` with its straight parts. `None` when `w` does not fit it
+/// (see [`samples`]).
+fn trace(b: &Branch, edges: &Edges, w: f64) -> Option<Traced> {
+    let mut path = Path::of(&b.points);
     if b.points.len() < 2 {
-        return Some(b.clone());
+        return Some(Traced {
+            path,
+            runs: Vec::new(),
+        });
     }
     let closed = b.start == End::Loop;
-    let mut path = Path::of(&b.points);
     let mut found = samples(&path, closed, edges, w)?;
     // A loop that starts in the middle of a straight part would split it:
     // begin where a straight part begins.
@@ -507,14 +530,7 @@ fn redraw_branch(b: &Branch, edges: &Edges, w: f64) -> Option<Branch> {
         found = samples(&path, closed, edges, w)?;
     }
     let runs = runs(&found, w);
-    if runs.is_empty() {
-        return Some(b.clone());
-    }
-    Some(Branch {
-        points: drawn(&path, &runs, b.start, b.end, w),
-        start: b.start,
-        end: b.end,
-    })
+    Some(Traced { path, runs })
 }
 
 /// Where a straight part of a loop first begins, when the loop starts in
@@ -535,63 +551,6 @@ fn first_change(samples: &[Sample], w: f64) -> Option<f64> {
         .map(|s| s[1].at)
 }
 
-/// The points of `path` with every run as one straight piece. Between the
-/// runs the path keeps its own points, but none nearer than one step to a
-/// run: they lie beside its line by a fraction of a pixel, which would
-/// give a tiny hook. An end on a junction stays there, and a run that
-/// reaches it begins one step away, so the line bends towards it gently.
-fn drawn(path: &Path, runs: &[Run], start: End, end: End, w: f64) -> Vec<[f64; 2]> {
-    let step = STEP * w;
-    let total = path.length();
-    let (first, last) = (path.points[0], path.points[path.points.len() - 1]);
-    let on_junction = |e: End| matches!(e, End::Junction(_));
-    let mut out: Vec<Point> = Vec::new();
-    // Up to where the path is drawn.
-    let mut done = f64::NEG_INFINITY;
-    let between = |from: f64, to: f64, out: &mut Vec<Point>| {
-        for (p, at) in path.points.iter().zip(&path.at) {
-            if *at > from + step && *at < to - step {
-                out.push(*p);
-            }
-        }
-    };
-    if on_junction(start) || runs[0].from > 0.0 {
-        out.push(first);
-        done = 0.0;
-    }
-    for run in runs {
-        between(done, run.from, &mut out);
-        let from = if on_junction(start) {
-            run.from.max(step)
-        } else {
-            run.from
-        };
-        let to = if on_junction(end) {
-            run.to.min(total - step)
-        } else {
-            run.to
-        };
-        out.push(run.line.foot(path.point(from)));
-        out.push(run.line.foot(path.point(to)));
-        done = run.to;
-    }
-    if start == End::Loop {
-        between(done, total, &mut out);
-        out.push(out[0]);
-    } else if on_junction(end) || done < total {
-        between(done, total, &mut out);
-        out.push(last);
-    }
-    // The end stays exactly where it is, on its junction or on the first
-    // point of its loop, also when the point before it goes for it.
-    let tip = out[out.len() - 1];
-    out.dedup_by(|b, a| a.distance(*b) <= SAME_POINT * w);
-    if let Some(p) = out.last_mut() {
-        *p = tip;
-    }
-    out.into_iter().map(|p| [p.x, p.y]).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,7 +560,7 @@ mod tests {
     /// width: the options text uses (`centre_of` in the engine, trim Auto,
     /// a cap height of 10 mm). The rings are one united shape, holes the
     /// other way round.
-    fn letter(rings: Vec<Vec<[f64; 2]>>) -> (Skeleton, Vec<Vec<[f64; 2]>>, f64) {
+    pub(super) fn letter(rings: Vec<Vec<[f64; 2]>>) -> (Skeleton, Vec<Vec<[f64; 2]>>, f64) {
         let (mut area, mut edge) = (0.0, 0.0);
         for r in &rings {
             for (k, a) in r.iter().enumerate() {
@@ -623,7 +582,7 @@ mod tests {
 
     /// `points` (x along, y across) turned by `deg` about 0,0 and moved
     /// off it.
-    fn turned(points: &[[f64; 2]], deg: f64) -> Vec<[f64; 2]> {
+    pub(super) fn turned(points: &[[f64; 2]], deg: f64) -> Vec<[f64; 2]> {
         let (sin, cos) = deg.to_radians().sin_cos();
         points
             .iter()
@@ -640,7 +599,7 @@ mod tests {
     }
 
     /// A circle of `n` corners, against the clock when `dir` is 1, with it when -1.
-    fn circle(r: f64, n: usize, dir: f64) -> Vec<[f64; 2]> {
+    pub(super) fn circle(r: f64, n: usize, dir: f64) -> Vec<[f64; 2]> {
         (0..n)
             .map(|k| {
                 let a = dir * std::f64::consts::TAU * k as f64 / n as f64;
@@ -769,7 +728,7 @@ mod tests {
     /// A closed outline in SVG path notation as text gives it: its curves
     /// in pieces at most 0.0035 mm off (`FLATTEN_NOMINAL_MM` in the
     /// engine), however thin the letter is.
-    fn outline(svg: &str) -> Vec<[f64; 2]> {
+    pub(super) fn outline(svg: &str) -> Vec<[f64; 2]> {
         let mut ring = Vec::new();
         kurbo::flatten(kurbo::BezPath::from_svg(svg).unwrap(), 0.0035, |el| {
             if let kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) = el {
