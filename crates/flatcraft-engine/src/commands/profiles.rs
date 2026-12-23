@@ -99,10 +99,16 @@ fn run_set_plotter(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, Com
         }
     }
     job.plotter_id = plotter.id.clone();
+    let media_id = job.media_id.clone();
+    let to = s.goes_to(s.doc().id());
+    let machine = to.machine.as_ref().and_then(|id| s.machines.get(id));
     Ok(json!({
-        "plotter_id": job.plotter_id,
-        "media_id": job.media_id,
+        "plotter_id": plotter.id,
+        "media_id": media_id,
         "cleared_overrides": cleared,
+        "machine_id": to.machine,
+        "machine": machine.map(|m| &m.name),
+        "planned_plotter_id": to.preset,
     }))
 }
 
@@ -113,7 +119,7 @@ command!(
     mutates: true,
     params: IdParams,
     run: run_set_plotter,
-    description: "Sets the plotter preset of the active document. If the current media is not available on it, the plotter's first media is used. Speed, force or passes overrides outside the new plotter's ranges are cleared, in every step. Returns {plotter_id, media_id, cleared_overrides: [name]}.",
+    description: "Sets the plotter preset of the active document. If the current media is not available on it, the plotter's first media is used. Speed, force or passes overrides outside the new plotter's ranges are cleared, in every step. A preset that a machine of the person uses, or one of that machine's model, can move the design to that machine: job.send without a machine_id cuts there then, with the preset of that machine. Returns {plotter_id (the design's preset now), media_id, cleared_overrides: [name], machine_id and machine (the id and the name of the machine the design goes to now; both null for a simulator and for a preset no machine uses), planned_plotter_id (the preset the job is planned with there: its ranges hold for speed, force and passes)}.",
 );
 
 /// The step a `job.set_*` command changes: `step` when given (it must
@@ -411,12 +417,12 @@ where
     Option::<T>::deserialize(d).map(Some)
 }
 
-pub(crate) fn check_range(name: &str, v: u32, r: [u8; 2]) -> Result<u8, CommandError> {
-    if v >= u32::from(r[0]) && v <= u32::from(r[1]) {
-        Ok(v as u8)
+fn check_range(name: &str, v: u32, r: [u32; 2], of: &str) -> Result<u32, CommandError> {
+    if (r[0]..=r[1]).contains(&v) {
+        Ok(v)
     } else {
         Err(CommandError::InvalidParams(format!(
-            "{name} {v} is outside the plotter's range {} to {}",
+            "{name} {v} is outside the range {} to {} of {of}",
             r[0], r[1]
         )))
     }
@@ -440,28 +446,22 @@ impl Overrides {
         force: Option<Option<u32>>,
         passes: Option<Option<u32>>,
     ) -> Result<Self, CommandError> {
-        let plotter = s.plan_plotter()?;
-        let speed = speed
-            .map(|v| {
-                v.map(|v| check_range("speed", v, plotter.speed_range))
-                    .transpose()
-            })
-            .transpose()?;
-        let force = force
-            .map(|v| {
-                v.map(|v| check_range("force", v, plotter.force_range))
-                    .transpose()
-            })
-            .transpose()?;
+        let to = s.destination(s.doc().id())?;
+        let plotter = &to.plotter;
+        // Whose limit it is: the design may be on another preset.
+        let of = match &to.machine {
+            Some(m) => format!("{}'s plotter preset \"{}\"", m.name, plotter.name),
+            None => format!("the plotter preset \"{}\"", plotter.name),
+        };
+        let within = |name: &str, v: Option<Option<u32>>, r: [u32; 2]| {
+            v.map(|v| v.map(|v| check_range(name, v, r, &of)).transpose())
+                .transpose()
+        };
+        let small = |v: Option<Option<u32>>| v.map(|v| v.map(|v| v as u8));
+        let speed = small(within("speed", speed, plotter.speed_range.map(u32::from))?);
+        let force = small(within("force", force, plotter.force_range.map(u32::from))?);
         let [lo, hi] = plotter.passes_range;
-        if let Some(Some(n)) = passes
-            && !(lo.max(1)..=hi).contains(&n)
-        {
-            return Err(CommandError::InvalidParams(format!(
-                "passes {n} is outside the plotter's range {} to {hi}",
-                lo.max(1)
-            )));
-        }
+        let passes = within("passes", passes, [lo.max(1), hi])?;
         Ok(Self {
             speed,
             force,
