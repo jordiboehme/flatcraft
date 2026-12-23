@@ -658,15 +658,17 @@ pub fn offer_case(
 
 /// True when Send of `snap` gets the save area: "Offer to save" is on
 /// (`offer_save`), Send goes to a file or export machine (not the
-/// Simulator), and the design has no file or unsaved changes.
+/// Simulator), and the design has no file or unsaved changes. Never for an
+/// empty document: there is nothing to send, so nothing to save first.
 pub fn file_offer_applies(snap: &Snapshot, offer_save: bool) -> bool {
-    offer_case(
-        snap.cut_plotter.as_ref(),
-        snap.project.as_deref(),
-        snap.dirty,
-        offer_save,
-    )
-    .is_some()
+    !snap.objects.is_empty()
+        && offer_case(
+            snap.cut_plotter.as_ref(),
+            snap.project.as_deref(),
+            snap.dirty,
+            offer_save,
+        )
+        .is_some()
 }
 
 impl CutState {
@@ -738,6 +740,9 @@ impl CutState {
     /// went away (saved by hand, the offer turned off, another machine)
     /// holds nothing back, also while the panel is folded.
     fn offer_now(&self, snap: &Snapshot) -> Option<&OfferState> {
+        if !file_offer_applies(snap, self.offer_on) {
+            return None;
+        }
         let case = offer_case(
             snap.cut_plotter.as_ref(),
             snap.project.as_deref(),
@@ -1709,8 +1714,9 @@ fn export_machine(snap: &Snapshot) -> bool {
 }
 
 /// The step picker at the top of the Plan panel of a document of several
-/// steps: a row per step in cut order, in its colour, with the square of its
-/// material colour when it has one and its estimated time; a click makes that step active, so its plan shows. Under it the
+/// steps: a row per step in cut order, with the square of its material
+/// colour, or the dot of its step colour when it has none, and its estimated
+/// time; a click makes that step active, so its plan shows. Under it the
 /// time of the whole job.
 fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let key = snap.estimate_key();
@@ -1743,8 +1749,10 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
         let failed = step_time.blocks(export);
         let mut on_square = false;
         if ui.is_rect_visible(rect) {
+            // A step with a square shows no second colour.
+            let tint = step.material_colour.map_or(colour, |_| t.text_dim);
             let fill = if step.active {
-                colour.gamma_multiply(0.2)
+                tint.gamma_multiply(0.2)
             } else if row.hovered() {
                 t.surface
             } else {
@@ -1756,7 +1764,10 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
                 rect.left() + metrics::SPACE_8 + metrics::ICON_COMPACT / 2.0,
                 rect.center().y,
             );
-            p.circle_filled(dot, metrics::ICON_COMPACT / 3.0, colour);
+            // One mark a step: the colour of its sheet, else its line colour.
+            if step.material_colour.is_none() {
+                p.circle_filled(dot, metrics::ICON_COMPACT / 3.0, colour);
+            }
             let right = p.text(
                 egui::pos2(rect.right() - metrics::SPACE_8, rect.center().y),
                 Align2::RIGHT_CENTER,
@@ -1764,17 +1775,14 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
                 font.clone(),
                 if failed { t.warn_text } else { t.text_dim },
             );
-            let mut left = dot.x + metrics::ICON_COMPACT / 2.0 + metrics::SPACE_4;
+            let left = dot.x + metrics::ICON_COMPACT / 2.0 + metrics::SPACE_4;
             if let Some(colour) = step.material_colour {
-                let square = egui::Rect::from_center_size(
-                    egui::pos2(left + metrics::MARKER_W / 2.0, rect.center().y),
-                    egui::Vec2::splat(metrics::MARKER_W),
-                );
+                let size = egui::Vec2::splat(metrics::MARKER_W);
+                let square = egui::Rect::from_center_size(dot, size);
                 let r = ui.interact(square, row.id.with("sheet"), Sense::hover());
                 let s = Swatch::named(colour);
                 super::jobs::panel::paint_swatch(ui, t, &s, square, &r);
                 on_square = super::jobs::panel::swatch_card(ui, &s, &r);
-                left = square.right() + metrics::SPACE_4;
             }
             blocks::one_line(
                 p,
@@ -2718,6 +2726,8 @@ pub const READY_FILE: &str = "Ready. Send writes the plotter's commands to a fil
 pub const READY_SIMULATOR: &str =
     "Ready. The simulator plays the job: nothing is cut, no file is written.";
 pub const READY_PLOTTER: &str = "Ready. Load the mat and punch it, Chewie.";
+/// [`READY_PLOTTER`] on a roll.
+pub const READY_ROLL: &str = "Ready. Load the roll and punch it, Chewie.";
 
 /// The line under Send for a machine with no folder to save into (it
 /// always asks, has none yet, or its folder is gone).
@@ -2741,7 +2751,7 @@ pub fn written_to(dir: &std::path::Path) -> String {
 /// Every line the Send button's line can show, for its fixed height.
 /// (The lines with a number or a folder in them take the height of one
 /// of these; a long folder is shortened in the middle.)
-pub const SEND_LINES: [&str; 20] = [
+pub const SEND_LINES: [&str; 21] = [
     SAVING_FIRST,
     SAVE_BUSY,
     NO_FOLDER_FILE,
@@ -2750,6 +2760,7 @@ pub const SEND_LINES: [&str; 20] = [
     READY_FILE,
     READY_SIMULATOR,
     READY_PLOTTER,
+    READY_ROLL,
     ASKS_WHERE,
     NO_MACHINE,
     NO_PLOTTER,
@@ -2790,6 +2801,7 @@ pub fn ready_line(snap: &Snapshot) -> &'static str {
     match snap.plotter.as_ref().map(|p| &p.transport) {
         Some(TransportSpec::Simulator) => READY_SIMULATOR,
         Some(TransportSpec::File { .. }) => READY_FILE,
+        _ if snap.mat.as_ref().is_some_and(|m| m.is_roll()) => READY_ROLL,
         _ => READY_PLOTTER,
     }
 }

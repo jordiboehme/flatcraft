@@ -26,6 +26,7 @@ use flatcraft_path::{
     ToolpathKind, plan_with_regions,
 };
 use serde_json::{Value, json};
+use unicode_normalization::UnicodeNormalization as _;
 
 use crate::commands::profile_error;
 use crate::commands::project::{in_config, resolve_strict};
@@ -2590,19 +2591,29 @@ pub fn display_name(name: &str) -> String {
     }
 }
 
-/// `name` reduced to `[A-Za-z0-9._-]` (other characters become `_`),
-/// without leading dots, at most 100 characters; empty gives `flatcraft-job`.
+/// `name` reduced to `[A-Za-z0-9._-]`: a letter with a mark becomes plain
+/// (ä ae, ß ss, é e) and any other character `_`; without leading dots, at most 100 characters; empty gives `flatcraft-job`.
 pub fn sanitize_name(name: &str) -> String {
-    let mapped: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
+    let mut mapped = String::with_capacity(name.len());
+    for c in name.nfc() {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            mapped.push(c);
+            continue;
+        }
+        match c {
+            'ä' => mapped.push_str("ae"),
+            'ö' => mapped.push_str("oe"),
+            'ü' => mapped.push_str("ue"),
+            'Ä' => mapped.push_str("Ae"),
+            'Ö' => mapped.push_str("Oe"),
+            'Ü' => mapped.push_str("Ue"),
+            'ß' => mapped.push_str("ss"),
+            _ => {
+                let plain = std::iter::once(c).nfd().next();
+                mapped.push(plain.filter(char::is_ascii_alphanumeric).unwrap_or('_'));
             }
-        })
-        .collect();
+        }
+    }
     let trimmed: String = mapped
         .trim_start_matches('.')
         .chars()

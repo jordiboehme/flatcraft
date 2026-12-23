@@ -238,7 +238,11 @@ fn a_step_heading_shows_its_sheet_colour() {
     assert!(red_square(&h, one).is_none(), "step 1 has no colour");
     assert!(square.right() < text_left(&h, two, "Step 2"));
     assert_eq!(text_left(&h, one, "Step 1"), before[0], "nothing moves");
-    assert_eq!(square.left(), before[1], "right after the dot");
+    assert_eq!(
+        text_left(&h, two, "Step 2"),
+        before[1],
+        "in the dot's place"
+    );
     h.get_by_role_and_label(Role::Image, "Material colour: red");
     // The swatch is part of its row: a click on it makes the step active.
     click_at(&mut h, square.center());

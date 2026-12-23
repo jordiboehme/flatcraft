@@ -327,7 +327,7 @@ fn list_buttons(cx: &BarCx) -> [Button; 3] {
             ask: |_| Some(Ask::UndoClear),
         },
         Button {
-            icon: Icon::Jobs,
+            icon: Icon::Journal,
             label: OPEN_JOURNAL,
             card: OPEN_JOURNAL_CARD.into(),
             why: None,

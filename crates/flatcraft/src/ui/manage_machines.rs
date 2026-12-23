@@ -79,7 +79,7 @@ pub const CHOOSE: &str = "Choose...";
 const CHOOSE_HINT: &str = "Opens your computer's folder picker to pick the folder this machine saves into. You can make a new folder there too.";
 /// A machine that remembers its folder but has none yet.
 pub const NO_FOLDER_YET: &str = "No folder yet. FlatCraft asks the first time you send.";
-/// Under "Where to save".
+/// Under "Where to save" with a folder.
 pub const MISSING_NOTE: &str = "When the folder is missing, FlatCraft asks where to save.";
 /// The Add machine menu and its groups.
 pub const ADD: &str = "Add machine";
@@ -108,7 +108,7 @@ pub const HPGL_FORM_CAPTION: &str = "HPGL form";
 pub const USB_WHY: &str = "Plug the plotter in and switch it on, then add it in Machines under Plotter over USB. There FlatCraft sees which plotter it is, so its jobs never go to another one.";
 /// Remove and why it is dimmed.
 pub const REMOVE: &str = "Remove";
-pub const REMOVE_HINT: &str = "Takes this machine out of your list. Its finished jobs stay in the cut log. When it has jobs waiting, or when its plotter still needs something from you, FlatCraft asks first.";
+pub const REMOVE_HINT: &str = "Takes this machine out of your list. Its finished jobs stay in the cut log. FlatCraft asks first.";
 pub const RUNNING_WHY: &str = "Stop the running job first.";
 /// Why Remove is dimmed, and the notice of a click that came too late,
 /// while another FlatCraft sends a job to the machine.
@@ -122,6 +122,11 @@ const REMOVE_CONFIRM_HINT: &str = "Cancels its queued jobs and takes the machine
 /// Its card about a machine with a mark and no queued job.
 const REMOVE_MARKED_HINT: &str =
     "Takes the machine out of your list. FlatCraft forgets what its plotter still needs.";
+/// Its card about a machine with neither.
+const REMOVE_PLAIN_HINT: &str = "Takes the machine out of your list.";
+/// What the question says of a machine with neither: what is lost.
+pub const REMOVE_LOSES: &str =
+    "Its name, its blade and its folder are gone then. Your plotter presets and your journal stay.";
 /// What the question says of a machine that needs a reset.
 pub const REMOVE_RESET: &str = "A write to its plotter broke off, so the plotter may hold half a command. Switch it off and on before its next job.";
 /// The last line of the question about a machine with a mark.
@@ -1424,14 +1429,16 @@ fn where_to_save(ui: &mut Ui, t: &Tokens, st: &mut ManageState, row: &Row, out: 
             if r.clicked() {
                 out.push(Do::Choose(row.id.clone()));
             }
-            ui.add(
-                egui::Label::new(
-                    RichText::new(MISSING_NOTE)
-                        .font(metrics::secondary())
-                        .color(t.text_dim),
-                )
-                .wrap(),
-            );
+            if matches!(row.save_to, SaveTo::Remember(Some(_))) {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(MISSING_NOTE)
+                            .font(metrics::secondary())
+                            .color(t.text_dim),
+                    )
+                    .wrap(),
+                );
+            }
         });
     });
 }
@@ -2050,23 +2057,15 @@ impl FlatCraftApp {
         m.tab = super::machines::Tab::Machine;
     }
 
-    /// Remove: asks first when the machine has queued jobs or a mark, else
-    /// removes it at once. Nothing while a job runs on it.
+    /// Remove: always asks first. Nothing while a job runs on it, and only
+    /// a notice while another FlatCraft sends to it.
     fn ask_remove(&mut self, id: &MachineId) {
-        // Read from the runner now, with the session lock released: a job
-        // sent since this frame's read must not be removed unasked.
-        let runner = Arc::clone(&lock(&self.session).jobs);
-        let jobs = runner.jobs();
-        let mine: Vec<&JobView> = jobs
-            .iter()
-            .filter(|j| &j.machine == id && j.state.is_active())
-            .collect();
-        if mine.iter().any(|j| started(j)) {
+        if self.jobs_on(id).1 {
             return;
         }
-        if mine.is_empty() {
-            // Asks after all when the machine has a mark.
-            self.remove_machine(id, None);
+        let dir = lock(&self.session).config_dir.clone();
+        if flatcraft_engine::locks::sending_elsewhere(&dir, id) {
+            self.toast(Toast::warning(REMOVE_ELSEWHERE));
             return;
         }
         let mark = self.mark_now(id);
@@ -2108,8 +2107,8 @@ impl FlatCraftApp {
         all.get(id).and_then(|m| m.mark())
     }
 
-    /// The Remove question: what the plotter still needs, and the queued
-    /// jobs. Enter and Escape keep the machine, only a click removes it.
+    /// The Remove question: what the plotter still needs and the queued
+    /// jobs, or else what is lost. Enter and Escape keep the machine, only a click removes it.
     pub(crate) fn remove_question(&mut self, ctx: &egui::Context) {
         let Some(ask) = self.ui.manage.remove.clone() else {
             return;
@@ -2126,9 +2125,13 @@ impl FlatCraftApp {
         if !ask.jobs.is_empty() {
             d = d.body(remove_body(ask.jobs.len()));
         }
-        let hint = match ask.jobs.is_empty() {
-            true => REMOVE_MARKED_HINT,
-            false => REMOVE_CONFIRM_HINT,
+        let hint = match (ask.jobs.is_empty(), ask.mark) {
+            (false, _) => REMOVE_CONFIRM_HINT,
+            (true, Some(_)) => REMOVE_MARKED_HINT,
+            (true, None) => {
+                d = d.body(REMOVE_LOSES);
+                REMOVE_PLAIN_HINT
+            }
         };
         let answer = d
             .safe_default()

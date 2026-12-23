@@ -297,6 +297,7 @@ fn group(ui: &mut Ui, mode: Mode, g: BarGroup, cx: &mut BarCx) {
         let resp = groups::tile_of(ui, g.id(), g.icon(), g.title(), CUT_TOOLS_ROW);
         groups::card(&resp, g.title(), card_of(g, cx.snap), None, false);
         list_popup(&resp, |ui| {
+            super::theme::cut_selection(ui.visuals_mut());
             fields(ui, Mode::List, g, cx);
             // Show's list is its switches, shown already.
             if g != BarGroup::Show {
@@ -322,7 +323,10 @@ fn group(ui: &mut Ui, mode: Mode, g: BarGroup, cx: &mut BarCx) {
         let resp = groups::footer_button(ui, g.id(), footer_title(g, cx.snap), top.width());
         set_name(ui, &resp, &footer_name(g));
         groups::card(&resp, g.title(), card_of(g, cx.snap), None, false);
-        list_popup(&resp, |ui| footer_list(ui, g, cx));
+        list_popup(&resp, |ui| {
+            super::theme::cut_selection(ui.visuals_mut());
+            footer_list(ui, g, cx);
+        });
     });
 }
 
@@ -352,6 +356,8 @@ pub(crate) fn list_popup(resp: &Response, add: impl FnOnce(&mut Ui)) {
     let shown = egui::Popup::menu(resp)
         .open_bool(&mut open)
         .style(super::theme::tight_menu)
+        // Not justified as egui's menus are: texts would be stretched.
+        .layout(egui::Layout::top_down(egui::Align::Min))
         .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
         .show(|ui| {
             ui.set_width(LIST_W);

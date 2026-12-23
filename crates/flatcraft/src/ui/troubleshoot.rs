@@ -32,8 +32,6 @@ pub const OPEN_HINT: &str = "Tell FlatCraft what went wrong and get a list of wh
 pub const TEST_CUT_CARD: &str = "Adds the peel test and sends only that test to your machine. A plotter cuts it, File Output writes it as a file. The Simulator plays only whole jobs, so pick another machine first.";
 /// The line under the title.
 pub const ASK: &str = "What happened? Pick the closest.";
-/// Shown before a symptom is picked.
-pub const PICK_FIRST: &str = "Pick what happened to see what to check.";
 /// The card of Close.
 pub const CLOSE_HINT: &str =
     "Closes the helper. What you changed with its buttons stays, and Undo takes it back.";
@@ -167,24 +165,23 @@ pub fn show(
         ui.add_space(metrics::SPACE_4);
         ui.horizontal_wrapped(|ui| {
             for s in Symptom::ALL {
-                let r = ui.add(egui::Button::selectable(st.symptom == Some(s), s.label()));
+                let r = ui.add(egui::Button::new(s.label()).selected(st.symptom == Some(s)));
                 card(&r, s.label(), s.description(), None, false);
                 if r.clicked() {
                     st.symptom = Some(s);
                 }
             }
         });
+        if st.symptom.is_none() {
+            return;
+        }
         ui.add_space(metrics::SPACE_8);
         // One height for the list, whatever is picked: the dialog keeps
-        // its size and place, so the symptom buttons never jump.
+        // its size and place, so another pick never moves the buttons.
         let height = (ui.ctx().content_rect().height() * 0.55).clamp(160.0, 520.0);
         ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
             ui.set_min_height(height);
             ui.set_max_height(height);
-            if st.symptom.is_none() {
-                ui.label(RichText::new(PICK_FIRST).color(t.text_dim));
-                return;
-            }
             if let Some(Err(e)) = &snap.job_input {
                 ui.add(egui::Label::new(super::person_text(e)).wrap());
                 return;

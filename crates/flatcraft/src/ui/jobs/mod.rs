@@ -320,8 +320,9 @@ impl Pick {
 /// row is still there (a step pick needs its step too). Only when it is
 /// gone, or nothing was picked, it moves: to the first step that waits
 /// for the person, else the first job of Now, else of Next, else of
-/// Recent; `None` without rows. A new wait never moves a pick whose row
-/// is there.
+/// Recent; `None` without rows. A new wait of another job never moves a
+/// pick whose row is there (within its job, see
+/// [`FlatCraftApp::follow_wait`]).
 pub fn pick_after_change(rows: &[JobRow], picked: Option<&Pick>) -> Option<Pick> {
     if let Some(p) = picked
         && rows
@@ -418,6 +419,8 @@ pub struct JobsState {
     held: Option<again::Held>,
     /// What the panel asked for this frame.
     pub(crate) asked: Vec<Ask>,
+    /// Which start check has its buttons at the foot of the panel.
+    foot: panel::FootPlace,
     /// The playback of a Simulator job in the preview: the run of the
     /// picked step, played after a send. Its document workers stay
     /// unused; Prepare's simulation is `app.ui.cut.sim`.
@@ -702,6 +705,35 @@ impl FlatCraftApp {
         };
         self.ui.jobs.picked = Some(Pick::new(RowKey::Job(job), step));
         self.ui.start_check.show(job);
+    }
+
+    /// A step FlatCraft picked goes on with its job to the step that waits
+    /// now: the picture shows what the start check speaks of. A step the
+    /// person clicked stays. Of a Simulator job the pick follows the step
+    /// that plays (`pump_sim_jobs`) and keeps its run until the next one.
+    /// Every frame. Never call it while holding the session lock.
+    pub(crate) fn follow_wait(&mut self) {
+        let st = &self.ui.jobs;
+        let Some(p) = st.picked.as_ref().filter(|p| !p.clicked) else {
+            return;
+        };
+        let Some(live) = st.picked_row().and_then(|r| r.live.as_ref()) else {
+            return;
+        };
+        let (job, step) = match &live.state {
+            JobState::Waiting(c) => (live.id, c.step_index),
+            _ => return,
+        };
+        if p.step.is_none_or(|at| at == step) {
+            return;
+        }
+        let runner = Arc::clone(&lock(&self.session).jobs);
+        if runner.frozen(job).is_none_or(|f| super::simulated(&f)) {
+            return;
+        }
+        if let Some(p) = &mut self.ui.jobs.picked {
+            p.step = Some(step);
+        }
     }
 
     /// Shows Jobs with the pick as it is: the Machines panel's "Show in

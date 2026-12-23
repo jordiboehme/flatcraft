@@ -66,7 +66,8 @@ pub fn name(e: &CutEntry) -> &str {
 }
 
 /// The second line of a recipe row: "Fox - 10 Dec 2026", the day the job
-/// was sent in the local time zone.
+/// was sent in the local time zone; the day alone when the recipe is named
+/// like its design.
 pub fn row_line(e: &CutEntry) -> String {
     row_line_in(e, &jiff::tz::TimeZone::system())
 }
@@ -78,6 +79,9 @@ pub fn row_line_in(e: &CutEntry, tz: &jiff::tz::TimeZone) -> String {
         |_| e.date.clone(),
         |ts| tz.to_datetime(ts).strftime("%-d %b %Y").to_string(),
     );
+    if e.recipe.as_deref() == Some(e.document.as_str()) {
+        return day;
+    }
     format!("{} - {day}", e.document)
 }
 
@@ -450,7 +454,7 @@ fn recipe_row(
         groups::card(&b, jn::USE, jn::USE_CARD, Some(NO_FILE_WHY), false);
     }
 
-    let mut card = jn::recipe_of(&jn::detail::design_name(e));
+    let mut card = jn::recipe_line(name, &jn::detail::design_name(e));
     match (&e.path, there) {
         (Some(p), true) => card = format!("{card}\n{}", p.display()),
         (Some(p), false) => card = format!("{card}\n{} {}", jn::GONE, p.display()),

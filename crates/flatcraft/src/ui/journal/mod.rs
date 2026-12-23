@@ -193,6 +193,8 @@ pub const USE_GONE: &str = "The project file is not there any more. Press Use on
 pub const USE_HERE: &str = "Use on the open design";
 /// Why it is dimmed on the job's own design.
 pub const USE_HERE_OWN: &str = "The open design is the one of this job. Press Use these settings.";
+/// The same on a recipe, whose button has another name.
+pub const RECIPE_HERE_OWN: &str = "The open design is the one of this job. Press Make it again.";
 /// Why it is dimmed while the open design has no object.
 pub const USE_HERE_EMPTY: &str = "The open design is empty. Open a design or import one first.";
 /// The detail area with no job picked.
@@ -249,6 +251,16 @@ pub const NO_WORDS_WHY: &str = "Write a few words first.";
 /// The caption under a recipe's name in its row: "Recipe of Fox".
 pub fn recipe_of(document: &str) -> String {
     format!("Recipe of {document}")
+}
+
+/// [`recipe_of`] for the recipe `name`, or only "Recipe" when it is named
+/// like its design.
+pub fn recipe_line(name: &str, document: &str) -> String {
+    if name == document {
+        RECIPE.to_string()
+    } else {
+        recipe_of(document)
+    }
 }
 
 /// The accessible name of the Remove of the note `i` (1-based): "Remove

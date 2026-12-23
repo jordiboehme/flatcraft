@@ -2737,6 +2737,12 @@ impl FlatCraftApp {
                 self.toast(Toast::error(jobs::again::FILE_GONE));
                 return;
             }
+            // A file that cannot be imported: plain words with only its
+            // name. The path is in the notice's card.
+            Err(CommandError::Failed(why)) if let Some(path) = job.work.imports() => {
+                self.toast(unreadable(path, &why).with_reveal(path.to_path_buf()));
+                return;
+            }
             Err(e) => {
                 self.toast(Toast::error(person_text(&e)));
                 return;
@@ -3161,17 +3167,16 @@ impl FlatCraftApp {
                     .filter_map(|f| f["path"].as_str())
                     .map(|path| display_name(Path::new(path)))
                     .collect();
-                if !failed.is_empty() {
-                    let first = result["failed"][0]["reason"].as_str().unwrap_or_default();
-                    self.toast(Toast::error(format!(
-                        "Could not import {}. {}",
-                        failed.join(", "),
-                        if failed.len() == 1 {
-                            first.to_string()
-                        } else {
-                            format!("The first one says: {first}")
+                if let Some(first) = result["failed"].get(0) {
+                    let path = Path::new(first["path"].as_str().unwrap_or_default());
+                    let one = unreadable(path, first["reason"].as_str().unwrap_or_default());
+                    self.toast(match (failed.len(), one.detail.clone()) {
+                        (2.., Some(why)) => {
+                            Toast::error(format!("Could not import {}.", failed.join(", ")))
+                                .with_detail(format!("The first one says: {why}"))
                         }
-                    )));
+                        _ => one.with_reveal(path.to_path_buf()),
+                    });
                 }
             }
             "object.import" => {
@@ -5320,6 +5325,18 @@ pub fn write_failed(path: &Path, e: &CommandError) -> Option<&'static str> {
     )
 }
 
+/// The notice for a file FlatCraft cannot import: its name, and why as the
+/// line under it, without the path the engine puts before it.
+fn unreadable(path: &Path, why: &str) -> Toast {
+    let shown = path.display().to_string();
+    let why = why.strip_prefix("Failed: ").unwrap_or(why);
+    let why = why.strip_prefix(&shown).unwrap_or(why);
+    let why = why
+        .trim_start_matches(": ")
+        .replace(&shown, &display_name(path));
+    Toast::error(format!("FlatCraft cannot read {}.", display_name(path))).with_detail(why)
+}
+
 /// The text of a command error for a person. Missing things and refusals
 /// read without their "Not found: " or "Refused: " prefix, so a refusal
 /// shows as "The plotter is not connected. ..."
@@ -5560,6 +5577,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         ctx.request_repaint();
     }
     app.pump_sim_jobs();
+    app.follow_wait();
     // The Jobs preview shows the run of the pick; away from Jobs nobody
     // watches, and a playback ends quietly (after its end, if it reached
     // it, said so below).

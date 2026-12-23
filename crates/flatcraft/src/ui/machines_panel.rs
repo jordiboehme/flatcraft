@@ -1009,7 +1009,6 @@ pub(crate) fn state_lines(
     c: &Card,
     out: &mut Vec<Do>,
 ) {
-    let dim = c.status == Status::NotConnected;
     let meta = ui.add(
         egui::Label::new(RichText::new(&c.meta).color(t.text_dim))
             .wrap()
@@ -1025,9 +1024,6 @@ pub(crate) fn state_lines(
     }
     for (name, j) in &c.jobs {
         job_line_ui(ui, t, name, j, out);
-    }
-    if c.jobs.is_empty() && !dim && c.mark.is_none() {
-        ui.label(RichText::new(NO_JOB).color(t.text_dim));
     }
     if let Some(file) = &c.file {
         let there = *exists.entry(file.clone()).or_insert_with(|| file.exists());
@@ -1058,11 +1054,6 @@ fn machine_card(
             ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
             ui.horizontal(|ui| {
                 dot(ui, t, c.status);
-                ui.label(
-                    RichText::new(&c.name)
-                        .font(metrics::section_title())
-                        .color(ink),
-                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         RichText::new(&c.tag)
@@ -1072,9 +1063,19 @@ fn machine_card(
                     if let Some(text) = c.untested {
                         untested(ui, t, text);
                     }
+                    // The name takes what is left; cut short, it has a tooltip.
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let name = RichText::new(&c.name)
+                            .font(metrics::section_title())
+                            .color(ink);
+                        ui.add(egui::Label::new(name).truncate());
+                    });
                 });
             });
             state_lines(ui, t, exists, c, out);
+            if c.jobs.is_empty() && !dim && c.mark.is_none() {
+                ui.label(RichText::new(NO_JOB).color(t.text_dim));
+            }
         });
 }
 

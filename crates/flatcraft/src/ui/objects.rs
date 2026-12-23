@@ -318,9 +318,8 @@ fn add_step_button(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 }
 
 /// The heading of the step `step` (number `i` in the cut order): the fold
-/// arrow, the colour dot, the square of its material colour when it has
-/// one, the name, the tool, the object count and the
-/// eye. The active step's heading is filled in its colour.
+/// arrow, the square of its material colour, or the dot of its step colour
+/// when it has none, the name, the tool, the object count and the eye. The active step's heading is filled in its colour.
 #[allow(clippy::too_many_arguments)]
 fn step_heading(
     ui: &mut Ui,
@@ -357,8 +356,10 @@ fn step_heading(
     }
     let hover = heading_drop(&row, snap, i, step, actions);
     if ui.is_rect_visible(rect) {
+        // A step with a square shows no second colour.
+        let tint = step.material_colour.map_or(colour, |_| t.text_dim);
         let fill = if step.active {
-            colour.gamma_multiply(0.2)
+            tint.gamma_multiply(0.2)
         } else if over {
             t.surface
         } else {
@@ -418,26 +419,32 @@ fn step_heading(
         Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
         egui::Color32::WHITE,
     );
-    // The colour dot.
+    // The step's one mark: the square of its material colour, else the dot
+    // of its step colour.
     let dot = egui::pos2(
         arrow.right() + metrics::SPACE_2 + metrics::ICON_COMPACT / 2.0,
         rect.center().y,
     );
-    ui.painter()
-        .circle_filled(dot, metrics::ICON_COMPACT / 3.0, colour);
+    let mut on_square = false;
+    if let Some(sheet) = step.material_colour {
+        let square = Rect::from_center_size(dot, egui::Vec2::splat(metrics::MARKER_W));
+        let r = ui.interact(square, row.id.with("sheet"), egui::Sense::hover());
+        let s = Swatch::named(sheet);
+        super::jobs::panel::paint_swatch(ui, t, &s, square, &r);
+        on_square = super::jobs::panel::swatch_card(ui, &s, &r);
+    } else {
+        ui.painter()
+            .circle_filled(dot, metrics::ICON_COMPACT / 3.0, colour);
+    }
     let mut text = rect;
     text.set_left(dot.x + metrics::ICON_COMPACT / 2.0 + metrics::SPACE_2);
     text.set_right(rect.right() - TOGGLE - metrics::SPACE_8);
     let mut renamed = None;
-    let mut on_square = false;
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(text)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            if let Some(colour) = step.material_colour {
-                on_square = super::jobs::panel::swatch(ui, t, &Swatch::named(colour));
-            }
             if renaming {
                 renamed = rename_field(ui, st);
                 return;

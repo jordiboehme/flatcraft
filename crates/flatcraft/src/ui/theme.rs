@@ -393,10 +393,7 @@ fn install(ctx: &egui::Context, t: &Tokens) -> egui::Theme {
     // Control edges at 3:1, so a field or a button shows where it starts;
     // a hovered or pressed one gets a stronger edge, never a weaker one.
     // The non-interactive stroke stays: separators and windows use it.
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, t.field_border);
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, t.field_border);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, t.text_dim);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, t.text);
+    edges(&mut visuals, t);
 
     let theme = if t.is_dark() {
         egui::Theme::Dark
@@ -414,6 +411,19 @@ fn install(ctx: &egui::Context, t: &Tokens) -> egui::Theme {
             .insert(egui::TextStyle::Small, metrics::small());
     });
     theme
+}
+
+fn edges(visuals: &mut Visuals, t: &Tokens) {
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, t.field_border);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, t.field_border);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, t.text_dim);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, t.text);
+}
+
+/// The control edges for a field in a list: egui's menu style takes them
+/// away.
+pub fn field_edges(visuals: &mut Visuals) {
+    edges(visuals, &Tokens::of(visuals));
 }
 
 /// The Prepare workspace's active states: a selected toggle, a picked list

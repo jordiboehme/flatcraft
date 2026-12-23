@@ -267,10 +267,8 @@ fn an_empty_document_says_how_to_start() {
             .is_some()
     );
     assert!(
-        h.query_by_label(
-            "Import an SVG, a PDF or an image (Import in the ribbon, or drop a file on the window), or make test patterns."
-        )
-        .is_some()
+        h.query_by_label("Import a design in Layout, or drop a file on the window.")
+            .is_some()
     );
 }
 

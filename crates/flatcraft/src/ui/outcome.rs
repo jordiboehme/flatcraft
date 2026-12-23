@@ -150,7 +150,7 @@ const SKIP_HINT: &str =
 const GRID_HINT: &str = "One row per square of the ladder, each cut a little harder. Pick what each square did; FlatCraft learns where this material cuts. Squares on Skip are not stored.";
 
 /// The Job card's button for the newest cut nobody rated yet: "Rate the
-/// cut of 2026-11-26", in the local day.
+/// cut of 26 Nov 2026", in the local day.
 pub fn rate_label(e: &CutEntry) -> String {
     format!("Rate the cut of {}", day(&e.date))
 }
@@ -395,7 +395,7 @@ impl RatingDialog {
             entry: entry.id.clone(),
             about: format!(
                 "Cut of {} \u{b7} {} on {on}",
-                super::materials_window::text::day_words(&day(&entry.date)),
+                day(&entry.date),
                 entry.material
             ),
             blocks,
@@ -474,11 +474,11 @@ pub fn why_not_rated(entry: &CutEntry) -> Option<&'static str> {
     entry.rateable().err()
 }
 
-/// The local day of a cut log time, like "2026-11-26": the system time
+/// The local day of a cut log time, like "26 Nov 2026": the system time
 /// zone's offset at the cut's own instant, so summer time is right for
 /// that day.
 pub fn day(date: &str) -> String {
-    day_in(date, &jiff::tz::TimeZone::system())
+    super::materials_window::text::day_words(&day_in(date, &jiff::tz::TimeZone::system()))
 }
 
 /// The day of a cut log time in time zone `tz`, with the zone's offset at
@@ -491,7 +491,7 @@ pub fn day_in(date: &str, tz: &jiff::tz::TimeZone) -> String {
     cutlog::day_at(date, offset)
 }
 
-/// "2026-11-26, Vinyl on File Output (GPGL Cameo 2), force 12, 2 passes",
+/// "26 Nov 2026, Vinyl on File Output (GPGL Cameo 2), force 12, 2 passes",
 /// with "offset test series, " after the day for a calibration cut.
 pub fn cut_text(e: &CutEntry) -> String {
     let what = if e.is_calibration() {
@@ -559,7 +559,7 @@ pub fn rating_card(e: &CutEntry) -> String {
     parts.join(" ")
 }
 
-/// The Job card's line: "Last time with this material: 2026-11-26, force
+/// The Job card's line: "Last time with this material: 26 Nov 2026, force
 /// 12, 2 passes - worked: clean edges", or "- not rated yet".
 pub fn last_time_text(e: &CutEntry) -> String {
     let word = rating_word(e).map(str::to_lowercase);

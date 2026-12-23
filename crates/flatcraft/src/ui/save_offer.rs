@@ -28,9 +28,9 @@ use super::settings::{painted_label, set_name};
 use super::theme::Tokens;
 
 /// The tick box of a design without a file, in the start check.
-pub const TICK_KNIFE: &str = "Save it before the job starts";
+pub const TICK_KNIFE: &str = "Save the project before the job starts";
 /// The tick box of a design without a file, at a send to a file machine.
-pub const TICK_FILE: &str = "Save it before sending";
+pub const TICK_FILE: &str = "Save the project before sending";
 /// The hover card of the tick box.
 pub const TICK_CARD: &str = "Saves the design as a FlatCraft project before the job starts, so the journal can open it again when you want to make this once more. Untick it to send without saving. A save point before the boss fight.";
 /// The name field.
@@ -48,7 +48,7 @@ pub const PICK_FOLDER: &str = "Pick a folder...";
 /// The hover card of [`PICK_FOLDER`].
 pub const PICK_FOLDER_CARD: &str = "Opens a window where you pick the folder for the project file. You can make a new folder there too.";
 /// The title of the folder picker.
-pub const PICKER_TITLE: &str = "Pick a folder for the design";
+pub const PICKER_TITLE: &str = "Pick a folder for the project";
 /// The heading of a design with unsaved changes.
 pub const CHANGES: &str = "This design has unsaved changes";
 /// The hover card of [`CHANGES`].
@@ -81,26 +81,26 @@ pub const SAVE_BUSY: &str =
     "FlatCraft is still saving another design. This one is ready again when that file is written.";
 /// No folder for a new file, in the start check.
 pub const NO_FOLDER_KNIFE: &str =
-    "Pick a folder for the design first, or untick Save it before the job starts.";
+    "Pick a folder for the project first, or untick Save the project before the job starts.";
 /// No folder for a new file, at a send to a file machine.
 pub const NO_FOLDER_FILE: &str =
-    "Pick a folder for the design first, or untick Save it before sending.";
+    "Pick a folder for the project first, or untick Save the project before sending.";
 /// After a failed save of a design with changes, in the start check.
 pub const WAY_OUT_KNIFE_CHANGES: &str = "Nothing started. Pick Don't save to start without saving.";
 /// After a failed save of a design without a file, in the start check.
 pub const WAY_OUT_KNIFE_NEW: &str =
-    "Nothing started. Untick Save it before the job starts to start without saving.";
+    "Nothing started. Untick Save the project before the job starts to start without saving.";
 /// After a failed save of a design with changes, at a send.
 pub const WAY_OUT_FILE_CHANGES: &str = "Nothing was sent. Pick Don't save to send without saving.";
 /// After a failed save of a design without a file, at a send.
 pub const WAY_OUT_FILE_NEW: &str =
-    "Nothing was sent. Untick Save it before sending to send without saving.";
+    "Nothing was sent. Untick Save the project before sending to send without saving.";
 /// Why the name and the folder are dimmed while the box is unticked, in
 /// the start check.
-pub const UNTICKED_KNIFE: &str = "Tick Save it before the job starts to save the design.";
+pub const UNTICKED_KNIFE: &str = "Tick Save the project before the job starts to save the design.";
 /// Why the name and the folder are dimmed while the box is unticked, at
 /// a send.
-pub const UNTICKED_FILE: &str = "Tick Save it before sending to save the design.";
+pub const UNTICKED_FILE: &str = "Tick Save the project before sending to save the design.";
 /// Why the copy's name is dimmed while another choice is picked.
 pub const COPY_NOT_PICKED: &str = "Pick Save as a new file, keep the old one to name the new file.";
 /// A save worker that died without an answer.
@@ -183,7 +183,7 @@ pub enum Choice {
 pub struct OfferState {
     /// `None`: no file at the click. `Some`: the file with unsaved changes.
     pub file: Option<PathBuf>,
-    /// No file: "Save it before ..." (default true).
+    /// No file: "Save the project before ..." (default true).
     pub tick: bool,
     /// Changes: default [`Choice::SaveChanges`].
     pub choice: Choice,

@@ -297,7 +297,8 @@ pub struct StartCheck {
     /// title names it the same way); `None` keeps the job's own name.
     pub name: Option<String>,
     /// The colour of the step it is about (`Tokens::step_colours`), a dot
-    /// before the head of the card between steps; `None` shows no dot.
+    /// before the head of the card between steps (a step with a material
+    /// colour shows its square there); `None` shows no mark.
     pub colour: Option<u8>,
     /// The tick boxes: machine, mat, material, blade or pen.
     pub ticked: [bool; 4],
@@ -568,9 +569,25 @@ struct Seen {
     at: Instant,
     /// What went down in its quiet moment and is not up again.
     held: Held,
-    /// Part of the ids of its buttons: a press that began on the card
+    /// Part of the ids on the card: a press that began on the card
     /// before never ends as a click on this one.
     turn: u64,
+    /// The buttons stand at the foot of the panel ([`foot_ui`]).
+    at_foot: bool,
+    /// Part of the ids of its buttons, new whenever they move between the
+    /// card and the foot.
+    buttons: u64,
+}
+
+/// The buttons of a card that stand at the foot of the Jobs panel, with
+/// what the card worked out for them in this frame ([`card_in`]).
+pub(crate) struct Foot {
+    key: Key,
+    /// [`Seen::buttons`].
+    buttons: u64,
+    blocked: Option<String>,
+    guard: super::dialog::StartGuard,
+    too_soon: bool,
 }
 
 /// The start checks of the window: one card per job that waits at its
@@ -820,9 +837,22 @@ pub fn card_ui(
     keyboard: bool,
     now: Instant,
 ) {
-    let Some(i) = sc.cards.iter().position(|c| c.job == job) else {
-        return;
-    };
+    card_in(ui, sc, job, t, keyboard, now, false);
+}
+
+/// [`card_ui`]. With `at_foot` its buttons are left out and returned, for
+/// the foot of the panel ([`foot_ui`]). When they change their place, the
+/// card is quiet again: they may stand where another card's just stood.
+pub(crate) fn card_in(
+    ui: &mut Ui,
+    sc: &mut StartChecks,
+    job: JobId,
+    t: &Tokens,
+    keyboard: bool,
+    now: Instant,
+    at_foot: bool,
+) -> Option<Foot> {
+    let i = sc.cards.iter().position(|c| c.job == job)?;
     let k = sc.cards[i].key();
     let ctx = ui.ctx().clone();
     let folded = sc.folded.contains(&k);
@@ -833,17 +863,23 @@ pub fn card_ui(
     let mut armed = false;
     if !folded {
         let pass = ctx.cumulative_pass_nr();
-        reappears = sc.drawn.get(&k).is_none_or(|p| p + 1 < pass);
+        let again = sc.drawn.get(&k).is_none_or(|p| p + 1 < pass);
+        let before = sc.first_seen.get(&k).filter(|_| !again);
+        reappears = before.is_none_or(|s| s.at_foot != at_foot);
+        // What the person types on stays the same card.
+        let turn = before.map(|s| s.turn);
         sc.drawn.insert(k, pass);
         if reappears {
             sc.turns += 1;
-            let turn = sc.turns;
+            let buttons = sc.turns;
             sc.first_seen.insert(
                 k,
                 Seen {
                     at: now,
                     held: Held::default(),
-                    turn,
+                    turn: turn.unwrap_or(buttons),
+                    at_foot,
+                    buttons,
                 },
             );
             sc.armed.remove(&k);
@@ -854,6 +890,7 @@ pub fn card_ui(
         }
     }
     let turn = sc.first_seen.get(&k).map(|s| s.turn);
+    let buttons = sc.first_seen.get(&k).map_or(0, |s| s.buttons);
     let quiet = sc.quiet_left(job, now);
     if let Some(left) = quiet.filter(|_| !folded) {
         ctx.request_repaint_after(left);
@@ -868,6 +905,7 @@ pub fn card_ui(
     let drawing = (!folded).then(|| card.drawing(&ctx)).flatten();
     let mut answer = None;
     let mut mark_ask = None;
+    let mut foot = None;
     ui.push_id(("flatcraft-start-card", k, turn), |ui| {
         egui::Frame::new()
             .fill(t.surface)
@@ -897,59 +935,25 @@ pub fn card_ui(
                     mark_ask =
                         super::machines_panel::mark_lines(ui, t, &m.id, Some(m.mark), m.back_again);
                 }
-                ui.add_space(metrics::SPACE_8);
-                let c = &card.check;
-                ui.horizontal_wrapped(|ui| {
-                    let r = ui.button(NOT_NOW);
-                    super::groups::card(&r, NOT_NOW, NOT_NOW_HINT, None, false);
-                    if r.clicked() {
-                        answer = Some(CardAnswer::NotNow);
-                    }
-                    if stops(c) {
-                        let r = ui.button(RichText::new(STOP_JOB).color(t.danger));
-                        super::groups::card(&r, STOP_JOB, STOP_HINT, None, false);
-                        if r.clicked() {
-                            answer = Some(CardAnswer::Stop);
-                        }
-                    }
-                    let g = super::dialog::StartGuard {
-                        keyboard,
-                        armed,
-                        quiet: quiet.is_some(),
-                        new_question: reappears,
-                    };
-                    let label = start_label(c);
-                    if super::dialog::start_button(
-                        ui,
-                        &label,
-                        start_hint(c),
-                        blocked.as_deref(),
-                        g,
-                        t,
-                    ) {
-                        answer = Some(CardAnswer::Start);
-                    }
-                });
-                // Why the start button waits for a folder, under it.
-                if blocked.as_deref() == Some(super::save_offer::NO_FOLDER_KNIFE) {
-                    let r = ui.add(
-                        egui::Label::new(
-                            RichText::new(NO_FOLDER_LINE)
-                                .font(metrics::secondary())
-                                .color(t.text_dim),
-                        )
-                        .wrap()
-                        .sense(egui::Sense::hover()),
-                    );
-                    let label = start_label(c);
-                    super::groups::card(
-                        &r,
-                        &label,
-                        super::save_offer::NO_FOLDER_KNIFE,
-                        None,
-                        false,
-                    );
+                let guard = super::dialog::StartGuard {
+                    keyboard,
+                    armed,
+                    quiet: quiet.is_some(),
+                    new_question: reappears,
+                };
+                let f = Foot {
+                    key: k,
+                    buttons,
+                    blocked,
+                    guard,
+                    too_soon,
+                };
+                if at_foot {
+                    foot = Some(f);
+                    return;
                 }
+                ui.add_space(metrics::SPACE_8);
+                answer = answer.or(card_buttons(ui, card, f, t));
             });
     });
     // "Show the check" always counts.
@@ -961,21 +965,95 @@ pub fn card_ui(
     {
         sc.answers.push((k, a));
     }
+    foot
 }
 
-/// The title line of a card: the dot of the step colour between steps,
-/// then the title.
+/// Draws the buttons `foot` of a card at the foot of the Jobs panel, with
+/// the card's own rules: the same guard, and nothing in its quiet moment.
+/// While another card is open too, its title stands over them: nobody may
+/// start the machine of the other one by mistake.
+pub(crate) fn foot_ui(ui: &mut Ui, sc: &mut StartChecks, foot: Foot, t: &Tokens) {
+    let (k, too_soon) = (foot.key, foot.too_soon);
+    let Some(card) = sc.cards.iter().find(|c| c.key() == k) else {
+        return;
+    };
+    ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
+    if sc.cards.iter().any(|c| c.key() != k && !sc.folded(c.job)) {
+        card_title(ui, card, t);
+    }
+    if let Some(a) = card_buttons(ui, card, foot, t).filter(|_| !too_soon) {
+        sc.answers.push((k, a));
+    }
+}
+
+/// The footer of `card`: "Not now", "Stop the job" (when [`stops`]), the
+/// start button and why that one waits for a folder. Returns what was
+/// pressed.
+fn card_buttons(ui: &mut Ui, card: &StartCheck, f: Foot, t: &Tokens) -> Option<CardAnswer> {
+    let c = &card.check;
+    let blocked = f.blocked.as_deref();
+    let mut answer = None;
+    ui.push_id(("flatcraft-start-buttons", f.key, f.buttons), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let r = ui.button(NOT_NOW);
+            super::groups::card(&r, NOT_NOW, NOT_NOW_HINT, None, false);
+            if r.clicked() {
+                answer = Some(CardAnswer::NotNow);
+            }
+            if stops(c) {
+                let r = ui.button(RichText::new(STOP_JOB).color(t.danger));
+                super::groups::card(&r, STOP_JOB, STOP_HINT, None, false);
+                if r.clicked() {
+                    answer = Some(CardAnswer::Stop);
+                }
+            }
+            let label = start_label(c);
+            if super::dialog::start_button(ui, &label, start_hint(c), blocked, f.guard, t) {
+                answer = Some(CardAnswer::Start);
+            }
+        });
+        // Why the start button waits for a folder, under it.
+        if blocked == Some(super::save_offer::NO_FOLDER_KNIFE) {
+            let r = ui.add(
+                egui::Label::new(
+                    RichText::new(NO_FOLDER_LINE)
+                        .font(metrics::secondary())
+                        .color(t.text_dim),
+                )
+                .wrap()
+                .sense(egui::Sense::hover()),
+            );
+            let why = super::save_offer::NO_FOLDER_KNIFE;
+            super::groups::card(&r, &start_label(c), why, None, false);
+        }
+    });
+    answer
+}
+
+/// The title line of a card: between steps the square of the step's
+/// material colour, or the dot of its step colour when it has none, then
+/// the title.
 fn card_title(ui: &mut Ui, card: &StartCheck, t: &Tokens) {
+    let sheet = card.colour.and(card.check.material_colour);
     let head = card
         .colour
         .and_then(|i| t.step_colours.get(usize::from(i)).copied());
     ui.horizontal_top(|ui| {
         if let Some(colour) = head {
+            // The square itself has its name at the material's words.
             let h = metrics::line_height(ui, &egui::TextStyle::Body.resolve(ui.style()));
             let (slot, _) =
                 ui.allocate_exact_size(egui::vec2(metrics::MARKER_W, h), egui::Sense::hover());
-            ui.painter()
-                .circle_filled(slot.center(), metrics::MARKER_W / 2.0, colour);
+            if let Some(sheet) = sheet {
+                let at = egui::Rect::from_center_size(
+                    slot.center(),
+                    egui::Vec2::splat(metrics::MARKER_W),
+                );
+                super::jobs::panel::paint_square(ui, t, sheet, at);
+            } else {
+                ui.painter()
+                    .circle_filled(slot.center(), metrics::MARKER_W / 2.0, colour);
+            }
         }
         ui.add(egui::Label::new(RichText::new(card.title()).color(t.text).strong()).wrap());
     });
@@ -1142,9 +1220,11 @@ pub(crate) fn body(
             let stays = c.mat_stays_loaded.then_some(MAT_STAYS);
             line(ui, t, mat, "Mat", &c.mat, stays, |ui| {
                 if let Some((size, picture)) = &drawing {
-                    let (rect, r) = ui.allocate_exact_size(*size, egui::Sense::hover());
+                    // Whole in the narrowest panel, too.
+                    let size = *size * (ui.available_width() / size.x).min(1.0);
+                    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::hover());
                     if let Some(picture) = picture {
-                        let tex = egui::load::SizedTexture::new(picture.tex.id(), *size);
+                        let tex = egui::load::SizedTexture::new(picture.tex.id(), size);
                         egui::Image::from_texture(tex).paint_at(ui, rect);
                     }
                     r.widget_info(|| {

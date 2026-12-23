@@ -24,9 +24,9 @@ Button	Open the journal	500 58 590 104
 Button	List actions	390 115 590 129
 Button	Collapse the Jobs panel	1358 147 1380 169
 ListItem	Untitled 1	1045 204 1380 246
-Button	Cancel Untitled 1	1358 207 1380 229
-Button	Stop Untitled 1	1328 207 1350 229
-Button	Pause Untitled 1	1298 207 1320 229
+Button	Cancel Untitled 1	1350 207 1372 229
+Button	Stop Untitled 1	1320 207 1342 229
+Button	Pause Untitled 1	1290 207 1312 229
 Button	Hide the steps of Untitled 1	1045 207 1067 229
 ListItem	Step 1	1045 246 1380 289
 Button	Show the check	1070 323 1178 348

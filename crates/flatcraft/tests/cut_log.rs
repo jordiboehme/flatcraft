@@ -402,7 +402,7 @@ fn rate_asks_about_the_newest_unrated_cut_while_the_line_shows_the_rated_one() {
     h.get_by_label(&outcome::last_time_text(log.get(&older.id).unwrap()));
     // The button asks about the newer, unrated cut, and says which.
     let label = outcome::rate_label(&newer);
-    assert!(label.starts_with("Rate the cut of 20"), "{label}");
+    assert!(label.starts_with("Rate the cut of "), "{label}");
     // In the 900 pt window the button sits low in the stage panel; the
     // notices of the sends show over the canvas, not over it.
     assert!(notice_shows(&h));
