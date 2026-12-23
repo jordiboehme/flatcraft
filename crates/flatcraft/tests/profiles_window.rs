@@ -455,7 +455,7 @@ fn a_preset_a_machine_uses_is_not_deleted() {
         })
         .map(|t| t.text.clone())
         .expect("a toast names the machine");
-    assert!(toast.contains("Pick another preset for Cameo in Manage machines first."));
+    assert!(toast.contains("Pick another preset for Cameo in the Machine tab first."));
     assert!(!toast.contains('\u{2014}'));
 }
 

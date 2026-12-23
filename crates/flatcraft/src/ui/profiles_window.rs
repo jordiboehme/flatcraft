@@ -2837,7 +2837,7 @@ fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
             )
         } else if let Some(name) = machine {
             Err(format!(
-                "The machine {name} uses it, so it was not deleted. Pick another preset for {name} in Manage machines first."
+                "The machine {name} uses it, so it was not deleted. Pick another preset for {name} in the Machine tab first."
             ))
         } else {
             match kind {

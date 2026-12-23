@@ -4248,8 +4248,7 @@ fn machines_set_folder_refuses_an_always_ask_machine() {
     assert_eq!(
         e,
         CommandError::Refused(
-            "This machine asks where to save each file. The person chose that in Manage machines."
-                .into()
+            "This machine asks where to save each file. The person chose that in Machines.".into()
         )
     );
     assert_eq!(

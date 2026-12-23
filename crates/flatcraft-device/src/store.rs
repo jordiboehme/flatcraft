@@ -1272,7 +1272,7 @@ impl ProfileStore {
             return Err(ProfileError::Invalid {
                 id: id.to_string(),
                 reason: format!(
-                    "A preset file with this name exists but can't be read: {}. Fix or remove it first, then press Reload presets in Settings, under Profiles, Plotters.",
+                    "A preset file with this name exists but can't be read: {}. Fix or remove it first, then press Reload presets in Machines, under Presets.",
                     d.reason
                 ),
             });
@@ -1451,7 +1451,7 @@ impl ProfileStore {
                 return Err(invalid(
                     id,
                     format!(
-                        "{} can't be read, so it is not written over. Fix or remove it first, then press Reload presets in Settings, under Profiles, Plotters.",
+                        "{} can't be read, so it is not written over. Fix or remove it first, then press Reload presets in Machines, under Presets.",
                         path.display()
                     ),
                 ));

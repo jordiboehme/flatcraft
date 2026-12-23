@@ -60,7 +60,7 @@ pub const NEEDS_RESET: &str = "This plotter needs a reset: a write to it broke o
 /// how to get rid of it.
 pub fn needs_reset_of(name: &str) -> String {
     format!(
-        "\"{name}\" on this plotter needs a reset: a write to it broke off, so it may hold half a command. Switch the plotter off and on, then click \"I turned it off and on again\" for {name} in the FlatCraft window. If that machine is gone, remove it in Manage machines."
+        "\"{name}\" on this plotter needs a reset: a write to it broke off, so it may hold half a command. Switch the plotter off and on, then click \"I turned it off and on again\" for {name} in the FlatCraft window. If that machine is gone, remove it in Machines."
     )
 }
 
@@ -87,7 +87,7 @@ pub const NOT_CONNECTED: &str = "The plotter is not connected. Plug it in and sw
 /// A USB send to a machine without a saved serial while several plotters
 /// of its model are connected.
 pub const SEVERAL: &str =
-    "More than one plotter of this kind is connected. Pick yours in Manage machines.";
+    "More than one plotter of this kind is connected. Pick yours in Machines.";
 
 /// A USB send to the machine `name`, which moved to a preset with another
 /// id since the job was made.

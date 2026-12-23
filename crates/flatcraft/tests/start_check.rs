@@ -2249,7 +2249,7 @@ fn use_those_is_dimmed_when_only_the_presets_vs_differs() {
     // Nothing of the step can go back: the button stays, dimmed.
     assert_eq!(
         recall::USE_PRESET_WHY,
-        "Nothing here can go back on the design. The difference is the speed in the machine's preset: change Speed (VS) in Settings, under Profiles, Plotters."
+        "Nothing here can go back on the design. The difference is the speed in the machine's preset: change Speed (VS) in Machines, under Presets."
     );
     assert!(!recall::USE_PRESET_WHY.contains('\u{2014}'));
     let dir = tempfile::tempdir().unwrap();

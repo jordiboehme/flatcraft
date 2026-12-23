@@ -847,7 +847,7 @@ fn choosing_a_folder_in_manage_releases_waiting_jobs() {
     assert_eq!(r["state"], json!("waiting"), "{r}");
     let id = JobId(r["job_id"].as_u64().unwrap());
     h.run_plan();
-    // The person picks the folder in Manage machines: the job goes on.
+    // The person picks the folder in Machines: the job goes on.
     open_from_panel(&mut h);
     pick(&mut h, "Spare");
     click(&mut h, manage::CHOOSE);
@@ -1126,7 +1126,7 @@ fn add_machine_offers_hpgl_forms_in_one_submenu() {
     );
 }
 
-/// A File Output machine changes its format in Manage machines: its
+/// A File Output machine changes its format in Machines: its
 /// preset changes, its folder, id and name stay, and the active document
 /// plans for the new format at once.
 #[test]

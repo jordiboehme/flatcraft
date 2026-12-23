@@ -1008,7 +1008,7 @@ fn docs_name_no_material_presets() {
 
 /// The README shows and names the Materials window, its graph, your
 /// setting, the two questions of "How did it go?" and the force ladder,
-/// and the blade in Manage machines; neither it nor the material guide
+/// and the blade in Machines; neither it nor the material guide
 /// speaks of thumbs or of a Materials window that comes later.
 #[test]
 fn readme_names_the_materials_window() {

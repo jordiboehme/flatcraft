@@ -68,7 +68,7 @@ pub const DOC_CLOSED_WHY: &str =
     "The document of this job is closed. Open it to change its values.";
 /// Why [`USE`] is dimmed: only the preset's `VS` differs (an HPGL cutter),
 /// and nothing of the step can go back.
-pub const USE_PRESET_WHY: &str = "Nothing here can go back on the design. The difference is the speed in the machine's preset: change Speed (VS) in Settings, under Profiles, Plotters.";
+pub const USE_PRESET_WHY: &str = "Nothing here can go back on the design. The difference is the speed in the machine's preset: change Speed (VS) in Machines, under Presets.";
 /// Why [`USE`] is dimmed: the design changed after Send.
 pub const CHANGED_WHY: &str = "The design changed after Send, so this job no longer matches it. Change the values in the Plan panel and send again.";
 

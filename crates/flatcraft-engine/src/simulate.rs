@@ -367,7 +367,7 @@ fn sim_warnings(mode: SimMode, plotter: &PlotterProfile) -> Vec<String> {
     let d = plotter.blade_offset_mm;
     match mode {
         SimMode::Pen if d > 0.0 => vec![format!(
-            "The plotter preset has no knife compensation, so this simulates a blade that trails {d} mm behind the head around every corner and at every start. For a pen, set the blade offset to 0 in Settings, under Profiles, Plotters. For a knife, pick Host or Firmware compensation."
+            "The plotter preset has no knife compensation, so this simulates a blade that trails {d} mm behind the head around every corner and at every start. For a pen, set the blade offset to 0 in Machines, under Presets. For a knife, pick Host or Firmware compensation."
         )],
         _ => Vec::new(),
     }

@@ -4798,7 +4798,7 @@ fn the_data_and_the_presets_have_one_name() {
         again::PRESET_UNREADABLE_LATER,
         again::PRESET_UNREADABLE_PAUSED,
     ] {
-        let place = "in Settings, under Profiles, Plotters";
+        let place = "in Machines, under Presets";
         assert!(text.contains(place), "{text}");
     }
     let missing = again::whats_wrong(Unusable::Missing);

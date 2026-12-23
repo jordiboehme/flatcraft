@@ -2429,7 +2429,7 @@ impl FlatCraftApp {
                 .into_iter()
                 .chain(s.profiles.developer_plotters())
                 .find(|p| p.id == preset_id && !p.simulator);
-            // A plotter over USB is added in Manage machines, where FlatCraft
+            // A plotter over USB is added in Machines, where FlatCraft
             // sees which plotter it is (its serial).
             let usb = s.profiles.plotter(preset_id).is_ok_and(|p| {
                 flatcraft_engine::machines::kind(&p) == flatcraft_engine::machines::MachineKind::Usb

@@ -124,7 +124,7 @@ pub fn same_model_added(name: &str) -> String {
 
 /// The card of [`flatcraft_engine::jobs::usb::SEVERAL`] in the Machines
 /// panel.
-pub const SEVERAL_CARD: &str = "More than one plotter of this model is plugged in, and FlatCraft does not know which one is this machine. Pick it in Manage machines under Plotter. Plotters without a serial number cannot be told apart: connect only one of them at a time.";
+pub const SEVERAL_CARD: &str = "More than one plotter of this model is plugged in, and FlatCraft does not know which one is this machine. Pick it in Machines under Plotter. Plotters without a serial number cannot be told apart: connect only one of them at a time.";
 
 /// The dimmed entry of "Plotter over USB" while no plotter is found.
 pub const NO_PLOTTER_FOUND: &str = "No plotter found";

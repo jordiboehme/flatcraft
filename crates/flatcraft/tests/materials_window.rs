@@ -2381,7 +2381,7 @@ fn add_result_lists_only_driven_machines() {
     quick_cards(&mut h);
     assert_eq!(
         text::ADD_NO_MACHINE,
-        "Add a result needs one of your machines that FlatCraft drives. Add one in Manage machines."
+        "Add a result needs one of your machines that FlatCraft drives. Add one in Machines."
     );
     assert!(card_says(
         &mut h,

@@ -103,7 +103,7 @@ pub const FORMAT_CARD: &str = "The plotter language this machine writes into its
 pub const HPGL_FORM_CAPTION: &str = "HPGL form";
 /// Why the Prepare bar does not add a plotter over USB: Manage machines adds
 /// the very plotter that is plugged in.
-pub const USB_WHY: &str = "Plug the plotter in and switch it on, then add it in Manage machines under Plotter over USB. There FlatCraft sees which plotter it is, so its jobs never go to another one.";
+pub const USB_WHY: &str = "Plug the plotter in and switch it on, then add it in Machines under Plotter over USB. There FlatCraft sees which plotter it is, so its jobs never go to another one.";
 /// Remove and why it is dimmed.
 pub const REMOVE: &str = "Remove";
 pub const REMOVE_HINT: &str = "Takes this machine out of your list. Its finished jobs stay in the cut log. When it has jobs waiting, or when its plotter still needs something from you, FlatCraft asks first.";
@@ -151,7 +151,7 @@ pub const PRESET: &str = "Plotter preset";
 pub const PRESET_HINT: &str = "The preset this machine cuts with: the values FlatCraft sends to the plotter, like the FC value and the speed and force ranges. Pick your own copy to try other values. Only presets made for this plotter model are listed.";
 /// Added to the card of [`PRESET`] while the model has only its system
 /// preset.
-pub const PRESET_ONLY_SYSTEM: &str = "To try other values, make your own copy: Machines, Presets, pick this preset, then Save as my own preset. It shows up here.";
+pub const PRESET_ONLY_SYSTEM: &str = "To try other values, press Change its settings.";
 /// The Plotter row of a machine with no serial: any one plotter of its
 /// model that is plugged in alone.
 pub const ANY_PLOTTER: &str = "The one plugged in";
@@ -1268,7 +1268,7 @@ pub fn preset_line(name: &str) -> String {
 /// plotter on USB `label` in Add machine.
 pub fn add_preset_card(preset: &str, label: &str) -> String {
     format!(
-        "Adds {label} as a machine that cuts with the preset {preset}. You can change the preset later in Manage machines."
+        "Adds {label} as a machine that cuts with the preset {preset}. You can change the preset later in Machines."
     )
 }
 

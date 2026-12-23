@@ -418,11 +418,11 @@ fn emit_error(e: EmitError, language: &str) -> CommandError {
         | EmitError::EmptyJob => CommandError::Refused(text),
         EmitError::CompensationMismatch { profile, geometry } => {
             let fix = if geometry == GeometryKind::HostCalibration.describe() {
-                "An offset test series needs Host knife compensation: set it in the plotter preset in Settings, under Profiles, Plotters."
+                "An offset test series needs Host knife compensation: set it in the plotter preset in Machines, under Presets."
             } else if profile == "host" {
                 "Build the job again, so it is planned for this plotter preset."
             } else {
-                "Build the job again, so it is planned for this plotter preset, or set Host knife compensation in Settings, under Profiles, Plotters."
+                "Build the job again, so it is planned for this plotter preset, or set Host knife compensation in Machines, under Presets."
             };
             CommandError::Refused(format!("{text}. {fix}"))
         }

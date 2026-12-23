@@ -46,13 +46,13 @@ use crate::sheet::{OnSheet, on_the_sheet_of};
 pub const OTHER_PLOTTER: &str = "This machine is another plotter now, so this job does not fit it any more. Pick the job in the journal and press Use these settings to make it again for the plotter you have.";
 
 /// The refusal when the machine's preset cannot be read.
-pub const PRESET_UNREADABLE: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the job still fits. Nothing was sent. Look at the preset in Settings, under Profiles, Plotters, then run the job again.";
+pub const PRESET_UNREADABLE: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the job still fits. Nothing was sent. Look at the preset in Machines, under Presets, then run the job again.";
 
 /// [`PRESET_UNREADABLE`] before a step after the first.
-pub const PRESET_UNREADABLE_LATER: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the rest of the job still fits. The steps before this one are done, nothing more was sent. Look at the preset in Settings, under Profiles, Plotters, then run only the steps that are left.";
+pub const PRESET_UNREADABLE_LATER: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the rest of the job still fits. The steps before this one are done, nothing more was sent. Look at the preset in Machines, under Presets, then run only the steps that are left.";
 
 /// [`PRESET_UNREADABLE`] at a resume.
-pub const PRESET_UNREADABLE_PAUSED: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the rest of the job still fits. The job stays paused and nothing more was sent. Look at the preset in Settings, under Profiles, Plotters, then resume.";
+pub const PRESET_UNREADABLE_PAUSED: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the rest of the job still fits. The job stays paused and nothing more was sent. Look at the preset in Machines, under Presets, then resume.";
 
 /// [`OTHER_PLOTTER`] before a step after the first.
 pub const OTHER_PLOTTER_LATER: &str = "This machine is another plotter now, so the rest of this job does not fit it any more. The steps before this one are done, nothing more was sent. Pick the job in the journal, press Use these settings and run only the steps that are left on the plotter you have.";

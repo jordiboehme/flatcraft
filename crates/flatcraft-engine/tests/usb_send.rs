@@ -1502,7 +1502,7 @@ fn a_mark_of_another_machine_names_it() {
     let text = failed(&end);
     assert_eq!(text, needs_reset_of("Cameo"));
     assert!(text.contains("\"Cameo\""), "{text}");
-    assert!(text.contains("Manage machines"), "{text}");
+    assert!(text.contains("remove it in Machines."), "{text}");
     assert!(!text.contains('\u{2014}'));
     // The marked machine itself gets the usual text.
     let id = r.send(Origin::User);

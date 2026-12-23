@@ -729,12 +729,12 @@ pub(crate) fn profile_error(e: ProfileError) -> CommandError {
 }
 
 /// The text of a profile error for people. A user preset with a bad value
-/// can be repaired in the Profiles window, so its text says so; a built-in
+/// can be repaired in Machines, so its text says so; a built-in
 /// preset cannot be edited there.
 pub fn profile_problem_text(e: &ProfileError) -> String {
     match e {
         ProfileError::Invalid { id, .. } if !flatcraft_device::presets::is_system(id) => {
-            format!("{e}. Open Settings to fix it.")
+            format!("{e}. Fix it in Machines, under Presets.")
         }
         other => other.to_string(),
     }
@@ -764,12 +764,15 @@ mod tests {
     }
 
     #[test]
-    fn only_user_presets_point_to_the_settings() {
+    fn only_user_presets_point_to_machines() {
         let user = profile_error(invalid("my-cameo")).to_string();
-        assert!(user.ends_with("Open Settings to fix it."), "{user}");
+        assert!(
+            user.ends_with("Fix it in Machines, under Presets."),
+            "{user}"
+        );
         for id in ["file-output-gpgl-cameo2", "silhouette-cameo-2"] {
             let built_in = profile_error(invalid(id)).to_string();
-            assert!(!built_in.contains("Open Settings"), "{built_in}");
+            assert!(!built_in.contains("in Machines"), "{built_in}");
         }
     }
 }

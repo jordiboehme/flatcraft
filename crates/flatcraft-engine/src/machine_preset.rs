@@ -11,7 +11,7 @@ use crate::session::Session;
 pub const PRESET_BUSY: &str = "This machine has a job running or waiting. Let it finish, or cancel it, then pick another preset. Changing horses mid-cut never ends well.";
 
 /// The machine carries a power-cycle or Eject mark.
-pub const PRESET_MARKED: &str = "This plotter needs your attention first. Do what its card in the Machines panel says, then pick another preset.";
+pub const PRESET_MARKED: &str = "This plotter needs your attention first. Do what its line in Machines says, then pick another preset.";
 
 /// The preset is not one of the machine's model ([`Machines::presets_for`]).
 pub const PRESET_NOT_OFFERED: &str = "That preset is not made for this plotter model. Pick one from the list: this model's preset or your own copy of it.";

@@ -3243,7 +3243,7 @@ fn hpgl_untested_card_asks_for_a_100_mm_line() {
     ));
     runner(&s).cancel(id);
     back_to_prepare(&mut h);
-    // Its row in Manage machines and its card in the Machines panel too.
+    // Its row in Machines and its card in the Machines panel too.
     open_manage(&mut h);
     assert!(card_says(
         &mut h,

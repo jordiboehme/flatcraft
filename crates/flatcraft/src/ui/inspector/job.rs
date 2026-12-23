@@ -1200,7 +1200,7 @@ pub fn tips_summary(snap: &Snapshot) -> String {
 /// The card of the Material tips section for the material `name`.
 pub fn tips_card(name: &str) -> String {
     format!(
-        "Tips that come with {name}: which side goes up and how to weed, and your own notes on the plotter and the material. Plotter notes go in Settings, in the plotter presets; notes on a material go in the Materials window, under Your notes."
+        "Tips that come with {name}: which side goes up and how to weed, and your own notes on the plotter and the material. Plotter notes go in Machines, under Presets; notes on a material go in the Materials window, under Your notes."
     )
 }
 
@@ -1237,7 +1237,7 @@ pub fn tips_body(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
         any = true;
     }
     if let Some(p) = &snap.plotter {
-        let change = format!("Change them in Settings, in the presets of {}.", p.name);
+        let change = format!("Change them in Machines, under Presets, on {}.", p.name);
         any |= preset_notes(ui, "Plotter notes", &p.name, p.notes.as_deref(), &change, t);
     }
     if let Some(m) = &snap.material {
@@ -1253,7 +1253,7 @@ pub fn tips_body(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     if !any {
         blocks::note(
             ui,
-            "No tips for this material, and no notes yet. Add notes on the plotter in Settings, in the plotter presets; notes on a material go in the Materials window, under Your notes.",
+            "No tips for this material, and no notes yet. Add notes on the plotter in Machines, under Presets; notes on a material go in the Materials window, under Your notes.",
             t.text_dim,
         );
     }

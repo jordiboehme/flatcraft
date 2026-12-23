@@ -1648,6 +1648,37 @@ fn lines_with(phrases: &[&str], allowed: impl Fn(&std::path::Path, &str) -> bool
     bad
 }
 
+/// Ways to say where the presets, the mats and the machines were before
+/// they got the workspace Machines.
+const OLD_PLACES: [&str; 10] = [
+    "under Profiles",
+    "in Profiles",
+    "Settings, Plotters",
+    "Settings, in the pre",
+    "Settings, in the plotter",
+    "plotter in Settings",
+    "Settings under Mats",
+    "in Manage machines",
+    "Use Manage machines",
+    "Open Settings to fix",
+];
+
+/// Every text, card, refusal and agent description leads to where a thing
+/// is now, and so do the comments and the guides.
+#[test]
+fn no_text_names_an_old_place() {
+    let mut bad = lines_with(&OLD_PLACES, |_, _| false);
+    let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    for guide in ["materials.md", "capture.md", "plotter-support.md"] {
+        let text = std::fs::read_to_string(docs.join(guide)).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            let old = OLD_PLACES.iter().filter(|p| line.contains(**p));
+            bad.extend(old.map(|p| format!("docs/{guide}:{}: {p}", n + 1)));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
 /// A preset that comes with FlatCraft is built-in, the others are the
 /// person's: no text a person reads says it another way. Comments do not
 /// count, and ids and code names stay.

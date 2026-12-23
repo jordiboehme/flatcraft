@@ -524,7 +524,7 @@ fn notes(input: &JobInput) -> Option<Item> {
         Check::Notes,
         "Your notes",
         lines.join("\n"),
-        "What you wrote on the plotter and the material. Plotter notes change in Settings, in the plotter presets; notes on a material change in the Materials window, under Your notes.",
+        "What you wrote on the plotter and the material. Plotter notes change in Machines, under Presets; notes on a material change in the Materials window, under Your notes.",
     ))
 }
 
@@ -1125,7 +1125,7 @@ fn scale(input: &JobInput) -> Item {
             p.name, p.scale_x, p.scale_y
         ));
     }
-    message.push_str(" For an exact check, make a test pattern (Home, Test patterns), pick Everything in its Test pattern section so it holds both 100 mm rulers, cut it and measure them: 1 mm off there is 1 % off. If the plotter cuts a little too long or too short, change Scale x or Scale y of the plotter in Settings (save it as your own preset first).");
+    message.push_str(" For an exact check, make a test pattern (Home, Test patterns), pick Everything in its Test pattern section so it holds both 100 mm rulers, cut it and measure them: 1 mm off there is 1 % off. If the plotter cuts a little too long or too short, change Scale x or Scale y of the plotter in Machines, under Presets (save it as your own preset first).");
     item(
         Check::Scale,
         "Size",
