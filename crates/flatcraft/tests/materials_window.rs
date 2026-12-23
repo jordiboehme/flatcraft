@@ -5487,3 +5487,60 @@ fn a_double_click_on_a_way_in_hits_nothing_there() {
         assert_ne!(st(&h).selected.as_deref(), Some("copy-paper"), "{way}");
     }
 }
+
+/// Nor does that second click change the view: it sorts nothing, switches
+/// neither to the graph nor the units, pins nothing and folds no panel.
+#[test]
+fn a_double_click_on_a_way_in_changes_no_view() {
+    use flatcraft::ui::rails::{SidePanel, collapse_name};
+    let fold = collapse_name(SidePanel::MaterialDetails);
+    let heads = [
+        ("Brand", Role::Button),
+        ("Graph", Role::Button),
+        (text::GRAMS, Role::Button),
+        (text::PIN, Role::Button),
+        (fold.as_str(), Role::Button),
+    ];
+    for (name, role) in heads {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        set_material(&s, "copy-paper");
+        let mut h = tall(&dir, &s);
+        let ctx = h.ctx.clone();
+        ctx.options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+        go(&mut h, Workspace::Prepare);
+        open(&mut h);
+        pick(&mut h, "copy-paper");
+        let at = in_window(&h, role, name).rect().center();
+        let looks = |h: &AppHarness| {
+            let folded = app(h)
+                .ui
+                .prepare
+                .panels
+                .collapsed(SidePanel::MaterialDetails);
+            let st = st(h);
+            let pick = st.selected.clone();
+            (st.view, st.units, st.sort, st.pinned.clone(), folded, pick)
+        };
+        let before = looks(&h);
+        for second in [true, false] {
+            go(&mut h, Workspace::Home);
+            for _ in 0..12 {
+                h.step();
+            }
+            if second {
+                // The first click, which leads here.
+                mouse(&mut h, at, true);
+                mouse(&mut h, at, false);
+            }
+            app_mut(&mut h).ui.workspace = Workspace::Materials;
+            h.step();
+            mouse(&mut h, at, true);
+            mouse(&mut h, at, false);
+            h.run_plan();
+            assert!(is_open(&h));
+            assert_eq!(looks(&h) == before, second, "{name}: {:?}", looks(&h));
+        }
+    }
+}

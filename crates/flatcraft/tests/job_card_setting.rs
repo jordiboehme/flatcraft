@@ -1137,6 +1137,8 @@ fn a_pen_step_says_one_pass() {
         .expect("the line");
     assert!(line.starts_with("This job: speed 4, force 11"), "{line}");
     assert!(!line.contains("passes"), "{line}");
+    let with_passes = "No cuts with 2 passes yet";
+    assert!(!line_starting(&h, with_passes));
     press(&mut h, "Cut values");
     let painted = common::painted_texts(&h);
     let summary = painted
@@ -1144,4 +1146,9 @@ fn a_pen_step_says_one_pass() {
         .find(|t| t.starts_with("Speed ") && t.contains(" \u{b7} Force "))
         .unwrap_or_else(|| panic!("no summary in {painted:?}"));
     assert!(summary.contains("Force 11 \u{b7} 1 pass"), "{summary}");
+    // A blade step says so.
+    run(&s, "steps.set", json!({ "id": 1, "tool": "blade" }));
+    run(&s, "job.set_overrides", json!({ "passes": 2 }));
+    h.run_plan();
+    assert!(line_starting(&h, with_passes));
 }

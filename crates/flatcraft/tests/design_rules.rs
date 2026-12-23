@@ -1049,6 +1049,7 @@ fn the_rules_name_tests_that_exist() {
         "the_check_compares_with_a_cut_of_this_machine",
         "an_hpgl_cutter_compares_its_passes_and_no_force",
         "a_double_click_on_a_way_in_hits_nothing_there",
+        "a_double_click_on_a_way_in_changes_no_view",
         "a_double_click_on_use_this_sets_no_other_force",
         "a_click_that_counts_takes_the_old_notice_away",
         "a_cuts_button_acts_on_the_cut_the_person_saw",
@@ -1734,17 +1735,40 @@ const OLD_PLACES: [&str; 12] = [
     "Use in this job",
 ];
 
+/// The guides under `dir`, but for the lists of the screenshots (their
+/// pictures and texts are made anew for a release) and the plans.
+fn guides_in(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let left_out = ["docs/images", "docs/site", "docs/superpowers"];
+        if path.is_dir() {
+            if !left_out.iter().any(|d| path.ends_with(d)) {
+                guides_in(&path, out);
+            }
+        } else if path.extension().is_some_and(|e| e == "md") {
+            out.push(path);
+        }
+    }
+}
+
 /// Every text, card, refusal and agent description leads to where a thing
 /// is now, and so do the comments and the guides.
 #[test]
 fn no_text_names_an_old_place() {
     let mut bad = lines_with(&OLD_PLACES, |_, _| false);
-    let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
-    for guide in ["materials.md", "capture.md", "plotter-support.md"] {
-        let text = std::fs::read_to_string(docs.join(guide)).unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut guides = Vec::new();
+    for dir in ["docs", "materials"] {
+        guides_in(&root.join(dir), &mut guides);
+    }
+    for known in ["docs/materials.md", "materials/README.md"] {
+        assert!(guides.contains(&root.join(known)), "{known} was not read");
+    }
+    for guide in guides {
+        let text = std::fs::read_to_string(&guide).unwrap();
         for (n, line) in text.lines().enumerate() {
             let old = OLD_PLACES.iter().filter(|p| line.contains(**p));
-            bad.extend(old.map(|p| format!("docs/{guide}:{}: {p}", n + 1)));
+            bad.extend(old.map(|p| format!("{}:{}: {p}", guide.display(), n + 1)));
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");

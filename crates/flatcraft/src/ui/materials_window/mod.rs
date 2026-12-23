@@ -115,9 +115,9 @@ pub struct MaterialsWindowState {
     pressed: Option<detail::Spot>,
     /// When the person came here, in seconds of egui's clock.
     came_at: f64,
-    /// This frame has the second click of a double-click that led here, and
-    /// the pick before it: that click means nothing here.
-    stray: Option<Option<String>>,
+    /// This frame has the second click of a double-click that led here: it
+    /// means nothing here ([`keep_off`]).
+    stray: bool,
     /// Scroll the selected row into view on the next frame.
     scroll_to_selected: bool,
     /// The scroll place of the list last frame, in points.
@@ -306,7 +306,7 @@ impl MaterialsWindowState {
         self.aimed = None;
         self.spots.clear();
         self.pressed = None;
-        self.stray = None;
+        self.stray = false;
     }
 
     /// Remembers what the person saw when they pressed the mouse: a click
@@ -322,18 +322,17 @@ impl MaterialsWindowState {
     }
 
     /// Notes a click that is the second (or third) one of a double-click
-    /// whose first click led here: whatever it falls on, a row or a button,
-    /// is not what the person meant.
+    /// whose first click led here: whatever it falls on is not what the
+    /// person meant.
     fn note_stray(&mut self, ctx: &egui::Context) {
         let apart = ctx.options(|o| o.input_options.max_double_click_delay);
         let left = egui::PointerButton::Primary;
-        let stray = ctx.input(|i| {
+        self.stray = ctx.input(|i| {
             let p = &i.pointer;
             let since = i.time - self.came_at;
             (p.button_double_clicked(left) && since <= apart)
                 || (p.button_triple_clicked(left) && since <= 2.0 * apart)
         });
-        self.stray = stray.then(|| self.selected.clone());
     }
 
     /// The ids of the rows the list shows, in its order (tests: the list
@@ -897,10 +896,20 @@ impl Do {
 
 // ---------------------------------------------------------------- app
 
+/// Keeps a stray click ([`MaterialsWindowState::note_stray`]) from all that
+/// `ui` draws in this frame, which looks as in any other one.
+fn keep_off(ui: &mut Ui, st: &MaterialsWindowState) {
+    if st.stray {
+        ui.visuals_mut().disabled_alpha = 1.0;
+        ui.disable();
+    }
+}
+
 /// Before the panels draw: the keys of the list, unless a dialog
 /// (`cx.modal`), a text field or an open list has them, also one of the
 /// bar's footers ([`cut_bar::list_open`]).
 pub(crate) fn before_panels(ui: &mut Ui, cx: &mut FrameCx<'_>) {
+    keep_off(ui, &cx.app.ui.materials);
     let ctx = ui.ctx();
     let st = &mut cx.app.ui.materials;
     let list_open = egui::Popup::is_any_open(ctx) || cut_bar::list_open(ctx);
@@ -980,9 +989,8 @@ impl FlatCraftApp {
             return;
         };
         let mut asked = std::mem::take(&mut st.asked);
-        if let Some(pick) = st.stray.take() {
+        if std::mem::take(&mut st.stray) {
             asked.clear();
-            st.selected = pick;
         }
         let t = self.tokens;
         let (types, steady_why) = (&s.frame.lists.types, s.frame.steady_why);
