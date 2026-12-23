@@ -1057,6 +1057,9 @@ pub struct DrawInput<'a> {
     pub t: &'a Tokens,
     /// Head travel to draw up to, mm.
     pub t_mm: f64,
+    /// Draws the travel. Not while the start of the roll is held: it runs to
+    /// the origin of before.
+    pub travel: bool,
     /// The previous run while a newer one runs: faded, no rings, no head.
     pub faded: bool,
 }
@@ -1113,7 +1116,7 @@ pub fn draw(painter: &egui::Painter, run: &SimRun, d: &DrawInput) -> (usize, usi
         axis.clear();
     };
     let flush_up = |up: &mut Vec<Pos2>| {
-        if up.len() > 1 {
+        if up.len() > 1 && d.travel {
             painter.extend(egui::Shape::dotted_line(up, travel, 5.0, 0.9));
         }
         up.clear();
@@ -1246,7 +1249,7 @@ fn draw_commanded(
                 continue;
             };
             let (end, whole) = advance(at, first, &mut left);
-            if at.distance(end) > 0.0 {
+            if at.distance(end) > 0.0 && d.travel {
                 painter.extend(egui::Shape::dotted_line(
                     &[screen(at), screen(end)],
                     travel,

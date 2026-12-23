@@ -1772,3 +1772,155 @@ fn the_roll_goes_with_the_held_band() {
         }
     }
 }
+
+/// Holds the button until egui takes the press for a drag, without a move.
+fn long_press(h: &mut AppHarness) {
+    let mut frames = 0;
+    while app(h).ui.cut.start_drag.is_none() {
+        assert!(frames < 600, "never a drag");
+        frames += 1;
+        h.step();
+    }
+    h.run_plan();
+}
+
+fn button(h: &mut AppHarness, at: egui::Pos2, button: egui::PointerButton, pressed: bool) {
+    h.event(egui::Event::PointerButton {
+        pos: at,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_plan();
+}
+
+/// Only a move along the feed changes the distance: not a long press, and
+/// not a move to the side.
+#[test]
+fn a_press_without_a_move_changes_nothing() {
+    for (own, tall) in [(3.0, 40.0), (25.4, 40.0), (6.0, 40.0), (300.0, 2900.0)] {
+        for aside in [0.0, 60.0] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = cameo(&dir);
+            rect_at(&s, 90.0, 100.0, 20.0, tall);
+            run(&s, "job.set_start_at_origin", json!({ "distance_mm": own }));
+            let mut h = prepare(&dir, &s);
+            let undo = undo_len(&s);
+            open_list(&mut h);
+            let place = |h: &AppHarness| held_or_not(h).center().y;
+            let y = place(&h);
+            let at = grab(&mut h, 60.0);
+            if aside == 0.0 {
+                long_press(&mut h);
+            } else {
+                h.hover_at(at + egui::vec2(aside, 1.0));
+                h.run_plan();
+                assert!(app(&h).ui.cut.start_drag.is_some());
+            }
+            assert!((place(&h) - y).abs() < 0.01, "{own}: the band stays");
+            let field = format!("{START_GAP} (modified)");
+            assert_eq!(field_text(&h, &field), own.to_string());
+            h.drop_at(at + egui::vec2(aside, 0.0));
+            wait_for_workers(&mut h);
+            assert_eq!((gap(&s), undo_len(&s)), (Some(own), undo), "{aside}");
+        }
+    }
+}
+
+/// The band, bright or not.
+fn held_or_not(h: &AppHarness) -> egui::Rect {
+    band(h).0.unwrap_or_else(|| held_band(h))
+}
+
+/// Only the primary button drags, and only its release sets the distance.
+/// The others pan, as beside the band.
+#[test]
+fn the_other_buttons_never_set_the_distance() {
+    use egui::PointerButton::{Middle, Secondary};
+    let dir = tempfile::tempdir().unwrap();
+    let s = jinka(&dir);
+    rect_at(&s, 90.0, 100.0, 20.0, 40.0);
+    let mut h = prepare(&dir, &s);
+    let undo = undo_len(&s);
+    for other in [Middle, Secondary] {
+        let at = band(&h).0.unwrap().center();
+        let before = app(&h).ui.cut.view.offset;
+        h.hover_at(at);
+        h.run_plan();
+        button(&mut h, at, other, true);
+        for part in [0.5, 1.0] {
+            h.hover_at(at + egui::vec2(30.0, 40.0) * part);
+            h.run_plan();
+            assert!(app(&h).ui.cut.start_drag.is_none());
+        }
+        button(&mut h, at + egui::vec2(30.0, 40.0), other, false);
+        let moved = app(&h).ui.cut.view.offset - before;
+        assert!((moved - egui::vec2(30.0, 40.0)).length() < 1.0, "{moved:?}");
+        h.event(egui::Event::PointerGone);
+        h.run_plan();
+    }
+    assert!(h.query_by_label("Distance: 5 mm (default)").is_none());
+    // A right click while the band is held gives up, and opens no menu.
+    let at = grab(&mut h, 60.0);
+    let to = pull(&mut h, at, 20.0);
+    assert!(h.query_by_label("25 mm").is_some());
+    button(&mut h, to, Secondary, true);
+    button(&mut h, to, Secondary, false);
+    assert!(app(&h).ui.cut.start_drag.is_none());
+    assert!(h.query_by_label("Distance: 5 mm (default)").is_none());
+    h.drop_at(to);
+    wait_for_workers(&mut h);
+    assert_eq!((gap(&s), undo_len(&s)), (None, undo));
+}
+
+/// While the band is held: no wheel moves the view, no travel runs to the
+/// origin of before, and a change of the document gives it up.
+#[test]
+fn nothing_else_happens_while_the_band_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = jinka(&dir);
+    let id = rect_at(&s, 90.0, 100.0, 20.0, 40.0);
+    let mut h = prepare(&dir, &s);
+    let dots = |h: &AppHarness| {
+        let canvas = app(h).ui.cut.canvas_rect;
+        let small = |s: &&egui::Shape| matches!(s, egui::Shape::Circle(c) if c.radius < 1.5 && canvas.contains(c.center));
+        painted(h).iter().filter(small).count()
+    };
+    for simulation in [false, true] {
+        app_mut(&mut h).ui.cut.sim_view = simulation;
+        wait_for_workers(&mut h);
+        assert!(dots(&h) > 5, "{simulation}: {}", dots(&h));
+        let at = grab(&mut h, 60.0);
+        pull(&mut h, at, 10.0);
+        assert_eq!(dots(&h), 0, "{simulation}");
+        let view = app(&h).ui.cut.view;
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -30.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+        });
+        h.event(egui::Event::Zoom(1.5));
+        h.run_plan();
+        assert_eq!(app(&h).ui.cut.view, view, "{simulation}");
+        // Escape gives up the drag and stays in the simulation.
+        h.key_press(egui::Key::Escape);
+        h.run_plan();
+        assert!(app(&h).ui.cut.start_drag.is_none());
+        assert_eq!(app(&h).ui.cut.sim_view, simulation);
+        h.drop_at(at);
+        h.run_plan();
+    }
+    app_mut(&mut h).ui.cut.sim_view = false;
+    h.run_plan();
+    let at = grab(&mut h, 60.0);
+    let to = pull(&mut h, at, 10.0);
+    run(&s, "object.move", json!({ "ids": [id], "dx_mm": 5.0 }));
+    h.run_plan();
+    assert!(app(&h).ui.cut.start_drag.is_none());
+    let undo = undo_len(&s);
+    h.drop_at(to);
+    wait_for_workers(&mut h);
+    assert_eq!((gap(&s), undo_len(&s)), (None, undo));
+}

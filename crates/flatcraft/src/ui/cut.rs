@@ -3652,6 +3652,8 @@ const ORIGIN_DOT: f32 = 5.0;
 
 /// How near a dragged distance snaps to 0 and to the default, mm.
 const SNAP_MM: f64 = 2.0;
+/// How far along the feed the pointer moves before the band goes with it.
+const PULL_FROM: f32 = metrics::SPACE_4;
 
 /// The band at the start of the roll while it is held: only it moves, and
 /// the project gets the distance when it is let go.
@@ -3665,8 +3667,13 @@ pub struct StartDrag {
     base: f64,
     /// The default distance, mm.
     default: f64,
+    /// The project's own distance then.
+    own: Option<f64>,
     /// Where it stands now, mm.
     at: f64,
+    /// The pointer has moved along the feed. Until then it is a press: a
+    /// long one counts as a drag for egui too.
+    moved: bool,
 }
 
 impl StartDrag {
@@ -3683,13 +3690,21 @@ impl StartDrag {
             from,
             base,
             default,
+            own: snap.job.start_gap_mm,
             at: base,
+            moved: false,
         })
     }
 
-    /// Moves it `mm` out of the roll from where it was taken: to whole
-    /// millimetres, and to 0 or the default when that is near.
-    fn pull(&mut self, mm: f64) {
+    /// The pointer is `points` out of the roll from where it took the band,
+    /// at `px_per_mm`: to whole millimetres, and to 0 or the default when
+    /// that is near.
+    fn pull(&mut self, points: f32, px_per_mm: f32) {
+        self.moved |= points.abs() >= PULL_FROM;
+        if !self.moved {
+            return;
+        }
+        let mm = f64::from(points / px_per_mm);
         let max = flatcraft_engine::start::MAX_START_GAP_MM;
         let at = (self.base + mm).round().clamp(0.0, max);
         let to = |target: f64| (at - target).abs();
@@ -3704,6 +3719,9 @@ impl StartDrag {
 
     /// The project's own distance as it stands, `None` for the default.
     pub fn gap(&self) -> Option<f64> {
+        if !self.moved {
+            return self.own;
+        }
         (self.at != self.default).then_some(self.at)
     }
 
@@ -3898,6 +3916,7 @@ fn start_grip(
     let on_band = band.union(dot);
     let grip = on_band.union(words.clone());
 
+    let was_held = st.start_drag.is_some();
     if drags
         && grip.drag_started_by(egui::PointerButton::Primary)
         && let Some(from) = ui.input(|i| i.pointer.press_origin())
@@ -3909,11 +3928,11 @@ fn start_grip(
         let stale = (drag.doc_id, drag.doc_rev) != (snap.doc_id, snap.doc_rev);
         if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
             let out = if b.above { -1.0 } else { 1.0 };
-            drag.pull(f64::from((p.y - drag.from) * out / st.view.px_per_mm));
+            drag.pull((p.y - drag.from) * out, st.view.px_per_mm);
         }
         if escape || stale || !drags {
             st.start_drag = None;
-        } else if grip.drag_stopped() {
+        } else if grip.drag_stopped_by(egui::PointerButton::Primary) {
             let gap = drag.gap();
             if gap != snap.job.start_gap_mm {
                 actions.push(Action::run(
@@ -3930,14 +3949,21 @@ fn start_grip(
     }
     let held = st.start_drag.is_some();
     if !held {
-        // It lies over the canvas, which still scrolls under it.
+        // It lies over the canvas, which still scrolls under it and pans
+        // with the other buttons.
         canvas::scroll_over(ui, &grip, &mut st.view);
+        if grip.dragged() && !ui.input(|i| i.pointer.primary_down()) {
+            st.view.offset += grip.drag_delta();
+        }
         let card = start_line_card(snap);
         super::groups::card(&words, start_text(snap), &card, None, false);
         // As wide as the canvas, so its card opens at the pointer.
         super::groups::card_at_pointer(&on_band, start_text(snap), &card, None, !b.above);
     }
-    grip.context_menu(|ui| start_menu(ui, snap, roll, actions));
+    // A right click while it is held only gives up.
+    if !was_held {
+        grip.context_menu(|ui| start_menu(ui, snap, roll, actions));
+    }
     let bright = held || drags && grip.hovered();
     if bright {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -4308,7 +4334,11 @@ fn cut_canvas(
             ),
             &step_inks(snap, t, mat_rgb),
             &mut st.labels,
-            st.show,
+            CutShow {
+                // It runs to the origin of before.
+                travel: st.show.travel && st.start_drag.is_none(),
+                ..st.show
+            },
             band.as_ref().map(|b| (b.band, band_colour(b, t), t)),
         );
         if crowded {
@@ -4356,7 +4386,9 @@ fn sim_canvas(
     (mat, contrast): ([u8; 3], Color32),
 ) {
     use super::simulate::{self as sim, DrawInput};
+    let travel = st.start_drag.is_none();
     let input = |view, t_mm, faded| DrawInput {
+        travel,
         view,
         mat,
         contrast,
