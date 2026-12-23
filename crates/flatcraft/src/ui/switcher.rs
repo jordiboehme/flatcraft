@@ -26,12 +26,9 @@ use super::metrics::TILE_PAD;
 const LIST_WIDTH: f32 = 380.0;
 /// The height of one row of the list.
 ///
-/// Six rows, the heading and the footer fit under the tile in the smallest
+/// Six rows and the heading fit under the tile in the smallest
 /// window ([`super::MIN_WINDOW`]); in a lower one the rows scroll.
 const ROW_HEIGHT: f32 = 56.0;
-
-/// The room of the line over the footer.
-const SEPARATOR: f32 = 6.0;
 
 /// The workspace keys, in the switcher's card: in the order of
 /// [`frame::WORKSPACES`], each with the key of its "Show ..." row in
@@ -92,9 +89,6 @@ pub fn marker_card(w: Workspace, n: usize) -> String {
         w.name(),
     )
 }
-
-/// The note under the list.
-pub const FOOTER: &str = "Layout, Prepare and Materials work on the open document. Jobs follows your machines, and the Journal remembers every job.";
 
 /// The ribbon row: the switcher, then the workspace's tools
 /// ([`frame::toolbar`]).
@@ -201,8 +195,8 @@ struct ListState {
     from_tile: bool,
 }
 
-/// The popup under the tile `tile`: the heading, one row per workspace and
-/// the footer. The rows scroll when the window is too low for all of them.
+/// The popup under the tile `tile`: the heading and one row per
+/// workspace. The rows scroll when the window is too low for all of them.
 ///
 /// The marked row has egui's focus, so there is one mark and a screen
 /// reader follows it: Down and Tab go to the next row, Up and Shift+Tab to
@@ -307,28 +301,9 @@ fn list(
                 }
             });
         }
-        // The rows get what the heading, the footer and the menu's margins
-        // leave of the room between the tile and the window's bottom.
-        let footer = egui::RichText::new(FOOTER)
-            .font(metrics::small())
-            .color(t.text_dim);
-        let footer_height = ui.fonts_mut(|f| {
-            f.layout(
-                FOOTER.to_owned(),
-                metrics::small(),
-                t.text_dim,
-                ui.available_width(),
-            )
-            .size()
-            .y
-        });
-        let below = 2.0 * metrics::SPACE_4 + metrics::SPACE_2 + SEPARATOR + footer_height;
-        let room = window_bottom
-            - tile.rect.bottom()
-            - heading_height
-            - below
-            - margin.sum().y
-            - metrics::SPACE_8;
+        // The rows get what the heading and the menu's margins leave of the room between the tile and the window's bottom.
+        let room =
+            window_bottom - tile.rect.bottom() - heading_height - margin.sum().y - metrics::SPACE_8;
         let mut rows = egui::ScrollArea::vertical()
             .id_salt("flatcraft-workspace-rows")
             .max_height(room.max(ROW_HEIGHT))
@@ -372,9 +347,6 @@ fn list(
                 }
             }
         });
-        ui.add_space(metrics::SPACE_2);
-        ui.add(egui::Separator::default().spacing(SEPARATOR));
-        ui.add(egui::Label::new(footer).wrap());
         ui.data_mut(|d| d.insert_temp(state_id, state));
         if picked.is_some() {
             ui.close();

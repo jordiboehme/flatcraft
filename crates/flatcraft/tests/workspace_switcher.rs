@@ -128,13 +128,12 @@ fn the_closed_tile_is_narrow_and_as_tall_as_the_ribbon() {
 }
 
 #[test]
-fn the_list_has_a_heading_rows_a_badge_and_a_footer() {
+fn the_list_has_a_heading_rows_and_a_badge() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
     to_layout(&mut h);
     open_list(&mut h);
     h.get_by_label("WORKSPACE");
-    h.get_by_label(switcher::FOOTER);
     h.get_by_role_and_label(Role::Button, "Layout");
     h.get_by_role_and_label(Role::Button, "Prepare");
     h.get_by_role_and_label(Role::Button, "Jobs");
@@ -155,10 +154,6 @@ fn the_list_has_a_heading_rows_a_badge_and_a_footer() {
         assert!(t.iter().any(|s| s == want), "missing {want:?} in {t:?}");
     }
     assert_eq!(t.iter().filter(|s| *s == "Current").count(), 1);
-    assert_eq!(
-        switcher::FOOTER,
-        "Layout, Prepare and Materials work on the open document. Jobs follows your machines, and the Journal remembers every job."
-    );
 }
 
 #[test]
@@ -222,28 +217,26 @@ fn the_list_fits_under_the_tile_in_the_smallest_window() {
         open_list(&mut h);
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
         let tile = h.get_by_role_and_label(Role::Button, "Workspace").rect();
-        let footer = h.get_by_label(switcher::FOOTER).rect();
         let rows: Vec<egui::Rect> = switcher::choices().map(|w| row_rect(&h, w)).collect();
-        for r in rows.iter().chain([&footer]) {
+        for r in &rows {
             assert!(window.contains_rect(*r), "{r:?} leaves {size:?}");
             assert!(r.top() >= tile.bottom(), "{r:?} covers the tile {tile:?}");
         }
         for pair in rows.windows(2) {
             assert!(pair[0].bottom() <= pair[1].top(), "{pair:?} overlap");
         }
-        assert!(rows.last().unwrap().bottom() <= footer.top());
         // Six workspaces fit the smallest window too: what is above the
         // rows and below them, as measured here, and six rows.
         let above = rows[0].top();
         let popup = painted(&h)
             .iter()
             .filter_map(|s| match s {
-                egui::Shape::Rect(r) if r.rect.contains_rect(footer) => Some(r.rect),
+                egui::Shape::Rect(r) if r.rect.contains_rect(*rows.last().unwrap()) => Some(r.rect),
                 _ => None,
             })
             .filter(|r| r.contains_rect(rows[0]) && r.width() < rows[0].width() + 40.0)
             .map(|r| r.bottom())
-            .fold(footer.bottom(), f32::max);
+            .fold(rows.last().unwrap().bottom(), f32::max);
         let below = popup - rows.last().unwrap().bottom();
         let six = above + 6.0 * (56.0 + 4.0) + below;
         assert!(six <= 600.0, "six rows need {six} pt");
@@ -258,10 +251,8 @@ fn a_low_window_scrolls_to_every_workspace() {
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 380.0));
     open_list(&mut h);
     let all: Vec<Workspace> = switcher::choices().collect();
-    // The heading and the footer stay on screen.
-    for text in ["WORKSPACE", switcher::FOOTER] {
-        assert!(window.contains_rect(h.get_by_label(text).rect()), "{text}");
-    }
+    // The heading stays on screen.
+    assert!(window.contains_rect(h.get_by_label("WORKSPACE").rect()));
     // It starts on the current one, though the pointer is on the tile.
     assert_eq!(focused_rows(&h), [Workspace::Jobs]);
     for _ in &all {
@@ -274,9 +265,8 @@ fn a_low_window_scrolls_to_every_workspace() {
             h.run_plan();
         }
         assert_eq!(focused_rows(&h), [*w]);
-        let (row, footer) = (row_rect(&h, *w), h.get_by_label(switcher::FOOTER).rect());
+        let row = row_rect(&h, *w);
         assert!(window.contains_rect(row), "{w:?} at {row:?}");
-        assert!(row.bottom() <= footer.top(), "{w:?} under the footer");
         assert!(row.top() >= h.get_by_label("WORKSPACE").rect().bottom());
     }
     h.key_press(egui::Key::Enter);

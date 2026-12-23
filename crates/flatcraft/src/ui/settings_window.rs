@@ -121,7 +121,7 @@ impl Page {
             Page::General => Icon::Settings,
             Page::Appearance => Icon::Palette,
             Page::Panels => Icon::Panels,
-            Page::Cutting => Icon::Cut,
+            Page::Cutting => Icon::Jobs,
             Page::Agents => Icon::Bot,
             Page::Shortcuts => Icon::Keyboard,
         }
