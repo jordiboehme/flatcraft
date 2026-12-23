@@ -522,8 +522,7 @@ fn the_details_panel_has_its_own_ids_and_pref() {
 }
 
 /// A fresh session (no import) in Jobs: the frame draws without a
-/// document snapshot and the panel and the main view say there is
-/// nothing yet.
+/// document snapshot and the panel says there is nothing yet.
 #[test]
 fn jobs_draws_without_a_document_snapshot() {
     use egui_kittest::kittest::Queryable as _;
@@ -533,15 +532,12 @@ fn jobs_draws_without_a_document_snapshot() {
     common::app_mut(&mut h).ui.workspace = Workspace::Jobs;
     common::RunPlan::run_plan(&mut h);
     h.get_by_label(jobs::panel::EMPTY);
-    h.get_by_label(jobs::preview::EMPTY);
     assert_eq!(
         jobs::panel::EMPTY,
         "No jobs yet. Send one from Prepare, and it shows up here."
     );
-    assert_eq!(
-        jobs::preview::EMPTY,
-        "Pick a job or a step on the right to see it here."
-    );
+    // Nothing to pick, so nothing asks to pick.
+    assert!(h.query_by_label_contains("Pick a job").is_none());
     let a = common::app(&h);
     assert!(a.ui.jobs.preview.rect.is_some(), "the preview has its rect");
     // No Layout or Prepare canvas was drawn.

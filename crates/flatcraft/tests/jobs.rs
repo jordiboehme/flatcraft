@@ -1036,7 +1036,6 @@ fn the_preview_names_the_machine_and_the_mat() {
     h.get_by_label("Workbench test · Mat 12x12");
     h.get_by_label("40 mm");
     h.get_by_label("30 mm");
-    assert!(h.query_by_label(preview::EMPTY).is_none());
 }
 
 #[test]
@@ -6340,6 +6339,25 @@ fn the_card_of_a_changed_job_fits_the_narrowest_jobs_panel() {
         }
     }
     assert!(wrong.is_empty(), "from {left}: {wrong:#?}");
+}
+
+/// What changed and the button that runs the job as then are on the screen
+/// together in the smallest window, without scrolling.
+#[test]
+fn what_changed_shows_with_run_it_as_then_in_the_smallest_window() {
+    let mut b = Bench::new(On::Plotter);
+    b.h.set_size(flatcraft::ui::MIN_WINDOW.into());
+    b.h.run_plan();
+    let id = b.changed(None);
+    let screen = b.h.ctx.content_rect();
+    let start =
+        b.h.get_by_role_and_label(Role::Button, start_check::AS_THEN);
+    let start = start.rect();
+    assert!(screen.contains_rect(start), "{start:?}");
+    for line in b.check(id).changed_since {
+        let r = b.h.get_by_label(&line).rect();
+        assert!(r.bottom() < start.top(), "{line}: {r:?} over {start:?}");
+    }
 }
 
 /// The preset "vs-cutter": a test machine that speaks HPGL and sends

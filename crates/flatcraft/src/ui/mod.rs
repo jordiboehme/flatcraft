@@ -5575,6 +5575,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         if let Some(card) = p.waiting_reports.remove(&active) {
             p.report = Some(card);
         }
+    app.follow_wait();
     }
     // A quit that waited for a long command or for jobs goes on once
     // they are done.

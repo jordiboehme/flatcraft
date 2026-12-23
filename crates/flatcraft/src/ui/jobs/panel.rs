@@ -24,6 +24,7 @@
 //! ([`FlatCraftApp::jobs_panel`](super::super::FlatCraftApp)).
 
 use egui::{RichText, Ui};
+use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobPhase, JobState, JobView, StepState};
 
 use super::tree::{Earlier, End, Group, JobRow, RowKey, StepRow, Swatch, mark_text, size_text};
@@ -353,17 +354,42 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
         let tz = jiff::tz::TimeZone::system();
         let state = &mut cx.app.ui;
         let st = &mut state.jobs;
+        let sc = &mut state.start_check;
+        let room = ui.available_rect_before_wrap();
+        st.foot.job = foot_job(st, sc, room.height());
+        // The buttons' height as they were drawn last.
+        let foot_h = match st.foot.job {
+            Some(_) => st.foot.height.max(metrics::CONTROL) + metrics::SPACE_8,
+            None => 0.0,
+        };
         let mut cards = Cards {
-            sc: &mut state.start_check,
+            sc,
             keyboard,
             now,
+            at_foot: st.foot.job,
+            foot: None,
         };
-        egui::ScrollArea::vertical()
+        let shown = egui::ScrollArea::vertical()
             .id_salt("flatcraft-jobs-tree")
             .auto_shrink([false, true])
+            .max_height((room.height() - foot_h).max(0.0))
             .show(ui, |ui| {
                 tree(ui, &t, st, &mut cards, &marked, &tz, &mut out)
             });
+        st.foot.all = shown.content_size.y + foot_h;
+        if let Some(foot) = cards.foot {
+            let at = egui::pos2(room.left(), room.bottom() - foot_h + metrics::SPACE_8);
+            let rect = egui::Rect::from_min_max(at, room.max);
+            let layout = egui::Layout::top_down(egui::Align::Min);
+            let mut buttons = child(ui, rect, layout);
+            start_check::foot_ui(&mut buttons, sc, foot, &t);
+            let height = buttons.min_rect().height();
+            if (height - st.foot.height).abs() > 0.5 {
+                st.foot.height = height;
+                ui.ctx().request_repaint();
+            }
+            ui.advance_cursor_after_rect(rect);
+        }
     }
     let st = &mut cx.app.ui.jobs;
     st.asked.extend(out.asks);
@@ -389,6 +415,40 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     }
 }
 
+/// The start check whose buttons stand at the foot of the panel, below the
+/// rows that scroll, so they are always on the screen.
+#[derive(Debug, Default)]
+pub(super) struct FootPlace {
+    job: Option<JobId>,
+    /// How high its buttons were drawn last.
+    height: f32,
+    /// How high everything was: the rows, the cards and all buttons.
+    all: f32,
+}
+
+/// The job of [`FootPlace`] in a panel with `room` points under its header:
+/// the only open card. With more open cards each keeps its buttons while
+/// everything fits, else the picked one's stand at the foot.
+fn foot_job(st: &JobsState, sc: &StartChecks, room: f32) -> Option<JobId> {
+    let open: Vec<JobId> = sc
+        .cards
+        .iter()
+        .map(|c| c.job)
+        .filter(|job| !sc.folded(*job))
+        .collect();
+    if let [] | [_] = open[..] {
+        return open.first().copied();
+    }
+    let picked = st.picked_row()?.live.as_ref()?.id;
+    // On a card the buttons may take two lines more than at the foot, so
+    // they go back only with room to spare, never to and fro.
+    let spare = match st.foot.job {
+        Some(_) => 3.0 * metrics::ROW,
+        None => 0.0,
+    };
+    (open.contains(&picked) && st.foot.all + spare > room).then_some(picked)
+}
+
 /// The start check cards, drawn under the steps their jobs wait at.
 struct Cards<'a> {
     sc: &'a mut StartChecks,
@@ -396,6 +456,10 @@ struct Cards<'a> {
     keyboard: bool,
     /// The window's clock, for the cards' quiet moment.
     now: std::time::Instant,
+    /// The card without its buttons ([`FootPlace`]), and what it hands on
+    /// for them.
+    at_foot: Option<JobId>,
+    foot: Option<start_check::Foot>,
 }
 
 /// The groups with their rows.
@@ -456,13 +520,14 @@ fn tree(
                 job_row(ui, t, row, open, stays, job_picked, tz, out);
                 // Also while one of its steps is picked.
                 if let Some(e) = &ended {
-                    ended_actions(ui, row, e, out);
+                    ended_actions(ui, t, row, e, out);
                 }
                 if open {
                     for s in &row.steps {
                         step_row(ui, t, row, s, step_picked == Some(s.index), out);
                         if let Some(e) = ended.as_ref().filter(|e| e.step == Some(s.index)) {
-                            indented(ui, spacing, |ui| {
+                            // In a column with the buttons of the job.
+                            indented(ui, metrics::ICON_BUTTON, spacing, |ui| {
                                 run_button(ui, row, &step_name(s), e, out);
                             });
                         }
@@ -486,15 +551,18 @@ fn check_card(
     ui: &mut Ui,
     t: &Tokens,
     cards: &mut Cards<'_>,
-    job: flatcraft_engine::jobs::JobId,
+    job: JobId,
     picked: bool,
     spacing: f32,
 ) {
     if cards.sc.card(job).is_none() {
         return;
     }
-    indented(ui, spacing, |ui| {
-        start_check::card_ui(ui, cards.sc, job, t, cards.keyboard && picked, cards.now);
+    indented(ui, metrics::INDENT, spacing, |ui| {
+        let keyboard = cards.keyboard && picked;
+        let at_foot = cards.at_foot == Some(job);
+        let foot = start_check::card_in(ui, cards.sc, job, t, keyboard, cards.now, at_foot);
+        cards.foot = cards.foot.take().or(foot);
     });
 }
 
@@ -560,7 +628,7 @@ fn under_step(ui: &mut Ui, t: &Tokens, j: &JobView, s: &StepRow, spacing: f32, o
     if watched.is_none() && !folder {
         return;
     }
-    indented(ui, spacing, |ui| {
+    indented(ui, metrics::INDENT, spacing, |ui| {
         if let Some((progress, left_s, phase)) = watched {
             watch_lines(ui, t, s, j.steps.len(), progress, left_s, phase);
         }
@@ -570,12 +638,12 @@ fn under_step(ui: &mut Ui, t: &Tokens, j: &JobView, s: &StepRow, spacing: f32, o
     });
 }
 
-/// `add` under a step row, indented like the step's text, in the panel's
-/// usual spacing `spacing`.
-fn indented(ui: &mut Ui, spacing: f32, add: impl FnOnce(&mut Ui)) {
+/// `add` under a step row, `left` points in (`INDENT`: like the step's
+/// text), in the panel's usual spacing `spacing`.
+fn indented(ui: &mut Ui, left: f32, spacing: f32, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .inner_margin(egui::Margin {
-            left: metrics::INDENT as i8,
+            left: left as i8,
             right: 0,
             top: metrics::SPACE_4 as i8,
             bottom: metrics::SPACE_8 as i8,
@@ -603,7 +671,7 @@ fn heading(ui: &mut Ui, t: &Tokens, title: &str, what: &str) {
 
 /// The height of a row: its line and the caption line under it.
 fn row_height(ui: &Ui) -> f32 {
-    metrics::ROW + metrics::line_height(ui, &metrics::caption())
+    metrics::ROW + metrics::line_height(ui, &metrics::small())
 }
 
 /// The click area of a row, with its accessible name and fill; returns
@@ -623,8 +691,13 @@ fn row_area(ui: &mut Ui, name: &str, picked: bool) -> (egui::Response, egui::Rec
     if let Some(fill) = fill {
         ui.painter().rect_filled(rect, 0.0, fill);
     }
-    let line = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), metrics::ROW));
-    let below = egui::Rect::from_min_max(egui::pos2(rect.left(), line.bottom()), rect.max);
+    // What stands at the right end keeps clear of the row's fill.
+    let width = rect.width() - metrics::SPACE_8;
+    let line = egui::Rect::from_min_size(rect.min, egui::vec2(width, metrics::ROW));
+    let below = egui::Rect::from_min_max(
+        egui::pos2(rect.left(), line.bottom()),
+        egui::pos2(line.right(), rect.bottom()),
+    );
     (r, line, below)
 }
 
@@ -672,7 +745,14 @@ pub(in crate::ui) fn paint_swatch(
     rect: egui::Rect,
     r: &egui::Response,
 ) {
-    let [red, green, blue] = s.colour;
+    paint_square(ui, t, s.colour, rect);
+    let name = swatch_name(s);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
+}
+
+/// The square of a material colour alone, without a name.
+pub(in crate::ui) fn paint_square(ui: &Ui, t: &Tokens, colour: [u8; 3], rect: egui::Rect) {
+    let [red, green, blue] = colour;
     ui.painter().rect(
         rect,
         0.0,
@@ -680,8 +760,16 @@ pub(in crate::ui) fn paint_swatch(
         egui::Stroke::new(metrics::HAIRLINE, t.field_border),
         egui::StrokeKind::Inside,
     );
-    let name = swatch_name(s);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
+}
+
+/// The colour of a state word: `alert` for a row that waits for the person
+/// or failed.
+fn word_ink(t: &Tokens, picked: bool, alert: bool) -> egui::Color32 {
+    match (picked, alert) {
+        (true, _) => t.text,
+        (false, true) => t.warn_text,
+        (false, false) => t.text_dim,
+    }
 }
 
 /// One job row.
@@ -702,11 +790,7 @@ fn job_row(
     }
     let dim = if picked { t.text } else { t.text_dim };
     let (word, waits) = state_word(row);
-    let ink = match (picked, waits) {
-        (true, _) => t.text,
-        (false, true) => t.warn_text,
-        (false, false) => t.text_dim,
-    };
+    let ink = word_ink(t, picked, waits || word == FAILED);
     // Right end first: the buttons of a live job, then its state word.
     let mut right = child(ui, line, egui::Layout::right_to_left(egui::Align::Center));
     if let Some(j) = &row.live {
@@ -767,7 +851,7 @@ fn job_row(
     text(
         &mut sub_ui,
         RichText::new(job_line(row))
-            .font(metrics::caption())
+            .font(metrics::small())
             .color(dim),
     );
 }
@@ -872,10 +956,10 @@ struct Ended {
     run: Option<Ask>,
 }
 
-/// Rate..., the button that shows the file, "Run it again" and "Use these
-/// settings" under a picked job that ended, in as many lines as they need.
+/// Why a job failed, then Rate..., the button that shows the file, "Run it
+/// again" and "Use these settings" under a picked job that ended, in as many lines as they need.
 /// While a step is picked, "Run it again" stands under the step.
-fn ended_actions(ui: &mut Ui, row: &JobRow, e: &Ended, out: &mut Out) {
+fn ended_actions(ui: &mut Ui, t: &Tokens, row: &JobRow, e: &Ended, out: &mut Out) {
     let margin = egui::Margin {
         left: metrics::ICON_BUTTON as i8,
         right: 0,
@@ -884,6 +968,9 @@ fn ended_actions(ui: &mut Ui, row: &JobRow, e: &Ended, out: &mut Out) {
     };
     egui::Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
+        if let End::Failed(why) = &row.end {
+            ui.add(egui::Label::new(RichText::new(why).color(t.warn_text)).wrap());
+        }
         ui.horizontal_wrapped(|ui| {
             if let Some(entry) = &row.rate {
                 let r = line_button(ui, RATE, true);
@@ -944,11 +1031,7 @@ fn step_row(ui: &mut Ui, t: &Tokens, row: &JobRow, s: &StepRow, picked: bool, ou
     }
     let dim = if picked { t.text } else { t.text_dim };
     let (word, waits) = step_word(row, s);
-    let ink = match (picked, waits) {
-        (true, _) => t.text,
-        (false, true) => t.warn_text,
-        (false, false) => t.text_dim,
-    };
+    let ink = word_ink(t, picked, waits || word == FAILED);
     let mut right = child(ui, line, egui::Layout::right_to_left(egui::Align::Center));
     self::word(&mut right, RichText::new(&word).color(ink));
     let used = right.min_rect().width() + metrics::SPACE_8;
@@ -980,7 +1063,7 @@ fn step_row(ui: &mut Ui, t: &Tokens, row: &JobRow, s: &StepRow, picked: bool, ou
     text(
         &mut sub_ui,
         RichText::new(step_line(s))
-            .font(metrics::caption())
+            .font(metrics::small())
             .color(dim),
     );
 }

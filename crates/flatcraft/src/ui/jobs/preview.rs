@@ -1,6 +1,5 @@
 //! The main view of Jobs: the picked job or step, drawn from what the
-//! job froze when it was sent (D18). Until something is picked it says
-//! how to pick. Jobs has no document, so this never reads a snapshot.
+//! job froze when it was sent (D18). Without jobs it is empty. Jobs has no document, so this never reads a snapshot.
 //!
 //! A job the runner still holds is drawn like the Prepare canvas: its mat
 //! or roll, the toolpaths of the picked step (or of every step) in their
@@ -43,8 +42,6 @@ use crate::ui::job_picture::{OnePicture, Shows, Source as PictureSource};
 use crate::ui::theme::Tokens;
 use crate::ui::{IconLook, fonts, icon_button, icon_button_width, lock, metrics};
 
-/// What the view says while nothing is picked.
-pub const EMPTY: &str = "Pick a job or a step on the right to see it here.";
 /// The accessible name of the picture of a job without a plan.
 pub const PICTURE_NAME: &str = "Picture of the job";
 /// Why a job whose plan was never kept, or was deleted since, shows its
@@ -520,7 +517,8 @@ fn readable(ui: &Ui, texts: impl IntoIterator<Item = (Rect, String)>) {
 }
 
 /// The arrows with the width and height of `bounds` (mat mm): the width
-/// above the box, the height right of it (left of it where only there is
+/// above the box, or under it where it would cover `title`, the machine
+/// and mat over the media; the height right of it (left of it where only there is
 /// room for its text), each with its whole
 /// millimetres, "<w> mm" and "<h> mm" (as the rows say the size).
 /// Returns where the two texts stand, with the texts.
@@ -528,6 +526,7 @@ pub fn dimension_arrows(
     painter: &egui::Painter,
     view: &CanvasView,
     bounds: kurbo::Rect,
+    title: Rect,
     t: &Tokens,
 ) -> [(Rect, String); 2] {
     let r = view.rect_to_screen(bounds);
@@ -543,23 +542,30 @@ pub fn dimension_arrows(
             }
         }
     };
-    // The width, above the box, with ticks down to its corners.
-    let y = r.top() - gap;
+    let size = |text: &str| {
+        let font = fonts::medium(metrics::TEXT_SMALL);
+        let galley = painter.layout_no_wrap(text.to_string(), font, t.text);
+        galley.size()
+    };
+    // The width, with ticks to the corners of the box.
+    let text = format!("{} mm", bounds.width().round() as i64);
+    let mid = r.center().x;
+    let over = Align2::CENTER_BOTTOM.anchor_size(pos2(mid, r.top() - gap - head), size(&text));
+    let over = over.union(Rect::from_x_y_ranges(r.x_range(), r.top() - gap..=r.top()));
+    let (edge, out, align) = if over.expand(metrics::SPACE_2).intersects(title) {
+        (r.bottom(), 1.0, Align2::CENTER_TOP)
+    } else {
+        (r.top(), -1.0, Align2::CENTER_BOTTOM)
+    };
+    let y = edge + out * gap;
     for x in [r.left(), r.right()] {
-        mark_line(painter, [pos2(x, r.top()), pos2(x, y - head)], t);
+        mark_line(painter, [pos2(x, edge), pos2(x, y + out * head)], t);
     }
     arrow(pos2(r.left(), y), pos2(r.right(), y));
-    let width = plate(
-        painter,
-        pos2(r.center().x, y - head),
-        Align2::CENTER_BOTTOM,
-        format!("{} mm", bounds.width().round() as i64),
-        t,
-    );
+    let width = plate(painter, pos2(mid, y + out * head), align, text, t);
     // The height, beside the box.
     let text = format!("{} mm", bounds.height().round() as i64);
-    let font = fonts::medium(metrics::TEXT_SMALL);
-    let text_w = painter.layout_no_wrap(text.clone(), font, t.text).size().x;
+    let text_w = size(&text).x;
     let room = gap + head + metrics::SPACE_4 + text_w + metrics::SPACE_2;
     let clip = painter.clip_rect();
     let left = r.right() + room > clip.right() && r.left() - room > clip.left() + canvas::RULER;
@@ -727,19 +733,8 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let out = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(t.bg))
         .show(ui, |ui| match shown {
-            Shown::Nothing => {
-                st.fit = None;
-                ui.centered_and_justified(|ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(EMPTY)
-                                .font(metrics::secondary())
-                                .color(t.text_dim),
-                        )
-                        .wrap(),
-                    );
-                });
-            }
+            // Only without jobs: the panel says how to get one.
+            Shown::Nothing => st.fit = None,
             Shown::Plan {
                 frozen,
                 only,
@@ -889,9 +884,6 @@ fn plan_view(
             None,
         );
     }
-    let mut texts: Vec<(Rect, String)> = bounds
-        .map(|b| dimension_arrows(&painter, &view, b, t).to_vec())
-        .unwrap_or_default();
     // The machine and mat above the media, inside the canvas.
     let top = view.rect_to_screen(fit);
     let galley = painter.layout_no_wrap(
@@ -906,13 +898,14 @@ fn plan_view(
         (top.top() - metrics::SPACE_4).max(lowest),
     );
     let at = at - vec2(0.0, galley.size().y);
-    texts.insert(
-        0,
-        (Rect::from_min_size(at, galley.size()), label.to_string()),
-    );
+    let title = Rect::from_min_size(at, galley.size());
+    let mut texts = vec![(title, label.to_string())];
+    if let Some(b) = bounds {
+        texts.extend(dimension_arrows(&painter, &view, b, title, t));
+    }
     // Over the mat (the view is closer than the whole mat, or a roll goes on
     // above) it stands on a plate, readable on any mat.
-    let on = Rect::from_min_size(at, galley.size()).expand(metrics::SPACE_2);
+    let on = title.expand(metrics::SPACE_2);
     let goes_on_above = m.roll.is_some_and(|r| r.edge == Edge::Bottom);
     if goes_on_above || on.intersects(top) {
         painter.rect_filled(on, t.radius, t.panel);

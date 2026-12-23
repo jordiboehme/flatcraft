@@ -2992,8 +2992,10 @@ fn two_waits_show_two_open_cards_and_start_acts_on_the_picked_one() {
     app_mut(&mut h).ui.workspace = Workspace::Jobs;
     h.run_plan();
     // Both rows open, both cards drawn.
-    h.get_by_label(&card_title(&h, first));
-    h.get_by_label(&card_title(&h, second));
+    // (The picked one's title also stands over its buttons at the foot.)
+    for id in [first, second] {
+        assert!(h.query_all_by_label(&card_title(&h, id)).count() > 0);
+    }
     assert_eq!(
         h.query_all_by_role_and_label(Role::Button, "Start cutting")
             .count(),
@@ -3153,41 +3155,56 @@ fn enter_alone_starts_nothing() {
 
 #[test]
 fn with_the_preference_tab_reaches_only_the_picked_cards_start() {
-    let (_d, s, mut h, clock, [first, second]) = two_waits(false);
-    keyboard_start(&s);
-    app_mut(&mut h).ui.jobs.picked = Some(Pick::new(RowKey::Job(first), Some(0)));
-    app_mut(&mut h).ui.workspace = Workspace::Jobs;
-    h.run_plan();
-    past_quiet(&mut h, &clock);
-    // The start button of the card a focused button belongs to: the
-    // card whose title is the nearest above it.
-    let owner = |h: &AppHarness, at: egui::Rect| {
-        [first, second]
-            .into_iter()
-            .filter_map(|id| {
-                let top = h.get_by_label(&card_title(h, id)).rect().top();
-                (top < at.top()).then_some((id, top))
-            })
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(id, _)| id)
-    };
-    let mut reached = false;
-    for _ in 0..60 {
-        one_frame(&mut h, &[Key::Tab]);
-        let focused: Vec<_> = h
-            .query_all_by_role_and_label(Role::Button, "Start cutting")
-            .filter(|n| n.accesskit_node().is_focused())
-            .map(|n| n.rect())
-            .collect();
-        for r in focused {
-            assert_eq!(owner(&h, r), Some(first), "Tab reached the other card");
-            reached = true;
+    // Tall enough for both cards with their buttons, then with the picked
+    // one's at the foot of the panel.
+    for tall in [true, false] {
+        let (_d, s, mut h, clock, [first, second]) = two_waits(false);
+        if tall {
+            h.set_size(egui::vec2(1400.0, 2400.0));
         }
+        keyboard_start(&s);
+        app_mut(&mut h).ui.jobs.picked = Some(Pick::new(RowKey::Job(first), Some(0)));
+        app_mut(&mut h).ui.workspace = Workspace::Jobs;
+        h.run_plan();
+        past_quiet(&mut h, &clock);
+        // The start button of the card a focused button belongs to: the
+        // card whose title is the nearest above it.
+        let owner = |h: &AppHarness, at: egui::Rect| {
+            [first, second]
+                .into_iter()
+                .filter_map(|id| {
+                    let top = h.get_by_label(&card_title(h, id)).rect().top();
+                    (top < at.top()).then_some((id, top))
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(id, _)| id)
+        };
+        let at_foot = |h: &AppHarness, at: egui::Rect| {
+            let bottom = h.ctx.content_rect().bottom();
+            (0.0..20.0).contains(&(bottom - at.bottom()))
+        };
+        let mut reached = false;
+        for _ in 0..60 {
+            one_frame(&mut h, &[Key::Tab]);
+            let focused: Vec<_> = h
+                .query_all_by_role_and_label(Role::Button, "Start cutting")
+                .filter(|n| n.accesskit_node().is_focused())
+                .map(|n| n.rect())
+                .collect();
+            for r in focused {
+                let mine = match tall {
+                    true => owner(&h, r) == Some(first),
+                    false => at_foot(&h, r),
+                };
+                assert!(mine, "Tab reached the other card, tall: {tall}");
+                reached = true;
+            }
+        }
+        assert!(reached, "Tab never reaches the picked card's Start");
+        holds("60 Tabs", || {
+            waits_at_start(&s, first) && waits_at_start(&s, second)
+        });
     }
-    assert!(reached, "Tab never reaches the picked card's Start");
-    holds("60 Tabs", || {
-        waits_at_start(&s, first) && waits_at_start(&s, second)
-    });
 }
 
 #[test]
