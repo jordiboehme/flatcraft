@@ -86,7 +86,7 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, method=Image.Q
 | `layout.png` | Layout, nothing selected, on a Cameo 2; the `make-something` sample: stencil headline with Auto bridges, planets with outlines, a rocket, a Centre line text and an Auto-copy row of stars; the Job card shows your setting for light cardstock and FlatCraft's suggestion |
 | `prepare.png` | Prepare with a mat on a Cameo 2: "Moon shot", a design in three colours (drawn by the test), split into the steps Yellow, Red and Turquoise and shown in its vinyl; the cut order, the start arrows and the travel of the yellow step, the Plan panel on the right |
 | `prepare-dark.png` | The same in the Dark theme |
-| `prepare-roll.png` | Prepare with a roll 300 mm wide on a Jinka XL Pro 721: the yellow band "Start of the roll" at the lower edge, and a shop sign (a cup drawn by the test and the words GOOD COFFEE) right at it |
+| `prepare-roll.png` | Prepare with a roll 300 mm wide on a Jinka XL Pro 721: the yellow band "Start of the roll" at the lower edge, and a shop sign in light turquoise vinyl (a cup drawn by the test and the words GOOD COFFEE) right at it |
 | `simulation.png` | Prepare with the simulation of the rocket tags open on a Cameo 2: "Your plotter: Not graded", the grade with FlatCraft's correction, the numbers and the three cut orders. Hints is folded, so all three show whole |
 | `home.png` | Home with the samples |
 | `jobs.png` | Jobs: "Moon shot" on a Cameo 2, its yellow step is done and its red step waits at the start check: the large preview of the red step, what to do by hand, the sheet's colour and the buttons at the foot |

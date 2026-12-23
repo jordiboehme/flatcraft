@@ -590,6 +590,10 @@ const CUP_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="110mm" h
 <path d="M30 28 C22 20 36 14 28 4 C42 12 30 20 36 28Z M46 28 C38 20 52 14 44 4 C58 12 46 20 52 28Z M62 28 C54 20 68 14 60 4 C74 12 62 20 68 28Z"/>
 </svg>"#;
 
+/// The vinyl of the shop sign: a light turquoise, so the numbers, the cut
+/// lines and the yellow band read.
+const SIGN_COLOUR: &str = "#8FD3CB";
+
 /// A shop sign in vinyl on a roll of a Jinka XL Pro 721 in
 /// Prepare: the yellow band lies along the edge where the cut starts.
 fn roll_window(theme: Theme) -> (tempfile::TempDir, AppHarness) {
@@ -631,6 +635,12 @@ fn roll_window(theme: Theme) -> (tempfile::TempDir, AppHarness) {
     run(&s, "job.set_plotter", json!({ "id": JINKA.0.0 }));
     run(&s, "job.set_media", json!({ "id": "roll" }));
     run(&s, "job.set_roll_width", json!({ "width_mm": 300 }));
+    let step = run(&s, "steps.list", json!({}))["steps"][0]["id"].clone();
+    run(
+        &s,
+        "steps.set",
+        json!({ "id": step, "material_colour": SIGN_COLOUR }),
+    );
     run(&s, "object.select", json!({ "ids": [] }));
     save_as(&dir, &s, "Coffee sign");
     let mut h = harness(&dir, s);

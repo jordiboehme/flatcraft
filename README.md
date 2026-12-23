@@ -100,7 +100,7 @@ One Rust app. No account, no cloud, no subscription. Where we're going, we don't
 
 *Prepare: one screen for the whole job, here with one step per colour. Numbers for the order, arrows for the direction, a dot where each cut starts, dotted lines for the travel, holes first. Send is the one big button.*
 
-![Prepare with a roll on a Jinka XL Pro 721 in the Light theme. A yellow band with dark arrows lies along the lower edge of the roll, with a dot at its right end and the words "Start of the roll". A shop sign, a cup over the words GOOD COFFEE, stands right above the band, close to its right end.](docs/images/prepare-roll.png)
+![Prepare with a roll on a Jinka XL Pro 721 in the Light theme. A yellow band with dark arrows lies along the lower edge of the roll, with a dot at its right end and the words "Start of the roll". A shop sign in light turquoise vinyl, a cup over the words GOOD COFFEE, stands right above the band, close to its right end.](docs/images/prepare-roll.png)
 
 *A roll in Prepare: the yellow band shows where the roll starts, and the job sits right at it.*
 
