@@ -141,7 +141,7 @@ fn a_sliver_inside_one_path_reads_as_before() {
     assert_eq!(found[0]["paths"], 1);
     assert_eq!(
         found[0]["message"],
-        "'o': FlatCraft leaves out 1 part thinner than 0.12 mm, because a blade cannot cut around it. That is normal for very fine details."
+        "'o': FlatCraft leaves out 1 part thinner than 0.12 mm, because a blade cannot cut around it."
     );
     assert_eq!(found[0]["hint"], THIN_SLIVERS_HINT);
 }
@@ -192,7 +192,7 @@ fn a_sliver_and_a_strip_are_counted_together() {
     assert_eq!(found[0]["paths"], 2);
     assert_eq!(
         found[0]["message"],
-        "'both': FlatCraft leaves out 1 part thinner than 0.12 mm, because a blade cannot cut around it. That is normal for very fine details. 1 strip between two of its shapes is thinner than 1.5 mm, so it may tear when you cut or weed it."
+        "'both': FlatCraft leaves out 1 part thinner than 0.12 mm, because a blade cannot cut around it. 1 strip between two of its shapes is thinner than 1.5 mm, so it may tear when you cut or weed it."
     );
     assert_eq!(found[0]["hint"], THIN_SLIVERS_AND_STRIPS_HINT);
 }

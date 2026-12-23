@@ -143,6 +143,9 @@ pub struct PieceFacts {
     pub no_area: usize,
     /// Filled shapes dropped as slivers (see [`fill_edges`]).
     pub slivers: usize,
+    /// Shapes that surely come out as several pieces, since a thin bridge
+    /// between their wide parts is one of the `slivers`.
+    pub fell_apart: usize,
     /// Necks the weld of a merged outline made: places where parts of
     /// different paths meet only along a strip thinner than the knife's
     /// narrowest feature, with no stroke on it. The strip is not cut, so
@@ -724,10 +727,10 @@ fn union_of(
     out.bridges = layer.map(Arc::new);
     out.order = objects.iter().map(|o| (o.id, Flags::of(o))).collect();
     for o in objects {
-        let slivers = out.facts(o.id).slivers;
-        if slivers > 0 {
+        let facts = out.facts(o.id);
+        if facts.slivers > 0 {
             out.warnings
-                .push(sliver_warning(&o.name, slivers, min_width_mm));
+                .push(sliver_warning(&o.name, facts, min_width_mm));
         }
     }
     out.parts = parts;
@@ -783,10 +786,10 @@ fn one_step_cut_geometry(
     }
     dashes::apply(objects, &mut out, tol, min_width_mm);
     for o in objects {
-        let slivers = out.facts(o.id).slivers;
-        if slivers > 0 {
+        let facts = out.facts(o.id);
+        if facts.slivers > 0 {
             out.warnings
-                .push(sliver_warning(&o.name, slivers, min_width_mm));
+                .push(sliver_warning(&o.name, facts, min_width_mm));
         }
     }
     Some(Arc::new(out))
@@ -814,27 +817,34 @@ pub(crate) fn merged_seed(
     Arc::new(out)
 }
 
-/// The warning about `n` filled slivers of the object `name` that are
-/// thinner than `width_mm` and not cut.
-pub fn sliver_warning(name: &str, n: usize, width_mm: f64) -> String {
+/// The warning about the filled slivers in the `facts` of the object `name`,
+/// which are thinner than `width_mm` and not cut.
+pub fn sliver_warning(name: &str, facts: PieceFacts, width_mm: f64) -> String {
     let name: String = name
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    format!("'{name}': {}", too_thin(n, &format!("{width_mm} mm")))
+    format!("'{name}': {}", too_thin(facts, &format!("{width_mm} mm")))
 }
 
-/// What the person reads about `n` parts thinner than `width`: what is left
-/// out, why, and that nothing is wrong.
-pub(crate) fn too_thin(n: usize, width: &str) -> String {
-    let (parts, them) = if n == 1 {
-        ("1 part".to_string(), "it")
+/// What the person reads about the parts in `facts` thinner than `width`:
+/// what is left out and why, and that a shape comes out in pieces.
+pub(crate) fn too_thin(facts: PieceFacts, width: &str) -> String {
+    let (parts, them, bridge) = if facts.slivers == 1 {
+        ("1 part".to_string(), "it", "It is a narrow bridge")
     } else {
-        (format!("{n} parts"), "them")
+        let parts = format!("{} parts", facts.slivers);
+        (parts, "them", "A narrow bridge is among them")
     };
-    format!(
-        "FlatCraft leaves out {parts} thinner than {width}, because a blade cannot cut around {them}. That is normal for very fine details."
-    )
+    let mut text = format!(
+        "FlatCraft leaves out {parts} thinner than {width}, because a blade cannot cut around {them}."
+    );
+    if facts.fell_apart > 0 {
+        text.push_str(&format!(
+            " {bridge}, so the shape comes out as several pieces."
+        ));
+    }
+    text
 }
 
 /// The pieces of `o` cut with `options` (placed with `affine`), as
@@ -1052,8 +1062,10 @@ fn outline_pieces(
     let mut facts = PieceFacts::default();
     let mut bounds: Option<Rect> = None;
     for (i, p) in geometry.iter().enumerate() {
-        let (cut, slivers) = cut_path_counted(p, options, affine, tol, min_width_mm);
+        let (cut, left) = cut_path_counted(p, options, affine, tol, min_width_mm);
+        let slivers = left.slivers;
         facts.slivers += slivers;
+        facts.fell_apart += left.fell_apart;
         if let Some(b) = path_box(p, options, affine, &cut, slivers) {
             bounds = Some(bounds.map_or(b, |a| a.union(b)));
         }
@@ -1332,9 +1344,9 @@ pub fn cut_bounds_of(
         .iter()
         .filter_map(|p| {
             if cuts_its_fill(p, options, affine) {
-                let (cut, slivers) =
+                let (cut, left) =
                     cut_path_counted(p, options, affine, knife.tolerance_mm, knife.min_width_mm);
-                path_box(p, options, affine, &cut, slivers)
+                path_box(p, options, affine, &cut, left.slivers)
             } else {
                 shape_bounds(p, options, affine)
             }
@@ -1447,7 +1459,7 @@ pub fn cut_path(
     cut_path_counted(path, options, placed_affine, tolerance_mm, min_width_mm).0
 }
 
-/// [`cut_path`], and how many filled slivers it dropped. The cross-object
+/// [`cut_path`], and what it dropped (`slivers` and `fell_apart`). The cross-object
 /// modes cut one path as object outlines do: what other paths change is
 /// worked out by [`object_pieces`] and [`objects_cut_geometry`].
 pub fn cut_path_counted(
@@ -1456,11 +1468,11 @@ pub fn cut_path_counted(
     placed_affine: Affine,
     tolerance_mm: f64,
     min_width_mm: f64,
-) -> (Vec<BezPath>, usize) {
+) -> (Vec<BezPath>, PieceFacts) {
     let placed = placed_affine * &path.path;
     let options = &for_knife(options, min_width_mm);
     match options.mode {
-        CutMode::AllLines => (vec![placed], 0),
+        CutMode::AllLines => (vec![placed], PieceFacts::default()),
         CutMode::ObjectOutlines | CutMode::MergedOutline | CutMode::VisibleOutline => {
             let tolerance = if tolerance_mm.is_finite() {
                 tolerance_mm.max(MIN_TOLERANCE_MM)
@@ -1523,16 +1535,16 @@ fn object_outlines(
     affine: Affine,
     tolerance: f64,
     min_width: f64,
-) -> (Vec<BezPath>, usize) {
+) -> (Vec<BezPath>, PieceFacts) {
     if !is_finite(&placed) {
         // Booleans need finite coordinates; the pipeline refuses the rest.
-        return (vec![placed], 0);
+        return (vec![placed], PieceFacts::default());
     }
     let style = outline_style(paint, options, affine);
     let shapes = match (paint.fill, style) {
         // Stroke-only paths with a centre-line stroke and unpainted paths:
         // the path itself.
-        (None, None) => return (vec![placed], 0),
+        (None, None) => return (vec![placed], PieceFacts::default()),
         // A fill with no stroke or a centre-line stroke.
         (Some(rule), None) => {
             let stroke_width = paint
@@ -1549,7 +1561,7 @@ fn object_outlines(
         .filter(|c| c.len() >= 3)
         .map(|c| ring(c))
         .collect();
-    (rings, 0)
+    (rings, PieceFacts::default())
 }
 
 /// The painted area of the placed path `placed` with an outline stroke
@@ -1637,7 +1649,7 @@ fn fill_edges(
     stroke_width: Option<f64>,
     tolerance: f64,
     min_width: f64,
-) -> (Vec<BezPath>, usize) {
+) -> (Vec<BezPath>, PieceFacts) {
     let mut fill: Vec<Contour> = Vec::new();
     let mut lines: Vec<BezPath> = Vec::new();
     // The stroked centre lines of the subpaths that make the fill, for
@@ -1703,7 +1715,7 @@ fn fill_edges(
     // cut. A stroked sliver shows through its stroke: it is cut once,
     // along its middle ([`sliver_once`]). A fill-only one is dropped and
     // counted.
-    let mut slivers = 0;
+    let mut left = PieceFacts::default();
     let mut once: Vec<BezPath> = Vec::new();
     let mut kept: Vec<Vec<Contour>> = Vec::new();
     // A shape wide on average can still be thin along part of its length
@@ -1719,7 +1731,7 @@ fn fill_edges(
         if w < min_width {
             match stroke_width {
                 Some(_) => once.extend(sliver_once(&shape, &centre, min_width)),
-                None => slivers += 1,
+                None => left.slivers += 1,
             }
             continue;
         }
@@ -1733,7 +1745,8 @@ fn fill_edges(
                     .map(|n| neck_cut(n, min_width))
                     .collect::<Option<Vec<_>>>(),
                 None => {
-                    slivers += split.necks.len();
+                    left.slivers += split.necks.len();
+                    left.fell_apart += usize::from(split.falls_apart(min_width));
                     Some(Vec::new())
                 }
             };
@@ -1756,7 +1769,7 @@ fn fill_edges(
     out.extend(lines);
     out.extend(once);
     out.extend(spur_cuts);
-    (out, slivers)
+    (out, left)
 }
 
 /// The one cut of a stroked sliver `shape` (an outer contour and its
@@ -2066,6 +2079,15 @@ pub(crate) struct Necks {
     pub wide: Vec<Vec<Contour>>,
     /// Every neck.
     pub necks: Vec<Neck>,
+}
+
+impl Necks {
+    /// Without its necks the shape is cut as several pieces. It may stay one:
+    /// a neck can also be a thin side of a hole.
+    fn falls_apart(&self, min_width: f64) -> bool {
+        let cut = |s: &&Vec<Contour>| mean_width(std::slice::from_ref(*s)) >= min_width;
+        self.wide.iter().filter(cut).count() > 1
+    }
 }
 
 /// One neck of a shape ([`split_necks`]).
@@ -3455,8 +3477,8 @@ pub(crate) mod tests {
             for c in &shape {
                 path.extend(ring(c));
             }
-            let (out, slivers) = fill_edges(&path, OverlayFill::NonZero, Some(0.2), 0.01, 0.125);
-            assert_eq!((out.len(), slivers), (shape.len(), 0));
+            let (out, left) = fill_edges(&path, OverlayFill::NonZero, Some(0.2), 0.01, 0.125);
+            assert_eq!((out.len(), left.slivers), (shape.len(), 0));
             assert_eq!(NECK_OPENINGS.get(), 0, "{shape:?}");
             assert_eq!(SKELETONS.get(), 0);
         }

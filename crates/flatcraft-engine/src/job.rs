@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 use crate::commands::profile_error;
 use crate::commands::project::{in_config, resolve_strict};
-use crate::cutgeom::{self, CutGeometry, CutPiece, PieceFacts};
+use crate::cutgeom::{self, CutGeometry, CutPiece};
 use crate::cutlog;
 use crate::destination::Destination;
 use crate::gate::{self, GateDecision};
@@ -2252,11 +2252,10 @@ pub(crate) fn build_planned_with(
         }
         let before = placed.len();
         place_pieces(o.id, cut.pieces(o.id), &mut placed);
-        let PieceFacts {
-            no_area, slivers, ..
-        } = cut.facts(o.id);
-        if slivers > 0 {
-            warnings.push(cutgeom::sliver_warning(&o.name, slivers, cut.min_width_mm));
+        let left = cut.facts(o.id);
+        let no_area = left.no_area;
+        if left.slivers > 0 {
+            warnings.push(cutgeom::sliver_warning(&o.name, left, cut.min_width_mm));
             if placed.len() > before {
                 // The issue says the same as the warning just pushed.
                 covered_warnings.push(warnings.len() - 1);
@@ -2265,12 +2264,7 @@ pub(crate) fn build_planned_with(
         if placed.len() > before {
             // Thin strips between two paths are cut, so only the issue
             // names them.
-            issues.extend(report::thin_slivers_issue(
-                input,
-                o,
-                slivers,
-                cut.pieces(o.id),
-            ));
+            issues.extend(report::thin_slivers_issue(input, o, left, cut.pieces(o.id)));
         }
         if no_area > 0 {
             let what = if no_area == 1 {

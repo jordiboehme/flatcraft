@@ -1426,7 +1426,7 @@ fn a_stroked_dumbbell_cuts_its_bar_once_and_its_ends_as_rings() {
 #[test]
 fn a_fill_only_dumbbell_drops_its_bar_as_a_sliver() {
     let o = object(dumbbell(0.06), fill_only(), CutOptions::default());
-    let (paths, slivers) = flatcraft_engine::cutgeom::cut_path_counted(
+    let (paths, left) = flatcraft_engine::cutgeom::cut_path_counted(
         &o.geometry[0],
         &o.cut,
         o.transform.affine(o.local_bounds),
@@ -1439,7 +1439,7 @@ fn a_fill_only_dumbbell_drops_its_bar_as_a_sliver() {
         subs.iter()
             .all(|s| s.1 && (s.0.area().abs() - 100.0).abs() < 0.01)
     );
-    assert_eq!(slivers, 1);
+    assert_eq!(left.slivers, 1);
 }
 
 #[test]
@@ -1751,6 +1751,40 @@ fn a_dropped_bar_is_named_in_the_sliver_hint() {
         "{hint}"
     );
     assert!(!hint.contains('\u{2014}'), "{hint}");
+}
+
+/// What is left out can be the bridge that holds a shape together: the
+/// short text says that it comes out as several pieces, in the check, the
+/// preview and the warning, and only then.
+#[test]
+fn a_shape_that_falls_apart_says_so() {
+    const APART: &str = "It is a narrow bridge, so the shape comes out as several pieces.";
+    let bell = r#"<path d="M10 10 H20 V14.97 H40 V10 H50 V20 H40 V15.03 H20 V20 H10 Z"/>"#;
+    // A frame that is thin along a part of one side: without that part it
+    // is open, but still one piece.
+    let frame = r#"<path fill-rule="evenodd" d="M10 10 H50 V40 H10 Z M15 10.06 H45 V35 H15 Z"/>"#;
+    let square = r#"<rect x="70" y="70" width="10" height="10"/><rect x="20" y="70" width="40" height="0.06"/>"#;
+    for mode in ["object_outlines", "merged_outline", "visible_outline"] {
+        for (svg, apart) in [(bell, true), (frame, false), (square, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = session(&dir);
+            let params = json!({ "svg": svg200(svg), "name": "bell" });
+            run(&mut s, "object.import_svg", params);
+            let params = json!({ "ids": [], "mode": mode });
+            run(&mut s, "object.set_cut_options", params);
+            let c = run(&mut s, "document.check", json!({}));
+            let p = run(&mut s, "job.preview", json!({}));
+            for (what, v) in [
+                ("check", &c["issues"]),
+                ("preview", &p["issues"]),
+                ("warnings", &p["warnings"]),
+            ] {
+                let said = v.to_string();
+                assert!(said.contains("leaves out 1 part"), "{mode} {what}: {said}");
+                assert_eq!(said.contains(APART), apart, "{mode} {what} {svg}: {said}");
+            }
+        }
+    }
 }
 
 /// The cut of a job that starts at the origin is the cut of Layout,
