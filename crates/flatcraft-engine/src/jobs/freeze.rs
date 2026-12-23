@@ -330,6 +330,7 @@ pub fn freeze(
                         profiles_revision: s.profiles.revision(),
                         materials_revision: s.materials_revision(),
                         roll_gap: s.prefs.roll_start_gap().to_bits(),
+                        plotter_id: profile.id.clone(),
                         strategy: input.job.primary().strategy,
                         grid: crate::simulate::SimGrid::Device,
                         step: step.id,

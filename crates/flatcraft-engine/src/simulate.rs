@@ -110,6 +110,9 @@ pub struct SimKey {
     /// `Preferences::roll_start_gap()` as bits: where a job on a roll
     /// starts.
     pub roll_gap: u64,
+    /// The plotter preset the job was planned with: the document's, or the
+    /// one of the machine the window sends it to.
+    pub plotter_id: String,
     /// The strategy the job was planned with.
     pub strategy: CutStrategy,
     pub grid: SimGrid,
@@ -228,6 +231,18 @@ pub fn snapshot(
     snapshot_step(s, strategy, grid, None)
 }
 
+/// [`snapshot`] on the plotter preset `plotter_id`, for the window: a send
+/// plans with the preset of the machine it goes to
+/// ([`crate::jobs::send::plan_profile_id`]).
+pub fn snapshot_on(
+    s: &Session,
+    strategy: Option<CutStrategy>,
+    grid: SimGrid,
+    plotter_id: &str,
+) -> Result<SimInput, CommandError> {
+    snapshot_with(s, strategy, grid, None, plotter_id)
+}
+
 /// [`snapshot`] of the step `step` (the active step when `None`).
 /// Refused when the document has no such step.
 pub fn snapshot_step(
@@ -235,6 +250,16 @@ pub fn snapshot_step(
     strategy: Option<CutStrategy>,
     grid: SimGrid,
     step: Option<flatcraft_core::document::StepId>,
+) -> Result<SimInput, CommandError> {
+    snapshot_with(s, strategy, grid, step, &s.doc().document.job.plotter_id)
+}
+
+fn snapshot_with(
+    s: &Session,
+    strategy: Option<CutStrategy>,
+    grid: SimGrid,
+    step: Option<flatcraft_core::document::StepId>,
+    plotter_id: &str,
 ) -> Result<SimInput, CommandError> {
     let st = s.doc();
     let doc = &st.document;
@@ -245,7 +270,7 @@ pub fn snapshot_step(
         .ok_or_else(|| crate::steps::missing(step))?;
     let plotter = s
         .profiles
-        .plotter(&doc.job.plotter_id)
+        .plotter(plotter_id)
         .map_err(crate::commands::profile_error)?;
     let material = s.resolve_material(own, &plotter, None)?;
     let sheet = st.sheet();
@@ -278,6 +303,7 @@ pub fn snapshot_step(
             profiles_revision: s.profiles.revision(),
             materials_revision: s.materials_revision(),
             roll_gap: s.prefs.roll_start_gap().to_bits(),
+            plotter_id: plotter_id.to_string(),
             strategy,
             grid,
             step,
@@ -524,7 +550,7 @@ pub fn store(s: &mut Session, run: Arc<SimRun>) -> bool {
     // shown, read by an agent or reused for a send as the job's own.
     let built_for_now = s
         .profiles
-        .plotter(&s.docs[i].document.job.plotter_id)
+        .plotter(&run.key.plotter_id)
         .is_ok_and(|p| p == run.job.built_for);
     if !built_for_now {
         return false;

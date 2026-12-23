@@ -1429,8 +1429,8 @@ fn source(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec
 // ---------------------------------------------------------------- hints
 
 /// What the hints are checked for: the document, its revision, the
-/// profiles' revision and the selection.
-type HintKey = (u64, u64, u64, Vec<u64>);
+/// profiles' revision, the selection and the preset the job is planned with.
+type HintKey = (u64, u64, u64, Vec<u64>, String);
 
 /// Checks objects of a job input: `report::check_selection_until`, which
 /// gives up (`None`) when its third argument says stop; tests replace it
@@ -1568,6 +1568,7 @@ impl Hints {
             snap.doc_rev,
             snap.profiles_rev,
             snap.selection.iter().copied().collect(),
+            snap.plan_preset().to_string(),
         )
     }
 

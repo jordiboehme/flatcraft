@@ -3313,6 +3313,81 @@ fn use_opens_the_file_and_puts_the_settings_back() {
     assert_eq!(notice(&h).1, None, "the button is gone");
 }
 
+/// A design on a roll keeps its start at the origin and its own distance:
+/// the settings of a job are the material's, never the place of the cut.
+#[test]
+fn use_keeps_the_start_at_the_origin() {
+    for (on, gap, first) in [
+        (true, Some(20.0), 20.0),
+        (true, None, 5.0),
+        (false, None, 140.0),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        common::held::add_machine(&s, "jinka-xl-pro-1351", "Jinka", None);
+        exec(
+            &s,
+            "job.set_plotter",
+            serde_json::json!({ "id": "jinka-xl-pro-1351" }),
+        );
+        exec(&s, "job.set_media", serde_json::json!({ "id": "roll" }));
+        exec(
+            &s,
+            "job.set_roll_width",
+            serde_json::json!({ "width_mm": 200 }),
+        );
+        exec(
+            &s,
+            "job.set_start_at_origin",
+            serde_json::json!({ "on": on, "distance_mm": gap }),
+        );
+        let path = saved_fox(&dir, &s);
+        exec(&s, "project.open", serde_json::json!({ "path": path }));
+        let square = s.lock().unwrap().doc().document.objects[0].id.0;
+        exec(
+            &s,
+            "object.move",
+            serde_json::json!({ "ids": [square], "x_mm": 50.0, "y_mm": 140.0 }),
+        );
+        let mut job = fox_job(Some(&path));
+        job.steps[0].passes = 3;
+        let mut h = use_window(&dir, &s, vec![job]);
+        let start = |s: &SharedSession| {
+            let g = s.lock().unwrap();
+            let j = &g.doc().document.job;
+            (j.start_at_origin, j.start_gap_mm, j.media_id.clone())
+        };
+        let before = start(&s);
+        assert_eq!((before.0, before.1), (on, gap));
+        pick_only(&mut h, "Fox");
+        use_it(&mut h, jn::USE);
+        assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+        assert_eq!(
+            s.lock().unwrap().doc().document.job.steps[0].passes,
+            Some(3)
+        );
+        assert_eq!(start(&s), before);
+        // Prepare shows it there and the plan cuts it there.
+        common::wait_for_workers(&mut h);
+        let ctx = h.ctx.clone();
+        let sn = flatcraft::ui::prepare::snapshot_with(app_mut(&mut h), &ctx, true);
+        let (line, _) = flatcraft::ui::cut::start_line(&sn).expect("a start line");
+        let plan = app(&h).ui.cut.job().expect("a plan");
+        let cut = plan.plan.toolpaths.iter();
+        let cut = cut.filter(|t| t.kind == flatcraft_path::ToolpathKind::Cut);
+        let ys: Vec<f64> = cut.flat_map(|t| t.points.iter().map(|p| p.y)).collect();
+        let (top, bottom) = ys
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(a, b), y| (a.min(*y), b.max(*y)));
+        if on {
+            assert_eq!(line.p0.y, sn.roll.unwrap().length_mm);
+            assert!((line.p0.y - bottom - first).abs() < 0.3, "{bottom}");
+        } else {
+            assert!((top - first).abs() < 0.3, "{top}");
+        }
+    }
+}
+
 #[test]
 fn use_goes_to_the_tab_of_the_file() {
     let dir = tempfile::tempdir().unwrap();

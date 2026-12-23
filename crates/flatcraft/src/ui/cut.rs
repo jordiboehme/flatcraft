@@ -193,9 +193,10 @@ impl std::fmt::Debug for PlanWorker {
 
 /// The document, its revision, the profiles' revision, the materials
 /// revision (`Session::materials_revision`: a new setting changes the
-/// speed) and the default distance on a roll ([`Snapshot::roll_gap`]) the
-/// times of the steps are worked out for.
-pub type EstimateKey = (u64, u64, u64, u64, u64);
+/// speed), the default distance on a roll ([`Snapshot::roll_gap`]) and the
+/// preset the job is planned with ([`Snapshot::plan_preset`]) the times of
+/// the steps are worked out for.
+pub type EstimateKey = (u64, u64, u64, u64, u64, String);
 
 /// What the place of a cut is worked out from: the document, its revision
 /// (the mirror answer is in it), the profiles' revision, the materials
@@ -306,7 +307,7 @@ impl Clone for Estimates {
     /// A copy keeps the times and starts idle.
     fn clone(&self) -> Self {
         Self {
-            key: self.key,
+            key: self.key.clone(),
             steps: self.steps.clone(),
             active: self.active,
             running: None,
@@ -327,8 +328,8 @@ impl std::fmt::Debug for Estimates {
 
 impl Estimates {
     /// The document state the times belong to (or are worked out for).
-    pub fn key(&self) -> Option<EstimateKey> {
-        self.key
+    pub fn key(&self) -> Option<&EstimateKey> {
+        self.key.as_ref()
     }
 
     /// True while the time of a step other than the active one is still
@@ -348,14 +349,15 @@ impl Estimates {
 
     /// The time of each step of the document state `key`, in cut order,
     /// `None` when they belong to another state.
-    pub fn of(&self, key: EstimateKey) -> Option<Vec<(u32, StepTime)>> {
-        (self.key == Some(key)).then(|| self.steps.iter().map(|e| (e.id, e.time)).collect())
+    pub fn of(&self, key: &EstimateKey) -> Option<Vec<(u32, StepTime)>> {
+        (self.key.as_ref() == Some(key))
+            .then(|| self.steps.iter().map(|e| (e.id, e.time)).collect())
     }
 
     /// The plans of the steps of the document state `key` other than
     /// `active`, in cut order, as far as they are built.
-    pub fn other_plans(&self, key: EstimateKey, active: u32) -> Vec<&Arc<JobResult>> {
-        if self.key != Some(key) {
+    pub fn other_plans(&self, key: &EstimateKey, active: u32) -> Vec<&Arc<JobResult>> {
+        if self.key.as_ref() != Some(key) {
             return Vec::new();
         }
         self.steps
@@ -1695,14 +1697,8 @@ fn export_machine(snap: &Snapshot) -> bool {
 /// material colour when it has one and its estimated time; a click makes that step active, so its plan shows. Under it the
 /// time of the whole job.
 fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
-    let key = (
-        snap.doc_id,
-        snap.doc_rev,
-        snap.profiles_rev,
-        snap.materials_rev,
-        snap.roll_gap,
-    );
-    let times = st.estimates.of(key);
+    let key = snap.estimate_key();
+    let times = st.estimates.of(&key);
     let time_of = |id: u32| -> StepTime {
         times
             .as_ref()
@@ -2670,14 +2666,8 @@ fn other_steps(st: &CutState, snap: &Snapshot) -> Others {
     if !snap.several_steps() {
         return Others::Nothing;
     }
-    let key = (
-        snap.doc_id,
-        snap.doc_rev,
-        snap.profiles_rev,
-        snap.materials_rev,
-        snap.roll_gap,
-    );
-    let Some(times) = st.estimates.of(key) else {
+    let key = snap.estimate_key();
+    let Some(times) = st.estimates.of(&key) else {
         return Others::Unknown;
     };
     let export = export_machine(snap);
@@ -3908,15 +3898,9 @@ fn cut_canvas(
         });
     }
     if !sim_view && snap.several_steps() {
-        let key = (
-            snap.doc_id,
-            snap.doc_rev,
-            snap.profiles_rev,
-            snap.materials_rev,
-            snap.roll_gap,
-        );
+        let key = snap.estimate_key();
         let inks = step_inks(snap, t, mat_rgb);
-        for plan in st.estimates.other_plans(key, snap.active_step.0) {
+        for plan in st.estimates.other_plans(&key, snap.active_step.0) {
             draw_step_lines(
                 &painter,
                 &view,

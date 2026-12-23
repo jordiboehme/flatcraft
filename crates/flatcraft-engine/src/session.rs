@@ -1452,8 +1452,10 @@ impl Session {
             return false;
         };
         let st = &self.docs[index];
-        // A flipped or moved input is the cut's, never the document's.
-        if input.job.steps.len() != st.document.job.steps.len()
+        // A flipped or moved input is the cut's, never the document's, and
+        // so is one on the preset of the machine the job goes to.
+        if input.plotter.id != st.document.job.plotter_id
+            || input.job.steps.len() != st.document.job.steps.len()
             || input.pen()
             || input.cut_mirror.is_some()
             || input.start.is_some()

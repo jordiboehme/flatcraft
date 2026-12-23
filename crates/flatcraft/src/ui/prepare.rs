@@ -1719,6 +1719,8 @@ pub struct Snapshot {
     pub all_steps_shown: bool,
     /// "Pick what stays" is on (`PrepareState::keep_pick`).
     pub keep_picking: bool,
+    /// The preset the job is planned with: [`Snapshot::cut_plotter`], else
+    /// the document's. The roll, the start and every plan come from it.
     pub plotter: Option<PlotterProfile>,
     /// The preset the job plans with on the machine it goes to
     /// ([`super::cut_bar::MachineChoice::cut_plotter`]): what the job
@@ -2062,6 +2064,25 @@ impl Snapshot {
             .filter_map(ObjView::bounds)
             .filter(|b| b.is_finite())
             .fold(media, |all, b| all.union(b))
+    }
+
+    /// The id of the preset the job is planned with, part of every key of
+    /// a planned cut: a machine can get another one while the document stays
+    /// as it is.
+    pub fn plan_preset(&self) -> &str {
+        plan_preset(self.plotter.as_ref(), &self.job)
+    }
+
+    /// What the times of the steps are worked out for.
+    pub fn estimate_key(&self) -> super::cut::EstimateKey {
+        (
+            self.doc_id,
+            self.doc_rev,
+            self.profiles_rev,
+            self.materials_rev,
+            self.roll_gap,
+            self.plan_preset().to_string(),
+        )
     }
 
     /// Whether the roll only shows how wide the material is, and the design
@@ -2588,6 +2609,14 @@ fn recall_now(
     flatcraft_engine::recall::recall(log, &profile.id, &[now], &name)
 }
 
+/// The id of `plotter`, else the one the document names.
+fn plan_preset<'a>(
+    plotter: Option<&'a PlotterProfile>,
+    job: &'a flatcraft_core::document::JobSettings,
+) -> &'a str {
+    plotter.map_or(job.plotter_id.as_str(), |p| p.id.as_str())
+}
+
 /// [`snapshot`], plus the job input when `want_job` is true. Shapes with
 /// more than [`INLINE_ELEMENTS`] path elements are built on a worker
 /// thread; until one is ready the object shows its last shape (or none),
@@ -2670,27 +2699,63 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let want_scan = super::inspector::font_picker::wants_scan(ctx);
     // The time of each step shows in Prepare only.
     let in_cut = app.ui.workspace == super::Workspace::Prepare;
-    let estimates_key = app.ui.cut.estimates.key();
-    let estimates_known = |key| estimates_key == Some(key);
+    let estimates_key = app.ui.cut.estimates.key().cloned();
+    let estimates_known = |key| estimates_key.as_ref() == Some(key);
     let mut snap = {
         let mut s = lock(&app.session);
         open = s.docs.iter().map(|d| d.id()).collect();
-        let roll = flatcraft_engine::roll::extent(&mut s);
-        let st = s.doc();
-        let doc_id = st.id();
-        let job = st.document.job.clone();
+        let doc_id = s.doc().id();
+        let job = s.doc().document.job.clone();
         let plotter_result = s.profiles.plotter(&job.plotter_id);
-        // The step being edited: its material shows, its plan is cut.
-        let active = st.document.active_step();
-        let active_step = job.step(active).unwrap_or_else(|| job.primary());
-        let step_material_id = active_step.material_id.clone();
         // A preset with a bad value: say why and how to fix it.
         let profile_problem = plotter_result
             .as_ref()
             .err()
             .filter(|e| matches!(e, flatcraft_device::ProfileError::Invalid { .. }))
             .map(flatcraft_engine::commands::profile_problem_text);
-        let plotter = plotter_result.ok();
+        let document_plotter = plotter_result.ok();
+        let pick = picks.get(&doc_id);
+        let choice = match cached {
+            Some((key, choice))
+                if key.matches(&s, doc_id, pick, &job.plotter_id, sent_elsewhere) =>
+            {
+                app.ui.cut.machine_cache = Some((key, Arc::clone(&choice)));
+                choice
+            }
+            _ => {
+                let key = super::cut_bar::ChoiceKey::of(
+                    &s,
+                    doc_id,
+                    pick,
+                    &job.plotter_id,
+                    sent_elsewhere,
+                );
+                let made = super::cut_bar::MachineChoice::of(
+                    &s,
+                    pick,
+                    &job.plotter_id,
+                    document_plotter.as_ref(),
+                );
+                fresh_choice = Some(key);
+                Arc::new(made)
+            }
+        };
+        // The preset the job is planned with, for all that says how it is
+        // cut: the roll and its start, the plan, the material's values. The
+        // machine may have another one of the document's plotter model.
+        let plotter = choice
+            .cut_plotter
+            .clone()
+            .or_else(|| document_plotter.clone());
+        let on_its_preset = plotter.as_ref().is_none_or(|p| p.id == job.plotter_id);
+        let roll = plotter
+            .as_ref()
+            .and_then(|p| flatcraft_engine::roll::extent(&mut s, p));
+        let st = s.doc();
+        // The step being edited: its material shows, its plan is cut.
+        let active = st.document.active_step();
+        let active_step = job.step(active).unwrap_or_else(|| job.primary());
+        let step_material_id = active_step.material_id.clone();
         // What the active step cuts with on this plotter, from the
         // material database.
         let resolve = |step: &flatcraft_core::document::Step| {
@@ -2938,11 +3003,20 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             .as_ref()
             .filter(|_| wants_test_cut)
             .and_then(|m| ladder_pages.get(&s, &m.id, None, false));
-        let cut_now = match (&plotter, &whole_material) {
+        // The canvas draws the document as the engine has it, with the
+        // document's own preset.
+        let canvas_material = if on_its_preset {
+            whole_material.clone()
+        } else {
+            document_plotter
+                .as_ref()
+                .and_then(|p| s.resolve_material(job.primary(), p, None).ok())
+        };
+        let cut_now = match (&document_plotter, &canvas_material) {
             (Some(_), Some(_)) => s.current_cut_geometry().map(Ok),
             _ => None,
         };
-        cut_pending = match (cut_now, &plotter, &whole_material) {
+        cut_pending = match (cut_now, &document_plotter, &canvas_material) {
             (Some(g), _, _) => Some(g),
             (None, Some(p), Some(m)) if ask_cut && !cut_view.asked(cut_key) => {
                 let no_sheet = Default::default();
@@ -2956,28 +3030,6 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 .shared(cut_key)))
             }
             _ => None,
-        };
-        let pick = picks.get(&doc_id);
-        let choice = match cached {
-            Some((key, choice))
-                if key.matches(&s, doc_id, pick, &job.plotter_id, sent_elsewhere) =>
-            {
-                app.ui.cut.machine_cache = Some((key, Arc::clone(&choice)));
-                choice
-            }
-            _ => {
-                let key = super::cut_bar::ChoiceKey::of(
-                    &s,
-                    doc_id,
-                    pick,
-                    &job.plotter_id,
-                    sent_elsewhere,
-                );
-                let made =
-                    super::cut_bar::MachineChoice::of(&s, pick, &job.plotter_id, plotter.as_ref());
-                fresh_choice = Some(key);
-                Arc::new(made)
-            }
         };
         // What differs from the last good cut: worked out again only when
         // what it reads changed.
@@ -3115,14 +3167,16 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             // The document's cached cut geometry seeds the build,
             // which runs outside the lock (`CutState::update`).
             // The canvas worker builds under the same key: one build
-            // serves both.
+            // serves both, while both cut with the same knife.
             (Some(p), Some(m)) => {
-                Ok(
-                    JobInput::from_parts_on(&st.document, p.clone(), m, sheet.as_ref())
-                        .with_seed(st.cached_cut_geometry())
-                        .shared(cut_key)
-                        .with_mirror(mirror.clone()),
-                )
+                let input = JobInput::from_parts_on(&st.document, p.clone(), m, sheet.as_ref())
+                    .with_seed(st.cached_cut_geometry())
+                    .with_mirror(mirror.clone());
+                Ok(if on_its_preset {
+                    input.shared(cut_key)
+                } else {
+                    input
+                })
             }
             _ => JobInput::of(&s),
         });
@@ -3157,9 +3211,10 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             s.profiles.revision(),
             s.materials_revision(),
             roll_gap,
+            plan_preset(plotter.as_ref(), &job).to_string(),
         );
         let step_inputs =
-            (several && want_job && in_cut && !estimates_known(estimate_key)).then(|| {
+            (several && want_job && in_cut && !estimates_known(&estimate_key)).then(|| {
                 super::cut::StepInputs {
                     key: estimate_key,
                     inputs: st
