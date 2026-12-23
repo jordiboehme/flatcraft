@@ -1655,7 +1655,7 @@ fn assert_numbers_at(
     assert!(!want.is_empty());
     let shown = painted_numbers(h, on_screen(v, page));
     assert_eq!(shown.len(), want.len(), "{shown:?} vs {want:?}");
-    let dim = app(h).tokens.text_dim;
+    let dim = on_the_mat(h);
     // The glyph's origin, before its left side bearing.
     let near = 0.6 * v.px_per_mm;
     for (n, rect) in &want {
@@ -1727,7 +1727,7 @@ fn test_numbers_fade_with_a_pattern_that_is_not_cut() {
         let v = view_around(&mut h, page);
         let shown = painted_numbers(&h, on_screen(&v, page));
         assert!(!shown.is_empty());
-        let faded = app(&h).tokens.text_dim.gamma_multiply(0.6);
+        let faded = on_the_mat(&h).gamma_multiply(0.6);
         assert!(
             shown.iter().all(|(_, _, c)| *c == faded),
             "left out {left_out}: {shown:?}"
@@ -1765,7 +1765,7 @@ fn the_cut_view_shows_the_numbers_and_a_single_test_has_none() {
     h.run_plan();
     // In the dim text colour: the cut order's numbers are drawn in the
     // mat's contrast colour.
-    let dim = app(&h).tokens.text_dim;
+    let dim = on_the_mat(&h);
     let canvas_rect = app(&h).ui.cut.canvas_rect;
     let inner = canvas_rect.shrink(canvas::RULER + 1.0);
     let shown = painted_numbers(&h, inner);
@@ -1792,9 +1792,68 @@ fn the_cut_view_shows_the_numbers_and_a_single_test_has_none() {
         )
         .unwrap();
     });
-    let dim = app(&h).tokens.text_dim;
+    let dim = on_the_mat(&h);
     let canvas_rect = app(&h).ui.cut.canvas_rect;
     let inner = canvas_rect.shrink(canvas::RULER + 1.0);
     let shown = painted_numbers(&h, inner);
     assert!(!shown.iter().any(|(_, _, c)| *c == dim), "{shown:?}");
+}
+
+/// The dim ink of the numbers on the mat in use.
+fn on_the_mat(h: &common::AppHarness) -> egui::Color32 {
+    let a = app(h);
+    let g = a.session.lock().unwrap();
+    let dark = a.tokens.is_dark();
+    let mat = if dark {
+        g.prefs.mat_color_dark
+    } else {
+        g.prefs.mat_color_light
+    };
+    drop(g);
+    canvas::mat_dim(mat)
+}
+
+/// The mat has a colour of its own whatever the theme is: the numbers read
+/// on that.
+#[test]
+fn the_numbers_read_on_every_mat_in_both_themes() {
+    let light = |c: u8| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let bright = |c: [u8; 3]| 0.2126 * light(c[0]) + 0.7152 * light(c[1]) + 0.0722 * light(c[2]);
+    for theme in [
+        flatcraft_engine::prefs::Theme::Dark,
+        flatcraft_engine::prefs::Theme::Light,
+    ] {
+        for mat in [
+            [0xFF; 3],
+            [0xE8, 0xEA, 0xEC],
+            [0x80; 3],
+            [0x0E, 0x35, 0x33],
+            [0x10; 3],
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let h = cut_with(&dir, |s| {
+                s.prefs.theme = theme;
+                s.prefs.mat_color_light = mat;
+                s.prefs.mat_color_dark = mat;
+                s.execute("tools.test_patterns", json!({}), Origin::User)
+                    .unwrap();
+            });
+            let inner = app(&h).ui.cut.canvas_rect.shrink(canvas::RULER + 1.0);
+            let ink = canvas::mat_dim(mat);
+            let shown = painted_numbers(&h, inner);
+            assert!(shown.iter().any(|(_, _, c)| *c == ink), "{theme:?} {mat:?}");
+            let (a, b) = (bright(mat), bright([ink.r(), ink.g(), ink.b()]));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            // On a mat in between even the strongest ink has no more.
+            let least = if mat == [0x80; 3] { 4.0 } else { 4.5 };
+            assert!(ratio >= least, "{theme:?} {mat:?}: {ratio}");
+        }
+    }
 }

@@ -1883,7 +1883,6 @@ pub fn show(
         &painter,
         snap,
         &view,
-        t,
         false,
         match &st.drag {
             Some(Drag::PatternSize { id, .. }) => Some(*id),
@@ -3085,7 +3084,7 @@ fn draw_pattern_drag(
     }
     let labels = flatcraft_engine::patterns::number_labels(tp, &layout);
     let at = kurbo::Affine::translate(page.origin().to_vec2());
-    let colour = t.text_dim.gamma_multiply(number_fade(snap, o));
+    let colour = mat_dim(snap.mat_colour).gamma_multiply(number_fade(snap, o));
     paint_numbers(painter, view, colour, &labels, at);
 }
 
@@ -3107,8 +3106,8 @@ pub(crate) fn number_fade(snap: &Snapshot, o: &super::prepare::ObjView) -> f32 {
 
 /// The number of each test of the test patterns shown, next to its test
 /// where the pattern keeps room for it (`patterns::number_labels`). The
-/// numbers are never cut: they are only painted, in the dim text colour
-/// (faded with the pattern, [`number_fade`]), about `patterns::NUMBER_MM` high at any zoom (part of the drawing, like
+/// numbers are never cut: they are only painted, in the mat's dim ink
+/// ([`mat_dim`], faded with the pattern, [`number_fade`]), about `patterns::NUMBER_MM` high at any zoom (part of the drawing, like
 /// the mat), so nothing picks them and no job or simulation holds them.
 /// `only_cut` leaves out patterns that are not cut (the Prepare view draws
 /// only what is cut). `hidden` is a pattern being sized: its numbers
@@ -3118,7 +3117,6 @@ pub(crate) fn draw_pattern_numbers(
     painter: &egui::Painter,
     snap: &Snapshot,
     view: &CanvasView,
-    t: &Tokens,
     only_cut: bool,
     hidden: Option<u64>,
     extra: impl Fn(u64) -> Option<kurbo::Affine>,
@@ -3135,8 +3133,26 @@ pub(crate) fn draw_pattern_numbers(
             flatcraft_engine::patterns::number_labels(tp, &flatcraft_engine::patterns::layout(tp));
         let at = extra(o.id).unwrap_or(kurbo::Affine::IDENTITY)
             * kurbo::Affine::translate(page.origin().to_vec2());
-        let colour = t.text_dim.gamma_multiply(number_fade(snap, o));
+        let colour = mat_dim(snap.mat_colour).gamma_multiply(number_fade(snap, o));
         paint_numbers(painter, view, colour, &labels, at);
+    }
+}
+
+/// The dim ink of what is written on a mat of the colour `mat`: that of the
+/// theme the mat would fit in, whatever theme the window has, and black or
+/// white on a mat in between, where neither reads.
+pub fn mat_dim(mat: [u8; 3]) -> Color32 {
+    let contrast = contrast_colour(mat);
+    let theme = if contrast[0] < 0x80 {
+        Tokens::light()
+    } else {
+        Tokens::dark()
+    };
+    let ink = theme.text_dim;
+    if flatcraft_core::colour::contrast_ratio([ink.r(), ink.g(), ink.b()], mat) >= 4.5 {
+        ink
+    } else {
+        rgb(contrast)
     }
 }
 

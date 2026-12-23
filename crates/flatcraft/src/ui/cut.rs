@@ -1854,7 +1854,7 @@ pub const BACK_TO_JOB_CARD: &str =
 /// The quiet quality check's card: its title and hover card, its text,
 /// its text while the latest change is checked, and its button.
 pub const QUALITY_TITLE: &str = "Quality check";
-pub const QUALITY_CARD: &str = "When FlatCraft steers the blade itself (host knife compensation in the plotter profile), it runs a model of the drag knife in the background and checks where the blade tip really goes. When the plotter steers the blade itself, nothing is checked. A drag knife's tip trails a little behind the head, so a corner can come out short or a start off the line. This card shows only when something looks off. It never stops you: you can still send.";
+pub const QUALITY_CARD: &str = "When FlatCraft steers the blade itself (host knife compensation in the plotter preset), it runs a model of the drag knife in the background and checks where the blade tip really goes. When the plotter steers the blade itself, nothing is checked. A drag knife's tip trails a little behind the head, so a corner can come out short or a start off the line. This card shows only when something looks off. It never stops you: you can still send.";
 pub const QUALITY_CHECKING: &str = "Checking your latest change...";
 pub const QUALITY_SOMETHING: &str = "The simulation found something worth a look";
 pub const SHOW_IN_SIMULATOR: &str = "Show in Simulator";
@@ -4315,7 +4315,7 @@ fn cut_canvas(
     // The test numbers, to read the guide against; never in the
     // simulation, which shows only what the knife does.
     if !sim_view {
-        canvas::draw_pattern_numbers(&painter, snap, &view, t, true, None, |id| placed_at(snap, id));
+        canvas::draw_pattern_numbers(&painter, snap, &view, true, None, |id| placed_at(snap, id));
     }
     if !sim_view && snap.several_steps() {
         let key = snap.estimate_key();
