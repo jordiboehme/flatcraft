@@ -3,7 +3,7 @@
 //! for example to try another knife setting. Only the person does this, in
 //! the window: no registry command sets a machine's preset.
 
-use flatcraft_core::document::JobSettings;
+use flatcraft_core::document::{Document, JobSettings, Step};
 
 use crate::jobs::JobRunner;
 use crate::machines::{MachineId, Machines};
@@ -30,11 +30,36 @@ fn busy(runner: &JobRunner, config_dir: &std::path::Path, machine: &MachineId) -
         || crate::locks::sending_elsewhere(config_dir, machine)
 }
 
+/// Every state a design had after a change that found its job as `before`:
+/// from its undo steps `undo`, oldest first, up to the job `now`. `None`
+/// when the change is no longer among them, so nobody can say.
+fn since<'a>(
+    undo: &'a [Document],
+    before: &JobSettings,
+    now: &'a JobSettings,
+) -> Option<Vec<&'a JobSettings>> {
+    let change = undo.iter().rposition(|d| d.job == *before)?;
+    let later = undo[change + 1..].iter().map(|d| &d.job);
+    Some(later.chain([now]).collect())
+}
+
+/// True if the step `a` is still what the values of `b` were chosen for:
+/// the same material, cut with the same tool and blade setting.
+fn same_cut(a: &Step, b: &Step) -> bool {
+    (&a.material_id, a.tool, a.blade_setting) == (&b.material_id, b.tool, b.blade_setting)
+}
+
 impl Session {
     /// Takes the open design `doc` back to its job `before`, after a preset
-    /// of a machine left it as `after`: the plotter preset, and the mat,
-    /// speed, force and passes that are still what the change left. What
-    /// the person changed since stays. One undo step.
+    /// of a machine left it as `after`: the plotter preset, the mat, and the
+    /// speed, force and passes of its steps. One undo step.
+    ///
+    /// A value goes back only while everything it was chosen for is still
+    /// there. At no moment since the change may its step have had another
+    /// material, tool or blade setting or another value, or have been gone:
+    /// a force for paper must never end up on vinyl. The undo steps of the
+    /// design say so; when they do not reach back to the change, only the
+    /// plotter preset goes back. The mat goes back by the same rule.
     pub fn design_back(
         &mut self,
         doc: u64,
@@ -43,6 +68,12 @@ impl Session {
     ) -> Result<(), CommandError> {
         let index = self.doc_index(doc)?;
         let now = self.docs[index].document.job.clone();
+        let since = since(self.docs[index].undo.undo_states(), before, &now);
+        let since: Option<Vec<JobSettings>> = since.map(|s| s.into_iter().cloned().collect());
+        // True when `same` held in every state since the change.
+        let always = |same: &dyn Fn(&JobSettings) -> bool| {
+            since.as_ref().is_some_and(|all| all.iter().all(same))
+        };
         let moves = now.plotter_id != before.plotter_id;
         if moves {
             let id = serde_json::json!({ "id": before.plotter_id });
@@ -56,25 +87,29 @@ impl Session {
         let state = &mut self.docs[index];
         let document = state.document.clone();
         let job = &mut state.document.job;
-        if now.media_id == after.media_id && mats.iter().any(|m| m.id == before.media_id) {
+        if always(&|j| j.media_id == after.media_id) && mats.iter().any(|m| m.id == before.media_id)
+        {
             job.media_id.clone_from(&before.media_id);
         }
         for step in &mut job.steps {
-            let of = |j: &JobSettings| {
-                let s = j.steps.iter().find(|s| s.id == step.id)?;
-                Some((s.speed, s.force, s.passes))
-            };
-            let (Some(was), Some(left), Some(is)) = (of(before), of(after), of(&now)) else {
+            let of = |j: &JobSettings| j.steps.iter().find(|s| s.id == step.id).cloned();
+            let (Some(was), Some(left)) = (of(before), of(after)) else {
                 continue;
             };
-            if is.0 == left.0 {
-                step.speed = was.0;
+            let stayed = |same: &dyn Fn(&Step) -> bool| {
+                always(&|j| of(j).is_some_and(|s| same_cut(&s, &was) && same(&s)))
+            };
+            let speed = stayed(&|s| s.speed == left.speed);
+            let force = stayed(&|s| s.force == left.force);
+            let passes = stayed(&|s| s.passes == left.passes);
+            if speed {
+                step.speed = was.speed;
             }
-            if is.1 == left.1 {
-                step.force = was.1;
+            if force {
+                step.force = was.force;
             }
-            if is.2 == left.2 {
-                step.passes = was.2;
+            if passes {
+                step.passes = was.passes;
             }
         }
         if *job != document.job {

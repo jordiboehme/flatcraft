@@ -20,7 +20,7 @@ use crate::ui::machines::designs::DesignChange;
 use crate::ui::manage_machines::{self as manage, Do};
 use crate::ui::profiles_window as presets;
 use crate::ui::theme::Tokens;
-use crate::ui::toasts::{CopyMade, ToastAction, UNDO_FILE_PRESET_CARD};
+use crate::ui::toasts::{BladeIn, CopyMade, ToastAction, UNDO_FILE_PRESET_CARD};
 use crate::ui::{FlatCraftApp, Toast, cut, left_out, lock, metrics};
 
 /// The title of the card on an own preset without a machine, and its card.
@@ -397,6 +397,16 @@ pub(crate) fn own_values(s: &Session, m: &machines::Machine) -> bool {
     !system && s.machines.followers_of(&infos, &m.profile_id).len() == 1
 }
 
+/// Leaves the speed, force and passes of the design as they are now: another
+/// blade is in the machine, and they were chosen for the one before.
+fn keep_values(d: &mut DesignChange) {
+    for step in &mut d.before.job.steps {
+        if let Some(left) = d.after.job.steps.iter().find(|s| s.id == step.id) {
+            (step.speed, step.force, step.passes) = (left.speed, left.force, left.passes);
+        }
+    }
+}
+
 impl FlatCraftApp {
     /// Gives machine `id` the plotter preset `preset` (the person's pick
     /// only, never an agent's): the machine first, then the design `doc`,
@@ -502,6 +512,8 @@ impl FlatCraftApp {
             }
             _ => None,
         };
+        let went = design.as_ref().and_then(|d| d.before.machine.clone());
+        let blade = went.and_then(|m| self.blade_in(&m));
         let (new_name, old_name) = names;
         let text = match &copy {
             Some(_) => copy_made(&machine, &new_name),
@@ -512,6 +524,7 @@ impl FlatCraftApp {
             preset: old,
             design,
             copy,
+            blade,
             card: back_card(&old_name),
             name: old_name,
         };
@@ -574,6 +587,15 @@ impl FlatCraftApp {
         if let Err(e) = done {
             self.toast(Toast::error(e.to_string()));
         }
+    }
+
+    /// The blade in machine `id`.
+    fn blade_in(&self, id: &MachineId) -> Option<BladeIn> {
+        let s = lock(&self.session);
+        s.machines.get(id).map(|m| BladeIn {
+            id: m.blade.clone(),
+            new_at: m.new_blade_at.clone(),
+        })
     }
 
     /// Takes a design back to its job and its machine from before a change.
@@ -664,6 +686,7 @@ impl FlatCraftApp {
             preset,
             design,
             copy,
+            blade,
             name: old_name,
             ..
         } = action
@@ -705,7 +728,11 @@ impl FlatCraftApp {
             if !self.put_preset(&machine, &preset) {
                 return;
             }
-            if let Some(d) = design {
+            if let Some(mut d) = design {
+                let now = d.before.machine.as_ref().and_then(|m| self.blade_in(m));
+                if now != blade {
+                    keep_values(&mut d);
+                }
                 self.design_back(*d);
             }
         }
