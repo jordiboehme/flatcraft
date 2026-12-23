@@ -503,6 +503,7 @@ pub fn number_seen<T: Numeric>(
     let resp = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = metrics::SPACE_4;
+            super::theme::field_edges(ui.visuals_mut());
             let mut field = egui::TextEdit::singleline(&mut text)
                 .id(id)
                 .margin(egui::Margin::symmetric(

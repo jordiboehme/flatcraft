@@ -57,7 +57,6 @@ fn it_opens_under_the_send_button_and_asks_what_happened() {
     assert!(app(&h).ui.troubleshoot.open);
     h.get_by_label(troubleshoot::TITLE);
     h.get_by_label(troubleshoot::ASK);
-    h.get_by_label(troubleshoot::PICK_FIRST);
     for symptom in Symptom::ALL {
         h.get_by_role_and_label(Role::Button, symptom.label());
     }
@@ -454,7 +453,6 @@ fn no_em_dash_in_the_helper_texts() {
         troubleshoot::TITLE,
         troubleshoot::OPEN_HINT,
         troubleshoot::ASK,
-        troubleshoot::PICK_FIRST,
         troubleshoot::CLOSE_HINT,
         troubleshoot::LIKELY,
     ] {

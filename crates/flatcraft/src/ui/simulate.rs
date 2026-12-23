@@ -988,6 +988,9 @@ pub fn grade_line(m: &flatcraft_sim::JobMetrics) -> String {
     }
 }
 
+/// The longest text of [`grade_short`].
+const LONGEST: &str = "Poor · strays from the line";
+
 /// The grade with its short reason: "Good", "Poor · cuts into kept".
 pub fn grade_short(m: &flatcraft_sim::JobMetrics) -> String {
     match grade_reason(m) {
@@ -1587,8 +1590,8 @@ pub enum HostClick {
 /// nothing is graded, then two lines, "Your plotter: Not graded" and
 /// "With FlatCraft's correction: <grade>" (compared by itself), and the
 /// button that draws FlatCraft's path on the canvas (`shown`: it is drawn
-/// now, so the button hides it). Each line keeps one row, so nothing
-/// below moves when the compare lands. Returns what the button asked for.
+/// now, so the button hides it). The grade wraps, in room for the longest
+/// one, so nothing below moves when the compare lands. Returns what the button asked for.
 pub fn firmware_card(ui: &mut Ui, view: HostView, shown: bool, t: &Tokens) -> Option<HostClick> {
     let mut clicked = None;
     egui::Frame::new()
@@ -1616,7 +1619,19 @@ pub fn firmware_card(ui: &mut Ui, view: HostView, shown: bool, t: &Tokens) -> Op
                 HostView::Failed(e) => e.clone(),
             };
             let fix = fix_line(&value);
-            let l = ui.add(egui::Label::new(&fix).truncate());
+            // Room for the longest grade, so nothing below moves when the
+            // compare lands.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let ink = ui.visuals().text_color();
+            let width = ui.available_width();
+            let longest = ui.painter().layout(fix_line(LONGEST), font, ink, width);
+            let room = Vec2::new(width, longest.size().y);
+            let l = ui
+                .allocate_ui(room, |ui| {
+                    ui.set_min_height(room.y);
+                    ui.add(egui::Label::new(&fix).wrap())
+                })
+                .inner;
             super::groups::card(&l, FLATCRAFT_FIX, FLATCRAFT_FIX_CARD, None, false);
             let graded = matches!(&view, HostView::Done(run) if run.result.is_some());
             let (label, card, why, click) = match &view {
