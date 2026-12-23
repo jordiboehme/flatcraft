@@ -30,13 +30,13 @@ Button	Back to Home	24 146 122 171
 Button	Brand	24 180 55 200
 Button	Product	104 180 144 200
 Button	Type	232 180 257 200
-Button	Your setting	376 180 437 200
-Button	Suggests	472 180 518 200
-Button	Blade	584 180 613 200
-Button	Confidence	632 180 690 200
-Button	Thickness	736 180 787 200
-Button	Backing	816 180 857 200
-Button	Mat tack	880 180 924 200
+Button	Your setting	380 180 441 200
+Button	Suggests	476 180 522 200
+Button	Blade	588 180 617 200
+Button	Confidence	636 180 694 200
+Button	Thickness	740 180 791 200
+Button	Backing	820 180 861 200
+Button	Mat tack	884 180 928 200
 ListItem	Adhesive vinyl (permanent), any brand	24 210 948 238
 ListItem	ORACAL 641 by ORAFOL	24 238 948 266
 ListItem	ORACAL 651 (EU) by ORAFOL	24 266 948 294

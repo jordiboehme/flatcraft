@@ -31,6 +31,9 @@ pub enum Column {
 const BRAND_W: f32 = 72.0;
 const PRODUCT_W: f32 = 120.0;
 const TYPE_W: f32 = 136.0;
+/// Type takes the room the other columns leave, up to the longest built-in
+/// name.
+const TYPE_MAX_W: f32 = 216.0;
 const SETTING_W: f32 = 88.0;
 /// Room for "50 mm/s · 70 g · 1" with its warning mark.
 const SUGGESTS_W: f32 = 104.0;
@@ -118,6 +121,17 @@ pub fn visible_columns(width: f32) -> &'static [Column] {
         n += 1;
     }
     &Column::ALL[..n.max(1)]
+}
+
+/// The width of `c` in a list `width` wide that shows `cols`: Type takes
+/// the room that is left.
+pub fn column_width(c: Column, cols: &[Column], width: f32) -> f32 {
+    if c != Column::Type {
+        return c.width();
+    }
+    let gaps = metrics::ITEM_SPACING.x * cols.len().saturating_sub(1) as f32;
+    let used: f32 = cols.iter().map(|c| c.width()).sum();
+    (TYPE_W + width - used - gaps).clamp(TYPE_W, TYPE_MAX_W)
 }
 
 /// The units the values show in.

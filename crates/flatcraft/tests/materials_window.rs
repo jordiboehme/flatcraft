@@ -5516,3 +5516,31 @@ fn a_double_click_on_a_way_in_hits_nothing_there() {
         assert_ne!(st(&h).selected.as_deref(), Some("copy-paper"), "{way}");
     }
 }
+
+/// The free room of a wide list goes to the Type column first, so the names
+/// of the built-in types show whole.
+#[test]
+fn a_wide_list_shows_the_type_names_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
+    open(&mut h);
+    let names: std::collections::BTreeSet<String> = {
+        let g = s.lock().unwrap();
+        g.materials
+            .data
+            .types()
+            .iter()
+            .map(|t| t.name.clone())
+            .collect()
+    };
+    let cut: Vec<String> = common::painted(&h)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.elided => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .filter(|t| names.contains(t))
+        .collect();
+    assert!(cut.is_empty(), "{cut:?}");
+}
