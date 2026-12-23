@@ -127,7 +127,7 @@ pub struct Tokens {
     /// draws it with `colour::cut_colour` of the mat in use, so a project
     /// of one step looks as it always did. Each reads at 3:1 on the
     /// default mats and on paper, apart from the selection teal and the
-    /// warning amber (`tests/design_rules.rs`).
+    /// warning amber (`tests/all/design_rules.rs`).
     pub step_colours: [Color32; flatcraft_core::document::STEP_COLOURS],
     /// The colours the person can pick for the sheet a step is cut from
     /// (`flatcraft_core::document::Step::material_colour`), named by

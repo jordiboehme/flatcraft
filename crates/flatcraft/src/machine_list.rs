@@ -3,7 +3,7 @@
 //! The README and the website (`site/index.html`) hold the list between
 //! [`START`] and [`END`].
 //! `cargo run -p flatcraft --example machine_list` rewrites it, and
-//! `tests/supported_machines.rs` fails when it is out of date.
+//! `tests/all/supported_machines.rs` fails when it is out of date.
 
 use flatcraft_device::presets::{Connection, summaries};
 

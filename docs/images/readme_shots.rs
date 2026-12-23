@@ -5,6 +5,9 @@
 //! command line (no Cargo file changes) and removes the copy again. See
 //! `docs/images/README.md`.
 
+// It uses only some of the helpers.
+#[allow(dead_code)]
+#[path = "all/common/mod.rs"]
 mod common;
 
 use std::sync::{Arc, Mutex};
