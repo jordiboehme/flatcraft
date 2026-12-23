@@ -582,6 +582,8 @@ fn the_mats_say_nothing_of_what_is_not_there() {
     for text in ["Calibration", "coming soon", "mat assistant"] {
         assert!(h.query_by_label_contains(text).is_none(), "{text}");
     }
+    let note = flatcraft::ui::prepare::UNCALIBRATED_NOTE;
+    assert!(note.contains("5 mm") && !note.contains("wizard"), "{note}");
 }
 
 /// The number of a copy keeps its brackets in the list of presets.

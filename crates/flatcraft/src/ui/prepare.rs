@@ -2532,7 +2532,7 @@ pub fn roll_used_line(len_mm: f64) -> String {
 }
 
 /// What an uncalibrated mat means, in the mat's card.
-pub const UNCALIBRATED_NOTE: &str = "This mat is not calibrated yet, so FlatCraft keeps every cut 5 mm inside its printed grid, to be safe. That is plenty of room for most designs; the calibration wizard is coming soon.";
+pub const UNCALIBRATED_NOTE: &str = "This mat is not calibrated yet, so FlatCraft keeps every cut 5 mm inside its printed grid, to be safe. That is plenty of room for most designs.";
 
 /// Why Link copies is dimmed for a linked outline.
 pub const OUTLINE_NO_LINK: &str = "An outline follows its original, so it never becomes a linked copy. Select only the originals to link them.";
