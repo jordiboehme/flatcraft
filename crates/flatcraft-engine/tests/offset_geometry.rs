@@ -954,3 +954,21 @@ fn the_square_of_a_short_stroke_turns_with_it() {
         }
     }
 }
+
+/// Jordi 2026-12-23: a closed contour without a fill (a cut file, a
+/// detached outline) is a shape; lines have at least one open line.
+#[test]
+fn closed_contours_alone_are_shapes() {
+    let mut s = common::session(&common::dirs());
+    let thin = r##"fill="none" stroke="#000" stroke-width="0.1""##;
+    let closed = format!(r#"<rect x="1" y="1" width="8" height="8" {thin}/>"#);
+    let open = format!(r#"<path d="M1 1 L9 9" {thin}/>"#);
+    let a = svg_object(&mut s, "closed", 10.0, &closed, 0.0, 0.0);
+    let b = svg_object(&mut s, "open", 10.0, &open, 20.0, 0.0);
+    let c = svg_object(&mut s, "word", 10.0, &format!("{closed}{open}"), 40.0, 0.0);
+    let get = |id| s.doc().document.get(ObjectId(id)).unwrap();
+    assert!(!only_lines(&[get(a)]) && !has_lines(&[get(a)]));
+    for with_open in [vec![get(b)], vec![get(c)], vec![get(a), get(b)]] {
+        assert!(only_lines(&with_open) && has_lines(&with_open));
+    }
+}

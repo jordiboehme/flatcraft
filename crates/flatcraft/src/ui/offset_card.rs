@@ -35,7 +35,7 @@ const START_THICKNESS_MM: f64 = 1.5;
 /// Why Side is dimmed for lines.
 pub const NO_SIDE_FOR_LINES: &str = "Lines have no inside, so there is no side to pick.";
 /// Why Ends is dimmed for filled shapes.
-pub const NO_ENDS_FOR_SHAPES: &str = "Filled shapes have no ends. Select a line to use this.";
+pub const NO_ENDS_FOR_SHAPES: &str = "Closed shapes have no ends. Select a line to use this.";
 /// The dimmed lines under the card's title for lines. At most two lines
 /// long: "Working it out..." takes its place, and OK must not jump.
 pub const LINES_DESCRIPTION: &str = "Makes the line a shape with a thickness, so you can cut it.";
@@ -50,10 +50,10 @@ pub const FILL_LOOPS_CARD: &str = "Off: loops stay open, like the middle of an o
 /// What an outline goes around.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Around {
-    /// Filled shapes only: a border, without ends.
+    /// Shapes only, filled or closed contours: a border, without ends.
     #[default]
     Shapes,
-    /// Lines only: they get a thickness.
+    /// Nothing filled and at least one open line: they get a thickness.
     Lines,
     /// Both: a border whose lines have ends.
     Both,

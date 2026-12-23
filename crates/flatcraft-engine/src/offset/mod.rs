@@ -187,8 +187,17 @@ pub fn input_of(sources: &[&Object], params: Params) -> Input {
     }
 }
 
-/// True when an outline of `sources` finds lines and no area: they get a
-/// thickness instead of a border. It stops at the first path with an area.
+/// True when `path` has a line that is not a closed contour. A closed one
+/// without a fill, as in a cut file or a detached outline, is a shape:
+/// people want one border around it. A dot counts as a line.
+fn is_open(path: &kurbo::BezPath) -> bool {
+    flattened(path)
+        .iter()
+        .any(|l| !l.closed || l.points.len() < 3)
+}
+
+/// True when an outline of `sources` finds no area and at least one open
+/// line: they get a thickness instead of a border. It stops at the first path with an area.
 pub fn only_lines(sources: &[&Object]) -> bool {
     let mut lines = false;
     for o in sources {
@@ -199,13 +208,13 @@ pub fn only_lines(sources: &[&Object]) -> bool {
             if !painted.area.is_empty() {
                 return false;
             }
-            lines |= !painted.lines.is_empty();
+            lines = lines || painted.lines.iter().any(is_open);
         }
     }
     lines
 }
 
-/// True when an outline of `sources` finds a line. It looks only at the
+/// True when an outline of `sources` finds an open line. It looks only at the
 /// paths without a fill: a filled one gives a line only where it is a
 /// sliver, and finding those takes long.
 pub fn has_lines(sources: &[&Object]) -> bool {
@@ -215,9 +224,10 @@ pub fn has_lines(sources: &[&Object]) -> bool {
             .iter()
             .filter(|p| p.paint.fill.is_none())
             .any(|p| {
-                !crate::cutgeom::painted(p, &o.cut, placement, TOLERANCE_MM, min_width_mm())
+                crate::cutgeom::painted(p, &o.cut, placement, TOLERANCE_MM, min_width_mm())
                     .lines
-                    .is_empty()
+                    .iter()
+                    .any(is_open)
             })
     })
 }

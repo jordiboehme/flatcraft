@@ -1127,8 +1127,7 @@ fn drawing(s: &mut Session, name: &str, body: &str, x: f64) -> u64 {
 }
 
 const LINE: &str = r##"<path d="M2 10 L18 10" fill="none" stroke="#000" stroke-width="0.1"/>"##;
-const LOOP: &str =
-    r##"<circle cx="10" cy="10" r="8" fill="none" stroke="#000" stroke-width="0.1"/>"##;
+const LOOP: &str = r##"<path d="M10 2 A8 8 0 1 0 10 18 A8 8 0 1 0 10 2 M10 18 L16 19" fill="none" stroke="#000" stroke-width="0.1"/>"##;
 const RING: &str =
     r##"<path fill-rule="evenodd" d="M0 0 H20 V20 H0 Z M5 5 H15 V15 H5 Z" fill="#000"/>"##;
 
@@ -1258,4 +1257,23 @@ fn the_schema_and_the_help_say_what_is_not_given() {
         c.description()
             .contains("Ends that were never given follow the corners")
     );
+}
+
+/// Detach a border and offset it again for a second one: one border, as
+/// in 0.4.0, not a second cut inside.
+#[test]
+fn a_detached_border_gets_one_border_again() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 40.0, 40.0);
+    let o = outline(&mut s, json!({ "ids": [a], "distance_mm": 3 }));
+    run(&mut s, "object.detach_offset", json!({ "ids": [o] }));
+    let r = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [o], "distance_mm": 3 }),
+    );
+    assert_eq!(r["outlines"][0]["rings"], 1);
+    let id = r["created"][0].as_u64().unwrap();
+    assert_eq!(settings_of(&mut s, id)["fill_holes"], true);
 }

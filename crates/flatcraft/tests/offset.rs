@@ -1774,10 +1774,10 @@ fn new_corners_leave_the_shown_ends_alone() {
     );
 }
 
-/// Imports a ring drawn with a stroke of 4 mm: a band by its outlines, a
+/// Imports an open ring drawn with a stroke of 4 mm: a band by its outlines, a
 /// line in "all lines".
 fn ring(s: &SharedSession) -> u64 {
-    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><circle cx="50" cy="50" r="20" fill="none" stroke="#000" stroke-width="4"/></svg>"##;
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><path d="M30 50 A20 20 0 1 1 50 70" fill="none" stroke="#000" stroke-width="4"/></svg>"##;
     let r = run(s, "object.import_svg", json!({ "svg": svg, "name": "o" }));
     r["id"].as_u64().unwrap()
 }
@@ -1870,4 +1870,18 @@ fn fill_holes_speaks_of_loops_for_lines() {
         "Fill holes",
         offset_card::FILL_LOOPS_CARD
     ));
+}
+
+#[test]
+fn a_detached_border_gets_the_shape_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    run(&s, "object.detach_offset", json!({ "ids": [o] }));
+    let mut h = window(&dir, &s);
+    open_on(&mut h, &s, &[o]);
+    assert!(h.query_by_label("Thickness").is_none());
+    assert!(!disabled(&h, "Side") && disabled(&h, "Ends"));
+    assert_eq!(sent(&mut h)["fill_holes"], true);
 }
