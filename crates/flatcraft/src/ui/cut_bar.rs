@@ -548,9 +548,7 @@ pub fn line_description(preset: &str) -> String {
 
 /// The card of a preset that a pick gives to `machine`.
 pub fn pick_card(machine: &str, preset: &str) -> String {
-    format!(
-        "{machine} works with {preset} from now on, in this design and in every other one. Jobs you sent already stay as they are."
-    )
+    format!("{machine} works with {preset} from now on. Jobs you sent already stay as they are.")
 }
 
 /// The card of the preset `machine` uses already.
@@ -730,15 +728,16 @@ pub fn machine_name(snap: &Snapshot) -> String {
     }
 }
 
-/// The preset of your machine the job goes to, by its name, while it is
-/// one of your own.
+/// The preset the job is planned with on your machine, by its name, while it
+/// is one of your own: the machine's, or for a file the design's.
 fn own_preset(snap: &Snapshot) -> Option<&str> {
     let simulating = snap
         .plotter
         .as_ref()
         .is_some_and(|p| p.transport == TransportSpec::Simulator);
-    let m = snap.choice.machine.as_ref().filter(|_| !simulating)?;
-    let info = snap.plotters.iter().find(|p| p.id == m.profile_id)?;
+    snap.choice.machine.as_ref().filter(|_| !simulating)?;
+    let planned = snap.choice.cut_plotter.as_ref()?;
+    let info = snap.plotters.iter().find(|p| p.id == planned.id)?;
     (!info.system).then_some(info.name.as_str())
 }
 
@@ -781,7 +780,12 @@ fn closed_text(ui: &Ui, machine: &str, preset: &str, width: f32) -> String {
 
 /// Whether `text` has all of `name` in it, as whole words, in any case.
 fn names(text: &str, name: &str) -> bool {
-    let words = |t: &str| -> Vec<String> { t.split_whitespace().map(str::to_lowercase).collect() };
+    let words = |t: &str| -> Vec<String> {
+        t.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
     let (text, name) = (words(text), words(name));
     !name.is_empty() && text.windows(name.len()).any(|w| w == name)
 }
@@ -812,10 +816,25 @@ fn machine_card(m: &Machine, snap: &Snapshot) -> String {
         SaveTo::Remember(Some(p)) => format!(" It saves into {}.", p.display()),
         SaveTo::Remember(None) => String::new(),
     };
+    if let Some(own) = design_preset(m, snap) {
+        return format!(
+            "Your machine {}. This design writes its file with the plotter preset {own}.{saves} Pick the machine to go back to {preset}.",
+            m.name
+        );
+    }
     format!(
         "Your machine {}. It uses the plotter preset {preset}.{saves} Pick it and this job goes there.",
         m.name
     )
+}
+
+/// The preset of the design that machine `m` writes its file with, by its
+/// name, while the job goes there and the machine's Format is another one.
+fn design_preset<'a>(m: &Machine, snap: &'a Snapshot) -> Option<&'a str> {
+    let choice = &snap.choice;
+    choice.machine.as_ref().filter(|c| c.id == m.id)?;
+    let planned = choice.cut_plotter.as_ref()?;
+    (planned.id != m.profile_id).then_some(planned.name.as_str())
 }
 
 /// A section heading of the machine list, with its card.
@@ -1004,7 +1023,8 @@ pub fn machine_list(
                 let r = ui.selectable_label(on, &m.name);
                 keep_in_view(&r);
                 groups::card(&r, &m.name, &machine_card(m, snap), None, true);
-                if r.clicked() && !on {
+                // A design with a preset of its own takes the machine's back.
+                if r.clicked() && (!on || design_preset(m, snap).is_some()) {
                     picked = Some(Picked::Machine(Box::new(m.clone())));
                 }
             }
@@ -2118,7 +2138,7 @@ pub struct MachineChoice {
     /// The kinds you have no machine of, to add one.
     pub add: Vec<PresetInfo>,
     /// The ids in `add` of plotters over USB: listed and dimmed, because
-    /// Manage machines adds the very plotter that is plugged in
+    /// Machines adds the very plotter that is plugged in
     /// ([`super::manage_machines::USB_WHY`]).
     pub add_usb: Vec<String>,
     /// The ids in `add` of the HPGL File Output presets: they sit in one

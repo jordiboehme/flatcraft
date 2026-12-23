@@ -10,6 +10,7 @@
 //! [`super::profiles_window`].
 
 pub mod bar;
+pub mod designs;
 pub mod list;
 pub mod uses;
 pub mod view;
@@ -66,6 +67,7 @@ impl FlatCraftApp {
     /// workspace, ends what was typed there. Never call it while holding
     /// the session lock.
     pub(crate) fn pump_manage(&mut self, ctx: &egui::Context) {
+        self.keep_designs();
         if self.ui.workspace != Workspace::Machines || self.ui.manage.tab == Tab::Machine {
             presets::away(ctx, &mut self.ui.profiles);
         }

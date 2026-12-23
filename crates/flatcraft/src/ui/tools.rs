@@ -2035,8 +2035,7 @@ pub fn reorder_action(doc_id: u64, ids: &[u64], to: ReorderTo) -> Action {
 pub const ONLY_HIDDEN_SELECTED: &str = "The selected objects are hidden, so there is nothing to pack. Show them, or select nothing to pack every visible object.";
 
 /// Why an action that needs the cutting area cannot run.
-pub const NO_AREA: &str =
-    "There is no cutting area yet. Pick a plotter and a mat in the Settings panel first.";
+pub const NO_AREA: &str = "There is no cutting area yet. Pick a machine and a mat first.";
 
 /// The one-click Arrange once, with the spacing and Allow turning of the
 /// preferences.

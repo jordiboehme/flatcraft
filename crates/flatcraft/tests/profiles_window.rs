@@ -583,7 +583,7 @@ fn save_as_treats_an_unreadable_file_as_taken() {
         app_mut(&mut h),
         flatcraft::ui::profiles_window::Request::SavePlotter {
             profile: Box::new(p),
-            parent: "silhouette-cameo-2".into(),
+            parent: Some("silhouette-cameo-2".into()),
             new: true,
         },
     );
@@ -688,7 +688,7 @@ fn apply_refuses_an_invalid_preset() {
     p.speed_range = [5, 2];
     let req = flatcraft::ui::profiles_window::Request::SavePlotter {
         profile: Box::new(p),
-        parent: "silhouette-cameo-2".into(),
+        parent: Some("silhouette-cameo-2".into()),
         new: true,
     };
     let ctx = h.ctx.clone();
@@ -741,7 +741,7 @@ fn saving_without_a_mat_in_use_is_refused() {
     p.media.retain(|m| m.id != "mat-12x12");
     let req = flatcraft::ui::profiles_window::Request::SavePlotter {
         profile: Box::new(p),
-        parent: "silhouette-cameo-2".into(),
+        parent: Some("silhouette-cameo-2".into()),
         new: false,
     };
     let ctx = h.ctx.clone();

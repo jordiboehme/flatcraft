@@ -597,6 +597,38 @@ fn a_job_sent_while_the_question_is_open_is_asked_about() {
     }
 }
 
+/// A job that comes right before the write, and one that started while the
+/// question was open: the machine stays, and no job is cancelled.
+#[test]
+fn a_job_right_before_the_write_keeps_the_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, bench, _go) = bench(&dir);
+    let mut h = window(&dir, &s);
+    open_from_panel(&mut h);
+    let first = send(&s, &bench);
+    let second = send(&s, &bench);
+    app_mut(&mut h).remove_machine(&bench, None);
+    h.run_plan();
+    let title = manage::remove_title("Bench");
+    common::dialog(&h, &title).get_by_label(&manage::remove_body(2));
+    assert!(stored(&dir).iter().any(|m| m.id == bench));
+    let runner = s.lock().unwrap().jobs.clone();
+    runner.start(first, Origin::User, false).unwrap();
+    step_until(&mut h, "the job runs", |_| {
+        matches!(job(&s, first).state, JobState::Running { .. })
+    });
+    common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+    h.run_plan();
+    assert!(matches!(job(&s, first).state, JobState::Running { .. }));
+    assert!(job(&s, second).state.is_active());
+    assert!(stored(&dir).iter().any(|m| m.id == bench));
+    let mut toasts = app(&h).ui.toasts.iter();
+    assert!(toasts.any(|t| {
+        t.text
+            .starts_with("A job started on this machine meanwhile")
+    }));
+}
+
 /// Another FlatCraft begins to send while the question is open: the machine
 /// stays, and so do its jobs.
 #[test]
