@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use flatcraft_core::document::JobSettings;
 use flatcraft_engine::machines::{self, MachineId, MachineKind, Machines};
 use flatcraft_engine::session::Session;
 
@@ -43,6 +44,22 @@ struct Went {
     plotter: String,
     /// The machine with its name.
     machine: Option<(MachineId, String)>,
+}
+
+/// The job of a design and its machine at one moment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DesignJob {
+    pub machine: Option<MachineId>,
+    pub job: JobSettings,
+}
+
+/// What a change of a machine's preset did to the design `doc`, for its
+/// Undo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DesignChange {
+    pub doc: u64,
+    pub before: DesignJob,
+    pub after: DesignJob,
 }
 
 /// The machine a design on `plotter` goes to in the session `s`, with the
@@ -128,12 +145,13 @@ impl FlatCraftApp {
         }
     }
 
-    /// The machine the job of design `doc` goes to, by the rule of the
-    /// machine list ([`crate::ui::cut_bar::MachineChoice::machine`]).
-    pub(crate) fn goes_to(&self, doc: u64) -> Option<MachineId> {
+    /// The job of the open design `doc` now, and the machine it goes to.
+    pub(crate) fn design_job(&self, doc: u64) -> Option<DesignJob> {
         let s = lock(&self.session);
         let i = s.doc_index(doc).ok()?;
+        let job = s.docs[i].document.job.clone();
         let pick = self.ui.cut.machine_pick.get(&doc);
-        machine_of(&s, pick, &s.docs[i].document.job.plotter_id).map(|m| m.id.clone())
+        let machine = machine_of(&s, pick, &job.plotter_id).map(|m| m.id.clone());
+        Some(DesignJob { machine, job })
     }
 }

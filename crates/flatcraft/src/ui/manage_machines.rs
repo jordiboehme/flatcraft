@@ -101,7 +101,7 @@ pub const FORMAT_CARD: &str = "The plotter language this machine writes into its
 /// [`HPGL_MENU_CARD`] too: the submenu opens on hover, which hides the
 /// card of its button.
 pub const HPGL_FORM_CAPTION: &str = "HPGL form";
-/// Why the Prepare bar does not add a plotter over USB: Manage machines adds
+/// Why the Prepare bar does not add a plotter over USB: Machines adds
 /// the very plotter that is plugged in.
 pub const USB_WHY: &str = "Plug the plotter in and switch it on, then add it in Machines under Plotter over USB. There FlatCraft sees which plotter it is, so its jobs never go to another one.";
 /// Remove and why it is dimmed.
@@ -291,6 +291,8 @@ pub struct ManageState {
     pub(crate) followed: Option<(MachineId, String)>,
     /// Where each open design goes, so a change of the machines moves none.
     pub(crate) kept: super::machines::designs::Kept,
+    /// The machines of the preset whose page shows.
+    pub(crate) fits: Option<uses::Fitting>,
     /// A preset was asked for by itself: the next pick does not replace it.
     pub(crate) keep_preset: bool,
     /// The folder each machine had before "Always ask", so "In this
@@ -719,7 +721,7 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
                     None
                 },
                 copies: info.is_some_and(|i| i.system)
-                    || s.machines.users_of(&m.profile_id).len() > 1,
+                    || s.machines.followers_of(&infos, &m.profile_id).len() > 1,
             }),
             formats: if kind == Some(MachineKind::File) {
                 formats.clone()
@@ -1774,6 +1776,7 @@ impl FlatCraftApp {
         }
         let new = preset_id.to_string();
         self.change_machine(id, |m| m.profile_id = new);
+        self.drop_preset_undo(id);
         // The material machine of the new preset may differ (an HPGL file
         // has none), as for a USB machine's preset.
         let mut failed = None;

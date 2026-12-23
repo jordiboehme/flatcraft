@@ -3938,9 +3938,7 @@ impl FlatCraftApp {
                 machine,
                 preset,
             } => {
-                if self.use_preset(&machine, &preset, Some(doc_id)) {
-                    self.pick_machine(doc_id, Some(machine), &preset);
-                }
+                self.pick_preset_for(doc_id, &machine, &preset);
             }
             Action::Send { doc_id, plotter_id } => {
                 // The first send that goes through folds the test cut card

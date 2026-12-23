@@ -10,16 +10,17 @@
 
 use egui::{RichText, Ui};
 use flatcraft_engine::machine_preset::PRESET_NOT_OFFERED;
-use flatcraft_engine::machines::{self, MachineId, MachineKind};
+use flatcraft_engine::machines::{self, MachineId, MachineKind, Machines};
 use flatcraft_engine::session::{Origin, Session};
 use serde_json::json;
 
 use crate::ui::groups::card;
 use crate::ui::inspector::blocks::{self, HintButton, Tone};
+use crate::ui::machines::designs::DesignChange;
 use crate::ui::manage_machines::{self as manage, Do};
 use crate::ui::profiles_window as presets;
 use crate::ui::theme::Tokens;
-use crate::ui::toasts::{CopyMade, ToastAction};
+use crate::ui::toasts::{CopyMade, ToastAction, UNDO_FILE_PRESET_CARD};
 use crate::ui::{FlatCraftApp, Toast, cut, left_out, lock, metrics};
 
 /// The title of the card on an own preset without a machine, and its card.
@@ -60,9 +61,28 @@ pub fn use_it(machine: &str) -> String {
 }
 
 pub fn use_card(machine: &str, preset: &str) -> String {
+    format!("{machine} works with {preset} from now on. Jobs you sent already stay as they are.")
+}
+
+/// The card of [`use_it`] for a preset that writes a file: it changes the
+/// open design only.
+pub fn use_file_card(preset: &str) -> String {
     format!(
-        "{machine} works with {preset} from now on, in every design. Jobs you sent already stay as they are."
+        "This design writes its file with {preset} from now on. Your other designs keep theirs."
     )
+}
+
+/// The notice after that.
+pub fn file_uses(preset: &str) -> String {
+    format!("This design writes its file with {preset} now.")
+}
+
+/// The line on the page of a file preset the open design uses.
+pub const DESIGN_USES: &str = "This design writes its file with this preset.";
+
+/// The notice of an Undo to a preset that was deleted meanwhile.
+pub fn preset_gone(preset: &str, machine: &str, now: &str) -> String {
+    format!("{preset} is not there any more, so {machine} stays with {now}.")
 }
 
 /// The button on the page of the built-in preset `machine` uses.
@@ -126,6 +146,10 @@ pub(crate) struct Uses {
     name: String,
     system: bool,
     users: Vec<String>,
+    /// It writes a file, and the open design is on it.
+    design: bool,
+    /// It writes a file.
+    file: bool,
     /// Filled while nobody uses the preset and it is the person's own.
     offers: Vec<UseFor>,
     /// The picked machine, on the page of the built-in preset it uses.
@@ -134,77 +158,122 @@ pub(crate) struct Uses {
     add: Option<AddWith>,
 }
 
+/// The machines of a preset, and what they were worked out from: every
+/// preset is resolved for them, too much for every frame.
+#[derive(Debug)]
+pub(crate) struct Fitting {
+    revision: u64,
+    machines: Machines,
+    preset: String,
+    kind: Option<MachineKind>,
+    /// The built-in preset of its USB model.
+    model: Option<String>,
+    /// The machines a change of the preset reaches: also those on an old
+    /// copy that inherits from it.
+    users: Vec<String>,
+    /// The machines that may use it and do not.
+    could: Vec<MachineId>,
+}
+
+impl Fitting {
+    fn of(s: &Session, preset: &str, system: bool) -> Self {
+        let kind = s.profiles.plotter(preset).ok().map(|p| machines::kind(&p));
+        let users = match system {
+            // It never changes: only its own machines count.
+            true => s.machines.users_of(preset),
+            false => s.machines.followers_of(&s.profiles.plotters(), preset),
+        };
+        let users: Vec<String> = users.into_iter().map(|m| m.name.clone()).collect();
+        let could = match kind {
+            _ if system || !users.is_empty() => Vec::new(),
+            Some(MachineKind::Usb) => s.machines.could_use(&s.profiles, preset),
+            // Where the file of a design on this preset goes.
+            Some(MachineKind::File) => s.machines.file_output(&s.profiles).into_iter().collect(),
+            _ => Vec::new(),
+        };
+        Self {
+            revision: s.profiles.revision(),
+            machines: s.machines.clone(),
+            preset: preset.to_string(),
+            kind,
+            model: machines::family_root(&s.profiles, preset),
+            could: could.into_iter().map(|m| m.id.clone()).collect(),
+            users,
+        }
+    }
+}
+
 /// Reads [`Uses`] for the preset that shows. Never call it while holding
 /// the session lock.
-pub(crate) fn read(app: &FlatCraftApp) -> Option<Uses> {
+pub(crate) fn read(app: &mut FlatCraftApp) -> Option<Uses> {
     let d = app.ui.profiles.plotter.as_ref()?;
-    let st = &app.ui.manage;
-    let shown = st.shown.as_ref()?;
-    let picked = manage::picked(st, &shown.rows);
     let s = lock(&app.session);
-    let users: Vec<String> = s
-        .machines
-        .users_of(&d.id)
-        .into_iter()
-        .map(|m| m.name.clone())
-        .collect();
-    let change = picked
-        .filter(|r| d.system && r.preset_id() == d.id)
-        .map(|r| UseFor {
+    let fits = match app.ui.manage.fits.take() {
+        Some(f)
+            if f.preset == d.id
+                && f.revision == s.profiles.revision()
+                && f.machines == s.machines =>
+        {
+            f
+        }
+        _ => Fitting::of(&s, &d.id, d.system),
+    };
+    let on = s.doc().document.job.plotter_id == d.id;
+    drop(s);
+    let st = &app.ui.manage;
+    let out = st.shown.as_ref().map(|shown| {
+        let picked = manage::picked(st, &shown.rows);
+        let entry = |r: &manage::Row, why| UseFor {
             id: r.id.clone(),
             name: r.name.clone(),
-            why: match r.kind() {
-                Some(MachineKind::Export) => Some(EXPORT_NO_VALUES),
-                _ => r.preset_why(),
-            },
-        });
-    let mut out = Uses {
-        preset: d.id.clone(),
-        name: d.saved.name.clone(),
-        system: d.system,
-        users,
-        offers: Vec::new(),
-        change,
-        add: None,
-    };
-    if !out.users.is_empty() {
-        return Some(out);
-    }
-    let kind = s.profiles.plotter(&d.id).ok().map(|p| machines::kind(&p));
-    if !d.system {
-        let could = s.machines.could_use(&s.profiles, &d.id);
-        out.offers = shown
+            why,
+        };
+        let change = picked
+            .filter(|r| d.system && r.preset_id() == d.id)
+            .map(|r| match r.kind() {
+                Some(MachineKind::Export) => entry(r, Some(EXPORT_NO_VALUES)),
+                _ => entry(r, r.preset_why()),
+            });
+        let mut offers: Vec<UseFor> = shown
             .rows
             .iter()
-            .filter(|r| match kind {
-                Some(MachineKind::Usb) => could.iter().any(|m| m.id == r.id),
-                Some(MachineKind::File) => r.kind() == kind,
-                _ => false,
-            })
-            .map(|r| UseFor {
-                id: r.id.clone(),
-                name: r.name.clone(),
-                why: r.preset_why(),
-            })
+            .filter(|r| fits.could.contains(&r.id))
+            .map(|r| entry(r, r.preset_why()))
             .collect();
         // The picked one first, the others in the order of the list.
-        out.offers
-            .sort_by_key(|o| picked.is_none_or(|p| p.id != o.id));
-        out.offers.truncate(OFFERS);
-    }
-    out.add = Some(match kind {
-        Some(MachineKind::Usb) => match machines::family_root(&s.profiles, &d.id) {
-            Some(model) => match manage::free_plotter(&shown.usb, &model) {
-                Ok(serial) => AddWith::Usb(serial, model),
-                Err(Some(name)) => AddWith::No(plugged_in_is(&name)),
-                Err(None) => AddWith::No(PLUG_IN.to_string()),
-            },
-            None => AddWith::No(NO_MODEL.to_string()),
-        },
-        Some(_) => AddWith::File,
-        None => AddWith::No(presets::FIX_PROBLEMS_FIRST.to_string()),
+        offers.sort_by_key(|o| picked.is_none_or(|p| p.id != o.id));
+        offers.truncate(OFFERS);
+        let add = fits
+            .users
+            .is_empty()
+            .then(|| match (fits.kind, &fits.model) {
+                (Some(MachineKind::Usb), Some(model)) => {
+                    match manage::free_plotter(&shown.usb, model) {
+                        Ok(serial) => AddWith::Usb(serial, model.clone()),
+                        Err(Some(name)) => AddWith::No(plugged_in_is(&name)),
+                        Err(None) => AddWith::No(PLUG_IN.to_string()),
+                    }
+                }
+                (Some(MachineKind::Usb), None) => AddWith::No(NO_MODEL.to_string()),
+                (Some(_), _) => AddWith::File,
+                (None, _) => AddWith::No(presets::FIX_PROBLEMS_FIRST.to_string()),
+            });
+        let file = fits.kind == Some(MachineKind::File);
+        Uses {
+            preset: d.id.clone(),
+            name: d.saved.name.clone(),
+            system: d.system,
+            users: fits.users.clone(),
+            // A design on a built-in one follows the Format of its machine.
+            design: file && on && !d.system && fits.users.is_empty(),
+            file,
+            offers,
+            change,
+            add,
+        }
     });
-    Some(out)
+    app.ui.manage.fits = Some(fits);
+    out
 }
 
 impl Uses {
@@ -228,12 +297,13 @@ impl Uses {
     /// Under the preset's name: who uses it, and the way to change a
     /// built-in one.
     pub(crate) fn line(&self, ui: &mut Ui, t: &Tokens, asked: &mut Vec<Do>) {
-        if self.users.is_empty() && !self.system {
+        if self.users.is_empty() && !self.system && !self.design {
             return;
         }
         ui.horizontal_wrapped(|ui| {
             let users: Vec<&str> = self.users.iter().map(String::as_str).collect();
             let text = match users.as_slice() {
+                [] if self.design => DESIGN_USES.to_string(),
                 [] => NO_MACHINE.to_string(),
                 _ => used_by(&users, !self.system),
             };
@@ -260,7 +330,7 @@ impl Uses {
     /// The card on an own preset no machine uses. It stays until one does.
     /// `changed`: the page has changes that are not saved.
     pub(crate) fn offer(&self, ui: &mut Ui, t: &Tokens, changed: bool, asked: &mut Vec<Do>) {
-        if self.system || !self.users.is_empty() {
+        if self.system || self.design || !self.users.is_empty() {
             return;
         }
         let texts: Vec<(String, String)> = self
@@ -268,7 +338,11 @@ impl Uses {
             .iter()
             .map(|m| {
                 let name = cut::fit_text(ui, &m.name, NAME_W);
-                (use_it(&name), use_card(&m.name, &self.name))
+                let card = match self.file {
+                    true => use_file_card(&self.name),
+                    false => use_card(&m.name, &self.name),
+                };
+                (use_it(&name), card)
             })
             .collect();
         let mut buttons: Vec<HintButton<'_>> = texts
@@ -315,11 +389,12 @@ fn preset_name(s: &Session, id: &str) -> String {
 }
 
 /// True when the values of machine `m` belong to it alone and to the
-/// person: they can change in place. Else they are copied first.
+/// person: they can change in place. Else, also when a machine is on an old
+/// copy that inherits from them, they are copied first.
 pub(crate) fn own_values(s: &Session, m: &machines::Machine) -> bool {
-    let info = s.profiles.plotters().into_iter();
-    let system = info.filter(|p| p.id == m.profile_id).any(|p| p.system);
-    !system && s.machines.users_of(&m.profile_id).len() == 1
+    let infos = s.profiles.plotters();
+    let system = infos.iter().any(|p| p.id == m.profile_id && p.system);
+    !system && s.machines.followers_of(&infos, &m.profile_id).len() == 1
 }
 
 impl FlatCraftApp {
@@ -327,22 +402,59 @@ impl FlatCraftApp {
     /// only, never an agent's): the machine first, then the design `doc`,
     /// if it goes to this machine and is on its old preset. The other
     /// designs follow through their machine when they are planned; jobs
-    /// that were sent keep what they were sent with. A refusal is a notice
-    /// and changes nothing. Else a notice with Undo. Returns whether the
-    /// machine uses the preset now. Never call it while holding the session
+    /// that were sent keep what they were sent with. For a machine that
+    /// writes files only the design changes ([`Self::use_file_preset`]). A
+    /// refusal is a notice and changes nothing. Else a notice with Undo.
+    /// Returns whether it was done. Never call it while holding the session
     /// lock.
     pub fn use_preset(&mut self, id: &MachineId, preset: &str, doc: Option<u64>) -> bool {
-        self.give_preset(id, preset, doc, None)
+        self.give_preset(id, preset, doc, None, false)
+    }
+
+    /// A preset of machine `id` in the machine list of design `doc`: the
+    /// machine uses it from now on, and the design goes there.
+    pub(crate) fn pick_preset_for(&mut self, doc: u64, id: &MachineId, preset: &str) {
+        self.give_preset(id, preset, Some(doc), None, true);
+    }
+
+    /// The design `doc` writes its file with the own preset `preset`. The
+    /// machine keeps its Format, which the other designs follow.
+    fn use_file_preset(&mut self, doc: u64, preset: &str, name: &str) -> bool {
+        let of = |app: &Self| {
+            let s = lock(&app.session);
+            let i = s.doc_index(doc).ok()?;
+            Some((
+                s.docs[i].document.job.plotter_id == preset,
+                s.docs[i].revision(),
+            ))
+        };
+        match of(self) {
+            None => return false,
+            Some((true, _)) => return true,
+            Some(_) => {}
+        }
+        self.run_on(doc, "job.set_plotter", json!({ "id": preset }));
+        let Some((true, revision)) = of(self) else {
+            return false;
+        };
+        let undo = ToastAction::Undo {
+            doc_id: doc,
+            revision,
+            card: UNDO_FILE_PRESET_CARD,
+        };
+        self.toast(Toast::info(file_uses(name)).with_action(undo));
+        true
     }
 
     /// [`FlatCraftApp::use_preset`], for the preset itself or for a `copy`
-    /// made for this machine.
+    /// made for this machine. `pick`: the design goes to the machine too.
     fn give_preset(
         &mut self,
         id: &MachineId,
         preset: &str,
         doc: Option<u64>,
         copy: Option<CopyMade>,
+        pick: bool,
     ) -> bool {
         let (machine, old, file, names) = {
             let s = lock(&self.session);
@@ -359,40 +471,51 @@ impl FlatCraftApp {
             let names = (preset_name(&s, preset), preset_name(&s, &m.profile_id));
             (m.name.clone(), m.profile_id.clone(), file, names)
         };
+        if file && copy.is_none() && !pick {
+            return doc.is_some_and(|d| self.use_file_preset(d, preset, &names.0));
+        }
+        let before = doc.and_then(|d| self.design_job(d));
+        if old != preset {
+            if file {
+                // The copy becomes the Format of the machine, which takes the
+                // open designs along.
+                self.pick_format(id, preset);
+            } else if !self.put_preset(id, preset) {
+                return false;
+            }
+        }
+        if let (Some(doc), Some(before)) = (doc, &before) {
+            if pick {
+                self.pick_machine(doc, Some(id.clone()), preset);
+            } else if !file && before.machine.as_ref() == Some(id) {
+                self.move_design(doc, &old, preset);
+            }
+            self.keep_designs();
+        }
         if old == preset {
             return true;
         }
-        if file {
-            // The Format of a File Output machine changes at any time, and
-            // takes the open designs along.
-            self.pick_format(id, preset);
-        } else {
-            let mine = doc.filter(|d| self.goes_to(*d).as_ref() == Some(id));
-            if !self.put_preset(id, preset) {
-                return false;
+        let after = doc.and_then(|d| self.design_job(d));
+        let design = match (doc, before, after) {
+            (Some(doc), Some(before), Some(after)) if !file && before != after => {
+                Some(Box::new(DesignChange { doc, before, after }))
             }
-            if let Some(doc) = mine {
-                self.move_design(doc, &old, preset);
-            }
-        }
+            _ => None,
+        };
         let (new_name, old_name) = names;
         let text = match &copy {
             Some(_) => copy_made(&machine, &new_name),
             None => now_uses(&machine, &new_name),
         };
-        let mut toast = Toast::info(text);
-        // The Format row takes a File Output machine back; only a copy that
-        // was made on the way needs an Undo.
-        if !file || copy.is_some() {
-            toast = toast.with_action(ToastAction::PresetBack {
-                machine: id.clone(),
-                preset: old,
-                doc,
-                copy,
-                card: back_card(&old_name),
-            });
-        }
-        self.toast(toast);
+        let back = ToastAction::PresetBack {
+            machine: id.clone(),
+            preset: old,
+            design,
+            copy,
+            card: back_card(&old_name),
+            name: old_name,
+        };
+        self.toast(Toast::info(text).with_action(back));
         true
     }
 
@@ -453,6 +576,19 @@ impl FlatCraftApp {
         }
     }
 
+    /// Takes a design back to its job and its machine from before a change.
+    fn design_back(&mut self, d: DesignChange) {
+        match d.before.machine {
+            Some(m) => self.ui.cut.machine_pick.insert(d.doc, m),
+            None => self.ui.cut.machine_pick.remove(&d.doc),
+        };
+        let done = lock(&self.session).design_back(d.doc, &d.before.job, &d.after.job);
+        if let Err(e) = done {
+            self.toast(Toast::error(e.to_string()));
+        }
+        self.keep_designs();
+    }
+
     /// The click on "Use it for ...": not while its page has changes that
     /// are not saved, also one that was typed until this very click.
     pub(crate) fn use_shown_preset(&mut self, id: &MachineId, preset: &str) {
@@ -505,7 +641,7 @@ impl FlatCraftApp {
             }
             Ok(Some((copy, doc))) => {
                 let new = copy.id.clone();
-                if self.give_preset(id, &new, Some(doc), Some(copy)) {
+                if self.give_preset(id, &new, Some(doc), Some(copy), false) {
                     self.show_preset(new);
                 } else {
                     // A job or a mark came in between: no copy stays behind.
@@ -526,14 +662,15 @@ impl FlatCraftApp {
         let ToastAction::PresetBack {
             machine,
             preset,
-            doc,
+            design,
             copy,
+            name: old_name,
             ..
         } = action
         else {
             return;
         };
-        let (now, file) = {
+        let (file, gone) = {
             let s = lock(&self.session);
             let Some(m) = s.machines.get(&machine) else {
                 drop(s);
@@ -542,24 +679,39 @@ impl FlatCraftApp {
             };
             let p = s.profiles.plotter(&m.profile_id).ok();
             let file = p.map(|p| machines::kind(&p)) == Some(MachineKind::File);
-            (m.profile_id.clone(), file)
+            let there = s.profiles.plotters().iter().any(|p| p.id == preset);
+            let now = preset_name(&s, &m.profile_id);
+            (
+                file,
+                (!there).then(|| preset_gone(&old_name, &m.name, &now)),
+            )
         };
+        if let Some(text) = gone {
+            self.ui.toasts.retain(|t| t.id != toast);
+            self.toast(Toast::info(text));
+            return;
+        }
         if file {
             // Only a copy has this Undo, and every design on it came there
             // with the machine.
             self.set_format(&machine, &preset, true);
         } else {
-            let mine = doc.filter(|d| self.goes_to(*d).as_ref() == Some(&machine));
+            // Only while the design is where the change left it.
+            let design = design.filter(|d| {
+                self.design_job(d.doc).is_some_and(|now| {
+                    now.machine == d.after.machine && now.job.plotter_id == d.after.job.plotter_id
+                })
+            });
             if !self.put_preset(&machine, &preset) {
                 return;
             }
-            if let Some(doc) = mine {
-                self.move_design(doc, &now, &preset);
+            if let Some(d) = design {
+                self.design_back(*d);
             }
         }
         self.ui.toasts.retain(|t| t.id != toast);
         if let Some(copy) = copy {
-            presets::drop_copy(self, &copy, &preset);
+            presets::drop_copy(self, &copy);
         }
     }
 }
