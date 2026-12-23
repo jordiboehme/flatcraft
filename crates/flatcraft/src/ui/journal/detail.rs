@@ -26,7 +26,8 @@ use crate::ui::{FlatCraftApp, jobs, lock, metrics, outcome};
 
 /// The detail's text fields, for the picked entry they were filled for:
 /// the recipe name starts as the recipe's name (else the document's), the
-/// new note empty. A new pick fills them again; a new read does not.
+/// new note as far as it was written before. A new pick fills them again; a
+/// new read does not.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Edits {
     pub(super) id: Option<String>,
@@ -462,7 +463,7 @@ pub(super) fn detail_facts(app: &FlatCraftApp) -> DetailFacts {
 /// The name of the design of `e`, as Jobs shows it: "Unsaved design"
 /// without a file.
 pub(crate) fn design_name(e: &CutEntry) -> String {
-    jobs::person_name(&e.document, e.path.is_some())
+    flatcraft_engine::journal::design_name(e)
 }
 
 /// The name of `e` on the rail and in its row: its recipe's, else its

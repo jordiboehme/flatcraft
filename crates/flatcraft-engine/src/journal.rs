@@ -308,6 +308,40 @@ fn rating_matches(e: &CutEntry, k: RatingKind) -> bool {
     }
 }
 
+/// What a design without a file is called, never [`crate::job::DEFAULT_NAME`].
+pub const UNSAVED: &str = "Unsaved design";
+
+/// What follows the engine's name of a job of a design without a file
+/// ([`crate::job::DEFAULT_NAME`]): "" or "-selection" (Send selected only);
+/// `None` for a job named after its file.
+pub fn default_rest(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix(crate::job::DEFAULT_NAME)?;
+    (rest.is_empty() || rest == "-selection").then_some(rest)
+}
+
+/// [`UNSAVED`] for the engine's name `rest` follows ([`default_rest`]).
+pub fn unsaved_name(rest: &str) -> String {
+    if rest.is_empty() {
+        UNSAVED.to_string()
+    } else {
+        format!("{UNSAVED} (selection)")
+    }
+}
+
+/// The name a person sees for a job of the design `name`: [`UNSAVED`] for
+/// the engine's own name of a design without a file, else `name`.
+pub fn person_name(name: &str, has_file: bool) -> String {
+    match default_rest(name) {
+        Some(rest) if !has_file => unsaved_name(rest),
+        _ => name.to_string(),
+    }
+}
+
+/// The name of the design of `e` ([`person_name`]).
+pub fn design_name(e: &CutEntry) -> String {
+    person_name(&e.document, e.path.is_some())
+}
+
 fn text_matches(e: &CutEntry, words: &[String]) -> bool {
     if words.is_empty() {
         return true;
@@ -317,6 +351,8 @@ fn text_matches(e: &CutEntry, words: &[String]) -> bool {
         hay.push_str(&t.to_lowercase());
         hay.push('\n');
     };
+    // As the person sees it, and as the log has it.
+    add(&design_name(e));
     add(&e.document);
     add(&e.material);
     for s in &e.steps {
@@ -339,7 +375,9 @@ fn text_matches(e: &CutEntry, words: &[String]) -> bool {
 fn compare(a: &CutEntry, b: &CutEntry, by: SortBy) -> Ordering {
     match by {
         SortBy::When => a.date.cmp(&b.date),
-        SortBy::Document => a.document.to_lowercase().cmp(&b.document.to_lowercase()),
+        SortBy::Document => design_name(a)
+            .to_lowercase()
+            .cmp(&design_name(b).to_lowercase()),
         SortBy::Machine => machine_name(a)
             .to_lowercase()
             .cmp(&machine_name(b).to_lowercase()),
