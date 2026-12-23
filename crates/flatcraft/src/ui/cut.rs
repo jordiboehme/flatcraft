@@ -730,6 +730,11 @@ impl CutState {
             .map(|(_, o)| o)
     }
 
+    /// Every kept save area with its document.
+    pub(crate) fn offers_mut(&mut self) -> impl Iterator<Item = (u64, &mut OfferState)> {
+        self.offers.iter_mut().map(|(d, (_, o))| (*d, o))
+    }
+
     /// The save area of `doc_id`, if one is kept.
     pub fn offer_of(&mut self, doc_id: u64) -> Option<&mut OfferState> {
         self.offers.get_mut(&doc_id).map(|(_, o)| o)
@@ -4310,9 +4315,7 @@ fn cut_canvas(
     // The test numbers, to read the guide against; never in the
     // simulation, which shows only what the knife does.
     if !sim_view {
-        canvas::draw_pattern_numbers(&painter, snap, &view, t, true, None, |id| {
-            placed_at(snap, id)
-        });
+        canvas::draw_pattern_numbers(&painter, snap, &view, t, true, None, |id| placed_at(snap, id));
     }
     if !sim_view && snap.several_steps() {
         let key = snap.estimate_key();

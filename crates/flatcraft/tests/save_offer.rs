@@ -2553,3 +2553,89 @@ fn a_disk_that_hangs_never_holds_the_window() {
         }
     }
 }
+
+/// The first start with File Output only: no folder is remembered, and the
+/// button above Send opens the picker. Cancel changes nothing; the folder
+/// goes to the design that asked for it, and Send works.
+#[test]
+fn pick_a_folder_above_send_works_on_the_first_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    offer_on(&s, None);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let picker = common::FakePicker::default();
+    let p = picker.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(p));
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    let ready = |h: &AppHarness| {
+        h.query_all_by_label_contains("Send to")
+            .find(|n| n.accesskit_node().role() == Role::Button)
+            .is_some_and(|n| !n.accesskit_node().is_disabled())
+    };
+    assert!(shows(&h, FOLDER_NONE) && !ready(&h));
+    // Cancel.
+    press(&mut h, PICK_FOLDER);
+    h.run_plan();
+    assert_eq!(*picker.kinds.lock().unwrap(), ["pick_folder"]);
+    assert!(shows(&h, FOLDER_NONE) && !ready(&h));
+    picker.answers.lock().unwrap().push(projects.clone());
+    press(&mut h, PICK_FOLDER);
+    h.run_plan();
+    assert_eq!(picker.kinds.lock().unwrap().len(), 2, "asked once a click");
+    assert!(shows(&h, "Projects") && ready(&h));
+    let request = picker.requests.lock().unwrap()[1].clone();
+    assert_eq!(request.title, PICKER_TITLE);
+    // Send writes the project and the file.
+    let send = h
+        .query_all_by_label_contains("Send to")
+        .find(|n| n.accesskit_node().role() == Role::Button)
+        .unwrap();
+    send.click();
+    step_until(&mut h, "the project is saved", |_| {
+        std::fs::read_dir(&projects).unwrap().count() == 1
+    });
+}
+
+/// A picker during which an agent brings another tab to the front.
+struct SwitchesTabs(SharedSession, PathBuf);
+
+impl flatcraft::ui::files::FilePicker for SwitchesTabs {
+    fn pick_file(&mut self, _: &flatcraft::ui::files::FileRequest) -> Option<PathBuf> {
+        None
+    }
+    fn save_file(&mut self, _: &flatcraft::ui::files::FileRequest) -> Option<PathBuf> {
+        None
+    }
+    fn pick_folder(&mut self, _: &flatcraft::ui::files::FileRequest) -> Option<PathBuf> {
+        run(&self.0, "document.new", json!({}));
+        import_square(&self.0);
+        Some(self.1.clone())
+    }
+}
+
+/// The folder goes to the design whose button was clicked, also when another
+/// tab is in front by the time the answer comes.
+#[test]
+fn the_folder_goes_to_the_design_that_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    offer_on(&s, None);
+    let projects = dir.path().join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let picker = SwitchesTabs(s.clone(), projects.clone());
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    let asked = s.lock().unwrap().doc().id();
+    press(&mut h, PICK_FOLDER);
+    h.run_plan();
+    let front = s.lock().unwrap().doc().id();
+    assert_ne!(front, asked);
+    let offers = &mut app_mut(&mut h).ui.cut;
+    assert_eq!(offers.offer_of(asked).unwrap().folder, Some(projects));
+    assert_eq!(offers.offer_of(front).and_then(|o| o.folder.clone()), None);
+}

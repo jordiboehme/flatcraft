@@ -1865,6 +1865,46 @@ impl super::FlatCraftApp {
         })
     }
 
+    /// "Pick a folder..." in a save area, on a start check card or above Send
+    /// in Prepare: the picker opens after the frame drew. The folder goes to
+    /// the area that asked; Cancel keeps the one there was. Returns whether a
+    /// button was clicked.
+    fn pick_save_folders(&mut self) -> bool {
+        /// Whose save area it is.
+        enum Area {
+            Card(JobId),
+            Design(u64),
+        }
+        let cards = self.ui.start_check.cards.iter_mut();
+        let cards = cards.filter_map(|c| Some((Area::Card(c.job), c.offer.as_mut()?)));
+        let designs = self.ui.cut.offers_mut().map(|(d, o)| (Area::Design(d), o));
+        let asked: Vec<(Area, Option<PathBuf>)> = cards
+            .chain(designs)
+            .filter_map(|(area, o)| o.take_pick().then(|| (area, o.folder.clone())))
+            .collect();
+        for (area, start) in &asked {
+            let req = FileRequest {
+                title: PICKER_TITLE.to_string(),
+                directory: super::sends::start_dir(start.as_deref(), self.documents_dir.as_deref()),
+                ..FileRequest::default()
+            };
+            let Some(dir) = self.files.pick_folder(&req) else {
+                continue;
+            };
+            let offer = match area {
+                Area::Card(job) => {
+                    let card = self.ui.start_check.card_mut(*job);
+                    card.and_then(|c| c.offer.as_mut())
+                }
+                Area::Design(doc) => self.ui.cut.offer_of(*doc),
+            };
+            if let Some(offer) = offer {
+                offer.folder = Some(dir);
+            }
+        }
+        !asked.is_empty()
+    }
+
     /// Does what the person did on the cards and the Jobs bar in this
     /// frame: a mark's button, "Use those", "Pick a folder...", then the
     /// answers. An answer counts only while its card still shows the
@@ -1893,43 +1933,7 @@ impl super::FlatCraftApp {
             ctx.request_repaint();
             return;
         }
-        // "Pick a folder..." in a save area: the picker opens after the
-        // frame drew. Cancel keeps the folder there was.
-        let picks: Vec<JobId> = self
-            .ui
-            .start_check
-            .cards
-            .iter_mut()
-            .filter_map(|c| {
-                c.offer
-                    .as_mut()
-                    .is_some_and(OfferState::take_pick)
-                    .then_some(c.job)
-            })
-            .collect();
-        for job in picks {
-            let start = self
-                .ui
-                .start_check
-                .card(job)
-                .and_then(|c| c.offer.as_ref())
-                .and_then(|o| o.folder.clone());
-            let req = FileRequest {
-                title: PICKER_TITLE.to_string(),
-                directory: super::sends::start_dir(start.as_deref(), self.documents_dir.as_deref()),
-                ..FileRequest::default()
-            };
-            if let Some(dir) = self.files.pick_folder(&req)
-                && let Some(offer) = self
-                    .ui
-                    .start_check
-                    .card_mut(job)
-                    .and_then(|c| c.offer.as_mut())
-            {
-                offer.folder = Some(dir);
-            }
-            acted = true;
-        }
+        acted |= self.pick_save_folders();
         let now = (self.clock)();
         for (k, answer) in answers {
             // The card the answer was drawn for, still as it was.
