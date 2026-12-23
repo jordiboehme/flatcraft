@@ -886,6 +886,7 @@ fn plan_view(
             &none,
             &mut labels,
             show,
+            None,
         );
     }
     let mut texts: Vec<(Rect, String)> = bounds

@@ -2712,6 +2712,10 @@ pub(crate) fn draw_objects(
         cut_colour: cut_rgb,
         ..Default::default()
     };
+    // The tint of a colour that has to read on two grounds, worked out once
+    // for all objects of this frame.
+    type Tint = ([[u8; 3]; 3], Color32);
+    let tints: std::cell::RefCell<Vec<Tint>> = Default::default();
     // A bridge cuts nothing of its own: the Layout canvas draws its band
     // (`bridge_tool::draw_bridges`), the cut view the bridged cuts.
     for o in in_step_order(snap)
@@ -2725,7 +2729,16 @@ pub(crate) fn draw_objects(
         let (mat_rgb, beside) = grounds_of(snap, o, drag, t, mat_rgb);
         // A line that leaves the roll reads on both sides of its edge.
         let reads = |c: [u8; 3]| match beside {
-            Some(canvas) => rgb(reads_on_all(c, &[mat_rgb, canvas])),
+            Some(canvas) => {
+                let key = [c, mat_rgb, canvas];
+                let mut tints = tints.borrow_mut();
+                if let Some((_, tint)) = tints.iter().find(|(k, _)| *k == key) {
+                    return *tint;
+                }
+                let tint = rgb(reads_on_all(c, &[mat_rgb, canvas]));
+                tints.push((key, tint));
+                tint
+            }
             None => rgb(c),
         };
         let [red, green, blue, _] = step_rgb(t, snap.step_colour(o.step), mat_rgb).to_array();

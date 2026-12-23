@@ -3637,40 +3637,67 @@ const BAND_MIN_ARROWS: usize = 3;
 /// The dot at the origin.
 const ORIGIN_DOT: f32 = 5.0;
 
-/// Draws the start of the roll over the canvas `rect`: outside the roll a
-/// band along the start line with arrows the way the roll goes on, the dot
-/// at the origin and, beyond the band, the words. Band and words have the
-/// card.
-fn draw_start_line(
-    ui: &Ui,
-    painter: &egui::Painter,
-    rect: Rect,
-    view: &CanvasView,
-    snap: &Snapshot,
-    t: &Tokens,
-) {
-    let Some((line, dot)) = start_line(snap) else {
-        return;
-    };
-    let ends = [view.mm_to_screen(line.p0), view.mm_to_screen(line.p1)];
-    let dot = view.mm_to_screen(dot);
-    // Out of the roll: up from its top edge, down from its end.
-    let above = snap
-        .roll
-        .is_some_and(|r| r.edge == flatcraft_engine::start::Edge::Top);
-    let out = if above { -1.0 } else { 1.0 };
-    let y = dot.y;
-    let band = Rect::from_two_pos(ends[0], Pos2::new(ends[1].x, y + out * BAND_H));
-    let inner = Rect::from_min_max(rect.min + Vec2::splat(canvas::RULER), rect.max);
-    if !inner.intersects(band) {
-        return;
+/// Where the band at the start of the roll lies on the screen.
+struct StartBand {
+    band: Rect,
+    /// The start line, on the roll's side of the band.
+    ends: [Pos2; 2],
+    /// The origin.
+    dot: Pos2,
+    /// Above the roll, else below it.
+    above: bool,
+    /// The canvas without its rulers.
+    inner: Rect,
+}
+
+impl StartBand {
+    /// The band on the canvas `rect`, `None` where there is no start or it is
+    /// out of view.
+    fn of(rect: Rect, view: &CanvasView, snap: &Snapshot) -> Option<Self> {
+        let (line, dot) = start_line(snap)?;
+        let ends = [view.mm_to_screen(line.p0), view.mm_to_screen(line.p1)];
+        let dot = view.mm_to_screen(dot);
+        // Out of the roll: up from its top edge, down from its end.
+        let above = snap
+            .roll
+            .is_some_and(|r| r.edge == flatcraft_engine::start::Edge::Top);
+        let out = if above { -BAND_H } else { BAND_H };
+        let band = Rect::from_two_pos(ends[0], Pos2::new(ends[1].x, dot.y + out));
+        let inner = Rect::from_min_max(rect.min + Vec2::splat(canvas::RULER), rect.max);
+        inner.intersects(band).then_some(Self {
+            band,
+            ends,
+            dot,
+            above,
+            inner,
+        })
     }
-    painter.rect_filled(band, 0.0, t.start_band);
-    draw_band_arrows(painter, band, dot.x, out, t);
+}
+
+/// Draws the band at the start of the roll with its arrows the way the roll
+/// goes on, and the exact edge. Under the objects and the plan: at distance 0
+/// their numbers and start marks reach over it.
+fn draw_start_band(painter: &egui::Painter, b: &StartBand, t: &Tokens) {
+    let out = if b.above { -1.0 } else { 1.0 };
+    painter.rect_filled(b.band, 0.0, t.start_band);
+    draw_band_arrows(painter, b.band, b.dot.x, out, t);
     // The edge itself, on the band's side of it.
-    let edge = y + out * metrics::HAIRLINE / 2.0;
-    let edge = [Pos2::new(ends[0].x, edge), Pos2::new(ends[1].x, edge)];
+    let y = b.dot.y + out * metrics::HAIRLINE / 2.0;
+    let edge = [Pos2::new(b.ends[0].x, y), Pos2::new(b.ends[1].x, y)];
     painter.line_segment(edge, Stroke::new(metrics::HAIRLINE, t.start_band_ink));
+}
+
+/// Draws the dot at the origin and, beyond the band, the words, over the
+/// plan. Band and words have the card.
+fn draw_start_words(ui: &Ui, painter: &egui::Painter, b: &StartBand, snap: &Snapshot, t: &Tokens) {
+    let StartBand {
+        band,
+        ends,
+        dot,
+        above,
+        inner,
+    } = *b;
+    let y = dot.y;
     let ring = Stroke::new(metrics::SPACE_2, t.start_band_ink);
     painter.circle(dot, ORIGIN_DOT, t.start_band, ring);
 
@@ -3814,6 +3841,10 @@ fn cut_canvas(
         st.kept
             .draw(ui.ctx(), &painter, &view, &job, area, mat_rgb, t);
     }
+    let band = StartBand::of(rect, &view, snap);
+    if let Some(band) = &band {
+        draw_start_band(&painter, band, t);
+    }
     let layer = canvas::ObjectLayer::UnderToolpaths;
     let strengths = canvas::Strengths::new(snap, t, layer, &[], |_| false);
     // The steps' material colours, where the cut puts the shapes. Not in
@@ -3832,8 +3863,13 @@ fn cut_canvas(
         _ => None,
     };
     if let Some(prev) = &previous {
-        // Never at another place than the objects.
-        if prev.start == snap.place.start {
+        // Never at another place than the objects, and never the other way
+        // round: a mirror can leave the box, and so the start, as it was.
+        let now = match &snap.step_input {
+            Some(Ok(input)) => input.cut_mirror,
+            _ => None,
+        };
+        if prev.start == snap.place.start && prev.cut_mirror == now {
             draw_previous(&painter, &view, prev, contrast);
         }
         let galley = painter.layout_no_wrap(
@@ -3912,6 +3948,7 @@ fn cut_canvas(
             &step_inks(snap, t, mat_rgb),
             &mut st.labels,
             st.show,
+            band.as_ref().map(|b| (b.band, t)),
         );
         if crowded {
             // Above the notices while they show there, so both stay
@@ -3939,7 +3976,9 @@ fn cut_canvas(
         }
     }
     canvas::draw_area(&painter, snap, &view, t, contrast);
-    draw_start_line(ui, &painter, rect, &view, snap, t);
+    if let Some(band) = &band {
+        draw_start_words(ui, &painter, band, snap, t);
+    }
     canvas::draw_rulers(&painter, rect, &view, t);
 }
 
@@ -4029,6 +4068,7 @@ fn is_numbered(t: &Toolpath) -> bool {
 /// the mat's contrast colour, so all read on any mat. With several steps
 /// (`steps` not empty) each cut move and start dot is in its object's
 /// step colour, and the active step's lines are drawn last, on top.
+/// `band` is the band at the start of a roll, which a number may lie on.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_toolpaths(
     painter: &egui::Painter,
@@ -4040,6 +4080,7 @@ pub(crate) fn draw_toolpaths(
     steps: &HashMap<u64, (Color32, bool)>,
     cache: &mut LabelCache,
     show: CutShow,
+    band: Option<(Rect, &Tokens)>,
 ) -> bool {
     let inks = (contrast, cut, weed);
     let travel_look = plan_look(PlanLine::Travel);
@@ -4128,8 +4169,31 @@ pub(crate) fn draw_toolpaths(
     for (start, dir) in arrows {
         painter.arrow(start + dir * 4.0, dir * 12.0, Stroke::new(1.5, cut));
     }
-    for l in labels.iter() {
-        painter.text(l.at, Align2::LEFT_BOTTOM, &l.text, font.clone(), contrast);
+    let on_band = |at: Rect| band.filter(|(band, _)| band.intersects(at));
+    let numbers: Vec<(Rect, Arc<egui::Galley>)> = labels
+        .iter()
+        .map(|l| {
+            let text = painter.layout_no_wrap(l.text.clone(), font.clone(), contrast);
+            (Align2::LEFT_BOTTOM.anchor_size(l.at, text.size()), text)
+        })
+        .collect();
+    // On plates of the band's own yellow, so no arrow runs through the
+    // digits. All of them first: none covers a number beside it.
+    for (at, _) in &numbers {
+        if let Some((_, t)) = on_band(*at) {
+            painter.rect_filled(at.expand(metrics::SPACE_2), 0.0, t.start_band);
+        }
+    }
+    for (at, text) in numbers {
+        match on_band(at) {
+            // The mat's contrast colour may be white.
+            Some((_, t)) => {
+                painter.galley_with_override_text_color(at.min, text, t.start_band_ink);
+            }
+            None => {
+                painter.galley(at.min, text, contrast);
+            }
+        }
     }
     false
 }
@@ -4384,6 +4448,7 @@ mod tests {
                 &HashMap::new(),
                 &mut LabelCache::default(),
                 show,
+                None,
             );
         });
         out.textures_delta.clear();
@@ -4459,6 +4524,7 @@ mod tests {
                 &HashMap::new(),
                 &mut LabelCache::default(),
                 CutShow::default(),
+                None,
             );
         });
         out.textures_delta.clear();
@@ -4539,6 +4605,7 @@ mod tests {
                         order: false,
                         ..CutShow::default()
                     },
+                    None,
                 );
             });
             out.textures_delta.clear();

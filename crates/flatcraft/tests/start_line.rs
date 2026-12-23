@@ -836,6 +836,8 @@ fn an_old_plan_never_shows_at_another_start() {
     to_prepare(&mut h);
     for (cmd, params, shows) in [
         ("job.set_overrides", json!({ "speed": 3 }), true),
+        // The box is as it was, and so is the start.
+        ("job.set_mirror", json!({ "mirror": "layout" }), false),
         (
             "job.set_start_at_origin",
             json!({ "distance_mm": 40 }),
@@ -988,12 +990,17 @@ fn no_frame_of_prepare_builds_geometry() {
     assert!(app(&h).ui.cut.job().is_some());
 }
 
+fn is_band(r: egui::Rect) -> bool {
+    (r.height() - 12.0).abs() < 0.01
+}
+
 /// The yellow band on the canvas and its arrows, each as its three points.
 fn band(h: &AppHarness) -> (Option<egui::Rect>, Vec<[egui::Pos2; 3]>) {
     let t = app(h).tokens;
     let shapes = painted(h);
     let mut bands = shapes.iter().filter_map(|s| match s {
-        egui::Shape::Rect(r) if r.fill == t.start_band => Some(r.rect),
+        // A number on it has a plate of the same yellow.
+        egui::Shape::Rect(r) if r.fill == t.start_band && is_band(r.rect) => Some(r.rect),
         _ => None,
     });
     let ink = egui::epaint::ColorMode::Solid(t.start_band_ink);
@@ -1119,6 +1126,18 @@ fn a_narrow_roll_has_the_band_alone() {
         panic!("no band");
     };
     assert!(narrow.width() < 60.0 && arrows.is_empty(), "{narrow:?}");
+    // 55 pt wide: there is room for two, and two are none.
+    let scale = 55.0 / narrow.width();
+    let (_, dot) = line(&mut h);
+    let view = &mut app_mut(&mut h).ui.cut.view;
+    let at = view.mm_to_screen(dot);
+    view.zoom_about(at, scale);
+    h.run_plan();
+    let (Some(narrow), arrows) = band(&h) else {
+        panic!("no band");
+    };
+    assert!((narrow.width() - 55.0).abs() < 0.1, "{narrow:?}");
+    assert!(arrows.is_empty(), "{arrows:?}");
     // Zoomed far into the corner of a 3 m roll.
     let (_, dot) = line(&mut h);
     let view = &mut app_mut(&mut h).ui.cut.view;
@@ -1299,4 +1318,61 @@ fn the_switch_has_its_card() {
         node.accesskit_node().data().toggled(),
         Some(egui::accesskit::Toggled::True)
     );
+}
+
+/// At distance 0 the numbers and the start marks reach over the band: they
+/// are drawn after it, and the numbers read on its yellow whatever the
+/// material is.
+#[test]
+fn the_cut_order_reads_on_the_band() {
+    for colour in [[0xFF, 0xFF, 0xFF], [0x10, 0x10, 0x10]] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = cameo(&dir);
+        {
+            let mut s = s.lock().unwrap();
+            s.prefs.mat_color_light = colour;
+            s.prefs.mat_color_dark = colour;
+        }
+        for x in [10.0, 50.0, 90.0] {
+            rect_at(&s, x, 100.0, 20.0, 20.0);
+        }
+        run(&s, "job.set_start_at_origin", json!({ "distance_mm": 0 }));
+        let mut h = prepare(&dir, &s);
+        assert_eq!(snap(&mut h).mat_colour, colour);
+        let t = app(&h).tokens;
+        let (Some(yellow), _) = band(&h) else {
+            panic!("no band");
+        };
+        let shapes = painted(&h);
+        let at_band = shapes
+            .iter()
+            .position(|s| matches!(s, egui::Shape::Rect(r) if r.rect == yellow))
+            .unwrap();
+        let (mut numbers, mut marks) = (0, 0);
+        for (i, shape) in shapes.iter().enumerate() {
+            match shape {
+                egui::Shape::Text(text)
+                    if ["1", "2", "3"].contains(&text.galley.text())
+                        && yellow.intersects(text.visual_bounding_rect()) =>
+                {
+                    assert!(i > at_band, "the band hides {}", text.galley.text());
+                    assert_eq!(text.override_text_color, Some(t.start_band_ink));
+                    // On a plate, so no arrow runs through it.
+                    let number = text.visual_bounding_rect();
+                    let plate = shapes[at_band + 1..i].iter().any(|s| {
+                        matches!(s, egui::Shape::Rect(r)
+                            if r.fill == t.start_band && r.rect.contains_rect(number))
+                    });
+                    assert!(plate, "{number:?}");
+                    numbers += 1;
+                }
+                egui::Shape::Circle(c) if c.radius == 3.0 => {
+                    assert!(i > at_band, "the band hides a start mark");
+                    marks += usize::from(yellow.expand(1.0).contains(c.center));
+                }
+                _ => {}
+            }
+        }
+        assert!(numbers > 0 && marks > 0, "{numbers} {marks}");
+    }
 }
