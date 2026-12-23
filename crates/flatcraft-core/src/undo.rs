@@ -56,6 +56,12 @@ impl<T: Clone> UndoStack<T> {
         self.undo.pop();
     }
 
+    /// The undo steps, the oldest first: the states before each change that
+    /// can be undone.
+    pub fn undo_states(&self) -> &[T] {
+        &self.undo
+    }
+
     /// The redo steps, oldest redo last (the next redo is the last one).
     pub fn redo_states(&self) -> &[T] {
         &self.redo
