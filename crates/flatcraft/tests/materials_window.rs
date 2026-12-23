@@ -4725,6 +4725,42 @@ impl Drop for Blocked {
     }
 }
 
+/// Puts folders where the file of the own product `id` and the notes go, so
+/// neither can be deleted or written on any system; dropped, all is as it was.
+/// (Windows takes a file under [`Blocked`] for one that is not there.)
+struct Stuck(Vec<(std::path::PathBuf, Option<Vec<u8>>)>);
+
+impl Stuck {
+    fn new(dir: &tempfile::TempDir, id: &str) -> Self {
+        let own = dir.path().join("materials/own");
+        let files = [
+            own.join("products").join(format!("{id}.toml")),
+            own.join("notes.toml"),
+        ];
+        let stuck = files.map(|file| {
+            let had = std::fs::read(&file).ok();
+            if had.is_some() {
+                std::fs::remove_file(&file).unwrap();
+            }
+            std::fs::create_dir_all(file.join("in the way")).unwrap();
+            (file, had)
+        });
+        assert!(stuck[0].1.is_some(), "the product has a file");
+        Self(stuck.into())
+    }
+}
+
+impl Drop for Stuck {
+    fn drop(&mut self) {
+        for (file, had) in &self.0 {
+            std::fs::remove_dir_all(file).unwrap();
+            if let Some(bytes) = had {
+                std::fs::write(file, bytes).unwrap();
+            }
+        }
+    }
+}
+
 /// The person closes the window; returns whether it stays.
 fn close_the_window(h: &mut AppHarness) -> bool {
     let got = common::capture(h, |h| {
@@ -4789,7 +4825,7 @@ fn notes_go_only_with_a_material_that_is_gone() {
     open(&mut h);
     pick(&mut h, &own);
     type_notes(&mut h, "Curls.");
-    let blocked = Blocked::new(&dir);
+    let blocked = Stuck::new(&dir, &own);
     press(&mut h, text::DELETE);
     in_window(&h, Role::Button, text::DELETE_CONFIRM).click();
     h.run_plan();
