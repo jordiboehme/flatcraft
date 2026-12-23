@@ -5,7 +5,7 @@ Licensed under the ISC License, see LICENSE (copied from the same tag).
 
 Each file is icons/<name>.svg from
 https://raw.githubusercontent.com/lucide-icons/lucide/1.96.0/icons/<name>.svg, unchanged,
-except the two files below.
+except the files below.
 
 - `plotter.svg` is FlatCraft's own icon, not a Lucide icon: a cutting plotter (a carriage
   on a rail over a sheet, with a small blade tip), drawn in the Lucide style (24 grid,
@@ -15,6 +15,9 @@ except the two files below.
   in place of the solid line. The dots are drawn as round-capped zero-length segments,
   because the renderer leaves out the last dot of a `stroke-dasharray` and the app's
   crisp style would turn round dash caps square.
+- `copy-glyph.ttf` is a font with one glyph, the Lucide icon "copy" (ISC) at the clipboard
+  sign U+1F4CB: egui's colour picker writes that sign on its copy button, and IBM Plex has
+  no picture for it.
 
 | App icon | Lucide name |
 | --- | --- |
