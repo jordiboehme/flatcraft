@@ -18,7 +18,8 @@ use flatcraft::ui::materials_window::{self as mw, text as mw_text};
 use flatcraft::ui::outcome::{self, RatingDialog};
 use flatcraft::ui::{Action, Workspace};
 use flatcraft_core::test_pattern::{LADDER_AVAILABLE, PatternTest, Preset};
-use flatcraft_engine::machines::SaveTo;
+use flatcraft_engine::jobs::state::JobState;
+use flatcraft_engine::machines::{MachineId, Machines, SaveTo};
 use flatcraft_engine::materials::{CutValues, SaveFrom};
 use flatcraft_engine::prefs::Theme;
 use flatcraft_engine::session::Origin;
@@ -32,8 +33,8 @@ use serde_json::{Value, json};
 const WINDOW: [f32; 2] = [1440.0, 900.0];
 const MARGIN: u32 = 8;
 
-/// A host compensated plotter, so the simulation has a grade.
-const HOST_PRESET: &str = "id = \"host\"\nname = \"Host steering (File Output)\"\ninherits = \"file-output-gpgl-cameo2\"\nknife_compensation = { Host = { offset_mm = 0.3, pivot_threshold_deg = 0.0 } }\nblade_offset_mm = 0.3\n";
+/// A Cameo 2 whose blade FlatCraft steers, so the simulation has a grade.
+const HOST_PRESET: &str = "id = \"host\"\nname = \"Cameo 2\"\ninherits = \"silhouette-cameo-2\"\nknife_compensation = { Host = { offset_mm = 0.45, pivot_threshold_deg = 0.0 } }\nblade_offset_mm = 0.45\n";
 
 /// A rocket to trace: black on white, with a round window and a flame. The
 /// blur softens every corner, so the traced outline has no curve tighter
@@ -63,7 +64,7 @@ fn run(s: &SharedSession, id: &str, params: Value) -> Value {
         .unwrap_or_else(|e| panic!("{id} failed: {e}"))
 }
 
-/// A session in `theme`, with the host preset in its config dir.
+/// A session in `theme`.
 fn shot_session(dir: &tempfile::TempDir, theme: Theme) -> SharedSession {
     shot_session_on(dir, theme, None)
 }
@@ -75,9 +76,6 @@ fn shot_session_on(
     theme: Theme,
     bus: Option<Arc<dyn flatcraft_device::link::Finder>>,
 ) -> SharedSession {
-    let plotters = dir.path().join("profiles").join("plotters");
-    std::fs::create_dir_all(&plotters).unwrap();
-    std::fs::write(plotters.join("host.toml"), HOST_PRESET).unwrap();
     let s = match bus {
         Some(bus) => common::session_on(dir, bus),
         None => session(dir),
@@ -191,7 +189,12 @@ fn save_site(h: &mut AppHarness, name: &str, theme: Theme) {
 }
 
 fn save_to(h: &mut AppHarness, dir: &std::path::Path, name: &str) {
-    let (w, ht, raw) = steady(h);
+    let frame = steady(h);
+    save_raw(frame, dir, name);
+}
+
+/// Saves a rendered window without the harness margin.
+fn save_raw((w, ht, raw): (u32, u32, Vec<u8>), dir: &std::path::Path, name: &str) {
     let (cw, ch) = (w - 2 * MARGIN, ht - 2 * MARGIN);
     let mut data = Vec::with_capacity((cw * ch * 4) as usize);
     for y in MARGIN..ht - MARGIN {
@@ -204,16 +207,25 @@ fn save_to(h: &mut AppHarness, dir: &std::path::Path, name: &str) {
     pixmap.save_png(dir.join(format!("{name}.png"))).unwrap();
 }
 
-/// The gift tags sample with a traced rocket in the middle, on `plotter`
-/// (or the default), saved as "Rocket tags" in the temp dir so the tab has
-/// a name.
-fn rocket_tags(dir: &tempfile::TempDir, s: &SharedSession, plotter: Option<&str>) {
+/// The gift tags sample with a traced rocket in the middle, on kraft paper
+/// on the Cameo 2, saved as "Rocket tags" in the temp dir so the tab has a
+/// name.
+fn rocket_tags(dir: &tempfile::TempDir, s: &SharedSession) {
     open_sample(s, "gift-tags");
     add_rocket(dir, s, 128.0, 120.0);
-    if let Some(id) = plotter {
-        run(s, "job.set_plotter", json!({ "id": id }));
-    }
-    let path = dir.path().join("Rocket tags.flatcraft");
+    run(s, "job.set_plotter", json!({ "id": CAMEO.0.0 }));
+    sheet(s, "kraft-paper");
+    save_as(dir, s, "Rocket tags");
+}
+
+/// Puts `material` on the active step.
+fn sheet(s: &SharedSession, material: &str) {
+    run(s, "job.set_material", json!({ "id": material }));
+}
+
+/// Saves the open design as `name` in the temp dir.
+fn save_as(dir: &tempfile::TempDir, s: &SharedSession, name: &str) {
+    let path = dir.path().join(format!("{name}.flatcraft"));
     run(s, "project.save", json!({ "path": path }));
 }
 
@@ -235,7 +247,7 @@ fn put(h: &mut AppHarness, out: Out, theme: Theme) {
 fn file_output_asks(s: &SharedSession) {
     let mut g = s.lock().unwrap();
     let dir = g.config_dir.clone();
-    let (fresh, written) = flatcraft_engine::machines::Machines::update(&dir, &g.machines, |m| {
+    let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
         for machine in &mut m.list {
             if machine.profile_id == "file-output-gpgl-cameo2" {
                 machine.save_to = Some(SaveTo::Ask);
@@ -247,53 +259,49 @@ fn file_output_asks(s: &SharedSession) {
 }
 
 /// Layout: the bundled showcase "Make something" on the mat, nothing
-/// selected. Its light cardstock has a saved setting on File Output, so
-/// the Job card shows your setting and FlatCraft's suggestion under it.
+/// selected, on a Cameo 2. Its light cardstock has a saved setting, so the
+/// Job card shows your setting and FlatCraft's suggestion under it.
 fn layout(theme: Theme, out: Out) {
     let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
-    saved_sample(&dir, &s, "make-something");
-    let machine = common::materials::file_output(&s);
-    s.lock()
-        .unwrap()
-        .save_as_my_setting(
-            "cardstock-light",
-            &machine,
-            CutValues {
-                speed: 3,
-                force: 12,
-                passes: 1,
-                blade_depth: Some(3),
-            },
-            SaveFrom::Job { force_typed: true },
-        )
-        .unwrap();
-    common::materials::pin_days(&s);
+    let (s, _) = maker_session(&dir, theme);
+    open_sample(&s, "make-something");
+    run(&s, "object.select", json!({ "ids": [] }));
+    run(&s, "job.set_plotter", json!({ "id": CAMEO.0.0 }));
+    save_as(&dir, &s, "Make something");
     let mut h = harness(&dir, s);
+    on_the_bus(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Layout;
     put(&mut h, out, theme);
 }
 
-/// Prepare: the gift tags and the rocket with their planned path, order
-/// numbers and travel.
+/// Prepare: "Moon shot" in its three colours of vinyl, with the planned
+/// path of the yellow step, its order numbers and travel, ready to send to a
+/// Cameo 2.
 fn prepare(theme: Theme, out: Out) {
     let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
-    rocket_tags(&dir, &s, None);
+    let (s, _) = maker_session(&dir, theme);
+    moon_shot(&dir, &s);
     let mut h = harness(&dir, s);
+    on_the_bus(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     put(&mut h, out, theme);
 }
 
-/// The simulation as a fresh install shows it: File Output, whose
-/// plotter steers the knife itself, so "Your plotter: Not graded" and the
-/// grade with FlatCraft's correction, and the three cut orders side by
-/// side.
+/// The simulation on a Cameo 2, which steers the knife itself, so "Your
+/// plotter: Not graded" and the grade with FlatCraft's correction, and
+/// the three cut orders side by side.
 fn simulation(theme: Theme, name: &str) {
     let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
-    rocket_tags(&dir, &s, None);
+    let (s, _) = maker_session(&dir, theme);
+    rocket_tags(&dir, &s);
+    // Hints folded, so all three cut orders show whole.
+    s.lock()
+        .unwrap()
+        .prefs
+        .panel_sections
+        .insert(flatcraft::ui::simulate::HINTS.into(), false);
     let mut h = harness(&dir, s);
+    on_the_bus(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
     let ctx = h.ctx.clone();
@@ -304,107 +312,265 @@ fn simulation(theme: Theme, name: &str) {
     save(&mut h, name);
 }
 
-/// Home, with its samples.
+/// How much sharper Home is drawn for its sample pictures.
+const FINE: u32 = 4;
+
+/// Home, with its samples. The app draws the pictures of the samples small
+/// from mipmaps, which the renderer of the shots does not have, so their
+/// places are drawn [`FINE`] times as sharp and averaged down.
 fn home(theme: Theme, name: &str) {
-    let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
-    let mut h = harness(&dir, s);
-    app_mut(&mut h).ui.workspace = Workspace::Home;
-    save(&mut h, name);
+    let window = |ppp: f32| {
+        let dir = tempfile::tempdir().unwrap();
+        let s = shot_session(&dir, theme);
+        let mut h = harness(&dir, s);
+        app_mut(&mut h).ui.workspace = Workspace::Home;
+        sharper(&mut h, ppp);
+        (dir, h)
+    };
+    let (_dir, mut h) = window(1.0);
+    let (w, ht, mut raw) = steady(&mut h);
+    let cards: Vec<egui::Rect> = flatcraft::ui::home::SAMPLES
+        .iter()
+        .filter_map(|x| h.query_by_role_and_label(Role::Button, x.title))
+        .map(|n| n.rect())
+        .collect();
+    assert!(cards.len() >= 6, "the samples show: {cards:?}");
+    let (_fine_dir, mut fine) = window(FINE as f32);
+    let (fw, _, fine) = steady(&mut fine);
+    assert_eq!(fw, w * FINE);
+    for card in cards {
+        // Inside the card's edge, above the line under its picture.
+        let x = card.left() as u32 + 3..card.right() as u32 - 3;
+        let y = card.top() as u32 + 3..((card.top() as u32) + 168).min(ht);
+        for (x, y) in y.flat_map(|y| x.clone().map(move |x| (x, y))) {
+            for c in 0..4 {
+                let sum: u32 = (0..FINE * FINE)
+                    .map(|k| {
+                        let at = (y * FINE + k / FINE) * fw + x * FINE + k % FINE;
+                        u32::from(fine[(at * 4 + c) as usize])
+                    })
+                    .sum();
+                raw[((y * w + x) * 4 + c) as usize] = (sum / (FINE * FINE)) as u8;
+            }
+        }
+    }
+    save_raw((w, ht, raw), &out_dir(), name);
 }
 
-/// A session with the plotter `preset` (`vid`, `pid`) on a fake USB bus,
-/// as a machine named `name`, first in the list: no shot lists the real
-/// USB ports. Gives the machine too.
+/// A plotter on the fake USB bus: its preset, its name and its USB ids.
+type OnUsb = ((&'static str, &'static str), (u16, u16));
+
+/// A session with `plotters` on a fake USB bus, each as a machine, first
+/// in the list and in this order: no shot lists the real USB ports. They
+/// say they are ready to every question. Gives the machines too.
 fn usb_session(
     dir: &tempfile::TempDir,
     theme: Theme,
-    (preset, name): (&str, &str),
-    (vid, pid): (u16, u16),
-) -> (SharedSession, flatcraft_engine::machines::MachineId) {
+    plotters: &[OnUsb],
+) -> (SharedSession, Vec<MachineId>) {
     use flatcraft_device::link::Found;
-    use flatcraft_device::link::fake::FakeFinder;
-    let found = Found {
-        vid,
-        pid,
-        serial: Some(SERIAL.into()),
-        port: "usb-shot".into(),
-        strings: Default::default(),
-    };
-    let bus: Arc<dyn flatcraft_device::link::Finder> =
-        Arc::new(FakeFinder::new(vec![(found, Vec::new())]));
+    use flatcraft_device::link::fake::{FakeEvent, FakeFinder};
+    let serial = |k: usize| SERIALS[k].to_string();
+    let found = plotters.iter().enumerate().map(|(k, (_, (vid, pid)))| {
+        let found = Found {
+            vid: *vid,
+            pid: *pid,
+            serial: Some(serial(k)),
+            port: format!("usb-shot-{k}"),
+            strings: Default::default(),
+        };
+        (found, vec![FakeEvent::status("0"); 64])
+    });
+    let bus: Arc<dyn flatcraft_device::link::Finder> = Arc::new(FakeFinder::new(found.collect()));
     let s = shot_session_on(dir, theme, Some(bus));
-    let info = flatcraft_device::PresetInfo {
-        id: preset.into(),
-        name: name.into(),
-        system: true,
-        inherits: None,
-        simulator: false,
-        developer: false,
-        import_hint: None,
-    };
-    let mut added = None;
+    let mut added = Vec::new();
     {
         let mut g = s.lock().unwrap();
+        // The watch after a job does not sleep between its questions.
+        g.set_usb_sleep(Arc::new(|_| {}));
         let config = g.config_dir.clone();
-        let (fresh, written) =
-            flatcraft_engine::machines::Machines::update(&config, &g.machines, |m| {
-                let id = m.add_with_serial(&info, false, Some(SERIAL.into()));
+        let (fresh, written) = Machines::update(&config, &g.machines, |m| {
+            added.clear();
+            for (k, ((preset, name), _)) in plotters.iter().enumerate() {
+                let info = flatcraft_device::PresetInfo {
+                    id: (*preset).into(),
+                    name: (*name).into(),
+                    system: true,
+                    inherits: None,
+                    simulator: false,
+                    developer: false,
+                    import_hint: None,
+                };
+                let id = m.add_with_serial(&info, false, Some(serial(k)));
                 // First in the list, as the plotter a person adds first.
                 let at = m.list.iter().position(|x| x.id == id).unwrap();
                 let machine = m.list.remove(at);
-                m.list.insert(0, machine);
-                added = Some(id);
-            });
+                m.list.insert(k, machine);
+                added.push(id);
+            }
+        });
         written.unwrap();
         g.machines = fresh;
     }
-    (s, added.unwrap())
+    (s, added)
 }
 
-/// The made-up serial number of the plotter on the fake bus.
-const SERIAL: &str = "K2-1986";
-const CAMEO: (&str, &str) = ("silhouette-cameo-2", "Cameo 2");
-const CAMEO_USB: (u16, u16) = (0x0b4d, 0x112b);
-const JINKA: (&str, &str) = ("jinka-xl-pro-721", "Jinka XL Pro 721");
-const JINKA_USB: (u16, u16) = (0x0483, 0x5750);
+/// The bench most shots show: a maker with a Cameo 2 on USB who cut kraft
+/// paper, light cardstock, vinyl and iron-on before, so each has their
+/// setting and Prepare does not ask for a first test cut.
+fn maker_session(dir: &tempfile::TempDir, theme: Theme) -> (SharedSession, MachineId) {
+    let (s, ids) = usb_session(dir, theme, &[CAMEO]);
+    good_cuts(&s, &ids[0]);
+    (s, ids[0].clone())
+}
 
-/// The workspace Machines on its tab Machine: a Cameo 2 on USB, connected
-/// and picked, File Output, which asks where to save each file, and a
-/// Cricut export machine.
+/// Cuts that worked on `machine`, as its settings.
+fn good_cuts(s: &SharedSession, machine: &MachineId) {
+    for (material, speed, force, blade) in [
+        ("kraft-paper", 3, 20, 3),
+        ("cardstock-light", 3, 12, 3),
+        ("adhesive-vinyl-permanent", 5, 9, 1),
+        ("heat-transfer-vinyl", 5, 5, 2),
+        ("stencil-film", 5, 5, 1),
+    ] {
+        s.lock()
+            .unwrap()
+            .save_as_my_setting(
+                material,
+                machine,
+                CutValues {
+                    speed,
+                    force,
+                    passes: 1,
+                    blade_depth: Some(blade),
+                },
+                SaveFrom::Job { force_typed: true },
+            )
+            .unwrap();
+    }
+    common::materials::pin_days(s);
+}
+
+/// The window polls the fake bus, so its plotters show connected.
+fn on_the_bus(h: &mut AppHarness) {
+    app_mut(h).devices.mode = flatcraft::ui::devices::Polling::Inline;
+}
+
+/// Cuts the open design on `machine`, every step past its start check,
+/// until the job ended.
+fn cut_on(s: &SharedSession, machine: &MachineId) {
+    let job = held::send(s, machine);
+    let runner = held::runner(s);
+    while runner.wait_settled(job).unwrap().state.is_active() {
+        // Refused for the moment in which the last start is taken up.
+        let _ = runner.start(job, Origin::User, false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The made-up serial numbers of the plotters on the fake bus.
+const SERIALS: [&str; 2] = ["K2-1986", "J7-2042"];
+const CAMEO: OnUsb = (("silhouette-cameo-2", "Cameo 2"), (0x0b4d, 0x112b));
+const JINKA: OnUsb = (("jinka-xl-pro-721", "Jinka XL Pro 721"), (0x0483, 0x5750));
+
+/// The workspace Machines: a Cameo 2 and a Jinka XL Pro 721 on USB, both
+/// connected, File Output, which asks where to save each file, and a
+/// Cricut export machine. The tab Presets shows the Cameo 2's plotter
+/// preset with a new blade offset, so "Save for Cameo 2" is there.
 fn machines(theme: Theme, out: Out) {
     let dir = tempfile::tempdir().unwrap();
-    let (s, _) = usb_session(&dir, theme, CAMEO, CAMEO_USB);
-    rocket_tags(&dir, &s, Some(CAMEO.0));
+    let (s, ids) = usb_session(&dir, theme, &[CAMEO, JINKA]);
+    good_cuts(&s, &ids[0]);
+    rocket_tags(&dir, &s);
     file_output_asks(&s);
     held::add_machine(&s, "cricut-design-space-svg", "Cricut", None);
     let mut h = harness(&dir, s);
-    // The window polls the fake bus, so the Cameo 2 shows connected.
-    app_mut(&mut h).devices.mode = flatcraft::ui::devices::Polling::Inline;
+    on_the_bus(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Machines;
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Tab, "Presets").click();
+    settle(&mut h);
+    // A new blade offset, typed: the whole field first, then the value.
+    h.get_by_label("Blade offset (mm)").click();
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.step();
+    h.event(egui::Event::Text("0.5".into()));
+    h.step();
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    h.event(egui::Event::PointerGone);
     put(&mut h, out, theme);
 }
 
-/// Jobs: the gift tags and the rocket wait at their start check on a
-/// Cameo 2 (a fake one), and two jobs File Output wrote are under Recent.
+/// Three colours of vinyl, drawn here: a yellow planet, stars and a
+/// flame, a red rocket and moon, a turquoise ring and fins. The ring lies
+/// over the planet.
+const MOON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="260mm" height="240mm" viewBox="0 0 260 240">
+<circle cx="200" cy="74" r="36" fill="#F4C430"/>
+<path d="M34 34 Q38 52 56 56 Q38 60 34 78 Q30 60 12 56 Q30 52 34 34Z M236 136 Q239 149 252 152 Q239 155 236 168 Q233 155 220 152 Q233 149 236 136Z M118 10 Q120.5 20.5 131 23 Q120.5 25.5 118 36 Q115.5 25.5 105 23 Q115.5 20.5 118 10Z" fill="#F4C430"/>
+<g transform="translate(96 140) rotate(30)">
+<path d="M-15 40 L15 40 C15 58 7 70 0 86 C-7 70 -15 58 -15 40Z" fill="#F4C430"/>
+<path fill-rule="evenodd" d="M0 -80 C24 -56 30 -10 23 35 L-23 35 C-30 -10 -24 -56 0 -80Z M0 -32 A12 12 0 1 0 0.01 -32Z" fill="#D62828"/>
+<path d="M-31 0 L-58 46 L-29 37Z M31 0 L58 46 L29 37Z" fill="#1E9E94"/>
+</g>
+<path d="M186 172 A28 28 0 1 0 214 210 A24 24 0 0 1 186 172Z" fill="#D62828"/>
+<path fill-rule="evenodd" transform="rotate(-18 200 74)" d="M140 74 A60 16 0 1 0 260 74 A60 16 0 1 0 140 74Z M150 74 A50 9 0 1 0 250 74 A50 9 0 1 0 150 74Z" fill="#1E9E94"/>
+</svg>"##;
+
+/// "Moon shot": one step for each colour, made by Split by colour, in
+/// permanent vinyl on the Cameo 2.
+fn moon_shot(dir: &tempfile::TempDir, s: &SharedSession) {
+    run(s, "job.set_plotter", json!({ "id": CAMEO.0.0 }));
+    run(
+        s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
+    let id = run(
+        s,
+        "object.import_svg",
+        json!({ "svg": MOON_SVG, "name": "Moon shot" }),
+    )["id"]
+        .clone();
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "center_mm": [150.0, 150.0] }),
+    );
+    let split = run(s, "object.split_by_colour", json!({ "ids": [id] }));
+    assert_eq!(split["steps"].as_array().unwrap().len(), 3, "{split}");
+    run(s, "object.select", json!({ "ids": [] }));
+    save_as(dir, s, "Moon shot");
+}
+
+/// Jobs: a design in three colours of vinyl on a Cameo 2 (a fake one). Its
+/// first colour is cut, and the red one waits at its start check. Two jobs
+/// are under Recent.
 fn jobs(theme: Theme, out: Out) {
     let dir = tempfile::tempdir().unwrap();
-    let (s, cameo) = usb_session(&dir, theme, CAMEO, CAMEO_USB);
+    let (s, cameo) = maker_session(&dir, theme);
     for id in ["stencil", "make-something"] {
         saved_sample(&dir, &s, id);
         run(&s, "job.send", json!({}));
     }
-    common::materials::pin_days(&s);
     file_output_asks(&s);
-    rocket_tags(&dir, &s, Some(CAMEO.0));
+    run(&s, "document.new", json!({}));
+    moon_shot(&dir, &s);
+    common::materials::pin_days(&s);
     let clock: Clock = Arc::new(Mutex::new(Instant::now()));
     let mut h = harness_clocked(&dir, s.clone(), &clock);
-    app_mut(&mut h).devices.mode = flatcraft::ui::devices::Polling::Inline;
+    on_the_bus(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
     let job = held::send(&s, &cameo);
-    held::step_until(&mut h, "the start check", |h| {
-        !app(h).ui.start_check.cards.is_empty()
+    let runner = held::runner(&s);
+    runner.wait_settled(job);
+    runner.start(job, Origin::User, false).unwrap();
+    held::step_until(&mut h, "the start check of the red step", |h| {
+        let red = matches!(&runner.get(job).unwrap().state,
+            JobState::Waiting(c) if c.step_index == 1);
+        red && !app(h).ui.start_check.cards.is_empty()
     });
     // Only now, so Jobs picks the job that waits and not the latest one.
     app_mut(&mut h).ui.workspace = Workspace::Jobs;
@@ -414,26 +580,61 @@ fn jobs(theme: Theme, out: Out) {
     h.event(egui::Event::PointerGone);
     put(&mut h, out, theme);
     // Nothing waits for an answer when the shot is done.
-    held::runner(&s).cancel(job);
+    runner.cancel(job);
 }
 
-/// The gift tags and the rocket on a roll of a Jinka XL Pro 721 in
+/// A cup of coffee for the shop sign, drawn here.
+const CUP_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="110mm" height="100mm" viewBox="0 0 110 100">
+<path fill-rule="evenodd" d="M12 36 L82 36 L82 42 C104 40 106 70 78 72 C74 82 66 88 58 88 L36 88 C22 88 12 74 12 58Z M82 50 L81 63 C94 62 94 50 82 50Z"/>
+<path d="M4 92 L90 92 C86 98 80 100 74 100 L20 100 C14 100 8 98 4 92Z"/>
+<path d="M30 28 C22 20 36 14 28 4 C42 12 30 20 36 28Z M46 28 C38 20 52 14 44 4 C58 12 46 20 52 28Z M62 28 C54 20 68 14 60 4 C74 12 62 20 68 28Z"/>
+</svg>"#;
+
+/// A shop sign in vinyl on a roll of a Jinka XL Pro 721 in
 /// Prepare: the yellow band lies along the edge where the cut starts.
 fn roll_window(theme: Theme) -> (tempfile::TempDir, AppHarness) {
     let dir = tempfile::tempdir().unwrap();
-    let (s, _) = usb_session(&dir, theme, JINKA, JINKA_USB);
-    rocket_tags(&dir, &s, Some(JINKA.0));
-    run(&s, "job.set_media", json!({ "id": "roll" }));
-    run(&s, "job.set_roll_width", json!({ "width_mm": 300 }));
+    let (s, _) = usb_session(&dir, theme, &[JINKA]);
+    let cup = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": CUP_SVG, "name": "Cup" }),
+    )["id"]
+        .clone();
     run(
         &s,
-        "job.set_material",
-        json!({ "id": "adhesive-vinyl-permanent" }),
+        "object.move",
+        json!({ "ids": [cup], "center_mm": [150.0, 70.0] }),
     );
-    let path = dir.path().join("Rocket tags.flatcraft");
-    run(&s, "project.save", json!({ "path": path }));
+    let words = run(
+        &s,
+        "object.text",
+        json!({
+            "text": "GOOD\nCOFFEE",
+            "font": { "family": "IBM Plex Sans", "style": "SemiBold" },
+            "size_mm": 40,
+            "line_spacing": 0.8,
+            "align": "centre",
+            "at": { "x": 40, "y": 140 },
+        }),
+    )["id"]
+        .clone();
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [words], "center_mm": [150.0, 176.0] }),
+    );
+    sheet(&s, "adhesive-vinyl-permanent");
+    // A file of it was written before, so Prepare does not ask for a first
+    // test cut.
+    run(&s, "job.send", json!({}));
+    run(&s, "job.set_plotter", json!({ "id": JINKA.0.0 }));
+    run(&s, "job.set_media", json!({ "id": "roll" }));
+    run(&s, "job.set_roll_width", json!({ "width_mm": 300 }));
+    run(&s, "object.select", json!({ "ids": [] }));
+    save_as(&dir, &s, "Coffee sign");
     let mut h = harness(&dir, s);
-    app_mut(&mut h).devices.mode = flatcraft::ui::devices::Polling::Inline;
+    on_the_bus(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
     (dir, h)
@@ -444,25 +645,43 @@ fn prepare_roll(theme: Theme, name: &str) {
     save(&mut h, name);
 }
 
-/// The website's `roll` slot: 800 x 500 points of the canvas at 2x, with
-/// the band and its words near the lower edge.
+/// The website's `roll` slot: 800 x 500 points of the canvas at 2x, zoomed
+/// out so the roll is in it from side to side, with the band and its words
+/// near the lower edge.
 fn roll_card(theme: Theme) {
     let (_dir, mut h) = roll_window(theme);
     twice_as_sharp(&mut h);
-    let canvas = app(&h).ui.cut.canvas_rect;
+    let cut = &mut app_mut(&mut h).ui.cut;
+    let canvas = cut.canvas_rect;
+    let side = cut.view.mm_to_screen(kurbo::Point::new(300.0, 0.0)).x;
+    let fixed = egui::vec2(side, canvas.bottom());
+    let px = 2.05;
+    let k = px / cut.view.px_per_mm;
+    cut.view = flatcraft::ui::canvas::CanvasView {
+        // A bit higher than the fit, so the words stand below the band.
+        offset: fixed + (cut.view.offset - fixed) * k - egui::vec2(0.0, 14.0),
+        px_per_mm: px,
+    };
+    cut.fit_pending = false;
+    settle(&mut h);
     let min = egui::pos2(
-        (canvas.center().x - CARD[0] / 2.0).round(),
+        (side - 150.0 * px - CARD[0] / 2.0).round(),
         (canvas.bottom() - CARD[1]).round(),
     );
     let crop = egui::Rect::from_min_size(min, egui::vec2(CARD[0], CARD[1]));
     save_site_crop(&mut h, "roll", theme, crop);
 }
 
-/// Two by two pixels for every point, the layout as before: a zoom of 2
-/// halves the points of the screen in the frame it starts, and the next
-/// frame sets the size in points back.
+/// Two by two pixels for every point, the layout as before.
 fn twice_as_sharp(h: &mut AppHarness) {
-    h.set_pixels_per_point(2.0);
+    sharper(h, 2.0);
+}
+
+/// `ppp` pixels for every point, the layout as before: a zoom of 2 halves
+/// the points of the screen in the frame it starts, and the next frame
+/// sets the size in points back.
+fn sharper(h: &mut AppHarness, ppp: f32) {
+    h.set_pixels_per_point(ppp);
     settle(h);
     h.set_size(egui::vec2(
         WINDOW[0] + 2.0 * MARGIN as f32,
@@ -475,48 +694,89 @@ fn twice_as_sharp(h: &mut AppHarness) {
 /// has its name.
 fn saved_sample(dir: &tempfile::TempDir, s: &SharedSession, id: &str) {
     open_sample(s, id);
-    let title = flatcraft::ui::home::SAMPLES
+    run(s, "object.select", json!({ "ids": [] }));
+    save_as(dir, s, sample_title(id));
+}
+
+/// The title of a bundled sample.
+fn sample_title(id: &str) -> &'static str {
+    flatcraft::ui::home::SAMPLES
         .iter()
         .find(|x| x.id == id)
         .unwrap()
-        .title;
-    run(s, "object.select", json!({ "ids": [] }));
-    let path = dir.path().join(format!("{title}.flatcraft"));
-    run(s, "project.save", json!({ "path": path }));
+        .title
 }
 
-/// A bundled sample on the mat in Layout.
-fn sample(theme: Theme, id: &str, out: Out) {
+/// A website card of a bundled sample: 800 x 500 points of the canvas in
+/// Layout at 2x, zoomed to the design, on a Cameo 2 and in the `material`
+/// the card names.
+fn sample_card(theme: Theme, id: &str, material: &str, slot: &str) {
     let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
-    saved_sample(&dir, &s, id);
+    let (s, _) = maker_session(&dir, theme);
+    open_sample(&s, id);
+    let state = run(&s, "document.state", json!({}));
+    let design = state["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| bounds_of(&s, o["id"].as_u64().unwrap()))
+        .reduce(|a, b| a.union(b))
+        .unwrap();
+    run(&s, "object.select", json!({ "ids": [] }));
+    run(&s, "job.set_plotter", json!({ "id": CAMEO.0.0 }));
+    sheet(&s, material);
+    save_as(&dir, &s, sample_title(id));
     let mut h = harness(&dir, s);
+    on_the_bus(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Layout;
-    put(&mut h, out, theme);
+    twice_as_sharp(&mut h);
+    let canvas = app(&h).ui.prepare.canvas_rect;
+    let px =
+        (CARD[0] / (design.width() as f32 * 1.15)).min(CARD[1] / (design.height() as f32 * 1.15));
+    view_on(&mut h, design.center(), canvas.center(), px);
+    let min = (canvas.center() - egui::vec2(CARD[0], CARD[1]) / 2.0).round();
+    let crop = egui::Rect::from_min_size(min, egui::vec2(CARD[0], CARD[1]));
+    save_site_crop(&mut h, slot, theme, crop);
 }
+
+/// The middle of the iron-on sample as it is cut, in mat mm.
+const WEED_MID: [f32; 2] = [152.0, 148.0];
 
 /// The iron-on sample in Prepare, with a weed box and weed lines.
 fn weeding(theme: Theme, out: Out) {
     let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
+    let (s, _) = maker_session(&dir, theme);
     open_sample(&s, "iron-on-shirt");
+    run(&s, "job.set_plotter", json!({ "id": CAMEO.0.0 }));
     run(
         &s,
         "job.set_weeding",
         json!({ "box": true, "margin_mm": 4, "lines": "both", "spacing_mm": 20 }),
     );
-    let path = dir.path().join("Iron-on shirt motif.flatcraft");
-    run(&s, "project.save", json!({ "path": path }));
+    save_as(&dir, &s, "Iron-on shirt motif");
     let mut h = harness(&dir, s);
+    on_the_bus(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    // The weed box and lines are the subject: no numbers over them.
+    app_mut(&mut h).ui.cut.show.order = false;
+    app_mut(&mut h).ui.cut.show.travel = false;
+    settle(&mut h);
+    // Zoomed in on the weed box, in the middle of the cutting area.
+    let cut = &mut app_mut(&mut h).ui.cut;
+    let px = cut.canvas_rect.height() / 215.0;
+    cut.view = flatcraft::ui::canvas::CanvasView {
+        offset: cut.canvas_rect.center().to_vec2() - egui::vec2(WEED_MID[0], WEED_MID[1]) * px,
+        px_per_mm: px,
+    };
+    cut.fit_pending = false;
     put(&mut h, out, theme);
 }
 
 /// The Trace dialog on the rocket, with its preview.
 fn trace(theme: Theme, out: Out) {
     let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
-    rocket_tags(&dir, &s, None);
+    let (s, _) = maker_session(&dir, theme);
+    rocket_tags(&dir, &s);
     let (doc_id, id) = {
         let g = s.lock().unwrap();
         let doc = g.doc();
@@ -558,9 +818,14 @@ fn trace(theme: Theme, out: Out) {
 /// `select` picked.
 fn materials_workspace(theme: Theme, select: &str) -> (tempfile::TempDir, AppHarness) {
     let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
+    let (s, ids) = usb_session(&dir, theme, &[CAMEO]);
+    // The graph shows the areas of the types as they ship: a type with one
+    // own cut has a narrow one.
+    if select == common::materials::PAPER {
+        good_cuts(&s, &ids[0]);
+    }
     common::materials::with_reports(&s);
-    rocket_tags(&dir, &s, None);
+    rocket_tags(&dir, &s);
     run(
         &s,
         "job.set_material",
@@ -613,8 +878,8 @@ fn materials_list(theme: Theme, name: &str) {
 
 /// The website's `materials` slot: an 800 x 500 point crop of the main
 /// view from its top left corner, rendered at 2x (1600 x 1000 pixels). The
-/// list is sorted by Your setting, so copy paper with its setting is the
-/// first row.
+/// list is sorted by Your setting, so the materials with a setting come
+/// first.
 fn materials_card(theme: Theme) {
     let (_dir, mut h) = materials_workspace(theme, common::materials::PAPER);
     // The column header: the leftmost button of that name.
@@ -650,22 +915,16 @@ fn materials_graph(theme: Theme, name: &str) {
 /// sticker, four squares of the ladder rated.
 fn rating(theme: Theme, name: &str) {
     let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
-    rocket_tags(&dir, &s, None);
-    run(
-        &s,
-        "job.set_material",
-        json!({ "id": "adhesive-vinyl-permanent" }),
-    );
+    let (s, cameo) = maker_session(&dir, theme);
+    rocket_tags(&dir, &s);
+    sheet(&s, "adhesive-vinyl-permanent");
     run(
         &s,
         "materials.force_ladder",
         json!({ "id": common::materials::PAPER }),
     );
-    run(&s, "job.send", json!({}));
-    // The job is done; File Output asks from now on, so the line under
-    // Send names no temp folder. The cut seems to be from one fixed day.
-    file_output_asks(&s);
+    cut_on(&s, &cameo);
+    // The cut seems to be from one fixed day.
     common::materials::pin_days(&s);
     // Saved after its last change, so the tab shows no unsaved dot.
     let path = dir.path().join("Rocket tags.flatcraft");
@@ -697,9 +956,75 @@ fn rating(theme: Theme, name: &str) {
     save(&mut h, name);
 }
 
-/// The Journal: seven jobs over several months on two machines and
-/// three materials (felt, vinyl and cardstock), a mix of ratings and
-/// notes, and one recipe, "Felt coasters, the good ones", picked so the
+/// Four round felt coasters, each with another shape in its middle.
+const COASTERS_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="210mm" height="210mm" viewBox="0 0 210 210">
+<g fill-rule="evenodd">
+<path d="M50 5 A45 45 0 1 0 50.01 5Z M50 72 C20 52 26 30 40 30 C46 30 50 35 50 39 C50 35 54 30 60 30 C74 30 80 52 50 72Z"/>
+<path d="M160 5 A45 45 0 1 0 160.01 5Z M160 22 L167 43 L189 43 L171 56 L178 77 L160 64 L142 77 L149 56 L131 43 L153 43Z"/>
+<path d="M50 115 A45 45 0 1 0 50.01 115Z M50 135 A25 25 0 1 0 50.01 135Z"/>
+<path d="M160 115 A45 45 0 1 0 160.01 115Z M160 132 Q164 156 188 160 Q164 164 160 188 Q156 164 132 160 Q156 156 160 132Z"/>
+</g></svg>"#;
+
+/// The pictures FlatCraft takes of the jobs in the Journal: each design is
+/// sent to File Output in a session of its own.
+fn journal_pictures(dir: &tempfile::TempDir, theme: Theme) -> Vec<(&'static str, Vec<u8>)> {
+    let bench = tempfile::tempdir().unwrap();
+    let s = shot_session(&bench, theme);
+    let box_net = std::fs::read_to_string(out_dir().join("box-net.svg")).unwrap();
+    let svg = |svg: &str| {
+        run(&s, "document.new", json!({}));
+        let id = run(
+            &s,
+            "object.import_svg",
+            json!({ "svg": svg, "name": "Design" }),
+        )["id"]
+            .clone();
+        run(
+            &s,
+            "object.move",
+            json!({ "ids": [id], "center_mm": [150.0, 150.0] }),
+        );
+    };
+    let mut out = Vec::new();
+    for name in [
+        "Felt coasters",
+        "Band shirt",
+        "Gift tags",
+        "Rocket sticker",
+        "Window star",
+        "Pantry labels",
+        "Gift box net",
+        "Stencil BOOK",
+        "Make something",
+    ] {
+        match name {
+            "Felt coasters" => svg(COASTERS_SVG),
+            "Band shirt" => open_sample(&s, "iron-on-shirt"),
+            "Gift tags" => open_sample(&s, "gift-tags"),
+            "Rocket sticker" => {
+                run(&s, "document.new", json!({}));
+                add_rocket(dir, &s, 120.0, 110.0);
+            }
+            "Window star" => open_sample(&s, "window-star"),
+            "Pantry labels" => open_sample(&s, "pantry-labels"),
+            "Gift box net" => svg(&box_net),
+            "Stencil BOOK" => svg(BOOK_SVG),
+            _ => open_sample(&s, "make-something"),
+        }
+        run(&s, "job.send", json!({}));
+        let g = s.lock().unwrap();
+        let entry = g.cut_log().entries.last().unwrap().clone();
+        let png = flatcraft_engine::cutlog::thumbnail_path(bench.path(), &entry)
+            .and_then(|p| std::fs::read(p).ok())
+            .unwrap_or_else(|| panic!("the picture of {name}"));
+        out.push((name, png));
+    }
+    out
+}
+
+/// The Journal: eleven jobs over several months on two machines, each with
+/// its picture, in felt, vinyl, card and more, a mix of ratings, and one
+/// recipe, "Felt coasters, the good ones", picked so the
 /// detail area shows its settings per step, its note and "Make it
 /// again". The journal reads these entries through a reader (no cut log
 /// file) and its file check says every file is there; the wall clock
@@ -747,8 +1072,11 @@ fn journal(theme: Theme, out: Out) {
         });
     };
     let felt = ("felt", "Felt");
-    let vinyl = ("adhesive-vinyl-permanent", "Adhesive vinyl");
-    let card = ("cardstock", "Cardstock");
+    let vinyl = ("adhesive-vinyl-permanent", "Adhesive vinyl (permanent)");
+    let iron_on = ("heat-transfer-vinyl", "Heat transfer vinyl (smooth)");
+    let card = ("cardstock-light", "Cardstock (light)");
+    let kraft = ("kraft-paper", "Kraft paper");
+    let cling = ("window-cling", "Window cling");
     let mut coasters = make(
         "j1",
         "Felt coasters",
@@ -757,11 +1085,7 @@ fn journal(theme: Theme, out: Out) {
         felt,
         (3, 18, 2),
     );
-    rate(
-        &mut coasters,
-        CutResult::Worked,
-        "Two passes, a fresh blade.",
-    );
+    rate(&mut coasters, CutResult::Worked, "");
     coasters.recipe = Some("Felt coasters, the good ones".into());
     // One note: with a second one the detail area cannot show it and
     // "Show the file" at once.
@@ -771,70 +1095,123 @@ fn journal(theme: Theme, out: Out) {
         by: NoteBy::You,
         text: "Tape the felt down at the corners, or it creeps.".into(),
     }];
-    let mut shirt = make(
-        "j2",
-        "Band shirt",
-        "2026-12-16T19:20:00Z",
-        "Cameo 2",
-        vinyl,
-        (4, 14, 1),
-    );
-    rate(&mut shirt, CutResult::Worked, "");
-    let mut tags = make(
-        "j3",
-        "Gift tags",
-        "2026-12-14T11:05:00Z",
-        "Cameo 2",
-        card,
-        (5, 20, 1),
-    );
-    rate(&mut tags, CutResult::TooShallow, "Backing barely marked.");
-    let mut rocket = make(
-        "j4",
-        "Rocket sticker",
-        "2026-12-02T16:00:00Z",
-        "Cameo 2",
-        vinyl,
-        (5, 12, 1),
-    );
-    rate(&mut rocket, CutResult::TooDeep, "");
-    let box_net = make(
-        "j5",
-        "Gift box net",
-        "2026-10-21T13:40:00Z",
-        "File Output",
-        card,
-        (5, 22, 1),
-    );
-    let mut stencil = make(
-        "j6",
-        "Stencil BOOK",
-        "2026-09-09T17:15:00Z",
-        "Cameo 2",
-        card,
-        (4, 24, 1),
-    );
-    rate(&mut stencil, CutResult::Worked, "Bridges held.");
-    let mut owl = make(
-        "j7",
-        "Owl",
-        "2026-08-18T10:20:00Z",
-        "File Output",
-        vinyl,
-        (5, 12, 1),
-    );
-    owl.notes = vec![JournalNote {
-        note: "n3".into(),
-        at: "2026-08-18T10:40:00Z".into(),
-        by: NoteBy::Agent,
-        text: "Sent to File Output for the other cutter.".into(),
-    }];
+    let rated = |id, doc, date, machine, mat, values, r: Option<CutResult>| {
+        let mut e = make(id, doc, date, machine, mat, values);
+        if let Some(r) = r {
+            rate(&mut e, r, "");
+        }
+        e
+    };
+    use CutResult::{TooDeep, TooShallow, Worked};
+    let (cameo, file) = ("Cameo 2", "File Output");
+    let mut entries = vec![
+        coasters,
+        rated(
+            "j2",
+            "Band shirt",
+            "2026-12-16T19:20:00Z",
+            cameo,
+            iron_on,
+            (5, 5, 1),
+            Some(Worked),
+        ),
+        rated(
+            "j3",
+            "Gift tags",
+            "2026-12-14T11:05:00Z",
+            cameo,
+            kraft,
+            (3, 20, 1),
+            Some(Worked),
+        ),
+        rated(
+            "j4",
+            "Gift tags",
+            "2026-12-14T10:40:00Z",
+            cameo,
+            kraft,
+            (3, 14, 1),
+            Some(TooShallow),
+        ),
+        rated(
+            "j5",
+            "Rocket sticker",
+            "2026-12-02T16:00:00Z",
+            cameo,
+            vinyl,
+            (5, 9, 1),
+            Some(Worked),
+        ),
+        rated(
+            "j6",
+            "Window star",
+            "2026-11-30T09:10:00Z",
+            cameo,
+            cling,
+            (5, 8, 1),
+            Some(Worked),
+        ),
+        rated(
+            "j7",
+            "Pantry labels",
+            "2026-11-07T14:25:00Z",
+            cameo,
+            vinyl,
+            (5, 9, 1),
+            Some(Worked),
+        ),
+        rated(
+            "j8",
+            "Pantry labels",
+            "2026-11-07T14:05:00Z",
+            cameo,
+            vinyl,
+            (5, 13, 1),
+            Some(TooDeep),
+        ),
+        rated(
+            "j9",
+            "Gift box net",
+            "2026-10-21T13:40:00Z",
+            file,
+            card,
+            (3, 12, 1),
+            None,
+        ),
+        rated(
+            "j10",
+            "Stencil BOOK",
+            "2026-09-09T17:15:00Z",
+            cameo,
+            card,
+            (3, 12, 1),
+            Some(Worked),
+        ),
+        rated(
+            "j11",
+            "Make something",
+            "2026-08-18T10:20:00Z",
+            file,
+            card,
+            (3, 12, 1),
+            None,
+        ),
+    ];
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
+    let pictures = journal_pictures(&dir, theme);
+    for e in &mut entries {
+        let png = &pictures
+            .iter()
+            .find(|(name, _)| *name == e.document)
+            .unwrap_or_else(|| panic!("a picture of {}", e.document))
+            .1;
+        e.thumbnail = Some(cutlog::write_thumbnail(dir.path(), &e.id, png).unwrap());
+    }
     // The recipe's file is a made-up path; the Journal's file check says
     // it is there, so Show, Open and Make it again are live and no temp
     // folder shows.
-    coasters.path = Some("/Users/maker/Projects/Felt coasters.flatcraft".into());
+    entries[0].path = Some("/Users/maker/Projects/Felt coasters.flatcraft".into());
     let mut h = harness(&dir, s);
     app_mut(&mut h).ui.workspace = Workspace::Home;
     let now: std::time::SystemTime = {
@@ -843,7 +1220,7 @@ fn journal(theme: Theme, out: Out) {
     };
     app_mut(&mut h).wall_clock = Arc::new(move || now);
     let log = CutLog {
-        entries: vec![coasters, shirt, tags, rocket, box_net, stencil, owl],
+        entries,
         ..CutLog::default()
     };
     let w = std::mem::take(&mut app_mut(&mut h).ui.journal);
@@ -996,7 +1373,7 @@ impl Film {
 /// the Position and size group of the ribbon down, with the inspector.
 /// The window is this much wider than [`WINDOW`], so the crop starts at
 /// the line in front of that group and keeps the inspector whole.
-const FILM_WINDOW: [f32; 2] = [1711.0, 900.0];
+const FILM_WINDOW: [f32; 2] = [1764.0, 900.0];
 
 fn film_crop() -> egui::Rect {
     egui::Rect::from_min_size(
@@ -1204,24 +1581,38 @@ fn shape_edit(theme: Theme) {
     };
     let hole = hole_at(&s, id, at_px(191.0, 248.0));
     let belly = hole.center();
+    // Hints folded: its header counts them, and no card is cut off below.
+    s.lock()
+        .unwrap()
+        .prefs
+        .panel_sections
+        .insert(flatcraft::ui::inspector::object::HINTS.into(), false);
     let mut h = film_harness(&dir, s.clone());
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
     app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
+    // The canvas starts at the crop, so the banner of the inside shows whole.
+    canvas_at_crop(&mut h);
     let mut film = Film::new("shape-edit", theme, film_crop());
     let at = film.middle(app(&h).ui.prepare.canvas_rect);
     h.event(egui::Event::PointerGone);
-    // The whole donkey, then a zoom in on the belly, which stays put.
-    let (near, far) = (2.8_f32, 14.0_f32);
-    view_on(&mut h, belly, at, near);
+    // The whole donkey (a bit low, below the banner's place), then a zoom in
+    // on the belly.
+    let (near, far) = (2.7_f32, 14.0_f32);
+    let whole = b.center() - kurbo::Vec2::new(0.0, 9.0);
+    // The view `e` of the way in: evenly in scale, around one fixed point.
+    let zoom = |h: &mut AppHarness, e: f32| {
+        let px = near * (far / near).powf(e);
+        let left = f64::from((near / px) * (far - px) / (far - near));
+        view_on(h, belly + (whole - belly) * left, at, px);
+    };
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    zoom(&mut h, 0.0);
     film.hold(&mut h, 8);
     let steps = 18;
     for i in 1..=steps {
-        let t = i as f32 / steps as f32;
-        // Ease in and out, evenly in scale.
-        let e = t * t * (3.0 - 2.0 * t);
-        view_on(&mut h, belly, at, near * (far / near).powf(e));
+        zoom(&mut h, ease(i as f32 / steps as f32));
         film.frame(&mut h);
     }
     film.hold(&mut h, 6);
@@ -1259,6 +1650,13 @@ fn shape_edit(theme: Theme) {
         "the hole went from {hole:?} to {moved:?}"
     );
     film.hold(&mut h, 12);
+    // Back out to the whole donkey, so the last picture stands alone.
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    for i in (0..steps).rev() {
+        zoom(&mut h, ease(i as f32 / steps as f32));
+        film.frame(&mut h);
+    }
 }
 
 /// Snapping: gift tags in a row, and a third one dragged in from below.
@@ -1562,8 +1960,7 @@ fn pick_in_film(h: &mut AppHarness, film: &mut Film, combo: &str, choice: &str) 
     press_in_film(h, film, p, 6);
     let item = h
         .query_all_by_label(choice)
-        .filter(|n| n.accesskit_node().role() != Role::ComboBox)
-        .last()
+        .rfind(|n| n.accesskit_node().role() != Role::ComboBox)
         .unwrap_or_else(|| panic!("no {choice} in {combo}"))
         .rect()
         .center();
@@ -2343,7 +2740,10 @@ fn frame_at(h: &mut AppHarness, film: &mut Film, t: f64) {
 /// grows behind it. The film ends when the star is done.
 fn knife_sim(theme: Theme) {
     let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(plotters.join("host.toml"), HOST_PRESET).unwrap();
+    let (s, _) = usb_session(&dir, theme, &[(("host", "Cameo 2"), CAMEO.1)]);
     let id = run(
         &s,
         "object.import_svg",
@@ -2373,6 +2773,7 @@ fn knife_sim(theme: Theme) {
     });
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
+    on_the_bus(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
     let ctx = h.ctx.clone();
@@ -2436,7 +2837,8 @@ fn knife_sim(theme: Theme) {
 /// section is open.
 fn text_card(theme: Theme, out: Out) {
     let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
+    let (s, _) = maker_session(&dir, theme);
+    run(&s, "job.set_plotter", json!({ "id": CAMEO.0.0 }));
     let font = json!({ "family": "IBM Plex Sans", "style": "SemiBold" });
     let make = |y: f64, draw: &str| {
         run(
@@ -2457,15 +2859,16 @@ fn text_card(theme: Theme, out: Out) {
     let centre = make(125.0, "centre_line");
     let both = bounds_of(&s, outline).union(bounds_of(&s, centre));
     run(&s, "object.select", json!({ "ids": [centre] }));
-    // Hints folded, so the inspector ends on a whole header line.
+    // Lines folded, so the inspector ends on a whole header line.
     s.lock()
         .unwrap()
         .prefs
         .panel_sections
-        .insert(flatcraft::ui::inspector::object::HINTS.into(), false);
+        .insert(flatcraft::ui::inspector::object::CUT.into(), false);
     let path = dir.path().join("Hello.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
     let mut h = harness(&dir, s);
+    on_the_bus(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
     let canvas = app(&h).ui.prepare.canvas_rect;
@@ -2483,7 +2886,8 @@ fn text_card(theme: Theme, out: Out) {
 /// step's settings. The view is zoomed in on the two stickers.
 fn steps_card(theme: Theme, out: Out) {
     let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
+    let (s, _) = maker_session(&dir, theme);
+    run(&s, "job.set_plotter", json!({ "id": CAMEO.0.0 }));
     run(
         &s,
         "job.set_material",
@@ -2542,6 +2946,7 @@ fn steps_card(theme: Theme, out: Out) {
     let path = dir.path().join("Space stickers.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
     let mut h = harness(&dir, s);
+    on_the_bus(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
     // Zoomed in on the two stickers, so their borders and the dimmed
@@ -2599,7 +3004,9 @@ fn save_site_crop(h: &mut AppHarness, name: &str, theme: Theme, crop: egui::Rect
 /// says Fold. An 800 x 500 crop of the right of the window, the row in it.
 fn line_styles_card(theme: Theme) {
     let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
+    let (s, _) = maker_session(&dir, theme);
+    run(&s, "job.set_plotter", json!({ "id": CAMEO.0.0 }));
+    sheet(&s, "cardstock-light");
     let svg = std::fs::read_to_string(out_dir().join("box-net.svg")).unwrap();
     let id = run(
         &s,
@@ -2652,6 +3059,7 @@ fn line_styles_card(theme: Theme) {
     let path = dir.path().join("Gift box.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
     let mut h = harness(&dir, s);
+    on_the_bus(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
     // Inside the object, with the fold lines of two top flaps picked.
@@ -2719,9 +3127,14 @@ fn site_shots() {
         trace(theme, Out::Site("trace"));
         weeding(theme, Out::Site("weeding"));
         materials_card(theme);
-        sample(theme, "gift-tags", Out::Site("sample-gift-tags"));
-        sample(theme, "iron-on-shirt", Out::Site("sample-iron-on-shirt"));
-        sample(theme, "stencil", Out::Site("sample-stencil"));
+        sample_card(theme, "gift-tags", "cardstock-light", "sample-gift-tags");
+        sample_card(
+            theme,
+            "iron-on-shirt",
+            "heat-transfer-vinyl",
+            "sample-iron-on-shirt",
+        );
+        sample_card(theme, "stencil", "stencil-film", "sample-stencil");
         text_card(theme, Out::Site("text"));
         steps_card(theme, Out::Site("steps"));
         line_styles_card(theme);
