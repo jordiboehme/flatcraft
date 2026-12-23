@@ -43,7 +43,7 @@ use std::sync::Arc;
 use egui::{Rect, Ui};
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
 use flatcraft_engine::materials::{self, CutValues, Detail, HiddenPoint, NarrowWhy, Row, RowQuery};
-use flatcraft_engine::session::Session;
+use flatcraft_engine::session::{Origin, Session};
 use flatcraft_engine::test_project::{MatTest, TestRoom};
 use flatcraft_materials::facts::MaterialGroup;
 use flatcraft_materials::mapping::Mapping;
@@ -56,7 +56,10 @@ use super::frame::FrameCx;
 use super::materials::{LadderPages, MachineFor, TestCutCache};
 use super::prepare::{self, Snapshot};
 use super::toasts::{Toast, ToastAction, UNDO_USED_CARD};
-use super::{Action, FlatCraftApp, Workspace, cut_bar, lock, person_text, settings_window};
+use super::{
+    Action, FlatCraftApp, OTHER_DOC_ACTIVE, Workspace, cut, cut_bar, lock, person_text,
+    settings_window,
+};
 
 pub(crate) use self::detail::{content as detail_content, summary as detail_summary};
 pub(crate) use self::parts::view;
@@ -316,6 +319,16 @@ impl MaterialsWindowState {
         self.cache.detail.as_ref()?.detail.as_deref()
     }
 
+    /// The name of the picked material, also when there are no details of it.
+    fn picked_name(&self) -> Option<String> {
+        if let Some(d) = self.detail() {
+            return Some(d.material.display_name());
+        }
+        let id = self.selected.as_ref()?;
+        let row = self.cache.rows.iter().find(|r| &r.id == id)?;
+        Some(row.product.clone().unwrap_or_else(|| row.type_name.clone()))
+    }
+
     /// The part of the plane the graph shows (tests).
     #[doc(hidden)]
     pub fn graph_view(&self) -> Option<graph::PlotView> {
@@ -402,6 +415,18 @@ struct Shown {
     pub ladder_why: Option<String>,
     /// Where the ladder and the narrow one can go.
     pub rooms: [TestRoom; 2],
+}
+
+impl Shown {
+    /// Why nothing can be done with the job while there is none: the person
+    /// came from Home, or the plotter preset of the design is gone.
+    fn no_job(&self) -> &'static str {
+        if self.target.is_some() {
+            cut::NO_PLOTTER
+        } else {
+            text::NO_DOCUMENT
+        }
+    }
 }
 
 /// The person's machine a job on the active document's plotter cuts on
@@ -838,6 +863,14 @@ impl FlatCraftApp {
         }
     }
 
+    /// The person said which design they mean, by its tab or a new one:
+    /// Materials works on it, also after Home.
+    pub(crate) fn means_this_design(&mut self) {
+        if self.ui.workspace == Workspace::Materials && self.ui.place == Workspace::Home {
+            self.ui.place = Workspace::Layout;
+        }
+    }
+
     /// Goes to Materials, with `select` picked, and closes Settings and the
     /// troubleshooter (`Action::OpenMaterials`).
     pub(crate) fn show_materials(&mut self, select: Option<String>) {
@@ -910,7 +943,10 @@ impl FlatCraftApp {
             }
             let job =
                 snap.and_then(|snap| job_context(&s, snap.doc_id, snap.active_step, doc_machine));
-            let ladder_why = ladder_why(&s, &f, job.as_ref());
+            let ladder_why = match (snap, &job) {
+                (Some(_), None) => Some(cut::NO_PLOTTER.to_string()),
+                _ => ladder_why(&s, &f, job.as_ref()),
+            };
             // The room counts only where a ladder could go otherwise.
             let shown = self.ui.materials.detail().map(|d| d.material.id.clone());
             let pages = shown
@@ -1146,38 +1182,41 @@ impl FlatCraftApp {
 
     /// Puts the material `id` on the active step of `snap` and says so with
     /// an Undo. When values set by hand went with the old material, the
-    /// notice about them stands alone (`after_command`).
+    /// notice about them stands alone ([`Self::material_is_set`]). The command
+    /// and both revisions are of one lock, so the Undo never takes back what
+    /// an agent did right after.
     fn use_material(&mut self, snap: &Snapshot, id: &str, name: &str, target: &str) {
         let doc_id = snap.doc_id;
-        let revision = |app: &Self| {
-            let s = lock(&app.session);
-            s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
+        let params = json!({ "id": id, "step": snap.active_step.0 });
+        let done = {
+            let mut s = lock(&self.session);
+            if s.doc().id() == doc_id {
+                let before = s.doc().revision();
+                let done = s.execute("job.set_material", params, Origin::User);
+                Some(done.map(|v| (v, before, s.doc().revision())))
+            } else {
+                None
+            }
         };
-        let before = revision(self);
-        let step = snap.active_step.0;
-        let params = json!({ "id": id, "step": step });
-        let Some(done) = self.run_on(doc_id, "job.set_material", params) else {
+        let (done, before, revision) = match done {
+            Some(Ok(done)) => done,
+            Some(Err(e)) => return self.toast(Toast::error(person_text(&e))),
+            None => return self.toast(Toast::warning(OTHER_DOC_ACTIVE)),
+        };
+        if self.material_is_set(doc_id, &done, Some(revision)) {
             return;
-        };
-        let after = revision(self);
-        if after == before {
+        }
+        if revision == before {
             // Nothing changed, so there is nothing to take back.
             self.toast(Toast::info(text::USE_IN_JOB_ALREADY));
             return;
         }
-        let cleared = done["cleared_overrides"].as_array();
-        if cleared.is_some_and(|c| !c.is_empty()) {
-            return;
-        }
-        let toast = Toast::info(text::used(name, target));
-        self.toast(match after {
-            Some(revision) => toast.with_action(ToastAction::Undo {
-                doc_id,
-                revision,
-                card: UNDO_USED_CARD,
-            }),
-            None => toast,
-        });
+        let undo = ToastAction::Undo {
+            doc_id,
+            revision,
+            card: UNDO_USED_CARD,
+        };
+        self.toast(Toast::info(text::used(name, target)).with_action(undo));
     }
 
     /// Does what the open form asks for. A refusal of the engine keeps the

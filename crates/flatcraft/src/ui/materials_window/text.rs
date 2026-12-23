@@ -99,6 +99,9 @@ pub const ROW_HINT: &str = "Click to see its details on the right. Double-click 
 /// from Home.
 pub const ROW_HINT_HOME: &str = "Click to see its details on the right. Open a project first to use it in a job: then a double-click or Enter does it.";
 
+/// The card of a row while the design has no machine that is there.
+pub const ROW_HINT_NO_MACHINE: &str = "Click to see its details on the right. Pick a machine first, in the Prepare bar: then a double-click or Enter puts it on the step named at the top.";
+
 /// The list when nothing matches.
 pub const NO_ROWS: &str = "Nothing matches. Try fewer letters, or pick Everything, All types and All brands to see the whole list.";
 /// The title of the details panel.
@@ -107,6 +110,10 @@ pub const DETAILS_TITLE: &str = "Material details";
 pub const NONE_PICKED_RAIL: &str = "No material picked";
 /// The detail panel with nothing selected.
 pub const PICK_ONE: &str = "Pick a material to see where it cuts best.";
+
+/// The details of a picked material when the plotter preset of the design is
+/// gone and no machine is picked in the bar.
+pub const NO_NUMBERS: &str = "The plotter preset of this design is missing. Pick a machine in the toolbar to see the numbers.";
 
 /// The bar's button for a material of your own, and its card.
 pub const NEW_MATERIAL: &str = "New material...";
@@ -151,7 +158,7 @@ pub fn target(step: Option<(&str, Option<(usize, usize)>)>, design: &str) -> Str
 pub fn target_line(target: &str) -> String {
     format!("Puts materials on: {target}")
 }
-pub const TARGET_HINT: &str = "This is the step you were working on. \"Use this material\" and the buttons on the right change this step. To pick another one, go to Prepare, or click the tab of another design.";
+pub const TARGET_HINT: &str = "This is the step a material goes on when you press Use this material. To pick another one, go to Prepare or Layout, or click the tab of another design.";
 /// The same for a person who came from Home.
 pub const LOOKING: &str = "Just looking around. Open a project to put a material on it.";
 pub const LOOKING_HINT: &str = "You came from Home, so nothing here changes a design. If one is open already, click its tab and the buttons work on it.";
@@ -159,7 +166,12 @@ pub const LOOKING_HINT: &str = "You came from Home, so nothing here changes a de
 pub fn back(place: Workspace) -> String {
     format!("Back to {}", place.name())
 }
-pub const BACK_HINT: &str = "Goes back to where you came from. What you changed here stays.";
+pub fn back_hint(place: Workspace) -> &'static str {
+    match place {
+        Workspace::Home => "Goes back to Home. What you changed here stays.",
+        _ => "Goes back to your design. What you changed here stays.",
+    }
+}
 
 /// The notice after a material was put on `target`.
 pub fn used(name: &str, target: &str) -> String {

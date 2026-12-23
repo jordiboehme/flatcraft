@@ -273,7 +273,7 @@ fn target_ui(ui: &mut Ui, place: Workspace, target: Option<&str>, t: &Tokens, ou
     ui.spacing_mut().item_spacing.x = metrics::SPACE_12;
     let back = text::back(place);
     let r = ui.button(&back);
-    card(&r, &back, text::BACK_HINT, None, false);
+    card(&r, &back, text::back_hint(place), None, false);
     if r.clicked() {
         out.push(Do::Back);
     }
@@ -360,6 +360,11 @@ pub(super) fn table_ui(
 ) {
     let f = &s.frame;
     let home = s.job.is_none();
+    let hint = match (&s.job, &s.target) {
+        (Some(_), _) => text::ROW_HINT,
+        (None, Some(_)) => text::ROW_HINT_NO_MACHINE,
+        (None, None) => text::ROW_HINT_HOME,
+    };
     let units = f.units(st.units);
     let stroke = egui::Stroke::new(metrics::HAIRLINE, t.border);
     if st.view == View::Graph {
@@ -406,21 +411,7 @@ pub(super) fn table_ui(
             let on = st.selected.as_deref() == Some(row.id.as_str());
             let r = ui
                 .push_id(&row.id, |ui| {
-                    row_ui(
-                        ui,
-                        row,
-                        cols,
-                        units,
-                        conv.as_ref(),
-                        on,
-                        if home {
-                            text::ROW_HINT_HOME
-                        } else {
-                            text::ROW_HINT
-                        },
-                        f.export,
-                        t,
-                    )
+                    row_ui(ui, row, cols, units, conv.as_ref(), on, hint, f.export, t)
                 })
                 .inner;
             if r.clicked() {
@@ -447,7 +438,12 @@ pub(super) fn details_ui(
     let data = st.cache.detail.take();
     match data.as_ref().and_then(|d| Some((d, d.detail.as_deref()?))) {
         None => {
-            ui.add(egui::Label::new(RichText::new(text::PICK_ONE).color(t.text_dim)).wrap());
+            let say = if st.selected.is_some() {
+                text::NO_NUMBERS
+            } else {
+                text::PICK_ONE
+            };
+            ui.add(egui::Label::new(RichText::new(say).color(t.text_dim)).wrap());
         }
         Some((d, detail)) => {
             let conv = st.cache.conv.clone();
@@ -469,6 +465,7 @@ pub(super) fn details_ui(
                 is_default: f.default_material == detail.material.id,
                 force_range: f.force_range,
                 job: s.job.as_ref(),
+                no_job: s.no_job(),
                 ladder_why: s.ladder_why.as_deref(),
                 rooms: s.rooms,
             };

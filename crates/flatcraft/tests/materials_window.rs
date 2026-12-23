@@ -4298,6 +4298,10 @@ fn the_line_names_the_step_and_the_design() {
         h.run_plan();
         assert!(shows(&h, text::TARGET_HINT), "its card");
         assert_eq!(
+            text::TARGET_HINT,
+            "This is the step a material goes on when you press Use this material. To pick another one, go to Prepare or Layout, or click the tab of another design."
+        );
+        assert_eq!(
             h.query_all_by_label(&whole).count(),
             2,
             "the line and the card"
@@ -4431,10 +4435,12 @@ fn back_leads_where_the_person_came_from() {
     import_square(&s);
     let mut h = tall(&dir, &s);
     quick_cards(&mut h);
-    for (from, name) in [
-        (Workspace::Prepare, "Back to Prepare"),
-        (Workspace::Layout, "Back to Layout"),
-        (Workspace::Home, "Back to Home"),
+    let design = "Goes back to your design. What you changed here stays.";
+    let home = "Goes back to Home. What you changed here stays.";
+    for (from, name, card) in [
+        (Workspace::Prepare, "Back to Prepare", design),
+        (Workspace::Layout, "Back to Layout", design),
+        (Workspace::Home, "Back to Home", home),
     ] {
         for through_jobs in [false, true] {
             go(&mut h, from);
@@ -4442,10 +4448,7 @@ fn back_leads_where_the_person_came_from() {
                 go(&mut h, Workspace::Jobs);
             }
             open(&mut h);
-            assert!(
-                card_says(&mut h, Role::Button, name, text::BACK_HINT),
-                "{name}"
-            );
+            assert!(card_says(&mut h, Role::Button, name, card), "{name}");
             press(&mut h, name);
             assert_eq!(app(&h).ui.workspace, from, "{name}, {through_jobs}");
         }
@@ -4803,4 +4806,138 @@ fn notes_go_only_with_a_material_that_is_gone() {
     go(&mut h, Workspace::Jobs);
     assert_eq!(stored_notes(&s, &own), None);
     assert_eq!(notices(&h), Vec::<String>::new(), "no word about them");
+}
+
+// ------------------------------------------------- which design is meant
+
+/// "+" after Home opens a design the person means, as a click on a tab does;
+/// a tab that is not there any more says nothing about a design.
+#[test]
+fn only_a_design_that_opened_is_picked() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Home);
+    open(&mut h);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::Switch(987_654)]);
+    h.run_plan();
+    assert_eq!(app(&h).ui.place, Workspace::Home, "no such design");
+    app_mut(&mut h).apply(&ctx, vec![Action::NewDocument]);
+    h.run_plan();
+    assert!(is_open(&h));
+    assert_eq!(app(&h).ui.place, Workspace::Layout, "a new design");
+    pick(&mut h, "vellum");
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(steps(&s, 1), [("vellum".to_string(), None)]);
+}
+
+/// The preset of the design's plotter is gone: nothing can go on the step.
+/// The line still names the design, and what is dimmed says that a machine
+/// is missing, not a project.
+#[test]
+fn a_design_without_its_plotter_asks_for_a_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    s.lock().unwrap().doc_mut().document.job.plotter_id = "gone".into();
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "vellum");
+    quick_cards(&mut h);
+    assert!(says(&h, "Puts materials on: Untitled 1"));
+    // No machine, no numbers: the details say why, and not that nothing is
+    // picked.
+    let missing = "The plotter preset of this design is missing. Pick a machine in the toolbar to see the numbers.";
+    h.get_by_label(missing);
+    assert!(h.query_by_label(text::PICK_ONE).is_none());
+    st_mut(&mut h).machine = Some(file_output(&s));
+    h.run_plan();
+    let why = flatcraft::ui::cut::NO_PLOTTER;
+    for name in [
+        text::USE_IN_JOB,
+        text::SAVE_SETTING,
+        text::LADDER,
+        text::NARROW,
+    ] {
+        assert!(disabled_button(&h, name), "{name}");
+        assert!(card_says(&mut h, Role::Button, name, why), "{name}");
+    }
+    let row = "Vellum, any brand";
+    let hint = "Pick a machine first, in the Prepare bar: then a double-click or Enter";
+    assert!(card_says(&mut h, Role::ListItem, row, hint));
+    let before = state(&s);
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(state(&s), before);
+}
+
+/// A dialog over Materials has the keys: the arrows move no pick behind it.
+#[test]
+fn a_dialog_keeps_the_keys_from_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    app_mut(&mut h).ui.about.open = true;
+    h.run_plan();
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_eq!(st(&h).selected.as_deref(), Some("copy-paper"));
+    app_mut(&mut h).ui.about.open = false;
+    h.run_plan();
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_ne!(st(&h).selected.as_deref(), Some("copy-paper"));
+}
+
+/// A new material shows in the filters and in the line at the foot.
+#[test]
+fn the_filters_follow_new_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    h.get_by_label("14 types \u{b7} 6 products \u{b7} 0 reports \u{b7} 0 of your cuts");
+    own_vinyl(&s, "Night sky", "Moonfoil");
+    h.run_plan();
+    h.get_by_label("14 types \u{b7} 7 products \u{b7} 0 reports \u{b7} 0 of your cuts");
+    in_window(&h, Role::ComboBox, text::BRAND).click();
+    h.run_plan();
+    // The cell of the row reads the same; the choice is a button.
+    in_window(&h, Role::Button, "Moonfoil").click();
+    h.run_plan();
+    assert_eq!(st(&h).brand_filter.as_deref(), Some("Moonfoil"));
+}
+
+/// The bar measures itself again when the name of the units changes: after a
+/// machine with a longer one it unfolds again at the same width.
+#[test]
+fn the_materials_bar_unfolds_after_a_longer_name() {
+    use flatcraft::ui::collapse::{self, Level};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let short = file_output(&s);
+    let long = export_machine(&s, "cricut-design-space-svg");
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
+    open(&mut h);
+    let level = |h: &AppHarness| collapse::level(&h.ctx, mw::bar::bar_id()).expect("drawn");
+    let to = |h: &mut AppHarness, m: &MachineId| {
+        st_mut(h).machine = Some(m.clone());
+        h.run_plan();
+        level(h)
+    };
+    // The width at which only the short name fits.
+    let found = (880..1300).rev().step_by(5).any(|w| {
+        h.set_size(egui::vec2(w as f32, 900.0));
+        h.run_plan();
+        let full = to(&mut h, &short) == Level::Full;
+        full && to(&mut h, &long) != Level::Full
+    });
+    assert!(found, "a width where the longer name folds the bar");
+    assert_eq!(to(&mut h, &short), Level::Full, "it unfolds again");
 }
