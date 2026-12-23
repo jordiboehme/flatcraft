@@ -161,6 +161,67 @@ fn an_agent_gets_the_same_when_the_machine_is_gone() {
     assert_eq!(values(&s).1, None);
 }
 
+/// The force 19 was in use on Garage too, but there for another material.
+#[test]
+fn a_force_never_comes_back_for_another_material() {
+    let d = dirs();
+    let (mut s, doc, ids) = two(&d);
+    set(&mut s, json!({ "force": 19 }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
+    set(&mut s, json!({ "force": 19 }));
+    s.pick_machine(doc, Some(ids[1].clone()));
+    agent(&mut s, "edit.undo");
+    assert_eq!(values(&s).1, None, "the vinyl had none");
+    agent(&mut s, "edit.redo");
+    assert_eq!(values(&s).1, Some(19), "in use there for the vinyl");
+    agent(&mut s, "edit.undo");
+    agent(&mut s, "edit.undo");
+    let material = &s.doc().document.job.steps[0].material_id;
+    assert_eq!(material, "cardstock-light");
+    assert_eq!(values(&s).1, None, "19 for the card was Kitchen's");
+}
+
+/// The window kept the design on Garage without a pick, then on the Jinka.
+/// An Undo takes it back to Garage with its force before any window looks.
+#[test]
+fn undo_takes_the_machine_back_before_the_window_looks() {
+    let d = dirs();
+    let (mut s, doc, ids) = two(&d);
+    let shed = add(&mut s, JINKA, "Shed");
+    s.pick_machine(doc, None);
+    s.keep_on(doc, ids[1].clone());
+    s.went_to(doc, &ids[1]);
+    set(&mut s, json!({ "force": 19 }));
+    run(&mut s, "job.set_plotter", json!({ "id": JINKA }));
+    s.keep_on(doc, shed.clone());
+    s.went_to(doc, &shed);
+    agent(&mut s, "edit.undo");
+    assert_eq!(s.goes_to(doc).machine.as_ref(), Some(&ids[1]));
+    assert_eq!(values(&s).1, Some(19));
+    assert_eq!(s.machine_pick(doc), None);
+}
+
+/// A pick of another model counts once the design has its preset. Until
+/// then the design stays where it is and never passes over a third machine.
+#[test]
+fn a_pick_that_does_not_fit_yet_moves_nothing() {
+    let d = dirs();
+    let (mut s, doc, ids) = two(&d);
+    let jinkas = ["Shed", "Attic"].map(|n| add(&mut s, JINKA, n));
+    run(&mut s, "job.set_plotter", json!({ "id": JINKA }));
+    for jinka in &jinkas {
+        s.pick_machine(doc, Some(jinka.clone()));
+        s.pick_machine(doc, Some(ids[1].clone()));
+        assert_eq!(s.goes_to(doc).machine.as_ref(), Some(jinka));
+    }
+    run(&mut s, "job.set_plotter", json!({ "id": CAMEO }));
+    assert_eq!(s.goes_to(doc).machine.as_ref(), Some(&ids[1]));
+}
+
 /// A person who never changes the machine or the blade gets every state
 /// back exactly, whatever they do and in any order: with one machine, with
 /// none, for a file and on a simulator.

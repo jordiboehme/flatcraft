@@ -82,7 +82,17 @@ impl Session {
     /// pick. Never an agent's, and never saved.
     pub fn pick_machine(&mut self, doc_id: u64, machine: Option<MachineId>) {
         self.note_in_use();
-        self.machine_keeps.remove(&doc_id);
+        // A pick of another model counts once the design has its preset.
+        // Until then the design stays where it is.
+        let i = self.doc_index(doc_id).ok();
+        let plotter = i.map(|i| self.docs[i].document.job.plotter_id.clone());
+        let stays = (machine.as_ref().zip(plotter))
+            .filter(|(m, p)| self.machine_with(Some(m), p).as_ref() != Some(m))
+            .and_then(|_| self.goes_to(doc_id).machine);
+        match stays {
+            Some(now) => self.machine_keeps.insert(doc_id, now),
+            None => self.machine_keeps.remove(&doc_id),
+        };
         match machine {
             Some(m) => self.machine_picks.insert(doc_id, m),
             None => self.machine_picks.remove(&doc_id),
