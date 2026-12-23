@@ -1,7 +1,8 @@
 //! The start check of a step: what the person does by hand, what
 //! FlatCraft changes on its own, and its lines.
 
-use flatcraft_core::document::{CutStrategy, Tool};
+use flatcraft_core::colour;
+use flatcraft_core::document::{CutStrategy, Step, Tool};
 
 use flatcraft_materials::ValueSource;
 
@@ -50,7 +51,7 @@ pub const READY_HEAD_LEFT_PLAIN: &str = ready_head_left!();
 /// cannot see a job end or ask whether the cutter is ready. It is the only
 /// such line there: never [`READY_HEAD_LEFT`], [`END_NOT_SEEN`] or
 /// [`EJECT_FIRST`].
-pub const READY_AT_ORIGIN: &str = "Is the plotter ready, the media loaded and the knife at the origin? This cutter never answers FlatCraft, so check it yourself: the last job is done and the knife waits where this job starts.";
+pub const READY_AT_ORIGIN: &str = "Is the plotter ready, the media loaded and the knife or pen at the origin? This cutter never answers FlatCraft, so check it yourself: the last job is done and the knife or pen waits where this job starts.";
 
 /// The line of the check between the steps of a USB job: the job holds
 /// its connection across the steps, and a plotter switched off and on
@@ -65,6 +66,7 @@ pub fn setup_after(job: &FrozenJob, i: usize) -> Setup {
         blade: s.tool.setting().map(str::to_string),
         material_id: Some(s.step.material_id.clone()),
         material: Some(s.material.clone()),
+        material_colour: s.step.material_colour,
         mat_id: Some(job.mat_id.clone()),
         mat: Some(job.mat.clone()),
         speed: Some(s.speed),
@@ -81,12 +83,112 @@ pub(crate) struct Next<'a> {
     pub material_id: &'a str,
     /// The material's name.
     pub material: &'a str,
+    /// The colour of its sheet, or of its pen.
+    pub material_colour: Option<[u8; 3]>,
+    pub swap: Swap<'a>,
     pub mat_id: &'a str,
     /// The mat's name.
     pub mat: &'a str,
     /// Whether the step before keeps the mat loaded; `None` for the first
     /// step.
     pub mat_kept: Option<bool>,
+}
+
+/// What the colours of the steps before a step say about its sheet, or
+/// about its pen.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Swap<'a> {
+    /// Another one than the last one known has to go in, or the first one
+    /// with a known colour.
+    another: bool,
+    twin: Twin<'a>,
+    /// The step's name when it holds the "Mixed colours" of a split: nobody
+    /// knows which sheet or pen the person takes for it.
+    mixed: Option<&'a str>,
+}
+
+/// Whether the name of a step's colour alone would send the person to the
+/// wrong sheet or pen: one before has another colour of the same name.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Twin<'a> {
+    #[default]
+    None,
+    /// The step's own was not in yet.
+    New,
+    /// It was in before, in the step of this name.
+    Of(&'a str),
+}
+
+/// The [`Swap`] of `step` after the steps `before` of the same job, for the
+/// sentences only. A step without a colour in between hides nothing: the
+/// last known one before it counts, and when none is known, a known colour
+/// is asked for. For a sheet only as far back as the material is the same,
+/// since a change of the material asks for the sheet anyway.
+///
+/// It says what is not in now, not what never was: after red and blue it
+/// asks for red again. Where a cut must stay clear of what lies on a sheet,
+/// ask [`crate::steps::surely_another_sheet`], never this.
+pub(crate) fn swap<'a>(before: &[&'a Step], step: &'a Step) -> Swap<'a> {
+    let pen = step.tool == Tool::Pen;
+    let known = |s: &Step| s.material_colour.is_some() || crate::colours::is_mixed(s);
+    let last = || {
+        before
+            .iter()
+            .rev()
+            .take_while(|s| pen || s.material_id == step.material_id)
+            .filter(|s| s.tool == step.tool)
+    };
+    let another = match last().find(|s| known(s)) {
+        Some(s) => crate::steps::other_colour(s, step),
+        None => known(step) && last().next().is_some(),
+    };
+    let twin = step.material_colour.map_or(Twin::None, |c| {
+        let all = || {
+            before
+                .iter()
+                .filter(|s| s.tool == step.tool && (pen || s.material_id == step.material_id))
+                .filter_map(|s| Some((s.name.as_str(), s.material_colour?)))
+        };
+        if !all().any(|(_, b)| colour::name(b) == colour::name(c) && !colour::same(b, c)) {
+            return Twin::None;
+        }
+        all()
+            .find(|(_, b)| colour::same(*b, c))
+            .map_or(Twin::New, |(name, _)| Twin::Of(name))
+    });
+    Swap {
+        another,
+        twin,
+        mixed: crate::colours::is_mixed(step).then_some(step.name.as_str()),
+    }
+}
+
+/// "red": the name of a colour inside a sentence.
+fn word(c: [u8; 3]) -> String {
+    colour::name(c).to_lowercase()
+}
+
+/// "Vinyl in red"; the name alone without a colour, or when it already has
+/// the colour's word in it.
+pub fn in_colour(material: &str, colour: Option<[u8; 3]>) -> String {
+    match colour.map(word) {
+        Some(c) if !says(material, &c) => format!("{material} in {c}"),
+        _ => material.to_string(),
+    }
+}
+
+/// Whether `text` has the colour name `name` in it as words of its own:
+/// "Vinyl Red" says "red", "Redwood" and "Vinyl Dark Red" do not.
+fn says(text: &str, name: &str) -> bool {
+    let text = text.to_lowercase();
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let name: Vec<&str> = name.split(' ').collect();
+    (0..words.len()).any(|i| {
+        words[i..].starts_with(&name) && !(i > 0 && matches!(words[i - 1], "dark" | "light"))
+    })
 }
 
 /// What kind of thing a hand action asks of the person.
@@ -98,7 +200,10 @@ pub enum ActionKind {
     Tool,
     /// The blade cap turns to another setting.
     BladeCap,
-    /// Another material, or the sheet changed on the mat.
+    /// Another pen: the pen steps have different colours.
+    Pen,
+    /// Another material or another colour of it, or the sheet changed on
+    /// the mat.
     Material,
     /// The mat comes out and goes in again.
     ReloadMat,
@@ -114,6 +219,7 @@ impl ActionKind {
             Self::Note => "do what the step's note says",
             Self::Tool => "swap the tool",
             Self::BladeCap => "turn the blade cap",
+            Self::Pen => "swap the pen",
             Self::Material => "change the material",
             Self::ReloadMat => "reload the mat",
             Self::LeaveMat => "leave the mat in the machine",
@@ -132,8 +238,8 @@ pub fn pause_reason(actions: &[(ActionKind, String)]) -> Option<String> {
 }
 
 /// The hand actions of `next` after `before`, in order, each with its
-/// kind: the note as written, the tool swap, the blade cap, the material
-/// and the mat. Only those that apply; nothing is said about what
+/// kind: the note as written, the tool swap, the blade cap or another pen,
+/// the material and the mat. Only those that apply; nothing is said about what
 /// `before` does not know.
 pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<(ActionKind, String)> {
     let mut out = Vec::new();
@@ -143,6 +249,19 @@ pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<(ActionKind, Strin
     }
     let tool = next.tool.tool();
     let tool_changed = before.tool.is_some_and(|t| t != tool);
+    let swap = &next.swap;
+    // The colour of what is in now, of the sheet or of the pen.
+    let is_in = before.material_colour.filter(|_| before.tool == Some(tool));
+    // "the red pen", as far as FlatCraft knows it.
+    let pen = || match (next.material_colour, swap.mixed) {
+        (Some(c), _) if let Twin::Of(step) = swap.twin => {
+            format!("the {} pen of '{step}' again", word(c))
+        }
+        (Some(c), _) if swap.twin == Twin::New => format!("the other {} pen", word(c)),
+        (Some(c), _) => format!("the {} pen", word(c)),
+        (None, Some(step)) if swap.another => format!("the pen for {step}"),
+        _ => "the pen".to_string(),
+    };
     if tool_changed {
         let text = match next.tool {
             ToolLine::Blade { setting: Some(n) } => {
@@ -151,7 +270,7 @@ pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<(ActionKind, Strin
             ToolLine::Blade { setting: None } => {
                 "Take out the pen and put in the blade.".to_string()
             }
-            ToolLine::Pen => "Take out the blade and put in the pen.".to_string(),
+            ToolLine::Pen => format!("Take out the blade and put in {}.", pen()),
         };
         out.push((ActionKind::Tool, text));
     }
@@ -165,16 +284,23 @@ pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<(ActionKind, Strin
             format!("Turn the blade cap from {a} to {b}."),
         ));
     }
-    if let Some(a) = &before.material_id
-        && a != next.material_id
-    {
-        let text = if next.mat_kept == Some(true) {
-            format!("The sheet is now {}.", next.material)
-        } else {
-            let a = before.material.as_deref().unwrap_or(a);
-            format!("Load {} instead of {a}.", next.material)
+    if !tool_changed && tool == Tool::Pen && swap.another {
+        let text = match (is_in, next.material_colour) {
+            (_, Some(_)) if matches!(swap.twin, Twin::Of(_)) => format!("Put in {}.", pen()),
+            // "the other red pen" says it already.
+            (Some(a), Some(b)) if colour::name(a) != colour::name(b) => {
+                format!("Put in {} instead of the {} one.", pen(), word(a))
+            }
+            _ => format!("Put in {}.", pen()),
         };
-        out.push((ActionKind::Material, text));
+        out.push((ActionKind::Pen, text));
+    }
+    let other_material = before
+        .material_id
+        .as_ref()
+        .is_some_and(|a| a != next.material_id);
+    if other_material || tool == Tool::Blade && swap.another {
+        out.push((ActionKind::Material, sheet(before, next, other_material)));
     }
     let reload = || {
         (
@@ -196,6 +322,51 @@ pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<(ActionKind, Strin
     out
 }
 
+/// The sentence that asks for the sheet of `next` after `before`: another
+/// material (`other_material`), or the same one in another colour. It names
+/// the sheet that is in now only when FlatCraft knows it, and a pen's colour
+/// never.
+fn sheet(before: &Setup, next: &Next<'_>, other_material: bool) -> String {
+    let blade = next.tool.tool() == Tool::Blade;
+    let kept = next.mat_kept == Some(true);
+    if let (false, Some(step)) = (other_material, next.swap.mixed) {
+        return if kept {
+            format!("The sheet is now the one for {step}.")
+        } else {
+            format!("Load the sheet for {step}.")
+        };
+    }
+    let mut to = in_colour(next.material, next.material_colour.filter(|_| blade));
+    match next.swap.twin {
+        Twin::Of(step) if blade && kept => {
+            return format!("The sheet is now {to} again, the one of '{step}'.");
+        }
+        Twin::Of(step) if blade => return format!("Load {to} again, the sheet of '{step}'."),
+        Twin::New if blade => to = format!("another {to}"),
+        _ => {}
+    }
+    if kept {
+        return format!("The sheet is now {to}.");
+    }
+    let is_in = before
+        .material_colour
+        .filter(|_| blade && before.tool == Some(Tool::Blade));
+    let name = |c| colour::name(c);
+    let known =
+        other_material || is_in.is_some_and(|a| next.material_colour.map(name) != Some(name(a)));
+    let from = before.material.as_deref().or(before.material_id.as_deref());
+    match from.filter(|_| known) {
+        Some(from) => match (in_colour(from, is_in), next.material_colour, is_in) {
+            // "Red and black vinyl" says both colours: name them anyway.
+            (was, Some(b), Some(a)) if was == to => {
+                format!("Load {to} in {} instead of {from} in {}.", word(b), word(a))
+            }
+            (was, ..) => format!("Load {to} instead of {was}."),
+        },
+        None => format!("Load {to}."),
+    }
+}
+
 /// The sentences of `actions`.
 pub(crate) fn sentences(actions: Vec<(ActionKind, String)>) -> Vec<String> {
     actions.into_iter().map(|(_, t)| t).collect()
@@ -204,6 +375,7 @@ pub(crate) fn sentences(actions: Vec<(ActionKind, String)>) -> Vec<String> {
 /// The hand actions of step `i` of `job` with their kinds.
 fn kinds(before: &Setup, job: &FrozenJob, i: usize) -> Vec<(ActionKind, String)> {
     let step = &job.steps[i];
+    let earlier: Vec<&Step> = job.steps[..i].iter().map(|s| &s.step).collect();
     actions(
         before,
         &Next {
@@ -211,6 +383,8 @@ fn kinds(before: &Setup, job: &FrozenJob, i: usize) -> Vec<(ActionKind, String)>
             tool: &step.tool,
             material_id: &step.step.material_id,
             material: &step.material,
+            material_colour: step.step.material_colour,
+            swap: swap(&earlier, &step.step),
             mat_id: &job.mat_id,
             mat: &job.mat,
             mat_kept: (i > 0).then(|| job.steps[i - 1].step.mat_stays_loaded),
@@ -325,6 +499,36 @@ pub fn left_out_line(name: &str) -> String {
     format!("{name} has nothing to cut, so it is left out.")
 }
 
+/// The start check's line of a job that moved to the origin of the roll.
+pub const STARTS_AT_ORIGIN: &str = "This job starts at the origin, not where Layout shows it. Is something cut there already? Then move the roll to a clean spot first.";
+
+/// The same for a part whose whole job is too large for the roll.
+pub const STARTS_ON_ITS_OWN: &str = "The whole job is too large for the roll, so this part starts at the origin on its own. Other parts will not line up with it. Is something cut there already? Then move the roll to a clean spot first.";
+
+/// The same for a part of a job that fits: it lies beside the other parts.
+pub const PART_OF_A_JOB: &str = "This part has its place in the whole job. Did you cut another part of it before? Then leave the roll where it is, and they fit together. If you cut the same part again, move the roll to a clean spot first.";
+
+/// The same for such a part after a test the job has no place for.
+pub const PART_AFTER_A_TEST: &str = "A test was cut on this roll already. Move the roll to a clean spot before the first part of this job, then leave it there, and the parts fit together.";
+
+/// The same for a part that holds such a test itself.
+pub const PART_WITH_A_TEST: &str = "This part starts at the origin on its own, so other parts will not line up with it. Is something cut there already? Then move the roll to a clean spot first.";
+
+/// The same for a job that fits only without a test that was cut already.
+pub const STARTS_ON_A_TEST: &str = "A test was cut on this roll already, and this job starts at the origin too. Move the roll to a clean spot first.";
+
+/// What the start check says of where `job` starts on a roll.
+fn start_line(job: &FrozenJob) -> Option<&'static str> {
+    match (job.on_its_own, job.part_of_a_job, job.without_a_test) {
+        (true, _, true) => Some(PART_WITH_A_TEST),
+        (true, _, false) => Some(STARTS_ON_ITS_OWN),
+        (false, true, true) => Some(PART_AFTER_A_TEST),
+        (false, true, false) => Some(PART_OF_A_JOB),
+        (false, false, true) => Some(STARTS_ON_A_TEST),
+        (false, false, false) => job.moved.then_some(STARTS_AT_ORIGIN),
+    }
+}
+
 /// The check before step `i` of `job` on the machine `machine` (its name),
 /// with `before` what the machine held before the job (for step 0).
 pub fn build(
@@ -337,7 +541,12 @@ pub fn build(
 ) -> Check {
     let step = &job.steps[i];
     let before = if i == 0 {
-        before.clone()
+        // A machine remembers no colour, and what this run of FlatCraft
+        // happens to know makes no difference.
+        Setup {
+            material_colour: None,
+            ..before.clone()
+        }
     } else {
         setup_after(job, i - 1)
     };
@@ -353,6 +562,7 @@ pub fn build(
             .filter(|s| s.hidden)
             .map(|s| hidden_line(&s.step.name))
             .chain(job.left_out.iter().map(|n| left_out_line(n)))
+            .chain(start_line(job).map(str::to_string))
             .chain(
                 (export && job.steps.iter().any(|s| s.ladder.is_some()))
                     .then(|| LADDER_EXPORT_LINE.to_string()),
@@ -398,6 +608,7 @@ pub fn build(
         mat: job.mat.clone(),
         mat_stays_loaded: i > 0 && job.steps[i - 1].step.mat_stays_loaded,
         material: step.material.clone(),
+        material_colour: step.step.material_colour,
         values: values_line(step),
         source: step.source,
         speed: step.speed,
@@ -412,5 +623,6 @@ pub fn build(
         // An export is written the right way round: its line says how to
         // mirror it in the other app instead.
         mirror: step.mirror.filter(|m| m.flips() && !export),
+        changed_since: Vec::new(),
     }
 }

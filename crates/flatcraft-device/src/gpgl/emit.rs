@@ -6,7 +6,7 @@ use super::command::{FC_RANGE, MAT_CODES, MAX_DRAW_POINTS, force_range, speed_ra
 use super::decode::render_raw;
 use super::quantize::to_device_f64;
 use super::{DevPoint, EmitError, GpglCommand, Tb50Mode};
-use crate::job::{EmitPath, EmittedJob, GeometryKind, ListingLine};
+use crate::job::{EmitPath, EmittedJob, GeometryKind, ListingLine, at_one_speed};
 use crate::profile::{
     GpglDialect, JobLanguage, KnifeCompensation, Media, MediaKind, PlotterProfile, Protocol,
 };
@@ -146,7 +146,7 @@ const INCH_MATCH_MM: f64 = 0.1;
 /// The `TG` code of `media` (gpgl.md section 10): 0 for a roll, else the mat's own `mat_code`
 /// when it has one, else the code of the grid size in whole inches, width x height. A mat
 /// without a code, or with one outside the five codes, is an error.
-fn mat_code(media: &Media) -> Result<u8, EmitError> {
+pub fn mat_code(media: &Media) -> Result<u8, EmitError> {
     if media.kind == MediaKind::Roll {
         return Ok(0);
     }
@@ -179,7 +179,8 @@ fn mat_code(media: &Media) -> Result<u8, EmitError> {
 ///
 /// `geometry` says what the points are; it must fit the plotter's knife
 /// compensation ([`GeometryKind`]). Within a path, a point that rounds to the
-/// same device point as the one before it is left out.
+/// same device point as the one before it is left out. The speeds of a path
+/// ([`EmitPath::speeds`]) need host compensation, so the job says `FC0`.
 pub fn emit_job(
     paths: &[EmitPath],
     geometry: GeometryKind,
@@ -233,14 +234,18 @@ pub fn emit_job(
     let height = media_units(media.height_mm, plotter.units_per_mm, "height")?;
     let width = media_units(media.width_mm, plotter.units_per_mm, "width")?;
 
+    let set = u16::from(settings.speed);
+    let slowest = plotter.speed_range[0].max(speed_range(dialect)[0]);
+
     // Paths with fewer than 2 points, also after merging points that round
     // to the same device point, are skipped and reported in `collapsed`,
     // never silently (gpgl.md section 9).
-    let mut cut: Vec<(Vec<DevPoint>, &str)> = Vec::new();
+    let mut cut: Vec<(Vec<(DevPoint, u16)>, &str)> = Vec::new();
     let mut collapsed = Vec::new();
     for (i, path) in paths.iter().enumerate() {
-        let mut points = quantize_path(path, plotter, media, height, width)?;
-        points.dedup();
+        path.check_speeds(plotter.knife_compensation, slowest.into(), set)?;
+        let points = quantize_path(path, plotter, media, height, width)?;
+        let points = path.with_speeds(points, set);
         if points.len() >= 2 {
             cut.push((points, &path.note));
         } else {
@@ -324,10 +329,23 @@ pub fn emit_job(
     };
     let mut commands: Vec<(GpglCommand, Option<&str>)> =
         setup.into_iter().map(|c| (c, None)).collect();
+    // The speed sent last, also across lifts: each `!` costs a short hesitation, so one goes
+    // out only where the speed changes (gpgl.md section 9).
+    let mut sent = set;
     for (points, note) in &cut {
-        commands.push((GpglCommand::Move(points[0]), Some(note)));
-        for chunk in points[1..].chunks(MAX_DRAW_POINTS) {
-            commands.push((GpglCommand::Draw(chunk.to_vec()), Some(note)));
+        let mut start = Some(points[0].0);
+        for (speed, to) in at_one_speed(&points[1..]) {
+            if speed != sent {
+                // Never above `settings.speed`, so it fits.
+                commands.push((GpglCommand::Speed(speed as u8), Some(note)));
+                sent = speed;
+            }
+            if let Some(start) = start.take() {
+                commands.push((GpglCommand::Move(start), Some(note)));
+            }
+            for chunk in to.chunks(MAX_DRAW_POINTS) {
+                commands.push((GpglCommand::Draw(chunk.to_vec()), Some(note)));
+            }
         }
     }
     commands.push((GpglCommand::Home, None));

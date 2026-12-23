@@ -21,6 +21,7 @@ use tiny_skia::{
 };
 
 use crate::session::{CommandError, Session};
+use crate::start::Start;
 
 /// Smallest and largest image side, px.
 pub const MIN_PX: u32 = 64;
@@ -182,11 +183,8 @@ pub fn render_png(s: &Session, kind: PreviewKind, max_px: u32) -> Result<Vec<u8>
             "max_px must be between {MIN_PX} and {MAX_PX}, not {max_px}"
         )));
     }
-    let plotter = s
-        .profiles
-        .plotter(&s.doc().document.job.plotter_id)
-        .map_err(crate::commands::profile_error)?;
     let doc = &s.doc().document;
+    let plotter = s.plan_plotter()?;
     match kind {
         PreviewKind::Canvas => {
             let cut = s.cut_geometry()?;
@@ -199,7 +197,18 @@ pub fn render_png(s: &Session, kind: PreviewKind, max_px: u32) -> Result<Vec<u8>
             )
         }
         PreviewKind::Path => {
-            let job = crate::job::build(s)?;
+            // The plan of the whole document is drawn as Layout has it, never
+            // mirrored.
+            let facts = crate::mirror::MirrorFacts::default();
+            let input = crate::job::JobInput::of(s)?;
+            let place = crate::start::cut_place(
+                doc,
+                &facts,
+                &plotter,
+                input.knife(),
+                s.prefs.roll_start_gap(),
+            );
+            let job = crate::job::build_input(&input.placed(&place))?;
             draw(
                 &plotter,
                 doc,
@@ -263,6 +272,43 @@ pub fn render_document_png_cut(
     draw(plotter, doc, View::Canvas(cut), max_px, mat_light)
 }
 
+/// The larger side of the picture whose lines [`render_job_png`] draws as
+/// wide as [`render_document_png_cut`]: a larger one has wider lines.
+const JOB_LINES_PX: u32 = 320;
+
+/// The picture of a job: [`render_document_png_cut`] with lines that keep
+/// their share of the picture. It is made large to be seen in a large
+/// window, and drawn small in a list: lines of a fixed width would be
+/// hair-thin in one and gone in the other. The grid stays thin, so the
+/// design stands out. With `start` the job is drawn where it starts at the
+/// origin, on the roll it uses.
+pub fn render_job_png(
+    plotter: &flatcraft_device::PlotterProfile,
+    doc: &flatcraft_core::document::Document,
+    cut: &crate::cutgeom::CutGeometry,
+    max_px: u32,
+    mat_light: [u8; 3],
+    start: Option<&Start>,
+) -> Result<Vec<u8>, CommandError> {
+    check_px(max_px)?;
+    let thicker = f64::from(max_px) / f64::from(JOB_LINES_PX);
+    let mut lines = None;
+    let png = draw_lines(
+        plotter,
+        doc,
+        View::Canvas(cut),
+        max_px,
+        mat_light,
+        start,
+        (thicker as f32, &mut lines),
+    )?;
+    // Where they are on it, for who shows only that part.
+    Ok(match lines {
+        Some(lines) => crate::job_picture::with_lines(png, lines),
+        None => png,
+    })
+}
+
 /// The cut geometry of `doc`'s objects for `plotter`, with the same
 /// tolerance and narrowest feature as a job input
 /// (`JobInput::tolerance_mm`, `JobInput::min_width_mm`), from `seed`
@@ -275,7 +321,7 @@ pub fn document_cut_geometry(
     crate::cutgeom::objects_cut_geometry(
         &crate::job::JobInput::objects_of(doc),
         plotter.flatten_tolerance_mm,
-        crate::report::min_width_mm(plotter.blade_offset_mm),
+        crate::report::min_width_mm(plotter.limit_offset_mm()),
         seed,
     )
 }
@@ -288,6 +334,9 @@ fn check_px(max_px: u32) -> Result<(), CommandError> {
     }
     Ok(())
 }
+
+/// What a picture shows beside a roll, where a design may lie too.
+const BESIDE_THE_ROLL: [u8; 3] = [0xd8, 0xdc, 0xe2];
 
 /// The media as the image shows it: a roll cut to the used length of the
 /// design (see [`crate::roll`]) and to the job's width, a mat as it is.
@@ -325,7 +374,8 @@ fn shown_area(media: &flatcraft_device::Media, area: kurbo::Rect) -> kurbo::Rect
     }
 }
 
-/// The canvas, path or simulation view of `doc`.
+/// The canvas, path or simulation view of `doc`. The canvas view shows
+/// what Layout does, the others the cut where it lies on the roll.
 fn draw(
     plotter: &flatcraft_device::PlotterProfile,
     doc: &flatcraft_core::document::Document,
@@ -333,35 +383,87 @@ fn draw(
     max_px: u32,
     mat_light: [u8; 3],
 ) -> Result<Vec<u8>, CommandError> {
+    let start = match &view {
+        View::Canvas(_) => None,
+        View::Path(job) => job.start,
+        View::Simulation(run) => run.job.start,
+    };
+    let lines = (1.0, &mut None);
+    draw_lines(plotter, doc, view, max_px, mat_light, start.as_ref(), lines)
+}
+
+/// [`draw`] with the lines of the objects `thicker` times as wide. Says in
+/// `lines` where the lines of the objects that are cut lie on the picture;
+/// `None` when nothing is cut. With `start` the media is the roll a job
+/// uses that starts at the origin, and the objects are moved onto it.
+fn draw_lines(
+    plotter: &flatcraft_device::PlotterProfile,
+    doc: &flatcraft_core::document::Document,
+    view: View<'_>,
+    max_px: u32,
+    mat_light: [u8; 3],
+    start: Option<&Start>,
+    (thicker, lines): (f32, &mut Option<crate::job_picture::PixelBox>),
+) -> Result<Vec<u8>, CommandError> {
     let (media, _) = crate::commands::effective_media(plotter, &doc.job)?;
-    let media = &shown_media(plotter, doc, media);
+    let limit = plotter.cutting_area_for(&media.id, doc.job.roll_width_mm);
+    let start = start.filter(|_| media.is_roll());
+    let media = &match (start, limit) {
+        (Some(start), Some(l)) => crate::roll::moved_media(media, l.x0 + l.x1, start),
+        _ => shown_media(plotter, doc, media),
+    };
     // An image has no theme: a mat without a colour of its own takes the
     // light theme's default from the preferences.
     let mat_colour = media.color_or(mat_light);
-    let area = plotter
-        .cutting_area_for(&media.id, doc.job.roll_width_mm)
-        .map(|a| shown_area(media, a))
+    let area = limit
+        .map(|a| start.map_or_else(|| shown_area(media, a), |m| m.area))
         .ok_or_else(|| failed("no cutting area"))?;
 
+    // App coordinates start at the grid's 0,0, which lies at the grid origin on the mat.
+    let sheet = kurbo::Rect::from_origin_size(
+        (-media.grid.origin_x_mm, -media.grid.origin_y_mm),
+        (media.width_mm, media.height_mm),
+    );
+    // Where only the size counts, a design may lie beside the roll.
+    let frame = match &view {
+        View::Canvas(cut)
+            if start.is_none() && crate::start::only_size_counts(plotter, &doc.job) =>
+        {
+            let shown = doc.objects.iter().filter(|o| o.visible);
+            let pieces = shown.flat_map(|o| cut.pieces(o.id));
+            pieces
+                .map(|p| kurbo::Shape::bounding_box(&p.path))
+                .fold(sheet, |all, b| all.union(b))
+        }
+        _ => sheet,
+    };
+
     // The larger side is exactly max_px.
-    let scale = f64::from(max_px) / media.width_mm.max(media.height_mm);
+    let scale = f64::from(max_px) / frame.width().max(frame.height());
     let side = |mm: f64| ((mm * scale).round() as u32).clamp(1, max_px);
-    let (w, h) = if media.width_mm >= media.height_mm {
-        (max_px, side(media.height_mm))
+    let (w, h) = if frame.width() >= frame.height() {
+        (max_px, side(frame.height()))
     } else {
-        (side(media.width_mm), max_px)
+        (side(frame.width()), max_px)
     };
     let mut pm = Pixmap::new(w, h).ok_or_else(|| failed("the image is too large"))?;
     let sc = scale as f32;
-    // App coordinates start at the grid's 0,0, which lies at the grid origin on the mat.
-    let (ox, oy) = (media.grid.origin_x_mm as f32, media.grid.origin_y_mm as f32);
+    let (ox, oy) = (-frame.x0 as f32, -frame.y0 as f32);
     let mat = Transform::from_scale(sc, sc).pre_translate(ox, oy);
     let px = |n: f32| f64::from(n / sc); // pixel length in mm
 
     // The mat margin in a darker shade of the mat colour, the cutting area in
     // the mat colour itself, the printed grid in a contrast colour on top.
     let [mr, mg, mb] = flatcraft_core::colour::margin_colour(mat_colour);
-    pm.fill(color(mr, mg, mb));
+    if frame == sheet {
+        pm.fill(color(mr, mg, mb));
+    } else {
+        let [r, g, b] = BESIDE_THE_ROLL;
+        pm.fill(color(r, g, b));
+        if let Some(p) = rect_path(sheet) {
+            pm.fill_path(&p, &paint(color(mr, mg, mb)), FillRule::Winding, mat, None);
+        }
+    }
     let [r, g, b] = mat_colour;
     match rect_path(area) {
         Some(p) => pm.fill_path(&p, &paint(color(r, g, b)), FillRule::Winding, mat, None),
@@ -406,6 +508,8 @@ fn draw(
 
     match view {
         View::Canvas(cut) => {
+            let by = start.map_or(kurbo::Vec2::ZERO, |m| m.by);
+            let placed = mat.pre_translate(by.x as f32, by.y as f32);
             let left = crate::offset::links::left_out(doc);
             for o in doc.objects.iter().filter(|o| o.visible) {
                 // What is cut of the object, in the colour of the source
@@ -429,18 +533,45 @@ fn draw(
                         } else {
                             (
                                 155,
-                                StrokeDash::new(vec![px(5.0) as f32, px(4.0) as f32], 0.0),
+                                StrokeDash::new(
+                                    vec![px(5.0 * thicker) as f32, px(4.0 * thicker) as f32],
+                                    0.0,
+                                ),
                             )
                         };
                         let stroke = Stroke {
-                            width: px(1.5) as f32,
+                            width: px(1.5 * thicker) as f32,
                             line_join: LineJoin::Round,
                             line_cap: LineCap::Round,
                             dash,
                             ..Stroke::default()
                         };
+                        if alpha == 255 {
+                            let half = px(0.75 * thicker);
+                            let on = |mm: f64, at: f32, side: u32| {
+                                let on = (mm + f64::from(at)) * f64::from(sc);
+                                on.clamp(0.0, f64::from(side))
+                            };
+                            let r = (kurbo::Shape::bounding_box(path) + by).inflate(half, half);
+                            let now = [
+                                on(r.x0, ox, w).floor() as u32,
+                                on(r.y0, oy, h).floor() as u32,
+                                on(r.x1, ox, w).ceil() as u32,
+                                on(r.y1, oy, h).ceil() as u32,
+                            ];
+                            // One outside the picture has no line on it.
+                            if now[0] < now[2] && now[1] < now[3] {
+                                let b = lines.get_or_insert(now);
+                                *b = [
+                                    b[0].min(now[0]),
+                                    b[1].min(now[1]),
+                                    b[2].max(now[2]),
+                                    b[3].max(now[3]),
+                                ];
+                            }
+                        }
                         let ink = paint(Color::from_rgba8(c[0], c[1], c[2], alpha));
-                        pm.stroke_path(&p, &ink, &stroke, mat, None);
+                        pm.stroke_path(&p, &ink, &stroke, placed, None);
                     }
                 }
             }

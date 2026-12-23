@@ -51,7 +51,7 @@ fn o_ring(dir: &tempfile::TempDir, s: &SharedSession, keep: &str) -> u64 {
 /// centre.
 fn rig(dir: &tempfile::TempDir, s: SharedSession) -> (AppHarness, CanvasView) {
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let v = known_view(&mut h, CENTRE);
@@ -393,7 +393,7 @@ fn the_preview_shows_used_spans_in_the_accent_colour() {
     h.hover_at(to);
     h.run_plan();
     let t = app(&h).tokens;
-    let fill = t.accent_prepare.gamma_multiply(0.35);
+    let fill = t.accent_layout.gamma_multiply(0.35);
     let mm = |p: Pos2| v.screen_to_mm(p);
     let shapes = painted(&h);
     let used: Vec<&egui::Mesh> = shapes
@@ -665,7 +665,7 @@ fn the_cut_section_shows_width_and_status() {
     );
     assert!(hover_shows(&mut h, "Width", WIDTH_CARD));
     assert!(hover_shows(&mut h, "Status", STATUS_CARD));
-    for label in ["Cut mode", "Keep", "Strokes", "Overcut"] {
+    for label in ["Line mode", "Keep", "Strokes", "Overcut"] {
         assert!(disabled(&h, label), "{label}");
         assert!(hover_shows(&mut h, label, NO_CUT), "{label}");
     }
@@ -684,7 +684,7 @@ fn a_mixed_selection_keeps_its_cut_rows() {
     select(&s, &[o, b]);
     h.run_plan();
     wait_until(&mut h, landing);
-    for label in ["Cut mode", "Keep", "Overcut"] {
+    for label in ["Line mode", "Keep", "Overcut"] {
         assert!(!disabled(&h, label), "{label}");
     }
     // The bridge's own keep is no value of the O's: the O's shows.
@@ -955,7 +955,7 @@ fn a_shown_bridge_draws_its_band_and_a_hidden_one_nothing() {
     let (mut h, v) = rig(&dir, s.clone());
     wait_until(&mut h, landing);
     let t = app(&h).tokens;
-    let fill = t.accent_prepare.gamma_multiply(0.35);
+    let fill = t.accent_layout.gamma_multiply(0.35);
     let mm = |p: Pos2| v.screen_to_mm(p);
     let filled = |h: &AppHarness| -> Vec<kurbo::Point> {
         painted(h)
@@ -1049,7 +1049,7 @@ fn open_auto(h: &mut AppHarness) {
 
 /// The bands the preview paints: one mesh each, filled in the accent.
 fn accent_bands(h: &AppHarness) -> usize {
-    let accent = app(h).tokens.accent_prepare;
+    let accent = app(h).tokens.accent_layout;
     painted(h)
         .iter()
         .filter(|s| match s {
@@ -1285,7 +1285,7 @@ fn the_stencil_card_offers_add_bridges_and_auto_bridges() {
 
 /// The bridges' accent fill on the canvas, counted in vertices.
 fn bridge_fill(h: &AppHarness) -> usize {
-    let fill = app(h).tokens.accent_prepare.gamma_multiply(0.35);
+    let fill = app(h).tokens.accent_layout.gamma_multiply(0.35);
     painted(h)
         .iter()
         .filter_map(|s| match s {

@@ -352,7 +352,7 @@ pub fn auto_arrange<K: Copy + Ord>(
                 obstacles.push(b);
                 fixed.push(o.key);
             }
-            // Nothing to cut, nothing to keep clear of.
+            // Nothing to send, nothing to keep clear of.
             (false, None) => {}
         }
     }

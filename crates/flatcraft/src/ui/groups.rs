@@ -45,7 +45,6 @@ const UNPIN_CARD: &str = "Takes this action's button off the ribbon. It stays in
 pub struct Cx<'a> {
     pub st: &'a mut PrepareState,
     pub snap: &'a Snapshot,
-    pub show_debug: &'a mut bool,
     pub actions: &'a mut Vec<Action>,
 }
 
@@ -186,6 +185,31 @@ pub fn big_button(
     enabled: bool,
     selected: Option<bool>,
 ) -> Response {
+    big_button_sensing(
+        ui,
+        icon,
+        label,
+        name,
+        show_label,
+        enabled,
+        selected,
+        egui::Sense::click(),
+    )
+}
+
+/// A [`big_button`] that takes `sense`: `Sense::CLICK` alone makes one the
+/// keyboard never reaches, so only a click presses it (a start button).
+#[allow(clippy::too_many_arguments)]
+pub fn big_button_sensing(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    name: &str,
+    show_label: bool,
+    enabled: bool,
+    selected: Option<bool>,
+    sense: egui::Sense,
+) -> Response {
     const ICON: f32 = metrics::ICON_BIG;
     ui.add_enabled_ui(enabled, |ui| {
         let font = egui::TextStyle::Small.resolve(ui.style());
@@ -198,8 +222,7 @@ pub fn big_button(
         } else {
             ICON + 2.0 * BIG_PAD_X
         };
-        let (rect, resp) =
-            ui.allocate_exact_size(egui::vec2(width, BIG_HEIGHT), egui::Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, BIG_HEIGHT), sense);
         let on = ui.is_enabled();
         resp.widget_info(|| match selected {
             Some(sel) => egui::WidgetInfo::selected(egui::accesskit::Role::Button, on, sel, name),
@@ -283,6 +306,9 @@ pub fn footer_text_top(ui: &Ui, center_y: f32) -> f32 {
     center_y - line_height(ui, egui::TextStyle::Small) / 2.0
 }
 
+/// The width of a [`compact_switch`] without its label.
+pub const COMPACT_SWITCH_W: f32 = SMALL_ICON + 2.0 * metrics::SPACE_2;
+
 /// A compact switch ("Each object", "Keep aspect"): a 16 pt icon, with
 /// its label at its right when `show_label` is on. It is a checkbox named
 /// `name` with its state, so it reads as a switch to a screen reader.
@@ -305,7 +331,7 @@ pub fn compact_switch(
         let width = if show_label {
             pad + SMALL_ICON + pad + galley.size().x + pad + 2.0
         } else {
-            SMALL_ICON + 2.0 * pad
+            COMPACT_SWITCH_W
         };
         let (rect, resp) =
             ui.allocate_exact_size(egui::vec2(width, COMPACT_HEIGHT), egui::Sense::click());
@@ -358,6 +384,30 @@ pub fn wide_button(
     enabled: bool,
     selected: Option<bool>,
 ) -> Response {
+    ui.add_enabled(enabled, wide(ui, mode, icon, text, enabled, selected))
+}
+
+/// A [`wide_button`] that takes `sense` (see [`big_button_sensing`]).
+pub fn wide_button_sensing(
+    ui: &mut Ui,
+    mode: Mode,
+    icon: Icon,
+    text: &str,
+    enabled: bool,
+    sense: egui::Sense,
+) -> Response {
+    let b = wide(ui, mode, icon, text, enabled, None).sense(sense);
+    ui.add_enabled(enabled, b)
+}
+
+fn wide<'a>(
+    ui: &Ui,
+    mode: Mode,
+    icon: Icon,
+    text: &'a str,
+    enabled: bool,
+    selected: Option<bool>,
+) -> egui::Button<'a> {
     let img = image(ui, icon, ICON_SIZE);
     let mut b = match mode {
         Mode::Icons | Mode::Collapsed => egui::Button::image(img.alt_text(text)),
@@ -372,7 +422,7 @@ pub fn wide_button(
         Some(on) => b = b.selected(on),
         None => {}
     }
-    ui.add_enabled(enabled, b)
+    b
 }
 
 /// The width of a group's tile: the same numbers [`tile`] sizes itself
@@ -398,7 +448,7 @@ fn tile(ui: &mut Ui, def: &GroupDef) -> Response {
 }
 
 /// A tile with the id `id`, `icon` and `title`, `height` tall and
-/// [`tile_width`] wide: the ribbon's group tiles and the Cut bar's.
+/// [`tile_width`] wide: the ribbon's group tiles and the Prepare bar's.
 pub fn tile_of(ui: &mut Ui, id: Id, icon: Icon, title: &str, height: f32) -> Response {
     const ICON: f32 = metrics::ICON_BIG;
     let width = tile_width(ui, title);
@@ -454,7 +504,7 @@ fn group_button(ui: &mut Ui, def: &GroupDef, width: f32) -> Response {
 
 /// A group's footer button with the id `id`: `title` and a chevron,
 /// `width` wide (at least as wide as its text). The ribbon's group
-/// buttons and the Cut bar's footers.
+/// buttons and the Prepare bar's footers.
 pub fn footer_button(ui: &mut Ui, id: Id, title: &str, width: f32) -> Response {
     let font = egui::TextStyle::Small.resolve(ui.style());
     let galley = ui
@@ -595,14 +645,14 @@ fn pinned_buttons(ui: &mut Ui, mode: Mode, pins: &[&'static Tool], cx: &mut Cx) 
             continue;
         }
         let on = t.blocked(cx.snap).is_none();
-        let sel = t.selected(cx.st, *cx.show_debug);
+        let sel = t.selected(cx.st);
         let name = t.button_name();
         let label = t.ribbon_label();
         let show_label = mode == Mode::Full && !label.is_empty();
         let r = big_button(ui, t.icon, label, &name, show_label, on, sel);
         tool_card(&r, t, cx.snap, false);
         if r.clicked() {
-            t.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+            t.run(cx.snap, cx.st, cx.actions);
         }
     }
     let small: Vec<&Tool> = pins
@@ -629,7 +679,7 @@ fn pinned_buttons(ui: &mut Ui, mode: Mode, pins: &[&'static Tool], cx: &mut Cx) 
                     let r = small_button(ui, t.icon, &t.button_name(), on);
                     tool_card(&r, t, cx.snap, false);
                     if r.clicked() {
-                        t.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+                        t.run(cx.snap, cx.st, cx.actions);
                     }
                 }
             });
@@ -679,14 +729,14 @@ fn split_button(ui: &mut Ui, mode: Mode, cx: &mut Cx, main: Act, more: Act) {
     ui.spacing_mut().item_spacing.x = gap;
     tool_card(&r, main, cx.snap, false);
     if r.clicked() {
-        main.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+        main.run(cx.snap, cx.st, cx.actions);
     }
     let on = more.blocked(cx.snap).is_none();
     let r = chevron_part(ui, &more.button_name(), on);
     split_line(ui, &r);
     tool_card(&r, more, cx.snap, false);
     if r.clicked() {
-        more.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+        more.run(cx.snap, cx.st, cx.actions);
     }
 }
 
@@ -728,7 +778,7 @@ fn split_menu_button(ui: &mut Ui, cx: &mut Cx) {
     ui.spacing_mut().item_spacing.x = gap;
     tool_card(&r, main, cx.snap, false);
     if r.clicked() {
-        main.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+        main.run(cx.snap, cx.st, cx.actions);
     }
     let r = chevron_part(ui, main.title, more.blocked(cx.snap).is_none());
     split_line(ui, &r);
@@ -745,7 +795,7 @@ fn split_menu_button(ui: &mut Ui, cx: &mut Cx) {
                 set_name(ui, &r, &t.row_name());
                 tool_card(&r, t, cx.snap, true);
                 if r.clicked() {
-                    t.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+                    t.run(cx.snap, cx.st, cx.actions);
                     ui.close();
                 }
             }
@@ -765,7 +815,7 @@ fn chevron_part(ui: &mut Ui, name: &str, enabled: bool) -> Response {
 
 /// A button [`metrics::SPLIT_CHEVRON`] wide and `height` tall with a
 /// chevron in its middle, named `name`: the chevron part of a split
-/// button (the ribbon's, and Send's in the Cut panel).
+/// button (the ribbon's, and Send's in the Plan panel).
 pub fn chevron(ui: &mut Ui, name: &str, enabled: bool, height: f32) -> Response {
     ui.add_enabled_ui(enabled, |ui| {
         let (rect, resp) = ui.allocate_exact_size(
@@ -887,7 +937,8 @@ const COLUMN: f32 = 270.0;
 /// The rows of a group's list. Each row runs its action; hovering it shows
 /// its card beside the list and its pin toggle. Align and Distribute get a
 /// column of their own and the other rows a second one, so a long list
-/// fits a small window; a list taller than the window scrolls.
+/// fits a small window. Another list that is taller than the window has
+/// room for stands in two columns too; one that is taller still scrolls.
 pub fn list(ui: &mut Ui, group: GroupId, cx: &mut Cx) {
     let to = AlignTo::of(cx.st.fields.align_to_area);
     // Rows with an option show the ones of the option picked above.
@@ -906,12 +957,28 @@ pub fn list(ui: &mut Ui, group: GroupId, cx: &mut Cx) {
         std::mem::swap(&mut left, &mut right);
     }
     let room = ui.ctx().content_rect().bottom() - ui.next_widget_position().y - 48.0;
+    let space = ui.spacing();
+    let row = ICON_SIZE + 2.0 * space.button_padding.y + space.item_spacing.y;
+    let halved = right.is_empty() && left.len() as f32 * row > room;
+    if halved {
+        right = left.split_off(left.len().div_ceil(2));
+    }
     egui::ScrollArea::vertical()
         .max_height(room.max(120.0))
         .show(ui, |ui| {
             ui.horizontal_top(|ui| {
+                let top = ui.min_rect().top();
                 column(ui, &left, cx);
-                if !right.is_empty() {
+                if halved {
+                    // Two short columns: the line between them is as tall
+                    // as they are, not as the room there is.
+                    let tall = ui.min_rect().bottom() - top;
+                    ui.scope(|ui| {
+                        ui.set_max_height(tall);
+                        ui.separator();
+                    });
+                    column(ui, &right, cx);
+                } else if !right.is_empty() {
                     ui.separator();
                     column(ui, &right, cx);
                 }
@@ -976,14 +1043,14 @@ fn row(ui: &mut Ui, t: &'static Tool, cx: &mut Cx) {
             Some(key) => b.shortcut_text(help::hint(key)),
             None => b.right_text(""),
         };
-        if let Some(on) = t.selected(cx.st, *cx.show_debug) {
+        if let Some(on) = t.selected(cx.st) {
             b = b.selected(on);
         }
         let r = ui.add_enabled(t.blocked(cx.snap).is_none(), b);
         set_name(ui, &r, &t.row_name());
         tool_card(&r, t, cx.snap, true);
         if r.clicked() {
-            t.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+            t.run(cx.snap, cx.st, cx.actions);
             ui.close();
         }
         has_focus = r.has_focus();

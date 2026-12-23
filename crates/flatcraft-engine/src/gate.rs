@@ -14,12 +14,12 @@ pub enum GateDecision {
 }
 
 /// Text of the headless refusal.
-pub const HEADLESS_REFUSAL: &str = "Agents may not start a job on a machine that moves a knife (a plotter or the test machine) in a headless session. Turn on 'Allow agents to start cuts' in the preferences.";
+pub const HEADLESS_REFUSAL: &str = "Agents may not start a job on a machine that moves a knife (a plotter or the test machine) in a headless session. Turn on 'Allow agents to start jobs' in the preferences.";
 
 /// Text of the refusal of an agent's cut while the preferences file cannot
-/// be read: agent cuts count as off until it is fixed (fail closed).
+/// be read: agent jobs count as off until it is fixed (fail closed).
 pub const PREFS_UNREADABLE: &str =
-    "FlatCraft cannot read its preferences file, so agents may not start cuts until it is fixed.";
+    "FlatCraft cannot read its preferences file, so agents may not start jobs until it is fixed.";
 
 /// File Output, export machines and the simulator are always allowed:
 /// nothing moves a knife. A job for a knife machine (a plotter over USB,
@@ -43,7 +43,7 @@ pub fn check_send(
     }
 }
 
-/// Whether agents may start cuts, read now from the preferences file in
+/// Whether agents may start jobs, read now from the preferences file in
 /// `config_dir`, not from a copy in memory: another FlatCraft may have
 /// changed it. A file that cannot be read or parsed counts as off (fail
 /// closed); a missing file gives the defaults, where it is off too.

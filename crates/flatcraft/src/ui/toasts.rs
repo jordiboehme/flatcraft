@@ -1,4 +1,4 @@
-//! Short messages at the bottom left of the canvas in Prepare and Cut
+//! Short messages at the bottom left of the canvas in Layout and Prepare
 //! (the bottom-right corner of the window elsewhere), stacked with the
 //! newest at the bottom. Over the canvas they never cover a control of
 //! the side panels, like Send or the rating of a cut. Each card has a coloured status dot, a title and an
@@ -7,9 +7,8 @@
 //!
 //! Info and success toasts stay 5 s, warnings 8 s, errors until closed
 //! (no ring). Hovering a toast pauses its clock, and so does sitting
-//! behind Materials or Manage machines, where it cannot be clicked. A
-//! toast with a file
-//! (a saved project, a written job) shows that file in Finder or Explorer
+//! behind Materials or a question of Machines, where it cannot be
+//! clicked. A toast with a file (a saved project, a written job) shows that file in Finder or Explorer
 //! when clicked. A toast that asks the person to do something (an
 //! agent's job waits for a folder, the one-tap rating on the end note of
 //! a USB job) has a button for it and stays until it is answered or
@@ -60,8 +59,23 @@ pub const UNDO_BOTH_RESET_CARD: &str =
 pub const UNDO_MATERIAL_CARD: &str =
     "Takes back the material change, with the values you set by hand.";
 
+/// The hover card of [`UNDO`] on the notice of a material put on a step in
+/// Materials.
+pub const UNDO_USED_CARD: &str = "Puts back the material the step had before.";
+
+/// The hover card of [`UNDO`] on the notice of a job's settings that are
+/// back on a design.
+pub const UNDO_SETTINGS_CARD: &str = "Puts the settings back as they were before.";
+
+/// The hover card of [`UNDO`] on the notice of a file preset for a design.
+pub const UNDO_FILE_PRESET_CARD: &str = "Gives this design the preset back that it had before.";
+
 /// The hover card of [`UNDO`] on the notice of a paste.
 pub const UNDO_PASTE_CARD: &str = "Takes the pasted objects away again.";
+
+/// The hover card of [`UNDO`] on the notice of Split by colour.
+pub const UNDO_SPLIT_CARD: &str =
+    "Puts the design back into one piece and takes the new steps away.";
 
 /// The hover card of [`UNDO`] on the notice of projections that became
 /// plain objects.
@@ -71,15 +85,39 @@ pub const UNDO_PLAIN_CARD: &str =
 /// The hover card of [`UNDO`] on the notice of jobs removed from the
 /// journal.
 pub const RESTORE_CARD: &str =
-    "Puts the removed jobs back into the journal and the jobs list, with their ratings.";
+    "Puts the removed jobs back into the journal and into Jobs, with their ratings.";
+
+/// The button of a notice about a job: it shows the job in Jobs.
+pub const SHOW_JOB: &str = "Show in Jobs";
+
+/// The hover card of [`SHOW_JOB`].
+pub const SHOW_JOB_CARD: &str = "Switches to Jobs and picks this job, so you see what it waits for and the button that goes on.";
+
+/// The notice of a job that waits for the person at a start check while
+/// they are outside Jobs. Its button is [`SHOW_JOB`].
+pub fn waits_notice(job: &str, machine: &str) -> String {
+    format!("{job} waits for you on {machine}.")
+}
+
+/// The notice of a job that failed, with its reason.
+pub fn failed_notice(job: &str, machine: &str, why: &str) -> String {
+    format!("{job} failed on {machine}: {why}")
+}
+
+/// The notice of the person's send to a plotter that waits in line
+/// behind another job of its machine. Its button is [`SHOW_JOB`].
+pub fn up_next_notice(machine: &str) -> String {
+    format!("Up next on {machine}.")
+}
 
 /// What the button of a toast does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToastAction {
     /// Opens the folder picker for this job, which waits for a folder.
     PickFolder(flatcraft_engine::jobs::JobId),
-    /// Opens the start check of this job again, put off with "Not now".
-    StartCheck(flatcraft_engine::jobs::JobId),
+    /// Switches to Jobs and picks this job (its waiting step, if any), its
+    /// start check card unfolded.
+    ShowJob(flatcraft_engine::jobs::JobId),
     /// Takes back the last step of document `doc_id` (`edit.undo`), only
     /// while the document is still at `revision`: the window drops the
     /// button as soon as anything else changed. `card` is the button's
@@ -89,9 +127,32 @@ pub enum ToastAction {
         revision: u64,
         card: &'static str,
     },
+    /// Gives machine `machine` its preset `preset` back
+    /// ([`super::FlatCraftApp::use_preset`]), and takes back what that did to
+    /// a design. A
+    /// `copy` that was made for the machine goes again while nothing of it
+    /// changed. `card` is the button's hover card, which names the preset.
+    PresetBack {
+        machine: flatcraft_engine::machines::MachineId,
+        preset: String,
+        design: Option<Box<super::machines::designs::DesignChange>>,
+        copy: Option<CopyMade>,
+        /// The blade that was in the machine the design went to.
+        blade: Option<flatcraft_engine::in_use::BladeIn>,
+        /// The name of `preset`, also once it is deleted.
+        name: String,
+        card: String,
+    },
+    /// Puts the values `before` of an own preset back while it is still
+    /// `after` ([`super::FlatCraftApp::change_preset_of`]).
+    ValuesBack {
+        before: Box<flatcraft_device::PlotterProfile>,
+        after: Box<flatcraft_device::PlotterProfile>,
+        card: String,
+    },
     /// Puts the cut log entries `ids` back into the journal, removed a
-    /// moment ago in the Journal. Only while the Journal is open: closing
-    /// it drops the toast.
+    /// moment ago in the Journal. Only while the Journal shows: another
+    /// workspace drops the toast.
     RestoreEntries { ids: Vec<String> },
     /// Rate the cut `entry`: `step: Some(i)` draws Too shallow, Worked,
     /// Too deep and More... for its one blade step; `None` draws Rate...
@@ -101,6 +162,16 @@ pub enum ToastAction {
     /// with the answer in it. The one action that keeps the toast's
     /// success lifetime (it fades as before).
     ChangeRating { entry: String },
+}
+
+/// A copy of a preset made for a machine: its id, and all of it as
+/// it was stored.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CopyMade {
+    pub id: String,
+    pub stored: Box<flatcraft_device::PlotterProfile>,
+    /// The changes of a page that were saved in it, for its Undo.
+    pub typed: Option<Box<super::profiles_window::Typed>>,
 }
 
 /// What a one-tap rating button picked.
@@ -116,19 +187,23 @@ impl ToastAction {
     pub fn label(&self) -> &'static str {
         match self {
             Self::PickFolder(_) => PICK_FOLDER,
-            Self::StartCheck(_) => super::start_check::OPEN_AGAIN,
-            Self::Undo { .. } | Self::RestoreEntries { .. } => UNDO,
+            Self::ShowJob(_) => SHOW_JOB,
+            Self::Undo { .. }
+            | Self::PresetBack { .. }
+            | Self::ValuesBack { .. }
+            | Self::RestoreEntries { .. } => UNDO,
             Self::Rate { .. } => super::outcome::RATE_TAP,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
         }
     }
 
     /// The button's hover card.
-    pub fn card(&self) -> &'static str {
+    pub fn card(&self) -> &str {
         match self {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
-            Self::StartCheck(_) => super::start_check::OPEN_AGAIN_CARD,
+            Self::ShowJob(_) => SHOW_JOB_CARD,
             Self::Undo { card, .. } => card,
+            Self::PresetBack { card, .. } | Self::ValuesBack { card, .. } => card,
             Self::RestoreEntries { .. } => RESTORE_CARD,
             Self::Rate { .. } => super::outcome::RATE_TAP_CARD,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP_CARD,
@@ -147,7 +222,7 @@ pub enum ToastKind {
 impl ToastKind {
     fn color(self, t: &Tokens) -> Color32 {
         match self {
-            ToastKind::Info => t.accent_prepare,
+            ToastKind::Info => t.accent_layout,
             ToastKind::Success => t.ok,
             ToastKind::Warning => t.warn,
             ToastKind::Error => t.danger,
@@ -179,7 +254,7 @@ pub struct Toast {
     pub paused: Duration,
     /// The pointer rests on it since then.
     pub hovered_since: Option<Instant>,
-    /// It sits behind Materials or Manage machines since then, where it
+    /// It sits behind Materials or a question of Machines since then, where it
     /// cannot be clicked: its clock stands.
     pub behind_since: Option<Instant>,
 }
@@ -301,7 +376,7 @@ impl Toast {
         }
     }
 
-    /// It sits behind Materials or Manage machines from `now` (`true`),
+    /// It sits behind Materials or a question of Machines from `now` (`true`),
     /// or not any more: its clock stands meanwhile, as while hovered.
     pub fn set_behind(&mut self, behind: bool, now: Instant) {
         match (behind, self.behind_since) {
@@ -372,6 +447,20 @@ pub struct Place {
     pub debug: Option<egui::Rect>,
 }
 
+impl Place {
+    /// Over `canvas`, with nothing on it to leave free.
+    pub fn over(canvas: egui::Rect) -> Self {
+        Self {
+            canvas,
+            report: None,
+            pills: None,
+            bar: None,
+            banner: None,
+            debug: None,
+        }
+    }
+}
+
 /// The smallest height the stack needs for one notice. With less room
 /// over the canvas the notices fold into one line ([`folded_label`]).
 pub const MIN_STACK_HEIGHT: f32 = 48.0;
@@ -403,20 +492,11 @@ pub fn layer() -> egui::LayerId {
     )
 }
 
-/// Puts the notice stack above a dialog drawn this frame (the Journal), so
-/// its buttons, like Undo, can be clicked while the dialog stays open.
-/// egui raises an area only when it shows up or is pressed: a stack that
-/// was already up when the dialog opened would stay below it.
-pub fn bring_to_front(ctx: &egui::Context) {
-    ctx.move_to_top(layer());
-}
-
 fn behind_id() -> egui::Id {
     egui::Id::unique("flatcraft-toasts-behind")
 }
 
-/// Whether a dialog the window knows of stands over the notices this frame
-/// (the Journal on top does not count: its notices stay usable).
+/// Whether a dialog the window knows of stands over the notices this frame.
 pub fn set_behind_dialog(ctx: &egui::Context, behind: bool) {
     ctx.data_mut(|d| d.insert_temp(behind_id(), behind));
 }
@@ -430,7 +510,7 @@ fn open_id() -> egui::Id {
 }
 
 /// Where the notice stack stood last frame over the canvas, if it shows
-/// there: the Cut canvas moves its zoom hint above it.
+/// there: the Prepare canvas moves its zoom hint above it.
 pub fn stack_rect(ctx: &egui::Context) -> Option<egui::Rect> {
     ctx.data(|d| d.get_temp(rect_id()))
 }
@@ -845,8 +925,11 @@ fn ring(ui: &egui::Ui, center: egui::Pos2, radius: f32, fraction: f32, color: Co
             center + radius * egui::vec2(a.cos(), a.sin())
         })
         .collect();
-    ui.painter()
-        .add(egui::Shape::line(points, egui::Stroke::new(1.5, color)));
+    ui.painter().add(super::lines::line(
+        points,
+        false,
+        egui::Stroke::new(1.5, color),
+    ));
 }
 
 /// Whether the operating system asks for reduced motion (macOS: the

@@ -15,10 +15,13 @@ use kurbo::{Point, Vec2};
 use serde_json::json;
 
 use super::Action;
-use super::canvas::{CanvasView, SNAP_DEG};
+use super::canvas::{CanvasView, SNAP_DEG, fill_mesh};
 use super::help::{self, PrepareKey};
 use super::prepare::{Drag, ObjView, PrepareState, Snapshot};
 use super::theme::Tokens;
+
+/// A bridge band fills by the non-zero rule: its spans overlap.
+const NONZERO: flatcraft_core::geometry::FillRule = flatcraft_core::geometry::FillRule::NonZero;
 
 /// The hover card of the Bridge button.
 pub const BRIDGE_CARD: &str = "Draw a bridge: a strip that holds a part to the sheet, like the middle of an O in a stencil, or joins cut-out letters into one piece. It only shows up where it crosses waste, so it does no harm to draw it a little long.";
@@ -363,10 +366,10 @@ pub(super) fn draw_band(
             .map(|p| view.mm_to_screen(place * Point::new(p[0], p[1])))
             .collect()
     };
-    let fill = t.accent_prepare.gamma_multiply(USED_ALPHA);
+    let fill = t.accent_layout.gamma_multiply(USED_ALPHA);
     for area in used {
         let rings: Vec<Vec<Pos2>> = area.iter().map(ring).collect();
-        painter.add(egui::Shape::mesh(fill_mesh(&rings, fill)));
+        painter.add(egui::Shape::mesh(fill_mesh(&rings, NONZERO, fill)));
     }
     let stroke = Stroke::new(1.0, t.text_dim);
     for c in band {
@@ -376,63 +379,6 @@ pub(super) fn draw_band(
         }
         painter.extend(egui::Shape::dashed_line(&pts, stroke, DASH, GAP));
     }
-}
-
-/// A mesh that fills `rings` with the non-zero rule: the area cut in
-/// horizontal slabs at every corner's height, each slab in trapezoids
-/// between the edges where the winding goes in and out. egui fills only
-/// convex polygons, and a span can bend around a letter.
-fn fill_mesh(rings: &[Vec<Pos2>], colour: Color32) -> egui::Mesh {
-    let mut edges: Vec<(Pos2, Pos2, i32)> = Vec::new();
-    for r in rings {
-        for (i, a) in r.iter().enumerate() {
-            let b = r[(i + 1) % r.len()];
-            if a.y < b.y {
-                edges.push((*a, b, 1));
-            } else if a.y > b.y {
-                edges.push((b, *a, -1));
-            }
-        }
-    }
-    let mut ys: Vec<f32> = rings.iter().flatten().map(|p| p.y).collect();
-    ys.sort_by(f32::total_cmp);
-    ys.dedup();
-    let x_at = |(a, b, _): &(Pos2, Pos2, i32), y: f32| a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y);
-    let mut mesh = egui::Mesh::default();
-    for slab in ys.windows(2) {
-        let (y0, y1) = (slab[0], slab[1]);
-        let mid = (y0 + y1) / 2.0;
-        let mut cross: Vec<(f32, &(Pos2, Pos2, i32))> = edges
-            .iter()
-            .filter(|e| e.0.y <= mid && mid < e.1.y)
-            .map(|e| (x_at(e, mid), e))
-            .collect();
-        cross.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut winding = 0;
-        let mut start: Option<&(Pos2, Pos2, i32)> = None;
-        for (_, e) in cross {
-            let before = winding;
-            winding += e.2;
-            if before == 0 {
-                start = Some(e);
-            } else if winding == 0
-                && let Some(s) = start.take()
-            {
-                let base = mesh.vertices.len() as u32;
-                for p in [
-                    Pos2::new(x_at(s, y0), y0),
-                    Pos2::new(x_at(e, y0), y0),
-                    Pos2::new(x_at(e, y1), y1),
-                    Pos2::new(x_at(s, y1), y1),
-                ] {
-                    mesh.colored_vertex(p, colour);
-                }
-                mesh.add_triangle(base, base + 1, base + 2);
-                mesh.add_triangle(base, base + 2, base + 3);
-            }
-        }
-    }
-    mesh
 }
 
 /// The points of the bridge `o` on the mat, with the point a handle drag
@@ -568,9 +514,9 @@ pub fn draw_auto_preview(
     };
     let fill = |band: &[Contour], colour: Color32| {
         let rings: Vec<Vec<Pos2>> = band.iter().map(ring).collect();
-        painter.add(egui::Shape::mesh(fill_mesh(&rings, colour)));
+        painter.add(egui::Shape::mesh(fill_mesh(&rings, NONZERO, colour)));
     };
-    let faint = t.accent_prepare.gamma_multiply(REPLACED_ALPHA);
+    let faint = t.accent_layout.gamma_multiply(REPLACED_ALPHA);
     for id in &plan.replaced {
         if let Some(o) = snap.object(id.0)
             && let Some(b) = &o.bridge
@@ -580,12 +526,12 @@ pub fn draw_auto_preview(
         }
     }
     for b in &plan.bridges {
-        fill(&span::band(&b.points_mm, width_mm), t.accent_prepare);
+        fill(&span::band(&b.points_mm, width_mm), t.accent_layout);
     }
     let stroke = Stroke::new(super::metrics::HAIRLINE * 2.0, t.warn);
     for u in &plan.unreached {
         for c in &u.outline {
-            painter.add(egui::Shape::closed_line(ring(c), stroke));
+            painter.add(super::lines::line(ring(c), true, stroke));
         }
     }
 }
@@ -610,48 +556,6 @@ pub fn draw_hint(painter: &egui::Painter, rect: egui::Rect, d: &Drawing, t: &Tok
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_square_fills_as_one_slab() {
-        let ring = vec![
-            Pos2::new(0.0, 0.0),
-            Pos2::new(10.0, 0.0),
-            Pos2::new(10.0, 10.0),
-            Pos2::new(0.0, 10.0),
-        ];
-        let m = fill_mesh(&[ring], Color32::RED);
-        assert_eq!(m.vertices.len(), 4);
-        assert_eq!(m.indices.len(), 6);
-    }
-
-    #[test]
-    fn a_hole_is_left_out() {
-        let outer = vec![
-            Pos2::new(0.0, 0.0),
-            Pos2::new(30.0, 0.0),
-            Pos2::new(30.0, 30.0),
-            Pos2::new(0.0, 30.0),
-        ];
-        // The other way round: a hole.
-        let hole = vec![
-            Pos2::new(10.0, 10.0),
-            Pos2::new(10.0, 20.0),
-            Pos2::new(20.0, 20.0),
-            Pos2::new(20.0, 10.0),
-        ];
-        let m = fill_mesh(&[outer, hole], Color32::RED);
-        // Above, beside the hole on both sides, below.
-        assert_eq!(m.vertices.len(), 16);
-        let area: f32 = m
-            .indices
-            .chunks(3)
-            .map(|t| {
-                let [a, b, c] = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos);
-                ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
-            })
-            .sum();
-        assert!((area - 800.0).abs() < 1e-3, "{area}");
-    }
 
     #[test]
     fn widths_out_of_range_fall_back() {

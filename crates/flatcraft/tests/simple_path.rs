@@ -34,7 +34,7 @@ fn the_simple_path_pick_send_rate_shows_your_setting() {
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
     h.ctx
         .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
 
     // Pick Copy paper on the Job card.

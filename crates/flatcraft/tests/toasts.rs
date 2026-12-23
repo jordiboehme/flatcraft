@@ -114,7 +114,7 @@ fn hovering_a_toast_pauses_it() {
     assert!(r.titles().is_empty());
 }
 
-/// a notice raised while Materials or Manage machines stands over
+/// a notice raised while a form of Materials or the Remove question stands over
 /// the notices cannot be clicked there, so its clock stands until the
 /// dialog closes; then it gets its whole lifetime.
 #[test]
@@ -122,20 +122,34 @@ fn notices_behind_materials_or_manage_machines_wait_for_the_dialog() {
     for materials in [true, false] {
         let mut r = rig(false);
         let ctx = r.h.ctx.clone();
-        let open = if materials {
-            Action::OpenMaterials { select: None }
+        if materials {
+            // Materials itself is no dialog, its forms are.
+            let open = Action::OpenMaterials { select: None };
+            app_mut(&mut r.h).apply(&ctx, vec![open]);
+            r.h.run_plan();
+            let new = flatcraft::ui::materials_window::text::NEW_MATERIAL;
+            r.h.get_by_role_and_label(Role::Button, new).click();
+            r.h.run_plan();
+            assert!(app(&r.h).ui.materials.form_open());
         } else {
-            Action::ManageMachines
-        };
-        app_mut(&mut r.h).apply(&ctx, vec![open]);
+            // Machines itself is no dialog, its Remove question is.
+            let ask = flatcraft::ui::manage_machines::RemoveAsk {
+                machine: flatcraft_engine::machines::MachineId("m-1".into()),
+                name: "Cameo".into(),
+                jobs: vec![flatcraft_engine::jobs::JobId(1)],
+                mark: None,
+            };
+            app_mut(&mut r.h).ui.manage.remove = Some(ask);
+        }
         r.h.run_plan();
         r.show(Toast::info("Saved"));
         r.later(Duration::from_secs(30));
         assert_eq!(r.titles(), ["Saved"], "materials {materials}");
         {
+            // Going elsewhere drops the form.
             let ui = &mut app_mut(&mut r.h).ui;
-            ui.materials.open = false;
-            ui.manage.open = false;
+            ui.workspace = flatcraft::ui::Workspace::Layout;
+            ui.manage.remove = None;
         }
         r.h.run_plan();
         r.later(LIFETIME - Duration::from_millis(100));
@@ -244,6 +258,7 @@ fn the_easter_egg_toasts_still_show() {
     let mut h = harness(&dir, s.clone(), false);
     let doc = s.lock().unwrap().doc().id();
     let ctx = h.ctx.clone();
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Layout;
     app_mut(&mut h).apply(&ctx, vec![Action::Undo(doc)]);
     h.run_plan();
     h.get_by_label(NOTHING_TO_UNDO);
@@ -280,8 +295,8 @@ fn closing_a_toast_never_hits_its_neighbour() {
 #[test]
 fn in_prepare_and_cut_notices_sit_over_the_canvas() {
     for ws in [
+        flatcraft::ui::Workspace::Layout,
         flatcraft::ui::Workspace::Prepare,
-        flatcraft::ui::Workspace::Cut,
     ] {
         let mut r = rig(false);
         app_mut(&mut r.h).ui.workspace = ws;
@@ -290,7 +305,7 @@ fn in_prepare_and_cut_notices_sit_over_the_canvas() {
         r.h.run_plan();
         let toast = r.h.get_by_label("over the canvas").rect();
         let canvas = match ws {
-            flatcraft::ui::Workspace::Cut => app(&r.h).ui.cut.canvas_rect,
+            flatcraft::ui::Workspace::Prepare => app(&r.h).ui.cut.canvas_rect,
             _ => app(&r.h).ui.prepare.canvas_rect,
         };
         // Inside the canvas, so never over a side panel's buttons.
@@ -311,8 +326,8 @@ fn stack_rect(h: &AppHarness) -> egui::Rect {
 #[test]
 fn many_notices_on_a_short_window_stay_inside_the_canvas() {
     for ws in [
+        flatcraft::ui::Workspace::Layout,
         flatcraft::ui::Workspace::Prepare,
-        flatcraft::ui::Workspace::Cut,
     ] {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
@@ -326,7 +341,7 @@ fn many_notices_on_a_short_window_stay_inside_the_canvas() {
         app_mut(&mut h).toast(Toast::error("long").with_detail("/a/very/long/path/".repeat(12)));
         settle(&mut h);
         let canvas = match ws {
-            flatcraft::ui::Workspace::Cut => app(&h).ui.cut.canvas_rect,
+            flatcraft::ui::Workspace::Prepare => app(&h).ui.cut.canvas_rect,
             _ => app(&h).ui.prepare.canvas_rect,
         };
         let stack = stack_rect(&h);
@@ -341,7 +356,7 @@ fn many_notices_on_a_short_window_stay_inside_the_canvas() {
             .ui
             .prepare
             .pills_rect
-            .filter(|_| ws == flatcraft::ui::Workspace::Prepare)
+            .filter(|_| ws == flatcraft::ui::Workspace::Layout)
         {
             assert!(stack.bottom() <= pills.top(), "{stack:?} over {pills:?}");
         }
@@ -365,7 +380,7 @@ fn on_the_smallest_window_notices_keep_the_side_panels_free() {
     import_square(&s);
     let mut h = harness_sized(&dir, s.clone(), [900.0, 700.0], 8, |a| a);
     // Prepare with both side panels open.
-    to_prepare(&mut h);
+    to_layout(&mut h);
     for p in [
         flatcraft::ui::rails::SidePanel::Objects,
         flatcraft::ui::rails::SidePanel::Settings,
@@ -401,9 +416,9 @@ fn on_the_smallest_window_notices_keep_the_side_panels_free() {
         stack.width() < flatcraft::ui::toasts::WIDTH,
         "{stack:?} in {canvas:?}"
     );
-    // Cut: the stack stays off the Cut panel and Send takes a click
+    // Cut: the stack stays off the Plan panel and Send takes a click
     // while the notice shows.
-    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     app_mut(&mut h)
         .ui
         .prepare
@@ -443,7 +458,7 @@ fn on_a_canvas_too_short_for_a_card_the_notices_fold_into_one_line() {
         .unwrap();
     // So short that the pills leave less than one card's room.
     let mut h = harness_sized(&dir, s, [1000.0, 250.0], 8, |a| a);
-    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Layout;
     settle(&mut h);
     app_mut(&mut h).toast(Toast::error("first"));
     app_mut(&mut h).toast(Toast::error("second"));
@@ -491,7 +506,7 @@ fn the_zoom_hint_moves_above_the_notices() {
         )
         .unwrap();
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
-    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     settle(&mut h);
     wait_for_workers(&mut h);
     settle(&mut h);
@@ -582,7 +597,7 @@ fn a_material_change_with_overrides_says_so_with_undo() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let ctx = h.ctx.clone();
     let doc = s.lock().unwrap().doc().id();
     let material = |h: &mut AppHarness, id: &str| {
@@ -761,4 +776,28 @@ fn the_rating_note_asks_and_keeps_its_buttons_in_one_row() {
         (first.left() - question.left()).abs() < 0.5,
         "{first:?} under {question:?}"
     );
+}
+
+#[test]
+fn the_notices_that_lead_to_jobs_read_plainly_and_wait_for_the_person() {
+    use flatcraft::ui::toasts::{SHOW_JOB, ToastAction, up_next_notice, waits_notice};
+    assert_eq!(
+        waits_notice("Robot", "Cameo"),
+        "Robot waits for you on Cameo."
+    );
+    assert_eq!(up_next_notice("Cameo"), "Up next on Cameo.");
+    let card = flatcraft::ui::switcher::marker_card(flatcraft::ui::Workspace::Jobs, 2);
+    assert!(card.starts_with("2 wait for you in Jobs."), "{card}");
+    for t in [waits_notice("a", "b"), up_next_notice("b"), card] {
+        assert!(!t.contains('\u{2014}'), "{t}");
+    }
+    // With its Show in Jobs, a notice stays until it is answered.
+    let mut r = rig(false);
+    let job = flatcraft_engine::jobs::JobId(7);
+    app_mut(&mut r.h)
+        .toast(Toast::info(up_next_notice("Cameo")).with_action(ToastAction::ShowJob(job)));
+    r.h.run_plan();
+    *r.now.lock().unwrap() += LIFETIME * 3;
+    r.h.run_plan();
+    r.h.get_by_role_and_label(Role::Button, SHOW_JOB);
 }

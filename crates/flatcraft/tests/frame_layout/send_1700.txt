@@ -1,0 +1,60 @@
+Button	Help	1607 11 1641 37
+Button	Settings	1571 11 1605 37
+Button	Machines	1535 11 1569 37
+Button	Home	184 11 218 37
+Button	File	220 12 257 37
+Button	Save	259 11 293 37
+Button	Undo	295 11 329 37
+Button	Redo	331 11 365 37
+Button	Untitled 1 •	378 11 480 37
+Button	Close Untitled 1	459 16 475 32
+Button	New document	482 11 516 37
+Button	Workspace	16 44 111 132
+Button	Debug panel	1654 70 1680 92
+ComboBox	Machine	176 58 344 79
+ComboBox	Mat	176 84 344 105
+Button	Machine list	123 115 344 129
+ComboBox	Material	416 58 584 79
+TextInput	Blade	416 86 459 103
+TextInput	Speed	629 58 664 79
+TextInput	Force	629 84 664 105
+TextInput	Passes	727 58 762 79
+Button	Material list	358 115 776 129
+CheckBox	Mirror off	790 57 810 79
+CheckBox	Mirror whole layout	814 57 834 79
+CheckBox	Mirror each group in place	838 57 858 79
+Button	Mirror list	790 115 858 129
+ComboBox	Strategy	872 70 1040 91
+Button	Cut order list	872 115 1040 129
+CheckBox	Weed box	1054 57 1133 79
+ComboBox	Weed lines	1054 83 1180 104
+Button	Weeding list	1054 115 1194 129
+CheckBox	Grid	1208 57 1228 79
+CheckBox	Order numbers	1232 57 1252 79
+CheckBox	Travel	1256 57 1276 79
+CheckBox	Weed paths	1208 83 1228 105
+CheckBox	Kept and waste	1232 83 1252 105
+CheckBox	Material colours	1256 83 1276 105
+Button	Show list	1208 115 1276 129
+Button	Collapse the Plan panel	1658 147 1680 169
+Label	Ready. Send writes the plotter's commands to a file. Nothing is cut. To cut today, pick your cutter's app under Machine.	1409 836 1680 884
+Button	Send to File Output	1409 808 1666 832
+Button	Send menu	1666 808 1680 832
+Button	Hide this tip	1651 187 1671 211
+Button	Cut the test	1418 253 1502 277
+Button	Cut a force ladder	1510 253 1629 277
+Button	Details	1409 286 1680 314
+Button	It didn't cut right...	1409 547 1533 571
+Splitter	Resize panel	1393 136 1399 892
+Button	Collapse the Machines panel	1362 147 1384 169
+Button	Show in Jobs (0)	1069 858 1181 883
+Button	Manage machines...	1189 858 1321 883
+Splitter	Resize panel	1053 136 1059 892
+Button	Play	16 858 50 884
+Button	Simulate	980 859 1048 884
+Slider	Toolpath	66 861 931 881
+canvas.prepare	inf inf -inf -inf
+canvas.cut	8 136 1056 849
+canvas.jobs	none
+machines.rect	1056 136 1396 892
+machines.rail	none

@@ -74,7 +74,7 @@ fn window_sized(
     run(&s, "object.select", json!({ "ids": [] }));
     setup(&s);
     let mut h = harness_sized(dir, s.clone(), [w, 900.0], 8, app);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     (s, h)
 }
@@ -125,7 +125,7 @@ fn job_line_click_shows_job_panel_with_a_selection_and_selection_change_returns(
     let (s, mut h) = window(&dir, 1400.0, |_| {});
     // Nothing selected: the Job panel, no cut options. A click on the job
     // line changes nothing then: the Job panel is already there.
-    assert!(has(&h, "Machine") && !has(&h, "Cut mode"));
+    assert!(has(&h, "Machine") && !has(&h, "Line mode"));
     job_line(&h).click();
     h.run_plan();
     assert_eq!(view(&h), InspectorView::Selection);
@@ -134,19 +134,19 @@ fn job_line_click_shows_job_panel_with_a_selection_and_selection_change_returns(
     run(&s, "object.select", json!({ "ids": [first] }));
     h.run_plan();
     // A selection: the object inspector, the job is behind the job line.
-    assert!(has(&h, "Cut mode") && !has(&h, "Machine"));
+    assert!(has(&h, "Line mode") && !has(&h, "Machine"));
     assert_eq!(view(&h), InspectorView::Selection);
     job_line(&h).click();
     h.run_plan();
     assert_eq!(view(&h), InspectorView::Job);
-    assert!(!has(&h, "Cut mode"), "only the Job panel");
+    assert!(!has(&h, "Line mode"), "only the Job panel");
     assert!(has(&h, "Machine") && has(&h, "Speed"));
     assert_eq!(selection(&s), vec![first], "the selection stays");
     // A second click goes back.
     job_line(&h).click();
     h.run_plan();
     assert_eq!(view(&h), InspectorView::Selection);
-    assert!(has(&h, "Cut mode"));
+    assert!(has(&h, "Line mode"));
     // Another selection goes back too, in the same frame.
     job_line(&h).click();
     h.run_plan();
@@ -154,7 +154,7 @@ fn job_line_click_shows_job_panel_with_a_selection_and_selection_change_returns(
     run(&s, "object.select", json!({ "ids": [second] }));
     h.step();
     assert_eq!(view(&h), InspectorView::Selection);
-    assert!(has(&h, "Cut mode"));
+    assert!(has(&h, "Line mode"));
     // So does another document.
     job_line(&h).click();
     h.run_plan();
@@ -281,7 +281,7 @@ fn sections_remember_open_state() {
     // A new window opens them as they were left.
     drop(h);
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     assert!(has(&h, "Weed box"));
     assert!(!has(&h, "Speed"));
     // The headers say whether they are open.
@@ -347,7 +347,7 @@ fn section_summary_is_one_line_and_height_is_stable() {
 /// Opens the right panel if it is folded to its rail (at 900 pt it
 /// starts folded).
 fn open_right_panel(h: &mut AppHarness) {
-    if let Some(rail) = h.query_by_label_contains("Open the Cut and Job panel") {
+    if let Some(rail) = h.query_by_label_contains("Open the Object and Job panel") {
         rail.click();
         h.run_plan();
     }
@@ -809,13 +809,13 @@ fn mixed_selection_shows_mixed() {
     the(&h, "2 objects");
     assert_eq!(value(&h, "Keep"), "Mixed");
     // What they share shows as it is.
-    assert_eq!(value(&h, "Cut mode"), "Object outlines");
+    assert_eq!(value(&h, "Line mode"), "Object outlines");
     assert_eq!(value(&h, "Strokes"), "Auto");
     // Folded, the Cut summary says it too.
-    h.get_by_label("Cut").click();
+    h.get_by_label("Lines").click();
     h.run_plan();
     assert!(painted_text(&h, "Object outlines · Mixed"));
-    h.get_by_label("Cut").click();
+    h.get_by_label("Lines").click();
     h.run_plan();
     // Position and size: the common box, and no one angle.
     h.get_by_label("Position and size").click();
@@ -874,13 +874,13 @@ fn object_cut_mode_offers_merged_and_visible() {
         ),
     ] {
         let undo = undo_len(&s);
-        h.get_by_label("Cut mode").click();
+        h.get_by_label("Line mode").click();
         h.run_plan();
         h.get_by_label(entry).click();
         h.run_plan();
         assert_eq!(mode(&s), want);
         assert_eq!(undo_len(&s), undo + 1, "one step to undo");
-        assert_eq!(value(&h, "Cut mode"), entry);
+        assert_eq!(value(&h, "Line mode"), entry);
     }
     // Strokes do not apply to All lines: dimmed, and its card says why.
     run(
@@ -1044,7 +1044,7 @@ fn every_object_setting_is_reachable() {
             h.run_plan();
         }
         reachable_objects(&mut h, &object::SETTINGS);
-        // The lengths of the line style, in the Cut section's Advanced
+        // The lengths of the line style, in the Lines section's Advanced
         // part.
         let advanced = blocks::advanced_id(object::CUT);
         let rows: Vec<(&str, &str)> = object::LINE_STYLE_ROWS
@@ -1224,7 +1224,7 @@ fn compare_link_opens_the_strategy_comparison() {
     let (_s, mut h) = window(&dir, 1400.0, |_| {});
     h.get_by_label(job::COMPARE).click();
     h.run_plan();
-    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Prepare);
     assert!(app(&h).ui.cut.sim_view, "the simulation view opens");
 }
 
@@ -1454,7 +1454,7 @@ fn sections_keep_their_place_whatever_is_selected() {
     );
     run(&s, "object.select", json!({ "ids": [plain] }));
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1600.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let headers = |h: &AppHarness| -> Vec<egui::Rect> {
         object::SECTIONS
@@ -2248,19 +2248,18 @@ fn prepare_lists_your_machines_like_the_cut_bar() {
         .unwrap()
         .id
         .clone();
-    drop(g);
-    assert_eq!(app(&h).ui.cut.machine_pick.get(&doc_id), Some(&seeded));
+    assert_eq!(g.machine_pick(doc_id), Some(&seeded));
 }
 
-/// Prepare's way on to Cut: "Go to Cut" is pinned at the foot of the
-/// right panel, with nothing selected and with a selection, and a click
-/// opens Cut.
+/// Layout's way on to Prepare: "Go to Prepare" is pinned at the foot of
+/// the right panel, with nothing selected and with a selection, and a
+/// click opens Prepare.
 #[test]
-fn go_to_cut_is_pinned_at_the_foot_of_prepare() {
+fn go_to_prepare_is_pinned_at_the_foot_of_layout() {
     let dir = tempfile::tempdir().unwrap();
     let (s, mut h) = window(&dir, 1400.0, |_| {});
     let window = h.ctx.content_rect();
-    let b = h.get_by_role_and_label(Role::Button, job::GO_TO_CUT);
+    let b = h.get_by_role_and_label(Role::Button, job::GO_TO_PREPARE);
     let r = b.rect();
     assert!(window.contains_rect(r), "{r:?} in {window:?}");
     assert!(
@@ -2268,19 +2267,27 @@ fn go_to_cut_is_pinned_at_the_foot_of_prepare() {
         "at the foot: {r:?}"
     );
     assert!(r.left() > window.width() * 0.5, "in the right panel: {r:?}");
-    let text = job::GO_TO_CUT_CARD;
+    assert_eq!(job::GO_TO_PREPARE, "Go to Prepare");
+    assert!(h.query_by_label("Go to Cut").is_none());
+    let text = job::GO_TO_PREPARE_CARD;
+    assert_eq!(
+        text,
+        "Check the cut and send it: Prepare shows the cut order, the machine and the Send button. Cmd+3 (Ctrl+3 on Windows and Linux) does the same."
+    );
     assert!(!text.contains('\u{2014}'), "{text}");
     assert!(text.contains("Cmd+3"), "{text}");
     // With a selection it stays in the same place.
     let id = selection_all(&s)[0];
     run(&s, "object.select", json!({ "ids": [id] }));
     h.run_plan();
-    let again = h.get_by_role_and_label(Role::Button, job::GO_TO_CUT).rect();
+    let again = h
+        .get_by_role_and_label(Role::Button, job::GO_TO_PREPARE)
+        .rect();
     assert_eq!(again, r);
-    h.get_by_role_and_label(Role::Button, job::GO_TO_CUT)
+    h.get_by_role_and_label(Role::Button, job::GO_TO_PREPARE)
         .click();
     h.run_plan();
-    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Prepare);
 }
 
 #[test]
@@ -2460,7 +2467,7 @@ fn steady_feed_follows_the_preset_a_derived_file_preset_sends_with() {
 }
 
 /// The File Output machine stays the one a derived file preset saves
-/// through once its Format is HPGL: the Cut panel shows that machine
+/// through once its Format is HPGL: the Plan panel shows that machine
 /// and plans with the derived preset, as the send does.
 #[test]
 fn a_derived_file_preset_shows_file_output_after_its_format_turned_hpgl() {
@@ -2583,9 +2590,9 @@ fn the_advanced_summary_says_track_off_on_a_cameo_4() {
 }
 
 /// Scrolled to its end, the inspector's last row stands clear of Go to
-/// Cut: the body ends with `SPACE_8` of room, on top of the gap.
+/// Prepare: the body ends with `SPACE_8` of room, on top of the gap.
 #[test]
-fn the_inspector_scrolls_its_last_row_clear_of_go_to_cut() {
+fn the_inspector_scrolls_its_last_row_clear_of_go_to_prepare() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     s.lock().unwrap().prefs.panel_settings = PanelUser::Open;
@@ -2601,9 +2608,11 @@ fn the_inspector_scrolls_its_last_row_clear_of_go_to_cut() {
         .clone();
     run(&s, "object.select", json!({ "ids": [id] }));
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 600.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
-    let go = h.get_by_role_and_label(Role::Button, job::GO_TO_CUT).rect();
+    let go = h
+        .get_by_role_and_label(Role::Button, job::GO_TO_PREPARE)
+        .rect();
     h.hover_at(go.center() - egui::vec2(0.0, 150.0));
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -2632,7 +2641,7 @@ fn the_inspector_scrolls_its_last_row_clear_of_go_to_cut() {
         .fold(f32::NEG_INFINITY, f32::max);
     assert!(
         go.top() - last >= 2.0 * flatcraft::ui::metrics::SPACE_8 - 0.5,
-        "the last row ends at {last}, Go to Cut starts at {}",
+        "the last row ends at {last}, Go to Prepare starts at {}",
         go.top()
     );
 }

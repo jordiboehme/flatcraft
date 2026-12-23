@@ -53,7 +53,7 @@ fn unknown_machine(id: &str) -> CommandError {
 /// Refusal of a send on a plotter preset no machine uses.
 fn no_machine(profile: &PlotterProfile) -> CommandError {
     CommandError::Refused(format!(
-        "No machine uses the plotter preset '{}'. Add a machine for it in Manage machines, or send to another machine.",
+        "No machine uses the plotter preset '{}'. Add a machine for it in Machines, or send to another machine.",
         profile.name
     ))
 }
@@ -62,7 +62,8 @@ fn no_machine(profile: &PlotterProfile) -> CommandError {
 ///
 /// - `machine_id` given: that machine (a test machine only while the
 ///   developer preference is on), with its own profile.
-/// - else the document's machine ([`machines::Machines::for_plotter`]): the one of
+/// - else where the design goes ([`Session::destination`]): the machine the
+///   person picked for it in the window while that fits, else the one of
 ///   its plotter preset that was used last, else the one used last on
 ///   another preset of the same plotter model, with the machine's own
 ///   profile (the document's preset stays as it is). A Simulator preset
@@ -74,7 +75,7 @@ fn no_machine(profile: &PlotterProfile) -> CommandError {
 ///   Any other preset without a machine has none (`None`).
 fn pick(
     s: &Session,
-    plotter_id: &str,
+    doc_id: u64,
     machine_id: Option<&str>,
 ) -> Result<(Option<Machine>, PlotterProfile), CommandError> {
     if let Some(id) = machine_id {
@@ -88,32 +89,17 @@ fn pick(
         }
         return Ok((Some(m.clone()), profile));
     }
-    if let Some(m) = s.machines.for_plotter(&s.profiles, plotter_id) {
-        let profile = s
-            .profiles
-            .plotter(plan_profile_id(&s.profiles, Some(m), plotter_id))
-            .map_err(profile_error)?;
-        return Ok((Some(m.clone()), profile));
+    let to = s.destination(doc_id)?;
+    if to.plotter.transport == TransportSpec::Simulator {
+        return Ok((Some(simulator_machine(&to.plotter)), to.plotter));
     }
-    let profile = s.profiles.plotter(plotter_id).map_err(profile_error)?;
-    if profile.transport == TransportSpec::Simulator {
-        return Ok((Some(simulator_machine(&profile)), profile));
-    }
-    if matches!(profile.transport, TransportSpec::File { .. })
-        && let Some(m) = s.machines.file_output(&s.profiles)
-    {
-        let mut m = m.clone();
-        m.profile_id = plan_profile_id(&s.profiles, Some(&m), &profile.id).to_string();
-        // A document on a shipped File Output preset writes the machine's
-        // Format: the click checks with the preset the job plans with.
-        let profile = if m.profile_id == profile.id {
-            profile
-        } else {
-            s.profiles.plotter(&m.profile_id).map_err(profile_error)?
-        };
-        return Ok((Some(m), profile));
-    }
-    Ok((None, profile))
+    // The File Output machine that writes a design with a preset of its own
+    // plans with that one.
+    let machine = to.machine.map(|mut m| {
+        m.profile_id.clone_from(&to.plotter.id);
+        m
+    });
+    Ok((machine, to.plotter))
 }
 
 /// The preset a job of a document on the preset `plotter_id` plans
@@ -160,7 +146,7 @@ fn instant(profile: &PlotterProfile) -> bool {
 /// renamed folder). A send never makes it on its own.
 pub fn folder_missing(dir: &Path) -> String {
     format!(
-        "The save folder {} is not there, so nothing was written. Plug in its drive, or pick another folder in Manage machines.",
+        "The save folder {} is not there, so nothing was written. Plug in its drive, or pick another folder in Machines.",
         dir.display()
     )
 }
@@ -220,7 +206,7 @@ fn file_folder(s: &Session, machine: &Machine, origin: Origin) -> Result<(), Com
 /// saves ([`file_folder`]). Whether the plotter is connected and needs a
 /// reset is asked when the job runs, after its start check. Returns the
 /// machine.
-fn refusals(
+pub(super) fn refusals(
     s: &Session,
     machine: Option<Machine>,
     profile: &PlotterProfile,
@@ -258,7 +244,7 @@ pub struct Click {
     machine: Machine,
     profile: PlotterProfile,
     name: Option<String>,
-    /// The objects of a one-off send (Cut selected only); `None` for the
+    /// The objects of a one-off send (Send selected only); `None` for the
     /// whole job.
     only: Option<BTreeSet<ObjectId>>,
     /// The knife a one-off send was narrowed with at the click.
@@ -283,8 +269,7 @@ pub fn click(
     origin: Origin,
 ) -> Result<Click, CommandError> {
     let index = s.doc_index(doc_id)?;
-    let plotter_id = s.docs[index].document.job.plotter_id.clone();
-    let (machine, profile) = pick(s, &plotter_id, machine_id)?;
+    let (machine, profile) = pick(s, doc_id, machine_id)?;
     if only.is_some() && profile.transport == TransportSpec::Simulator {
         return Err(CommandError::Refused(
             crate::unlocked::SIMULATOR_WHOLE.into(),
@@ -303,6 +288,7 @@ pub fn click(
             let seed = s.docs[index].cached_cut_geometry();
             let mut doc = s.docs[index].document.clone();
             job::restrict(&mut doc, ids, knife, seed)?;
+            refuse_too_large_part(s, index, &doc, &profile, knife)?;
             Some(doc)
         }
         _ => None,
@@ -324,6 +310,26 @@ pub fn click(
         runner: Arc::clone(&s.jobs),
         snapshot: super::snapshot_of(s, doc_id)?,
     })
+}
+
+/// Refuses a one-off send of `part` that is larger than the roll on its own,
+/// at the click. The size of the whole document does not matter.
+fn refuse_too_large_part(
+    s: &Session,
+    index: usize,
+    part: &flatcraft_core::document::Document,
+    profile: &PlotterProfile,
+    knife: crate::cutgeom::Knife,
+) -> Result<(), CommandError> {
+    let whole = &s.docs[index].document;
+    let gap = s.prefs.roll_start_gap();
+    let facts = crate::mirror::MirrorFacts::from_session(whole, s);
+    let place = crate::start::cut_place(whole, &facts, profile, knife, gap);
+    let (place, _) = crate::start::part_place(place, whole, part, profile, knife, gap);
+    match place.too_large {
+        Some(t) => Err(CommandError::Refused(t.size.text())),
+        None => Ok(()),
+    }
 }
 
 impl Click {
@@ -360,7 +366,7 @@ impl Click {
     }
 
     /// Step 2, off the lock: the job planned on the snapshot (`planned`,
-    /// the plan the Cut panel shows, is used when it still fits).
+    /// the plan the Plan panel shows, is used when it still fits).
     pub fn freeze(self, planned: Option<Planned>) -> Result<Ready, CommandError> {
         let mut job = super::freeze(
             &self.snapshot,
@@ -448,7 +454,9 @@ pub struct Sent {
     pub value: Value,
     /// The job the document sent last, once it is queued.
     last: Option<Arc<JobResult>>,
-    doc_id: u64,
+    /// The document it was sent from; `None` for a job run again, which
+    /// no open document knows of.
+    doc_id: Option<u64>,
     /// The test patterns a one-off send cut ([`FrozenJob::tests_alone`]).
     tests_alone: Vec<ObjectId>,
 }
@@ -489,7 +497,15 @@ impl Ready {
             runner.wait_placed(id)
         }
         .ok_or_else(lost)?;
-        reply(instant, numbers, last, tests, &view, doc_id, &plotter_id)
+        reply(
+            instant,
+            numbers,
+            last,
+            tests,
+            &view,
+            Some(doc_id),
+            &plotter_id,
+        )
     }
 }
 
@@ -506,15 +522,14 @@ fn last_of(job: &FrozenJob) -> Option<Arc<JobResult>> {
 /// The reply of a send whose job `view` has found its place (a knife
 /// machine) or has settled (an instant machine): see [`Ready::send`].
 /// Every reply names `plotter_id`, the preset the job was planned with:
-/// it may differ from the document's (and job.preview's), for a File
-/// Output machine whose Format decides.
+/// it may differ from the document's.
 fn reply(
     instant: bool,
     numbers: Value,
     last: Option<Arc<JobResult>>,
     tests_alone: Vec<ObjectId>,
     view: &JobView,
-    doc_id: u64,
+    doc_id: Option<u64>,
     plotter_id: &str,
 ) -> Result<Sent, CommandError> {
     // A knife job answers once placed; a file job without a folder to
@@ -523,6 +538,8 @@ fn reply(
     if !instant || matches!(view.state, JobState::Waiting(_) | JobState::Queued) {
         let mut value = placed_json(view);
         value["plotter_id"] = json!(plotter_id);
+        value["machine_id"] = json!(view.machine);
+        value["machine"] = json!(view.machine_name);
         return Ok(Sent {
             value,
             last,
@@ -551,6 +568,8 @@ fn reply(
     value["job_id"] = json!(view.id);
     value["state"] = json!(state_name(&view.state));
     value["plotter_id"] = json!(plotter_id);
+    value["machine_id"] = json!(view.machine);
+    value["machine"] = json!(view.machine_name);
     if let Some(entry) = &view.cut_log_entry {
         value["cut_log_entry"] = json!(entry);
     }
@@ -568,11 +587,12 @@ fn reply(
 /// The reply of a job queued with [`Click::queue_preparing`], once it is
 /// as far as [`Ready::send`] waits for: `None` while it is still prepared
 /// (or, on an instant machine, still runs). A plan that failed is the
-/// error. Never call it while holding the session lock.
+/// error. `doc_id` is the document it was sent from, `None` for a job run
+/// again. Never call it while holding the session lock.
 pub fn prepared_reply(
     runner: &JobRunner,
     id: JobId,
-    doc_id: u64,
+    doc_id: Option<u64>,
 ) -> Option<Result<Sent, CommandError>> {
     let Some(view) = runner.get(id) else {
         return Some(Err(CommandError::Failed(format!(
@@ -613,7 +633,7 @@ pub fn prepared_reply(
 pub fn finished_reply(
     runner: &JobRunner,
     id: JobId,
-    doc_id: u64,
+    doc_id: Option<u64>,
 ) -> Option<Result<Sent, CommandError>> {
     let view = runner.get(id)?;
     if view.state.is_active() {
@@ -638,10 +658,10 @@ impl Sent {
     /// while the document is open. A one-off send that is done marks the
     /// test patterns it cut that are still in the document as cut alone
     /// (`Object::cut_alone`): not an undo step, but a change to save, so a
-    /// reopened project keeps the test out of the full send. Returns the
-    /// reply.
+    /// reopened project keeps the test out of the full send. A job run
+    /// again touches no document. Returns the reply.
     pub fn land(self, s: &mut Session) -> Value {
-        let Ok(index) = s.doc_index(self.doc_id) else {
+        let Some(index) = self.doc_id.and_then(|id| s.doc_index(id).ok()) else {
             return self.value;
         };
         let st = &mut s.docs[index];
@@ -731,7 +751,8 @@ fn folder_message(v: &mut Value, check: &super::state::Check) {
 /// and by state: `check` (waiting), `step`, `progress`, `left_s` and
 /// `phase` (running: sending, cutting or paused_on_plotter), `step` and
 /// `progress` (paused), `reason` (failed); a job that ended has
-/// `ended_at` and, when it ran, `cut_log_entry`.
+/// `ended_at` and, when it ran, `cut_log_entry`; one that repeats an
+/// earlier job has that one's entry in `again_of`.
 pub fn job_json(view: &JobView) -> Value {
     let mut v = json!({
         "id": view.id,
@@ -784,6 +805,9 @@ pub fn job_json(view: &JobView) -> Value {
     }
     if let Some(at) = &view.ended_at {
         v["ended_at"] = json!(at);
+    }
+    if let Some(of) = &view.again_of {
+        v["again_of"] = json!(of);
     }
     if let Some(entry) = &view.cut_log_entry {
         v["cut_log_entry"] = json!(entry);

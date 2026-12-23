@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{
-    AppHarness, FakePicker, app, harness, harness_with, import_square, session, to_prepare,
+    AppHarness, FakePicker, app, harness, harness_with, import_square, session, to_layout,
     undo_len, wait_for_source_check,
 };
 use egui::accesskit::Role;
@@ -119,6 +119,43 @@ fn has_preview(h: &AppHarness) -> bool {
         .is_some_and(|d| d.preview.is_some() && !d.busy())
 }
 
+/// The card of Auto names the size the trace really leaves out on this
+/// plotter.
+#[test]
+fn the_auto_card_names_the_size_of_this_plotter() {
+    for (offset, want) in [
+        ("0.25", "cuts cleanly, 1.5 mm here."),
+        ("0.5", "cuts cleanly, 3 mm here."),
+        ("0.0", "no shape is too small for it."),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let plotters = dir.path().join("profiles").join("plotters");
+        std::fs::create_dir_all(&plotters).unwrap();
+        std::fs::write(
+            plotters.join("mine.toml"),
+            format!("id = \"mine\"\nname = \"mine\"\ninherits = \"file-output-hpgl\"\nknife_compensation = \"None\"\nblade_offset_mm = {offset}\n"),
+        )
+        .unwrap();
+        let s = session(&dir);
+        s.lock()
+            .unwrap()
+            .execute("job.set_plotter", json!({ "id": "mine" }), Origin::User)
+            .unwrap();
+        import_ring(&dir, &s);
+        let mut h = harness(&dir, s, false);
+        h.ctx
+            .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+        to_layout(&mut h);
+        open_trace(&mut h);
+        let at = h.get_by_label("Automatic minimum feature").rect().center();
+        h.hover_at(at);
+        for _ in 0..10 {
+            h.run_plan();
+        }
+        assert!(h.query_by_label_contains(want).is_some(), "{offset}");
+    }
+}
+
 #[test]
 fn trace_dialog_apply_retraces() {
     let dir = tempfile::tempdir().unwrap();
@@ -136,7 +173,7 @@ fn trace_dialog_apply_retraces() {
     let before = geometry(&s, id);
     let undo = undo_len(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     h.get_by_label("Invert").click();
     h.run_plan();
@@ -163,7 +200,7 @@ fn trace_dialog_cancel_keeps_geometry() {
     let before = geometry(&s, id);
     let undo = undo_len(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     h.get_by_label("Invert").click();
     h.run_plan();
@@ -183,7 +220,7 @@ fn trace_dialog_escape_changes_nothing() {
     let before = geometry(&s, id);
     let undo = undo_len(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     h.get_by_label("Invert").click();
     h.run_plan();
@@ -210,7 +247,7 @@ fn trace_dialog_starts_from_the_stored_settings() {
         )
         .unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     let d = app(&h).ui.trace.as_ref().unwrap();
     assert_eq!(d.settings.threshold, Some(90));
@@ -224,7 +261,7 @@ fn trace_preview_shows_threshold_and_dropped() {
     let s = session(&dir);
     import_ring(&dir, &s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     let d = app(&h).ui.trace.as_ref().unwrap();
     let p = d.preview.as_ref().unwrap();
@@ -259,7 +296,7 @@ fn trace_preview_runs_off_the_lock() {
             flatcraft_import::trace::trace(bytes, settings, blade)
         })
     });
-    to_prepare(&mut h);
+    to_layout(&mut h);
     click_trace(&mut h);
     started_rx
         .recv_timeout(Duration::from_secs(10))
@@ -291,7 +328,7 @@ fn trace_preview_drops_stale_results() {
             flatcraft_import::trace::trace(bytes, settings, blade)
         })
     });
-    to_prepare(&mut h);
+    to_layout(&mut h);
     click_trace(&mut h);
     assert_eq!(started_rx.recv_timeout(Duration::from_secs(10)), Ok(false));
     // A change while the first trace runs.
@@ -316,7 +353,7 @@ fn trace_dialog_closes_when_the_document_changes() {
     import_ring(&dir, &s);
     let undo = undo_len(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     s.lock()
         .unwrap()
@@ -334,7 +371,7 @@ fn trace_needs_exactly_one_image() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Button, "Trace").click();
     h.run_plan();
     assert!(app(&h).ui.trace.is_none(), "an SVG cannot be traced");
@@ -350,7 +387,7 @@ fn import_uses_the_file_picker() {
     std::fs::write(&svg, common::SQUARE_SVG).unwrap();
     let picker = FakePicker::answering([svg]);
     let mut h = harness_with(&dir, s.clone(), |a| a.with_file_picker(picker.clone()));
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Button, "Import").click();
     h.run_plan();
     assert_eq!(s.lock().unwrap().doc().document.objects.len(), 1);
@@ -424,7 +461,7 @@ fn dropped_svg_is_imported() {
         .collect();
     assert_eq!(names, ["a", "b"]);
     assert_eq!(undo_len(&s), undo + 1, "one undo step for the whole drop");
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
 #[test]
@@ -470,7 +507,7 @@ fn dropped_project_opens() {
     assert_eq!(st.doc().path.as_deref(), Some(project.as_path()));
     assert_eq!(st.doc().document.objects.len(), 1);
     drop(st);
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
 #[test]
@@ -496,7 +533,7 @@ fn trace_dialog_is_accessible() {
     let s = session(&dir);
     import_ring(&dir, &s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     h.check_accessibility();
 }
@@ -525,7 +562,7 @@ fn trace_status_counts_removed_specks() {
         .execute("object.import", json!({ "path": png }), Origin::User)
         .unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     let status = app(&h).ui.trace.as_ref().unwrap().status();
     assert!(status.contains(", 3 specks removed,"), "{status}");
@@ -537,7 +574,7 @@ fn unchecking_auto_starts_from_the_otsu_threshold() {
     let s = session(&dir);
     import_ring(&dir, &s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     let used = {
         let d = app(&h).ui.trace.as_ref().unwrap();
@@ -578,7 +615,7 @@ fn trace_status_says_when_a_newer_preview_is_coming() {
             flatcraft_import::trace::trace(bytes, settings, blade)
         })
     });
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     h.get_by_label("Invert").click();
     h.run_plan();
@@ -597,7 +634,7 @@ fn trace_dialog_closes_when_the_image_changes() {
     let s = session(&dir);
     let id = import_ring(&dir, &s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     // An agent retraces the image while the dialog is open.
     s.lock()
@@ -637,7 +674,7 @@ fn trace_dialog_says_it_retraces_every_linked_copy() {
         .execute("object.select", json!({ "ids": [id] }), Origin::User)
         .unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     h.get_by_label("Retraces all 2 linked copies");
     h.get_by_label("Invert").click();
@@ -654,7 +691,7 @@ fn a_slider_value_field_follows_the_click_rules() {
     let s = session(&dir);
     import_ring(&dir, &s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     common::check_click_rules(&mut h, "Smoothing value");
     assert!(
@@ -685,7 +722,7 @@ fn apply_counts_a_typed_value_first() {
     let s = session(&dir);
     let id = import_ring(&dir, &s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     apply_with_smoothing(&mut h, "2*2");
     assert!(app(&h).ui.trace.is_none(), "Apply closes the dialog");
@@ -699,7 +736,7 @@ fn apply_with_a_text_it_cannot_read_keeps_the_old_value_and_says_why() {
     let id = import_ring(&dir, &s);
     let before = stored_settings(&s, id).smoothing;
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     apply_with_smoothing(&mut h, "2*");
     assert!(app(&h).ui.trace.is_none());
@@ -734,7 +771,7 @@ fn a_pdf_object_is_named_pdf_and_reconnects_to_a_pdf() {
         .unwrap();
     let picker = FakePicker::default();
     let mut h = harness_with(&dir, s.clone(), |a| a.with_file_picker(picker.clone()));
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(common::app_mut(&mut h), &ctx);
     let o = snap.objects.iter().find(|o| o.id == id).unwrap();
@@ -767,7 +804,7 @@ fn the_notices_stay_usable_beside_the_trace_window() {
     let s = session(&dir);
     import_ring(&dir, &s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_trace(&mut h);
     use flatcraft::ui::toasts::{PICK_FOLDER, ToastAction};
     common::app_mut(&mut h).toast(

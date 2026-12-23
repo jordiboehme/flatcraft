@@ -90,7 +90,7 @@ fn scene(s: &SharedSession) -> [u64; 3] {
 
 fn ready(dir: &tempfile::TempDir, s: SharedSession) -> AppHarness {
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     h
 }
@@ -195,6 +195,88 @@ fn two_steps_show_headings_in_cut_order() {
     h.run_plan();
     assert!(h.query_by_role_and_label(Role::Button, "one").is_none());
     assert!(h.query_by_role_and_label(Role::Button, "three").is_some());
+}
+
+/// Whether a square of the colour D62828 is painted inside `rect`.
+fn red_square(h: &AppHarness, rect: egui::Rect) -> Option<egui::Rect> {
+    let red = egui::Color32::from_rgb(0xD6, 0x28, 0x28);
+    painted(h).into_iter().find_map(|s| match s {
+        egui::Shape::Rect(r) if r.fill == red && rect.contains_rect(r.rect) => Some(r.rect),
+        _ => None,
+    })
+}
+
+/// Where the text `text` is painted inside `rect`.
+fn text_left(h: &AppHarness, rect: egui::Rect, text: &str) -> f32 {
+    painted(h)
+        .into_iter()
+        .find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == text && rect.contains(t.pos) => {
+                Some(t.pos.x)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{text} is not painted"))
+}
+
+#[test]
+fn a_step_heading_shows_its_sheet_colour() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    scene(&s);
+    let mut h = ready(&dir, s.clone());
+    let (one, two) = (heading_rect(&h, "Step 1"), heading_rect(&h, "Step 2"));
+    let before = [text_left(&h, one, "Step 1"), text_left(&h, two, "Step 2")];
+    assert!(red_square(&h, one).is_none() && red_square(&h, two).is_none());
+    exec(
+        &s,
+        "steps.set",
+        json!({ "id": 2, "material_colour": "#D62828" }),
+    );
+    h.run_plan();
+    let square = red_square(&h, two).expect("the swatch of step 2");
+    assert!(red_square(&h, one).is_none(), "step 1 has no colour");
+    assert!(square.right() < text_left(&h, two, "Step 2"));
+    assert_eq!(text_left(&h, one, "Step 1"), before[0], "nothing moves");
+    assert_eq!(
+        text_left(&h, two, "Step 2"),
+        before[1],
+        "in the dot's place"
+    );
+    h.get_by_role_and_label(Role::Image, "Material colour: red");
+    // The swatch is part of its row: a click on it makes the step active.
+    click_at(&mut h, square.center());
+    h.run_plan();
+    assert_eq!(active_step(&s), 2);
+}
+
+/// The card of the square is about its colour, and the heading's own card
+/// stays away meanwhile.
+#[test]
+fn the_square_of_a_heading_has_its_card() {
+    use flatcraft::ui::jobs::panel::SWATCH_CARD;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    scene(&s);
+    let red = json!({ "id": 2, "material_colour": "#D62828" });
+    exec(&s, "steps.set", red);
+    let mut h = ready(&dir, s);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    let square = red_square(&h, heading_rect(&h, "Step 2")).unwrap();
+    h.hover_at(square.center());
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label_contains(SWATCH_CARD);
+    assert!(
+        h.query_by_label_contains(objects::STEP_HEADING_CARD)
+            .is_none()
+    );
+    h.hover_at(square.center() + egui::vec2(20.0, 0.0));
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label_contains(objects::STEP_HEADING_CARD);
+    assert!(h.query_by_label_contains(SWATCH_CARD).is_none());
 }
 
 #[test]

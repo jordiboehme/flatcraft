@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use common::{AppHarness, FakePicker, app, app_mut, harness_with, import_square, session};
 use egui::accesskit::{Role, Toggled};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::Workspace;
 use flatcraft::ui::manage_machines as manage;
 use flatcraft::ui::{machines_panel, settings_window};
 use flatcraft_device::PresetInfo;
@@ -120,10 +121,17 @@ fn click(h: &mut AppHarness, label: &str) {
 }
 
 fn shown(h: &AppHarness) -> bool {
-    h.query_by_label(manage::TITLE).is_some()
+    app(h).ui.workspace == Workspace::Machines
 }
 
-/// Opens Manage machines from the Machines panel's footer.
+/// Leaves Machines for Layout, where the Machines panel is.
+fn leave(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = Workspace::Layout;
+    h.run_plan();
+    h.run_plan();
+}
+
+/// Opens Machines from the Machines panel's footer.
 fn open_from_panel(h: &mut AppHarness) {
     if !app(h).machines_open() {
         let label = machines_panel::indicator_label(&app(h).ui.machines.counts());
@@ -133,19 +141,20 @@ fn open_from_panel(h: &mut AppHarness) {
     h.get_by_role_and_label(Role::Button, machines_panel::MANAGE)
         .click();
     h.run_plan();
-    assert!(shown(h), "Manage machines opens from the panel");
+    assert!(shown(h), "Machines opens from the panel");
     assert!(!app(h).ui.show_settings, "not the Settings window");
 }
 
-/// Opens Manage machines from its row in Settings.
+/// Opens Machines from its row in Settings.
 fn open_from_settings(h: &mut AppHarness) {
     h.get_by_role_and_label(Role::Button, "Settings").click();
     h.run_plan();
-    h.get_by_role_and_label(Role::Tab, "Cutting").click();
+    h.get_by_role_and_label(Role::Tab, "Jobs").click();
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, manage::OPEN).click();
+    h.get_by_role_and_label(Role::Button, manage::SETTINGS_OPEN)
+        .click();
     h.run_plan();
-    assert!(shown(h), "Manage machines opens from Settings");
+    assert!(shown(h), "Machines opens from Settings");
 }
 
 /// Picks the machine `name` in the list.
@@ -287,7 +296,7 @@ fn manage_lists_machines_and_shows_the_selected() {
     h.get_by_label("Export for another plotter: Cricut Design Space (SVG)");
     h.get_by_label_contains("In Design Space, choose Upload");
     h.get_by_label(manage::NO_FOLDER_YET);
-    h.get_by_label(manage::MISSING_NOTE);
+    assert!(h.query_by_label(manage::MISSING_NOTE).is_none(), "one line");
     for text in [
         manage::NO_FOLDER_YET,
         manage::MISSING_NOTE,
@@ -296,11 +305,13 @@ fn manage_lists_machines_and_shows_the_selected() {
         manage::DEVELOPER_CARD,
         manage::ADD_HINT,
         manage::REMOVE_HINT,
+        manage::REMOVE_LOSES,
     ] {
         assert!(!text.contains('\u{2014}'), "{text}");
     }
-    // Done closes it.
-    click(&mut h, manage::DONE);
+    // It is no dialog.
+    assert!(!flatcraft::ui::modal_open(app(&h)));
+    leave(&mut h);
     assert!(!shown(&h));
     assert!(!flatcraft::ui::modal_open(app(&h)));
 }
@@ -350,14 +361,9 @@ fn renaming_to_a_used_name_is_refused() {
     h.run_plan();
     h.key_press(egui::Key::Escape);
     h.run_plan();
-    assert!(shown(&h), "Escape in the name field keeps the dialog");
+    assert!(shown(&h), "Escape in the name field stays here");
     assert_eq!(stored_one(&dir, &cricut).name, "Cricut in the garage");
     assert_eq!(name_field(&h), "Cricut in the garage");
-    // Escape again closes Manage machines, and only it: Settings stays.
-    h.key_press(egui::Key::Escape);
-    h.run_plan();
-    assert!(!shown(&h));
-    assert!(app(&h).ui.show_settings);
 }
 
 #[test]
@@ -492,8 +498,8 @@ fn remove_asks_and_cancels_queued_jobs() {
     let dir = tempfile::tempdir().unwrap();
     let (s, bench, _go) = bench(&dir);
     let mut h = window(&dir, &s);
-    // Manage machines is open first: the start check of the first job
-    // waits behind it (one dialog at a time).
+    // Machines is open first: the first job waits at its start
+    // check, a card in Jobs and no dialog.
     open_from_panel(&mut h);
     let first = send(&s, &bench);
     let second = send(&s, &bench);
@@ -502,7 +508,7 @@ fn remove_asks_and_cancels_queued_jobs() {
             && job(&s, second).state == JobState::Queued
     });
     h.run_plan();
-    assert!(app(&h).ui.start_check.open.is_none());
+    assert_eq!(app(&h).ui.start_check.waiting(), 1);
     pick(&mut h, "Bench");
     click(&mut h, manage::REMOVE);
     let title = manage::remove_title("Bench");
@@ -518,24 +524,139 @@ fn remove_asks_and_cancels_queued_jobs() {
     assert!(stored(&dir).iter().any(|m| m.id == bench));
     assert!(job(&s, first).state.is_active());
     assert!(job(&s, second).state.is_active());
-    assert!(shown(&h), "Manage machines stays open");
+    assert!(shown(&h), "Machines stays");
+    // A mark that came while the question was open: it asks again, and no
+    // job is cancelled before the person knows.
+    click(&mut h, manage::REMOVE);
+    let mut all = Machines::read(dir.path()).unwrap();
+    all.mark_needs_reset(dir.path(), &bench).unwrap();
+    common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+    h.run_plan();
+    for line in [manage::REMOVE_RESET, &manage::remove_body(2)] {
+        common::dialog(&h, &title).get_by_label(line);
+    }
+    assert!(job(&s, first).state.is_active());
+    assert!(job(&s, second).state.is_active());
+    all.clear_reset(dir.path(), &bench).unwrap();
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
     // A click removes it and cancels its jobs.
     click(&mut h, manage::REMOVE);
-    h.get_by_role_and_label(Role::Button, manage::REMOVE_CONFIRM)
-        .click();
+    common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
     h.run_plan();
     assert!(!stored(&dir).iter().any(|m| m.id == bench));
     assert!(s.lock().unwrap().machines.get(&bench).is_none());
     assert_eq!(job(&s, first).state, JobState::Cancelled);
     assert_eq!(job(&s, second).state, JobState::Cancelled);
     assert!(h.query_by_role_and_label(Role::Button, "Bench").is_none());
-    // Nothing waits any more, so no start check opens once it closes.
-    click(&mut h, manage::DONE);
+    // Nothing waits any more: its card goes.
+    leave(&mut h);
     for _ in 0..3 {
         h.step();
     }
-    assert!(app(&h).ui.start_check.open.is_none());
+    assert!(app(&h).ui.start_check.cards.is_empty());
     assert!(jobs(&s).iter().all(|j| !j.state.is_active()));
+}
+
+/// A job that is sent while the question is open (by an agent, say) is not
+/// cancelled before the person knows of it, with a mark and without one.
+#[test]
+fn a_job_sent_while_the_question_is_open_is_asked_about() {
+    for marked in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, bench, _go) = bench(&dir);
+        let mut h = window(&dir, &s);
+        open_from_panel(&mut h);
+        // Without a mark only a job makes the question open.
+        let first = (!marked).then(|| send(&s, &bench));
+        if marked {
+            let mut g = s.lock().unwrap();
+            g.machines.mark_needs_reset(dir.path(), &bench).unwrap();
+        }
+        h.run_plan();
+        pick(&mut h, "Bench");
+        click(&mut h, manage::REMOVE);
+        let title = manage::remove_title("Bench");
+        if let Some(first) = first {
+            common::dialog(&h, &title).get_by_label(&manage::remove_body(1));
+            // One goes and another one comes: the number is the same.
+            let runner = s.lock().unwrap().jobs.clone();
+            runner.cancel(first);
+            runner.wait_finished(first);
+        }
+        let late = send(&s, &bench);
+        common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+        h.run_plan();
+        assert!(job(&s, late).state.is_active(), "marked: {marked}");
+        assert!(stored(&dir).iter().any(|m| m.id == bench));
+        common::dialog(&h, &title).get_by_label(&manage::remove_body(1));
+        // Now the person knows.
+        common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+        h.run_plan();
+        assert_eq!(job(&s, late).state, JobState::Cancelled);
+        assert!(!stored(&dir).iter().any(|m| m.id == bench));
+    }
+}
+
+/// A job that comes right before the write, and one that started while the
+/// question was open: the machine stays, and no job is cancelled.
+#[test]
+fn a_job_right_before_the_write_keeps_the_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, bench, _go) = bench(&dir);
+    let mut h = window(&dir, &s);
+    open_from_panel(&mut h);
+    let first = send(&s, &bench);
+    let second = send(&s, &bench);
+    app_mut(&mut h).remove_machine(&bench, None);
+    h.run_plan();
+    let title = manage::remove_title("Bench");
+    common::dialog(&h, &title).get_by_label(&manage::remove_body(2));
+    assert!(stored(&dir).iter().any(|m| m.id == bench));
+    let runner = s.lock().unwrap().jobs.clone();
+    runner.start(first, Origin::User, false).unwrap();
+    step_until(&mut h, "the job runs", |_| {
+        matches!(job(&s, first).state, JobState::Running { .. })
+    });
+    common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+    h.run_plan();
+    assert!(matches!(job(&s, first).state, JobState::Running { .. }));
+    assert!(job(&s, second).state.is_active());
+    assert!(stored(&dir).iter().any(|m| m.id == bench));
+    let mut toasts = app(&h).ui.toasts.iter();
+    assert!(toasts.any(|t| {
+        t.text
+            .starts_with("A job started on this machine meanwhile")
+    }));
+}
+
+/// Another FlatCraft begins to send while the question is open: the machine
+/// stays, and so do its jobs.
+#[test]
+fn a_send_from_another_flatcraft_keeps_the_queued_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, bench, _go) = bench(&dir);
+    let mut h = window(&dir, &s);
+    open_from_panel(&mut h);
+    let first = send(&s, &bench);
+    let second = send(&s, &bench);
+    h.run_plan();
+    pick(&mut h, "Bench");
+    click(&mut h, manage::REMOVE);
+    let title = manage::remove_title("Bench");
+    common::dialog(&h, &title).get_by_label(&manage::remove_body(2));
+    let path = flatcraft_engine::locks::sending_lock_path(dir.path(), &bench);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let lock = std::fs::File::create(&path).unwrap();
+    lock.lock().unwrap();
+    common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+    h.run_plan();
+    assert!(job(&s, first).state.is_active());
+    assert!(job(&s, second).state.is_active());
+    assert!(stored(&dir).iter().any(|m| m.id == bench));
+    let mut toasts = app(&h).ui.toasts.iter();
+    assert!(toasts.any(|t| t.text == manage::REMOVE_ELSEWHERE));
+    drop(lock);
 }
 
 #[test]
@@ -591,8 +712,13 @@ fn remove_is_dimmed_while_a_job_runs() {
             .accesskit_node()
             .is_disabled()
     );
-    // No queued job: it goes at once.
+    // No queued job: it asks all the same.
     click(&mut h, manage::REMOVE);
+    assert!(stored(&dir).iter().any(|m| m.id == bench));
+    let title = manage::remove_title("Bench");
+    common::dialog(&h, &title).get_by_label(manage::REMOVE_LOSES);
+    common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+    h.run_plan();
     assert!(!stored(&dir).iter().any(|m| m.id == bench));
 }
 
@@ -625,7 +751,7 @@ fn the_developer_switch_reveals_the_test_machine_kind() {
     h.key_press(egui::Key::Escape);
     h.run_plan();
     if shown(&h) {
-        click(&mut h, manage::DONE);
+        leave(&mut h);
     }
     // On, stored with OK.
     h.get_by_role_and_label(Role::Button, "Settings").click();
@@ -683,24 +809,29 @@ fn a_typed_name_is_kept_when_the_person_moves_on() {
     pick(&mut h, "Cricut Design Space (SVG)");
     assert_eq!(stored_one(&dir, &file_output).name, "Desk files");
     assert_eq!(name_field(&h), "Cricut Design Space (SVG)");
-    // Done keeps it too.
+    // Another workspace keeps it too.
     type_name(&mut h, "Garage Cricut");
-    click(&mut h, manage::DONE);
+    leave(&mut h);
     assert!(!shown(&h));
     assert_eq!(stored_one(&dir, &cricut).name, "Garage Cricut");
-    // And the ×.
+    // And a way there by the menu or its key.
+    // The pick stayed.
     open_from_panel(&mut h);
+    assert_eq!(name_field(&h), "Garage Cricut");
+    pick(&mut h, "Desk files");
     type_name(&mut h, "Office files");
-    h.get_by_role_and_label(Role::Button, manage::CLOSE_NAME)
-        .click();
+    let ctx = h.ctx.clone();
+    let go = flatcraft::ui::Action::SetWorkspace(Workspace::Prepare);
+    app_mut(&mut h).apply(&ctx, vec![go]);
+    h.run_plan();
     h.run_plan();
     assert!(!shown(&h));
     assert_eq!(stored_one(&dir, &file_output).name, "Office files");
-    // A refused name is dropped when the window closes: the machine keeps
+    // A refused name is dropped on the way out: the machine keeps
     // its name and a message says why.
     open_from_panel(&mut h);
     type_name(&mut h, "garage cricut");
-    click(&mut h, manage::DONE);
+    leave(&mut h);
     assert!(!shown(&h));
     assert_eq!(stored_one(&dir, &file_output).name, "Office files");
     let why = manage::kept_name(
@@ -754,7 +885,7 @@ fn choosing_a_folder_in_manage_releases_waiting_jobs() {
     assert_eq!(r["state"], json!("waiting"), "{r}");
     let id = JobId(r["job_id"].as_u64().unwrap());
     h.run_plan();
-    // The person picks the folder in Manage machines: the job goes on.
+    // The person picks the folder in Machines: the job goes on.
     open_from_panel(&mut h);
     pick(&mut h, "Spare");
     click(&mut h, manage::CHOOSE);
@@ -850,6 +981,8 @@ fn logged_cut(id: &MachineId, date: &str) -> flatcraft_engine::cutlog::CutEntry 
         unsaved_changes: false,
         language: flatcraft_engine::cutlog::CutLanguage::Gpgl,
         hpgl_speed: None,
+        again_of: None,
+        test_cut: false,
         rating: None,
         recipe: None,
         notes: Vec::new(),
@@ -878,7 +1011,7 @@ fn new_blade_resets_the_metres() {
     }
     flatcraft_engine::cutlog::append(dir.path(), &logged_cut(&id, "2021-06-01T10:00:00Z")).unwrap();
     h.run_plan();
-    h.get_by_label(&manage::blade_line(2.5, "2020-01-01"));
+    h.get_by_label(&manage::blade_line(2.5, "1 Jan 2020"));
     // A new blade: the mark is now, after the cut, so the metres start
     // again.
     click(&mut h, manage::NEW_BLADE);
@@ -1031,7 +1164,7 @@ fn add_machine_offers_hpgl_forms_in_one_submenu() {
     );
 }
 
-/// A File Output machine changes its format in Manage machines: its
+/// A File Output machine changes its format in Machines: its
 /// preset changes, its folder, id and name stay, and the active document
 /// plans for the new format at once.
 #[test]

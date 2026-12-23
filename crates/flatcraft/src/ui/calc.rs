@@ -220,7 +220,25 @@ pub fn editing(ctx: &egui::Context) -> Option<Id> {
     (e.pass + 1 >= now).then_some(e.id)
 }
 
-/// A dialog button's click (OK, Apply, Save preset). While a number field
+/// The value typed into the field `id` that does not count yet, as leaving
+/// the field now would take it, or why it cannot be read: `None` when
+/// nobody types there or when the text is the one it began with.
+pub fn typed<T: Numeric>(
+    ctx: &egui::Context,
+    id: Id,
+    spec: &Number<'_>,
+) -> Option<Result<T, String>> {
+    if editing(ctx) != Some(id) {
+        return None;
+    }
+    let e = ctx.data(|d| d.get_temp::<Edit>(id.with("edit")))?;
+    if e.text.trim() == e.shown.trim() {
+        return None;
+    }
+    Some(spec.of::<T>().read(&e.text, e.start).map(T::from_f64))
+}
+
+/// A dialog button's click (OK, Apply, Save). While a number field
 /// is being typed into, the click waits: the field is left first, so its
 /// value counts (or, if it cannot be read, comes back with a toast), and
 /// the click counts a frame later. Use it instead of `resp.clicked()`.
@@ -260,6 +278,13 @@ pub struct Number<'a> {
     pub hex: Option<usize>,
     /// A value outside the range is clamped into it instead of refused.
     pub clamp: bool,
+    /// An empty text counts as this value; `seen` of [`number_seen`] gets
+    /// NaN for it, so a caller can tell it from the same number typed.
+    pub empty: Option<f64>,
+    /// The value is not the field's own but one it takes from elsewhere:
+    /// drawn in the dim colour until something is typed. A typed number
+    /// counts as a change, also the one that is shown.
+    pub dim: bool,
     /// The selected things have different values: the field is empty
     /// (with "Mixed" in it, dimmed), and any typed value is a change.
     pub mixed: bool,
@@ -274,6 +299,8 @@ impl<'a> Number<'a> {
             width: 48.0,
             hex: None,
             clamp: false,
+            empty: None,
+            dim: false,
             mixed: false,
         }
     }
@@ -304,9 +331,32 @@ impl<'a> Number<'a> {
         self
     }
 
+    /// See [`Number::empty`].
+    pub const fn empty(mut self, v: f64) -> Self {
+        self.empty = Some(v);
+        self
+    }
+
+    /// See [`Number::dim`].
+    pub const fn dim(mut self, dim: bool) -> Self {
+        self.dim = dim;
+        self
+    }
+
     /// See [`Number::mixed`].
     pub const fn mixed(mut self, mixed: bool) -> Self {
         self.mixed = mixed;
+        self
+    }
+
+    /// The same field for a value of type `T`: a whole number keeps to the
+    /// limits of its type.
+    fn of<T: Numeric>(mut self) -> Self {
+        if T::INTEGRAL {
+            self.field.integer = true;
+            self.field.min = self.field.min.max(T::MIN.to_f64());
+            self.field.max = self.field.max.min(T::MAX.to_f64());
+        }
         self
     }
 
@@ -339,6 +389,9 @@ impl<'a> Number<'a> {
 
     /// [`Number::read`], with the value before a clamping field clamps it.
     fn read_raw(&self, text: &str, current: f64) -> Result<(f64, f64), String> {
+        if let Some(v) = self.empty.filter(|_| text.trim().is_empty()) {
+            return Ok((f64::NAN, v));
+        }
         if let Some(digits) = self.hex {
             return read_hex(text, digits, self.field.max).map(|v| (v, v));
         }
@@ -389,6 +442,8 @@ struct Edit {
     shown: String,
     /// The value then, for a relative edit.
     start: f64,
+    /// Something was typed, maybe the same text again.
+    typed: bool,
     pass: u64,
 }
 
@@ -415,12 +470,7 @@ pub fn number_seen<T: Numeric>(
     spec: &Number<'_>,
     seen: impl Fn(f64),
 ) -> (Response, bool) {
-    let mut spec = *spec;
-    if T::INTEGRAL {
-        spec.field.integer = true;
-        spec.field.min = spec.field.min.max(T::MIN.to_f64());
-        spec.field.max = spec.field.max.min(T::MAX.to_f64());
-    }
+    let spec = spec.of::<T>();
     let id = ui.make_persistent_id(("flatcraft-number", salt));
     let ctx = ui.ctx().clone();
     let pass = ctx.cumulative_pass_nr();
@@ -447,11 +497,13 @@ pub fn number_seen<T: Numeric>(
     let mut text = edit
         .as_ref()
         .map_or_else(|| shown.clone(), |e| e.text.clone());
+    let as_shown = text == shown;
     // As wide as its text, so no digit is cut.
     let width = spec.width.max(super::ribbon::field_width(ui, &text));
     let resp = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = metrics::SPACE_4;
+            super::theme::field_edges(ui.visuals_mut());
             let mut field = egui::TextEdit::singleline(&mut text)
                 .id(id)
                 .margin(egui::Margin::symmetric(
@@ -462,6 +514,9 @@ pub fn number_seen<T: Numeric>(
                 .min_size(egui::vec2(width, 0.0));
             if spec.mixed {
                 field = field.hint_text(MIXED);
+            }
+            if spec.dim && as_shown {
+                field = field.text_color(Tokens::of(ui.visuals()).text_dim);
             }
             let r = ui.add_enabled(enabled, field);
             if !spec.unit.is_empty() {
@@ -476,11 +531,13 @@ pub fn number_seen<T: Numeric>(
             text: text.clone(),
             shown: shown.clone(),
             start: current,
+            typed: false,
             pass,
         });
     }
     let mut changed = false;
     if let Some(e) = edit.as_mut() {
+        e.typed |= resp.changed();
         e.text = text;
         e.pass = pass;
     }
@@ -489,14 +546,16 @@ pub fn number_seen<T: Numeric>(
     {
         edit = None;
         let (enter, escape) = keys(&ctx);
-        if escape || e.text.trim() == e.shown.trim() {
+        // A dim value is not the field's own: typed, the same number is.
+        let own = spec.dim && e.typed;
+        if escape || (e.text.trim() == e.shown.trim() && !own) {
             set_message(&ctx, id, None);
         } else {
             match spec.read_raw(&e.text, e.start) {
                 Ok((raw, v)) => {
                     seen(raw);
                     *value = T::from_f64(v);
-                    changed = value.to_f64() != current || spec.mixed;
+                    changed = value.to_f64() != current || spec.mixed || own;
                     set_message(&ctx, id, None);
                 }
                 Err(msg) if enter && enabled => {

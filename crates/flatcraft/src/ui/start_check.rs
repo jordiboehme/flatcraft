@@ -5,29 +5,38 @@
 //! person does by hand since the last job or step in one amber box (the
 //! step's note first), and what FlatCraft changes on its own.
 //!
-//! Shown for the first job on any machine that waits at its check
-//! (`JobState::Waiting` for a start, the next step, a resume or after a
-//! failure; never for a folder wait, which the folder picker answers in
-//! [`super::sends`]). One check at a time. An agent's knife job waits
-//! here too: the person's click on the start button lets it go
-//! (`JobRunner::start` with `Origin::User`), or the agent's `jobs.start`
-//! while the person turned on "Allow agents to start cuts". "Not now" keeps the job
-//! waiting and leaves a message with a button that opens the check
-//! again. Never shown in a session without a window. Enter and Escape
-//! are "Not now"; the start button takes a click, and a check that opened
-//! by itself ignores clicks and keys for its first [`QUIET`].
-//! No "Queued." message is shown for a job that goes straight to its
-//! check.
+//! A card in Jobs, under the step its job waits at, one card for every
+//! job that waits at its check (`JobState::Waiting` for a start, the next
+//! step, a resume or after a failure; never for a folder wait, which the
+//! folder picker answers in [`super::sends`]). No card opens over
+//! anything: the job waits until the person comes to Jobs. An agent's
+//! knife job waits here too: the person's click on the start button lets
+//! it go (`JobRunner::start_if` with `Origin::User`), or the agent's
+//! `jobs.start` while the person turned on "Allow agents to start jobs".
+//! "Not now" folds the card to its title with "Show the check"; the job
+//! keeps waiting. Nothing in a session without a window. Enter and
+//! Escape do nothing to a card; the start button takes a click (with
+//! "Reach the start button with the keyboard", Tab reaches the picked
+//! card's start button only, see [`super::dialog::start_button`]), and a
+//! card ignores its buttons for its first [`QUIET`] in Jobs, also for a
+//! press that began then and ends later. The Jobs bar's Start is the
+//! picked card's start, with the same guard.
 //!
 //! The check of a job's first step (a start, or after a failure) also
 //! offers to save the person's design first ([`super::save_offer`]): a
 //! design without a file gets a tick box, a name and a folder, one with
 //! unsaved changes gets three choices, and one that changed after Send a
-//! note. The save runs on the [`super::save_offer::Saver`]; the check
-//! stays open meanwhile and the job starts once the file is written
+//! note. The save runs on the [`super::save_offer::Saver`]; the card
+//! stays meanwhile and the job starts once the file is written
 //! ([`super::FlatCraftApp::pump_saves`]). "Not now" stays available, and
-//! then nothing starts. An Enter that ends typing in the name field is no
-//! answer.
+//! then nothing starts.
+//!
+//! A job run again waits here too when its machine changed since then
+//! ([`Check::changed_since`]), on every kind of machine. Its card says
+//! what changed and offers two ways: "Run it as then"
+//! (`JobRunner::start_as_then`, with exactly the lines the card showed)
+//! and "Use these settings instead" ([`super::jobs::again`]). The Jobs
+//! bar starts no such job. Other lines are another check: a new card.
 //!
 //! When a step differs from the last good cut of its material on the
 //! job's plotter, a card names what differs ([`super::recall`]); its "Use
@@ -36,13 +45,17 @@
 //!
 //! The runner is only called with the session lock released.
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::Instant;
 
 use egui::{RichText, Ui};
+use flatcraft_device::TransportSpec;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::JobRunner;
+use flatcraft_engine::jobs::check::in_colour;
 use flatcraft_engine::jobs::runner::OTHER_CHECK;
 use flatcraft_engine::jobs::state::{Change, Check, CheckReason, JobState, ToolLine};
 use flatcraft_engine::recall::{StepNow, StepRecall, blade_differs, use_params};
@@ -50,10 +63,13 @@ use flatcraft_engine::save_offer::{JobOffer, job_offer};
 use flatcraft_engine::session::CommandError;
 use flatcraft_engine::session::Origin;
 
-use super::dialog::{Answer, Dialog, Kind};
+use super::dialog::Held;
 use super::files::FileRequest;
 use super::groups::card;
-use super::inspector::blocks::{Tone, tone_card};
+use super::inspector::blocks::{HintButton, Tone, tone_card, tone_card_with};
+use super::job_picture::{self, OnePicture, Picture, Shows, Source};
+use super::jobs::tree::Swatch;
+use super::jobs::{again, picture_size};
 use super::metrics;
 use super::save_offer::{
     After, OfferState, PICKER_TITLE, SAVE_BUSY, SAVING_WHY, SaveWork, Saved, WAY_OUT_FILE_CHANGES,
@@ -62,10 +78,10 @@ use super::save_offer::{
 };
 use super::settings::set_name;
 use super::theme::Tokens;
-use super::toasts::{Toast, ToastAction};
+use super::toasts::Toast;
 
 /// The lead of a first start and of a resume.
-pub const LEAD: &str = "Check that the machine is set up like this before the knife moves.";
+pub const LEAD: &str = "Check that the machine is set up like this before it starts.";
 /// The heading over what FlatCraft changes on its own (force, speed,
 /// passes, strategy).
 pub const MACHINE_CHANGES_HEADING: &str = "FlatCraft changes on its own";
@@ -91,28 +107,48 @@ pub const NOT_NOW: &str = "Not now";
 pub const STOP_JOB: &str = "Stop the job";
 /// The accessible name of the mat drawing.
 pub const DRAWING_NAME: &str = "The mat with the job's shapes";
-/// The button of the message after "Not now".
-pub const OPEN_AGAIN: &str = "Open the start check";
+/// The button of a card folded with "Not now".
+pub const OPEN_AGAIN: &str = "Show the check";
 /// The hover card of [`OPEN_AGAIN`].
-pub const OPEN_AGAIN_CARD: &str = "Opens the start check of this job again: what to set up on the machine, and the button that starts it.";
+pub const OPEN_AGAIN_CARD: &str = "Opens this job's start check again: what to set up on the machine, and the button that starts it.";
 /// The hover card of [`NOT_NOW`].
-pub const NOT_NOW_HINT: &str = "Closes this check and starts nothing. The job keeps waiting, and the jobs behind it on this machine wait too. The message at the bottom of the window opens the check again.";
+pub const NOT_NOW_HINT: &str = "Folds this check to its title and starts nothing. The job keeps waiting, and the jobs behind it on this machine wait too. Show the check opens it again.";
+/// Why the start button of a Simulator job's card waits.
+pub const SIM_HOLD: &str = "The simulation of the step before plays first.";
 /// The hover card of [`STOP_JOB`].
 pub const STOP_HINT: &str = "Ends the whole job here. The steps that did not run yet are dropped, and nothing more is sent for this job.";
 /// The hover card of a tick box.
 pub const TICK_HINT: &str = "Tick it once this is right on your machine. Ticking is optional: it only helps you keep track, and the start button works without it.";
+/// The heading of what differs on the machine since the job that runs
+/// again ran ([`Check::changed_since`]).
+pub const CHANGED: &str = "Changed since then";
+/// The hover card of [`CHANGED`].
+pub const CHANGED_CARD: &str = "The settings of your plotter or its mat are not the way they were when this job ran. Run it as then keeps the old ones, which is fine if that is what you want. To have the job planned for the machine as it is now, press Use these settings instead. That works only while no part of the job has run.";
+/// The start button of a job on a changed machine.
+pub const AS_THEN: &str = "Run it as then";
+/// The hover card of [`AS_THEN`].
+pub const AS_THEN_CARD: &str = "Runs the job exactly as it was sent then, with the old settings of the plotter and its mat. On a plotter it moves right away.";
+/// The other way for such a job.
+pub const USE_INSTEAD: &str = "Use these settings instead";
+/// The hover card of [`USE_INSTEAD`].
+pub const USE_INSTEAD_CARD: &str = "Takes this job out of the line, opens its project file and puts the job's settings back on it. Then send it from Prepare, and FlatCraft plans it for the machine as it is now.";
+/// Why [`USE_INSTEAD`] is dimmed once a part of the job ran.
+pub const USE_LATE_WHY: &str =
+    "A part of this job ran already. Run the rest as then, or stop the job.";
 /// The line under the test machine's name: it moves nothing and is
 /// always ready.
 pub const TEST_MACHINE_LINE: &str = "Test machine, ready";
 
-/// The start check's [`Dialog::id`].
-pub const DIALOG_ID: &str = "start-check";
-
-/// How long a check that opened by itself ignores clicks and keys: a
+/// How long a card ignores its buttons after it first shows in Jobs: a
 /// click or key meant for something else never answers it.
 pub const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+/// How soon the window asks again for the answer of a slow disk
+/// ([`FolderLook`]).
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
 /// The largest side of the mat drawing, in points.
 pub const DRAWING: f32 = 160.0;
+/// The largest side of its texture: sharp on a Retina screen.
+const DRAWING_PX: u32 = 2 * DRAWING as u32;
 
 /// Under the dimmed start button while the design waits for a folder.
 pub const NO_FOLDER_LINE: &str = "Pick a folder above to start.";
@@ -187,6 +223,9 @@ pub fn failure_line(c: &Check) -> Option<String> {
 
 /// The filled button of `c`.
 pub fn start_label(c: &Check) -> String {
+    if !c.changed_since.is_empty() {
+        return AS_THEN.into();
+    }
     match (&c.reason, &c.tool) {
         (_, ToolLine::Pen) => "Start drawing".into(),
         (CheckReason::NextStep, _) => format!("Start step {}", c.step_index + 1),
@@ -196,6 +235,9 @@ pub fn start_label(c: &Check) -> String {
 
 /// The hover card of the filled button of `c`.
 pub fn start_hint(c: &Check) -> &'static str {
+    if !c.changed_since.is_empty() {
+        return AS_THEN_CARD;
+    }
     match c.tool {
         ToolLine::Pen => {
             "Sends this to the machine: the pen starts drawing now. Check the lines above first."
@@ -215,19 +257,15 @@ pub fn stops(c: &Check) -> bool {
     )
 }
 
-/// The message after "Not now".
-pub fn waits(job: &str, machine: &str) -> String {
-    format!("\"{job}\" waits for you on {machine}.")
-}
-
 /// True for a check the start check answers (not a folder wait).
 pub fn is_start_check(c: &Check) -> bool {
     c.reason != CheckReason::Folder
 }
 
 /// Which check of a job: the same job waits again at a later step or a
-/// resume, and that check shows again.
-pub(crate) type Key = (JobId, usize, &'static str);
+/// resume, and that check shows again. The same check with other lines
+/// ([`Check::changed_since`]) has the same key but gets a new card.
+pub type Key = (JobId, usize, &'static str);
 
 pub(crate) fn key(id: JobId, c: &Check) -> Key {
     let kind = match c.reason {
@@ -250,7 +288,7 @@ pub fn numbered(actions: &[String]) -> String {
         .join("\n")
 }
 
-/// The open start check.
+/// The start check of one waiting job: a card in Jobs.
 pub struct StartCheck {
     pub job: JobId,
     pub check: Check,
@@ -259,16 +297,24 @@ pub struct StartCheck {
     /// title names it the same way); `None` keeps the job's own name.
     pub name: Option<String>,
     /// The colour of the step it is about (`Tokens::step_colours`), a dot
-    /// before the head of the card between steps; `None` shows no dot.
+    /// before the head of the card between steps (a step with a material
+    /// colour shows its square there); `None` shows no mark.
     pub colour: Option<u8>,
     /// The tick boxes: machine, mat, material, blade or pen.
     pub ticked: [bool; 4],
-    /// When it opened by itself (not from a button), by the window's
-    /// clock: it ignores clicks and keys for [`QUIET`] from then.
-    pub opened_by_itself: Option<std::time::Instant>,
+    /// Why its start button waits for something else than the machine or
+    /// a save, set every frame: a Simulator job's step before still plays
+    /// ([`SIM_HOLD`]).
+    pub hold: Option<&'static str>,
+    /// The mark of the job's machine (Eject, an end not seen, a reset),
+    /// with its line and button on the card; set every frame.
+    pub(crate) mark: Option<super::machines_panel::Marked>,
     /// The save area: the person's design has no file or unsaved changes
     /// (only at the check of the first step, with "Offer to save" on).
     pub offer: Option<OfferState>,
+    /// Whether the last save folder is there, while the disk did not
+    /// answer yet: the area shows no folder until then.
+    look: Option<FolderLook>,
     /// The design changed after Send: a note says it goes without saving.
     pub changed: bool,
     /// The design was saved meanwhile exactly as clicked: Start notes
@@ -289,15 +335,69 @@ pub struct StartCheck {
     pub use_why: Option<&'static str>,
     /// "Use those" was clicked in this frame.
     use_clicked: bool,
+    /// The job writes a file: nothing on the card is about a mat.
+    writes_file: bool,
+    /// Where "Use these settings instead" goes; `None` for a job that
+    /// repeats none.
+    pub(crate) instead: Option<again::Instead>,
     /// The job's thumbnail (PNG): the mat with the sheet and the shapes.
     drawing: Option<Arc<Vec<u8>>>,
-    texture: Option<egui::TextureHandle>,
+    picture: OnePicture,
 }
 
-/// What the start check of a job offers about saving its design: the
-/// area, the "changed after Send" note, and a file saved meanwhile (see
-/// [`super::FlatCraftApp::job_offer_state`]).
-pub type OfferOf = (Option<OfferState>, bool, Option<PathBuf>);
+/// What the save area of a start check is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OfferFor {
+    /// A design without a file.
+    New,
+    /// This file, which has unsaved changes.
+    Changes(PathBuf),
+}
+
+/// What the start check of a job offers about saving its design, read
+/// from the session alone (see [`super::FlatCraftApp::job_offer`]): cheap
+/// enough for every frame. [`super::FlatCraftApp::take_offer`] puts it on
+/// a card.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct OfferNow {
+    /// The save area.
+    area: Option<OfferFor>,
+    /// The "changed after Send" note.
+    changed: bool,
+    /// A file the design was saved to meanwhile.
+    adopt: Option<PathBuf>,
+}
+
+/// A look whether the last save folder is still there, on a thread of
+/// its own: a disk that hangs never holds the window.
+struct FolderLook(Receiver<Option<PathBuf>>);
+
+impl FolderLook {
+    /// Looks for `folder` with `check`. Without a thread there is no
+    /// answer, and the person picks the folder.
+    fn start(check: &FolderCheck, folder: PathBuf) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let check = check.clone();
+        let _ = std::thread::Builder::new()
+            .name("flatcraft-folder".into())
+            .spawn(move || {
+                let there = (check.0)(&folder);
+                let _ = tx.send(there.then_some(folder));
+            });
+        Self(rx)
+    }
+
+    /// The answer, waiting for it until `deadline` at most; `None` while
+    /// there is none. `Some(None)`: no such folder.
+    fn answer(&self, deadline: Instant) -> Option<Option<PathBuf>> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match self.0.recv_timeout(left) {
+            Ok(folder) => Some(folder),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(None),
+        }
+    }
+}
 
 impl std::fmt::Debug for StartCheck {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -317,8 +417,10 @@ impl StartCheck {
             name: None,
             colour: None,
             ticked: [false; 4],
-            opened_by_itself: None,
+            hold: None,
+            mark: None,
             offer: None,
+            look: None,
             changed: false,
             adopt: None,
             job_saving: false,
@@ -326,8 +428,10 @@ impl StartCheck {
             recall: Vec::new(),
             use_why: None,
             use_clicked: false,
+            writes_file: false,
+            instead: None,
             drawing: drawing.filter(|d| !d.is_empty()),
-            texture: None,
+            picture: OnePicture::new(Shows::Whole, DRAWING_PX),
         }
     }
 
@@ -336,35 +440,48 @@ impl StartCheck {
         title_as(&self.check, self.name.as_deref().unwrap_or(&self.check.job))
     }
 
+    /// What the start button starts, with its machine: the title, which
+    /// names no machine between steps.
+    pub fn starts(&self) -> String {
+        match self.check.reason {
+            CheckReason::NextStep => format!("{} on {}", self.title(), self.check.machine),
+            _ => self.title(),
+        }
+    }
+
     /// Names the job `name` in the title (see [`StartCheck::name`]).
     pub fn with_name(mut self, name: Option<String>) -> Self {
         self.name = name;
         self
     }
 
-    /// With what the check offers about saving (see [`OfferOf`]).
-    pub fn with_offer(mut self, (offer, changed, adopt): OfferOf) -> Self {
-        self.offer = offer;
-        self.changed = changed;
-        self.adopt = adopt;
-        self
+    /// True while the card already offers `now`: it stays as it is, with
+    /// what the person typed.
+    fn offers(&self, now: &OfferNow) -> bool {
+        let area = self.offer.as_ref().map(|o| match &o.file {
+            None => OfferFor::New,
+            Some(file) => OfferFor::Changes(file.clone()),
+        });
+        area == now.area && self.changed == now.changed && self.adopt == now.adopt
     }
 
-    /// Takes the save area `kept` of this job's check that stepped aside,
-    /// when the design is still in the same case (no file, or changes to
-    /// the same file); a kept area of another job goes back to `slot`.
-    fn take_kept(
-        &mut self,
-        kept: Option<(JobId, OfferState)>,
-        slot: &mut Option<(JobId, OfferState)>,
-    ) {
-        match (kept, &self.offer) {
-            (Some((job, offer)), Some(fresh)) if job == self.job && fresh.file == offer.file => {
-                self.offer = Some(offer);
-            }
-            (Some((job, offer)), _) if job != self.job => *slot = Some((job, offer)),
-            _ => {}
+    /// Takes the answer about the last save folder, waiting for it until
+    /// `deadline` at most: it goes into the area unless the person picked
+    /// a folder meanwhile. True while there is no answer yet.
+    fn take_folder(&mut self, deadline: Instant) -> bool {
+        let Some(look) = &self.look else {
+            return false;
+        };
+        let Some(folder) = look.answer(deadline) else {
+            return true;
+        };
+        self.look = None;
+        if let Some(offer) = &mut self.offer
+            && offer.folder.is_none()
+        {
+            offer.folder = folder;
         }
+        false
     }
 
     /// True while this check's own save runs.
@@ -385,37 +502,24 @@ impl StartCheck {
         self
     }
 
-    /// The check opened by itself at `at` (see
-    /// [`StartCheck::opened_by_itself`]).
-    pub fn opened_by_itself(mut self, at: std::time::Instant) -> Self {
-        self.opened_by_itself = Some(at);
-        self
+    /// Which check this is (see [`key`]).
+    pub fn key(&self) -> Key {
+        key(self.job, &self.check)
     }
 
-    /// How much of its quiet moment is left at `now`.
-    pub fn quiet_left(&self, now: std::time::Instant) -> Option<std::time::Duration> {
-        let at = self.opened_by_itself?;
-        QUIET
-            .checked_sub(now.saturating_duration_since(at))
-            .filter(|d| !d.is_zero())
-    }
-
-    fn texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
-        if self.texture.is_none()
-            && let Some(png) = self.drawing.take()
-        {
-            let p = tiny_skia::Pixmap::decode_png(&png).ok()?;
-            let image = egui::ColorImage::from_rgba_premultiplied(
-                [p.width() as usize, p.height() as usize],
-                p.data(),
-            );
-            self.texture = Some(ctx.load_texture(
-                format!("flatcraft-start-check-{}", self.job.0),
-                image,
-                egui::TextureOptions::LINEAR,
-            ));
+    /// The mat drawing and its size on the card, which it has from the
+    /// start; the picture comes once it is decoded. Of a job run again it
+    /// comes from a file anybody can edit.
+    fn drawing(&mut self, ctx: &egui::Context) -> Option<(egui::Vec2, Option<Picture>)> {
+        let png = self.drawing.as_ref()?;
+        let (w, h) = picture_size(png)?;
+        let key = format!("start-check-{}", self.job.0);
+        let picture = self.picture.get(ctx, &key, || Source::Png(Arc::clone(png)));
+        if picture.is_none() && !self.picture.waits_for(&key) {
+            return None;
         }
-        self.texture.clone()
+        let size = job_picture::fitted(egui::vec2(w as f32, h as f32), egui::Vec2::splat(DRAWING));
+        Some((size, picture))
     }
 }
 
@@ -436,52 +540,266 @@ fn save_hold(
         })
 }
 
-/// The start checks of the window: the open one, and the ones the person
-/// put off with "Not now".
+/// What the person did on a card in a frame: done after the frame drew
+/// ([`super::FlatCraftApp::start_check_cards`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardAnswer {
+    /// The start button (or the Jobs bar's Start for the picked card).
+    Start,
+    /// "Stop the job".
+    Stop,
+    /// "Not now": the card folds to its title.
+    NotNow,
+    /// "Show the check": a folded card opens again.
+    Show,
+    /// "Use these settings instead" of a job on a changed machine.
+    UseSettings,
+}
+
+/// Looks whether a folder is there; tests replace it.
+#[derive(Clone)]
+pub struct FolderCheck(pub Arc<dyn Fn(&Path) -> bool + Send + Sync>);
+
+impl Default for FolderCheck {
+    fn default() -> Self {
+        Self(Arc::new(Path::is_dir))
+    }
+}
+
+impl std::fmt::Debug for FolderCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FolderCheck")
+    }
+}
+
+/// When a card showed.
+#[derive(Debug, Clone)]
+struct Seen {
+    at: Instant,
+    /// What went down in its quiet moment and is not up again.
+    held: Held,
+    /// Part of the ids on the card: a press that began on the card
+    /// before never ends as a click on this one.
+    turn: u64,
+    /// The buttons stand at the foot of the panel ([`foot_ui`]).
+    at_foot: bool,
+    /// Part of the ids of its buttons, new whenever they move between the
+    /// card and the foot.
+    buttons: u64,
+}
+
+/// The buttons of a card that stand at the foot of the Jobs panel, with
+/// what the card worked out for them in this frame ([`card_in`]).
+pub(crate) struct Foot {
+    key: Key,
+    /// [`Seen::buttons`].
+    buttons: u64,
+    blocked: Option<String>,
+    guard: super::dialog::StartGuard,
+    too_soon: bool,
+}
+
+/// The start checks of the window: one card per job that waits at its
+/// check, in the runner's order, and what each card went through.
 #[derive(Debug, Default)]
 pub struct StartChecks {
-    pub open: Option<StartCheck>,
-    /// Checks put off with "Not now": they do not open on their own again.
-    dismissed: HashSet<Key>,
-    /// The job whose check the person asked for (a message's button).
-    asked: Option<JobId>,
-    /// The job whose check stepped aside for another dialog: it comes
-    /// back first once that dialog is closed.
-    aside: Option<JobId>,
-    /// The save area of a check that stepped aside (for another dialog or
-    /// a simulation hold): its picks and its last failed save come back
-    /// with it while the design is still in the same case.
-    kept: Option<(JobId, OfferState)>,
+    /// One per job waiting at a start check, in the runner's order.
+    pub cards: Vec<StartCheck>,
+    /// Folded with "Not now" (D9). A later check of the same job is
+    /// another key and opens unfolded.
+    folded: HashSet<Key>,
+    /// When each card showed in Jobs, by the window's clock: it ignores
+    /// its buttons for [`QUIET`] from then (D11). A card drawn again after
+    /// a frame without it (back in Jobs, unfolded) starts again.
+    first_seen: HashMap<Key, Seen>,
+    /// How often a card showed ([`Seen::turn`]).
+    turns: u64,
+    /// The pass each card was last drawn in.
+    drawn: HashMap<Key, u64>,
+    /// Every key that was down when the card showed is up again: a key
+    /// press may count on its start button.
+    armed: HashSet<Key>,
+    /// A job waits for a folder to save into: it has no card, but its
+    /// button stands under its step.
+    folder_waits: bool,
     /// The runner's revision at the last look.
     scanned: Option<u64>,
-    /// The jobs waiting at a start check, in the runner's order.
-    waits: Vec<(JobId, Check)>,
+    /// What the person did on the cards and the Jobs bar in this frame.
+    answers: Vec<(Key, CardAnswer)>,
+    /// The mark buttons pressed on the cards in this frame.
+    pub(crate) marks: Vec<super::machines_panel::MarkAsk>,
+    /// Looks whether the last save folder is there, on a thread of its
+    /// own and only for a new offer ([`FolderLook`]).
+    pub folder_check: FolderCheck,
 }
 
 impl StartChecks {
-    /// Keeps the save area of `open`, which steps aside, for when it
-    /// comes back.
-    fn keep(&mut self, open: StartCheck) {
-        if let Some(offer) = open.offer {
-            self.kept = Some((open.job, offer));
+    /// The card of job `job`, if it waits at its start check.
+    pub fn card(&self, job: JobId) -> Option<&StartCheck> {
+        self.cards.iter().find(|c| c.job == job)
+    }
+
+    pub(crate) fn card_mut(&mut self, job: JobId) -> Option<&mut StartCheck> {
+        self.cards.iter_mut().find(|c| c.job == job)
+    }
+
+    /// How many jobs wait at a start check, folded cards too.
+    pub fn waiting(&self) -> usize {
+        self.cards.len()
+    }
+
+    /// True while a card waits for the disk to say whether the last save
+    /// folder is there.
+    pub fn looking(&self) -> bool {
+        self.cards.iter().any(|c| c.look.is_some())
+    }
+
+    /// Takes the mat drawings that came in.
+    pub(crate) fn take_drawings(&mut self, ctx: &egui::Context) {
+        for card in &mut self.cards {
+            card.picture.take(ctx);
         }
     }
 
-    /// Opens the check of job `id` again (a message's button).
-    pub fn ask(&mut self, id: JobId) {
-        self.asked = Some(id);
+    /// The mat drawing of a card is being decoded.
+    pub fn draws(&self) -> bool {
+        self.cards.iter().any(|c| c.picture.busy())
+    }
+
+    /// Opens the folded card of job `job` again.
+    pub fn show(&mut self, job: JobId) {
+        self.folded.retain(|k| k.0 != job);
+    }
+
+    /// True while the card of job `job` is folded with "Not now".
+    pub fn folded(&self, job: JobId) -> bool {
+        self.card(job)
+            .is_some_and(|c| self.folded.contains(&c.key()))
+    }
+
+    /// True while the card of job `job` ignores its buttons at `now`: it
+    /// did not show in Jobs yet, or less than [`QUIET`] ago.
+    pub fn quiet(&self, job: JobId, now: Instant) -> bool {
+        self.quiet_left(job, now).is_some()
+    }
+
+    /// True when a click of this frame does not count for the card of job
+    /// `job`: the card is quiet, or the press began while it was. (A key
+    /// held since then never gets to a button, see [`Held::follow`].)
+    pub(crate) fn too_soon(&self, job: JobId, now: Instant, ctx: &egui::Context) -> bool {
+        let seen = self.card(job).and_then(|c| self.first_seen.get(&c.key()));
+        self.quiet(job, now) || seen.is_some_and(|s| s.held.ends(ctx))
+    }
+
+    fn quiet_left(&self, job: JobId, now: Instant) -> Option<std::time::Duration> {
+        let Some(c) = self.card(job) else {
+            return Some(QUIET);
+        };
+        let Some(seen) = self.first_seen.get(&c.key()) else {
+            return Some(QUIET);
+        };
+        QUIET
+            .checked_sub(now.saturating_duration_since(seen.at))
+            .filter(|d| !d.is_zero())
+    }
+
+    /// The answers of this frame, by job (for a window of its own in the
+    /// tests; the app takes them itself).
+    pub fn take_answers(&mut self) -> Vec<(JobId, CardAnswer)> {
+        std::mem::take(&mut self.answers)
+            .into_iter()
+            .map(|(k, a)| (k.0, a))
+            .collect()
+    }
+
+    /// True when the card of job `job` was drawn whole in the pass before
+    /// `pass`: the Jobs bar, drawn before the cards, may start it.
+    pub(crate) fn on_screen(&self, job: JobId, pass: u64) -> bool {
+        self.card(job)
+            .and_then(|c| self.drawn.get(&c.key()))
+            .is_some_and(|p| p + 1 >= pass)
+    }
+
+    /// The Jobs bar's Start for the card `key`, done after the frame. Never
+    /// for a job on a changed machine, which only its card starts.
+    pub fn start_from_bar(&mut self, key: Key) {
+        let changed = self
+            .card(key.0)
+            .is_some_and(|c| !c.check.changed_since.is_empty());
+        if !changed {
+            self.answers.push((key, CardAnswer::Start));
+        }
+    }
+
+    /// Forgets the card of `key` was ever shown: drawn next, it is quiet
+    /// again and arms again.
+    fn unseen(&mut self, key: &Key) {
+        self.first_seen.remove(key);
+        self.drawn.remove(key);
+        self.armed.remove(key);
+    }
+
+    /// Keeps only what belongs to the cards there are.
+    fn prune(&mut self) {
+        let keys: HashSet<Key> = self.cards.iter().map(StartCheck::key).collect();
+        self.folded.retain(|k| keys.contains(k));
+        self.first_seen.retain(|k, _| keys.contains(k));
+        self.drawn.retain(|k, _| keys.contains(k));
+        self.armed.retain(|k| keys.contains(k));
     }
 }
 
-/// One line: a tick box with the line's name, then its value and a dimmed
-/// line under it.
+/// `words` with the square of `swatch` right after the last one, also when
+/// they wrap: they leave its room free on every line.
+fn words(ui: &mut Ui, t: &Tokens, words: RichText, swatch: Option<&Swatch>) {
+    let Some(swatch) = swatch else {
+        ui.add(egui::Label::new(words).wrap());
+        return;
+    };
+    let side = metrics::MARKER_W;
+    let room = ui.available_width() - metrics::SPACE_4 - side;
+    let galley = egui::WidgetText::from(words).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        room,
+        egui::TextStyle::Body,
+    );
+    let last = galley.rows.last().map(|row| row.rect());
+    let r = ui.add(egui::Label::new(galley));
+    let last = last
+        .unwrap_or(egui::Rect::ZERO)
+        .translate(r.rect.min.to_vec2());
+    let at = egui::Rect::from_center_size(
+        last.right_center() + egui::vec2(metrics::SPACE_4 + side / 2.0, 0.0),
+        egui::Vec2::splat(side),
+    );
+    let square = ui.interact(at, r.id.with("swatch"), egui::Sense::hover());
+    super::jobs::panel::paint_swatch(ui, t, swatch, at, &square);
+}
+
+/// One line: a tick box with the line's name (without `ticked` only the
+/// name), then its value and a dimmed line under it.
 fn line(
     ui: &mut Ui,
     t: &Tokens,
-    ticked: &mut bool,
+    ticked: Option<&mut bool>,
     name: &str,
     value: &str,
     sub: Option<&str>,
+    extra: impl FnOnce(&mut Ui),
+) {
+    line_with(ui, t, ticked, name, (value, None), (sub, None), extra);
+}
+
+/// [`line`], the value and the line under it each with the colour square it
+/// is about.
+fn line_with(
+    ui: &mut Ui,
+    t: &Tokens,
+    ticked: Option<&mut bool>,
+    name: &str,
+    (value, value_square): (&str, Option<&Swatch>),
+    (sub, sub_square): (Option<&str>, Option<&Swatch>),
     extra: impl FnOnce(&mut Ui),
 ) {
     ui.horizontal_top(|ui| {
@@ -491,6 +809,10 @@ fn line(
             egui::Layout::left_to_right(egui::Align::Min),
             |ui| {
                 ui.set_min_width(metrics::LABEL_MAX);
+                let Some(ticked) = ticked else {
+                    ui.label(RichText::new(name).color(t.text));
+                    return;
+                };
                 let r = ui.checkbox(ticked, name);
                 set_name(ui, &r, name);
                 card(&r, name, TICK_HINT, None, false);
@@ -498,231 +820,523 @@ fn line(
         );
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = metrics::SPACE_2;
-            ui.add(egui::Label::new(RichText::new(value).color(t.text).strong()).wrap());
+            let value = RichText::new(value).color(t.text).strong();
+            words(ui, t, value, value_square);
             if let Some(sub) = sub {
-                ui.add(egui::Label::new(RichText::new(sub).color(t.text_dim)).wrap());
+                words(ui, t, RichText::new(sub).color(t.text_dim), sub_square);
             }
             extra(ui);
         });
     });
 }
 
-/// Shows the open check and returns the answer of this frame: Primary
-/// starts, Secondary stops the job, Cancel is "Not now". `now` is the
-/// window's clock, for the quiet moment of a check that opened by itself.
-/// `keyboard`: the person's "Reach the start button with the keyboard"
-/// (Tab reaches the start button; see [`Dialog::keyboard_primary`]).
-pub fn show(
-    ctx: &egui::Context,
-    open: &mut StartCheck,
+/// Draws the card of job `job` (nothing when it has none): a frame with
+/// the title, then folded only "Show the check", else the check
+/// ([`body`]), the mark of its machine with its button, and the footer:
+/// "Not now", "Stop the job" (when [`stops`]) and the start button
+/// ([`super::dialog::start_button`]). `keyboard`: the person's "Reach the
+/// start button with the keyboard" and this card is the picked one. For
+/// its first [`QUIET`] in Jobs the card's buttons do nothing. What the
+/// person did is done after the frame ([`StartChecks::take_answers`]).
+pub fn card_ui(
+    ui: &mut Ui,
+    sc: &mut StartChecks,
+    job: JobId,
     t: &Tokens,
-    now: std::time::Instant,
     keyboard: bool,
-) -> Option<Answer> {
-    let quiet = open.quiet_left(now);
-    if let Some(left) = quiet {
+    now: Instant,
+) {
+    card_in(ui, sc, job, t, keyboard, now, false);
+}
+
+/// [`card_ui`]. With `at_foot` its buttons are left out and returned, for
+/// the foot of the panel ([`foot_ui`]). When they change their place, the
+/// card is quiet again: they may stand where another card's just stood.
+pub(crate) fn card_in(
+    ui: &mut Ui,
+    sc: &mut StartChecks,
+    job: JobId,
+    t: &Tokens,
+    keyboard: bool,
+    now: Instant,
+    at_foot: bool,
+) -> Option<Foot> {
+    let i = sc.cards.iter().position(|c| c.job == job)?;
+    let k = sc.cards[i].key();
+    let ctx = ui.ctx().clone();
+    let folded = sc.folded.contains(&k);
+    // Drawn whole for the first time, or again after a frame without it:
+    // quiet from now, armed again once every key is up, and a focus the
+    // start button had belongs to the card it was.
+    let mut reappears = false;
+    let mut armed = false;
+    if !folded {
+        let pass = ctx.cumulative_pass_nr();
+        let again = sc.drawn.get(&k).is_none_or(|p| p + 1 < pass);
+        let before = sc.first_seen.get(&k).filter(|_| !again);
+        reappears = before.is_none_or(|s| s.at_foot != at_foot);
+        // What the person types on stays the same card.
+        let turn = before.map(|s| s.turn);
+        sc.drawn.insert(k, pass);
+        if reappears {
+            sc.turns += 1;
+            let buttons = sc.turns;
+            sc.first_seen.insert(
+                k,
+                Seen {
+                    at: now,
+                    held: Held::default(),
+                    turn: turn.unwrap_or(buttons),
+                    at_foot,
+                    buttons,
+                },
+            );
+            sc.armed.remove(&k);
+        }
+        armed = sc.armed.contains(&k);
+        if !armed && ctx.input(|inp| inp.keys_down.is_empty()) {
+            sc.armed.insert(k);
+        }
+    }
+    let turn = sc.first_seen.get(&k).map(|s| s.turn);
+    let buttons = sc.first_seen.get(&k).map_or(0, |s| s.buttons);
+    let quiet = sc.quiet_left(job, now);
+    if let Some(left) = quiet.filter(|_| !folded) {
         ctx.request_repaint_after(left);
     }
-    let c = open.check.clone();
-    let head = open
-        .colour
-        .and_then(|i| t.step_colours.get(usize::from(i)).copied());
-    let mut dialog = Dialog::new(DIALOG_ID, Kind::Warning, open.title())
-        .title_marker(head)
-        .about(open.job.0.wrapping_mul(1024) + c.step_index as u64)
-        .primary(start_label(&c))
-        .primary_hint(start_hint(&c))
-        .primary_blocked(c.blocked.clone())
-        .cancel(NOT_NOW)
-        .cancel_hint(NOT_NOW_HINT)
-        // Enter and Escape are "Not now"; the start button takes a click,
-        // or Enter or Space once Tab reached it when the person asked so.
-        .safe_default()
-        .keyboard_primary(keyboard)
-        .quiet(quiet.is_some())
-        // The save area, the recall card and the lines may be taller than
-        // the window: they scroll, the title and the buttons stay.
-        .scrolls()
-        .blocked_line(super::save_offer::NO_FOLDER_KNIFE, NO_FOLDER_LINE);
-    if let Some(failed) = failure_line(&c) {
-        dialog = dialog.body(failed);
+    // Too soon after the card showed: what comes in was meant for
+    // something else.
+    let too_soon = sc.too_soon(job, now, &ctx);
+    if let Some(seen) = sc.first_seen.get_mut(&k) {
+        seen.held.follow(&ctx, quiet.is_some());
     }
-    dialog = dialog.body(lead(&c));
-    if stops(&c) {
-        dialog = dialog.secondary(STOP_JOB, false).secondary_hint(STOP_HINT);
-    }
-    let texture = open.texture(ctx);
-    let ticked = &mut open.ticked;
-    let offer = &mut open.offer;
-    let changed = open.changed;
-    let (job_saving, saver_busy) = (open.job_saving, open.saver_busy);
-    let recalls = &open.recall;
-    let use_why = open.use_why;
-    let mut use_clicked = false;
-    let answer = dialog.show_with(ctx, t, |ui| {
-        // The room before the next block: SPACE_8, SPACE_12 after the line.
-        let mut gap = metrics::SPACE_8;
-        // What happens to the design first: above everything else, apart
-        // from the check below by a hairline.
-        let parted = if let Some(offer) = offer.as_mut() {
-            ui.add_space(metrics::SPACE_8);
-            super::save_offer::area(ui, t, offer, Where::Knife);
-            true
-        } else if changed {
-            ui.add_space(metrics::SPACE_8);
-            changed_note(ui, t);
-            true
-        } else {
-            false
-        };
-        if parted {
-            ui.add_space(metrics::SPACE_12);
-            let y = ui.cursor().top();
-            ui.painter().hline(
-                ui.max_rect().x_range(),
-                y,
-                egui::Stroke::new(metrics::HAIRLINE, t.border),
-            );
-            gap = metrics::SPACE_12;
-        }
-        let mut space = |ui: &mut Ui| ui.add_space(std::mem::replace(&mut gap, metrics::SPACE_8));
-        if !c.hand_actions.is_empty() {
-            space(ui);
-            tone_card(
-                ui,
-                t,
-                None,
-                Some((DO_THIS_NOW, DO_THIS_NOW_CARD)),
-                &numbered(&c.hand_actions),
-                &[],
-                None,
-                Tone::Warn,
-                &[],
-            );
-        }
-        // What differs from the last good cut: only a hint.
-        if !recalls.is_empty() {
-            space(ui);
-            // An HPGL cutter takes no force or speed from FlatCraft
-            // (ruling X2).
-            let card = if recalls
-                .iter()
-                .any(flatcraft_engine::recall::StepRecall::hpgl)
-            {
-                super::recall::USE_CHECK_CARD_HPGL
-            } else {
-                super::recall::USE_CHECK_CARD
-            };
-            use_clicked = super::recall::show(ui, t, recalls, card, use_why);
-        }
-        if !c.machine_changes.is_empty() {
-            space(ui);
-            ui.label(RichText::new(MACHINE_CHANGES_HEADING).color(t.text_dim));
-            ui.add(
-                egui::Label::new(RichText::new(Change::line(&c.machine_changes)).color(t.text))
-                    .wrap(),
-            );
-        }
-        for line in &c.info {
-            space(ui);
-            ui.add(egui::Label::new(RichText::new(line).color(t.text_dim)).wrap());
-        }
-        space(ui);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
-            {
-                let connected = plug_line(&c);
-                let [machine, mat, material, tool] = ticked;
-                line(
-                    ui,
-                    t,
-                    machine,
-                    "Machine",
-                    &c.machine,
-                    Some(&connected),
-                    |ui| {
-                        // A model nobody has cut with in FlatCraft yet.
-                        if c.untested {
-                            use super::devices::{UNTESTED, untested_card};
-                            let r = ui.add(
-                                egui::Label::new(
-                                    RichText::new(UNTESTED)
-                                        .font(metrics::caption())
-                                        .color(t.warn_text),
-                                )
-                                .sense(egui::Sense::hover()),
-                            );
-                            card(&r, UNTESTED, untested_card(c.send_only), None, false);
-                        }
-                    },
-                );
-                let stays = c.mat_stays_loaded.then_some(MAT_STAYS);
-                line(ui, t, mat, "Mat", &c.mat, stays, |ui| {
-                    if let Some(tex) = &texture {
-                        let image =
-                            egui::Image::from_texture(egui::load::SizedTexture::from_handle(tex))
-                                .max_size(egui::Vec2::splat(DRAWING))
-                                .alt_text(DRAWING_NAME);
-                        ui.add(image);
+    let card = &mut sc.cards[i];
+    let drawing = (!folded).then(|| card.drawing(&ctx)).flatten();
+    let mut answer = None;
+    let mut mark_ask = None;
+    let mut foot = None;
+    ui.push_id(("flatcraft-start-card", k, turn), |ui| {
+        egui::Frame::new()
+            .fill(t.surface)
+            .stroke(egui::Stroke::new(metrics::HAIRLINE, t.border))
+            .corner_radius(t.radius)
+            .inner_margin(metrics::CARD_PAD)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
+                card_title(ui, card, t);
+                if folded {
+                    let r = ui.button(OPEN_AGAIN);
+                    super::groups::card(&r, OPEN_AGAIN, OPEN_AGAIN_CARD, None, false);
+                    if r.clicked() {
+                        answer = Some(CardAnswer::Show);
                     }
-                });
-                // The values and where they come from ("speed 5, force 10,
-                // 1 pass, blade 1 (your setting)"); an export machine
-                // shows none: the other app sets them.
-                let values = c
-                    .values
-                    .strip_prefix(&format!("{}: ", c.material))
-                    .map(str::to_string);
-                // A mirrored cut says so, for material cut from the back.
-                let numbers = match (values, flatcraft_engine::mirror::line(c.mirror)) {
-                    (Some(v), Some(how)) => Some(format!("{v}. {how}")),
-                    (v, how) => v.or_else(|| how.map(str::to_string)),
+                    return;
+                }
+                let (blocked, other_way) = body(ui, card, t, drawing, too_soon);
+                if other_way {
+                    answer = Some(CardAnswer::UseSettings);
+                }
+                // The step before plays in the Simulator first.
+                let blocked = blocked.or(card.hold.map(str::to_string));
+                if let Some(m) = &card.mark {
+                    ui.add_space(metrics::SPACE_8);
+                    mark_ask =
+                        super::machines_panel::mark_lines(ui, t, &m.id, Some(m.mark), m.back_again);
+                }
+                let guard = super::dialog::StartGuard {
+                    keyboard,
+                    armed,
+                    quiet: quiet.is_some(),
+                    new_question: reappears,
                 };
-                line(
-                    ui,
-                    t,
-                    material,
-                    "Material",
-                    &c.material,
-                    numbers.as_deref(),
-                    |_| {},
-                );
-                match &c.tool {
-                    ToolLine::Pen => line(ui, t, tool, "Pen", PEN_LINE, None, |_| {}),
-                    ToolLine::Blade { setting } => {
-                        let value = match setting {
-                            Some(n) => format!("Set to {n}"),
-                            None => BLADE_ANY.to_string(),
-                        };
-                        line(ui, t, tool, "Blade", &value, Some(BLADE_SUB), |_| {});
-                    }
+                let f = Foot {
+                    key: k,
+                    buttons,
+                    blocked,
+                    guard,
+                    too_soon,
+                };
+                if at_foot {
+                    foot = Some(f);
+                    return;
+                }
+                ui.add_space(metrics::SPACE_8);
+                answer = answer.or(card_buttons(ui, card, f, t));
+            });
+    });
+    // "Show the check" always counts.
+    if !too_soon {
+        sc.marks.extend(mark_ask);
+    }
+    if let Some(a) = answer
+        && (a == CardAnswer::Show || !too_soon)
+    {
+        sc.answers.push((k, a));
+    }
+    foot
+}
+
+/// Draws the buttons `foot` of a card at the foot of the Jobs panel, with
+/// the card's own rules: the same guard, and nothing in its quiet moment.
+/// What they start stands over them, always: another row may be picked, and
+/// the card may be scrolled away.
+pub(crate) fn foot_ui(ui: &mut Ui, sc: &mut StartChecks, foot: Foot, t: &Tokens) {
+    let (k, too_soon) = (foot.key, foot.too_soon);
+    let Some(card) = sc.cards.iter().find(|c| c.key() == k) else {
+        return;
+    };
+    ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
+    foot_title(ui, card, t);
+    if let Some(a) = card_buttons(ui, card, foot, t).filter(|_| !too_soon) {
+        sc.answers.push((k, a));
+    }
+}
+
+/// The footer of `card`: "Not now", "Stop the job" (when [`stops`]), the
+/// start button and why that one waits for a folder. Returns what was
+/// pressed.
+fn card_buttons(ui: &mut Ui, card: &StartCheck, f: Foot, t: &Tokens) -> Option<CardAnswer> {
+    let c = &card.check;
+    let blocked = f.blocked.as_deref();
+    let mut answer = None;
+    ui.push_id(("flatcraft-start-buttons", f.key, f.buttons), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let r = ui.button(NOT_NOW);
+            super::groups::card(&r, NOT_NOW, NOT_NOW_HINT, None, false);
+            if r.clicked() {
+                answer = Some(CardAnswer::NotNow);
+            }
+            if stops(c) {
+                let r = ui.button(RichText::new(STOP_JOB).color(t.danger));
+                super::groups::card(&r, STOP_JOB, STOP_HINT, None, false);
+                if r.clicked() {
+                    answer = Some(CardAnswer::Stop);
                 }
             }
+            let label = start_label(c);
+            let starts = card.starts();
+            let start = super::dialog::start_button;
+            if start(
+                ui,
+                &label,
+                Some(&starts),
+                start_hint(c),
+                blocked,
+                f.guard,
+                t,
+            ) {
+                answer = Some(CardAnswer::Start);
+            }
         });
-        ui.add_space(metrics::SPACE_8);
-        ui.add(
-            egui::Label::new(
-                RichText::new(FOOTER)
-                    .color(t.text_dim)
-                    .font(metrics::secondary()),
-            )
-            .wrap(),
-        );
-        // After the area drew: a tick or a name typed in this frame counts.
-        let hold = save_hold(offer.as_ref(), job_saving, saver_busy);
-        c.blocked.clone().or(hold.map(str::to_string))
+        // Why the start button waits for a folder, under it.
+        if blocked == Some(super::save_offer::NO_FOLDER_KNIFE) {
+            let r = ui.add(
+                egui::Label::new(
+                    RichText::new(NO_FOLDER_LINE)
+                        .font(metrics::secondary())
+                        .color(t.text_dim),
+                )
+                .wrap()
+                .sense(egui::Sense::hover()),
+            );
+            let why = super::save_offer::NO_FOLDER_KNIFE;
+            super::groups::card(&r, &start_label(c), why, None, false);
+        }
     });
-    // Too soon after it opened by itself: the click was meant for
-    // something else, as for the start button.
-    open.use_clicked = use_clicked && quiet.is_none() && use_why.is_none();
     answer
 }
 
-/// The start check `c` of job `id`, with the job's drawing, what it
-/// offers about saving (`offer`, see [`OfferOf`]) and, between steps, the
-/// colour of the step it is about (a run of the force ladder has the
-/// colour of the step that holds the pattern).
-fn check_of(runner: &JobRunner, id: JobId, c: Check, offer: OfferOf) -> StartCheck {
+/// The title line of a card: between steps the square of the step's
+/// material colour, or the dot of its step colour when it has none, then
+/// the title.
+fn card_title(ui: &mut Ui, card: &StartCheck, t: &Tokens) {
+    ui.horizontal_top(|ui| {
+        step_mark(ui, card, t);
+        ui.add(egui::Label::new(RichText::new(card.title()).color(t.text).strong()).wrap());
+    });
+}
+
+/// [`StartCheck::starts`] over the buttons at the foot of the panel. Only
+/// painted: a screen reader hears it with the start button.
+fn foot_title(ui: &mut Ui, card: &StartCheck, t: &Tokens) {
+    ui.horizontal_top(|ui| {
+        step_mark(ui, card, t);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let width = ui.available_width();
+        let text = ui.painter().layout(card.starts(), font, t.text, width);
+        let (rect, _) = ui.allocate_exact_size(text.size(), egui::Sense::hover());
+        ui.painter().galley(rect.min, text, t.text);
+    });
+}
+
+/// The mark before a title between steps.
+fn step_mark(ui: &mut Ui, card: &StartCheck, t: &Tokens) {
+    let sheet = card.colour.and(card.check.material_colour);
+    let head = card
+        .colour
+        .and_then(|i| t.step_colours.get(usize::from(i)).copied());
+    if let Some(colour) = head {
+        // The square itself has its name at the material's words.
+        let h = metrics::line_height(ui, &egui::TextStyle::Body.resolve(ui.style()));
+        let (slot, _) =
+            ui.allocate_exact_size(egui::vec2(metrics::MARKER_W, h), egui::Sense::hover());
+        if let Some(sheet) = sheet {
+            let at =
+                egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(metrics::MARKER_W));
+            super::jobs::panel::paint_square(ui, t, sheet, at);
+        } else {
+            ui.painter()
+                .circle_filled(slot.center(), metrics::MARKER_W / 2.0, colour);
+        }
+    }
+}
+
+/// What changed on the machine since the job of `open` ran, and "Use these
+/// settings instead". True when it was pressed.
+fn changed_block(ui: &mut Ui, open: &StartCheck, t: &Tokens) -> bool {
+    let other = HintButton {
+        label: USE_INSTEAD,
+        card: USE_INSTEAD_CARD,
+        why: open.instead.as_ref().and_then(|i| i.why),
+    };
+    let title = Some((CHANGED, CHANGED_CARD));
+    tone_card_with(ui, t, None, title, Tone::Warn, &[other], |ui| {
+        // Each change stands alone, also where a line wraps.
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
+            for line in &open.check.changed_since {
+                ui.add(egui::Label::new(RichText::new(line).color(t.text)).wrap());
+            }
+        });
+    })
+    .is_some()
+}
+
+/// Everything between the title and the footer of a job that writes a file:
+/// what changed, and the machine. Nobody loads a mat for it. True when "Use
+/// these settings instead" was pressed.
+fn file_body(ui: &mut Ui, open: &StartCheck, t: &Tokens) -> bool {
+    let c = &open.check;
+    if let Some(text) = failure_line(c) {
+        ui.add(egui::Label::new(RichText::new(text).color(t.text_dim)).wrap());
+    }
+    ui.add_space(metrics::SPACE_8);
+    let other_way = !c.changed_since.is_empty() && changed_block(ui, open, t);
+    ui.add_space(metrics::SPACE_8);
+    line(ui, t, None, "Machine", &c.machine, Some(&c.model), |_| {});
+    other_way
+}
+
+/// Everything between the title and the footer; returns the reason Start
+/// waits, if any, and whether "Use these settings instead" was pressed.
+pub(crate) fn body(
+    ui: &mut Ui,
+    open: &mut StartCheck,
+    t: &Tokens,
+    drawing: Option<(egui::Vec2, Option<Picture>)>,
+    too_soon: bool,
+) -> (Option<String>, bool) {
+    if open.writes_file {
+        return (open.check.blocked.clone(), file_body(ui, open, t));
+    }
+    let c = open.check.clone();
+    // The lines under the title, dimmed: what failed, then what to check.
+    for text in failure_line(&c).into_iter().chain([lead(&c)]) {
+        ui.add(egui::Label::new(RichText::new(text).color(t.text_dim)).wrap());
+    }
+    let changed = open.changed;
+    let (job_saving, saver_busy) = (open.job_saving, open.saver_busy);
+    let use_why = open.use_why;
+    let mut use_clicked = false;
+    let mut other_way = false;
+    if !c.changed_since.is_empty() {
+        ui.add_space(metrics::SPACE_8);
+        other_way = changed_block(ui, open, t);
+    }
+    // Before the save area, which is tall: in a low window it would push
+    // what the person has to do below the edge.
+    if !c.hand_actions.is_empty() {
+        ui.add_space(metrics::SPACE_8);
+        tone_card(
+            ui,
+            t,
+            None,
+            Some((DO_THIS_NOW, DO_THIS_NOW_CARD)),
+            &numbered(&c.hand_actions),
+            &[],
+            None,
+            Tone::Warn,
+            &[],
+        );
+    }
+    // The room before the next block: SPACE_8, SPACE_12 after the line.
+    let mut gap = metrics::SPACE_8;
+    // What happens to the design, apart from the check below by a hairline.
+    let parted = if let Some(offer) = open.offer.as_mut() {
+        ui.add_space(metrics::SPACE_8);
+        super::save_offer::area(ui, t, offer, Where::Knife);
+        true
+    } else if changed {
+        ui.add_space(metrics::SPACE_8);
+        changed_note(ui, t);
+        true
+    } else {
+        false
+    };
+    if parted {
+        ui.add_space(metrics::SPACE_12);
+        let y = ui.cursor().top();
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            y,
+            egui::Stroke::new(metrics::HAIRLINE, t.border),
+        );
+        gap = metrics::SPACE_12;
+    }
+    let mut space = |ui: &mut Ui| ui.add_space(std::mem::replace(&mut gap, metrics::SPACE_8));
+    // What differs from the last good cut: only a hint.
+    let recalls = &open.recall;
+    if !recalls.is_empty() {
+        space(ui);
+        // An HPGL cutter takes no force or speed from FlatCraft
+        // (ruling X2).
+        let card = if recalls
+            .iter()
+            .any(flatcraft_engine::recall::StepRecall::hpgl)
+        {
+            super::recall::USE_CHECK_CARD_HPGL
+        } else {
+            super::recall::USE_CHECK_CARD
+        };
+        use_clicked = super::recall::show(ui, t, recalls, card, use_why);
+    }
+    if !c.machine_changes.is_empty() {
+        space(ui);
+        ui.label(RichText::new(MACHINE_CHANGES_HEADING).color(t.text_dim));
+        ui.add(
+            egui::Label::new(RichText::new(Change::line(&c.machine_changes)).color(t.text)).wrap(),
+        );
+    }
+    for line in &c.info {
+        space(ui);
+        ui.add(egui::Label::new(RichText::new(line).color(t.text_dim)).wrap());
+    }
+    space(ui);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
+        {
+            let connected = plug_line(&c);
+            let [machine, mat, material, tool] = open.ticked.each_mut().map(Some);
+            line(
+                ui,
+                t,
+                machine,
+                "Machine",
+                &c.machine,
+                Some(&connected),
+                |ui| {
+                    // A model nobody has cut with in FlatCraft yet.
+                    if c.untested {
+                        use super::devices::{UNTESTED, untested_card};
+                        let r = ui.add(
+                            egui::Label::new(
+                                RichText::new(UNTESTED)
+                                    .font(metrics::caption())
+                                    .color(t.warn_text),
+                            )
+                            .sense(egui::Sense::hover()),
+                        );
+                        card(&r, UNTESTED, untested_card(c.send_only), None, false);
+                    }
+                },
+            );
+            let stays = c.mat_stays_loaded.then_some(MAT_STAYS);
+            line(ui, t, mat, "Mat", &c.mat, stays, |ui| {
+                if let Some((size, picture)) = &drawing {
+                    // Whole in the narrowest panel, too.
+                    let size = *size * (ui.available_width() / size.x).min(1.0);
+                    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    if let Some(picture) = picture {
+                        let tex = egui::load::SizedTexture::new(picture.tex.id(), size);
+                        egui::Image::from_texture(tex).paint_at(ui, rect);
+                    }
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Image, true, DRAWING_NAME)
+                    });
+                }
+            });
+            // The values and where they come from ("speed 5, force 10,
+            // 1 pass, blade 1 (your setting)"); an export machine
+            // shows none: the other app sets them.
+            let values = c
+                .values
+                .strip_prefix(&format!("{}: ", c.material))
+                .map(str::to_string);
+            // The colour is the sheet's, or the pen's for a pen step.
+            let swatch = c.material_colour.map(Swatch::named);
+            let (sheet, pen) = match c.tool {
+                ToolLine::Blade { .. } => (swatch, None),
+                ToolLine::Pen => (None, swatch),
+            };
+            // A mirrored cut says so, for material cut from the back.
+            let numbers = match (values, flatcraft_engine::mirror::line(c.mirror)) {
+                (Some(v), Some(how)) => Some(format!("{v}. {how}")),
+                (v, how) => v.or_else(|| how.map(str::to_string)),
+            };
+            let named = in_colour(&c.material, sheet.as_ref().map(|s| s.colour));
+            line_with(
+                ui,
+                t,
+                material,
+                "Material",
+                (&named, sheet.as_ref()),
+                (numbers.as_deref(), None),
+                |_| {},
+            );
+            match &c.tool {
+                ToolLine::Pen => {
+                    let colour = pen.as_ref().map(|s| format!("Colour: {}", s.material));
+                    line_with(
+                        ui,
+                        t,
+                        tool,
+                        "Pen",
+                        (PEN_LINE, None),
+                        (colour.as_deref(), pen.as_ref()),
+                        |_| {},
+                    );
+                }
+                ToolLine::Blade { setting } => {
+                    let value = match setting {
+                        Some(n) => format!("Set to {n}"),
+                        None => BLADE_ANY.to_string(),
+                    };
+                    line(ui, t, tool, "Blade", &value, Some(BLADE_SUB), |_| {});
+                }
+            }
+        }
+    });
+    ui.add_space(metrics::SPACE_8);
+    ui.add(
+        egui::Label::new(
+            RichText::new(FOOTER)
+                .color(t.text_dim)
+                .font(metrics::secondary()),
+        )
+        .wrap(),
+    );
+    // After the area drew: a tick or a name typed in this frame counts.
+    let hold = save_hold(open.offer.as_ref(), job_saving, saver_busy);
+    let blocked = c.blocked.clone().or(hold.map(str::to_string));
+    open.use_clicked = use_clicked && !too_soon && use_why.is_none();
+    (blocked, other_way)
+}
+
+/// The start check `c` of job `id`, with the job's drawing and, between
+/// steps, the colour of the step it is about (a run of the force ladder
+/// has the colour of the step that holds the pattern).
+fn check_of(runner: &JobRunner, id: JobId, c: Check) -> StartCheck {
     let frozen = runner.frozen(id);
     let drawing = frozen.as_ref().map(|j| Arc::clone(&j.thumbnail));
     let colour = frozen
@@ -730,9 +1344,12 @@ fn check_of(runner: &JobRunner, id: JobId, c: Check, offer: OfferOf) -> StartChe
         .filter(|_| c.reason == CheckReason::NextStep)
         .and_then(|j| j.steps.get(c.step_index))
         .map(|s| s.step.colour.0);
-    StartCheck::new(id, c, drawing)
-        .with_colour(colour)
-        .with_offer(offer)
+    let mut card = StartCheck::new(id, c, drawing).with_colour(colour);
+    if let Some(job) = &frozen {
+        card.writes_file = matches!(job.profile.transport, TransportSpec::File { .. });
+        card.instead = again::Instead::of(job);
+    }
+    card
 }
 
 impl super::FlatCraftApp {
@@ -787,85 +1404,105 @@ impl super::FlatCraftApp {
     }
 
     /// What the start check `c` of job `id` offers about saving the
-    /// person's design (see [`OfferOf`]): nothing but at the check of the
+    /// person's design (see [`OfferNow`]): nothing but at the check of the
     /// first step (a start, or after a failure). The area and the
     /// "changed after Send" note need "Offer to save"; a design saved
     /// meanwhile exactly as clicked is noted on the job with it on or off.
-    /// Never call it while holding the session lock.
-    pub fn job_offer_state(&self, id: JobId, c: &Check) -> OfferOf {
-        let nothing = (None, false, None);
+    /// Asked on every frame of Jobs, so it never reads the disk. Never
+    /// call it while holding the session lock.
+    fn job_offer(&self, id: JobId, c: &Check) -> OfferNow {
+        let nothing = OfferNow::default();
         let first = c.step_index == 0
             && matches!(c.reason, CheckReason::Start | CheckReason::AfterFailure(_));
         if !first {
             return nothing;
         }
-        let (offer, on, last, doc_id) = {
-            let s = super::lock(&self.session);
-            // Lock order: the session, then the runner.
-            let runner = Arc::clone(&s.jobs);
-            let Some(job) = runner.frozen(id) else {
-                return nothing;
-            };
-            let doc_id = job.at_click.map(|at| at.doc_id);
-            let live = doc_id.and_then(|d| s.doc_index(d).ok()).map(|i| &s.docs[i]);
-            let offer = job_offer(&job, runner.saved_path(id).as_deref(), live);
-            (
-                offer,
-                s.prefs.offer_save,
-                s.prefs.last_save_folder.clone(),
-                doc_id,
-            )
+        let s = super::lock(&self.session);
+        // Lock order: the session, then the runner.
+        let runner = Arc::clone(&s.jobs);
+        let Some(job) = runner.frozen(id) else {
+            return nothing;
         };
-        match offer {
-            JobOffer::Adopt(path) => (None, false, Some(path)),
-            _ if !on => nothing,
-            JobOffer::NoFile => {
-                let name = doc_id.map(|d| self.doc_name(d)).unwrap_or_default();
-                let folder = last.filter(|f| f.is_dir());
-                (Some(OfferState::no_file(name, folder)), false, None)
-            }
-            JobOffer::Changes(path) => {
-                let day = today((self.wall_clock)(), &jiff::tz::TimeZone::system());
-                (Some(OfferState::changes(path, day)), false, None)
-            }
-            JobOffer::Changed => (None, true, None),
+        let live = job
+            .at_click
+            .and_then(|at| s.doc_index(at.doc_id).ok())
+            .map(|i| &s.docs[i]);
+        let area = |area| OfferNow {
+            area: Some(area),
+            ..OfferNow::default()
+        };
+        match job_offer(&job, runner.saved_path(id).as_deref(), live) {
+            JobOffer::Adopt(path) => OfferNow {
+                adopt: Some(path),
+                ..nothing
+            },
+            _ if !s.prefs.offer_save => nothing,
+            JobOffer::NoFile => area(OfferFor::New),
+            JobOffer::Changes(path) => area(OfferFor::Changes(path)),
+            JobOffer::Changed => OfferNow {
+                changed: true,
+                ..nothing
+            },
             JobOffer::None => nothing,
         }
+    }
+
+    /// Puts the new offer `now` on `card`. Only here the last save folder
+    /// is looked at, on a thread of its own: the frame waits for the
+    /// answer as long as its budget allows ([`Self::frame_deadline`]), and
+    /// a later one comes with [`StartCheck::take_folder`]. Never call it
+    /// while holding the session lock.
+    fn take_offer(&self, card: &mut StartCheck, now: OfferNow) {
+        card.changed = now.changed;
+        card.adopt = now.adopt;
+        card.look = None;
+        card.offer = now.area.map(|area| match area {
+            OfferFor::New => {
+                let (last, doc_id) = {
+                    let s = super::lock(&self.session);
+                    let runner = Arc::clone(&s.jobs);
+                    let at = runner.frozen(card.job).and_then(|j| j.at_click);
+                    (s.prefs.last_save_folder.clone(), at.map(|at| at.doc_id))
+                };
+                let check = &self.ui.start_check.folder_check;
+                card.look = last.map(|folder| FolderLook::start(check, folder));
+                let name = doc_id.map(|d| self.doc_name(d)).unwrap_or_default();
+                OfferState::no_file(name, None)
+            }
+            OfferFor::Changes(path) => {
+                let day = today((self.wall_clock)(), &jiff::tz::TimeZone::system());
+                OfferState::changes(path, day)
+            }
+        });
+        card.take_folder(self.frame_deadline());
     }
 
     /// The start check `c` of job `id`, as [`check_of`] builds it, with
     /// what it offers about saving.
     fn build_check(&self, runner: &JobRunner, id: JobId, c: Check) -> StartCheck {
-        let offer = self.job_offer_state(id, &c);
+        let offer = self.job_offer(id, &c);
         let name = self.tab_name(runner, id, &c);
-        self.with_recall(check_of(runner, id, c, offer).with_name(name))
+        let mut card = check_of(runner, id, c).with_name(name);
+        self.take_offer(&mut card, offer);
+        self.with_recall(card)
     }
 
     /// The tab's name of the design of job `id` when the job has no file
     /// name of its own (the design had no file and nobody named the job),
     /// so the title names it as the tab and the save area do: "Untitled 1",
-    /// "Untitled 1-selection" for Cut selected only. `None` while the job
+    /// "Untitled 1-selection" for Send selected only. `None` while the job
     /// has its own name or the tab is closed. Never call it while holding
     /// the session lock.
     fn tab_name(&self, runner: &JobRunner, id: JobId, c: &Check) -> Option<String> {
         let job = runner.frozen(id)?;
-        if job.path.is_some() {
-            return None;
-        }
-        let rest = c.job.strip_prefix(flatcraft_engine::job::DEFAULT_NAME)?;
-        if !(rest.is_empty() || rest == "-selection") {
-            return None;
-        }
-        let doc = job.at_click?.doc_id;
-        super::lock(&self.session).doc_index(doc).ok()?;
-        Some(format!("{}{rest}", self.doc_name(doc)))
+        self.tab_name_of(&job, &c.job)
     }
 
     /// Fills `recall` of `check`: on a Start or AfterFailure check every
     /// step of the frozen job, on NextStep or Resume its own step, against
-    /// the last good cut on the job's plotter. An HPGL job's steps compare
-    /// no force, and speed only as the preset's `VS` (ruling X2). Never
-    /// call it while holding the session lock.
+    /// the last good cut on the job's machine. An HPGL job's steps compare
+    /// no force, and speed only as the `VS` of the preset its bytes were
+    /// made for (ruling X2). Never call it while holding the session lock.
     pub(crate) fn with_recall(&self, mut check: StartCheck) -> StartCheck {
         use flatcraft_device::Protocol;
         use flatcraft_engine::cutlog::CutLanguage;
@@ -875,7 +1512,7 @@ impl super::FlatCraftApp {
         let Some(job) = runner.frozen(check.job) else {
             return check;
         };
-        let (language, hpgl_speed) = match job.profile.protocol {
+        let (language, hpgl_speed) = match job.made_for().protocol {
             Protocol::Hpgl { speed, .. } => (CutLanguage::Hpgl, speed),
             _ => (CutLanguage::Gpgl, None),
         };
@@ -906,12 +1543,14 @@ impl super::FlatCraftApp {
                 .blade(id)
                 .map_or_else(|| id.to_string(), |b| b.name.clone())
         };
-        check.recall = flatcraft_engine::recall::recall(&log, &job.profile.id, &now, &name);
+        if let Some(here) = s.cuts_of(&job.profile, Some(&job.machine)) {
+            check.recall = flatcraft_engine::recall::recall(&log, &here, &now, &name);
+        }
         check
     }
 
     /// Why "Use those" of the open check `open` is dimmed now (the first
-    /// that applies): an agent's job, a one-off, a job between steps or
+    /// that applies): a job run again, an agent's job, a one-off, a job between steps or
     /// another job of the document running, the document closed, changed
     /// after Send or being saved, a blade that differs, nothing to put back
     /// (only an HPGL preset's VS differs). Never call it while holding the
@@ -923,6 +1562,9 @@ impl super::FlatCraftApp {
         }
         let runner = Arc::clone(&super::lock(&self.session).jobs);
         let job = runner.frozen(open.job)?;
+        if job.again.is_some() {
+            return Some(r::AGAIN_WHY);
+        }
         if job.origin == Origin::Agent {
             return Some(r::AGENT_JOB_WHY);
         }
@@ -963,11 +1605,10 @@ impl super::FlatCraftApp {
             .then_some(r::USE_PRESET_WHY)
     }
 
-    /// Why the Cut panel's "Use those" for the document `doc_id` is dimmed
+    /// Why the Plan panel's "Use those" for the document `doc_id` is dimmed
     /// now (the first that applies): a job of the document runs, pauses or
     /// waits between steps; a job of the document was frozen at its click
-    /// and has not started (with the reason its own check gives, see
-    /// [`Self::doc_job_holds`]); a blade differs; nothing to put back (only an
+    /// and has not started (see [`Self::doc_job_holds`]); a blade differs; nothing to put back (only an
     /// HPGL preset's VS differs). Never call it while holding the session
     /// lock.
     pub(crate) fn recall_use_why(
@@ -1003,7 +1644,7 @@ impl super::FlatCraftApp {
     /// With `job`, nothing happens unless it is the person's job and waits
     /// at the check of its first step (a start, or after a failure): an
     /// agent's job and a job between steps keep their values. Without
-    /// `job` (the Cut panel), nothing is applied while a job of the
+    /// `job` (the Plan panel), nothing is applied while a job of the
     /// document runs or waits at a check: an error toast says why, as the
     /// panel's dimmed button does.
     ///
@@ -1040,7 +1681,7 @@ impl super::FlatCraftApp {
                 return;
             }
         }
-        // The Cut panel's click came from a frame drawn before: a job of
+        // The Plan panel's click came from a frame drawn before: a job of
         // the document may have started or come to its check since.
         if job.is_none()
             && let Some(why) = self.doc_job_holds(&runner, doc_id)
@@ -1078,18 +1719,10 @@ impl super::FlatCraftApp {
             let d = &s.doc().document;
             (d.job.plotter_id.clone(), super::active_material(d))
         };
-        self.ui.cut.machine_pick.insert(doc_id, machine);
+        super::lock(&self.session).pick_machine(doc_id, Some(machine));
         match self.queue_send(doc_id, &plotter_id) {
             Ok(new) => {
-                if self
-                    .ui
-                    .start_check
-                    .open
-                    .as_ref()
-                    .is_some_and(|o| o.job == job)
-                {
-                    self.ui.start_check.open = None;
-                }
+                self.ui.start_check.cards.retain(|c| c.job != job);
                 self.sends.forget(job);
                 runner.cancel(job);
                 self.follow_send(ctx, new, doc_id, Some(material), false);
@@ -1098,228 +1731,263 @@ impl super::FlatCraftApp {
         }
     }
 
-    /// Opens the start check of the first job that waits at one, keeps
-    /// the open one current, and drops it when its job no longer waits.
-    /// One dialog at a time: while another dialog is open, the open check
-    /// steps aside (the job keeps waiting) and comes back after it, and no
-    /// new check opens. A check whose save runs never steps aside: it
-    /// stays while its job waits at it, so the job starts once the file is
-    /// written. Never call it while holding the session lock.
+    /// Keeps one card per job that waits at its start check, in the
+    /// runner's order: a card stays (with what the person ticked, typed
+    /// and picked) while its job waits at the same check, a new check gets
+    /// a new card, and a card goes with its wait. In Jobs, every frame,
+    /// each card learns what holds its start back now (a reset mark, a
+    /// save, the Simulator), why its "Use those" and "Use these settings
+    /// instead" are dimmed, and its machine's mark.
+    /// Never call it while holding the session lock.
     pub(crate) fn pump_start_checks(&mut self, ctx: &egui::Context) {
         let (runner, has_ui) = {
             let s = super::lock(&self.session);
             (Arc::clone(&s.jobs), s.has_ui)
         };
         if !has_ui {
-            self.ui.start_check.open = None;
+            self.ui.start_check.cards.clear();
+            self.ui.start_check.folder_waits = false;
+            self.ui.prepare.panels.jobs_wait = false;
             return;
         }
         let revision = runner.revision();
-        let sc = &mut self.ui.start_check;
-        let mut rebuild = None;
-        if sc.scanned != Some(revision) {
-            sc.scanned = Some(revision);
-            sc.waits = runner
-                .jobs()
+        if self.ui.start_check.scanned != Some(revision) {
+            self.ui.start_check.scanned = Some(revision);
+            let jobs = runner.jobs();
+            self.ui.start_check.folder_waits = jobs
+                .iter()
+                .any(|j| matches!(&j.state, JobState::Waiting(c) if !is_start_check(c)));
+            let waits: Vec<(JobId, Check)> = jobs
                 .into_iter()
                 .filter_map(|j| match j.state {
                     JobState::Waiting(c) if is_start_check(&c) => Some((j.id, c)),
                     _ => None,
                 })
                 .collect();
-            let keys: HashSet<Key> = sc.waits.iter().map(|(id, c)| key(*id, c)).collect();
-            sc.dismissed.retain(|k| keys.contains(k));
-            // The open check follows its job: gone when it no longer
-            // waits, new when it waits at another check. The same check
-            // keeps what the person picked in its save area.
-            if let Some(open) = &sc.open {
-                match sc.waits.iter().find(|(id, _)| *id == open.job) {
-                    Some((_, c)) if key(open.job, c) == key(open.job, &open.check) => {}
-                    Some((id, c)) => rebuild = Some((*id, c.clone())),
-                    None => sc.open = None,
+            let mut old: HashMap<Key, StartCheck> = std::mem::take(&mut self.ui.start_check.cards)
+                .into_iter()
+                .map(|c| (c.key(), c))
+                .collect();
+            let mut new = Vec::new();
+            let cards: Vec<StartCheck> = waits
+                .into_iter()
+                .map(|(id, c)| {
+                    let k = key(id, &c);
+                    // With other lines it is another check: what the person
+                    // saw and did on the card belongs to the old one.
+                    let same = |o: &StartCheck| o.check.changed_since == c.changed_since;
+                    old.remove(&k).filter(same).unwrap_or_else(|| {
+                        new.push(k);
+                        self.build_check(&runner, id, c)
+                    })
+                })
+                .collect();
+            let sc = &mut self.ui.start_check;
+            sc.cards = cards;
+            for k in &new {
+                sc.unseen(k);
+                sc.folded.remove(k);
+            }
+            sc.prune();
+        }
+        // What the person has to press (a card, or "Pick a folder") is in the
+        // Jobs panel.
+        let sc = &self.ui.start_check;
+        self.ui.prepare.panels.jobs_wait = !sc.cards.is_empty() || sc.folder_waits;
+        // A simulated job's next step waits until the Jobs preview played
+        // the step before, or nobody watched it (`pump_sim_jobs`).
+        for i in 0..self.ui.start_check.cards.len() {
+            let job = self.ui.start_check.cards[i].job;
+            self.ui.start_check.cards[i].hold = self.sim_holds(job).then_some(SIM_HOLD);
+        }
+        // A disk that did not answer in the frame that asked it.
+        let now = Instant::now();
+        let mut looks = false;
+        for card in &mut self.ui.start_check.cards {
+            looks |= card.take_folder(now);
+        }
+        if looks {
+            ctx.request_repaint_after(LOOK_AGAIN);
+        }
+        // The rest only shows on the cards, in Jobs.
+        if self.ui.workspace != super::Workspace::Jobs {
+            return;
+        }
+        for i in 0..self.ui.start_check.cards.len() {
+            let job = self.ui.start_check.cards[i].job;
+            let blocked = self.start_blocked(job);
+            // This job's save, from the press of Start (the saver) until
+            // the engine's mark ends; another job's save holds only a save.
+            let job_saving = runner.is_saving(job) || self.saver.saving_for(job);
+            let saver_busy = self.saver.busy() && !self.saver.saving_for(job);
+            let mark = self.card_mark(&runner, job);
+            // The design may have changed or been saved since the card was
+            // built (the person went to edit it): the save area follows,
+            // and keeps what the person typed while it offers the same.
+            if !self.ui.start_check.cards[i].saving() {
+                let now = self.job_offer(job, &self.ui.start_check.cards[i].check);
+                if !self.ui.start_check.cards[i].offers(&now) {
+                    let mut card = self.ui.start_check.cards.remove(i);
+                    self.take_offer(&mut card, now);
+                    self.ui.start_check.cards.insert(i, card);
                 }
             }
-            let waiting: HashSet<JobId> = sc.waits.iter().map(|(id, _)| *id).collect();
-            self.ui.toasts.retain(|t| match &t.action {
-                Some(ToastAction::StartCheck(id)) => waiting.contains(id),
-                _ => true,
-            });
+            let card = &mut self.ui.start_check.cards[i];
+            card.check.blocked = blocked;
+            card.job_saving = job_saving && !card.saving();
+            card.saver_busy = saver_busy && !card.saving();
+            card.mark = mark;
+            let use_why = self.use_why(&self.ui.start_check.cards[i]);
+            self.ui.start_check.cards[i].use_why = use_why;
         }
-        if let Some((id, c)) = rebuild {
-            let check = self.build_check(&runner, id, c);
-            self.ui.start_check.open = Some(check.opened_by_itself((self.clock)()));
-        }
-        let saving = self
-            .ui
-            .start_check
-            .open
-            .as_ref()
-            .is_some_and(StartCheck::saving);
-        // A simulated job's next check waits until Simulate played the
-        // step before (`pump_sim_jobs`): it steps aside meanwhile.
-        if let Some(open) = &self.ui.start_check.open
-            && !saving
-            && self.sim_holds(open.job)
-        {
-            let open = self.ui.start_check.open.take().expect("open");
-            self.ui.start_check.keep(open);
-        }
-        if super::other_modal_open(&self.ui) {
-            let sc = &mut self.ui.start_check;
-            if !saving && let Some(open) = sc.open.take() {
-                sc.aside = Some(open.job);
-                sc.keep(open);
-            }
-            return;
-        }
-        if self.ui.start_check.open.is_some() {
-            return;
-        }
-        let held: HashSet<JobId> = self
-            .ui
-            .start_check
-            .waits
-            .iter()
-            .map(|(id, _)| *id)
-            .filter(|id| self.sim_holds(*id))
-            .collect();
-        let sc = &mut self.ui.start_check;
-        let asked = sc.asked.take().filter(|a| !held.contains(a));
-        let aside = sc.aside.take();
-        let next = asked
-            .or(aside)
-            .and_then(|a| sc.waits.iter().find(|(id, _)| *id == a))
-            .filter(|(id, _)| !held.contains(id))
-            .or_else(|| {
-                sc.waits
-                    .iter()
-                    .find(|(id, c)| !held.contains(id) && !sc.dismissed.contains(&key(*id, c)))
-            })
-            .cloned();
-        if let Some((id, c)) = next {
-            sc.dismissed.remove(&key(id, &c));
-            let kept = sc.kept.take();
-            let mut check = self.build_check(&runner, id, c);
-            check.take_kept(kept, &mut self.ui.start_check.kept);
-            self.ui.start_check.open = Some(if asked.is_some_and(|a| a == id) {
-                check
-            } else {
-                check.opened_by_itself((self.clock)())
-            });
-            self.ui
-                .toasts
-                .retain(|t| t.action != Some(ToastAction::StartCheck(id)));
-            ctx.request_repaint();
-        }
+        self.pump_use_instead(ctx);
     }
 
-    /// Shows the open start check and does what the person answered.
-    pub(crate) fn start_check_dialog(&mut self, ctx: &egui::Context) {
-        let t = self.tokens;
-        let Some(job) = self.ui.start_check.open.as_ref().map(|o| o.job) else {
-            return;
-        };
-        let now = (self.clock)();
-        let keyboard = super::lock(&self.session).prefs.keyboard_start;
-        let blocked = self.start_blocked(job);
+    /// The mark of the machine of job `job` as its card shows it: the
+    /// Machines panel's rule ([`super::machines_panel::shown_mark`]).
+    /// Never call it while holding the session lock.
+    fn card_mark(&self, runner: &JobRunner, job: JobId) -> Option<super::machines_panel::Marked> {
+        use flatcraft_engine::machines::MarkKind;
+        let machine = runner.get(job)?.machine;
+        let s = super::lock(&self.session);
+        let m = s.machines.get(&machine)?;
+        let sending = self.devices.sending.contains(&m.id);
+        let elsewhere = self.devices.elsewhere.contains(&m.id);
+        let mark = super::machines_panel::shown_mark(m, sending, elsewhere)?;
+        // Lock order: session, watch.
+        let back_again = mark == MarkKind::PowerCycle
+            && flatcraft_engine::devices::lock(&s.devices).seen_away_and_back(m);
+        Some(super::machines_panel::Marked {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            mark,
+            back_again,
+        })
+    }
+
+    /// "Pick a folder..." in a save area, on a start check card or above Send
+    /// in Prepare: the picker opens after the frame drew. The folder goes to
+    /// the area that asked; Cancel keeps the one there was. Returns whether a
+    /// button was clicked.
+    fn pick_save_folders(&mut self) -> bool {
+        /// Whose save area it is.
+        enum Area {
+            Card(JobId),
+            Design(u64),
+        }
+        let cards = self.ui.start_check.cards.iter_mut();
+        let cards = cards.filter_map(|c| Some((Area::Card(c.job), c.offer.as_mut()?)));
+        let designs = self.ui.cut.offers_mut().map(|(d, o)| (Area::Design(d), o));
+        let asked: Vec<(Area, Option<PathBuf>)> = cards
+            .chain(designs)
+            .filter_map(|(area, o)| o.take_pick().then(|| (area, o.folder.clone())))
+            .collect();
+        for (area, start) in &asked {
+            let req = FileRequest {
+                title: PICKER_TITLE.to_string(),
+                directory: super::sends::start_dir(start.as_deref(), self.documents_dir.as_deref()),
+                ..FileRequest::default()
+            };
+            let Some(dir) = self.files.pick_folder(&req) else {
+                continue;
+            };
+            let offer = match area {
+                Area::Card(job) => {
+                    let card = self.ui.start_check.card_mut(*job);
+                    card.and_then(|c| c.offer.as_mut())
+                }
+                Area::Design(doc) => self.ui.cut.offer_of(*doc),
+            };
+            if let Some(offer) = offer {
+                offer.folder = Some(dir);
+            }
+        }
+        !asked.is_empty()
+    }
+
+    /// Does what the person did on the cards and the Jobs bar in this
+    /// frame: a mark's button, "Use those", "Pick a folder...", then the
+    /// answers. An answer counts only while its card still shows the
+    /// check the job waits at.
+    pub(crate) fn start_check_cards(&mut self, ctx: &egui::Context) {
+        let marks = std::mem::take(&mut self.ui.start_check.marks);
+        let answers = std::mem::take(&mut self.ui.start_check.answers);
+        let mut acted = !marks.is_empty() || !answers.is_empty();
+        for m in marks {
+            match m {
+                super::machines_panel::MarkAsk::Reset(id) => self.clear_reset_mark(&id),
+                super::machines_panel::MarkAsk::Eject(id) => self.clear_eject_mark(&id),
+            }
+        }
         let runner: Arc<JobRunner> = Arc::clone(&super::lock(&self.session).jobs);
-        // This job's save, from the press of Start (the saver) until the
-        // engine's mark ends; another job's save holds only a save.
-        let job_saving = runner.is_saving(job) || self.saver.saving_for(job);
-        let saver_busy = self.saver.busy() && !self.saver.saving_for(job);
-        let Some(open) = &mut self.ui.start_check.open else {
-            return;
-        };
-        open.check.blocked = blocked;
-        open.job_saving = job_saving && !open.saving();
-        open.saver_busy = saver_busy && !open.saving();
-        let use_why = self
-            .ui
-            .start_check
-            .open
-            .as_ref()
-            .and_then(|o| self.use_why(o));
-        let Some(open) = &mut self.ui.start_check.open else {
-            return;
-        };
-        open.use_why = use_why;
-        let answer = show(ctx, open, &t, now, keyboard);
         // "Use those": the values of the last good cut, then a new send.
-        if std::mem::take(&mut open.use_clicked)
-            && let Some(params) = use_params(&open.recall)
+        let used = self.ui.start_check.cards.iter_mut().find_map(|c| {
+            std::mem::take(&mut c.use_clicked)
+                .then(|| use_params(&c.recall).map(|p| (c.job, p)))
+                .flatten()
+        });
+        if let Some((job, params)) = used
             && let Some(at) = runner.frozen(job).and_then(|f| f.at_click)
         {
             self.use_last_good(ctx, Some(job), at.doc_id, params);
             ctx.request_repaint();
             return;
         }
-        let Some(open) = &mut self.ui.start_check.open else {
-            return;
-        };
-        // "Pick a folder..." in the area: the picker opens after the frame
-        // drew. Cancel keeps the folder there was.
-        if let Some(offer) = open.offer.as_mut()
-            && offer.take_pick()
-        {
-            let req = FileRequest {
-                title: PICKER_TITLE.to_string(),
-                directory: super::sends::start_dir(
-                    offer.folder.as_deref(),
-                    self.documents_dir.as_deref(),
-                ),
-                ..FileRequest::default()
-            };
-            if let Some(dir) = self.files.pick_folder(&req) {
-                offer.folder = Some(dir);
+        acted |= self.pick_save_folders();
+        let now = (self.clock)();
+        for (k, answer) in answers {
+            // The card the answer was drawn for, still as it was.
+            if !self.ui.start_check.cards.iter().any(|c| c.key() == k) {
+                continue;
             }
+            let job = k.0;
+            match answer {
+                // The card showed again in this frame (back in Jobs, or
+                // shown again after Not now): a Start of the bar drawn
+                // before it was meant for something else.
+                CardAnswer::Start if self.ui.start_check.quiet(job, now) => {}
+                CardAnswer::Start => self.start_or_save(ctx, &runner, job),
+                CardAnswer::Stop => runner.stop(job),
+                CardAnswer::NotNow => {
+                    self.ui.start_check.folded.insert(k);
+                    // Not now drops the start that waited for the save:
+                    // the file is still written, and the person starts
+                    // the job once they show the check again.
+                    if let Some(offer) = self
+                        .ui
+                        .start_check
+                        .card_mut(job)
+                        .and_then(|c| c.offer.as_mut())
+                    {
+                        offer.saving = false;
+                    }
+                }
+                CardAnswer::Show => {
+                    self.ui.start_check.folded.remove(&k);
+                }
+                CardAnswer::UseSettings => self.use_settings_instead(&runner, job),
+            }
+        }
+        if acted {
             ctx.request_repaint();
         }
-        let Some(answer) = answer else {
-            return;
-        };
-        let open = self.ui.start_check.open.take().expect("open");
-        match answer {
-            Answer::Primary => self.start_or_save(ctx, &runner, open, now),
-            Answer::Secondary => runner.stop(open.job),
-            Answer::Cancel => {
-                self.ui
-                    .start_check
-                    .dismissed
-                    .insert(key(open.job, &open.check));
-                self.ui
-                    .toasts
-                    .retain(|t| t.action != Some(ToastAction::StartCheck(open.job)));
-                self.toast(
-                    Toast::info(waits(
-                        open.name.as_deref().unwrap_or(&open.check.job),
-                        &open.check.machine,
-                    ))
-                    .with_action(ToastAction::StartCheck(open.job)),
-                );
-            }
-        }
-        ctx.request_repaint();
     }
 
-    /// The start button of `open`: saves the design first when the area
-    /// says so (the check stays open meanwhile and the job starts once the
-    /// file is written, see [`Self::pump_saves`]), else starts the job now.
-    fn start_or_save(
-        &mut self,
-        ctx: &egui::Context,
-        runner: &JobRunner,
-        mut open: StartCheck,
-        now: std::time::Instant,
-    ) {
+    /// The start button of the card of `job`: saves the design first when
+    /// the area says so (the card stays meanwhile and the job starts once
+    /// the file is written, see [`Self::pump_saves`]), else starts the job
+    /// now. Nothing while its start waits for something.
+    fn start_or_save(&mut self, ctx: &egui::Context, runner: &JobRunner, job: JobId) {
+        let Some(card) = self.ui.start_check.card_mut(job) else {
+            return;
+        };
         // Checked before the target: a ticked box without a folder has no
         // target, and must never start without saving.
-        if open.save_hold().is_some() {
-            self.ui.start_check.open = Some(open);
+        if card.save_hold().is_some() || card.hold.is_some() || card.check.blocked.is_some() {
             return;
         }
-        let job = open.job;
-        let c = open.check.clone();
-        if let Some(target) = open.offer.as_ref().and_then(OfferState::target) {
+        let c = card.check.clone();
+        if let Some(target) = card.offer.as_ref().and_then(OfferState::target) {
             let after = After::Start {
                 job,
                 step_index: c.step_index,
@@ -1327,17 +1995,20 @@ impl super::FlatCraftApp {
             };
             let work = SaveWork::ForJob { job, target };
             let started = self.saver.start(ctx, &self.session, work, after);
-            if let Some(offer) = open.offer.as_mut()
+            if let Some(offer) = self
+                .ui
+                .start_check
+                .card_mut(job)
+                .and_then(|c| c.offer.as_mut())
                 && started
             {
                 offer.saving = true;
                 offer.error = None;
             }
-            self.ui.start_check.open = Some(open);
             return;
         }
         // Saved meanwhile exactly as clicked: the job names that file.
-        if let Some(path) = open.adopt.take()
+        if let Some(path) = card.adopt.take()
             && let Err(e) = runner.note_saved(job, path, Origin::User)
         {
             // The job goes on with its frozen path; only the entry misses
@@ -1347,20 +2018,29 @@ impl super::FlatCraftApp {
                 job.0
             );
         }
-        self.start_job(runner, job, c.step_index, &c.reason, now);
+        self.start_job(runner, job, c.step_index, &c.reason, &c.changed_since);
     }
 
-    /// The person's start of job `job` at its check `step_index`, `reason`.
-    fn start_job(
+    /// The person's start of job `job` at its check `step_index`, `reason`
+    /// that showed `lines` of what changed on the machine: with other lines
+    /// by now nothing starts and the new card shows.
+    pub(in crate::ui) fn start_job(
         &mut self,
         runner: &JobRunner,
         job: JobId,
         step_index: usize,
         reason: &CheckReason,
-        now: std::time::Instant,
+        lines: &[String],
     ) {
-        match runner.start_if(job, step_index, reason, Origin::User, false) {
-            Ok(()) => {}
+        let started = if lines.is_empty() {
+            runner.start_if(job, step_index, reason, Origin::User, false)
+        } else {
+            runner.start_as_then(job, step_index, reason, lines, Origin::User)
+        };
+        match started {
+            // Gone at once: no second press reaches it before the next
+            // look at the runner.
+            Ok(()) => self.ui.start_check.cards.retain(|c| c.job != job),
             // The job waits at another check than the one shown: show that
             // one, with its quiet moment.
             Err(CommandError::Refused(why)) if why == OTHER_CHECK => {
@@ -1368,7 +2048,14 @@ impl super::FlatCraftApp {
                     && is_start_check(&c)
                 {
                     let check = self.build_check(runner, job, c);
-                    self.ui.start_check.open = Some(check.opened_by_itself(now));
+                    let k = check.key();
+                    let sc = &mut self.ui.start_check;
+                    match sc.cards.iter_mut().find(|o| o.job == job) {
+                        Some(old) => *old = check,
+                        None => sc.cards.push(check),
+                    }
+                    sc.unseen(&k);
+                    sc.prune();
                 }
             }
             Err(e) => self.toast(Toast::error(super::person_text(&e))),
@@ -1421,7 +2108,7 @@ impl super::FlatCraftApp {
                     // whether it was a one-off matters to nobody.
                     self.sends.watch(super::sends::Pending {
                         id,
-                        doc_id,
+                        doc_id: Some(doc_id),
                         material,
                         only: false,
                     });
@@ -1469,49 +2156,37 @@ impl super::FlatCraftApp {
         saved: Saved,
     ) {
         let runner: Arc<JobRunner> = Arc::clone(&super::lock(&self.session).jobs);
-        let now = (self.clock)();
         match saved {
             Ok((_, path)) => {
                 // The "Saved" message, the recent list and the last folder.
                 self.saved(&serde_json::json!({ "path": path }));
-                let ours = self
-                    .ui
-                    .start_check
-                    .open
-                    .as_ref()
-                    .is_some_and(|o| o.job == job && o.saving());
-                if ours {
-                    self.ui.start_check.open = None;
-                    self.start_job(&runner, job, step_index, reason, now);
-                } else if let Some(c) = self
-                    .ui
-                    .start_check
-                    .open
-                    .as_ref()
-                    .filter(|o| o.job == job)
-                    .map(|o| o.check.clone())
-                {
-                    // Opened again after "Not now" while the file was
-                    // written: it offers what is left now (the file is
-                    // noted on the job). The person starts it.
-                    let offer = self.job_offer_state(job, &c);
-                    if let Some(open) = &mut self.ui.start_check.open {
-                        let (offer, changed, adopt) = offer;
-                        open.offer = offer;
-                        open.changed = changed;
-                        open.adopt = adopt;
-                    }
+                let Some(card) = self.ui.start_check.card(job) else {
+                    // The job ended: nothing starts, and the job keeps the
+                    // file noted.
+                    return;
+                };
+                // Its own save, and the person did not fold it with "Not
+                // now" meanwhile: the job starts. Else the card offers what
+                // is left now (the file is noted on the job), and the
+                // person starts it.
+                let go = card.saving() && !self.ui.start_check.folded(job);
+                let c = card.check.clone();
+                let now = self.job_offer(job, &c);
+                if let Some(i) = self.ui.start_check.cards.iter().position(|c| c.job == job) {
+                    let mut card = self.ui.start_check.cards.remove(i);
+                    self.take_offer(&mut card, now);
+                    self.ui.start_check.cards.insert(i, card);
                 }
-                // Else "Not now", or the job ended: nothing starts, and the
-                // job keeps the file noted.
+                if go {
+                    // A job with a design to save repeats none.
+                    self.start_job(&runner, job, step_index, reason, &[]);
+                }
             }
             Err(e) => {
                 let open = self
                     .ui
                     .start_check
-                    .open
-                    .as_mut()
-                    .filter(|o| o.job == job)
+                    .card_mut(job)
                     .and_then(|o| o.offer.as_mut());
                 let why = save_why(&e);
                 match open {
@@ -1524,8 +2199,8 @@ impl super::FlatCraftApp {
                         offer.saving = false;
                         offer.error = Some(save_failed(&why, way_out));
                     }
-                    // No check to untick or pick in (Not now, or the job
-                    // was stopped): only why.
+                    // No card to untick or pick in (the job was stopped):
+                    // only why.
                     None => self.toast(Toast::error(save_failed(&why, ""))),
                 }
             }
@@ -1544,21 +2219,21 @@ fn send_refusal(m: &str) -> bool {
 impl super::FlatCraftApp {
     /// [`Self::doc_job_holds`] with the session's runner: why the
     /// Journal's Use these settings and Make it again must not change the
-    /// document `doc_id` now, with the Cut panel's reasons. Never call it
+    /// document `doc_id` now, with the Plan panel's reasons. Never call it
     /// while holding the session lock.
     pub(crate) fn doc_job_holds_now(&self, doc_id: u64) -> Option<&'static str> {
         let runner = Arc::clone(&super::lock(&self.session).jobs);
         self.doc_job_holds(&runner, doc_id)
     }
 
-    /// Why the Cut panel's "Use those" must not change the document
+    /// Why the Plan panel's "Use those" must not change the document
     /// `doc_id` now: a job of it runs, is paused or waits between steps
     /// ([`super::recall::RUNNING_WHY`]); or a job of it was frozen at its
     /// click and has not started: in line, waiting for a folder, or at the
     /// check of its first step (a start or after a failure). For such a
-    /// job the reason is the one its own check gives: an agent's job
-    /// ([`super::recall::AGENT_JOB_WHY`]), a one-off
-    /// ([`super::recall::ONE_OFF_WHY`]), else the person's own job: at its
+    /// job the reason says whose it is or where it waits: an agent's job
+    /// ([`super::recall::WAITING_AGENT_WHY`]), a one-off
+    /// ([`super::recall::WAITING_PART_WHY`]), else the person's own job: at its
     /// check ([`super::recall::WAITING_CHECK_WHY`]), in line
     /// ([`super::recall::WAITING_LINE_WHY`]) or waiting for a folder
     /// ([`super::recall::WAITING_FOLDER_WHY`]).
@@ -1588,9 +2263,9 @@ impl super::FlatCraftApp {
                 continue;
             }
             if frozen.origin == Origin::Agent {
-                why = why.or(Some(r::AGENT_JOB_WHY));
+                why = why.or(Some(r::WAITING_AGENT_WHY));
             } else if !frozen.tests_alone.is_empty() || self.sends.one_off(j.id) {
-                why = why.or(Some(r::ONE_OFF_WHY));
+                why = why.or(Some(r::WAITING_PART_WHY));
             } else {
                 return Some(own);
             }

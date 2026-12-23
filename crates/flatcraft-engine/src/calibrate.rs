@@ -23,9 +23,10 @@ use std::sync::Arc;
 use flatcraft_core::document::{CutOptions, KeepMode, ObjectId, WeedSettings};
 use flatcraft_core::transform::Transform;
 use flatcraft_device::{KnifeCompensation, TransportSpec};
+use flatcraft_path::feed::BAND_MM;
 use flatcraft_path::{
-    AppliedCompensation, Compensation, CutPlan, HostSettings, KeptMaterial, PipelineSettings,
-    Toolpath, plan,
+    AppliedCompensation, Compensation, CutPlan, HostSettings, KeptMaterial, OtherStep,
+    PipelineSettings, PlacedPath, Toolpath, plan,
 };
 use flatcraft_sim::{Grade, JobMetrics, SimSettings, measure_kept, simulate};
 use kurbo::{Point, Rect, Vec2};
@@ -35,6 +36,7 @@ use crate::cutgeom;
 use crate::gate::{self, GateDecision};
 use crate::job::{self, JobInput, JobObject, JobResult};
 use crate::session::{CommandError, Origin, Session};
+use crate::start::{Edge, Start};
 
 /// Side of one test tile, mm.
 pub const TILE_MM: f64 = 25.0;
@@ -64,7 +66,7 @@ pub const SERIES_TO_SIMULATOR: &str = "The offset series cannot go to a simulato
 
 /// The refusal for a plotter profile without host compensation.
 pub const NEEDS_HOST: &str =
-    "The offset series needs host knife compensation in the plotter profile.";
+    "The offset series needs host knife compensation in the plotter preset.";
 
 /// The tile's star tips: apex angle (degrees), apex and leg length, mm in
 /// the tile, y down. The apex points up.
@@ -172,10 +174,9 @@ pub fn prepare(
     check_offsets(offsets_mm)?;
     let st = s.doc();
     let doc = &st.document;
-    let plotter = s
-        .profiles
-        .plotter(&doc.job.plotter_id)
-        .map_err(crate::commands::profile_error)?;
+    let to = s.destination(st.id())?;
+    let machine = to.machine_id().cloned();
+    let plotter = to.plotter;
     if send && plotter.transport == TransportSpec::Simulator {
         return Err(CommandError::Refused(SERIES_TO_SIMULATOR.into()));
     }
@@ -188,9 +189,18 @@ pub fn prepare(
     if !matches!(plotter.knife_compensation, KnifeCompensation::Host { .. }) {
         return Err(CommandError::Refused(NEEDS_HOST.into()));
     }
-    let material = s.resolve_material(doc.job.primary(), &plotter, None)?;
+    let material = s.resolve_material(doc.job.primary(), &plotter, machine.as_ref())?;
+    let input = JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry());
+    // The row lies beside the design where a cut puts it on the roll. It
+    // is never mirrored, and neither is the design for it.
+    let facts = crate::mirror::MirrorFacts::from_session(doc, s);
+    let gap = s.prefs.roll_start_gap();
+    let start = crate::start::cut_place(doc, &facts, &input.plotter, input.knife(), gap).start;
     Ok(SeriesInput {
-        input: JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry()),
+        input: match start {
+            Some(start) => input.moved(&start),
+            None => input,
+        },
         offsets_mm: offsets_mm.to_vec(),
     })
 }
@@ -220,7 +230,15 @@ pub struct Series {
 }
 
 /// The refusal when the row does not fit.
-fn no_room(size: Vec2) -> CommandError {
+fn no_room(size: Vec2, at_origin: bool) -> CommandError {
+    if at_origin {
+        return CommandError::Refused(format!(
+            "There is no free spot for the offset series: it needs a row of {} x {} with {} around it on the roll, beside your design. Use fewer offsets, or cut the series from a project of its own.",
+            crate::report::mm(size.x),
+            crate::report::mm(size.y),
+            crate::report::mm(GAP_MM)
+        ));
+    }
     CommandError::Refused(format!(
         "There is no free spot for the offset series: it needs a row of {} x {} with {} around it inside the cutting area. Use fewer offsets, move your design aside or pick a larger mat.",
         crate::report::mm(size.x),
@@ -234,7 +252,6 @@ fn no_room(size: Vec2) -> CommandError {
 /// lies inside one band ([`flatcraft_path::feed::BAND_MM`]), so cutting
 /// tile after tile never feeds the sheet back.
 fn row_spot(area: Rect, taken: &[Rect], size: Vec2, banded: bool) -> Option<Point> {
-    use flatcraft_path::feed::BAND_MM;
     if !banded {
         return crate::placement::free_spot(area, taken, size, GAP_MM);
     }
@@ -246,6 +263,60 @@ fn row_spot(area: Rect, taken: &[Rect], size: Vec2, banded: bool) -> Option<Poin
             let band = Rect::new(area.x0, area.y0.max(y), area.x1, area.y1.min(y + BAND_MM));
             crate::placement::free_spot(band, taken, size, GAP_MM)
         })
+}
+
+/// Where the row of `size` goes on a roll whose job starts at the origin as
+/// `start` says, and that start for the row and the design together. The
+/// row takes the free spot nearest to the origin, so the design still fits
+/// beside it afterwards.
+fn spot_on_moved_roll(
+    plotter: &flatcraft_device::PlotterProfile,
+    start: &Start,
+    limit: Rect,
+    taken: &[Rect],
+    size: Vec2,
+) -> Option<(Point, Start)> {
+    let on_roll = |length_mm: f64, by_y: f64| Start {
+        by: Vec2::new(0.0, by_y),
+        area: Rect::new(limit.x0, limit.y0, limit.x1, length_mm - limit.y0),
+        length_mm,
+        ..*start
+    };
+    match crate::start::edge(plotter) {
+        Edge::Top => {
+            let spot = row_spot(limit, taken, size, true)?;
+            let used = crate::roll::used_area(limit, Some(spot.y + size.y));
+            let length = start.length_mm.max(used.y1 + limit.y0);
+            Some((spot, on_roll(length, 0.0)))
+        }
+        // The feed is counted from the end of the used roll, so that is
+        // where the search begins. A row past the design's first end makes
+        // the roll longer: then the design lies further from its canvas
+        // top, at the same place on the roll.
+        Edge::Bottom => {
+            let from_origin =
+                |r: &Rect| Rect::new(r.x0, start.length_mm - r.y1, r.x1, start.length_mm - r.y0);
+            let taken: Vec<Rect> = taken.iter().map(from_origin).collect();
+            let spot = row_spot(limit, &taken, size, true)?;
+            let end = spot.y + size.y;
+            let room = (end + MAX_OFFSET_MM) * plotter.scale_y.max(1.0) + limit.y0;
+            let length = start.length_mm.max(room.min(limit.y1 + limit.y0));
+            let at = Point::new(spot.x, length - end);
+            Some((at, on_roll(length, length - start.length_mm)))
+        }
+    }
+}
+
+/// The top of the feed band the row at `y` lies in, on a roll as long as
+/// `length_mm` whose feed counts from its end, else from its top.
+fn band_top(y: f64, from_end_of: Option<f64>) -> f64 {
+    match from_end_of {
+        None => (y / BAND_MM).floor() * BAND_MM,
+        Some(length_mm) => {
+            let end = length_mm - y - TILE_MM;
+            length_mm - ((end / BAND_MM).floor() + 1.0) * BAND_MM
+        }
+    }
 }
 
 /// The tile objects of a series whose row starts at `origin`.
@@ -283,6 +354,7 @@ fn tile_objects(offsets_mm: &[f64], origin: Point) -> Result<Vec<JobObject>, Com
                 test_pattern: None,
                 outline: None,
                 shapes: None,
+                hidden_shapes: None,
                 text: false,
                 basic_shape: false,
                 bridge: None,
@@ -291,6 +363,15 @@ fn tile_objects(offsets_mm: &[f64], origin: Point) -> Result<Vec<JobObject>, Com
             }
         })
         .collect())
+}
+
+/// The cut lines of the tiles `objects`.
+fn placed(objects: &[JobObject], cut: &cutgeom::CutGeometry) -> Vec<PlacedPath> {
+    let mut out = Vec::new();
+    for o in objects {
+        job::place_pieces(o.id, cut.pieces(o.id), &mut out);
+    }
+    out
 }
 
 /// The plan of the whole row: the tiles' toolpaths in order, with the
@@ -313,6 +394,7 @@ fn merge(tiles: &[Tile], area: Rect) -> CutPlan {
         end: last.end,
         end_heading: last.end_heading,
         compensation: AppliedCompensation::HostCalibration,
+        alignment: first.alignment,
         dropped_short: tiles.iter().map(|t| t.plan.dropped_short).sum(),
         dropped_weed_boxes: 0,
         blocked_weed_boxes: 0,
@@ -324,6 +406,7 @@ fn merge(tiles: &[Tile], area: Rect) -> CutPlan {
         order_work: tiles
             .iter()
             .fold(Default::default(), |w, t| w.merge(t.plan.order_work)),
+        speed_work: tiles.iter().map(|t| t.plan.speed_work).sum(),
     }
 }
 
@@ -353,10 +436,24 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
         .iter()
         .filter_map(|o| crate::report::object_bounds(job_input, o))
         .collect();
-    let origin = row_spot(area, &taken, size, base.monotonic_feed).ok_or_else(|| no_room(size))?;
-    // On a mirroring roll the row is cut on the job's roll, as long as the
-    // design or the row, whichever reaches further (`job::cut_media`).
-    let used = crate::roll::used_area(area, Some(origin.y + size.y));
+    let on_moved_roll;
+    let (origin, job_input, used) = match &job_input.start {
+        Some(start) => {
+            let (origin, start) = spot_on_moved_roll(plotter, start, area, &taken, size)
+                .ok_or_else(|| no_room(size, true))?;
+            on_moved_roll = job_input.clone().moved(&start);
+            (origin, &on_moved_roll, start.area)
+        }
+        None => {
+            let origin = row_spot(area, &taken, size, base.monotonic_feed)
+                .ok_or_else(|| no_room(size, false))?;
+            // On a mirroring roll the row is cut on the job's roll, as long
+            // as the design or the row, whichever reaches further
+            // (`job::cut_media`).
+            let used = crate::roll::used_area(area, Some(origin.y + size.y));
+            (origin, job_input, used)
+        }
+    };
     let media = &job::cut_media(job_input, media, used);
     if crate::roll::mirrors_on_roll(plotter, media) {
         base = job::pipeline_settings(job_input, media, area)?;
@@ -372,21 +469,52 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
         job_input.min_width_mm(),
         None,
     );
+    // A calibration row is cut on its own: no weeding, every shape a piece.
+    let row = PipelineSettings {
+        weed: WeedSettings::default(),
+        weed_units: Default::default(),
+        keep_modes: Default::default(),
+        ..base.clone()
+    };
+    // One alignment cut for the whole row, before its first tile: every
+    // later one begins with the heading the tile before left. The cut keeps
+    // clear of the document and of the other tiles, on the used part of a
+    // roll and in the feed band of the row.
+    let mut others = crate::sheet::others(job_input, used, false);
+    others.push(OtherStep::of(
+        &placed(&objects[1..], &cut),
+        &row,
+        &Default::default(),
+        used,
+    ));
+    let near = if base.monotonic_feed {
+        let from_end = job_input
+            .start
+            .filter(|_| crate::start::edge(plotter) == Edge::Bottom)
+            .map(|m| m.length_mm);
+        let top = band_top(origin.y, from_end);
+        used.intersect(Rect::new(used.x0, top, used.x1, top + BAND_MM))
+    } else {
+        used
+    };
+    let first = PipelineSettings {
+        other_steps: others.into(),
+        cutting_area: near,
+        ..row.clone()
+    };
+    let later = PipelineSettings {
+        align: false,
+        ..row
+    };
     let mut tiles = Vec::with_capacity(n);
     let (mut home, mut heading) = (base.home, base.start_heading);
     for (o, &offset_mm) in objects.iter().zip(&input.offsets_mm) {
-        let mut placed = Vec::new();
-        job::place_pieces(o.id, cut.pieces(o.id), &mut placed);
+        let placed = placed(std::slice::from_ref(o), &cut);
         let settings = PipelineSettings {
             compensation: Compensation::Host(HostSettings { offset_mm, ..host }),
             home,
             start_heading: heading,
-            // A calibration row is cut on its own: no weeding, every
-            // shape a piece.
-            weed: WeedSettings::default(),
-            weed_units: Default::default(),
-            keep_modes: Default::default(),
-            ..base.clone()
+            ..if tiles.is_empty() { &first } else { &later }.clone()
         };
         let p = plan(&placed, &settings).map_err(|e| CommandError::Refused(e.to_string()))?;
         let left = origin + Vec2::new(TILE_PITCH_MM * tiles.len() as f64, 0.0);
@@ -406,7 +534,7 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
     let emit_for = job::on_media(plotter, media);
     let emitted = job::emit_plan(&merged, &objects, &cut, &emit_for, &media.id, &settings)?;
     let mut warnings: Vec<String> = mat_warning.into_iter().collect();
-    warnings.extend(job::plan_warnings(&merged, false));
+    warnings.extend(job::plan_warnings(&merged, false, false));
     let not_cut = job::paths_not_cut(&merged, &emitted.collapsed);
     if not_cut > 0 {
         warnings.push(job::collapsed_warning(not_cut));
@@ -430,6 +558,7 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
             simulation_only: false,
             cut_mirror: None,
             media: media.clone(),
+            start: job_input.start,
         },
         tiles,
     })

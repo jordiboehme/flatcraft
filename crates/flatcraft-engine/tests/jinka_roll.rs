@@ -15,6 +15,8 @@ fn jinka_roll(d: &Dirs) -> flatcraft_engine::Session {
     run(&mut s, "job.set_plotter", json!({ "id": JINKA }));
     run(&mut s, "job.set_media", json!({ "id": "roll" }));
     run(&mut s, "job.set_roll_width", json!({ "width_mm": 200 }));
+    // Where Layout has it: these tests are about the mirror.
+    run(&mut s, "job.set_start_at_origin", json!({ "on": false }));
     s
 }
 
@@ -38,7 +40,8 @@ fn job(s: &mut flatcraft_engine::Session) -> flatcraft_engine::job::JobResult {
 }
 
 /// The written `PU`/`PD` points of a Jinka job as (first, second) numbers:
-/// (feed, carriage) with `swap_xy`. The final `PU0,0` is left out.
+/// (feed, carriage) with `swap_xy`. The alignment cut before them and the
+/// final `PU0,0` are left out.
 fn written(bytes: &[u8]) -> Vec<(i64, i64)> {
     let text = String::from_utf8_lossy(bytes);
     let mut points: Vec<(i64, i64)> = text
@@ -50,7 +53,11 @@ fn written(bytes: &[u8]) -> Vec<(i64, i64)> {
         })
         .collect();
     assert_eq!(points.pop(), Some((0, 0)), "{text}");
-    points
+    // It is 4 mm long, 40 units per mm.
+    let (a, b) = (points[0], points[1]);
+    let units = ((a.0 - b.0) as f64).hypot((a.1 - b.1) as f64);
+    assert!((units - 160.0).abs() < 1.5, "{text}");
+    points.split_off(2)
 }
 
 /// A design on the right of the canvas: a square at the top right and one

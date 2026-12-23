@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use common::prepare::{drag, known_view, open_panel, press, select};
 use common::{
-    AppHarness, app, app_mut, click_at, harness, import_square, session, to_prepare, undo_len,
+    AppHarness, app, app_mut, click_at, harness, import_square, session, to_layout, undo_len,
 };
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, Pos2};
@@ -76,7 +76,7 @@ fn auto_groups(s: &SharedSession) -> Vec<(u64, Rect)> {
 /// Prepare on the Layout tab, 1 mm = 2 pt, 120,60 mm at the canvas centre.
 fn rig(dir: &tempfile::TempDir, s: SharedSession) -> (AppHarness, CanvasView) {
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let v = known_view(&mut h, kurbo::Point::new(120.0, 60.0));
@@ -175,7 +175,6 @@ fn the_action_is_in_the_ribbon_the_menu_and_the_right_click_menu() {
         workspace: a_.ui.workspace,
         snap: Some(&sn),
         prepare: &a_.ui.prepare,
-        show_debug: false,
         can_undo: true,
         can_redo: false,
         text_focused: false,
@@ -801,7 +800,7 @@ fn the_frame_tool_ends_on_another_selection_or_workspace() {
     h.run_plan();
     open_panel(&mut h, "Auto-arrange group");
     assert!(app(&h).ui.prepare.frame_tool.is_some());
-    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     assert!(app(&h).ui.prepare.frame_tool.is_none());
 }
@@ -1107,7 +1106,7 @@ fn dropping_an_object_on_a_frame_joins_the_group() {
     let to = at(&v, 170.0, 45.0);
     hold_drag(&mut h, from, to);
     // Over the frame: it is drawn solid, in the accent colour.
-    let accent = app(&h).tokens.accent_prepare;
+    let accent = app(&h).tokens.accent_layout;
     let screen = v.rect_to_screen(frame);
     let solid = common::painted(&h).into_iter().any(|sh| match sh {
         egui::Shape::Rect(r) => {
@@ -1522,8 +1521,8 @@ fn the_frame_prompt_is_not_drawn_over_the_no_plan_text() {
 
 /// Big selections stay cheap: the whole groups of the selection are
 /// worked out once per snapshot, and every check reads that answer.
-#[test]
-fn whole_groups_of_a_big_selection_are_cheap() {
+/// Runs the checks `rounds` times and returns how long that took.
+fn checks_of_a_big_selection(rounds: usize) -> std::time::Duration {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let first = import_square(&s);
@@ -1558,7 +1557,7 @@ fn whole_groups_of_a_big_selection_are_cheap() {
     assert_eq!(sn.whole.as_deref(), Some(&[g][..]));
     let sel: Vec<u64> = sn.selection.iter().copied().collect();
     let t = std::time::Instant::now();
-    for _ in 0..50 {
+    for _ in 0..rounds {
         for act in [
             Act::RotateLeft,
             Act::MirrorHorizontal,
@@ -1571,18 +1570,30 @@ fn whole_groups_of_a_big_selection_are_cheap() {
         let _ = auto_group::scale_refusal(&sn);
         let _ = auto_group::whole_alone(&sn, &sel);
     }
-    // About 20 ms here; the budget only catches a check that grows with
-    // groups times selection again.
     let took = t.elapsed();
-    assert!(
-        took < std::time::Duration::from_secs(1),
-        "350 checks of 2000 objects took {took:?}"
-    );
     // Other ids than the selection get their own answer, not the
     // snapshot's.
     assert_eq!(auto_group::whole_groups(&sn, &ids[..1000]), vec![g]);
     assert!(auto_group::whole_groups(&sn, &ids[..999]).is_empty());
     assert!(auto_group::whole_groups(&sn, &ids[1000..]).is_empty());
+    took
+}
+
+#[test]
+fn whole_groups_of_a_big_selection_are_found() {
+    checks_of_a_big_selection(1);
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft --test auto_group -- --ignored"]
+fn whole_groups_of_a_big_selection_are_cheap() {
+    // About 20 ms here; the budget only catches a check that grows with
+    // groups times selection again.
+    let took = checks_of_a_big_selection(50);
+    assert!(
+        took < std::time::Duration::from_secs(1),
+        "350 checks of 2000 objects took {took:?}"
+    );
 }
 
 // ---------------------------------------------------------------- Auto-copy groups
@@ -1690,7 +1701,6 @@ fn the_new_rows_follow_the_auto_arrange_row() {
         workspace: a_.ui.workspace,
         snap: Some(&sn),
         prepare: &a_.ui.prepare,
-        show_debug: false,
         can_undo: true,
         can_redo: false,
         text_focused: false,

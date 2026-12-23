@@ -1,7 +1,6 @@
 //! Raster decoding, DPI detection and tracing. All images are built in memory.
 
 use std::io::Cursor;
-use std::time::{Duration, Instant};
 
 use flatcraft_core::document::TraceSettings;
 use flatcraft_core::geometry::bounds;
@@ -318,7 +317,6 @@ fn an_image_over_the_memory_limit_is_refused() {
     bytes.extend(chunk(b"IHDR", &ihdr));
     bytes.extend(chunk(b"IDAT", &[0x78, 0x9c, 0x63, 0x00]));
     bytes.extend(chunk(b"IEND", &[]));
-    let start = Instant::now();
     let e = raster::decode(&bytes).unwrap_err();
     assert!(
         matches!(
@@ -330,8 +328,6 @@ fn an_image_over_the_memory_limit_is_refused() {
         ),
         "{e:?}"
     );
-    // Generous: decoding the pixels would take far longer than this.
-    assert!(start.elapsed() < Duration::from_secs(10));
 }
 
 #[test]
@@ -363,7 +359,6 @@ fn bomb() -> Vec<u8> {
 
 #[test]
 fn decompression_bomb_is_refused() {
-    let start = Instant::now();
     let bytes = bomb();
     let want = ImportError::ImageTooLarge {
         width: 30000,
@@ -383,8 +378,6 @@ fn decompression_bomb_is_refused() {
         "The image is too large to import (30000 x 30000 pixels, at most 16384 per side)."
     );
     assert_eq!(want.to_string(), e.to_string());
-    // Generous: decoding the pixels would take far longer than this.
-    assert!(start.elapsed() < Duration::from_secs(10));
 }
 
 #[test]

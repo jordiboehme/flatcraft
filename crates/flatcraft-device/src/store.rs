@@ -53,7 +53,7 @@ pub enum ProfileError {
     Inheritance { id: String, reason: String },
     #[error("preset '{id}' is invalid: {reason}")]
     Invalid { id: String, reason: String },
-    #[error("user preset '{id}' would shadow a system preset: a built-in preset has this id")]
+    #[error("your preset '{id}' has the id of a built-in preset")]
     ShadowsSystem { id: String },
     #[error("preset file {path} has no id")]
     MissingId { path: PathBuf },
@@ -389,6 +389,100 @@ fn flatten_keys(prefix: &str, t: &Table, replace_keys: &[&str], out: &mut Vec<St
             _ => out.push(key),
         }
     }
+}
+
+const KNIFE_KEY: &str = "knife_compensation";
+const BLADE_KEY: &str = "blade_offset_mm";
+const DETAIL_KEY: &str = "detail_offset_mm";
+
+/// A number of a preset table: `1` counts as `1.0`, as serde reads it.
+fn number(v: &Value) -> Option<f64> {
+    v.as_float().or_else(|| v.as_integer().map(|i| i as f64))
+}
+
+fn mm(t: &Table, key: &str) -> Option<f64> {
+    t.get(key).and_then(number)
+}
+
+/// The host offset `t` itself says, mm.
+fn host_offset(t: &Table) -> Option<f64> {
+    number(t.get(KNIFE_KEY)?.get("Host")?.get("offset_mm")?)
+}
+
+/// The offsets of a shipped preset whose size limits count from another
+/// offset than its blade (the Silhouette plotters).
+#[derive(Debug, Clone, Copy)]
+struct ShippedOffsets {
+    blade_mm: f64,
+    /// Also the blade offset these presets had up to 0.3.
+    detail_mm: f64,
+}
+
+/// Reads the offsets of the user preset `own` against its resolved
+/// `parent`, as the build that saved them meant them. Up to 0.3 there was
+/// one offset, 0.25 mm on the Silhouette presets, and a file has only what
+/// differed from its parent then. A build with both offsets writes them
+/// both ([`ProfileStore::save`]), so a file that lacks one is an old one:
+///
+/// - A blade offset without a detail offset is the person's: the size
+///   limits count from it, as they did.
+/// - A host offset without a blade offset, of the old default: never the
+///   person's choice, so both take the blade of the parent. When that one
+///   only stands in for the old default (`filled_in`, see
+///   [`ProfileStore::blade_filled_in`]), they take the shipped one.
+/// - Any other host offset stays. The blade beside it is that of the
+///   parent, or the old default where the parent's moved with the preset.
+///
+/// A parent whose own limits do not count from the shipped detail offset
+/// had its blade set in an old build: 0.25 was no default below it.
+fn read_old_offsets(
+    parent: &mut Table,
+    own: &mut Table,
+    shipped: Option<ShippedOffsets>,
+    filled_in: bool,
+) {
+    if own.contains_key(BLADE_KEY) {
+        if !own.contains_key(DETAIL_KEY) {
+            parent.remove(DETAIL_KEY);
+        }
+        return;
+    }
+    let (Some(shipped), Some(host), Some(blade), Some(detail)) = (
+        shipped,
+        host_offset(own),
+        mm(parent, BLADE_KEY),
+        mm(parent, DETAIL_KEY),
+    ) else {
+        return;
+    };
+    // A tool without an offset has nothing to follow, and the blade of any
+    // other old parent is inherited as it is.
+    if blade == 0.0 || detail != shipped.detail_mm {
+        return;
+    }
+    let new_blade = if host == shipped.detail_mm {
+        let new = if filled_in { shipped.blade_mm } else { blade };
+        if let Some(Value::Table(knife)) = own.get_mut(KNIFE_KEY)
+            && let Some(Value::Table(h)) = knife.get_mut("Host")
+        {
+            h.insert("offset_mm".into(), Value::Float(new));
+        }
+        new
+    } else if host == shipped.blade_mm {
+        host
+    } else if blade == shipped.blade_mm {
+        shipped.detail_mm
+    } else {
+        blade
+    };
+    own.insert(BLADE_KEY.into(), Value::Float(new_blade));
+}
+
+/// What the size limits of the preset table `t` count from, as
+/// [`PlotterProfile::limit_offset_mm`]; `None` when it has no limits.
+fn limit_of(t: &Table) -> Option<f64> {
+    let blade = mm(t, BLADE_KEY).filter(|b| *b > 0.0)?;
+    Some(mm(t, DETAIL_KEY).unwrap_or(blade))
 }
 
 #[derive(Debug, Clone)]
@@ -934,9 +1028,18 @@ impl ProfileStore {
                 reason: format!("unknown parent '{parent_id}'"),
             });
         }
-        let parent = self.resolve_table(kind, parent_id, stack)?;
+        let mut parent = self.resolve_table(kind, parent_id, stack)?;
         stack.pop();
-        let mut merged = merge_tables(&parent, own, kind.replace_keys());
+        let mut own = own.clone();
+        if !entry.system {
+            let shipped = self.shipped_offsets(kind, parent_id);
+            let filled_in = shipped.is_some_and(|s| {
+                mm(&parent, BLADE_KEY) == Some(s.detail_mm)
+                    && self.blade_filled_in(kind, parent_id, s.detail_mm)
+            });
+            read_old_offsets(&mut parent, &mut own, shipped, filled_in);
+        }
+        let mut merged = merge_tables(&parent, &own, kind.replace_keys());
         if let Some(Value::Array(o)) = own.get("media") {
             let no_mats = Vec::new();
             let p = match parent.get("media") {
@@ -957,6 +1060,48 @@ impl ProfileStore {
             None => merged.remove(NOTES_KEY),
         };
         Ok(merged)
+    }
+
+    /// The offsets of the system preset that `id` is or inherits from, when
+    /// it has a detail offset. `None` for every other plotter.
+    fn shipped_offsets(&self, kind: Kind, id: &str) -> Option<ShippedOffsets> {
+        let mut at = id;
+        for _ in 0..=self.map(kind).len() {
+            let e = self.map(kind).get(at)?;
+            if e.system {
+                let t = self.resolve_table(kind, at, &mut Vec::new()).ok()?;
+                return Some(ShippedOffsets {
+                    blade_mm: mm(&t, BLADE_KEY)?,
+                    detail_mm: mm(&t, DETAIL_KEY)?,
+                });
+            }
+            at = e.table.get("inherits").and_then(Value::as_str)?;
+        }
+        None
+    }
+
+    /// True when the blade offset `id` has, the old default `old_mm`, is
+    /// nobody's choice: it came from a file with another host offset, where
+    /// it stands in for what the preset had then ([`read_old_offsets`]). A
+    /// file of this build that says both on purpose looks the same.
+    fn blade_filled_in(&self, kind: Kind, id: &str, old_mm: f64) -> bool {
+        let mut at = id;
+        for _ in 0..=self.map(kind).len() {
+            let Some(e) = self.map(kind).get(at).filter(|e| !e.system) else {
+                return false;
+            };
+            if let Some(host) = host_offset(&e.table) {
+                return host != old_mm;
+            }
+            if e.table.contains_key(BLADE_KEY) {
+                return false;
+            }
+            match e.table.get("inherits").and_then(Value::as_str) {
+                Some(parent) => at = parent,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// The `tested` mark of the system preset that `id` is or inherits from, only while the
@@ -1070,7 +1215,7 @@ impl ProfileStore {
     }
 
     /// The plotter preset `id` with inheritance resolved but without the
-    /// value checks (mats, tolerances), so the Profiles window can load a
+    /// value checks (mats, tolerances), so Machines can load a
     /// preset with a bad value and let the person fix it. Jobs use
     /// [`ProfileStore::plotter`].
     pub fn plotter_unchecked(&self, id: &str) -> Result<PlotterProfile, ProfileError> {
@@ -1085,11 +1230,27 @@ impl ProfileStore {
         if let Some(e) = self.map(kind).get(id).filter(|e| !e.system) {
             own_keys(&e.table, kind, &mut out);
             out.sort();
+            let blade_only_said = self.blade_only_said(kind, &e.table);
+            out.retain(|k| k != DETAIL_KEY && !(blade_only_said && k == BLADE_KEY));
         }
         out
     }
 
-    /// Sorted dotted keys the user plotter preset `id` sets itself.
+    /// True when `own` has the blade offset of its parent beside a host
+    /// offset: `save` wrote it only so that nothing is left to guess.
+    fn blade_only_said(&self, kind: Kind, own: &Table) -> bool {
+        let (Some(_), Some(blade)) = (host_offset(own), mm(own, BLADE_KEY)) else {
+            return false;
+        };
+        own.get("inherits")
+            .and_then(Value::as_str)
+            .and_then(|p| self.resolve_table(kind, p, &mut Vec::new()).ok())
+            .is_some_and(|parent| mm(&parent, BLADE_KEY) == Some(blade))
+    }
+
+    /// Sorted dotted keys the user plotter preset `id` sets itself. Left
+    /// out: a blade offset the file only repeats, and the detail offset,
+    /// which the app has no field for (`save` fills it in).
     pub fn modified_plotter_fields(&self, id: &str) -> Vec<String> {
         self.modified(Kind::Plotter, id)
     }
@@ -1100,7 +1261,7 @@ impl ProfileStore {
         profile: &T,
         id: &str,
         name: &str,
-        parent: &str,
+        parent: Option<&str>,
     ) -> Result<(), ProfileError> {
         validate_id(id)?;
         if self.map(kind).get(id).is_some_and(|e| e.system) {
@@ -1111,11 +1272,34 @@ impl ProfileStore {
             return Err(ProfileError::Invalid {
                 id: id.to_string(),
                 reason: format!(
-                    "A preset file with this name exists but can't be read: {}. Fix or remove it first, then press Reload presets in the Profiles window.",
+                    "A preset file with this name exists but can't be read: {}. Fix or remove it first, then press Reload presets in Machines, under Presets.",
                     d.reason
                 ),
             });
         }
+        let Some(parent) = parent else {
+            let mut table = Table::try_from(profile)?;
+            // A file of an older build has one offset for both: a new blade
+            // offset leaves the size limits where they were, as below. For
+            // HPGL they count from the blade offset, in every preset.
+            let gpgl = table
+                .get("protocol")
+                .and_then(Value::as_table)
+                .is_some_and(|p| p.contains_key("Gpgl"));
+            let stored = self.resolve_table(kind, id, &mut Vec::new()).ok();
+            if gpgl
+                && !table.contains_key(DETAIL_KEY)
+                && let Some(limit) = stored.as_ref().and_then(limit_of)
+                && limit_of(&table) != Some(limit)
+            {
+                let limit = limit.min(flatcraft_core::limits::MAX_HOST_OFFSET_MM);
+                table.insert(DETAIL_KEY.into(), Value::Float(limit));
+            }
+            table.remove("inherits");
+            table.insert("id".into(), Value::String(id.to_string()));
+            table.insert("name".into(), Value::String(name.to_string()));
+            return self.write_user(kind, id, table);
+        };
         // Walk the parent chain: it must not lead back to this id.
         let mut cur = Some(parent.to_string());
         let mut hops = 0;
@@ -1159,7 +1343,27 @@ impl ProfileStore {
                     reason: e.to_string(),
                 })?;
         let parent_ser = Table::try_from(&parent_profile)?;
-        let own_ser = Table::try_from(profile)?;
+        let mut own_ser = Table::try_from(profile)?;
+        // A profile of an older build has one offset for both. Its size
+        // limits stay where they were before this edit, so a new blade
+        // offset moves nothing in a project. A new preset takes those of
+        // its parent, as does a pen (no limits) that may become a blade.
+        let shipped = self.shipped_offsets(kind, parent);
+        let fills = !own_ser.contains_key(DETAIL_KEY)
+            && (shipped.is_some() || parent_ser.contains_key(DETAIL_KEY));
+        if fills {
+            let stored = self.resolve_table(kind, id, &mut Vec::new()).ok();
+            let limit = stored
+                .as_ref()
+                .and_then(limit_of)
+                .or_else(|| mm(&parent_ser, DETAIL_KEY))
+                .or_else(|| limit_of(&parent_ser))
+                .or(shipped.map(|s| s.detail_mm));
+            if let Some(limit) = limit {
+                let limit = limit.min(flatcraft_core::limits::MAX_HOST_OFFSET_MM);
+                own_ser.insert(DETAIL_KEY.into(), Value::Float(limit));
+            }
+        }
         if let Some(key) = find_removed("", &parent_ser, &own_ser, kind.replace_keys()) {
             return Err(ProfileError::Invalid {
                 id: id.to_string(),
@@ -1178,6 +1382,28 @@ impl ProfileStore {
                 diff.insert("media".into(), Value::Array(changed));
             }
         }
+        // Both offsets stand beside what they belong to, also when the
+        // parent has the same: a file without them is read as an old one
+        // (`read_old_offsets`).
+        if host_offset(&diff).is_some()
+            && shipped.is_some()
+            && let Some(v) = own_ser.get(BLADE_KEY)
+        {
+            diff.insert(BLADE_KEY.into(), v.clone());
+        }
+        if !diff.contains_key(BLADE_KEY) {
+            // Without a detail offset above, the limits follow the blade
+            // offset of the parent: a filled-in one is only needed when it
+            // says something else.
+            if fills
+                && !parent_ser.contains_key(DETAIL_KEY)
+                && mm(&own_ser, DETAIL_KEY) == limit_of(&parent_ser)
+            {
+                diff.remove(DETAIL_KEY);
+            }
+        } else if let Some(v) = own_ser.get(DETAIL_KEY) {
+            diff.insert(DETAIL_KEY.into(), v.clone());
+        }
         let mut table = Table::new();
         table.insert("id".into(), Value::String(id.to_string()));
         table.insert("name".into(), Value::String(name.to_string()));
@@ -1192,6 +1418,11 @@ impl ProfileStore {
         {
             table.insert(NOTES_KEY.into(), Value::String(n));
         }
+        self.write_user(kind, id, table)
+    }
+
+    /// Writes the user preset `id` with the keys `table` to its file.
+    fn write_user(&mut self, kind: Kind, id: &str, table: Table) -> Result<(), ProfileError> {
         let text = toml::to_string_pretty(&table)?;
         let dir = self.user_dir.join(kind.dir());
         let io = |path: &Path, source| ProfileError::Io {
@@ -1219,6 +1450,20 @@ impl ProfileStore {
         &mut self,
         profile: &PlotterProfile,
         parent: &str,
+    ) -> Result<(), ProfileError> {
+        self.save_plotter(profile, Some(parent))
+    }
+
+    /// Saves a user plotter preset that inherits from nothing: every value
+    /// stands in its file.
+    pub fn save_whole_plotter(&mut self, profile: &PlotterProfile) -> Result<(), ProfileError> {
+        self.save_plotter(profile, None)
+    }
+
+    fn save_plotter(
+        &mut self,
+        profile: &PlotterProfile,
+        parent: Option<&str>,
     ) -> Result<(), ProfileError> {
         validate_media(&profile.id, profile)?;
         profile
@@ -1248,7 +1493,7 @@ impl ProfileStore {
                 return Err(invalid(
                     id,
                     format!(
-                        "{} can't be read, so it is not written over. Fix or remove it first, then press Reload presets in the Profiles window.",
+                        "{} can't be read, so it is not written over. Fix or remove it first, then press Reload presets in Machines, under Presets.",
                         path.display()
                     ),
                 ));
@@ -1298,7 +1543,7 @@ impl ProfileStore {
         if entry.system {
             return Err(ProfileError::Invalid {
                 id: id.to_string(),
-                reason: "system presets cannot be deleted".into(),
+                reason: "built-in presets cannot be deleted".into(),
             });
         }
         let children: Vec<&str> = self

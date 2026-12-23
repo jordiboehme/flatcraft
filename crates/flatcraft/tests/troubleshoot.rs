@@ -1,5 +1,5 @@
 //! The "It didn't cut right..." helper in the window: it opens from the
-//! Cut panel's Details and the Help menu, shows the engine's checklist for the
+//! Plan panel's Details and the Help menu, shows the engine's checklist for the
 //! picked symptom in order, and its buttons run exactly the engine's
 //! fixes (job overrides, one undo step each).
 
@@ -19,9 +19,9 @@ use flatcraft_engine::troubleshoot::{Checklist, Symptom, checklist};
 use serde_json::json;
 
 fn open_from_send(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
-    // Details, in the Cut panel (open by default).
+    // Details, in the Plan panel (open by default).
     h.get_by_role_and_label(Role::Button, LABEL).click();
     h.run_plan();
 }
@@ -35,12 +35,8 @@ fn pick(h: &mut AppHarness, symptom: Symptom) {
 fn engine_list(s: &flatcraft_mcp::SharedSession, symptom: Symptom) -> Checklist {
     let s = s.lock().unwrap();
     let input = JobInput::of(&s).unwrap();
-    let log = s.cut_log();
-    checklist(
-        &input,
-        symptom,
-        log.last_good(&input.job.primary().material_id),
-    )
+    let good = s.last_good_cut(s.doc().id());
+    checklist(&input, symptom, good.as_ref())
 }
 
 fn job_force(s: &flatcraft_mcp::SharedSession) -> Option<u8> {
@@ -51,13 +47,12 @@ fn job_force(s: &flatcraft_mcp::SharedSession) -> Option<u8> {
 fn it_opens_under_the_send_button_and_asks_what_happened() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
-    // Nothing to cut: the helper is still there, the cut may be older.
+    // Nothing to send: the helper is still there, the cut may be older.
     let mut h = harness(&dir, s.clone(), false);
     open_from_send(&mut h);
     assert!(app(&h).ui.troubleshoot.open);
     h.get_by_label(troubleshoot::TITLE);
     h.get_by_label(troubleshoot::ASK);
-    h.get_by_label(troubleshoot::PICK_FIRST);
     for symptom in Symptom::ALL {
         h.get_by_role_and_label(Role::Button, symptom.label());
     }
@@ -113,7 +108,8 @@ fn force_plus_two_changes_the_job_once_and_undo_takes_it_back() {
     assert_eq!(job_force(&s), Some(12));
     // The window ran the engine's fix, with its args.
     assert_eq!(fix.command, "job.set_overrides");
-    assert_eq!(fix.args, json!({ "force": 12 }));
+    let step = s.lock().unwrap().doc().document.active_step().0;
+    assert_eq!(fix.args, json!({ "force": 12, "step": step }));
     // The material stays.
     let material = {
         let s = s.lock().unwrap();
@@ -167,10 +163,10 @@ fn the_troubleshooter_cuts_the_test() {
     let s = session(&dir);
     let square = import_square(&s);
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
-    // The Cut panel's own test cut card has a button of the same name:
+    // The Plan panel's own test cut card has a button of the same name:
     // put that tip away first. Its X folds it to one line, the line's X
     // hides it.
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     for _ in 0..2 {
         h.get_by_role_and_label(Role::Button, "Hide this tip")
@@ -189,7 +185,7 @@ fn the_troubleshooter_cuts_the_test() {
     assert_eq!(undo_len(&s), before + 1);
     // The helper closed, so the person sees the send in Cut.
     assert!(!app(&h).ui.troubleshoot.open);
-    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     let doc = s.lock().unwrap().doc().document.clone();
     let pattern = doc
         .objects
@@ -228,7 +224,7 @@ fn the_troubleshooter_cuts_the_test() {
         doc.get(flatcraft_core::document::ObjectId(square))
             .unwrap()
             .cut_enabled,
-        "Skip cutting stays as it is"
+        "Skip stays as it is"
     );
     // The listing names only the peel test.
     let mut listed = Vec::new();
@@ -301,7 +297,7 @@ fn the_troubleshooter_tests_in_a_new_project_without_room() {
         )
         .unwrap();
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     for _ in 0..2 {
         h.get_by_role_and_label(Role::Button, "Hide this tip")
@@ -318,7 +314,7 @@ fn the_troubleshooter_tests_in_a_new_project_without_room() {
         h.run_plan();
     }
     assert!(!app(&h).ui.troubleshoot.open);
-    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     assert!(!app(&h).sends.busy());
     let g = s.lock().unwrap();
     assert_eq!(g.docs.len(), 2);
@@ -409,7 +405,7 @@ fn the_help_menu_opens_it_from_home() {
     h.run_plan();
     h.get_by_label(HelpItem::Troubleshoot.label()).click();
     h.run_plan();
-    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     assert!(app(&h).ui.troubleshoot.open);
     h.get_by_label(troubleshoot::ASK);
     assert_eq!(HelpItem::Troubleshoot.label(), LABEL);
@@ -435,7 +431,7 @@ fn show_me_points_at_the_objects_that_are_not_mirrored() {
     h.get_by_role_and_label(Role::Button, "Show me").click();
     h.run_plan();
     assert!(!app(&h).ui.troubleshoot.open, "it leaves for Prepare");
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     let sel: Vec<u64> = s
         .lock()
         .unwrap()
@@ -454,7 +450,6 @@ fn no_em_dash_in_the_helper_texts() {
         troubleshoot::TITLE,
         troubleshoot::OPEN_HINT,
         troubleshoot::ASK,
-        troubleshoot::PICK_FIRST,
         troubleshoot::CLOSE_HINT,
         troubleshoot::LIKELY,
     ] {
@@ -624,4 +619,166 @@ fn mirror_keeps_an_uneven_design_in_place_in_the_window() {
     assert_eq!(p["ready"], true, "{p}");
     assert_eq!(p["mirror"], "layout", "{p}");
     let _ = (big, small);
+}
+
+/// With several steps the title names the one the list is about, and the list
+/// follows the active step.
+#[test]
+fn the_helper_names_its_step_and_follows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let run = |id: &str, params: serde_json::Value| {
+        let mut g = s.lock().unwrap();
+        g.execute(id, params, Origin::User).unwrap()
+    };
+    let first = s.lock().unwrap().doc().document.active_step().0;
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
+    open_from_send(&mut h);
+    pick(&mut h, Symptom::NotThrough);
+    h.get_by_label(troubleshoot::TITLE);
+
+    run("steps.add", json!({}));
+    let second = s.lock().unwrap().doc().document.job.steps[1].id.0;
+    for (id, name, material, force) in [
+        (first, "Card", "cardstock-light", 21),
+        (second, "Paper", "copy-paper", 11),
+    ] {
+        run("steps.set", json!({ "id": id, "name": name }));
+        run("job.set_material", json!({ "id": material, "step": id }));
+        run("job.set_overrides", json!({ "force": force, "step": id }));
+    }
+    for (id, title, force) in [
+        (second, "It didn't cut right? - Paper", 11),
+        (first, "It didn't cut right? - Card", 21),
+    ] {
+        run("steps.show", json!({ "id": id, "active": true }));
+        h.run_plan();
+        h.get_by_label(title);
+        let ctx = h.ctx.clone();
+        let sn = flatcraft::ui::prepare::snapshot_with(app_mut(&mut h), &ctx, true);
+        let list = app_mut(&mut h).ui.troubleshoot.checklist(&sn).unwrap();
+        assert_eq!((list.settings.step, list.settings.force), (id, force));
+    }
+    // Two steps of one name go by their place in the job.
+    run("steps.set", json!({ "id": second, "name": "Card" }));
+    h.run_plan();
+    h.get_by_label("It didn't cut right? - Card (1 of 2)");
+}
+
+/// Two steps, Card at force 21 (active) and Paper at 11, with the list of
+/// "It did not cut through" open; the ids of the steps.
+fn two_steps(dir: &tempfile::TempDir) -> (flatcraft_mcp::SharedSession, AppHarness, [u32; 2]) {
+    let s = session(dir);
+    import_square(&s);
+    let ids = {
+        let mut g = s.lock().unwrap();
+        let mut run = |id: &str, params| g.execute(id, params, Origin::User).unwrap();
+        run("steps.add", json!({}));
+        run("steps.set", json!({ "id": 1, "name": "Card" }));
+        run("steps.set", json!({ "id": 2, "name": "Paper" }));
+        run("job.set_overrides", json!({ "force": 21, "step": 1 }));
+        run("job.set_overrides", json!({ "force": 11, "step": 2 }));
+        run("steps.show", json!({ "id": 1, "active": true }));
+        [1, 2]
+    };
+    let mut h = harness_sized(dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    open_from_send(&mut h);
+    pick(&mut h, Symptom::NotThrough);
+    (s, h, ids)
+}
+
+/// An agent shows the other step just before the press, or while the button is
+/// down: the click changes neither step.
+#[test]
+fn a_click_never_changes_a_step_that_was_not_shown() {
+    for down in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, mut h, [_, paper]) = two_steps(&dir);
+        let at = h
+            .get_by_role_and_label(Role::Button, "Force +2")
+            .rect()
+            .center();
+        h.hover_at(at);
+        h.run_plan();
+        let agent = || {
+            let mut g = s.lock().unwrap();
+            let show = json!({ "id": paper, "active": true });
+            g.execute("steps.show", show, Origin::Agent).unwrap();
+        };
+        let forces = || {
+            let g = s.lock().unwrap();
+            let steps = &g.doc().document.job.steps;
+            [steps[0].force, steps[1].force]
+        };
+        if !down {
+            agent();
+        }
+        h.drag_at(at);
+        h.step();
+        if down {
+            agent();
+            h.step();
+        }
+        h.drop_at(at);
+        h.step();
+        h.run_plan();
+        assert_eq!(forces(), [Some(21), Some(11)], "down: {down}");
+        // The next click is one on what shows now.
+        click_at(&mut h, at);
+        h.run_plan();
+        assert_eq!(forces(), [Some(21), Some(13)], "down: {down}");
+    }
+}
+
+/// With several steps the cards speak of the step the button changes.
+#[test]
+fn the_cards_speak_of_the_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, _) = two_steps(&dir);
+    let says = |h: &mut AppHarness, text: &str| {
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_plan();
+        h.get_by_role_and_label(Role::Button, "Force +2").hover();
+        h.run_plan();
+        h.run_plan();
+        h.query_by_label_contains(text).is_some()
+    };
+    let step = "Sets the force of this step to 23. Only this step changes, not the material.";
+    assert!(says(&mut h, step));
+    s.lock()
+        .unwrap()
+        .execute("steps.remove", json!({ "id": 2 }), Origin::User)
+        .unwrap();
+    h.run_plan();
+    let job = "Sets the force of this job to 23. Only this job changes, not the material.";
+    assert!(says(&mut h, job));
+}
+
+/// A very long name of a step stays clear of the close button, and the dialog
+/// keeps its size.
+#[test]
+fn a_long_step_name_fits_the_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, _) = two_steps(&dir);
+    for name in ["Wide Mmmmmm Wwwwww ".repeat(10), "W".repeat(200)] {
+        let params = json!({ "id": 1, "name": name.trim() });
+        s.lock()
+            .unwrap()
+            .execute("steps.set", params, Origin::User)
+            .unwrap();
+        h.run_plan();
+        let title = h.query_all_by_label_contains("It didn't cut right? - W");
+        // The dialog itself goes by the same name.
+        let title = title
+            .map(|n| n.rect())
+            .min_by(|a, b| a.height().total_cmp(&b.height()))
+            .expect("the title");
+        let close = h.get_by_label("Close dialog").rect();
+        assert!(!title.intersects(close), "{title:?} {close:?}");
+        assert!(title.height() < 90.0, "{title:?}");
+        assert!(h.ctx.content_rect().contains_rect(close));
+    }
 }

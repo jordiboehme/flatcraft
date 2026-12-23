@@ -18,7 +18,7 @@ Fonts
   - OFL-1.1 (assets/fonts/OFL.txt)
 
 Icons
-  Lucide 1.79.0 - ISC (assets/icons/LICENSE)
+  Lucide 1.96.0 - ISC (assets/icons/LICENSE)
 
 Rust crates (every platform, from cargo tree)
 ";

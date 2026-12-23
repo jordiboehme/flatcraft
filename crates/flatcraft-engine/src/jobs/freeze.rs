@@ -12,18 +12,24 @@ use flatcraft_device::{PlotterProfile, Protocol, TransportError, TransportSpec};
 use flatcraft_path::Toolpath;
 use flatcraft_sim::{TimeModel, estimate_seconds};
 
-use super::state::{DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay, ToolLine};
+use super::state::{
+    Bounds, DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay, StepShape, ToolLine,
+};
 use crate::commands::{effective_media, profile_error};
 use crate::cutgeom::Knife;
 use crate::export::{ExportLayer, collect, layer_colour, layer_name, write_layers};
 use crate::job::{self, JobInput, JobResult};
 use crate::machines::{Machine, SaveTo};
 use crate::session::{CommandError, JobSummary, Origin, Session};
+use crate::sheet::Sheet;
 use crate::unlocked::Planned;
 
-/// The larger side of a job's thumbnail, in pixels: the start check
-/// draws it at 160 points, sharp on a screen with two pixels per point.
-pub const THUMBNAIL_PX: u32 = 320;
+/// The larger side of a job's picture, in pixels: a person knows the job
+/// by it in the main view of Jobs, also in a large window. Up to 0.3.1 it
+/// was 320. Its lines are as thick for the picture as they were then
+/// ([`crate::preview::render_job_png`]). Who draws it small makes a small
+/// one of it.
+pub const THUMBNAIL_PX: u32 = 1024;
 
 /// A private session with a twin of the open document `doc_id`, taken at
 /// the click, for [`freeze`] on a worker: the window or an agent snapshots
@@ -54,11 +60,11 @@ pub(crate) fn holds_a_cut(
 /// that step alone ([`JobInput::for_step`]), with the payload the
 /// machine's kind takes. A document with nothing to cut in any step gets
 /// its first step, which says why. `planned`, the plan the
-/// Cut panel shows, is used when it is the plan of the document as it is
+/// Plan panel shows, is used when it is the plan of the document as it is
 /// in `s` (one step, same input); otherwise the job is planned here, so
 /// call it on a snapshot ([`snapshot_of`]) off the session lock.
 ///
-/// With `only`, a one-off send of those objects (Cut selected only) and
+/// With `only`, a one-off send of those objects (Send selected only) and
 /// the knife it was checked with at the click ([`super::send::click`]):
 /// the document is narrowed by [`job::restrict`] with that knife, which
 /// the mirror flip uses too (a whole job uses the knife of the preset the
@@ -98,27 +104,43 @@ pub fn freeze(
     let (media, _) = effective_media(&profile, &doc.job)?;
     let (mat_id, mat) = (media.id.clone(), media.name.clone());
     let mut page_mm = (0.0, 0.0);
-    // Mirror for iron-on: one flip for the whole job, worked out on the
-    // whole document the right way round, before a one-off send narrows
-    // it, so a recut of a part lands where the whole cut puts it. An
-    // export is written the right way round: the other app mirrors it.
+    // Mirror for iron-on, then the move to the origin of a roll: one for
+    // the whole job, worked out on the whole document the right way round,
+    // before a one-off send narrows it, so a recut of a part lands where
+    // the whole cut puts it. An export is written as Layout has it: the
+    // other app mirrors it.
     let facts = crate::mirror::MirrorFacts::from_session(&doc, s);
     let export = matches!(profile.protocol, Protocol::Export { .. });
-    let flip = if export {
-        None
-    } else {
-        crate::mirror::cut_flip(&doc, &facts, knife)
-    };
+    let gap = s.prefs.roll_start_gap();
+    let place = crate::start::cut_place(&doc, &facts, &profile, knife, gap);
 
     // On a mirroring roll every step, and a one-off send, mirrors across
     // the roll of the whole document, so a recut of a part lands where
     // the whole cut puts it.
     let roll_end = crate::roll::mirror_end(&doc, &profile);
+    let cut_of = |doc: &Document| -> BTreeSet<ObjectId> {
+        let left = crate::offset::links::left_out(doc);
+        let cut = |o: &&flatcraft_core::document::Object| {
+            o.bridge.is_none() && crate::offset::links::is_cut(o, &left)
+        };
+        doc.objects.iter().filter(cut).map(|o| o.id).collect()
+    };
+    let whole_cut = cut_of(&doc);
     let tests_alone = match only {
         Some(ids) => job::restrict(&mut doc, ids, knife, st.cached_cut_geometry())?,
         None => Vec::new(),
     };
-    // The document's cut geometry and the Cut panel's plan are of the
+    // Only a part of a job that is too large as a whole starts on its own.
+    let (place, on_its_own) = if only.is_some() {
+        crate::start::part_place(place, &st.document, &doc, &profile, knife, gap)
+    } else {
+        (place, false)
+    };
+    let part = only.is_some() && !whole_cut.is_subset(&cut_of(&doc));
+    if let Some(t) = &place.too_large {
+        return Err(CommandError::Refused(t.size.text()));
+    }
+    // The document's cut geometry and the Plan panel's plan are of the
     // whole document: never for a one-off send.
     let seed = if only.is_some() {
         None
@@ -168,7 +190,8 @@ pub fn freeze(
     let whole = if several {
         let material = s.resolve_material(doc.job.primary(), &profile, Some(&machine.id))?;
         Some(
-            JobInput::from_parts(&doc, profile.clone(), &material)
+            // Only its lines are read.
+            JobInput::from_parts_on(&doc, profile.clone(), &material, Some(&Sheet::default()))
                 .with_seed(seed.clone())
                 .cut_geometry(),
         )
@@ -178,16 +201,36 @@ pub fn freeze(
     let step_seed = whole.clone().or_else(|| seed.clone());
     let run = with_ladder(&doc, run, profile.force_range)?;
     let blade = s.blade_for(&profile, Some(&machine.id));
+    // Every step shares one sheet. A selection, or a run of a force ladder,
+    // cuts something else than the document has: the rest of the document
+    // lies on the sheet all the same, and may be cut already. A blade the
+    // plotter steers itself needs none of this.
+    let host = matches!(
+        profile.knife_compensation,
+        flatcraft_device::KnifeCompensation::Host { .. }
+    );
+    let sheet = host.then(|| {
+        if only.is_none() && run.iter().all(|r| r.doc.is_none()) {
+            return Sheet::of(&doc);
+        }
+        let runs = run
+            .iter()
+            .map(|r| (&r.step, r.doc.as_ref().unwrap_or(&doc)));
+        // A part that starts on its own lies anywhere beside the others.
+        let around = if on_its_own { &doc } else { &st.document };
+        Sheet::of(around).with_runs(runs)
+    });
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
     let mut thumbnail = None;
     if let Some(whole) = &whole {
-        thumbnail = crate::preview::render_document_png_cut(
+        thumbnail = crate::preview::render_job_png(
             &profile,
             &doc,
             whole,
             THUMBNAIL_PX,
             s.prefs.mat_color_light,
+            place.start.as_ref(),
         )
         .ok();
     }
@@ -198,16 +241,14 @@ pub fn freeze(
         // Nothing is known about this material and the step sets no force:
         // no force to cut with.
         crate::materials::refuse_no_data(step, &material)?;
-        let plain = JobInput::for_step(doc, step.id, profile.clone(), &material)
+        let plain = JobInput::for_step_on(doc, step.id, profile.clone(), &material, sheet.as_ref())
             .with_roll_end(roll_end)
             .with_seed(step_seed.clone())
             .with_mirror(facts.clone());
-        // The start check's drawing shows the design as Prepare does.
+        // The start check's drawing shows the design the right way round,
+        // at its place on the roll.
         let drawing = thumbnail.is_none().then(|| plain.clone());
-        let input = match &flip {
-            Some(f) => plain.flipped(f),
-            None => plain,
-        };
+        let input = plain.placed(&place);
         // How the run is cut: as flipped (a run of test patterns alone,
         // like a force ladder run, is never mirrored); on an export, how
         // the other app should mirror it.
@@ -232,6 +273,7 @@ pub fn freeze(
         let mut built = None;
         let mut sim = None;
         let mut sim_error = None;
+        let bounds;
         let (payload, summary, estimate_s) = match &profile.protocol {
             Protocol::Export { .. } => {
                 let export = collect(&input, None, false)?;
@@ -242,6 +284,7 @@ pub fn freeze(
                     .flat_map(|o| o.shapes.iter().cloned())
                     .collect();
                 shapes.extend(export.weeds.iter().cloned());
+                bounds = Bounds::of_points(shapes.iter().flat_map(|sh| sh.points.iter()));
                 let cut_mm = shapes
                     .iter()
                     .map(|sh| {
@@ -286,6 +329,8 @@ pub fn freeze(
                         doc_revision: st.revision(),
                         profiles_revision: s.profiles.revision(),
                         materials_revision: s.materials_revision(),
+                        roll_gap: s.prefs.roll_start_gap().to_bits(),
+                        goes: s.goes_to(st.id()),
                         strategy: input.job.primary().strategy,
                         grid: crate::simulate::SimGrid::Device,
                         step: step.id,
@@ -317,6 +362,7 @@ pub fn freeze(
                 }
                 let summary = job::summary(&result);
                 let estimate_s = estimate(&result);
+                bounds = Bounds::of_plan(&result.plan);
                 built = Some(Arc::clone(&result));
                 let payload =
                     if profile.transport == TransportSpec::Simulator {
@@ -332,12 +378,13 @@ pub fn freeze(
         if let Some(drawing) = drawing {
             let mut one = doc.clone();
             one.job.steps = vec![step.clone()];
-            thumbnail = crate::preview::render_document_png_cut(
+            thumbnail = crate::preview::render_job_png(
                 &profile,
                 &one,
                 &drawing.cut_geometry(),
                 THUMBNAIL_PX,
                 s.prefs.mat_color_light,
+                place.start.as_ref(),
             )
             .ok();
         }
@@ -356,12 +403,15 @@ pub fn freeze(
             summary,
             estimate_s,
             result: built,
+            stored: None,
             hidden: r.hidden,
             ladder: r.ladder,
             ladder_of: r.ladder_of,
             sim,
             sim_error,
             mirror,
+            bounds,
+            shapes: StepShape::of_step(step, &input.objects),
         });
     }
     if let (Protocol::Export { format, flavour }, Some(first)) =
@@ -407,7 +457,18 @@ pub fn freeze(
         },
         blade_cut_m: crate::machines::blade_cut_m(&s.cut_log(), machine),
         at_click: Some(at_click(st)),
+        roll_width_mm: doc.job.roll_width_mm,
+        again: None,
+        moved: moved(place.start.as_ref()),
+        on_its_own,
+        part_of_a_job: part && place.start.is_some(),
+        without_a_test: place.start.is_some_and(|s| s.without_a_test),
     })
+}
+
+/// Whether a job that starts at `start` lies elsewhere than in Layout.
+fn moved(start: Option<&crate::start::Start>) -> bool {
+    start.is_some_and(crate::start::Start::moves)
 }
 
 /// One run of a frozen job: a step of the document, or a run of the
@@ -600,7 +661,7 @@ pub(crate) fn selection_name(name: &str) -> String {
 }
 
 /// What `machine` remembers having in it, with names.
-fn previous_setup(s: &Session, machine: &Machine, profile: &PlotterProfile) -> Setup {
+pub(super) fn previous_setup(s: &Session, machine: &Machine, profile: &PlotterProfile) -> Setup {
     let r = &machine.remembered;
     Setup {
         tool: r.tool,
@@ -666,8 +727,29 @@ pub fn freeze_built(
         &profile,
         Some(&machine.id),
     )?;
+    // What its material colour fills, placed as the result cuts it. A
+    // calibration series cuts its own tiles, never the document.
+    let shapes = if result.calibration.is_some() || step.material_colour.is_none() {
+        Vec::new()
+    } else {
+        let input = JobInput::from_parts(&doc, profile.clone(), &material);
+        let place = crate::start::CutPlace {
+            flip: result.cut_mirror.and_then(|_| {
+                let facts = crate::mirror::MirrorFacts::from_session(&doc, s);
+                crate::mirror::cut_flip(&doc, &facts, input.knife())
+            }),
+            start: result.start,
+            too_large: None,
+        };
+        let input = input.placed(&place);
+        StepShape::of_step(&step, &input.objects)
+    };
     let source = crate::materials::source_against(&step, &material, &plain);
     let blade_on = step.tool == Tool::Blade;
+    // A calibration series has no place in Layout.
+    let at_origin = result.calibration.is_none() && moved(result.start.as_ref());
+    let without_a_test =
+        result.calibration.is_none() && result.start.is_some_and(|s| s.without_a_test);
     let summary = job::summary(&result);
     let mirror = result.cut_mirror;
     let payload = if profile.transport == TransportSpec::Simulator {
@@ -717,7 +799,9 @@ pub fn freeze_built(
             payload,
             estimate_s: estimate(&result),
             summary,
+            bounds: Bounds::of_plan(&result.plan),
             result: Some(result),
+            stored: None,
             hidden,
             ladder: None,
             sim: None,
@@ -725,6 +809,7 @@ pub fn freeze_built(
             // A job built already (an offset series, a played
             // simulation) was built with its own flip.
             mirror,
+            shapes,
         }],
         origin: Origin::User,
         folder: match &machine.saving() {
@@ -739,6 +824,12 @@ pub fn freeze_built(
         mirrored_twice: 0,
         blade_cut_m: crate::machines::blade_cut_m(&s.cut_log(), machine),
         at_click: Some(at_click(st)),
+        roll_width_mm: doc.job.roll_width_mm,
+        again: None,
+        moved: at_origin,
+        on_its_own: false,
+        part_of_a_job: false,
+        without_a_test,
     })
 }
 
@@ -753,16 +844,23 @@ fn at_click(st: &crate::session::DocState) -> DocAtClick {
 
 /// The estimated time of `result` in seconds, as the Simulator says it.
 pub fn estimate(result: &JobResult) -> f64 {
-    let cut: Vec<Toolpath> = job::cut_mask(result)
-        .into_iter()
-        .zip(&result.plan.toolpaths)
-        .filter(|(cut, _)| *cut)
-        .map(|(_, t)| t.clone())
-        .collect();
+    let cut: Vec<Toolpath> = result.cut_toolpaths().cloned().collect();
+    estimate_of(result, &cut)
+}
+
+/// [`estimate`], with the toolpaths of `result` that are really cut.
+pub(crate) fn estimate_of(result: &JobResult, cut: &[Toolpath]) -> f64 {
+    // HPGL has a speed of its own, in a unit nobody knows, and the speeds
+    // at corners are parts of that one.
+    let sent = match result.built_for.protocol {
+        Protocol::Hpgl { speed: Some(v), .. } => v,
+        _ => result.settings.speed.into(),
+    };
     estimate_seconds(
-        &cut,
+        cut,
         result.plan.home,
         result.settings.speed,
+        sent,
         &TimeModel::PROVISIONAL,
     )
 }

@@ -151,7 +151,7 @@ const CENTRE: Point = Point::new(60.0, 40.0);
 /// Prepare on the Layout tab, 1 mm = 2 pt, `CENTRE` at the canvas centre.
 fn rig(dir: &tempfile::TempDir, s: SharedSession) -> (AppHarness, CanvasView) {
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let v = known_view(&mut h, CENTRE);
@@ -749,7 +749,7 @@ fn the_section_shows_the_kinds_rows() {
         assert!(r.top() >= last, "{label} follows: {r:?} after {last}");
         last = r.top();
     }
-    assert!(rect_of(&h, "Cut").top() > last);
+    assert!(rect_of(&h, "Lines").top() > last);
     assert!(in_panel(&h, "Points").is_empty());
     // A star: its points and depth.
     let star = a_shape(&s, "star", json!({}));
@@ -965,7 +965,7 @@ fn a_line_dims_cut_mode_and_strokes() {
     settle(&mut h);
     // The reason sends you to the Line style row, which says Fold.
     assert!(LINE_CUT_FIXED.contains("fold line") && LINE_CUT_FIXED.contains("Line style"));
-    for label in ["Cut mode", "Strokes"] {
+    for label in ["Line mode", "Strokes"] {
         assert!(panel_disabled(&mut h, label), "{label}");
         assert!(hover_says(&mut h, label, LINE_CUT_FIXED), "{label}");
     }
@@ -973,13 +973,13 @@ fn a_line_dims_cut_mode_and_strokes() {
     let rect = a_shape(&s, "rectangle", json!({}));
     select(&s, &[line, rect]);
     settle(&mut h);
-    assert!(!panel_disabled(&mut h, "Cut mode"));
-    assert!(!hover_says(&mut h, "Cut mode", LINE_CUT_FIXED));
+    assert!(!panel_disabled(&mut h, "Line mode"));
+    assert!(!hover_says(&mut h, "Line mode", LINE_CUT_FIXED));
     // The line alone again: dimmed.
     select(&s, &[line]);
     settle(&mut h);
-    assert!(panel_disabled(&mut h, "Cut mode"));
-    assert!(hover_says(&mut h, "Cut mode", LINE_CUT_FIXED));
+    assert!(panel_disabled(&mut h, "Line mode"));
+    assert!(hover_says(&mut h, "Line mode", LINE_CUT_FIXED));
 }
 
 #[test]

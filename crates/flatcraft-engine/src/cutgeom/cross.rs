@@ -62,6 +62,8 @@ pub(crate) struct Painted {
     /// Filled shapes without stroke thinner than the knife's narrowest
     /// feature: not cut and not covering (counted as slivers).
     pub slivers: usize,
+    /// How many shapes come out as several pieces without such a neck.
+    pub fell_apart: usize,
 }
 
 fn tolerance_of(tol: f64) -> f64 {
@@ -187,6 +189,7 @@ pub(crate) fn painted(
                         if let Some(spines) = spines {
                             if stroke_width.is_none() {
                                 out.slivers += split.necks.len();
+                                out.fell_apart += usize::from(split.falls_apart(min_width));
                             }
                             out.lines.extend(spines);
                             out.area.extend(split.wide.into_iter().flatten());
@@ -252,6 +255,17 @@ pub(crate) fn weld(
                 facts.no_area += 1;
             }
             facts.slivers += p.slivers;
+            // Another area over it may hold the parts together.
+            let alone = members.iter().enumerate().all(|(n, (_, others))| {
+                let other = |(j, q): (usize, &Painted)| {
+                    (n, j) == (m, i)
+                        || !matches!((p.area_box, q.area_box), (Some(a), Some(b)) if boxes_meet(a, b))
+                };
+                others.iter().enumerate().all(other)
+            });
+            if alone {
+                facts.fell_apart += p.fell_apart;
+            }
             if !p.area.is_empty() {
                 makers.push((m, i));
                 contours.extend(p.area.iter().cloned());
@@ -1266,8 +1280,19 @@ fn thin_strip(pieces: &mut Vec<CutPiece>, shape: &[Contour]) -> Option<usize> {
 
 /// The painted area `own` without what `cover` covers, as shapes (an
 /// outer edge and its holes): what is seen of a visible outline. Every
-/// edge of it is cut, by the object itself or by a shape in front.
+/// edge of it is cut, by the object itself or by a shape in front. Where
+/// the two share an edge, no hair stays along it: it would join seen parts
+/// that are apart, and a strip too thin to cut would pass as part of a
+/// wide one.
 fn visible_region(own: &[Contour], cover: &[Contour], tol: f64) -> Vec<Vec<Contour>> {
+    uncovered(own, cover, tol)
+        .into_iter()
+        .flat_map(|shape| super::hairs::without_hairs(shape, tol * tol))
+        .collect()
+}
+
+/// [`visible_region`] as the boolean leaves it, hairs and all.
+fn uncovered(own: &[Contour], cover: &[Contour], tol: f64) -> Vec<Vec<Contour>> {
     if own.is_empty() {
         return Vec::new();
     }
@@ -1335,6 +1360,50 @@ pub(crate) mod tests {
         assert!(!areas_meet(&square(0.0), &square(10.0)), "edge contact");
         assert!(areas_meet(&square(0.0), &square(9.999)), "overlap");
         assert!(!areas_meet(&square(0.0), &square(20.0)), "apart");
+    }
+
+    /// A shape in front that shares a stretch of the edge of the one behind
+    /// and reaches past its other side, both turned: a left and a right
+    /// part are seen, and no hair along the shared edge joins them.
+    #[test]
+    fn what_is_seen_beside_a_shared_edge_has_no_hair() {
+        use super::super::hairs::tests::{doubled, random};
+        let (mut joined, mut hairs) = (0, 0.0);
+        for seed in 1..=60u64 {
+            let mut r = random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let (s, c) = (6.3 * r()).sin_cos();
+            let turn = |p: [f64; 2]| [p[0] * c - p[1] * s, p[0] * s + p[1] * c];
+            let top: Vec<[f64; 2]> = (0..=12)
+                .map(|k| [5.0 * f64::from(k), 20.0 + 3.0 * r()])
+                .collect();
+            let mut own = vec![[0.0, 0.0], [60.0, 0.0]];
+            own.extend(top.iter().rev());
+            let on = |a: [f64; 2], b: [f64; 2], t: f64| {
+                [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+            };
+            // From somewhere on one edge to somewhere on the same or a
+            // later one.
+            let i = 1 + (4.0 * r()) as usize;
+            let j = i + (6.0 * r()) as usize;
+            let mut front = vec![on(top[i], top[i + 1], 0.1 + 0.3 * r())];
+            front.extend(&top[i + 1..=j]);
+            front.push(on(top[j], top[j + 1], 0.6 + 0.3 * r()));
+            front.extend([[45.0, -5.0], [12.0, -5.0]]);
+            let own: Contour = own.into_iter().map(turn).collect();
+            let front: Contour = front.into_iter().map(turn).collect();
+            let raw = uncovered(
+                std::slice::from_ref(&own),
+                std::slice::from_ref(&front),
+                0.01,
+            );
+            joined += usize::from(raw.len() == 1);
+            hairs += doubled(&raw);
+            let seen = visible_region(&[own], &[front], 0.01);
+            assert_eq!(seen.len(), 2, "seed {seed}: left and right");
+            assert_eq!(doubled(&seen), 0.0, "seed {seed}");
+        }
+        // As the boolean leaves it.
+        assert!(hairs > 1.0 && joined > 0, "{hairs} mm, {joined} joined");
     }
 
     /// `n` squares of 8 mm on a grid, each overlapping its neighbours by

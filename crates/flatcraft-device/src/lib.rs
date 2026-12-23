@@ -4,6 +4,7 @@
 pub mod bytelog;
 pub mod capture;
 pub mod driver;
+pub mod facts;
 /// Crash-safe writes; they live in `flatcraft-core` so project files use them too.
 pub use flatcraft_core::fsio;
 pub mod gpgl;
@@ -18,13 +19,14 @@ mod test_support;
 pub mod transport;
 
 pub use bytelog::{ByteLog, Dir, LogEntry};
+pub use facts::{FirstLine, JobFacts};
 /// The direction closed shapes are cut in (a plotter setting).
 pub use flatcraft_core::geometry::RingDirection;
 pub use profile::{
     AxisMapping, Capabilities, DEFAULT_MAT_COLOR_DARK, DEFAULT_MAT_COLOR_LIGHT, GpglDialect, Grid,
     HPGL_MAX_WRITE_RANGE, HPGL_PAUSE_MS_RANGE, HPGL_SPEED_RANGE, HPGL_UNITS_PER_MM, HpglPacing,
     HpglVariant, JobLanguage, KnifeCompensation, Media, MediaError, MediaField, MediaKind,
-    PlotterProfile, Protocol, ROLL_MIN_WIDTH_MM, SIMULATOR_PREFIX, TransportSpec,
+    NoCornerSpeed, PlotterProfile, Protocol, ROLL_MIN_WIDTH_MM, SIMULATOR_PREFIX, TransportSpec,
     UNCALIBRATED_MARGIN_MM, hex_colour, imitated, imitated_or_self, parse_hex_colour, simulator_id,
 };
 pub use store::{

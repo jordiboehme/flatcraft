@@ -16,6 +16,10 @@
 //! [`FORMAT_VERSION`] 1 is the only version until the first release: a
 //! newer version is refused, and plain-JSON projects of development
 //! builds are refused with a message of their own.
+//!
+//! New fields that an older FlatCraft can do without keep version 1: it
+//! reads the file and drops what it does not know on save. A step's
+//! `material_colour` (new in 0.4.0) is one of them.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, Write};

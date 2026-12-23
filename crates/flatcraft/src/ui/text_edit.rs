@@ -600,7 +600,7 @@ pub fn stop(st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Action>) {
     }
 }
 
-/// [`stop`] without a snapshot: the window leaves Prepare or a dialog
+/// [`stop`] without a snapshot: the window leaves Layout or a dialog
 /// takes the keys.
 pub fn stop_away(st: &mut PrepareState, actions: &mut Vec<Action>) {
     if let Some(t) = st.typing.take() {
@@ -1384,12 +1384,12 @@ fn draw(
     for line in &lay.lines {
         for g in line.glyphs.iter().filter(|g| g.missing) {
             let r = kurbo::Rect::new(g.x, line.y - p.size_mm, g.x + g.advance, line.y);
-            painter.add(egui::Shape::closed_line(quad(r), thin(t.text_dim)));
+            painter.add(super::lines::line(quad(r), true, thin(t.text_dim)));
         }
     }
     let (a, b) = typing.range();
     if a < b && typing.preedit.is_none() {
-        let fill = t.accent_prepare.gamma_multiply(SELECTION_ALPHA);
+        let fill = t.accent_layout.gamma_multiply(SELECTION_ALPHA);
         for r in lay.selection_boxes(a..b) {
             painter.add(egui::Shape::convex_polygon(quad(r), fill, Stroke::NONE));
         }
@@ -1557,15 +1557,17 @@ pub fn draw_selected(
     let boxed = Stroke::new(metrics::HAIRLINE, t.text_dim);
     for d in &now {
         for ring in &d.outlines {
-            painter.add(egui::Shape::closed_line(
+            painter.add(super::lines::line(
                 ring.iter().map(screen).collect(),
+                true,
                 faint,
             ));
         }
         if typed != Some(d.key.id) {
             for b in &d.boxes {
-                painter.add(egui::Shape::closed_line(
+                painter.add(super::lines::line(
                     b.iter().map(screen).collect(),
+                    true,
                     boxed,
                 ));
             }

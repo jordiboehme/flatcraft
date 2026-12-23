@@ -6,6 +6,7 @@ pub mod basic_shape;
 pub mod bridge;
 pub mod check;
 pub mod clipboard;
+pub mod colours;
 pub mod debug;
 pub mod edit;
 pub mod export;
@@ -461,7 +462,7 @@ pub(crate) fn refuse_auto_pieces(
 
 /// What every box of what is cut is measured with: the active document's
 /// plotter's flatten tolerance and narrowest filled shape
-/// (`report::min_width_mm` of its blade offset), the same the cut geometry
+/// (`report::min_width_mm` of its limit offset), the same the cut geometry
 /// uses; the default plotter's when the plotter is unknown.
 pub fn knife_of(s: &Session) -> Knife {
     knife_for(&s.profiles, &s.doc().document.job.plotter_id)
@@ -481,7 +482,7 @@ pub fn knife_for(profiles: &flatcraft_device::ProfileStore, plotter_id: &str) ->
 pub fn knife_of_plotter(plotter: &PlotterProfile) -> Knife {
     Knife {
         tolerance_mm: plotter.flatten_tolerance_mm,
-        min_width_mm: crate::report::min_width_mm(plotter.blade_offset_mm),
+        min_width_mm: crate::report::min_width_mm(plotter.limit_offset_mm()),
     }
 }
 
@@ -621,18 +622,27 @@ pub(crate) fn normalize_deg(deg: f64) -> f64 {
 /// "outside the cutting area" checks use it.
 pub(crate) fn cutting_area(s: &Session) -> Result<Rect, CommandError> {
     let job = &s.doc().document.job;
-    let plotter = s.profiles.plotter(&job.plotter_id).map_err(profile_error)?;
+    let plotter = s.plan_plotter()?;
     let (media, _) = effective_media(&plotter, job)?;
     plotter
         .cutting_area_for(&media.id, job.roll_width_mm)
         .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))
 }
 
+/// The [`cutting_area`] an object has to lie in to be cut: `None` where only
+/// the size of the job counts ([`crate::start::only_size_counts`]).
+pub(crate) fn area_to_stay_in(s: &Session) -> Option<Rect> {
+    let job = &s.doc().document.job;
+    let plotter = s.plan_plotter().ok()?;
+    (!crate::start::only_size_counts(&plotter, job))
+        .then(|| cutting_area(s).ok())
+        .flatten()
+}
+
 /// True when the active document's media is a roll.
 pub(crate) fn on_roll(s: &Session) -> bool {
     let job = &s.doc().document.job;
-    s.profiles
-        .plotter(&job.plotter_id)
+    s.plan_plotter()
         .ok()
         .and_then(|p| effective_media(&p, job).ok().map(|(m, _)| m.is_roll()))
         .unwrap_or(false)
@@ -728,12 +738,12 @@ pub(crate) fn profile_error(e: ProfileError) -> CommandError {
 }
 
 /// The text of a profile error for people. A user preset with a bad value
-/// can be repaired in the Profiles window, so its text says so; a built-in
+/// can be repaired in Machines, so its text says so; a built-in
 /// preset cannot be edited there.
 pub fn profile_problem_text(e: &ProfileError) -> String {
     match e {
         ProfileError::Invalid { id, .. } if !flatcraft_device::presets::is_system(id) => {
-            format!("{e}. Open Settings to fix it.")
+            format!("{e}. Fix it in Machines, under Presets.")
         }
         other => other.to_string(),
     }
@@ -763,12 +773,15 @@ mod tests {
     }
 
     #[test]
-    fn only_user_presets_point_to_the_settings() {
+    fn only_user_presets_point_to_machines() {
         let user = profile_error(invalid("my-cameo")).to_string();
-        assert!(user.ends_with("Open Settings to fix it."), "{user}");
+        assert!(
+            user.ends_with("Fix it in Machines, under Presets."),
+            "{user}"
+        );
         for id in ["file-output-gpgl-cameo2", "silhouette-cameo-2"] {
             let built_in = profile_error(invalid(id)).to_string();
-            assert!(!built_in.contains("Open Settings"), "{built_in}");
+            assert!(!built_in.contains("in Machines"), "{built_in}");
         }
     }
 }

@@ -208,7 +208,6 @@ impl Database {
                         path,
                         Some(t.overcut_mm),
                         Some(t.corner_mode),
-                        t.min_radius_mm,
                         t.thickness_um.as_ref(),
                         t.grammage_gsm.as_ref(),
                     )?;
@@ -235,7 +234,6 @@ impl Database {
                         path,
                         p.facts.overcut_mm,
                         p.facts.corner_mode,
-                        p.facts.min_radius_mm,
                         p.facts.thickness_um.as_ref(),
                         p.facts.grammage_gsm.as_ref(),
                     )?;

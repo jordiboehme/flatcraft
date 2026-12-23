@@ -1,6 +1,6 @@
 //! What differs from the last good cut: a step as it would cut now against
-//! the last good cut of its material on the same plotter and of the same
-//! cut intent ([`CutLog::last_good_on`]), the line that says so and the
+//! the last good cut of its material on the same machine and of the same
+//! cut intent ([`CutLog::last_good_here`]), the line that says so and the
 //! `steps.apply` params that put the good values back. Pure functions:
 //! nothing here reads a file or the clock.
 //!
@@ -13,7 +13,7 @@ use flatcraft_core::document::Tool;
 use flatcraft_materials::facts::CutIntent;
 use serde_json::{Value, json};
 
-use crate::cutlog::{CutEntry, CutLanguage, CutLog};
+use crate::cutlog::{CutEntry, CutLanguage, CutLog, Here};
 use crate::jobs::state::FrozenStep;
 
 /// One step as it would cut now.
@@ -157,20 +157,19 @@ fn differences(
 }
 
 /// The steps of `steps` that differ from their material's last good cut on
-/// `plotter_id` (`last_good_on(material_id, plotter_id, step.cut_intent)`:
-/// the same cut intent when both sides have one). A step with no such cut,
-/// or with nothing different, gives nothing. `blade_name` turns a blade id
-/// into its name.
+/// the machine `here` ([`CutLog::last_good_here`]: the same cut intent when
+/// both sides have one). A step with no such cut, or with nothing different,
+/// gives nothing. `blade_name` turns a blade id into its name.
 pub fn recall(
     log: &CutLog,
-    plotter_id: &str,
+    here: &Here,
     steps: &[StepNow],
     blade_name: &dyn Fn(&str) -> String,
 ) -> Vec<StepRecall> {
     steps
         .iter()
         .filter_map(|s| {
-            let good = log.last_good_on(&s.material_id, plotter_id, s.cut_intent)?;
+            let good = log.last_good_here(&s.material_id, here, s.cut_intent)?;
             let differences = differences(s, good, blade_name);
             (!differences.is_empty()).then(|| StepRecall {
                 step_id: s.step_id,

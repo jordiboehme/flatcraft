@@ -1,4 +1,4 @@
-//! The Prepare ribbon: the Layout and View tabs with their groups
+//! The Layout ribbon: the Layout and View tabs with their groups
 //! (see [`groups`] and the table in [`tools`]), and the "Search commands"
 //! box on the right.
 
@@ -27,10 +27,11 @@ use super::settings::set_name;
 use super::theme::Tokens;
 use super::tools::{self, Act, GroupId, Setting, Tool};
 
-/// A toggle with an icon and a text, with its name as its tooltip (the
-/// Cut bar's Debug panel switch).
-pub(crate) fn toggle(ui: &mut Ui, mode: Mode, icon: Icon, text: &str, on: &mut bool) {
-    let r = groups::wide_button(ui, mode, icon, text, true, Some(*on)).on_hover_text(text);
+/// A toggle with an icon and a text, with a hover card of its name and
+/// `card` (the Prepare bar's Debug panel switch).
+pub(crate) fn toggle(ui: &mut Ui, mode: Mode, icon: Icon, text: &str, card: &str, on: &mut bool) {
+    let r = groups::wide_button(ui, mode, icon, text, true, Some(*on));
+    groups::card(&r, text, card, None, false);
     if r.clicked() {
         *on = !*on;
     }
@@ -863,6 +864,10 @@ pub const SEARCH_WORDS: &[(&str, &[&str])] = &[
         &["release", "separate", "ungroup", "split", "contour"],
     ),
     (
+        "split_by_colour",
+        &["colour", "color", "layers", "separate"],
+    ),
+    (
         "shape.line",
         &["line", "score line", "fold line", "straight"],
     ),
@@ -969,7 +974,7 @@ fn pick(hit: Hit, cx: &mut Cx) {
             if t.blocked(cx.snap).is_some() {
                 reveal(cx.st, t.group);
             } else {
-                t.run(cx.snap, cx.st, cx.show_debug, cx.actions);
+                t.run(cx.snap, cx.st, cx.actions);
             }
         }
         Hit::Command { id, .. } => match search_target(id, cx.snap.doc_id) {
@@ -1118,19 +1123,8 @@ pub fn bar_id() -> egui::Id {
 /// The tab row with the search box at its right, and below them the groups
 /// of the current tab across the whole width. The search box is drawn
 /// first and never moves, so it is always reachable.
-pub fn show(
-    ui: &mut Ui,
-    st: &mut PrepareState,
-    snap: &Snapshot,
-    show_debug: &mut bool,
-    actions: &mut Vec<Action>,
-) {
-    let mut cx = Cx {
-        st,
-        snap,
-        show_debug,
-        actions,
-    };
+pub fn show(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let mut cx = Cx { st, snap, actions };
     // Small corners and tight padding, so the groups use their room.
     super::theme::tight(ui.style_mut());
     let t = Tokens::of(ui.visuals());

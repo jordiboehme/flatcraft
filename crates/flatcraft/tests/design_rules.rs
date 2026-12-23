@@ -38,7 +38,7 @@ fn window(
     let a = import_square(&s);
     setup(&s, a);
     let mut h = harness_sized(dir, s, [1400.0, 1200.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     h
 }
@@ -76,14 +76,14 @@ fn inspector_rows_share_one_height() {
     let mut h = window(&dir, &["object.position"], |_, _| {});
     assert_rows(
         &h,
-        &["Cut mode", "Keep", "Strokes", "Line style", "Overcut"],
+        &["Line mode", "Keep", "Strokes", "Line style", "Overcut"],
     );
     assert_rows(&h, &["X", "Y", "Width", "Height", "Scale", "Angle"]);
     // Headers are one height too.
-    for l in ["Cut", "Position and size", "Hints"] {
+    for l in ["Lines", "Position and size", "Hints"] {
         assert!(near(rect(&h, l).height(), metrics::SECTION_HEADER), "{l}");
     }
-    // The header of Cut's Advanced part follows its last row at once.
+    // The header of the Lines section's Advanced part follows its last row at once.
     let advanced = rect(&h, "Advanced");
     assert!(near(advanced.height(), metrics::SUB_HEADER), "{advanced:?}");
     let overcut = rect(&h, "Overcut");
@@ -112,7 +112,7 @@ fn value_widgets_fill_the_value_column() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = window(&dir, &["object.position"], |_, _| {});
     // The column ends before the reset slot, at the same x in every row.
-    let header = rect(&h, "Cut");
+    let header = rect(&h, "Lines");
     let end = header.right() - metrics::CONTROL - metrics::SPACE_4;
     let check = |h: &AppHarness, full: &[&str]| {
         let left = rect(h, full[0]).left();
@@ -122,17 +122,17 @@ fn value_widgets_fill_the_value_column() {
             assert!(near(r.right(), end), "{l} fills the column: {r:?} {end}");
         }
     };
-    check(&h, &["Cut mode", "Strokes", "Line style"]);
+    check(&h, &["Line mode", "Strokes", "Line style"]);
     // Overcut starts with the column; its unit "mm" ends it.
     assert!(near(
         rect(&h, "Overcut").left(),
-        rect(&h, "Cut mode").left()
+        rect(&h, "Line mode").left()
     ));
     assert!(rect(&h, "Overcut").right() < end);
     // Keep shares its row with the pick button, which ends the column.
     let keep = rect(&h, "Keep");
     let pick = rect(&h, "Pick on the mat...");
-    assert!(near(keep.left(), rect(&h, "Cut mode").left()));
+    assert!(near(keep.left(), rect(&h, "Line mode").left()));
     assert!(near(pick.right(), end), "{pick:?}");
     assert!(near(pick.left() - keep.right(), metrics::SPACE_4));
     check(&h, &["X", "Y", "Width", "Height", "Scale", "Angle"]);
@@ -197,7 +197,7 @@ fn panels_share_row_height_and_padding() {
     // The Machines rail sits between the canvas and the right panel.
     let rail = app(&h).ui.machines.rail.expect("the Machines rail");
     assert!(near(rail.left(), c.right()), "{rail:?} {c:?}");
-    let right_pad = rect(&h, "Cut").left() - rail.right();
+    let right_pad = rect(&h, "Lines").left() - rail.right();
     assert!(near(left_pad, right_pad), "{left_pad} {right_pad}");
     assert!(
         (metrics::PANEL_PAD_X..=metrics::PANEL_PAD_X + 1.0).contains(&left_pad),
@@ -208,7 +208,7 @@ fn panels_share_row_height_and_padding() {
         .get_by_role_and_label(Role::Button, "Collapse the Objects panel")
         .rect();
     let job = h
-        .get_by_role_and_label(Role::Button, "Collapse the Cut and Job panel")
+        .get_by_role_and_label(Role::Button, "Collapse the Object and Job panel")
         .rect();
     assert!(near(objects.height(), metrics::ICON_BUTTON), "{objects:?}");
     let line = h.get_by_label_contains("Job: ").rect();
@@ -298,7 +298,7 @@ fn workspace_tile_aligns_with_group_footers() {
             .execute("object.select", json!({ "ids": [] }), Origin::User)
             .unwrap();
         let mut h = harness_sized(&dir, s, [w, 900.0], 8, |a| a);
-        to_prepare(&mut h);
+        to_layout(&mut h);
         settle(&mut h);
         let tile = glyph_top(&h, "Workspace").expect("the tile's foot");
         let footer = glyph_top(&h, "Files").expect("a group footer");
@@ -311,7 +311,7 @@ fn workspace_tile_aligns_with_group_footers() {
         assert_eq!(tile.2, footer.2, "same colour at {w}");
         // Cut: the same line, on the Cut bar's group footers (Machine
         // never folds to a tile).
-        app_mut(&mut h).ui.workspace = Workspace::Cut;
+        app_mut(&mut h).ui.workspace = Workspace::Prepare;
         settle(&mut h);
         let tile = glyph_top(&h, "Workspace").expect("the tile's foot");
         // The group's footer, below the Machine field's own label.
@@ -695,6 +695,25 @@ fn ui_layout_numbers_come_from_metrics() {
     );
 }
 
+/// Every line of many points is drawn by `ui::lines`: egui's own closed
+/// line shoots out of its sharp corners, far over the window.
+#[test]
+fn lines_are_drawn_by_one_helper() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+    let mut files = Vec::new();
+    ui_sources(&root, &mut files);
+    assert!(files.len() > 30, "scanned {} files", files.len());
+    let bad: Vec<_> = files
+        .iter()
+        .filter(|f| **f != root.join("lines.rs"))
+        .filter(|f| {
+            let src = squash(&strip_comments(&std::fs::read_to_string(f).unwrap()));
+            src.contains("Shape::line(") || src.contains("Shape::closed_line(")
+        })
+        .collect();
+    assert!(bad.is_empty(), "use ui::lines::line in {bad:?}");
+}
+
 /// The image buttons built outside `ui::icon_button`, each with the reason
 /// it is not an icon button of the app bar or a panel.
 const IMAGE_BUTTONS: [(&str, usize, &str); 5] = [
@@ -913,7 +932,7 @@ fn the_materials_guide_names_no_milestone() {
 // ---------------------------------------------------------------- colour
 
 /// Accent colours are fills; text in an accent uses its ink
-/// (`prepare_ink`, `cut_ink`). The guard fails on an accent token passed
+/// (`layout_ink`, `cut_ink`). The guard fails on an accent token passed
 /// as a text colour: `.color(t.accent_..)` or a galley, a layout or a
 /// painted text in `t.accent_..`.
 #[test]
@@ -928,7 +947,7 @@ fn accent_fills_are_never_text() {
             let text_call = [".color(", "layout_no_wrap(", ".galley(", ".text("]
                 .iter()
                 .any(|c| line.contains(c));
-            if text_call && (line.contains("t.accent_cut") || line.contains("t.accent_prepare")) {
+            if text_call && (line.contains("t.accent_cut") || line.contains("t.accent_layout")) {
                 bad.push(format!("{}:{}: {}", f.display(), n + 1, line.trim()));
             }
         }
@@ -995,6 +1014,109 @@ fn the_rules_name_tests_that_exist() {
         "control_boundaries_reach_three_to_one",
         "the_main_action_is_visible_at_the_smallest_window",
         "small_windows_collapse_the_panels_on_their_own",
+        "the_list_fits_under_the_tile_in_the_smallest_window",
+        "a_low_window_scrolls_to_every_workspace",
+        "the_arrow_keys_move_the_focus_and_escape_gives_it_back",
+        "a_mouse_pick_leaves_the_keys_to_the_canvas",
+        "a_resting_pointer_does_not_move_the_mark",
+        "a_key_brings_the_mark_back_after_the_scroll_bar",
+        "a_field_or_a_dialog_keeps_the_keys_from_the_list",
+        "a_pick_by_key_gives_the_focus_back_to_the_tile",
+        "escape_leaves_no_focus_when_the_mouse_opened_the_list",
+        "the_rail_names_the_picked_machine",
+        "each_row_tells_a_screen_reader_what_it_is_for",
+        "materials_is_a_workspace_of_its_own",
+        "every_way_leads_to_materials",
+        "the_way_from_settings_closes_it",
+        "the_material_details_fold_in_a_narrow_window",
+        "the_rail_names_the_picked_material",
+        "the_materials_bar_fits_at_every_width",
+        "the_materials_bar_folds_yours_first",
+        "the_bar_makes_a_copy_of_the_picked_material",
+        "nothing_is_planned_for_materials",
+        "materials_from_jobs_works_on_the_design",
+        "materials_from_home_only_looks_around",
+        "a_click_never_writes_to_the_step_of_before",
+        "the_line_names_the_step_and_the_design",
+        "the_line_and_the_click_agree_after_an_agents_change",
+        "use_this_material_stays_and_can_be_undone",
+        "using_a_material_over_values_set_by_hand_says_so_once",
+        "back_leads_where_the_person_came_from",
+        "a_ladder_leads_back_to_the_design",
+        "a_refused_ladder_stays_in_materials",
+        "a_double_click_acts_on_one_cut",
+        "the_plan_panel_compares_with_a_cut_of_this_machine",
+        "the_check_compares_with_a_cut_of_this_machine",
+        "an_hpgl_cutter_compares_its_passes_and_no_force",
+        "a_double_click_on_a_way_in_hits_nothing_there",
+        "a_double_click_on_a_way_in_changes_no_view",
+        "a_double_click_on_use_this_sets_no_other_force",
+        "a_click_that_counts_takes_the_old_notice_away",
+        "a_cuts_button_acts_on_the_cut_the_person_saw",
+        "a_ladder_squares_setting_is_of_the_square_the_person_saw",
+        "unlink_acts_on_the_copy_the_person_saw",
+        "an_open_menu_stays_with_its_cut",
+        "a_click_that_does_not_count_says_so_once",
+        "missing_details_say_the_true_reason",
+        "a_system_quit_waits_for_notes_that_cannot_be_saved",
+        "only_a_design_that_opened_is_picked",
+        "a_design_without_its_plotter_asks_for_a_machine",
+        "a_dialog_keeps_the_keys_from_the_list",
+        "the_materials_bar_unfolds_after_a_longer_name",
+        "the_filters_follow_new_data",
+        "the_notes_are_saved_on_exit",
+        "notes_that_cannot_be_saved_hold_the_window_once",
+        "notes_go_only_with_a_material_that_is_gone",
+        "a_value_an_agent_set_meanwhile_is_never_taken",
+        "a_machine_an_agent_picked_meanwhile_is_never_taken",
+        "a_suggestion_that_moved_meanwhile_is_never_taken",
+        "a_click_out_of_the_notes_counts",
+        "the_list_keys_wait_for_a_field_or_an_open_list",
+        "no_form_stays_behind_when_materials_is_left",
+        "leaving_materials_saves_the_notes",
+        "notes_that_cannot_be_saved_stay_in_the_field",
+        "materials_keeps_its_place",
+        "machines_is_a_workspace_of_its_own",
+        "every_way_leads_to_machines",
+        "the_way_from_settings_closes_settings",
+        "the_tabs_have_names_and_cards",
+        "a_click_on_the_picked_machine_shows_its_preset",
+        "a_deleted_preset_gives_way_to_the_machines",
+        "a_number_that_cannot_be_read_is_said",
+        "the_picked_machine_is_in_view",
+        "a_mark_makes_the_dots_amber_without_the_preset_too",
+        "quitting_keeps_a_typed_name",
+        "a_refused_name_is_said_once",
+        "the_remove_question_follows_to_every_workspace",
+        "removing_a_marked_machine_asks_first",
+        "a_mark_that_comes_late_is_asked_about_too",
+        "a_machine_another_flatcraft_sends_to_stays",
+        "a_machine_with_an_eject_mark_keeps_its_plotter",
+        "picking_a_machine_shows_its_preset",
+        "a_machine_without_its_preset_changes_no_tab",
+        "the_reading_guide_opens_the_preset",
+        "every_preset_stays_reachable_and_none_shows_twice",
+        "none_yet_says_it_only_without_an_own_preset",
+        "presets_are_built_in_or_yours",
+        "presets_are_called_built_in_or_yours",
+        "another_machine_with_preset_changes_asks_first",
+        "the_question_over_the_tabs_goes_with_the_changes",
+        "leaving_with_preset_changes_asks",
+        "the_question_waits_for_another_dialog",
+        "a_number_still_being_typed_is_not_dropped",
+        "no_preset_question_stays_behind_when_machines_is_left",
+        "settings_has_no_preset_pages",
+        "preset_words_find_the_machines_row",
+        "no_dock_in_machines_and_the_card_says_why",
+        "the_pick_starts_on_the_machine_of_the_design",
+        "the_machine_tab_shows_the_eject_mark_and_clears_it",
+        "a_running_job_is_one_click_from_jobs",
+        "a_machine_without_its_preset_keeps_its_reset",
+        "no_mark_shows_while_its_job_is_sent",
+        "machines_without_a_machine_says_how_to_add_one",
+        "the_plotters_are_listed_when_machines_opens",
+        "leaving_machines_keeps_a_typed_name",
+        "an_idle_frame_walks_no_cut_log",
         "send_is_the_one_filled_button_in_cut",
         "an_empty_document_is_a_quiet_card_and_send_stays_dimmed",
         "the_test_cut_card_folds_after_the_first_send",
@@ -1009,6 +1131,27 @@ fn the_rules_name_tests_that_exist() {
         "a_click_on_another_object_leaves_and_selects_it",
         "every_dimmed_action_inside_says_why",
         "break_apart_sits_in_the_edit_list_and_selects_the_parts",
+        "split_by_colour_sits_in_the_edit_list_and_the_menus",
+        "split_by_colour_makes_the_steps_and_shows_them_all",
+        "split_by_colour_says_why_it_is_dimmed",
+        "the_window_and_the_engine_agree",
+        "the_search_finds_split_by_colour",
+        "a_part_never_lands_in_a_step_nobody_sees",
+        "a_hint_of_the_split_stays_until_it_is_closed",
+        "a_split_runs_in_the_background_and_only_once",
+        "a_design_that_goes_meanwhile_is_not_split",
+        "a_design_of_three_colours_offers_a_step_per_colour",
+        "the_offer_splits_with_one_click",
+        "the_offer_splits_once_with_the_keyboard_and_a_double_click",
+        "fourteen_colours_say_that_some_share",
+        "the_offer_goes_when_the_design_goes",
+        "the_offer_goes_when_the_file_has_other_colours",
+        "the_offer_waits_with_its_reason",
+        "an_offer_does_not_hide_issues",
+        "the_offer_stands_above_place_beside",
+        "the_question_follows_the_free_steps",
+        "a_reload_or_relink_after_the_split_has_its_report",
+        "a_long_material_name_keeps_the_square_at_its_last_word",
         "the_groups_of_layout_run_files_create_edit_size_transform_arrange",
         "the_create_group_follows_files",
         "t_starts_the_tool_with_its_hint_and_cursor",
@@ -1171,12 +1314,12 @@ fn the_rules_name_tests_that_exist() {
         "cut_preview_draws_each_step_in_its_colour",
         "pause_is_dimmed_with_a_note",
         "pen_dims_blade_only_settings",
-        // The release review: rating, Go to Cut, Machine, Simulate.
+        // The release review: rating, Go to Prepare, Machine, Simulate.
         "a_file_output_cut_can_be_rated_but_is_not_asked_about",
         "rate_opens_the_outcome_dialog_for_that_job",
         "the_cut_screen_offers_rating_after_a_job_ended",
         "the_rate_offer_waits_for_the_job_to_end",
-        "go_to_cut_is_pinned_at_the_foot_of_prepare",
+        "go_to_prepare_is_pinned_at_the_foot_of_layout",
         "prepare_lists_your_machines_like_the_cut_bar",
         "simulate_beside_play_opens_the_simulation",
         "the_view_menu_opens_the_simulation",
@@ -1304,7 +1447,7 @@ fn the_release_texts_say_what_is_true() {
     use flatcraft::ui::{cut, cut_bar, home, materials_window::text, settings_window, simulate};
     let mat = settings_window::row("mat_color_light").card.text();
     assert!(
-        !mat.contains("Devices") && mat.contains("Settings under Mats"),
+        !mat.contains("Devices") && mat.contains("Machines under Mats"),
         "{mat}"
     );
     let device = settings_window::row("default_plotter").card.text();
@@ -1341,7 +1484,7 @@ fn the_release_texts_say_what_is_true() {
     // The troubleshooter's Last good card names the places to rate.
     let last_good = flatcraft_engine::troubleshoot::LAST_GOOD_CARD;
     assert!(!last_good.contains("job settings"), "{last_good}");
-    assert!(last_good.contains("Rate this cut") && last_good.contains("All jobs"));
+    assert!(last_good.contains("Rate this cut") && last_good.contains("in Jobs"));
     for t in [
         mat,
         device,
@@ -1366,14 +1509,289 @@ fn the_release_texts_say_what_is_true() {
 /// wrote for your plotter, and that an export changes no setting.
 #[test]
 fn the_rating_cards_tell_exports_apart() {
-    use flatcraft::ui::{jobs_window, outcome};
-    for t in [
-        outcome::ASK_HINT,
-        outcome::SAVE_HINT,
-        jobs_window::RATE_HINT,
-    ] {
+    use flatcraft::ui::{jobs, outcome};
+    for t in [outcome::ASK_HINT, outcome::SAVE_HINT, jobs::RATE_HINT] {
         assert!(t.contains("export"), "{t}");
         assert!(t.contains("changes no setting"), "{t}");
         assert!(!t.contains('\u{2014}'), "{t}");
     }
+}
+
+// ---------------------------------------------------------------- workspace names
+
+/// Phrases that name the 0.3 workspaces and can no longer be right.
+#[test]
+fn no_text_names_the_old_workspaces() {
+    // Each phrase is wrong in every 0.4.0 context ("Prepare workspace" is
+    // right again, so it is not here).
+    const OLD: [&str; 7] = [
+        "Cut workspace",
+        "Cut bar",
+        "Go to Cut",
+        "Cut screen",
+        "Cmd+3 Cut",
+        "Cmd+2 Prepare",
+        "Prepare and Cut",
+    ];
+    let bad = lines_with(&OLD, |_, _| false);
+    assert!(bad.is_empty(), "texts name the old workspaces: {bad:#?}");
+}
+
+/// The jobs live in Jobs, and a start check is a card there: no text and
+/// no doc comment names the jobs list window or the start check dialog
+/// that 0.3 had. The Job list of the Debug panel keeps its "All jobs"
+/// entry: it shows the bytes of every job and names no window.
+#[test]
+fn no_text_names_the_jobs_list_window_or_the_start_check_dialog() {
+    const OLD: [&str; 5] = [
+        "Jobs list",
+        "jobs list",
+        "All jobs",
+        "start check dialog",
+        "Jobs window",
+    ];
+    let bad = lines_with(&OLD, |file, line| {
+        file.ends_with("flatcraft/src/ui/debug.rs")
+            && matches!(
+                line.trim(),
+                "/// The \"All jobs\" entry of the Job list."
+                    | "pub const ALL_JOBS: &str = \"All jobs\";"
+            )
+    });
+    assert!(bad.is_empty(), "texts name the old jobs list: {bad:#?}");
+}
+
+/// The Journal is a workspace: no text and no comment calls it a window.
+#[test]
+fn no_text_names_the_journal_window() {
+    const OLD: [&str; 4] = [
+        "Journal window",
+        "journal window",
+        "JournalWindow",
+        "Journal in the Window menu",
+    ];
+    let bad = lines_with(&OLD, |_, _| false);
+    assert!(bad.is_empty(), "texts name the Journal's window: {bad:#?}");
+}
+
+/// A name is neutral when it is about any job: it says "cut" or "draw"
+/// only where the app knows the tool, so FlatCraft fits a pen plotter
+/// too. No text (and no comment) holds a name that was only for a knife.
+/// Prose that is about a blade ("kiss cut", "it is cut again") stays.
+#[test]
+fn no_shared_name_is_only_for_a_knife() {
+    // The longer names: nowhere, comments included.
+    const OLD: [&str; 26] = [
+        "Cut selected only",
+        "Cut Selected Only",
+        "Skip cutting",
+        "Skip Cutting",
+        "skip cutting",
+        "\"Cut again",
+        "Cut Again\"",
+        "Cut panel",
+        "Cut and Job",
+        "Cut section",
+        "Cut mode",
+        "Ready to cut",
+        "Nothing to cut",
+        "There is nothing to cut",
+        "A job is cutting",
+        "a machine is cutting",
+        "Agent cuts",
+        "agent cuts",
+        "agents to start cuts",
+        "agents may not start cuts",
+        "Settings > Cutting",
+        "Settings, Cutting",
+        "starts as Cut",
+        "{n} cutting",
+        "Your cutting plotter",
+        "set it to Cut.",
+    ];
+    let bad = lines_with(&OLD, |_, _| false);
+    assert!(bad.is_empty(), "names only for a knife: {bad:#?}");
+
+    // The short ones, in the code (a comment may name `CutMode`). The
+    // allowed lines: the clipboard's Cut, the words of a blade (through or
+    // kiss cut, the log's kinds), the shared tool word itself, and what
+    // saved files hold.
+    const SHORT: [&str; 8] = [
+        "\"Cut\"",
+        // Skipped objects come back with "Include it again".
+        "\"Cut it\"",
+        "\"Cut them\"",
+        "\"cut again\"",
+        "\"Cutting\"",
+        "\"Cutting, ",
+        "cut mode",
+        "Cut and None",
+    ];
+    let bad = lines_with(&SHORT, |file, line| {
+        let line = line.trim();
+        let is = |f: &str, l: &str| file.ends_with(f) && line == l;
+        line.starts_with("//")
+            || (file.ends_with("ui-rules.md") && line.starts_with("- **Clipboard.**"))
+            || is("ui/context_menu.rs", "const CUT: &str = \"Cut\";")
+            || is("ui/menu_model.rs", "\"Cut\",")
+            || is("commands/clipboard.rs", "title: \"Cut\",")
+            || is(
+                "materials_window/text.rs",
+                "pub const FACT_CUT: &str = \"Cut\";",
+            )
+            || is(
+                "materials_window/text.rs",
+                "pub const FORM_CUT: &str = \"Cut\";",
+            )
+            || is(
+                "ui/mod.rs",
+                "\"Cut\" | RECENT_PREPARE => Some(Workspace::Prepare),",
+            )
+            // The step of a logged cut from before steps were logged.
+            || is("flatcraft-engine/src/journal.rs", "name: \"Cut\".into(),")
+            // The legend row of the cuts in the plan of a design.
+            || is("ui/cut.rs", "\"Cut\",")
+            || is("ui/machines_panel.rs", "Some(Tool::Blade) => \"Cutting\",")
+    });
+    assert!(bad.is_empty(), "names only for a knife: {bad:#?}");
+}
+
+/// The start check, the Jobs list and the agents' texts are about any
+/// job, a pen's too: they never say that a knife moves or that the job
+/// cut. (Comments may.)
+#[test]
+fn no_job_text_tells_a_pen_about_a_knife() {
+    const KNIFE: [&str; 9] = [
+        "before the knife moves",
+        "The knife moves right after",
+        "the knife moves only after",
+        "To halt the knife",
+        "the knife at the origin",
+        "touchscreen while it cut",
+        "no finished cut",
+        "has the whole job and cuts it",
+        "the plotter cuts what it already holds",
+    ];
+    let bad = lines_with(&KNIFE, |_, line| line.trim().starts_with("//"));
+    assert!(bad.is_empty(), "a pen job is told of a knife: {bad:#?}");
+}
+
+/// Every line of the sources and the design docs that holds one of
+/// `phrases`, as "file:line: phrase", but for those `allowed` lets pass.
+fn lines_with(phrases: &[&str], allowed: impl Fn(&std::path::Path, &str) -> bool) -> Vec<String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    ui_sources(&root.join("crates/flatcraft/src"), &mut files);
+    ui_sources(&root.join("crates/flatcraft-engine/src"), &mut files);
+    ui_sources(&root.join("crates/flatcraft-core/src"), &mut files);
+    ui_sources(&root.join("crates/flatcraft-mcp/src"), &mut files);
+    ui_sources(&root.join("crates/flatcraft-device/src"), &mut files);
+    files.push(root.join("docs/design/ui-rules.md"));
+    files.push(root.join("DESIGN.md"));
+    files.push(root.join("assets/icons/README.md"));
+    // The scan reaches every crate named here and the docs.
+    for known in [
+        "flatcraft/src/ui/mod.rs",
+        "flatcraft-engine/src/lib.rs",
+        "flatcraft-core/src/document.rs",
+        "flatcraft-mcp/src/lib.rs",
+        "flatcraft-device/src/store.rs",
+        "DESIGN.md",
+        "assets/icons/README.md",
+    ] {
+        assert!(
+            files.iter().any(|f| f.ends_with(known)),
+            "{known} was not scanned"
+        );
+    }
+    let mut bad = Vec::new();
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            for p in phrases {
+                if line.contains(p) && !allowed(f, line) {
+                    bad.push(format!("{}:{}: {p}", f.display(), n + 1));
+                }
+            }
+        }
+    }
+    bad
+}
+
+/// Ways to say where the presets, the mats, the machines and the materials
+/// were before they got the workspaces Machines and Materials.
+const OLD_PLACES: [&str; 13] = [
+    "under Profiles",
+    "in Profiles",
+    "Settings, Plotters",
+    "Settings, in the pre",
+    "Settings, in the plotter",
+    "plotter in Settings",
+    "Settings under Mats",
+    "in Manage machines",
+    "Use Manage machines",
+    "Open Settings to fix",
+    "Materials window",
+    "Use in this job",
+    "in the plotter profile",
+];
+
+/// The guides under `dir`, but for the plans.
+fn guides_in(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            if !path.ends_with("docs/superpowers") {
+                guides_in(&path, out);
+            }
+        } else if path.extension().is_some_and(|e| e == "md") {
+            out.push(path);
+        }
+    }
+}
+
+/// Every text, card, refusal and agent description leads to where a thing
+/// is now, and so do the comments and the guides.
+#[test]
+fn no_text_names_an_old_place() {
+    let mut bad = lines_with(&OLD_PLACES, |_, _| false);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut guides = Vec::new();
+    for dir in ["docs", "materials"] {
+        guides_in(&root.join(dir), &mut guides);
+    }
+    for known in ["docs/materials.md", "materials/README.md"] {
+        assert!(guides.contains(&root.join(known)), "{known} was not read");
+    }
+    for guide in guides {
+        let text = std::fs::read_to_string(&guide).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            let old = OLD_PLACES.iter().filter(|p| line.contains(**p));
+            bad.extend(old.map(|p| format!("{}:{}: {p}", guide.display(), n + 1)));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A preset that comes with FlatCraft is built-in, the others are the
+/// person's: no text a person reads says it another way. Comments do not
+/// count, and ids and code names stay.
+#[test]
+fn presets_are_built_in_or_yours() {
+    let old = [
+        "system preset",
+        "System preset",
+        "System Preset",
+        "SYSTEM PRESET",
+        "user preset",
+        "User preset",
+        "User Preset",
+        "USER PRESET",
+    ];
+    let texts = ["crates/flatcraft/src/", "crates/flatcraft-device/src/"];
+    let found = lines_with(&old, |file, line| {
+        let file = file.to_string_lossy().replace('\\', "/");
+        !texts.iter().any(|t| file.contains(t)) || line.trim_start().starts_with("//")
+    });
+    assert!(found.is_empty(), "{found:#?}");
 }

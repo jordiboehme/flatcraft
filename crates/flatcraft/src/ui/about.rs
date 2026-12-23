@@ -23,7 +23,7 @@ use super::theme::Tokens;
 /// The release motto under the version. It is set per release.
 pub const MOTTO: &str = "Super massive stability stuff";
 
-pub const TAGLINE: &str = "Your cutting plotter, leveled up.";
+pub const TAGLINE: &str = "Your plotter, leveled up.";
 
 /// The same words as the README under its title.
 pub const PITCH: &str = "You bought it, so you're in control: every setting, every cut, on your own computer. Pro results for every plotter. Agents welcome.";
@@ -668,7 +668,11 @@ fn banner(ui: &mut Ui, st: &mut AboutState, radius: CornerRadius, now: Instant) 
             line.push(to_screen(trail[i].at));
             i += 1;
         }
-        painter.add(egui::Shape::line(line, if down { cut } else { travel }));
+        painter.add(super::lines::line(
+            line,
+            false,
+            if down { cut } else { travel },
+        ));
     }
     for (k, &(x, y)) in BADGES.iter().enumerate() {
         if knife.cut_end[k] <= secs {

@@ -13,7 +13,7 @@ fn lenient_strategy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<CutStrateg
     Ok(CutStrategy::deserialize(value).unwrap_or_default())
 }
 
-/// A jobs list limit this version knows, held inside [`JOBS_LIST_RANGE`],
+/// A limit of Recent in Jobs this version knows, held inside [`JOBS_LIST_RANGE`],
 /// else the default: one unknown or broken value never resets every other
 /// preference.
 fn lenient_jobs_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<JobsListLimit, D::Error> {
@@ -23,12 +23,39 @@ fn lenient_jobs_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<JobsListL
         .unwrap_or_default())
 }
 
-/// The counts the jobs list's limit takes: jobs or days.
+/// A distance from the edge on a roll, held inside [`ROLL_START_GAP_MM`],
+/// else the default: a value that is no number never resets every other
+/// preference.
+fn lenient_gap<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let gap = match toml::Value::deserialize(d)? {
+        toml::Value::Float(v) => v,
+        toml::Value::Integer(v) => v as f64,
+        _ => f64::NAN,
+    };
+    Ok(held_gap(gap))
+}
+
+fn held_gap(mm: f64) -> f64 {
+    if mm.is_finite() {
+        mm.clamp(*ROLL_START_GAP_MM.start(), *ROLL_START_GAP_MM.end())
+    } else {
+        DEFAULT_ROLL_START_GAP_MM
+    }
+}
+
+/// The range of the distance from the edge on a roll, mm.
+pub const ROLL_START_GAP_MM: std::ops::RangeInclusive<f64> = 0.0..=100.0;
+
+/// That distance on a new install: room for the warm-up cut and a lead-in.
+const DEFAULT_ROLL_START_GAP_MM: f64 = 5.0;
+
+/// The counts the limit of Recent in Jobs takes: jobs or days.
 pub const JOBS_LIST_RANGE: std::ops::RangeInclusive<u32> = 1..=365;
 
-/// How many finished jobs the jobs list shows under the ones going on
-/// now: the last `n` jobs, or the jobs of the last `n` days. Every job
-/// stays in the journal either way.
+/// How many jobs that ended the Recent group of Jobs shows: the last `n`
+/// jobs, or the jobs of the last `n` days. Only these keep the data to run
+/// them again on disk ([`crate::jobs::stored`]). Every job stays in the
+/// journal either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobsListLimit {
@@ -144,6 +171,11 @@ pub struct Preferences {
     /// group. Only the window writes it (a UI preference, ruling R16); no
     /// registry command reads or changes it. Off by default.
     pub rotate_each: bool,
+    /// The window's "Material colours" switch: Layout and Prepare fill the
+    /// shapes of a step that has a material colour in it. Only the window
+    /// writes it (a UI preference); no registry command reads or changes
+    /// it. On by default, also for a file without the key (0.1.0 to 0.3.x).
+    pub show_material_colours: bool,
     /// The ribbon actions pinned as buttons, by id (see
     /// [`RIBBON_PIN_IDS`]), for every group on every tab. Only the window
     /// writes it (a UI preference); no registry command reads or changes it.
@@ -156,8 +188,8 @@ pub struct Preferences {
     /// Arrange once uses the card's spacing. Only the window writes it (a
     /// UI memory); no registry command reads or changes it.
     pub tool_cards: std::collections::BTreeMap<String, String>,
-    /// What the person chose for the Prepare Objects panel, the Prepare
-    /// Cut and Job panel and the Cut workspace's Cut panel. Only the
+    /// What the person chose for the Layout Objects panel, the Layout
+    /// Object and Job panel and the Prepare workspace's Plan panel. Only the
     /// window writes them (UI preferences); no registry command reads or
     /// changes them.
     pub panel_objects: PanelUser,
@@ -167,6 +199,23 @@ pub struct Preferences {
     /// writes it (a UI preference); no registry command reads or changes
     /// it. A file without the key (0.1.0 and 0.2.0) gets Auto.
     pub panel_machines: PanelUser,
+    /// What the person chose for the Jobs panel. Only the window writes it
+    /// (a UI preference); no registry command reads or changes it. A file
+    /// without the key (0.1.0 to 0.3.x) gets Auto.
+    pub panel_jobs: PanelUser,
+    /// What the person chose for the Details panel of the Journal. Only
+    /// the window writes it (a UI preference); no registry command reads
+    /// or changes it. A file without the key (0.1.0 to 0.3.x) gets Auto.
+    pub panel_journal: PanelUser,
+    /// What the person chose for the list of machines in Machines. Only
+    /// the window writes it (a UI preference); no registry command reads
+    /// or changes it. A file without the key (0.1.0 to 0.3.x) gets Auto.
+    pub panel_machine_list: PanelUser,
+    /// What the person chose for the details of the picked material in
+    /// Materials. Only the window writes it (a UI preference); no registry
+    /// command reads or changes it. A file without the key (0.1.0 to
+    /// 0.3.x) gets Auto.
+    pub panel_material_details: PanelUser,
     /// The cut strategy new documents start with. Only the Settings window
     /// writes it (a UI preference); no registry command reads or changes
     /// it. A file without the key, or with a value this version does not
@@ -207,9 +256,9 @@ pub struct Preferences {
     /// Only the window writes it (a UI preference); no registry command reads
     /// or changes it.
     pub snap: SnapPrefs,
-    /// How many finished jobs the jobs list shows. Only the Settings
-    /// window writes it (a UI preference); no registry command reads or
-    /// changes it. A file without the key (0.1.0 and 0.2.0) gets the last
+    /// How many jobs that ended the Recent group of Jobs shows ("Recent
+    /// jobs" in Settings). Only the Settings window writes it (a UI
+    /// preference); no registry command reads or changes it. A file without the key (0.1.0 and 0.2.0) gets the last
     /// 7 jobs.
     #[serde(deserialize_with = "lenient_jobs_list")]
     pub jobs_list: JobsListLimit,
@@ -223,6 +272,14 @@ pub struct Preferences {
     /// key has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_save_folder: Option<PathBuf>,
+    /// "Distance from the edge on a roll", mm: how far a job that starts at
+    /// the origin keeps from the edge of the roll, unless its project has a
+    /// distance of its own. Only the Settings window writes it; commands
+    /// read it and never change it. A file without the key (0.1.0 to 0.3.x)
+    /// or with a value that is no number gets 5. Read it with
+    /// [`Preferences::roll_start_gap`].
+    #[serde(deserialize_with = "lenient_gap")]
+    pub roll_start_gap_mm: f64,
 }
 
 /// The range of the snap distance, in screen pixels.
@@ -274,6 +331,11 @@ pub fn resolved_mat_colour(
     media.color_or(prefs.mat_default(dark))
 }
 
+/// What a new write stores in [`RecentDetail::workspace`] for Layout.
+pub const RECENT_LAYOUT: &str = "layout";
+/// What a new write stores in [`RecentDetail::workspace`] for Prepare.
+pub const RECENT_PREPARE: &str = "prepare-job";
+
 /// The Home page's details of one recent project (see
 /// [`Preferences::recent_details`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -283,8 +345,9 @@ pub struct RecentDetail {
     /// When the window last opened or saved it, in seconds since 1970
     /// (UTC). 0 when unknown.
     pub opened_unix_s: u64,
-    /// The workspace it was last in: "Prepare" or "Cut". Empty when
-    /// unknown.
+    /// The workspace it was last in: `RECENT_LAYOUT` or `RECENT_PREPARE`.
+    /// Files from 0.1.0 to 0.3.x hold "Prepare" (now Layout) or "Cut" (now
+    /// Prepare); `Workspace::from_saved` reads both. Empty when unknown.
     pub workspace: String,
 }
 
@@ -312,7 +375,7 @@ impl Preferences {
 /// Every id `ribbon_pins` can hold, in the order of the ribbon's table
 /// (`flatcraft::ui::tools::TOOLS`). An Align id carries what it lines up
 /// with: `align.left.selection` and `align.left.area` are two pins.
-pub const RIBBON_PIN_IDS: [&str; 69] = [
+pub const RIBBON_PIN_IDS: [&str; 70] = [
     "import",
     "trace",
     "reload",
@@ -337,6 +400,7 @@ pub const RIBBON_PIN_IDS: [&str; 69] = [
     "edit_shapes",
     "break_apart",
     "convert_to_paths",
+    "split_by_colour",
     "cut",
     "copy",
     "paste",
@@ -379,9 +443,9 @@ pub const RIBBON_PIN_IDS: [&str; 69] = [
     "view.grid",
     "view.rulers",
     "view.kept",
+    "view.material_colours",
     "panel.objects",
     "panel.settings",
-    "panel.debug",
 ];
 
 /// The pins of a new install, in table order: the buttons the ribbon
@@ -415,9 +479,9 @@ const DEFAULT_PINS: [&str; 27] = [
     "view.grid",
     "view.rulers",
     "view.kept",
+    "view.material_colours",
     "panel.objects",
     "panel.settings",
-    "panel.debug",
 ];
 
 /// The pins of a new install: the buttons the ribbon showed before pins
@@ -427,17 +491,29 @@ pub fn default_ribbon_pins() -> Vec<String> {
     DEFAULT_PINS.map(String::from).to_vec()
 }
 
-/// Ribbon pins as stored: unknown ids and repeats are dropped, the order
-/// is kept. A list of only unknown ids gets [`default_ribbon_pins`]; an
-/// empty list stays empty.
+/// Pins of earlier versions whose button left the ribbon: dropped
+/// quietly, but known, so a list of only these stays empty. The Debug
+/// toggle left in 0.4.0; it lives at the right end of the Prepare bar.
+const RETIRED_PINS: [&str; 1] = ["panel.debug"];
+
+/// Ribbon pins as stored: unknown and retired ids and repeats are
+/// dropped, the order is kept. A list of only unknown ids gets
+/// [`default_ribbon_pins`]; an empty list, or one of only retired ids,
+/// stays empty.
 pub fn clean_ribbon_pins(pins: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut known = false;
     for p in pins {
-        if RIBBON_PIN_IDS.contains(&p.as_str()) && !out.contains(p) {
-            out.push(p.clone());
+        if RETIRED_PINS.contains(&p.as_str()) {
+            known = true;
+        } else if RIBBON_PIN_IDS.contains(&p.as_str()) {
+            known = true;
+            if !out.contains(p) {
+                out.push(p.clone());
+            }
         }
     }
-    if out.is_empty() && !pins.is_empty() {
+    if !known && !pins.is_empty() {
         return default_ribbon_pins();
     }
     out
@@ -455,12 +531,17 @@ impl Default for Preferences {
             keyboard_start: false,
             auto_reload: false,
             rotate_each: false,
+            show_material_colours: true,
             ribbon_pins: default_ribbon_pins(),
             tool_cards: std::collections::BTreeMap::new(),
             panel_objects: PanelUser::None,
             panel_settings: PanelUser::None,
             panel_cut: PanelUser::None,
             panel_machines: PanelUser::None,
+            panel_jobs: PanelUser::None,
+            panel_journal: PanelUser::None,
+            panel_machine_list: PanelUser::None,
+            panel_material_details: PanelUser::None,
             default_strategy: CutStrategy::Quality,
             recent_details: Vec::new(),
             panel_sections: std::collections::BTreeMap::new(),
@@ -471,6 +552,7 @@ impl Default for Preferences {
             jobs_list: JobsListLimit::default(),
             offer_save: true,
             last_save_folder: None,
+            roll_start_gap_mm: DEFAULT_ROLL_START_GAP_MM,
         }
     }
 }
@@ -483,6 +565,11 @@ impl Preferences {
         } else {
             self.mat_color_light
         }
+    }
+
+    /// [`Preferences::roll_start_gap_mm`], held inside [`ROLL_START_GAP_MM`].
+    pub fn roll_start_gap(&self) -> f64 {
+        held_gap(self.roll_start_gap_mm)
     }
 
     /// Loads the preferences. A missing file gives the defaults; a broken file

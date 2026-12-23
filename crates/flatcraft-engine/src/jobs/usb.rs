@@ -60,7 +60,7 @@ pub const NEEDS_RESET: &str = "This plotter needs a reset: a write to it broke o
 /// how to get rid of it.
 pub fn needs_reset_of(name: &str) -> String {
     format!(
-        "\"{name}\" on this plotter needs a reset: a write to it broke off, so it may hold half a command. Switch the plotter off and on, then click \"I turned it off and on again\" for {name} in the FlatCraft window. If that machine is gone, remove it in Manage machines."
+        "\"{name}\" on this plotter needs a reset: a write to it broke off, so it may hold half a command. Switch the plotter off and on, then click \"I turned it off and on again\" for {name} in the FlatCraft window. If that machine is gone, remove it in Machines."
     )
 }
 
@@ -87,7 +87,15 @@ pub const NOT_CONNECTED: &str = "The plotter is not connected. Plug it in and sw
 /// A USB send to a machine without a saved serial while several plotters
 /// of its model are connected.
 pub const SEVERAL: &str =
-    "More than one plotter of this kind is connected. Pick yours in Manage machines.";
+    "More than one plotter of this kind is connected. Pick yours in Machines.";
+
+/// A USB send to the machine `name`, which moved to a preset with another
+/// id since the job was made.
+pub fn other_preset(name: &str) -> String {
+    format!(
+        "The machine '{name}' now uses another plotter preset than this job, so nothing was sent. Send the job again."
+    )
+}
 
 /// The text of a plotter that could not be picked.
 fn pick_text(p: PlotterPick) -> &'static str {
@@ -281,10 +289,7 @@ impl PlotterTransports {
         // The plotter picking reads the model from the profile the machine
         // names: never one of another machine.
         if m.profile_id != profile.id {
-            return Err(TransportError::Refused(format!(
-                "The machine '{}' now uses another plotter preset than this job, so nothing was sent. Send the job again.",
-                m.name
-            )));
+            return Err(TransportError::Refused(other_preset(&m.name)));
         }
         let found = self
             .pick(&m, profile)
@@ -640,24 +645,42 @@ impl TransportFactory for PlotterTransports {
     /// file; their reset marks stay. Refused while another FlatCraft
     /// process sends to one of them: the mark is that job's own.
     fn confirm_eject(&self, machines: &[MachineId]) -> Result<(), String> {
-        if machines
-            .iter()
-            .any(|id| locks::sending_elsewhere(&self.config_dir, id))
-        {
-            return Err(SENDING_ELSEWHERE.into());
-        }
         let all = self.machines_now().map_err(|e| e.to_string())?;
+        let mut busy = false;
+        // Asked inside the write: the other process takes the sending lock
+        // before it saves its mark, and saves it under the same file lock.
         let (_, written) = Machines::update(&self.config_dir, &all, |all| {
+            busy = machines
+                .iter()
+                .any(|id| locks::sending_elsewhere(&self.config_dir, id));
+            if busy {
+                return;
+            }
             for m in all.list.iter_mut().filter(|m| machines.contains(&m.id)) {
                 m.eject = None;
             }
         });
+        if busy {
+            return Err(SENDING_ELSEWHERE.into());
+        }
         written.map_err(|e| e.to_string())
     }
 
     /// The Eject mark of `machine` as `machines.toml` holds it now.
     fn eject_mark(&self, machine: &MachineId) -> Option<EjectReason> {
         Machines::read(&self.config_dir).ok()?.get(machine)?.eject
+    }
+
+    /// The preset `machines.toml` names for `machine`, from the preset
+    /// files as they are now: another process may have saved either.
+    fn profile_now(&self, machine: &MachineId) -> Option<PlotterProfile> {
+        let id = Machines::read(&self.config_dir)
+            .ok()?
+            .get(machine)?
+            .profile_id
+            .clone();
+        let store = ProfileStore::load(&self.profiles_dir).ok()?;
+        store.plotter(&id).ok()
     }
 
     /// For a USB machine: whether its plotter is there, what mark stands

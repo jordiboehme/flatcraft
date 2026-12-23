@@ -11,26 +11,33 @@ use flatcraft_core::document::{
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::shapes::ShapeRef;
 use flatcraft_core::transform::Transform;
+use flatcraft_device::gpgl::command::speed_range;
 use flatcraft_device::gpgl::{
     CheckedJob, CutSettings, EmitError, EmitPath, EmittedJob, GeometryKind, emit_job,
 };
-use flatcraft_device::{KnifeCompensation, PlotterProfile, Protocol, SendReport, TransportError};
+use flatcraft_device::{
+    HPGL_SPEED_RANGE, KnifeCompensation, PlotterProfile, Protocol, SendReport, TransportError,
+};
 use flatcraft_materials::MaterialProfile;
 use flatcraft_materials::facts::CornerModeSpec;
 use flatcraft_path::{
-    AppliedCompensation, Compensation, CornerMode, CutPlan, HostSettings, PathRef,
-    PipelineSettings, PlacedPath, PlanError, StrategySettings, Toolpath, ToolpathKind, knife,
-    plan_with_regions,
+    Alignment, AppliedCompensation, Compensation, CornerFeel, CornerMode, CornerSpeed, CutPlan,
+    HostSettings, PathRef, PipelineSettings, PlacedPath, PlanError, StrategySettings, Toolpath,
+    ToolpathKind, plan_with_regions,
 };
 use serde_json::{Value, json};
+use unicode_normalization::UnicodeNormalization as _;
 
 use crate::commands::profile_error;
 use crate::commands::project::{in_config, resolve_strict};
-use crate::cutgeom::{self, CutGeometry, CutPiece, PieceFacts};
+use crate::cutgeom::{self, CutGeometry, CutPiece};
 use crate::cutlog;
+use crate::destination::Destination;
 use crate::gate::{self, GateDecision};
 use crate::report::{self, BuildFacts, Issue};
 use crate::session::{CommandError, JobSummary, Origin, Session};
+use crate::sheet::{self, Sheet};
+use crate::start::{CutPlace, Oversize, Start};
 
 /// Join tolerance of the pipeline: path ends closer than this are joined.
 pub const JOIN_TOLERANCE_MM: f64 = 0.01;
@@ -50,7 +57,7 @@ pub enum LeftOutKind {
     Skipped,
 }
 
-/// One object a job leaves out by the person's own choice, for the Cut
+/// One object a job leaves out by the person's own choice, for the Plan
 /// panel's notes. Its text is in [`JobResult::warnings`] too.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LeftOut {
@@ -104,6 +111,8 @@ pub struct JobResult {
     /// the job's own roll; else the preset's medium. The simulator rounds
     /// on its device grid.
     pub media: flatcraft_device::Media,
+    /// How the job starts at the origin of a roll ([`JobInput::start`]).
+    pub start: Option<Start>,
 }
 
 /// The failure when a job planned only for the float simulation is sent.
@@ -182,7 +191,9 @@ fn passes_text(pass: u32, laps: u32) -> String {
 }
 
 /// The warning when weed boxes do not fit inside the cutting area.
-pub(crate) fn weed_box_warning(dropped: usize, per_object: bool) -> String {
+/// `at_origin`: the job starts at the origin of a roll, where its place in
+/// Layout does not matter.
+pub(crate) fn weed_box_warning(dropped: usize, per_object: bool, at_origin: bool) -> String {
     let what = if per_object && dropped > 1 {
         format!("{dropped} weed boxes do not fit")
     } else if per_object {
@@ -191,6 +202,11 @@ pub(crate) fn weed_box_warning(dropped: usize, per_object: bool) -> String {
         "The weed box does not fit".to_string()
     };
     let it = if dropped > 1 { "they are" } else { "it is" };
+    if at_origin {
+        return format!(
+            "{what} on the roll with 1 mm to spare around the design, so {it} not cut. Make the design or the weed box margin smaller."
+        );
+    }
     format!(
         "{what} inside the cutting area with 1 mm to spare around the design, so {it} not cut. Move the design away from the edge or make the weed box margin smaller."
     )
@@ -234,16 +250,21 @@ pub(crate) fn dropped_short_warning(n: usize) -> String {
 
 /// The warnings a plan itself gives, once per job, in this order: paths
 /// too short to cut, weed boxes left out (`per_object`: the job weeds a
-/// box per object) or blocked, and what rounding to plotter steps left
+/// box per object) or blocked, no room for the alignment cut, and what
+/// rounding to plotter steps left
 /// ([`rounding_warnings`]). The job build and the offset series both use
 /// it.
-pub(crate) fn plan_warnings(plan: &CutPlan, per_object: bool) -> Vec<String> {
+pub(crate) fn plan_warnings(plan: &CutPlan, per_object: bool, at_origin: bool) -> Vec<String> {
     let mut out = Vec::new();
     if plan.dropped_short > 0 {
         out.push(dropped_short_warning(plan.dropped_short));
     }
     if plan.dropped_weed_boxes > 0 {
-        out.push(weed_box_warning(plan.dropped_weed_boxes, per_object));
+        out.push(weed_box_warning(
+            plan.dropped_weed_boxes,
+            per_object,
+            at_origin,
+        ));
     }
     if plan.blocked_weed_boxes > 0 {
         out.push(weed_box_blocked_warning(plan.blocked_weed_boxes));
@@ -251,9 +272,16 @@ pub(crate) fn plan_warnings(plan: &CutPlan, per_object: bool) -> Vec<String> {
     if plan.freed_early > 0 {
         out.push(freed_early_warning(plan.freed_early));
     }
+    if plan.alignment == Alignment::NoRoom {
+        out.push(NO_ROOM_TO_ALIGN.to_string());
+    }
     out.extend(rounding_warnings(&plan.rounding));
     out
 }
+
+/// The note when no free spot was found for the alignment cut. The blade
+/// then turns at the first shape, as in every job before 0.4.0.
+pub const NO_ROOM_TO_ALIGN: &str = "No free spot for a warm-up cut near the first shape, so its first corner may get a tiny tail. A bit of free space beside it helps.";
 
 /// The warning that `n` holes or inner pieces of a visible outline are cut
 /// after their piece comes free: without a mat the sheet only feeds
@@ -298,16 +326,6 @@ pub(crate) fn collapsed_warning(n: usize) -> String {
     }
 }
 
-/// The warning for curves tighter than the material's minimum radius
-/// `r_mm`.
-pub(crate) fn tight_curves_warning(n: usize, r_mm: f64) -> String {
-    if n == 1 {
-        format!("1 curve is tighter than {r_mm} mm. It may come out rounded or torn.")
-    } else {
-        format!("{n} curves are tighter than {r_mm} mm. They may come out rounded or torn.")
-    }
-}
-
 /// The warning when host compensation steers with another offset than the
 /// plotter's blade offset.
 pub(crate) fn offset_mismatch_warning(host_mm: f64, blade_mm: f64) -> String {
@@ -319,18 +337,6 @@ pub(crate) fn offset_mismatch_warning(host_mm: f64, blade_mm: f64) -> String {
 /// How far apart the host offset and the blade offset may be before the
 /// job warns: closer is the same number typed twice.
 const OFFSET_SAME_MM: f64 = 1e-9;
-
-/// The places where the first pass of a `Cut` toolpath bends tighter than
-/// `min_radius_mm`, over the first lap only, so passes, chained laps and
-/// the overcut never count a curve twice. The same in every compensation
-/// mode: it reads the intended tip path.
-fn tight_curves(plan: &CutPlan, min_radius_mm: f64) -> usize {
-    plan.toolpaths
-        .iter()
-        .filter(|t| t.kind == ToolpathKind::Cut && t.pass == 1)
-        .map(|t| knife::min_radius_spots(t.lap(), min_radius_mm).len())
-        .sum()
-}
 
 /// Where the knife is steered for `plotter` on `media` with `strategy`:
 /// the tip path for firmware and no compensation; host compensation with
@@ -406,14 +412,17 @@ fn emit_error(e: EmitError, language: &str) -> CommandError {
         | EmitError::EmptyJob => CommandError::Refused(text),
         EmitError::CompensationMismatch { profile, geometry } => {
             let fix = if geometry == GeometryKind::HostCalibration.describe() {
-                "An offset test series needs Host knife compensation: set it in the plotter preset in the Profiles window."
+                "An offset test series needs Host knife compensation: set it in the plotter preset in Machines, under Presets."
             } else if profile == "host" {
                 "Build the job again, so it is planned for this plotter preset."
             } else {
-                "Build the job again, so it is planned for this plotter preset, or set Host knife compensation in the Profiles window."
+                "Build the job again, so it is planned for this plotter preset, or set Host knife compensation in Machines, under Presets."
             };
             CommandError::Refused(format!("{text}. {fix}"))
         }
+        EmitError::SpeedInPath { .. } => CommandError::Refused(format!(
+            "{text}. Build the job again, so it is planned for this plotter preset and speed."
+        )),
         EmitError::DialectNotSupported
         | EmitError::NotGpgl
         | EmitError::NotHpgl
@@ -447,7 +456,7 @@ impl<'a> NoteNames<'a> {
     fn note(&self, t: &Toolpath) -> String {
         match t.kind {
             ToolpathKind::Weed => weed_note(t, t.pass, t.laps),
-            ToolpathKind::Alignment => "alignment stroke".to_string(),
+            ToolpathKind::Alignment => "warm-up cut".to_string(),
             ToolpathKind::Cut => {
                 let id = t.source.object;
                 let name = self.names.get(&id).copied().unwrap_or("");
@@ -491,8 +500,8 @@ fn run_count(t: &Toolpath) -> usize {
 }
 
 /// The paths a plan sends: one per blade-down run, the alignment stroke
-/// included, each with its listing note. A toolpath of several runs gets
-/// ` run {k}` (from 1) on each note.
+/// included, each with its speeds and its listing note. A toolpath of
+/// several runs gets ` run {k}` (from 1) on each note.
 fn emit_paths(plan: &CutPlan, objects: &[JobObject], cut: &CutGeometry) -> Vec<EmitPath> {
     let names = NoteNames::of(objects, cut);
     plan.toolpaths
@@ -510,6 +519,7 @@ fn emit_paths(plan: &CutPlan, objects: &[JobObject], cut: &CutGeometry) -> Vec<E
                     } else {
                         text.clone()
                     },
+                    speeds: r.speed,
                 })
         })
         .collect()
@@ -652,6 +662,9 @@ pub struct JobObject {
     /// What the hints need of its shape edits; `None` for an object
     /// without them.
     pub shapes: Option<ShapeFacts>,
+    /// The shapes the person hid inside it, in its own mm: not cut, but they
+    /// may be cut already ([`crate::sheet`]).
+    pub hidden_shapes: Option<Arc<Vec<CutPath>>>,
     /// True for a text ([`flatcraft_core::document::Object::text`]): its
     /// shapes are not edited, so the hints do not offer Edit shapes.
     pub text: bool,
@@ -763,10 +776,19 @@ impl PartialEq for JobObject {
             && self.test_pattern == other.test_pattern
             && self.outline == other.outline
             && self.shapes == other.shapes
+            && same_shapes(self.hidden_shapes.as_ref(), other.hidden_shapes.as_ref())
             && self.text == other.text
             && self.basic_shape == other.basic_shape
             && self.bridge == other.bridge
             && crate::cutgeom::same_styles(self.line_styles.as_ref(), other.line_styles.as_ref())
+    }
+}
+
+/// Whether two objects hide the same shapes: the same `Arc` or none.
+pub(crate) fn same_shapes(a: Option<&Arc<Vec<CutPath>>>, b: Option<&Arc<Vec<CutPath>>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (a, b) => a.is_none() && b.is_none(),
     }
 }
 
@@ -818,6 +840,15 @@ pub struct JobInput {
     /// the whole job. `None` elsewhere: the input's own objects give the
     /// roll's length.
     pub roll_end_mm: Option<f64>,
+    /// What else lies on the sheet, for the alignment cut
+    /// ([`crate::sheet`]). Empty for a step that gets none, so another step
+    /// changes nothing here.
+    pub sheet: Sheet,
+    /// Set once [`JobInput::moved`] moved the objects to the origin of the
+    /// roll. Such an input is the cut's, never the document's.
+    pub start: Option<Start>,
+    /// The whole job is larger than the roll, so no part of it is built.
+    pub too_large: Option<Oversize>,
 }
 
 /// The cut geometry of a [`JobInput`]: a cached build to start from (the
@@ -829,6 +860,9 @@ pub struct JobInput {
 #[derive(Debug, Clone, Default)]
 pub struct CutSeed {
     seed: Option<Arc<CutGeometry>>,
+    /// Set for objects that were moved: their cut is worked out where they
+    /// were, then moved as a whole.
+    moved: Option<Moved>,
     resolved: std::sync::OnceLock<Arc<CutGeometry>>,
     /// The key under which workers share one build (see [`ShareKey`]).
     share: Option<ShareKey>,
@@ -839,9 +873,67 @@ impl CutSeed {
     pub fn new(seed: Option<Arc<CutGeometry>>) -> Self {
         Self {
             seed,
-            resolved: std::sync::OnceLock::new(),
-            share: None,
+            ..Self::default()
         }
+    }
+
+    /// Where the input's objects were, when they were moved.
+    pub(crate) fn moved_from(&self) -> Option<Moved> {
+        self.moved.clone()
+    }
+
+    pub(crate) fn set_moved(&mut self, moved: Option<Moved>) {
+        self.moved = moved;
+    }
+
+    /// The seed of the same objects once each of them is moved by `by`;
+    /// `objects` are they before that.
+    fn moved(self, objects: &[JobObject], by: kurbo::Vec2) -> Self {
+        // Moved before: the first place counts, and what was built there.
+        if let Some(before) = &self.moved {
+            let moved = Moved {
+                by: before.by + by,
+                ..before.clone()
+            };
+            return Self {
+                moved: Some(moved),
+                ..Self::new(self.seed)
+            };
+        }
+        Self {
+            moved: Some(Moved::of(objects, by)),
+            ..Self::new(self.resolved.into_inner().or(self.seed))
+        }
+    }
+}
+
+/// Where the objects of an input were before they were moved.
+#[derive(Debug, Clone)]
+pub(crate) struct Moved {
+    /// The centre of each. Kept as it was and not worked out from the
+    /// move, so a cut that is there already fits exactly.
+    from: Arc<std::collections::BTreeMap<ObjectId, kurbo::Point>>,
+    by: kurbo::Vec2,
+}
+
+impl Moved {
+    /// The move by `by` of `objects`, which are still where they were.
+    pub(crate) fn of(objects: &[JobObject], by: kurbo::Vec2) -> Self {
+        let from = objects.iter().map(|o| (o.id, o.transform.center_mm));
+        Self {
+            from: Arc::new(from.collect()),
+            by,
+        }
+    }
+
+    /// The moved `objects` where they were.
+    fn back(&self, objects: &[JobObject]) -> Vec<JobObject> {
+        let mut out = objects.to_vec();
+        for o in &mut out {
+            let c = &mut o.transform.center_mm;
+            *c = self.from.get(&o.id).copied().unwrap_or(*c - self.by);
+        }
+        out
     }
 }
 
@@ -1060,7 +1152,7 @@ impl JobInput {
     /// The minimum feature width of the cut geometry, mm (see
     /// [`report::min_width_mm`]).
     pub fn min_width_mm(&self) -> f64 {
-        report::min_width_mm(self.plotter.blade_offset_mm)
+        report::min_width_mm(self.plotter.limit_offset_mm())
     }
 
     /// What the cut geometry is built with, for a box of what is cut.
@@ -1089,12 +1181,33 @@ impl JobInput {
 
     fn build_cut_geometry(&self) -> Arc<CutGeometry> {
         self.count_build();
-        cutgeom::objects_cut_geometry(
-            &self.objects,
-            self.tolerance_mm(),
-            self.min_width_mm(),
-            self.cut.seed.as_ref(),
-        )
+        self.cut_of(&self.objects, self.cut.seed.as_ref(), &|| false)
+            .expect("a build that is never stopped ends")
+    }
+
+    /// The cut geometry of `objects` with the knife of this input, from
+    /// `seed` where it fits. Objects this input moved are cut where they
+    /// were, and the cut is moved: the same lines as in Layout. `None` if
+    /// `stop` said so.
+    pub(crate) fn cut_of(
+        &self,
+        objects: &[JobObject],
+        seed: Option<&Arc<CutGeometry>>,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Arc<CutGeometry>> {
+        let build = |objects: &[JobObject]| {
+            cutgeom::objects_cut_geometry_until(
+                objects,
+                self.tolerance_mm(),
+                self.min_width_mm(),
+                seed,
+                stop,
+            )
+        };
+        match &self.cut.moved {
+            None => build(objects),
+            Some(m) => Some(Arc::new(build(&m.back(objects))?.moved(objects, m.by))),
+        }
     }
 
     /// Counts a build its seed does not answer (see `cut_builds`; nothing
@@ -1144,13 +1257,7 @@ impl JobInput {
         }
         let build = || {
             self.count_build();
-            cutgeom::objects_cut_geometry_until(
-                &self.objects,
-                self.tolerance_mm(),
-                self.min_width_mm(),
-                self.cut.seed.as_ref(),
-                stop,
-            )
+            self.cut_of(&self.objects, self.cut.seed.as_ref(), stop)
         };
         let built = match self.cut.share {
             Some(key) => shared_build(key, stop, build)?,
@@ -1170,6 +1277,10 @@ impl JobInput {
             return Some(g.clone());
         }
         let seed = self.cut.seed.as_ref()?;
+        // Moving a cut is work for a worker.
+        if self.cut.moved.is_some() {
+            return None;
+        }
         seed.is_for(&self.objects, self.tolerance_mm(), self.min_width_mm())
             .then(|| self.cut.resolved.get_or_init(|| seed.clone()).clone())
     }
@@ -1223,6 +1334,12 @@ impl JobInput {
                 test_pattern: o.test_pattern.clone(),
                 outline: OutlineFacts::of(doc, o),
                 shapes: ShapeFacts::of(o),
+                hidden_shapes: o
+                    .shapes
+                    .as_ref()
+                    .and_then(|s| s.basis.0.as_ref())
+                    .filter(|b| !b.hidden.is_empty())
+                    .map(|b| b.hidden.clone()),
                 text: o.text.is_some(),
                 basic_shape: o.basic_shape.is_some(),
                 bridge: o.bridge.as_ref().map(crate::bridge::BridgeFacts::of),
@@ -1286,8 +1403,8 @@ impl JobInput {
         out
     }
 
-    /// The active document's objects, job settings and profiles, with
-    /// the document's cut geometry (`Session::cut_geometry`).
+    /// The active document's job where it goes ([`Session::destination`]),
+    /// with its cut geometry (the document's where they are the same).
     pub fn of(session: &Session) -> Result<Self, CommandError> {
         let input = Self::unbuilt(session)?;
         let cut = session.cut_geometry_of(&input);
@@ -1295,21 +1412,49 @@ impl JobInput {
         Ok(input)
     }
 
-    /// The input of the active document without its cut geometry: cheap,
-    /// for a comparison with the input of a job built before, or for a
-    /// build off the lock (with the document's cached geometry as seed).
+    /// [`JobInput::of`] without its cut geometry: cheap, for a comparison
+    /// with the input of a job built before, or for a build off the lock
+    /// (with the document's cached geometry as seed).
     pub fn unbuilt(session: &Session) -> Result<Self, CommandError> {
-        let st = session.doc();
-        let doc = &st.document;
-        let job = &doc.job;
+        Self::on(session, session.destination(session.doc().id())?)
+    }
+
+    /// The active document as it is, on its own plotter preset and never
+    /// built: what the Layout canvas, a bridge and an export read. No job is
+    /// planned with it.
+    pub fn of_the_design(session: &Session) -> Result<Self, CommandError> {
         let plotter = session
             .profiles
-            .plotter(&job.plotter_id)
+            .plotter(&session.doc().document.job.plotter_id)
             .map_err(profile_error)?;
-        let material = session.resolve_step(doc, job.primary())?;
-        Ok(Self::from_parts(doc, plotter, &material)
+        let machine = None;
+        Self::on(session, Destination { machine, plotter })
+    }
+
+    fn on(session: &Session, to: Destination) -> Result<Self, CommandError> {
+        let st = session.doc();
+        let doc = &st.document;
+        let step = doc.job.primary();
+        let material = session.resolve_material(step, &to.plotter, to.machine_id())?;
+        Ok(Self::from_parts(doc, to.plotter, &material)
             .with_seed(st.cached_cut_geometry())
             .with_mirror(crate::mirror::MirrorFacts::from_session(doc, session)))
+    }
+
+    /// This input of a whole design about its step `step`, which cuts with
+    /// `material`: that step comes first, so it is the one
+    /// [`JobSettings::primary`] and [`JobInput::material`] speak of. The
+    /// objects of all steps stay. For the troubleshooter
+    /// ([`crate::troubleshoot::checklist`]), never for a plan.
+    pub fn about(&self, step: StepId, material: &MaterialProfile) -> Self {
+        let mut input = self.clone();
+        if let Some(i) = input.job.steps.iter().position(|s| s.id == step) {
+            input.job.steps[..=i].rotate_right(1);
+            input.material = material.clone();
+            input.material.source =
+                crate::materials::source_with(input.job.primary(), &input.material);
+        }
+        input
     }
 
     /// The input of the step `step` of the active document, with its
@@ -1317,7 +1462,7 @@ impl JobInput {
     /// geometry is the step's part of the document's (see
     /// [`CutGeometry::part_for`]). For a document of one blade step this
     /// is [`JobInput::of`]; a pen step draws its lines as a send does.
-    /// It is flipped as the cut flips it ([`JobInput::for_cut`]).
+    /// It is flipped and moved as the cut is ([`JobInput::for_cut`]).
     /// Refused when the document has no step `step`.
     pub fn of_step(session: &Session, step: StepId) -> Result<Self, CommandError> {
         let st = session.doc();
@@ -1328,17 +1473,14 @@ impl JobInput {
             .ok_or_else(|| crate::steps::missing(step))?;
         let facts = crate::mirror::MirrorFacts::from_session(doc, session);
         if doc.job.steps.len() == 1 && own.tool == Tool::Blade {
-            return Ok(Self::of(session)?.for_cut(doc, &facts));
+            return Ok(Self::of(session)?.for_cut(doc, &facts, session.prefs.roll_start_gap()));
         }
-        let plotter = session
-            .profiles
-            .plotter(&doc.job.plotter_id)
-            .map_err(profile_error)?;
-        let material = session.resolve_step(doc, own)?;
+        let to = session.destination(st.id())?;
+        let material = session.resolve_material(own, &to.plotter, to.machine_id())?;
         let whole = Self::of(session)?.cut_geometry();
-        Ok(Self::for_step(doc, step, plotter, &material)
+        Ok(Self::for_step(doc, step, to.plotter, &material)
             .with_seed(Some(whole))
-            .for_cut(doc, &facts))
+            .for_cut(doc, &facts, session.prefs.roll_start_gap()))
     }
 
     /// The input of the step `step` of `doc` (the plotter of `doc.job`
@@ -1358,12 +1500,24 @@ impl JobInput {
         plotter: PlotterProfile,
         material: &MaterialProfile,
     ) -> Self {
+        Self::for_step_on(doc, step, plotter, material, None)
+    }
+
+    /// [`JobInput::for_step`] with the [`Sheet`] of `doc`, when the caller
+    /// has it: the inputs of all steps share one.
+    pub fn for_step_on(
+        doc: &Document,
+        step: StepId,
+        plotter: PlotterProfile,
+        material: &MaterialProfile,
+        sheet: Option<&Sheet>,
+    ) -> Self {
         let Some(own) = doc.job.step(step) else {
-            return Self::from_parts(doc, plotter, material);
+            return Self::from_parts_on(doc, plotter, material, sheet);
         };
         let all_in_step = doc.objects.iter().all(|o| o.step == step);
         if doc.job.steps.len() == 1 && all_in_step && own.tool == Tool::Blade {
-            return Self::from_parts(doc, plotter, material);
+            return Self::from_parts_on(doc, plotter, material, sheet);
         }
         let mut one = doc.clone();
         one.job.steps = vec![own.clone()];
@@ -1398,7 +1552,12 @@ impl JobInput {
             .filter(|n| n.family.iter().any(|m| in_step.contains(m)))
             .collect();
         let roll_end_mm = crate::roll::mirror_end(doc, &plotter);
-        Self::with_nowhere(&one, plotter, material, nowhere).with_roll_end(roll_end_mm)
+        let mut input =
+            Self::with_nowhere(&one, plotter, material, nowhere).with_roll_end(roll_end_mm);
+        if input.steers_a_blade() {
+            input.sheet = sheet.map_or_else(|| Sheet::of(doc), Sheet::clone);
+        }
+        input
     }
 
     /// True if the input's step is a pen step: it draws every visible
@@ -1418,7 +1577,70 @@ impl JobInput {
     /// takes it. A job of a document of several steps is built step by
     /// step from [`JobInput::for_step`].
     pub fn from_parts(doc: &Document, plotter: PlotterProfile, material: &MaterialProfile) -> Self {
-        Self::with_nowhere(doc, plotter, material, report::cut_nowhere_issues(doc))
+        Self::from_parts_on(doc, plotter, material, None)
+    }
+
+    /// [`JobInput::from_parts`] with the [`Sheet`] of `doc`, when the caller
+    /// has it.
+    pub fn from_parts_on(
+        doc: &Document,
+        plotter: PlotterProfile,
+        material: &MaterialProfile,
+        sheet: Option<&Sheet>,
+    ) -> Self {
+        let mut input = Self::with_nowhere(doc, plotter, material, report::cut_nowhere_issues(doc));
+        if input.steers_a_blade() {
+            input.sheet = sheet.map_or_else(
+                || Sheet::of_objects(&doc.job.steps, &input.objects),
+                Sheet::clone,
+            );
+        }
+        input
+    }
+
+    /// The input with `sheet`, whatever the plotter does with the blade.
+    pub(crate) fn with_sheet(mut self, sheet: &Sheet) -> Self {
+        if !self.pen() {
+            self.sheet = sheet.clone();
+        }
+        self
+    }
+
+    /// Whether FlatCraft steers the blade of this input's step itself.
+    pub fn steers_a_blade(&self) -> bool {
+        !self.pen()
+            && matches!(
+                self.plotter.knife_compensation,
+                KnifeCompensation::Host { .. }
+            )
+    }
+
+    /// The same job without an object and with an empty sheet, seeded like
+    /// this one.
+    pub(crate) fn without_objects(&self) -> Self {
+        let mut job = self.job.clone();
+        job.steps.truncate(1);
+        Self {
+            objects: Vec::new(),
+            job,
+            plotter: self.plotter.clone(),
+            material: self.material.clone(),
+            ignored_pairs: Vec::new(),
+            ignored_groups: Vec::new(),
+            group_names: Default::default(),
+            auto_layouts: Default::default(),
+            auto_waiting: Default::default(),
+            auto_frames: Vec::new(),
+            // The first seed is the whole document's.
+            cut: CutSeed::new(self.cut.seed.clone().or_else(|| self.seed_geometry())),
+            mirror: self.mirror.clone(),
+            cut_mirror: self.cut_mirror,
+            cut_nowhere: Vec::new(),
+            roll_end_mm: self.roll_end_mm,
+            sheet: Sheet::default(),
+            start: self.start,
+            too_large: self.too_large.clone(),
+        }
     }
 
     /// [`JobInput::from_parts`] with the `lines_cut_nowhere` issues
@@ -1473,6 +1695,9 @@ impl JobInput {
             cut_mirror: None,
             cut_nowhere,
             roll_end_mm,
+            sheet: Sheet::default(),
+            start: None,
+            too_large: None,
         }
     }
 
@@ -1505,24 +1730,61 @@ impl JobInput {
         if any {
             self.cut = CutSeed::new(self.seed_geometry());
         }
+        self.sheet = self.sheet.flipped(flip);
         self
     }
 
-    /// The input of `doc` flipped for its cut with `facts`
-    /// ([`crate::mirror::cut_flip`] of the whole document). An export
-    /// machine writes its file the right way round: nothing flips there.
-    pub fn for_cut(self, doc: &Document, facts: &crate::mirror::MirrorFacts) -> Self {
-        let input = self.with_mirror(facts.clone());
-        if matches!(
-            input.plotter.protocol,
-            flatcraft_device::Protocol::Export { .. }
-        ) {
-            return input;
+    /// The input moved to the origin of its roll as `start` says: every
+    /// object, what else lies on the sheet and the frames a free spot keeps
+    /// clear of. The cut geometry is the one of the objects where they were,
+    /// moved as a whole, and never shared with the document's build.
+    pub fn moved(mut self, start: &Start) -> Self {
+        // First, while the objects are still where they were.
+        if start.by != kurbo::Vec2::ZERO {
+            self.cut = self.cut.moved(&self.objects, start.by);
         }
-        match crate::mirror::cut_flip(doc, facts, input.knife()) {
-            Some(flip) => input.flipped(&flip),
+        for o in &mut self.objects {
+            o.transform.center_mm += start.by;
+        }
+        for f in &mut self.auto_frames {
+            *f = *f + start.by;
+        }
+        self.sheet = self.sheet.moved(start.by);
+        // The length of the roll is in the start.
+        self.roll_end_mm = None;
+        let before = self.start.map_or(kurbo::Vec2::ZERO, |m| m.by);
+        self.start = Some(Start {
+            by: before + start.by,
+            ..*start
+        });
+        self
+    }
+
+    /// The input as `place` lays the cut: flipped, then moved.
+    pub fn placed(self, place: &CutPlace) -> Self {
+        let input = match &place.flip {
+            Some(flip) => self.flipped(flip),
+            None => self,
+        };
+        let mut input = match &place.start {
+            Some(start) => input.moved(start),
             None => input,
-        }
+        };
+        input.too_large = place.too_large.clone();
+        input
+    }
+
+    /// The input as the cut of the whole document `doc` lies with the
+    /// mirror `facts` ([`crate::start::cut_place`]). `default_mm` is
+    /// `Preferences::roll_start_gap()`.
+    pub fn for_cut(
+        self,
+        doc: &Document,
+        facts: &crate::mirror::MirrorFacts,
+        default_mm: f64,
+    ) -> Self {
+        let place = crate::start::cut_place(doc, facts, &self.plotter, self.knife(), default_mm);
+        self.with_mirror(facts.clone()).placed(&place)
     }
 
     /// What a free spot keeps clear of: the cut-aware box of every object
@@ -1547,9 +1809,11 @@ impl JobInput {
     }
 
     pub fn with_seed(mut self, seed: Option<Arc<CutGeometry>>) -> Self {
-        let share = self.cut.share;
-        self.cut = CutSeed::new(seed);
-        self.cut.share = share;
+        self.cut = CutSeed {
+            share: self.cut.share,
+            moved: self.cut.moved,
+            ..CutSeed::new(seed)
+        };
         self
     }
 }
@@ -1564,9 +1828,12 @@ pub fn build(session: &Session) -> Result<JobResult, CommandError> {
 impl JobResult {
     /// How many toolpaths are really cut: the plan's toolpaths without the
     /// ones the emitter left out (too small for one plotter step). The
-    /// "Paths" count of `job.preview`, the send reply and the Cut stage.
+    /// "Paths" count of `job.preview`, the send reply and the Prepare stage.
+    /// The alignment cut is no path of the person's design.
     pub fn toolpaths_cut(&self) -> usize {
-        self.cut_toolpaths().count()
+        self.cut_toolpaths()
+            .filter(|t| t.kind != ToolpathKind::Alignment)
+            .count()
     }
 
     /// The toolpaths that are really cut, in order: the plan's toolpaths
@@ -1581,9 +1848,24 @@ impl JobResult {
             .map(|(t, _)| t)
     }
 
-    /// The warnings that are real problems, not the person's own choices.
+    /// Whether the warning at `index` is only a fact for whoever reads all of
+    /// them: no room for the alignment cut. On a stencil or a full sheet it is
+    /// always there, so a window shows it with the numbers of the job.
+    pub fn is_quiet(&self, index: usize) -> bool {
+        self.warnings
+            .get(index)
+            .is_some_and(|w| w == NO_ROOM_TO_ALIGN)
+    }
+
+    /// The warnings that are real problems, not the person's own choices and
+    /// not quiet ([`Self::is_quiet`]).
     pub fn problem_warnings(&self) -> usize {
-        self.warnings.len().saturating_sub(self.choice_warnings)
+        let quiet = (0..self.warnings.len())
+            .filter(|i| self.is_quiet(*i))
+            .count();
+        self.warnings
+            .len()
+            .saturating_sub(self.choice_warnings + quiet)
     }
 }
 
@@ -1666,8 +1948,6 @@ pub(crate) fn pipeline_settings(
         direction: plotter.ring_direction,
         compensation: compensation(plotter, media, &strategy),
         corner_mode: corner_mode(material.corner_mode),
-        // The alignment stroke is not set yet.
-        alignment_stroke: None,
         // Without a mat the feed motor moves the sheet: cut it in bands.
         monotonic_feed: media.is_roll(),
         // A roll whose feed axis is mirrored has its origin below the
@@ -1680,6 +1960,7 @@ pub(crate) fn pipeline_settings(
         weed_units: input.weed_units(),
         keep_modes: input.keep_modes(),
         overcuts: input.overcuts(),
+        corner_speed: corner_speed(input),
         ..PipelineSettings::with_defaults(area, plotter.home_mm(media))
     };
     if input.pen() {
@@ -1692,7 +1973,65 @@ pub(crate) fn pipeline_settings(
         settings.weed = WeedSettings::default();
         settings.reverse_alternate_passes = false;
     }
+    // One short cut in the waste turns the blade before the first path.
+    // The caller says what else is on the sheet (`crate::sheet`).
+    settings.align = matches!(settings.compensation, Compensation::Host(_));
     Ok(settings)
+}
+
+/// One step of the GPGL speed, mm/s. Measured on the Cameo 2 (gpgl.md
+/// question 20), assumed for the other Silhouettes.
+const GPGL_MM_S: f64 = 10.0;
+
+/// The set speed of an HPGL preset counts as this, mm/s, since nobody knows
+/// the unit of its `VS`: the speeds at corners are parts of it.
+const HPGL_SET_MM_S: f64 = 100.0;
+
+/// No corner of an HPGL job gets less than the set speed through this.
+const HPGL_SLOWEST_PART: u16 = 5;
+
+/// Whether jobs of `plotter` slow down at corners: the switch is on and can
+/// apply. The switch alone shapes no bytes.
+pub(crate) fn slows_at_corners(plotter: &PlotterProfile) -> bool {
+    plotter.corner_speed && plotter.corner_speed_why().is_none()
+}
+
+/// The lowest speed `plotter` may get at a corner of a step at speed `set`:
+/// the lowest it takes, on HPGL never below a fifth of `set`.
+pub(crate) fn slowest_corner(plotter: &PlotterProfile, set: u16) -> u16 {
+    match plotter.protocol {
+        Protocol::Gpgl { dialect } => {
+            let [low, _] = speed_range(dialect);
+            plotter.speed_range[0].max(low).into()
+        }
+        Protocol::Hpgl { vs_range, .. } => vs_range.unwrap_or(HPGL_SPEED_RANGE)[0]
+            .max(set.div_ceil(HPGL_SLOWEST_PART))
+            .min(set),
+        Protocol::Export { .. } => set,
+    }
+}
+
+/// The corner speed of `input`'s job; `None` for a pen, with the switch
+/// off, and where it cannot apply ([`PlotterProfile::corner_speed_why`]).
+fn corner_speed(input: &JobInput) -> Option<CornerSpeed> {
+    let plotter = &input.plotter;
+    if input.pen() || !slows_at_corners(plotter) {
+        return None;
+    }
+    let (set, mm_s) = match plotter.protocol {
+        Protocol::Gpgl { .. } => (cut_settings(input).speed.into(), GPGL_MM_S),
+        Protocol::Hpgl { speed, .. } => {
+            let set = speed?;
+            (set, HPGL_SET_MM_S / f64::from(set))
+        }
+        Protocol::Export { .. } => return None,
+    };
+    Some(CornerSpeed {
+        set,
+        min: slowest_corner(plotter, set),
+        mm_s,
+        feel: CornerFeel::default(),
+    })
 }
 
 /// Speed, force and track enhancing of `input`'s job: the job overrides,
@@ -1743,6 +2082,9 @@ pub(crate) fn plan_area(
     if !media.is_roll() {
         return Ok(limit);
     }
+    if let Some(start) = &input.start {
+        return Ok(start.area);
+    }
     let bottom = crate::roll::design_bottom(
         input
             .objects
@@ -1757,8 +2099,8 @@ pub(crate) fn plan_area(
 /// The medium `input` is cut on, whose plan area is `area`
 /// ([`crate::roll::cut_media`]): on a roll of a plotter that mirrors, the
 /// job's roll, as long as the whole document's design
-/// ([`JobInput::roll_end_mm`]) and never shorter than `area`; else
-/// `media` as it is.
+/// ([`JobInput::roll_end_mm`]) and never shorter than `area`, or as a job
+/// that starts at the origin has it; else `media` as it is.
 pub(crate) fn cut_media(
     input: &JobInput,
     media: &flatcraft_device::Media,
@@ -1767,6 +2109,13 @@ pub(crate) fn cut_media(
     let limit = input
         .plotter
         .cutting_area_for(&media.id, input.job.roll_width_mm);
+    if let (Some(start), Some(limit)) = (&input.start, limit) {
+        return if crate::roll::mirrors_on_roll(&input.plotter, media) {
+            crate::roll::moved_media(media, limit.x0 + limit.x1, start)
+        } else {
+            media.clone()
+        };
+    }
     let used = match (input.roll_end_mm, limit) {
         (Some(end), Some(limit)) => {
             let whole = crate::roll::used_area(limit, Some(end));
@@ -1811,9 +2160,14 @@ pub(crate) fn build_planned_with(
         objects,
         job,
         plotter,
-        material,
         ..
     } = input;
+    if let Some(t) = &input.too_large {
+        return Err(BuildFailure {
+            issues: vec![report::job_too_large(input, t)],
+            ..CommandError::Refused(t.size.text()).into()
+        });
+    }
     let cut = input.cut_geometry();
     let (media, mat_warning) = crate::commands::effective_media(plotter, job)?;
     let area = plan_area(input, media)?;
@@ -1915,11 +2269,10 @@ pub(crate) fn build_planned_with(
         }
         let before = placed.len();
         place_pieces(o.id, cut.pieces(o.id), &mut placed);
-        let PieceFacts {
-            no_area, slivers, ..
-        } = cut.facts(o.id);
-        if slivers > 0 {
-            warnings.push(cutgeom::sliver_warning(&o.name, slivers, cut.min_width_mm));
+        let left = cut.facts(o.id);
+        let no_area = left.no_area;
+        if left.slivers > 0 {
+            warnings.push(cutgeom::sliver_warning(&o.name, left, cut.min_width_mm));
             if placed.len() > before {
                 // The issue says the same as the warning just pushed.
                 covered_warnings.push(warnings.len() - 1);
@@ -1928,12 +2281,7 @@ pub(crate) fn build_planned_with(
         if placed.len() > before {
             // Thin strips between two paths are cut, so only the issue
             // names them.
-            issues.extend(report::thin_slivers_issue(
-                input,
-                o,
-                slivers,
-                cut.pieces(o.id),
-            ));
+            issues.extend(report::thin_slivers_issue(input, o, left, cut.pieces(o.id)));
         }
         if no_area > 0 {
             let what = if no_area == 1 {
@@ -1975,8 +2323,19 @@ pub(crate) fn build_planned_with(
     if !input.pen() {
         pipeline.piece_overcuts = input.piece_overcuts();
     }
+    if let Some(start) = &input.start {
+        hold_inside(&mut placed, room_of_cuts(input, start));
+    }
     if let (PlanUnits::Float, Compensation::Host(h)) = (units, &mut pipeline.compensation) {
         h.device_grid = None;
+    }
+    if let Some(start) = &input.start {
+        pipeline.weed_area = start.weed_area;
+        pipeline.weed_line_end_mm = flatcraft_path::weed::PLACED_LINE_END_MM;
+    }
+    if pipeline.align {
+        pipeline.start_strip = input.start.map(|start| start.strip(plotter));
+        pipeline.other_steps = sheet::others(input, area, true).into();
     }
     tweak(&mut pipeline);
     // A clipped visible outline is no ring: what is seen of it stands
@@ -1987,7 +2346,7 @@ pub(crate) fn build_planned_with(
     let cut_plan = plan_with_regions(&placed, &pipeline, &regions).map_err(|e| match e {
         PlanError::Empty => {
             let nothing_to_cut = true;
-            let mut text = String::from("Nothing to cut: no visible object has cut paths.");
+            let mut text = String::from("Nothing to send: no visible object has cut paths.");
             for w in &warnings {
                 text.push(' ');
                 text.push_str(w);
@@ -2004,7 +2363,7 @@ pub(crate) fn build_planned_with(
             min_cut_mm,
         } => {
             let mut text = format!(
-                "Nothing to cut: {} shorter than half a plotter step ({min_cut_mm} mm).",
+                "Nothing to send: {} shorter than half a plotter step ({min_cut_mm} mm).",
                 short_paths(dropped)
             );
             for w in &warnings {
@@ -2027,11 +2386,17 @@ pub(crate) fn build_planned_with(
                         .map_or_else(|| format!("object {}", id.0), |n| one_line(n))
                 })
                 .collect();
+            let names = names.join(", ");
             BuildFailure {
-                error: CommandError::Refused(format!(
-                    "These objects are outside the cutting area: {}. Move or scale them, or pick a bigger mat.",
-                    names.join(", ")
-                )),
+                error: CommandError::Refused(if input.start.is_some() {
+                    format!(
+                        "These objects reach past the edge of the roll: {names}. Make them smaller, or give the job a larger distance from the edge."
+                    )
+                } else {
+                    format!(
+                        "These objects are outside the cutting area: {names}. Move or scale them, or pick a bigger mat."
+                    )
+                }),
                 nothing_to_cut: false,
                 issues: report::out_of_area(input, &objects),
                 warnings: warnings.clone(),
@@ -2041,7 +2406,11 @@ pub(crate) fn build_planned_with(
             CommandError::Refused(other.to_string()).into()
         }
     })?;
-    warnings.extend(plan_warnings(&cut_plan, job.primary().weed.per_object));
+    warnings.extend(plan_warnings(
+        &cut_plan,
+        job.primary().weed.per_object,
+        input.start.is_some(),
+    ));
 
     let settings = cut_settings(input);
     // A pen gets no knife compensation from the plotter either: `FC0`.
@@ -2069,20 +2438,9 @@ pub(crate) fn build_planned_with(
     if not_cut > 0 {
         warnings.push(collapsed_warning(not_cut));
     }
-    // Every mode: the blade rounds tight curves with or without host
-    // compensation.
-    let min_radius_mm = material.min_radius_mm.unwrap_or(plotter.blade_offset_mm);
-    let tight = if input.pen() {
-        0
-    } else {
-        tight_curves(&cut_plan, min_radius_mm)
-    };
-    if tight > 0 {
-        warnings.push(tight_curves_warning(tight, min_radius_mm));
-    }
     // Plan decision (spec 8.5 vs 9): host compensation steers with the
     // profile's offset, the value the offset series tunes; the simulator
-    // and the radius warning use the physical blade offset.
+    // uses the physical blade offset.
     if let KnifeCompensation::Host { offset_mm, .. } = plotter.knife_compensation
         && !input.pen()
         && (offset_mm - plotter.blade_offset_mm).abs() > OFFSET_SAME_MM
@@ -2105,7 +2463,64 @@ pub(crate) fn build_planned_with(
         simulation_only,
         cut_mirror: input.cut_mirror,
         media: media.clone(),
+        start: input.start,
     })
+}
+
+/// The farthest a cut line is pulled back into its room, mm. The outline of
+/// a stroke is worked out in short lines and may stick out of the box it
+/// was measured with by a few hundredths.
+const PULL_BACK_MM: f64 = 0.1;
+
+/// Where the lines of a job that starts at the origin as `start` says may
+/// lie: its area, and at the two start edges as far in as the holder of a
+/// steered blade needs.
+fn room_of_cuts(input: &JobInput, start: &Start) -> kurbo::Rect {
+    let ahead = match input.plotter.knife_compensation {
+        KnifeCompensation::Host { offset_mm, .. } if input.steers_a_blade() => {
+            offset_mm + flatcraft_path::weed::HOST_EDGE_ROUNDING_MM
+        }
+        _ => 0.0,
+    };
+    let (x, y) = (ahead.min(start.across_mm), ahead.min(start.along_mm));
+    let mut r = start.area;
+    if input.plotter.axis.mirror_x {
+        r.x1 -= x;
+    } else {
+        r.x0 += x;
+    }
+    match crate::start::edge(&input.plotter) {
+        crate::start::Edge::Top => r.y0 += y,
+        crate::start::Edge::Bottom => r.y1 -= y,
+    }
+    r
+}
+
+/// Pulls the points of straight lines that lie outside `room` by up to
+/// [`PULL_BACK_MM`] onto its edge. What lies further out stays, and the
+/// plan refuses it.
+fn hold_inside(placed: &mut [PlacedPath], room: kurbo::Rect) {
+    use kurbo::PathEl;
+    let held = |v: f64, lo: f64, hi: f64| {
+        let to = v.max(lo).min(hi);
+        if (v - to).abs() <= PULL_BACK_MM {
+            to
+        } else {
+            v
+        }
+    };
+    for p in placed {
+        let b = kurbo::Shape::bounding_box(&p.path);
+        if b.x0 >= room.x0 && b.y0 >= room.y0 && b.x1 <= room.x1 && b.y1 <= room.y1 {
+            continue;
+        }
+        for el in p.path.elements_mut() {
+            if let PathEl::MoveTo(q) | PathEl::LineTo(q) = el {
+                q.x = held(q.x, room.x0, room.x1);
+                q.y = held(q.y, room.y0, room.y1);
+            }
+        }
+    }
 }
 
 /// Places the cut pieces of object `id` (in mat millimetres, the grid's
@@ -2186,30 +2601,63 @@ pub fn display_name(name: &str) -> String {
     }
 }
 
-/// `name` reduced to `[A-Za-z0-9._-]` (other characters become `_`),
-/// without leading dots, at most 100 characters; empty gives `flatcraft-job`.
+/// `name` reduced to `[A-Za-z0-9._-]`: a letter with a mark becomes plain
+/// (ä ae, ß ss, é e, ł l) and any other character `_`; without leading
+/// dots, at most 100 characters; empty gives `flatcraft-job`, and a name
+/// Windows keeps for a device gets a `_`.
 pub fn sanitize_name(name: &str) -> String {
-    let mapped: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
+    let mut mapped = String::with_capacity(name.len());
+    for c in name.nfc() {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            mapped.push(c);
+            continue;
+        }
+        match c {
+            'ä' => mapped.push_str("ae"),
+            'ö' => mapped.push_str("oe"),
+            'ü' => mapped.push_str("ue"),
+            'Ä' => mapped.push_str("Ae"),
+            'Ö' => mapped.push_str("Oe"),
+            'Ü' => mapped.push_str("Ue"),
+            'ß' | 'ẞ' => mapped.push_str("ss"),
+            'æ' => mapped.push_str("ae"),
+            'Æ' => mapped.push_str("Ae"),
+            'œ' => mapped.push_str("oe"),
+            'Œ' => mapped.push_str("Oe"),
+            'ł' => mapped.push('l'),
+            'Ł' => mapped.push('L'),
+            'ø' => mapped.push('o'),
+            'Ø' => mapped.push('O'),
+            'đ' => mapped.push('d'),
+            'Đ' => mapped.push('D'),
+            'ı' => mapped.push('i'),
+            _ => {
+                let plain = std::iter::once(c).nfd().next();
+                mapped.push(plain.filter(char::is_ascii_alphanumeric).unwrap_or('_'));
             }
-        })
-        .collect();
+        }
+    }
     let trimmed: String = mapped
         .trim_start_matches('.')
         .chars()
         .take(MAX_NAME_LEN)
         .collect();
     if trimmed.is_empty() {
-        DEFAULT_NAME.to_string()
-    } else {
-        trimmed
+        return DEFAULT_NAME.to_string();
+    }
+    // Windows keeps some names for devices, with any ending.
+    let stem = trimmed.split('.').next().unwrap_or_default();
+    match RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
+        true => format!("{stem}_{}", &trimmed[stem.len()..]),
+        false => trimmed,
     }
 }
+
+/// The names Windows gives no file.
+const RESERVED: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
 
 /// True if an agent may write into the folder `given`, which resolves
 /// to `target` (see `resolve_strict`): anywhere outside the config dir,
@@ -2238,7 +2686,7 @@ pub(crate) fn agent_folder(dir: &Path, config_dir: &Path) -> Result<PathBuf, Str
 }
 
 /// The summary of a built job, for the start check, the cut log and the
-/// Cut workspace.
+/// Prepare workspace.
 pub fn summary(result: &JobResult) -> JobSummary {
     JobSummary {
         toolpaths: result.toolpaths_cut(),
@@ -2263,12 +2711,12 @@ pub const NOT_IN_DOCUMENT: &str = "None of those objects is in this document.";
 
 /// The refusal of a one-off send where nothing kept is cut.
 pub const NOTHING_SELECTED_IS_CUT: &str =
-    "Nothing you selected is cut: it is hidden or set to Skip cutting.";
+    "Nothing you selected can be sent: it is hidden or set to Skip.";
 
 /// The refusal of a one-off send where nothing kept is cut, and some of
 /// it (not all) waits under the frame of its Auto-arrange or Auto-copy
 /// group.
-pub const NOTHING_SELECTED_IS_CUT_OR_FITS: &str = "Nothing you selected is cut: it is hidden, set to Skip cutting, or does not fit its group's frame.";
+pub const NOTHING_SELECTED_IS_CUT_OR_FITS: &str = "Nothing you selected can be sent: it is hidden, set to Skip, or does not fit its group's frame.";
 
 /// Which refusal says why nothing kept is cut: the `overflow_only` text
 /// of the groups' kind ([`crate::auto_group::overflow_only`]) when all of
@@ -2296,7 +2744,7 @@ pub fn nothing_cut_reason(
     }
 }
 
-/// Narrows `doc` to a one-off send of `ids` (Cut selected only): keeps
+/// Narrows `doc` to a one-off send of `ids` (Send selected only): keeps
 /// the objects in `ids`, the members of the groups in `ids`, and every
 /// object joined to a kept one by an outline link (the linked outlines of
 /// a kept original, the originals of a kept outline, followed until none
@@ -2305,7 +2753,7 @@ pub fn nothing_cut_reason(
 /// objects from `seed`). Kept objects lose `cut_alone`: a
 /// test cut on its own before is cut again when it is picked. Everything
 /// else is removed, and the groups it leaves empty or alone with it.
-/// Each kept object still follows its own Hidden, Skip cutting and
+/// Each kept object still follows its own Hidden, Skip and
 /// greying. Returns the kept test patterns that are cut (the ones a done
 /// send marks as cut alone).
 ///
@@ -2534,6 +2982,23 @@ mod tests {
     use super::*;
     use flatcraft_path::plan;
 
+    /// A job at a speed below the preset's range is refused elsewhere. Here
+    /// the corner keeps the lowest speed of the range on GPGL, and on HPGL it
+    /// never gets faster than the job.
+    #[test]
+    fn the_slowest_corner_with_a_range_above_the_speed() {
+        let store = flatcraft_device::ProfileStore::system();
+        let mut gpgl = store.plotter("silhouette-cameo-2").unwrap();
+        gpgl.speed_range = [6, 10];
+        assert_eq!(slowest_corner(&gpgl, 4), 6);
+        let mut hpgl = store.plotter("file-output-hpgl").unwrap();
+        let Protocol::Hpgl { vs_range, .. } = &mut hpgl.protocol else {
+            unreachable!()
+        };
+        *vs_range = Some([30, 400]);
+        assert_eq!(slowest_corner(&hpgl, 20), 20);
+    }
+
     #[test]
     fn weed_box_warnings_read_right() {
         assert_eq!(
@@ -2541,8 +3006,8 @@ mod tests {
             "A weed box would cut through material you keep, so it is not cut."
         );
         assert!(weed_box_blocked_warning(2).starts_with("2 weed boxes would cut"));
-        assert!(weed_box_warning(1, false).starts_with("The weed box does not fit"));
-        assert!(weed_box_warning(3, true).starts_with("3 weed boxes do not fit"));
+        assert!(weed_box_warning(1, false, false).starts_with("The weed box does not fit"));
+        assert!(weed_box_warning(3, true, false).starts_with("3 weed boxes do not fit"));
     }
 
     #[test]
@@ -2610,11 +3075,11 @@ mod tests {
             kurbo::Point::ZERO,
         );
         let mut p = plan(&input, &s).unwrap();
-        assert!(plan_warnings(&p, false).is_empty());
+        assert!(plan_warnings(&p, false, false).is_empty());
         p.rounding.kept_left = 1;
         p.rounding.pushes_kept = 2;
         p.dropped_short = 1;
-        let w = plan_warnings(&p, false);
+        let w = plan_warnings(&p, false, false);
         assert_eq!(w.len(), 3, "{w:?}");
         assert_eq!(w[0], dropped_short_warning(1));
         assert!(
@@ -2651,6 +3116,7 @@ mod tests {
                 profile: "host",
                 geometry: "plain tip paths",
             },
+            EmitError::SpeedInPath { reason: "r".into() },
         ];
         for e in refused {
             assert!(matches!(emit_error(e, "GPGL"), CommandError::Refused(_)));
@@ -2722,12 +3188,21 @@ mod tests {
             panic!("{stale}")
         };
         assert!(text.ends_with("Build the job again, so it is planned for this plotter preset."));
+        let speeds = emit_error(EmitError::SpeedInPath { reason: "r".into() }, "GPGL");
+        let CommandError::Refused(text) = speeds else {
+            panic!("{speeds}")
+        };
+        assert!(
+            text.ends_with(
+                ": r. Build the job again, so it is planned for this plotter preset and speed."
+            ),
+            "{text}"
+        );
         for t in [
             dropped_short_warning(1),
             dropped_short_warning(3),
             collapsed_warning(1),
             collapsed_warning(3),
-            tight_curves_warning(2, 0.25),
             offset_mismatch_warning(0.3, 0.25),
         ] {
             assert!(!t.contains('\u{2014}'), "{t}");
@@ -2735,10 +3210,6 @@ mod tests {
         assert_eq!(
             dropped_short_warning(2),
             "2 paths are shorter than half a plotter step and are not cut."
-        );
-        assert_eq!(
-            tight_curves_warning(3, 0.25),
-            "3 curves are tighter than 0.25 mm. They may come out rounded or torn."
         );
         assert_eq!(
             offset_mismatch_warning(0.3, 0.25),

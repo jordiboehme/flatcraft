@@ -254,7 +254,9 @@ fn a_font_is_picked_by_name_or_family_and_style() {
 }
 
 #[test]
-fn a_font_still_loading_is_refused_without_waiting() {
+fn a_font_still_loading_is_refused_instead_of_waited_for() {
+    // If the command waited for the font, it would never end: the loading is only
+    // finished at the end of the test (nextest stops a test that hangs).
     let d = dirs();
     let mut s = text_session(&d);
     let hebrew = json!({ "family": "IBM Plex Sans Hebrew", "style": "Regular" });
@@ -266,25 +268,21 @@ fn a_font_still_loading_is_refused_without_waiting() {
         rx,
     ));
     let at = json!({ "x": 20.0, "y": 30.0 });
-    let started = Instant::now();
     let r = s.execute(
         "object.text",
         json!({ "text": "שלום", "at": at, "font": hebrew }),
         Origin::Agent,
     );
-    assert!(started.elapsed() < Duration::from_millis(100));
     match r {
         Err(CommandError::Refused(why)) => assert_eq!(why, STILL_LOOKING),
         other => panic!("{other:?}"),
     }
     // The shipped default font needs no wait.
-    let started = Instant::now();
     text(
         &mut s,
         "Hi",
         json!({ "font": { "postscript_name": "IBMPlexSans-SmBld" } }),
     );
-    assert!(started.elapsed() < Duration::from_millis(1000));
     assert_eq!(
         state_of(&mut s, made)["text"]["font_installed"],
         Value::Null
@@ -1160,7 +1158,7 @@ fn a_long_typing_session_keeps_the_placements_of_recent_lines_only() {
 }
 
 #[test]
-fn a_key_on_a_2000_character_text_fits_in_a_frame() {
+fn a_key_on_a_2000_character_text_reads_back_only_its_line() {
     // 40 lines of about 48 characters, as long as a text gets, large and
     // bold. A key in a line that is not the widest.
     let d = dirs();
@@ -1172,29 +1170,21 @@ fn a_key_on_a_2000_character_text_fits_in_a_frame() {
     let words = lines.join("\n");
     assert!((1950..=2000).contains(&words.chars().count()));
     let id = text(&mut s, &words, json!({ "size_mm": 20.0 }));
-    // One key in the middle line, three times: the fastest counts.
-    let mut fastest = Duration::MAX;
+    // One key in the middle line, three times.
     for c in ['a', 'b', 'c'] {
         let mut changed = lines.clone();
         changed[20].push(c);
         let reads = text::line_read_backs();
-        let start = Instant::now();
         set(
             &mut s,
             id,
             json!({ "text": changed.join("\n"), "coalesce_key": "k" }),
         );
-        fastest = fastest.min(start.elapsed());
-        // Only the changed line is read back.
+        // Only the changed line is read back. While every key wrote and read the
+        // whole file it took 27 ms instead of about 2 ms: the count is what guards
+        // that, without a clock.
         assert_eq!(text::line_read_backs() - reads, 1);
     }
-    eprintln!("one key on 2000 characters: {fastest:?}");
-    // About 2 ms here, debug or release (test builds run the libraries
-    // optimised); 27 ms while every key wrote and read the whole file. The
-    // count of read-backs above guards the lines; the limits are loose for
-    // a busy or slower machine.
-    let limit = if cfg!(debug_assertions) { 50 } else { 16 };
-    assert!(fastest.as_millis() <= limit, "{fastest:?}");
 }
 
 #[test]
@@ -2442,6 +2432,15 @@ fn breaks_in_place(extra: Value) -> usize {
         }
     }
     assert_eq!(common::cut_lines(&s).len(), before_cut);
+    for p in s
+        .doc()
+        .document
+        .objects
+        .iter()
+        .flat_map(|o| o.geometry.iter())
+    {
+        assert_eq!(p.color, Some([0, 0, 0]), "letters are black, no gradient");
+    }
     parts.len()
 }
 

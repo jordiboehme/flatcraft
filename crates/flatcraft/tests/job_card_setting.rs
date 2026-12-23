@@ -34,12 +34,12 @@ fn tall(dir: &tempfile::TempDir, s: &SharedSession) -> AppHarness {
 /// Prepare's Job panel (nothing selected).
 fn job_panel(h: &mut AppHarness, s: &SharedSession) {
     select_none(s);
-    to_prepare(h);
+    to_layout(h);
     h.run_plan();
 }
 
 fn to_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
 }
 
@@ -80,7 +80,7 @@ fn lines(s: &SharedSession) -> engine_materials::JobCardLines {
     let doc = &g.doc().document;
     let step = doc.job.step(doc.active_step()).unwrap().clone();
     let plotter = g.profiles.plotter(&doc.job.plotter_id).unwrap();
-    engine_materials::job_card_lines(&g, &step, &plotter)
+    engine_materials::job_card_lines(&g, &step, &plotter, None)
 }
 
 fn suggestion(s: &SharedSession) -> Suggestion {
@@ -242,7 +242,7 @@ fn with_a_setting_both_lines_and_use_this() {
         &mut h,
         Role::Button,
         text::USE_THIS,
-        "Try the suggestion for this job. If it works, it becomes your setting."
+        "Try the suggestion for this step. If it works, it becomes your setting."
     ));
     assert!(card_says(
         &mut h,
@@ -542,7 +542,7 @@ fn lower_standard_higher_and_save_as_my_setting_sit_in_advanced() {
         ));
     }
     // The buttons set the machine's own numbers, whatever the window shows.
-    assert!(text::LSH_HINT.contains("even when the Materials window shows grams"));
+    assert!(text::LSH_HINT.contains("even when Materials shows grams"));
     let before = undo_steps(&s);
     press(&mut h, text::HIGHER);
     let step = active_step(&s);
@@ -1060,7 +1060,7 @@ fn an_old_search_never_comes_back() {
             .profiles
             .plotter(&g.doc().document.job.plotter_id)
             .unwrap();
-        materials::cards(&g, Some(&p), &g.cut_log())
+        materials::cards(&g, Some(&p), None, &g.cut_log())
     };
     // (drawn, open the list before drawing it, the combo's id)
     let mut h = egui_kittest::Harness::builder()
@@ -1114,4 +1114,41 @@ fn an_old_search_never_comes_back() {
     h.run(); // run: the bare picker alone, no workers to wait for
     let field = h.get_by_role_and_label(Role::TextInput, materials::PICKER_SEARCH);
     assert_eq!(field.value().as_deref(), Some(""));
+}
+
+/// A pen draws every line once, whatever the passes say: the Cut values
+/// summary and the "This job" line name the one pass that is sent.
+#[test]
+fn a_pen_step_says_one_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    run(
+        &s,
+        "job.set_overrides",
+        json!({ "speed": 4, "force": 11, "passes": 2 }),
+    );
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    let line = texts(&h)
+        .into_iter()
+        .find(|l| l.starts_with("This job: "))
+        .expect("the line");
+    assert!(line.starts_with("This job: speed 4, force 11"), "{line}");
+    assert!(!line.contains("passes"), "{line}");
+    let with_passes = "No cuts with 2 passes yet";
+    assert!(!line_starting(&h, with_passes));
+    press(&mut h, "Cut values");
+    let painted = common::painted_texts(&h);
+    let summary = painted
+        .iter()
+        .find(|t| t.starts_with("Speed ") && t.contains(" \u{b7} Force "))
+        .unwrap_or_else(|| panic!("no summary in {painted:?}"));
+    assert!(summary.contains("Force 11 \u{b7} 1 pass"), "{summary}");
+    // A blade step says so.
+    run(&s, "steps.set", json!({ "id": 1, "tool": "blade" }));
+    run(&s, "job.set_overrides", json!({ "passes": 2 }));
+    h.run_plan();
+    assert!(line_starting(&h, with_passes));
 }

@@ -8,15 +8,18 @@ single source of the colour values. `crates/flatcraft/src/ui/theme.rs` takes the
 
 ## Rules
 
-- **Magenta is the cut.** Neon magenta marks the Cut workspace, the one main button (Send), the
+- **Magenta is the cut.** Neon magenta marks the Prepare workspace, the one main button (Send), the
   cut lines on the mat and "Craft" in the wordmark. Use it with restraint, never as a large
   background.
-- **Teal is Prepare.** Teal marks the Prepare workspace, selection and links.
+- **Teal is Layout.** Teal marks the Layout workspace, selection and links.
+- **Violet is Jobs, copper the Journal, lime Materials, sky blue Machines.** Each marks its own
+  workspace and nothing else. Every accent stands apart from the others and from `ok`, `warn`,
+  `changed`, `danger` and `start_band` (`the_workspace_colours_read_and_stand_apart`).
 - **Fills are not text.** The bright accents are for fills, bars, icons and lines. Text and thin
-  lines in an accent use its ink shade: `prepare_ink` and `cut_ink`, 4.5:1 on the panels. Text on a
-  magenta fill is `on_cut`, a deep magenta, never white.
+  lines in an accent use its ink shade: `layout_ink`, `cut_ink`, `jobs_ink`, `journal_ink`,
+  `materials_ink` and `machines_ink`, 4.5:1 on the panels. Text on a magenta fill is `on_cut`, a deep magenta, never white.
 - **Status colours stay their own.** Green (ok, good), amber (warning), red (danger, bad) and the
-  orange change dot never reuse the cut magenta or the Prepare teal.
+  orange change dot never reuse the colour of a workspace.
 - **Control edges reach 3:1.** A field, a button or a combo box has a `field_border` edge at 3:1
   against the panel, so it shows where it starts. `border` is for decorative lines only.
 
@@ -32,7 +35,7 @@ The same in both themes and everywhere (`theme::brand`).
 | `paper` | #F3ECDD | Paper on the mat. |
 | `paper-bright` | #FBF8F1 | Bright paper. |
 | `cut` | #FF3D8B | Neon magenta: the cut, the main button, "Craft". |
-| `prepare` | #2BB3A3 | Teal: Prepare. |
+| `prepare` | #2BB3A3 | Teal: Layout. |
 | `cut-on-mat` | #FF7AB0 | Magenta text and lines on a dark mat (`colour::CUT_BRIGHT`). |
 | `cut-on-paper` | #B0145A | Magenta lines on a light mat (`colour::CUT_DEEP`). |
 
@@ -52,10 +55,18 @@ carry no green and no cream, so the teal and the magenta stand out. A value with
 | `field_border` | #6B7581 | #79808A | Control edges, 3:1 on the panel. |
 | `text` | #E5E8EC | #171B20 | Body text. |
 | `text_dim` | #A0A5AC | #565B63 | Secondary text, 4.5:1 on the panels. |
-| `accent_prepare` | #2BB3A3 | #2BB3A3 | Prepare teal: fills, bars, icons. |
+| `accent_layout` | #2BB3A3 | #2BB3A3 | Layout teal: fills, bars, icons. |
 | `accent_cut` | #FF3D8B | #FF3D8B | Cut magenta: fills, bars, icons, the Send button. |
-| `prepare_ink` | #2BB3A3 | #0A7468 | Teal text and thin lines: links, badges. |
+| `layout_ink` | #2BB3A3 | #0A7468 | Teal text and thin lines: links, badges. |
 | `cut_ink` | #FF8DBB | #B0145A | Magenta text and thin lines. |
+| `accent_jobs` | #8B7CF6 | #8B7CF6 | Jobs violet: fills, bars, icons. |
+| `jobs_ink` | #B4A8FF | #5B47D6 | Violet text and thin lines, 4.5:1 on the panels. |
+| `accent_journal` | #CB825C | #CB825C | Journal copper: fills, bars, icons. |
+| `journal_ink` | #E0A07F | #985734 | Copper text and thin lines, 4.5:1 on the panels. |
+| `accent_machines` | #36A5E9 | #36A5E9 | Machines sky blue: fills, bars, icons. |
+| `machines_ink` | #60B6F0 | #006CA8 | Sky blue text and thin lines, 4.5:1 on the panels. |
+| `accent_materials` | #A5CA38 | #7B9F00 | Materials lime: fills, bars, icons. |
+| `materials_ink` | #B9D66A | #537000 | Lime text and thin lines, 4.5:1 on the panels. |
 | `on_cut` | #2B0616 | #2B0616 | Text on a magenta fill. |
 | `danger` | #E5484D | #C82E34 | Errors. |
 | `weed_path` | #4A86E8 | #2563EB | Weed paths: a blue, apart from teal and magenta. |
@@ -68,6 +79,8 @@ carry no green and no cream, so the teal and the magenta stand out. A value with
 | `quality_good` | #3FB950 | #1A7F45 | Simulation grade: within the limit. |
 | `quality_warn` | #E8B23A | #A86A00 | Simulation grade: within twice the limit. |
 | `quality_bad` | #E5484D | #C82E34 | Simulation grade: beyond. |
+| `start_band` | #FFDA1F | #FFDA1F | The band at the start of a roll in Prepare. No warning. |
+| `start_band_ink` | #14161A | #14161A | Its arrows, its edge and the ring of the origin dot. |
 | `icon_paper` | #EDF0F4 | #F4F7FB | Icons: the paper shapes. |
 | `icon_cut` | #FF3D8B | #B0145A | Icons: the cut line around the paper. |
 | `icon_accent` | #35C9B9 | #0F8A7E | Icons: the part that tells what happens. |
@@ -92,12 +105,28 @@ at `other_step_alpha` (0.45) unless "All steps" is on.
 | `7` | #A21CAF | Plum |
 | `8` | #6B3A12 | Brown |
 
+Each step can name the colour of the sheet it is cut from (`Tokens::material_colours`, the same in
+both themes). It only helps the person tell sheets apart and is no step colour. The set is
+provisional and may change once people use it; the names are `MATERIAL_COLOUR_NAMES` in
+`ui/theme.rs`.
+
+| Material colour | Value | Name |
+|---|---|---|
+| `White` | #F5F5F2 | White |
+| `Black` | #1C1C1C | Black |
+| `Red` | #D62828 | Red |
+| `Yellow` | #F4C430 | Yellow |
+| `Green` | #2A9D4B | Green |
+| `Blue` | #2563C9 | Blue |
+| `Gold` | #C9A43A | Gold |
+| `Silver` | #A8ADB4 | Silver |
+
 ## Website
 
 The website (`site/assets/css/site.css`) uses the app's slate neutrals for its pages: in light the
 page is `bg` (#F0F4F8) with `surface` (#E9EDF2) for the alternate sections, in dark the page is
 `bg` (#0A0F14) and the cards are `panel` (#13181E). Text, secondary text and hairlines are the
-app's `text`, `text_dim` and `border`. Its links are `prepare_ink` in light (#0A7468) and `mat-line`
+app's `text`, `text_dim` and `border`. Its links are `layout_ink` in light (#0A7468) and `mat-line`
 in dark, its magenta text is `cut_ink` (#B0145A light, #FF8DBB dark), text on a magenta fill is
 `on_cut` (#2B0616), and its control border is the app's `field_border` (#79808A light, #6B7581
 dark). The dark panels for code, the terminal and the quote are a deeper slate (#13181E in light,

@@ -913,6 +913,27 @@ fn the_cameo_2_family_is_its_system_preset_and_the_copies_that_stay_a_cameo_2() 
     }
 }
 
+/// The speed and the form an own preset sends are the person's choice for
+/// the same cutter; its USB ids tell which one it is.
+#[test]
+fn an_hpgl_cutter_with_a_speed_of_its_own_stays_in_its_family() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ProfileStore::load(dir.path()).unwrap();
+    let mut p = store.plotter("vevor-eh-720ts").unwrap();
+    p.id = "slow".into();
+    p.name = "slow".into();
+    let flatcraft_device::Protocol::Hpgl { speed, .. } = &mut p.protocol else {
+        panic!("HPGL");
+    };
+    assert_eq!(*speed, None);
+    *speed = Some(20);
+    store.save_user_plotter(&p, "vevor-eh-720ts").unwrap();
+    assert_eq!(
+        machines::family_root(&store, "slow").as_deref(),
+        Some("vevor-eh-720ts")
+    );
+}
+
 #[test]
 fn file_output_and_the_test_machine_are_not_in_the_cameo_2_family() {
     let p = ProfileStore::load(tempfile::tempdir().unwrap().path()).unwrap();
@@ -1015,6 +1036,52 @@ fn a_usb_machine_is_offered_its_family_only() {
     assert!(ids(&m, &cameo).is_empty());
     m.put_profile(&cameo, "gone");
     assert!(ids(&m, &cameo).is_empty());
+}
+
+/// Who uses a preset, and who could: the same rule as `presets_for`.
+#[test]
+fn users_of_and_could_use_follow_presets_for() {
+    let dir = tempfile::tempdir().unwrap();
+    user_preset(dir.path(), "fc20", "inherits = \"silhouette-cameo-2\"\n");
+    user_preset(dir.path(), "fc21", "inherits = \"fc20\"\n");
+    // Aimed at another USB id: no Cameo 2 any more.
+    user_preset(
+        dir.path(),
+        "aimed",
+        "inherits = \"silhouette-cameo-2\"\ntransport = { Usb = { vid = 0x0b4d, pid = 0x1137 } }\n",
+    );
+    user_preset(dir.path(), "mine", "inherits = \"file-output-hpgl\"\n");
+    let p = ProfileStore::load(dir.path()).unwrap();
+    let mut m = Machines::seeded(None);
+    let mut add = |preset: &str, name: &str| {
+        let mut i = info(preset);
+        i.name = name.into();
+        m.add_with_serial(&i, false, Some(name.into()));
+    };
+    add("silhouette-cameo-2", "A");
+    add("fc20", "B");
+    add("aimed", "C");
+    add("silhouette-cameo-4", "D");
+    add("gone", "E");
+    let names =
+        |list: Vec<&Machine>| -> Vec<String> { list.into_iter().map(|x| x.name.clone()).collect() };
+    assert_eq!(names(m.users_of("fc20")), ["B"]);
+    assert!(m.users_of("fc21").is_empty());
+    assert_eq!(names(m.could_use(&p, "fc20")), ["A"]);
+    assert_eq!(names(m.could_use(&p, "fc21")), ["A", "B"]);
+    assert_eq!(names(m.could_use(&p, "silhouette-cameo-2")), ["B"]);
+    for none in ["aimed", "mine", "gone", "simulator-silhouette-cameo-2"] {
+        assert!(m.could_use(&p, none).is_empty(), "{none}");
+    }
+    // One rule: what could use a preset is offered it.
+    for preset in p.plotters() {
+        for x in &m.list {
+            let offered = m.presets_for(&p, &x.id).iter().any(|i| i.id == preset.id);
+            let could = m.could_use(&p, &preset.id).iter().any(|y| y.id == x.id);
+            let uses = x.profile_id == preset.id;
+            assert_eq!(offered && !uses, could, "{} on {}", preset.id, x.name);
+        }
+    }
 }
 
 /// A profile store with the user preset "fc20", a copy of the Cameo 2.

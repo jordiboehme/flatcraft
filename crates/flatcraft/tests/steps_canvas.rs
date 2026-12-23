@@ -8,7 +8,7 @@ mod common;
 use common::prepare::{drag, known_view, object_paths, screen_bounds, select, selection};
 use common::{
     AppHarness, RunPlan, app, app_mut, click_at, harness, import_square, painted, session,
-    to_prepare, wait_for_workers,
+    to_layout, wait_for_workers,
 };
 use egui::{Color32, Modifiers, Pos2};
 use flatcraft::ui::Workspace;
@@ -46,7 +46,7 @@ fn two_steps(s: &SharedSession) -> (u64, u64) {
 
 fn ready(dir: &tempfile::TempDir, s: SharedSession) -> AppHarness {
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     // 1 mm is 2 points with the squares in view.
     known_view(&mut h, kurbo::Point::new(57.5, 57.5));
@@ -445,7 +445,7 @@ fn cut_preview_draws_each_step_in_its_colour() {
     let (_, _) = two_steps(&s);
     show(&s, json!({ "id": 2, "active": true }));
     let mut h = ready(&dir, s.clone());
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     wait_for_workers(&mut h);
     h.run_plan();
     let colours: Vec<Color32> = painted(&h)

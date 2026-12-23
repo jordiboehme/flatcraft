@@ -23,7 +23,7 @@ const WIDTHS: [f32; 4] = [900.0, 1100.0, 1400.0, 1920.0];
 fn rig(dir: &tempfile::TempDir, s: SharedSession, width: f32) -> AppHarness {
     let height = if width <= 900.0 { 600.0 } else { 900.0 };
     let mut h = harness_sized(dir, s, [width, height], 8, |app| app);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h
 }
 

@@ -25,7 +25,7 @@ pub mod brand {
     pub const PAPER_BRIGHT: Color32 = Color32::from_rgb(0xFB, 0xF8, 0xF1);
     /// Neon magenta: the cut, the main button, "Craft" in the wordmark.
     pub const CUT: Color32 = Color32::from_rgb(0xFF, 0x3D, 0x8B);
-    /// Teal: Prepare.
+    /// Teal: Layout.
     pub const PREPARE: Color32 = Color32::from_rgb(0x2B, 0xB3, 0xA3);
 }
 
@@ -48,24 +48,44 @@ pub struct Tokens {
     pub field_border: Color32,
     pub text: Color32,
     pub text_dim: Color32,
-    /// Teal, the colour of the Prepare workspace. Fills, bars and icons;
-    /// text in teal is `prepare_ink`.
-    pub accent_prepare: Color32,
-    /// Neon magenta, the colour of the Cut workspace and of the main
+    /// Teal, the colour of the Layout workspace. Fills, bars and icons;
+    /// text in teal is `layout_ink`.
+    pub accent_layout: Color32,
+    /// Neon magenta, the colour of the Prepare workspace and of the main
     /// button. Fills, bars and icons, used with restraint; text in magenta
     /// is `cut_ink`, text on a magenta fill is `on_cut`. Never a status
     /// colour.
     pub accent_cut: Color32,
     /// Teal for text and thin lines: links, badges. 4.5:1 on the panels.
-    pub prepare_ink: Color32,
+    pub layout_ink: Color32,
     /// Magenta for text and thin lines. 4.5:1 on the panels.
     pub cut_ink: Color32,
+    /// Violet, the colour of the Jobs workspace. Fills, bars and icons;
+    /// text in violet is `jobs_ink`.
+    pub accent_jobs: Color32,
+    /// Violet for text and thin lines. 4.5:1 on the panels.
+    pub jobs_ink: Color32,
+    /// Copper, the colour of the Journal. Fills, bars and icons; text in
+    /// copper is `journal_ink`.
+    pub accent_journal: Color32,
+    /// Copper for text and thin lines, 4.5:1 on the panels.
+    pub journal_ink: Color32,
+    /// Sky blue, the colour of Machines. Fills, bars and icons; text in blue
+    /// is `machines_ink`.
+    pub accent_machines: Color32,
+    /// Sky blue for text and thin lines, 4.5:1 on the panels.
+    pub machines_ink: Color32,
+    /// Lime, the colour of Materials, deeper on light. Fills, bars and icons;
+    /// text in lime is `materials_ink`.
+    pub accent_materials: Color32,
+    /// Lime for text and thin lines, 4.5:1 on the panels.
+    pub materials_ink: Color32,
     /// Text on a magenta fill (the Send button): a deep magenta, never
     /// white.
     pub on_cut: Color32,
     pub danger: Color32,
-    /// Weed paths (the weed box and weed lines) in the Cut workspace. A
-    /// blue, not the Prepare teal; see `colour::weed_colour` for the mat.
+    /// Weed paths (the weed box and weed lines) in the Prepare workspace. A
+    /// blue, not the Layout teal; see `colour::weed_colour` for the mat.
     pub weed_path: Color32,
     /// Kept material on the canvas (the kept and waste overlay): solid
     /// paper.
@@ -90,6 +110,10 @@ pub struct Tokens {
     pub quality_good: Color32,
     pub quality_warn: Color32,
     pub quality_bad: Color32,
+    /// The band at the start of a roll in Prepare, and its arrows and edge.
+    /// It says where the cut begins and warns of nothing.
+    pub start_band: Color32,
+    pub start_band_ink: Color32,
     /// Icons: the paper shapes (the things that get cut) are filled with
     /// `icon_paper` and outlined with `icon_cut`, the part that tells what
     /// happens is `icon_accent`, the rest `icon_ink`.
@@ -105,6 +129,10 @@ pub struct Tokens {
     /// default mats and on paper, apart from the selection teal and the
     /// warning amber (`tests/design_rules.rs`).
     pub step_colours: [Color32; flatcraft_core::document::STEP_COLOURS],
+    /// The colours the person can pick for the sheet a step is cut from
+    /// (`flatcraft_core::document::Step::material_colour`), named by
+    /// [`MATERIAL_COLOUR_NAMES`]. The same in both themes. Provisional.
+    pub material_colours: [[u8; 3]; 8],
     /// The opacity of the lines of the steps other than the active one,
     /// unless "All steps" shows them all.
     pub other_step_alpha: f32,
@@ -113,6 +141,11 @@ pub struct Tokens {
     /// Corner radius in points.
     pub radius: u8,
 }
+
+/// The yellow band at the start of a roll and its ink: the same in both
+/// themes.
+const START_BAND: Color32 = Color32::from_rgb(0xFF, 0xDA, 0x1F);
+const START_BAND_INK: Color32 = Color32::from_rgb(0x14, 0x16, 0x1A);
 
 const fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
@@ -133,6 +166,25 @@ const STEP_COLOURS: [Color32; flatcraft_core::document::STEP_COLOURS] = [
     Color32::from_rgb(0x6B, 0x3A, 0x12),
 ];
 
+/// The material colours of both themes: the colours sheets of material
+/// usually come in. Provisional: the set may change once people use it.
+const MATERIAL_COLOURS: [[u8; 3]; 8] = [
+    [0xF5, 0xF5, 0xF2],
+    [0x1C, 0x1C, 0x1C],
+    [0xD6, 0x28, 0x28],
+    [0xF4, 0xC4, 0x30],
+    [0x2A, 0x9D, 0x4B],
+    [0x25, 0x63, 0xC9],
+    [0xC9, 0xA4, 0x3A],
+    [0xA8, 0xAD, 0xB4],
+];
+
+/// The names of the material colours, by index of
+/// [`Tokens::material_colours`].
+pub const MATERIAL_COLOUR_NAMES: [&str; 8] = [
+    "White", "Black", "Red", "Yellow", "Green", "Blue", "Gold", "Silver",
+];
+
 /// How strong the other steps' lines are while one step is active.
 const OTHER_STEP_ALPHA: f32 = 0.45;
 
@@ -147,10 +199,18 @@ impl Tokens {
             field_border: Color32::from_rgb(0x6B, 0x75, 0x81),
             text: Color32::from_rgb(0xE5, 0xE8, 0xEC),
             text_dim: Color32::from_rgb(0xA0, 0xA5, 0xAC),
-            accent_prepare: Color32::from_rgb(0x2B, 0xB3, 0xA3),
+            accent_layout: Color32::from_rgb(0x2B, 0xB3, 0xA3),
             accent_cut: Color32::from_rgb(0xFF, 0x3D, 0x8B),
-            prepare_ink: Color32::from_rgb(0x2B, 0xB3, 0xA3),
+            layout_ink: Color32::from_rgb(0x2B, 0xB3, 0xA3),
             cut_ink: Color32::from_rgb(0xFF, 0x8D, 0xBB),
+            accent_jobs: Color32::from_rgb(0x8B, 0x7C, 0xF6),
+            jobs_ink: Color32::from_rgb(0xB4, 0xA8, 0xFF),
+            accent_journal: Color32::from_rgb(0xCB, 0x82, 0x5C),
+            journal_ink: Color32::from_rgb(0xE0, 0xA0, 0x7F),
+            accent_machines: Color32::from_rgb(0x36, 0xA5, 0xE9),
+            machines_ink: Color32::from_rgb(0x60, 0xB6, 0xF0),
+            accent_materials: Color32::from_rgb(0xA5, 0xCA, 0x38),
+            materials_ink: Color32::from_rgb(0xB9, 0xD6, 0x6A),
             on_cut: Color32::from_rgb(0x2B, 0x06, 0x16),
             danger: Color32::from_rgb(0xE5, 0x48, 0x4D),
             weed_path: rgb(flatcraft_core::colour::WEED_DARK),
@@ -165,11 +225,14 @@ impl Tokens {
             quality_good: Color32::from_rgb(0x3F, 0xB9, 0x50),
             quality_warn: Color32::from_rgb(0xE8, 0xB2, 0x3A),
             quality_bad: Color32::from_rgb(0xE5, 0x48, 0x4D),
+            start_band: START_BAND,
+            start_band_ink: START_BAND_INK,
             icon_paper: Color32::from_rgb(0xED, 0xF0, 0xF4),
             icon_cut: Color32::from_rgb(0xFF, 0x3D, 0x8B),
             icon_accent: Color32::from_rgb(0x35, 0xC9, 0xB9),
             icon_ink: Color32::from_rgb(0xD2, 0xD8, 0xDF),
             step_colours: STEP_COLOURS,
+            material_colours: MATERIAL_COLOURS,
             other_step_alpha: OTHER_STEP_ALPHA,
             ribbon_radius: 2,
             radius: 6,
@@ -186,10 +249,18 @@ impl Tokens {
             field_border: Color32::from_rgb(0x79, 0x80, 0x8A),
             text: Color32::from_rgb(0x17, 0x1B, 0x20),
             text_dim: Color32::from_rgb(0x56, 0x5B, 0x63),
-            accent_prepare: Color32::from_rgb(0x2B, 0xB3, 0xA3),
+            accent_layout: Color32::from_rgb(0x2B, 0xB3, 0xA3),
             accent_cut: Color32::from_rgb(0xFF, 0x3D, 0x8B),
-            prepare_ink: Color32::from_rgb(0x0A, 0x74, 0x68),
+            layout_ink: Color32::from_rgb(0x0A, 0x74, 0x68),
             cut_ink: Color32::from_rgb(0xB0, 0x14, 0x5A),
+            accent_jobs: Color32::from_rgb(0x8B, 0x7C, 0xF6),
+            jobs_ink: Color32::from_rgb(0x5B, 0x47, 0xD6),
+            accent_journal: Color32::from_rgb(0xCB, 0x82, 0x5C),
+            journal_ink: Color32::from_rgb(0x98, 0x57, 0x34),
+            accent_machines: Color32::from_rgb(0x36, 0xA5, 0xE9),
+            machines_ink: Color32::from_rgb(0x00, 0x6C, 0xA8),
+            accent_materials: Color32::from_rgb(0x7B, 0x9F, 0x00),
+            materials_ink: Color32::from_rgb(0x53, 0x70, 0x00),
             on_cut: Color32::from_rgb(0x2B, 0x06, 0x16),
             danger: Color32::from_rgb(0xC8, 0x2E, 0x34),
             weed_path: rgb(flatcraft_core::colour::WEED_LIGHT),
@@ -203,11 +274,14 @@ impl Tokens {
             quality_good: Color32::from_rgb(0x1A, 0x7F, 0x45),
             quality_warn: Color32::from_rgb(0xA8, 0x6A, 0x00),
             quality_bad: Color32::from_rgb(0xC8, 0x2E, 0x34),
+            start_band: START_BAND,
+            start_band_ink: START_BAND_INK,
             icon_paper: Color32::from_rgb(0xF4, 0xF7, 0xFB),
             icon_cut: Color32::from_rgb(0xB0, 0x14, 0x5A),
             icon_accent: Color32::from_rgb(0x0F, 0x8A, 0x7E),
             icon_ink: Color32::from_rgb(0x35, 0x3E, 0x49),
             step_colours: STEP_COLOURS,
+            material_colours: MATERIAL_COLOURS,
             other_step_alpha: OTHER_STEP_ALPHA,
             ribbon_radius: 2,
             radius: 6,
@@ -246,9 +320,9 @@ impl Tokens {
     /// text in the light one, 4.5:1 either way.
     pub fn prepare_button(&self) -> (Color32, Color32) {
         if self.is_dark() {
-            (self.accent_prepare, self.bg)
+            (self.accent_layout, self.bg)
         } else {
-            (self.prepare_ink, Color32::WHITE)
+            (self.layout_ink, Color32::WHITE)
         }
     }
 
@@ -291,13 +365,13 @@ fn install(ctx: &egui::Context, t: &Tokens) -> egui::Theme {
     visuals.extreme_bg_color = t.bg;
     visuals.faint_bg_color = t.surface;
     visuals.override_text_color = Some(t.text);
-    visuals.hyperlink_color = t.prepare_ink;
+    visuals.hyperlink_color = t.layout_ink;
     visuals.error_fg_color = t.danger;
     visuals.warn_fg_color = t.warn_text;
-    visuals.selection.bg_fill = t.accent_prepare.gamma_multiply(0.45);
+    visuals.selection.bg_fill = t.accent_layout.gamma_multiply(0.45);
     // The ink, not the fill: the stroke is the text of a selected item
     // and the outline of a focused field.
-    visuals.selection.stroke = Stroke::new(1.0, t.prepare_ink);
+    visuals.selection.stroke = Stroke::new(1.0, t.layout_ink);
     visuals.window_corner_radius = radius;
     visuals.menu_corner_radius = radius;
     for w in [
@@ -319,10 +393,7 @@ fn install(ctx: &egui::Context, t: &Tokens) -> egui::Theme {
     // Control edges at 3:1, so a field or a button shows where it starts;
     // a hovered or pressed one gets a stronger edge, never a weaker one.
     // The non-interactive stroke stays: separators and windows use it.
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, t.field_border);
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, t.field_border);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, t.text_dim);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, t.text);
+    edges(&mut visuals, t);
 
     let theme = if t.is_dark() {
         egui::Theme::Dark
@@ -342,8 +413,21 @@ fn install(ctx: &egui::Context, t: &Tokens) -> egui::Theme {
     theme
 }
 
-/// The Cut workspace's active states: a selected toggle, a picked list
-/// entry and a focused field take the cut magenta, not the Prepare teal.
+fn edges(visuals: &mut Visuals, t: &Tokens) {
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, t.field_border);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, t.field_border);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, t.text_dim);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, t.text);
+}
+
+/// The control edges for a field in a list: egui's menu style takes them
+/// away.
+pub fn field_edges(visuals: &mut Visuals) {
+    edges(visuals, &Tokens::of(visuals));
+}
+
+/// The Prepare workspace's active states: a selected toggle, a picked list
+/// entry and a focused field take the cut magenta, not the Layout teal.
 pub fn cut_selection(visuals: &mut Visuals) {
     let t = Tokens::of(visuals);
     visuals.selection.bg_fill = t.accent_cut.gamma_multiply(0.30);
@@ -409,6 +493,30 @@ mod tests {
         }
     }
 
+    /// The arrows read on the band at the start of a roll, and the band
+    /// stands apart from what lies around it (the canvas, the default mats
+    /// and their margin) and from the warning amber.
+    #[test]
+    fn the_start_band_reads_and_stands_apart() {
+        use flatcraft_core::colour::{difference, margin_colour};
+        let of = |c: Color32| [c.r(), c.g(), c.b()];
+        let prefs = flatcraft_engine::prefs::Preferences::default();
+        for (t, mat) in [
+            (Tokens::dark(), prefs.mat_color_dark),
+            (Tokens::light(), prefs.mat_color_light),
+        ] {
+            assert!(contrast(t.start_band_ink, t.start_band) >= 7.0);
+            for ground in [of(t.bg), mat, margin_colour(mat)] {
+                let d = difference(of(t.start_band), ground);
+                assert!(d >= 25.0, "on {ground:?}: {d:.1}");
+            }
+            for warn in [t.warn, t.warn_text, t.quality_warn, t.changed] {
+                let d = difference(of(t.start_band), of(warn));
+                assert!(d >= 10.0, "beside {warn:?}: {d:.1}");
+            }
+        }
+    }
+
     /// The change dot reads at 3:1 (graphics) on the panel and the
     /// surface in both themes.
     #[test]
@@ -449,7 +557,7 @@ mod tests {
 
     /// Weed paths read at 3:1 or better on the paper mat, a dark vinyl
     /// mat and the canvas of their theme, in the colour the canvas picks
-    /// (`weed_colour`), and they are blue: neither the Prepare teal nor
+    /// (`weed_colour`), and they are blue: neither the Layout teal nor
     /// the cut magenta.
     #[test]
     fn weed_paths_read_on_the_mats_and_the_canvas() {
@@ -494,8 +602,8 @@ mod tests {
                 };
                 h * 60.0
             };
-            let apart = (hue(t.weed_path) - hue(t.accent_prepare)).abs();
-            assert!(apart >= 30.0, "only {apart} degrees from the Prepare teal");
+            let apart = (hue(t.weed_path) - hue(t.accent_layout)).abs();
+            assert!(apart >= 30.0, "only {apart} degrees from the Layout teal");
         }
     }
 
@@ -534,11 +642,53 @@ mod tests {
         }
     }
 
+    /// The colours of Jobs, the Journal, Materials and Machines: the ink
+    /// reads on the panels, and the accent stands apart from every other
+    /// workspace's and from the colours that say something.
+    #[test]
+    fn the_workspace_colours_read_and_stand_apart() {
+        for t in [Tokens::dark(), Tokens::light()] {
+            let accents = [
+                t.accent_layout,
+                t.accent_cut,
+                t.accent_jobs,
+                t.accent_journal,
+                t.accent_materials,
+                t.accent_machines,
+            ];
+            let inks = [t.jobs_ink, t.journal_ink, t.materials_ink, t.machines_ink];
+            for ink in inks {
+                assert!(contrast(ink, t.panel) >= 4.5, "{ink:?} on {:?}", t.panel);
+            }
+            for (i, mine) in accents.into_iter().enumerate().skip(2) {
+                let others = accents.into_iter().enumerate();
+                let others = others.filter(|(o, _)| *o != i).map(|(_, c)| c);
+                let says = [
+                    t.ok,
+                    t.warn,
+                    t.warn_text,
+                    t.changed,
+                    t.danger,
+                    t.start_band,
+                    t.quality_good,
+                    t.quality_warn,
+                    t.quality_bad,
+                ];
+                for other in others.chain(says) {
+                    let away = |i: usize| mine[i].abs_diff(other[i]);
+                    let near = (0..3).all(|i| away(i) < 0x20);
+                    assert!(!near, "{mine:?} is too near {other:?}");
+                }
+                assert_ne!(mine, t.weed_path);
+            }
+        }
+    }
+
     #[test]
     fn token_values() {
         let d = Tokens::dark();
         assert_eq!(d.bg, Color32::from_rgb(0x0A, 0x0F, 0x14));
-        assert_eq!(d.accent_prepare, brand::PREPARE);
+        assert_eq!(d.accent_layout, brand::PREPARE);
         assert_eq!(d.accent_cut, brand::CUT);
         assert_eq!(Tokens::light().accent_cut, brand::CUT);
         assert_eq!(d.radius, 6);
@@ -559,10 +709,18 @@ mod tests {
             field_border,
             text,
             text_dim,
-            accent_prepare,
+            accent_layout,
             accent_cut,
-            prepare_ink,
+            layout_ink,
             cut_ink,
+            accent_jobs,
+            jobs_ink,
+            accent_journal,
+            journal_ink,
+            accent_machines,
+            machines_ink,
+            accent_materials,
+            materials_ink,
             on_cut,
             danger,
             weed_path,
@@ -575,12 +733,16 @@ mod tests {
             quality_good,
             quality_warn,
             quality_bad,
+            start_band,
+            start_band_ink,
             icon_paper,
             icon_cut,
             icon_accent,
             icon_ink,
             // A palette of its own: the step colour table of DESIGN.md.
             step_colours: _,
+            // A palette of its own: the material colour table of DESIGN.md.
+            material_colours: _,
             other_step_alpha: _,
             ribbon_radius: _,
             radius: _,
@@ -594,10 +756,18 @@ mod tests {
             ("field_border", field_border),
             ("text", text),
             ("text_dim", text_dim),
-            ("accent_prepare", accent_prepare),
+            ("accent_layout", accent_layout),
             ("accent_cut", accent_cut),
-            ("prepare_ink", prepare_ink),
+            ("layout_ink", layout_ink),
             ("cut_ink", cut_ink),
+            ("accent_jobs", accent_jobs),
+            ("jobs_ink", jobs_ink),
+            ("accent_journal", accent_journal),
+            ("journal_ink", journal_ink),
+            ("accent_machines", accent_machines),
+            ("machines_ink", machines_ink),
+            ("accent_materials", accent_materials),
+            ("materials_ink", materials_ink),
             ("on_cut", on_cut),
             ("danger", danger),
             ("weed_path", weed_path),
@@ -610,6 +780,8 @@ mod tests {
             ("quality_good", quality_good),
             ("quality_warn", quality_warn),
             ("quality_bad", quality_bad),
+            ("start_band", start_band),
+            ("start_band_ink", start_band_ink),
             ("icon_paper", icon_paper),
             ("icon_cut", icon_cut),
             ("icon_accent", icon_accent),
@@ -720,6 +892,36 @@ mod tests {
         }
     }
 
+    /// The swatches in Manage materials and the steps of a split design call
+    /// the same colour by the same name.
+    #[test]
+    fn the_swatches_have_the_names_of_the_colours() {
+        for t in [Tokens::dark(), Tokens::light()] {
+            for (c, want) in t.material_colours.into_iter().zip(MATERIAL_COLOUR_NAMES) {
+                assert_eq!(flatcraft_core::colour::name(c), want, "{c:?}");
+            }
+        }
+    }
+
+    /// The material colours are the ones DESIGN.md lists, with their
+    /// names, in both themes.
+    #[test]
+    fn material_colours_match_design_md() {
+        let rows = table("Material colour");
+        assert_eq!(rows.len(), super::MATERIAL_COLOUR_NAMES.len());
+        for t in [Tokens::dark(), Tokens::light()] {
+            assert_eq!(t.material_colours.len(), rows.len());
+            for (i, (name, cells)) in rows.iter().enumerate() {
+                assert_eq!(*name, super::MATERIAL_COLOUR_NAMES[i], "name {i}");
+                assert_eq!(
+                    hex(&cells[0]),
+                    super::rgb(t.material_colours[i]),
+                    "material colour {name}"
+                );
+            }
+        }
+    }
+
     /// The website uses the same brand values.
     #[test]
     fn site_css_uses_the_brand() {
@@ -731,7 +933,7 @@ mod tests {
             ("--on-cut", l.on_cut),
             ("--cut-ink", l.cut_ink),
             ("--cut-ink", d.cut_ink),
-            ("--accent", l.prepare_ink),
+            ("--accent", l.layout_ink),
             ("--accent", brand::MAT_LINE),
             ("--accent-fill", brand::PREPARE),
             ("--mat-line", brand::MAT_LINE),
@@ -797,7 +999,7 @@ mod tests {
     #[test]
     fn accent_text_reaches_four_and_a_half_on_light() {
         for t in [Tokens::light(), Tokens::dark()] {
-            for ink in [t.prepare_ink, t.cut_ink] {
+            for ink in [t.layout_ink, t.cut_ink] {
                 for bg in [t.bg, t.panel, t.surface] {
                     let c = contrast(ink, bg);
                     assert!(c >= 4.5, "{ink:?} on {bg:?}: {c:.2}");
@@ -817,7 +1019,7 @@ mod tests {
         let ctx = egui::Context::default();
         for t in [Tokens::light(), Tokens::dark()] {
             let theme = install(&ctx, &t);
-            assert_eq!(ctx.style_of(theme).visuals.hyperlink_color, t.prepare_ink);
+            assert_eq!(ctx.style_of(theme).visuals.hyperlink_color, t.layout_ink);
         }
     }
 
@@ -838,7 +1040,7 @@ mod tests {
                 t.quality_warn,
                 t.quality_bad,
             ];
-            for cut in [t.accent_cut, t.cut_ink, t.icon_cut, t.accent_prepare] {
+            for cut in [t.accent_cut, t.cut_ink, t.icon_cut, t.accent_layout] {
                 assert!(!status.contains(&cut), "{cut:?} is a status colour");
             }
             assert_ne!(t.quality_warn, t.accent_cut);

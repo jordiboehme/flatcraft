@@ -546,7 +546,7 @@ fn run_auto(s: &mut Session, p: AutoBridgesParams, _: Origin) -> Result<Value, C
         ));
     }
     let chosen = auto_chosen(s, &p.ids)?;
-    let input = JobInput::unbuilt(s)?;
+    let input = JobInput::of_the_design(s)?;
     let settings = auto::Settings {
         width_mm: p.width_mm,
         direction: p.direction,

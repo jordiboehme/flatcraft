@@ -26,7 +26,7 @@ fn text_session(dir: &tempfile::TempDir) -> SharedSession {
 /// Prepare on the Layout tab, 1 mm = 2 pt, 120,60 mm at the canvas centre.
 fn rig(dir: &tempfile::TempDir, s: SharedSession) -> (AppHarness, CanvasView) {
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let v = known_view(&mut h, kurbo::Point::new(120.0, 60.0));
@@ -190,7 +190,7 @@ fn the_layout_tab_still_fits() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness_sized(&dir, s, [1500.0, 900.0], 8, |app| app);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     assert_eq!(
         flatcraft::ui::collapse::level(&h.ctx, flatcraft::ui::ribbon::bar_id()),
@@ -1424,7 +1424,7 @@ fn leaving_prepare_ends_typing_and_keeps_the_words() {
     let s = text_session(&dir);
     let (mut h, v) = rig(&dir, s.clone());
     typing_hi(&mut h, v);
-    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     assert!(typing(&h).is_none());
     assert!(!h.ctx.egui_wants_keyboard_input());
@@ -1523,8 +1523,8 @@ fn the_text_section_sits_above_cut() {
         assert!(r.top() >= last, "{label} follows: {r:?} after {last}");
         last = r.top();
     }
-    // Cut comes right after the section.
-    let cut = rect(&h, "Cut");
+    // Lines comes right after the section.
+    let cut = rect(&h, "Lines");
     assert!(cut.top() > last, "{cut:?} after {last}");
     // The settings of a text are not an object's: no Text section for a
     // square.
@@ -1566,7 +1566,7 @@ fn draw_as_dims_its_partners() {
     assert!(panel_disabled(&mut h, "Trim branches"));
     assert!(hover_says(&mut h, "Trim branches", section::CENTRE_ONLY));
     assert!(!panel_disabled(&mut h, "Join touching letters"));
-    assert!(!panel_disabled(&mut h, "Cut mode"));
+    assert!(!panel_disabled(&mut h, "Line mode"));
     let before = undo_len(&s);
     pick(&mut h, "Draw as", "Centre line");
     settle(&mut h);
@@ -1580,8 +1580,8 @@ fn draw_as_dims_its_partners() {
         "Join touching letters",
         section::OUTLINE_ONLY
     ));
-    assert!(panel_disabled(&mut h, "Cut mode"));
-    assert!(hover_says(&mut h, "Cut mode", CENTRE_CUT_FIXED));
+    assert!(panel_disabled(&mut h, "Line mode"));
+    assert!(hover_says(&mut h, "Line mode", CENTRE_CUT_FIXED));
     // A text's strokes are never chosen.
     assert!(panel_disabled(&mut h, "Strokes"));
 }
@@ -1651,7 +1651,7 @@ fn missing_characters_are_named() {
         painted(h)
             .into_iter()
             .filter(|s| {
-                matches!(s, egui::Shape::Path(p) if p.closed && p.points.len() == 4 && p.stroke.color == ink)
+                matches!(s, egui::Shape::Path(p) if is_ring(p) && p.points.len() == 4 + 2 && p.stroke.color == ink)
             })
             .count()
     };
@@ -2298,7 +2298,6 @@ fn menu_bar(h: &mut AppHarness) -> MenuModel {
         workspace: a.ui.workspace,
         snap: Some(&snap),
         prepare: &a.ui.prepare,
-        show_debug: a.ui.show_debug,
         can_undo: true,
         can_redo: false,
         text_focused: false,
@@ -2368,7 +2367,8 @@ fn convert_to_paths_is_in_both_menus() {
     let groups = context_menu::items(&snap, st, &[text]);
     let first = &groups[0];
     let at = first.iter().position(|i| *i == Item::BreakApart).unwrap();
-    assert_eq!(first.get(at + 1), Some(&Item::ConvertToPaths));
+    assert_eq!(first.get(at + 1), Some(&Item::SplitByColour));
+    assert_eq!(first.get(at + 2), Some(&Item::ConvertToPaths));
     assert_eq!(Item::ConvertToPaths.why(&snap, st, &[text]), None);
     assert_eq!(Item::ConvertToPaths.label(), section::CONVERT);
     assert_eq!(Item::ConvertToPaths.description(), tools::CONVERT_CARD);

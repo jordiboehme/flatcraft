@@ -151,8 +151,8 @@ fn host_square_grades_good() {
     assert!(r["estimate_s"].as_f64().unwrap() > 0.0);
     assert!(r.get("note").is_none(), "{r}");
     assert_eq!(r["doc_id"], s.doc().id());
-    // The same counts as the job: one ring, one lift.
-    assert_eq!(r["metrics"]["lifts"], 1);
+    // The same counts as the job: the alignment cut and one ring.
+    assert_eq!(r["metrics"]["lifts"], 2);
     let stored = s.last_sim().expect("stored");
     assert_eq!(stored.mode, SimMode::Host);
     assert_eq!(stored.job.toolpaths_cut(), 1);

@@ -279,7 +279,7 @@ pub struct Object {
     /// true is not written, so they save as they were.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub cut_enabled: bool,
-    /// A test pattern a one-off send (Cut selected only) cut already: it
+    /// A test pattern a one-off send (Send selected only) cut already: it
     /// is left out of the full job until it is put back (`job.put_back`).
     /// Per copy, like `visible`. False is not written.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -696,6 +696,17 @@ pub struct Step {
     /// Not written while empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub material_name: String,
+    /// The colour of the sheet this step is cut from, or of the pen it
+    /// draws with, so the person can tell them apart and is asked for the
+    /// right one. Not a step marker colour, and it changes no line of the
+    /// design. `"#RRGGBB"` in the file, not written while unset;
+    /// new in 0.4.0 (older versions read the file and drop it).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::colour::hex_opt"
+    )]
+    pub material_colour: Option<[u8; 3]>,
 }
 
 impl Step {
@@ -718,12 +729,13 @@ impl Step {
             blade_setting: None,
             material_type: String::new(),
             material_name: String::new(),
+            material_colour: None,
         }
     }
 }
 
 /// How a job is mirrored at cut time, for material cut from the back
-/// (iron-on). The Prepare canvas is never flipped: only the cut is.
+/// (iron-on). The Layout canvas is never flipped: only the cut is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mirror {
@@ -775,6 +787,24 @@ pub struct JobSettings {
     /// written while unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roll_width_mm: Option<f64>,
+    /// Start at the origin on a roll: the whole job moves to the corner
+    /// where the cut starts, whatever place it has in Layout. Not written
+    /// while on; new in 0.4.0 (older versions read the file and cut at the
+    /// place in Layout).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub start_at_origin: bool,
+    /// Distance from the edge of the roll to the first cut, mm, 0 included.
+    /// `None` takes the default of the preferences. Not written while unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_gap_mm: Option<f64>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(on: &bool) -> bool {
+    *on
 }
 
 impl JobSettings {
@@ -791,6 +821,8 @@ impl JobSettings {
             mirror: None,
             mirror_for_plain: false,
             roll_width_mm: None,
+            start_at_origin: true,
+            start_gap_mm: None,
         }
     }
 

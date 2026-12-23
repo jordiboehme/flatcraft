@@ -20,7 +20,7 @@ use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_core::shapes::ShapeEdits;
 use flatcraft_engine::commands::sources::{FileKind, IMPORT_TYPES, is_importable};
 use flatcraft_import::ImportError;
-use flatcraft_import::trace::TraceResult;
+use flatcraft_import::trace::{MIN_FEATURE_BLADE_OFFSETS, TraceResult};
 use serde_json::json;
 
 use super::calc::{self, Number};
@@ -37,7 +37,8 @@ const THUMB_MAX: usize = 512;
 /// Side of the preview box in the dialog, in points.
 const PREVIEW_SIZE: f32 = 280.0;
 
-/// Traces image bytes with settings and a blade offset (mm). The app uses
+/// Traces image bytes with settings and the offset the size
+/// limits count from (mm). The app uses
 /// [`flatcraft_import::trace::trace`]; tests replace it.
 pub type Tracer =
     Arc<dyn Fn(&[u8], &TraceSettings, f64) -> Result<TraceResult, ImportError> + Send + Sync>;
@@ -194,7 +195,7 @@ fn thumbnail(bytes: &[u8]) -> Option<egui::ColorImage> {
 /// What the worker needs besides its channels.
 struct WorkerInput {
     bytes: Arc<[u8]>,
-    blade_offset_mm: f64,
+    limit_offset_mm: f64,
     tracer: Tracer,
     /// The object's shape edits: the preview shows them on each trace.
     shapes: Option<ShapeEdits>,
@@ -209,7 +210,7 @@ struct WorkerInput {
 fn worker(input: WorkerInput, jobs: mpsc::Receiver<Job>, replies: mpsc::Sender<Reply>) {
     let WorkerInput {
         bytes,
-        blade_offset_mm,
+        limit_offset_mm,
         tracer,
         shapes,
         cancel,
@@ -227,7 +228,7 @@ fn worker(input: WorkerInput, jobs: mpsc::Receiver<Job>, replies: mpsc::Sender<R
         let auto = job.settings.threshold.is_none();
         // The trace is the object's new base: its edits are found again
         // on it as Apply would find them, in the same image mm.
-        let result = tracer(&bytes, &job.settings, blade_offset_mm)
+        let result = tracer(&bytes, &job.settings, limit_offset_mm)
             .map(|mut t| {
                 let (paths, reset) = match &shapes {
                     Some(edits) => flatcraft_engine::shapes::preview(edits, &t.paths),
@@ -322,7 +323,7 @@ pub struct TraceSource {
     pub name: String,
     pub bytes: Arc<[u8]>,
     pub settings: TraceSettings,
-    pub blade_offset_mm: f64,
+    pub limit_offset_mm: f64,
     /// Taken from the object's own bytes, not the copy.
     pub rev: SourceRev,
     /// The object's shape edits, if any: the preview shows them.
@@ -340,7 +341,7 @@ pub struct TraceDialog {
     pub manual_threshold: u8,
     /// Shown by the minimum feature field while Auto is on.
     pub manual_min_feature: f64,
-    pub blade_offset_mm: f64,
+    pub limit_offset_mm: f64,
     /// The newest preview of the current settings, or of older ones until
     /// the new one arrives.
     pub preview: Option<Preview>,
@@ -386,7 +387,7 @@ impl TraceDialog {
         let cancel = Arc::new(AtomicBool::new(false));
         let input = WorkerInput {
             bytes: src.bytes,
-            blade_offset_mm: src.blade_offset_mm,
+            limit_offset_mm: src.limit_offset_mm,
             tracer,
             shapes: src.shapes,
             cancel: cancel.clone(),
@@ -402,7 +403,7 @@ impl TraceDialog {
         let manual_min_feature = src
             .settings
             .min_feature_mm
-            .unwrap_or(6.0 * src.blade_offset_mm);
+            .unwrap_or(MIN_FEATURE_BLADE_OFFSETS * src.limit_offset_mm);
         let mut d = Self {
             doc_id: src.doc_id,
             id: src.id,
@@ -410,7 +411,7 @@ impl TraceDialog {
             settings: src.settings,
             manual_threshold,
             manual_min_feature,
-            blade_offset_mm: src.blade_offset_mm,
+            limit_offset_mm: src.limit_offset_mm,
             preview: None,
             error,
             generation: 0,
@@ -774,7 +775,7 @@ fn controls(ui: &mut Ui, d: &mut TraceDialog) -> bool {
             false,
         );
         let r = ui.checkbox(&mut auto, "Auto");
-        super::groups::card(&r, "Auto", Setting::AutoMinFeature.card(), None, false);
+        super::groups::card(&r, "Auto", &auto_card(d.limit_offset_mm), None, false);
         set_name(ui, &r, "Automatic minimum feature");
         if r.changed() {
             s.min_feature_mm = (!auto).then_some(d.manual_min_feature);
@@ -782,6 +783,18 @@ fn controls(ui: &mut Ui, d: &mut TraceDialog) -> bool {
         }
     });
     changed
+}
+
+/// The card of Auto, with the size a trace leaves out on this plotter.
+fn auto_card(limit_offset_mm: f64) -> String {
+    if limit_offset_mm == 0.0 {
+        return "Let FlatCraft pick it. The blade offset of your plotter is 0, so it counts as a pen, and no shape is too small for it.".into();
+    }
+    format!(
+        "{}, {} here.",
+        Setting::AutoMinFeature.card().trim_end_matches('.'),
+        flatcraft_engine::report::mm(MIN_FEATURE_BLADE_OFFSETS * limit_offset_mm)
+    )
 }
 
 /// The image with the traced outline on top.
@@ -827,10 +840,10 @@ fn preview_box(ui: &mut Ui, d: &TraceDialog, t: &Tokens) {
                     image.min.y + (pt.y / h) as f32 * image.height(),
                 )
             };
-            let stroke = Stroke::new(1.5, t.accent_prepare);
+            let stroke = Stroke::new(1.5, t.accent_layout);
             for line in &p.lines {
                 let pts: Vec<Pos2> = line.iter().map(to_screen).collect();
-                painter.add(egui::Shape::closed_line(pts, stroke));
+                painter.add(super::lines::line(pts, true, stroke));
             }
         }
     }
@@ -873,7 +886,7 @@ mod tests {
             name: "x".into(),
             bytes: Arc::from(Vec::new()),
             settings: TraceSettings::default(),
-            blade_offset_mm: 0.25,
+            limit_offset_mm: 0.25,
             rev: SourceRev::of(&[], &TraceSettings::default(), &Arc::default()),
             shapes: None,
         };
@@ -910,7 +923,7 @@ mod tests {
             name: "x".into(),
             bytes: Arc::from(Vec::new()),
             settings: TraceSettings::default(),
-            blade_offset_mm: 0.25,
+            limit_offset_mm: 0.25,
             rev: SourceRev::of(&[], &TraceSettings::default(), &Arc::default()),
             shapes: None,
         };

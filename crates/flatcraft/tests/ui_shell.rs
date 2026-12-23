@@ -24,10 +24,10 @@ fn switcher_changes_workspace() {
     h.run_plan();
     // The open popup and its cards have accessible names too.
     h.check_accessibility();
-    h.get_by_role_and_label(Role::Button, "Prepare");
-    h.get_by_role_and_label(Role::Button, "Cut").click();
+    h.get_by_role_and_label(Role::Button, "Layout");
+    h.get_by_role_and_label(Role::Button, "Prepare").click();
     h.run_plan();
-    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
 }
 
 #[test]
@@ -59,6 +59,8 @@ fn undo_button_calls_edit_undo() {
         (id, before)
     };
     let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
+    h.run_plan();
     h.get_by_role_and_label(Role::Button, "Undo").click();
     h.run_plan();
     let s = s.lock().unwrap();
@@ -127,6 +129,15 @@ fn the_window_says_when_the_agent_disconnected() {
             "{card}"
         );
         assert!(!card.contains('\u{2014}'));
+    }
+    // An agent may write files and play the Simulator by itself, and start
+    // a plotter once the person allowed it: the card promises no more.
+    for status in [flatcraft::ui::AGENT_CONNECTED, flatcraft::ui::AGENT_IDLE] {
+        let card = flatcraft::ui::agent_card(status);
+        assert!(
+            card.ends_with("It cannot start a plotter on its own unless you allow it in Settings."),
+            "{card}"
+        );
     }
     assert!(!flatcraft::ui::AGENT_GONE.contains('\u{2014}'));
 }
@@ -202,7 +213,7 @@ fn home_new_reuses_the_empty_start_document() {
     h.get_by_role_and_label(Role::Button, "New project").click();
     h.run_plan();
     assert_eq!(s.lock().unwrap().docs.len(), 1);
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 
     // A document with content stays; New opens a second one.
     h.get_by_role_and_label(Role::Button, "Home").click();
@@ -261,7 +272,7 @@ fn open_adds_to_recent_projects() {
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(&ctx, vec![Action::Open(path.clone())]);
     common::wait_for_long(&mut h);
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     assert_eq!(Preferences::load(dir.path()).recent_projects, [path]);
 }
 
@@ -539,7 +550,7 @@ fn cmd_n_and_home_new_reuse_the_empty_start_document() {
     cmd_n(&mut h);
     h.run_plan();
     assert_eq!(s.lock().unwrap().docs.len(), 1);
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     s.lock().unwrap().doc_mut().dirty = true;
     cmd_n(&mut h);
     wait_for_source_check(&mut h);
@@ -559,6 +570,7 @@ fn undo_targets_the_document_clicked() {
         .execute("document.new", json!({}), Origin::Agent)
         .unwrap();
     let ctx = h.ctx.clone();
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     app_mut(&mut h).apply(&ctx, vec![Action::Undo(chosen)]);
     let st = s.lock().unwrap();
     assert!(
@@ -858,22 +870,18 @@ fn close_request(h: &mut common::AppHarness) -> common::Captured {
 #[test]
 fn quitting_with_a_waiting_job_asks_first() {
     let mut w = held_window();
-    // A job at its start check: the check opens by itself.
+    // A job at its start check: its card shows in Jobs.
     let id = held::send(&w.s, &w.machine);
-    held::step_until(&mut w.h, "the start check opens", |h| {
-        app(h).ui.start_check.open.is_some()
+    held::step_until(&mut w.h, "the start check card", |h| {
+        !app(h).ui.start_check.cards.is_empty()
     });
+    app_mut(&mut w.h).ui.workspace = flatcraft::ui::Workspace::Jobs;
+    w.h.run_plan();
     *w.clock.lock().unwrap() += start_check::QUIET + std::time::Duration::from_millis(1);
     w.h.run_plan();
     assert!(matches!(held::job(&w.s, id).state, JobState::Waiting(_)));
     ask_quit(&mut w.h);
-    w.h.get_by_label("1 job is not finished. A running cut stops, and queued jobs are dropped.");
-    // One dialog at a time: the start check steps aside.
-    assert!(
-        w.h.query_by_role_and_label(Role::Button, "Start cutting")
-            .is_none(),
-        "the start check waits behind the quit question"
-    );
+    w.h.get_by_label("1 job is not finished. A running job stops, and queued jobs are dropped.");
     let got = capture(&mut w.h, |h| {
         h.get_by_role_and_label(Role::Button, "Keep working")
             .click();
@@ -882,9 +890,9 @@ fn quitting_with_a_waiting_job_asks_first() {
     assert!(!got.closes());
     assert!(!quit_asked(&w.h));
     assert!(!app(&w.h).ui.closing);
-    // The job still waits, and its check comes back.
+    // The job still waits, and its card is still there.
     assert!(matches!(held::job(&w.s, id).state, JobState::Waiting(_)));
-    held::step_until(&mut w.h, "the start check comes back", |h| {
+    held::step_until(&mut w.h, "the start check card", |h| {
         h.query_by_role_and_label(Role::Button, "Start cutting")
             .is_some()
     });
@@ -899,7 +907,7 @@ fn quit_anyway_stops_the_running_step() {
     w.h.run_plan();
     assert_eq!(held::job(&w.s, queued).state, JobState::Queued);
     ask_quit(&mut w.h);
-    w.h.get_by_label("2 jobs are not finished. A running cut stops, and queued jobs are dropped.");
+    w.h.get_by_label("2 jobs are not finished. A running job stops, and queued jobs are dropped.");
     let got = capture(&mut w.h, |h| {
         h.get_by_role_and_label(Role::Button, "Quit anyway").click();
         h.run_plan();
@@ -1050,14 +1058,130 @@ fn quit_anyway_while_working_still_asks_about_the_jobs() {
     release.send(()).unwrap();
 }
 
+/// A key held since the quiet moment takes no click on the question away.
+#[test]
+fn a_held_key_takes_no_click_on_the_question_away() {
+    let mut w = held_window();
+    w.running_job();
+    let mut wrong = Vec::new();
+    for key in [egui::Key::F5, egui::Key::Space] {
+        ask_quit(&mut w.h);
+        let button =
+            w.h.get_by_role_and_label(Role::Button, "Keep working")
+                .rect();
+        let at = button.center();
+        let held = |pressed: bool| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        w.h.hover_at(at);
+        w.h.step();
+        app_mut(&mut w.h).ui.jobs_question_since = Some(*w.clock.lock().unwrap());
+        w.h.input_mut().events.push(held(true));
+        w.h.step();
+        *w.clock.lock().unwrap() += start_check::QUIET + std::time::Duration::from_millis(1);
+        for pressed in [true, false] {
+            let click = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            w.h.input_mut().events.extend([held(true), click]);
+            w.h.step();
+        }
+        w.h.input_mut().events.push(held(false));
+        w.h.step();
+        if quit_asked(&w.h) {
+            wrong.push(format!("{key:?}: the click is lost"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What began in the quiet moment of the question that opened by itself
+/// does not answer it when it ends after that moment.
+#[test]
+fn a_press_begun_in_the_quiet_moment_answers_no_question() {
+    let mut w = held_window();
+    w.running_job();
+    let mut wrong = Vec::new();
+    let quiet = start_check::QUIET + std::time::Duration::from_millis(1);
+    for what in ["Keep working", "outside", "Enter", "Escape", "Quit anyway"] {
+        ask_quit(&mut w.h);
+        let key = match what {
+            "Enter" => Some(egui::Key::Enter),
+            "Escape" => Some(egui::Key::Escape),
+            _ => None,
+        };
+        let at = match what {
+            "Quit anyway" | "Keep working" => {
+                w.h.get_by_role_and_label(Role::Button, what)
+                    .rect()
+                    .center()
+            }
+            _ => egui::pos2(20.0, 450.0),
+        };
+        let press = |h: &mut common::AppHarness, pressed: bool| {
+            h.input_mut().events.push(match key {
+                Some(key) => egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                None => egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            });
+            h.step();
+        };
+        w.h.hover_at(at);
+        w.h.step();
+        // As after "Quit anyway" of the dialog before.
+        app_mut(&mut w.h).ui.jobs_question_since = Some(*w.clock.lock().unwrap());
+        w.h.step();
+        press(&mut w.h, true);
+        *w.clock.lock().unwrap() += quiet;
+        if key.is_some() {
+            press(&mut w.h, true);
+        }
+        press(&mut w.h, false);
+        w.h.step();
+        if !quit_asked(&w.h) || app(&w.h).ui.quit_after_stop.is_some() {
+            wrong.push(format!("{what}: begun too soon, it counts"));
+            continue;
+        }
+        if what == "Quit anyway" {
+            // The last one; its own click quits
+            // (quit_anyway_stops_the_running_step).
+            break;
+        }
+        press(&mut w.h, true);
+        press(&mut w.h, false);
+        w.h.step();
+        if quit_asked(&w.h) {
+            wrong.push(format!("{what}: begun after it, it does not count"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_running_knife_job_holds_the_computer_awake() {
     let mut w = held_window();
     assert!(!w.awake.log().held);
     // Waiting at the check: nothing moves yet.
     let waiting = held::send(&w.s, &w.machine);
-    held::step_until(&mut w.h, "the start check opens", |h| {
-        app(h).ui.start_check.open.is_some()
+    held::step_until(&mut w.h, "the start check card", |h| {
+        !app(h).ui.start_check.cards.is_empty()
     });
     assert!(!w.awake.log().held, "a job at its check does not hold");
     held::runner(&w.s)
@@ -1215,7 +1339,7 @@ fn the_awake_hold_stays_at_the_resume_check() {
             JobState::Paused { .. }
         )
     });
-    runner.resume(id);
+    runner.resume(id).unwrap();
     held::step_until(&mut w.h, "the resume check opens", |h| {
         matches!(
             held::job(&app(h).session, id).state,
@@ -1257,7 +1381,7 @@ fn quitting_between_the_steps_of_a_job_asks_first() {
         )
     });
     ask_quit(&mut w.h);
-    w.h.get_by_label("1 job is not finished. A running cut stops, and queued jobs are dropped.");
+    w.h.get_by_label("1 job is not finished. A running job stops, and queued jobs are dropped.");
     let got = capture(&mut w.h, |h| {
         h.get_by_role_and_label(Role::Button, "Quit anyway").click();
         h.run_plan();

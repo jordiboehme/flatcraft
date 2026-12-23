@@ -275,10 +275,12 @@ fn runs_lift_between() {
         AxisRun {
             points: vec![Point::new(0.0, 0.0), Point::new(10.0, 0.0)],
             seg: vec![WASTE_SEG, 0],
+            speed: Vec::new(),
         },
         AxisRun {
             points: vec![Point::new(10.0, -1.0), Point::new(10.0, 10.0)],
             seg: vec![WASTE_SEG, 1],
+            speed: Vec::new(),
         },
     ]);
     let trace = simulate(&[t], Point::ZERO, &SimSettings::float(d)).unwrap();
@@ -469,6 +471,7 @@ fn a_short_seg_is_a_bug_in_debug() {
     t.axis = Some(vec![AxisRun {
         points: t.points.clone(),
         seg: vec![WASTE_SEG, 0],
+        speed: Vec::new(),
     }]);
     let _ = simulate(&[t], Point::ZERO, &SimSettings::float(0.3));
 }

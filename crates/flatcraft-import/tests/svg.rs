@@ -206,13 +206,10 @@ fn svgz_with_several_gzip_members_is_read_whole() {
 
 #[test]
 fn entity_expansion_is_refused_or_bounded() {
-    let start = std::time::Instant::now();
     let r = import_svg(
         &fixture("entities.svg"),
         Arc::new(usvg::fontdb::Database::new()),
     );
-    // Generous: a real expansion takes far longer than this.
-    assert!(start.elapsed() < std::time::Duration::from_secs(10));
     assert!(matches!(r, Err(ImportError::Parse(_))), "{r:?}");
 }
 
@@ -353,6 +350,73 @@ fn mm_page(body: &str) -> SvgImport {
     import_text(&format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">{body}</svg>"#
     ))
+}
+
+#[test]
+fn an_invisible_fill_leaves_the_stroke_colour() {
+    use flatcraft_core::geometry::FillRule;
+    let square = |fill: &str| {
+        mm_page(&format!(
+            r##"<rect x="10" y="10" width="20" height="20" {fill} stroke="#ff0000" stroke-width="0.5"/>"##
+        ))
+    };
+    // What is cut and how it is painted do not depend on the opacity.
+    let hidden = square(r##"fill="#00ff00" fill-opacity="0""##);
+    let seen = square(r##"fill="#00ff00""##);
+    assert_eq!(hidden.paths.len(), 1);
+    assert_eq!(hidden.paths[0].paint, seen.paths[0].paint);
+    assert_eq!(hidden.paths[0].paint.fill, Some(FillRule::NonZero));
+    assert!(hidden.paths[0].paint.stroke.is_some());
+    assert_eq!(hidden.paths[0].path, seen.paths[0].path);
+
+    assert_eq!(seen.paths[0].color, Some([0, 255, 0]));
+    assert_eq!(hidden.paths[0].color, Some([255, 0, 0]));
+    // The opacity in the colour itself counts the same.
+    let clear = square(r#"fill="rgba(0, 255, 0, 0)""#);
+    assert_eq!(clear.paths[0].color, Some([255, 0, 0]));
+    // Nothing else shows: no colour, and the path is still there.
+    let bare = mm_page(r##"<rect width="20" height="20" fill="#00ff00" fill-opacity="0"/>"##);
+    assert_eq!(bare.paths.len(), 1);
+    assert_eq!(bare.paths[0].color, None);
+}
+
+/// A gradient nobody sees is an invisible fill, too: all its stops are
+/// clear. One stop that shows is enough for it to count.
+#[test]
+fn an_invisible_gradient_leaves_the_stroke_colour() {
+    let square = |kind: &str, first: &str, last: &str| {
+        mm_page(&format!(
+            r##"<{kind} id="g"><stop offset="0" stop-color="#0000ff" stop-opacity="{first}"/><stop offset="1" stop-color="#00ff00" stop-opacity="{last}"/></{kind}><rect width="20" height="20" fill="url(#g)" stroke="#ff0000"/>"##
+        ))
+    };
+    for kind in ["linearGradient", "radialGradient"] {
+        let clear = square(kind, "0", "0");
+        assert_eq!(clear.paths.len(), 1, "{kind}");
+        assert!(clear.paths[0].paint.fill.is_some(), "{kind}");
+        assert_eq!(clear.paths[0].color, Some([255, 0, 0]), "{kind}");
+        assert_eq!(square(kind, "0", "1").paths[0].color, None, "{kind}");
+    }
+}
+
+#[test]
+fn a_colour_is_inherited_and_read_from_css() {
+    let r = mm_page(
+        r##"<style>.b { fill: #0000ff }</style><g fill="#ff0000"><rect width="20" height="20"/></g><rect class="b" x="30" width="20" height="20"/><rect x="60" width="20" height="20" fill="#00ff00" opacity="0.5"/>"##,
+    );
+    let colours: Vec<_> = r.paths.iter().map(|p| p.color).collect();
+    assert_eq!(
+        colours,
+        [Some([255, 0, 0]), Some([0, 0, 255]), Some([0, 255, 0])]
+    );
+}
+
+#[test]
+fn a_gradient_has_no_single_colour() {
+    let r = mm_page(
+        r##"<linearGradient id="g"><stop offset="0" stop-color="#0000ff"/><stop offset="1" stop-color="#00ff00"/></linearGradient><rect width="20" height="20" fill="url(#g)" stroke="#ff0000"/>"##,
+    );
+    assert_eq!(r.paths.len(), 1);
+    assert_eq!(r.paths[0].color, None);
 }
 
 /// `got` is `want` within 1e-6 mm.

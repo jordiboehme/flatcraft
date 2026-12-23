@@ -4,10 +4,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use flatcraft_core::document::{CutStrategy, ObjectId, Step, Tool};
-use flatcraft_device::PlotterProfile;
 use flatcraft_device::gpgl::CheckedJob;
-use serde::Serialize;
+use flatcraft_device::{Media, PlotterProfile};
+use flatcraft_path::Toolpath;
+use serde::{Deserialize, Serialize};
 
+use crate::cutlog::Calibration;
 use crate::job::JobResult;
 use crate::machines::MachineId;
 use crate::session::{JobSummary, Origin};
@@ -77,8 +79,8 @@ pub enum CheckReason {
 /// What a job waiting for a folder says.
 pub const WAITING_FOR_FOLDER: &str = "Waiting for you: pick a folder";
 
-/// The start check: what the person (or an agent allowed to start cuts)
-/// confirms before the knife moves. The window and `jobs.get` show the
+/// The start check: what the person (or an agent allowed to start jobs)
+/// confirms before the machine starts. The window and `jobs.get` show the
 /// same content.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Check {
@@ -110,6 +112,10 @@ pub struct Check {
     /// The mat is still loaded from the step before: do not move it.
     pub mat_stays_loaded: bool,
     pub material: String,
+    /// The colour of the sheet the step is cut from, or of the pen it draws
+    /// with; `None` when nobody said it.
+    #[serde(with = "flatcraft_core::colour::hex_opt")]
+    pub material_colour: Option<[u8; 3]>,
     /// The material line with the values and their source
     /// ([`super::check::values_line`]).
     pub values: String,
@@ -138,6 +144,11 @@ pub struct Check {
     /// for the right way round. The material line says it
     /// ([`crate::mirror::line`]).
     pub mirror: Option<flatcraft_core::document::Mirror>,
+    /// What changed on the machine since the job this one repeats
+    /// ([`super::again::compare`]). Not empty: only the person starts it,
+    /// at the window ([`super::runner::JobRunner::start_as_then`]). Always
+    /// empty for a job that repeats none.
+    pub changed_since: Vec<String>,
 }
 
 /// A setting FlatCraft changes on its own between steps.
@@ -188,7 +199,7 @@ impl Change {
 pub enum JobPhase {
     /// Bytes of the step still go out.
     Sending,
-    /// The plotter has the whole step and cuts it; FlatCraft watches for
+    /// The plotter has the whole step and works on it; FlatCraft watches for
     /// its end.
     Cutting,
     /// Someone paused the plotter on its touchscreen during the watch.
@@ -272,6 +283,72 @@ pub enum Payload {
     Simulate(Arc<JobResult>),
 }
 
+/// A box on the mat, in mm, in mat coordinates (the app's, before the
+/// device transform and mirror): `x0`, `y0` the top left corner, `x1`,
+/// `y1` the bottom right. All steps of a job share these coordinates, so
+/// a job's box is the [`Bounds::union`] of its steps' boxes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Bounds {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+impl Bounds {
+    /// The box around `pts`; `None` for no points.
+    pub fn of_points<'a>(pts: impl IntoIterator<Item = &'a kurbo::Point>) -> Option<Bounds> {
+        pts.into_iter().fold(None, |b, p| {
+            let one = Bounds {
+                x0: p.x,
+                y0: p.y,
+                x1: p.x,
+                y1: p.y,
+            };
+            Some(b.map_or(one, |b| Bounds::union(b, one)))
+        })
+    }
+
+    /// The box around both `a` and `b`.
+    pub fn union(a: Bounds, b: Bounds) -> Bounds {
+        Bounds {
+            x0: a.x0.min(b.x0),
+            y0: a.y0.min(b.y0),
+            x1: a.x1.max(b.x1),
+            y1: a.y1.max(b.y1),
+        }
+    }
+
+    pub fn width_mm(self) -> f64 {
+        self.x1 - self.x0
+    }
+
+    pub fn height_mm(self) -> f64 {
+        self.y1 - self.y0
+    }
+
+    /// The box of the cut and weed paths of `plan` (not the alignment
+    /// stroke, not travel); `None` when it cuts nothing.
+    pub fn of_plan(plan: &flatcraft_path::CutPlan) -> Option<Bounds> {
+        Bounds::of_toolpaths(&plan.toolpaths)
+    }
+
+    /// [`Bounds::of_plan`] of its toolpaths alone.
+    pub fn of_toolpaths(toolpaths: &[Toolpath]) -> Option<Bounds> {
+        Bounds::of_points(
+            toolpaths
+                .iter()
+                .filter(|t| {
+                    matches!(
+                        t.kind,
+                        flatcraft_path::ToolpathKind::Cut | flatcraft_path::ToolpathKind::Weed
+                    )
+                })
+                .flat_map(|t| t.points.iter()),
+        )
+    }
+}
+
 /// One step, frozen at the click.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrozenStep {
@@ -299,6 +376,9 @@ pub struct FrozenStep {
     /// plotter, the Simulator): the document's last sent job, and the
     /// calibration a series tested.
     pub result: Option<Arc<JobResult>>,
+    /// The plan of a step read back from disk ([`super::stored`]), in
+    /// place of `result`; `None` for a step frozen at a click.
+    pub stored: Option<Arc<StoredPlan>>,
     /// The step was hidden in the window at the click (it is cut all the
     /// same).
     pub hidden: bool,
@@ -320,6 +400,90 @@ pub struct FrozenStep {
     /// for the right way round. On an export machine it says how the
     /// person mirrors it in the other app: the file is not flipped.
     pub mirror: Option<flatcraft_core::document::Mirror>,
+    /// The box of what the step cuts, in mat coordinates: the cut and
+    /// weed paths of a plotter step, the shapes of an export step; `None`
+    /// for a step with nothing to cut.
+    pub bounds: Option<Bounds>,
+    /// The shapes its material colour fills in the Jobs preview, placed
+    /// as the step cuts them. Empty for a step without a material colour
+    /// and for the tiles of a calibration series, which are no objects of
+    /// the document.
+    pub shapes: Vec<StepShape>,
+}
+
+/// The plan of a step read back from disk, for the preview and the log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredPlan {
+    /// Points in whole micrometres, without axis runs.
+    pub toolpaths: Vec<Toolpath>,
+    /// Where the first travel move starts.
+    pub home: kurbo::Point,
+    /// What a calibration job tested.
+    pub calibration: Option<Calibration>,
+    /// The medium the step was emitted on (`JobResult::media`).
+    pub media: Option<flatcraft_device::Media>,
+}
+
+impl FrozenStep {
+    /// The medium the step was emitted on, from the built job or the plan
+    /// read back from disk; `None` for an export.
+    pub fn media(&self) -> Option<&flatcraft_device::Media> {
+        match &self.result {
+            Some(r) => Some(&r.media),
+            None => self.stored.as_ref()?.media.as_ref(),
+        }
+    }
+
+    /// The step's toolpaths and where the first travel move starts, from
+    /// the built job or the plan read back from disk; `None` for an
+    /// export.
+    pub fn toolpaths(&self) -> Option<(&[Toolpath], kurbo::Point)> {
+        if let Some(r) = &self.result {
+            return Some((&r.plan.toolpaths, r.plan.home));
+        }
+        self.stored.as_ref().map(|p| (&p.toolpaths[..], p.home))
+    }
+
+    /// What a calibration step tested, from the same place.
+    pub fn calibration(&self) -> Option<&Calibration> {
+        if let Some(r) = &self.result {
+            return r.calibration.as_ref();
+        }
+        self.stored.as_ref().and_then(|p| p.calibration.as_ref())
+    }
+}
+
+/// One object a frozen step cuts: its paths, shared with the document as
+/// it was at the click, and where the cut puts them (mirrored like the
+/// cut). `place` maps the paths' own mm onto the mat.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepShape {
+    pub object: ObjectId,
+    pub paths: Arc<Vec<flatcraft_core::geometry::CutPath>>,
+    pub place: kurbo::Affine,
+    /// How its lines are cut: a line inside it may be a hole.
+    pub cut: crate::line_styles::CutAs,
+}
+
+impl StepShape {
+    /// The shapes of `objects` that `step` cuts, for its material colour;
+    /// none without one.
+    pub(crate) fn of_step(step: &Step, objects: &[crate::job::JobObject]) -> Vec<Self> {
+        if step.material_colour.is_none() {
+            return Vec::new();
+        }
+        objects
+            .iter()
+            .filter(|o| o.step == step.id && o.bridge.is_none())
+            .filter(|o| o.cut_enabled)
+            .map(|o| Self {
+                object: o.id,
+                paths: Arc::clone(&o.geometry),
+                place: o.transform.affine(o.local_bounds),
+                cut: crate::line_styles::CutAs::of(o.cut.mode, o.line_styles.as_deref()),
+            })
+            .collect()
+    }
 }
 
 /// A step's simulation, frozen with the job. Two are equal only when
@@ -342,6 +506,8 @@ pub struct Setup {
     pub blade: Option<String>,
     pub material_id: Option<String>,
     pub material: Option<String>,
+    /// The colour of the sheet, or of the pen when `tool` is one.
+    pub material_colour: Option<[u8; 3]>,
     pub mat_id: Option<String>,
     pub mat: Option<String>,
     pub speed: Option<u8>,
@@ -358,6 +524,24 @@ pub struct DocAtClick {
     pub revision: u64,
     /// It had unsaved changes at the click.
     pub dirty: bool,
+}
+
+/// A job run again: what it was, for the log and the comparison with today.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Again {
+    /// The cut log entry it was run again from.
+    pub of: String,
+    /// The entry's own ([`crate::cutlog::CutEntry::unsaved_changes`]).
+    pub unsaved_changes: bool,
+    pub then: Then,
+}
+
+/// What shaped the bytes: the preset and each step's medium as then.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Then {
+    pub profile: PlotterProfile,
+    /// One for each step; `None` for a step of an export.
+    pub media: Vec<Option<Media>>,
 }
 
 /// A job, frozen at the click: everything it sends and shows. A document
@@ -391,7 +575,7 @@ pub struct FrozenJob {
     /// What the machine had in it last, as remembered at the click. A job
     /// that ran on the machine in this process since says it better.
     pub previous: Setup,
-    /// The test patterns a one-off send cuts (Cut selected only): once the
+    /// The test patterns a one-off send cuts (Send selected only): once the
     /// job is done they are left out of the full job (`Object::cut_alone`).
     /// Empty for every other job.
     pub tests_alone: Vec<ObjectId>,
@@ -408,6 +592,39 @@ pub struct FrozenJob {
     /// `None` for jobs not frozen from an open document (tests that build
     /// one by hand).
     pub at_click: Option<DocAtClick>,
+    /// How wide the roll is that the job is cut on, as the document said
+    /// at the click (`JobSettings::roll_width_mm`); `None` is the widest
+    /// roll, and a mat ignores it. The Jobs preview draws the roll so.
+    pub roll_width_mm: Option<f64>,
+    /// Set for a job made from the data to run it again: its bytes were
+    /// made for [`Again::then`], not for `profile`. `None` for a job frozen
+    /// from a document.
+    pub again: Option<Again>,
+    /// The job starts at the origin of the roll and not where Layout has
+    /// it, so the start check says so. A job run again repeats its bytes
+    /// and has false; a stored job does not keep it.
+    pub moved: bool,
+    /// A one-off send of a part whose whole job is too large for the roll:
+    /// it starts at the origin on its own, and no other part lines up with
+    /// it. Not stored either.
+    pub on_its_own: bool,
+    /// A one-off send of a part of a job: it lies where the whole job has
+    /// it. Not stored either.
+    pub part_of_a_job: bool,
+    /// The job starts at the origin although a test was cut on its own
+    /// already ([`crate::start::Start::without_a_test`]). Not stored either.
+    pub without_a_test: bool,
+}
+
+impl FrozenJob {
+    /// The preset the bytes were made for: a job run again has the one of
+    /// then. What describes the bytes reads this one, what describes the
+    /// machine that runs them reads [`Self::profile`].
+    pub fn made_for(&self) -> &PlotterProfile {
+        self.again
+            .as_ref()
+            .map_or(&self.profile, |a| &a.then.profile)
+    }
 }
 
 /// A job as the window and agents see it.
@@ -426,6 +643,10 @@ pub struct JobView {
     /// How each step is cut mirrored, in the order of `steps`; empty
     /// while the job is prepared.
     pub mirrors: Vec<Option<flatcraft_core::document::Mirror>>,
+    /// Each step's tool, in the order of `steps`; empty while the job is
+    /// prepared.
+    #[serde(skip)]
+    pub tools: Vec<Tool>,
     pub files: Vec<PathBuf>,
     /// Who asked for the job.
     #[serde(skip)]
@@ -436,10 +657,18 @@ pub struct JobView {
     /// The id the job's cut log entry gets, minted at submit; `cut_log_entry` is set only once
     /// the entry is written.
     pub entry_id: String,
+    /// The entry this job was run again from; `None` for any other job.
+    #[serde(skip)]
+    pub again_of: Option<String>,
     /// The id of the job's cut log entry, once a job that ran ended.
     pub cut_log_entry: Option<String>,
     /// Why the cut log entry of a job that ran could not be written.
     pub cut_log_error: Option<String>,
+    /// Why the data to run the job again could not be saved, once a job
+    /// that ran ended. `None` too for a job that is never kept
+    /// ([`super::stored::not_kept`]).
+    #[serde(skip)]
+    pub not_stored: Option<String>,
     /// Why the job cannot be paused (a job on a USB plotter), or `None`.
     #[serde(skip)]
     pub pause_refused: Option<&'static str>,
@@ -449,4 +678,14 @@ pub struct JobView {
     pub usb: bool,
     /// When the job ended, RFC 3339 UTC.
     pub ended_at: Option<String>,
+}
+
+impl JobView {
+    /// The tool of the step that runs right now; `None` while none runs.
+    pub fn running_tool(&self) -> Option<Tool> {
+        match self.state {
+            JobState::Running { step, .. } => self.tools.get(step).copied(),
+            _ => None,
+        }
+    }
 }

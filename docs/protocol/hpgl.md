@@ -6,8 +6,9 @@ the HPGL safety check may be written from
 (clean-room rule). It is written in our own words from protocol facts. No code from other projects was
 read or copied to write it.
 
-Status: provisional. Nothing here was cut on a real HPGL plotter by FlatCraft yet. One job of another
-sender cut on a real Jinka (`I53-SM`, section 5), and the Jinka form follows it.
+Status: provisional, except for the Jinka form. FlatCraft 0.3.1 cut on a Jinka XL Pro 1351 and 721 as on
+the canvas (`I53-T4`). No other HPGL cutter was tried. The Jinka form follows a job of another sender that
+cut on a real Jinka (`I53-SM`, section 5).
 
 ### Where the facts come from
 
@@ -17,7 +18,9 @@ H). H collects facts from vendor manuals, issue threads and other projects' sour
 (Jordi's ruling of 2026-12-14, `AGENTS.md`), so that is no reason to doubt a fact. H gives each fact its
 own sources; this document cites H with its section and, where it helps, H's own source key, for
 example `H 2.1 (IC#425)`. Since 0.3.0 it also uses the Jinka notes `docs/protocol/research/jinka.md`
-(merged into H on 2026-12-18) and the tester's answer in issue #53, both through H's key table.
+(merged into H on 2026-12-18) and the tester's answer in issue #53, both through H's key table. The
+facts on a speed change inside a job come from `docs/protocol/research/corner-speed-cutters.md` (key H
+corner), section 2, which took them from vendor manuals.
 
 ## 0. How to read this document
 
@@ -42,11 +45,16 @@ command itself is known (mark), the value or the way FlatCraft uses it is our ch
   table lists every source with its URL.
 - H jinka: FlatCraft research notes `docs/protocol/research/jinka.md` (2026-12-18). Cited as
   `H jinka <section>`, with its key in brackets (for example `H jinka 3 (JI-T2)`).
+- H corner: FlatCraft research notes `docs/protocol/research/corner-speed-cutters.md` (2026-12-19). Cited as
+  `H corner <section>`, with its key in brackets (for example `H corner 2.1 (HP75)`).
 - H's keys cited alone (for example `[1] I53-SM`, `[1] TRF`, `[1] MCM`): the key of that name in H's key
   table, which gives the URL. `I53-SM` is the tester's answer in issue #53 (2026-12-18), a SignMaster
   Cut job that cut a 250 mm line on a Jinka. `I53-T2` is the tester's second answer in issue #53
   (2026-12-19): a FlatCraft 0.3.0 job on a Jinka XL Pro 1351 with a 200 mm roll that came out turned 180
-  degrees.
+  degrees. `I53-T3` is a design the tester exported from SignMaster and attached to issue #53
+  (2026-12-22) as an example of smooth motion. It is that person's design, so only facts are noted here.
+  `I53-T4` is the tester's answer on FlatCraft 0.3.1 in issue #53: on a Jinka 1351 and 721 the cut is "no
+  longer rotated or flipped".
 - spec: the FlatCraft 0.3.0 design, Parts 5 and 6 (`docs/superpowers/specs/2026-12-18-flatcraft-0-3-0-design.md`).
 
 ### Notation
@@ -72,13 +80,13 @@ command itself is known (mark), the value or the way FlatCraft uses it is our ch
 | Unit size | 40 units per mm (0.025 mm, 1016 per inch). | [M] | H 3 (HP2, SUM-SS, MIM-FX, IC#448, VEV-EH) |
 | Odd plotters | Some plotters measure about 1021 or 1000 units per inch. FlatCraft calibrates them with the preset's `scale_x` and `scale_y`, never with another unit. | [M] | H 8, row "Units per inch" |
 | Transform | For every point: add the grid origin (x and y in mm); mirror inside the media rect when the preset says so (`mirror_x`: x becomes media width minus x; `mirror_y`: y becomes media height minus y); multiply by the preset scale (`scale_x`, `scale_y`) and by 40; round half away from zero (Rust `f64::round`). | FlatCraft rule | - |
-| Mirror rect on a roll | On a roll the media rect of the mirror is the job's own roll, not the preset's medium: as wide as the roll width of the job (the Job card) and as long as the part of the roll the design uses (its lowest point, the weed box reach included, plus the feed out, at least the shortest roll length), each with the roll's inset added back on the far side. The same rect sets the coordinate limits and the device home (device 0,0, where travel starts). A mat keeps its own rect. Only a mirrored axis changes anything: without a mirror the rect is not used, and the job keeps the preset's medium. | FlatCraft rule | I53-T2 |
+| Mirror rect on a roll | On a roll the media rect of the mirror is the job's own roll, not the preset's medium: as wide as the roll width of the job (the Job card) and as long as the part of the roll the design uses (its lowest point, the weed box reach included, plus the feed out, at least the shortest roll length), each with the roll's inset added back on the far side. The same rect sets the coordinate limits and the device home (device 0,0, where travel starts). A mat keeps its own rect. Only a mirrored axis changes anything: without a mirror the rect is not used, and the job keeps the preset's medium. With Start at the origin the app points are moved by one offset for the whole job before this step. The length then counts from the moved job, and the chosen distance replaces inset and feed out at the start edge. With distance 0 the machine's path starts at 0. No number goes below 0. The offset changes no other rule. | FlatCraft rule | I53-T2 |
 | Cut order on a mirrored feed | On a roll whose feed axis is mirrored (`mirror_y`), FlatCraft cuts from the origin outward: the feed bands are counted from the origin's end of the roll, so the part of the design nearest the origin (its bottom) is cut first and the vinyl only moves one way, out to the front. On a mat, and on a roll without `mirror_y`, the order stays as it was (bands from the top of the design). | FlatCraft rule | I53-T2 |
 | Absolute rounding | Each absolute point is rounded on its own. Rounded deltas are never added up, so errors do not build up. | FlatCraft rule | - |
 | Axes | HPGL X = app x (across the carriage). HPGL Y = app y (the feed direction). H leaves the axis and its sign open per brand (GCC and Vevor name X the feed axis; Roland +Y points away from the operator), so this is our pick until test cuts say more (section 9). | FlatCraft choice (provisional) | H 3, H 8 rows "Axis direction" and "Roland +Y vs FlatCraft y" |
 | Point order | A point is written `X,Y`, x first. Note: GPGL writes `y,x` (`gpgl.md` section 2). HPGL does not. This stays the default (`swap_xy` off). | [M]; the default is a FlatCraft choice (provisional) | H 2.1, H 4 |
 | Axis swap | With `swap_xy` a point is written `Y,X` (app y first), for cutters whose X axis is the media feed. The swap is the last step: each app axis is transformed, rounded and checked against its own limit first, then the two numbers change places. Vevor: X is the feed. Jinka: the vendor's contour job puts the page's long side (the feed) first. | Vevor [1]; Jinka [I]; where the swap happens: FlatCraft rule | Vevor H 3 (VEV-EH); Jinka H jinka 3 (JI-T2) |
-| Direction and origin corner | Unknown per brand (a tester question, section 9), except on Jinka. The head moves left from the origin, and the origin is at the front right (I53-SM). The vinyl feeds from the back to the front: the first cut is at the origin at the front, later cuts come after the vinyl moved forward (I53-T2). A job written with `swap_xy` and no mirror (app y first as the feed, app x second across the carriage) came out turned 180 degrees on a 200 mm roll: every shape landed at (W - x, H - y), the knife went to the far left edge of the roll first, and the sizes were exact (I53-T2). So on the Jinka both axes are mirrored: the feed number (written first) is the roll length minus app y, the carriage number (written second) the roll width minus app x. The design's bottom edge is nearest the origin and its right edge nearest the origin's side. A double flip keeps the winding of every path, so the cut direction of closed shapes stays as it was. | Jinka XL Pro 1351 [1]; the same for the Jinka XL Pro 721 [I] (same board family) | I53-SM, I53-T2 |
+| Direction and origin corner | Unknown per brand (a tester question, section 9), except on Jinka. The head moves left from the origin, and the origin is at the front right (I53-SM). The vinyl feeds from the back to the front: the first cut is at the origin at the front, later cuts come after the vinyl moved forward (I53-T2). A job written with `swap_xy` and no mirror (app y first as the feed, app x second across the carriage) came out turned 180 degrees on a 200 mm roll: every shape landed at (W - x, H - y), the knife went to the far left edge of the roll first, and the sizes were exact (I53-T2). So on the Jinka both axes are mirrored: the feed number (written first) is the roll length minus app y, the carriage number (written second) the roll width minus app x. The design's bottom edge is nearest the origin and its right edge nearest the origin's side. A double flip keeps the winding of every path, so the cut direction of closed shapes stays as it was. | Jinka XL Pro 1351 [1], 721 [1] | I53-SM, I53-T2, I53-T4 |
 | Number form | Unsigned decimal integers: digits only, no sign, no decimal point, no leading zeros (zero is `0`). | FlatCraft choice (provisional) | - |
 | Never negative | A coordinate is never negative and never past the media size in units (`0..=round(width_mm * 40)` for X, `0..=round(height_mm * 40)` for Y, both ends included). With `swap_xy` the limit of the first number is the media height in units, and that of the second the media width. Chinese boards must never get negative numbers. | [M] | H 3 row "Negative coordinates" (IC `hpgl.py:36-38`, VEV-EH) |
 | Out of range | FlatCraft refuses a job with a point outside that range before any byte is built. It never clamps. The range is checked on the written X and Y, after the transform (scale included). | FlatCraft rule | - |
@@ -146,15 +154,19 @@ Five forms share one grammar (Plain, PenSelect and the three one command per lin
 this order:
 
 ```text
-job      = "IN;" [ "SP1;" ] [ "VS" v ";" ] { path } "PU0,0;" [ "SP0;" ] padding
-path     = "PU;" "PA" point ";" "PD;" draw { draw }
+job      = "IN;" [ "SP1;" ] [ "VS" v ";" ] { path } [ "VS" v ";" ] "PU0,0;" [ "SP0;" ] padding
+path     = [ "VS" v ";" ] "PU;" "PA" point ";" "PD;" draw { [ "VS" v ";" ] draw }
 draw     = "PA" point { "," point } ";"
 point    = x "," y
 ```
 
 - `SP1;` and `SP0;` are written in the pen select form only, and there both are always written.
-- `VS<v>;` comes right after `IN;` (after `SP1;` in the pen select form), only when the preset sets a
-  speed.
+- The first `VS<v>;` comes right after `IN;` (after `SP1;` in the pen select form), only when the preset
+  sets a speed.
+- A `VS<v>;` of a path stands before its `PU;` or between two of its draws. It is allowed only when the
+  job has the first one, and never with a higher speed than that ("Speed inside a job" below).
+- The `VS<v>;` before `PU0,0;` has the value of the first one. It is written only when the last path ended
+  at a slower speed.
 - The `PA` right after a path's `PU;` holds exactly one point: the path's first point.
 - After `PD;` come one or more `PA` commands with the rest of the path's points, in order.
 - In the one command per line forms, every `;` is followed by the form's line end: one LF
@@ -203,7 +215,19 @@ buffer [I]. [1] H 2.1 (VEV-EH).
 Why the Jinka page form follows the tester's job: a job that cut on a real Jinka (`I53-SM`, SignMaster
 Cut, #53) beats the vendor tool's sample job, which ends `PU0,0;!PG;` after `IN;PA;` (H jinka 3,
 JI-T3). Controller ruling, 2026-12-18. The `!PG;` form stays a contradiction (H 8) and a tester question
-(section 9). Cost if wrong: a Jinka that takes only `!PG;` ignores the page end; the tester can confirm.
+(section 9). `PG;` runs the job on the 1351 and the 721 (I53-T4).
+
+How SignMaster steers the knife, read from the tester's file (`I53-T3`; one job, so the numbers are
+settings of that person, not limits of the cutter):
+
+| Fact | Conf. | Source |
+|---|---|---|
+| The job holds the way of the knife holder: SignMaster compensates on the host. The path runs past a corner by the blade offset and goes on round it on an arc of that radius. The arcs of the corners between long lines give 0.40 to 0.42 mm. | [M] | I53-T3 |
+| An arc has few points: one chord for a turn of about 35 to 45 degrees, two up to about 80, three for 90 to 120. Its chords are about 0.2 mm (8 units) long. | [M] | I53-T3 |
+| Turns below about 30 degrees get no arc. A curve has one point per vertex, about 0.013 mm off the curve in the middle of a chord, and the turn keeps its sense. | [M] | I53-T3 |
+| One `PD` with one point per command, no point twice. | [M] | I53-T3 |
+| The first line is 2 mm long and alone, near the origin. It looks like a cut that turns the blade. | [I] | I53-T3 |
+| 37 of 40 closed shapes end about 0.1 mm past their start. About half of them start 0.5 mm after a corner. | [M] | I53-T3 |
 
 ### Speed
 
@@ -214,6 +238,32 @@ JI-T3). Controller ruling, 2026-12-18. The `!PG;` form stays a contradiction (H 
 | `1 <= v <= 1000`. A value outside that range is an error and nothing is written. | FlatCraft rule | - |
 | The value is written as is, in the cutter's own unit. FlatCraft does not convert it. | FlatCraft rule | - |
 | The range covers every brand in H 4: Roland 1-85 cm/s, Vevor EH-720TS 20-400 mm/s. Summa gives 50-1000 mm/s on the panel, but the unit of its `VS` argument is only inferred (cm/s), so the upper bound 1000 is a FlatCraft bound, not a Summa fact. | [1] for Roland and Vevor; [I] for the Summa `VS` unit | H 4 (ROL-1850, VEV-EH, SUM-SS) |
+
+### Speed inside a job
+
+What the manuals say. No cutter has confirmed a changed `VS` inside a job, or one between two draws (section 9,
+question 12).
+
+| Fact | Conf. | Source |
+|---|---|---|
+| On an HP plotter on a serial line `VS` goes through the buffer and runs in order like every other HPGL instruction. So it takes effect at its place in the job, not when it arrives. | [1] | H corner 2.1 (HP75) |
+| A `VS` stays in effect until the next `VS`, `IN` or `DF`. | [M] | H corner 2.1 (HP2D, HP75) |
+| `VS` sets the speed with the pen down. The speed with the pen up depends on the device. | [M] | H corner 2.1 (HP2D, HP75) |
+| On the HP 7475A a `VS` with a value also lowers the acceleration. | [1] | H corner 2.1 (HP75) |
+| Many cutters use a `VS` from the computer only when their panel is set to allow it. | [M]; [1] for most single brands | H corner 2.2 |
+| No manual says whether the head stops at a `VS` between two draws. | gap | H corner 2.1 |
+
+What FlatCraft makes of it:
+
+| Rule | Conf. | Source |
+|---|---|---|
+| A `VS` may stand before the `PU;` of a path, between two draws, and once before the job end (next row), nowhere else after the setup. | FlatCraft rule, based on the buffer order | H corner 2.1 |
+| A job that slowed down ends at the speed it began with: when the `VS` sent last is a slower one, the first one is sent again right before `PU0,0;`. A `VS` stays in effect until the next one (above), so a slow one would last beyond the job. | FlatCraft rule, based on how long a `VS` lasts | H corner 2.1 (HP2D, HP75) |
+| Only a job that began with a `VS` has a later one. Without the first one the cutter runs at the speed of its panel, which FlatCraft does not know and could not go back to. | FlatCraft rule | - |
+| No later `VS` is above the first one, the speed the preset sets. | FlatCraft rule | - |
+| A `VS` always has a value. The bare `VS;` is never written: on the HP 7475A it goes back to the default speed and acceleration of the plotter, and not to the speed of the job. | the 7475A: [1]; never written: FlatCraft rule | `docs/protocol/research/corner-speed-planners.md` section 11 (HP75 p. 3-3) |
+| The value is in the cutter's own unit, like the first one. FlatCraft only compares it with the first one and never converts it. | FlatCraft rule | - |
+| Not in the Jinka page form, which has no `VS` at all. | FlatCraft rule | "Speed" above |
 
 ### Padding
 
@@ -243,11 +293,28 @@ from this document. All are FlatCraft rules.
 - The preset's `units_per_mm` must be 40, and its `scale_x` and `scale_y` must be within the profile
   scale range (`SCALE_RANGE`).
 - The speed rule of section 5 and the coordinate range of section 2 hold.
+- A path has one speed per point, or none (then all of it runs at the speed of the preset). A point's
+  speed is that of the move to it. No cut leads to the first point, so its speed is that of the move after
+  it.
+- Speeds of a path need a preset with a speed and with host compensation. Without one of them, and in
+  the Jinka page form, they are an error, never left out in silence, also when they would change nothing.
+- No speed of a path is above the speed of the preset, or below the slowest one of the cutter (its
+  `vs_range`, else the range of section 5). Anything else is an error, not a clamp.
+- A `VS` is written only where the speed changes, compared with the one written last, also across a lift.
+  When a path begins at another speed, the `VS` comes before its `PU;`.
+- When the `VS` written last is not the speed of the preset, that speed is written once more, right before
+  `PU0,0;`. This one is an end line of the listing.
+- A job that is stopped, or whose sending failed, does not get that last `VS`: after a part of a job
+  nothing more is sent. So the cutter can stay at the speed of a corner, until the next `VS`, `IN` or `DF`
+  (section 5). Every job of FlatCraft begins with `IN;`. On a cutter that writes the speed to its panel
+  (question 14) the panel can show the slow one.
+- A `PA` holds points of one speed only: the draws are cut at the speed changes first, and then into the
+  `PA` of the form. A point that is left out takes its speed with it.
 - Every check runs before the first byte is built. A failed check writes nothing.
 - The listing (the human-readable view of the job) has one line per command, without its `;` and line
-  end. Setup lines (`IN`, `SP1`, `VS`) and end lines (`PU0,0`, `SP0`, `PG`) carry a description. Path
-  lines carry the path's note. The padding (one space, or the Vevor padding) and the CR LF after `PG;`
-  have no line.
+  end. Setup lines (`IN`, `SP1`, `VS`) and end lines (the last `VS`, `PU0,0`, `SP0`, `PG`) carry a description. Path
+  lines carry the path's note, a `VS` of the path too. The padding (one space, or the Vevor
+  padding) and the CR LF after `PG;` have no line.
 - The Jinka page form refuses a speed (section 5) before any byte is built.
 - With `swap_xy` the emitter swaps each point after it was rounded and checked against the media
   limit of its own app axis (section 2).
@@ -355,6 +422,37 @@ IN;\nPU;\nPA700,1300;\nPD;\nPA1900,1300;\nPA1900,1900;\nPA701,1900;\nPA700,1300;
 ```
 
 217 bytes.
+
+### Speeds inside a path
+
+The reference for the test `a_speed_change_sits_between_two_draws`. It is not in `jobs.json`. The same
+medium as above, host compensation, speed 20, and two paths:
+
+| Path | Points (x, y in mm) | Speed of the move to each point |
+|---|---|---|
+| 1, a square | (10,20), (39,20), (40,20), (40,21), (40,50), (10,50), (10,20) | 20, 20, 5, 5, 20, 20, 20 |
+| 2 | (50,5), (80,5) | 5, 5 |
+
+Plain:
+
+```text
+IN;VS20;PU;PA700,1300;PD;PA1860,1300;VS5;PA1900,1300,1900,1340;VS20;PA1900,2500,700,2500,700,1300;VS5;PU;PA2300,700;PD;PA3500,700;VS20;PU0,0; 
+```
+
+With pen select, as Plain with `SP1;` after `IN;` and `SP0;` after `PU0,0;`:
+
+```text
+IN;SP1;VS20;PU;PA700,1300;PD;PA1860,1300;VS5;PA1900,1300,1900,1340;VS20;PA1900,2500,700,2500,700,1300;VS5;PU;PA2300,700;PD;PA3500,700;VS20;PU0,0;SP0; 
+```
+
+One command per line. The line end comes after a `VS` like after every command:
+
+```text
+IN;\nVS20;\nPU;\nPA700,1300;\nPD;\nPA1860,1300;\nVS5;\nPA1900,1300;\nPA1900,1340;\nVS20;\nPA1900,2500;\nPA700,2500;\nPA700,1300;\nVS5;\nPU;\nPA2300,700;\nPD;\nPA3500,700;\nVS20;\nPU0,0;\n 
+```
+
+The CR LF form has `\r\n` in place of every `\n`, and the padded form `@ @` and 101 spaces in place of the
+last space.
 
 ### Jinka page
 
@@ -483,8 +581,17 @@ Limits that a valid job (and a clean prefix) must keep:
 - The Jinka page form: every `PU` and `PD` holds exactly one point. A path is one `PU<x>,<y>;` and one
   or more `PD<x>,<y>;`. The last command before `PG;` is a `PU<x>,<y>;` with any point (the emitter
   writes `PU0,0;`, the tester's job has `PU94,0;`), and `PG;` is followed by CR LF and nothing else.
-- `VS` is 1 to 1000, only right after `IN;` (after `SP1;` in the pen select form; after `IN;` and its
-  line end in the line forms), at most once. Never in the Jinka page form.
+- `VS` is 1 to 1000, always with a value. Never in the Jinka page form.
+- The first `VS` stands only right after `IN;` (after `SP1;` in the pen select form; after `IN;` and its
+  line end in the line forms).
+- A later `VS` needs that first one, and its value is not above the first one's. It stands only before the
+  `PU;` of a path (the first path included) or between two draws of one path. So it never follows another
+  later `VS`, a `PU;`, the move after it or a `PD;`.
+- One more place for a later `VS`: after the last draw, before `PU0,0;`. Only the value of the first `VS`
+  may stand there, and only after a slower one. The check does not ask for it: a job that
+  ends slow is `ok` too.
+- The check does not know the preset, so it does not check a `VS` against the cutter's `vs_range`. The
+  emitter does (section 6).
 - `SP1;` and `SP0;` appear in the pen select form only, and there both must appear, each at its one
   place.
 - The line end follows every `;` in the line forms and appears nowhere else. No LF and no CR appear in
@@ -511,11 +618,14 @@ Grammar of each new form for the check, in short (the full grammar is section 5)
 | 4 | USCutter LaserPoint: a bare `PU;` at the end left the display at "Waiting" until a power cycle; end with `PU0,0;`. H says the source of this report could not be found again, so treat it as unconfirmed. | Every job ends with `PU0,0;`. | H 9 has no question for it. FlatCraft's own: on a LaserPoint, end one job with `PU0,0;` and one with `PU;`, and watch the display. | [1], source unlocated | H 6 |
 | 5 | USCutter MH MK2 over usblp: commands corrupted every 68 to 72 bytes unless each command ends with LF. | The one command per line form (section 5). | Send a long job with and without LF after each command over the printer-class port. | [1] | H 2.1, H 6 (IC#367), H 9 question 4 |
 | 6 | `VS` unit and range per brand (cm/s or mm/s). | `VS` off by default; when on, written as is, 1 to 1000. | Send `VS100;` and other values and watch the panel and the cut. | [1] each | H 4, H 9 question 5 |
-| 7 | Jinka job end: the tester's job ends `PG;` and cut; the vendor tool's jobs end `!PG;`. | The Jinka page form ends `PU0,0;PG;` and one CR LF (section 5). `!PG;` is `unrecognised`. | Send the golden with `PG;`, with `!PG;` and with no page end, and see which ones run. | [1] each | I53-SM, H jinka 3 (JI-T3), H 8, H 9 question 18 |
-| 8 | Jinka axes: the head moves left from the origin, the origin is at the front right, the vinyl feeds from the back to the front. Without a mirror the 1351 cut the design turned 180 degrees. | The Jinka presets write with `swap_xy` and mirror both axes across the job's roll (section 2). | Cut a triangle that points right and a heart below a square on the 721 too, and check that both come out as on the canvas. | 1351 [1], 721 [I] | I53-SM, I53-T2, H 9 question 16 |
+| 7 | Jinka job end: the tester's job ends `PG;` and cut; the vendor tool's jobs end `!PG;`. Answered for `PG;`: it runs the job on the 1351 and the 721. | The Jinka page form ends `PU0,0;PG;` and one CR LF (section 5). `!PG;` is `unrecognised`. | Only if a Jinka ever ignores a job: send the golden with `!PG;` and with no page end, and see which ones run. | [1] each | I53-SM, I53-T4, H jinka 3 (JI-T3), H 8, H 9 question 18 |
+| 8 | Jinka axes: the head moves left from the origin, the origin is at the front right, the vinyl feeds from the back to the front. Without a mirror the 1351 cut the design turned 180 degrees. Answered: with the mirrors both models cut as on the canvas. | The Jinka presets write with `swap_xy` and mirror both axes across the job's roll (section 2). | Nothing, it is confirmed with 0.3.1. | 1351 [1], 721 [1] | I53-SM, I53-T2, I53-T4, H 9 question 16 |
 | 9 | Jinka speed and force: the 1351 (2019) takes them only from its panel, the 720 (2025) from the software. | No `VS` in the Jinka page form; panel values rule. | Find out which commands SignMaster sends for speed on the 720 (print to file). | [1] | I53-SM, H 9 questions 17 and 21 |
 | 10 | Vevor SK-720T: one tool sends a prelude `PU;PU0,0;PU;IN;PA;PU;` and a trailer. | FlatCraft sends neither: the CR LF form starts with `IN;` (section 5). | Send the CR LF golden without the prelude and see whether it cuts. | [1] | H 5 (TRF), H 9 question 22 |
 | 11 | Write size and pauses on `0483:5750` boards. | 64 bytes with no pause by default, 16 bytes with 10 ms on the SK-720T (section 10). | Send a long job and watch for lost data or stalls. | [1] each | H 8 row "Write size on 0483:5750 boards", H 9 question 19 |
+| 12 | Does a cutter take a `VS` inside a job, and does the head stop at one between two draws? HP's manual says that a `VS` works at its place in the job, and no manual says anything about a stop (section 5, "Speed inside a job"). One tool for the Vevor EH-720TS sends `SP2;VS80;` and later `SP1;VS80;` in one job, and that works on its author's machine: the same value, at a tool change with the pen up. No cutter has confirmed a changed `VS`, or one between two draws. | A later `VS` is written only when the preset sets a speed, and only where the speed changes. | Set the panel so that the cutter takes the speed from the computer. Then run the jobs H1 to H4 of the research note: time the lines, and look and listen for a stop at each `VS`. | [1] for the order and for the Vevor job, [M] for lasting; a changed `VS` is unknown on a cutter | H corner 2.1, 2.3 (VEV-EH), 6.2 |
+| 13 | Does `VS` also change the speed with the knife up? The HP manuals say that `VS` is the speed with the pen down and that the speed with the pen up depends on the device. Mimaki cutters have an own command for that speed (`ZA`). For the other cutters our notes say nothing. | A path that ends slow leaves its speed active for the next `PU;` and `PA`. Before `PU0,0;` the set speed is sent again. The cut stays right; if the answer is yes, those moves take longer. | One job with a low and one with a high `VS`, each with short cuts far apart. Compare the time of the moves between the cuts. | [M] for HP and Mimaki, unknown for the others | H corner 2.1 (HP2D, HP75), H 4 (MIM-FX) |
+| 14 | Vevor EH-720TS: the speed that is sent is written to the panel. Nothing says whether that wears out a memory when a job has many `VS`. | Nothing special: a `VS` only where the speed changes. | Watch whether the speed on the panel changes during a job, and whether it stays there after the job. | [1]; the wear: [I] | H corner 2.2 (VEV-EH) |
 
 ## 10. Sending over USB (printer class)
 

@@ -24,7 +24,7 @@ fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
 }
 
 fn to_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
 }
 
@@ -268,6 +268,7 @@ fn show_switches_are_dimmed_without_a_plan() {
             .is_disabled()
     };
     assert!(!dimmed(&h, "Grid"));
+    assert!(!dimmed(&h, "Material colours"), "it needs no plan");
     for name in ["Order numbers", "Travel", "Weed paths", "Kept and waste"] {
         assert!(dimmed(&h, name), "{name}");
     }
@@ -415,7 +416,7 @@ fn send_reason_shows_under_the_button() {
 /// The top of the Details header and the bottom of the panel's heading.
 fn details_gap(h: &AppHarness) -> f32 {
     let details = h.get_by_role_and_label(Role::Button, "Details").rect();
-    let heading = h.get_by_label("Collapse the Cut panel").rect();
+    let heading = h.get_by_label("Collapse the Plan panel").rect();
     details.top() - heading.bottom()
 }
 
@@ -495,7 +496,7 @@ fn details_is_open_by_default() {
     let painted = texts_of(&common::painted(&h));
     assert!(painted.contains(&summary), "{summary} in {painted:?}");
     // The fold lasts: leaving Cut and coming back keeps it folded.
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     to_cut(&mut h);
     let details = h.get_by_role_and_label(Role::Button, "Details");
@@ -508,7 +509,7 @@ fn playback_always_present_in_cut() {
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
-    // Nothing to cut yet: the bar is there all the same.
+    // Nothing to send yet: the bar is there all the same.
     assert!(h.query_by_label("Toolpath").is_some());
     let canvas = app(&h).ui.cut.canvas_rect;
     import_square(&s);
@@ -522,15 +523,42 @@ fn playback_always_present_in_cut() {
     assert!(bar.top() >= canvas.bottom());
 }
 
+/// The slider under the plan says what it does, and on an empty design why
+/// it is dimmed.
+#[test]
+fn the_slider_under_the_plan_has_a_card() {
+    use flatcraft::ui::timeline::{PLAN_NOTHING, PLAN_SLIDER_CARD};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s.clone(), false);
+    no_tooltip_delay(&mut h);
+    to_cut(&mut h);
+    let says = |h: &mut AppHarness, text: &str| {
+        let slider = h.get_by_role_and_label(Role::Slider, "Toolpath");
+        let at = slider.rect().center();
+        h.hover_at(at);
+        h.run_plan();
+        h.run_plan();
+        h.query_by_label_contains(text).is_some()
+    };
+    assert!(says(&mut h, PLAN_SLIDER_CARD) && says(&mut h, PLAN_NOTHING));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    import_square(&s);
+    h.run_plan();
+    assert!(says(&mut h, PLAN_SLIDER_CARD) && !says(&mut h, PLAN_NOTHING));
+}
+
 /// Opens the list of the group `g` from its footer.
 fn open_list(h: &mut AppHarness, g: BarGroup) {
     h.get_by_label(&cut_bar::footer_name(g)).click();
     h.run_plan();
 }
 
-/// Closes an open list with a click on the canvas.
+/// Closes an open list with a click on the canvas, low on its left
+/// side: a long list (the Material list) reaches below the canvas centre.
 fn close_list(h: &mut AppHarness) {
-    let at = app(h).ui.cut.canvas_rect.center();
+    let c = app(h).ui.cut.canvas_rect;
+    let at = egui::pos2(c.left() + 40.0, c.bottom() - 40.0);
     common::click_at(h, at);
     h.run_plan();
 }
@@ -932,14 +960,14 @@ fn open_in_materials_opens_the_material() {
     let at = b.rect().center();
     h.hover_at(at);
     wait(&mut h, "the card", |h| {
-        h.query_by_label_contains("Opens Copy paper in the Materials window")
+        h.query_by_label_contains("Opens Copy paper in Materials")
             .is_some()
     });
     h.get_by_role_and_label(Role::Button, cut_bar::EDIT_MATERIAL)
         .click();
     h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Materials);
     let w = &app(&h).ui.materials;
-    assert!(w.open);
     assert_eq!(w.selected.as_deref(), Some("copy-paper"));
     // No card promises a window that is already there, sends the person
     // to the Settings page that is gone, or promises a release.
@@ -949,7 +977,7 @@ fn open_in_materials_opens_the_material() {
         assert!(!card.contains("in the presets."), "{card}");
         assert!(!card.contains("next FlatCraft"), "{card}");
     }
-    assert!(job.contains("in the Materials window"), "{job}");
+    assert!(job.contains("in Materials, under Your notes"), "{job}");
 }
 
 /// Steady feed in the Material list is read-only and says how to change
@@ -1052,19 +1080,14 @@ fn the_simulation_view_closes_on_leaving_cut_or_the_document() {
         assert!(app(h).ui.cut.sim_view);
     };
     open(&mut h);
-    for name in ["Order numbers", "Travel", "Weed paths", "Kept and waste"] {
+    for name in cut_bar::SHOW_NAMES {
         let n = h.get_by_role_and_label(Role::CheckBox, name);
-        assert!(n.accesskit_node().is_disabled(), "{name}");
+        assert_eq!(n.accesskit_node().is_disabled(), name != "Grid", "{name}");
     }
-    assert!(
-        !h.get_by_role_and_label(Role::CheckBox, "Grid")
-            .accesskit_node()
-            .is_disabled()
-    );
     // Prepare and back: closed.
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     assert!(!app(&h).ui.cut.sim_view, "leaving Cut closes it");
     // Another document: closed.
@@ -1092,7 +1115,7 @@ fn show_switches_wait_for_the_first_plan() {
         flatcraft_engine::job::build_classified(input)
     });
     no_tooltip_delay(&mut h);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     for _ in 0..3 {
         h.step();
     }
@@ -1381,6 +1404,7 @@ fn the_show_group_is_icon_toggles() {
         "Travel",
         "Weed paths",
         "Kept and waste",
+        "Material colours",
     ] {
         // The switch is there (its name is its accessible name) ...
         h.get_by_role_and_label(Role::CheckBox, name);
@@ -1390,6 +1414,18 @@ fn the_show_group_is_icon_toggles() {
             "{name} is written in the bar"
         );
     }
+    // Two rows of three.
+    let rects: Vec<egui::Rect> = cut_bar::SHOW_NAMES
+        .iter()
+        .map(|n| h.get_by_role_and_label(Role::CheckBox, n).rect())
+        .collect();
+    assert_eq!(rects.len(), 6);
+    for i in 0..3 {
+        assert_eq!(rects[i].top(), rects[0].top(), "first row");
+        assert_eq!(rects[i + 3].top(), rects[3].top(), "second row");
+        assert_eq!(rects[i].left(), rects[i + 3].left(), "one under the other");
+    }
+    assert!(rects[3].top() >= rects[0].bottom());
 }
 
 /// Inside Cut the active states are the cut magenta, never the Prepare
@@ -1412,8 +1448,8 @@ fn active_states_in_cut_use_the_cut_accent() {
         })
         .collect();
     assert!(strokes.contains(&t.cut_ink), "{strokes:?}");
-    assert!(!strokes.contains(&t.prepare_ink));
-    assert!(!strokes.contains(&t.accent_prepare));
+    assert!(!strokes.contains(&t.layout_ink));
+    assert!(!strokes.contains(&t.accent_layout));
 }
 
 /// Material leads its group: its label is larger than the other labels
@@ -1536,6 +1572,42 @@ fn the_machine_combo_lists_machines_simulators_and_add() {
     }
     // A kind you have a machine of is not offered again.
     assert!(h.query_by_label("Add File Output (GPGL Cameo 2)").is_none());
+}
+
+/// One simulator for every plotter model, as its card says: a machine on a
+/// preset of the person's own adds none, and the one of the design's machine
+/// shows. The one the design is on stays in the list.
+#[test]
+fn the_machine_list_has_one_simulator_per_model() {
+    let (_d, s, mut h) = cut_with_square();
+    {
+        let mut g = s.lock().unwrap();
+        let mut p = g.profiles.plotter("silhouette-cameo-2").unwrap();
+        p.id = "user-shop".into();
+        p.name = "Shop".into();
+        g.profiles
+            .save_user_plotter(&p, "silhouette-cameo-2")
+            .unwrap();
+    }
+    add_machine(&s, "user-shop", "Kitchen");
+    h.run_plan();
+    let simulators = |h: &mut AppHarness| {
+        open_machines(h);
+        let names = ["Simulator (Silhouette Cameo 2)", "Simulator (Shop)"];
+        let shown = names.map(|n| h.query_by_label(n).is_some());
+        close_list(h);
+        shown
+    };
+    assert_eq!(simulators(&mut h), [true, false], "on File Output");
+    run(&s, "job.set_plotter", json!({ "id": "user-shop" }));
+    h.run_plan();
+    assert_eq!(simulators(&mut h), [false, true], "on Kitchen");
+    for sim in ["simulator:user-shop", "simulator:silhouette-cameo-2"] {
+        run(&s, "job.set_plotter", json!({ "id": sim }));
+        h.run_plan();
+        let own = sim == "simulator:user-shop";
+        assert_eq!(simulators(&mut h), [!own, own], "on {sim}");
+    }
 }
 
 #[test]
@@ -1702,7 +1774,7 @@ fn a_closed_document_forgets_its_machine_pick() {
     h.get_by_label("Spare").click();
     h.run_plan();
     let doc = s.lock().unwrap().doc().id();
-    assert!(app(&h).ui.cut.machine_pick.contains_key(&doc));
+    assert!(s.lock().unwrap().machine_pick(doc).is_some());
     run(&s, "document.new", json!({}));
     run(
         &s,
@@ -1710,7 +1782,7 @@ fn a_closed_document_forgets_its_machine_pick() {
         json!({ "doc_id": doc, "discard_changes": true }),
     );
     h.run_plan();
-    assert!(!app(&h).ui.cut.machine_pick.contains_key(&doc));
+    assert!(s.lock().unwrap().machine_pick(doc).is_none());
 }
 
 #[test]
@@ -1892,4 +1964,57 @@ fn hpgl_usb_cards_speak_of_the_panel_not_a_file() {
     wait(&mut h, "the USB card", |h| {
         h.query_by_label_contains(card).is_some()
     });
+}
+
+/// The material colour of step `id` as steps.list lists it.
+fn listed_material_colour(s: &SharedSession, id: u32) -> Value {
+    run(s, "steps.list", json!({}))["steps"]
+        .as_array()
+        .expect("a list of steps")
+        .iter()
+        .find(|st| st["id"] == json!(id))
+        .expect("the step")["material_colour"]
+        .clone()
+}
+
+#[test]
+fn prepare_sets_the_active_steps_material_colour() {
+    use flatcraft::ui::objects::material_colour_name;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let b = import_square(&s);
+    run(&s, "steps.add", json!({}));
+    run(&s, "object.set_step", json!({ "ids": [b], "step": 2 }));
+    run(&s, "steps.show", json!({ "id": 2, "active": true }));
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    open_list(&mut h, BarGroup::Material);
+    let undo = undo_len(&s);
+    h.get_by_role_and_label(Role::Button, &material_colour_name("Red"))
+        .click();
+    h.run_plan();
+    assert_eq!(listed_material_colour(&s, 2), json!("#D62828"));
+    assert_eq!(listed_material_colour(&s, 1), Value::Null, "only step 2");
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    run(&s, "edit.undo", json!({}));
+    assert_eq!(listed_material_colour(&s, 2), Value::Null, "Undo clears it");
+}
+
+#[test]
+fn a_one_step_project_shows_none_by_default() {
+    use flatcraft::ui::objects::material_colour_name;
+    let (_d, s, mut h) = cut_with_square();
+    open_list(&mut h, BarGroup::Material);
+    let selected = |h: &AppHarness, name: &str| {
+        h.get_by_role_and_label(Role::Button, &material_colour_name(name))
+            .accesskit_node()
+            .toggled()
+            == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(selected(&h, "None"), "None is marked");
+    for name in flatcraft::ui::theme::MATERIAL_COLOUR_NAMES {
+        assert!(!selected(&h, name), "{name} is not marked");
+    }
+    assert_eq!(listed_material_colour(&s, 1), Value::Null);
 }

@@ -30,5 +30,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# The bench tool's host-compensated jobs use FlatCraft's own knife stage.
+flatcraft-path = { path = "../flatcraft-path" }
 proptest.workspace = true
 tempfile.workspace = true

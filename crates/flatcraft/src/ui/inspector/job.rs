@@ -1,8 +1,8 @@
-//! The Job panel: what this cut uses. Machine and material (plotter, mat,
+//! The Job panel: what this job uses. Machine and material (plotter, mat,
 //! material and the test cut hint), the cut values (speed, force and
 //! passes, with a change dot against the material), the order, and the
-//! folded Weeding, Material tips and Advanced sections. Prepare shows it
-//! when nothing is selected (or the job line asks for it). The Cut bar
+//! folded Weeding, Material tips and Advanced sections. Layout shows it
+//! when nothing is selected (or the job line asks for it). The Prepare bar
 //! shows the most used of its values and its lists the rest.
 
 use egui::{Response, RichText, Ui};
@@ -124,7 +124,7 @@ pub const SETTINGS: [(&str, &str); 16] = [
 /// The job line's summary of `snap`, with the state dot `dot`; `open`
 /// says the Job panel shows over a selection.
 pub fn summary(snap: &Snapshot, dot: Dot, open: bool) -> JobSummary {
-    // The machine by its own name, as the Machine row and the Cut bar
+    // The machine by its own name, as the Machine row and the Prepare bar
     // say. The preset's short name only when it is the start of that name
     // ("File" for "File Output"), so a short line never names the preset
     // instead of your machine ("Mum's Cricut" stays itself).
@@ -234,7 +234,7 @@ pub(crate) fn passes_word(n: u32) -> String {
 
 /// A combo box `width` wide with an entry per choice. `cards[i]` is the
 /// hover card of choice `i` (titled with its name), beside the list as in
-/// the Cut bar. Returns the combo and the picked value when it differs
+/// the Prepare bar. Returns the combo and the picked value when it differs
 /// from `current`. Its text is cut short when it does not fit, so the
 /// panel never grows.
 #[allow(clippy::too_many_arguments)]
@@ -273,22 +273,22 @@ pub fn combo<T: Clone + PartialEq>(
     (r, picked)
 }
 
-/// Prepare's way on to Cut, pinned at the foot of the right panel, and
+/// Layout's way on to Prepare, pinned at the foot of the right panel, and
 /// its card.
-pub const GO_TO_CUT: &str = "Go to Cut";
-pub const GO_TO_CUT_CARD: &str = "Check the cut and send it: the Cut screen shows the cut order, the machine and the Send button. Cmd+3 (Ctrl+3 on Windows and Linux) does the same.";
+pub const GO_TO_PREPARE: &str = "Go to Prepare";
+pub const GO_TO_PREPARE_CARD: &str = "Check the cut and send it: Prepare shows the cut order, the machine and the Send button. Cmd+3 (Ctrl+3 on Windows and Linux) does the same.";
 
-/// The Go to Cut button, `w` wide, in the cut colour like Send.
-pub fn go_to_cut(ui: &mut Ui, w: f32, t: &Tokens, actions: &mut Vec<Action>) {
-    let text = RichText::new(GO_TO_CUT).color(t.on_cut);
+/// The Go to Prepare button, `w` wide, in the cut colour like Send.
+pub fn go_to_prepare(ui: &mut Ui, w: f32, t: &Tokens, actions: &mut Vec<Action>) {
+    let text = RichText::new(GO_TO_PREPARE).color(t.on_cut);
     let b = ui.add_sized(
         [w, metrics::CONTROL],
         egui::Button::new(text).fill(t.accent_cut),
     );
-    set_name(ui, &b, GO_TO_CUT);
-    groups::card(&b, GO_TO_CUT, GO_TO_CUT_CARD, None, false);
+    set_name(ui, &b, GO_TO_PREPARE);
+    groups::card(&b, GO_TO_PREPARE, GO_TO_PREPARE_CARD, None, false);
     if b.clicked() {
-        actions.push(Action::SetWorkspace(super::super::Workspace::Cut));
+        actions.push(Action::SetWorkspace(super::super::Workspace::Prepare));
     }
 }
 
@@ -305,8 +305,10 @@ pub fn roll_width_card(max_mm: f64) -> String {
 
 /// The card of the Mat row.
 pub const MAT_CARD: &str = "The carrier sheet the material sits on, or the Roll when the material goes in without one. A mat's printed grid is where FlatCraft's 0,0 is, and the grid is the area that can be cut. A roll starts at its top edge, takes the Roll width below and is as long as your design.";
+/// [`MAT_CARD`] on a roll where only the size of the design counts.
+pub const MAT_CARD_ROLL: &str = "The carrier sheet the material sits on, or the Roll when the material goes in without one. On a roll the whole job starts at the origin, the corner where the knife waits. So it does not matter where your design lies in Layout, also beside the roll. Only its size counts.";
 /// The card of the Strategy row.
-pub const STRATEGY_CARD: &str = "The order this document cuts in. Quality cleans up the corners, Fast keeps the travel short, and Outlines last cuts every outline after the holes and inner pieces. New documents take it from Settings, Cutting.";
+pub const STRATEGY_CARD: &str = "The order this document cuts in. Quality cleans up the corners, Fast keeps the travel short, and Outlines last cuts every outline after the holes and inner pieces. New documents take it from Settings, Jobs.";
 
 /// The Job panel's sections.
 pub fn panel(
@@ -345,7 +347,7 @@ pub fn several(snap: &Snapshot) -> bool {
     snap.steps.len() > 1
 }
 
-/// Machine and material: the machine (the Cut bar's list), mat,
+/// Machine and material: the machine (the Prepare bar's list), mat,
 /// material, the skipped preset note and the test cut hint.
 fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let machine_name = super::super::cut_bar::machine_name(snap);
@@ -385,7 +387,7 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
                 blocks::labels(ui, &["Machine", "Mat", "Material"]);
             }
             let mut picked = None;
-            let machine_card = format!("{} Now: {machine_name}.", cut_bar::MACHINE_CARD);
+            let machine_card = cut_bar::machine_card_now(snap);
             blocks::row(ui, "Machine", &machine_card, None, |ui| {
                 let w = ui.available_width();
                 let (r, p) = cut_bar::machine_list(ui, snap, w, "flatcraft-job-machine");
@@ -426,7 +428,7 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
             let mut picked = None;
             let mut browse = false;
             // A material new to the cut log gets its test cut card in
-            // the Cut panel; here the Material row's card says so.
+            // the Plan panel; here the Material row's card says so.
             let mut material_card = materials::picker_card(snap);
             if materials::test_cut_due(ui.ctx(), snap) {
                 let name = snap
@@ -438,7 +440,7 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
             }
             blocks::row(ui, "Material", &material_card, None, |ui| {
                 // The picker, and the button that opens the material in
-                // the Materials window.
+                // Materials.
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = metrics::SPACE_4;
                     let button = icon_button_width(ui, IconLook::Boxed);
@@ -506,12 +508,12 @@ fn values(
             let force = held(CutValue::Force);
             let changed = (speed.is_none() && step.speed.is_some_and(|v| v != m.speed))
                 || (force.is_none() && step.force.is_some_and(|v| v != m.force))
-                || step.passes.is_some_and(|v| v != base.passes);
+                || (step.tool != Tool::Pen && step.passes.is_some_and(|v| v != base.passes));
             let mut s = format!(
                 "Speed {} · Force {} · {}",
                 speed.unwrap_or_else(|| step.speed.unwrap_or(m.speed).to_string()),
                 force.unwrap_or_else(|| step.force.unwrap_or(m.force).to_string()),
-                passes_word(step.passes.unwrap_or(m.passes))
+                passes_word(now_values(snap, m).passes)
             );
             if changed {
                 s.push_str(" · changed");
@@ -705,7 +707,7 @@ fn order(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui,
         ORDER,
         "Order",
-        "In which order the shapes are cut. The plan in the Cut workspace follows it.",
+        "In which order the shapes are cut. The plan in the Prepare workspace follows it.",
         strategy_name(current),
         false,
         |ui| {
@@ -761,7 +763,7 @@ pub const STRATEGY_HINTS: [&str; 3] = [
 
 /// The Order section's link to the strategy comparison, and its card.
 pub const COMPARE: &str = "Compare strategies";
-pub const COMPARE_CARD: &str = "Opens the simulation in the Cut workspace, where this job is simulated with each cut order side by side: the grade, the worst miss, the travel and the time. Pick one there. Nothing changes until you do.";
+pub const COMPARE_CARD: &str = "Opens the simulation in the Prepare workspace, where this job is simulated with each cut order side by side: the grade, the worst miss, the travel and the time. Pick one there. Nothing changes until you do.";
 
 /// The link to the strategy comparison, with its card.
 pub fn compare_link(ui: &mut Ui, why: Option<&str>, actions: &mut Vec<Action>) {
@@ -809,6 +811,18 @@ pub fn weeding_summary(snap: &Snapshot, sheet_kept: bool) -> String {
 /// changed, and the reset when its arrow was clicked (with a `source`).
 /// The Roll width row: the job's roll width, from 10 mm to the machine's
 /// widest roll (`job.set_roll_width`). Shown only on a roll.
+/// The width of the unit after a length field, in the font its label uses
+/// and in whole pixels as the label takes them: measured short, the row
+/// would ask for more than it has.
+pub fn mm_unit_width(ui: &Ui) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    ui.painter()
+        .layout_no_wrap("mm".into(), font, egui::Color32::PLACEHOLDER)
+        .size()
+        .x
+        .ceil()
+}
+
 fn roll_width_row(
     ui: &mut Ui,
     snap: &Snapshot,
@@ -821,14 +835,7 @@ fn roll_width_row(
     let mut typed = false;
     let card = format!("{} {}", roll_width_card(hi), calc::hint(Kind::Length));
     blocks::row(ui, ROLL_WIDTH, &card, None, |ui| {
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let unit = ui
-            .painter()
-            .layout_no_wrap("mm".into(), font, egui::Color32::PLACEHOLDER)
-            .size()
-            .x
-            .ceil();
-        let w = ui.available_width() - unit - ui.spacing().item_spacing.x;
+        let w = ui.available_width() - mm_unit_width(ui) - ui.spacing().item_spacing.x;
         let spec = Number::new(Field::new(Kind::Length).range(lo, hi))
             .decimals(0, 2)
             .unit("mm")
@@ -870,18 +877,8 @@ fn weed_mm(
         calc::hint(Kind::Length)
     );
     let row = blocks::row_dimmed(ui, label, &card, why, source, |ui| {
-        // The field fills the value column, less the unit after it. The
-        // unit is measured in the font its label uses, in whole pixels as
-        // the label takes them: measured short, the row would ask for more
-        // than it has.
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let unit = ui
-            .painter()
-            .layout_no_wrap("mm".into(), font, egui::Color32::PLACEHOLDER)
-            .size()
-            .x
-            .ceil();
-        let w = ui.available_width() - unit - ui.spacing().item_spacing.x;
+        // The field fills the value column, less the unit after it.
+        let w = ui.available_width() - mm_unit_width(ui) - ui.spacing().item_spacing.x;
         let spec = Number::new(Field::new(Kind::Length).range(lo, hi))
             .decimals(0, 2)
             .unit("mm")
@@ -926,7 +923,7 @@ fn weeding(ui: &mut Ui, snap: &Snapshot, sheet_kept: bool, t: &Tokens, actions: 
 }
 
 /// The rows of the Weeding section: weed box, its margin and one box
-/// per object, weed lines and their spacing (`job.set_weeding`). The Cut
+/// per object, weed lines and their spacing (`job.set_weeding`). The Prepare
 /// bar shows the box and the lines in its Weeding group and the other
 /// three in that group's list ([`weeding_values`]).
 pub fn weeding_rows(
@@ -1124,7 +1121,7 @@ fn weed_spacing_row(ui: &mut Ui, snap: &Snapshot, pen: Option<&str>, out: &mut W
     out.add(v.map(|v| json!({ "spacing_mm": v })), reset);
 }
 
-/// The weeding values the Cut bar's Weeding list holds: box margin, one
+/// The weeding values the Prepare bar's Weeding list holds: box margin, one
 /// box per object and line spacing, each dimmed with the reason while
 /// the box or the lines are off, with the change dot and the reset arrow
 /// against FlatCraft's defaults, as in the Job panel. Every change is one
@@ -1200,7 +1197,7 @@ pub fn tips_summary(snap: &Snapshot) -> String {
 /// The card of the Material tips section for the material `name`.
 pub fn tips_card(name: &str) -> String {
     format!(
-        "Tips that come with {name}: which side goes up and how to weed, and your own notes on the plotter and the material. Plotter notes go in Settings, in the plotter presets; notes on a material go in the Materials window, under Your notes."
+        "Tips that come with {name}: which side goes up and how to weed, and your own notes on the plotter and the material. Plotter notes go in Machines, under Presets; notes on a material go in Materials, under Your notes."
     )
 }
 
@@ -1225,7 +1222,7 @@ fn tips(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
 }
 
 /// The material's tips and the person's notes on the plotter and the
-/// material: the Material tips section, and the Cut bar's Material list.
+/// material: the Material tips section, and the Prepare bar's Material list.
 pub fn tips_body(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     let mut any = false;
     if let Some(tips) = snap
@@ -1237,7 +1234,7 @@ pub fn tips_body(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
         any = true;
     }
     if let Some(p) = &snap.plotter {
-        let change = format!("Change them in Settings, in the presets of {}.", p.name);
+        let change = format!("Change them in Machines, under Presets, on {}.", p.name);
         any |= preset_notes(ui, "Plotter notes", &p.name, p.notes.as_deref(), &change, t);
     }
     if let Some(m) = &snap.material {
@@ -1246,14 +1243,14 @@ pub fn tips_body(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
             "Material notes",
             &m.name,
             Some(m.notes.as_str()),
-            "Change them in the Materials window, under Your notes.",
+            "Change them in Materials, under Your notes.",
             t,
         );
     }
     if !any {
         blocks::note(
             ui,
-            "No tips for this material, and no notes yet. Add notes on the plotter in Settings, in the plotter presets; notes on a material go in the Materials window, under Your notes.",
+            "No tips for this material, and no notes yet. Add notes on the plotter in Machines, under Presets; notes on a material go in Materials, under Your notes.",
             t.text_dim,
         );
     }
@@ -1294,7 +1291,7 @@ fn preset_notes(
 pub const STEADY_COPY_TO_CHANGE: &str = "Make your own copy of this material to change it.";
 
 /// How to change Steady feed of your own material.
-pub const STEADY_EDIT_TO_CHANGE: &str = "Change it with Edit in the Materials window.";
+pub const STEADY_EDIT_TO_CHANGE: &str = "Change it with Edit in Materials.";
 
 /// The Steady feed row of the job settings, read-only: (value, card).
 /// "On" only when the material has it and the plotter the job cuts with
@@ -1342,7 +1339,7 @@ fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>)
         ui,
         ADVANCED,
         "Advanced",
-        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode. They come from the material: its type, or the product when it sets its own. Below them, Lower, Standard and Higher try another force for this job, and Save as my setting keeps the job's values for next time.",
+        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode. They come from the material: its type, or the product when it sets its own. Below them, Lower, Standard and Higher try another force for this step, and Save as my setting keeps the step's values for next time.",
         &summary,
         false,
         |ui| advanced_rows(ui, snap, t, actions),
@@ -1370,7 +1367,7 @@ pub fn advanced_summary(snap: &Snapshot) -> String {
 
 /// The rows of the Advanced section: the material's blade depth,
 /// overcut, track enhancing and corner mode, read-only, then Lower /
-/// Standard / Higher and "Save as my setting". The Cut bar's Material
+/// Standard / Higher and "Save as my setting". The Prepare bar's Material
 /// list shows them too.
 pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let Some(m) = &snap.material else {
@@ -1495,13 +1492,17 @@ fn job_buttons(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 }
 
 /// The values the active step cuts with: its overrides, else what its
-/// material gives in the step's own pool.
+/// material gives in the step's own pool. A pen draws every line once,
+/// whatever the passes say.
 fn now_values(snap: &Snapshot, m: &flatcraft_materials::MaterialProfile) -> CutValues {
     let step = snap.step();
     CutValues {
         speed: step.speed.unwrap_or(m.speed),
         force: step.force.unwrap_or(m.force),
-        passes: step.passes.unwrap_or(m.passes),
+        passes: match step.tool {
+            Tool::Pen => 1,
+            Tool::Blade => step.passes.unwrap_or(m.passes),
+        },
         blade_depth: step_depth(step, m),
     }
 }
@@ -1626,7 +1627,7 @@ pub const BACK_TO_SUGGESTION: &str = "Back to the suggestion";
 pub const BACK_TO_SUGGESTION_HINT: &str = "Puts FlatCraft's suggestion back for this step. It clears the speed, force, passes and blade setting set by hand here, in one undo step.";
 /// The card of the "This job" line.
 pub const THIS_JOB_TITLE: &str = "This job";
-pub const THIS_JOB_HINT: &str = "This step cuts with values set by hand, not with your setting or FlatCraft's suggestion: typed in the cut values, picked with Use this or Lower, Standard and Higher, or the step's own passes or blade setting. They count for this job only. If the cut works and you rate it, they become your setting.";
+pub const THIS_JOB_HINT: &str = "This step cuts with values set by hand, not with your setting or FlatCraft's suggestion: typed in the cut values, picked with Use this or Lower, Standard and Higher, or the step's own passes or blade setting. They count for this step only. If the cut works and you rate it, they become your setting.";
 /// The card of the line that says why a setting ended.
 pub const ENDED_TITLE: &str = "Setting ended";
 pub const ENDED_HINT: &str = "A cut with your setting went wrong, so FlatCraft stopped using it and suggests new values from all your cuts. Rate your next cut: if it works, it becomes your setting.";
@@ -1649,7 +1650,7 @@ fn card_line(ui: &mut Ui, text: &str, ink: egui::Color32, title: &str, card: &st
     r
 }
 
-/// The material's lines on the Job card and in the Cut bar's Material
+/// The material's lines on the Job card and in the Prepare bar's Material
 /// list, for a cutter FlatCraft drives (an export shows none):
 ///
 /// - "Your setting: ..." while the step cuts with it, or "This job: ...
@@ -1724,7 +1725,9 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
             );
         });
     }
-    if let Some(note) = &m.note {
+    // A pen draws every line once: nobody asks how its passes cut.
+    let note = if pen.is_some() { &base.note } else { &m.note };
+    if let Some(note) = note {
         card_line(ui, note, t.text_dim, QUIET_NOTE_TITLE, QUIET_NOTE_HINT);
     }
     blocks::buttons_line(ui, |ui| {
@@ -1850,6 +1853,31 @@ pub const MAT_LAST: &str = "This is the last step: the job ends after it, so the
 /// The card of the Colour row.
 pub const COLOUR_CARD: &str = super::super::objects::STEP_COLOUR_CARD;
 
+/// The row label of a step's material colour.
+pub const MATERIAL_COLOUR: &str = super::super::objects::MATERIAL_COLOUR;
+
+/// The Material colour row of the active step: None, the material
+/// colours and "Other colour...". A pick is one `steps.set`, so one undo
+/// step. In the step section and in the Prepare bar's Material list.
+pub fn material_colour_row(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+    let card = super::super::objects::MATERIAL_COLOUR_CARD;
+    let step = snap.step();
+    blocks::actions_row(ui, MATERIAL_COLOUR, card, |ui| {
+        ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
+        let key = super::super::objects::material_colour_key(snap.doc_id, step.id.0);
+        if let Some(c) =
+            super::super::objects::material_colour_swatches(ui, t, step.material_colour, key)
+        {
+            let hex = c.map(flatcraft_core::colour::to_hex);
+            actions.push(Action::run(
+                snap.doc_id,
+                "steps.set",
+                json!({ "id": step.id.0, "material_colour": hex }),
+            ));
+        }
+    });
+}
+
 /// The name of a tool.
 pub fn tool_name(t: Tool) -> &'static str {
     match t {
@@ -1901,7 +1929,7 @@ fn step_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Acti
         &summary,
         true,
         |ui| {
-            blocks::labels(ui, &[STEP_NAME, "Colour", TOOL]);
+            blocks::labels(ui, &[STEP_NAME, "Colour", MATERIAL_COLOUR, TOOL]);
             let mut renamed = None;
             blocks::row(ui, STEP_NAME, NAME_CARD, None, |ui| {
                 let (r, done) = committed_text(
@@ -1930,6 +1958,7 @@ fn step_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Acti
                     actions.push(set(json!({ "colour": c })));
                 }
             });
+            material_colour_row(ui, snap, t, actions);
             let tools = [Tool::Blade, Tool::Pen].map(|k| (k, tool_name(k).to_string()));
             let mut picked = None;
             blocks::row(ui, TOOL, TOOL_CARD, None, |ui| {

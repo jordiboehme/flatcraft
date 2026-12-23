@@ -28,7 +28,7 @@ pub const SUBTITLE: &str = "Create a project, open a recent one, or try a sample
 /// What a New card starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Start {
-    /// An empty project on the default mat and plotter, in Prepare.
+    /// An empty project on the default mat and plotter, in Layout.
     Empty,
     /// Pick an SVG, a PDF or an image, then import it into a new project.
     Import,
@@ -66,8 +66,8 @@ pub const NEW_CARDS: [NewCard; 4] = [
         start: Start::Empty,
         icon: Icon::NewFile,
         title: "New project",
-        line: || "Your mat and plotter \u{b7} opens in Prepare".into(),
-        hint: "Starts an empty project on your default mat, plotter and material, and opens Prepare.",
+        line: || "Your mat and plotter \u{b7} opens in Layout".into(),
+        hint: "Starts an empty project on your default mat, plotter and material, and opens Layout.",
     },
     NewCard {
         start: Start::Import,
@@ -88,7 +88,7 @@ pub const NEW_CARDS: [NewCard; 4] = [
         icon: Icon::TestPatterns,
         title: "Test patterns",
         line: || "Check force, blade and size".into(),
-        hint: "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Cut panel says how to read each test. Trust, but verify.",
+        hint: "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Plan panel in Prepare says how to read each test. Trust, but verify.",
     },
 ];
 
@@ -226,7 +226,7 @@ pub fn card_frame(ui: &Ui, t: &Tokens, rect: Rect, resp: &egui::Response) {
     let hot = resp.hovered() || resp.has_focus();
     let r = t.ribbon_radius;
     let fill = if hot { t.surface } else { t.panel };
-    let stroke = if hot { t.accent_prepare } else { t.border };
+    let stroke = if hot { t.accent_layout } else { t.border };
     ui.painter().rect(
         rect,
         r,
@@ -251,7 +251,7 @@ fn new_card(ui: &mut Ui, t: &Tokens, card: &NewCard, size: Vec2) -> egui::Respon
         Vec2::splat(TILE),
     );
     ui.painter()
-        .rect_filled(tile, t.ribbon_radius, t.accent_prepare.gamma_multiply(0.12));
+        .rect_filled(tile, t.ribbon_radius, t.accent_layout.gamma_multiply(0.12));
     let tex = icons::texture(ui.ctx(), card.icon, ICON);
     ui.painter().image(
         tex.id(),
@@ -675,11 +675,7 @@ fn recent(
                     version: None,
                     open: open.iter().find(|(p, _)| *p == abs).map(|(_, id)| *id),
                     opened: detail.map_or(0, |d| d.opened_unix_s),
-                    workspace: detail.and_then(|d| match d.workspace.as_str() {
-                        "Prepare" => Some(super::Workspace::Prepare),
-                        "Cut" => Some(super::Workspace::Cut),
-                        _ => None,
-                    }),
+                    workspace: detail.and_then(|d| super::Workspace::from_saved(&d.workspace)),
                     path: path.clone(),
                     description: String::new(),
                 }
@@ -743,7 +739,7 @@ fn recent(
             )
         };
         let resp =
-            ui.add(egui::Button::new(RichText::new(&label).color(t.prepare_ink)).frame(false));
+            ui.add(egui::Button::new(RichText::new(&label).color(t.layout_ink)).frame(false));
         groups::card(&resp, &label, &hint, None, false);
         if resp.clicked() {
             app.ui.home.show_all = !app.ui.home.show_all;
@@ -868,8 +864,7 @@ fn recent_row(
     } else {
         let right = rect.right() - 14.0;
         if let Some(doc) = row.open {
-            let badge =
-                painter.layout_no_wrap("Open now".into(), metrics::caption(), t.prepare_ink);
+            let badge = painter.layout_no_wrap("Open now".into(), metrics::caption(), t.layout_ink);
             let pad = Vec2::new(7.0, 2.0);
             let b = Rect::from_min_size(
                 egui::pos2(
@@ -878,10 +873,10 @@ fn recent_row(
                 ),
                 badge.size() + 2.0 * pad,
             );
-            painter.rect_filled(b, t.ribbon_radius, t.accent_prepare.gamma_multiply(0.18));
-            painter.galley(b.min + pad, badge, t.prepare_ink);
+            painter.rect_filled(b, t.ribbon_radius, t.accent_layout.gamma_multiply(0.18));
+            painter.galley(b.min + pad, badge, t.layout_ink);
             if resp.clicked() {
-                let w = row.workspace.unwrap_or(super::Workspace::Prepare);
+                let w = row.workspace.unwrap_or(super::Workspace::Layout);
                 actions.push(Action::ShowOpen(doc, w));
             }
         } else {
@@ -1277,7 +1272,7 @@ pub const SAMPLES: [Sample; 7] = [
         id: "stencil",
         title: "Stencil",
         sentence: "The letters CUT fall out of a sheet you paint through.",
-        hint: "Opens a copy of a stencil: the letters C, U and T cut out of the sheet on the mat. Its Keep mode is Stencil: you keep the sheet with the holes, and the letters fall out as waste. So the blade starts its cuts inside the letters and never nicks your stencil. The Cut workspace shows the kept sheet as plain paper and the waste hatched; in Prepare, turn on Show kept and waste in View. The letters have no closed inner parts, so nothing falls out that you need.",
+        hint: "Opens a copy of a stencil: the letters C, U and T cut out of the sheet on the mat. Its Keep mode is Stencil: you keep the sheet with the holes, and the letters fall out as waste. So the blade starts its cuts inside the letters and never nicks your stencil. The Prepare workspace shows the kept sheet as plain paper and the waste hatched; in Layout, turn on Show kept and waste in View. The letters have no closed inner parts, so nothing falls out that you need.",
         bytes: sample_bytes!("stencil"),
     },
     Sample {
@@ -1291,14 +1286,14 @@ pub const SAMPLES: [Sample; 7] = [
         id: "window-star",
         title: "Window star",
         sentence: "Paper cut work with 25 inner shapes, cut from the inside out.",
-        hint: "Opens a copy of an eight-point window star with 25 inner shapes. FlatCraft cuts every inner shape before the outline around it. See the order in the Cut workspace: the numbers on the mat.",
+        hint: "Opens a copy of an eight-point window star with 25 inner shapes. FlatCraft cuts every inner shape before the outline around it. See the order in the Prepare workspace: the numbers on the mat.",
         bytes: sample_bytes!("window-star"),
     },
     Sample {
         id: "maker-quotes",
         title: "Maker quotes",
         sentence: "Maker wisdom to stick on your toolbox, laptop or shirt. For iron-on, FlatCraft mirrors the cut for you.",
-        hint: "Opens a copy of seven vinyl stickers with maker quotes: solid letters inside a frame. Every line and gap is at least 1 mm wide and the background inside each frame comes out in one piece, so it is easy to weed (to peel away the vinyl you don't want). Each name is its own object: use Skip cutting on it to cut only the quote. For a shirt, pick heat transfer vinyl and choose Whole layout under Mirror in Cut. Leave the design on the canvas as it is: only the cut is flipped.",
+        hint: "Opens a copy of seven vinyl stickers with maker quotes: solid letters inside a frame. Every line and gap is at least 1 mm wide and the background inside each frame comes out in one piece, so it is easy to weed (to peel away the vinyl you don't want). Each name is its own object: use Skip on it to cut only the quote. For a shirt, pick heat transfer vinyl and choose Whole layout under Mirror in Prepare. Leave the design on the canvas as it is: only the cut is flipped.",
         bytes: sample_bytes!("maker-quotes"),
     },
 ];

@@ -763,7 +763,10 @@ fn convert_to_paths_makes_a_plain_object() {
     assert_eq!(r["ids"], json!([id]));
     let o = obj(&s, id);
     assert_eq!(o.basic_shape, None);
-    assert_eq!(*o.geometry, *before.geometry);
+    // The same path, now in the black its source draws it in.
+    let mut black = (*before.geometry).clone();
+    black[0].color = Some([0, 0, 0]);
+    assert_eq!(*o.geometry, black);
     assert_eq!(o.transform, before.transform);
     assert!(same_paths(&placed(o), &placed(&before)));
     let Source::Svg { name, .. } = &o.source else {
@@ -1207,4 +1210,35 @@ fn reload_and_relink_refuse_a_shape() {
         .as_u64()
         .unwrap();
     run(&mut s, "object.reload", json!({ "ids": [g] }));
+}
+
+/// A shape made paths has the colour its SVG has, at once and not only
+/// after the project was opened again.
+#[test]
+fn a_shape_made_paths_has_the_same_colour_before_and_after_a_save() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let id = run(
+        &mut s,
+        "object.add_basic_shape",
+        json!({ "kind": "rectangle" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(&mut s, "object.text_to_paths", json!({ "ids": [id] }));
+    let colours = |s: &Session| -> Vec<Option<[u8; 3]>> {
+        let o = s
+            .doc()
+            .document
+            .get(flatcraft_core::document::ObjectId(id))
+            .unwrap();
+        o.geometry.iter().map(|p| p.color).collect()
+    };
+    let now = colours(&s);
+    assert_eq!(now, [Some([0, 0, 0])]);
+    let path = d.config.path().join("plain.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut s2 = common::session(&d);
+    run(&mut s2, "project.open", json!({ "path": path }));
+    assert_eq!(colours(&s2), now);
 }

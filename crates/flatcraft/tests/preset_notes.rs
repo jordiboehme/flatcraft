@@ -1,11 +1,12 @@
-//! Notes on presets: plotter notes are edited in the Settings window,
+//! Notes on presets: plotter notes are edited in Machines,
 //! material notes live in the own layer of the material database; the
 //! Job card shows both when the preset is picked.
 
 mod common;
 use common::RunPlan;
 
-use common::{AppHarness, harness_sized, session, to_prepare};
+use common::preset_page::{ask_save_as, press, unfold};
+use common::{AppHarness, app_mut, harness_sized, session, to_layout};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft_engine::session::Origin;
@@ -16,9 +17,14 @@ fn harness(dir: &tempfile::TempDir, s: &SharedSession) -> AppHarness {
     harness_sized(dir, s.clone(), [1400.0, 900.0], 8, |app| app)
 }
 
+/// Goes to Machines and opens a tab there: "Plotters" is Presets.
 fn open(h: &mut AppHarness, tab: &str) {
-    h.get_by_role_and_label(Role::Button, "Settings").click();
+    unfold(h);
+    let ctx = h.ctx.clone();
+    let go = flatcraft::ui::Action::SetWorkspace(flatcraft::ui::Workspace::Machines);
+    app_mut(h).apply(&ctx, vec![go]);
     h.run_plan();
+    let tab = if tab == "Plotters" { "Presets" } else { tab };
     h.get_by_role_and_label(Role::Tab, tab).click();
     h.run_plan();
 }
@@ -68,13 +74,12 @@ fn notes_on_a_system_preset_are_kept_beside_it() {
     let mut h = harness(&dir, &s);
     open(&mut h, "Plotters");
     click(&mut h, "Silhouette Cameo 2");
-    assert!(disabled(&h, "Scale x"), "the preset stays read-only");
-    assert!(
-        !disabled(&h, "Preset notes"),
-        "but its notes are the person's"
-    );
     assert!(disabled(&h, "Save notes"), "nothing to save yet");
     type_into(&mut h, "Preset notes", "Blade holder sticks: tap it.");
+    assert!(
+        h.query_by_label("Revert").is_none(),
+        "notes make no copy of it"
+    );
     assert!(!disabled(&h, "Save notes"));
     click(&mut h, "Save notes");
     let st = s.lock().unwrap();
@@ -101,7 +106,7 @@ fn notes_on_a_user_preset_save_with_it() {
     let mut h = harness(&dir, &s);
     open(&mut h, "Plotters");
     click(&mut h, "Silhouette Cameo 2");
-    click(&mut h, "Save as user preset...");
+    ask_save_as(&mut h);
     h.get_by_label("Preset name").click();
     h.run_plan();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -111,12 +116,9 @@ fn notes_on_a_user_preset_save_with_it() {
     h.key_press(egui::Key::Enter);
     h.run_plan();
     h.run_plan();
-    assert!(
-        h.query_by_label("Save notes").is_none(),
-        "Save preset does it"
-    );
+    assert!(h.query_by_label("Save notes").is_none(), "Save does it");
     type_into(&mut h, "Preset notes", "Lives on the left desk.");
-    click(&mut h, "Save preset");
+    press(&mut h, "Save");
     let text =
         std::fs::read_to_string(dir.path().join("profiles/plotters/user-my-cameo.toml")).unwrap();
     assert!(text.contains("Lives on the left desk."), "{text}");
@@ -162,7 +164,7 @@ fn the_job_card_shows_the_notes_of_the_picked_presets() {
         .panel_sections
         .insert("job.tips".into(), true);
     let mut h = harness(&dir, &s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     h.get_by_label("Weed within a day.");
     h.get_by_label("Check the output folder.");

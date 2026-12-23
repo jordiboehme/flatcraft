@@ -141,7 +141,7 @@ fn a_sliver_inside_one_path_reads_as_before() {
     assert_eq!(found[0]["paths"], 1);
     assert_eq!(
         found[0]["message"],
-        "'o': 1 filled sliver is thinner than 0.12 mm, half the blade offset, so is not cut."
+        "'o': FlatCraft leaves out 1 part thinner than 0.12 mm, because a blade cannot cut around it."
     );
     assert_eq!(found[0]["hint"], THIN_SLIVERS_HINT);
 }
@@ -192,7 +192,7 @@ fn a_sliver_and_a_strip_are_counted_together() {
     assert_eq!(found[0]["paths"], 2);
     assert_eq!(
         found[0]["message"],
-        "'both': 1 filled sliver is thinner than 0.12 mm, half the blade offset, so is not cut. 1 strip between two of its shapes is thinner than 1.5 mm, so it may tear when you cut or weed it."
+        "'both': FlatCraft leaves out 1 part thinner than 0.12 mm, because a blade cannot cut around it. 1 strip between two of its shapes is thinner than 1.5 mm, so it may tear when you cut or weed it."
     );
     assert_eq!(found[0]["hint"], THIN_SLIVERS_AND_STRIPS_HINT);
 }
@@ -374,8 +374,8 @@ fn halftone() -> String {
     svg
 }
 
-#[test]
-fn a_halftone_of_close_dots_is_checked_quickly() {
+/// The thin-sliver check of the halftone, and how long the second run took.
+fn check_halftone() -> (Vec<serde_json::Value>, std::time::Duration) {
     let d = dirs();
     let mut s = session(&d);
     import_svg(&mut s, "halftone", &halftone());
@@ -383,9 +383,20 @@ fn a_halftone_of_close_dots_is_checked_quickly() {
     issues(&mut s, "thin_slivers");
     let started = std::time::Instant::now();
     let found = issues(&mut s, "thin_slivers");
-    let took = started.elapsed();
+    (found, started.elapsed())
+}
 
+#[test]
+fn a_halftone_of_close_dots_has_no_thin_slivers() {
+    let (found, _) = check_halftone();
     // The gaps between the dots are waste.
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft-engine --test thin_strips -- --ignored"]
+fn a_halftone_of_close_dots_is_checked_quickly() {
+    let (found, took) = check_halftone();
     assert!(found.is_empty(), "{found:?}");
     assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
 }

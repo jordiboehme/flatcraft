@@ -4,8 +4,8 @@
 //! one answer for every step ([`flatcraft_core::document::JobSettings::mirror`]).
 //!
 //! The flip happens at the last moment, on the input of a cut (freeze,
-//! the Cut workspace's preview, the Simulator, `job.preview`), never on
-//! the document: the Prepare canvas stays the right way round. Each object
+//! the Prepare workspace's preview, the Simulator, `job.preview`), never on
+//! the document: the Layout canvas stays the right way round. Each object
 //! is reflected as a whole (its placement), so the cut geometry, the keep
 //! modes, the weeding, blade compensation and the cut order are all worked
 //! out on the flipped design, exactly as for a design mirrored by hand.
@@ -23,7 +23,7 @@ use crate::cutgeom::Knife;
 /// dimmed reason and the refusal agents read.
 pub const CHOOSE_FIRST: &str = "Choose how to mirror first.";
 
-/// The question of the Cut workspace's card.
+/// The question of the Prepare workspace's card.
 pub const QUESTION: &str = "This material is cut from the back. How should FlatCraft mirror it?";
 
 /// The material line of a step cut with the whole layout mirrored.
@@ -351,10 +351,10 @@ pub fn mirrored_twice(doc: &Document, facts: &MirrorFacts) -> Vec<ObjectId> {
 /// of them.
 pub fn twice_line(n: usize) -> String {
     if n == 1 {
-        "1 object is mirrored by hand, and the cut mirrors it again, so it comes out backwards. Turn it back with Mirror horizontally in Prepare.".to_string()
+        "1 object is mirrored by hand, and the cut mirrors it again, so it comes out backwards. Turn it back with Mirror horizontally in Layout.".to_string()
     } else {
         format!(
-            "{n} objects are mirrored by hand, and the cut mirrors them again, so they come out backwards. Turn them back with Mirror horizontally in Prepare."
+            "{n} objects are mirrored by hand, and the cut mirrors them again, so they come out backwards. Turn them back with Mirror horizontally in Layout."
         )
     }
 }

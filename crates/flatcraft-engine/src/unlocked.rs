@@ -15,7 +15,7 @@
 //!    revision, with the same path and profiles, the result is stored
 //!    (`DocState::adopt`): the same undo step, dirty flag, selection, last
 //!    job and caches the command left. Otherwise an import, paste, trace,
-//!    reload or relink is applied to the document as it is now
+//!    reload, relink or split by colour is applied to the document as it is now
 //!    ([`rebase`]), and any other command runs once more on a new
 //!    snapshot; when the document changed again it fails with
 //!    [`changed_error`]. A closed document fails with [`closed`].
@@ -27,15 +27,20 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use flatcraft_core::document::{Document, ObjectId};
+use flatcraft_core::geometry::CutPath;
 use serde_json::Value;
 
 use crate::commands::export::{ExportParams, PreparedExport, prepare_export};
 use crate::commands::project::{LoadNotes, OpenParams, install_open, load_open, load_open_bytes};
+use crate::jobs::stored::{self, Unusable};
+use crate::jobs::{FrozenJob, JobId, again};
 use crate::registry::Command;
-use crate::session::{CommandError, Origin, Session, internal_error};
+use crate::session::{
+    CommandError, NOT_IN_JOURNAL, Origin, REMOVED_FROM_JOURNAL, Session, internal_error,
+};
 
 /// What a command that runs off the lock was doing, for the error when
 /// the document changed on both tries ([`changed_error`]); `None` for a
@@ -44,9 +49,10 @@ use crate::session::{CommandError, Origin, Session, internal_error};
 /// Every command here retries once: nothing built on an older state is
 /// stored or written, and the agent's request still holds on the new
 /// state, so one more try usually wins.
-/// - The imports, the paste of data, retrace, reload and relink change
-///   the document: their result on an older state would undo the change
-///   made meanwhile.
+/// - The imports, the paste of data, retrace, reload, relink and the
+///   split by colour change the document: their result on an older state
+///   would undo the change made meanwhile. A design that itself changed is
+///   not split ([`design_changed`]).
 /// - `job.preview` stores the plan as the last job, and an agent decides
 ///   on a send by its numbers.
 /// - `job.simulate` and `job.compare_strategies` store the simulation as
@@ -69,6 +75,7 @@ pub fn stale_policy(id: &str) -> Option<&'static str> {
         "object.retrace" => "the image was traced",
         "object.reload" => "the files were read again",
         "object.relink" => "the file was read",
+        SPLIT => "the design was split",
         "job.preview" => "the job was planned",
         "job.simulate" => "the job was simulated",
         "job.compare_strategies" => "the strategies were compared",
@@ -125,6 +132,11 @@ struct Key {
     profiles_revision: u64,
     /// [`Session::materials_revision`]: what the job cuts with.
     materials_revision: u64,
+    /// `Preferences::roll_start_gap()` as bits: where a job on a roll
+    /// starts.
+    roll_gap: u64,
+    /// Where the job goes.
+    goes: crate::destination::Goes,
     /// A save gives the document a path without changing its revision; a
     /// new link is relative to it.
     path: Option<PathBuf>,
@@ -139,6 +151,8 @@ impl Key {
             revision: st.revision(),
             profiles_revision: s.profiles.revision(),
             materials_revision: s.materials_revision(),
+            roll_gap: s.prefs.roll_start_gap().to_bits(),
+            goes: s.goes_to(st.id()),
             path: st.path.clone(),
         }
     }
@@ -205,6 +219,7 @@ pub fn closed(id: &str) -> CommandError {
             "object.retrace" => "The trace was not applied: its document was closed.",
             "object.reload" => "The files were not read again: their document was closed.",
             "object.relink" => "The file was not linked: its document was closed.",
+            SPLIT => "The design was not split: its document was closed.",
             "document.export" => "The export was not written: its document was closed.",
             _ => "Nothing was changed: the document was closed.",
         }
@@ -322,7 +337,7 @@ fn execute_on(
             let p: Result<OpenParams, _> = crate::commands::parse(params);
             open(session, origin, what, move || {
                 let p = p.as_ref().map_err(Clone::clone)?;
-                Ok(Load::File(p.path.clone()))
+                Ok(Load::File(p.path.clone(), None))
             })
         }
         "document.export" => split(
@@ -381,10 +396,53 @@ fn locked(
 /// clicked for (see [`send_to_simulator`]).
 pub const PLOTTER_CHANGED: &str = "The plotter changed, so nothing was sent.";
 
-/// The refusal of a one-off send (Cut selected only, `job.send` with
+/// The refusal of a one-off send (Send selected only, `job.send` with
 /// `ids`) to a simulator plotter: it plays only the whole job.
 pub const SIMULATOR_WHOLE: &str =
-    "The simulator plays the whole job. Pick a machine to cut just the selection.";
+    "The simulator plays the whole job. Pick a machine to send just the selection.";
+
+/// "Run it again" of the window: reads the kept file of the log entry
+/// `entry_id`, checks it and queues the job, or only its step `only`
+/// (0-based). A refusal queues nothing. Call it off the window's thread
+/// and without the session lock. It runs as the person and is no registry
+/// command, so no agent reaches it.
+pub fn run_again(
+    session: &Mutex<Session>,
+    entry_id: &str,
+    only: Option<usize>,
+) -> Result<JobId, CommandError> {
+    let refused = |text: &str| CommandError::Refused(text.into());
+    let config_dir = lock(session).config_dir.clone();
+    let stored = stored::read(&config_dir, entry_id).map_err(|why| {
+        refused(match why {
+            Unusable::Damaged => again::DAMAGED,
+            other => again::unusable(other),
+        })
+    })?;
+    let (today, runner, document, path) = {
+        let mut s = lock(session);
+        begin(&mut s, Origin::User);
+        let log = s.cut_log();
+        if log.removed.contains(entry_id) {
+            return Err(refused(REMOVED_FROM_JOURNAL));
+        }
+        let entry = log.get(entry_id).ok_or_else(|| refused(NOT_IN_JOURNAL))?;
+        if !again::is_of(&stored, entry) {
+            return Err(refused(again::DAMAGED));
+        }
+        let today = again::today(&s, &stored, Origin::User)?;
+        let mut document = entry.document.clone();
+        stored::cut_name(&mut document);
+        (today, Arc::clone(&s.jobs), document, entry.path.clone())
+    };
+    // The design it names is the one of the log, not of the file.
+    let job = FrozenJob {
+        document,
+        path,
+        ..again::rebuild(&stored, today, only)?
+    };
+    Ok(runner.submit(job))
+}
 
 /// `job.send` of the document `doc_id` that only ever simulates: the
 /// window's "Send to Simulator (...)". When the document's plotter is no
@@ -544,7 +602,7 @@ pub type Planned = (crate::job::JobInput, std::sync::Arc<crate::job::JobResult>)
 /// The window's Send to a machine that is not a simulator (File Output,
 /// USB, an export, the test machine): `job.send` of the document
 /// `doc_id`, clicked for `plotter_id`, as the person, on the machine
-/// picked in the Cut bar (`machine_id`, see [`window_click`]) or else the
+/// picked in the Prepare bar (`machine_id`, see [`window_click`]) or else the
 /// document's machine. It never waits on the runner: it returns the id
 /// of the queued job, and the window takes the reply later
 /// ([`crate::jobs::send::prepared_reply`]).
@@ -570,7 +628,10 @@ pub fn queue_window_send(
     let (click, planned) = {
         let mut s = lock(session);
         let click = window_click(&mut s, doc_id, plotter_id, machine_id, None)?;
-        let now = crate::job::JobInput::unbuilt(&s)?;
+        // As the cut lies, like the plan the window shows.
+        let doc = &s.doc().document;
+        let facts = crate::mirror::MirrorFacts::from_session(doc, &s);
+        let now = crate::job::JobInput::unbuilt(&s)?.for_cut(doc, &facts, s.prefs.roll_start_gap());
         let planned = planned.filter(|(input, _)| *input == now);
         (click, planned)
     };
@@ -580,12 +641,12 @@ pub fn queue_window_send(
     }
 }
 
-/// The window's Cut selected only: a one-off send of the objects `ids` of
+/// The window's Send selected only: a one-off send of the objects `ids` of
 /// the document `doc_id` (see [`crate::job::restrict`]), clicked for
-/// `plotter_id`, as the person, on the machine picked in the Cut bar
+/// `plotter_id`, as the person, on the machine picked in the Prepare bar
 /// (`machine_id`) or else the document's machine. Every rule of
 /// [`queue_window_send`] holds, and a simulator plotter is refused with
-/// [`SIMULATOR_WHOLE`]. It never reuses the Cut panel's plan: the job is
+/// [`SIMULATOR_WHOLE`]. It never reuses the Plan panel's plan: the job is
 /// always queued as Preparing and planned on the runner, so it never
 /// waits for that plan. Returns the id of the queued job; the window
 /// takes the reply later ([`crate::jobs::send::prepared_reply`]) and
@@ -667,7 +728,7 @@ pub fn queue_window_send_saving(
 
 /// The click of the window's Send under the held lock: the document must
 /// still be active and on `plotter_id`. `machine_id` is the machine the
-/// person picked in the Cut bar; it counts only while it is a machine of
+/// person picked in the Prepare bar; it counts only while it is a machine of
 /// that plotter model, on that preset or another one of the model, or a
 /// File Output machine for a document on a shipped File Output preset
 /// ([`crate::machines::plans_with_machine`]); else the document's machine
@@ -734,7 +795,76 @@ pub fn rebases(id: &str) -> bool {
             | "object.retrace"
             | "object.reload"
             | "object.relink"
+            | SPLIT
     )
+}
+
+/// The command that splits a design by colour.
+const SPLIT: &str = "object.split_by_colour";
+
+/// The error of a split by colour whose design changed or went away while
+/// it ran.
+pub fn design_changed() -> CommandError {
+    CommandError::Refused(
+        "The design changed while it was split, so nothing was split. Try again.".into(),
+    )
+}
+
+/// The objects a split by colour was asked for, as they were then.
+struct Design(Vec<(ObjectId, Arc<Vec<CutPath>>)>);
+
+impl Design {
+    /// The objects of `params` in the document `st`; the selection of now
+    /// is written into `params` when it names none, so a later selection
+    /// is never split in its place.
+    fn pin(st: &crate::session::DocState, params: &mut Value) -> Self {
+        if let Some(p) = params.as_object_mut()
+            && p.get("ids")
+                .is_none_or(|ids| ids.as_array().is_some_and(Vec::is_empty))
+            && !st.selection.is_empty()
+        {
+            let ids: Vec<u64> = st.selection.iter().map(|i| i.0).collect();
+            p.insert("ids".into(), ids.into());
+        }
+        let ids: Vec<u64> = params["ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .collect();
+        // Ids that name nothing are the command's own error.
+        let ids = crate::commands::expand_ids(&st.document, &ids).unwrap_or_default();
+        Self(
+            ids.into_iter()
+                .filter_map(|id| Some((id, st.document.get(id)?.geometry.clone())))
+                .collect(),
+        )
+    }
+
+    /// Each of them is still there with the same lines.
+    fn is_same_in(&self, doc: &Document) -> bool {
+        self.0
+            .iter()
+            .all(|(id, was)| doc.get(*id).is_some_and(|o| Arc::ptr_eq(&o.geometry, was)))
+    }
+}
+
+/// The reply `result` of a command of the window whose result was just
+/// stored in `st`, with the document's revision there (`"revision"`). The
+/// window takes the reply later, when an agent may have changed the document
+/// again, and its Undo is for this command alone.
+fn stored_at(
+    result: Result<Value, CommandError>,
+    st: &crate::session::DocState,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    let mut reply = result?;
+    if origin == Origin::User
+        && let Some(fields) = reply.as_object_mut()
+    {
+        fields.insert("revision".into(), st.revision().into());
+    }
+    Ok(reply)
 }
 
 /// A command that runs on a snapshot off the lock with its slow steps
@@ -756,12 +886,17 @@ fn rebase(
     // The document it runs in is pinned at the first snapshot, also for
     // an agent: a tab switch meanwhile never moves it to another one.
     let mut doc = doc;
+    let mut params = params;
+    let mut design: Option<Design> = None;
     for _ in 0..TRIES {
         let (mut scratch, key, base, hook) = {
             let mut s = lock(session);
             begin(&mut s, origin);
             let index = target(&s, doc, id)?;
             doc = Some(s.docs[index].id());
+            if id == SPLIT && design.is_none() {
+                design = Some(Design::pin(&s.docs[index], &mut params));
+            }
             (
                 s.scratch_of(index),
                 Key::of(&s, index),
@@ -785,7 +920,12 @@ fn rebase(
         };
         if Key::of(&s, index) == key {
             s.docs[index].adopt(&base, twin);
-            return result;
+            return stored_at(result, &s.docs[index], origin);
+        }
+        if let Some(d) = &design
+            && !d.is_same_in(&s.docs[index].document)
+        {
+            return Err(design_changed());
         }
         let Some(memo) = memo else {
             // The snapshot run panicked: its error stands.
@@ -810,7 +950,7 @@ fn rebase(
                 .pop()
                 .expect("a scratch session has one document");
             s.docs[index].adopt(&current_base, twin);
-            return applied;
+            return stored_at(applied, &s.docs[index], origin);
         }
     }
     Err(changed_error(what))
@@ -828,6 +968,91 @@ pub fn open_bytes(
     let what_text = what.to_string();
     open(session, origin, "the project was opened", move || {
         Ok(Load::Bytes(bytes.clone(), what_text.clone()))
+    })
+}
+
+/// Where [`Install`] leaves the id of the document it opened. The reply of
+/// `project.open` names only its place among the tabs, which is another
+/// design's once a tab closes.
+type IdSlot = std::sync::Arc<Mutex<Option<u64>>>;
+
+/// Where [`open_design`] found or put the design of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landed {
+    /// In this document, which was open already. It may not be the active
+    /// one.
+    Tab(u64),
+    /// In this document, just opened.
+    Opened(u64),
+}
+
+/// How long [`open_design`] waits for the disk to tell the real names of
+/// the open tabs' files.
+const NAMES_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The design of the project file `path`: its tab when the file is open,
+/// also under another name (a link), the active one first; else the file
+/// opens as with `project.open`, and the reply is that command's. A tab
+/// that is found stays where it is and the reply is null.
+pub fn open_design(
+    session: &Mutex<Session>,
+    path: &std::path::Path,
+    origin: Origin,
+) -> Result<(Landed, Value), CommandError> {
+    let tabs: Vec<(u64, PathBuf)> = {
+        let s = lock(session);
+        let active = s.doc().id();
+        let mut tabs: Vec<_> = s
+            .docs
+            .iter()
+            .filter_map(|d| Some((d.id(), d.path.clone()?)))
+            .collect();
+        tabs.sort_by_key(|(id, _)| *id != active);
+        tabs
+    };
+    if let Some(id) = tab_of(path, tabs) {
+        return Ok((Landed::Tab(id), Value::Null));
+    }
+    let slot = IdSlot::default();
+    let id = slot.clone();
+    let path = path.to_path_buf();
+    let out = open(session, origin, "the project was opened", move || {
+        Ok(Load::File(path.clone(), Some(id.clone())))
+    })?;
+    let id = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let id = id.ok_or_else(|| internal_error("project.open"))?;
+    Ok((Landed::Opened(id), out))
+}
+
+/// The first of `tabs` whose file is `path`. Each tab's file is asked for
+/// its real name on a thread of its own: one on a drive that does not
+/// answer counts as another file and holds nothing.
+fn tab_of(path: &std::path::Path, tabs: Vec<(u64, PathBuf)>) -> Option<u64> {
+    let absolute = |p: &std::path::Path| std::path::absolute(p).unwrap_or_else(|_| p.into());
+    let wanted = absolute(path);
+    if let Some((id, _)) = tabs.iter().find(|(_, p)| absolute(p) == wanted) {
+        return Some(*id);
+    }
+    if tabs.is_empty() {
+        return None;
+    }
+    let real = std::fs::canonicalize(path).ok()?;
+    let asked: Vec<_> = tabs
+        .into_iter()
+        .filter_map(|(id, file)| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .name("flatcraft-real-name".into())
+                .spawn(move || tx.send(std::fs::canonicalize(file).ok()))
+                .ok()?;
+            Some((id, rx))
+        })
+        .collect();
+    let until = std::time::Instant::now() + NAMES_WAIT;
+    asked.into_iter().find_map(|(id, rx)| {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        let name = rx.recv_timeout(left).ok()??;
+        (name == real).then_some(id)
     })
 }
 
@@ -1138,7 +1363,9 @@ impl Command for FinishSimulatorSend {
 /// What `project.open` reads: a file, or a project's bytes and the name
 /// they go by in errors.
 enum Load {
-    File(PathBuf),
+    /// A file, and where the install leaves the new document's id
+    /// ([`open_design`]).
+    File(PathBuf, Option<IdSlot>),
     Bytes(std::sync::Arc<[u8]>, String),
     /// A recovery copy's bytes ([`open_recovered`]): the name it goes by,
     /// the path the document keeps (none when the original is gone or
@@ -1172,7 +1399,7 @@ fn open(
             (what()?, s.profiles.clone(), s.unlocked_hook.clone())
         };
         let loaded = compute(id, hook, || match &load {
-            Load::File(path) => load_open(&profiles, path),
+            Load::File(path, _) => load_open(&profiles, path),
             Load::Bytes(bytes, name) => load_open_bytes(&profiles, bytes, name),
             Load::Recovered {
                 bytes,
@@ -1201,14 +1428,15 @@ fn open(
                 return Err(e);
             }
         };
-        let (path, recovered) = match load {
-            Load::File(path) => (Some(path), None),
-            Load::Bytes(..) => (None, None),
-            Load::Recovered { path, slot, .. } => (path, Some(slot)),
+        let (path, recovered, id) = match load {
+            Load::File(path, id) => (Some(path), None, id),
+            Load::Bytes(..) => (None, None, None),
+            Load::Recovered { path, slot, .. } => (path, Some(slot), None),
         };
         let install = Install {
             opened: Mutex::new(Some((path, document, notes))),
             recovered,
+            id,
         };
         return s.run_prepared(&install, origin);
     }
@@ -1233,6 +1461,8 @@ struct Install {
     /// A recovery copy: it opens dirty, its reply says so, and its id
     /// and path go here.
     recovered: Option<RecoveredSlot>,
+    /// Where the new document's id goes, for [`open_design`].
+    id: Option<IdSlot>,
 }
 
 impl Command for Install {
@@ -1262,7 +1492,11 @@ impl Command for Install {
             .take()
             .ok_or_else(|| internal_error("project.open"))?;
         let Some(slot) = &self.recovered else {
-            return Ok(install_open(s, path, document, notes));
+            let out = install_open(s, path, document, notes);
+            if let Some(id) = &self.id {
+                *id.lock().unwrap_or_else(PoisonError::into_inner) = Some(s.doc().id());
+            }
+            return Ok(out);
         };
         // The original open in another tab keeps its path alone, so a
         // save of the copy never writes over that tab's file.

@@ -65,6 +65,10 @@ pub fn code_of(key: egui::Key) -> Option<Code> {
         K::Num1 => Code::Digit1,
         K::Num2 => Code::Digit2,
         K::Num3 => Code::Digit3,
+        K::Num4 => Code::Digit4,
+        K::Num5 => Code::Digit5,
+        K::Num6 => Code::Digit6,
+        K::Num7 => Code::Digit7,
         K::Enter => Code::Enter,
         _ => return None,
     })
@@ -267,7 +271,6 @@ mod tests {
             workspace: crate::ui::Workspace::Home,
             snap: None,
             prepare: &prepare,
-            show_debug: false,
             can_undo: true,
             can_redo: true,
             text_focused: true,

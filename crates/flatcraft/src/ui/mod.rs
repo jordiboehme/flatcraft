@@ -15,6 +15,7 @@ pub mod canvas_snap;
 pub mod clipboard;
 pub mod collapse;
 pub mod context_menu;
+pub(crate) mod covered;
 pub mod cut;
 pub mod cut_bar;
 pub mod cutview;
@@ -22,8 +23,10 @@ pub mod debug;
 pub mod devices;
 pub mod dialog;
 pub mod export_dialog;
+pub(crate) mod file_looks;
 pub mod files;
 pub mod fonts;
+pub mod frame;
 pub mod groups;
 pub mod help;
 pub mod home;
@@ -31,13 +34,16 @@ pub mod icons;
 pub mod import_dialog;
 pub mod inside;
 pub mod inspector;
-pub mod jobs_window;
-pub mod journal_window;
+pub mod job_picture;
+pub mod jobs;
+pub mod journal;
 pub mod keep_pick;
 pub mod kept;
 pub mod left_out;
 pub mod line_style;
+pub(crate) mod lines;
 pub mod long;
+pub mod machines;
 pub mod machines_panel;
 pub mod manage_machines;
 pub mod materials;
@@ -49,6 +55,7 @@ pub mod metrics;
 pub mod objects;
 pub mod offset_preview;
 pub mod outcome;
+pub mod panel;
 pub mod picks;
 pub mod prepare;
 pub mod profiles_window;
@@ -127,6 +134,64 @@ fn simulated(job: &flatcraft_engine::jobs::FrozenJob) -> bool {
         .any(|st| st.sim.is_some() || st.sim_error.is_some())
 }
 
+/// True for a job of one step sent to the Simulator: it played at the
+/// send, and the window keeps the run of its reply
+/// (`app.ui.jobs.sent_runs`).
+fn one_step_sim(job: &flatcraft_engine::jobs::FrozenJob) -> bool {
+    job.steps.len() == 1
+        && matches!(
+            job.steps[0].payload,
+            flatcraft_engine::jobs::Payload::Simulate(_)
+        )
+        && !simulated(job)
+}
+
+/// True for a job that did not reach its end: stopped, failed or
+/// cancelled.
+fn ended_early(state: &flatcraft_engine::jobs::state::JobState) -> bool {
+    use flatcraft_engine::jobs::state::JobState;
+    matches!(
+        state,
+        JobState::Stopped
+            | JobState::CancelledAtPlotter
+            | JobState::Failed(_)
+            | JobState::Cancelled
+    )
+}
+
+/// How long an agent's send to the simulator waits for its job to show
+/// on the runner (the job is queued right after the send is noted).
+const AGENT_SIM_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// An agent's send to the simulator of the document `doc_id`, with the
+/// run it played when that is still the document's (`None` after an edit),
+/// waiting for its job since `at`.
+#[derive(Debug, Clone)]
+struct AgentSim {
+    doc_id: u64,
+    run: Option<std::sync::Arc<flatcraft_engine::simulate::SimRun>>,
+    at: Instant,
+}
+
+/// The stored simulation of the document `doc_id` while it is still valid
+/// (as [`flatcraft_engine::session::Session::last_sim`] for any tab).
+fn valid_sim(
+    s: &flatcraft_engine::session::Session,
+    doc_id: u64,
+) -> Option<std::sync::Arc<flatcraft_engine::simulate::SimRun>> {
+    let d = &s.docs[s.doc_index(doc_id).ok()?];
+    d.stored_sim()
+        .filter(|r| {
+            r.key.doc_id == doc_id
+                && r.key.doc_revision == d.revision()
+                && r.key.profiles_revision == s.profiles.revision()
+                && r.key.materials_revision == s.materials_revision()
+                && r.key.roll_gap == s.prefs.roll_start_gap().to_bits()
+                && r.key.goes == s.goes_to(doc_id)
+        })
+        .cloned()
+}
+
 /// [`SIMULATED`] for a send that finished while another tab was active.
 pub fn simulated_in(name: &str) -> String {
     format!("Holodeck cut of {name} complete. No real material was harmed.")
@@ -158,13 +223,13 @@ pub const AGENT_GONE: &str = "The agent disconnected. The window stays open and 
 pub fn agent_card(status: &str) -> &'static str {
     match status {
         AGENT_CONNECTED => {
-            "An AI agent is working in this window through MCP (the Model Context Protocol, how agents use apps). It did something in the last minute. It cannot start a cut on its own: you confirm every cut."
+            "An AI agent is working in this window through MCP (the Model Context Protocol, how agents use apps). It did something in the last minute. It cannot start a plotter on its own unless you allow it in Settings."
         }
         AGENT_DISCONNECTED => {
             "The agent's connection closed, so it cannot do anything here any more. The window is yours: keep working, save, and close it when you are done. Start the agent again to connect a new one."
         }
         _ => {
-            "An AI agent is connected through MCP (the Model Context Protocol, how agents use apps), but it did nothing in the last minute. It cannot start a cut on its own: you confirm every cut."
+            "An AI agent is connected through MCP (the Model Context Protocol, how agents use apps), but it did nothing in the last minute. It cannot start a plotter on its own unless you allow it in Settings."
         }
     }
 }
@@ -180,47 +245,86 @@ enum SaveFirst {
     Save(flatcraft_engine::save_offer::SaveTarget),
 }
 
-/// The three places of the app.
+/// The places of the app, each a row of [`frame::WORKSPACES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Workspace {
     #[default]
     Home,
+    Layout,
     Prepare,
-    Cut,
+    /// Every job: what runs now, what waits next and what ran lately.
+    Jobs,
+    /// Every job ever sent, and how it went.
+    Journal,
+    /// Every material with its best settings for one of the machines.
+    Materials,
+    /// The person's machines: the list, and what each one is.
+    Machines,
 }
 
 impl Workspace {
     pub fn name(self) -> &'static str {
-        match self {
-            Workspace::Home => "Home",
-            Workspace::Prepare => "Prepare",
-            Workspace::Cut => "Cut",
-        }
+        frame::row(self).name
     }
 
     pub fn icon(self) -> Icon {
+        frame::row(self).icon
+    }
+
+    /// Whether this workspace shows the open document. The one question
+    /// every action on the document asks before it runs: Undo, Redo
+    /// and Export.
+    pub fn shows_document(self) -> bool {
+        frame::row(self).document
+    }
+
+    /// Why an action on the document is dimmed here: `home` on Home,
+    /// `elsewhere` in another workspace that does not show it,
+    /// `None` where it shows.
+    pub fn away_why(self, home: &'static str, elsewhere: &'static str) -> Option<&'static str> {
+        if self.shows_document() {
+            None
+        } else if self == Workspace::Home {
+            Some(home)
+        } else {
+            Some(elsewhere)
+        }
+    }
+
+    /// The text a recent project's last workspace is stored as. Only one
+    /// that shows the document is ever stored.
+    pub fn saved_key(self) -> Option<&'static str> {
+        use flatcraft_engine::prefs::{RECENT_LAYOUT, RECENT_PREPARE};
         match self {
-            Workspace::Home => Icon::Home,
-            Workspace::Prepare => Icon::Prepare,
-            Workspace::Cut => Icon::Cut,
+            Workspace::Home
+            | Workspace::Jobs
+            | Workspace::Journal
+            | Workspace::Materials
+            | Workspace::Machines => None,
+            Workspace::Layout => Some(RECENT_LAYOUT),
+            Workspace::Prepare => Some(RECENT_PREPARE),
+        }
+    }
+
+    /// Reads a stored workspace. Files from 0.1.0 to 0.3.x hold "Prepare"
+    /// (now Layout) or "Cut" (now Prepare); new files hold the keys of
+    /// [`Workspace::saved_key`], so it never gives another workspace.
+    pub fn from_saved(text: &str) -> Option<Workspace> {
+        use flatcraft_engine::prefs::{RECENT_LAYOUT, RECENT_PREPARE};
+        match text {
+            "Prepare" | RECENT_LAYOUT => Some(Workspace::Layout),
+            "Cut" | RECENT_PREPARE => Some(Workspace::Prepare),
+            _ => None,
         }
     }
 
     pub fn accent(self, t: &Tokens) -> egui::Color32 {
-        match self {
-            Workspace::Home => t.text,
-            Workspace::Prepare => t.accent_prepare,
-            Workspace::Cut => t.accent_cut,
-        }
+        (frame::row(self).accent)(t)
     }
 
     /// The workspace's colour for text and thin lines: its ink.
     pub fn ink(self, t: &Tokens) -> egui::Color32 {
-        match self {
-            Workspace::Home => t.text,
-            Workspace::Prepare => t.prepare_ink,
-            Workspace::Cut => t.cut_ink,
-        }
+        (frame::row(self).ink)(t)
     }
 }
 
@@ -228,6 +332,9 @@ impl Workspace {
 #[derive(Debug, Default)]
 pub struct UiState {
     pub workspace: Workspace,
+    /// The last of Home, Layout and Prepare the person was in: what
+    /// Materials works on, and where its Back button leads.
+    pub place: Workspace,
     /// The materials whose test cut card folds once their send went
     /// through (`sent`); each send carries its own material.
     sent_materials: Vec<String>,
@@ -279,19 +386,20 @@ pub struct UiState {
     /// first: each opens once no other dialog is open (one dialog at a
     /// time), one after another.
     pub outcome_next: std::collections::VecDeque<outcome::RatingDialog>,
-    /// The start check before a knife moves, and the ones put off.
+    /// The start checks before a knife moves: one card per waiting job in
+    /// Jobs.
     pub start_check: start_check::StartChecks,
     /// The Machines panel and its indicator.
     pub machines: machines_panel::MachinesPanel,
-    /// The Manage machines dialog.
+    /// The Machines workspace.
     pub manage: manage_machines::ManageState,
-    /// The jobs list window.
-    pub jobs: jobs_window::JobsWindow,
-    /// The Journal window.
-    pub journal: journal_window::JournalWindow,
+    /// The jobs and their rows (Now, Next, Recent).
+    pub jobs: jobs::JobsState,
+    /// The Journal: its table, its filters and its details.
+    pub journal: journal::JournalState,
     /// The "It didn't cut right..." helper.
     pub troubleshoot: troubleshoot::TroubleshootState,
-    /// The Materials window.
+    /// The Materials workspace.
     pub materials: materials_window::MaterialsWindowState,
 }
 
@@ -421,12 +529,15 @@ pub enum Action {
     /// Store the "Each object" switch of the Transform group in the
     /// preferences, so the next start has it as it was.
     RememberEach(bool),
+    /// Store the "Material colours" switch of Layout and Prepare in the
+    /// preferences, so the next start has it as it was.
+    RememberMaterialColours(bool),
     /// Store the ribbon's Snap switch and its targets in the preferences
     /// (`Preferences::snap`; the snap distance stays as it is).
     RememberSnap(flatcraft_engine::prefs::SnapPrefs),
-    /// Store what the person chose for the side panels (Objects, Cut and
-    /// Job, Cut) in the preferences.
-    RememberPanels([flatcraft_engine::prefs::PanelUser; 4]),
+    /// Store what the person chose for the side panels (Objects, Object
+    /// and Job, Plan, Machines, Jobs, Details) in the preferences.
+    RememberPanels([flatcraft_engine::prefs::PanelUser; rails::PANEL_COUNT]),
     /// Store the side panel sections opened or folded since the last time
     /// (merged into `Preferences::panel_sections`).
     RememberSections(std::collections::BTreeMap<String, bool>),
@@ -442,7 +553,7 @@ pub enum Action {
         id: &'static str,
         pinned: bool,
     },
-    /// Select these objects and move the Prepare view to them (an
+    /// Select these objects and move the Layout view to them (an
     /// issue's "Show me").
     ShowMe {
         doc_id: u64,
@@ -534,7 +645,7 @@ pub enum Action {
     /// The "+" tab: always a new document.
     NewDocument,
     /// Home's New and Cmd+N: reuse the active document if it is pristine,
-    /// else open a new one; then go to Prepare.
+    /// else open a new one; then go to Layout.
     NewProject,
     /// A card of Home's New row: the existing New, Import, Open or Test
     /// patterns action, on a new project where it needs one.
@@ -551,11 +662,11 @@ pub enum Action {
     /// Redo the last undone change of this document.
     Redo(u64),
     SetWorkspace(Workspace),
-    /// Show the Cut workspace's simulation view: the Compare strategies
+    /// Show the Prepare workspace's simulation view: the Compare strategies
     /// link, the quality check's "Show in Simulator" and a send to the
     /// simulator that landed.
     ShowSimulation,
-    /// Open this plotter in Settings, in the presets (the reading guide
+    /// Open this plotter in Machines, in the presets (the reading guide
     /// of a test sheet, for the blade offset, the scale and the mirror).
     EditPlotter(String),
     /// Send this document's job (`job.send`, as the person) to the
@@ -566,9 +677,9 @@ pub enum Action {
         doc_id: u64,
         plotter_id: String,
     },
-    /// Cut selected only: a one-off send of the objects `ids` of this
+    /// Send selected only: a one-off send of the objects `ids` of this
     /// document to the plotter `plotter_id` (`job.send` with `ids`).
-    /// Skip cutting stays as it is; a test pattern in it is left out of
+    /// Skip stays as it is; a test pattern in it is left out of
     /// the next full send once it is done.
     SendSelected {
         doc_id: u64,
@@ -611,13 +722,13 @@ pub enum Action {
         doc_id: u64,
         test: MatTest,
     },
-    /// The Cut bar's Add: adds a machine of the plotter preset `preset_id`
+    /// The Prepare bar's Add: adds a machine of the plotter preset `preset_id`
     /// (`Machines::add`), saves it and picks it for the document `doc_id`.
     AddMachine {
         doc_id: u64,
         preset_id: String,
     },
-    /// A pick in the Machine list (the Cut bar or Prepare's Job card):
+    /// A pick in the Machine list (the Prepare bar or Layout's Job card):
     /// your machine `machine` (or a simulator, `None`) becomes where the
     /// job of document `doc_id` goes, and the document takes its plotter
     /// preset `plotter_id`.
@@ -626,8 +737,23 @@ pub enum Action {
         machine: Option<flatcraft_engine::machines::MachineId>,
         plotter_id: String,
     },
+    /// A preset of a machine in the Machine list: your machine `machine`
+    /// uses `preset` from now on, in every design
+    /// ([`FlatCraftApp::use_preset`]), and becomes where the job of document
+    /// `doc_id` goes.
+    PickPreset {
+        doc_id: u64,
+        machine: flatcraft_engine::machines::MachineId,
+        preset: String,
+    },
+    /// Where the roll of this machine comes from, from the menu of the start
+    /// of the roll ([`FlatCraftApp::turn_roll`]).
+    TurnRoll(
+        flatcraft_engine::machines::MachineId,
+        flatcraft_engine::start::RollFrom,
+    ),
     /// The Send key: sends the job of document `doc_id` like the Send
-    /// button, only in Cut and only when the button could be pressed;
+    /// button, only in Prepare and only when the button could be pressed;
     /// otherwise a notice says why.
     SendKey(u64),
     /// Show this file in the file manager.
@@ -636,8 +762,8 @@ pub enum Action {
     CopyPath(PathBuf),
     /// Ask "How did it go?" about this cut of the cut log.
     AskOutcome(String),
-    /// Open the "It didn't cut right..." helper (Cut workspace, Help
-    /// menu). From Home it goes to Cut first.
+    /// Open the "It didn't cut right..." helper (Prepare workspace, Help
+    /// menu). From Home it goes to Prepare first.
     Troubleshoot,
     /// Record the person's answers about a cut in the cut log: the two
     /// questions of each blade step (`blocks`), the rated squares of each
@@ -678,15 +804,15 @@ pub enum Action {
     ShowSettings,
     /// Open Manage machines (the Machines row in Settings).
     ManageMachines,
-    /// Open the Materials window (Window menu, Cmd+Shift+M, a picker's
+    /// Go to Materials (Window menu, Cmd+Shift+M, a picker's
     /// "Browse materials...", the Job card, Settings, the troubleshooter),
     /// with `select` picked when given.
     OpenMaterials {
         select: Option<String>,
     },
-    /// Open the Journal (Window menu, the jobs list's "Open the
-    /// journal"); the jobs list closes.
-    OpenJournal,
+    /// Home's "All recipes (n)": goes to the Journal and lists only the
+    /// recipes.
+    ShowRecipes,
     /// "Save as my setting" on the Job card: `values` become the person's
     /// setting for `material` (named `name`) on `machine`. Not a command:
     /// agents cannot make a setting.
@@ -778,6 +904,8 @@ pub struct FlatCraftApp {
     pub clock: Clock,
     /// The window title and the attention request of waiting jobs.
     pub attention: attention::Attention,
+    /// The notices of waits and of sends up next, that lead to Jobs.
+    pub(crate) notices: attention::Notices,
     /// The window has the focus, as the last `WindowFocused` event said
     /// (true until one says otherwise). eframe's `ViewportInfo::focused`
     /// wins when it is filled.
@@ -797,9 +925,9 @@ pub struct FlatCraftApp {
     /// The count of the newest send to the simulator the window has seen
     /// (`Session::last_simulator_send`): a higher one is new.
     simulator_sends_seen: u64,
-    /// For each simulated job of several steps: how many of its steps
-    /// Simulate took to play (see [`FlatCraftApp::pump_sim_jobs`]).
-    sim_played: std::collections::HashMap<flatcraft_engine::jobs::JobId, usize>,
+    /// An agent's sends to the simulator whose job the runner does not
+    /// list yet (see [`FlatCraftApp::pump_simulator_sends`]).
+    agent_sims: Vec<AgentSim>,
     /// The person's Documents folder, where the folder picker of a
     /// machine without a folder starts. Handed in by `main`
     /// ([`Self::with_documents_dir`]); `None` lets the system choose.
@@ -859,14 +987,32 @@ pub struct FlatCraftApp {
     menu: Option<menu::AppMenu>,
 }
 
+/// Deletes the data of jobs Recent does not show any more
+/// ([`flatcraft_engine::jobs::stored::sweep`]), on a thread of its own: it
+/// reads the whole cut log. Without the thread the next job that ends
+/// cleans up.
+pub(crate) fn sweep_recent_jobs(config_dir: PathBuf) {
+    let spawned = std::thread::Builder::new()
+        .name("recent jobs".into())
+        .spawn(move || {
+            flatcraft_engine::jobs::stored::sweep(&config_dir, std::time::SystemTime::now());
+        });
+    if let Err(e) = spawned {
+        eprintln!("warning: cannot clean up the recent jobs: {e}");
+    }
+}
+
 impl FlatCraftApp {
-    /// Installs the fonts and the theme of the preferences on `ctx`.
+    /// Installs the fonts and the theme of the preferences on `ctx`, and
+    /// lets go of the data of jobs Recent does not show any more
+    /// ([`sweep_recent_jobs`]).
     pub fn new(ctx: &egui::Context, session: SharedSession, config_dir: PathBuf) -> Self {
-        let (theme, rotate_each, snapping, cards, panels, sections, tips, seen) = {
+        let (theme, rotate_each, colours, snapping, cards, panels, sections, tips, seen) = {
             let s = lock(&session);
             (
                 s.prefs.theme,
                 s.prefs.rotate_each,
+                s.prefs.show_material_colours,
                 s.prefs.snap,
                 arrange::memory_from_prefs(&s.prefs.tool_cards),
                 rails::Panels::from_prefs(&s.prefs),
@@ -875,6 +1021,7 @@ impl FlatCraftApp {
                 s.last_simulator_send().map_or(0, |n| n.count),
             )
         };
+        sweep_recent_jobs(config_dir.clone());
         inspector::blocks::seed(ctx, sections);
         inspector::blocks::seed_tips(ctx, tips);
         let tokens = Tokens::for_theme(theme, ctx.system_theme());
@@ -886,6 +1033,7 @@ impl FlatCraftApp {
         ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(3).expect("3 > 0"));
         let mut ui = UiState::default();
         ui.prepare.fields.each = rotate_each;
+        ui.prepare.show_material_colours = colours;
         ui.prepare.snapping = snapping;
         ui.prepare.panel_last = cards;
         ui.prepare.panels = panels;
@@ -904,6 +1052,7 @@ impl FlatCraftApp {
             revealer: Box::new(files::NativeRevealer::default()),
             clock: std::sync::Arc::new(Instant::now),
             attention: attention::Attention::default(),
+            notices: attention::Notices::default(),
             focused: true,
             source_check: std::sync::Arc::new(flatcraft_engine::commands::sources::check_unlocked),
             source_check_job: None,
@@ -911,7 +1060,7 @@ impl FlatCraftApp {
             saver: save_offer::Saver::default(),
             sends: sends::Sends::default(),
             simulator_sends_seen: seen,
-            sim_played: std::collections::HashMap::new(),
+            agent_sims: Vec::new(),
             documents_dir: None,
             frame_deadline: None,
             rng: rng::XorShift::default(),
@@ -1082,7 +1231,9 @@ impl FlatCraftApp {
     /// Each frame: a quit from the system that was refused asks the quit
     /// question now, as the Quit menu item would; and the system learns
     /// whether a quit would ask first (a job not finished, work still
-    /// running, unsaved changes). Never while the window closes.
+    /// running, unsaved changes, notes that could not be written), and which
+    /// typed notes to write before it answers. Never while the window
+    /// closes.
     pub fn pump_os_quit(&mut self, ctx: &egui::Context) {
         let Some(q) = self.os_quit else {
             return;
@@ -1091,8 +1242,12 @@ impl FlatCraftApp {
             self.apply(ctx, vec![Action::Quit]);
         }
         let ask = !self.ui.closing
-            && (self.long.busy() || self.unfinished_jobs() > 0 || !self.dirty_docs().is_empty());
+            && (self.long.busy()
+                || self.unfinished_jobs() > 0
+                || !self.dirty_docs().is_empty()
+                || self.notes_hold_a_quit());
         q.set_ask_first(ask);
+        q.save_first(self.typed_notes_saver());
     }
 
     /// Holds the computer awake while a job runs or is paused on a
@@ -1157,7 +1312,8 @@ impl FlatCraftApp {
         }
     }
 
-    /// What the menu bar shows now, for the document `snap` (none on Home).
+    /// What the menu bar shows now, for the document `snap` (none on
+    /// Home and in Jobs).
     pub fn menu_model(
         &self,
         ctx: &egui::Context,
@@ -1172,11 +1328,10 @@ impl FlatCraftApp {
                 s.prefs.recent_projects.clone(),
             )
         };
-        let mut model = menu_model::MenuModel::build(&menu_model::MenuInput {
+        menu_model::MenuModel::build(&menu_model::MenuInput {
             workspace: self.ui.workspace,
             snap,
             prepare: &self.ui.prepare,
-            show_debug: self.ui.show_debug,
             can_undo,
             can_redo,
             text_focused: text_keys(ctx),
@@ -1185,13 +1340,7 @@ impl FlatCraftApp {
             selected_ready: snap.is_some_and(|sn| cut::selected_gate(&self.ui.cut, sn).is_ok()),
             recent: &recent,
             modal: modal_open(self),
-        });
-        // Window > Journal works over the jobs list: it closes the list
-        // and opens the Journal (see `menu_gate_with`).
-        if modal_open(self) && !dialog_open(self) {
-            model.enable(&menu_model::Cmd::Journal);
-        }
-        model
+        })
     }
 
     /// Updates the menu bar to the state of this frame. Only a model that
@@ -1238,10 +1387,10 @@ impl FlatCraftApp {
                 };
                 self.apply_one(ctx, a);
             }
-            // Like the Send menu's item: only in Cut, and only while its
+            // Like the Send menu's item: only in Prepare, and only while its
             // gate lets it run (a late click does nothing).
             Cmd::SendSelected => {
-                if self.ui.workspace != Workspace::Cut || text {
+                if self.ui.workspace != Workspace::Prepare || text {
                     return;
                 }
                 let snap = prepare::snapshot(self, ctx);
@@ -1262,7 +1411,7 @@ impl FlatCraftApp {
             // Paste as...: that kind only, where Paste puts it (a late
             // click on a row that cannot run does nothing).
             Cmd::PasteAs(kind) => {
-                if self.ui.workspace != Workspace::Prepare {
+                if self.ui.workspace != Workspace::Layout {
                     return;
                 }
                 let snap = prepare::snapshot(self, ctx);
@@ -1271,10 +1420,10 @@ impl FlatCraftApp {
                     self.apply_one(ctx, a);
                 }
             }
-            // Else the objects in Prepare, as their clipboard rows (a late
+            // Else the objects in Layout, as their clipboard rows (a late
             // click on a row that cannot run does nothing).
             Cmd::Cut | Cmd::Copy | Cmd::Paste | Cmd::PasteInPlace => {
-                if self.ui.workspace != Workspace::Prepare {
+                if self.ui.workspace != Workspace::Layout {
                     return;
                 }
                 let key = match cmd {
@@ -1285,13 +1434,7 @@ impl FlatCraftApp {
                 };
                 let snap = prepare::snapshot(self, ctx);
                 let mut actions = Vec::new();
-                clipboard::run_key(
-                    key,
-                    &snap,
-                    &mut self.ui.prepare,
-                    &mut self.ui.show_debug,
-                    &mut actions,
-                );
+                clipboard::run_key(key, &snap, &mut self.ui.prepare, &mut actions);
                 self.apply(ctx, actions);
             }
             Cmd::SelectAll
@@ -1310,10 +1453,10 @@ impl FlatCraftApp {
             | Cmd::MoveToNewStep
             | Cmd::ProjectIntoNewStep
             | Cmd::DetachProjection => {
-                // The menu is dimmed outside Prepare; a late click does
+                // The menu is dimmed outside Layout; a late click does
                 // nothing. A text field keeps the keys of Duplicate, Import
                 // and Delete.
-                if self.ui.workspace != Workspace::Prepare {
+                if self.ui.workspace != Workspace::Layout {
                     return;
                 }
                 if text
@@ -1332,12 +1475,7 @@ impl FlatCraftApp {
                     }
                     Cmd::Tool(id) => {
                         if let Some(t) = tools::by_id(id) {
-                            t.run(
-                                &snap,
-                                &mut self.ui.prepare,
-                                &mut self.ui.show_debug,
-                                &mut actions,
-                            );
+                            t.run(&snap, &mut self.ui.prepare, &mut actions);
                         }
                     }
                     other => {
@@ -1429,11 +1567,11 @@ impl FlatCraftApp {
         }
     }
 
-    /// The Send key: in Cut, the same as the Send button when it could be
+    /// The Send key: in Prepare, the same as the Send button when it could be
     /// pressed; otherwise a notice with the reason the button on screen
-    /// gives (the compact Send's while the Cut panel is folded).
+    /// gives (the compact Send's while the Plan panel is folded).
     fn send_key(&mut self, ctx: &egui::Context, doc_id: u64) {
-        if self.ui.workspace != Workspace::Cut {
+        if self.ui.workspace != Workspace::Prepare {
             self.toast(Toast::info(cut::SEND_KEY_ONLY_IN_CUT));
             return;
         }
@@ -1464,78 +1602,118 @@ impl FlatCraftApp {
     }
 
     /// The sends to the simulator the window did not start itself (an
-    /// agent's), every one since the last frame, oldest first: one of the
-    /// active tab plays like a window send, one of another tab gets a
-    /// toast that names its document at once. The window's own sends play
-    /// from their reply (`sent`, `landed_elsewhere`).
+    /// agent's), every one since the last frame, oldest first. Each waits
+    /// for its job on the runner: while Jobs shows, the job is picked and
+    /// its run plays there; elsewhere a notice names its document and
+    /// shows the job in Jobs. The window's own sends play from their reply
+    /// (`sent`, `landed_elsewhere`).
     fn pump_simulator_sends(&mut self) {
-        let (notes, active, key) = {
+        use flatcraft_engine::session::Origin;
+        let now = (self.clock)();
+        {
             let s = lock(&self.session);
-            (
-                s.simulator_sends_since(self.simulator_sends_seen),
-                s.doc().id(),
-                s.last_sim().map(|r| r.key.clone()),
-            )
-        };
-        for note in notes {
-            self.simulator_sends_seen = note.count;
-            if note.origin == flatcraft_engine::session::Origin::User {
-                continue;
+            for note in s.simulator_sends_since(self.simulator_sends_seen) {
+                self.simulator_sends_seen = note.count;
+                if note.origin != Origin::User {
+                    self.agent_sims.push(AgentSim {
+                        doc_id: note.doc_id,
+                        run: valid_sim(&s, note.doc_id),
+                        at: now,
+                    });
+                }
             }
-            if note.doc_id == active {
-                self.show_simulation();
-                self.ui.cut.sim.play_send(key.clone());
-            } else {
-                let name = self.doc_name(note.doc_id);
-                self.toast(Toast::info(simulated_in(&name)));
+        }
+        if self.agent_sims.is_empty() {
+            return;
+        }
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        let jobs = runner.jobs();
+        for send in std::mem::take(&mut self.agent_sims) {
+            // The oldest agent's one-step Simulator job of its document
+            // that no send took yet.
+            let job = jobs
+                .iter()
+                .filter(|j| !self.ui.jobs.played.contains_key(&j.id))
+                .find(|j| {
+                    runner.frozen(j.id).is_some_and(|f| {
+                        one_step_sim(&f)
+                            && f.origin != Origin::User
+                            && f.at_click.as_ref().is_some_and(|c| c.doc_id == send.doc_id)
+                    })
+                })
+                .map(|j| j.id);
+            match job {
+                Some(id) => self.agent_simulated(id, send.doc_id, send.run),
+                None if now.saturating_duration_since(send.at) < AGENT_SIM_WAIT => {
+                    self.agent_sims.push(send);
+                }
+                None => {
+                    let name = self.doc_name(send.doc_id);
+                    self.toast(Toast::info(simulated_in(&name)));
+                }
             }
         }
     }
 
-    /// Plays the steps of a simulated job of several steps in Simulate,
-    /// one after the other, each once it ran: the run the step froze at
-    /// the click. One step plays at a time; a job of another tab plays
-    /// nothing. While a job's step waits to play or plays, its next check
-    /// waits too ([`Self::sim_holds`]), so the pause card comes between
-    /// the steps as on a plotter.
-    fn pump_sim_jobs(&mut self) {
-        use flatcraft_engine::jobs::state::JobState;
-        let (runner, active) = {
-            let s = lock(&self.session);
-            (std::sync::Arc::clone(&s.jobs), s.doc().id())
-        };
-        let jobs = runner.jobs();
-        self.sim_played
-            .retain(|id, _| jobs.iter().any(|j| j.id == *id));
-        // The run of a job that ended is handed back to the document's own
-        // simulation: at once for a job stopped, failed or cancelled, and
-        // once its last step played for a job that is done.
-        if let Some((id, _)) = self.ui.cut.sim.job_step() {
-            let state = jobs.iter().find(|j| j.id == id).map(|j| j.state.clone());
-            match state {
-                None
-                | Some(
-                    JobState::Stopped
-                    | JobState::CancelledAtPlotter
-                    | JobState::Failed(_)
-                    | JobState::Cancelled,
-                ) => {
-                    // Quietly: its end is no news.
-                    self.ui.cut.sim.end_job_play();
-                    self.ui.cut.sim.clock.send = None;
-                }
-                // After the toast of its end (`take_send_done`).
-                Some(JobState::Done)
-                    if self.ui.cut.sim.clock.send.is_none() && !self.sim_holds(id) =>
-                {
-                    self.ui.cut.sim.end_job_play();
-                }
-                Some(_) => {}
+    /// An agent's send to the simulator played as the job `id` of the
+    /// document `doc_id`: while Jobs shows and the pick is free
+    /// ([`Self::pick_is_free`]) or on this job already, the job is picked
+    /// and `run` plays (the holodeck toast at its end); else, or with
+    /// nothing to play, a notice names the document and shows the job in
+    /// Jobs.
+    fn agent_simulated(
+        &mut self,
+        id: flatcraft_engine::jobs::JobId,
+        doc_id: u64,
+        run: Option<std::sync::Arc<flatcraft_engine::simulate::SimRun>>,
+    ) {
+        let run = self.keep_sent_run(id, run);
+        let jobs = std::sync::Arc::clone(&lock(&self.session).jobs).jobs();
+        match run {
+            // Also when the list picked the job by itself already, while
+            // it is still live.
+            Some(run)
+                if self.ui.workspace == Workspace::Jobs
+                    && (self.ui.jobs.picks(id) || self.pick_is_free(&jobs)) =>
+            {
+                self.show_job(id);
+                self.ui.jobs.sim.play_step(id, 0, run);
+            }
+            _ => {
+                let name = self.doc_name(doc_id);
+                self.toast(
+                    Toast::info(simulated_in(&name)).with_action(toasts::ToastAction::ShowJob(id)),
+                );
             }
         }
-        if self.ui.cut.sim.playing_job().is_some() {
-            return;
+    }
+
+    /// Plays the steps of a Simulator job of several steps in the Jobs
+    /// preview, one after the other, each once it ran: the run the step
+    /// froze at the click. One step plays at a time, only while Jobs shows
+    /// and its job is picked; the pick then follows the step. The person's
+    /// send picks its job (`sent`); an agent's job takes the pick for its
+    /// first step only while that is free ([`Self::pick_is_free`]). A step
+    /// nobody watches counts as played at once, so the job never waits for
+    /// a playback nobody sees. While a
+    /// job's step waits to play or plays, its next check waits too
+    /// ([`Self::sim_holds`]), so the pause card comes between the steps as
+    /// on a plotter.
+    fn pump_sim_jobs(&mut self) {
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        let jobs = runner.jobs();
+        let listed = |id: &flatcraft_engine::jobs::JobId| jobs.iter().any(|j| j.id == *id);
+        self.ui.jobs.played.retain(|id, _| listed(id));
+        self.ui.jobs.sent_runs.retain(|id, _| listed(id));
+        // A job stopped, failed or cancelled while its step plays ends the
+        // playback quietly: its end is no news.
+        if let Some((id, _)) = self.ui.jobs.sim.playing_job() {
+            let job = jobs.iter().find(|j| j.id == id);
+            if job.is_none_or(|j| ended_early(&j.state)) {
+                self.ui.jobs.sim.end_job_play();
+            }
         }
+        let in_jobs = self.ui.workspace == Workspace::Jobs;
         for j in &jobs {
             let Some(frozen) = runner.frozen(j.id) else {
                 continue;
@@ -1543,46 +1721,135 @@ impl FlatCraftApp {
             if !simulated(&frozen) {
                 continue;
             }
+            // The person's own send whose reply the window did not take
+            // yet: its reply shows the job in Jobs first (`sent`).
+            let replying = frozen.origin == flatcraft_engine::session::Origin::User
+                && frozen
+                    .at_click
+                    .as_ref()
+                    .is_some_and(|c| self.long.sending(c.doc_id));
+            if replying {
+                continue;
+            }
             let done = j
                 .steps
                 .iter()
                 .take_while(|(_, st)| *st == flatcraft_engine::jobs::StepState::Done)
                 .count();
-            let played = self.sim_played.entry(j.id).or_insert(0);
-            if *played >= done {
-                continue;
+            loop {
+                let played = self.ui.jobs.played.entry(j.id).or_insert(0);
+                if *played >= done {
+                    break;
+                }
+                let i = *played;
+                let picked = self.ui.jobs.picks(j.id);
+                let watched = in_jobs
+                    && (picked
+                        || (i == 0
+                            && frozen.origin != flatcraft_engine::session::Origin::User
+                            && self.pick_is_free(&jobs)));
+                // One step plays at a time: a watched one waits for it.
+                if watched && self.ui.jobs.sim.playing_job().is_some() {
+                    break;
+                }
+                self.ui.jobs.played.insert(j.id, i + 1);
+                let Some(step) = frozen.steps.get(i) else {
+                    continue;
+                };
+                if let Some(why) = &step.sim_error {
+                    self.toast(Toast::info(sim_skipped_text(i + 1, why)));
+                    continue;
+                }
+                let Some(sim) = &step.sim else {
+                    continue;
+                };
+                if !watched {
+                    continue;
+                }
+                if !picked {
+                    self.show_job(j.id);
+                }
+                self.ui.jobs.picked = Some(jobs::Pick::new(jobs::tree::RowKey::Job(j.id), Some(i)));
+                self.ui
+                    .jobs
+                    .sim
+                    .play_step(j.id, i, std::sync::Arc::clone(&sim.0));
+                break;
             }
-            let i = *played;
-            *played += 1;
-            let Some(step) = frozen.steps.get(i) else {
-                continue;
-            };
-            if let Some(why) = &step.sim_error {
-                self.toast(Toast::info(sim_skipped_text(i + 1, why)));
-                continue;
-            }
-            let Some(sim) = step.sim.as_ref().filter(|s| s.0.key.doc_id == active) else {
-                continue;
-            };
-            // The first step opens Simulate; a person who left it since
-            // is not pulled back for a later step.
-            let watching = self.ui.workspace == Workspace::Cut && self.ui.cut.sim_view;
-            if i > 0 && !watching {
-                continue;
-            }
-            self.show_simulation();
-            self.ui
-                .cut
-                .sim
-                .play_step(j.id, i, active, std::sync::Arc::clone(&sim.0));
-            return;
         }
     }
 
-    /// True while a step of the simulated job `id` waits to play or plays
-    /// in Simulate: its next check waits for it.
-    pub(crate) fn sim_holds(&self, id: flatcraft_engine::jobs::JobId) -> bool {
-        if self.ui.cut.sim.playing_job().is_some_and(|(j, _)| j == id) {
+    /// Whether an agent's Simulator job may take the pick to play: never
+    /// from a job of `jobs` (the runner's) that is still live, or whose
+    /// playback goes on.
+    fn pick_is_free(&self, jobs: &[flatcraft_engine::jobs::JobView]) -> bool {
+        let st = &self.ui.jobs;
+        st.sim.playing_job().is_none()
+            && !jobs.iter().any(|j| j.state.is_active() && st.picks(j.id))
+    }
+
+    /// Keeps `run` as the run of the one-step Simulator job `id` and
+    /// returns it, when it is the run of the design the job was sent
+    /// with; `None` (and nothing kept) for a run of a later state.
+    fn keep_sent_run(
+        &mut self,
+        id: flatcraft_engine::jobs::JobId,
+        run: Option<std::sync::Arc<flatcraft_engine::simulate::SimRun>>,
+    ) -> Option<std::sync::Arc<flatcraft_engine::simulate::SimRun>> {
+        self.ui.jobs.played.insert(id, 1);
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        let click = runner.frozen(id)?.at_click?;
+        let run =
+            run.filter(|r| r.key.doc_id == click.doc_id && r.key.doc_revision == click.revision)?;
+        self.ui
+            .jobs
+            .sent_runs
+            .insert(id, std::sync::Arc::clone(&run));
+        Some(run)
+    }
+
+    /// The run the Jobs preview shows for the pick: a step of a Simulator
+    /// job with a run (a one-step send's, or what the step froze at the
+    /// click). A job of several steps picked as a whole keeps the step
+    /// that shows. Anything else shows no run, and a playback ends
+    /// quietly. Never call it while holding the session lock.
+    pub(crate) fn follow_sim_pick(&mut self) {
+        let want = self.ui.jobs.picked.as_ref().and_then(|p| {
+            let jobs::tree::RowKey::Job(id) = p.key else {
+                return None;
+            };
+            let shown = self.ui.jobs.sim.job_step();
+            if let Some(run) = self.ui.jobs.sent_runs.get(&id) {
+                return p
+                    .step
+                    .is_none_or(|i| i == 0)
+                    .then(|| (id, 0, Some(std::sync::Arc::clone(run))));
+            }
+            match p.step {
+                None => shown.filter(|(j, _)| *j == id).map(|(j, i)| (j, i, None)),
+                Some(i) if shown == Some((id, i)) => Some((id, i, None)),
+                Some(i) => {
+                    let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+                    let frozen = runner.frozen(id)?;
+                    let run = std::sync::Arc::clone(&frozen.steps.get(i)?.sim.as_ref()?.0);
+                    Some((id, i, Some(run)))
+                }
+            }
+        });
+        let sim = &mut self.ui.jobs.sim;
+        match want {
+            None => sim.end_job_play(),
+            Some((id, i, Some(run))) if sim.job_step() != Some((id, i)) => {
+                sim.show_step(id, i, run);
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// True while a step of the Simulator job `id` waits to play or plays
+    /// in the Jobs preview: its next check waits for it.
+    pub fn sim_holds(&self, id: flatcraft_engine::jobs::JobId) -> bool {
+        if self.ui.jobs.sim.playing_job().is_some_and(|(j, _)| j == id) {
             return true;
         }
         let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
@@ -1595,22 +1862,21 @@ impl FlatCraftApp {
             .take_while(|(_, st)| *st == flatcraft_engine::jobs::StepState::Done)
             .count();
         runner.frozen(id).is_some_and(|f| simulated(&f))
-            && self.sim_played.get(&id).copied().unwrap_or(0) < done
+            && self.ui.jobs.played.get(&id).copied().unwrap_or(0) < done
     }
 
-    /// True when the end of the playback that just ended is news: the
-    /// document's own simulation, or the last step of a simulated job
-    /// that is done. A job stopped meanwhile, or one with steps still to
+    /// True when the end of the playback that just ended is news: the last
+    /// step of a Simulator job, also while a one-step send's job is still
+    /// in line behind another (its run played at the send). A job
+    /// stopped, failed or cancelled meanwhile, or one with steps still to
     /// come, says nothing.
     fn sim_end_is_news(&self) -> bool {
-        let Some((id, step)) = self.ui.cut.sim.job_step() else {
-            return true;
+        let Some((id, step)) = self.ui.jobs.sim.job_step() else {
+            return false;
         };
         let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
         runner.frozen(id).is_some_and(|f| step + 1 == f.steps.len())
-            && runner
-                .get(id)
-                .is_some_and(|j| j.state == flatcraft_engine::jobs::state::JobState::Done)
+            && runner.get(id).is_some_and(|j| !ended_early(&j.state))
     }
 
     /// Saves the answers of "How did it go?" about the cut `entry`: the
@@ -1734,8 +2000,8 @@ impl FlatCraftApp {
     /// A send to the simulator plans and simulates off the session lock
     /// on a worker, like the other long commands, and it only ever
     /// simulates (it checks the plotter again when it runs). Every other
-    /// send goes to the machine picked in the Cut bar (else the
-    /// document's machine) and sends the job the Cut panel planned and
+    /// send goes to the machine picked in the Prepare bar (else the
+    /// document's machine) and sends the job the Plan panel planned and
     /// shows, without planning again under the lock; when the document
     /// changed since (an agent, or a value committed by the click itself),
     /// it is queued at once as Preparing and planned on the runner
@@ -1787,7 +2053,7 @@ impl FlatCraftApp {
     }
 
     /// Queues the send of `doc_id` to `plotter_id` on the machine picked in
-    /// the Cut bar (else the document's machine), with the plan the Cut
+    /// the Prepare bar (else the document's machine), with the plan the Plan
     /// panel shows when it is still the document's. The window never waits
     /// on the runner: the job is queued (planned there first when the plan
     /// shown is not the document's now) and its reply comes in
@@ -1798,7 +2064,8 @@ impl FlatCraftApp {
         plotter_id: &str,
     ) -> Result<flatcraft_engine::jobs::JobId, CommandError> {
         let planned = self.ui.cut.planned(doc_id);
-        let machine = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
+        self.keep_designs();
+        let machine = self.goes_to_machine(doc_id);
         flatcraft_engine::unlocked::queue_window_send(
             &self.session,
             doc_id,
@@ -1810,7 +2077,7 @@ impl FlatCraftApp {
 
     /// Follows the queued send `id` of `doc_id` (see [`sends`]): Send
     /// rests while it is out (`Sends::sending`), and a moment after it went
-    /// through. `only`: a one-off send (Cut selected only).
+    /// through. `only`: a one-off send (Send selected only).
     fn follow_send(
         &mut self,
         ctx: &egui::Context,
@@ -1822,16 +2089,16 @@ impl FlatCraftApp {
         self.ui.cut.last_job.insert(doc_id, id);
         self.sends.watch(sends::Pending {
             id,
-            doc_id,
+            doc_id: Some(doc_id),
             material,
             only,
         });
         self.pump_sends(ctx);
     }
 
-    /// Cut selected only: a one-off send of the objects `ids` of `doc_id`
+    /// Send selected only: a one-off send of the objects `ids` of `doc_id`
     /// to the plotter `plotter_id`, like [`Self::send`]: nothing goes out
-    /// while Send rests, it goes to the machine picked in the Cut bar, and
+    /// while Send rests, it goes to the machine picked in the Prepare bar, and
     /// it is always planned on the runner for the selection alone
     /// ([`flatcraft_engine::unlocked::queue_window_send_only`]). A
     /// refusal (a simulator, nothing selected is cut) is a toast.
@@ -1846,7 +2113,8 @@ impl FlatCraftApp {
             .iter()
             .find(|d| d.id() == doc_id)
             .map(|d| active_material(&d.document));
-        let machine = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
+        self.keep_designs();
+        let machine = self.goes_to_machine(doc_id);
         let ids: std::collections::BTreeSet<_> = ids
             .iter()
             .map(|id| flatcraft_core::document::ObjectId(*id))
@@ -1882,8 +2150,8 @@ impl FlatCraftApp {
     /// `plotter_id` now (see [`cut::offer_case`]). Nothing is saved with a
     /// choice the person did not see: when the area was not on screen
     /// (the compact Send, the Send key or the menu with the panel folded,
-    /// outside Cut, Cut the test on the first frame of Cut), the window
-    /// goes to Cut, opens the Cut panel (at a width where Auto folds it,
+    /// outside Prepare, Cut the test on the first frame of Prepare), the window
+    /// goes to Prepare, opens the Plan panel (at a width where Auto folds it,
     /// that stores Open, as a click on the rail does) and says so with
     /// `unseen` (which names the button to press again); nothing is sent.
     /// The area's holds come before its target: a ticked box without a
@@ -1905,7 +2173,8 @@ impl FlatCraftApp {
             };
             let doc = &s.docs[i];
             let plotter = s.profiles.plotter(plotter_id).ok();
-            let pick = self.ui.cut.machine_pick.get(&doc_id);
+            let pick = s.goes_to(doc_id).machine;
+            let pick = pick.as_ref();
             let choice = cut_bar::MachineChoice::of(&s, pick, plotter_id, plotter.as_ref());
             cut::offer_case(
                 choice.cut_plotter.as_ref(),
@@ -1938,7 +2207,7 @@ impl FlatCraftApp {
             Ok(None) => SaveFirst::No,
             Err((why, open)) => {
                 if open {
-                    self.ui.workspace = Workspace::Cut;
+                    self.ui.workspace = Workspace::Prepare;
                     self.ui
                         .prepare
                         .panels
@@ -1952,7 +2221,7 @@ impl FlatCraftApp {
     }
 
     /// Saves `doc_id` to `target` on the save worker, then queues its send
-    /// to `plotter_id` (`only`: Cut selected only's objects); the reply
+    /// to `plotter_id` (`only`: Send selected only's objects); the reply
     /// comes in [`Self::pump_saves`]. Send waits meanwhile
     /// ([`save_offer::SAVING_FIRST`]).
     fn save_and_send(
@@ -1964,7 +2233,8 @@ impl FlatCraftApp {
         target: flatcraft_engine::save_offer::SaveTarget,
         material: Option<String>,
     ) {
-        let machine_id = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
+        self.keep_designs();
+        let machine_id = self.goes_to_machine(doc_id);
         let work = save_offer::SaveWork::AndSend {
             doc_id,
             plotter_id: plotter_id.to_string(),
@@ -1989,10 +2259,10 @@ impl FlatCraftApp {
     /// test cut item): reuses a Peel test pattern of `doc_id` that is
     /// shown, cut and not cut alone (and selects it), or adds one on a
     /// free spot of the mat (`tools.test_patterns {preset: peel_test,
-    /// place: free_spot}`, one undo step, selected). Then it goes to Cut
-    /// and leaves the one-off send of just that pattern to the Cut
+    /// place: free_spot}`, one undo step, selected). Then it goes to Prepare
+    /// and leaves the one-off send of just that pattern to the Prepare
     /// workspace's next frame ([`cut::CutState::pending_selected`]), which
-    /// fires it with Cut selected only's gate. Without room the test goes
+    /// fires it with Send selected only's gate. Without room the test goes
     /// into a new project ([`Self::test_in_new_project`]). Another refusal
     /// is a toast, and nothing more happens.
     pub fn cut_the_test(&mut self, doc_id: u64) {
@@ -2040,7 +2310,7 @@ impl FlatCraftApp {
                 id
             }
         };
-        self.ui.workspace = Workspace::Cut;
+        self.ui.workspace = Workspace::Prepare;
         self.ui.cut.pending_selected = Some((doc_id, vec![id]));
     }
 
@@ -2069,12 +2339,12 @@ impl FlatCraftApp {
     }
 
     /// The force ladder `test` as a project of its own, from Home
-    /// ([`test_project::open_from_home`]), shown in Prepare. Returns
+    /// ([`test_project::open_from_home`]), shown in Layout. Returns
     /// whether it worked; a refusal is a toast and leaves no project.
     pub(crate) fn ladder_from_home(&mut self, test: &MatTest) -> bool {
         let made = test_project::open_from_home(&mut lock(&self.session), test);
         match made {
-            Ok(_) => self.ui.workspace = Workspace::Prepare,
+            Ok(_) => self.ui.workspace = Workspace::Layout,
             Err(ref e) => self.toast(Toast::error(person_text(e))),
         }
         made.is_ok()
@@ -2087,7 +2357,7 @@ impl FlatCraftApp {
     }
 
     /// Puts `test` into a new project with the machine, mat and material
-    /// of `doc_id` ([`test_project::open`]) and shows it in Cut. Nothing is
+    /// of `doc_id` ([`test_project::open`]) and shows it in Prepare. Nothing is
     /// sent: the sheet of the design may still be on the mat, so the person
     /// loads a spare piece and presses Send. Returns whether it worked; a
     /// refusal is a toast and leaves no project behind.
@@ -2108,13 +2378,42 @@ impl FlatCraftApp {
             Some(Ok(made)) => made,
         };
         let cut = &mut self.ui.cut;
-        if let Some(machine) = cut.machine_pick.get(&doc_id).cloned() {
-            cut.machine_pick.insert(made.doc_id, machine);
-        }
         cut.pending_selected = None;
-        self.ui.workspace = Workspace::Cut;
+        {
+            let mut s = lock(&self.session);
+            if let Some(machine) = s.goes_to(doc_id).machine {
+                s.pick_machine(made.doc_id, Some(machine));
+            }
+        }
+        self.ui.workspace = Workspace::Prepare;
         self.toast(Toast::info(materials::in_new_project(test, &made.material)));
         true
+    }
+
+    /// A send went to the engine: Send of its document rests for a moment
+    /// ([`cut::SEND_REST`]).
+    fn just_sent(&mut self, doc_id: Option<u64>) {
+        if let Some(doc_id) = doc_id {
+            self.ui.cut.sent_at = Some((doc_id, (self.clock)()));
+        }
+    }
+
+    /// What the notice of the job `id`, which ended with `e`, says: which
+    /// design failed on which machine, and why.
+    fn failed_text(
+        &self,
+        runner: &flatcraft_engine::jobs::JobRunner,
+        id: flatcraft_engine::jobs::JobId,
+        e: &CommandError,
+    ) -> String {
+        let Some(view) = runner.get(id) else {
+            return person_text(e);
+        };
+        let flatcraft_engine::jobs::state::JobState::Failed(why) = &view.state else {
+            return person_text(e);
+        };
+        let name = self.shown_job_name(runner.frozen(id).as_deref(), &view.name);
+        toasts::failed_notice(&name, &view.machine_name, why)
     }
 
     /// Takes the replies of the sends the runner prepared (see [`sends`])
@@ -2136,21 +2435,19 @@ impl FlatCraftApp {
                 // Not done yet: queued behind another job, or a knife job
                 // at its start check. Nothing went out yet. The toast (with
                 // its one-tap rating after a USB job) and the last sent job
-                // come once, when it is done (`take_finished`). A file job queued behind
-                // another says "Queued." now; a knife job says nothing,
-                // its start check speaks for it.
+                // come once, when it is done (`take_finished`). A job queued
+                // behind another says so now (`sent`: "Queued." for a file
+                // job, "Up next on ..." for a knife job); a knife job at its
+                // start check gets the waiting notice (`pump_wait_notices`).
                 Ok(sent) if sent.value["state"].as_str() != Some("done") => {
-                    self.ui.cut.sent_at = Some((pending.doc_id, (self.clock)()));
-                    let knife = runner.frozen(pending.id).is_some_and(|j| {
-                        flatcraft_engine::machines::kind(&j.profile).moves_a_knife()
-                    });
-                    if !knife && sent.value["state"].as_str() == Some("queued") {
+                    self.just_sent(pending.doc_id);
+                    if sent.value["state"].as_str() == Some("queued") {
                         self.sent(&sent.value, None);
                     }
                     self.sends.later(pending);
                 }
                 Ok(sent) => {
-                    self.ui.cut.sent_at = Some((pending.doc_id, (self.clock)()));
+                    self.just_sent(pending.doc_id);
                     let v = sent.land(&mut lock(&self.session));
                     self.sent(&v, pending.material);
                 }
@@ -2163,13 +2460,16 @@ impl FlatCraftApp {
                     let v = sent.land(&mut lock(&self.session));
                     self.sent(&v, pending.material);
                 }
-                Err(e) => self.toast(Toast::error(person_text(&e))),
+                Err(e) => {
+                    let text = self.failed_text(&runner, pending.id, &e);
+                    self.toast(Toast::error(text));
+                }
             }
         }
         self.pump_folder_waits(ctx, &runner);
     }
 
-    /// The Cut bar's Add: a machine of the preset `preset_id`, saved with
+    /// The Prepare bar's Add: a machine of the preset `preset_id`, saved with
     /// the machines another FlatCraft may have stored meanwhile, and
     /// picked for the document `doc_id` (its plotter preset becomes the
     /// machine's, one undo step).
@@ -2182,7 +2482,7 @@ impl FlatCraftApp {
                 .into_iter()
                 .chain(s.profiles.developer_plotters())
                 .find(|p| p.id == preset_id && !p.simulator);
-            // A plotter over USB is added in Manage machines, where FlatCraft
+            // A plotter over USB is added in Machines, where FlatCraft
             // sees which plotter it is (its serial).
             let usb = s.profiles.plotter(preset_id).is_ok_and(|p| {
                 flatcraft_engine::machines::kind(&p) == flatcraft_engine::machines::MachineKind::Usb
@@ -2221,20 +2521,7 @@ impl FlatCraftApp {
                 "The new machine works for now, but FlatCraft could not save it: {e}"
             )));
         }
-        self.ui.cut.machine_pick.insert(doc_id, id);
-        let current = {
-            let s = lock(&self.session);
-            s.doc_index(doc_id)
-                .ok()
-                .map(|i| s.docs[i].document.job.plotter_id.clone())
-        };
-        if current.is_some_and(|c| c != preset_id) {
-            self.run_on(
-                doc_id,
-                "job.set_plotter",
-                serde_json::json!({ "id": preset_id }),
-            );
-        }
+        self.pick_machine(doc_id, Some(id), preset_id);
     }
 
     /// A pick in the Machine list ([`Action::PickMachine`]): the machine
@@ -2246,14 +2533,7 @@ impl FlatCraftApp {
         machine: Option<flatcraft_engine::machines::MachineId>,
         plotter_id: &str,
     ) {
-        match machine {
-            Some(id) => {
-                self.ui.cut.machine_pick.insert(doc_id, id);
-            }
-            None => {
-                self.ui.cut.machine_pick.remove(&doc_id);
-            }
-        }
+        lock(&self.session).pick_machine(doc_id, machine);
         let current = {
             let s = lock(&self.session);
             s.doc_index(doc_id)
@@ -2261,6 +2541,7 @@ impl FlatCraftApp {
                 .map(|i| s.docs[i].document.job.plotter_id.clone())
         };
         if current.is_some_and(|c| c != plotter_id) {
+            lock(&self.session).on_the_way(doc_id);
             self.run_on(
                 doc_id,
                 "job.set_plotter",
@@ -2269,12 +2550,23 @@ impl FlatCraftApp {
         }
     }
 
+    /// The machine the button names for the design `doc_id`, so that a send
+    /// goes there whatever changes meanwhile.
+    fn goes_to_machine(&self, doc_id: u64) -> Option<String> {
+        lock(&self.session).goes_to(doc_id).machine.map(|m| m.0)
+    }
+
     /// Runs a command on the document `doc_id`, under one lock, only while
     /// it is still the active document. Errors become toasts.
     fn run_on(&mut self, doc_id: u64, command: &'static str, params: Value) -> Option<Value> {
         // Also job.send and the job controls: the runner never runs under
         // the session lock.
         if flatcraft_engine::unlocked::may_run_unlocked(command) {
+            // A second click on a split that runs: its design is gone when
+            // the first one is done.
+            if command == "object.split_by_colour" && self.long.has(command) {
+                return None;
+            }
             // Off the session lock on a worker; its result is taken in
             // `finish_long`, in this frame when it is quick.
             self.run_long(long::LongJob {
@@ -2401,7 +2693,7 @@ impl FlatCraftApp {
 
     /// Until when this frame may still wait for work it starts: one budget
     /// of [`long::LONG_WAIT`] per frame, shared by the long commands and
-    /// the Cut plan. Outside a frame, a fresh budget.
+    /// the Prepare plan. Outside a frame, a fresh budget.
     pub fn frame_deadline(&self) -> Instant {
         self.frame_deadline
             .unwrap_or_else(|| Instant::now() + long::LONG_WAIT)
@@ -2462,6 +2754,17 @@ impl FlatCraftApp {
                 }));
                 return;
             }
+            // The project file went after the last look at it.
+            Err(CommandError::NotFound(_)) if matches!(job.then, long::Then::MakeAgain { .. }) => {
+                self.toast(Toast::error(jobs::again::FILE_GONE));
+                return;
+            }
+            // A file that cannot be imported: plain words with only its
+            // name. The path is in the notice's card.
+            Err(e) if let Some(path) = job.work.imports() => {
+                self.toast(unreadable(path, &e.to_string()).with_reveal(path.to_path_buf()));
+                return;
+            }
             Err(e) => {
                 self.toast(Toast::error(person_text(&e)));
                 return;
@@ -2486,7 +2789,7 @@ impl FlatCraftApp {
                 Some(d) if d != active => self.landed_elsewhere(command, d, &v),
                 _ => {
                     self.after_command(command, &v);
-                    self.ui.workspace = Workspace::Prepare;
+                    self.ui.workspace = Workspace::Layout;
                 }
             },
             long::Then::Export(path) => self.exported(&path, &v),
@@ -2500,8 +2803,12 @@ impl FlatCraftApp {
                     }
                 }
             }
-            long::Then::MakeAgain { path, entry } => {
-                self.made_again_opened(&path, &entry, &v);
+            long::Then::MakeAgain { path, entry, after } => {
+                let landed = match &job.work {
+                    long::Work::Design { landed, .. } => landed.take(),
+                    _ => None,
+                };
+                self.design_landed(&path, &entry, after, landed, &v);
             }
             long::Then::Sample => {
                 for w in v["warnings"].as_array().into_iter().flatten() {
@@ -2509,7 +2816,7 @@ impl FlatCraftApp {
                         self.toast(Toast::warning(w.to_string()));
                     }
                 }
-                self.ui.workspace = Workspace::Prepare;
+                self.ui.workspace = Workspace::Layout;
             }
             long::Then::Recovered => self.recovered(&job.work, &v),
         }
@@ -2522,8 +2829,21 @@ impl FlatCraftApp {
     /// the active document.
     fn landed_elsewhere(&mut self, command: &str, doc_id: u64, v: &Value) {
         let name = self.doc_name(doc_id);
+        // A send to the simulator of a tab no longer active: its job's
+        // run is kept, and the notice shows it in Jobs.
         if command == "job.send" && v["simulated"].as_bool() == Some(true) {
-            self.toast(Toast::info(simulated_in(&name)));
+            let mut toast = Toast::info(simulated_in(&name));
+            if let Some(id) = v["job_id"].as_u64() {
+                let id = flatcraft_engine::jobs::JobId(id);
+                let run = valid_sim(&lock(&self.session), doc_id);
+                self.keep_sent_run(id, run);
+                toast = toast.with_action(toasts::ToastAction::ShowJob(id));
+            }
+            self.toast(toast);
+            return;
+        }
+        if command == "object.split_by_colour" {
+            self.split_done(doc_id, v, Some(&name));
             return;
         }
         let count = |n: usize, one: &str, many: &str| {
@@ -2626,10 +2946,12 @@ impl FlatCraftApp {
                     return;
                 }
                 Some(
-                    flatcraft_engine::job::JobInput::from_parts(
+                    // The hints plan nothing: no sheet to read.
+                    flatcraft_engine::job::JobInput::from_parts_on(
                         &st.document,
                         plotter.clone(),
                         material,
+                        Some(&Default::default()),
                     )
                     .with_seed(st.cached_cut_geometry()),
                 )
@@ -2654,8 +2976,13 @@ impl FlatCraftApp {
             if st.id() != snap.doc_id || st.revision() != snap.doc_rev {
                 return;
             }
-            flatcraft_engine::job::JobInput::from_parts(&st.document, plotter.clone(), material)
-                .with_seed(st.cached_cut_geometry())
+            flatcraft_engine::job::JobInput::from_parts_on(
+                &st.document,
+                plotter.clone(),
+                material,
+                Some(&Default::default()),
+            )
+            .with_seed(st.cached_cut_geometry())
         };
         self.ui.prepare.bridge_preview.ask_waste(ctx, snap, input);
     }
@@ -2690,8 +3017,13 @@ impl FlatCraftApp {
                     doc_id,
                     revision: st.revision(),
                     material: job.primary().material_id.clone(),
-                    input: flatcraft_engine::job::JobInput::from_parts(&st.document, p, &m)
-                        .with_seed(st.cached_cut_geometry()),
+                    input: flatcraft_engine::job::JobInput::from_parts_on(
+                        &st.document,
+                        p,
+                        &m,
+                        Some(&Default::default()),
+                    )
+                    .with_seed(st.cached_cut_geometry()),
                     fixes_only,
                 }),
                 _ => None,
@@ -2774,7 +3106,47 @@ impl FlatCraftApp {
             .map(|c| c.with_header("Parts that fall out"));
     }
 
-    /// Updates what Prepare shows after a command ran.
+    /// What follows `job.set_material` on `doc_id`: when values set by hand
+    /// went with the old material, a notice says so with an Undo, and this
+    /// returns true. `revision`: of the document right after the command,
+    /// read under its lock; `None`: the one it has now.
+    fn material_is_set(&mut self, doc_id: u64, result: &Value, revision: Option<u64>) -> bool {
+        self.stencil_hint(doc_id);
+        let cleared: Vec<&str> = result["cleared_overrides"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if cleared.is_empty() {
+            return false;
+        }
+        // The revision of the document the material was set on, which need
+        // not be the active one.
+        let (revision, name) = {
+            let s = lock(&self.session);
+            let id = result["material_id"].as_str().unwrap_or_default();
+            let name = s
+                .materials
+                .data
+                .material_ref(id)
+                .map_or_else(|| id.to_string(), |m| m.display_name());
+            let now = || s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
+            (revision.or_else(now), name)
+        };
+        let toast = Toast::info(materials::material_toast(&cleared, &name));
+        self.toast(match revision {
+            Some(revision) => toast.with_action(toasts::ToastAction::Undo {
+                doc_id,
+                revision,
+                card: toasts::UNDO_MATERIAL_CARD,
+            }),
+            None => toast,
+        });
+        true
+    }
+
+    /// Updates what Layout shows after a command ran.
     fn after_command(&mut self, command: &str, result: &Value) {
         // A click on the selection (again) tries a check that could not
         // start once more.
@@ -2817,17 +3189,16 @@ impl FlatCraftApp {
                     .filter_map(|f| f["path"].as_str())
                     .map(|path| display_name(Path::new(path)))
                     .collect();
-                if !failed.is_empty() {
-                    let first = result["failed"][0]["reason"].as_str().unwrap_or_default();
-                    self.toast(Toast::error(format!(
-                        "Could not import {}. {}",
-                        failed.join(", "),
-                        if failed.len() == 1 {
-                            first.to_string()
-                        } else {
-                            format!("The first one says: {first}")
+                if let Some(first) = result["failed"].get(0) {
+                    let path = Path::new(first["path"].as_str().unwrap_or_default());
+                    let one = unreadable(path, first["reason"].as_str().unwrap_or_default());
+                    self.toast(match (failed.len(), one.detail.clone()) {
+                        (2.., Some(why)) => {
+                            Toast::error(format!("Could not import {}.", failed.join(", ")))
+                                .with_detail(format!("The first one says: {why}"))
                         }
-                    )));
+                        _ => one.with_reveal(path.to_path_buf()),
+                    });
                 }
             }
             "object.import" => {
@@ -2856,37 +3227,7 @@ impl FlatCraftApp {
             }
             "object.set_keep" => self.stencil_hint(doc_id),
             "job.set_material" => {
-                self.stencil_hint(doc_id);
-                let cleared: Vec<&str> = result["cleared_overrides"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect();
-                if !cleared.is_empty() {
-                    // The revision of the document the material was set
-                    // on, which need not be the active one.
-                    let (revision, name) = {
-                        let s = lock(&self.session);
-                        let id = result["material_id"].as_str().unwrap_or_default();
-                        let name = s
-                            .materials
-                            .data
-                            .material_ref(id)
-                            .map_or_else(|| id.to_string(), |m| m.display_name());
-                        let revision = s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
-                        (revision, name)
-                    };
-                    let toast = Toast::info(materials::material_toast(&cleared, &name));
-                    self.toast(match revision {
-                        Some(revision) => toast.with_action(toasts::ToastAction::Undo {
-                            doc_id,
-                            revision,
-                            card: toasts::UNDO_MATERIAL_CARD,
-                        }),
-                        None => toast,
-                    });
-                }
+                self.material_is_set(doc_id, result, None);
             }
             "object.reload" => {
                 let done: Vec<u64> = [&result["reloaded"], &result["unchanged"]]
@@ -2894,24 +3235,7 @@ impl FlatCraftApp {
                     .flat_map(ids)
                     .collect();
                 let reloaded = ids(&result["reloaded"]);
-                match &mut p.report {
-                    Some(card) if card.doc_id == doc_id => {
-                        card.reloaded(&reloaded, result);
-                        if card.is_empty() {
-                            p.report = None;
-                        }
-                    }
-                    _ if !reloaded.is_empty() => {
-                        let title = if reloaded.len() == 1 {
-                            "Reloaded 1 object".to_string()
-                        } else {
-                            format!("Reloaded {} objects", reloaded.len())
-                        };
-                        p.report = report::ImportCard::from_result(doc_id, title, result)
-                            .map(|c| c.with_header("Reload report"));
-                    }
-                    _ => {}
-                }
+                report::read_again(&mut p.report, doc_id, &reloaded, result);
                 p.sources.changed.retain(|i| !done.contains(i));
                 for id in ids(&result["missing"]) {
                     p.sources.changed.retain(|i| *i != id);
@@ -2929,24 +3253,7 @@ impl FlatCraftApp {
                     .flat_map(ids)
                     .collect();
                 let reloaded = ids(&result["reloaded"]);
-                match &mut p.report {
-                    Some(card) if card.doc_id == doc_id => {
-                        card.reloaded(&reloaded, result);
-                        if card.is_empty() {
-                            p.report = None;
-                        }
-                    }
-                    _ if !reloaded.is_empty() => {
-                        let title = if reloaded.len() == 1 {
-                            "Reloaded 1 object".to_string()
-                        } else {
-                            format!("Reloaded {} objects", reloaded.len())
-                        };
-                        p.report = report::ImportCard::from_result(doc_id, title, result)
-                            .map(|c| c.with_header("Reload report"));
-                    }
-                    _ => {}
-                }
+                report::read_again(&mut p.report, doc_id, &reloaded, result);
                 p.sources.forget(&done);
                 p.sources.also_found = result["also_found"]
                     .as_array()
@@ -2990,12 +3297,68 @@ impl FlatCraftApp {
                 };
                 self.toast(Toast::info(text));
             }
+            "object.split_by_colour" => {
+                p.all_steps_shown = true;
+                p.all_steps_flipped_by = None;
+                self.split_done(doc_id, result, None);
+            }
             "object.unlink" => p.sources.forget(&ids(&result["ids"])),
             "object.delete" | "object.cut" => p.sources.forget(&ids(&result["deleted"])),
             "object.paste" => self.pasted(doc_id, result),
             _ => {}
         }
         self.shape_resets(command, doc_id, result);
+    }
+
+    /// After Split by colour in document `doc_id`: every step that got a
+    /// part shows, and a toast counts the steps, with an Undo while nothing
+    /// else changed since the split landed. `elsewhere` is the name of a document that is not the
+    /// active one: Undo works on the active one only.
+    fn split_done(&mut self, doc_id: u64, result: &Value, elsewhere: Option<&str>) {
+        let revision = {
+            let mut s = lock(&self.session);
+            let now = |s: &Session| s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
+            // An agent may have changed the document since the split landed.
+            let alone = result["revision"]
+                .as_u64()
+                .is_some_and(|r| now(&s) == Some(r));
+            let hidden: Vec<u64> = s.doc_index(doc_id).map_or_else(
+                |_| Vec::new(),
+                |i| {
+                    let hidden = &s.docs[i].document.step_view.hidden;
+                    result["steps"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|step| step["id"].as_u64())
+                        .filter(|id| hidden.iter().any(|h| u64::from(h.0) == *id))
+                        .collect()
+                },
+            );
+            for id in hidden {
+                // The step is there: the split has just named it.
+                let show = json!({ "id": id, "hidden": false });
+                let _ = s.execute_in(doc_id, "steps.show", show, Origin::User);
+            }
+            now(&s).filter(|_| alone)
+        };
+        let text = inside::split_notice(result);
+        let mut toast = Toast::info(match elsewhere {
+            Some(name) => format!("{name}: {text}"),
+            None => text,
+        });
+        // A hint stays until it is closed, also once the Undo is gone.
+        if let Some(note) = result["note"].as_str() {
+            toast = toast.with_detail(note).sticky();
+        }
+        if let (Some(revision), None) = (revision, elsewhere) {
+            toast = toast.with_action(toasts::ToastAction::Undo {
+                doc_id,
+                revision,
+                card: toasts::UNDO_SPLIT_CARD,
+            });
+        }
+        self.toast(toast);
     }
 
     /// After a paste into document `doc_id`: a toast that says how many
@@ -3010,19 +3373,22 @@ impl FlatCraftApp {
             .flatten()
             .filter_map(Value::as_u64)
             .collect();
-        let (revision, mat, arranged, hidden) = {
+        let (revision, mat, arranged, hidden, guide) = {
             let s = lock(&self.session);
             let revision = s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
             let job = &s.doc().document.job;
-            let mat = s
+            // Of the preset the machine it goes to cuts it with.
+            let preset = s.goes_to(s.doc().id()).preset;
+            let mat = s.profiles.plotter_unchecked(&preset).ok().and_then(|p| {
+                flatcraft_engine::commands::effective_media(&p, job)
+                    .ok()
+                    .map(|(m, _)| prepare::media_rect(m))
+            });
+            // Beside a roll that is only a guide Zoom to fit reaches too.
+            let guide = s
                 .profiles
-                .plotter_unchecked(&job.plotter_id)
-                .ok()
-                .and_then(|p| {
-                    flatcraft_engine::commands::effective_media(&p, job)
-                        .ok()
-                        .map(|(m, _)| prepare::media_rect(m))
-                });
+                .plotter(&preset)
+                .is_ok_and(|p| flatcraft_engine::start::only_size_counts(&p, job));
             // Pasted into an Auto-arrange group, the group placed them after
             // `bounds_mm` was taken: no claim about where they are.
             let tree = s.doc().document.tree();
@@ -3039,7 +3405,7 @@ impl FlatCraftApp {
                 .filter_map(Value::as_u64)
                 .filter_map(|id| doc.get(flatcraft_core::document::ObjectId(id)))
                 .all(|o| !o.visible);
-            (revision, mat, arranged, hidden)
+            (revision, mat, arranged, hidden, guide)
         };
         let p = &self.ui.prepare;
         let landed = match ["x0", "y0", "x1", "y1"].map(|k| b[k].as_f64()) {
@@ -3057,7 +3423,7 @@ impl FlatCraftApp {
                     clipboard::Landed::InView
                 } else {
                     match mat {
-                        Some(m) if meets(m) => clipboard::Landed::OffView,
+                        Some(m) if meets(m) || guide && !hidden => clipboard::Landed::OffView,
                         Some(_) if hidden => clipboard::Landed::OffMatHidden,
                         Some(_) => clipboard::Landed::OffMat,
                         None => clipboard::Landed::InView,
@@ -3187,7 +3553,10 @@ impl FlatCraftApp {
                     })
                 })
                 .collect();
-            (st.revision(), notes, count(&shapes), count(&lines))
+            // The Undo is for this command alone: a result that landed off
+            // the lock says at which revision.
+            let revision = result["revision"].as_u64().unwrap_or(st.revision());
+            (revision, notes, count(&shapes), count(&lines))
         };
         self.ui.prepare.resets.extend(notes);
         let shape_text = from_file
@@ -3345,7 +3714,7 @@ impl FlatCraftApp {
                     .run_on(doc_id, "object.select", json!({ "ids": ids }))
                     .is_some()
                 {
-                    self.ui.workspace = Workspace::Prepare;
+                    self.ui.workspace = Workspace::Layout;
                     self.ui.prepare.center_on = Some(ids);
                 }
             }
@@ -3354,7 +3723,7 @@ impl FlatCraftApp {
                     .run_on(doc_id, "object.select", json!({ "ids": ids }))
                     .is_some()
                 {
-                    self.ui.workspace = Workspace::Prepare;
+                    self.ui.workspace = Workspace::Layout;
                     self.ui.prepare.open_card = Some((doc_id, arrange::PanelKind::AutoBridges));
                 }
             }
@@ -3457,14 +3826,12 @@ impl FlatCraftApp {
                         .ok()
                         .map(|i| !s.docs[i].selection.is_empty())
                 };
-                match has_selection {
-                    Some(_) if self.ui.workspace == Workspace::Home => {
-                        self.toast(Toast::info(export_dialog::NO_DOCUMENT));
-                    }
-                    Some(has) => {
+                match (has_selection, export_dialog::away_why(self.ui.workspace)) {
+                    (Some(_), Some(why)) => self.toast(Toast::info(why)),
+                    (Some(has), None) => {
                         self.ui.export = Some(export_dialog::ExportDialog::new(doc_id, has));
                     }
-                    None => {}
+                    (None, _) => {}
                 }
             }
             Action::Export(d) => self.export(d),
@@ -3546,15 +3913,26 @@ impl FlatCraftApp {
                 }
             }
             Action::NewDocument => {
-                self.execute("document.new", json!({}));
+                if self.execute("document.new", json!({})).is_some() {
+                    self.means_this_design();
+                }
             }
             Action::NewProject => {
                 self.new_project();
             }
             Action::StartWith(start) => self.start_with(ctx, start),
             Action::Switch(doc_id) => {
-                inside::leave(&mut self.ui.prepare);
-                self.execute("document.switch", json!({ "doc_id": doc_id }));
+                // A click on the tab of the active design changes nothing in
+                // it.
+                let mut there = lock(&self.session).doc().id() == doc_id;
+                if !there {
+                    inside::leave(&mut self.ui.prepare);
+                    let params = json!({ "doc_id": doc_id });
+                    there = self.execute("document.switch", params).is_some();
+                }
+                if there {
+                    self.means_this_design();
+                }
             }
             Action::Close(doc_id) => {
                 let result = {
@@ -3574,6 +3952,9 @@ impl FlatCraftApp {
                     Some(Err(e)) => self.toast(Toast::error(person_text(&e))),
                 }
             }
+            // Where the design does not show (Home, Jobs, the Journal) the key and a
+            // late click change nothing: the person would not see it.
+            Action::Undo(_) | Action::Redo(_) if !self.ui.workspace.shows_document() => {}
             // Undo with a bridge line in progress drops its last point
             // and undoes no command.
             Action::Undo(doc_id) if bridge_tool::undo_point(&mut self.ui.prepare, doc_id) => {}
@@ -3606,11 +3987,7 @@ impl FlatCraftApp {
             }
             Action::SetWorkspace(w) => self.ui.workspace = w,
             Action::ShowSimulation => self.show_simulation(),
-            Action::EditPlotter(id) => {
-                self.ui.settings.page = settings_window::Page::Plotters;
-                self.ui.profiles.want_plotter = Some(id);
-                self.ui.show_settings = true;
-            }
+            Action::EditPlotter(id) => self.show_preset(id),
             Action::TestPatterns => {
                 if let Some(doc_id) = self.new_project() {
                     self.run_on(doc_id, "tools.test_patterns", json!({}));
@@ -3622,6 +3999,16 @@ impl FlatCraftApp {
                 machine,
                 plotter_id,
             } => self.pick_machine(doc_id, machine, &plotter_id),
+            Action::PickPreset {
+                doc_id,
+                machine,
+                preset,
+            } => {
+                self.pick_preset_for(doc_id, &machine, &preset);
+            }
+            Action::TurnRoll(machine, from) => {
+                self.turn_roll(&machine, from);
+            }
             Action::Send { doc_id, plotter_id } => {
                 // The first send that goes through folds the test cut card
                 // of its material (in `sent`), never a failed one and never
@@ -3642,7 +4029,10 @@ impl FlatCraftApp {
                 doc_id,
                 params,
             } => self.use_last_good(ctx, job, doc_id, params),
-            Action::MakeAgain(entry) => self.make_again(*entry),
+            Action::MakeAgain(entry) => {
+                let after = recipes::PutBack::recipe(recipes::name(&entry));
+                self.make_again(*entry, after);
+            }
             Action::PutBack { doc_id } => {
                 self.run_on(doc_id, "job.put_back", json!({}));
             }
@@ -3744,9 +4134,9 @@ impl FlatCraftApp {
                 include_serials,
             } => self.save_debug_report(include_design, include_serials),
             Action::ShowSettings => self.ui.show_settings = true,
-            Action::ManageMachines => self.ui.manage.show(),
-            Action::OpenMaterials { select } => self.ui.materials.show(select),
-            Action::OpenJournal => self.open_journal(),
+            Action::ManageMachines => self.show_machines(),
+            Action::OpenMaterials { select } => self.show_materials(select),
+            Action::ShowRecipes => self.open_recipes(),
             Action::SaveSetting {
                 material,
                 name,
@@ -3767,6 +4157,14 @@ impl FlatCraftApp {
                 if let Err(e) = result {
                     self.toast(Toast::error(format!(
                         "Cannot store the Each object setting: {e}"
+                    )));
+                }
+            }
+            Action::RememberMaterialColours(on) => {
+                let result = lock(&self.session).update_prefs(|p| p.show_material_colours = on);
+                if let Err(e) = result {
+                    self.toast(Toast::error(format!(
+                        "Cannot store the Material colours setting: {e}"
                     )));
                 }
             }
@@ -3832,8 +4230,10 @@ impl FlatCraftApp {
                 self.ui.show_settings = true;
             }
             Action::Troubleshoot => {
-                if self.ui.workspace == Workspace::Home {
-                    self.ui.workspace = Workspace::Cut;
+                // It reads the document's job: from Home or Jobs it opens
+                // in Prepare.
+                if !self.ui.workspace.shows_document() {
+                    self.ui.workspace = Workspace::Prepare;
                 }
                 self.ui.troubleshoot.open();
             }
@@ -3863,7 +4263,7 @@ impl FlatCraftApp {
     }
 
     /// Reuses the active document if it is pristine, else opens a new one,
-    /// and goes to Prepare. Returns the new project's document id, `None`
+    /// and goes to Layout. Returns the new project's document id, `None`
     /// when it failed (a toast says why).
     fn new_project(&mut self) -> Option<u64> {
         // Checked and acted on under one lock.
@@ -3878,7 +4278,7 @@ impl FlatCraftApp {
         };
         match result {
             Ok(id) => {
-                self.ui.workspace = Workspace::Prepare;
+                self.ui.workspace = Workspace::Layout;
                 Some(id)
             }
             Err(e) => {
@@ -3939,6 +4339,7 @@ impl FlatCraftApp {
 
     /// Closes the window without asking again.
     fn close_window(&mut self, ctx: &egui::Context) {
+        self.store_typed_name();
         self.ui.closing = true;
         self.ui.unsaved = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -4235,8 +4636,8 @@ impl FlatCraftApp {
                                 settings: trace.clone(),
                                 rev: import_dialog::SourceRev::of(bytes, trace, &o.geometry),
                                 shapes: o.shapes.clone(),
-                                blade_offset_mm:
-                                    flatcraft_engine::commands::object::blade_offset_mm(&s),
+                                limit_offset_mm:
+                                    flatcraft_engine::commands::object::limit_offset_mm(&s),
                             })
                         }
                         _ => None,
@@ -4428,9 +4829,9 @@ impl FlatCraftApp {
         }
     }
 
-    /// Shows the simulation view of the Cut workspace.
+    /// Shows the simulation view of the Prepare workspace.
     fn show_simulation(&mut self) {
-        self.ui.workspace = Workspace::Cut;
+        self.ui.workspace = Workspace::Prepare;
         self.ui.cut.sim_view = true;
     }
 
@@ -4450,47 +4851,78 @@ impl FlatCraftApp {
             .any(|j| j.machine == me.machine && j.id < me.id && j.state.is_active())
     }
 
+    /// The job of the send reply `result` and its machine's name, when
+    /// the job goes to a plotter (USB or the test machine), not to a file.
+    /// Never call it while holding the session lock.
+    fn plotter_job(&self, result: &Value) -> Option<(flatcraft_engine::jobs::JobId, String)> {
+        let id = flatcraft_engine::jobs::JobId(result["job_id"].as_u64()?);
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        let frozen = runner.frozen(id)?;
+        if !flatcraft_engine::machines::kind(&frozen.profile).moves_a_knife() {
+            return None;
+        }
+        Some((id, runner.get(id)?.machine_name))
+    }
+
     /// The toast of a finished send: the written files and a link that
     /// shows them in the file manager.
     /// `material` is the material of the send: its test cut card folds.
     fn sent(&mut self, result: &Value, material: Option<String>) {
+        // A project of several steps sent to the simulator shows in Jobs,
+        // also while it waits its turn: the preview plays each step once
+        // it ran (`pump_sim_jobs`).
+        let sim_job = result["job_id"]
+            .as_u64()
+            .filter(|_| result["simulated"].is_null())
+            .map(flatcraft_engine::jobs::JobId)
+            .filter(|id| {
+                let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+                runner.frozen(*id).is_some_and(|f| {
+                    f.steps.iter().any(|st| {
+                        matches!(st.payload, flatcraft_engine::jobs::Payload::Simulate(_))
+                    })
+                })
+            });
+        if let Some(id) = sim_job {
+            self.show_job(id);
+        }
         // Behind another job of its machine: nothing went out yet. A job
         // with nothing ahead of it waits for the person at its start
         // check, not for its turn: the check says so.
         if result["state"].as_str() == Some("queued") {
             if self.waits_its_turn(result) {
-                self.toast(Toast::info(QUEUED));
+                match self.plotter_job(result) {
+                    // A plotter's job: where it is next, and the way there.
+                    Some((job, machine)) => {
+                        let toast = Toast::info(toasts::up_next_notice(&machine))
+                            .with_action(toasts::ToastAction::ShowJob(job));
+                        self.notices.up_next(toast.id, job);
+                        self.toast(toast);
+                    }
+                    None => self.toast(Toast::info(QUEUED)),
+                }
             }
             return;
         }
         if let Some(m) = material {
             self.ui.sent_materials.push(m);
         }
-        // A project of several steps sent to the simulator waits at its
-        // start check: Simulate plays each step once it ran
-        // (`pump_sim_jobs`). Nothing went out yet.
-        if let Some(id) = result["job_id"].as_u64()
-            && result["simulated"].is_null()
-        {
-            let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
-            let simulated = runner
-                .frozen(flatcraft_engine::jobs::JobId(id))
-                .is_some_and(|f| {
-                    f.steps.iter().any(|st| {
-                        matches!(st.payload, flatcraft_engine::jobs::Payload::Simulate(_))
-                    })
-                });
-            if simulated {
-                return;
-            }
+        if sim_job.is_some() {
+            return;
         }
-        // A send to the simulator writes and cuts nothing: it opens the
-        // simulation view, which plays the run the send stored from 0 at
-        // the plotter's speed. The toast comes when it reaches the end.
+        // A send to the simulator writes and cuts nothing: Jobs shows its
+        // job and plays the run the send stored, from 0 at the plotter's
+        // speed. The toast comes when it reaches the end.
         if result["simulated"].as_bool() == Some(true) {
-            self.show_simulation();
-            let key = lock(&self.session).last_sim().map(|r| r.key.clone());
-            self.ui.cut.sim.play_send(key);
+            let run = lock(&self.session).last_sim().cloned();
+            if let Some(id) = result["job_id"].as_u64() {
+                let id = flatcraft_engine::jobs::JobId(id);
+                let run = self.keep_sent_run(id, run);
+                self.show_job(id);
+                if let Some(run) = run {
+                    self.ui.jobs.sim.play_step(id, 0, run);
+                }
+            }
             return;
         }
         if let Some(e) = result["cut_log_error"].as_str() {
@@ -4605,9 +5037,9 @@ impl FlatCraftApp {
         }
     }
 
-    /// A rating note whose cut was rated another way ("Rate this cut", the
-    /// jobs list, the Journal) or left the journal asks no more: it loses
-    /// its buttons and fades from `now` like a plain note.
+    /// A rating note whose cut was rated another way ("Rate this cut",
+    /// Jobs, the Journal) or left the journal asks no more: it loses its
+    /// buttons and fades from `now` like a plain note.
     fn drop_stale_ratings(&mut self, now: std::time::Instant) {
         if !self
             .ui
@@ -4650,10 +5082,8 @@ impl FlatCraftApp {
             }
         };
         match asked {
-            // The person asked for it: over the Journal it opens at once,
-            // as the Journal's own Rate... does. Behind any other dialog
-            // it waits its turn.
-            Ok(d) if journal_on_top(&self.ui) => self.ui.outcome = Some(d),
+            // It opens in the next frame; behind a dialog it waits its
+            // turn.
             Ok(d) => self.ui.outcome_next.push_back(d),
             Err(why) => self.toast(Toast::error(why)),
         }
@@ -4661,7 +5091,7 @@ impl FlatCraftApp {
 
     /// Opens a project file off the session lock (see [`long`]); then
     /// [`Self::opened`] puts it first in the recent list and goes to
-    /// Prepare. A failure is a toast that says why. `replaces` is a
+    /// Layout. A failure is a toast that says why. `replaces` is a
     /// recent entry the file was located for: it leaves the list when the
     /// file opened from another place.
     fn open_project(&mut self, path: &Path, replaces: Option<PathBuf>) {
@@ -4675,7 +5105,7 @@ impl FlatCraftApp {
     }
 
     /// What follows an open project: the recent list, its picture, the
-    /// warnings and Prepare.
+    /// warnings and Layout.
     fn opened(&mut self, path: &Path, v: &Value) {
         self.remember_recent(path, false);
         self.refresh_thumbnail(path);
@@ -4684,7 +5114,7 @@ impl FlatCraftApp {
                 self.toast(Toast::warning(w.to_string()));
             }
         }
-        self.ui.workspace = Workspace::Prepare;
+        self.ui.workspace = Workspace::Layout;
         self.ui.prepare.sources.check_pending = true;
     }
 
@@ -4717,7 +5147,7 @@ impl FlatCraftApp {
         }
         self.toast(Toast::info(home::recovered_toast(&name)));
         home::refresh_recovered(self);
-        self.ui.workspace = Workspace::Prepare;
+        self.ui.workspace = Workspace::Layout;
         self.ui.prepare.sources.check_pending = true;
     }
 
@@ -4749,7 +5179,8 @@ impl FlatCraftApp {
     /// list. The preferences are written only when it changed.
     fn note_workspace(&mut self) {
         let workspace = self.ui.workspace;
-        if workspace == Workspace::Home {
+        // Home and Jobs do not show the document: they are never stored.
+        if !workspace.shows_document() {
             return;
         }
         let path = lock(&self.session).doc().path.clone();
@@ -4762,7 +5193,9 @@ impl FlatCraftApp {
             return;
         }
         self.ui.home.last_seen = seen;
-        let name = workspace.name();
+        let Some(name) = workspace.saved_key() else {
+            return;
+        };
         let stale = {
             let s = lock(&self.session);
             s.prefs.recent_projects.contains(&path)
@@ -4816,9 +5249,14 @@ impl FlatCraftApp {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         let workspace = match self.ui.workspace {
-            Workspace::Cut => Workspace::Cut,
-            _ => Workspace::Prepare,
-        };
+            Workspace::Prepare => Workspace::Prepare,
+            _ => Workspace::Layout,
+        }
+        .saved_key()
+        .expect("Layout and Prepare have a key");
+        // A workspace that does not show the document (Home, Jobs, the Journal) keeps
+        // the one stored; a new entry starts in Layout.
+        let keep = !self.ui.workspace.shows_document();
         let result = lock(&self.session).update_prefs(|p| {
             let recent = &mut p.recent_projects;
             recent.retain(|p| p != &path);
@@ -4836,7 +5274,9 @@ impl FlatCraftApp {
                 }
             };
             detail.opened_unix_s = now;
-            detail.workspace = workspace.name().to_string();
+            if !keep || detail.workspace.is_empty() {
+                detail.workspace = workspace.to_string();
+            }
             p.prune_recent_details();
             if saved {
                 p.last_save_folder = path.parent().map(Path::to_path_buf);
@@ -4907,6 +5347,26 @@ pub fn write_failed(path: &Path, e: &CommandError) -> Option<&'static str> {
     )
 }
 
+/// The notice for a file FlatCraft cannot import: its name, and why as the
+/// line under it, without the path the engine puts before it.
+fn unreadable(path: &Path, why: &str) -> Toast {
+    let (shown, name) = (path.display().to_string(), display_name(path));
+    // "Failed: <path>: <why>", "Not found: file <path>".
+    let why = match why.split_once(&shown) {
+        Some((_, "")) => "The file was not found",
+        Some((_, rest)) => rest.trim_start_matches(": "),
+        None => why.split_once(": ").map_or(why, |(_, rest)| rest),
+    };
+    let mut why = why.replace(&shown, &name);
+    if let Some(first) = why.get(..1) {
+        why.replace_range(..1, &first.to_uppercase());
+    }
+    if !why.ends_with('.') {
+        why.push('.');
+    }
+    Toast::error(format!("FlatCraft cannot read {name}.")).with_detail(why)
+}
+
 /// The text of a command error for a person. Missing things and refusals
 /// read without their "Not found: " or "Refused: " prefix, so a refusal
 /// shows as "The plotter is not connected. ..."
@@ -4954,7 +5414,7 @@ pub fn display_name(path: &Path) -> String {
 pub const ICON_SIZE: f32 = metrics::ICON_BAR;
 
 /// The smallest window (logical points). The ribbon, the app bar and the
-/// Cut bar are tested at this width: nothing is cut off or out of reach.
+/// Prepare bar are tested at this width: nothing is cut off or out of reach.
 pub const MIN_WINDOW: [f32; 2] = [900.0, 600.0];
 
 /// The two looks of an icon-only button (docs/design/ui-rules.md, Icon
@@ -4984,7 +5444,7 @@ pub fn icon_button(
 }
 
 /// [`icon_button`] for an icon that opens a panel: it looks pressed
-/// while the panel is `on`, and says so to a screen reader.
+/// while the panel is `on`, and says so to a screen reader. `why` dims it.
 pub fn icon_toggle(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -4992,8 +5452,9 @@ pub fn icon_toggle(
     name: &str,
     card: &str,
     on: bool,
+    why: Option<&str>,
 ) -> egui::Response {
-    icon_button_sized(ui, icon, false, look, name, card, None, Some(on))
+    icon_button_sized(ui, icon, false, look, name, card, why, Some(on))
 }
 
 /// [`icon_button`] with a [`metrics::ICON_SMALL`] icon in a square of
@@ -5095,9 +5556,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let mut actions = Vec::new();
     let (active, open) = {
         let mut s = lock(&app.session);
-        // A preset edit in Settings may change the knife: Auto-arrange
+        // A preset edit in Machines may change the knife: Auto-arrange
         // groups arrange again, once per edit.
         s.refresh_arrangements();
+        s.forget_closed_picks();
         let open: Vec<u64> = s.docs.iter().map(|d| d.id()).collect();
         (s.doc().id(), open)
     };
@@ -5113,7 +5575,6 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         app.ui.prepare.typing = None;
     }
     // A closed document's machine pick goes with it.
-    app.ui.cut.machine_pick.retain(|d, _| open.contains(d));
     app.ui.cut.last_job.retain(|d, _| open.contains(d));
     app.ui.cut.keep_offers(&open);
     guard_close(&ctx, app);
@@ -5128,19 +5589,31 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.ui.cut.save_busy = app.saver.busy();
     app.ui.cut.offer_on = lock(&app.session).prefs.offer_save;
     app.pump_clipboard();
+    app.pump_run_again(&ctx);
     app.pump_sends(&ctx);
     app.pump_simulator_sends();
     app.pump_machines();
     app.pump_devices(&ctx);
-    app.pump_jobs_list();
-    // A cut's "How did it go?" waits until no other dialog is open (the
-    // jobs list is a window it may show over); held-back questions come
-    // one after another.
-    if !app.ui.outcome_next.is_empty() && !dialog_open(app) {
+    app.pump_jobs();
+    app.pump_journal(&ctx);
+    app.pump_manage(&ctx);
+    app.pump_kept_jobs(&ctx);
+    app.take_job_pictures(&ctx);
+    app.pump_held_design();
+    // A cut's "How did it go?" waits until no other dialog is open;
+    // held-back questions come one after another.
+    if !app.ui.outcome_next.is_empty() && !modal_open(app) {
         app.ui.outcome = app.ui.outcome_next.pop_front();
         ctx.request_repaint();
     }
     app.pump_sim_jobs();
+    app.follow_wait();
+    // The Jobs preview shows the run of the pick; away from Jobs nobody
+    // watches, and a playback ends quietly (after its end, if it reached
+    // it, said so below).
+    if app.ui.workspace == Workspace::Jobs {
+        app.follow_sim_pick();
+    }
     app.pump_start_checks(&ctx);
     // A simulator send ends on a worker: its fold comes here.
     app.fold_sent(&ctx);
@@ -5176,6 +5649,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_awake();
     app.pump_os_quit(&ctx);
     app.ui.prepare.panels.window_w = ctx.content_rect().width();
+    // Before the frame asks whether a dialog is open: a form of Materials
+    // is dropped elsewhere.
+    app.pump_materials(&ctx, &mut actions);
+    app.guard_preset();
     // A dialog keeps the keys: Escape closes or cancels it, and Delete or
     // Cmd+Z must not change the document behind it.
     let modal = modal_open(app);
@@ -5219,6 +5696,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // After the focus events: a waiting job in the title, and its one
     // attention request.
     app.pump_attention(&ctx);
+    // A notice for a wait the person would miss outside Jobs.
+    app.pump_wait_notices();
     // A copy in another app takes the focus away, so a look when it comes
     // back (and when a right-click menu opens) keeps Paste's dims and
     // Paste as... current without a timer.
@@ -5226,53 +5705,63 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         app.sysclip.look();
     }
     if focused {
+        app.ui.journal.look_again();
         app.ui.prepare.sources.check_pending = true;
         // Another window may have opened or thrown away a recovered copy.
         home::refresh_recovered(app);
     }
 
     let workspace = app.ui.workspace;
-    // A collapsed Cut and Job rail shows the job's state dot from the same
-    // plan the Cut workspace uses, so the two never disagree. `update`
+    // A collapsed Object and Job rail shows the job's state dot from the same
+    // plan the Prepare workspace uses, so the two never disagree. `update`
     // builds only when the input changed.
     // Not while an object is dragged or nudged: the dot keeps its last
     // state and the job is built once when the drag or the burst ends.
-    let rail_dot = workspace == Workspace::Prepare
+    let rail_dot = workspace == Workspace::Layout
         && app.ui.prepare.panels.collapsed(rails::SidePanel::Settings)
         && app.ui.prepare.drag.is_none()
         && app.ui.prepare.nudge.is_none();
     // The import report checks again when the document changed, after a
     // drag or a nudge burst ended.
-    let report_check = workspace == Workspace::Prepare
-        && app.ui.prepare.report.is_some()
+    let report_check = workspace == Workspace::Layout
+        && app
+            .ui
+            .prepare
+            .report
+            .as_ref()
+            .is_some_and(report::ImportCard::wants_check)
         && app.ui.prepare.drag.is_none()
         && app.ui.prepare.nudge.is_none();
-    // The kept and waste overlay in Prepare reads the plan; not while a
+    // The kept and waste overlay in Layout reads the plan; not while a
     // drag or a nudge burst changes the document every frame.
-    let kept_overlay = workspace == Workspace::Prepare
+    let kept_overlay = workspace == Workspace::Layout
         && (app.ui.prepare.show_kept_waste || app.ui.prepare.keep_pick.is_some())
         && app.ui.prepare.drag.is_none()
         && app.ui.prepare.nudge.is_none();
     // The Auto bridges card's preview plans from the job input.
-    let auto_bridges = workspace == Workspace::Prepare
+    let auto_bridges = workspace == Workspace::Layout
         && app
             .ui
             .prepare
             .panel
             .as_ref()
             .is_some_and(|p| p.kind == arrange::PanelKind::AutoBridges);
-    let wants_job = workspace == Workspace::Cut
+    // Only a workspace that shows the document takes its snapshot; the
+    // Debug panel needs none (it reads the session), so in Jobs it plans
+    // nothing.
+    let document = workspace.shows_document();
+    let wants_job = workspace == Workspace::Prepare
         || kept_overlay
         || auto_bridges
-        || app.ui.show_debug
+        || (app.ui.show_debug && frame::row(workspace).debug && document)
         || app.ui.troubleshoot.open
         || rail_dot
         || report_check;
-    let snap = (workspace != Workspace::Home).then(|| prepare::snapshot_with(app, &ctx, wants_job));
+    let snap = document.then(|| prepare::snapshot_with(app, &ctx, wants_job));
     // The workers' results are taken on every frame, whatever shows: a
-    // check, plan or simulation that runs when the person goes Home ends
-    // there (and Home's pictures behind Prepare or Cut), so no worker
-    // stays busy until its workspace shows again.
+    // check, plan or simulation that runs when the person goes Home or to
+    // Jobs ends there (and Home's pictures behind the other workspaces),
+    // so no worker stays busy until its workspace shows again.
     if let Some((doc, rev, input)) = app.ui.prepare.object_hints.poll(&ctx) {
         lock(&app.session).offer_cut_geometry(doc, rev, &input);
     }
@@ -5297,24 +5786,29 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         }
         app.ui.cut.sim.poll(&ctx, &app.session);
         app.ui.prepare.cache.collect();
-        // The canvas's cut geometry (Prepare's snapshot takes it there).
+        // The canvas's cut geometry (Layout's snapshot takes it there).
         if let Some((doc, rev, input)) = app.ui.prepare.cut_view.poll(&ctx) {
             lock(&app.session).offer_cut_geometry(doc, rev, &input);
         }
-    } else {
+    }
+    if workspace != Workspace::Home {
         app.ui.home.collect(&ctx);
     }
-    // The simulation view belongs to Cut and to the document it opened
-    // for: leaving Cut or switching documents closes it.
-    app.ui
-        .cut
-        .keep_sim_view(workspace == Workspace::Cut, snap.as_ref().map(|s| s.doc_id));
-    // A send's playback reached its end in the last frame: now it is done,
-    // also when the person left the view right after (the end was watched;
-    // leaving before the end drops it, see `keep_sim_view`).
-    // A simulated job of several steps says so once, after its last step.
-    if app.ui.cut.sim.clock.take_send_done() && app.sim_end_is_news() {
+    // The simulation view belongs to Prepare and to the document it opened
+    // for: leaving Prepare or switching documents closes it.
+    app.ui.cut.keep_sim_view(
+        workspace == Workspace::Prepare,
+        snap.as_ref().map(|s| s.doc_id),
+    );
+    // A Simulator job's playback reached its end in the last frame: now
+    // it is done, also when the person left Jobs right after (the end was
+    // watched; leaving before the end drops it). A job of several steps
+    // says so once, after its last step.
+    if app.ui.jobs.sim.clock.take_send_done() && app.sim_end_is_news() {
         app.toast(Toast::info(SIMULATED));
+    }
+    if workspace != Workspace::Jobs {
+        app.ui.jobs.sim.end_job_play();
     }
     if let Some(snap) = &snap {
         // A plan that landed this frame was built on the worker; its cut
@@ -5324,10 +5818,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             lock(&app.session).offer_cut_geometry(doc, rev, &input);
         }
         // The simulation view simulates on its own worker (see `simulate`),
-        // and so does the quiet quality check of a host job in Cut.
-        let view = workspace == Workspace::Cut && app.ui.cut.sim_view;
+        // and so does the quiet quality check of a host job in Prepare.
+        let view = workspace == Workspace::Prepare && app.ui.cut.sim_view;
         let host = simulate::mode_of(snap) == Some(flatcraft_engine::simulate::SimMode::Host);
-        let active = view || (workspace == Workspace::Cut && host);
+        let active = view || (workspace == Workspace::Prepare && host);
         app.ui
             .cut
             .sim
@@ -5339,7 +5833,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         // view hides them (the last check shows meanwhile). A finished
         // check is taken above, on every frame.
         let p = &app.ui.prepare;
-        if workspace == Workspace::Prepare
+        if workspace == Workspace::Layout
             && !p.panels.collapsed(rails::SidePanel::Settings)
             && inspector::shows_objects(p, snap)
             && p.drag.is_none()
@@ -5350,7 +5844,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         }
         // While the Bridge tool is on, the waste its preview reads is
         // worked out on a worker, once per revision.
-        if workspace == Workspace::Prepare
+        if workspace == Workspace::Layout
             && app.ui.prepare.bridge_tool.is_some()
             && !app
                 .ui
@@ -5359,6 +5853,20 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 .asked(snap.doc_id, snap.doc_rev)
         {
             app.ask_bridge_waste(&ctx, snap);
+        }
+        if workspace == Workspace::Layout
+            && let Some(card) = &mut app.ui.prepare.report
+        {
+            card.look_at_offer(snap);
+            if card.wants_steps(snap) {
+                let s = lock(&app.session);
+                // Changed since the snapshot: the next frame looks.
+                if let Ok(i) = s.doc_index(snap.doc_id)
+                    && s.docs[i].revision() == snap.doc_rev
+                {
+                    card.take_steps(&s.docs[i].document, snap.doc_rev);
+                }
+            }
         }
         if report_check && let Some(card) = &mut app.ui.prepare.report {
             card.refresh(snap);
@@ -5396,7 +5904,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if eleven_gone {
         app.ui.prepare.speed_eleven = None;
     }
-    if app.ui.show_debug && workspace != Workspace::Home {
+    if app.ui.show_debug && frame::row(workspace).debug {
         app.ui.debug.refresh_log(&app.session);
         app.ui.debug.refresh_report(&app.session);
         app.ui.debug.refresh_last_sent(&app.session);
@@ -5408,7 +5916,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         // frame (the app bar's actions too), also when its group left the
         // screen.
         let p = &mut app.ui.prepare;
-        let prepare = workspace == Workspace::Prepare;
+        let prepare = workspace == Workspace::Layout;
         let (tab, inspector) = (p.tab, p.inspector_fields);
         let on_screen = |place| match place {
             prepare::FieldPlace::Ribbon => prepare && tab == prepare::RibbonTab::Layout,
@@ -5417,7 +5925,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         ribbon::finish_pending(&ctx, p, snap, on_screen, &mut actions);
     }
     app_bar::show(ui, app, &mut actions);
-    if let (Some(snap), Workspace::Prepare) = (&snap, workspace) {
+    if let (Some(snap), Workspace::Layout) = (&snap, workspace) {
         // Before the ribbon draws: its Settings panel toggle needs to know
         // whether a tool card holds the panel open. A card asked for in
         // the last frame opens now, on the selection made for it.
@@ -5429,16 +5937,24 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         arrange::keep_or_close(&mut app.ui.prepare, snap);
         app.ui.prepare.panels.card_open = app.ui.prepare.panel.is_some();
     }
-    switcher::ribbon(ui, app, snap.as_ref(), &mut actions);
-    if workspace != Workspace::Prepare {
-        // The Trace dialog and the keep picker live in Prepare, and so
+    switcher::ribbon(
+        ui,
+        &mut frame::FrameCx {
+            app: &mut *app,
+            snap: snap.as_ref(),
+            modal,
+            actions: &mut actions,
+        },
+    );
+    if workspace != Workspace::Layout {
+        // The Trace dialog and the keep picker live in Layout, and so
         // does the Objects filter field: it has no keys elsewhere.
         // Typing on the canvas ends too.
         text_edit::stop_away(&mut app.ui.prepare, &mut actions);
         app.ui.trace = None;
         app.ui.prepare.keep_pick = None;
         app.ui.prepare.objects_filter_keys = false;
-        // The object inside belongs to Prepare too.
+        // The object inside belongs to Layout too.
         inside::leave(&mut app.ui.prepare);
     }
     // The clipboard keys, also with a dialog open: a text field in it
@@ -5446,7 +5962,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if let Some(key) = clipboard::take_key(&ctx) {
         let prepare = snap
             .as_ref()
-            .filter(|_| workspace == Workspace::Prepare)
+            .filter(|_| workspace == Workspace::Layout)
             .map(|s| (s, &app.ui.prepare));
         // Typing on the canvas counts as a text field: its words take
         // the clipboard keys.
@@ -5454,72 +5970,39 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             clipboard::Route::Text(cmd) => ctx.send_viewport_cmd(cmd),
             clipboard::Route::Objects(key) => {
                 if let Some(snap) = &snap {
-                    clipboard::run_key(
-                        key,
-                        snap,
-                        &mut app.ui.prepare,
-                        &mut app.ui.show_debug,
-                        &mut actions,
-                    );
+                    clipboard::run_key(key, snap, &mut app.ui.prepare, &mut actions);
                 }
             }
             clipboard::Route::Notice(text) => actions.push(Action::Notice(text)),
             clipboard::Route::Nothing => {}
         }
     }
-    match (&snap, workspace) {
-        (Some(snap), Workspace::Cut) => {
-            // A dialog owns Escape, also the "How did it go?" one.
-            if !modal {
-                app.ui.cut.keys(&ctx);
-            }
-            cut::show(ui, app, snap, &mut actions);
-            app.ui.cut.note_keys(&ctx);
-        }
-        (Some(snap), _) => {
-            // A dialog owns Escape, and Delete must not remove what is
-            // behind it (for the Trace dialog, the image it traces).
-            if !modal {
-                let now = (app.clock)();
-                prepare_keys(&ctx, snap, &mut app.ui.prepare, now, &mut actions);
-            }
-            prepare::show(ui, app, snap, &mut actions);
-            let p = &mut app.ui.prepare;
-            p.text_focus_elsewhere = text_focus_outside(&ctx, p.panel_rect);
-            p.popup_was_open = egui::Popup::is_any_open(&ctx);
-            let t = app.tokens;
-            if let Some(why) = import_dialog::show(&ctx, &mut app.ui.trace, snap, &t, &mut actions)
-            {
-                app.toast(Toast::info(why));
-            }
-        }
-        (None, _) => {
-            // At the window's right edge, beside the recent files.
-            machines_panel::dock(ui, app);
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(app.tokens.bg))
-                .show(ui, |ui| home::show(ui, app, &mut actions));
-        }
-    }
+    // Nothing above changed the workspace: the snapshot was taken for it.
+    debug_assert_eq!(app.ui.workspace, workspace);
+    frame::show(
+        ui,
+        &mut frame::FrameCx {
+            app: &mut *app,
+            snap: snap.as_ref(),
+            modal,
+            actions: &mut actions,
+        },
+    );
     app.machines_panel(&ctx);
+    app.jobs_panel(&ctx);
+    app.journal_asks(&ctx);
     app.ui.debug.window_rect = None;
-    if app.ui.show_debug && workspace != Workspace::Home {
+    if app.ui.show_debug && frame::row(workspace).debug {
         debug::show(&ctx, app, &mut actions);
     }
-    if !app.ui.show_debug || workspace == Workspace::Home {
+    if !app.ui.show_debug || !frame::row(workspace).debug {
         // A closed window drops its Undo clear, not the clear.
         app.ui.debug.undo = None;
     }
     if app.ui.show_settings {
         settings_window::show(&ctx, app, &mut actions);
     }
-    // Over the Settings window when it opened from there.
-    app.manage_machines(&ctx);
-    // Under the dialogs it opens: the Stop question, "How did it go?"
-    // and the start check.
-    app.jobs_window(&ctx);
-    // Opened from the jobs list in this frame, it shows at once.
-    app.journal_window(&ctx);
+    app.machines_workspace(&ctx);
     let now = (app.clock)();
     let t = app.tokens;
     if app.ui.about.open {
@@ -5534,11 +6017,11 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         }
         None => app.ui.export = None,
     }
-    // Over Settings and the troubleshooter when it opened from there.
-    app.materials_window(&ctx, snap.as_ref(), &mut actions);
+    // What was asked for in Materials, and its open form.
+    app.materials_workspace(&ctx, &mut actions);
     outcome::show(&ctx, &mut app.ui.outcome, &t, &mut actions);
     app.stop_question(&ctx);
-    app.start_check_dialog(&ctx);
+    app.start_check_cards(&ctx);
     app.tell_agent_gone();
     app.skip_settled_quit_question(&ctx);
     unsaved_modal(&ctx, app, &mut actions);
@@ -5579,68 +6062,33 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let now = (app.clock)();
     app.check_sources(&ctx, now);
     app.keep_resets_current();
-    // The Undo of a Remove in the Journal lasts while the Journal is open.
-    if !app.ui.journal.open {
-        app.ui
-            .toasts
-            .retain(|t| !matches!(t.action, Some(toasts::ToastAction::RestoreEntries { .. })));
-    }
     app.drop_stale_ratings(now);
-    // Behind Materials or Manage machines a notice cannot be clicked: its
-    // clock stands until the dialog closes, so it does not fade unread.
-    let behind = app.ui.materials.open || app.ui.manage.open;
+    // Behind a form of Materials or a question of Machines (Remove, or
+    // about a preset) a notice cannot be clicked: its clock stands until the
+    // dialog closes, so it does not fade unread.
+    let behind = app.ui.materials.form_open()
+        || app.ui.manage.remove.is_some()
+        || profiles_window::asking(&app.ui.profiles);
     for t in &mut app.ui.toasts {
         t.set_behind(behind, now);
     }
     let next = toasts::prune(&mut app.ui.toasts, now);
     let reduce = !app.ui.toasts.is_empty() && (app.reduce_motion)();
     let t = app.tokens;
-    // Over the canvas, so no notice covers Send or a cut's rating.
-    let place = match app.ui.workspace {
-        Workspace::Prepare => Some(toasts::Place {
-            canvas: app.ui.prepare.canvas_rect,
-            report: app.ui.prepare.report_rect,
-            pills: app.ui.prepare.pills_rect,
-            bar: app.ui.prepare.keep_pick.as_ref().and_then(|k| k.bar_rect()),
-            banner: app.ui.prepare.banner_rect,
-            debug: None,
-        }),
-        Workspace::Cut => Some(toasts::Place {
-            canvas: app.ui.cut.canvas_rect,
-            report: None,
-            pills: None,
-            // The compact Send of a narrow window, bottom right.
-            bar: app.ui.cut.compact_send_rect,
-            banner: None,
-            debug: None,
-        }),
-        // Home has no canvas: the bottom-right corner, left of the
-        // Machines rail, unless the docked Machines panel covers it (its
-        // footer holds Manage machines...); then the room left of the
-        // panel.
-        Workspace::Home => app.ui.machines.rect.map(|panel| toasts::Place {
-            canvas: egui::Rect::from_min_max(
-                egui::pos2(ctx.content_rect().left(), panel.top()),
-                egui::pos2(panel.left(), panel.bottom()),
-            ),
-            report: None,
-            pills: None,
-            bar: None,
-            banner: None,
-            debug: None,
-        }),
-    };
+    let main = frame::row(app.ui.workspace).main;
+    let place = main.toast_place(app, &ctx);
     let place = place.map(|mut p| {
         p.debug = app.ui.debug.window_rect;
         p
     });
-    let right_free = match app.ui.workspace {
-        Workspace::Home => app
-            .ui
+    // Home has no canvas: the notices keep left of the Machines rail.
+    let right_free = if main == frame::MainView::Home {
+        app.ui
             .machines
             .rail
-            .map_or(0.0, |r| (ctx.content_rect().right() - r.left()).max(0.0)),
-        _ => 0.0,
+            .map_or(0.0, |r| (ctx.content_rect().right() - r.left()).max(0.0))
+    } else {
+        0.0
     };
     // Behind a dialog the notices take no keys: Enter on a button that
     // had the keyboard before the dialog opened presses nothing.
@@ -5648,20 +6096,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // notices keep their keys and clicks while it is open.
     toasts::set_behind_dialog(&ctx, notices_behind(&app.ui));
     let events = toasts::show(&ctx, &mut app.ui.toasts, &t, now, reduce, place, right_free);
-    // Only while no dialog stands over the Journal: a start check, the Stop
-    // question or "How did it go?" stays above the notices.
-    if journal_on_top(&app.ui) && !app.ui.toasts.is_empty() {
-        toasts::bring_to_front(&ctx);
-    } else if app.ui.start_check.open.is_some()
-        && !app.ui.toasts.is_empty()
-        && !other_modal_open(&app.ui)
-    {
-        // A notice that shows up while the start check is open (the
-        // "Saved" of a save) rises by itself: the check goes back above it.
-        // Not over a dialog opened after it (a saving check never steps
-        // aside): that one stays on top and keeps its clicks.
-        ctx.move_to_top(dialog::layer_of(start_check::DIALOG_ID));
-    } else if app.ui.toasts.iter().any(|t| {
+    if app.ui.toasts.iter().any(|t| {
         matches!(
             t.action,
             Some(toasts::ToastAction::Rate { .. } | toasts::ToastAction::ChangeRating { .. })
@@ -5688,8 +6123,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 app.sends.ask_first(job);
                 ctx.request_repaint();
             }
-            toasts::Event::Action(_, toasts::ToastAction::StartCheck(job)) => {
-                app.ui.start_check.ask(job);
+            toasts::Event::Action(_, toasts::ToastAction::ShowJob(job)) => {
+                app.show_job(job);
                 ctx.request_repaint();
             }
             toasts::Event::Rate {
@@ -5716,11 +6151,16 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 app.ui.toasts.retain(|t| t.id != id);
                 let put = lock(&app.session).restore_cut_entries(&ids);
                 if let Err(e) = put {
-                    app.toast(Toast::error(format!(
-                        "{}{e}",
-                        journal_window::PUT_BACK_FAILED
-                    )));
+                    app.toast(Toast::error(format!("{}{e}", journal::PUT_BACK_FAILED)));
                 }
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, back @ toasts::ToastAction::PresetBack { .. }) => {
+                app.preset_back(id, back);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::ValuesBack { before, after, .. }) => {
+                app.values_back(id, &before, &after);
                 ctx.request_repaint();
             }
             toasts::Event::Action(
@@ -5738,8 +6178,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 if let Some(t) = app.ui.toasts.iter_mut().find(|t| t.id == id) {
                     t.action = None;
                 }
+                // The notice names the change it takes back, so its Undo
+                // works in every workspace (the app bar's does not).
                 if current == Some(revision) {
-                    app.apply(&ctx, vec![Action::Undo(doc_id)]);
+                    app.execute("edit.undo", json!({ "doc_id": doc_id }));
                 }
                 ctx.request_repaint();
             }
@@ -5749,6 +6191,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         // Keeps the agent pill current.
         ctx.request_repaint_after(Duration::from_secs(1));
     }
+    app.note_place();
     app.frame_deadline = None;
 }
 
@@ -5768,14 +6211,10 @@ impl FlatCraftApp {
         if !modal_open(self) {
             return actions;
         }
-        // Window > Journal goes through while only the jobs list is open:
-        // it closes the list and opens the Journal.
-        let only_jobs = !dialog_open(self);
         actions
             .into_iter()
             .filter(|a| match a {
                 Action::Quit => true,
-                Action::OpenJournal => only_jobs,
                 Action::Menu(cmd) => text_focused && cmd.edits_text(),
                 _ => false,
             })
@@ -5783,42 +6222,24 @@ impl FlatCraftApp {
     }
 }
 
-/// A dialog that owns the keyboard is open: About, Settings, Materials, Trace, Rename, Export, unsaved changes,
-/// the "How did it go?" question, the start check, the Journal or the jobs list. The
-/// tool cards are not dialogs: the document stays usable behind them.
+/// A dialog that owns the keyboard is open: About, Settings, a form of Materials, Trace, Rename, Export, unsaved
+/// changes, a question about a preset,
+/// or the "How did it go?" question: while one is open, "How did it go?"
+/// after a cut, the Stop question and the folder picker wait. The Trace
+/// window counts too.
+/// The tool cards and the start check cards in Jobs are not dialogs.
 pub fn modal_open(app: &FlatCraftApp) -> bool {
-    dialog_open(app) || app.ui.jobs.open
-}
-
-/// [`modal_open`] without the jobs list: the dialogs the jobs list opens
-/// (the Stop question, "How did it go?", the start check) show over it,
-/// one at a time. The Journal counts: while it is open, "How did it go?"
-/// after a cut, the Stop question and the folder picker wait.
-pub(crate) fn dialog_open(app: &FlatCraftApp) -> bool {
-    other_modal_open(&app.ui) || app.ui.start_check.open.is_some() || app.ui.journal.open
-}
-
-/// The Journal is open and no other dialog stands over it (a start
-/// check, the Stop question, "How did it go?", Settings and the rest of
-/// [`other_modal_open`]): its keys and the notices above it are its own.
-pub(crate) fn journal_on_top(ui: &UiState) -> bool {
-    ui.journal.open && ui.start_check.open.is_none() && !other_modal_open(ui)
-}
-
-/// [`modal_open`] without the start check: a new start check waits until
-/// these are closed.
-pub(crate) fn other_modal_open(ui: &UiState) -> bool {
-    ui.trace.is_some() || modal_dialog_open(ui)
+    app.ui.trace.is_some() || modal_dialog_open(&app.ui)
 }
 
 /// True when a dialog stands over the notices: they take no keys and no
-/// clicks then. The Journal on top keeps its notices usable, and so does
-/// the Trace window, which stands beside the document, not over it.
+/// clicks then. The Trace window stands beside the document, not over it,
+/// and keeps them usable.
 pub(crate) fn notices_behind(ui: &UiState) -> bool {
-    ui.start_check.open.is_some() || modal_dialog_open(ui)
+    modal_dialog_open(ui)
 }
 
-/// [`other_modal_open`] without the Trace window.
+/// [`modal_open`] without the Trace window.
 fn modal_dialog_open(ui: &UiState) -> bool {
     ui.about.open
         || ui.show_settings
@@ -5829,10 +6250,10 @@ fn modal_dialog_open(ui: &UiState) -> bool {
         || ui.troubleshoot.open
         || ui.outcome.is_some()
         || ui.machines.stop.is_some()
-        || ui.manage.open
         || ui.manage.remove.is_some()
-        || ui.materials.open
+        || ui.materials.form_open()
         || ui.home.discard.is_some()
+        || profiles_window::asking(&ui.profiles)
 }
 
 /// Keeps the window open while documents have unsaved changes, a long
@@ -5842,7 +6263,17 @@ fn modal_dialog_open(ui: &UiState) -> bool {
 /// (`UiState::closing`), the close goes ahead. Runs in `logic` (also while
 /// the window is hidden) and in [`shell`].
 pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
-    if app.ui.closing || !ctx.input(|i| i.viewport().close_requested()) {
+    if !ctx.input(|i| i.viewport().close_requested()) {
+        return;
+    }
+    // Notes typed in Materials and not left yet are saved, whatever the
+    // answers are. When that fails the window stays, once, with the reason.
+    if app.notes_hold_the_window(ctx) {
+        app.ui.closing = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        return;
+    }
+    if app.ui.closing {
         return;
     }
     // The jobs are stopping for a quit: the window closes by itself.
@@ -5854,6 +6285,9 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
     let busy = app.long.busy();
     let jobs = app.unfinished_jobs() > 0;
     if dirty.is_empty() && !busy && !jobs {
+        // The window closes now: a machine's name typed and not left yet
+        // counts, as it does when Machines is left.
+        app.store_typed_name();
         return;
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -5889,7 +6323,7 @@ pub const STAY_BUSY_HINT: &str = "Keep FlatCraft open and go on working. Nothing
 pub const QUIT_JOBS_TITLE: &str = "Quit FlatCraft?";
 /// The cards of "Quit FlatCraft?" with jobs.
 pub const QUIT_JOBS_HINT: &str =
-    "Stop the running cut where it is, drop the queued jobs and quit FlatCraft.";
+    "Stop the running job where it is, drop the queued jobs and quit FlatCraft.";
 pub const KEEP_WORKING_HINT: &str = "Keep FlatCraft open. The jobs go on, and nothing is stopped.";
 /// How long "Quit anyway" waits for a running step to stop before the
 /// window closes anyway.
@@ -5900,7 +6334,7 @@ pub const QUIT_STOPPING: &str =
     "Stopping... FlatCraft quits once the machine has stopped, in 5 seconds at most.";
 /// [`QUIT_STOPPING`] while FlatCraft watched a plotter cut: quitting
 /// stops the sending, not the plotter.
-pub const QUIT_STOPPING_WATCH: &str = "Stopping... FlatCraft quits once nothing more is being sent, in 5 seconds at most. The plotter cuts on with what it already has.";
+pub const QUIT_STOPPING_WATCH: &str = "Stopping... FlatCraft quits once nothing more is being sent, in 5 seconds at most. The plotter goes on with what it already has.";
 
 /// The notice when a job failed or stopped while "Quit FlatCraft?" was
 /// open: the quit does not go on by itself.
@@ -5910,9 +6344,9 @@ pub const QUIT_HELD_BACK: &str =
 /// The line "Quit FlatCraft?" adds while a plotter over USB has its whole
 /// job and FlatCraft watches it cut: quitting cannot stop that.
 pub const QUIT_WATCH_LINE: &str =
-    "The plotter keeps cutting what it already has. FlatCraft asks about it at the next start.";
+    "The plotter goes on with what it already has. FlatCraft asks about it at the next start.";
 /// The card of "Quit anyway" while FlatCraft watches a plotter cut.
-pub const QUIT_WATCH_HINT: &str = "Stop what is still being sent, drop the queued jobs and quit FlatCraft. A plotter that has its whole job cuts on: only its touchscreen or its power switch stops the knife.";
+pub const QUIT_WATCH_HINT: &str = "Stop what is still being sent, drop the queued jobs and quit FlatCraft. A plotter that has its whole job goes on: only its touchscreen or its power switch stops it.";
 
 /// The line of "Quit FlatCraft?" for `n` jobs that are not finished while
 /// FlatCraft watches a plotter cut ([`QUIT_WATCH_LINE`] follows).
@@ -5934,7 +6368,7 @@ fn jobs_are(n: usize) -> String {
 /// The line of "Quit FlatCraft?" for `n` jobs that are not finished.
 pub fn quit_jobs_line(n: usize) -> String {
     format!(
-        "{} not finished. A running cut stops, and queued jobs are dropped.",
+        "{} not finished. A running job stops, and queued jobs are dropped.",
         jobs_are(n)
     )
 }
@@ -6104,7 +6538,7 @@ fn dropped_files(ctx: &egui::Context, t: &Tokens, actions: &mut Vec<Action>) {
     }
 }
 
-/// Prepare's keys, unless a text field (or another widget) has the
+/// Layout's keys, unless a text field (or another widget) has the
 /// keyboard or a menu is open (Escape closes that first): Cmd+A (Ctrl+A)
 /// selects every visible object, Cmd+I imports, Cmd+D duplicates the
 /// selection, the arrow keys nudge it (see [`canvas::nudge_keys`]), Delete
@@ -6431,6 +6865,8 @@ impl eframe::App for FlatCraftApp {
     /// A normal exit: every document was saved or thrown away, so this
     /// window's recovery folder goes.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // The system may end FlatCraft without a close request.
+        self.save_typed_notes(&mut Vec::new());
         self.autosave.exit();
     }
 

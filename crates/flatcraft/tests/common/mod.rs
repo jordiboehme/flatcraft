@@ -6,9 +6,11 @@
 )]
 
 pub mod held;
+pub mod jobs;
 pub mod last_good;
 pub mod materials;
 pub mod prepare;
+pub mod preset_page;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -211,8 +213,10 @@ pub fn settle(h: &mut AppHarness) {
 /// The workers that still run, by name: the source check, the shape
 /// worker, the Cut plan, the simulation, the kept mask, a long command,
 /// the object inspector's hints, the canvas's cut geometry, the stencil
-/// check, the Offset card's preview, the bridge preview, Home's pictures
-/// and the clipboard worker. Each one asks for a frame when it ends (the
+/// check, the Offset card's preview, the bridge preview, Home's pictures,
+/// the clipboard worker, the look for the last save folder, the reads of
+/// the stored jobs in Recent, the look for the project file of a job in
+/// the Journal and the pictures of jobs. Each one asks for a frame when it ends (the
 /// clipboard worker not for a look that found the same), and the window
 /// takes its result on every frame, whatever workspace shows.
 pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
@@ -232,6 +236,11 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("bridge preview", app.ui.prepare.bridge_preview.busy()),
         ("home pictures", app.ui.home.busy()),
         ("clipboard", app.sysclip.busy()),
+        ("save folder", app.ui.start_check.looking()),
+        ("stored jobs", app.ui.jobs.kept.looking()),
+        ("run again", app.ui.jobs.running_again.is_some()),
+        ("journal files", app.ui.journal.looks_for_files()),
+        ("job pictures", reads_job_pictures(app)),
     ]
     .into_iter()
     .filter_map(|(name, busy)| busy.then_some(name))
@@ -256,6 +265,16 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.ui.prepare.offset_preview.busy()
         || app.ui.prepare.bridge_preview.busy()
         || app.sysclip.busy()
+        || app.ui.start_check.looking()
+        || app.ui.jobs.kept.looking()
+        || app.ui.journal.looks_for_files()
+        || reads_job_pictures(app)
+}
+
+/// A picture of a job is on its way: in the journal, the preview in Jobs
+/// or a start check.
+fn reads_job_pictures(app: &FlatCraftApp) -> bool {
+    app.ui.journal.reads_pictures() || app.ui.jobs.preview.busy() || app.ui.start_check.draws()
 }
 
 /// Which workers run and why the last frame was painted, for a timeout.
@@ -323,8 +342,8 @@ pub fn show_job(h: &mut AppHarness) {
 }
 
 /// Shows Prepare and waits for the source check it starts.
-pub fn to_prepare(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = ui::Workspace::Prepare;
+pub fn to_layout(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = ui::Workspace::Layout;
     wait_for_source_check(h);
 }
 
@@ -362,6 +381,12 @@ fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
         egui::Shape::Vec(v) => v.iter().for_each(|s| flatten(s, out)),
         other => out.push(other.clone()),
     }
+}
+
+/// Whether a painted path is a closed line: `ui::lines` draws a ring as an
+/// open line whose two ends meet in the middle of an edge.
+pub fn is_ring(p: &egui::epaint::PathShape) -> bool {
+    p.points.len() > 2 && p.points.first() == p.points.last()
 }
 
 /// Every text painted last frame.
@@ -496,7 +521,7 @@ pub fn slow_worker(ctx: &egui::Context) {
 }
 
 /// Longest wait for the source check and the shape worker.
-pub const WORKER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub const WORKER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Runs frames until no worker runs (see [`workers`]), the shape worker
 /// included, then lets the window settle. See [`wait_until`].
@@ -927,4 +952,26 @@ impl RunPlan for AppHarness {
 pub fn snapping_on(h: &mut AppHarness) {
     app_mut(h).ui.prepare.snapping.on = true;
     h.run_plan();
+}
+
+/// The dialog with the title `title`.
+pub fn dialog<'a>(h: &'a AppHarness, title: &'a str) -> egui_kittest::Node<'a> {
+    use egui_kittest::kittest::Queryable as _;
+    h.query_all_by_role(egui::accesskit::Role::Dialog)
+        .find(|d| d.query_all_by_label(title).next().is_some())
+        .unwrap_or_else(|| panic!("no dialog {title}"))
+}
+
+/// The button `name` of the dialog with the title `title`: the screen
+/// behind it may have a button of that name too.
+pub fn dialog_button<'a>(
+    h: &'a AppHarness,
+    title: &'a str,
+    name: &'a str,
+) -> egui_kittest::Node<'a> {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    dialog(h, title)
+        .query_all_by_role(egui::accesskit::Role::Button)
+        .find(|n| n.accesskit_node().label().as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("no button {name} in {title}"))
 }

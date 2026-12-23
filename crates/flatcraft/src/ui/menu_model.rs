@@ -1,6 +1,6 @@
 //! The macOS menu bar as data. [`MenuModel::build`] is a pure function of
 //! what the window knows (the workspace, the snapshot of the document, the
-//! Prepare state), so it is tested without NSApp. The glue in `menu`
+//! Layout state), so it is tested without NSApp. The glue in `menu`
 //! (macOS only) turns a model into muda items and updates them when the
 //! next model differs from the last one.
 //!
@@ -31,7 +31,7 @@ use super::context_menu::{self, Item as Obj};
 use super::help::{self, HelpItem, SHORTCUTS};
 use super::prepare::{PrepareState, Snapshot};
 use super::tools::{self, Act, AlignTo, GroupId, Section, Tool};
-use super::{Action, MENU_RECENT, Workspace, cut, project_name};
+use super::{Action, MENU_RECENT, Workspace, cut, frame, project_name};
 
 /// The title of File > Export... (menu bar and app bar).
 pub const EXPORT_TITLE: &str = "Export...";
@@ -87,13 +87,13 @@ pub enum Cmd {
     Export,
     Close,
     SendToFile,
-    /// File > Cut Selected Only: the Send menu's one-off send of the
+    /// File > Send Selected Only: the Send menu's one-off send of the
     /// selection.
     SendSelected,
     Undo,
     Redo,
     /// Edit > Cut, Copy and Paste: the text of a focused text field, else
-    /// the objects in Prepare (the clipboard rows of the table).
+    /// the objects in Layout (the clipboard rows of the table).
     Cut,
     Copy,
     Paste,
@@ -106,7 +106,7 @@ pub enum Cmd {
     Tool(&'static str),
     LinkCopies,
     Unlink,
-    /// Skip cutting, or Cut again: the title says which.
+    /// Skip, or Include again: the title says which.
     ToggleCut,
     /// Hide, or Show.
     ToggleHide,
@@ -128,11 +128,11 @@ pub enum Cmd {
     /// plain objects.
     DetachProjection,
     Workspace(Workspace),
-    /// View > Simulation: the knife simulator of the Cut workspace.
+    /// View > Simulation: the knife simulator of the Prepare workspace.
     Simulation,
-    /// Window > Journal: the Journal window.
+    /// Window > Journal: goes to the Journal, as View > Journal does.
     Journal,
-    /// Window > Materials: the Materials window.
+    /// Window > Materials: goes to Materials.
     Materials,
     Help(HelpItem),
 }
@@ -202,10 +202,10 @@ impl Cmd {
             return tools::by_id(t).map(|t| Cmd::Tool(t.id));
         }
         if let Some(w) = rest.strip_prefix("workspace.") {
-            return [Workspace::Home, Workspace::Prepare, Workspace::Cut]
-                .into_iter()
-                .find(|x| x.name() == w)
-                .map(Cmd::Workspace);
+            return frame::WORKSPACES
+                .iter()
+                .find(|r| r.name == w)
+                .map(|r| Cmd::Workspace(r.workspace));
         }
         if let Some(k) = rest.strip_prefix("paste-as-") {
             return KINDS
@@ -287,7 +287,7 @@ impl Cmd {
             // [`MenuModel::action`].
             Cmd::SendToFile => return None,
             Cmd::Workspace(w) => Action::SetWorkspace(*w),
-            Cmd::Journal => Action::OpenJournal,
+            Cmd::Journal => Action::SetWorkspace(Workspace::Journal),
             Cmd::Materials => Action::OpenMaterials { select: None },
             Cmd::Simulation => Action::ShowSimulation,
             Cmd::Help(item) => item.action(),
@@ -386,17 +386,17 @@ pub struct MenuModel {
 /// What the model is built from.
 pub struct MenuInput<'a> {
     pub workspace: Workspace,
-    /// The document as Prepare draws it; `None` on Home.
+    /// The document as Layout draws it; `None` where it does not
+    /// show (Home, Jobs, the Journal, Materials, Machines).
     pub snap: Option<&'a Snapshot>,
     pub prepare: &'a PrepareState,
-    pub show_debug: bool,
     pub can_undo: bool,
     pub can_redo: bool,
     /// A text field has the keyboard: the Edit items work on its text.
     pub text_focused: bool,
-    /// The Cut workspace has a job that can be sent.
+    /// The Prepare workspace has a job that can be sent.
     pub send_ready: bool,
-    /// Cut selected only can run (`cut::selected_gate`).
+    /// Send selected only can run (`cut::selected_gate`).
     pub selected_ready: bool,
     pub recent: &'a [PathBuf],
     /// A dialog owns the keyboard (see `ui::modal_open`): only Quit, and
@@ -407,16 +407,16 @@ pub struct MenuInput<'a> {
 }
 
 impl MenuInput<'_> {
-    /// The ids of the selected objects (none on Home).
+    /// The ids of the selected objects (none where the document does not show).
     fn selection(&self) -> Vec<u64> {
         self.snap
             .map(|s| s.selection.iter().copied().collect())
             .unwrap_or_default()
     }
 
-    /// Object and View items work in Prepare, where the canvas is.
+    /// Object and View items work in Layout, where the canvas is.
     fn prepare_open(&self) -> bool {
-        self.workspace == Workspace::Prepare && self.snap.is_some()
+        self.workspace == Workspace::Layout && self.snap.is_some()
     }
 }
 
@@ -430,7 +430,7 @@ fn hide_item(snap: &Snapshot, ids: &[u64]) -> Obj {
     }
 }
 
-/// Cut again when the first object is skipped, else Skip cutting.
+/// Include again when the first object is skipped, else Skip.
 fn cut_item(snap: &Snapshot, ids: &[u64]) -> Obj {
     match ids.first().and_then(|id| snap.object(*id)) {
         Some(o) if !o.cut_enabled => Obj::CutAgain,
@@ -512,22 +512,6 @@ impl MenuModel {
                 window_menu(),
                 help_menu(),
             ],
-        }
-    }
-
-    /// Enables the item `cmd` wherever it is.
-    pub(crate) fn enable(&mut self, cmd: &Cmd) {
-        fn walk(entries: &mut [Entry], cmd: &Cmd) {
-            for e in entries {
-                match e {
-                    Entry::Item(l) if &l.cmd == cmd => l.enabled = true,
-                    Entry::Sub(s) => walk(&mut s.entries, cmd),
-                    _ => {}
-                }
-            }
-        }
-        for m in &mut self.menus {
-            walk(&mut m.entries, cmd);
         }
     }
 
@@ -625,15 +609,15 @@ fn tool_item(id: &'static str, inp: &MenuInput) -> Entry {
     let enabled =
         inp.prepare_open() && !field_has_keys && inp.snap.is_some_and(|s| t.blocked(s).is_none());
     Entry::Item(Leaf {
-        checked: t.selected(inp.prepare, inp.show_debug).filter(|_| {
+        checked: t.selected(inp.prepare).filter(|_| {
             matches!(
                 t.act,
                 Act::Grid
                     | Act::Rulers
                     | Act::KeptWaste
+                    | Act::MaterialColours
                     | Act::ObjectsPanel
                     | Act::SettingsPanel
-                    | Act::DebugPanel
             )
         }),
         accel: tool_accel(t),
@@ -752,7 +736,7 @@ fn file_menu(inp: &MenuInput) -> Sub {
                 item(
                     Cmd::Close,
                     "Close",
-                    inp.workspace != Workspace::Home,
+                    inp.workspace.shows_document(),
                     Accel::of("Close the document"),
                 ),
                 Entry::Separator,
@@ -766,13 +750,13 @@ fn file_menu(inp: &MenuInput) -> Sub {
                     Cmd::SendToFile,
                     send_title,
                     // A value still being typed would not count yet.
-                    inp.workspace == Workspace::Cut && inp.send_ready && !inp.text_focused,
+                    inp.workspace == Workspace::Prepare && inp.send_ready && !inp.text_focused,
                     Accel::of(help::SEND_JOB),
                 ),
                 item(
                     Cmd::SendSelected,
-                    "Cut Selected Only",
-                    inp.workspace == Workspace::Cut && inp.selected_ready && !inp.text_focused,
+                    "Send Selected Only",
+                    inp.workspace == Workspace::Prepare && inp.selected_ready && !inp.text_focused,
                     None,
                 ),
             ],
@@ -795,6 +779,8 @@ pub fn is_clipboard(act: Act) -> bool {
 
 fn edit_menu(inp: &MenuInput) -> Sub {
     let text = inp.text_focused;
+    // Undo and Redo change the document only where it shows.
+    let shown = inp.workspace.shows_document();
     // The objects' clipboard row can run.
     let on = |act: Act| {
         inp.prepare_open()
@@ -811,7 +797,7 @@ fn edit_menu(inp: &MenuInput) -> Sub {
             !d.points.is_empty() && inp.snap.is_some_and(|s| s.doc_id == d.doc_id)
         });
     // The kinds on the clipboard now; dimmed with fewer than two, inside
-    // an object, outside Prepare and for a text field.
+    // an object, outside Layout and for a text field.
     let paste_as = {
         let snap = inp.snap.filter(|_| inp.prepare_open() && !text);
         let kinds = inp
@@ -839,13 +825,13 @@ fn edit_menu(inp: &MenuInput) -> Sub {
                 item(
                     Cmd::Undo,
                     "Undo",
-                    inp.can_undo || text || bridge_line,
+                    text || (shown && (inp.can_undo || bridge_line)),
                     Accel::of("Undo"),
                 ),
                 item(
                     Cmd::Redo,
                     "Redo",
-                    inp.can_redo || text,
+                    text || (shown && inp.can_redo),
                     SHORTCUTS
                         .iter()
                         .find(|s| s.what == "Redo")
@@ -853,7 +839,7 @@ fn edit_menu(inp: &MenuInput) -> Sub {
                 ),
                 Entry::Separator,
                 // With a text field focused they work on its text, else on
-                // the objects in Prepare. A dimmed item lets the key through
+                // the objects in Layout. A dimmed item lets the key through
                 // to the window (`clipboard::route`).
                 item(
                     Cmd::Cut,
@@ -1079,8 +1065,12 @@ fn view_menu(inp: &MenuInput) -> Sub {
     let workspace = |w: Workspace| {
         let key = match w {
             Workspace::Home => help::SHOW_HOME,
+            Workspace::Layout => help::SHOW_LAYOUT,
             Workspace::Prepare => help::SHOW_PREPARE,
-            Workspace::Cut => help::SHOW_CUT,
+            Workspace::Jobs => help::SHOW_JOBS,
+            Workspace::Journal => help::SHOW_JOURNAL,
+            Workspace::Materials => help::SHOW_MATERIALS,
+            Workspace::Machines => help::SHOW_MACHINES,
         };
         Entry::Item(Leaf {
             checked: Some(inp.workspace == w),
@@ -1095,8 +1085,12 @@ fn view_menu(inp: &MenuInput) -> Sub {
             "View",
             vec![
                 workspace(Workspace::Home),
+                workspace(Workspace::Layout),
                 workspace(Workspace::Prepare),
-                workspace(Workspace::Cut),
+                workspace(Workspace::Jobs),
+                workspace(Workspace::Journal),
+                workspace(Workspace::Materials),
+                workspace(Workspace::Machines),
                 Entry::Item(leaf(
                     Cmd::Simulation,
                     SIMULATION,
@@ -1109,6 +1103,7 @@ fn view_menu(inp: &MenuInput) -> Sub {
                 tool_item("view.grid", inp),
                 tool_item("view.rulers", inp),
                 tool_item("view.kept", inp),
+                tool_item("view.material_colours", inp),
                 Entry::Separator,
                 tool_item("panel.objects", inp),
                 tool_item("panel.settings", inp),
@@ -1125,7 +1120,8 @@ fn window_menu() -> Sub {
             "window",
             "Window",
             vec![
-                item(Cmd::Journal, super::journal_window::TITLE, true, None),
+                // No key here: View > Journal shows it.
+                item(Cmd::Journal, Workspace::Journal.name(), true, None),
                 item(
                     Cmd::Materials,
                     super::materials_window::text::TITLE,

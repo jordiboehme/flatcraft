@@ -862,6 +862,109 @@ fn the_refusal_names_the_kind_of_hand_action() {
 }
 
 #[test]
+fn a_colour_change_brings_the_pause_back() {
+    for (tool, what) in [("blade", "change the material"), ("pen", "swap the pen")] {
+        let d = dirs();
+        let mut s = session(&d);
+        let one = order(&mut s)[0];
+        let red = json!({ "id": one, "tool": tool, "material_colour": "#D62828" });
+        run(&mut s, "steps.set", red);
+        let add = json!({ "tool": tool, "material_colour": "#D62828" });
+        let two = run(&mut s, "steps.add", add)["id"].as_u64().unwrap();
+        let off = json!({ "id": two, "pause_before": false });
+        run(&mut s, "steps.set", off.clone());
+        assert_eq!(row(&mut s, two)["pause_before"], false, "{tool}");
+        let blue = json!({ "id": two, "material_colour": "#2563C9" });
+        run(&mut s, "steps.set", blue);
+        assert_eq!(row(&mut s, two)["pause_before"], true, "{tool}");
+        assert_eq!(
+            refused(&mut s, "steps.set", off),
+            format!("This step needs you to {what} first, so FlatCraft has to pause.")
+        );
+    }
+}
+
+/// What the warm-up cut goes by: only sheets that are surely two may count
+/// as two, whatever the person is told to load.
+#[test]
+fn surely_another_sheet_needs_two_known_colours() {
+    use flatcraft_core::document::{Step, Tool};
+    use flatcraft_engine::steps::surely_another_sheet;
+    let step = |colour: Option<[u8; 3]>| {
+        let mut s = Step::new(StepId(1), "Step 1", "vinyl");
+        s.material_colour = colour;
+        s
+    };
+    let red = step(Some([0xD6, 0x28, 0x28]));
+    let blue = step(Some([0x25, 0x63, 0xC9]));
+    let none = step(None);
+    let mut mixed = step(None);
+    mixed.name = "Mixed colours".into();
+    let mut pen = blue.clone();
+    pen.tool = Tool::Pen;
+    let mut paper = step(None);
+    paper.material_id = "paper".into();
+    let mut drawn = paper.clone();
+    drawn.tool = Tool::Pen;
+    for (a, b, two) in [
+        (&red, &blue, true),
+        (&red, &paper, true),
+        (&red, &drawn, true),
+        // The same red comes back.
+        (&red, &red, false),
+        // Nobody knows.
+        (&none, &red, false),
+        (&none, &none, false),
+        (&mixed, &red, false),
+        // A pen's colour is no sheet's.
+        (&red, &pen, false),
+    ] {
+        assert_eq!(surely_another_sheet(a, b), two, "{a:?} {b:?}");
+        assert_eq!(surely_another_sheet(b, a), two, "{b:?} {a:?}");
+    }
+}
+
+/// The job leaves out a step with nothing to cut, so it is not the step
+/// before either: not its sheet, not its tool and not its mat.
+#[test]
+fn hand_actions_skip_a_step_with_nothing_to_cut() {
+    let d = dirs();
+    let mut s = session(&d);
+    let one = order(&mut s)[0];
+    let red = json!({ "id": one, "material_colour": "#D62828" });
+    run(&mut s, "steps.set", red);
+    rect(&mut s, "red", 10.0, 10.0, 10.0, 10.0);
+    // Empty, and on the way: a blue sheet, or a pen, and the mat comes out.
+    let blue = json!({ "after": one, "material_colour": "#2563C9" });
+    let empty = run(&mut s, "steps.add", blue)["id"].as_u64().unwrap();
+    let cut = rect(&mut s, "blue", 30.0, 10.0, 10.0, 10.0);
+    let last = json!({ "after": empty, "material_colour": "#2563C9", "ids": [cut] });
+    let last = run(&mut s, "steps.add", last)["id"].as_u64().unwrap();
+    let material = s.doc().document.job.primary().material_id.clone();
+    let material = common::resolved(&s, &material).name;
+    let want = json!([
+        format!("The sheet is now {material} in blue."),
+        "Leave the mat in the machine."
+    ]);
+    assert_eq!(row(&mut s, last)["hand_actions"], want);
+    for change in [
+        json!({ "id": empty, "mat_stays_loaded": false }),
+        json!({ "id": empty, "tool": "pen" }),
+        json!({ "id": empty, "material_id": "adhesive-vinyl-permanent" }),
+    ] {
+        run(&mut s, "steps.set", change.clone());
+        assert_eq!(row(&mut s, last)["hand_actions"], want, "{change}");
+    }
+    // The job's check says the same.
+    use flatcraft_engine::jobs::check::{hand_actions, setup_after};
+    let machine = s.machines.list[0].clone();
+    let job = flatcraft_engine::jobs::freeze(&s, s.doc().id(), &machine, None, None)
+        .unwrap_or_else(|e| panic!("freeze failed: {e}"));
+    assert_eq!(job.steps.len(), 2);
+    assert_eq!(json!(hand_actions(&setup_after(&job, 0), &job, 1)), want);
+}
+
+#[test]
 fn add_with_ids_moves_them_in_one_undo_step() {
     let d = dirs();
     let mut s = session(&d);
@@ -1033,4 +1136,77 @@ fn steps_apply_applies_an_id_given_twice_in_order() {
     // The second item wins where both set a value.
     assert_eq!(row(&mut s, 1)["speed"], 4);
     assert_eq!(row(&mut s, 1)["force"], 7);
+}
+
+const BAD_MATERIAL_COLOUR: &str = "material_colour must look like #RRGGBB.";
+
+#[test]
+fn steps_set_takes_and_clears_a_material_colour() {
+    let d = dirs();
+    let mut s = session(&d);
+    assert_eq!(row(&mut s, 1)["material_colour"], Value::Null);
+    let undo = s.doc().undo.undo_len();
+    let r = run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "material_colour": "#d62828" }),
+    );
+    assert_eq!(s.doc().undo.undo_len(), undo + 1, "one undo step");
+    assert_eq!(r["material_colour"], "#D62828", "{r}");
+    assert_eq!(row(&mut s, 1)["material_colour"], "#D62828");
+    assert_eq!(
+        s.doc().document.job.primary().material_colour,
+        Some([0xD6, 0x28, 0x28])
+    );
+    // Left out, it stays.
+    run(&mut s, "steps.set", json!({ "id": 1, "name": "Red sheet" }));
+    assert_eq!(row(&mut s, 1)["material_colour"], "#D62828");
+    // null clears it, in one undo step of its own.
+    let undo = s.doc().undo.undo_len();
+    let r = run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "material_colour": null }),
+    );
+    assert_eq!(s.doc().undo.undo_len(), undo + 1, "one undo step");
+    assert_eq!(r["material_colour"], Value::Null, "{r}");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(row(&mut s, 1)["material_colour"], "#D62828");
+    // Anything else is refused and changes nothing.
+    let undo = s.doc().undo.undo_len();
+    for bad in ["#12", "red", "D62828", "#GG0000", "#D628280"] {
+        match s.execute(
+            "steps.set",
+            json!({ "id": 1, "material_colour": bad }),
+            Origin::User,
+        ) {
+            Err(CommandError::InvalidParams(why)) => assert_eq!(why, BAD_MATERIAL_COLOUR, "{bad}"),
+            other => panic!("{bad}: {other:?}"),
+        }
+    }
+    assert_eq!(s.doc().undo.undo_len(), undo);
+    assert_eq!(row(&mut s, 1)["material_colour"], "#D62828");
+}
+
+#[test]
+fn steps_add_takes_a_material_colour() {
+    let d = dirs();
+    let mut s = session(&d);
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "material_colour": "#F4C430" }),
+    );
+    // A new step does not take the colour of the step it follows.
+    let plain = run(&mut s, "steps.add", json!({}));
+    assert_eq!(plain["material_colour"], Value::Null, "{plain}");
+    let blue = run(&mut s, "steps.add", json!({ "material_colour": "#2563C9" }));
+    assert_eq!(blue["material_colour"], "#2563C9", "{blue}");
+    // A bad colour adds no step.
+    let steps = order(&mut s).len();
+    assert!(
+        error(&mut s, "steps.add", json!({ "material_colour": "#12" }))
+            .contains(BAD_MATERIAL_COLOUR)
+    );
+    assert_eq!(order(&mut s).len(), steps);
 }

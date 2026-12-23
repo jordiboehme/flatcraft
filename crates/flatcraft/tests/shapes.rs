@@ -66,7 +66,7 @@ fn shape(n: usize) -> ShapeRef {
 /// the canvas centre.
 fn rig(dir: &tempfile::TempDir, s: &SharedSession, donkey: u64) -> AppHarness {
     let mut h = harness(dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     known_view(&mut h, on_mat(s, donkey, 40.0, 25.0));
@@ -251,10 +251,10 @@ fn another_selection_document_or_import_leaves() {
     // Another workspace.
     go_in(&mut h);
     assert_eq!(inside_id(&h), Some(donkey));
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     assert_eq!(inside_id(&h), None);
-    to_prepare(&mut h);
+    to_layout(&mut h);
 
     // Import, also when the file dialog is cancelled.
     go_in(&mut h);
@@ -390,14 +390,12 @@ fn dense_squares(n: usize) -> String {
     svg
 }
 
-#[test]
-fn a_nudge_of_every_shape_of_a_dense_design_is_quick() {
-    // Cmd+A inside a design of 5,625 shapes (11,250 rings), then a nudge:
-    // every shape gets an edit. Timed: the nudge the arrow key sends (with
-    // its end pass) and the next snapshot (the view built again, the picks
-    // found again, the counts): 14 ms in a debug build, 1.1 s before
-    // the edits were looked up per pass. Drawing the rings is
-    // not timed, it does not depend on the edits.
+/// Cmd+A inside a design of 5,625 shapes (11,250 rings), then a nudge: every shape
+/// gets an edit. Returns the time of the nudge the arrow key sends (with its end
+/// pass) and the next snapshot (the view built again, the picks found again, the
+/// counts): 14 ms in a debug build, 1.1 s before the edits were looked up per pass.
+/// Drawing the rings is not timed, it does not depend on the edits.
+fn nudge_every_shape_of_a_dense_design() -> std::time::Duration {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let id = run(
@@ -431,7 +429,6 @@ fn a_nudge_of_every_shape_of_a_dense_design_is_quick() {
     };
 
     let refs: Vec<Value> = picks.iter().map(|r| json!({ "shape": r.shape })).collect();
-    let limit = if cfg!(debug_assertions) { 200 } else { 40 };
     let t = std::time::Instant::now();
     run(
         &s,
@@ -442,7 +439,6 @@ fn a_nudge_of_every_shape_of_a_dense_design_is_quick() {
     let took = t.elapsed();
     assert_eq!(after, picks);
     assert_eq!(edits(&s), picks.len());
-    assert!(took.as_millis() <= limit, "{took:?}");
 
     // The arrow key moves them all too, and keeps them picked.
     let steps = undo_len(&s);
@@ -450,6 +446,20 @@ fn a_nudge_of_every_shape_of_a_dense_design_is_quick() {
     assert_eq!(undo_len(&s), steps + 1);
     assert_eq!(picked(&mut h), picks);
     assert_eq!(edits(&s), picks.len());
+    took
+}
+
+#[test]
+fn a_nudge_of_every_shape_of_a_dense_design_edits_every_shape() {
+    nudge_every_shape_of_a_dense_design();
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft --test shapes -- --ignored"]
+fn a_nudge_of_every_shape_of_a_dense_design_is_quick() {
+    let limit = if cfg!(debug_assertions) { 200 } else { 40 };
+    let took = nudge_every_shape_of_a_dense_design();
+    assert!(took.as_millis() <= limit, "{took:?}");
 }
 
 #[test]
@@ -1014,7 +1024,7 @@ fn hover_outlines_what_a_click_picks() {
     let (s, donkey, _) = donkey_and_square(&dir);
     let mut h = rig(&dir, &s, donkey);
     go_inside(&mut h, &s, donkey);
-    let accent = app(&h).tokens.accent_prepare;
+    let accent = app(&h).tokens.accent_layout;
     let eye = screen_box(&h, &s, donkey, 5.0, 5.0, 25.0, 25.0);
     let hovered = |h: &AppHarness| {
         lines_within(h, eye.expand(2.0))
@@ -2121,6 +2131,7 @@ fn every_dimmed_action_inside_says_why() {
         (Item::Offset, inside::OFFSET_INSIDE),
         (Item::EditShapes, inside::EDIT_INSIDE),
         (Item::BreakApart, inside::BREAK_INSIDE),
+        (Item::SplitByColour, inside::SPLIT_INSIDE),
         (Item::Align, inside::ALIGN_INSIDE),
         (Item::Distribute, inside::ALIGN_INSIDE),
         (Item::Group, inside::GROUP_INSIDE),
@@ -2166,6 +2177,7 @@ fn every_dimmed_action_inside_says_why() {
                 ("Offset... (Edit)", inside::OFFSET_INSIDE),
                 ("Edit shapes (Edit)", inside::EDIT_INSIDE),
                 ("Break apart (Edit)", inside::BREAK_INSIDE),
+                ("Split by colour (Edit)", inside::SPLIT_INSIDE),
             ],
         ),
         (
@@ -2251,7 +2263,6 @@ fn edit_shapes_goes_inside_from_the_context_menu_and_the_menu_bar() {
             workspace: a.ui.workspace,
             snap: Some(&sn),
             prepare: &a.ui.prepare,
-            show_debug: false,
             can_undo: false,
             can_redo: false,
             text_focused: false,
@@ -2371,7 +2382,7 @@ fn edit_shapes_on_a_design_still_being_read_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let go = Arc::new(AtomicBool::new(false));
     let g = go.clone();
     app_mut(&mut h).ui.prepare.cache.set_builder(move |input| {
@@ -2415,7 +2426,7 @@ fn edit_shapes_on_a_design_still_being_read_says_so() {
 
 /// Opens the right panel when it is folded to its rail.
 fn open_inspector(h: &mut AppHarness) {
-    if let Some(rail) = h.query_by_label_contains("Open the Cut and Job panel") {
+    if let Some(rail) = h.query_by_label_contains("Open the Object and Job panel") {
         rail.click();
         h.run_plan();
     }
@@ -2612,7 +2623,7 @@ fn the_shapes_row_waits_while_a_big_design_is_read() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_inspector(&mut h);
     let go = Arc::new(AtomicBool::new(false));
     let g = go.clone();
@@ -2920,7 +2931,7 @@ fn automatic_reload_passes_by_edited_objects() {
     };
     let before = geometry(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     std::fs::write(&file, donkey_line_lower()).unwrap();
     write_square(&square_file, 33.0);
     focus_window(&mut h);

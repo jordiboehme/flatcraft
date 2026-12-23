@@ -1,10 +1,10 @@
-//! The small forms of the Materials window (spec Part 5 "Own materials"
+//! The small forms of Materials (spec Part 5 "Own materials"
 //! and "Add a result"): New material and Edit (one form), the Delete
-//! question, Link to... and Add a result. One shows at a time, over the
-//! window, which counts as the one dialog open.
+//! question, Link to... and Add a result. One shows at a time and
+//! counts as the one dialog open.
 //!
 //! A form only draws and says what the person asked for ([`Submit`]);
-//! the window does it with the session's own methods and keeps the form
+//! Materials does it with the session's own methods and keeps the form
 //! open with the engine's refusal in red when one comes back. The forms
 //! check only what they need to build a request (a name, a type, the
 //! answers, numbers that are numbers); ranges and the rest are the
@@ -28,7 +28,7 @@ use crate::ui::settings::set_name;
 use crate::ui::theme::Tokens;
 use crate::ui::tools::Setting;
 
-/// The form open over the window.
+/// The open form.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Form {
     /// New material (`editing` is `None`) or Edit.

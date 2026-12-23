@@ -64,6 +64,26 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 #[test]
+fn an_hpgl_host_job_has_an_alignment_cut_too() {
+    use flatcraft_path::ToolpathKind;
+    let d = dirs();
+    let mut s = session(&d, "file-output-hpgl");
+    import(&mut s, SQUARE, "square");
+    let result = job::build_input(&JobInput::of(&s).unwrap()).unwrap();
+    let cut = &result.plan.toolpaths[0];
+    assert_eq!(cut.kind, ToolpathKind::Alignment);
+    check_safe(&result.job.bytes, HpglVariant::Plain).unwrap();
+    // 40 units per mm: 4 mm, and the first line of the job.
+    let [a, b] = cut.points[..] else {
+        panic!("one line")
+    };
+    assert!((a.distance(b) - 4.0).abs() < 1e-9);
+    let notes: Vec<&str> = result.job.listing.iter().map(|l| &*l.note).collect();
+    let at = |what: &str| notes.iter().position(|n| n.starts_with(what)).unwrap();
+    assert!(at("warm-up cut") < at("object "), "{notes:?}");
+}
+
+#[test]
 fn hpgl_preview_is_host_compensated_hpgl() {
     let d = dirs();
     let mut s = session(&d, "file-output-hpgl");
@@ -209,6 +229,8 @@ fn hpgl_steps_write_one_complete_file_each() {
 fn hpgl_object_outside_the_roll_is_refused_by_name() {
     let d = dirs();
     let mut s = session(&d, "file-output-hpgl");
+    // At the origin the place in Layout does not matter.
+    run(&mut s, "job.set_start_at_origin", json!({ "on": false }));
     let id = import(&mut s, SQUARE, "edge");
     // Past the left edge: the cutting area check names it, nothing is built.
     run(
@@ -251,6 +273,7 @@ fn hpgl_axis_past_the_roll_edge_is_refused_by_name() {
     )
     .unwrap();
     let mut s = session(&d, "flush");
+    run(&mut s, "job.set_start_at_origin", json!({ "on": false }));
     let id = import(&mut s, SQUARE, "edge");
     run(
         &mut s,
@@ -489,4 +512,114 @@ fn job_send_names_the_preset_it_planned_with() {
     let sent = run(&mut s, "job.send", json!({}));
     assert_eq!(sent["plotter_id"], "file-output-hpgl", "{sent}");
     assert!(sent["files"].is_array(), "the old fields stay: {sent}");
+}
+
+// ------------------------------------------------------------- corner speed
+
+/// [`SQUARE_50`] at `VS20` without corner speed: the alignment cut, and then
+/// the bytes of f4d8adc1 without the arc at the start of the square, since
+/// the blade is turned already.
+const PLAIN_SQUARE: &str = "IN;VS20;PU;PA743,697;PD;PA743,857;PU;PA800,810;PD;PA800,2810,802,2810,803,2809,805,2809,806,2808,808,2806,809,2805,809,2803,810,2802,810,2800,2810,2800,2810,2798,2809,2797,2809,2795,2808,2794,2806,2792;PA2805,2791,2803,2791,2802,2790,2800,2790,2800,790,2798,790,2797,791,2795,791,2794,792,2792,794,2791,795,2791,797,2790,798,2790,800,790,800,790,802;PA791,803,791,805,792,806,794,808,795,809,797,809,798,810,800,810,800,830;PU0,0; ";
+
+const SQUARE_50: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="50" height="50"/></svg>"#;
+
+/// The job of [`SQUARE_50`] with `protocol` and `rest`, and its estimate.
+fn square_job(protocol: &str, rest: &str, tool: &str) -> (String, f64) {
+    let d = dirs();
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("mine.toml"),
+        format!(
+            "id = \"mine\"\nname = \"Mine\"\ninherits = \"file-output-hpgl\"\nprotocol = {{ Hpgl = {{ variant = \"Plain\"{protocol} }} }}\n{rest}"
+        ),
+    )
+    .unwrap();
+    let mut s = session(&d, "mine");
+    import(&mut s, SQUARE_50, "square");
+    let step = s.doc().document.job.steps[0].id.0;
+    run(&mut s, "steps.set", json!({ "id": step, "tool": tool }));
+    let result = job::build_input(&JobInput::of(&s).unwrap()).unwrap();
+    check_safe(&result.job.bytes, HpglVariant::Plain).unwrap();
+    let estimate = run(&mut s, "job.preview", json!({}))["estimate_s"].clone();
+    (
+        String::from_utf8(result.job.bytes).unwrap(),
+        estimate.as_f64().unwrap(),
+    )
+}
+
+fn speeds(job: &str) -> Vec<u16> {
+    let speeds = job.split(';').filter_map(|c| c.strip_prefix("VS"));
+    speeds.map(|v| v.parse().unwrap()).collect()
+}
+
+#[test]
+fn an_hpgl_job_slows_to_a_fifth_at_most() {
+    // Nobody knows the unit of `VS`, so the speeds are parts of the one the
+    // person set: here a corner of 90 degrees gets a fifth of it.
+    for (protocol, set, slow) in [
+        (", speed = 20", 20, 4),
+        (", speed = 21", 21, 5),
+        (", speed = 400", 400, 80),
+        // Never below what the cutter takes.
+        (", speed = 50, vs_range = [20, 400]", 50, 20),
+        (", speed = 50, vs_range = [5, 400]", 50, 10),
+    ] {
+        let (job, _) = square_job(protocol, "", "blade");
+        assert!(job.starts_with(&format!("IN;VS{set};PU;")), "{job}");
+        assert!(job.ends_with(&format!(";VS{set};PU0,0; ")), "{job}");
+        assert_eq!(
+            speeds(&job),
+            [set, slow, set, slow, set, slow, set, slow, set],
+            "{protocol}"
+        );
+    }
+    for (protocol, set) in [
+        (", speed = 1", 1),
+        (", speed = 20, vs_range = [20, 400]", 20),
+    ] {
+        let (job, _) = square_job(protocol, "", "blade");
+        assert_eq!(speeds(&job), [set], "no slower speed than {set}");
+    }
+}
+
+#[test]
+fn an_hpgl_job_without_corner_speed_is_unchanged() {
+    let off = "corner_speed = false\n";
+    let (job, _) = square_job(", speed = 20", off, "blade");
+    assert_eq!(job, PLAIN_SQUARE);
+    // Without a speed there is none to go back to.
+    let silent = PLAIN_SQUARE.replace("VS20;", "");
+    for rest in ["", off] {
+        assert_eq!(square_job("", rest, "blade").0, silent, "{rest}");
+    }
+    let none = "knife_compensation = \"None\"\n";
+    assert_eq!(speeds(&square_job(", speed = 20", none, "blade").0), [20]);
+}
+
+#[test]
+fn an_hpgl_pen_step_has_one_speed() {
+    let on = square_job(", speed = 20", "", "pen").0;
+    assert_eq!(speeds(&on), [20]);
+    let off = square_job(", speed = 20", "corner_speed = false\n", "pen").0;
+    assert_eq!(on, off);
+}
+
+/// The estimate counts in parts of the set speed, whatever its unit: the
+/// slow parts at a fifth of it, and 0.1 s for each change.
+#[test]
+fn the_estimate_of_an_hpgl_job_knows_no_unit() {
+    let (_, one) = square_job(", speed = 20", "corner_speed = false\n", "blade");
+    let (_, slow) = square_job(", speed = 20", "", "blade");
+    let (_, other_unit) = square_job(", speed = 400", "", "blade");
+    assert!((slow - other_unit).abs() < 1e-9, "{slow} and {other_unit}");
+    // About 10 mm of the 200 take 5 times as long, and there are 7 changes.
+    let mm_s = 10.0 * {
+        let d = dirs();
+        let mut s = session(&d, "file-output-hpgl");
+        import(&mut s, SQUARE_50, "square");
+        f64::from(job::build(&s).unwrap().settings.speed)
+    };
+    let slow_mm = (slow - one - 0.7) * mm_s / 4.0;
+    assert!((8.0..12.0).contains(&slow_mm), "{slow_mm}");
 }

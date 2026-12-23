@@ -129,7 +129,7 @@ fn command_d_is_dont_save_and_not_duplicate() {
         .execute("object.select", json!({ "ids": [id] }), Origin::User)
         .unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let before = s.lock().unwrap().doc().document.objects.len();
     assert_eq!(before, 2);
     ask_close(&mut h, &s);
@@ -225,7 +225,7 @@ fn rename_uses_the_dialog() {
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     app_mut(&mut h).ui.prepare.rename = Some(flatcraft::ui::prepare::RenameDialog {
         doc_id: s.lock().unwrap().doc().id(),
         id,
@@ -258,7 +258,7 @@ fn a_dialog_dims_the_menu_bar_but_quit() {
         .execute("object.select", json!({ "ids": [id] }), Origin::User)
         .unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let model = |h: &mut AppHarness| {
         let ctx = h.ctx.clone();
         let snap = flatcraft::ui::prepare::snapshot_with(app_mut(h), &ctx, false);
@@ -391,7 +391,7 @@ fn rename_takes_a_name_typed_in_the_same_frame_as_enter() {
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     app_mut(&mut h).ui.prepare.rename = Some(flatcraft::ui::prepare::RenameDialog {
         doc_id: s.lock().unwrap().doc().id(),
         id,
@@ -580,7 +580,7 @@ fn the_rename_buttons_have_cards_and_a_dimmed_rename_says_why() {
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     app_mut(&mut h).ui.prepare.rename = Some(RenameDialog {
         doc_id: s.lock().unwrap().doc().id(),
         id,
@@ -596,7 +596,7 @@ fn the_rename_buttons_have_cards_and_a_dimmed_rename_says_why() {
 
 #[test]
 fn enter_in_a_name_field_still_confirms_other_dialogs() {
-    // The profiles "Save as" name window still confirms with the Enter
+    // The "Save as a new preset" name window still confirms with the Enter
     // that ends typing. It is an `egui::Modal` of its own, not a `Dialog`,
     // so it does not pin the `Dialog` rule (only a `safe_default` dialog,
     // the start check, ignores that Enter): `rename_uses_the_dialog` and
@@ -604,16 +604,15 @@ fn enter_in_a_name_field_still_confirms_other_dialogs() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness_steps(&dir, s.clone(), 8, |a| a);
-    h.get_by_role_and_label(Role::Button, "Settings").click();
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Machines;
     h.run_plan();
-    h.get_by_role_and_label(Role::Tab, "Plotters").click();
-    h.run_plan();
+    h.get_by_role_and_label(Role::Tab, "Presets").click();
+    common::preset_page::unfold(&mut h);
     h.get_by_label("Silhouette Cameo 2").scroll_to_me();
     h.run_plan();
     h.get_by_label("Silhouette Cameo 2").click();
     h.run_plan();
-    h.get_by_label("Save as user preset...").click();
-    h.run_plan();
+    common::preset_page::ask_save_as(&mut h);
     h.get_by_label("Preset name").click();
     h.run_plan();
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);

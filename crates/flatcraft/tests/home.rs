@@ -21,7 +21,7 @@ fn new_project_card_starts_an_empty_project_in_prepare() {
     let st = s.lock().unwrap();
     assert_eq!(st.docs.len(), 1, "the empty start document is used");
     assert!(st.doc().document.objects.is_empty());
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn import_card_asks_first_and_imports_into_a_new_project() {
         assert!(st.docs[0].document.objects.is_empty());
     }
     assert_eq!(requests.lock().unwrap()[0].title, "Import");
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 
     // Cancelled: no new project, Home stays.
     h.get_by_role_and_label(Role::Button, "Home").click();
@@ -80,7 +80,7 @@ fn open_card_opens_the_file_dialog() {
         s.lock().unwrap().doc().path.as_deref(),
         Some(path.as_path())
     );
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn a_recent_row_opens_its_project_and_says_when_and_where() {
     wait_for_pictures(&mut h);
     let t = texts(&h);
     assert!(t.contains(&"2 hours ago".to_string()), "{t:?}");
-    assert!(t.contains(&"Cut".to_string()), "{t:?}");
+    assert!(t.contains(&Workspace::Prepare.name().to_string()), "{t:?}");
     h.get_by_role_and_label(Role::Button, "Open coasters")
         .click();
     wait_for_source_check(&mut h);
@@ -175,7 +175,7 @@ fn a_recent_row_opens_its_project_and_says_when_and_where() {
         s.lock().unwrap().doc().path.as_deref(),
         Some(path.as_path())
     );
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     // Opening made it the newest, opened now.
     let st = s.lock().unwrap();
     let d = st.prefs.recent_detail(&path).unwrap();
@@ -183,7 +183,7 @@ fn a_recent_row_opens_its_project_and_says_when_and_where() {
 }
 
 #[test]
-fn a_recent_project_open_in_a_tab_switches_to_it() {
+fn a_project_last_in_cut_shows_and_comes_back_in_prepare() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let path = dir.path().join("coasters.flatcraft");
@@ -194,8 +194,8 @@ fn a_recent_project_open_in_a_tab_switches_to_it() {
     app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Open(path.clone())]);
     common::wait_for_long(&mut h);
     let opened = s.lock().unwrap().doc().id();
-    // Go to Cut, then a new document, then Home.
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    // Go to Prepare, then a new document, then Home.
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     wait_for_source_check(&mut h);
     s.lock()
         .unwrap()
@@ -210,10 +210,66 @@ fn a_recent_project_open_in_a_tab_switches_to_it() {
     wait_for_source_check(&mut h);
     assert_eq!(s.lock().unwrap().doc().id(), opened);
     assert_eq!(s.lock().unwrap().docs.len(), docs, "no second copy opened");
-    // It was last in Cut, so it comes back in Cut.
-    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    // It was last in Prepare, so it comes back in Prepare.
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     let st = s.lock().unwrap();
-    assert_eq!(st.prefs.recent_detail(&path).unwrap().workspace, "Cut");
+    assert_eq!(
+        st.prefs.recent_detail(&path).unwrap().workspace,
+        "prepare-job"
+    );
+}
+
+#[test]
+fn a_recent_detail_from_0_3_0_says_where_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let coasters = dir.path().join("coasters.flatcraft");
+    let plaques = dir.path().join("plaques.flatcraft");
+    saved_project(&s, &coasters);
+    saved_project(&s, &plaques);
+    {
+        let mut st = s.lock().unwrap();
+        st.prefs.recent_projects = vec![coasters.clone(), plaques.clone()];
+        st.prefs.recent_details = vec![
+            flatcraft_engine::prefs::RecentDetail {
+                path: coasters.clone(),
+                opened_unix_s: NOW - 60,
+                workspace: "Cut".into(),
+            },
+            flatcraft_engine::prefs::RecentDetail {
+                path: plaques.clone(),
+                opened_unix_s: NOW - 120,
+                workspace: "Prepare".into(),
+            },
+        ];
+    }
+    let mut h = harness_with(&dir, s.clone(), |a| a.with_wall_clock(fixed_clock));
+    wait_for_pictures(&mut h);
+    let t = texts(&h);
+    assert!(t.contains(&Workspace::Prepare.name().to_string()), "{t:?}");
+    assert!(t.contains(&Workspace::Layout.name().to_string()), "{t:?}");
+    // The "Prepare" project open in a tab, then Home: it comes back in Layout.
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Open(plaques.clone())]);
+    common::wait_for_long(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    wait_for_pictures(&mut h);
+    // Opening stored the new key; put the 0.3.0 text back.
+    {
+        let mut st = s.lock().unwrap();
+        let d = st
+            .prefs
+            .recent_details
+            .iter_mut()
+            .find(|d| d.path == plaques)
+            .unwrap();
+        d.workspace = "Prepare".into();
+    }
+    wait_for_pictures(&mut h);
+    h.get_by_role_and_label(Role::Button, "Go to plaques")
+        .click();
+    wait_for_source_check(&mut h);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
 #[test]
@@ -518,7 +574,7 @@ fn home_looks_at_recent_files_once_per_visit() {
         "no file looked at per frame"
     );
     // A new visit looks again.
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     wait_for_source_check(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Home;
     h.run_plan();
@@ -587,7 +643,7 @@ fn a_hints_check_that_ends_on_home_frees_the_worker() {
     h.get_by_role_and_label(Role::Button, "Import design...")
         .click();
     wait_for_long(&mut h);
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     assert!(app(&h).ui.prepare.object_hints.busy(), "the check runs");
     // Home while it runs; it ends there.
     h.get_by_role_and_label(Role::Button, "Home").click();
@@ -757,7 +813,7 @@ fn open_recovered_opens_a_dirty_tab_and_the_row_goes() {
         assert_eq!(st.doc().path.as_deref(), Some(path.as_path()));
         assert_eq!(st.doc().document.objects.len(), 2);
     }
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     let dirty_tab = flatcraft::ui::app_bar::tab_label("Rocket tags", true);
     assert!(shows(&h, &dirty_tab), "the tab shows the dirty dot");
     assert!(
@@ -1006,7 +1062,7 @@ fn a_focus_while_a_copy_opens_does_not_bring_its_row_back() {
 // ---------------------------------------------------------------- make it again (Part 10 Task 10)
 
 use egui_kittest::kittest::NodeT as _;
-use flatcraft::ui::journal_window as jn;
+use flatcraft::ui::journal as jn;
 use flatcraft::ui::recipes;
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog};
 
@@ -1134,7 +1190,7 @@ fn the_make_it_again_texts_are_as_written() {
     assert_eq!(recipes::all_recipes(7), "All recipes (7)");
     assert_eq!(
         recipes::ALL_RECIPES_CARD,
-        "Opens the journal with only your recipes."
+        "Goes to the Journal and shows only your recipes."
     );
     assert_eq!(recipes::SHOWN_RECIPES, 4);
     for text in [
@@ -1337,6 +1393,30 @@ fn make_it_again_names_unsaved_changes() {
     }
 }
 
+/// An open tab needs no file: one rule on Home, in Jobs and in the
+/// Journal.
+#[test]
+fn make_it_again_needs_no_file_while_its_tab_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    fox_project(&s, &path);
+    let e = cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&path));
+    pinned(&dir, &e, "Fox");
+    let open = json!({ "path": path });
+    let mut g = s.lock().unwrap();
+    g.execute("project.open", open, Origin::User).unwrap();
+    drop(g);
+    std::fs::remove_file(&path).unwrap();
+    let mut h = home_window(&dir, &s);
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+        .click();
+    h.run_plan();
+    assert_eq!(step_force(&s), Some(14));
+}
+
 #[test]
 fn a_gone_file_offers_only_the_settings() {
     let dir = tempfile::tempdir().unwrap();
@@ -1354,7 +1434,16 @@ fn a_gone_file_offers_only_the_settings() {
     assert!(make_again_buttons(&h).is_empty());
     let use_ = h.get_by_role_and_label(Role::Button, jn::USE);
     assert!(use_.accesskit_node().is_disabled());
-    assert!(card_shows(&mut h, Role::Button, jn::USE, jn::NO_DOC));
+    assert!(card_shows(
+        &mut h,
+        Role::Button,
+        jn::USE,
+        recipes::NO_FILE_WHY
+    ));
+    assert_eq!(
+        recipes::NO_FILE_WHY,
+        "There is no file to open. Open a design first, then pick this recipe in the Journal and press Use on the open design."
+    );
 }
 
 #[test]
@@ -1419,8 +1508,9 @@ fn more_recipes_than_shown_link_to_the_journal() {
         recipes::ALL_RECIPES_CARD
     ));
     h.get_by_role_and_label(Role::Button, &all).click();
-    h.run_plan();
-    assert!(app(&h).ui.journal.open);
+    h.step();
+    h.step();
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
     wait_until(&mut h, |a| a.ui.journal.loading());
     h.run_plan();
     assert_eq!(app(&h).ui.journal.rows().len(), 6);
@@ -1432,6 +1522,55 @@ fn more_recipes_than_shown_link_to_the_journal() {
         toggle.accesskit_node().toggled(),
         Some(egui::accesskit::Toggled::True)
     );
+}
+
+/// "All recipes (6)" lists the six it names, whatever the person left in
+/// the Journal: every filter goes back, the order stays.
+#[test]
+fn all_recipes_shows_all_of_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    for i in 0..6 {
+        let at = format!("2026-12-1{i}T10:00:00Z");
+        let e = cut(&format!("c-{i}"), &format!("Doc {i}"), &at, None);
+        pinned(&dir, &e, &format!("Fox {i}"));
+    }
+    let mut h = home_window(&dir, &s);
+    let go = |h: &mut common::AppHarness, to: Workspace| {
+        app_mut(h).ui.workspace = to;
+        h.step();
+        wait_until(h, |a| a.ui.journal.loading());
+        h.run_plan();
+    };
+    let press = |h: &mut common::AppHarness, role: Role, name: &str| {
+        h.get_by_role_and_label(role, name).click();
+        h.run_plan();
+    };
+    go(&mut h, Workspace::Journal);
+    press(&mut h, Role::Button, jn::COL_DOCUMENT);
+    press(&mut h, Role::Button, jn::COL_DOCUMENT);
+    let order: Vec<String> = app(&h).ui.journal.rows().to_vec();
+    assert_eq!(order.first().map(String::as_str), Some("c-5"));
+    press(&mut h, Role::ComboBox, jn::FILTER_MACHINE);
+    // The combo's list: its item is a button, the cells are labels.
+    press(&mut h, Role::Button, "File Output");
+    press(&mut h, Role::Button, jn::REMOVED);
+    press(&mut h, Role::TextInput, jn::SEARCH_NAME);
+    h.get_by_role_and_label(Role::TextInput, jn::SEARCH_NAME)
+        .type_text("zzz");
+    h.run_plan();
+    assert!(app(&h).ui.journal.rows().is_empty());
+    go(&mut h, Workspace::Home);
+    press(&mut h, Role::Button, &recipes::all_recipes(6));
+    wait_until(&mut h, |a| a.ui.journal.loading());
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
+    assert_eq!(app(&h).ui.journal.rows(), order, "all six, the order stays");
+    let on = |h: &common::AppHarness, name: &str| {
+        let n = h.get_by_role_and_label(Role::Button, name);
+        n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(on(&h, jn::RECIPES) && !on(&h, jn::REMOVED));
 }
 
 #[test]
@@ -1508,6 +1647,8 @@ fn make_it_again_says_why_the_settings_do_not_fit() {
         ladder: None,
         step_id: Some(1),
         material_type: e.material_id.clone(),
+        bounds: None,
+        material_colour: None,
     };
     e.steps = vec![step.clone(), step];
     pinned(&dir, &e, "Fox");
@@ -1605,7 +1746,7 @@ fn make_it_again_on_an_open_file_lands_in_prepare() {
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Open(path.clone())]);
     wait_for_long(&mut h);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let mut stored = e.clone();
     stored.recipe = Some("Fox".into());
@@ -1614,7 +1755,7 @@ fn make_it_again_on_an_open_file_lands_in_prepare() {
         vec![flatcraft::ui::Action::MakeAgain(Box::new(stored))],
     );
     wait_for_long(&mut h);
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     assert_eq!(step_force(&s), Some(14));
 }
 
@@ -1768,4 +1909,19 @@ fn make_it_again_without_a_file_says_it_was_never_saved() {
         texts.contains(&recipes::NEVER_SAVED.to_string()),
         "{texts:?}"
     );
+}
+
+/// The card of a recipe of a design without a file has the shown name, not
+/// the engine's.
+#[test]
+fn the_recipe_card_names_an_unsaved_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let own = flatcraft_engine::job::DEFAULT_NAME;
+    let e = cut("c-0", own, "2026-12-10T10:00:00Z", None);
+    pinned(&dir, &e, "Best one");
+    let mut h = home_window(&dir, &s);
+    let says = jn::recipe_of("Unsaved design");
+    assert!(card_shows(&mut h, Role::Label, "Best one", &says));
+    assert!(h.query_by_label_contains(own).is_none());
 }

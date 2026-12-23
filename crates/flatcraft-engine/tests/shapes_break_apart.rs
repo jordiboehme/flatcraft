@@ -556,10 +556,9 @@ fn refusals() {
     assert_eq!(s.doc().undo.undo_len(), undo);
 }
 
-#[test]
-fn too_many_parts_are_refused_quickly() {
-    // 22,500 squares, one path each: far more than 500 parts. The refusal
-    // does not pair every shape with every other first.
+/// 22,500 squares, one path each: far more than 500 parts. Returns the refusal of the
+/// second call and how long it took.
+fn refuse_22500_squares() -> (String, std::time::Duration) {
     let mut svg = String::from(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="300mm" height="300mm" viewBox="0 0 300 300">"#,
     );
@@ -573,10 +572,23 @@ fn too_many_parts_are_refused_quickly() {
     let many = import_svg(&mut s, "many", &svg);
     // The first call reads the rings; the second is the refusal alone.
     refused(&mut s, &[many]);
-    let limit = if cfg!(debug_assertions) { 100 } else { 20 };
     let t = std::time::Instant::now();
     let why = refused(&mut s, &[many]);
-    let took = t.elapsed();
+    (why, t.elapsed())
+}
+
+#[test]
+fn too_many_parts_are_refused() {
+    let (why, _) = refuse_22500_squares();
+    assert_eq!(why, break_too_many("many", 22_500));
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft-engine --test shapes_break_apart -- --ignored"]
+fn too_many_parts_are_refused_quickly() {
+    // The refusal does not pair every shape with every other first.
+    let limit = if cfg!(debug_assertions) { 100 } else { 20 };
+    let (why, took) = refuse_22500_squares();
     assert_eq!(why, break_too_many("many", 22_500));
     assert!(took.as_millis() <= limit, "{took:?}");
 }
@@ -662,7 +674,7 @@ fn a_part_reopens_and_reloads_to_the_same_geometry() {
 #[test]
 fn a_part_svg_imports_to_its_paths_and_paint() {
     use flatcraft_core::geometry::{Cap, CutPath, FillRule, Join, Paint, StrokeInfo};
-    use flatcraft_engine::shapes::part::{page_of, part_svg};
+    use flatcraft_engine::shapes::part::{Colourless, page_of, part_svg};
     let path = |d: &str| kurbo::BezPath::from_svg(d).unwrap();
     let paths = vec![
         CutPath {
@@ -700,7 +712,7 @@ fn a_part_svg_imports_to_its_paths_and_paint() {
     let bounds = flatcraft_core::geometry::bounds(&paths).unwrap();
     let page = page_of(bounds);
     assert_eq!(page, bounds);
-    let svg = part_svg(&paths, page);
+    let svg = part_svg(&paths, page, Colourless::Black);
     let import = flatcraft_import::svg::import_svg(
         svg.as_bytes(),
         std::sync::Arc::new(usvg::fontdb::Database::new()),
@@ -847,4 +859,159 @@ fn an_object_with_lines_in_another_step_is_not_broken() {
         "Some lines of this object are cut in another step. Move them back first, then break it apart."
     );
     assert_eq!(s.doc().document.objects.len(), before);
+}
+
+/// A square filled with a gradient, in a group named like the gradient a
+/// part is written with, and a straight 20 mm line drawn with one.
+const GRADIENTS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm" viewBox="0 0 60 40"><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="60" y2="0"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient><g id="mixed"><path d="M0 0H20V20H0Z" fill="url(#g)"/></g><path d="M30 30H50" fill="none" stroke="url(#g)" stroke-width="0.5"/></svg>"##;
+
+#[test]
+fn a_part_without_a_colour_stays_without_one() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "sunset", GRADIENTS);
+    assert_eq!(object(&s, id).geometry.len(), 2);
+    assert!(object(&s, id).geometry.iter().all(|p| p.color.is_none()));
+    let parts = parts_of(&break_apart(&mut s, &[id]));
+    assert_eq!(parts.len(), 2);
+
+    let check = |s: &Session, when: &str| {
+        for p in &parts {
+            let o = object(s, *p);
+            assert_eq!(o.geometry.len(), 1, "{when}: part {p}");
+            assert_eq!(o.geometry[0].color, None, "{when}: part {p}");
+        }
+        let square = &object(s, parts[0]).geometry[0];
+        assert_eq!(square.label.as_deref(), Some("mixed"), "{when}");
+        assert!(square.paint.fill.is_some(), "{when}");
+        let line = &object(s, parts[1]).geometry[0];
+        assert!(line.paint.fill.is_none(), "{when}");
+        assert!(line.paint.stroke.is_some(), "{when}");
+        let length = total_length(&placed_rings(s, parts[1]));
+        assert!((length - 20.0).abs() < 1e-3, "{when}: {length} mm");
+    };
+    check(&s, "broken apart");
+
+    let path = d.out.path().join("p.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut s2 = session(&d);
+    let r = run(&mut s2, "project.open", json!({ "path": path }));
+    assert_eq!(r["warnings"], json!([]));
+    check(&s2, "opened again");
+}
+
+#[test]
+fn the_parts_of_a_traced_picture_are_black() {
+    let d = dirs();
+    let mut s = session(&d);
+    let mut img = image::GrayImage::from_pixel(400, 200, image::Luma([255]));
+    for y in 50..150 {
+        for x in (50..150).chain(250..350) {
+            img.put_pixel(x, y, image::Luma([0]));
+        }
+    }
+    let path = d.out.path().join("squares.png");
+    img.save(&path).unwrap();
+    let id = run(&mut s, "object.import", json!({ "path": path }))["id"]
+        .as_u64()
+        .unwrap();
+    assert!(object(&s, id).geometry.iter().all(|p| p.color.is_none()));
+    let parts = parts_of(&break_apart(&mut s, &[id]));
+    assert_eq!(parts.len(), 2);
+    for p in parts {
+        for path in object(&s, p).geometry.iter() {
+            assert_eq!(path.color, Some([0, 0, 0]), "part {p}");
+        }
+    }
+}
+
+/// A PDF page of 60 x 40 mm with a square filled with a gradient from red
+/// to blue and a red square.
+fn gradient_pdf() -> Vec<u8> {
+    let content = "/Pattern cs /P1 scn 10 10 50 50 re f 1 0 0 rg 90 10 50 50 re f";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 170 113] /Contents 4 0 R /Resources << /Pattern << /P1 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Pattern /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [10 0 60 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >>".to_string(),
+    ];
+    let mut pdf = String::from("%PDF-1.7\n");
+    let mut at = Vec::new();
+    for (k, o) in objects.iter().enumerate() {
+        at.push(pdf.len());
+        pdf.push_str(&format!("{} 0 obj\n{o}\nendobj\n", k + 1));
+    }
+    let xref = pdf.len();
+    pdf.push_str("xref\n0 6\n0000000000 65535 f \n");
+    for a in at {
+        pdf.push_str(&format!("{a:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    ));
+    pdf.into_bytes()
+}
+
+/// The gradients of a PDF are gradients in the parts too, never black.
+#[test]
+fn a_gradient_of_a_pdf_stays_without_a_colour() {
+    let d = dirs();
+    let mut s = session(&d);
+    let file = d.out.path().join("sunset.pdf");
+    std::fs::write(&file, gradient_pdf()).unwrap();
+    let id = run(&mut s, "object.import", json!({ "path": file }))["id"]
+        .as_u64()
+        .unwrap();
+    assert!(matches!(object(&s, id).source, Source::Pdf { .. }));
+    let want = [None, Some([255, 0, 0])];
+    let was: Vec<_> = object(&s, id).geometry.iter().map(|p| p.color).collect();
+    assert_eq!(was, want);
+    let parts = parts_of(&break_apart(&mut s, &[id]));
+    let colours = |s: &Session| -> Vec<_> {
+        parts
+            .iter()
+            .flat_map(|p| object(s, *p).geometry.iter().map(|p| p.color))
+            .collect()
+    };
+    assert_eq!(colours(&s), want, "broken apart");
+
+    let path = d.out.path().join("p.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut s2 = session(&d);
+    run(&mut s2, "project.open", json!({ "path": path }));
+    assert_eq!(colours(&s2), want, "opened again");
+}
+
+/// What the person set on the object holds for its parts: hidden, Skip
+/// and what is kept.
+#[test]
+fn the_parts_keep_hidden_skip_and_keep() {
+    use flatcraft_core::document::KeepMode;
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [id], "keep": "stencil" }),
+    );
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [id], "cut": false }),
+    );
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [id], "visible": false }),
+    );
+    let parts = parts_of(&break_apart(&mut s, &[id]));
+    assert_eq!(parts.len(), 3);
+    for p in parts {
+        let o = object(&s, p);
+        assert!(!o.visible, "part {p}");
+        assert!(!o.cut_enabled, "part {p}");
+        assert_eq!(o.keep, KeepMode::Stencil, "part {p}");
+    }
 }

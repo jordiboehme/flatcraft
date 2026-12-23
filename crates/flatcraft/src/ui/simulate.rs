@@ -1,4 +1,4 @@
-//! The Simulate stage of the Cut workspace: the knife simulation of the
+//! The Simulate stage of the Prepare workspace: the knife simulation of the
 //! job on the mat, played back on the timeline, with its grade, metrics,
 //! worst spots and the comparison of the cut strategies.
 //!
@@ -18,6 +18,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use flatcraft_engine::CommandError;
+use flatcraft_engine::destination::Goes;
 use flatcraft_engine::simulate::{self, SimGrid, SimInput, SimKey, SimMode, SimRun};
 use flatcraft_mcp::SharedSession;
 use flatcraft_path::ToolpathKind;
@@ -26,7 +27,7 @@ use flatcraft_sim::{DisplaySample, END_TO_END_LIMIT_MM, Grade, is_cut_move};
 use super::canvas::{self, CanvasView};
 use super::prepare::Snapshot;
 use super::theme::Tokens;
-use super::timeline::{SendPlay, SimClock};
+use super::timeline::SimClock;
 use super::{Action, fonts, lock};
 
 /// The note on the canvas and in the panel while a simulation runs.
@@ -55,7 +56,7 @@ pub const YOUR_PLOTTER: &str = "Your plotter";
 pub const YOUR_PLOTTER_CARD: &str = "The grade of the job as it is set up: your plotter corrects the knife inside the machine, where FlatCraft cannot look, so it has no grade.";
 pub const NOT_GRADED_SHORT: &str = "Not graded";
 pub const FLATCRAFT_FIX: &str = "With FlatCraft's correction";
-pub const FLATCRAFT_FIX_CARD: &str = "The grade the same job gets when FlatCraft corrects the knife instead (host compensation, with this plotter's blade offset). FlatCraft simulates it by itself, for this view only: the job, the plotter and what is sent stay exactly as they are. A good grade here means FlatCraft's correction is an option for this plotter; you switch it in Settings, Plotters.";
+pub const FLATCRAFT_FIX_CARD: &str = "The grade the same job gets when FlatCraft corrects the knife instead (host compensation, with this plotter's blade offset). FlatCraft simulates it by itself, for this view only: the job, the plotter and what is sent stay exactly as they are. A good grade here means FlatCraft's correction is an option for this plotter; you switch it in Machines, under Presets.";
 pub const NOT_COMPARED: &str = "not compared yet";
 /// The card's button after a failed compare: it tries again.
 pub const COMPARE_HOST: &str = "Compare with FlatCraft's correction";
@@ -108,8 +109,9 @@ type Compared = (CompareKey, Runs);
 type Simulated = (SimKey, Result<SimRun, CommandError>);
 
 /// The document state a strategy comparison is valid for: the document,
-/// its revision, the profiles' revision and the step it simulates.
-type CompareKey = (u64, u64, u64, u32);
+/// its revision, the profiles' revision, the default distance on a roll, the
+/// step it simulates and where the job goes.
+type CompareKey = (u64, u64, u64, u64, u32, Goes);
 
 /// A worst spot as the window shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -216,21 +218,22 @@ struct HostCompare {
 /// A finished host run with the state it is of.
 type HostRun = (CompareKey, Result<SimRun, CommandError>);
 
-/// A step of a simulated job of several steps, played in Simulate: the
-/// run the step froze at the click (`FrozenStep::sim`).
+/// A step of a Simulator job, shown or played in the Jobs preview: the
+/// run the step froze at the click (`FrozenStep::sim`), or the run of a
+/// one-step send.
 #[derive(Clone)]
 struct JobPlay {
     job: flatcraft_engine::jobs::JobId,
     /// 0-based.
     step: usize,
-    doc_id: u64,
     current: Result<Current, CommandError>,
 }
 
 /// Everything Simulate remembers between frames.
 pub struct SimState {
-    /// The step of a simulated job that plays now, or played last: shown
-    /// instead of the simulation of the document's state.
+    /// The step of a Simulator job that plays now, or shows: only the
+    /// Jobs preview's copy has one (`app.ui.jobs.sim`); Prepare's
+    /// simulates the document.
     job_play: Option<JobPlay>,
     computer: SimComputer,
     /// The key of the newest request.
@@ -249,9 +252,6 @@ pub struct SimState {
     faded: Option<Current>,
     /// The timeline of the simulation.
     pub clock: SimClock,
-    /// The state the run of a send that waits for its playback was made
-    /// of ([`SimState::play_send`]).
-    send_key: Option<SimKey>,
     /// How many simulations finished, for tests.
     pub computed: usize,
     /// Blade-down samples drawn in the last frame, and of the whole run,
@@ -273,7 +273,6 @@ impl Default for SimState {
             host: HostCompare::default(),
             faded: None,
             clock: SimClock::default(),
-            send_key: None,
             computed: 0,
             drawn_down: (0, 0),
         }
@@ -310,6 +309,8 @@ pub fn key_of(snap: &Snapshot) -> SimKey {
         doc_revision: snap.doc_rev,
         profiles_revision: snap.profiles_rev,
         materials_revision: snap.materials_rev,
+        roll_gap: snap.roll_gap,
+        goes: snap.goes.clone(),
         strategy: snap.step().strategy,
         grid: SimGrid::Device,
         step: snap.active_step,
@@ -321,7 +322,9 @@ fn compare_key(snap: &Snapshot) -> CompareKey {
         snap.doc_id,
         snap.doc_rev,
         snap.profiles_rev,
+        snap.roll_gap,
         snap.active_step.0,
+        snap.goes.clone(),
     )
 }
 
@@ -403,28 +406,34 @@ impl SimState {
         self.compare.running.is_some() || self.compare.requested
     }
 
-    /// Plays `run`, the simulation step `step` (0-based) of the simulated
-    /// job `job` of the document `doc_id` froze at the click, from 0, in
-    /// place of the simulation of the document's state.
-    pub fn play_step(
-        &mut self,
-        job: flatcraft_engine::jobs::JobId,
-        step: usize,
-        doc_id: u64,
-        run: Arc<SimRun>,
-    ) {
+    /// Plays `run`, the simulation step `step` (0-based) of the Simulator
+    /// job `job` froze at the click (or the run of a one-step send), from
+    /// 0, as the job's playback: its end is the holodeck toast.
+    pub fn play_step(&mut self, job: flatcraft_engine::jobs::JobId, step: usize, run: Arc<SimRun>) {
+        self.show_step(job, step, run);
+        self.clock.play_send();
+    }
+
+    /// Shows `run`, step `step` (0-based) of the Simulator job `job`, at
+    /// its end, without playing it: Play plays it again, and its end says
+    /// nothing. A playback of a step before ends quietly.
+    pub fn show_step(&mut self, job: flatcraft_engine::jobs::JobId, step: usize, run: Arc<SimRun>) {
+        self.clock.drop_send();
         self.clock.reset(total_mm(&run), run.estimate_s);
         self.job_play = Some(JobPlay {
             job,
             step,
-            doc_id,
             current: Ok(Current::new(run)),
         });
-        self.clock.play_send();
     }
 
-    /// The job and the step (0-based) whose run Simulate shows, while one
-    /// waits to play or plays.
+    /// The run of the Simulator job's step that shows, if one does.
+    pub fn job_current(&self) -> Option<&Result<Current, CommandError>> {
+        self.job_play.as_ref().map(|p| &p.current)
+    }
+
+    /// The job and the step (0-based) whose run shows, while one waits to
+    /// play or plays.
     pub fn playing_job(&self) -> Option<(flatcraft_engine::jobs::JobId, usize)> {
         self.job_play
             .as_ref()
@@ -432,27 +441,24 @@ impl SimState {
             .map(|p| (p.job, p.step))
     }
 
-    /// The job and the step (0-based) of the run Simulate shows from a
-    /// simulated job, also once it played.
+    /// The job and the step (0-based) of the run that shows from a
+    /// Simulator job, also once it played.
     pub fn job_step(&self) -> Option<(flatcraft_engine::jobs::JobId, usize)> {
         self.job_play.as_ref().map(|p| (p.job, p.step))
     }
 
-    /// Shows the document's own simulation again instead of a job's step.
+    /// Shows no job's step any more; a playback that goes ends quietly.
     pub fn end_job_play(&mut self) {
         if self.job_play.take().is_some() {
             self.clock.drop_send();
-            self.current = None;
+            self.clock.reset(0.0, 0.0);
         }
     }
 
-    /// The simulation Simulate shows for `snap`: the step of a simulated
-    /// job that plays (or played last) in this document, else the
-    /// simulation of `snap`'s state, if it finished.
+    /// The simulation Simulate shows for `snap`: the simulation of
+    /// `snap`'s state, if it finished. A Simulator job's step never shows
+    /// here: it plays in Jobs ([`Self::job_current`]).
     pub fn current(&self, snap: &Snapshot) -> Option<&Result<Current, CommandError>> {
-        if let Some(p) = self.job_play.as_ref().filter(|p| p.doc_id == snap.doc_id) {
-            return Some(&p.current);
-        }
         let key = key_of(snap);
         self.current
             .as_ref()
@@ -484,19 +490,6 @@ impl SimState {
         self.faded.clone()
     }
 
-    /// A send to the simulator of the state `key` landed: its run plays
-    /// from 0 once it shows, and only while the document is still in that
-    /// state. `None` (the document changed since the send) plays nothing.
-    pub fn play_send(&mut self, key: Option<SimKey>) {
-        match key {
-            Some(k) => {
-                self.send_key = Some(k);
-                self.clock.play_send();
-            }
-            None => self.clock.drop_send(),
-        }
-    }
-
     /// Asks for the strategy comparison of the current state.
     pub fn request_compare(&mut self) {
         self.compare.requested = true;
@@ -507,10 +500,7 @@ impl SimState {
         let (total, estimate) = run
             .as_ref()
             .map_or((0.0, 0.0), |r| (total_mm(r), r.estimate_s));
-        // A job's step that shows keeps the clock.
-        if self.job_play.is_none() {
-            self.clock.reset(total, estimate);
-        }
+        self.clock.reset(total, estimate);
         // A queued copy of the same state would only run again for nothing.
         if self.queued.as_ref().is_some_and(|q| q.key == key) {
             self.queued = None;
@@ -556,19 +546,6 @@ impl SimState {
         active: bool,
         view: bool,
     ) {
-        // A job's step shows while Simulate is open on its document, and
-        // once it played until the document changes; it owns the clock,
-        // and nothing of the document is simulated meanwhile.
-        if let Some(p) = &self.job_play {
-            let unchanged = p
-                .current
-                .as_ref()
-                .is_ok_and(|c| c.run.key.doc_revision == snap.doc_rev);
-            if view && p.doc_id == snap.doc_id && (self.clock.sending() || unchanged) {
-                return;
-            }
-            self.end_job_play();
-        }
         let key = key_of(snap);
         // A run of an older state is never the current one.
         if self.current.as_ref().is_some_and(|(k, _)| *k != key) {
@@ -576,17 +553,6 @@ impl SimState {
                 self.previous = Some(c.run);
             }
             self.clock.playing = None;
-            // A send's playback ends with the state it played; a send
-            // that waits for its run keeps waiting while the state is the
-            // one it sent (below).
-            if self.clock.send == Some(SendPlay::Playing) {
-                self.clock.send = None;
-            }
-        }
-        // A send waits only for the run of the state it sent: after a
-        // change it never plays (or toasts) as the send.
-        if self.clock.send == Some(SendPlay::Waiting) && self.send_key.as_ref() != Some(&key) {
-            self.clock.send = None;
         }
         // Another document: its runs are never drawn, not even faded.
         if self
@@ -671,11 +637,6 @@ impl SimState {
                 self.clock.reset(total_mm(&run), run.estimate_s);
             }
         }
-        // A send whose run cannot be simulated has nothing to play.
-        if self.clock.send == Some(SendPlay::Waiting) && matches!(self.current(snap), Some(Err(_)))
-        {
-            self.clock.send = None;
-        }
     }
 
     /// Simulates the job of `snap`'s state as if FlatCraft corrected the
@@ -694,12 +655,13 @@ impl SimState {
             }
         };
         let (tx, rx) = mpsc::channel();
+        let asked = ckey.clone();
         let computer = self.computer.clone();
         let repaint = ctx.clone();
         let spawned = std::thread::Builder::new()
             .name("flatcraft-host-compare".into())
             .spawn(move || {
-                let _ = tx.send((ckey, computer(input)));
+                let _ = tx.send((asked, computer(input)));
                 repaint.request_repaint();
             });
         if spawned.is_err() {
@@ -860,6 +822,7 @@ impl SimState {
             }
         };
         let (tx, rx) = mpsc::channel();
+        let asked = ckey.clone();
         let computer = self.computer.clone();
         let repaint = ctx.clone();
         let spawned = std::thread::Builder::new()
@@ -884,7 +847,7 @@ impl SimState {
                         })
                         .collect()
                 });
-                let _ = tx.send((ckey, runs));
+                let _ = tx.send((asked, runs));
                 repaint.request_repaint();
             });
         if spawned.is_err() {
@@ -1025,6 +988,9 @@ pub fn grade_line(m: &flatcraft_sim::JobMetrics) -> String {
     }
 }
 
+/// The longest text of [`grade_short`].
+const LONGEST: &str = "Poor · strays from the line";
+
 /// The grade with its short reason: "Good", "Poor · cuts into kept".
 pub fn grade_short(m: &flatcraft_sim::JobMetrics) -> String {
     match grade_reason(m) {
@@ -1094,6 +1060,9 @@ pub struct DrawInput<'a> {
     pub t: &'a Tokens,
     /// Head travel to draw up to, mm.
     pub t_mm: f64,
+    /// Draws the travel. Not while the start of the roll is held: it runs to
+    /// the origin of before.
+    pub travel: bool,
     /// The previous run while a newer one runs: faded, no rings, no head.
     pub faded: bool,
 }
@@ -1145,12 +1114,12 @@ pub fn draw(painter: &egui::Painter, run: &SimRun, d: &DrawInput) -> (usize, usi
     let mut up: Vec<Pos2> = Vec::new();
     let flush_axis = |axis: &mut Vec<Pos2>| {
         if axis.len() > 1 {
-            painter.add(egui::Shape::line(std::mem::take(axis), head));
+            painter.add(super::lines::line(std::mem::take(axis), false, head));
         }
         axis.clear();
     };
     let flush_up = |up: &mut Vec<Pos2>| {
-        if up.len() > 1 {
+        if up.len() > 1 && d.travel {
             painter.extend(egui::Shape::dotted_line(up, travel, 5.0, 0.9));
         }
         up.clear();
@@ -1179,8 +1148,9 @@ pub fn draw(painter: &egui::Painter, run: &SimRun, d: &DrawInput) -> (usize, usi
         }
         match ink {
             Some(Ink::Tip(c)) => {
-                painter.add(egui::Shape::line(
+                painter.add(super::lines::line(
                     line,
+                    false,
                     Stroke::new(1.5, c.gamma_multiply(fade)),
                 ));
             }
@@ -1193,7 +1163,7 @@ pub fn draw(painter: &egui::Painter, run: &SimRun, d: &DrawInput) -> (usize, usi
                 ));
             }
             Some(Ink::Alignment) => {
-                painter.add(egui::Shape::line(line, Stroke::new(3.0, accent)));
+                painter.add(super::lines::line(line, false, Stroke::new(3.0, accent)));
             }
             None => {}
         }
@@ -1282,7 +1252,7 @@ fn draw_commanded(
                 continue;
             };
             let (end, whole) = advance(at, first, &mut left);
-            if at.distance(end) > 0.0 {
+            if at.distance(end) > 0.0 && d.travel {
                 painter.extend(egui::Shape::dotted_line(
                     &[screen(at), screen(end)],
                     travel,
@@ -1308,7 +1278,7 @@ fn draw_commanded(
                 drawn += 1;
             }
             if line.len() > 1 {
-                painter.add(egui::Shape::line(line, ink));
+                painter.add(super::lines::line(line, false, ink));
             }
             if stop {
                 break 'runs;
@@ -1623,8 +1593,8 @@ pub enum HostClick {
 /// nothing is graded, then two lines, "Your plotter: Not graded" and
 /// "With FlatCraft's correction: <grade>" (compared by itself), and the
 /// button that draws FlatCraft's path on the canvas (`shown`: it is drawn
-/// now, so the button hides it). Each line keeps one row, so nothing
-/// below moves when the compare lands. Returns what the button asked for.
+/// now, so the button hides it). The grade wraps, in room for the longest
+/// one, so nothing below moves when the compare lands. Returns what the button asked for.
 pub fn firmware_card(ui: &mut Ui, view: HostView, shown: bool, t: &Tokens) -> Option<HostClick> {
     let mut clicked = None;
     egui::Frame::new()
@@ -1652,7 +1622,19 @@ pub fn firmware_card(ui: &mut Ui, view: HostView, shown: bool, t: &Tokens) -> Op
                 HostView::Failed(e) => e.clone(),
             };
             let fix = fix_line(&value);
-            let l = ui.add(egui::Label::new(&fix).truncate());
+            // Room for the longest grade, so nothing below moves when the
+            // compare lands.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let ink = ui.visuals().text_color();
+            let width = ui.available_width();
+            let longest = ui.painter().layout(fix_line(LONGEST), font, ink, width);
+            let room = Vec2::new(width, longest.size().y);
+            let l = ui
+                .allocate_ui(room, |ui| {
+                    ui.set_min_height(room.y);
+                    ui.add(egui::Label::new(&fix).wrap())
+                })
+                .inner;
             super::groups::card(&l, FLATCRAFT_FIX, FLATCRAFT_FIX_CARD, None, false);
             let graded = matches!(&view, HostView::Done(run) if run.result.is_some());
             let (label, card, why, click) = match &view {
@@ -1840,12 +1822,12 @@ fn panel_with(
     });
     // The job's warnings come first in `run.warnings`, at their own
     // indexes: the hidden and skipped objects among them are one note per
-    // kind, as in the Cut panel.
+    // kind, as in the Plan panel, and a quiet one is a line of its own.
     let warnings: Vec<&String> = run
         .warnings
         .iter()
         .enumerate()
-        .filter(|(i, _)| !super::left_out::in_a_note(&run.job, *i))
+        .filter(|(i, _)| !super::left_out::in_a_note(&run.job, *i) && !run.job.is_quiet(*i))
         .map(|(_, w)| w)
         .collect();
     let n = warnings.len() + super::left_out::note_count(&run.job);
@@ -1857,8 +1839,11 @@ fn panel_with(
         &super::cut::hints_summary(n),
         true,
         |ui| {
+            let quiet = super::cut::no_warm_up_line(ui, &run.job, t);
             if n == 0 {
-                blocks::status_line(ui, "Nothing to tell.", t.text_dim);
+                if !quiet {
+                    blocks::status_line(ui, "Nothing to tell.", t.text_dim);
+                }
                 return;
             }
             for (i, w) in warnings.iter().enumerate() {
@@ -2066,8 +2051,8 @@ pub const LEGEND_WASTE_MOVE: (&str, &str) = (
     "Dashed slate lines are blade-down moves in the waste on purpose: the turns and lead-ins that point the blade before a cut. They never touch what you keep.",
 );
 pub const LEGEND_ALIGNMENT: (&str, &str) = (
-    "Alignment stroke",
-    "The thick magenta line is the alignment stroke: a short first cut in the waste that turns the blade to a known direction.",
+    super::cut::WARM_UP,
+    "The thick magenta line is the warm-up cut: a short first cut in the waste that gives the tip of the blade a chance to turn.",
 );
 pub const LEGEND_RING: (&str, &str) = (
     "Worst spot",
@@ -2260,7 +2245,7 @@ fn compare(ui: &mut Ui, st: &mut SimState, snap: &Snapshot, t: &Tokens, actions:
     }
 }
 
-/// The mode the step the Cut workspace shows simulates in, if there is
+/// The mode the step the Prepare workspace shows simulates in, if there is
 /// a plotter: a pen step is drawn by a pen, else the plotter's mode.
 pub fn mode_of(snap: &Snapshot) -> Option<SimMode> {
     if let Some(Ok(input)) = &snap.step_input {

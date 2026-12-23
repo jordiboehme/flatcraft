@@ -9,7 +9,7 @@
 //!
 //! The question opens from the Job card's "Rate the cut of ..." button,
 //! for the newest cut with the material that nobody rated yet, and from a
-//! row's "Rate..." in the jobs list ([`can_rate`]). It never opens by
+//! row's "Rate..." in Jobs ([`can_rate`]). It never opens by
 //! itself: the end note of a USB job the window sent carries a one-tap
 //! rating instead ([`toast_rating`]), never after File Output, which cut
 //! nothing yet ([`cutlog::asks_after`]). Rating stays the person's: no
@@ -117,7 +117,7 @@ pub const ASK_HINT: &str = "Answer two quick questions about this cut: did it go
 /// The card of Save.
 pub const SAVE_HINT: &str = "Keeps your answers in the cut log on this computer. On a job FlatCraft wrote for your plotter, a step that worked becomes your setting for this material on this machine, and the others teach FlatCraft where the material cuts. An export for another app changes no setting. A job for an HPGL cutter changes no setting either: that cutter takes its force from its own panel.";
 /// The card of Cancel.
-pub const CANCEL_HINT: &str = "Closes the question without saving anything. You can rate this cut later: on the Cut screen, under Cut values in Prepare or in All jobs.";
+pub const CANCEL_HINT: &str = "Closes the question without saving anything. You can rate this cut later: in Prepare, under Cut values in Layout or with Rate... in Jobs.";
 
 const THROUGH_YES_HINT: &str = "Every line went through the material: the pieces come out.";
 const THROUGH_PLACES_HINT: &str =
@@ -137,7 +137,7 @@ pub const DEPTH_UNKNOWN: &str = "FlatCraft does not know the blade depth of this
 const DEPTH_AUTO_WHY: &str = "This blade sets its depth itself (or FlatCraft does not know it), so there is no number to give.";
 const NEW_BLADE_HINT: &str = "Tick it when a fresh blade went in for this cut. FlatCraft counts the blade's age from now on, like a trip meter: a worn blade cuts shallower.";
 const NEW_BLADE_WHY: &str =
-    "This cut names no machine of yours, so there is no blade to note. Use Manage machines.";
+    "This cut names no machine of yours, so there is no blade to note. Pick the blade in Machines.";
 const NOTE_HINT: &str = "What you want to remember about this cut: the roll, the room, what to change next time. It stays with the cut on this computer.";
 const TROUBLESHOOT_HINT: &str = "Saves your answers, then opens the helper for cuts that went wrong. It walks you through the mat, the blade and the material, one check at a time.";
 const NOT_THROUGH_HINT: &str = "The square stays in the material: the blade needs more force.";
@@ -150,7 +150,7 @@ const SKIP_HINT: &str =
 const GRID_HINT: &str = "One row per square of the ladder, each cut a little harder. Pick what each square did; FlatCraft learns where this material cuts. Squares on Skip are not stored.";
 
 /// The Job card's button for the newest cut nobody rated yet: "Rate the
-/// cut of 2026-11-26", in the local day.
+/// cut of 26 Nov 2026", in the local day.
 pub fn rate_label(e: &CutEntry) -> String {
     format!("Rate the cut of {}", day(&e.date))
 }
@@ -395,7 +395,7 @@ impl RatingDialog {
             entry: entry.id.clone(),
             about: format!(
                 "Cut of {} \u{b7} {} on {on}",
-                super::materials_window::text::day_words(&day(&entry.date)),
+                day(&entry.date),
                 entry.material
             ),
             blocks,
@@ -474,11 +474,11 @@ pub fn why_not_rated(entry: &CutEntry) -> Option<&'static str> {
     entry.rateable().err()
 }
 
-/// The local day of a cut log time, like "2026-11-26": the system time
+/// The local day of a cut log time, like "26 Nov 2026": the system time
 /// zone's offset at the cut's own instant, so summer time is right for
 /// that day.
 pub fn day(date: &str) -> String {
-    day_in(date, &jiff::tz::TimeZone::system())
+    super::materials_window::text::day_words(&day_in(date, &jiff::tz::TimeZone::system()))
 }
 
 /// The day of a cut log time in time zone `tz`, with the zone's offset at
@@ -491,7 +491,7 @@ pub fn day_in(date: &str, tz: &jiff::tz::TimeZone) -> String {
     cutlog::day_at(date, offset)
 }
 
-/// "2026-11-26, Vinyl on File Output (GPGL Cameo 2), force 12, 2 passes",
+/// "26 Nov 2026, Vinyl on File Output (GPGL Cameo 2), force 12, 2 passes",
 /// with "offset test series, " after the day for a calibration cut.
 pub fn cut_text(e: &CutEntry) -> String {
     let what = if e.is_calibration() {
@@ -509,7 +509,7 @@ pub fn cut_text(e: &CutEntry) -> String {
     )
 }
 
-/// The word of a rated cut, for the jobs list and the Job card: the worst
+/// The word of a rated cut, for Jobs and the Job card: the worst
 /// result of its design steps (too deep, then too shallow, then other,
 /// then worked); "Rated" for a rated force ladder alone, whose squares
 /// are tries on purpose.
@@ -559,7 +559,7 @@ pub fn rating_card(e: &CutEntry) -> String {
     parts.join(" ")
 }
 
-/// The Job card's line: "Last time with this material: 2026-11-26, force
+/// The Job card's line: "Last time with this material: 26 Nov 2026, force
 /// 12, 2 passes - worked: clean edges", or "- not rated yet".
 pub fn last_time_text(e: &CutEntry) -> String {
     let word = rating_word(e).map(str::to_lowercase);
@@ -587,7 +587,7 @@ pub fn last_time_text(e: &CutEntry) -> String {
 /// `machines.toml`, "end not seen" after a send-only link) is not asked
 /// about either: the plotter may still cut. A job on a send-only cutter is
 /// not asked about either: FlatCraft never sees it end (controller ruling
-/// X2, 2026-12-18). Both stay rateable later in the jobs list
+/// X2, 2026-12-18). Both stay rateable later in Jobs
 /// ([`can_rate`]). A job cancelled on the plotter is never rated
 /// (`CutEntry::rateable`).
 pub fn after_send(entry: &CutEntry, s: &Session) -> Option<RatingDialog> {
@@ -659,8 +659,8 @@ pub fn one_tap_answer(step: u32, result: CutResult) -> StepAnswer {
     }
 }
 
-/// Whether "Rate..." is offered for `entry` (in the jobs list and on the
-/// Cut screen): a cut that can be rated ([`why_not_rated`]: never the
+/// Whether "Rate..." is offered for `entry` (in Jobs and on the
+/// Prepare screen): a cut that can be rated ([`why_not_rated`]: never the
 /// test machine) and that nobody rated yet. File Output counts too: the
 /// person may cut the file by other means. Only the question right after
 /// a send is for plotters alone ([`after_send`]).

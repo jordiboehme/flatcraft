@@ -72,7 +72,7 @@ pub(crate) fn setting_records(
 
 /// Why Steady feed stays off on a plotter whose preset has no such
 /// capability (export presets included).
-pub const STEADY_NO_CAPABILITY: &str = "This plotter has no Steady feed, so it stays off here. If yours does have it, turn on Steady feed in its preset (Settings, Plotters).";
+pub const STEADY_NO_CAPABILITY: &str = "This plotter has no Steady feed, so it stays off here. If yours does have it, turn on Steady feed in its preset (Machines, Presets).";
 
 /// Why Steady feed stays off on a plotter that is no Cameo12 one.
 pub const STEADY_NOT_CAMEO12: &str = "Steady feed works on the Cameo 1, Cameo 2 and Portrait 1 for now. Newer plotters cannot be told to turn it off again, so FlatCraft leaves it off there.";
@@ -300,20 +300,17 @@ impl Session {
         step_material(&self.materials.data, step, &self.prefs.default_material)
     }
 
-    /// What `step` of `doc` cuts with on the plotter of `doc` and the
-    /// machine of that plotter ([`Session::resolve_material`]), without
-    /// the step's overrides.
+    /// What `step` of the open design `doc` cuts with where its job goes
+    /// ([`Session::destination`]): on that preset, with the blade in that
+    /// machine and the person's setting for it, without the step's
+    /// overrides ([`Session::resolve_material`]).
     pub fn resolve_step(
         &self,
         doc: &Document,
         step: &Step,
     ) -> Result<MaterialProfile, CommandError> {
-        let plotter = self
-            .profiles
-            .plotter(&doc.job.plotter_id)
-            .map_err(crate::commands::profile_error)?;
-        let machine = self.machine_of(&plotter.id);
-        self.resolve_material(step, &plotter, machine.as_ref())
+        let to = self.destination_for(doc)?;
+        self.resolve_material(step, &to.plotter, to.machine_id())
     }
 
     /// The blade a job on `plotter` cuts with (the person's `machine`, else

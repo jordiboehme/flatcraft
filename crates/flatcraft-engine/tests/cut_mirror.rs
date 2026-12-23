@@ -198,7 +198,7 @@ fn unanswered_mirror_blocks_send_and_start_check() {
     );
     let p = run(&mut s, "job.preview", json!({}));
     assert_eq!(p["mirror"], Value::Null, "{p}");
-    // Cut selected only waits too.
+    // Send selected only waits too.
     let id = s.doc().document.objects[0].id.0;
     assert_eq!(
         refusal(&mut s, "job.send", json!({ "ids": [id] })),
@@ -759,7 +759,7 @@ fn the_answer_is_saved_with_the_project() {
     assert_eq!(s.doc().document.job.mirror, Some(Mirror::EachGroup));
 }
 
-/// [`frozen`] of a one-off send of `ids` (Cut selected only).
+/// [`frozen`] of a one-off send of `ids` (Send selected only).
 fn frozen_only(s: &Session, ids: &[u64]) -> FrozenJob {
     let only: std::collections::BTreeSet<ObjectId> = ids.iter().map(|i| ObjectId(*i)).collect();
     let m = machine(s, "File Output");

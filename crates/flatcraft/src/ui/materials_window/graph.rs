@@ -1,4 +1,4 @@
-//! The graph of the Materials window (spec Part 5 "Graph view"): speed
+//! The graph of Materials (spec Part 5 "Graph view"): speed
 //! in mm/s across (linear), force in grams up (logarithmic). Each type is
 //! an envelope (a faint area with a hairline edge); the selected and the
 //! pinned material show their rated cuts, their start value, "Start here"
@@ -305,7 +305,7 @@ fn paint_mark(p: &Painter, at: Pos2, style: MarkStyle, colour: Color32) {
             p.add(Shape::convex_polygon(pts, colour, Stroke::NONE));
         }
         (Some(pts), Fill::Outline) => {
-            p.add(Shape::closed_line(pts, stroke));
+            p.add(crate::ui::lines::line(pts, true, stroke));
         }
         (Some(pts), Fill::Dashed) => dashed(p, pts),
         (None, Fill::Solid) => {
@@ -345,10 +345,10 @@ pub fn hover_text(cut: &CutPoint, machine_short: &str) -> String {
     };
     let result = text::result_word(cut.raw.result);
     let mut s = if cut.own {
-        let day = cut.at.as_deref().map_or_else(
-            || text::month(&cut.month),
-            |at| text::day_words(&outcome::day(at)),
-        );
+        let day = cut
+            .at
+            .as_deref()
+            .map_or_else(|| text::month(&cut.month), outcome::day);
         match &cut.machine_name {
             Some(m) => format!("Your cut of {day} on {m}: {result}."),
             None => format!("Your cut of {day}: {result}."),
@@ -1183,7 +1183,7 @@ pub(super) fn show(
     // material, a right-click on a cut opens its menu.
     g.drawn.clear();
     let mut any_cut = false;
-    for (i, mut m) in marks.into_iter().enumerate() {
+    for mut m in marks {
         let at = view.at(m.drawn.plot.0, m.drawn.plot.1);
         m.drawn.at = at;
         any_cut |= m.drawn.trust.is_some();
@@ -1191,9 +1191,15 @@ pub(super) fn show(
             g.drawn.push(m.drawn);
             continue;
         }
+        // By the cut and not by its place: an open menu stays with its cut.
+        let which = match &m.cut {
+            Some(c) => format!("{:?}", c.source),
+            None => format!("{:?}", m.drawn.mark),
+        };
+        let id = egui::Id::unique(("flatcraft-graph-mark", &m.drawn.material, which));
         let r = ui.interact(
             Rect::from_center_size(at, Vec2::splat(metrics::ICON_SMALL)),
-            egui::Id::unique(("flatcraft-graph-mark", &m.drawn.material, i)),
+            id,
             Sense::click(),
         );
         let label = m.drawn.label.clone();

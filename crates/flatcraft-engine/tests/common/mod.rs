@@ -4,6 +4,8 @@
 
 #![allow(dead_code, reason = "each test file uses only some of the helpers")]
 
+pub mod kept;
+
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{Origin, Session};
@@ -84,6 +86,16 @@ pub fn resolved(s: &Session, id: &str) -> flatcraft_materials::MaterialProfile {
     let m = s.resolve_step(doc, &step).unwrap();
     assert_eq!(m.id, id, "{id} resolved to {} ({:?})", m.id, m.note);
     m
+}
+
+/// The File Output machine writes the shipped format `preset` from now on, as
+/// the window sets it when a design takes it: a machine with another format
+/// would write the job of the design in that one.
+pub fn file_output_writes(s: &mut Session, preset: &str) {
+    if flatcraft_engine::machines::shipped_file_output(&s.profiles, preset) {
+        let file = s.machines.file_output(&s.profiles).map(|m| m.id.clone());
+        s.machines.put_profile(&file.expect("File Output"), preset);
+    }
 }
 
 /// Runs `id` as the person and returns its result.
@@ -287,6 +299,7 @@ pub fn id_call(cmd: &str, id: u64) -> Option<Value> {
         | "group.auto_arrange" => serde_json::json!({ "ids": [id] }),
         "object.reorder" => serde_json::json!({ "ids": [id], "to": "front" }),
         "object.break_apart" => serde_json::json!({ "ids": [id] }),
+        "object.split_by_colour" => serde_json::json!({ "ids": [id] }),
         "object.set_visible" => serde_json::json!({ "ids": [id], "visible": true }),
         "object.set_cut" => serde_json::json!({ "ids": [id], "cut": true }),
         "object.set_step" | "object.project" => serde_json::json!({ "ids": [id], "step": 1 }),

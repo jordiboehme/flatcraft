@@ -5,6 +5,7 @@ use flatcraft_core::document::ObjectId;
 use kurbo::{Point, Rect, Vec2};
 
 use crate::containment::{KeptMaterial, signed_area};
+use crate::curve;
 use crate::plan::{
     ASSUMED_START_HEADING, AlignmentStroke, AppliedCompensation, AxisRun, CORNER_DEG, KeepSide,
     PathRef, PipelineSettings, Toolpath, ToolpathKind, WASTE_SEG,
@@ -89,6 +90,9 @@ pub const ALIGNED_DEG: f64 = 1.0;
 /// Axis points closer than this are one point.
 const SAME_POINT_MM: f64 = 1e-9;
 
+/// Headings (of length 1) closer than this are one heading.
+const SAME_HEADING: f64 = 1e-9;
+
 /// The largest spacing of the samples of a waste check, along the planned
 /// tip path. It holds two guarantees for a move that crosses kept
 /// material at any angle:
@@ -127,17 +131,28 @@ pub fn apply(
     kept: &KeptMaterial,
     start_heading: Vec2,
 ) -> AppliedCompensation {
-    apply_rounded(paths, s, kept, start_heading).0
+    apply_rounded(paths, s, kept, start_heading).compensation
 }
 
-/// [`apply`], with what the rounding to the device units did (the
-/// default report when the runs are not rounded).
+/// What [`apply_rounded`] did.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Applied {
+    pub compensation: AppliedCompensation,
+    /// What the rounding to the device units did (the default report when
+    /// the runs are not rounded).
+    pub rounding: quantize::RoundReport,
+    /// The blade heading after the last toolpath. On a curve that is the
+    /// curve's heading, not the direction of the last chord.
+    pub end_heading: Vec2,
+}
+
+/// [`apply`], with all it has to tell.
 pub fn apply_rounded(
     paths: &mut Vec<Toolpath>,
     s: &PipelineSettings,
     kept: &KeptMaterial,
     start_heading: Vec2,
-) -> (AppliedCompensation, quantize::RoundReport) {
+) -> Applied {
     if let Some(stroke) = s.alignment_stroke {
         let source = paths.first().map_or(
             PathRef {
@@ -149,7 +164,11 @@ pub fn apply_rounded(
         paths.insert(0, stroke_toolpath(&stroke, source));
     }
     let Compensation::Host(hs) = s.compensation else {
-        return (AppliedCompensation::Tip, quantize::RoundReport::default());
+        return Applied {
+            compensation: AppliedCompensation::Tip,
+            rounding: quantize::RoundReport::default(),
+            end_heading: end_state(paths, s.home, start_heading).1,
+        };
     };
     let knife = Knife {
         d: hs.offset_mm,
@@ -157,33 +176,40 @@ pub fn apply_rounded(
         corner: s.corner_mode,
         kept,
         area: s.cutting_area,
+        // Without device units the run stays the exact inverse.
+        chord_mm: hs.device_grid.map_or(0.0, |_| s.flatten_tolerance_mm),
     };
     let mut heading = unit_or(start_heading, ASSUMED_START_HEADING);
     for t in paths.iter_mut() {
-        let runs = match t.kind {
-            ToolpathKind::Alignment => vec![AxisRun {
-                points: t.points.clone(),
-                seg: vec![WASTE_SEG; t.points.len()],
-            }],
+        let (runs, end) = match t.kind {
+            ToolpathKind::Alignment => {
+                let run = AxisRun {
+                    points: t.points.clone(),
+                    seg: vec![WASTE_SEG; t.points.len()],
+                    speed: Vec::new(),
+                };
+                (vec![run], heading_after(t, heading))
+            }
             ToolpathKind::Cut | ToolpathKind::Weed => knife.runs(t, heading),
         };
         t.axis = Some(runs);
-        heading = heading_after(t, heading);
+        heading = end;
     }
     // A push it keeps (to hold the cut within `MAX_DROP_MM`) and a waste
     // move it cannot keep out of kept material are counted in the report:
     // the plan carries it and the job warns.
-    let report = hs
+    let rounding = hs
         .device_grid
         .map_or_else(quantize::RoundReport::default, |grid| {
             quantize::round_runs(paths, &grid, hs.offset_mm, start_heading, kept)
         });
-    (
-        AppliedCompensation::Host {
+    Applied {
+        compensation: AppliedCompensation::Host {
             offset_mm: hs.offset_mm,
         },
-        report,
-    )
+        rounding,
+        end_heading: heading,
+    }
 }
 
 /// The head position and the blade heading after `paths`, starting at
@@ -199,158 +225,6 @@ pub fn end_state(paths: &[Toolpath], home: Point, start_heading: Vec2) -> (Point
         heading = heading_after(t, heading);
     }
     (end, heading)
-}
-
-/// A lone tight vertex that turns at least this many degrees, between
-/// segments of at least [`CORNER_SEGMENT_FACTOR`] times the minimum radius,
-/// is a corner, not a tight curve ([`min_radius_spots`]): the blade swivels
-/// there, and a glyph corner between short segments must not warn. The
-/// same 30 deg as [`CORNER_DEG`].
-pub const TIGHT_CORNER_DEG: f64 = 30.0;
-
-/// How long both segments of a lone tight vertex must be, in minimum radii,
-/// for it to count as a corner ([`TIGHT_CORNER_DEG`]). It makes the rule
-/// independent of the flatten tolerance: an arc of radius `r` below the
-/// minimum radius `R` that flattens to a single vertex has two chords of
-/// `2 r sin(A / 4)` for an arc of `A`, shorter than `1.5 R` for every arc
-/// up to 194 deg, so such a rounded corner always warns, however coarse the
-/// flattening. The cost: a fillet of more than 194 deg that flattens to one
-/// vertex, which a sane tolerance never gives, is taken for a corner.
-/// 1.5 and not 2: a glyph corner of 98 deg between segments of 0.39 and
-/// 0.42 mm (the maker-quotes sample, minimum radius 0.25) is a corner.
-pub const CORNER_SEGMENT_FACTOR: f64 = 1.5;
-
-/// Vertices bending with a local radius below this many minimum radii
-/// that lie between two tight curve vertices are part of the same curve
-/// ([`min_radius_spots`]): an arc right on the limit can measure a hair
-/// above it in its middle (0.2504 mm on a 0.25 mm arc), and the warning
-/// counts curves, not pieces of them.
-pub const CURVE_BRIDGE_FACTOR: f64 = 2.0;
-
-/// Places on `points` (a polyline) where the path bends tighter than
-/// `min_radius_mm`. The local radius at a vertex is
-/// `((|seg_in| + |seg_out|) / 2) / turn`, with the turn in radians. A run of
-/// neighbouring vertices below the limit (a flattened arc) is one spot, at
-/// half its length; vertices that still bend clearly between two tight
-/// ones ([`CURVE_BRIDGE_FACTOR`]) do not split it. A single vertex that
-/// turns [`TIGHT_CORNER_DEG`] or more between segments of at least [`CORNER_SEGMENT_FACTOR`] minimum radii is
-/// a corner, not a curve: the blade swivels there, so it is not a spot. A
-/// path that ends where it starts is a ring: its start vertex is checked
-/// too, and a run across the start is one spot. Used for warnings in every
-/// mode.
-pub fn min_radius_spots(points: &[Point], min_radius_mm: f64) -> Vec<Point> {
-    let n = points.len();
-    if n < 3 {
-        return Vec::new();
-    }
-    let ring = n > 3 && points[0] == points[n - 1];
-    // The vertices and their neighbours: every ring vertex, or the
-    // interior vertices of a polyline.
-    let m = if ring { n - 1 } else { n - 2 };
-    let vertex = |k: usize| if ring { k } else { k + 1 };
-    let at = |k: usize| points[vertex(k)];
-    // A corner on its own: a turn of at least TIGHT_CORNER_DEG between long
-    // segments.
-    let corner_turn = TIGHT_CORNER_DEG.to_radians();
-    let corner_len = CORNER_SEGMENT_FACTOR * min_radius_mm;
-    // The local radius at vertex k, and whether it would be a corner.
-    let bend = |k: usize| {
-        let v = vertex(k);
-        let prev = if v == 0 { points[n - 2] } else { points[v - 1] };
-        let next = points[v + 1];
-        let (a, b) = (points[v] - prev, next - points[v]);
-        let turn = a.cross(b).atan2(a.dot(b)).abs();
-        let radius = if turn > 0.0 {
-            (a.hypot() + b.hypot()) / 2.0 / turn
-        } else {
-            f64::INFINITY
-        };
-        let corner = turn >= corner_turn && a.hypot() >= corner_len && b.hypot() >= corner_len;
-        (radius, corner)
-    };
-    let bends: Vec<(f64, bool)> = (0..m).map(bend).collect();
-    // When vertex k bends tighter than the limit: whether it would be a
-    // corner on its own.
-    let turns: Vec<Option<bool>> = bends
-        .iter()
-        .map(|&(r, corner)| (r < min_radius_mm).then_some(corner))
-        .collect();
-    // Vertices that still bend clearly (below CURVE_BRIDGE_FACTOR minimum
-    // radii) between two tight curve vertices join them: an arc right on
-    // the limit can measure a hair above it in its middle, and it is still
-    // one curve.
-    let bendy = |k: usize| turns[k].is_none() && bends[k].0 < CURVE_BRIDGE_FACTOR * min_radius_mm;
-    let step = |k: usize, back: bool| -> Option<usize> {
-        match (back, ring) {
-            (true, _) if k > 0 => Some(k - 1),
-            (true, true) => Some(m - 1),
-            (false, _) if k + 1 < m => Some(k + 1),
-            (false, true) => Some(0),
-            _ => None,
-        }
-    };
-    // From a bendy vertex, the first vertex that is not bendy in a
-    // direction is a tight curve vertex.
-    let ends_in_curve = |k: usize, back: bool| {
-        let mut at = k;
-        for _ in 0..m {
-            match step(at, back) {
-                Some(next) if bendy(next) => at = next,
-                Some(next) => return turns[next] == Some(false),
-                None => return false,
-            }
-        }
-        false
-    };
-    let flags: Vec<bool> = (0..m)
-        .map(|k| {
-            turns[k].is_some() || (bendy(k) && ends_in_curve(k, true) && ends_in_curve(k, false))
-        })
-        .collect();
-    if ring && flags.iter().all(|&f| f) {
-        return vec![halfway(points)];
-    }
-    // On a ring, start the scan after a vertex that is not tight, so a run
-    // never splits at the start.
-    let first = if ring {
-        flags.iter().position(|&f| !f).map_or(0, |k| k + 1)
-    } else {
-        0
-    };
-    let mut spots = Vec::new();
-    let mut run: Vec<usize> = Vec::new();
-    let mut close = |run: &mut Vec<usize>| {
-        let lone_corner = run.len() == 1 && turns[run[0]] == Some(true);
-        if !run.is_empty() && !lone_corner {
-            let pts: Vec<Point> = run.iter().map(|&k| at(k)).collect();
-            spots.push(halfway(&pts));
-        }
-        run.clear();
-    };
-    for q in 0..m {
-        let k = (first + q) % m;
-        if flags[k] {
-            run.push(k);
-        } else {
-            close(&mut run);
-        }
-    }
-    close(&mut run);
-    spots
-}
-
-/// The point at half the length of `pts`.
-fn halfway(pts: &[Point]) -> Point {
-    let total: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
-    let mut left = total / 2.0;
-    for w in pts.windows(2) {
-        let len = w[0].distance(w[1]);
-        if left <= len && len > 0.0 {
-            return w[0].lerp(w[1], left / len);
-        }
-        left -= len;
-    }
-    pts[0]
 }
 
 /// The largest hole lead-in radius `plan` takes, mm. Task 10 measured 0.5
@@ -430,7 +304,8 @@ fn heading_after(t: &Toolpath, before: Vec2) -> Vec2 {
         .map_or(before, Vec2::normalize)
 }
 
-fn unit_or(v: Vec2, fallback: Vec2) -> Vec2 {
+/// `v` with length 1, or `fallback` when it has no direction.
+pub(crate) fn unit_or(v: Vec2, fallback: Vec2) -> Vec2 {
     let len = v.hypot();
     if len > 0.0 && len.is_finite() {
         v / len
@@ -442,7 +317,7 @@ fn unit_or(v: Vec2, fallback: Vec2) -> Vec2 {
 /// The signed turn in radians from `a` to `b`, in (-pi, pi]. An exact
 /// reversal turns -pi: counter-clockwise as seen on the canvas (y down),
 /// the sense of `RingDirection::Ccw`.
-fn signed_turn(a: Vec2, b: Vec2) -> f64 {
+pub(crate) fn signed_turn(a: Vec2, b: Vec2) -> f64 {
     let t = a.cross(b).atan2(a.dot(b));
     if t.abs() == std::f64::consts::PI {
         -std::f64::consts::PI
@@ -452,7 +327,7 @@ fn signed_turn(a: Vec2, b: Vec2) -> f64 {
 }
 
 /// `v` turned by `angle` radians (positive turns +x towards +y).
-fn rotate(v: Vec2, angle: f64) -> Vec2 {
+pub(crate) fn rotate(v: Vec2, angle: f64) -> Vec2 {
     let (sin, cos) = angle.sin_cos();
     Vec2::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos)
 }
@@ -485,6 +360,7 @@ impl Run {
         AxisRun {
             points: self.points,
             seg: self.seg,
+            speed: Vec::new(),
         }
     }
 }
@@ -508,11 +384,15 @@ struct Knife<'a> {
     corner: CornerMode,
     kept: &'a KeptMaterial,
     area: Rect,
+    /// How far a chord of a flattened curve may lie from the curve, mm
+    /// ([`curve::bends`]).
+    chord_mm: f64,
 }
 
 impl Knife<'_> {
-    /// The axis runs of the `Cut` toolpath `t`, entered with heading `h`.
-    fn runs(&self, t: &Toolpath, h: Vec2) -> Vec<AxisRun> {
+    /// The axis runs of the `Cut` toolpath `t`, entered with heading `h`,
+    /// and the heading they end with.
+    fn runs(&self, t: &Toolpath, h: Vec2) -> (Vec<AxisRun>, Vec2) {
         let p = &t.points;
         let d = self.d;
         // The segments with length, with their unit tangents. A
@@ -531,7 +411,7 @@ impl Knife<'_> {
             if let Some(&p0) = p.first() {
                 run.push(p0 + d * h, WASTE_SEG);
             }
-            return vec![run.finish()];
+            return (vec![run.finish()], h);
         };
         let area = if t.closed {
             signed_area(rings::ring_of(t.lap()))
@@ -546,15 +426,39 @@ impl Knife<'_> {
             }
         };
         let (lead_end, closing) = lift_exempt(t);
+        let on: Vec<usize> = segs.iter().map(|s| s.0).collect();
+        let bends = curve::bends(t, &on, self.chord_mm);
+        let moves: Vec<usize> = bends.iter().map(|b| b.moves(d)).collect();
+        let half_height = |k: usize| bends[k].half_height(moves[k]);
 
         let mut runs = Vec::new();
         let mut run = Run::default();
         self.align(&mut run, p[first], h, t0, start);
+        // The start keeps to the chord, whose way in has more room. The
+        // blade then turns the bit to the heading of the curve.
+        self.arc(&mut run, p[first], t0, bends[0].heading(0.0), WASTE_SEG);
         for (k, &(i, ti)) in segs.iter().enumerate() {
-            run.push(p[i + 1] + d * ti, i as u32);
+            // Where the blade turns far on the way, the axis goes round with
+            // it. With one move it would cut across.
+            for q in 1..moves[k] {
+                let way = bends[k].axis(q as f64 / moves[k] as f64, d, moves[k]);
+                run.push(p[i] + way, i as u32);
+            }
+            // The headings into and out of the vertex. On a curve they are
+            // one, and the vertex gets a single point.
+            let into = bends[k].heading(1.0);
+            let end = p[i + 1] + d * into;
             let Some(&(j, tj)) = segs.get(k + 1) else {
+                run.push(end, i as u32);
                 break;
             };
+            let out = bends[k + 1].heading(0.0);
+            if (into - out).hypot() < SAME_HEADING {
+                let aside = (half_height(k) + half_height(k + 1)) / 2.0;
+                run.push(end - aside * into.turn_90(), i as u32);
+                continue;
+            }
+            run.push(end, i as u32);
             let v = p[j];
             let turn = signed_turn(ti, tj);
             let lift = match self.corner {
@@ -563,21 +467,31 @@ impl Knife<'_> {
                     && j < closing
                     && lead_end.is_none_or(|end| i + 1 > end)
                     && waste_side(t.keep, area, ti, tj)
-                    && self.overshoot_ok(v, ti, overshoot_mm))
+                    && self.overshoot_ok(v, into, overshoot_mm))
                 .then_some(overshoot_mm),
                 CornerMode::Arc => None,
             };
-            let lift = lift.filter(|&e| self.in_area(v + (e + d) * ti));
+            let lift = lift.filter(|&e| self.in_area(v + (e + d) * into));
             if let Some(e) = lift {
-                run.push(v + (e + d) * ti, WASTE_SEG);
+                run.push(v + (e + d) * into, WASTE_SEG);
                 runs.push(std::mem::take(&mut run).finish());
-                self.align(&mut run, v, ti, tj, Start::Restart);
+                self.align(&mut run, v, into, out, Start::Restart);
             } else if turn.abs().to_degrees() > self.hs.pivot_threshold_deg {
-                self.arc(&mut run, v, ti, tj, i as u32);
+                self.arc(&mut run, v, into, out, i as u32);
             }
         }
         runs.push(run.finish());
-        runs
+        (runs, bends.last().map_or(h, |b| b.heading(1.0)))
+    }
+
+    /// The last chord of the lap, when `t` starts with its lap: it ends
+    /// where the first one starts. `None` for an open path.
+    fn chord_before(&self, t: &Toolpath) -> Option<Vec2> {
+        if !t.closed || t.lap_range.start != 0 {
+            return None;
+        }
+        let mut back = t.lap().windows(2).rev().map(|w| w[1] - w[0]);
+        back.find(|v| v.hypot() > 0.0)
     }
 
     /// Whether a closed ring starts at a waste-side corner: `points[0]` is
@@ -585,16 +499,7 @@ impl Knife<'_> {
     /// forward extension lies in waste. A pass that starts on its overcut
     /// (a reversed pass) does not start at a corner.
     fn start_is_waste_corner(&self, t: &Toolpath, area: f64, t0: Vec2) -> bool {
-        if t.lap_range.start != 0 {
-            return false;
-        }
-        let Some(t_in) = t
-            .lap()
-            .windows(2)
-            .rev()
-            .map(|w| w[1] - w[0])
-            .find(|v| v.hypot() > 0.0)
-        else {
+        let Some(t_in) = self.chord_before(t) else {
             return false;
         };
         let t_in = t_in.normalize();
@@ -842,7 +747,7 @@ mod tests {
         WASTE_SEG, plan,
     };
     use flatcraft_core::document::ObjectId;
-    use kurbo::{Arc, BezPath, Rect, Shape};
+    use kurbo::{BezPath, Rect};
 
     const D: f64 = 0.3;
 
@@ -955,6 +860,65 @@ mod tests {
             *run.points.last().unwrap(),
             p(10.0, 10.0) + D * Vec2::new(0.0, -1.0)
         );
+    }
+
+    /// [`host`], for the units of a plotter with `units_per_mm`.
+    fn host_on_units(units_per_mm: f64) -> PipelineSettings {
+        let mut s = host(0.0);
+        let Compensation::Host(h) = &mut s.compensation else {
+            unreachable!()
+        };
+        h.device_grid = Some(DeviceGrid::new(units_per_mm, Point::ZERO));
+        s
+    }
+
+    /// The chords of a circle of radius `r`, `n` to the turn.
+    fn circle_line(r: f64, n: usize) -> Vec<Point> {
+        (0..=n)
+            .map(|k| p(50.0, 50.0) + r * heading(360.0 * k as f64 / n as f64))
+            .collect()
+    }
+
+    fn heading(deg: f64) -> Vec2 {
+        rotate(Vec2::new(1.0, 0.0), deg.to_radians())
+    }
+
+    /// On the plotter's units a vertex of a flattened curve gets one axis
+    /// point. The exact run there is a step sideways between two steps
+    /// ahead, so the head would turn by about 90 deg at every point.
+    #[test]
+    fn a_curve_gets_one_axis_point_per_vertex() {
+        // 23 chords of a circle of 1 mm leave it by 0.0093 mm.
+        let line = Toolpath::new(circle_line(1.0, 23), false, source());
+        let n = line.points.len();
+        let out = applied(
+            vec![line.clone()],
+            &host_on_units(40.0),
+            Vec2::new(0.0, 1.0),
+        );
+        let run = &out[0].axis.as_ref().unwrap()[0];
+        // One for each vertex; the swivel at the start may take one more.
+        assert!(
+            (n..=n + 2).contains(&run.points.len()),
+            "{}",
+            run.points.len()
+        );
+        // Without the way in, where the blade turns on the spot.
+        let turn: f64 = turns_of(&run.points[3..]).iter().map(|a| a.abs()).sum();
+        assert!(turn < 1.2 * 360.0, "{turn}");
+        // In floats the run stays the exact inverse.
+        let exact = applied(vec![line], &host(0.0), Vec2::new(0.0, 1.0));
+        let exact = &exact[0].axis.as_ref().unwrap()[0].points;
+        assert!(exact.len() > 2 * n, "{}", exact.len());
+    }
+
+    /// The turns of a polyline at its points, degrees.
+    fn turns_of(points: &[Point]) -> Vec<f64> {
+        let moves: Vec<Vec2> = points.windows(2).map(|w| w[1] - w[0]).collect();
+        moves
+            .windows(2)
+            .map(|m| signed_turn(m[0], m[1]).to_degrees())
+            .collect()
     }
 
     /// Structural: a turn at or below the pivot threshold gets no arc.
@@ -1169,6 +1133,7 @@ mod tests {
                 corner: CornerMode::Arc,
                 kept: &empty,
                 area: area(),
+                chord_mm: 0.0,
             };
             let mut run = Run::default();
             assert!(knife.hole_arc(&mut run, p0, h, t0));
@@ -1243,6 +1208,45 @@ mod tests {
         assert_eq!(lifts, vec![1, 2, 3]);
     }
 
+    /// A tiny curve runs into a corner, and the knife runs past it with the
+    /// heading of the curve, 7 deg off its last chord. The piece beside the
+    /// corner lies in that way, but not in the way straight on from the
+    /// chord. So there is no lift at that corner.
+    #[test]
+    fn an_overshoot_looks_along_the_way_the_knife_takes() {
+        let v = p(30.0, 30.0);
+        let mut curve = vec![v];
+        for deg in [0.0, -14.0, -28.0] {
+            curve.insert(0, curve[0] - 0.3 * heading(deg));
+        }
+        let start = p(24.0, 36.0);
+        let mut points = vec![start, p(24.0, 32.0)];
+        points.extend(curve);
+        points.extend([p(30.0, 36.0), start]);
+        let mut piece = Toolpath::new(points, true, source());
+        piece.keep = KeepSide::Inside;
+        let beside = |y: f64| {
+            let (a, b) = (p(31.2, y), p(31.8, y + 1.0));
+            let ring = vec![a, p(b.x, a.y), b, p(a.x, b.y), a];
+            let mut t = Toolpath::new(ring, true, source());
+            t.keep = KeepSide::Inside;
+            t
+        };
+        let s = PipelineSettings {
+            corner_mode: CornerMode::LiftOvershoot { overshoot_mm: 1.5 },
+            ..host_on_units(40.0)
+        };
+        // The vertices of the piece the knife lifts at.
+        let lifts = |y: f64| -> Vec<usize> {
+            let out = applied(vec![piece.clone(), beside(y)], &s, heading(90.0));
+            let runs = out[0].axis.as_ref().unwrap();
+            runs[..runs.len() - 1].iter().map(lift_index).collect()
+        };
+        let corner = piece.points.iter().position(|q| *q == v).unwrap();
+        assert!(lifts(33.0).contains(&corner));
+        assert!(!lifts(30.12).contains(&corner));
+    }
+
     /// The mirror of `no_lift_inside_the_overcut`: a reversed pass starts
     /// with its overcut stretch, and nothing up to and including the lap
     /// start lifts.
@@ -1275,119 +1279,5 @@ mod tests {
         // The corner inside the overcut (1) and the lap start (2) do not
         // lift; the three lap corners after it do.
         assert_eq!(lifts, vec![3, 4, 5]);
-    }
-
-    #[test]
-    fn min_radius_run_across_a_ring_start_is_one_spot() {
-        // A square with one corner rounded at r = 0.2, closed. The ring
-        // starts in the middle of the tight arc.
-        let (corner, mid) = rounded_corner(0.2);
-        let arc: Vec<Point> = corner[1..corner.len() - 1].to_vec();
-        let k = arc.len() / 2;
-        let mut ring: Vec<Point> = arc[k..].to_vec();
-        ring.extend([p(50.2, 70.0), p(30.0, 70.0), p(30.0, 49.8)]);
-        ring.extend_from_slice(&arc[..k]);
-        ring.push(ring[0]);
-        let spots = min_radius_spots(&ring, 0.25);
-        assert_eq!(spots.len(), 1, "{spots:?}");
-        assert!(spots[0].distance(mid) <= 0.05, "{spots:?} vs {mid:?}");
-    }
-
-    /// A line, a 90 deg arc of radius `r` flattened at 0.01 mm, a line.
-    fn rounded_corner(r: f64) -> (Vec<Point>, Point) {
-        let c = p(50.0, 50.0);
-        let arc = Arc::new(
-            c,
-            (r, r),
-            -std::f64::consts::FRAC_PI_2,
-            std::f64::consts::FRAC_PI_2,
-            0.0,
-        );
-        let mut pts = vec![p(40.0, 50.0 - r)];
-        let mut b = BezPath::new();
-        b.move_to(c + Vec2::new(0.0, -r));
-        for el in arc.path_elements(0.1) {
-            b.push(el);
-        }
-        let flat = crate::flatten::flatten(&b, 0.01);
-        for el in flat.elements() {
-            match el {
-                kurbo::PathEl::MoveTo(q) | kurbo::PathEl::LineTo(q) => pts.push(*q),
-                _ => {}
-            }
-        }
-        pts.dedup();
-        pts.push(p(50.0 + r, 60.0));
-        let mid = c + r * Vec2::new(1.0, -1.0) / 2f64.sqrt();
-        (pts, mid)
-    }
-
-    #[test]
-    fn min_radius_spots_found() {
-        let (pts, mid) = rounded_corner(0.2);
-        let spots = min_radius_spots(&pts, 0.25);
-        assert!(
-            spots.iter().any(|s| s.distance(mid) <= 0.05),
-            "{spots:?} vs {mid:?}"
-        );
-        let (pts, _) = rounded_corner(1.0);
-        assert_eq!(min_radius_spots(&pts, 0.25), Vec::<Point>::new());
-    }
-
-    /// Every rounded corner of radius 0.25 mm warns once at the minimum
-    /// radius 0.25 mm, however coarsely it is flattened.
-    #[test]
-    fn a_rounded_corner_warns_at_any_flatten_tolerance() {
-        for tol in [0.005, 0.01, 0.02, 0.03, 0.05] {
-            let r = 0.25;
-            // A rectangle 10 x 6 mm with corners of radius r, closed.
-            let rect = kurbo::RoundedRect::new(10.0, 10.0, 20.0, 16.0, r);
-            let flat = crate::flatten::flatten(&rect.to_path(0.01), tol);
-            let mut pts: Vec<Point> = Vec::new();
-            for el in flat.elements() {
-                match el {
-                    kurbo::PathEl::MoveTo(q) | kurbo::PathEl::LineTo(q) => pts.push(*q),
-                    kurbo::PathEl::ClosePath => pts.push(pts[0]),
-                    _ => {}
-                }
-            }
-            pts.dedup();
-            let spots = min_radius_spots(&pts, 0.25);
-            // One spot per corner: the radius sits right on the limit, and
-            // a corner's arc that measures a hair above it in its middle is
-            // still one curve.
-            assert_eq!(spots.len(), 4, "tolerance {tol}: {spots:?}");
-            for c in [p(10.0, 10.0), p(20.0, 10.0), p(20.0, 16.0), p(10.0, 16.0)] {
-                assert!(
-                    spots.iter().any(|q| q.distance(c) < 0.25),
-                    "tolerance {tol}: no spot at {c:?}: {spots:?}"
-                );
-            }
-        }
-    }
-
-    /// A sharp corner between short segments is a corner, not a tight
-    /// curve: the blade swivels there. A tiny circle is still a curve.
-    #[test]
-    fn a_lone_sharp_corner_is_not_a_tight_curve() {
-        // 98 deg between segments of about 0.4 mm (radius 0.24 mm by the
-        // formula), as in a glyph outline.
-        let pts = [
-            p(208.68, 91.85),
-            p(208.93, 92.15),
-            p(208.58, 92.37),
-            p(208.24, 92.59),
-        ];
-        assert_eq!(min_radius_spots(&pts, 0.25), Vec::<Point>::new());
-        // The same short segments turning 20 deg are a tight wiggle.
-        let wiggle = [p(0.0, 0.0), p(0.05, 0.0), p(0.097, 0.017), p(0.15, 0.017)];
-        assert_eq!(min_radius_spots(&wiggle, 0.25).len(), 1);
-        let ring: Vec<Point> = (0..=12)
-            .map(|k| {
-                let a = f64::from(k) / 12.0 * std::f64::consts::TAU;
-                p(10.0 + 0.1 * a.cos(), 10.0 + 0.1 * a.sin())
-            })
-            .collect();
-        assert_eq!(min_radius_spots(&ring, 0.25).len(), 1);
     }
 }

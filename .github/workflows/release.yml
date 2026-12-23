@@ -261,14 +261,14 @@ jobs:
       - name: Install cargo-about
         id: about
         continue-on-error: true
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-about@0.9.3
           fallback: none
 
       - name: Install cargo-about (second try)
         if: ${{ steps.about.outcome == 'failure' }}
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-about@0.9.3
           fallback: none
@@ -391,7 +391,7 @@ jobs:
     needs: [prepare, licenses]
     timeout-minutes: 60
     runs-on: ${{ matrix.os }}
-    container: ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
+    container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
     strategy:
       fail-fast: false
       matrix:

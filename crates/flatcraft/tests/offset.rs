@@ -38,7 +38,7 @@ fn a_greyed_original_is_faint_and_its_card_names_the_outline() {
     let a = import_square(&s);
     let o = offset(&s, &[a], 3.0);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let snap = snap(&mut h);
     assert_eq!(snap.object(a).unwrap().greyed_by, Some(o));
@@ -58,13 +58,13 @@ fn a_greyed_original_is_drawn_faint_and_dashed() {
     let a = import_square(&s);
     offset(&s, &[a], 3.0);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     // The original's square is drawn only as dashes: no closed line along
     // its edge.
     let r = screen_bounds(&h, &s, a);
     assert!(
-        object_paths(&h, r).iter().all(|p| !p.closed),
+        object_paths(&h, r).iter().all(|p| !is_ring(p)),
         "a greyed original is dashed"
     );
     assert_eq!(app(&h).ui.prepare.canvas_drawn.faint, 1);
@@ -78,7 +78,7 @@ fn a_click_inside_an_outside_outline_picks_the_original() {
     let o = offset(&s, &[a], 3.0);
     select_none(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let centre = screen_bounds(&h, &s, a).center();
     click_at(&mut h, centre);
@@ -99,7 +99,7 @@ fn the_outline_of_a_dragged_source_moves_along() {
     let o = offset(&s, &[a], 3.0);
     let b = square_at(&s, 80.0);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let snap = snap(&mut h);
     let drag = Drag::Move {
@@ -141,13 +141,13 @@ fn an_outline_has_the_rotate_zone_but_no_scale_handles() {
     let o = offset(&s, &[a], 3.0);
     select(&s, &[o]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let snap = snap(&mut h);
     assert_eq!(canvas::grips(&snap), canvas::Grips::RotateOnly);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let snap = self::snap(&mut h);
     assert_eq!(canvas::grips(&snap), canvas::Grips::All);
 }
@@ -160,7 +160,7 @@ fn turning_an_outline_on_the_canvas_turns_its_original_about_their_box() {
     let o = offset(&s, &[a], 3.0);
     select(&s, &[o]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     // Just outside the top-right corner of the selection box: the rotate
     // zone. A quarter turn about the box centre.
@@ -202,7 +202,7 @@ fn a_greyed_original_alone_is_not_offered_for_export() {
     let a = import_square(&s);
     let o = offset(&s, &[a], 3.0);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let snap = snap(&mut h);
     assert_eq!(
         export_dialog::selected_why(&snap, &[a]),
@@ -220,9 +220,9 @@ fn an_outline_dims_its_cut_mode_strokes_and_link_with_a_plain_reason() {
     let o = offset(&s, &[a], 3.0);
     select(&s, &[o]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
-    for label in ["Cut mode", "Strokes"] {
+    for label in ["Line mode", "Strokes"] {
         assert!(disabled(&h, label), "{label}");
     }
     let snap = snap(&mut h);
@@ -263,7 +263,7 @@ fn copies_of_an_inside_outline_preview_what_ok_makes() {
         .unwrap();
     select(&s, &[o]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     h.get_by_role_and_label(Role::Button, "Copies").click();
     h.run_plan();
@@ -301,7 +301,7 @@ fn copies_of_an_original_with_its_outline_bring_the_outline() {
     let o = offset(&s, &[a], 3.0);
     select(&s, &[a, o]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     assert!(
         !disabled(&h, "Copies"),
@@ -344,7 +344,7 @@ fn an_outline_turns_about_the_box_of_it_and_its_original_as_the_engine_turns_it(
     run(&s, "object.rotate", json!({ "ids": [a], "degrees": 30.0 }));
     select(&s, &[o]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let snap = snap(&mut h);
     let pieces = snap.pieces_of(&snap.units());
@@ -373,7 +373,7 @@ fn the_move_card_previews_the_original_moving_with_its_outline() {
     let o = offset(&s, &[a], 3.0);
     select(&s, &[o]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     open_panel(&mut h, "Move / Copy...");
     {
@@ -413,7 +413,7 @@ fn an_outline_around_two_stays_put_when_only_one_of_them_is_dragged() {
         .as_u64()
         .unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let snap = snap(&mut h);
     let drag = |ids: Vec<u64>| Drag::Move {
@@ -447,7 +447,7 @@ fn a_greyed_original_of_a_hidden_or_skipped_outline_says_neither_is_cut() {
     let o = offset(&s, &[a], 3.0);
     run(&s, "object.set_cut", json!({ "ids": [o], "cut": false }));
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let got = snap(&mut h);
     assert_eq!(
@@ -490,7 +490,7 @@ fn a_greyed_original_of_an_empty_outline_says_neither_is_cut_like_the_job() {
     );
     run(&s, "object.scale", json!({ "ids": [a], "factor": 0.2 }));
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let got = snap(&mut h);
     let want = cutview::greyed_empty_reason("square outline");
@@ -510,7 +510,7 @@ fn copies_of_an_original_with_two_outlines_say_to_group_them() {
     let o2 = offset(&s, &[a], 6.0);
     select(&s, &[a, o1, o2]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let snap = snap(&mut h);
     let tool = flatcraft::ui::tools::TOOLS
         .iter()
@@ -522,7 +522,7 @@ fn copies_of_an_original_with_two_outlines_say_to_group_them() {
     );
     assert!(
         flatcraft::ui::inspector::object::OUTLINE_CUT
-            .ends_with("follows the cut mode and strokes of the original, so change them there.")
+            .ends_with("follows the line mode and strokes of the original, so change them there.")
     );
 }
 
@@ -543,6 +543,7 @@ fn offset_sits_in_edit_after_circular_and_opens_its_card() {
             "edit_shapes",
             "break_apart",
             "convert_to_paths",
+            "split_by_colour",
             "cut",
             "copy",
             "paste",
@@ -557,7 +558,7 @@ fn offset_sits_in_edit_after_circular_and_opens_its_card() {
     let a = import_square(&s);
     select_none(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     assert!(disabled(&h, "Offset"), "nothing selected");
     select(&s, &[a]);
     h.run_plan();
@@ -594,7 +595,7 @@ fn offset_is_dimmed_for_outlines_alone_and_says_why() {
     let o = offset(&s, &[a], 3.0);
     select(&s, &[o]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let snap = snap(&mut h);
     let t = flatcraft::ui::tools::by_act(flatcraft::ui::tools::Act::Offset);
     assert_eq!(
@@ -650,7 +651,7 @@ fn offset_is_dimmed_for_a_test_pattern_and_says_why() {
         .is_err();
     assert!(refused, "the engine refuses a test pattern");
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let snap = snap(&mut h);
     let t = flatcraft::ui::tools::by_act(flatcraft::ui::tools::Act::Offset);
     assert_eq!(
@@ -695,7 +696,7 @@ fn a_selected_group_gets_one_outline_around_it() {
     let s = session(&dir);
     let (_, [a, b]) = group_of_two(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Button, "Offset").click();
     h.run_plan();
     click_ok(&mut h);
@@ -720,7 +721,7 @@ fn a_group_offset_once_stays_enabled_and_makes_a_second_outline() {
     let first = outlines(&s)[0].0;
     select(&s, &[a, b, first]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     assert!(!disabled(&h, "Offset"));
     h.get_by_role_and_label(Role::Button, "Offset").click();
     h.run_plan();
@@ -740,7 +741,7 @@ fn ok_is_one_undo_step_and_selects_the_outline_and_cancel_changes_nothing() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let before = document_bytes(&s);
     h.get_by_role_and_label(Role::Button, "Offset").click();
     h.run_plan();
@@ -766,7 +767,7 @@ fn the_card_opens_with_the_values_it_last_ran_with() {
     let b = square_at(&s, 80.0);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Button, "Offset").click();
     h.run_plan();
     values(&mut h).set("object.offset", "distance_mm", 5.0);
@@ -795,7 +796,7 @@ fn the_context_menu_opens_the_offset_card() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let snap = snap(&mut h);
     let items = flatcraft::ui::context_menu::items(&snap, &app(&h).ui.prepare, &[a]);
     use flatcraft::ui::context_menu::Item;
@@ -819,7 +820,7 @@ fn the_auto_arrange_preview_packs_an_outline_with_its_original() {
     let b = square_at(&s, 80.0);
     select(&s, &[a, b]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let sn = snap(&mut h);
     arrange::open(
@@ -863,16 +864,16 @@ fn the_preview_appears_after_the_worker_answers() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     // The import is one step already: the preview must add none.
     let undo = undo_len(&s);
     h.get_by_role_and_label(Role::Button, "Offset").click();
     h.run_plan();
     wait_for_workers(&mut h);
-    let accent = app(&h).tokens.accent_prepare;
+    let accent = app(&h).tokens.accent_layout;
     let ghosts = painted(&h)
         .iter()
-        .filter(|sh| matches!(sh, egui::Shape::Path(p) if p.closed && p.stroke.color == egui::epaint::ColorMode::Solid(accent)))
+        .filter(|sh| matches!(sh, egui::Shape::Path(p) if is_ring(p) && p.stroke.color == egui::epaint::ColorMode::Solid(accent)))
         .count();
     assert_eq!(ghosts, 1, "one closed ring in the Prepare accent");
     assert_eq!(undo_len(&s), undo, "a preview changes nothing");
@@ -885,7 +886,7 @@ fn an_empty_preview_dims_ok_with_its_reason() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Button, "Offset").click();
     h.run_plan();
     values(&mut h).set("object.offset", "side", "inside");
@@ -924,10 +925,10 @@ fn steps(h: &mut AppHarness) {
 }
 
 fn accent_rings(h: &AppHarness) -> usize {
-    let accent = egui::epaint::ColorMode::Solid(app(h).tokens.accent_prepare);
+    let accent = egui::epaint::ColorMode::Solid(app(h).tokens.accent_layout);
     painted(h)
         .iter()
-        .filter(|sh| matches!(sh, egui::Shape::Path(p) if p.closed && p.stroke.color == accent))
+        .filter(|sh| matches!(sh, egui::Shape::Path(p) if is_ring(p) && p.stroke.color == accent))
         .count()
 }
 
@@ -940,7 +941,7 @@ fn the_card_says_working_it_out_and_keeps_the_last_preview_meanwhile() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let go = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     app_mut(&mut h)
         .ui
@@ -1028,7 +1029,7 @@ fn the_originals_are_faint_while_the_card_is_open_unless_cut_too() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     assert_eq!(app(&h).ui.prepare.canvas_drawn.faint, 0);
     h.get_by_role_and_label(Role::Button, "Offset").click();
@@ -1140,7 +1141,7 @@ fn picture(s: &SharedSession, dir: &tempfile::TempDir) -> u64 {
 fn open_offset(dir: &tempfile::TempDir, s: &SharedSession, ids: &[u64]) -> (AppHarness, usize) {
     select(s, ids);
     let mut h = harness(dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let faint = app(&h).ui.prepare.canvas_drawn.faint;
     h.get_by_role_and_label(Role::Button, "Offset").click();
@@ -1242,7 +1243,7 @@ fn the_outline_section_changes_one_setting_per_step_and_detaches() {
     let o = offset(&s, &[a], 3.0);
     select(&s, &[o]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     assert!(
         folded_summary(&mut h)
@@ -1280,12 +1281,12 @@ fn an_outline_dims_its_size_and_cut_mode_with_the_reason() {
     let o = offset(&s, &[a], 3.0);
     select(&s, &[o]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     for label in [
         "Width (mm)",
         "Height (mm)",
         "Scale (%)",
-        "Cut mode",
+        "Line mode",
         "Strokes",
         "Keep aspect",
     ] {
@@ -1317,7 +1318,7 @@ fn the_distance_rebuilds_a_same_value_is_no_step_and_out_of_range_is_refused() {
     let o = offset(&s, &[a], 3.0);
     select(&s, &[o]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let w = width(&s, o);
     let undo = undo_len(&s);
@@ -1347,7 +1348,7 @@ fn every_row_of_the_outline_section_has_its_card_in_plain_words() {
     let o = offset(&s, &[a], 3.0);
     select(&s, &[o]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     for (label, card) in section::rows() {
         assert!(!card.contains("object."), "{label}: {card}");
@@ -1395,10 +1396,10 @@ fn the_dimmed_rows_of_an_outline_say_why_on_hover() {
     let o = offset(&s, &[a], 3.0);
     select(&s, &[o]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     use flatcraft::ui::inspector::object::{OUTLINE_CUT, POSITION, SECTIONS};
-    for label in ["Cut mode", "Strokes"] {
+    for label in ["Line mode", "Strokes"] {
         assert!(hover_shows(&mut h, label, OUTLINE_CUT), "{label}");
     }
     for label in ["Width (mm)", "Height (mm)", "Scale (%)"] {
@@ -1456,7 +1457,7 @@ fn an_outline_of_a_group_selects_the_groups_objects_and_detaches() {
     let o = offset(&s, &[g], 3.0);
     select(&s, &[o]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     h.get_by_role_and_label(Role::Button, section::TITLE);
     h.get_by_role_and_label(Role::Button, "Select original")
@@ -1486,9 +1487,9 @@ fn the_outline_sections_rows_are_reachable_in_a_small_window() {
     let o = offset(&s, &[a], 3.0);
     select(&s, &[o]);
     let mut h = harness_sized(&dir, s.clone(), [900.0, 900.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
-    if let Some(rail) = h.query_by_label_contains("Open the Cut and Job panel") {
+    if let Some(rail) = h.query_by_label_contains("Open the Object and Job panel") {
         rail.click();
         h.run_plan();
     }

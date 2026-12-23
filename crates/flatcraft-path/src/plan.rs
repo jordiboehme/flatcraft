@@ -12,10 +12,12 @@ use kurbo::{BezPath, PathEl, Point, Rect, Vec2};
 
 use flatcraft_core::geometry::RingDirection;
 
+use crate::align::{self, Alignment, OtherStep};
 use crate::containment::{self, KeepMode, KeptMaterial, Regions};
 use crate::knife::{self, Compensation, CornerMode};
+use crate::speed::CornerSpeed;
 use crate::strategy::StrategySettings;
-use crate::{clean, flatten, order, passes, weed};
+use crate::{clean, flatten, order, passes, speed, weed};
 
 /// Which path of which object a toolpath came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,11 +73,26 @@ pub struct PipelineSettings {
     pub compensation: Compensation,
     /// What host compensation does at a corner ([`knife::apply`]).
     pub corner_mode: CornerMode,
-    /// A stroke cut first to turn the blade to a known heading. The engine
-    /// never sets it yet.
+    /// A stroke cut first to turn the blade to a known heading. Set by
+    /// hand it is cut as it is, whatever [`PipelineSettings::align`] says.
     pub alignment_stroke: Option<AlignmentStroke>,
+    /// Find a free spot in the waste for an alignment stroke
+    /// ([`align::place`]). Only a host-compensated blade gets one. What
+    /// came of it is in [`CutPlan::alignment`].
+    pub align: bool,
+    /// Where to look for that spot when there is none near the first path:
+    /// set for a job that starts at the origin of a roll.
+    pub start_strip: Option<align::StartStrip>,
+    /// The other steps on the same sheet: the spot for the alignment
+    /// stroke keeps clear of them. Read by nothing else.
+    pub other_steps: std::sync::Arc<[OtherStep]>,
     /// The weed box and weed lines cut after the design ([`crate::weed`]).
     pub weed: WeedSettings,
+    /// The weed box and the weed lines stay in here as well as in the cutting
+    /// area: a part of a job never comes nearer to the edge than the job.
+    pub weed_area: Option<Rect>,
+    /// See [`weed::Within::end_mm`].
+    pub weed_line_end_mm: f64,
     /// What each object counts as for the weed box per object: the
     /// top-level group of a grouped object, so a group gets one box.
     /// Objects not listed count on their own.
@@ -90,6 +107,9 @@ pub struct PipelineSettings {
     /// [`PathRef`] of the piece), mm. A piece listed here takes this
     /// value whatever its object's overcut is.
     pub piece_overcuts: std::collections::BTreeMap<(ObjectId, usize), f64>,
+    /// Slow down round corners ([`crate::speed`]). `None` keeps the step's
+    /// speed everywhere. Only host-compensated runs get speeds.
+    pub corner_speed: Option<CornerSpeed>,
 }
 
 /// The default flatten and join tolerance, in millimetres.
@@ -126,7 +146,7 @@ impl PipelineSettings {
     /// tolerances, 0.5 mm overcut, one pass, chained closed passes,
     /// counter-clockwise rings, no feed bands, the Quality strategy, a
     /// 0.025 mm shortest cut, tip compensation, arcs at corners, no
-    /// alignment stroke and no weeding.
+    /// alignment stroke, no other steps, no weeding and one speed.
     pub fn with_defaults(cutting_area: Rect, home: Point) -> Self {
         Self {
             cutting_area,
@@ -146,11 +166,17 @@ impl PipelineSettings {
             compensation: Compensation::Tip,
             corner_mode: CornerMode::Arc,
             alignment_stroke: None,
+            align: false,
+            start_strip: None,
+            other_steps: Default::default(),
             weed: WeedSettings::default(),
+            weed_area: None,
+            weed_line_end_mm: weed::LINE_END_MM,
             weed_units: Default::default(),
             keep_modes: Default::default(),
             overcuts: Default::default(),
             piece_overcuts: Default::default(),
+            corner_speed: None,
         }
     }
 }
@@ -210,6 +236,9 @@ pub struct AxisRun {
     /// at its vertex. [`WASTE_SEG`] marks deliberate waste moves only;
     /// `seg[0]` is always `WASTE_SEG` (the drop point).
     pub seg: Vec<u32>,
+    /// The speed of the move to `points[j]`; `speed[0]` equals `speed[1]`.
+    /// Empty: the step's speed everywhere.
+    pub speed: Vec<u16>,
 }
 
 /// The blade is down along `points`; a travel move lies between consecutive toolpaths.
@@ -264,6 +293,7 @@ impl Toolpath {
                 vec![AxisRun {
                     points: self.points.clone(),
                     seg,
+                    speed: Vec::new(),
                 }]
             }
         }
@@ -306,10 +336,12 @@ pub struct CutPlan {
     /// its `home`.
     pub end: Point,
     /// The blade heading after the last toolpath: the direction of its last
-    /// move. A later plan that goes on from here uses it as its
+    /// move, or the heading of the curve it ends on. A later plan that goes on from here uses it as its
     /// `start_heading`.
     pub end_heading: Vec2,
     pub compensation: AppliedCompensation,
+    /// Whether the plan starts with an alignment stroke, and if not, why.
+    pub alignment: Alignment,
     /// Paths left out because they are shorter than
     /// `PipelineSettings::min_cut_mm`.
     pub dropped_short: usize,
@@ -332,6 +364,9 @@ pub struct CutPlan {
     pub rounding: crate::quantize::RoundReport,
     /// How much work the cut order took (see [`order::OrderWork`]).
     pub order_work: order::OrderWork,
+    /// How much work the corner speeds took: pieces of the runs times
+    /// speeds weighed ([`speed::apply`]). 0 without corner speed.
+    pub speed_work: u64,
 }
 
 /// The pipeline setting an [`PlanError::InvalidSettings`] is about.
@@ -559,6 +594,81 @@ fn lines_of_flat(
     (out, collapsed)
 }
 
+/// The lines of `input`, flattened as `flat`, as toolpaths in their order,
+/// and how many were left out because they are too short.
+fn design_lines(
+    input: &[PlacedPath],
+    flat: &[BezPath],
+    s: &PipelineSettings,
+) -> (Vec<Toolpath>, usize) {
+    let mut toolpaths = Vec::new();
+    let mut dropped_short = 0;
+    for (placed, f) in input.iter().zip(flat) {
+        let (lines, collapsed) = lines_of_flat(f, s.flatten_tolerance_mm, s.join_tolerance_mm);
+        // A ring without length counts as too short only when there is a
+        // shortest cut to be shorter than.
+        if s.min_cut_mm > 0.0 {
+            dropped_short += collapsed;
+        }
+        for line in lines {
+            // Shorter than half a plotter step, the cut is no cut at all:
+            // leave it out, but count it so the engine can say so.
+            if clean::length(&line.points) < s.min_cut_mm {
+                dropped_short += 1;
+                continue;
+            }
+            toolpaths.push(Toolpath::new(line.points, line.closed, placed.source));
+        }
+    }
+    (toolpaths, dropped_short)
+}
+
+/// The weed lines and boxes of `design`.
+fn weeds_of(design: &[Toolpath], regions: &Regions, s: &PipelineSettings) -> weed::Weeds {
+    // Weeds read the design as one lap each, before passes and overcut.
+    let unit_of = |o: ObjectId| s.weed_units.get(&o).copied().unwrap_or(o);
+    let clamp = weed::clamp_area(
+        s.cutting_area,
+        match s.compensation {
+            crate::knife::Compensation::Host(h) => Some(h.offset_mm),
+            crate::knife::Compensation::Tip => None,
+        },
+    );
+    weed::generate_with_regions(
+        design,
+        regions,
+        |o| s.keep_mode(o),
+        unit_of,
+        s.cutting_area,
+        weed::Within {
+            clamp: s.weed_area.map_or(clamp, |a| clamp.intersect(a)),
+            end_mm: s.weed_line_end_mm,
+        },
+        &s.weed,
+    )
+}
+
+/// Everything a step of `input` cuts or draws, and what it keeps on the
+/// sheet `sheet`: the lines [`plan_with_regions`] would cut, without working
+/// out in which order, from where and how often. A step outside the cutting
+/// area gives its lines too.
+pub(crate) fn lines_and_kept(
+    input: &[PlacedPath],
+    s: &PipelineSettings,
+    regions: &Regions,
+    sheet: Rect,
+) -> (Vec<Toolpath>, KeptMaterial) {
+    let flat: Vec<BezPath> = input
+        .iter()
+        .map(|p| flatten::flatten(&p.path, s.flatten_tolerance_mm))
+        .collect();
+    let (mut lines, _) = design_lines(input, &flat, s);
+    let kept = KeptMaterial::from_toolpaths_and_regions(&lines, regions, |o| s.keep_mode(o), sheet);
+    let weeds = weeds_of(&lines, regions, s);
+    lines.extend(weed::outlines(&weeds, s.direction));
+    (lines, kept)
+}
+
 /// Run the full pipeline after validating the settings:
 ///
 /// 1. flatten
@@ -572,9 +682,14 @@ fn lines_of_flat(
 ///    ([`weed::generate`], [`weed::sequence`])
 /// 9. passes and overcut: chained laps on closed rings, the overcut after
 ///    the last lap ([`passes::chain`])
-/// 10. knife: the alignment stroke and host compensation ([`knife::apply`]),
-///     with the job's kept material built from the first lap of each
-///     ordered `Cut` ring (Ruling F3)
+/// 10. alignment, when it is asked for: a free spot in the waste for the
+///     alignment stroke ([`align::place`]), judged against the job's kept
+///     material, which is built from the first lap of each ordered `Cut`
+///     ring (Ruling F3)
+/// 11. knife: the alignment stroke and host compensation
+///     ([`knife::apply`]), with the same kept material
+/// 12. corner speed, when it is on: the speed of every move of the axis
+///     runs ([`speed::apply`])
 pub fn plan(input: &[PlacedPath], s: &PipelineSettings) -> Result<CutPlan, PlanError> {
     plan_with_regions(input, s, &Regions::new())
 }
@@ -606,25 +721,7 @@ pub fn plan_with_regions(
         return Err(PlanError::OutOfArea { objects: outside });
     }
 
-    let mut toolpaths = Vec::new();
-    let mut dropped_short = 0;
-    for (placed, f) in input.iter().zip(&flat) {
-        let (lines, collapsed) = lines_of_flat(f, s.flatten_tolerance_mm, s.join_tolerance_mm);
-        // A ring without length counts as too short only when there is a
-        // shortest cut to be shorter than.
-        if s.min_cut_mm > 0.0 {
-            dropped_short += collapsed;
-        }
-        for line in lines {
-            // Shorter than half a plotter step, the cut is no cut at all:
-            // leave it out, but count it so the engine can say so.
-            if clean::length(&line.points) < s.min_cut_mm {
-                dropped_short += 1;
-                continue;
-            }
-            toolpaths.push(Toolpath::new(line.points, line.closed, placed.source));
-        }
-    }
+    let (mut toolpaths, dropped_short) = design_lines(input, &flat, s);
     if toolpaths.is_empty() {
         return Err(if dropped_short > 0 {
             PlanError::TooShort {
@@ -652,23 +749,7 @@ pub fn plan_with_regions(
         t.keep = containment::keep_side(&tree, i, t.closed, mode_of(t.source.object));
     }
     let (toolpaths, order_work) = order::order_with_work(toolpaths, &tree, s.home, s);
-    // Weeds read the design as one lap each, before passes and overcut.
-    let unit_of = |o: ObjectId| s.weed_units.get(&o).copied().unwrap_or(o);
-    let weeds = weed::generate_with_regions(
-        &toolpaths,
-        regions,
-        mode_of,
-        unit_of,
-        s.cutting_area,
-        weed::clamp_area(
-            s.cutting_area,
-            match s.compensation {
-                crate::knife::Compensation::Host(h) => Some(h.offset_mm),
-                crate::knife::Compensation::Tip => None,
-            },
-        ),
-        &s.weed,
-    );
+    let weeds = weeds_of(&toolpaths, regions, s);
     let toolpaths = weed::sequence(toolpaths, &weeds, s);
     let mut toolpaths = if s.chain_closed_passes {
         passes::chain_with(toolpaths, s.passes, s.reverse_alternate_passes, |t| {
@@ -684,8 +765,20 @@ pub fn plan_with_regions(
     // so chained laps and passes never cancel a ring.
     let kept =
         KeptMaterial::from_toolpaths_and_regions(&toolpaths, regions, mode_of, s.cutting_area);
-    let (compensation, rounding) = knife::apply_rounded(&mut toolpaths, s, &kept, s.start_heading);
-    let (end, end_heading) = knife::end_state(&toolpaths, s.home, s.start_heading);
+    let (stroke, alignment) = align::stroke_for(&toolpaths, &kept, s);
+    let with_stroke = PipelineSettings {
+        alignment_stroke: stroke,
+        ..s.clone()
+    };
+    let knife = knife::apply_rounded(&mut toolpaths, &with_stroke, &kept, s.start_heading);
+    let grid = match s.compensation {
+        Compensation::Host(h) => h.device_grid,
+        Compensation::Tip => None,
+    };
+    let speed_work = s
+        .corner_speed
+        .map_or(0, |c| speed::apply(&mut toolpaths, &c, grid.as_ref()));
+    let (end, _) = knife::end_state(&toolpaths, s.home, s.start_heading);
 
     // Blade-down axis length: the points themselves without host
     // compensation.
@@ -701,15 +794,17 @@ pub fn plan_with_regions(
         cut_mm,
         home: s.home,
         end,
-        end_heading,
-        compensation,
+        end_heading: knife.end_heading,
+        compensation: knife.compensation,
+        alignment,
         dropped_short,
         dropped_weed_boxes: weeds.dropped_boxes,
         blocked_weed_boxes: weeds.blocked_boxes,
         freed_early,
         kept: std::sync::Arc::new(kept),
-        rounding,
+        rounding: knife.rounding,
         order_work,
+        speed_work,
     })
 }
 
@@ -752,10 +847,12 @@ mod tests {
             AxisRun {
                 points: vec![p(19.0, 0.0), p(24.0, 0.0)],
                 seg: vec![WASTE_SEG, 0],
+                speed: Vec::new(),
             },
             AxisRun {
                 points: vec![p(26.0, 0.0), p(31.0, 0.0)],
                 seg: vec![WASTE_SEG, 0],
+                speed: Vec::new(),
             },
         ]);
         let travel = travel_mm(&[plain, split], p(0.0, -5.0));

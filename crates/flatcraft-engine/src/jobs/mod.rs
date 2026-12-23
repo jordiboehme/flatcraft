@@ -2,17 +2,21 @@
 //! each machine, with a start check before every knife step. Shared by
 //! the window and agents, outside the session lock.
 
+pub mod again;
 pub mod check;
+mod drawn;
 pub mod freeze;
 pub mod log;
 pub mod runner;
 pub mod send;
 pub mod state;
+pub mod stored;
 pub mod usb;
 
 pub use freeze::{freeze, snapshot_of};
 pub use runner::{JobRunner, TransportFactory};
 pub use state::{
-    Change, ChangeKind, Check, CheckReason, DocAtClick, FrozenJob, FrozenStep, JobId, JobPhase,
-    JobState, JobView, Payload, Setup, SimPlay, StepState, ToolLine,
+    Again, Bounds, Change, ChangeKind, Check, CheckReason, DocAtClick, FrozenJob, FrozenStep,
+    JobId, JobPhase, JobState, JobView, Payload, Setup, SimPlay, StepState, StoredPlan, Then,
+    ToolLine,
 };

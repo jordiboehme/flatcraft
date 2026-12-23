@@ -22,9 +22,11 @@ use kurbo::Rect;
 use thiserror::Error;
 
 use crate::cutgeom::CutGeometry;
+use crate::destination::Goes;
 use crate::machines::Machines;
 use crate::prefs::Preferences;
 use crate::registry;
+use crate::sheet::Sheet;
 use crate::simulate::{SimRun, SimSummary};
 
 /// Who started a command. Agents get a few extra limits.
@@ -73,11 +75,11 @@ pub const TOO_MANY_NOTES: &str = concat!(
 /// Why a note cannot be removed: it is not there (any more).
 pub const NOTE_GONE: &str = "That note is not there any more.";
 
-const NOT_IN_JOURNAL: &str = "That job is not in the journal.";
+pub(crate) const NOT_IN_JOURNAL: &str = "That job is not in the journal.";
 pub(crate) const REMOVED_FROM_JOURNAL: &str = "That job was removed from the journal.";
 
 /// What a note goes to: a journal entry the caller already has (the
-/// Journal window passes the entry it loaded, so the window never reads
+/// Journal passes the entry it loaded, so the window never reads
 /// the archives), or the minted id of a job of this session that has
 /// started and not ended yet.
 #[derive(Debug, Clone, PartialEq)]
@@ -210,6 +212,11 @@ pub struct DocState {
     /// the save that the file holds what it cut
     /// ([`crate::save_offer::job_offer`]).
     pub saved_from: Option<u64>,
+    /// The revision the last Undo or Redo left
+    /// ([`DocState::came_by_history`]).
+    pub(crate) history: Option<u64>,
+    /// Where its speed, force and passes were in use.
+    pub(crate) in_use: crate::in_use::InUse,
     /// The job last built by `job.preview` or `job.send`.
     last_job: Option<Arc<JobResult>>,
     /// The job last sent from this document, kept apart from previews.
@@ -233,6 +240,9 @@ pub struct DocState {
     /// [`DocState::cut_geometry`]). Behind a lock so a reader that holds
     /// the session only for reading can fill it.
     cut_cache: Mutex<Option<(CacheKey, Arc<CutGeometry>)>>,
+    /// What lies on the sheets of the document at a revision
+    /// ([`DocState::sheet`]).
+    sheet_cache: Mutex<Option<(u64, Sheet)>>,
 }
 
 /// The document revision of a cut geometry seed's key: no document ever
@@ -330,6 +340,8 @@ impl Clone for DocState {
             path: self.path.clone(),
             dirty: self.dirty,
             saved_from: self.saved_from,
+            history: None,
+            in_use: self.in_use.clone(),
             last_job: self.last_job.clone(),
             last_sent: self.last_sent.clone(),
             last_sim: self.last_sim.clone(),
@@ -339,6 +351,7 @@ impl Clone for DocState {
             bounds_cache: self.bounds_cache.clone(),
             burst: self.burst.clone(),
             cut_cache: Mutex::new(self.cut_cache_entry()),
+            sheet_cache: Mutex::default(),
         }
     }
 }
@@ -358,6 +371,8 @@ impl DocState {
             path: None,
             dirty: false,
             saved_from: None,
+            history: None,
+            in_use: Default::default(),
             last_job: None,
             last_sent: None,
             last_sim: None,
@@ -367,6 +382,7 @@ impl DocState {
             bounds_cache: HashMap::new(),
             burst: None,
             cut_cache: Mutex::default(),
+            sheet_cache: Mutex::default(),
         }
     }
 
@@ -380,9 +396,29 @@ impl DocState {
     /// Puts back the document a failed command started from. The revision
     /// stays: the document is the one it names again. The cut geometry
     /// cache cannot go stale by this, since it is checked object by object
-    /// (see [`DocState::cut_geometry`]).
+    /// (see [`DocState::cut_geometry`]). What was read of the failed state
+    /// for the sheets goes.
     pub(crate) fn restore_document(&mut self, document: Document) {
         self.document = document;
+        self.sheet_cache = Mutex::default();
+    }
+
+    /// What lies on the sheets of the document ([`crate::sheet`]), read once
+    /// per revision: the inputs of all steps share it. For what the window
+    /// shows. A send reads the document itself ([`crate::jobs::freeze`]).
+    pub fn sheet(&self) -> Sheet {
+        let mut cache = self
+            .sheet_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*cache {
+            Some((revision, sheet)) if *revision == self.revision => sheet.clone(),
+            _ => {
+                let sheet = Sheet::of(&self.document);
+                *cache = Some((self.revision, sheet.clone()));
+                sheet
+            }
+        }
     }
 
     fn cut_cache_entry(&self) -> Option<(CacheKey, Arc<CutGeometry>)> {
@@ -533,13 +569,17 @@ impl DocState {
 
     /// Drops the last simulation's run when its key no longer matches the
     /// document's revision (or the profiles' and the material data's
-    /// revisions, when given), keeping only its summary.
-    pub(crate) fn drop_stale_sim(&mut self, revisions: Option<(u64, u64)>) {
+    /// revisions, the default distance on a roll and where the job goes, when
+    /// given), keeping only its summary.
+    pub(crate) fn drop_stale_sim(&mut self, revisions: Option<(u64, u64, u64, Goes)>) {
         let stale = self.last_sim.as_ref().is_some_and(|r| {
             r.key.doc_id != self.id
                 || r.key.doc_revision != self.revision
-                || revisions.is_some_and(|(p, m)| {
-                    p != r.key.profiles_revision || m != r.key.materials_revision
+                || revisions.is_some_and(|(p, m, gap, goes)| {
+                    p != r.key.profiles_revision
+                        || m != r.key.materials_revision
+                        || gap != r.key.roll_gap
+                        || goes != r.key.goes
                 })
         });
         if stale {
@@ -557,6 +597,11 @@ impl DocState {
         self.last_job = Some(job.clone());
         self.last_sent = Some(job);
         self.last_sent_rev += 1;
+    }
+
+    /// Whether the document is as an Undo or a Redo left it.
+    pub fn came_by_history(&self) -> bool {
+        self.history == Some(self.revision)
     }
 
     /// True for an empty document nobody has touched: no objects, no
@@ -583,6 +628,8 @@ impl DocState {
             path: self.path.clone(),
             dirty: self.dirty,
             saved_from: self.saved_from,
+            history: None,
+            in_use: Default::default(),
             last_job: self.last_job.clone(),
             last_sent: self.last_sent.clone(),
             last_sim: self.last_sim.clone(),
@@ -592,6 +639,7 @@ impl DocState {
             bounds_cache: self.bounds_cache.clone(),
             burst: None,
             cut_cache: Mutex::new(self.cut_cache_entry()),
+            sheet_cache: Mutex::default(),
         }
     }
 
@@ -852,6 +900,14 @@ pub struct Session {
     pub prefs: Preferences,
     /// The saved machines (`machines.toml`).
     pub machines: Machines,
+    /// The machine the person picked for an open design, by its id
+    /// ([`Session::pick_machine`]).
+    pub(crate) machine_picks: std::collections::HashMap<u64, crate::machines::MachineId>,
+    /// The machine an open design stays on without a pick
+    /// ([`Session::keep_on`]).
+    pub(crate) machine_keeps: std::collections::HashMap<u64, crate::machines::MachineId>,
+    /// See [`Session::destination`].
+    pub(crate) goes: crate::destination::Memo,
     /// The job runner: queues and workers per machine, outside the
     /// session lock. Scratch sessions share it.
     pub jobs: Arc<crate::jobs::JobRunner>,
@@ -1086,6 +1142,9 @@ impl Session {
             save_gate: Arc::default(),
             cut_log_rev: 0,
             arranged_profiles,
+            machine_picks: Default::default(),
+            machine_keeps: Default::default(),
+            goes: Default::default(),
             simulator_sends: std::collections::VecDeque::new(),
             cut_log_cache: Mutex::default(),
             materials,
@@ -1113,6 +1172,9 @@ impl Session {
             profiles: self.profiles.clone(),
             prefs: self.prefs.clone(),
             machines: self.machines.clone(),
+            machine_picks: self.machine_picks.clone(),
+            machine_keeps: self.machine_keeps.clone(),
+            goes: Default::default(),
             jobs: Arc::clone(&self.jobs),
             devices: Arc::clone(&self.devices),
             usb_sleep: UsbSleep(Arc::clone(&self.usb_sleep.0)),
@@ -1346,7 +1408,8 @@ impl Session {
     /// build, the preview, the export, the report and the window all read
     /// this one copy.
     pub fn cut_geometry(&self) -> Result<Arc<CutGeometry>, CommandError> {
-        Ok(crate::job::JobInput::of(self)?.cut_geometry())
+        let input = crate::job::JobInput::of_the_design(self)?;
+        Ok(self.cut_geometry_of(&input))
     }
 
     /// The key of the cut geometry of `input`, taken from the open
@@ -1371,7 +1434,7 @@ impl Session {
             plotter_id: plotter.id.clone(),
             material_id: material_id.to_string(),
             tol: plotter.flatten_tolerance_mm,
-            min_width_mm: crate::report::min_width_mm(plotter.blade_offset_mm),
+            min_width_mm: crate::report::min_width_mm(plotter.limit_offset_mm()),
         }
     }
 
@@ -1393,6 +1456,10 @@ impl Session {
     /// and into the document's cache.
     pub(crate) fn cut_geometry_of(&self, input: &crate::job::JobInput) -> Arc<CutGeometry> {
         let st = self.doc();
+        // The cache is of the design with its own preset.
+        if input.plotter.id != st.document.job.plotter_id {
+            return input.cut_geometry();
+        }
         let key = self.cut_key(st, input);
         let (tol, min_width) = (key.tol, key.min_width_mm);
         st.cut_geometry(key, &input.objects, |prev| {
@@ -1407,8 +1474,9 @@ impl Session {
     /// one step as a send cuts it (`JobInput::for_step`): one step of a
     /// document of several steps lacks the other steps' objects, and a pen
     /// step's objects are drawn as they are, not as the document shows
-    /// them, and an input flipped for a cut that mirrors
-    /// ([`crate::job::JobInput::flipped`]) is the cut's, not the canvas's.
+    /// them, and an input flipped for a cut that mirrors or moved to the
+    /// origin ([`crate::job::JobInput::placed`]) is the cut's, not the
+    /// canvas's.
     /// Returns true if stored.
     pub fn offer_cut_geometry(
         &self,
@@ -1421,10 +1489,13 @@ impl Session {
             return false;
         };
         let st = &self.docs[index];
-        // A flipped input is the cut's, never the document's.
-        if input.job.steps.len() != st.document.job.steps.len()
+        // A flipped or moved input is the cut's, never the document's, and
+        // so is one on the preset of the machine the job goes to.
+        if input.plotter.id != st.document.job.plotter_id
+            || input.job.steps.len() != st.document.job.steps.len()
             || input.pen()
             || input.cut_mirror.is_some()
+            || input.start.is_some()
         {
             return false;
         }
@@ -1449,6 +1520,8 @@ impl Session {
                 && r.key.doc_revision == st.revision()
                 && r.key.profiles_revision == self.profiles.revision()
                 && r.key.materials_revision == self.materials_revision()
+                && r.key.roll_gap == self.prefs.roll_start_gap().to_bits()
+                && r.key.goes == self.goes_to(st.id())
         })
     }
 
@@ -1489,7 +1562,7 @@ impl Session {
     /// Reloads the preferences when the file changed since the last look,
     /// at most once per [`PREFS_CHECK_INTERVAL`] at `now`. A file that cannot
     /// be read or parsed keeps the preferences as they are, except that
-    /// agent cuts turn off (fail closed) until the file is fixed; it is
+    /// agent jobs turn off (fail closed) until the file is fixed; it is
     /// read again at the next check, so a passing error heals by itself,
     /// and reported once per change of the file (stderr and
     /// [`Session::take_prefs_warning`]). Returns true if it reloaded them.
@@ -1527,7 +1600,7 @@ impl Session {
                     w.warned = Some(stamp);
                     self.prefs_warning = Some(crate::prefs::warning(
                         &e,
-                        "Keeping the preferences read before, with agent cuts off until the file is fixed.",
+                        "Keeping the preferences read before, with agent jobs off until the file is fixed.",
                     ));
                 }
                 false
@@ -1586,7 +1659,7 @@ impl Session {
 
     /// Notes that this session wrote result lines to the cut log: the next
     /// read sees them, and the materials revision goes up, so "Your
-    /// setting", the fit and Prepare's plan follow.
+    /// setting", the fit and the job's plan follow.
     pub(crate) fn note_result_lines(&mut self) {
         self.cut_log_rev += 1;
         self.materials.revision += 1;
@@ -1594,14 +1667,18 @@ impl Session {
 
     /// Removes the cut log entries `ids` from the journal: one line each,
     /// in one write. Their results leave what the log gives with them, and
-    /// a restore ([`Session::restore_cut_entries`]) brings both back. Only
-    /// the person does this, in the window: no registry command reaches
-    /// it.
+    /// a restore ([`Session::restore_cut_entries`]) brings both back. What
+    /// was kept to run the jobs again is deleted once the lines are
+    /// written, and no restore brings that back. Only the person does
+    /// this, in the window: no registry command reaches it.
     pub fn remove_cut_entries(&mut self, ids: &[String]) -> std::io::Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
         let written = crate::cutlog::append_entries_removed(&self.config_dir, ids);
+        if written.is_ok() {
+            crate::jobs::stored::remove(&self.config_dir, ids);
+        }
         // Also after a failed write: a part of it may be on disk.
         self.note_result_lines();
         written
@@ -1890,9 +1967,13 @@ impl Session {
     /// Drops every stale simulation run (see [`DocState::drop_stale_sim`]),
     /// also those a profile or material data change made stale.
     pub fn drop_stale_sims(&mut self) {
-        let revisions = (self.profiles.revision(), self.materials_revision());
-        for st in &mut self.docs {
-            st.drop_stale_sim(Some(revisions));
+        let (profiles, materials) = (self.profiles.revision(), self.materials_revision());
+        let gap = self.prefs.roll_start_gap().to_bits();
+        for i in 0..self.docs.len() {
+            if self.docs[i].stored_sim().is_some() {
+                let goes = self.goes_to(self.docs[i].id());
+                self.docs[i].drop_stale_sim(Some((profiles, materials, gap, goes)));
+            }
         }
     }
 
@@ -1997,6 +2078,9 @@ impl Session {
             && let Some(why) = crate::commands::meta::out_of_range(&schema, &params)
         {
             return Err(CommandError::InvalidParams(why));
+        }
+        if command.mutates_document() || command.changes_session() {
+            self.note_in_use();
         }
         if !command.mutates_document() {
             let snapshot = command.changes_session().then(|| self.snapshot());
@@ -2405,6 +2489,8 @@ impl Session {
                     st
                 }
                 None => DocState {
+                    history: None,
+                    in_use: Default::default(),
                     id: d.id,
                     document: d.document,
                     selection: d.selection,
@@ -2421,6 +2507,7 @@ impl Session {
                     bounds_cache: HashMap::new(),
                     burst: None,
                     cut_cache: Mutex::default(),
+                    sheet_cache: Mutex::default(),
                 },
             };
             self.docs.push(st);

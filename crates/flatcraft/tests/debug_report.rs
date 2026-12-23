@@ -33,7 +33,7 @@ fn window(dir: &tempfile::TempDir, s: SharedSession, picker: FakePicker) -> (App
         a.with_clock(move || *c.lock().unwrap())
             .with_file_picker(picker)
     });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     app_mut(&mut h).ui.show_debug = true;
     h.run_plan();
     h.run_plan();

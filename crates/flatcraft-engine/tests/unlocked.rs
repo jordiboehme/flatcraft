@@ -161,10 +161,12 @@ fn comparable(r: Result<Value, CommandError>, dir: &std::path::Path) -> String {
     }
 }
 
-/// `v` without `doc_id`: two sessions give their documents other ids.
+/// `v` without `doc_id` and `machine_id`: two sessions give their documents
+/// and machines other ids.
 fn without_doc(mut v: Value) -> Value {
     if let Some(o) = v.as_object_mut() {
         o.remove("doc_id");
+        o.remove("machine_id");
     }
     v
 }
@@ -1263,4 +1265,84 @@ fn journal_note_on_a_logged_job_reads_no_archive() {
     }
     let log = flatcraft_engine::cutlog::read(&config);
     assert_eq!(log.get("a").unwrap().notes.len(), 2);
+}
+
+const TWO_COLOURS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="20" y="80" width="50" height="30" fill="#f00"/><rect x="80" y="80" width="50" height="30" fill="#00f"/></svg>"##;
+
+fn add_two_colours(s: &Shared) -> u64 {
+    let r = locked_run(
+        s,
+        "object.import_svg",
+        json!({ "svg": TWO_COLOURS, "name": "two" }),
+    );
+    r.unwrap()["id"].as_u64().unwrap()
+}
+
+/// Split by colour runs off the lock, and lands however often another
+/// object moves meanwhile. A selection made meanwhile is not split in its
+/// place.
+#[test]
+fn a_split_by_colour_lands_on_the_document_as_it_is_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shared(dir.path());
+    let other = add_svg(&s);
+    let design = add_two_colours(&s);
+    let tries = Arc::new(AtomicUsize::new(0));
+    let t = tries.clone();
+    set_hook(&s, move |s, _| {
+        t.fetch_add(1, Ordering::SeqCst);
+        nudge(s, other);
+        s.lock()
+            .unwrap()
+            .execute("object.select", json!({ "ids": [other] }), Origin::User)
+            .unwrap();
+    });
+    let undo = undo_len(&s);
+    // No ids: the selection, which is the design just imported.
+    let r = unlocked_run(&s, "object.split_by_colour", json!({})).unwrap();
+    assert_eq!(tries.load(Ordering::SeqCst), 1, "split once, then replayed");
+    assert_eq!(r["colours_found"], 2, "{r}");
+    assert_eq!(r.get("revision"), None, "for the window only");
+    assert_eq!(objects(&s), 3);
+    assert_eq!(undo_len(&s), undo + 2, "the move and the split");
+    let g = s.lock().unwrap();
+    let doc = &g.doc().document;
+    assert!(
+        doc.get(flatcraft_core::document::ObjectId(design))
+            .is_none()
+    );
+    assert!(doc.get(flatcraft_core::document::ObjectId(other)).is_some());
+}
+
+/// A design that changed or went away while it was split stays as the
+/// person made it.
+#[test]
+fn a_design_that_changed_meanwhile_is_not_split() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shared(dir.path());
+    let hide = |id: u64| {
+        (
+            "shape.hide",
+            json!({ "id": id, "shapes": [{ "shape": 1 }] }),
+        )
+    };
+    let delete = |id: u64| ("object.delete", json!({ "ids": [id] }));
+    for change in [&hide as &dyn Fn(u64) -> (&'static str, Value), &delete] {
+        let design = add_two_colours(&s);
+        let (command, params) = change(design);
+        let before = objects(&s);
+        let undo = undo_len(&s);
+        set_hook(&s, move |s, _| {
+            s.lock()
+                .unwrap()
+                .execute(command, params.clone(), Origin::User)
+                .unwrap();
+        });
+        let r = unlocked_run(&s, "object.split_by_colour", json!({ "ids": [design] }));
+        assert_eq!(r, Err(unlocked::design_changed()), "{command}");
+        s.lock().unwrap().unlocked_hook = None;
+        assert_eq!(undo_len(&s), undo + 1, "{command}: only the change");
+        let gone = usize::from(command == "object.delete");
+        assert_eq!(objects(&s), before - gone, "{command}");
+    }
 }

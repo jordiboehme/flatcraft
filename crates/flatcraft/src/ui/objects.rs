@@ -22,6 +22,7 @@ use serde_json::json;
 
 use super::context_menu;
 use super::icons::{self, Icon};
+use super::jobs::tree::Swatch;
 use super::prepare::{ObjView, PrepareState, Snapshot};
 use super::rails::{Side, SidePanel};
 use super::theme::Tokens;
@@ -171,6 +172,25 @@ pub const STEP_HEADING_CARD: &str = "A step: these objects are cut together with
 pub const STEP_EYE_CARD: &str = "Hides this step on the mat, so you can work on the others without its lines in the way. It is only a view: a hidden step is still cut.";
 /// The card of the colour swatches of a step.
 pub const STEP_COLOUR_CARD: &str = "The colour of this step's lines on the mat and in the preview. It only helps you tell the steps apart; the plotter never sees it.";
+/// The row label of a step's material colour.
+pub const MATERIAL_COLOUR: &str = "Material colour";
+/// The card of the material colour row and of its named colours.
+pub const MATERIAL_COLOUR_CARD: &str = "The colour of the sheet this step is cut from, or of the pen it draws with, like red vinyl for step 1 and gold for step 2. FlatCraft shows it in Layout, Prepare and Jobs and asks for it when the step's turn comes. With one sheet you can leave it at None. It changes no line of your design.";
+/// The card of the None choice of the material colour.
+pub const MATERIAL_COLOUR_NONE_CARD: &str =
+    "No colour: FlatCraft shows no swatch for this step and does not ask for a colour.";
+/// The name of the button that picks any material colour.
+pub const MATERIAL_COLOUR_OTHER: &str = "Other colour...";
+/// The card of [`MATERIAL_COLOUR_OTHER`].
+pub const MATERIAL_COLOUR_OTHER_CARD: &str =
+    "Pick any colour, for a sheet that is not in the list.";
+
+/// The accessible name of the material colour choice `name` ("None" or
+/// one of `theme::MATERIAL_COLOUR_NAMES`).
+pub fn material_colour_name(name: &str) -> String {
+    format!("{MATERIAL_COLOUR} {name}")
+}
+
 /// The card of Rename in the heading menu.
 pub const STEP_RENAME_CARD: &str = "Give the step a name that says what it does, like \"Pen lines\" or \"Kiss cut\". Enter keeps it, Esc keeps the old one.";
 /// The card of Add step after in the heading menu.
@@ -298,8 +318,8 @@ fn add_step_button(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 }
 
 /// The heading of the step `step` (number `i` in the cut order): the fold
-/// arrow, the colour dot, the name, the tool, the object count and the
-/// eye. The active step's heading is filled in its colour.
+/// arrow, the square of its material colour, or the dot of its step colour
+/// when it has none, the name, the tool, the object count and the eye. The active step's heading is filled in its colour.
 #[allow(clippy::too_many_arguments)]
 fn step_heading(
     ui: &mut Ui,
@@ -336,8 +356,10 @@ fn step_heading(
     }
     let hover = heading_drop(&row, snap, i, step, actions);
     if ui.is_rect_visible(rect) {
+        // A step with a square shows no second colour.
+        let tint = step.material_colour.map_or(colour, |_| t.text_dim);
         let fill = if step.active {
-            colour.gamma_multiply(0.2)
+            tint.gamma_multiply(0.2)
         } else if over {
             t.surface
         } else {
@@ -397,13 +419,23 @@ fn step_heading(
         Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
         egui::Color32::WHITE,
     );
-    // The colour dot.
+    // The step's one mark: the square of its material colour, else the dot
+    // of its step colour.
     let dot = egui::pos2(
         arrow.right() + metrics::SPACE_2 + metrics::ICON_COMPACT / 2.0,
         rect.center().y,
     );
-    ui.painter()
-        .circle_filled(dot, metrics::ICON_COMPACT / 3.0, colour);
+    let mut on_square = false;
+    if let Some(sheet) = step.material_colour {
+        let square = Rect::from_center_size(dot, egui::Vec2::splat(metrics::MARKER_W));
+        let r = ui.interact(square, row.id.with("sheet"), egui::Sense::hover());
+        let s = Swatch::named(sheet);
+        super::jobs::panel::paint_swatch(ui, t, &s, square, &r);
+        on_square = super::jobs::panel::swatch_card(ui, &s, &r);
+    } else {
+        ui.painter()
+            .circle_filled(dot, metrics::ICON_COMPACT / 3.0, colour);
+    }
     let mut text = rect;
     text.set_left(dot.x + metrics::ICON_COMPACT / 2.0 + metrics::SPACE_2);
     text.set_right(rect.right() - TOGGLE - metrics::SPACE_8);
@@ -483,7 +515,9 @@ fn step_heading(
             json!({ "id": step.id, "hidden": !step.hidden }),
         ));
     }
-    super::groups::card(&row, &step.name, STEP_HEADING_CARD, None, false);
+    if !on_square {
+        super::groups::card(&row, &step.name, STEP_HEADING_CARD, None, false);
+    }
     if row.double_clicked() {
         // The first click of the double-click flipped All steps on the
         // active heading: a double-click only renames, so flip it back.
@@ -547,6 +581,146 @@ pub fn colour_swatches(
             picked = Some(c);
         }
     }
+    picked
+}
+
+/// The key of the material colour row of step `step` in document
+/// `doc_id`: the row's picker and the colour it keeps aside belong to
+/// that step alone.
+pub fn material_colour_key(doc_id: u64, step: u32) -> egui::Id {
+    egui::Id::unique(("flatcraft-material-colour", doc_id, step))
+}
+
+/// Where the row `key` keeps the colour of its open picker, in egui's
+/// temp data: `([u8; 3], u64)`, the colour and the pass
+/// (`Context::cumulative_pass_nr`) it was last seen with its picker open.
+pub fn material_colour_pending_id(key: egui::Id) -> egui::Id {
+    key.with("pending")
+}
+
+/// The material colours as swatches: "None" first, the colours of
+/// `Tokens::material_colours` named by `theme::MATERIAL_COLOUR_NAMES`,
+/// then [`MATERIAL_COLOUR_OTHER`], which opens a colour picker. `current`
+/// is marked (a colour not in the list marks "Other colour..."), `key` is
+/// the row's ([`material_colour_key`]). Returns the pick, `Some(None)` for
+/// None. A colour from the picker is returned once, when the picker
+/// closes, so a drag in it is one change; a click on a swatch wins over
+/// it.
+pub fn material_colour_swatches(
+    ui: &mut Ui,
+    t: &Tokens,
+    current: Option<[u8; 3]>,
+    key: egui::Id,
+) -> Option<Option<[u8; 3]>> {
+    let mut picked = None;
+    // A swatch was clicked, also the marked one.
+    let mut swatch_clicked = false;
+    let b = metrics::ICON_BUTTON;
+    let radius = metrics::ICON_COMPACT / 2.0 - 1.0;
+    let choices = std::iter::once(("None", None)).chain(
+        super::theme::MATERIAL_COLOUR_NAMES
+            .iter()
+            .zip(t.material_colours)
+            .map(|(n, c)| (*n, Some(c))),
+    );
+    for (short, colour) in choices {
+        let name = material_colour_name(short);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(b, b), egui::Sense::click());
+        let on = colour == current;
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::accesskit::Role::Button, true, on, name.clone())
+        });
+        if ui.is_rect_visible(rect) {
+            let p = ui.painter();
+            if on || resp.hovered() {
+                p.rect_stroke(
+                    rect,
+                    t.radius,
+                    egui::Stroke::new(1.5, t.text),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let c = rect.center();
+            match colour {
+                Some([r, g, bl]) => {
+                    p.circle_filled(c, radius, egui::Color32::from_rgb(r, g, bl));
+                }
+                None => {
+                    // An empty ring with a slash: no colour.
+                    let d = radius * std::f32::consts::FRAC_1_SQRT_2;
+                    p.line_segment(
+                        [c + egui::vec2(-d, d), c + egui::vec2(d, -d)],
+                        egui::Stroke::new(1.0, t.text_dim),
+                    );
+                }
+            }
+            // A ring on every swatch, so White shows on a light panel.
+            p.circle_stroke(c, radius, egui::Stroke::new(1.0, t.field_border));
+        }
+        let card = if colour.is_none() {
+            MATERIAL_COLOUR_NONE_CARD
+        } else {
+            MATERIAL_COLOUR_CARD
+        };
+        super::groups::card(&resp, &name, card, None, false);
+        if resp.clicked() {
+            swatch_clicked = true;
+            if !on {
+                picked = Some(colour);
+            }
+        }
+    }
+    // Any colour: the picker's colour is kept aside while it is open and
+    // handed out once it closes. Both belong to `key`, so to one step.
+    // A click on a swatch closes the picker too, and is the newer choice:
+    // the picker's colour is dropped then.
+    let other = current.filter(|c| !t.material_colours.contains(c));
+    ui.push_id(key, |ui| {
+        ui.spacing_mut().interact_size = egui::vec2(b, b);
+        let popup_id = ui.auto_id_with("popup");
+        let pending_id = material_colour_pending_id(key);
+        let pass = ui.ctx().cumulative_pass_nr();
+        let stored: Option<([u8; 3], u64)> = ui.data(|d| d.get_temp(pending_id));
+        // Only a colour seen with its picker open in the pass before (or
+        // in this one) counts: a picker that went away unseen (the step
+        // changed, the row was hidden) never writes later.
+        let pending = stored
+            .filter(|(_, seen)| seen + 1 >= pass && !swatch_clicked)
+            .map(|(c, _)| c);
+        let mut rgb = pending.or(current).unwrap_or(t.material_colours[0]);
+        let resp = ui.color_edit_button_srgb(&mut rgb);
+        super::settings::set_name(ui, &resp, MATERIAL_COLOUR_OTHER);
+        ui.ctx().accesskit_node_builder(resp.id, |node| {
+            node.set_toggled(if other.is_some() {
+                egui::accesskit::Toggled::True
+            } else {
+                egui::accesskit::Toggled::False
+            });
+        });
+        super::groups::card(
+            &resp,
+            MATERIAL_COLOUR_OTHER,
+            MATERIAL_COLOUR_OTHER_CARD,
+            None,
+            false,
+        );
+        let pending = if resp.changed() { Some(rgb) } else { pending };
+        if egui::Popup::is_id_open(ui.ctx(), popup_id) {
+            ui.data_mut(|d| match pending {
+                Some(p) => {
+                    d.insert_temp(pending_id, (p, pass));
+                }
+                None => {
+                    d.remove::<([u8; 3], u64)>(pending_id);
+                }
+            });
+        } else {
+            ui.data_mut(|d| d.remove::<([u8; 3], u64)>(pending_id));
+            if let Some(p) = pending.filter(|p| Some(*p) != current) {
+                picked = Some(Some(p));
+            }
+        }
+    });
     picked
 }
 
@@ -920,7 +1094,7 @@ fn filter_field(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot) {
     let why = (!enabled).then_some(FILTER_EMPTY_WHY);
     super::groups::card(&resp, "Filter", FILTER_CARD, why, false);
     // Escape in the field clears it: egui drops the focus before the
-    // keys of Prepare run, so they clear it (`prepare_keys`) when the
+    // keys of Layout run, so they clear it (`prepare_keys`) when the
     // field had the keys last frame.
     st.objects_filter_keys = resp.has_focus();
     st.objects_filter = (!text.is_empty()).then_some((snap.doc_id, text));
@@ -959,7 +1133,7 @@ pub const NOTES_HINT: &str = "Shows or hides the notes of this project: a one-li
 /// The card of the description field.
 pub const DESCRIPTION_HINT: &str = "One line that says what this project is. The Start page shows it under the name, and so does the tab's card. It is saved in the project file.";
 /// The card of the notes field.
-pub const NOTES_FIELD_HINT: &str = "Things to remember the next time you cut this: the mat, which side goes up, a force that worked. They are saved in the project file and show again in the Cut workspace, right above the send button. Undo takes back what you typed.";
+pub const NOTES_FIELD_HINT: &str = "Things to remember the next time you cut this: the mat, which side goes up, a force that worked. They are saved in the project file and show again in the Prepare workspace, right above the send button. Undo takes back what you typed.";
 
 /// A heading that opens and closes a section: a chevron and the title. Its
 /// accessible name is `title`. Returns true when clicked.
@@ -1109,7 +1283,7 @@ pub const GROUP_MEMBER_HINT: &str = "Double-click a member on the mat to change 
 pub const SOURCE_CHANGED_CARD: &str = "Source file changed: the file has changed since the import. Use Reload source in the context menu or in Source in the inspector to bring the change in.";
 
 /// The card of an object row.
-pub const OBJECT_ROW_HINT: &str = "An object on the mat. Click to select it. Double-click to rename. Drag it above or below another row to change which lies in front: lower rows lie in front. The eye hides it, the scissors skip it when cutting.";
+pub const OBJECT_ROW_HINT: &str = "An object on the mat. Click to select it. Double-click to rename. Drag it above or below another row to change which lies in front: lower rows lie in front. The eye hides it, the scissors set it to Skip, so the job leaves it out.";
 
 /// The rows of the children of `parent` (the top level for `None`), in
 /// order, with the members of open groups under their group. With `step`,
@@ -1236,7 +1410,7 @@ fn bridges_row(
     });
     if ui.is_rect_visible(rect) {
         let fill = if selected {
-            t.accent_prepare.gamma_multiply(0.22)
+            t.accent_layout.gamma_multiply(0.22)
         } else if row.contains_pointer() {
             t.surface
         } else {
@@ -1538,7 +1712,7 @@ fn top_level_drop(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Ac
         ui.painter().rect_stroke(
             rect,
             t.radius,
-            egui::Stroke::new(1.5, t.accent_prepare),
+            egui::Stroke::new(1.5, t.accent_layout),
             egui::StrokeKind::Inside,
         );
     }
@@ -1664,7 +1838,7 @@ fn drag_and_drop(
 /// Marks where a held row would land on `rect`: a frame for into, a line
 /// on the top or bottom edge for above or below.
 fn paint_drop(ui: &Ui, rect: egui::Rect, at: Option<DropAt>, t: &Tokens) {
-    let stroke = egui::Stroke::new(1.5, t.accent_prepare);
+    let stroke = egui::Stroke::new(1.5, t.accent_layout);
     let p = ui.painter();
     match at {
         Some(DropAt::Into) => {
@@ -1724,7 +1898,7 @@ fn group_row(
     let hover = drag_and_drop(&row, snap, id, parent, true, actions);
     if ui.is_rect_visible(rect) {
         let fill = if selected {
-            t.accent_prepare.gamma_multiply(0.22)
+            t.accent_layout.gamma_multiply(0.22)
         } else if over {
             t.surface
         } else {
@@ -1840,9 +2014,9 @@ fn group_row(
         )
     };
     let (hint, toggle_name) = if cut {
-        ("Skip cutting", format!("Skip cutting {name}"))
+        ("Skip", format!("Skip {name}"))
     } else {
-        ("Cut again", format!("Cut again {name}"))
+        ("Include again", format!("Include again {name}"))
     };
     if toggle(
         ui,
@@ -1956,7 +2130,7 @@ fn cover_for_toggles(ui: &Ui, rect: Rect, selected: bool, over: bool, t: &Tokens
     let p = ui.painter();
     p.rect_filled(cover, corners, t.panel);
     let fill = if selected {
-        t.accent_prepare.gamma_multiply(0.22)
+        t.accent_layout.gamma_multiply(0.22)
     } else if over {
         t.surface
     } else {
@@ -2012,7 +2186,7 @@ fn object_row(
     let hover = drag_and_drop(&row, snap, o.id, o.parent, false, actions);
     if ui.is_rect_visible(rect) {
         let fill = if selected {
-            t.accent_prepare.gamma_multiply(0.22)
+            t.accent_layout.gamma_multiply(0.22)
         } else if over {
             t.surface
         } else {
@@ -2067,7 +2241,7 @@ fn object_row(
                     Icon::Reload,
                     "Source file changed",
                     SOURCE_CHANGED_CARD,
-                    t.accent_prepare,
+                    t.accent_layout,
                 );
             } else if src.missing.contains(&o.id) {
                 badge(ui, Icon::BrokenLink, "Source file not found", t.danger);
@@ -2090,9 +2264,9 @@ fn object_row(
         )
     };
     let (hint, name) = if o.cut_enabled {
-        ("Skip cutting", format!("Skip cutting {}", o.name))
+        ("Skip", format!("Skip {}", o.name))
     } else {
-        ("Cut again", format!("Cut again {}", o.name))
+        ("Include again", format!("Include again {}", o.name))
     };
     if toggle(
         ui,
@@ -2209,7 +2383,7 @@ fn toggle(
             ui.painter().rect_stroke(
                 rect,
                 t.radius,
-                egui::Stroke::new(1.5, t.accent_prepare),
+                egui::Stroke::new(1.5, t.accent_layout),
                 egui::StrokeKind::Inside,
             );
         }

@@ -4,11 +4,7 @@
 //! back, `object.break_apart` splits objects into one object per shape,
 //! and the checks every shape command shares.
 
-use std::sync::Arc;
-
 use flatcraft_core::document::{Document, Object, ObjectId, Source};
-use flatcraft_core::geometry::{self, CutPath};
-use flatcraft_core::line_style::{LineStyle, RingId, StyleBasis};
 use flatcraft_core::offset::OffsetSource;
 use flatcraft_core::shapes::{ShapeEdit, ShapeIndex, ShapeRef, is_identity};
 use flatcraft_path::containment::signed_area;
@@ -20,14 +16,12 @@ use serde_json::{Value, json};
 use super::object::{About, Anchor, check_angle};
 use super::{command, ids_json, normalize_deg, resolve_ids};
 use crate::auto_group::copies::BREAK_IN_COPY;
-use crate::memo;
-use crate::offset::object::rebase;
 use crate::session::{CommandError, Origin, Session};
 use crate::shapes::apply::RingEdits;
 use crate::shapes::edit::{MIN_SHAPE_MM, reset, set_hidden, transform};
-use crate::shapes::part::{MAX_PARTS, hidden_shapes, page_of, part_svg, parts_at_most};
+use crate::shapes::part::{Built, MAX_PARTS, build, hidden_shapes, parts_at_most, place};
 use crate::shapes::view::{
-    PICK_REACH_MM, SAME_TURN_DEG, ShapesView, base_now, free_aspect, index_now, view_of,
+    PICK_REACH_MM, SAME_TURN_DEG, ShapesView, free_aspect, index_now, view_of,
 };
 
 /// Refused: the object is a test pattern.
@@ -837,26 +831,11 @@ fn breakable(o: &Object) -> Result<Vec<crate::shapes::part::Part>, String> {
     }
 }
 
-/// One part, ready to become an object.
-struct Part {
-    /// Its number in reading order, 1-based.
-    number: usize,
-    /// Its paths in the original's local mm.
-    paths: Vec<CutPath>,
-    /// The style of each of its rings in the original, in the order its
-    /// subpaths are written.
-    styles: Vec<LineStyle>,
-    /// Its page in the original's local mm.
-    page: Rect,
-    bytes: Arc<[u8]>,
-    /// The import of `bytes`.
-    import: memo::Svg,
-}
-
 /// An object to break, with its parts in base order.
 struct Breaking {
     id: ObjectId,
-    parts: Vec<Part>,
+    /// Each part with its number in reading order, 1-based.
+    parts: Vec<(usize, Built)>,
     dropped_hidden: usize,
 }
 
@@ -872,15 +851,6 @@ fn plan(o: &Object, parts: Vec<crate::shapes::part::Part>) -> Result<Breaking, C
             .iter()
             .map(|&r| crate::line_styles::style_of_ring(o, r))
             .collect();
-        let bounds = geometry::bounds(&paths).unwrap_or(Rect::ZERO);
-        let page = page_of(bounds);
-        let bytes: Arc<[u8]> = Arc::from(part_svg(&paths, page).into_bytes());
-        let import = memo::svg(&bytes, memo::Fonts::ForDocument).map_err(|e| {
-            CommandError::Failed(format!(
-                "internal: a part of '{}' does not import: {e}",
-                o.name
-            ))
-        })?;
         let placed = paths
             .iter()
             .map(|p| (placement * p.path.clone()).bounding_box())
@@ -888,19 +858,12 @@ fn plan(o: &Object, parts: Vec<crate::shapes::part::Part>) -> Result<Breaking, C
             .unwrap_or(Rect::ZERO);
         let key = |v: f64| (v * 100.0).round() as i64;
         corners.push((key(placed.y0), key(placed.x0)));
-        out.push(Part {
-            number: 0,
-            paths,
-            styles,
-            page,
-            bytes,
-            import,
-        });
+        out.push((0, build(o, paths, styles)?));
     }
     let mut reading: Vec<usize> = (0..out.len()).collect();
     reading.sort_by_key(|&k| corners[k]);
     for (n, k) in reading.into_iter().enumerate() {
-        out[k].number = n + 1;
+        out[k].0 = n + 1;
     }
     Ok(Breaking {
         id: o.id,
@@ -909,72 +872,20 @@ fn plan(o: &Object, parts: Vec<crate::shapes::part::Part>) -> Result<Breaking, C
     })
 }
 
-/// Gives part `o` the styles of its rings `styles` (in the order its
-/// subpaths are written): one style for all of them becomes the part's
-/// own, else the part takes `object` (the original's style) and each ring
-/// of another style an exception by its key. When the part's rings do not
-/// match `styles` one to one, it keeps `object` alone.
-fn style_part(o: &mut Object, object: &LineStyle, styles: &[LineStyle]) {
-    if let Some(first) = styles.first()
-        && styles.iter().all(|s| s == first)
-    {
-        o.line_style = first.clone();
-        return;
-    }
-    o.line_style = object.clone();
-    let index = index_now(o);
-    if index.rings.len() != styles.len() {
-        return;
-    }
-    for (ring, style) in index.rings.iter().zip(styles) {
-        o.line_styles
-            .set(RingId::Ring(ring.key), Some(style.clone()), object);
-    }
-    o.line_styles.basis = StyleBasis(Some(base_now(o)));
-}
-
 /// Replaces the object `b.id` with its parts, in its place in the document
 /// and in a new group named after it, where it was in the tree. Every
 /// linked outline that lists it lists the parts instead. Returns the group
 /// and the parts in base order.
 fn break_one(doc: &mut Document, b: Breaking) -> (ObjectId, Vec<ObjectId>) {
-    let orig = doc.get(b.id).expect("checked above").clone();
-    let placement = orig.transform.affine(orig.local_bounds);
-    let mut ids = Vec::with_capacity(b.parts.len());
-    for part in b.parts {
-        let name = format!("{} {}", orig.name, part.number);
-        let source = Source::Svg {
-            name: format!("{name}.svg"),
-            bytes: part.bytes,
-        };
-        let id = doc.add(name, source, part.paths);
-        let o = doc.get_mut(id).expect("added above");
-        o.transform = orig.transform;
-        o.transform.center_mm = placement * o.local_bounds.center();
-        o.frame = part.page;
-        o.visible = orig.visible;
-        o.cut_enabled = orig.cut_enabled;
-        o.cut = orig.cut;
-        o.keep = orig.keep;
-        o.step = orig.step;
-        o.parent = orig.parent;
-        // Local 0,0 at the page's top-left, then the geometry its own SVG
-        // gives, so an open or a reload builds the same in the same place.
-        rebase(o);
-        let (import, paths) = part.import;
-        let bounds = geometry::bounds(&paths).unwrap_or(Rect::ZERO);
-        o.share_geometry_anchored(paths, bounds, import.page_frame_mm);
-        style_part(o, &orig.line_style, &part.styles);
-        ids.push(id);
-    }
-    let at = doc
-        .objects
-        .iter()
-        .position(|o| o.id == b.id)
-        .expect("checked above");
-    let parts = doc.objects.split_off(doc.objects.len() - ids.len());
-    doc.objects.splice(at..=at, parts);
-    let group = doc.group(&ids, orig.name.clone());
+    let orig = doc.get(b.id).expect("checked above");
+    let (name, step) = (orig.name.clone(), orig.step);
+    let parts = b
+        .parts
+        .into_iter()
+        .map(|(number, part)| (format!("{name} {number}"), step, part))
+        .collect();
+    let ids = place(doc, b.id, parts);
+    let group = doc.group(&ids, name);
     for o in &mut doc.objects {
         if let Some(offset) = o.offset.as_mut()
             && offset.sources.iter().any(|s| s.object == b.id)
@@ -1064,5 +975,5 @@ command!(
     mutates: true,
     params: BreakApartParams,
     run: run_break_apart,
-    description: "Splits objects into separate objects, one per shape (as object.shapes lists them), in one undo step (the window's Break apart). ids are objects or groups (a group stands for every object in it, at any depth); an empty list means the current selection. Each object breaks into its own new group named after it, which takes the object's place: in its group, if it had one, and in the drawing order. A part is a shape with its holes and keeps the line styles of its lines (see object.set_line_style): one style for all its lines becomes the part's own, else it takes the object's style and its other lines keep theirs; an island in a hole is a part of its own; outer lines of one path that cross stay one part. Shape changes are kept in the parts. Hidden shapes are left out and counted; a hidden hole stays filled. Parts are named \"<name> 1\" to \"<name> n\" in reading order on the mat (top to bottom, then left to right), sit in the group in the file's order, and keep the object's cut options, keep mode, visibility and Cut switch. They are plain shapes: no file link, no linked copies, no shape changes, and a retrace or reload no longer applies. A text (see object.text) breaks into one object per letter shape (the dot of an i is a part of its own), or, drawn as a centre line, one per line; the parts are plain shapes that cut the same lines, and the reply has note \"The text became shapes, one object per letter.\". Only the given linked copies break; the others stay linked. An outline that follows the object follows all its parts. The parts become the selection. An object that cannot be broken is left as it is and listed in skipped: a test pattern, a linked outline (detach it first), a basic shape (see object.add_basic_shape; \"Convert to paths to move parts of a shape.\": convert it with object.text_to_paths first), a picture not traced yet, an object without lines, an object with only one shape, one with more than 500 shapes, and an object with a projection or one that is a projection, as after Move lines to step (see shape.move_to_step; \"Some lines of this object are cut in another step. Move them back first, then break it apart.\"). Refused, and nothing changes, when none of them can be broken, with the first one's reason. Returns {broken: [{from (the object's id, now gone), group (the new group), parts: [id] (in the file's order), dropped_hidden (hidden shapes left out)}], skipped: [{id, why}]}, plus note when a text was broken. Breaking apart anything in an Auto-copy group (see group.auto_copy), a copy, an object of one or the whole group, is refused with \"Break apart does not work inside an Auto-copy group. Turn the group into a normal group first.\" (see group.make_plain).",
+    description: "Splits objects into separate objects, one per shape (as object.shapes lists them), in one undo step (the window's Break apart). ids are objects or groups (a group stands for every object in it, at any depth); an empty list means the current selection. Each object breaks into its own new group named after it, which takes the object's place: in its group, if it had one, and in the drawing order. A part is a shape with its holes and keeps the line styles of its lines (see object.set_line_style): one style for all its lines becomes the part's own, else it takes the object's style and its other lines keep theirs; an island in a hole is a part of its own; outer lines of one path that cross stay one part. Shape changes are kept in the parts. Hidden shapes are left out and counted; a hidden hole stays filled. Parts are named \"<name> 1\" to \"<name> n\" in reading order on the mat (top to bottom, then left to right), sit in the group in the file's order, and keep the object's cut options, keep mode, visibility and Skip. They are plain shapes: no file link, no linked copies, no shape changes, and a retrace or reload no longer applies. A text (see object.text) breaks into one object per letter shape (the dot of an i is a part of its own), or, drawn as a centre line, one per line; the parts are plain shapes that cut the same lines, and the reply has note \"The text became shapes, one object per letter.\". Only the given linked copies break; the others stay linked. An outline that follows the object follows all its parts. The parts become the selection. An object that cannot be broken is left as it is and listed in skipped: a test pattern, a linked outline (detach it first), a basic shape (see object.add_basic_shape; \"Convert to paths to move parts of a shape.\": convert it with object.text_to_paths first), a picture not traced yet, an object without lines, an object with only one shape, one with more than 500 shapes, and an object with a projection or one that is a projection, as after Move lines to step (see shape.move_to_step; \"Some lines of this object are cut in another step. Move them back first, then break it apart.\"). Refused, and nothing changes, when none of them can be broken, with the first one's reason. Returns {broken: [{from (the object's id, now gone), group (the new group), parts: [id] (in the file's order), dropped_hidden (hidden shapes left out)}], skipped: [{id, why}]}, plus note when a text was broken. Breaking apart anything in an Auto-copy group (see group.auto_copy), a copy, an object of one or the whole group, is refused with \"Break apart does not work inside an Auto-copy group. Turn the group into a normal group first.\" (see group.make_plain).",
 );

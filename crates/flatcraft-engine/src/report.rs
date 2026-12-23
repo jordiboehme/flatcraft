@@ -11,7 +11,7 @@
 //! The thresholds live here only ([`min_feature_mm`], [`gap_limit_mm`]), so
 //! a later tuning of the minimum feature size changes every check at once.
 
-use flatcraft_core::document::{CutMode, CutOptions, KeepMode, ObjectId};
+use flatcraft_core::document::{CutMode, CutOptions, KeepMode, ObjectId, StepId, Tool};
 use flatcraft_import::ImportWarning;
 use kurbo::{BezPath, PathEl, Point, Rect, Shape};
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use crate::cutgeom::{self, CLOSE_TOLERANCE_MM, CutPiece, PieceFacts};
 use crate::job::{JobInput, JobObject};
+use crate::start::{Largest, Oversize};
 
 /// What an issue is about. The names are stable: agents match on them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -44,6 +45,9 @@ pub enum Code {
     OutsideArea,
     /// The object is larger than the cutting area.
     LargerThanArea,
+    /// All that is cut is together larger than the roll, where only the size
+    /// counts and not the place ([`crate::start::only_size_counts`]).
+    JobTooLarge,
     /// Text whose font is not installed: it was not drawn, so not cut.
     MissingFont,
     /// Clip paths or masks were ignored; the full shapes are cut.
@@ -63,17 +67,17 @@ pub enum Code {
     DpiIgnored,
     /// The trace dropped shapes below the minimum feature size.
     ShapesDropped,
-    /// Nothing to cut: the document has no objects.
+    /// Nothing to send: the document has no objects.
     EmptyDocument,
-    /// Nothing to cut: these objects are hidden.
+    /// Nothing to send: these objects are hidden.
     Hidden,
-    /// Nothing to cut: these objects are skipped.
+    /// Nothing to send: these objects are skipped.
     Skipped,
-    /// Nothing to cut: these test patterns were cut on their own already
-    /// (Cut selected only), so the job leaves them out until they are put
+    /// Nothing to send: these test patterns were cut on their own already
+    /// (Send selected only), so the job leaves them out until they are put
     /// back.
     CutAlone,
-    /// Nothing to cut: every cut path is shorter than half a plotter step.
+    /// Nothing to send: every cut path is shorter than half a plotter step.
     TooSmall,
     /// Parts of an object that fall out on a material without a backing
     /// sheet (paper, cardstock): the middle of an O in a Stencil object, a
@@ -137,7 +141,7 @@ pub enum Code {
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 39] = [
+    pub const ALL: [Code; 40] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -145,6 +149,7 @@ impl Code {
         Code::ThinSlivers,
         Code::OutsideArea,
         Code::LargerThanArea,
+        Code::JobTooLarge,
         Code::MissingFont,
         Code::ClipIgnored,
         Code::ImagesSkipped,
@@ -189,6 +194,7 @@ impl Code {
             Code::ThinSlivers => "thin_slivers",
             Code::OutsideArea => "outside_area",
             Code::LargerThanArea => "larger_than_area",
+            Code::JobTooLarge => "job_too_large",
             Code::MissingFont => "missing_font",
             Code::ClipIgnored => "clip_ignored",
             Code::ImagesSkipped => "images_skipped",
@@ -234,6 +240,7 @@ impl Code {
             Code::ThinSlivers => "Slivers too thin to cut",
             Code::OutsideArea => "Off the mat",
             Code::LargerThanArea => "Bigger than the mat",
+            Code::JobTooLarge => "Too large for the roll",
             Code::MissingFont => "Missing font",
             Code::ClipIgnored => "Clip or mask ignored",
             Code::ImagesSkipped => "Pictures skipped",
@@ -358,11 +365,15 @@ pub fn issues_json(issues: &[Issue]) -> Value {
 
 // ---------------------------------------------------------------- thresholds
 
+// "Blade offset" below is the one the size limits count from
+// (`PlotterProfile::limit_offset_mm`), not always the one the blade really
+// trails by.
+
 /// The smallest shape the knife cuts cleanly, mm: the tracer's default
 /// minimum feature size for this blade offset. Every size check of the
 /// report uses it.
-pub fn min_feature_mm(blade_offset_mm: f64) -> f64 {
-    flatcraft_import::trace::MIN_FEATURE_BLADE_OFFSETS * blade_offset(blade_offset_mm)
+pub fn min_feature_mm(limit_offset_mm: f64) -> f64 {
+    flatcraft_import::trace::MIN_FEATURE_BLADE_OFFSETS * good_offset(limit_offset_mm)
 }
 
 /// The narrowest filled shape the knife cuts, mm: half the blade offset.
@@ -370,21 +381,21 @@ pub fn min_feature_mm(blade_offset_mm: f64) -> f64 {
 /// cut cannot follow them; the cut geometry drops such slivers. Every
 /// width limit follows from the blade offset like this one and
 /// [`min_feature_mm`].
-pub fn min_width_mm(blade_offset_mm: f64) -> f64 {
-    if blade_offset_mm == 0.0 {
+pub fn min_width_mm(limit_offset_mm: f64) -> f64 {
+    if limit_offset_mm == 0.0 {
         // No blade (a pen): nothing swings, so only shapes thinner than
         // the flatten tolerance are left out.
         return PEN_MIN_WIDTH_MM;
     }
-    MIN_WIDTH_BLADE_OFFSETS * blade_offset(blade_offset_mm)
+    MIN_WIDTH_BLADE_OFFSETS * good_offset(limit_offset_mm)
 }
 
 /// The shortest dash the knife cuts cleanly, mm: 4 times the blade
 /// offset (0.2 mm for a pen). A shorter cut of a line style is made this
 /// long when it is cut, so this is the length `dash_too_short` checks
 /// against and its fix sets.
-pub fn min_dash_mm(blade_offset_mm: f64) -> f64 {
-    cutgeom::dashes::min_dash_mm(min_width_mm(blade_offset_mm))
+pub fn min_dash_mm(limit_offset_mm: f64) -> f64 {
+    cutgeom::dashes::min_dash_mm(min_width_mm(limit_offset_mm))
 }
 
 /// [`min_width_mm`] for a blade offset of exactly 0 (a pen): the default
@@ -397,9 +408,9 @@ pub const MIN_WIDTH_BLADE_OFFSETS: f64 = 0.5;
 /// The blade offset, or the default 0.25 mm for a broken value (negative or
 /// not finite; 0, a pen, is handled where it matters, see
 /// [`min_width_mm`]).
-fn blade_offset(blade_offset_mm: f64) -> f64 {
-    if blade_offset_mm.is_finite() && blade_offset_mm > 0.0 {
-        blade_offset_mm
+fn good_offset(limit_offset_mm: f64) -> f64 {
+    if limit_offset_mm.is_finite() && limit_offset_mm > 0.0 {
+        limit_offset_mm
     } else {
         0.25
     }
@@ -453,7 +464,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
     }
 }
 
-fn quoted(name: &str) -> String {
+pub(crate) fn quoted(name: &str) -> String {
     let name: String = name
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -634,8 +645,8 @@ struct Shapes {
     hairline_widths: (f64, f64),
     /// Filled paths that give nothing to cut.
     no_area: usize,
-    /// Filled shapes dropped as slivers.
-    slivers: usize,
+    /// What was dropped: `slivers` and `fell_apart` count.
+    left: PieceFacts,
     /// Strokes at least [`WIDE_STROKE_MM`] wide that Auto cuts once.
     cut_once: usize,
 }
@@ -724,6 +735,11 @@ fn pieces_as(
             return (p.clone(), g.facts(o.id));
         }
     }
+    // A check fills in the Auto threshold, which changes nothing of the
+    // cut: a design of thousands of points is not cut a second time.
+    if let Some(own) = input.cut_geometry().alone(o, options) {
+        return own;
+    }
     let affine = o.transform.affine(o.local_bounds);
     // The lines that are not cut solid stay out, as in the shared cut,
     // unless the object's own mode cuts across objects.
@@ -787,7 +803,7 @@ fn measure(input: &JobInput, o: &JobObject, options: &CutOptions, min_feature: f
     let mut m = Shapes {
         hairline_widths: (f64::INFINITY, 0.0),
         no_area: facts.no_area,
-        slivers: facts.slivers,
+        left: facts,
         ..Shapes::default()
     };
     let gap_limit = gap_limit_mm(min_feature);
@@ -887,6 +903,9 @@ pub fn object_bounds(input: &JobInput, o: &JobObject) -> Option<Rect> {
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub area: Option<Rect>,
+    /// Set where only the size counts and not the place: `area` is then as
+    /// large as this, and where it lies says nothing.
+    pub largest: Option<Largest>,
     pub tolerance_mm: f64,
     pub min_feature_mm: f64,
     /// The narrowest filled shape the knife cuts ([`min_width_mm`]).
@@ -895,19 +914,29 @@ pub struct Limits {
 
 impl Limits {
     pub fn of(input: &JobInput) -> Self {
-        let area = crate::commands::effective_media(&input.plotter, &input.job)
-            .ok()
-            .and_then(|(m, _)| {
-                // The limit area: on a roll an object below the design is
-                // inside as long as the machine can feed that far.
-                input
-                    .plotter
-                    .cutting_area_for(&m.id, input.job.roll_width_mm)
-            });
+        let is_blade = |o: &JobObject| {
+            let step = input.job.step(o.step);
+            step.is_some_and(|s| s.tool == Tool::Blade)
+        };
+        let blade = input.objects.iter().any(is_blade);
+        let largest = crate::start::largest(&input.plotter, &input.job, blade);
+        let by_size = largest.map(|l| Rect::new(0.0, 0.0, l.width_mm, l.height_mm));
+        let in_place = || {
+            crate::commands::effective_media(&input.plotter, &input.job)
+                .ok()
+                .and_then(|(m, _)| {
+                    // The limit area: on a roll an object below the design is
+                    // inside as long as the machine can feed that far.
+                    input
+                        .plotter
+                        .cutting_area_for(&m.id, input.job.roll_width_mm)
+                })
+        };
         Self {
-            area,
+            area: by_size.or_else(in_place),
+            largest,
             tolerance_mm: input.plotter.flatten_tolerance_mm,
-            min_feature_mm: min_feature_mm(input.plotter.blade_offset_mm),
+            min_feature_mm: min_feature_mm(input.plotter.limit_offset_mm()),
             min_width_mm: input.min_width_mm(),
         }
     }
@@ -977,6 +1006,17 @@ fn check_light_until(
                 seen.push(key);
             }
             report.issues.push(i);
+        }
+    }
+    if let Some(t) = &input.too_large {
+        // One word for the whole job, not one for each object of it.
+        let counted = |id: &u64| t.counted.iter().any(|c| c.id.0 == *id);
+        let asked = |c: &crate::start::Counted| ids.is_none_or(|ids| ids.contains(&c.id));
+        report
+            .issues
+            .retain(|i| i.code != Code::LargerThanArea || !i.object_ids.iter().any(counted));
+        if t.counted.iter().any(asked) {
+            report.issues.push(job_too_large(input, t));
         }
     }
     report.issues.extend(overflow_issues(input, ids));
@@ -1271,14 +1311,8 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
         });
     }
     let strips = object_strips(input, o, limits);
-    if m.slivers > 0 || strips > 0 {
-        issues.push(thin_slivers(
-            o,
-            m.slivers,
-            strips,
-            limits,
-            Severity::Warning,
-        ));
+    if m.left.slivers > 0 || strips > 0 {
+        issues.push(thin_slivers(o, m.left, strips, limits, Severity::Warning));
     }
     // Made by the weld across objects, so read from the shared cut
     // geometry (it holds the weld under its backmost object), never from
@@ -1313,7 +1347,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
                 them.2
             ),
             hint: format!(
-                "To cut around the stroke instead, set Strokes to Outline in the Cut panel. A band thinner than {} may tear; the report then says so.",
+                "To cut around the stroke instead, set Strokes to Outline in the Lines section in Layout. A band thinner than {} may tear; the report then says so.",
                 mm(limits.min_feature_mm)
             ),
             // No fix: Outline makes a band under the minimum feature
@@ -1332,8 +1366,11 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
     }
     // An object that does not fit its Auto-arrange group waits under the
     // frame, maybe off the mat: it is not cut, so its place is no issue.
-    if let (Some(area), Some(b), None) = (limits.area, bounds, o.overflow_of) {
-        issues.extend(area_issue(o, b, area, &shared));
+    // Nor is a job by its size judged by what it does not cut.
+    if let (Some(area), Some(b), None) = (limits.area, bounds, o.overflow_of)
+        && (limits.largest.is_none() || o.cut_enabled)
+    {
+        issues.extend(area_issue(o, b, area, limits.largest, &shared));
     }
     issues.extend(outline_issues(o, limits));
     issues.extend(shapes_issues(o, &shared));
@@ -1386,7 +1423,7 @@ fn has_exceptions(o: &JobObject) -> bool {
 /// style; a style of single lines or a pattern is the person's to change.
 fn dash_too_short(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Issue> {
     let styles = o.line_styles.as_deref()?;
-    let min = min_dash_mm(input.plotter.blade_offset_mm);
+    let min = min_dash_mm(input.plotter.limit_offset_mm());
     let scale = (o.transform.scale_x * o.transform.scale_y).abs().sqrt();
     let cut_of = |style: &flatcraft_core::line_style::LineStyle| {
         let v = style.shortest_cut_mm()?;
@@ -1416,10 +1453,10 @@ fn dash_too_short(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Iss
                 description: format!(
                     "Sets the cut length to {}, {}.{}",
                     mm(min),
-                    if input.plotter.blade_offset_mm == 0.0 {
+                    if input.plotter.limit_offset_mm() == 0.0 {
                         "the shortest dash a pen draws"
                     } else {
-                        "4 times the blade offset"
+                        "the shortest cut the blade makes cleanly"
                     },
                     shared_note(shared)
                 ),
@@ -1538,8 +1575,8 @@ pub fn nowhere_for(found: &[NowhereIssue], ids: Option<&[ObjectId]>) -> Vec<Issu
 /// The fixes:
 /// - when the object and its projections are None as whole objects, with
 ///   no line of a style of its own, "Cut it here" sets the object back to
-///   Cut (`object.set_line_style`), also for a text or a linked outline;
-/// - else "Cut them here" sets the lines back to the object's style (Cut
+///   Solid (`object.set_line_style`), also for a text or a linked outline;
+/// - else "Cut them here" sets the lines back to the object's style (Solid
 ///   when the object's style is None) with `shape.set_line_style`, which
 ///   does not work on a text, a linked outline or a test pattern: no fix
 ///   there;
@@ -1645,7 +1682,7 @@ fn find_cut_nowhere(doc: &flatcraft_core::document::Document) -> Vec<NowhereIssu
             Some(Fix {
                 label: "Cut it here".into(),
                 description: format!(
-                    "Sets {name} back to Cut, so it is cut in its own step.{}",
+                    "Sets {name} back to Solid, so it is cut in its own step.{}",
                     shared_note(&shared)
                 ),
                 command: "object.set_line_style".into(),
@@ -1851,7 +1888,7 @@ fn round_factor(f: f64) -> String {
 }
 
 /// The hint of [`Code::ThinSlivers`].
-pub const THIN_SLIVERS_HINT: &str = "Both edges of such a thin strip lie inside the swing of the blade tip, so the knife cannot follow them. Make the shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out, so the shape comes out as several pieces.";
+pub const THIN_SLIVERS_HINT: &str = "Both edges of such a thin strip lie inside the swing of the blade tip, so the knife cannot follow them. Make the shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out, so the shape may come out as several pieces.";
 
 /// The hint of [`Code::ThinSlivers`] when it names only strips between
 /// two shapes ([`thin_strips`]).
@@ -1863,11 +1900,11 @@ pub const THIN_STRIPS_HINT_PLAIN: &str = "Both edges of such a strip are cut, bu
 
 /// The hint of [`Code::ThinSlivers`] when it names both slivers and
 /// strips between two shapes.
-pub const THIN_SLIVERS_AND_STRIPS_HINT: &str = "A filled sliver is thinner than half the blade offset: both of its edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves it out. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app, or with Edit shapes.";
+pub const THIN_SLIVERS_AND_STRIPS_HINT: &str = "Both edges of a part that is left out lie inside the swing of the blade tip, so the knife cannot follow them. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app, or with Edit shapes.";
 
 /// [`THIN_SLIVERS_AND_STRIPS_HINT`] for an object that cannot be entered
 /// to edit its shapes (a linked outline): without Edit shapes.
-pub const THIN_SLIVERS_AND_STRIPS_HINT_PLAIN: &str = "A filled sliver is thinner than half the blade offset: both of its edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves it out. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app.";
+pub const THIN_SLIVERS_AND_STRIPS_HINT_PLAIN: &str = "Both edges of a part that is left out lie inside the swing of the blade tip, so the knife cannot follow them. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app.";
 
 /// [`THIN_STRIPS_HINT`] for a text: its letters are made in FlatCraft,
 /// so the advice is about the text's own settings. A text's strips lie
@@ -1911,27 +1948,19 @@ fn object_strips(input: &JobInput, o: &JobObject, limits: &Limits) -> usize {
     )
 }
 
-/// The `thin_slivers` issue: `slivers` filled slivers of `o` are dropped,
+/// The `thin_slivers` issue: the filled slivers in `facts` of `o` are dropped,
 /// and `strips` thin strips between two of its shapes ([`thin_strips`])
 /// are cut along both edges and may tear.
 fn thin_slivers(
     o: &JobObject,
-    slivers: usize,
+    facts: PieceFacts,
     strips: usize,
     limits: &Limits,
     severity: Severity,
 ) -> Issue {
-    let sliver_text = (slivers > 0).then(|| {
-        let (what, verb) = if slivers == 1 {
-            ("1 filled sliver is".to_string(), "is")
-        } else {
-            (format!("{slivers} filled slivers are"), "are")
-        };
-        format!(
-            "{what} thinner than {}, half the blade offset, so {verb} not cut.",
-            mm(limits.min_width_mm)
-        )
-    });
+    let slivers = facts.slivers;
+    let sliver_text =
+        (slivers > 0).then(|| crate::cutgeom::too_thin(facts, &mm(limits.min_width_mm)));
     let strip_text = (strips > 0).then(|| {
         let feature = mm(limits.min_feature_mm);
         if strips == 1 {
@@ -2341,7 +2370,7 @@ fn group_by_shape(rings: &mut [(usize, Lines)]) {
 pub(crate) fn thin_slivers_issue(
     input: &JobInput,
     o: &JobObject,
-    slivers: usize,
+    facts: PieceFacts,
     pieces: &[CutPiece],
 ) -> Option<Issue> {
     let limits = Limits::of(input);
@@ -2358,8 +2387,8 @@ pub(crate) fn thin_slivers_issue(
             o.text,
         )
     };
-    (slivers > 0 || strips > 0)
-        .then(|| thin_slivers(o, slivers, strips, &limits, Severity::Warning))
+    (facts.slivers > 0 || strips > 0)
+        .then(|| thin_slivers(o, facts, strips, &limits, Severity::Warning))
 }
 
 /// The `fill_ignored` issue of an object the job does cut.
@@ -2407,12 +2436,12 @@ fn fill_ignored(
         },
         paths: n,
         message: format!(
-            "{}: {what} thinner than {}, so the cut mode Object outlines cuts nothing of {them}.",
+            "{}: {what} thinner than {}, so the line mode Object outlines cuts nothing of {them}.",
             quoted(&o.name),
             mm(tolerance)
         ),
         hint: if lines_ok {
-            "The cut mode All lines cuts every path as drawn, these too.".into()
+            "The line mode All lines cuts every path as drawn, these too.".into()
         } else {
             "All lines would cut these, but cut the filled shapes of this object as open lines. Draw these lines as strokes, or move them to their own object.".into()
         },
@@ -2420,7 +2449,7 @@ fn fill_ignored(
             vec![Fix {
                 label: "Cut all lines".into(),
                 description: format!(
-                    "Switches this object to the cut mode All lines: every path is cut as drawn, filled or not.{}",
+                    "Switches this object to the line mode All lines: every path is cut as drawn, filled or not.{}",
                     shared_note(&shared)
                 ),
                 command: "object.set_cut_options".into(),
@@ -2613,8 +2642,14 @@ fn vanished_issue(o: &JobObject, f: &crate::job::OutlineFacts) -> Issue {
 }
 
 /// The issue of an object with bounds `b` that is larger than `area` or
-/// does not lie inside it.
-fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issue> {
+/// does not lie inside it. With `largest` only its size counts.
+fn area_issue(
+    o: &JobObject,
+    b: Rect,
+    area: Rect,
+    largest: Option<Largest>,
+    shared: &[u64],
+) -> Option<Issue> {
     // The slack of `inside` on one edge: anything not larger than this
     // fits, and clamped to the left (top) edge it passes `inside`.
     // Anything larger gets "Scale to fit".
@@ -2622,13 +2657,17 @@ fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issu
     let name = quoted(&o.name);
     let id = o.id.0;
     if b.width() > area.width() + EPS || b.height() > area.height() + EPS {
-        let message = format!(
-            "{name} is {} x {}, larger than the cutting area ({} x {}).",
-            mm(b.width()).trim_end_matches(" mm"),
-            mm(b.height()),
-            mm(area.width()).trim_end_matches(" mm"),
-            mm(area.height())
-        );
+        let too_large = largest.and_then(|l| l.too_large(b.size()));
+        let in_place = || {
+            format!(
+                "{name} is {} x {}, larger than the cutting area ({} x {}).",
+                mm(b.width()).trim_end_matches(" mm"),
+                mm(b.height()),
+                mm(area.width()).trim_end_matches(" mm"),
+                mm(area.height())
+            )
+        };
+        let message = too_large.map_or_else(in_place, |t| t.of_object(&name));
         // Test patterns only tell the truth at their true size: no
         // scaling for them. A pattern object can be packed narrower; tests
         // brought in from a file cannot.
@@ -2641,7 +2680,11 @@ fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issu
                 object_ids: vec![id],
                 paths: 0,
                 message,
-                hint: OUTLINE_AREA_HINT.into(),
+                hint: if largest.is_some() {
+                    crate::start::OUTLINE_SIZE_HINT.into()
+                } else {
+                    OUTLINE_AREA_HINT.into()
+                },
                 fixes: Vec::new(),
             });
         }
@@ -2671,6 +2714,27 @@ fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issu
         } else {
             " If it then sticks out, Move onto the mat puts it on."
         };
+        if let Some(t) = too_large {
+            // Any anchor: the place does not matter.
+            args["anchor"] = json!("center");
+            return Some(Issue {
+                code: Code::LargerThanArea,
+                severity: Severity::Error,
+                object_ids: shared.to_vec(),
+                paths: 0,
+                message,
+                hint: t.advice(),
+                fixes: vec![Fix {
+                    label: "Scale to fit the roll".into(),
+                    description: format!(
+                        "Scales the object down, keeping its proportions, until it fits on the roll.{}",
+                        shared_note(shared)
+                    ),
+                    command: "object.scale".into(),
+                    args,
+                }],
+            });
+        }
         return Some(Issue {
             code: Code::LargerThanArea,
             severity: Severity::Error,
@@ -2691,7 +2755,7 @@ fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issu
             }],
         });
     }
-    if crate::commands::inside(b, area) {
+    if largest.is_some() || crate::commands::inside(b, area) {
         return None;
     }
     // A box up to EPS wider than the area goes to its left (top) edge;
@@ -3102,10 +3166,47 @@ fn touching_boxes(boxes: &[Rect]) -> Vec<(usize, usize)> {
     out.into_iter().collect()
 }
 
+/// True when what is cut of `a` and `b` can meet on one sheet: they are in
+/// one step, or in two blade steps that are not on different sheets
+/// ([`crate::steps::on_different_sheets`]; `cutting` are the
+/// [`cutting_steps`]). A pen cuts nothing, so what it draws never meets what
+/// another step cuts or draws.
+fn on_one_sheet(
+    input: &JobInput,
+    cutting: &std::collections::BTreeSet<StepId>,
+    a: &JobObject,
+    b: &JobObject,
+) -> bool {
+    a.step == b.step
+        || !(drawn(input, a)
+            || drawn(input, b)
+            || crate::steps::on_different_sheets(&input.job, a.step, b.step, |id| {
+                cutting.contains(&id)
+            }))
+}
+
+/// The steps that hold something to cut; a job leaves out the others. The
+/// rule of `jobs::freeze::holds_a_cut`.
+fn cutting_steps(input: &JobInput) -> std::collections::BTreeSet<StepId> {
+    input
+        .objects
+        .iter()
+        .filter(|o| o.cut_enabled && !crate::bridge::is_bridge(o))
+        .map(|o| o.step)
+        .collect()
+}
+
+/// True when `o` is in a pen step.
+fn drawn(input: &JobInput, o: &JobObject) -> bool {
+    input.job.step(o.step).is_some_and(|s| s.tool == Tool::Pen)
+}
+
 /// The hints about pairs of objects that nearly touch or overlap, for
 /// the pairs with at least one object of `ids` (every pair when `None`).
 /// Only objects that are cut count: a hidden or skipped object is not on
-/// the sheet. Pairs inside one top-level group (letters set as separate
+/// the sheet. Objects on two different sheets are no pair ([`on_one_sheet`]),
+/// and of the objects a pen draws in one step only an overlap is named: a
+/// pen tears no thin strip. Pairs inside one top-level group (letters set as separate
 /// objects) come as one `group_objects_close` hint per group, so a tight
 /// word does not flood the report; pairs across groups or with a loose
 /// object stay one hint each. Pairs and groups the person turned off
@@ -3157,8 +3258,10 @@ fn pair_issues(
     let held: Vec<Vec<ObjectId>> = cut.bridges.as_ref().map_or_else(Vec::new, |l| {
         l.per_bridge.keys().map(|id| l.hosts_of(*id)).collect()
     });
+    let cutting = cutting_steps(input);
     let ctx = PairContext {
         input,
+        cutting: &cutting,
         limits,
         limit,
         tolerance,
@@ -3178,9 +3281,10 @@ fn pair_issues(
         if !wanted(a) && !wanted(b) {
             continue;
         }
-        if follows(a, b) || follows(b, a) {
+        if follows(a, b) || follows(b, a) || !on_one_sheet(input, &cutting, a, b) {
             continue;
         }
+        let pen = drawn(input, a);
         // Two objects one bridge holds together are meant to touch.
         if held
             .iter()
@@ -3206,6 +3310,9 @@ fn pair_issues(
                 thin = thin_seen_strip(&cut, back, front, limit).map(|w| (w, back, front));
             }
         }
+        if pen && !matches!(pair, Some(Pair::Overlap)) {
+            continue;
+        }
         let group = (a.unit == b.unit && a.unit != a.id && b.unit != b.id).then_some(a.unit);
         let in_group = match (&pair, thin) {
             (Some(Pair::Overlap), _) => Some(Code::ObjectsOverlap),
@@ -3213,7 +3320,8 @@ fn pair_issues(
             (None, None) => None,
         };
         if let (Some(g), Some(code)) = (group, in_group) {
-            if input.ignored_groups.contains(&g) || ignored(code, a, b) {
+            // The group hint is about strips a blade cannot cut.
+            if pen || input.ignored_groups.contains(&g) || ignored(code, a, b) {
                 continue;
             }
             let at = match in_groups.iter().position(|(x, _, _)| *x == g) {
@@ -3240,9 +3348,14 @@ fn pair_issues(
                     object_ids: vec![a.id.0, b.id.0],
                     paths: 0,
                     message: format!(
-                        "{} and {} overlap, so the knife cuts through both.",
+                        "{} and {} overlap, so {}.",
                         capitalized(&seen_name(&cut, a)),
-                        seen_name(&cut, b)
+                        seen_name(&cut, b),
+                        if pen {
+                            "the pen draws both, one over the other"
+                        } else {
+                            "the knife cuts through both"
+                        }
                     ),
                     hint: OBJECTS_OVERLAP_HINT.into(),
                     fixes: merge_fix(input, a, b)
@@ -3332,6 +3445,7 @@ fn pair_issues(
 /// grown box and which boxes touch.
 struct PairContext<'a> {
     input: &'a JobInput,
+    cutting: &'a std::collections::BTreeSet<StepId>,
     limits: &'a Limits,
     limit: f64,
     tolerance: f64,
@@ -3405,8 +3519,8 @@ fn capitalized(text: &str) -> String {
 
 /// "Merge into one outline": sets `a` and `b` to merged outline, so they
 /// are cut as one welded shape and the knife no longer cuts through both.
-/// Offered only when they would weld (shown, cut, the same keep mode,
-/// painted areas that overlap): then the hint is gone after it. Not
+/// Offered only when they would weld (shown, cut, in one step, the same
+/// keep mode, painted areas that overlap): then the hint is gone after it. Not
 /// offered for objects that are only close: merging does not bridge a gap,
 /// so the hint would stay. Not offered when either object is in visible
 /// outline, which the person chose for overlaps, nor when either has
@@ -3416,7 +3530,8 @@ fn merge_fix(input: &JobInput, a: &JobObject, b: &JobObject) -> Option<Fix> {
     // A visible outline is a choice about overlaps already: merging would
     // undo it.
     let visible = |o: &JobObject| o.cut.mode == CutMode::VisibleOutline;
-    if visible(a)
+    if a.step != b.step
+        || visible(a)
         || visible(b)
         || has_exceptions(a)
         || has_exceptions(b)
@@ -3433,7 +3548,12 @@ fn merge_fix(input: &JobInput, a: &JobObject, b: &JobObject) -> Option<Fix> {
     Some(Fix {
         label: "Merge into one outline".into(),
         description: format!(
-            "Sets both objects to Merged outline, so they are cut as one piece: one cut around both and none where they overlap. One undo step.{note}"
+            "Sets both objects to Merged outline, so they are {} where they overlap. One undo step.{note}",
+            if drawn(input, a) {
+                "drawn as one shape: one line around both and none"
+            } else {
+                "cut as one piece: one cut around both and none"
+            }
         ),
         command: "object.set_cut_options".into(),
         args: json!({ "ids": [a.id.0, b.id.0], "mode": "merged_outline" }),
@@ -3542,6 +3662,7 @@ fn move_apart_fix<'a>(
         }
         let d = dir * shift;
         if let Some(area) = ctx.limits.area
+            && ctx.limits.largest.is_none()
             && !crate::commands::inside(start + d, area)
         {
             continue;
@@ -3606,6 +3727,7 @@ fn creates_a_pair<'a>(
         let grown = ctx.grown[m] + d;
         (0..ctx.cuttable.len())
             .filter(|k| !moved.contains(k))
+            .filter(|&k| on_one_sheet(ctx.input, ctx.cutting, ctx.cuttable[m].0, ctx.cuttable[k].0))
             .filter(|&k| {
                 let g = ctx.grown[k];
                 g.x0 <= grown.x1 && grown.x0 <= g.x1 && g.y0 <= grown.y1 && grown.y0 <= g.y1
@@ -3658,16 +3780,16 @@ pub fn show_fix(ids: &[u64]) -> Fix {
     }
 }
 
-/// The fix that turns cutting back on for skipped objects: "Cut it" or
-/// "Cut them".
+/// The fix that takes skipped objects back into the job: "Include it
+/// again" or "Include them again".
 pub fn cut_fix(ids: &[u64]) -> Fix {
     Fix {
         label: if ids.len() == 1 {
-            "Cut it".into()
+            "Include it again".into()
         } else {
-            "Cut them".into()
+            "Include them again".into()
         },
-        description: "Turns cutting back on for the skipped objects.".into(),
+        description: "Takes the skipped objects back into the job.".into(),
         command: "object.set_cut".into(),
         args: json!({ "ids": ids_value(ids), "cut": true }),
     }
@@ -3694,8 +3816,8 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
             severity: Severity::Info,
             object_ids: Vec::new(),
             paths: 0,
-            message: "The document is empty, so there is nothing to cut.".into(),
-            hint: "Import an SVG, a PDF or an image (Import in the ribbon, or drop a file on the window), or make test patterns.".into(),
+            message: "The document is empty, so there is nothing to send.".into(),
+            hint: "Import a design in Layout, or drop a file on the window.".into(),
             fixes: Vec::new(),
         });
         return out;
@@ -3735,10 +3857,10 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
             object_ids: ids.clone(),
             paths: 0,
             message: format!(
-                "{} {verb} set to skip, so the knife leaves {them} out.",
+                "{} {verb} set to Skip, so the job leaves {them} out.",
                 names(&list)
             ),
-            hint: format!("Turn cutting back on for {them}."),
+            hint: format!("Include {them} again."),
             fixes: vec![cut_fix(&ids)],
         });
     }
@@ -3791,9 +3913,10 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
         let Some(o) = input.objects.iter().find(|o| o.id == *id) else {
             continue;
         };
-        let slivers = input.cut_geometry().facts(*id).slivers;
+        let facts = input.cut_geometry().facts(*id);
+        let slivers = facts.slivers;
         if slivers > 0 {
-            out.push(thin_slivers(o, slivers, 0, &limits, Severity::Error));
+            out.push(thin_slivers(o, facts, 0, &limits, Severity::Error));
         }
         if slivers > 0 && *no_area == 0 {
             // The slivers are the reason; there is no other path.
@@ -3864,6 +3987,45 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
     out
 }
 
+/// The one issue of a job that is larger than its roll: the words of the
+/// refusal ([`crate::start::TooLarge::text`]), the objects that are too large
+/// on their own (else every object that is cut), and the fix for one of them.
+pub fn job_too_large(input: &JobInput, t: &Oversize) -> Issue {
+    let alone = t.alone();
+    let of_input = |id: ObjectId| input.objects.iter().find(|o| o.id == id);
+    // One fix for one object, or for linked copies, which share their scale.
+    let fixes = alone
+        .first()
+        .and_then(|first| of_input(first.id))
+        .map(|o| (o, members(input, o)))
+        .filter(|(_, shared)| alone.iter().all(|c| shared.contains(&c.id.0)))
+        .and_then(|(o, shared)| {
+            let (w, h) = (t.size.max_width_mm, t.size.max_height_mm);
+            let largest = Largest {
+                width_mm: w,
+                height_mm: h,
+                widest_mm: w,
+            };
+            let area = Rect::new(0.0, 0.0, w, h);
+            area_issue(o, object_bounds(input, o)?, area, Some(largest), &shared)
+        })
+        .map_or_else(Vec::new, |i| i.fixes);
+    let named: Vec<&crate::start::Counted> = if alone.is_empty() {
+        t.counted.iter().collect()
+    } else {
+        alone
+    };
+    Issue {
+        code: Code::JobTooLarge,
+        severity: Severity::Error,
+        object_ids: named.iter().map(|c| c.id.0).collect(),
+        paths: 0,
+        message: t.size.text(),
+        hint: t.hint(),
+        fixes,
+    }
+}
+
 /// The issues of objects the planner found outside the cutting area.
 pub fn out_of_area(input: &JobInput, ids: &[ObjectId]) -> Vec<Issue> {
     let limits = Limits::of(input);
@@ -3876,8 +4038,8 @@ pub fn out_of_area(input: &JobInput, ids: &[ObjectId]) -> Vec<Issue> {
         .iter()
         .filter(|o| ids.contains(&o.id) && o.overflow_of.is_none())
     {
-        let Some(i) =
-            object_bounds(input, o).and_then(|b| area_issue(o, b, area, &members(input, o)))
+        let Some(i) = object_bounds(input, o)
+            .and_then(|b| area_issue(o, b, area, limits.largest, &members(input, o)))
         else {
             continue;
         };
@@ -3940,6 +4102,10 @@ pub(crate) mod tests {
     /// bars) on a grid at 9.2 mm, 25 to a row, so neighbouring squares are
     /// 1.2 mm apart: the same density whatever `n`.
     fn sheet(n: usize) -> JobInput {
+        input_of(&sheet_doc(n))
+    }
+
+    fn sheet_doc(n: usize) -> flatcraft_core::document::Document {
         use flatcraft_core::document::{Document, JobSettings, Source};
         use flatcraft_core::geometry::CutPath;
         let mut doc = Document::new(JobSettings::single(
@@ -3978,6 +4144,10 @@ pub(crate) mod tests {
             let o = doc.get_mut(id).unwrap();
             o.transform.center_mm = o.local_bounds.center();
         }
+        doc
+    }
+
+    fn input_of(doc: &flatcraft_core::document::Document) -> JobInput {
         let dir = tempfile::tempdir().unwrap();
         let store = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
         let plotter = store.plotter("file-output-gpgl-cameo2").unwrap();
@@ -3990,7 +4160,69 @@ pub(crate) mod tests {
         let material = s
             .resolve_material(doc.job.primary(), &plotter, None)
             .unwrap();
-        JobInput::from_parts(&doc, plotter, &material)
+        JobInput::from_parts(doc, plotter, &material)
+    }
+
+    /// The check reads the cut geometry that is there. It cuts no object
+    /// again, and says the same as with a fresh cut.
+    #[test]
+    fn a_check_does_not_cut_a_design_twice() {
+        use crate::cutgeom::tests::NECK_OPENINGS;
+        let mut doc = sheet_doc(1);
+        let id = doc.objects[0].id;
+        // Two squares joined by a bar thinner than the knife can cut.
+        let bell = "M10 10H20V14.97H40V10H50V20H40V15.03H20V20H10Z";
+        let o = doc.get_mut(id).unwrap();
+        let mut path = o.geometry[0].clone();
+        path.path = BezPath::from_svg(bell).unwrap();
+        path.paint.fill = Some(flatcraft_core::geometry::FillRule::NonZero);
+        o.geometry = std::sync::Arc::new(vec![path]);
+        let input = input_of(&doc);
+        let o = &input.objects[0];
+        assert_eq!(o.cut.auto_threshold_mm, None, "it follows the blade");
+        let built = input.cut_geometry();
+        assert_eq!(built.facts(id).slivers, 1);
+        let filled_in = CutOptions {
+            auto_threshold_mm: Some(o.cut.threshold_or(Limits::of(&input).min_feature_mm)),
+            ..o.cut
+        };
+        let affine = o.transform.affine(o.local_bounds);
+        let (tol, width) = (input.tolerance_mm(), input.min_width_mm());
+        let (fresh, facts, _) = cutgeom::object_pieces(&o.geometry, &filled_in, affine, tol, width);
+        NECK_OPENINGS.set(0);
+        let report = check_light(&input, None);
+        assert!(report.issues.iter().any(|i| i.code == Code::ThinSlivers));
+        assert_eq!(NECK_OPENINGS.get(), 0, "nothing is cut again");
+        let (pieces, found) = pieces_as(&input, o, &filled_in);
+        assert_eq!((&*pieces, found), (&fresh, facts));
+        // Another mode is another cut.
+        let other = CutOptions {
+            mode: CutMode::AllLines,
+            ..o.cut
+        };
+        assert!(built.alone(o, &other).is_none());
+    }
+
+    /// The steps the hints count are the steps a send runs: a hidden,
+    /// skipped or already cut object and a bridge cut nothing.
+    #[test]
+    fn the_hints_and_a_send_know_the_same_steps() {
+        use flatcraft_core::bridge::Bridge;
+        use flatcraft_core::document::Step;
+        let mut doc = sheet_doc(6);
+        for k in 1..6 {
+            let id = StepId(k as u32 + 1);
+            doc.job.steps.push(Step::new(id, "Step", "copy-paper"));
+            doc.objects[k].step = id;
+        }
+        doc.objects[1].visible = false;
+        doc.objects[2].cut_enabled = false;
+        doc.objects[3].cut_alone = true;
+        doc.objects[4].bridge = Some(Bridge::new(vec![[0.0, 0.0], [5.0, 0.0]], 2.0));
+        let run = crate::journal::cutting_steps(&doc);
+        assert_eq!(run, [StepId(1), StepId(6)]);
+        let hints: Vec<StepId> = cutting_steps(&input_of(&doc)).into_iter().collect();
+        assert_eq!(hints, run);
     }
 
     /// The pair check compares boxes only within grid cells: twice the

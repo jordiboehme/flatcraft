@@ -1,16 +1,14 @@
-//! Every card and line text of the Materials window (spec Part 5 and
+//! Every card and line text of Materials (spec Part 5 and
 //! Part 9 copy, the rest in FlatCraft's voice). No em-dash anywhere.
 
 use flatcraft_engine::test_project::TestRoom;
 
+use crate::ui::Workspace;
 use crate::ui::inspector::blocks::HintButton;
 
-/// The window's title, the Window menu item and the shortcut row.
+/// The title of its row in Settings, the Window menu item and the shortcut
+/// row.
 pub const TITLE: &str = "Materials";
-/// The accessible name of the × at the top right.
-pub const CLOSE_NAME: &str = "Close Materials";
-pub const CLOSE_HINT: &str =
-    "Closes the Materials window. Escape closes it too. Your job keeps what you picked.";
 
 /// The List | Graph switch.
 pub const LIST: &str = "List";
@@ -28,7 +26,7 @@ pub const TYPE: &str = "Type";
 pub const ALL_TYPES: &str = "All types";
 pub const TYPE_HINT: &str = "Shows one type of material and its products only. A type is a kind of material, like permanent adhesive vinyl; a product is one brand's roll or sheet of it.";
 pub const BRAND: &str = "Brand";
-pub const ALL_BRANDS: &str = "All";
+pub const ALL_BRANDS: &str = "All brands";
 pub const BRAND_HINT: &str = "Shows the products of one brand only. Types belong to no brand, so they step aside while a brand is picked.";
 pub const SHOWN: &str = "Shown";
 pub const SHOWN_HINT: &str = "Narrows the list by what you know about a material. Pick Everything to see the whole list again.";
@@ -96,18 +94,39 @@ pub const YOURS_HINT: &str =
 pub const CLIP_TITLE: &str = "Out of reach";
 
 /// The card of a row.
-pub const ROW_HINT: &str =
-    "Click to see its details on the right. Double-click or press Enter to use it in this job.";
+pub const ROW_HINT: &str = "Click to see its details on the right. Double-click or press Enter to put it on the step named at the top.";
+/// The card of a row while no design is open to put it on: the person came
+/// from Home.
 pub const ROW_HINT_HOME: &str = "Click to see its details on the right. Open a project first to use it in a job: then a double-click or Enter does it.";
 
+/// The card of a row while the design has no machine that is there.
+pub const ROW_HINT_NO_MACHINE: &str = "Click to see its details on the right. Pick a machine first, in the Prepare bar: then a double-click or Enter puts it on the step named at the top.";
+
 /// The list when nothing matches.
-pub const NO_ROWS: &str = "Nothing matches. Try fewer letters, or pick Everything, All types and All to see the whole list.";
+pub const NO_ROWS: &str = "Nothing matches. Try fewer letters, or pick Everything, All types and All brands to see the whole list.";
+/// The title of the details panel.
+pub const DETAILS_TITLE: &str = "Material details";
+/// Its rail with nothing selected.
+pub const NONE_PICKED_RAIL: &str = "No material picked";
 /// The detail panel with nothing selected.
 pub const PICK_ONE: &str = "Pick a material to see where it cuts best.";
 
-/// The footer's button and its card.
+/// The details of a picked material that is not there: of a design from
+/// another computer, or deleted elsewhere.
+pub const NOT_HERE: &str = "This material is not on this computer. Pick another one in the list.";
+/// The details when the plotter preset of the design is gone and no machine
+/// is picked in the bar.
+pub const NO_NUMBERS: &str = "The plotter preset of this design is missing. Pick a machine in the toolbar to see the numbers.";
+/// The same for the preset of the machine picked in the bar.
+pub const NO_NUMBERS_MACHINE: &str = "The plotter preset of this machine is missing. Pick another machine in the toolbar to see the numbers.";
+
+/// The notice of a click that does not count.
+pub const MISSED: &str = "Something changed just now, so nothing was done. Look again, then click.";
+
+/// The bar's button for a material of your own, and its card.
 pub const NEW_MATERIAL: &str = "New material...";
 pub const NEW_MATERIAL_HINT: &str = "Adds a material of your own, for a roll or sheet that is not in the list. Pick the closest type, and it borrows its starting values from there.";
+/// The card of the line at the foot.
 pub const FOOTER_HINT: &str = "What FlatCraft knows: the kinds of material, the brand products, the cut reports that came with it, and the cuts you rated yourself.";
 
 /// "14 types · 6 products · 0 reports · 0 of your cuts".
@@ -119,20 +138,52 @@ pub fn footer(types: usize, products: usize, reports: usize, own: usize) -> Stri
 
 /// The last entry of every material picker and its card.
 pub const BROWSE: &str = "Browse materials...";
-pub const BROWSE_HINT: &str = "Opens the Materials window: every material with its best settings for your machine, to search, compare and pick one for this job.";
+pub const BROWSE_HINT: &str = "Goes to Materials: every material with its best settings for your machine, to search, compare and put one on this step.";
 /// The Layers button on the Job card's material row.
 pub const OPEN_IN: &str = "Open in Materials";
-pub const OPEN_IN_HINT: &str = "Opens this material in the Materials window: your setting, what FlatCraft suggests, how sure it is, and the other materials next to it.";
+pub const OPEN_IN_HINT: &str = "Goes to Materials with this one picked: your setting, what FlatCraft suggests, how sure it is, and the other materials next to it.";
 /// The row in Settings and its button.
-pub const SETTINGS_ROW_HINT: &str = "Opens the Materials window: every material with your settings and FlatCraft's suggestions for your machine. Your own materials are made there too.";
-pub const SETTINGS_OPEN: &str = "Open Materials...";
+pub const SETTINGS_ROW_HINT: &str = "Goes to Materials: every material with your settings and FlatCraft's suggestions for your machine. Your own materials are made there too.";
+pub const SETTINGS_OPEN: &str = "Go to Materials";
 /// The button on the troubleshooter's force item.
 pub const TROUBLESHOOT_OPEN: &str = "Open Materials";
-pub const TROUBLESHOOT_OPEN_HINT: &str = "Opens this material in the Materials window: the force FlatCraft suggests for your machine, how sure it is, and what worked for you before. Your job changes only when you pick something there.";
+pub const TROUBLESHOOT_OPEN_HINT: &str = "Closes this helper and goes to Materials with this one picked: the force FlatCraft suggests for your machine, how sure it is, and what worked for you before. Your job changes only when you pick something there.";
 
-/// The notice after a row was put into the job.
-pub fn used(name: &str) -> String {
-    format!("{name} is in the job now. Locked and loaded.")
+// ---------------------------------------------------------------- what it works on
+
+/// What Materials puts a material on: "Kiss cut of Felt coasters", or the
+/// design's name when it has one step. `step` is the name of the step and,
+/// when another step has the same name, its place in the job's order and how
+/// many steps there are: "Kiss cut (2 of 3) of Felt coasters".
+pub fn target(step: Option<(&str, Option<(usize, usize)>)>, design: &str) -> String {
+    match step {
+        None => design.to_string(),
+        Some((name, None)) => format!("{name} of {design}"),
+        Some((name, Some((at, of)))) => format!("{name} ({at} of {of}) of {design}"),
+    }
+}
+/// The line at the top, and its card.
+pub fn target_line(target: &str) -> String {
+    format!("Puts materials on: {target}")
+}
+pub const TARGET_HINT: &str = "This is the step a material goes on when you press Use this material. To pick another one, go to Prepare or Layout, or click the tab of another design.";
+/// The same for a person who came from Home.
+pub const LOOKING: &str = "Just looking around. Open a project to put a material on it.";
+pub const LOOKING_HINT: &str = "You came from Home, so nothing here changes a design. If one is open already, click its tab and the buttons work on it.";
+/// The button that leads back, and its card.
+pub fn back(place: Workspace) -> String {
+    format!("Back to {}", place.name())
+}
+pub fn back_hint(place: Workspace) -> &'static str {
+    match place {
+        Workspace::Home => "Goes back to Home. What you changed here stays.",
+        _ => "Goes back to your design. What you changed here stays.",
+    }
+}
+
+/// The notice after a material was put on `target`.
+pub fn used(name: &str, target: &str) -> String {
+    format!("{name} is on {target} now. Locked and loaded.")
 }
 
 /// Search words the search card names; each finds rows (tested).
@@ -143,7 +194,7 @@ pub const SEARCH_EXAMPLES: [&str; 3] = ["ORACAL", "oracal", "651"];
 /// The heading's card: what the panel shows and for which machine.
 pub fn heading_hint(machine: &str) -> String {
     format!(
-        "The material you picked in the list. The numbers below are for {machine}, the machine picked at the top."
+        "The material you picked in the list. The numbers below are for {machine}, the machine picked in the toolbar."
     )
 }
 /// The second line of a type's heading.
@@ -213,21 +264,21 @@ pub const DISAGREE_HINT: &str = "Some of your cuts at the same force say differe
 pub const LOWER: &str = "Lower";
 pub const STANDARD: &str = "Standard";
 pub const HIGHER: &str = "Higher";
-pub const LSH_HINT: &str = "Gentler, the suggestion, or firmer, all inside the range that works. Sets this job only. They set your machine's own force numbers, even when the Materials window shows grams.";
+pub const LSH_HINT: &str = "Gentler, the suggestion, or firmer, all inside the range that works. Sets this step only. They set your machine's own force numbers, even when Materials shows grams.";
 pub const USE_THIS: &str = "Use this";
 pub const USE_THIS_HINT: &str =
-    "Try the suggestion for this job. If it works, it becomes your setting.";
+    "Try the suggestion for this step. If it works, it becomes your setting.";
 /// What stands in Use this's place while the job cuts with the
 /// suggestion (no setting of your own yet), and its card.
 pub const IN_USE: &str = "In use";
-pub const IN_USE_HINT: &str = "The job cuts with this suggestion now: you have no setting of your own for this material on this machine yet. Rate a cut that worked and it becomes your setting.";
+pub const IN_USE_HINT: &str = "The step cuts with this suggestion now: you have no setting of your own for this material on this machine yet. Rate a cut that worked and it becomes your setting.";
 
 /// The actions and their cards.
 pub const ACTIONS_TITLE: &str = "Actions";
 pub const ACTIONS_HINT: &str = "What you can do with this material: put it into your job, save a setting, cut a test, or keep your own copy.";
-pub const USE_IN_JOB: &str = "Use in this job";
-pub const USE_IN_JOB_HINT: &str = "Puts this material into the step you are working on. Its values follow: your setting, else the suggestion. One step to undo.";
-pub const USE_IN_JOB_ALREADY: &str = "The step you are working on cuts this material already.";
+pub const USE_IN_JOB: &str = "Use this material";
+pub const USE_IN_JOB_HINT: &str = "Puts this material on the step named at the top. Its values follow: your setting, else the suggestion. One step to undo.";
+pub const USE_IN_JOB_ALREADY: &str = "The step named at the top has this material already.";
 pub const SAVE_SETTING: &str = "Save as my setting";
 pub const SAVE_SETTING_HINT: &str = "Know a good setting already? Save it and FlatCraft uses it every time on this machine. No test cut needed.";
 pub const LADDER: &str = "Cut a force ladder";
@@ -298,15 +349,16 @@ pub fn unlink_name(name: &str) -> String {
     format!("Unlink {name}")
 }
 
-/// Why the job's actions are dimmed (spec Review Focus 2 and F11).
+/// Why the job's actions are dimmed: the person came from Home, or the
+/// step or the machine is another one (F11).
 pub const NO_DOCUMENT: &str =
     "Open a project first: these set the values of the job you are working on.";
 pub fn other_material(name: &str) -> String {
-    format!("The step you are working on cuts {name}. Use in this job first.")
+    format!("The step named at the top cuts {name}. Press Use this material first.")
 }
 pub fn other_machine(machine: &str, job_machine: &str) -> String {
     format!(
-        "These numbers are for {machine}, but your job cuts on {job_machine}. Pick {machine} in the job first, or pick {job_machine} at the top of this window."
+        "These numbers are for {machine}, but your job cuts on {job_machine}. Pick {machine} under Machine in Prepare first, or pick {job_machine} in the toolbar."
     )
 }
 /// Why "Narrow it down" is dimmed, for each reason of the engine.
@@ -348,7 +400,7 @@ pub const NOTES_HINT: &str = "Your own notes on this material: where you bought 
 pub fn cuts_title(n: usize) -> String {
     format!("Cuts ({n})")
 }
-pub const CUTS_HINT: &str = "Every rated cut FlatCraft uses for this material on the machine picked at the top, also cuts from other machines: yours first, then the reports that came with FlatCraft. The hidden ones wait folded at the end.";
+pub const CUTS_HINT: &str = "Every rated cut FlatCraft uses for this material on the machine picked in the toolbar, also cuts from other machines: yours first, then the reports that came with FlatCraft. The hidden ones wait folded at the end.";
 pub const NO_CUTS: &str = "No cuts here yet. Every legend starts with a test cut.";
 /// The fold of the hidden cuts: "3 hidden".
 pub fn hidden(n: usize) -> String {
@@ -374,7 +426,7 @@ pub const DELETE_RESULT_HINT: &str = "Deletes this result you added or saved, fo
 /// Why a worked ladder square cannot become the setting.
 pub fn cut_elsewhere(machine: &str) -> String {
     format!(
-        "This square was cut on {machine}. Pick {machine} at the top of this window to save it as your setting there."
+        "This square was cut on {machine}. Pick {machine} in the toolbar to save it as your setting there."
     )
 }
 pub const CUT_OTHER_BLADE: &str = "This square was cut with another blade than the one in the machine now. Your setting is for the blade in the machine: cut a new ladder with it.";
@@ -572,7 +624,7 @@ pub const FORM_MAT_TACK: &str = "Mat tack";
 pub const FORM_MAT_TACK_HINT: &str = "How sticky the cutting mat should be: light for thin paper, standard for most things, strong for stiff card that would shift.";
 pub const FORM_OVERCUT: &str = "Overcut (mm)";
 pub const FORM_FROM_BACK: &str = "Cut from the back";
-/// The same word as the plotter preset's box (Settings, Plotters).
+/// The same word as the plotter preset's box (Machines, Presets).
 pub const FORM_STEADY: &str = "Steady feed";
 /// Added to the Steady feed card.
 pub const FORM_STEADY_HINT: &str = "FlatCraft sends it on the Cameo 1, Cameo 2 and Portrait 1. Like a good bassline, you notice it most on the long runs.";
@@ -650,7 +702,7 @@ pub const LINK_YOURS_HINT: &str = "Links your material to the built-in product n
 pub const ADD_TITLE: &str = "Add a result";
 /// Why Add a result... is dimmed.
 pub const ADD_NO_MACHINE: &str =
-    "Add a result needs one of your machines that FlatCraft drives. Add one in Manage machines.";
+    "Add a result needs one of your machines that FlatCraft drives. Add one in Machines.";
 pub const ADD_MATERIAL: &str = "Material";
 pub const ADD_MATERIAL_HINT: &str =
     "The material you cut: the one picked in the list. Pick another one there first.";

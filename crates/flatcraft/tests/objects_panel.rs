@@ -85,7 +85,7 @@ fn prepare_at(width: f32) -> (tempfile::TempDir, SharedSession, AppHarness, Scen
     let s = session(&dir);
     let sc = scene(&s);
     let mut h = harness_sized(&dir, s.clone(), [width, 900.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     (dir, s, h, sc)
 }
@@ -259,7 +259,7 @@ fn notes_fold_shows_first_words() {
     scene(&s);
     exec(&s, "document.set_notes", json!({ "notes": NOTES }));
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     // Folded at first, the header shows the first words on its one line.
     assert!(h.query_by_label("Project notes").is_none(), "folded");
@@ -322,7 +322,7 @@ fn right_rail_shows_job_and_selection() {
         &sum.parts[1..],
         [plotter, job.material, job.mat, job.strategy]
     );
-    let rail = h.get_by_label_contains("Open the Cut and Job panel");
+    let rail = h.get_by_label_contains("Open the Object and Job panel");
     let rect: Rect = rail.rect();
     assert!(rect.width() <= rails::RAIL_W + 0.5, "the rail stays narrow");
     // The rail reads the same text.
@@ -345,11 +345,14 @@ fn right_rail_shows_job_and_selection() {
     assert_eq!(sum.parts.len(), 4, "the job only: {:?}", sum.parts);
     // A click opens the panel.
     let c = h
-        .get_by_label_contains("Open the Cut and Job panel")
+        .get_by_label_contains("Open the Object and Job panel")
         .rect()
         .center();
     click_at(&mut h, c);
-    assert!(h.query_by_label("Collapse the Cut and Job panel").is_some());
+    assert!(
+        h.query_by_label("Collapse the Object and Job panel")
+            .is_some()
+    );
 }
 
 #[test]
@@ -518,14 +521,14 @@ fn a_filter_field_that_is_not_drawn_never_takes_an_escape() {
         if step == "rail" {
             h.get_by_label("Collapse the Objects panel").click();
         } else {
-            app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+            app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
         }
         h.run_plan();
         app_mut(&mut h).ui.prepare.objects_filter_keys = true;
         h.run_plan();
         assert!(!app(&h).ui.prepare.objects_filter_keys, "{step}");
     }
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     // Escape now clears the selection, as always, and keeps the filter.
     h.key_press(Key::Escape);
@@ -561,7 +564,7 @@ fn filtered_survives_a_long_rail_summary_cut_short() {
         json!({ "ids": [sc.square], "cut": false }),
     );
     let mut h = harness_sized(&dir, s.clone(), [900.0, 300.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     set_filter(&mut h, &s, "circ");
     let left = painted(&h)

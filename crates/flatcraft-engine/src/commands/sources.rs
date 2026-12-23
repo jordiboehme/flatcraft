@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::object::{
-    Found, blade_offset_mm, report_of, trace_findings, trace_report, warning_text,
+    Found, limit_offset_mm, report_of, trace_findings, trace_report, warning_text,
 };
 use super::project::lexical;
 use super::{NoParams, check_exists, command, expand_ids, ids_json, resolve_ids};
@@ -458,7 +458,7 @@ pub(crate) struct Rebuilt {
 pub(crate) fn rebuild(
     source: &Source,
     bytes: &[u8],
-    blade_offset_mm: f64,
+    limit_offset_mm: f64,
 ) -> Result<Rebuilt, ImportError> {
     match source {
         Source::Svg { .. } => {
@@ -487,7 +487,7 @@ pub(crate) fn rebuild(
             })
         }
         Source::Raster { trace, .. } => {
-            let (t, paths) = crate::memo::trace(bytes, trace, blade_offset_mm)?;
+            let (t, paths) = crate::memo::trace(bytes, trace, limit_offset_mm)?;
             let (warnings, _) = trace_report(&t, trace.invert);
             let found = Found::Trace(trace_findings(&t, trace.invert));
             Ok(Rebuilt {
@@ -534,7 +534,7 @@ fn reload_one(
     warnings: &mut Vec<String>,
     found: &mut Vec<Issue>,
 ) -> Outcome {
-    let blade = blade_offset_mm(s);
+    let blade = limit_offset_mm(s);
     let project = s.doc().path.clone();
     let Some(o) = s.doc().document.get(id) else {
         return Outcome::Failed;

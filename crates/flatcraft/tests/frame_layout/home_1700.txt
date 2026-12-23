@@ -1,0 +1,32 @@
+Button	Help	1607 11 1641 37
+Button	Settings	1571 11 1605 37
+Button	Machines	1535 11 1569 37
+Button	Home	184 11 218 37
+Button	File	220 12 257 37
+Button	Save	259 11 293 37
+Button	Undo	295 11 329 37
+Button	Redo	331 11 365 37
+Button	Untitled 1	378 11 471 37
+Button	Close Untitled 1	450 16 466 32
+Button	New document	473 11 507 37
+Button	Workspace	16 44 111 132
+Button	Collapse the Machines panel	1658 147 1680 169
+Button	Show in Jobs (0)	1365 858 1477 883
+Button	Manage machines...	1485 858 1617 883
+Splitter	Resize panel	1349 136 1355 892
+Button	New project	140 275 401 351
+Button	Import design...	413 275 674 351
+Button	Open...	686 275 947 351
+Button	Test patterns	959 275 1220 351
+Button	Make something	140 484 492 746
+Button	Pantry labels	504 484 856 746
+Button	Iron-on shirt motif	868 484 1220 746
+Button	Stencil	140 764 492 1026
+Button	Gift tags	504 764 856 1026
+Button	Window star	868 764 1220 1026
+Button	Maker quotes	140 1044 492 1306
+canvas.prepare	inf inf -inf -inf
+canvas.cut	inf inf -inf -inf
+canvas.jobs	none
+machines.rect	1352 136 1692 892
+machines.rail	none

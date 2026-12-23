@@ -54,7 +54,7 @@ fn window(
     let id = setup(&s);
     run(&s, "object.select", json!({ "ids": [id] }));
     let mut h = harness_sized(dir, s.clone(), [1400.0, 900.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     (s, h, id)
 }
@@ -163,7 +163,7 @@ fn type_in_panel(h: &mut AppHarness, label: &str, value: &str) {
     h.run_plan();
 }
 
-/// Opens the Cut section's Advanced part.
+/// Opens the Lines section's Advanced part.
 fn open_advanced(h: &mut AppHarness) {
     if in_panel(h, line_style::CUT_LENGTH).is_empty() {
         panel_node(h, "Advanced").click();
@@ -187,7 +187,7 @@ fn exceptions(s: &SharedSession, id: u64) -> Vec<(RingId, LineStyle)> {
 fn the_row_sets_the_objects_style() {
     let dir = tempfile::tempdir().unwrap();
     let (s, mut h, id) = window(&dir, import_square);
-    assert_eq!(value(&mut h, line_style::ROW), "Cut");
+    assert_eq!(value(&mut h, line_style::ROW), "Solid");
     assert!(hover_says(&mut h, line_style::ROW, line_style::ROW_CARD));
     let undo = undo_len(&s);
     pick(&mut h, Choice::Fold);
@@ -204,7 +204,7 @@ fn inside_the_row_sets_the_picked_lines() {
     let dir = tempfile::tempdir().unwrap();
     let (s, mut h, id) = window(&dir, two_squares);
     inside_with(&mut h, id, 1);
-    assert_eq!(value(&mut h, line_style::ROW), "Cut");
+    assert_eq!(value(&mut h, line_style::ROW), "Solid");
     let undo = undo_len(&s);
     pick(&mut h, Choice::TearOff);
     assert_eq!(undo_len(&s), undo + 1, "one undo step");
@@ -245,7 +245,7 @@ fn use_the_objects_style_removes_the_exception() {
     pick(&mut h, Choice::Object);
     assert_eq!(undo_len(&s), undo + 1, "one undo step");
     assert!(exceptions(&s, id).is_empty());
-    assert_eq!(value(&mut h, line_style::ROW), "Cut");
+    assert_eq!(value(&mut h, line_style::ROW), "Solid");
 }
 
 #[test]
@@ -635,7 +635,7 @@ fn the_line_tool_draws_a_fold_line() {
     let s = session(&dir);
     s.lock().unwrap().prefs.panel_settings = PanelUser::Open;
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let v = known_view(&mut h, kurbo::Point::new(60.0, 40.0));
@@ -1060,7 +1060,7 @@ fn a_line_too_short_for_one_dash_is_drawn_dotted_with_its_card() {
     assert_eq!(line_style::TOO_SHORT_TITLE, "Too short for one dash");
     assert_eq!(
         line_style::TOO_SHORT_CARD,
-        "This line is shorter than one dash, so it is not cut. Make it longer, pick shorter dashes, or set it to Cut."
+        "This line is shorter than one dash, so it is not cut. Make it longer, pick shorter dashes, or set it to Solid."
     );
 }
 
@@ -1353,4 +1353,44 @@ fn a_second_snapshot_of_an_unchanged_document_reads_no_line_styles() {
     assert_eq!(again.objects.len(), first.objects.len());
     assert!(again_with_job.job_input.is_some());
     drop(s);
+}
+
+/// The Undo of the reset notice is for the reload alone: an edit of an
+/// agent that came after it takes it away.
+#[test]
+fn an_edit_after_the_reload_takes_the_undo_of_the_reset_notice_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pair.svg");
+    std::fs::write(&file, TWO_SQUARES).unwrap();
+    let (s, mut h, id) = window(&dir, |s| {
+        let id = import_file(s, &file);
+        run(
+            s,
+            "shape.set_line_style",
+            json!({ "id": id, "shapes": [{ "shape": 2 }], "style": "fold" }),
+        );
+        id
+    });
+    std::fs::write(&file, TWO_SQUARES.replace(" M70 20 H100 V50 H70 Z", "")).unwrap();
+    app_mut(&mut h).long.set_runner(|session, work| {
+        let reply = flatcraft::ui::long::run(session, work)?;
+        let star = json!({ "kind": "star", "center_mm": [150.0, 150.0] });
+        session
+            .lock()
+            .unwrap()
+            .execute("object.add_basic_shape", star, Origin::Agent)
+            .unwrap();
+        Ok(reply)
+    });
+    let doc_id = s.lock().unwrap().doc().id();
+    let ctx = h.ctx.clone();
+    let reload = flatcraft::ui::Action::run(doc_id, "object.reload", json!({ "ids": [id] }));
+    app_mut(&mut h).apply(&ctx, vec![reload]);
+    h.run_plan();
+    wait_for_long(&mut h);
+    let notes = &app(&h).ui.toasts;
+    let text = inside::line_reset_notice(1);
+    let note = notes.iter().find(|t| t.text == text).expect("a notice");
+    assert_eq!(note.action, None);
+    assert_eq!(s.lock().unwrap().doc().document.objects.len(), 2);
 }

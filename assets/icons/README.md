@@ -1,11 +1,11 @@
 # Icons
 
-Lucide icons (https://github.com/lucide-icons/lucide), tag 1.79.0.
+Lucide icons (https://github.com/lucide-icons/lucide), tag 1.96.0.
 Licensed under the ISC License, see LICENSE (copied from the same tag).
 
 Each file is icons/<name>.svg from
-https://raw.githubusercontent.com/lucide-icons/lucide/1.79.0/icons/<name>.svg, unchanged,
-except the two files below.
+https://raw.githubusercontent.com/lucide-icons/lucide/1.96.0/icons/<name>.svg, unchanged,
+except the files below.
 
 - `plotter.svg` is FlatCraft's own icon, not a Lucide icon: a cutting plotter (a carriage
   on a rail over a sheet, with a small blade tip), drawn in the Lucide style (24 grid,
@@ -15,6 +15,9 @@ except the two files below.
   in place of the solid line. The dots are drawn as round-capped zero-length segments,
   because the renderer leaves out the last dot of a `stroke-dasharray` and the app's
   crisp style would turn round dash caps square.
+- `copy-glyph.ttf` is a font with one glyph, the Lucide icon "copy" (ISC) at the clipboard
+  sign U+1F4CB: egui's colour picker writes that sign on its copy button, and IBM Plex has
+  no picture for it.
 
 | App icon | Lucide name |
 | --- | --- |
@@ -24,7 +27,7 @@ except the two files below.
 | Delete | trash |
 | Scale | scaling |
 | Rotate | rotate-cw |
-| Mirror, Mirror (Cut bar group) | square-axis-dashed-vertical (formerly flip-horizontal) |
+| Mirror, Mirror (Prepare bar group) | square-axis-dashed-vertical (formerly flip-horizontal) |
 | Align, Align middle | align-center-horizontal |
 | Arrange | layout-grid |
 | Undo | undo-2 |
@@ -43,7 +46,7 @@ except the two files below.
 | EyeOff | eye-off |
 | Plus | plus |
 | Close | x |
-| Broken link | link-2-off |
+| Broken link | link-horizontal-off (formerly link-2-off) |
 | Reload | refresh-cw |
 | SVG file | file |
 | Image file | image |
@@ -102,7 +105,7 @@ except the two files below.
 | Select tool | mouse-pointer-2 |
 | Lasso tool | lasso |
 | Export | share |
-| Weed box, Weeding (Cut bar) | square-bottom-dashed-scissors |
+| Weed box, Weeding (Prepare bar) | square-bottom-dashed-scissors |
 | Simulate (Cut stage) | play |
 | Send (Cut stage) | send |
 | Bring to front | bring-to-front |
@@ -114,6 +117,7 @@ except the two files below.
 | Offset | squircle-dashed |
 | Edit shapes | square-dashed-mouse-pointer |
 | Break apart | split |
+| Split by colour | swatch-book |
 | Auto-arrange group | square-dashed-kanban |
 | Auto-copy group | square-stack |
 | Turn into a normal group | boxes |
@@ -125,15 +129,22 @@ except the two files below.
 | Convert to paths | type-outline |
 | Bridge, Bridge layers row | bridge |
 | Auto bridges... | waypoints |
-| Mirror Off (Cut bar) | ban |
-| Mirror the whole layout (Cut bar) | arrows-from-axis-dashed-vertical |
-| Mirror each group in place (Cut bar) | carets-from-axis-dashed-vertical |
+| Mirror Off (Prepare bar) | ban |
+| Mirror the whole layout (Prepare bar) | arrows-from-axis-dashed-vertical |
+| Mirror each group in place (Prepare bar) | carets-from-axis-dashed-vertical |
+| Start at the origin (Prepare bar) | locate-fixed |
 | Shapes (its row in the Create list) | shapes |
 | Line | slash |
 | Rectangle | square |
 | Ellipse | circle |
 | Polygon | hexagon |
 | Star | star |
+| Jobs (workspace) | list-checks |
+| Journal (workspace) | notebook-text |
+| Filter (Journal bar group) | funnel |
+| Clear filters | funnel-x |
+| Pause (Jobs) | pause |
+| Stop (Jobs) | circle-stop |
 
 The Align directions "to the cutting area" use the Align icons above. The app draws
 them smaller inside a dashed frame at render time; the files are not changed.

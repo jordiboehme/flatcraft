@@ -20,7 +20,7 @@ use crate::session::{CommandError, Origin, Session};
 use crate::steps::{self, LAST, TOO_MANY, missing};
 
 /// The most characters a step's note holds.
-const MAX_NOTE_CHARS: usize = 2000;
+pub(crate) const MAX_NOTE_CHARS: usize = 2000;
 
 /// The row of step `id` in `steps.list`, `steps.add`, `steps.set`,
 /// `steps.show` and `document.state`.
@@ -33,6 +33,7 @@ pub(crate) fn step_json(s: &Session, doc: &Document, id: StepId) -> Value {
         "id": step.id.0,
         "name": step.name,
         "colour": step.colour.0,
+        "material_colour": step.material_colour.map(flatcraft_core::colour::to_hex),
         "tool": step.tool,
         "material_id": step.material_id,
         "speed": step.speed,
@@ -78,7 +79,7 @@ command!(
     run: run_list,
     description: concat!(
         "Lists the steps of the active document in cut order. A step is one run of the job with its own tool, material and settings, like a layer: every object is in exactly one step, and the job cuts the steps one after the other, with a pause between them where the person can change the blade, the pen or the material. Use it to see which steps there are and which one is active before you add objects (new objects go into the active step). Returns {steps: [",
-        "{id, name, colour (0 to 8: one of the 9 step colours), tool: blade|pen, material_id, speed, force, passes (null: the material's value), blade_setting (1 to 10, or null: the material's blade depth), note (what the person does before this step), pause_before (true: the job waits for the person before this step), mat_stays_loaded (true: the mat stays in the machine after this step), strategy, weed: {box, margin_mm, per_object, lines, spacing_mm}, objects (how many objects are in it), hidden (true: the window does not draw it, but it is still cut), active (true: the step being edited, where new objects go), hand_actions: [text] (what the person does by hand before this step, against the step before it: the note, the tool swap, the blade cap, the material, the mat; the job's check says the same; a step with any cannot have its pause turned off), hand_action_reason (null, or why its pause cannot be turned off: \"This step needs you to <what> first, so FlatCraft has to pause.\")}",
+        "{id, name, colour (0 to 8: one of the 9 step colours), material_colour (\"#RRGGBB\": the colour of the sheet the step is cut from, or of the pen it draws with, or null for none; the start check asks for it, and it changes no line of the design), tool: blade|pen, material_id, speed, force, passes (null: the material's value), blade_setting (1 to 10, or null: the material's blade depth), note (what the person does before this step), pause_before (true: the job waits for the person before this step), mat_stays_loaded (true: the mat stays in the machine after this step), strategy, weed: {box, margin_mm, per_object, lines, spacing_mm}, objects (how many objects are in it), hidden (true: the window does not draw it, but it is still cut), active (true: the step being edited, where new objects go), hand_actions: [text] (what the person does by hand before this step, against the step before it: the note, the tool swap, the blade cap or another pen, the material or another colour of it, the mat; a step before with nothing to cut does not count; the job's check says the same; a step with any cannot have its pause turned off), hand_action_reason (null, or why its pause cannot be turned off: \"This step needs you to <what> first, so FlatCraft has to pause.\")}",
         "]}."
     ),
 );
@@ -121,6 +122,9 @@ pub struct AddParams {
     /// With ids: project them into the new step instead of moving them. Default false.
     #[serde(default)]
     pub project: bool,
+    /// The colour of the sheet this step is cut from, or of the pen it draws with, as #RRGGBB, or null for none (default). It changes no line of the design.
+    #[serde(default, deserialize_with = "present")]
+    pub material_colour: Option<Option<String>>,
 }
 
 /// The force a new pen step starts with: a pen only needs to touch.
@@ -137,8 +141,25 @@ pub(crate) fn start_pen(step: &mut flatcraft_core::document::Step) {
     step.blade_setting = None;
 }
 
+/// "material_colour must look like #RRGGBB."
+const BAD_MATERIAL_COLOUR: &str = "material_colour must look like #RRGGBB.";
+
+/// A `material_colour` parameter: `None` when left out, `Some(None)` for
+/// `null`, `Some(Some(colour))` for `#RRGGBB`.
+fn material_colour(p: Option<Option<String>>) -> Result<Option<Option<[u8; 3]>>, CommandError> {
+    p.map(|v| {
+        v.map(|t| {
+            flatcraft_core::colour::parse_hex(&t)
+                .ok_or_else(|| CommandError::InvalidParams(BAD_MATERIAL_COLOUR.into()))
+        })
+        .transpose()
+    })
+    .transpose()
+}
+
 fn run_add(s: &mut Session, p: AddParams, origin: Origin) -> Result<Value, CommandError> {
     let name = p.name.as_deref().map(clean_name).transpose()?;
+    let sheet = material_colour(p.material_colour)?;
     let material = p
         .material_id
         .as_deref()
@@ -161,6 +182,9 @@ fn run_add(s: &mut Session, p: AddParams, origin: Origin) -> Result<Value, Comma
     }
     if let Some(m) = material {
         put_material(&mut step, &m);
+    }
+    if let Some(c) = sheet {
+        step.material_colour = c;
     }
     if let Some(tool) = p.tool {
         step.tool = tool.into();
@@ -218,8 +242,8 @@ command!(
     params: AddParams,
     run: run_add,
     description: concat!(
-        "Adds a step to the active document, in one undo step. Use it when part of the design needs another tool or material, or a pause: a pen drawing before the blade cuts around it, or a deeper cut through the backing after the person weeds and puts on transfer tape. The new step goes right after the step after (default: the active step) in the cut order and takes its material, speed, force, passes and blade setting. It gets the first step colour no other step uses, an empty note, a pause before it and the mat staying loaded after it. name defaults to \"Step N\" with the smallest free N; tool is blade (default) or pen (a pen step starts at force 10 and speed 5, with no passes override and no blade setting; a pen draws each line once); material_id picks another material, which clears the speed, force and passes it took over. The active step stays as it is: make the new one active with steps.show to put new objects into it. ids moves those objects or groups into the new step in the same undo step, with the rules and refusals of object.set_step; with project: true they are projected into it instead, as object.project. A refusal there adds no step. A project has at most 9 steps; a tenth is refused with \"A project has at most 9 steps.\" An after that names no step is refused with \"Step <id> does not exist.\" Returns the new step as steps.list lists it: ",
-        "{id, name, colour, tool, material_id, speed, force, passes, blade_setting, note, pause_before, mat_stays_loaded, strategy, weed, objects, hidden, active, hand_actions, hand_action_reason}",
+        "Adds a step to the active document, in one undo step. Use it when part of the design needs another tool or material, or a pause: a pen drawing before the blade cuts around it, or a deeper cut through the backing after the person weeds and puts on transfer tape. The new step goes right after the step after (default: the active step) in the cut order and takes its material, speed, force, passes and blade setting. It gets the first step colour no other step uses, an empty note, a pause before it and the mat staying loaded after it. name defaults to \"Step N\" with the smallest free N; tool is blade (default) or pen (a pen step starts at force 10 and speed 5, with no passes override and no blade setting; a pen draws each line once); material_id picks another material, which clears the speed, force and passes it took over. The active step stays as it is: make the new one active with steps.show to put new objects into it. ids moves those objects or groups into the new step in the same undo step, with the rules and refusals of object.set_step; with project: true they are projected into it instead, as object.project. A refusal there adds no step. material_colour: the colour of the sheet this step is cut from, or of the pen it draws with, as #RRGGBB, or null for none. The window shows it and the start check asks the person for that sheet or pen; it changes no line of the design. A new step has none unless you give one; a text that is not #RRGGBB is refused with \"material_colour must look like #RRGGBB.\" and adds no step. A project has at most 9 steps; a tenth is refused with \"A project has at most 9 steps.\" An after that names no step is refused with \"Step <id> does not exist.\" Returns the new step as steps.list lists it: ",
+        "{id, name, colour, material_colour, tool, material_id, speed, force, passes, blade_setting, note, pause_before, mat_stays_loaded, strategy, weed, objects, hidden, active, hand_actions, hand_action_reason}",
         ", with ids: [id] (every object that moved) after a move or projections: [id] after a projection, and became_plain when that made projections plain."
     ),
 );
@@ -245,6 +269,9 @@ pub struct SetParams {
     pub name: Option<String>,
     /// The step colour, 0 to 8.
     pub colour: Option<u32>,
+    /// The colour of the sheet this step is cut from, or of the pen it draws with, as #RRGGBB. null removes it. It changes no line of the design.
+    #[serde(default, deserialize_with = "present")]
+    pub material_colour: Option<Option<String>>,
     /// blade or pen.
     pub tool: Option<ToolParam>,
     /// The material id (see materials.list). A different material clears the step's speed, force and passes overrides first.
@@ -297,6 +324,7 @@ fn run_set(s: &mut Session, p: SetParams, _: Origin) -> Result<Value, CommandErr
         }
         None => None,
     };
+    let sheet = material_colour(p.material_colour)?;
     let blade = p
         .blade_setting
         .map(|v| v.map(blade_setting).transpose())
@@ -325,6 +353,9 @@ fn run_set(s: &mut Session, p: SetParams, _: Origin) -> Result<Value, CommandErr
     }
     if let Some(c) = colour {
         step.colour = c;
+    }
+    if let Some(c) = sheet {
+        step.material_colour = c;
     }
     if let Some(m) = material {
         put_material(step, &m);
@@ -378,7 +409,7 @@ command!(
     mutates: true,
     params: SetParams,
     run: run_set,
-    description: "Changes the settings of one step (id, see steps.list), in one undo step. Use it to give a step its own material, tool, force or blade setting, to tell the person what to do before it (note), or to rename or recolour it. Fields you leave out stay as they are. name: one line. colour: 0 to 8. tool: blade or pen; a blade step without speed and force overrides that becomes a pen starts at force 10 and speed 5, with no passes override and no blade setting; a pen draws each line once, whatever the passes. material_id: a material (see materials.list); a different material clears the step's speed, force and passes overrides first, as job.set_material does. speed, force and passes are checked against the plotter's ranges as job.set_overrides checks them (Cameo 2: speed 1-10, force 1-33, passes 1-20); null removes an override, so the material's value applies again. blade_setting: the blade cap setting for this step, 1 to 10, null for the material's blade depth; out of range is refused with \"Blade setting <n> is out of range. Use 1 to 10.\" note: what the person does before this step, in plain words (at most 2000 characters, empty for none). pause_before: true makes the job wait for the person before this step (the first step always waits); false lets the step start by itself right after the step before. A step that needs a hand action (its note, a tool swap, a blade cap or material change, or the mat coming out; see hand_actions in steps.list) always has its pause: false is refused with \"This step needs you to <what> first, so FlatCraft has to pause.\" (<what> by the first hand action: do what the step's note says, swap the tool, turn the blade cap, change the material or reload the mat; hand_action_reason in steps.list), and any later change (of this step or the one before it) that adds a hand action turns the pause back on. mat_stays_loaded: true keeps the mat in the machine after this step. strategy: quality, fast or outlines_last (see job.set_strategy). weed: {box, margin_mm, per_object, lines, spacing_mm} as job.set_weeding takes them. An id that names no step is refused with \"Step <id> does not exist.\" Returns the step as steps.list lists it.",
+    description: "Changes the settings of one step (id, see steps.list), in one undo step. Use it to give a step its own material, tool, force or blade setting, to tell the person what to do before it (note), or to rename or recolour it. Fields you leave out stay as they are. name: one line. colour: 0 to 8. material_colour: the colour of the sheet this step is cut from, or of the pen it draws with, as #RRGGBB, or null for none. The window shows it and the start check asks the person for that sheet or pen; it changes no line of the design. A text that is not #RRGGBB is refused with \"material_colour must look like #RRGGBB.\" tool: blade or pen; a blade step without speed and force overrides that becomes a pen starts at force 10 and speed 5, with no passes override and no blade setting; a pen draws each line once, whatever the passes. material_id: a material (see materials.list); a different material clears the step's speed, force and passes overrides first, as job.set_material does. speed, force and passes are checked against the plotter's ranges as job.set_overrides checks them (Cameo 2: speed 1-10, force 1-33, passes 1-20); null removes an override, so the material's value applies again. blade_setting: the blade cap setting for this step, 1 to 10, null for the material's blade depth; out of range is refused with \"Blade setting <n> is out of range. Use 1 to 10.\" note: what the person does before this step, in plain words (at most 2000 characters, empty for none). pause_before: true makes the job wait for the person before this step (the first step always waits); false lets the step start by itself right after the step before. A step that needs a hand action (its note, a tool swap, a blade cap, pen, material or colour change, or the mat coming out; see hand_actions in steps.list) always has its pause: false is refused with \"This step needs you to <what> first, so FlatCraft has to pause.\" (<what> by the first hand action: do what the step's note says, swap the tool, turn the blade cap, swap the pen, change the material or reload the mat; hand_action_reason in steps.list), and any later change (of this step or the one before it) that adds a hand action turns the pause back on. mat_stays_loaded: true keeps the mat in the machine after this step. strategy: quality, fast or outlines_last (see job.set_strategy). weed: {box, margin_mm, per_object, lines, spacing_mm} as job.set_weeding takes them. An id that names no step is refused with \"Step <id> does not exist.\" Returns the step as steps.list lists it.",
 );
 
 // ---------------------------------------------------------------- steps.apply
@@ -427,6 +458,7 @@ fn run_apply(s: &mut Session, p: ApplyParams, origin: Origin) -> Result<Value, C
                 id: item.id,
                 name: None,
                 colour: None,
+                material_colour: None,
                 tool: None,
                 material_id: item.material_id,
                 speed: item.speed.map(Some),

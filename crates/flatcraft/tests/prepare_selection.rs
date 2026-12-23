@@ -5,7 +5,7 @@ mod common;
 use common::RunPlan;
 
 use common::{
-    AppHarness, app, app_mut, harness, harness_with, import_square, session, to_prepare, undo_len,
+    AppHarness, app, app_mut, harness, harness_with, import_square, session, to_layout, undo_len,
     wait_for_workers,
 };
 use egui::accesskit::Role;
@@ -48,7 +48,7 @@ fn arrow_keys_nudge_the_selection_by_1_10_and_0_1_mm() {
     let b = square_at(&s, 60.0);
     select(&s, &[a, b]);
     let (mut h, now) = clocked(&dir, &s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let (ca, cb) = (object_centre(&s, a), object_centre(&s, b));
     let before = undo_len(&s);
     press(&mut h, Modifiers::NONE, egui::Key::ArrowRight);
@@ -77,7 +77,7 @@ fn a_key_burst_is_one_undo_step() {
     let a = import_square(&s);
     select(&s, &[a]);
     let (mut h, now) = clocked(&dir, &s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let start = object_centre(&s, a);
     let before = undo_len(&s);
     for _ in 0..3 {
@@ -113,7 +113,7 @@ fn arrows_are_ignored_in_a_text_field() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let start = object_centre(&s, a);
     h.get_by_label("Search commands").click();
     h.run_plan();
@@ -133,7 +133,7 @@ fn arrows_move_an_object_selected_on_the_canvas() {
     let s = session(&dir);
     let a = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let start = object_centre(&s, a);
     let view = known_view(&mut h, start);
     let at = view.mm_to_screen(start);
@@ -162,7 +162,7 @@ fn cmd_a_selects_all_visible_objects() {
         .unwrap();
     select(&s, &[]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     press(&mut h, Modifiers::COMMAND, egui::Key::A);
     assert_eq!(selection(&s), [a, b]);
 }
@@ -177,7 +177,7 @@ fn a_frame_on_the_empty_canvas_selects_what_lies_fully_inside() {
     let f = |v: &Value, k: &str| v[k].as_f64().unwrap();
     let (ba, bb, bc) = (bounds(&s, a), bounds(&s, b), bounds(&s, c));
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let view = known_view(&mut h, kurbo::Point::new(f(&bb, "x0"), f(&bb, "y0")));
     let pt = |x: f64, y: f64| view.mm_to_screen(kurbo::Point::new(x, y));
     // From above-left of a to past the middle of b: a is fully inside, b
@@ -220,7 +220,7 @@ fn drag_scale_of_a_linked_copy_previews_every_member() {
     let b = all[1];
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let f = |v: &Value, k: &str| v[k].as_f64().unwrap();
     let ba = bounds(&s, a);
     let view = known_view(&mut h, kurbo::Point::new(f(&ba, "x1"), f(&ba, "y1")));
@@ -263,7 +263,7 @@ fn rotate_and_mirror_turn_a_multi_selection_as_a_group_or_each_object() {
     let b = square_at(&s, 60.0);
     select(&s, &[a, b]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let (ca, cb) = (object_centre(&s, a), object_centre(&s, b));
@@ -313,7 +313,7 @@ fn typed_size_of_a_multi_selection_sizes_the_common_box() {
     let b = square_at(&s, 60.0);
     select(&s, &[a, b]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let f = |v: &Value, k: &str| v[k].as_f64().unwrap();
@@ -337,7 +337,7 @@ fn typed_percent_of_a_multi_selection_scales_the_group() {
     let b = square_at(&s, 60.0);
     select(&s, &[a, b]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let f = |v: &Value, k: &str| v[k].as_f64().unwrap();
@@ -368,7 +368,7 @@ fn each_object_is_remembered_across_restarts() {
     let b = square_at(&s, 60.0);
     select(&s, &[a, b]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     h.get_by_label("Each object").click();
@@ -387,7 +387,7 @@ fn each_object_is_remembered_across_restarts() {
     let b = square_at(&s2, 60.0);
     select(&s2, &[a, b]);
     let mut h = harness(&dir, s2.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     assert!(app(&h).ui.prepare.fields.each);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
@@ -432,7 +432,7 @@ fn each_pinned_direction_runs_its_command_in_one_click() {
         })
         .unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let ids = json!([a, b, c]);
@@ -539,7 +539,7 @@ fn escape_in_the_search_box_leaves_the_panel_open() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_panel(&mut h, "Move / Copy...");
     h.get_by_label("Search commands").click();
     h.run_plan();
@@ -563,7 +563,7 @@ fn a_field_message_does_not_come_back_when_the_panel_opens_again() {
     let a = import_square(&s);
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_panel(&mut h, "Move / Copy...");
     h.get_by_label("X offset").click();
     h.run_plan();
@@ -595,7 +595,7 @@ fn objects_panel_ctrl_click_toggles_and_cmd_shift_adds_a_range() {
     let (a, b, c, d) = (ids[0], ids[1], ids[2], ids[3]);
     select(&s, &[]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let row = |h: &mut AppHarness, i: usize, m: Modifiers| {
         h.get_all_by_role_and_label(Role::Button, "square")
             .nth(i)
@@ -649,7 +649,7 @@ fn a_hidden_selection_has_no_handles_and_does_not_drag() {
         .unwrap();
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let f = |v: &Value, k: &str| v[k].as_f64().unwrap();
     let b = bounds(&s, a);
     let view = known_view(&mut h, kurbo::Point::new(f(&b, "x0"), f(&b, "y0")));
@@ -758,7 +758,7 @@ fn a_shown_object_over_a_hidden_box_has_no_hidden_card() {
     );
     select(&s, &[a]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let ab = bounds(&s, a);
     let view = known_view(&mut h, kurbo::Point::new(f(&ab, "x0"), f(&ab, "y0")));
     h.ctx

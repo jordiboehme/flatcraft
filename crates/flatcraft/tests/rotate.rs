@@ -6,7 +6,7 @@ mod common;
 use common::RunPlan;
 
 use common::{
-    AppHarness, app, app_mut, harness, import_square, painted, session, to_prepare, undo_len,
+    AppHarness, app, app_mut, harness, import_square, painted, session, to_layout, undo_len,
 };
 use egui::accesskit::Role;
 use egui::{CursorIcon, Key, Modifiers, Pos2, Vec2};
@@ -41,7 +41,7 @@ fn near(a: f64, b: f64) -> bool {
 /// centre.
 fn rig(dir: &tempfile::TempDir, s: SharedSession, mm: kurbo::Point) -> (AppHarness, CanvasView) {
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let rect = app(&h).ui.prepare.canvas_rect;
@@ -713,7 +713,7 @@ fn a_typed_angle_counts_before_a_save_click() {
     let path = dir.path().join("turned.flatcraft");
     let picker = common::FakePicker::answering([path.clone()]);
     let mut h = common::harness_with(&dir, s.clone(), |a| a.with_file_picker(picker.clone()));
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     type_text(&mut h, ANGLE, "30");

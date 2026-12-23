@@ -12,6 +12,9 @@ units_per_mm = 40.0
 scale_x = 1.0
 scale_y = 1.0
 knife_compensation = { Host = { offset_mm = 0.25, pivot_threshold_deg = 0.0 } }
+# Off: this cutter writes each speed it gets to its panel setting, and nobody knows whether each
+# one is saved to a memory that wears out. The person can still turn it on.
+corner_speed = false
 # Closed shapes are cut counter-clockwise, as seen on the canvas.
 ring_direction = "ccw"
 blade_offset_mm = 0.25

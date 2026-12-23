@@ -437,7 +437,7 @@ async fn nothing_to_cut_comes_back_as_reasons_with_fixes() {
     assert_eq!(issue["code"], "skipped");
     assert_eq!(
         issue["message"],
-        "'box' is set to skip, so the knife leaves it out."
+        "'box' is set to Skip, so the job leaves it out."
     );
     let fix = &issue["fixes"][0];
     assert_eq!(fix["command"], "object.set_cut");
@@ -473,12 +473,8 @@ async fn an_agent_troubleshoots_like_the_window() {
     let want = {
         let s = f.session.lock().unwrap();
         let input = flatcraft_engine::job::JobInput::of(&s).unwrap();
-        let log = s.cut_log();
-        checklist(
-            &input,
-            Symptom::NotThrough,
-            log.last_good(&input.job.primary().material_id),
-        )
+        let good = s.last_good_cut(s.doc().id());
+        checklist(&input, Symptom::NotThrough, good.as_ref())
     };
     // The command adds what the material database knows (your setting,
     // the suggestion, its range, the source and a force ladder fix); the

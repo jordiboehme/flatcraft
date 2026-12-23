@@ -694,6 +694,33 @@ fn quick_check_at_full_width_is_low() {
 }
 
 #[test]
+fn the_table_has_entries_and_answers_lookups() {
+    // A fresh build past the cache. No clock: the speed is `the_table_is_fast_enough`.
+    let set = everything();
+    let f = patterns::build_frontier(&set, &LADDER);
+    assert!(!f.entries().is_empty());
+    let (w0, h1) = (f.min_width(), f.min_height());
+    let h0 = f.entries()[0].1;
+    let n = f.for_width(w0).places.len();
+    assert!(n > 0);
+    for k in 0..50 {
+        let v = f64::from(k) / 50.0;
+        // Every answer holds all the items and is as high as one table entry.
+        let wide = f.for_width(w0 + v * 600.0);
+        assert_eq!(wide.places.len(), n);
+        assert!(
+            (h1 - 1e-9..=h0 + 1e-9).contains(&wide.page.y),
+            "{}",
+            wide.page.y
+        );
+        let high = f.for_height(h1 + v * (h0 - h1));
+        assert_eq!(high.places.len(), n);
+        assert!(high.page.x >= w0 - 1e-9, "{}", high.page.x);
+    }
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft-engine --test patterns -- --ignored"]
 fn the_table_is_fast_enough() {
     // A fresh build past the cache, so another test filling the cache
     // first cannot make it look faster.
@@ -1979,6 +2006,8 @@ fn a_pattern_wider_than_a_narrow_roll_says_why_and_is_not_scaled() {
     // offering to scale the tests or to fit a width it cannot reach.
     let dir = tempfile::tempdir().unwrap();
     let mut s = narrow_roll_session(&dir, 100.0);
+    // As Layout has it: at the origin the whole job gets one issue.
+    run(&mut s, "job.set_start_at_origin", json!({ "on": false }));
     let r = run(&mut s, "tools.test_patterns", json!({}));
     assert!(
         r["min_width_mm"].as_f64().unwrap() > area_of(&mut s).width(),

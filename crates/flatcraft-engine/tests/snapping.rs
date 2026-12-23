@@ -693,8 +693,9 @@ proptest::proptest! {
     }
 }
 
-#[test]
-fn the_index_of_20000_leaves_in_nested_groups_is_built_fast_enough_for_a_drag() {
+/// Builds the index of 20,000 leaves in nested groups; returns the number of candidates
+/// and how long the build took.
+fn build_nested_index() -> (usize, std::time::Duration) {
     // 1000 groups of 2 groups of 10 leaves: 20,000 leaves, 3000 groups.
     let mut groups = Vec::new();
     let mut leaves = Vec::new();
@@ -722,7 +723,20 @@ fn the_index_of_20000_leaves_in_nested_groups_is_built_fast_enough_for_a_drag() 
     let cands = candidates(&tree, &boxes, &[ObjectId(0)], screen);
     let index = TargetIndex::new(cands, Some(Rect::new(0.0, 0.0, 300.0, 300.0)));
     let took = started.elapsed();
-    assert!(!index.candidates().is_empty());
+    (index.candidates().len(), took)
+}
+
+#[test]
+fn the_index_of_20000_leaves_in_nested_groups_has_candidates() {
+    let (n, _) = build_nested_index();
+    assert!(n > 0);
+}
+
+#[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft-engine --test snapping -- --ignored"]
+fn the_index_of_20000_leaves_in_nested_groups_is_built_fast_enough_for_a_drag() {
+    let (n, took) = build_nested_index();
+    assert!(n > 0);
     // Once per drag, in a debug build too: a loose bound.
     assert!(took < std::time::Duration::from_secs(2), "{took:?}");
 }

@@ -57,7 +57,7 @@ fn tall(dir: &tempfile::TempDir, s: &SharedSession) -> AppHarness {
 }
 
 fn to_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     wait_for_workers(h);
     h.run_plan();
@@ -117,7 +117,7 @@ fn is_in_a_new_project(h: &mut AppHarness, s: &SharedSession, out: &std::path::P
         assert!(g.cut_log().entries.is_empty(), "nothing is sent");
         assert!(g.jobs.jobs().is_empty(), "no job waits");
     }
-    assert_eq!(app(h).ui.workspace, Workspace::Cut);
+    assert_eq!(app(h).ui.workspace, Workspace::Prepare);
     assert!(app(h).ui.cut.pending_selected.is_none());
     assert!(!app(h).sends.busy());
     assert_eq!(std::fs::read_dir(out).unwrap().count(), 0, "no file");
@@ -139,11 +139,7 @@ fn a_full_mat_puts_the_peel_test_in_a_new_project_and_sends_nothing() {
     // The machine picked in the Cut bar goes along.
     let machine = s.lock().unwrap().machines.list[0].id.clone();
     let doc = s.lock().unwrap().doc().id();
-    app_mut(&mut h)
-        .ui
-        .cut
-        .machine_pick
-        .insert(doc, machine.clone());
+    s.lock().unwrap().pick_machine(doc, Some(machine.clone()));
     h.run_plan();
     let before = look(&s, 0);
     click(&mut h, PEEL_NEW);
@@ -159,7 +155,7 @@ fn a_full_mat_puts_the_peel_test_in_a_new_project_and_sends_nothing() {
         (step.speed, step.force, step.passes),
         (Some(3), Some(14), Some(2))
     );
-    assert_eq!(app(&h).ui.cut.machine_pick.get(&d.id()), Some(&machine));
+    assert_eq!(g.machine_pick(d.id()), Some(&machine));
 }
 
 #[test]
@@ -176,10 +172,10 @@ fn a_full_mat_puts_the_ladder_in_a_new_project_and_sends_nothing() {
     assert_eq!(toasts(&h), [LADDER_TOAST]);
 }
 
-/// The Cut panel of a project that is only a test: no card about an empty
+/// The Plan panel of a project that is only a test: no card about an empty
 /// document, none that asks for a test cut.
 fn panel_is_quiet(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     wait_for_workers(h);
     h.run_plan();
@@ -286,7 +282,7 @@ fn a_ladder_from_home_is_the_only_step() {
         assert_eq!(job.steps[0].name, "Force ladder");
         assert!(!g.doc().undo.can_undo());
     }
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     assert_eq!(toasts(&h), [text::ladder_project("Copy paper")]);
     panel_is_quiet(&mut h);
 }
@@ -388,7 +384,7 @@ fn a_failure_shows_the_reason_and_leaves_no_project() {
     let s = session(&dir);
     full(&s);
     let mut h = tall(&dir, &s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let before = look(&s, 0);
     // A preset that went away: the new project is made, the test is not.
     s.lock().unwrap().doc_mut().document.job.plotter_id = "gone".into();
@@ -397,7 +393,7 @@ fn a_failure_shows_the_reason_and_leaves_no_project() {
     let g = s.lock().unwrap();
     assert_eq!((g.docs.len(), g.active), (1, 0));
     assert_eq!(g.doc().id(), before.0);
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
 fn open_window(h: &mut AppHarness, material: &str) {
@@ -419,14 +415,14 @@ fn the_materials_window_puts_the_ladder_in_a_new_project() {
     full(&s);
     let mut h = tall(&dir, &s);
     select_none(&s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     open_window(&mut h, "vellum");
     let before = look(&s, 0);
     click(&mut h, LADDER_NEW);
     is_in_a_new_project(&mut h, &s, &dir.path().join("output"));
     assert_eq!(look(&s, 0), before, "the design is as it was");
-    assert!(!app(&h).ui.materials.open);
+    assert_ne!(app(&h).ui.workspace, Workspace::Materials);
     assert_eq!(
         toasts(&h),
         ["The force ladder for Vellum is in a new project. Load a spare piece, then press Send."]
@@ -472,7 +468,7 @@ fn narrow_it_down_goes_into_a_new_project_too() {
     full(&s);
     let mut h = tall(&dir, &s);
     select_none(&s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     open_window(&mut h, "copy-paper");
     click(&mut h, text::NARROW_NEW);
@@ -496,7 +492,7 @@ fn the_materials_window_keeps_its_other_refusals() {
     }
     let mut h = tall(&dir, &s);
     select_none(&s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_window(&mut h, "copy-paper");
     assert!(h.query_by_label(LADDER_NEW).is_none());
     assert!(button(&h, text::LADDER).accesskit_node().is_disabled());
@@ -519,7 +515,7 @@ fn the_room_is_not_measured_every_frame() {
     }
     assert_eq!((pages(&h), rooms(&h)), first);
     select_none(&s);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     open_window(&mut h, "copy-paper");
     let first = app(&h).ui.materials.room_builds();
     assert!(first.0 >= 1 && first.1 >= 1);

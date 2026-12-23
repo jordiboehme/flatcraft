@@ -1,4 +1,4 @@
-//! The graph of the Materials window: its plot transform, the marks and
+//! The graph of Materials: its plot transform, the marks and
 //! their looks, the hover texts, the pin and the search, the empty graph,
 //! no dragging of points, and the points' context menu, driven through
 //! egui_kittest.
@@ -35,7 +35,7 @@ fn st_mut(h: &mut AppHarness) -> &mut mw::MaterialsWindowState {
     &mut app_mut(h).ui.materials
 }
 
-/// Opens the window the way Window > Materials does, on `select`, and
+/// Goes to Materials the way Window > Materials does, on `select`, and
 /// switches to the graph.
 fn open_graph(h: &mut AppHarness, select: Option<&str>) {
     let doc = app(h).session.lock().unwrap().doc().id();
@@ -821,4 +821,46 @@ fn start_here_is_short_and_has_a_backing() {
     );
     // Its card has the values.
     assert!(graph::start_here_hint(&full).contains(&full));
+}
+
+/// The menu of a cut stays the menu of that cut when another result goes
+/// while it is open.
+#[test]
+fn an_open_menu_stays_with_its_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    for force in [8, 14, 16] {
+        add_paper(&s, force, Through::Yes);
+    }
+    let mut h = tall(&dir, &s);
+    open_graph(&mut h, Some("copy-paper"));
+    let force = |f: u8| format!("force {f}");
+    let at = cuts_of(&h, "copy-paper")
+        .into_iter()
+        .find(|m| m.label.contains(&force(14)))
+        .expect("the mark")
+        .at;
+    h.hover_at(at);
+    h.run_plan();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_plan();
+    h.get_by_label(text::DELETE_RESULT);
+    let first = s.lock().unwrap().cut_log().records()[0].local.id.clone();
+    s.lock().unwrap().remove_result(&first).unwrap();
+    h.run_plan();
+    h.get_by_label(text::DELETE_RESULT).click();
+    h.run_plan();
+    let g = s.lock().unwrap();
+    let mut left: Vec<u8> = (g.cut_log().records().iter())
+        .map(|r| r.record.cut[0].force)
+        .collect();
+    left.sort_unstable();
+    assert_eq!(left, [16]);
 }

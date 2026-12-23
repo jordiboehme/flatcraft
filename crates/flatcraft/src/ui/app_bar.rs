@@ -10,6 +10,7 @@ use egui::{RichText, Ui};
 
 use super::groups::card;
 use super::icons::{self, Icon};
+use super::machines_panel;
 use super::settings::set_name;
 use super::theme::Tokens;
 use super::{
@@ -121,6 +122,10 @@ const SAVE_HINT: &str =
     "Store this document as a project file. The first time, FlatCraft asks where.";
 const UNDO_HINT: &str = "Take back the last change to this document.";
 const REDO_HINT: &str = "Bring back the change that Undo just took back.";
+/// Why Undo is dimmed where the document does not show.
+pub const UNDO_AWAY: &str = "Undo takes back a change to the design, and the design does not show here. Go to Layout or Prepare first.";
+/// Why Redo is dimmed where the document does not show.
+pub const REDO_AWAY: &str = "Redo brings back a change to the design, and the design does not show here. Go to Layout or Prepare first.";
 const HELP_HINT: &str = "The user guide, the keyboard shortcuts and where to report a problem.";
 const SETTINGS_HINT: &str = "Your plotters, mats and materials, and how FlatCraft looks.";
 const NEW_HINT: &str = "Open an empty mat in a new tab. Your other documents stay open.";
@@ -171,9 +176,15 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
         let doc = s.doc();
         (tabs, doc.id(), doc.undo.can_undo(), doc.undo.can_redo())
     };
-    // Export works on the document shown, so not on Home.
-    let export_why = if app.ui.workspace == Workspace::Home {
-        Some(super::export_dialog::NO_DOCUMENT)
+    // Export works on the document shown.
+    let w = app.ui.workspace;
+    // Where the design does not show nothing changes it.
+    let (undo_away, redo_away) = (
+        w.away_why(UNDO_AWAY, UNDO_AWAY),
+        w.away_why(REDO_AWAY, REDO_AWAY),
+    );
+    let export_why = if let Some(why) = super::export_dialog::away_why(w) {
+        Some(why)
     } else {
         let s = lock(&app.session);
         let doc = &s.doc().document;
@@ -197,7 +208,9 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
     };
     let agent = app.agent_status((app.clock)());
     let counts = app.indicator_counts();
-    let machines_open = app.machines_open();
+    // Without a Machines panel the indicator has nothing to open.
+    let no_dock = machines_panel::no_dock(w);
+    let machines_open = no_dock.is_none() && app.machines_open();
     let inset = left_inset(app.title_bar, ui.ctx());
     // The two sides are separate closures; the right one collects here.
     let mut right_actions = Vec::new();
@@ -275,11 +288,11 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                     card(&file.0, "File", FILE_HINT, None, false);
                     hot.push(file.0.rect);
                     let save = icon_button(ui, Icon::Save, IconLook::Flat, "Save", SAVE_HINT, None);
-                    let undo_why = (!can_undo).then_some("There is nothing to undo yet.");
+                    let undo_why = undo_away.or((!can_undo).then_some("There is nothing to undo yet."));
                     let undo = icon_button(ui, Icon::Undo, IconLook::Flat, "Undo", UNDO_HINT, undo_why);
-                    let redo_why = (!can_redo).then_some(
+                    let redo_why = redo_away.or((!can_redo).then_some(
                         "There is nothing to redo. Redo brings back what Undo took back.",
-                    );
+                    ));
                     let redo = icon_button(ui, Icon::Redo, IconLook::Flat, "Redo", REDO_HINT, redo_why);
                     hot.extend([save.rect, undo.rect, redo.rect]);
                     if save.clicked() {
@@ -320,7 +333,7 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                     if settings.clicked() {
                         actions.push(Action::ShowSettings);
                     }
-                    let machines = super::machines_panel::indicator(ui, &t, counts, machines_open);
+                    let machines = machines_panel::indicator(ui, &t, counts, machines_open, no_dock);
                     hot_right.push(machines.rect);
                     if machines.clicked() {
                         actions.push(Action::ToggleMachines);
@@ -339,7 +352,7 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                     }
                     if let Some(status) = agent {
                         let color = if status == super::AGENT_CONNECTED {
-                            t.prepare_ink
+                            t.layout_ink
                         } else {
                             t.text_dim
                         };
@@ -742,7 +755,9 @@ fn doc_tabs(
         let cap = fit.cap.map(|c| c - if tab.dirty { dot_w } else { 0.0 });
         let (r, close) = doc_tab(ui, t, tab, tab.id == active, cap);
         hot.push(r.rect);
-        if r.clicked() && tab.id != active {
+        // Also on the active one: in Materials it says which design the
+        // person means.
+        if r.clicked() {
             actions.push(Action::Switch(tab.id));
         }
         if close.clicked() {
@@ -767,9 +782,7 @@ fn doc_tabs(
                 let r = ui.add(egui::Button::selectable(tab.id == active, label.as_str()));
                 set_name(ui, &r, &format!("{label} (documents)"));
                 if r.clicked() {
-                    if tab.id != active {
-                        actions.push(Action::Switch(tab.id));
-                    }
+                    actions.push(Action::Switch(tab.id));
                     ui.close();
                 }
             }

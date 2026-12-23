@@ -49,7 +49,7 @@ pub const SHAPES_CARD: &str = "Draw a shape: a line, rectangle, ellipse, polygon
 /// The hover card of the chevron of the Shapes button.
 pub const SHAPES_MENU_CARD: &str = "All six shapes, with their keys. Pick one to draw it.";
 
-pub const LINE_CARD: &str = "Draw a straight line. It starts as a fold line: short cuts with gaps, so the paper bends right there, like the crease of a card. To cut it through, set its Line style to Cut in the Cut section. Shift keeps it in 45 degree steps.";
+pub const LINE_CARD: &str = "Draw a straight line. It starts as a fold line: short cuts with gaps, so the paper bends right there, like the crease of a card. To cut it through, set its Line style to Solid in the Lines section. Shift keeps it in 45 degree steps.";
 pub const RECTANGLE_CARD: &str = "Draw a rectangle. Shift makes a square, Alt draws it from the centre. Corner radius rounds it off.";
 pub const ELLIPSE_CARD: &str =
     "Draw an ellipse. Shift makes a circle, Alt draws it from the centre.";
@@ -446,7 +446,7 @@ pub fn draw(
     let stroke = Stroke::new(super::canvas::SELECTION_STROKE, colour);
     for l in lines {
         let pts: Vec<Pos2> = l.into_iter().map(|p| view.mm_to_screen(p)).collect();
-        painter.add(egui::Shape::line(pts, stroke));
+        painter.add(super::lines::line(pts, false, stroke));
     }
     super::canvas_snap::draw_for(painter, view, snap, st, r, mat_rgb, contrast);
 }

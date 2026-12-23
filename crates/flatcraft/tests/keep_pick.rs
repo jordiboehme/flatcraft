@@ -6,7 +6,7 @@ mod common;
 use common::RunPlan;
 
 use common::{
-    AppHarness, app, app_mut, harness, painted, session, to_prepare, undo_len, wait_for_workers,
+    AppHarness, app, app_mut, harness, painted, session, to_layout, undo_len, wait_for_workers,
     wait_until,
 };
 use egui::{Event, Modifiers, PointerButton, Pos2};
@@ -192,7 +192,7 @@ fn textures(h: &AppHarness) -> Vec<egui::TextureId> {
 fn picking(dir: &tempfile::TempDir, s: &SharedSession, ids: &[u64]) -> AppHarness {
     run(s, "object.select", json!({ "ids": ids }));
     let mut h = harness(dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     h.get_by_label(keep_pick::BUTTON).click();
     wait_for_masks(&mut h);
@@ -343,7 +343,7 @@ fn another_selection_or_workspace_cancels_and_clicks_select_nothing() {
     h.get_by_label(keep_pick::BUTTON).click();
     wait_for_masks(&mut h);
     hover(&mut h, p.stroke);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     assert!(app(&h).ui.prepare.keep_pick.is_none());
     assert_eq!((keep(&s, o), undo_len(&s)), (KeepMode::Stencil, before));
@@ -559,7 +559,7 @@ fn a_group_picks_its_members_and_the_context_menu_starts_picking() {
     set_keep(&s, &[a, b], "stencil");
     run(&s, "object.select", json!({ "ids": [g] }));
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     // Right-click on a member: the menu offers the picker.
     let at = screen(&h, bounds(&s, b).center());
@@ -599,7 +599,7 @@ fn the_button_is_dimmed_with_a_reason_and_the_cards_say_what_it_does() {
     let o = letter_o(&s, 20.0);
     run(&s, "object.select", json!({ "ids": [] }));
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     // Nothing selected: the inspector shows the Job panel, without the
     // selection's cut options and their picker button.
@@ -715,7 +715,7 @@ fn the_menu_bar_offers_the_picker_with_the_same_rules() {
     let o = letter_o(&s, 20.0);
     run(&s, "object.select", json!({ "ids": [] }));
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let ctx = h.ctx.clone();
     let offered = |h: &mut AppHarness, ids: &[u64]| {
@@ -848,7 +848,7 @@ fn weeding_says_why_it_cuts_nothing_while_another_object_keeps_the_sheet() {
         .panel_sections
         .insert("job.weeding".into(), true);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let text = flatcraft::ui::settings::SHEET_KEPT_NO_WEEDING;
     assert!(!drawn(&h, text), "Pieces only: weeding cuts");
@@ -868,7 +868,7 @@ fn weeding_says_why_it_cuts_nothing_while_another_object_keeps_the_sheet() {
             .is_disabled()
     );
     // And the plan has no weed path.
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     assert_eq!(
         flatcraft::ui::cut::weed_count(&app(&h).ui.cut.job().unwrap()),
@@ -930,7 +930,7 @@ fn an_open_line_stencil_does_not_stop_weeding_as_the_plan_says() {
         json!({ "box": true, "lines": "both" }),
     );
     let mut h = harness(&dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     // The score lines have no closed cut, so the plan keeps no sheet and
     // weeds around the square.

@@ -268,8 +268,8 @@ pub fn kind(profile: &PlotterProfile) -> MachineKind {
 
 /// The family of a USB plotter model: the id of the nearest system preset
 /// in the inheritance chain of `id` (`id` itself when it is one), when that
-/// preset is a USB plotter and `id` resolves to the same protocol and the
-/// same transport as it (a copy that still talks to that model). `None` for
+/// preset is a USB plotter and `id` still talks to that model
+/// ([`same_plotter_talk`]). `None` for
 /// an unknown id, a simulator, a preset that does not resolve, a file,
 /// export or test preset, and a copy re-aimed at another dialect or USB id.
 pub fn family_root(profiles: &ProfileStore, id: &str) -> Option<String> {
@@ -300,7 +300,42 @@ pub fn family_root(profiles: &ProfileStore, id: &str) -> Option<String> {
         return None;
     }
     let own = profiles.plotter(id).ok()?;
-    (own.protocol == base.protocol && own.transport == base.transport).then_some(root)
+    same_plotter_talk(&own, &base).then_some(root)
+}
+
+/// True if `a` and `b` talk to the same plotter in the same language. An
+/// HPGL cutter is told by its USB ids alone: which form of HPGL it gets and
+/// whether a speed goes with it is the person's choice for that cutter.
+pub fn same_plotter_talk(a: &PlotterProfile, b: &PlotterProfile) -> bool {
+    let language = match (&a.protocol, &b.protocol) {
+        (Protocol::Hpgl { .. }, Protocol::Hpgl { .. }) => true,
+        (x, y) => x == y,
+    };
+    language && a.transport == b.transport
+}
+
+/// The chain of the preset `id` in `infos`: itself, what it inherits from,
+/// and so on. A loop ends once every preset was seen.
+fn chain<'a>(infos: &'a [PresetInfo], id: &str) -> impl Iterator<Item = &'a PresetInfo> {
+    let find = |id: &str| infos.iter().find(|i| i.id == id);
+    std::iter::successors(find(id), move |i| {
+        i.inherits
+            .as_deref()
+            .and_then(|p| infos.iter().find(|i| i.id == p))
+    })
+    .take(infos.len())
+}
+
+/// True if the preset `id` is `of` or inherits from it, over any number of
+/// presets of `infos`.
+pub fn follows(infos: &[PresetInfo], id: &str, of: &str) -> bool {
+    id == of || chain(infos, id).any(|i| i.id == of)
+}
+
+/// The built-in preset at the root of the preset `id`: itself when it is
+/// one. `None` for a preset that inherits from none.
+pub fn built_in_root<'a>(infos: &'a [PresetInfo], id: &str) -> Option<&'a str> {
+    chain(infos, id).find(|i| i.system).map(|i| i.id.as_str())
 }
 
 /// The presets of the USB plotter model `root`: the system preset `root`
@@ -672,6 +707,28 @@ impl Machines {
         best
     }
 
+    /// The machine a design on the plotter preset `plotter_id` goes to:
+    /// `pick`, the person's, while the design can be planned with it
+    /// ([`plans_with_machine`]), else [`Machines::for_plotter`], else for a
+    /// file preset without a machine of its own the File Output machine.
+    pub fn for_design(
+        &self,
+        profiles: &ProfileStore,
+        pick: Option<&MachineId>,
+        plotter_id: &str,
+    ) -> Option<&Machine> {
+        let files = || {
+            let p = profiles.plotter(plotter_id).ok()?;
+            matches!(p.transport, TransportSpec::File { .. })
+                .then(|| self.file_output(profiles))
+                .flatten()
+        };
+        pick.and_then(|id| self.get(id))
+            .filter(|m| plans_with_machine(profiles, &m.profile_id, plotter_id))
+            .or_else(|| self.for_plotter(profiles, plotter_id))
+            .or_else(files)
+    }
+
     /// Marks the machine `id` as needing a reset (the plotter off and on)
     /// after a failed send, in the file and in this copy. Only the flag
     /// changes.
@@ -756,6 +813,40 @@ impl Machines {
             .and_then(|m| family_root(profiles, &m.profile_id))
             .map(|root| usb_family(profiles, &root))
             .unwrap_or_default()
+    }
+
+    /// The machines that use the preset `id`, in list order.
+    pub fn users_of(&self, id: &str) -> Vec<&Machine> {
+        self.list.iter().filter(|m| m.profile_id == id).collect()
+    }
+
+    /// The machines whose values change with the preset `id`: on it, or on a
+    /// preset of the person's that inherits from it ([`follows`]). `infos`:
+    /// every preset.
+    pub fn followers_of(&self, infos: &[PresetInfo], id: &str) -> Vec<&Machine> {
+        self.list
+            .iter()
+            .filter(|m| follows(infos, &m.profile_id, id))
+            .collect()
+    }
+
+    /// The USB machines that may use the preset `id` and do not:
+    /// [`Machines::presets_for`] lists it for them. The family of `id` is
+    /// resolved once, and each machine's preset once.
+    pub fn could_use(&self, profiles: &ProfileStore, id: &str) -> Vec<&Machine> {
+        let Some(root) = family_root(profiles, id) else {
+            return Vec::new();
+        };
+        if !usb_family(profiles, &root).iter().any(|p| p.id == id) {
+            return Vec::new();
+        }
+        self.list
+            .iter()
+            .filter(|m| {
+                m.profile_id != id
+                    && family_root(profiles, &m.profile_id).as_deref() == Some(root.as_str())
+            })
+            .collect()
     }
 
     /// Points the machine `id` at the plotter preset `profile_id`, in this

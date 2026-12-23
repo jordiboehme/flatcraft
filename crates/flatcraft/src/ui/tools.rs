@@ -127,7 +127,7 @@ pub const GROUPS: [GroupDef; 9] = [
         tab: RibbonTab::View,
         title: "Panels",
         icon: Icon::Panels,
-        description: "Show or hide the side panels to make room for the mat.",
+        description: "Show or hide the side panels to make room for the mat. The Debug panel lives in Prepare now, at the right end of its bar.",
         fold: fold(1, Some(2)),
     },
 ];
@@ -277,6 +277,9 @@ pub enum Act {
     BreakApart,
     /// Makes the selected texts plain shapes (`object.text_to_paths`).
     ConvertToPaths,
+    /// Makes one step per colour of the selected designs
+    /// (`object.split_by_colour`).
+    SplitByColour,
     /// Puts the selection on the object clipboard and removes it.
     CutToClipboard,
     /// Puts a copy of the selection on the object clipboard.
@@ -295,9 +298,9 @@ pub enum Act {
     Grid,
     Rulers,
     KeptWaste,
+    MaterialColours,
     ObjectsPanel,
     SettingsPanel,
-    DebugPanel,
 }
 
 /// How a pinned action looks on the ribbon.
@@ -442,7 +445,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 69] = [
+pub const TOOLS: [Tool; 70] = [
     tool(
         "import",
         Act::Import,
@@ -659,6 +662,15 @@ pub const TOOLS: [Tool; 69] = [
         G::Edit,
         Small,
         CONVERT_CARD,
+    ),
+    tool(
+        "split_by_colour",
+        Act::SplitByColour,
+        super::inside::SPLIT_BY_COLOUR,
+        Icon::SplitByColour,
+        G::Edit,
+        Small,
+        super::inside::SPLIT_BY_COLOUR_CARD,
     ),
     tool(
         "cut",
@@ -1069,9 +1081,21 @@ pub const TOOLS: [Tool; 69] = [
             Icon::Layers,
             G::Show,
             Big,
-            "Shows what you keep after cutting as plain paper and the waste, the part you throw away, with a light hatch. Each object's Keep setting decides it: a sticker keeps its shape, a stencil keeps the sheet. The Cut workspace shows it too, with its own switch on the Cut bar. It needs a job that can be planned.",
+            "Shows what you keep after cutting as plain paper and the waste, the part you throw away, with a light hatch. Each object's Keep setting decides it: a sticker keeps its shape, a stencil keeps the sheet. The Prepare workspace shows it too, with its own switch on the Prepare bar. It needs a job that can be planned.",
         ),
         "Kept & waste",
+    ),
+    labelled(
+        tool(
+            "view.material_colours",
+            Act::MaterialColours,
+            "Material colours",
+            Icon::Palette,
+            G::Show,
+            Big,
+            MATERIAL_COLOURS_CARD,
+        ),
+        "Colours",
     ),
     labelled(
         tool(
@@ -1093,21 +1117,9 @@ pub const TOOLS: [Tool; 69] = [
             Icon::PanelRight,
             G::Panels,
             Big,
-            "What is cut and how: cut mode, plotter, mat, material, speed and force.",
+            "The settings of the selected object and the job: line mode, plotter, mat, material, speed and force.",
         ),
         "Settings",
-    ),
-    labelled(
-        tool(
-            "panel.debug",
-            Act::DebugPanel,
-            "Debug panel",
-            Icon::Debug,
-            G::Panels,
-            Big,
-            "For the curious: what the app planned and what goes to the plotter. You do not need it to cut.",
-        ),
-        "Debug",
     ),
 ];
 
@@ -1117,7 +1129,7 @@ pub const TOOLS: [Tool; 69] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 82] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 85] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -1153,6 +1165,7 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 82] = [
     (Icon::Ruler, &[0], &[1, 2, 3, 4]),
     // The top sheet is the paper you keep, the ones below the rest.
     (Icon::Layers, &[0], &[1, 2]),
+    (Icon::Palette, &[0], &[1, 2, 3, 4]),
     (Icon::PanelLeft, &[0], &[1]),
     (Icon::PanelRight, &[0], &[1]),
     (Icon::Debug, &[], &[0]),
@@ -1193,6 +1206,8 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 82] = [
     (Icon::EditShapes, &[], &[0]),
     // The two arrow heads go apart.
     (Icon::BreakApart, &[], &[0, 1]),
+    // The swatch on top: the colour you load now.
+    (Icon::SplitByColour, &[], &[0, 2]),
     // The three bars are the objects the frame keeps in order.
     (Icon::AutoArrangeGroup, &[], &[0, 1, 2]),
     // The whole square in front is the one the copies come from.
@@ -1202,7 +1217,7 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 82] = [
     // The scissors are the accent: the dashed line is cut.
     (Icon::CutToClipboard, &[], &[0, 1, 2, 3, 4]),
     // The arrow goes into the clipboard.
-    (Icon::CopyToClipboard, &[], &[3, 4]),
+    (Icon::CopyToClipboard, &[], &[0, 2]),
     // The arrow comes out of the clipboard.
     (Icon::Paste, &[], &[0, 2]),
     // The letter itself: its stem and its top bar.
@@ -1224,9 +1239,11 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 82] = [
     (Icon::Bridge, &[], &[4]),
     // The points are the parts, the lines the bridges that join them.
     (Icon::AutoBridges, &[3, 4, 5, 6], &[0, 1, 2]),
-    // The Cut bar's Mirror choices: the bar of the ban sign, the arrows
+    // The Prepare bar's Mirror choices: the bar of the ban sign, the arrows
     // that go apart, and the line the two shapes flip across.
     (Icon::MirrorOff, &[], &[1]),
+    // The point in the middle is where the cut starts.
+    (Icon::StartAtOrigin, &[], &[5]),
     (Icon::MirrorLayout, &[], &[4, 5, 6, 7]),
     (Icon::MirrorEachGroup, &[4, 5], &[0, 1, 2, 3]),
 ];
@@ -1367,6 +1384,7 @@ impl Tool {
             Act::Offset => "object.offset",
             Act::BreakApart => "object.break_apart",
             Act::ConvertToPaths => "object.text_to_paths",
+            Act::SplitByColour => "object.split_by_colour",
             Act::CutToClipboard => "object.cut",
             Act::CopyToClipboard => "object.copy",
             Act::Paste | Act::PasteInPlace | Act::PasteHere => "object.paste",
@@ -1386,13 +1404,17 @@ impl Tool {
     }
 
     /// Why it cannot run on the objects `ids`, as its card says it:
-    /// [`Self::blocked_for`], with Break apart's reason naming the object
-    /// ([`super::inside::break_apart_why`]).
+    /// [`Self::blocked_for`], with the reasons of Break apart and Split by
+    /// colour that name the object ([`super::inside::break_apart_why`],
+    /// [`super::inside::split_by_colour_why`]).
     pub fn why_text(&self, snap: &Snapshot, ids: &[u64]) -> Option<String> {
         let why = self.blocked_for(snap, ids)?;
         Some(match self.act {
             Act::BreakApart => {
                 super::inside::break_apart_why(snap, ids).unwrap_or_else(|| why.to_string())
+            }
+            Act::SplitByColour => {
+                super::inside::split_by_colour_why(snap, ids).unwrap_or_else(|| why.to_string())
             }
             _ => why.to_string(),
         })
@@ -1464,7 +1486,12 @@ impl Tool {
             return Some(NO_AREA);
         }
         // One long command at a time (`super::long`).
-        if snap.busy && matches!(self.act, Act::Import | Act::Trace | Act::Reload) {
+        if snap.busy
+            && matches!(
+                self.act,
+                Act::Import | Act::Trace | Act::Reload | Act::SplitByColour
+            )
+        {
             return Some(super::long::BUSY_CARD);
         }
         // What an auto group refuses. Move / Copy still copies a member of
@@ -1506,8 +1533,8 @@ impl Tool {
             | Act::Grid
             | Act::Rulers
             | Act::ObjectsPanel
-            | Act::SettingsPanel
-            | Act::DebugPanel => None,
+            | Act::SettingsPanel => None,
+            Act::MaterialColours => snap.keep_picking.then_some(COLOURS_WHILE_PICKING),
             Act::KeptWaste => kept_waste_blocked(snap),
             Act::Trace => ribbon::single_raster(snap)
                 .is_none()
@@ -1544,6 +1571,10 @@ impl Tool {
             Act::BreakApart if ids.is_empty() => Some(super::inside::BREAK_SELECT),
             Act::BreakApart => {
                 super::inside::break_apart_why(snap, ids).map(|_| super::inside::BREAK_NOTHING)
+            }
+            Act::SplitByColour if ids.is_empty() => Some(super::inside::SPLIT_SELECT),
+            Act::SplitByColour => {
+                super::inside::split_by_colour_why(snap, ids).map(|_| super::inside::SPLIT_NOTHING)
             }
             Act::Align(_, AlignTo::Selection) => {
                 (n < 2).then_some("Select 2 or more objects first. They line up with each other.")
@@ -1634,14 +1665,14 @@ impl Tool {
     }
 
     /// On or off, for the actions that switch something.
-    pub fn selected(&self, st: &PrepareState, show_debug: bool) -> Option<bool> {
+    pub fn selected(&self, st: &PrepareState) -> Option<bool> {
         Some(match self.act {
             Act::Grid => st.show_grid,
             Act::Rulers => st.show_rulers,
             Act::KeptWaste => st.show_kept_waste,
+            Act::MaterialColours => st.show_material_colours,
             Act::ObjectsPanel => !st.panels.collapsed(SidePanel::Objects),
             Act::SettingsPanel => !st.panels.collapsed(SidePanel::Settings),
-            Act::DebugPanel => show_debug,
             _ => return None,
         })
     }
@@ -1649,13 +1680,7 @@ impl Tool {
     /// Runs the action on the selection: pushes its command, opens its
     /// panel or dialog, or switches what it switches. A blocked action
     /// does nothing.
-    pub fn run(
-        &self,
-        snap: &Snapshot,
-        st: &mut PrepareState,
-        show_debug: &mut bool,
-        actions: &mut Vec<Action>,
-    ) {
+    pub fn run(&self, snap: &Snapshot, st: &mut PrepareState, actions: &mut Vec<Action>) {
         if self.blocked(snap).is_some() {
             return;
         }
@@ -1716,6 +1741,7 @@ impl Tool {
             }
             Act::BreakApart => push(actions, break_apart_action(doc_id, &named)),
             Act::ConvertToPaths => push(actions, convert_to_paths_action(doc_id, &named)),
+            Act::SplitByColour => push(actions, split_by_colour_action(doc_id, &named)),
             // Other apps get the objects too (`FlatCraftApp::copy_out`).
             Act::CutToClipboard | Act::CopyToClipboard => push(
                 actions,
@@ -1792,6 +1818,13 @@ impl Tool {
             Act::Grid => st.show_grid = !st.show_grid,
             Act::Rulers => st.show_rulers = !st.show_rulers,
             Act::KeptWaste => st.show_kept_waste = !st.show_kept_waste,
+            Act::MaterialColours => {
+                st.show_material_colours = !st.show_material_colours;
+                push(
+                    actions,
+                    Action::RememberMaterialColours(st.show_material_colours),
+                );
+            }
             Act::ObjectsPanel => st.panels.toggle(SidePanel::Objects),
             Act::SettingsPanel => {
                 // An open tool card holds the panel open: hiding the
@@ -1803,7 +1836,6 @@ impl Tool {
                 }
                 st.panels.set_collapsed(SidePanel::Settings, shown);
             }
-            Act::DebugPanel => *show_debug = !*show_debug,
         }
     }
 }
@@ -1839,6 +1871,13 @@ fn offset_blocked(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
     }
 }
 
+/// The card of the "Material colours" switch, in the ribbon and in
+/// Settings.
+pub const MATERIAL_COLOURS_CARD: &str = "Shows each step's shapes in the colour of the sheet it is made from, so a design made of several coloured sheets looks like the finished piece. Handy for multicolour designs. Turn it off when a fill hides shapes under it, or when a light sheet is hard to see on a light mat. Set a step's colour in the Object and Job panel, or in the Material list in Prepare; a step without one stays as it is. It never changes the job.";
+
+/// Why "Material colours" is dimmed while "Pick what stays" is on.
+pub const COLOURS_WHILE_PICKING: &str = "You are picking what stays, and a fill would hide what is kept and what is waste. Click a part or press Esc to end picking, and the colours come back.";
+
 /// Why an action on the selection is dimmed with nothing selected.
 pub const SELECT_FIRST: &str = "Select something first.";
 
@@ -1871,11 +1910,11 @@ pub fn kept_waste_blocked(snap: &Snapshot) -> Option<&'static str> {
     } else if !snap.objects.iter().any(|o| o.is_cut()) {
         if snap.objects.iter().any(|o| o.overflow) {
             Some(
-                "Nothing can be planned yet: every object is hidden, skipped or does not fit its group's frame. Show an object, turn its cut back on, or make the frame bigger first.",
+                "Nothing can be planned yet: every object is hidden, skipped or does not fit its group's frame. Show an object, include it again, or make the frame bigger first.",
             )
         } else {
             Some(
-                "Nothing can be planned yet: every object is hidden or skipped. Show an object or turn its cut back on first.",
+                "Nothing can be planned yet: every object is hidden or skipped. Show an object or include it again first.",
             )
         }
     } else {
@@ -1951,6 +1990,11 @@ pub fn break_apart_action(doc_id: u64, ids: &[u64]) -> Action {
     Action::run(doc_id, "object.break_apart", json!({ "ids": ids }))
 }
 
+/// The `object.split_by_colour` of Split by colour on `ids`.
+pub fn split_by_colour_action(doc_id: u64, ids: &[u64]) -> Action {
+    Action::run(doc_id, "object.split_by_colour", json!({ "ids": ids }))
+}
+
 /// The `object.group` of Group (the ribbon, the context menu, Cmd+G).
 pub fn group_action(doc_id: u64, ids: &[u64]) -> Action {
     Action::run(doc_id, "object.group", json!({ "ids": ids }))
@@ -1991,8 +2035,7 @@ pub fn reorder_action(doc_id: u64, ids: &[u64], to: ReorderTo) -> Action {
 pub const ONLY_HIDDEN_SELECTED: &str = "The selected objects are hidden, so there is nothing to pack. Show them, or select nothing to pack every visible object.";
 
 /// Why an action that needs the cutting area cannot run.
-pub const NO_AREA: &str =
-    "There is no cutting area yet. Pick a plotter and a mat in the Settings panel first.";
+pub const NO_AREA: &str = "There is no cutting area yet. Pick a machine and a mat first.";
 
 /// The one-click Arrange once, with the spacing and Allow turning of the
 /// preferences.
@@ -2056,6 +2099,7 @@ pub enum Setting {
     ReverseAlternatePasses,
     Overcut,
     BladeOffset,
+    CornerSpeed,
     Keep,
     Threshold,
     AutoThreshold,
@@ -2099,8 +2143,6 @@ pub enum Setting {
     RingDirection,
     CornerMode,
     CornerOvershoot,
-    MinRadius,
-    MinRadiusOwn,
     MatName,
     MatKind,
     MatWidth,
@@ -2139,7 +2181,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 102] = [
+    pub const ALL: [Setting; 101] = [
         Setting::PositionX,
         Setting::PositionY,
         Setting::Width,
@@ -2162,6 +2204,7 @@ impl Setting {
         Setting::ReverseAlternatePasses,
         Setting::Overcut,
         Setting::BladeOffset,
+        Setting::CornerSpeed,
         Setting::Keep,
         Setting::Threshold,
         Setting::AutoThreshold,
@@ -2205,8 +2248,6 @@ impl Setting {
         Setting::RingDirection,
         Setting::CornerMode,
         Setting::CornerOvershoot,
-        Setting::MinRadius,
-        Setting::MinRadiusOwn,
         Setting::MatName,
         Setting::MatKind,
         Setting::MatWidth,
@@ -2252,9 +2293,7 @@ impl Setting {
         Some(match self {
             PositionX | PositionY | Width | Height | BladeOffset | Overcut | MinFeature
             | FlattenTolerance | HostOffset | MatWidth | MatHeight | GridOriginX | GridOriginY
-            | GridWidth | GridHeight | WeedMargin | WeedSpacing | CornerOvershoot | MinRadius => {
-                Kind::Length
-            }
+            | GridWidth | GridHeight | WeedMargin | WeedSpacing | CornerOvershoot => Kind::Length,
             Angle | CornerThreshold | PivotThreshold => Kind::Angle,
             ScalePercent => Kind::Percent,
             Speed | Force | Passes | Threshold | Despeckle | Smoothing | UnitsPerMm | ScaleX
@@ -2300,7 +2339,7 @@ impl Setting {
                 "Type a few letters of what you want to do, then pick it from the list or press Enter."
             }
             Setting::CutMode => {
-                "What the knife follows. Object outlines cuts around every shape you see, holes included. All lines cuts every line as drawn. Merged outline welds overlapping objects into one piece (they need the same Keep choice, and the weld belongs to the object furthest back). Visible outline leaves out what objects in front cover, so a shared edge is cut once. Hover a choice in the list to read more."
+                "Which lines the knife or the pen follows. Object outlines goes around every shape you see, holes included. All lines follows every line as drawn. Merged outline welds overlapping objects into one piece (they need the same Keep choice, and the weld belongs to the object furthest back). Visible outline leaves out what objects in front cover, so a shared edge is done once. Hover a choice in the list to read more."
             }
             Setting::Strokes => {
                 "How a drawn line (a stroke) is cut. Centre line cuts along its middle. Outline cuts around its thickness. Auto picks one for each line."
@@ -2321,7 +2360,10 @@ impl Setting {
                 "Overcut: the blade cuts a little past the start, so the shape closes cleanly and the piece comes off the mat."
             }
             Setting::BladeOffset => {
-                "Blade offset: the tip of a drag blade trails behind the centre of the holder by this much. FlatCraft steers around corners to make up for it."
+                "Blade offset: the tip of a drag blade trails behind the centre of the holder by this much. With Host compensation FlatCraft steers around corners to make up for it."
+            }
+            Setting::CornerSpeed => {
+                "FlatCraft slows down before sharp corners and tight curves and speeds up again after them, so the trailing tip of a drag blade has more time to turn. It is meant for small text, stars and other shapes with many corners. Careful cutting takes longer. It never goes faster than the speed you set, and at the plotter's lowest speed there is nothing left to slow down. A pen always draws at one speed."
             }
             Setting::Keep => {
                 "What you keep after cutting, so the blade starts and turns only in the waste, the part you throw away. Pieces keeps the cut shapes, like stickers you peel off the sheet. Stencil keeps the sheet with the holes, like a stencil you paint through: the shapes fall out. Both keeps both sides: the shapes and the sheet around them, like a puzzle you cut but take apart later. The blade never starts or overshoots there, it only turns on the spot. The sheet is shared, so other objects on it keep both sides too. A stencil with a cut frame around it uses Pieces: Stencil is for shapes cut out of a sheet that stays. Where objects meet, kept wins. Turn on Show kept and waste in View to see it on the mat. Not sure? The pipette button next to it lets you click the part that stays, right on the mat."
@@ -2346,16 +2388,16 @@ impl Setting {
                 "Shapes thinner than this are dropped, because the blade cannot cut such thin parts cleanly. They would tear or stay stuck."
             }
             Setting::AutoMinFeature => {
-                "Use 6 times the blade offset of the plotter as the smallest shape."
+                "Let FlatCraft pick it: the smallest shape the blade of your plotter cuts cleanly."
             }
             Setting::KnifeCompensation => {
                 "Who steers the blade around corners. Firmware lets the plotter do it, Host lets FlatCraft do it, None cuts the plain lines."
             }
             Setting::MirrorX => {
-                "Flips the x axis: x runs from the far edge of the mat instead of the near one, and on a roll from the far edge of the roll width on the Job card. Turn it on only when this plotter counts x the other way round (without it, its cuts come out mirrored left to right). The Cameo 2 leaves it off."
+                "Flips the x axis: x runs from the far edge of the mat instead of the near one, and on a roll from the far edge of the roll width on the Job card. Turn it on only when this plotter counts x the other way round (without it, its cuts come out mirrored left to right). The Cameo 2 leaves it off. Not sure? Cut a small F and look at it from the front of the cutter. Upside down, but readable when you turn it: change where the roll comes from, in Machines. Backwards: change Mirror x."
             }
             Setting::MirrorY => {
-                "Flips the y axis: y runs from the far end of the mat instead of the start, and on a roll from the end of the part your design uses of the roll you set on the Job card. Turn it on only when this plotter counts y the other way round (without it, its cuts come out upside down). The Cameo 2 leaves it off."
+                "Flips the y axis: y runs from the far end of the mat instead of the start, and on a roll from the end of the part your design uses of the roll you set on the Job card. Turn it on only when this plotter counts y the other way round (without it, its cuts come out upside down). The Cameo 2 leaves it off. Not sure? Cut a small F and look at it from the front of the cutter. Upside down, but readable when you turn it: change where the roll comes from, in Machines. Backwards: change Mirror x."
             }
             Setting::TrackEnhancingSupport => {
                 "Steady feed: says whether this plotter has track enhancing, a mode for the feed rollers (the rubber wheels that move the mat or sheet) that is meant to help long or heavy material run straight. A material can only use it when this is on."
@@ -2367,7 +2409,7 @@ impl Setting {
                 "Says whether this plotter sets the blade depth by itself (an auto blade). Without one, like on the Cameo 2, you turn the blade cap by hand to set the depth. FlatCraft does not use this yet, so this changes nothing today."
             }
             Setting::Calibrated => {
-                "Turn this on once you know the grid values above match this mat exactly. While it is off, FlatCraft keeps every cut 5 mm inside the printed grid, to be safe. The calibration wizard that checks this for you is coming soon."
+                "Turn this on once you know the grid values above match this mat exactly. While it is off, FlatCraft keeps every cut 5 mm inside the printed grid, to be safe."
             }
             Setting::HiddenMat => {
                 "Hides this built-in mat from the mat lists, so you only see the mats you own. Untick it to bring the mat back. A mat in use cannot be hidden: that is a mat an open document cuts on, or the mat new documents start on."
@@ -2379,7 +2421,7 @@ impl Setting {
                 "The material sits on a backing sheet, like vinyl. Small loose parts stay on it until you lift them with transfer tape. Vinyl, sticker paper and masking film sit on a backing sheet; copy paper and cardstock do not, so there the middle of a stencil's O falls out."
             }
             Setting::CutFromBack => {
-                "The material is cut from the back: it lies face down on the mat, like iron-on vinyl with its shiny carrier side down. Its cut must be mirrored (flipped left to right) so the design reads right once it is ironed on. With this on, the Cut workspace asks how to mirror the cut. It mirrors nothing by itself, and the Prepare canvas stays the right way round."
+                "The material is cut from the back: it lies face down on the mat, like iron-on vinyl with its shiny carrier side down. Its cut must be mirrored (flipped left to right) so the design reads right once it is ironed on. With this on, the Prepare workspace asks how to mirror the cut. It mirrors nothing by itself, and the Layout canvas stays the right way round."
             }
             Setting::PresetName => {
                 "The name this preset shows in the lists, so you can find it again. It does not change the cut."
@@ -2439,7 +2481,7 @@ impl Setting {
                 "The number FlatCraft sends to the plotter (the FC command) so its firmware steers the blade around corners. 18 is the usual value for the standard blade; 0 turns it off. FlatCraft accepts 0 to 100."
             }
             Setting::HostOffset => {
-                "How far the blade tip trails behind the centre of the holder, in millimetres, for Host compensation (FlatCraft steers the blade itself). FlatCraft steers with this value. The simulator and the tight curve warning use the blade offset, your real blade; when the two differ, the job says so."
+                "How far the blade tip trails behind the centre of the holder, in millimetres, for Host compensation (FlatCraft steers the blade itself). FlatCraft steers with this value. The simulator uses the blade offset, your real blade; when the two differ, the job says so."
             }
             Setting::PivotThreshold => {
                 "For Host compensation: at a corner that turns more than this many degrees, the blade swivels before the next line. 0 swivels at every corner. The Fast cut strategy uses at least 0.5 degrees."
@@ -2452,12 +2494,6 @@ impl Setting {
             }
             Setting::CornerOvershoot => {
                 "For Lift and overshoot: how far the blade cuts past a sharp corner before it lifts, in millimetres. The overshoot is the small extra cut beyond the corner; it makes sure the corner is cut through. 0.1 mm is the usual value. It always lands in the waste."
-            }
-            Setting::MinRadius => {
-                "The smallest curve radius this material cuts cleanly, in millimetres. The radius says how tight a curve is: a smaller radius is a tighter curve. Curves tighter than this get a warning before the cut, because the blade may round or tear them. This works with every knife compensation. Raise it after a test cut shows torn small curves."
-            }
-            Setting::MinRadiusOwn => {
-                "Tick this to give this material its own minimum radius. It starts at 0.25 mm, the usual blade offset. While it is off, the field shows blade offset: the blade offset of the plotter you cut with is used, which suits most materials."
             }
             Setting::MatName => "The name this mat shows in the mat lists.",
             Setting::MatKind => {
@@ -2543,10 +2579,10 @@ impl Setting {
                 "Tips that come with this built-in material: which side goes up, and how to weed. A preset made from it keeps them. Write your own experience in the notes below."
             }
             Setting::PresetNotes => {
-                "Your own notes on this preset: what worked, what to watch out for. The job settings show them whenever this preset is picked. On a system preset they are kept in your own settings folder, so the preset itself stays as it ships. Agents can read them but never change them."
+                "Your own notes on this preset: what worked, what to watch out for. The job settings show them whenever this preset is picked. On a built-in preset they are kept in your own settings folder, so the preset itself stays as it ships. Agents can read them but never change them."
             }
             Setting::AddOverride => {
-                "Pick a plotter to give this material its own speed, force, passes, overcut, corner mode or minimum radius on that plotter only. Everything you leave alone keeps the material's value."
+                "Pick a plotter to give this material its own speed, force, passes, overcut or corner mode on that plotter only. Everything you leave alone keeps the material's value."
             }
             Setting::OverrideSet => {
                 "Tick this to use a different value with this one plotter. While it is ticked, the value next to it counts for that plotter; untick it and the material's own value applies again."
@@ -2812,6 +2848,10 @@ mod tests {
             assert!(!s.trim().is_empty(), "{what} has no card text");
             assert!(!s.contains('\u{2014}'), "{what} has an em-dash");
             assert!(s.ends_with(['.', '!']), "{what}: full sentences");
+            // The size limits do not always count from the blade offset a
+            // person sees.
+            assert!(!s.contains("times the blade offset"), "{what}");
+            assert!(!s.contains("half the blade offset"), "{what}");
         };
         for g in GROUPS {
             plain(g.description, g.title);
@@ -2843,6 +2883,13 @@ mod tests {
         for s in Setting::ALL {
             plain(s.card(), &format!("{s:?}"));
         }
+        plain(
+            super::super::line_style::CUT_LENGTH_CARD,
+            "the cut length card",
+        );
+        let thin = super::super::cutview::too_thin(0.125);
+        plain(&thin, "a faint object");
+        assert!(thin.contains("thinner than 0.12 mm, too"), "{thin}");
     }
 
     #[test]

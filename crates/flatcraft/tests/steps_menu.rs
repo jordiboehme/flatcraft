@@ -186,7 +186,7 @@ fn rig() -> Rig {
     exec(&s, "steps.add", json!({}));
     exec(&s, "object.select", json!({ "ids": [] }));
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let view = known_view(&mut h);
     Rig {
         _dir: dir,
@@ -328,7 +328,7 @@ fn object_menu_fits_900pt_with_steps() {
         exec(&s, "steps.add", json!({}));
     }
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let b = objects(&s).into_iter().find(|o| o["id"] == id).unwrap()["bounds_mm"].clone();
     let mid = Vec2::new(
         ((b["x0"].as_f64().unwrap() + b["x1"].as_f64().unwrap()) / 2.0) as f32,
@@ -471,7 +471,6 @@ fn model_of(h: &mut AppHarness) -> MenuModel {
         workspace: a.ui.workspace,
         snap: Some(&snap),
         prepare: &a.ui.prepare,
-        show_debug: a.ui.show_debug,
         can_undo: true,
         can_redo: false,
         text_focused: false,

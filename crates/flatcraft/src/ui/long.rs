@@ -1,5 +1,5 @@
-//! The window's long commands (import, trace, reload, relink, open,
-//! export, a send to the Simulator) on a worker thread, through the
+//! The window's long commands (import, trace, reload, relink, Split by
+//! colour, open, export, a send to the Simulator) on a worker thread, through the
 //! engine's unlocked path
 //! (`flatcraft_engine::unlocked`): the session lock is held only for the
 //! snapshot and the store, so the window keeps drawing and an agent keeps
@@ -13,7 +13,7 @@
 //! with a card that says why ([`BUSY_CARD`]).
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
@@ -27,7 +27,7 @@ use serde_json::Value;
 pub const LONG_WAIT: Duration = Duration::from_millis(50);
 
 /// Why an action that starts a long command is dimmed while one runs.
-pub const BUSY_CARD: &str = "Wait a moment: FlatCraft is still busy with the last import, trace, file, export or send. The note at the top right says what it is doing. This one is ready again when that is done.";
+pub const BUSY_CARD: &str = "Wait a moment: FlatCraft is still busy with the last import, trace, split, file, export or send. The note at the top right says what it is doing. This one is ready again when that is done.";
 
 /// The hover card of the busy note.
 pub const NOTE_CARD: &str = "FlatCraft is working on this in the background. The window keeps working meanwhile: you can look around, zoom and change things. Imports, traces, opening and exporting you ask for now wait their turn, and the note says what comes next.";
@@ -44,6 +44,10 @@ pub enum Work {
     },
     /// `project.open` of a file.
     Open(PathBuf),
+    /// The design of a project file, for a job's settings: its tab when it
+    /// is open by the time this runs, else the file opens
+    /// ([`flatcraft_engine::unlocked::open_design`]). `landed` says where.
+    Design { path: PathBuf, landed: Landing },
     /// A sample project built into the window.
     Sample { bytes: Arc<[u8]>, title: String },
     /// "Send to Simulator (...)" for the document `doc_id`, clicked for
@@ -61,6 +65,28 @@ pub enum Work {
     },
 }
 
+/// Where [`Work::Design`] landed, left by the worker for the window.
+#[derive(Debug, Clone, Default)]
+pub struct Landing(Arc<std::sync::Mutex<Option<flatcraft_engine::unlocked::Landed>>>);
+
+impl Landing {
+    fn put(&self, landed: flatcraft_engine::unlocked::Landed) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(landed);
+    }
+
+    /// `None` when the work did not say.
+    pub fn take(&self) -> Option<flatcraft_engine::unlocked::Landed> {
+        let mut landed = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        landed.take()
+    }
+}
+
 /// This window's recovery folder, for [`Work::Recover`].
 #[derive(Clone)]
 pub struct Own(pub Arc<flatcraft_engine::recovery::Instance>);
@@ -72,6 +98,18 @@ impl std::fmt::Debug for Own {
 }
 
 impl Work {
+    /// The one file this imports.
+    pub fn imports(&self) -> Option<&Path> {
+        match self {
+            Work::Command {
+                command: "object.import" | "object.import_svg",
+                params,
+                ..
+            } => params["path"].as_str().map(Path::new),
+            _ => None,
+        }
+    }
+
     /// The document of a send to the Simulator; `None` for other work.
     /// (A send to a machine is the runner's job, see
     /// `FlatCraftApp::send`.)
@@ -88,27 +126,29 @@ impl Work {
 pub enum Then {
     /// `after_command` while `doc_id` is still active.
     Command { doc_id: Option<u64> },
-    /// The same, then Prepare (a drop of files).
+    /// The same, then Layout (a drop of files).
     ImportToPrepare,
     /// The "Exported" toast for `path`.
     Export(PathBuf),
     /// The "Debug report saved" toast for `path`.
     DebugReport(PathBuf),
-    /// Recent list, thumbnail, warnings and Prepare; `replaces` is a
+    /// Recent list, thumbnail, warnings and Layout; `replaces` is a
     /// recent entry the file was located for.
     Open {
         path: PathBuf,
         replaces: Option<PathBuf>,
     },
-    /// What [`Then::Open`] does, then the settings of the recipe `entry`
-    /// on the document that opened ("Make it again").
+    /// What [`Then::Open`] does, then the settings of the job `entry` on
+    /// the document that opened ("Make it again", "Use these settings").
     MakeAgain {
         path: PathBuf,
         entry: Box<flatcraft_engine::cutlog::CutEntry>,
+        /// What follows once the settings are on it.
+        after: super::recipes::PutBack,
     },
-    /// The warnings and Prepare.
+    /// The warnings and Layout.
     Sample,
-    /// The warnings, Prepare, the "Recovered" toast and a fresh Recovered
+    /// The warnings, Layout, the "Recovered" toast and a fresh Recovered
     /// list on Home.
     Recovered,
 }
@@ -125,7 +165,9 @@ impl LongJob {
     pub fn command(&self) -> &'static str {
         match &self.work {
             Work::Command { command, .. } => command,
-            Work::Open(_) | Work::Sample { .. } | Work::Recover { .. } => "project.open",
+            Work::Open(_) | Work::Design { .. } | Work::Sample { .. } | Work::Recover { .. } => {
+                "project.open"
+            }
             Work::SimulatorSend { .. } => "job.send",
         }
     }
@@ -153,6 +195,7 @@ pub fn note(command: &str) -> &'static str {
         "object.import" | "object.import_svg" => "Importing...",
         "object.retrace" => "Tracing...",
         "object.paste_data" => "Pasting...",
+        "object.split_by_colour" => "Splitting by colour...",
         "object.reload" => "Reading the files again...",
         "object.relink" => "Reading the file...",
         "document.export" => "Exporting...",
@@ -169,6 +212,7 @@ pub fn next_text(command: &str) -> &'static str {
         "object.import" | "object.import_svg" => "importing",
         "object.retrace" => "tracing",
         "object.paste_data" => "pasting",
+        "object.split_by_colour" => "splitting by colour",
         "object.reload" => "reading the files again",
         "object.relink" => "reading the file",
         "document.export" => "exporting",
@@ -236,9 +280,40 @@ impl LongJobs {
         self.running.is_some() || !self.queue.is_empty()
     }
 
+    /// True while the registry command `id` runs or waits.
+    pub fn has(&self, id: &str) -> bool {
+        self.running
+            .iter()
+            .map(|(j, _)| j)
+            .chain(self.queue.iter())
+            .any(|j| j.command() == id)
+    }
+
     /// How many long commands run or wait.
     pub fn queued(&self) -> usize {
         usize::from(self.running.is_some()) + self.queue.len()
+    }
+
+    /// True when the last thing asked for is to put the settings of the job
+    /// `entry` on its design with the same follow-up `after`: asking again
+    /// changes nothing. Further ahead it does not count, or the settings of
+    /// a job asked for in between would land last.
+    pub fn ends_with(&self, entry: &str, after: &super::recipes::PutBack) -> bool {
+        let last = self.queue.back();
+        let last = last.or(self.running.as_ref().map(|(j, _)| j));
+        last.is_some_and(|j| {
+            matches!(&j.then, Then::MakeAgain { entry: e, after: a, .. }
+                if e.id == entry && a == after)
+        })
+    }
+
+    /// True while the settings of any job are on their way to a design.
+    pub fn puts_back(&self) -> bool {
+        self.running
+            .iter()
+            .map(|(j, _)| j)
+            .chain(self.queue.iter())
+            .any(|j| matches!(j.then, Then::MakeAgain { .. }))
     }
 
     /// The recovered copies whose Open runs or waits.
@@ -342,6 +417,11 @@ pub fn run(session: &SharedSession, work: Work) -> Result<Value, CommandError> {
             serde_json::json!({ "path": path }),
             Origin::User,
         ),
+        Work::Design { path, landed } => {
+            let (at, reply) = unlocked::open_design(session, &path, Origin::User)?;
+            landed.put(at);
+            Ok(reply)
+        }
         Work::Sample { bytes, title } => unlocked::open_bytes(session, bytes, &title, Origin::User),
         Work::SimulatorSend {
             doc_id, plotter_id, ..

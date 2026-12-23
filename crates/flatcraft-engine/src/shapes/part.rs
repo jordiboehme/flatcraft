@@ -6,16 +6,24 @@
 //! original cut there. Shown outer rings of one base path whose lines
 //! cross stay one part: a non-zero path paints their union, and cut apart
 //! they would cut the edges inside it.
+//!
+//! [`build`] makes a part ready to become an object of its own, and
+//! [`place`] puts such parts in the place of the object they come from.
 
 use std::fmt::Write;
+use std::sync::Arc;
 
-use flatcraft_core::document::Object;
-use flatcraft_core::geometry::{Cap, CutPath, FillRule, Join};
+use flatcraft_core::document::{Document, Object, ObjectId, Source, StepId};
+use flatcraft_core::geometry::{self, Cap, CutPath, FillRule, Join};
+use flatcraft_core::line_style::{LineStyle, RingId, StyleBasis};
 use kurbo::{BezPath, Point, Rect};
 
 use super::apply::{RingEdits, bounds_of, lines_cross};
 use super::index::subpaths;
 use super::view::{base_now, index_now};
+use crate::memo;
+use crate::offset::object::rebase;
+use crate::session::CommandError;
 
 /// One part: its paths, and its base rings, sorted (the order its
 /// subpaths are written in, path by path).
@@ -193,25 +201,188 @@ pub fn page_of(bounds: Rect) -> Rect {
     )
 }
 
+/// One part of an object, ready to become an object of its own.
+pub(crate) struct Built {
+    /// Its paths in the original's local mm.
+    paths: Vec<CutPath>,
+    /// The style of each of its rings in the original, one per ring, in the
+    /// order its subpaths are written.
+    styles: Vec<LineStyle>,
+    /// Its page in the original's local mm.
+    page: Rect,
+    bytes: Arc<[u8]>,
+    /// The import of `bytes`.
+    import: memo::Svg,
+}
+
+/// Writes `paths` (in `o`'s local mm) as an SVG and imports it. `styles`:
+/// one per ring, in the order the subpaths are written. A path of an SVG
+/// or a PDF without a colour has a gradient or a pattern and stays without
+/// one; those of a traced picture become black. (The letters of a text are
+/// black already.)
+pub(crate) fn build(
+    o: &Object,
+    paths: Vec<CutPath>,
+    styles: Vec<LineStyle>,
+) -> Result<Built, CommandError> {
+    let page = page_of(geometry::bounds(&paths).unwrap_or(Rect::ZERO));
+    let colourless = match o.source {
+        Source::Svg { .. } | Source::Pdf { .. } => Colourless::Mixed,
+        Source::Raster { .. } => Colourless::Black,
+    };
+    let bytes: Arc<[u8]> = Arc::from(part_svg(&paths, page, colourless).into_bytes());
+    let import = memo::svg(&bytes, memo::Fonts::ForDocument).map_err(|e| {
+        CommandError::Failed(format!(
+            "internal: a part of '{}' does not import: {e}",
+            o.name
+        ))
+    })?;
+    Ok(Built {
+        paths,
+        styles,
+        page,
+        bytes,
+        import,
+    })
+}
+
+/// Puts `parts` (name, step, part) in the place of object `id`, in order,
+/// each with the object's placement, visibility, cut switch, cut options,
+/// keep mode and parent. The object is gone afterwards; it must exist.
+///
+/// Left to the caller, who knows what the parts are to each other: a group
+/// around them, and that no group ends up in two steps; the outlines
+/// (their sources), bridges (their hosts) and projections that name the
+/// object; and the selection.
+pub(crate) fn place(
+    doc: &mut Document,
+    id: ObjectId,
+    parts: Vec<(String, StepId, Built)>,
+) -> Vec<ObjectId> {
+    let orig = doc.get(id).expect("the caller has the object").clone();
+    let placement = orig.transform.affine(orig.local_bounds);
+    let mut ids = Vec::with_capacity(parts.len());
+    for (name, step, part) in parts {
+        let source = Source::Svg {
+            name: format!("{name}.svg"),
+            bytes: part.bytes,
+        };
+        let new = doc.add(name, source, part.paths);
+        let o = doc.get_mut(new).expect("added above");
+        o.transform = orig.transform;
+        o.transform.center_mm = placement * o.local_bounds.center();
+        o.frame = part.page;
+        o.visible = orig.visible;
+        o.cut_enabled = orig.cut_enabled;
+        o.cut = orig.cut;
+        o.keep = orig.keep;
+        o.step = step;
+        o.parent = orig.parent;
+        // Local 0,0 at the page's top-left, then the geometry its own SVG
+        // gives, so an open or a reload builds the same in the same place.
+        rebase(o);
+        let (import, paths) = part.import;
+        let bounds = geometry::bounds(&paths).unwrap_or(Rect::ZERO);
+        o.share_geometry_anchored(paths, bounds, import.page_frame_mm);
+        style_part(o, &orig.line_style, &part.styles);
+        ids.push(new);
+    }
+    let at = doc
+        .objects
+        .iter()
+        .position(|o| o.id == id)
+        .expect("the caller has the object");
+    let parts = doc.objects.split_off(doc.objects.len() - ids.len());
+    doc.objects.splice(at..=at, parts);
+    ids
+}
+
+/// Gives part `o` the styles of its rings `styles` (in the order its
+/// subpaths are written): one style for all of them becomes the part's
+/// own, else the part takes `object` (the original's style) and each ring
+/// of another style an exception by its key. When the part's rings do not
+/// match `styles` one to one, which is an internal error, it keeps
+/// `object` alone.
+fn style_part(o: &mut Object, object: &LineStyle, styles: &[LineStyle]) {
+    debug_assert_eq!(
+        index_now(o).rings.len(),
+        styles.len(),
+        "one style per ring of '{}'",
+        o.name
+    );
+    if let Some(first) = styles.first()
+        && styles.iter().all(|s| s == first)
+    {
+        o.line_style = first.clone();
+        return;
+    }
+    o.line_style = object.clone();
+    let index = index_now(o);
+    if index.rings.len() != styles.len() {
+        return;
+    }
+    for (ring, style) in index.rings.iter().zip(styles) {
+        o.line_styles
+            .set(RingId::Ring(ring.key), Some(style.clone()), object);
+    }
+    o.line_styles.basis = StyleBasis(Some(base_now(o)));
+}
+
+/// How a path without a colour is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Colourless {
+    /// Black, so an import gives it that colour.
+    Black,
+    /// In a gradient, so an import gives it no colour again.
+    Mixed,
+}
+
+/// An id for the gradient that no label of `paths` has: with two elements
+/// of one id the paint could find the wrong one, and the path be lost.
+fn mixed_id(paths: &[CutPath]) -> String {
+    let mut id = String::from("mixed");
+    while paths.iter().any(|p| p.label.as_deref() == Some(&id)) {
+        id.push('_');
+    }
+    id
+}
+
 /// The SVG of a part: `paths` in mm on a page that is `frame`, so an
 /// import gives them moved by minus the frame's top-left. One `<path>` per
 /// path with its fill (colour and rule, or none) and its stroke (colour,
 /// width, join and cap), in a `<g id>` of its label. A path with neither
 /// fill nor stroke gets a thin stroke, as the importer skips unpainted
-/// paths. A colourless path is written black.
-pub fn part_svg(paths: &[CutPath], frame: Rect) -> String {
+/// paths. A path without a colour is written as `colourless` says.
+pub fn part_svg(paths: &[CutPath], frame: Rect, colourless: Colourless) -> String {
     let (x0, y0, w, h) = (frame.x0, frame.y0, frame.width(), frame.height());
     let mut svg = String::new();
     let _ = write!(
         svg,
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="{x0} {y0} {w} {h}" preserveAspectRatio="none">"#
     );
+    let mixed = (colourless == Colourless::Mixed && paths.iter().any(|p| p.color.is_none()))
+        .then(|| mixed_id(paths));
+    if let Some(id) = &mixed {
+        // In page units with two stops: usvg drops a gradient in box units
+        // on a flat line, and turns one with fewer than two stops into a
+        // plain colour.
+        let x1 = x0 + w;
+        let _ = write!(
+            svg,
+            r##"<linearGradient id="{id}" gradientUnits="userSpaceOnUse" x1="{x0}" y1="{y0}" x2="{x1}" y2="{y0}"><stop offset="0" stop-color="#000000"/><stop offset="1" stop-color="#808080"/></linearGradient>"##
+        );
+    }
     for p in paths {
         if let Some(label) = &p.label {
             let _ = write!(svg, r#"<g id="{}">"#, escaped(label));
         }
-        let [r, g, b] = p.color.unwrap_or([0, 0, 0]);
-        let colour = format!("#{r:02x}{g:02x}{b:02x}");
+        let colour = match (p.color, &mixed) {
+            (None, Some(id)) => format!("url(#{id})"),
+            (color, _) => {
+                let [r, g, b] = color.unwrap_or([0, 0, 0]);
+                format!("#{r:02x}{g:02x}{b:02x}")
+            }
+        };
         let _ = write!(svg, r#"<path d="{}""#, p.path.to_svg());
         match p.paint.fill {
             None => svg.push_str(r#" fill="none""#),

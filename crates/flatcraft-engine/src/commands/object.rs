@@ -84,23 +84,24 @@ impl Bytes {
     }
 }
 
-/// Blade offset of the active document's plotter, mm. 0.25 if the plotter
-/// cannot be resolved.
-pub fn blade_offset_mm(s: &Session) -> f64 {
+/// The offset the size limits of the active document's plotter count from
+/// (`PlotterProfile::limit_offset_mm`), mm. 0.25 if the plotter cannot be
+/// resolved.
+pub fn limit_offset_mm(s: &Session) -> f64 {
     let id = &s.doc().document.job.plotter_id;
-    blade_offset_for(s, id)
+    limit_offset_for(s, id)
 }
 
-pub(crate) fn blade_offset_for(s: &Session, plotter_id: &str) -> f64 {
-    blade_offset_in(&s.profiles, plotter_id)
+pub(crate) fn limit_offset_for(s: &Session, plotter_id: &str) -> f64 {
+    limit_offset_in(&s.profiles, plotter_id)
 }
 
-/// Blade offset of the plotter `plotter_id` in `profiles`, mm. 0.25 if
+/// The limit offset of the plotter `plotter_id` in `profiles`, mm. 0.25 if
 /// the plotter cannot be resolved.
-pub(crate) fn blade_offset_in(profiles: &flatcraft_device::ProfileStore, plotter_id: &str) -> f64 {
+pub(crate) fn limit_offset_in(profiles: &flatcraft_device::ProfileStore, plotter_id: &str) -> f64 {
     profiles
         .plotter(plotter_id)
-        .map(|p| p.blade_offset_mm)
+        .map(|p| p.limit_offset_mm())
         .unwrap_or(0.25)
 }
 
@@ -352,7 +353,7 @@ pub(crate) fn add_raster(
 ) -> Result<(ObjectId, Value), CommandError> {
     let settings = TraceSettings::default();
     let (t, paths) =
-        crate::memo::trace(&bytes, &settings, blade_offset_mm(s)).map_err(|e| from.error(e))?;
+        crate::memo::trace(&bytes, &settings, limit_offset_mm(s)).map_err(|e| from.error(e))?;
     let (warnings, numbers) = trace_report(&t, settings.invert);
     let findings = trace_findings(&t, settings.invert);
     let id = add_object(
@@ -387,11 +388,18 @@ pub(crate) fn add_raster(
 fn larger_than_area(s: &Session, id: ObjectId) -> Option<String> {
     let mw = knife_of(s);
     let area = cutting_area(s).ok()?;
-    let b = s
-        .doc()
-        .document
-        .get(id)
-        .and_then(|o| placed_bounds(o, mw))?;
+    let doc = &s.doc().document;
+    let o = doc.get(id)?;
+    let b = placed_bounds(o, mw)?;
+    let plotter = s.plan_plotter().ok()?;
+    let blade = doc
+        .job
+        .step(o.step)
+        .is_some_and(|step| step.tool == flatcraft_core::document::Tool::Blade);
+    if let Some(largest) = crate::start::largest(&plotter, &doc.job, blade) {
+        let t = largest.too_large(b.size())?;
+        return Some(format!("{} {}", t.of_object("The design"), t.advice()));
+    }
     const EPS: f64 = 1e-6;
     (b.width() > area.width() + EPS || b.height() > area.height() + EPS).then(|| {
         format!(
@@ -499,16 +507,14 @@ fn run_import_here(s: &mut Session, p: ImportParams, _: Origin) -> Result<Value,
     if p.place == ImportPlace::Beside {
         import_beside(s, &mut out)?;
     }
+    add_colours(s, &mut out);
     Ok(out)
 }
 
-/// Moves the objects an import just added as one block beside the design
-/// (`object.place_beside` with its default spacing), and makes the reply
-/// say where they are now: `placed_beside`, `bounds_mm` and the report.
-/// Without room they stay where the file put them, and `warnings` says
-/// why.
-pub(crate) fn import_beside(s: &mut Session, out: &mut Value) -> Result<(), CommandError> {
-    let ids: Vec<ObjectId> = match out.get("imported") {
+/// The objects an import's reply `out` names: the one of `id`, or those of
+/// `imported`.
+fn imported_ids(out: &Value) -> Vec<ObjectId> {
+    match out.get("imported") {
         Some(list) => list
             .as_array()
             .into_iter()
@@ -517,7 +523,26 @@ pub(crate) fn import_beside(s: &mut Session, out: &mut Value) -> Result<(), Comm
             .map(ObjectId)
             .collect(),
         None => out["id"].as_u64().map(ObjectId).into_iter().collect(),
-    };
+    }
+}
+
+/// Adds `colours` and `colour_steps` to an import's reply `out` when its
+/// new objects could be split by colour ([`super::colours::offer`]). Last,
+/// when they are in their step and group.
+pub(crate) fn add_colours(s: &Session, out: &mut Value) {
+    let ids = imported_ids(out);
+    if let Some(offer) = super::colours::offer(&s.doc().document, &ids) {
+        merge(out, offer);
+    }
+}
+
+/// Moves the objects an import just added as one block beside the design
+/// (`object.place_beside` with its default spacing), and makes the reply
+/// say where they are now: `placed_beside`, `bounds_mm` and the report.
+/// Without room they stay where the file put them, and `warnings` says
+/// why.
+pub(crate) fn import_beside(s: &mut Session, out: &mut Value) -> Result<(), CommandError> {
+    let ids = imported_ids(out);
     if ids.is_empty() {
         out["placed_beside"] = false.into();
         return Ok(());
@@ -603,7 +628,7 @@ command!(
     mutates: true,
     params: ImportParams,
     run: run_import,
-    description: "Imports a vector file from disk as a new object and selects it. Supported: .svg and .svgz, .pdf, and the raster types .png, .jpg, .jpeg, .webp and .gif (by extension). The object name is the file name without extension. The object keeps an embedded copy and remembers the file, so after the file is changed in another app object.reload picks up the changes. SVG sizes come from the SVG in mm. A PDF imports its first page; with more pages warnings has \"This PDF has {n} pages. FlatCraft took the first one.\" A PDF's text arrives as outlines and its page size is kept, so it lands at true size; a locked, broken or empty PDF fails with the reason. A raster image is traced into cut outlines with the default trace settings (automatic threshold, dark pixels are cut) at the dpi stored in the file, or 300 dpi; use object.retrace to change the settings. Images over 16384 x 16384 px are refused. The object keeps its position from the SVG page if that lies inside the cutting area, otherwise its top-left corner moves to the top-left of the cutting area. Coordinates are mm, origin the 0,0 of the grid printed on the mat, y down. place: as_in_file (default) keeps that place; beside then moves the new objects (of all files together) as one block to the free spot of the cutting area nearest to where they landed, as object.place_beside does with its default spacing of 5 mm, in the same undo step: the reply has placed_beside: true, and its bounds_mm and report are of the new place. Without room they stay where the file put them, the reply has placed_beside: false, and warnings has \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" With paths instead of path, several files are imported as one undo step and all new objects are selected; the call never fails because of a file: a file that cannot be imported is listed in failed and the others are still imported, and when none could be imported nothing changes (no undo step); it returns {imported: [id], failed: [{path, reason}], warnings: [text, each starting with the file path, except the no-room line of place: beside]}. With path it returns {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}}; with paths the report covers every imported object (each issue names its object_ids). The report lists what to know about the new objects (open paths, hairlines, shapes below the minimum feature size, fills the cut mode ignores, objects larger than the cutting area, missing fonts and more), each with a code, a severity, a plain message, a hint and fixes that are ready-to-run commands; see document.check for the format and the codes. An empty issues list means nothing to report. Raster imports also return dropped_small (shapes below the minimum feature size that were dropped), despeckled (specks below the despeckle area that were removed), threshold_used (0-255) and size_mm [width, height] of the whole image. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
+    description: "Imports a vector file from disk as a new object and selects it. Supported: .svg and .svgz, .pdf, and the raster types .png, .jpg, .jpeg, .webp and .gif (by extension). The object name is the file name without extension. The object keeps an embedded copy and remembers the file, so after the file is changed in another app object.reload picks up the changes. SVG sizes come from the SVG in mm. A PDF imports its first page; with more pages warnings has \"This PDF has {n} pages. FlatCraft took the first one.\" A PDF's text arrives as outlines and its page size is kept, so it lands at true size; a locked, broken or empty PDF fails with the reason. A raster image is traced into cut outlines with the default trace settings (automatic threshold, dark pixels are cut) at the dpi stored in the file, or 300 dpi; use object.retrace to change the settings. Images over 16384 x 16384 px are refused. The object keeps its position from the SVG page if that lies inside the cutting area, otherwise its top-left corner moves to the top-left of the cutting area. Coordinates are mm, origin the 0,0 of the grid printed on the mat, y down. place: as_in_file (default) keeps that place; beside then moves the new objects (of all files together) as one block to the free spot of the cutting area nearest to where they landed, as object.place_beside does with its default spacing of 5 mm, in the same undo step: the reply has placed_beside: true, and its bounds_mm and report are of the new place. Without room they stay where the file put them, the reply has placed_beside: false, and warnings has \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" With paths instead of path, several files are imported as one undo step and all new objects are selected; the call never fails because of a file: a file that cannot be imported is listed in failed and the others are still imported, and when none could be imported nothing changes (no undo step); it returns {imported: [id], failed: [{path, reason}], warnings: [text, each starting with the file path, except the no-room line of place: beside]}. With path it returns {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}}; with paths the report covers every imported object (each issue names its object_ids). The report lists what to know about the new objects (open paths, hairlines, shapes below the minimum feature size, fills the line mode ignores, objects larger than the cutting area, missing fonts and more), each with a code, a severity, a plain message, a hint and fixes that are ready-to-run commands; see document.check for the format and the codes. An empty issues list means nothing to report. Raster imports also return dropped_small (shapes below the minimum feature size that were dropped), despeckled (specks below the despeckle area that were removed), threshold_used (0-255) and size_mm [width, height] of the whole image. With more than one colour the reply also has colours ([{name, colour (#RRGGBB, or null for gradients and patterns), shapes}]) and colour_steps (how many steps object.split_by_colour would use). The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -628,14 +653,15 @@ fn run_import_svg_here(
     p: ImportSvgParams,
     _: Origin,
 ) -> Result<Value, CommandError> {
-    add_svg(
+    let (_, mut out) = add_svg(
         s,
         p.name.clone(),
         p.name,
         p.svg.into_bytes().into(),
         Bytes::File,
-    )
-    .map(|(_, out)| out)
+    )?;
+    add_colours(s, &mut out);
+    Ok(out)
 }
 
 command!(
@@ -645,7 +671,7 @@ command!(
     mutates: true,
     params: ImportSvgParams,
     run: run_import_svg,
-    description: "Imports SVG markup given as text as a new object and selects it. Give the SVG a width and height in mm (for example width=\"50mm\") so the size is exact; plain numbers are CSS pixels (96 per inch). Every visible path, fill or stroke, is cut as set by object.set_cut_options (default: the outline of fills and of strokes at least as wide as the minimum feature size of the plotter's blade, 1.5 mm for a 0.25 mm blade); text is cut as outlines. Placement as in object.import. Coordinates are mm, origin the 0,0 of the grid printed on the mat, y down. Returns {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}}: the import report, with codes, plain messages and fixes as ready-to-run commands (see document.check for the format and the codes). The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
+    description: "Imports SVG markup given as text as a new object and selects it. Give the SVG a width and height in mm (for example width=\"50mm\") so the size is exact; plain numbers are CSS pixels (96 per inch). Every visible path, fill or stroke, is cut as set by object.set_cut_options (default: the outline of fills and of strokes at least as wide as the minimum feature size of the plotter's blade, 1.5 mm on a Silhouette); text is cut as outlines. Placement as in object.import. Coordinates are mm, origin the 0,0 of the grid printed on the mat, y down. Returns {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}}: the import report, with codes, plain messages and fixes as ready-to-run commands (see document.check for the format and the codes). With more than one colour the reply also has colours ([{name, colour (#RRGGBB, or null for gradients and patterns), shapes}]) and colour_steps (how many steps object.split_by_colour would use). The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
 );
 
 // ---------------------------------------------------------------- retrace
@@ -664,7 +690,7 @@ pub struct RetraceSettings {
     pub corner_threshold_deg: f64,
     /// 0 follows the pixels closely, 10 gives the smoothest curves.
     pub smoothing: u8,
-    /// Shapes with a bounding box side below this many mm are dropped. Omit for 6 times the blade offset.
+    /// Shapes with a bounding box side below this many mm are dropped. Omit for the smallest shape the plotter's blade cuts cleanly (1.5 mm on a Silhouette).
     pub min_feature_mm: Option<f64>,
     /// Pixels per inch to use instead of the one stored in the file (default 300).
     pub dpi_override: Option<f64>,
@@ -740,7 +766,7 @@ fn run_retrace(s: &mut Session, p: RetraceParams, origin: Origin) -> Result<Valu
 fn run_retrace_here(s: &mut Session, p: RetraceParams, _: Origin) -> Result<Value, CommandError> {
     let id = ObjectId(p.id);
     let settings = p.settings.into_trace()?;
-    let blade = blade_offset_mm(s);
+    let blade = limit_offset_mm(s);
     let mw = knife_of(s);
     check_exists(&s.doc().document, id)?;
     let o = s
@@ -823,7 +849,7 @@ command!(
     mutates: true,
     params: RetraceParams,
     run: run_retrace,
-    description: "Traces a raster object again with new settings and keeps its position, scale, rotation and mirror. Settings (all optional, omitted ones use the defaults): threshold (0-255, null = automatic), invert (cut the light pixels), despeckle_mm2 (default 0.5), corner_threshold_deg (default 60), smoothing (0-10, default 5), min_feature_mm (null = 6 times the blade offset of the plotter), dpi_override (null = dpi of the file, else 300). Only raster objects can be retraced; a text (see object.text) is refused with \"Text has no file to reload.\". Linked copies (see object.copies) share the trace settings, so all members of the group are retraced in the same undo step, each keeping its own position, rotation and mirror. Shape edits stay on the shapes the new trace still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. Returns {id, bounds_mm, warnings, report: {shapes, issues} (the import report of the object and its linked copies, see document.check), dropped_small (shapes below the minimum feature size), despeckled (specks below the despeckle area), threshold_used, size_mm, shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}; bounds_mm and the report are of the edited shapes. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
+    description: "Traces a raster object again with new settings and keeps its position, scale, rotation and mirror. Settings (all optional, omitted ones use the defaults): threshold (0-255, null = automatic), invert (cut the light pixels), despeckle_mm2 (default 0.5), corner_threshold_deg (default 60), smoothing (0-10, default 5), min_feature_mm (null = the smallest shape the plotter's blade cuts cleanly, 1.5 mm on a Silhouette), dpi_override (null = dpi of the file, else 300). Only raster objects can be retraced; a text (see object.text) is refused with \"Text has no file to reload.\". Linked copies (see object.copies) share the trace settings, so all members of the group are retraced in the same undo step, each keeping its own position, rotation and mirror. Shape edits stay on the shapes the new trace still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. Returns {id, bounds_mm, warnings, report: {shapes, issues} (the import report of the object and its linked copies, see document.check), dropped_small (shapes below the minimum feature size), despeckled (specks below the despeckle area), threshold_used, size_mm, shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}; bounds_mm and the report are of the edited shapes. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
 );
 
 // ---------------------------------------------------------------- select / visible / delete
@@ -1083,7 +1109,7 @@ command!(
     mutates: true,
     params: IdsParams,
     run: run_detach,
-    description: "Makes objects that follow another object plain, in one undo step (the window's Detach): a projection (see object.project) stops following its original, and a linked outline (see object.offset) stops following its sources. Each keeps its shape, place, name and own settings. For an outline, what is cut stays the same, as object.detach_offset does: an original it left uncut gets Skip cutting (cut_enabled false), unless another linked outline still leaves it uncut. A projected group given, or one that holds a given projection, becomes a plain group; the projections in it that are not given stay projections. Undo links them again. ids are objects or groups (a group stands for every object in it); an empty list means the current selection. Refused, and nothing changes, when none of them is a projection, a projected group or a linked outline. Returns {detached: [id] (the projections, outlines and projected groups made plain), skipped_originals: [id] (the originals whose Cut switch it turned off)}.",
+    description: "Makes objects that follow another object plain, in one undo step (the window's Detach): a projection (see object.project) stops following its original, and a linked outline (see object.offset) stops following its sources. Each keeps its shape, place, name and own settings. For an outline, what is cut stays the same, as object.detach_offset does: an original it left uncut gets Skip (cut_enabled false), unless another linked outline still leaves it uncut. A projected group given, or one that holds a given projection, becomes a plain group; the projections in it that are not given stay projections. Undo links them again. ids are objects or groups (a group stands for every object in it); an empty list means the current selection. Refused, and nothing changes, when none of them is a projection, a projected group or a linked outline. Returns {detached: [id] (the projections, outlines and projected groups made plain), skipped_originals: [id] (the originals it set to Skip)}.",
 );
 
 // ---------------------------------------------------------------- duplicate
@@ -1584,7 +1610,7 @@ fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, Comm
             }
         })?;
     }
-    let area = cutting_area(s).ok();
+    let area = super::area_to_stay_in(s);
     let st = s.doc_mut();
     let leaves: Vec<ObjectId> = units
         .iter()
@@ -1712,7 +1738,7 @@ command!(
     mutates: true,
     params: CopiesParams,
     run: run_copies,
-    description: "Adds count copies (1 to 500) of one object or group in one undo step (a group is copied whole, with its nested groups, and laid out by its common box), laid out next to it by its bounding box plus gap_mm (default 5); gap_x_mm and gap_y_mm set the gap between columns and between rows on their own (each defaults to gap_mm). layout \"row\" (default) puts them in a row to the right of the original. layout {\"grid\": {\"columns\": n}} fills rows of n cells left to right, then goes down; the original is the first cell, so copy k sits in column k mod n and row k div n. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Copies that land outside the cutting area are still added; they are listed in outside_area and get a warning. If a copy would land more than 1 km away, it refuses the whole call and adds nothing. Copies keep the original's file link, so a reload of that file updates all of them. linked: true (default false) makes linked copies: they and the original share the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link, stored once in the project, so a change of one of these on any of them (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them in the same undo step; each keeps its own position, rotation, mirror, name and visibility. Copies of a linked copy join its group. object.unlink_copies makes copies independent again. A linked outline (see object.offset) as id is copied together with its sources, laid out by their common box, and each copy of it follows its own copies of the sources; with linked the sources become linked copies and the outline copies never join a link group. ids then lists the outline copies. With linked, a test pattern is refused: linked copies share one size, and a pattern's size is its own; without linked a copy of a pattern is a pattern of its own. A whole Auto-arrange group (see group.auto_arrange) or Auto-copy group (see group.auto_copy) is laid out by its frame, and each copy keeps its settings with its frame moved along. A copy of an object inside an Auto-arrange group is a member of that group, and the group arranges it. Each copy of a whole Auto-copy group (see group.auto_copy) gets linked sets of its own, with linked true or false: its copies are linked with each other, not with those of the original group. The copies become the selection. Returns {ids: [new id], outside_area: [id], warnings}.",
+    description: "Adds count copies (1 to 500) of one object or group in one undo step (a group is copied whole, with its nested groups, and laid out by its common box), laid out next to it by its bounding box plus gap_mm (default 5); gap_x_mm and gap_y_mm set the gap between columns and between rows on their own (each defaults to gap_mm). layout \"row\" (default) puts them in a row to the right of the original. layout {\"grid\": {\"columns\": n}} fills rows of n cells left to right, then goes down; the original is the first cell, so copy k sits in column k mod n and row k div n. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Copies that land outside the cutting area are still added; they are listed in outside_area and get a warning (none on a roll with Start at the origin on, where the place does not matter). If a copy would land more than 1 km away, it refuses the whole call and adds nothing. Copies keep the original's file link, so a reload of that file updates all of them. linked: true (default false) makes linked copies: they and the original share the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link, stored once in the project, so a change of one of these on any of them (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them in the same undo step; each keeps its own position, rotation, mirror, name and visibility. Copies of a linked copy join its group. object.unlink_copies makes copies independent again. A linked outline (see object.offset) as id is copied together with its sources, laid out by their common box, and each copy of it follows its own copies of the sources; with linked the sources become linked copies and the outline copies never join a link group. ids then lists the outline copies. With linked, a test pattern is refused: linked copies share one size, and a pattern's size is its own; without linked a copy of a pattern is a pattern of its own. A whole Auto-arrange group (see group.auto_arrange) or Auto-copy group (see group.auto_copy) is laid out by its frame, and each copy keeps its settings with its frame moved along. A copy of an object inside an Auto-arrange group is a member of that group, and the group arranges it. Each copy of a whole Auto-copy group (see group.auto_copy) gets linked sets of its own, with linked true or false: its copies are linked with each other, not with those of the original group. The copies become the selection. Returns {ids: [new id], outside_area: [id], warnings}.",
 );
 
 // ---------------------------------------------------------------- circular copies
@@ -1778,7 +1804,7 @@ fn run_circular_copies(
             placement::pattern_centre(&boxes).unwrap_or_default()
         }
     };
-    let area = cutting_area(s).ok();
+    let area = super::area_to_stay_in(s);
     let st = s.doc_mut();
     let mut new_ids = Vec::new();
     let mut selection = Vec::new();
@@ -1922,7 +1948,7 @@ command!(
     mutates: true,
     params: CircularCopiesParams,
     run: run_circular_copies,
-    description: "Copies objects around a circle in one undo step, like the numbers on a clock. count is the number of instances with the original (2 or more; 500 copies in all at most). total_deg (default 360, not 0, at most 360 either way) is the angle they spread over, clockwise on screen with y down: a full turn divides by count, so 4 over 360 puts copies at 90, 180 and 270; a smaller arc divides by count - 1, so the last copy sits at its end (3 over 180 puts copies at 90 and 180). center_mm [x, y] is the centre of the circle; the default is the centre of the objects' common bounding box. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Each object's centre turns about the centre of the circle; a whole group is copied as a new group and turns as one piece about the centre of its box. rotate_copies (default true) also turns each copy by its angle; false keeps the original's rotation. linked (default false) makes linked copies with the same rules as object.copies: a copy shares the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link with its original, and keeps its own position, rotation, mirror, name and visibility; copies of a linked copy join its group. Without linked the copies are independent. A linked outline (see object.offset) in ids is copied together with its sources as one piece about the centre of their common box, and each copy of it follows its own copies of the sources; with linked the sources become linked copies and the outline copies never join a link group. ids lists the copies of the objects and groups given in ids, not of sources added this way. Copies outside the cutting area are still added; they are listed in outside_area and get a warning. If a copy would land more than 1 km away, it refuses the whole call and adds nothing. An empty ids list means the current selection. The copies become the selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. An Auto-arrange group (see group.auto_arrange) or Auto-copy group (see group.auto_copy), or a group that holds one, is refused with \"An Auto-arrange group places its objects itself. Mirror or turn the objects inside it.\" (an Auto-copy group: \"An Auto-copy group places its copies itself. Turn or mirror one object inside it, and every copy follows.\") Returns {ids: [new id], center_mm: [x, y], outside_area: [id], warnings}; ids lists the copies unit by unit (all copies of the first given unit, in turn order, then those of the next), and for a linked outline only the outline copies, not the sources copied with it.",
+    description: "Copies objects around a circle in one undo step, like the numbers on a clock. count is the number of instances with the original (2 or more; 500 copies in all at most). total_deg (default 360, not 0, at most 360 either way) is the angle they spread over, clockwise on screen with y down: a full turn divides by count, so 4 over 360 puts copies at 90, 180 and 270; a smaller arc divides by count - 1, so the last copy sits at its end (3 over 180 puts copies at 90 and 180). center_mm [x, y] is the centre of the circle; the default is the centre of the objects' common bounding box. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Each object's centre turns about the centre of the circle; a whole group is copied as a new group and turns as one piece about the centre of its box. rotate_copies (default true) also turns each copy by its angle; false keeps the original's rotation. linked (default false) makes linked copies with the same rules as object.copies: a copy shares the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link with its original, and keeps its own position, rotation, mirror, name and visibility; copies of a linked copy join its group. Without linked the copies are independent. A linked outline (see object.offset) in ids is copied together with its sources as one piece about the centre of their common box, and each copy of it follows its own copies of the sources; with linked the sources become linked copies and the outline copies never join a link group. ids lists the copies of the objects and groups given in ids, not of sources added this way. Copies outside the cutting area are still added; they are listed in outside_area and get a warning (none on a roll with Start at the origin on, where the place does not matter). If a copy would land more than 1 km away, it refuses the whole call and adds nothing. An empty ids list means the current selection. The copies become the selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. An Auto-arrange group (see group.auto_arrange) or Auto-copy group (see group.auto_copy), or a group that holds one, is refused with \"An Auto-arrange group places its objects itself. Mirror or turn the objects inside it.\" (an Auto-copy group: \"An Auto-copy group places its copies itself. Turn or mirror one object inside it, and every copy follows.\") Returns {ids: [new id], center_mm: [x, y], outside_area: [id], warnings}; ids lists the copies unit by unit (all copies of the first given unit, in turn order, then those of the next), and for a linked outline only the outline copies, not the sources copied with it.",
 );
 
 // ---------------------------------------------------------------- link copies
@@ -2780,7 +2806,7 @@ command!(
     mutates: true,
     params: ScaleParams,
     run: run_scale,
-    description: "Scales each object on its own (one undo step for all; a whole group counts as one object and scales as one piece about its own box), or with group true all of them as one group about one anchor of their common bounding box, so their layout stays (the canvas does this for a multi-selection). Either a uniform factor, or width_mm and/or height_mm for the placed bounding box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs a rotation that is a multiple of 90 degrees (with group, for every object, and linked copies in ids turned the same way). anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center) is the point of each bounding box that stays fixed. Origin the 0,0 of the grid printed on the mat, y down. With strokes on auto (see object.set_cut_options), scaling can move a stroke across the auto threshold (by default the blade's minimum feature size, 1.5 mm for a 0.25 mm blade) and change how it is cut. Linked copies (see object.copies) share the scale: scaling one scales all members of its group in the same undo step, and each other member keeps its own centre, rotation and mirror; a group with several members in ids scales once, by its first member there. A linked outline (see object.offset) scales through its sources: they scale as one piece, as a group does, and the outline is made again around them at its distance. factor, width_mm, height_mm and anchor apply to the box shown with the outline, so that box gets the size asked for (with a factor, it fits inside the factor times its size). An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. A whole Auto-arrange group (see group.auto_arrange) given alone resizes its frame by factor, width_mm or height_mm (keep_aspect and anchor as for a box); its objects keep their size and the group arranges them again. A group that holds an Auto-arrange or Auto-copy group, or ids with one and other things, is refused with \"An Auto-arrange group can only be scaled on its own. Select just the group, or the objects inside it.\" (an Auto-copy group: \"An Auto-copy group can only be scaled on its own. Select just the group, or one copy inside it.\") An object inside an Auto-arrange group scales on its own, and the group arranges again. Returns {ids}. A text (see object.text) scaled the same both ways (a factor, or keep_aspect) changes its size_mm instead of its scale: its letter spacing scales with it, its scale stays, and it is set again at the new size so its curves stay smooth (with its font missing, its saved outlines are scaled); a size outside 1 to 500 mm is refused with \"A text's size must stay between 1 and 500 mm.\", and a text whose font FlatCraft is still looking for with \"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\" (try again). Width and height changed apart stretch a text as any object. A basic shape (see object.add_basic_shape) changes its settings instead of its scale, which stays 100 %: its width and height (a line its length) scale, and a corner radius scales by the smaller of the two factors, so it always still fits; a size outside 0.5 to 3000 mm is refused with \"A shape's width and height stay between 0.5 and 3000 mm.\" (a line: \"A line stays between 0.5 and 3000 mm long.\"), and a scale that changes only the height of a line on its own with \"A line has no height. Change its length, or turn it.\" With group true a line follows the group by its two ends instead, whatever its turn: a flat line in a height-only scale only moves, a turned one changes length and angle as the box stretches (a length outside 0.5 to 3000 mm is refused as above). In an Auto-copy group (see group.auto_copy), scaling one object scales its linked copies in every copy too, and the group makes or removes copies to fit. Scaling a whole copy that is a group is refused, and so is a scale of one object of a group copy that moves its centre against the other objects (an anchor other than center, or a cut box not centred on the object), with \"The objects inside a copy keep their places. Change one object about its own centre, and every copy follows. To change a whole copy, turn the group into a normal group first.\" Scaling the whole Auto-copy group resizes its frame.",
+    description: "Scales each object on its own (one undo step for all; a whole group counts as one object and scales as one piece about its own box), or with group true all of them as one group about one anchor of their common bounding box, so their layout stays (the canvas does this for a multi-selection). Either a uniform factor, or width_mm and/or height_mm for the placed bounding box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs a rotation that is a multiple of 90 degrees (with group, for every object, and linked copies in ids turned the same way). anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center) is the point of each bounding box that stays fixed. Origin the 0,0 of the grid printed on the mat, y down. With strokes on auto (see object.set_cut_options), scaling can move a stroke across the auto threshold (by default the blade's minimum feature size, 1.5 mm on a Silhouette) and change how it is cut. Linked copies (see object.copies) share the scale: scaling one scales all members of its group in the same undo step, and each other member keeps its own centre, rotation and mirror; a group with several members in ids scales once, by its first member there. A linked outline (see object.offset) scales through its sources: they scale as one piece, as a group does, and the outline is made again around them at its distance. factor, width_mm, height_mm and anchor apply to the box shown with the outline, so that box gets the size asked for (with a factor, it fits inside the factor times its size). An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. A whole Auto-arrange group (see group.auto_arrange) given alone resizes its frame by factor, width_mm or height_mm (keep_aspect and anchor as for a box); its objects keep their size and the group arranges them again. A group that holds an Auto-arrange or Auto-copy group, or ids with one and other things, is refused with \"An Auto-arrange group can only be scaled on its own. Select just the group, or the objects inside it.\" (an Auto-copy group: \"An Auto-copy group can only be scaled on its own. Select just the group, or one copy inside it.\") An object inside an Auto-arrange group scales on its own, and the group arranges again. Returns {ids}. A text (see object.text) scaled the same both ways (a factor, or keep_aspect) changes its size_mm instead of its scale: its letter spacing scales with it, its scale stays, and it is set again at the new size so its curves stay smooth (with its font missing, its saved outlines are scaled); a size outside 1 to 500 mm is refused with \"A text's size must stay between 1 and 500 mm.\", and a text whose font FlatCraft is still looking for with \"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\" (try again). Width and height changed apart stretch a text as any object. A basic shape (see object.add_basic_shape) changes its settings instead of its scale, which stays 100 %: its width and height (a line its length) scale, and a corner radius scales by the smaller of the two factors, so it always still fits; a size outside 0.5 to 3000 mm is refused with \"A shape's width and height stay between 0.5 and 3000 mm.\" (a line: \"A line stays between 0.5 and 3000 mm long.\"), and a scale that changes only the height of a line on its own with \"A line has no height. Change its length, or turn it.\" With group true a line follows the group by its two ends instead, whatever its turn: a flat line in a height-only scale only moves, a turned one changes length and angle as the box stretches (a length outside 0.5 to 3000 mm is refused as above). In an Auto-copy group (see group.auto_copy), scaling one object scales its linked copies in every copy too, and the group makes or removes copies to fit. Scaling a whole copy that is a group is refused, and so is a scale of one object of a group copy that moves its centre against the other objects (an anchor other than center, or a cut box not centred on the object), with \"The objects inside a copy keep their places. Change one object about its own centre, and every copy follows. To change a whole copy, turn the group into a normal group first.\" Scaling the whole Auto-copy group resizes its frame.",
 );
 
 // ---------------------------------------------------------------- rotate
@@ -3345,7 +3371,7 @@ command!(
     mutates: true,
     params: SetCutOptionsParams,
     run: run_set_cut_options,
-    description: "Sets what is cut of each object (one undo step). mode: all_lines cuts every path as drawn (its centre line), whatever its fill or stroke; object_outlines (default) cuts the outline of every visible shape: fills, plus strokes as set by strokes; merged_outline welds: shown, cut objects in merged_outline whose painted shapes overlap (also through a chain of others) and that have the same keep mode are cut as one outline around all of them, so the lines where they overlap are not cut and holes stay holes, and lines without area (centre-line strokes) are cut only where they leave the merged shape; all its pieces belong to the backmost object of the weld (the first in document order), so that object's keep mode counts, and objects with another keep mode do not weld; use it for overlapping letters or shapes that should come out as one piece; visible_outline cuts only what is seen: objects later in the document lie in front (and later paths of one object in front of its earlier ones; object.reorder changes the order of objects), every shown object with painted area (fill, or a stroke cut as outline) covers what lies behind it whatever its own mode, also when it is skipped, and only objects in visible_outline leave the covered parts out, so an edge two shapes share is cut once, by the one in front; a ring nothing covers stays closed, clipped rings become open paths; use it for layered designs like a sticker with a front layer. Merging and covering work across any objects, grouped or not, linked copies too; hidden objects never weld or cover. strokes: auto (default) cuts strokes at least auto_threshold_mm wide (default \"blade\": the minimum feature size of the plotter's blade, 6 blade offsets, 1.5 mm for a 0.25 mm blade, so a stroke outlined by default is never a hairline in document.check, and it follows a change of plotter; or a number from 0.05 to 10; measured after scaling) around their outline and thinner ones as centre line; centre_line cuts the path itself; outline cuts around the visible stroke shape with its corner and end style (sharp miter corners stay sharp). A path with a fill and an outline stroke is cut along the edge of fill and stroke together; holes stay holes. In all_lines and object_outlines, different paths that overlap are each cut completely. overcut_mm: how far the blade cuts past the start of each closed ring of the object so the cut closes for sure, 0 to 5 mm, or \"material\" (the default) to take the material's overcut. A test pattern (see tools.test_patterns) is always cut in all_lines with strokes auto and the blade threshold: a change of mode, strokes or auto_threshold_mm on it is refused (the whole call), its overcut_mm can change. Fields you omit keep their value; give at least one. Traced images are fills; the cut mode only normalises their outlines (direction and start point), what is cut stays the same. A filled path with a centre-line stroke is cut along the edge of its fill. Linked copies (see object.copies) share their cut options, so setting them on one sets them on all members of its group, in the same undo step. A linked outline (see object.offset) is cut along its line and its rebuild sets its cut options: mode, strokes or auto_threshold_mm on one is refused (the whole call) and nothing changes; a group counts with every object in it, so a group that holds its own outline is refused for these too. An outline's overcut_mm can be set. Each path of a text (see object.text) is cut once, around the letters or along their centre lines: its strokes stay centre_line and its threshold stays blade, and a change of either is refused with \"Each path of a text is cut once, around the letters or along their centre lines, so its strokes and stroke threshold stay as they are. Its overcut_mm works, and its cut mode too while it is drawn as an outline.\" A text drawn as centre_line is cut in all_lines: another mode for it is refused with \"Centre line text is cut along its lines. Switch the text to Outline to cut around the letters (a single-line font is cut along its strokes either way).\" A line made with object.add_basic_shape has no inside and is cut along itself (all_lines, strokes centre_line; its line style sets how): mode and strokes are passed by for it (the window shows \"A line has no inside, so its cut mode and strokes stay as they are. It starts as a fold line; Line style sets how it is cut.\"), while its auto_threshold_mm and overcut_mm still change, and the other objects named take all the values. An empty ids list means the current selection. Returns {objects: [{id, cut: {mode, strokes, auto_threshold_mm, overcut_mm}}]}, with every changed object, linked copies included.",
+    description: "Sets what is cut of each object (one undo step). mode: all_lines cuts every path as drawn (its centre line), whatever its fill or stroke; object_outlines (default) cuts the outline of every visible shape: fills, plus strokes as set by strokes; merged_outline welds: shown, cut objects in merged_outline whose painted shapes overlap (also through a chain of others) and that have the same keep mode are cut as one outline around all of them, so the lines where they overlap are not cut and holes stay holes, and lines without area (centre-line strokes) are cut only where they leave the merged shape; all its pieces belong to the backmost object of the weld (the first in document order), so that object's keep mode counts, and objects with another keep mode do not weld; use it for overlapping letters or shapes that should come out as one piece; visible_outline cuts only what is seen: objects later in the document lie in front (and later paths of one object in front of its earlier ones; object.reorder changes the order of objects), every shown object with painted area (fill, or a stroke cut as outline) covers what lies behind it whatever its own mode, also when it is skipped, and only objects in visible_outline leave the covered parts out, so an edge two shapes share is cut once, by the one in front; a ring nothing covers stays closed, clipped rings become open paths; use it for layered designs like a sticker with a front layer. Merging and covering work across any objects, grouped or not, linked copies too; hidden objects never weld or cover. strokes: auto (default) cuts strokes at least auto_threshold_mm wide (default \"blade\": the minimum feature size of the plotter's blade, 1.5 mm on a Silhouette, so a stroke outlined by default is never a hairline in document.check, and it follows a change of plotter; or a number from 0.05 to 10; measured after scaling) around their outline and thinner ones as centre line; centre_line cuts the path itself; outline cuts around the visible stroke shape with its corner and end style (sharp miter corners stay sharp). A path with a fill and an outline stroke is cut along the edge of fill and stroke together; holes stay holes. In all_lines and object_outlines, different paths that overlap are each cut completely. overcut_mm: how far the blade cuts past the start of each closed ring of the object so the cut closes for sure, 0 to 5 mm, or \"material\" (the default) to take the material's overcut. A test pattern (see tools.test_patterns) is always cut in all_lines with strokes auto and the blade threshold: a change of mode, strokes or auto_threshold_mm on it is refused (the whole call), its overcut_mm can change. Fields you omit keep their value; give at least one. Traced images are fills; the line mode only normalises their outlines (direction and start point), what is cut stays the same. A filled path with a centre-line stroke is cut along the edge of its fill. Linked copies (see object.copies) share their cut options, so setting them on one sets them on all members of its group, in the same undo step. A linked outline (see object.offset) is cut along its line and its rebuild sets its cut options: mode, strokes or auto_threshold_mm on one is refused (the whole call) and nothing changes; a group counts with every object in it, so a group that holds its own outline is refused for these too. An outline's overcut_mm can be set. Each path of a text (see object.text) is cut once, around the letters or along their centre lines: its strokes stay centre_line and its threshold stays blade, and a change of either is refused with \"Each path of a text is cut once, around the letters or along their centre lines, so its strokes and stroke threshold stay as they are. Its overcut_mm works, and its line mode too while it is drawn as an outline.\" A text drawn as centre_line is cut in all_lines: another mode for it is refused with \"Centre line text is cut along its lines. Switch the text to Outline to cut around the letters (a single-line font is cut along its strokes either way).\" A line made with object.add_basic_shape has no inside and is cut along itself (all_lines, strokes centre_line; its line style sets how): mode and strokes are passed by for it (the window shows \"A line has no inside, so its line mode and strokes stay as they are. It starts as a fold line; Line style sets how it is cut.\"), while its auto_threshold_mm and overcut_mm still change, and the other objects named take all the values. An empty ids list means the current selection. Returns {objects: [{id, cut: {mode, strokes, auto_threshold_mm, overcut_mm}}]}, with every changed object, linked copies included.",
 );
 
 // ---------------------------------------------------------------- keep
@@ -3482,8 +3508,22 @@ fn run_keep_at(s: &mut Session, p: KeepAtParams, _: Origin) -> Result<Value, Com
             "these objects are hidden or skipped, so nothing of them is cut: show them or cut them again first".into()
         }));
     }
-    // The window's picker reads the same plan: its rings and its sheet.
-    let job = crate::job::build(s).map_err(|e| {
+    // The window's picker reads the same plan: its rings and its sheet. A
+    // design beside the roll is planned where it starts at the origin.
+    let mut by = kurbo::Vec2::ZERO;
+    let job = crate::job::build(s).or_else(|e| {
+        let input = crate::job::JobInput::of(s)?;
+        let gap = s.prefs.roll_start_gap();
+        let doc = &s.doc().document;
+        match crate::start::place(doc, &input.plotter, input.knife(), gap, None) {
+            Ok(start) => {
+                by = start.by;
+                crate::job::build_input(&input.moved(&start))
+            }
+            Err(_) => Err(e),
+        }
+    });
+    let job = job.map_err(|e| {
         CommandError::Failed(format!(
             "the job cannot be planned, so the shape and the sheet cannot be told apart: {e}"
         ))
@@ -3504,7 +3544,7 @@ fn run_keep_at(s: &mut Session, p: KeepAtParams, _: Origin) -> Result<Value, Com
     let mut regions = Vec::new();
     for (k, q) in p.points.iter().enumerate() {
         let at = Point::new(q.x_mm, q.y_mm);
-        let Some(hit) = kept.region_at(at, |o| reach.contains(&o)) else {
+        let Some(hit) = kept.region_at(at + by, |o| reach.contains(&o)) else {
             return Err(CommandError::InvalidParams(format!(
                 "point {k} ({}, {}) lies on a cut line or outside the cutting area; give a point clearly inside the shape or on the sheet around it",
                 q.x_mm, q.y_mm
@@ -3649,7 +3689,7 @@ pub const OUTLINE_NO_LINK: &str = "An outline follows its original and never joi
 
 /// Why the cut mode, strokes and stroke threshold of a linked outline
 /// stay as they are.
-pub const OUTLINE_CUT_FIXED: &str = "An outline is cut along its line, so its cut mode, strokes and stroke threshold stay as they are. overcut_mm works.";
+pub const OUTLINE_CUT_FIXED: &str = "An outline is cut along its line, so its line mode, strokes and stroke threshold stay as they are. overcut_mm works.";
 
 /// Why a linked outline is never linked to a file or reloaded from one.
 pub const OUTLINE_NO_FILE: &str =
@@ -3751,12 +3791,7 @@ pub(crate) fn check_pattern_size(p: &TestPattern, size: PatternSize) -> Result<(
 
 /// The force range of the active document's plotter.
 fn force_range(s: &Session) -> Result<[u8; 2], CommandError> {
-    let job = &s.doc().document.job;
-    let plotter = s
-        .profiles
-        .plotter(&job.plotter_id)
-        .map_err(super::profile_error)?;
-    Ok(plotter.force_range)
+    Ok(s.plan_plotter()?.force_range)
 }
 
 /// The ladder a new pattern starts with: from the force the active step's
@@ -3766,15 +3801,15 @@ fn force_range(s: &Session) -> Result<[u8; 2], CommandError> {
 pub(crate) fn default_ladder(s: &Session) -> Ladder {
     let doc = &s.doc().document;
     let job = &doc.job;
-    let Ok(plotter) = s.profiles.plotter(&job.plotter_id) else {
+    let Ok(to) = s.destination(s.doc().id()) else {
         return Ladder::default_for(16, [1, 33]);
     };
     let step = job.step(doc.active_step()).unwrap_or_else(|| job.primary());
     let force = s
-        .resolve_material(step, &plotter, None)
+        .resolve_material(step, &to.plotter, to.machine_id())
         .map(|m| m.force)
         .unwrap_or(16);
-    Ladder::default_for(force, plotter.force_range)
+    Ladder::default_for(force, to.plotter.force_range)
 }
 
 /// What both pattern commands return: `{id?, width_mm, height_mm, tests,

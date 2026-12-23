@@ -1,10 +1,12 @@
-//! The start check: the dialog shown before a knife moves. It lists the
-//! machine, the mat, the material and the blade (or pen), leads with what
-//! changes between steps, and only the person's click on its start button
-//! lets the job go.
+//! The start check: a card in Jobs under the step a job waits at, before
+//! a knife moves. It lists the machine, the mat, the material and the
+//! blade (or pen), leads with what changes between steps, and only the
+//! person's click on its start button (or the Jobs bar's Start for the
+//! picked card) lets the job go.
 
 mod common;
 use common::RunPlan;
+use common::jobs::{Clock, harness_with_clock, past_quiet, press, step_until, test_machine};
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,15 +17,14 @@ use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
-use flatcraft::ui::dialog::Answer;
-use flatcraft::ui::start_check::{self, StartCheck};
+use flatcraft::ui::start_check::{self, CardAnswer, StartCheck, StartChecks};
 use flatcraft::ui::theme::Tokens;
 use flatcraft_device::PresetInfo;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{
     Change, ChangeKind, Check, CheckReason, JobState, JobView, ToolLine,
 };
-use flatcraft_engine::machines::{MachineId, Machines};
+use flatcraft_engine::machines::Machines;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
@@ -35,100 +36,107 @@ fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
         .unwrap()
 }
 
-/// A test machine named "Workbench test", picked for the document, with
-/// cardstock (blade 3) as the material.
-fn test_machine(s: &SharedSession) -> MachineId {
-    let mut g = s.lock().unwrap();
-    g.prefs.developer = true;
-    let info = PresetInfo {
-        id: "test-machine".into(),
-        name: "Workbench test".into(),
-        system: true,
-        inherits: None,
-        simulator: false,
-        developer: false,
-        import_hint: None,
-    };
-    let dir = g.config_dir.clone();
-    let mut id = None;
-    let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
-        id = Some(m.add(&info, info.id != "test-machine"))
-    });
-    written.unwrap();
-    g.machines = fresh;
-    drop(g);
-    run(s, "job.set_plotter", json!({ "id": "test-machine" }));
-    run(s, "job.set_material", json!({ "id": "cardstock-light" }));
-    id.unwrap()
-}
-
 fn jobs(s: &SharedSession) -> Vec<JobView> {
     let runner = s.lock().unwrap().jobs.clone();
     runner.jobs()
 }
 
-/// Steps frames until `done` holds; fails after 10 s.
-fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool) {
-    let start = std::time::Instant::now();
-    while !done(h) {
-        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
-        h.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// The window's clock, moved by hand.
-type Clock = Arc<Mutex<Instant>>;
-
-/// A window on Cut with a square and the test machine; the person's Send
-/// queued a job, and its start check is open and past its quiet moment.
+/// A window with a square and the test machine; the person's Send in
+/// Prepare queued a job, and its card shows in Jobs past its quiet
+/// moment.
 fn waiting_check() -> (tempfile::TempDir, SharedSession, AppHarness) {
-    let (d, s, mut h, clock) = fresh_check();
-    past_quiet(&mut h, &clock);
+    let (d, s, h, _clock) = waiting_check_clock();
     (d, s, h)
 }
 
-/// Moves the window's clock past the quiet moment of a check that opened
-/// by itself.
-fn past_quiet(h: &mut AppHarness, clock: &Clock) {
-    *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
-    h.run_plan();
+/// [`waiting_check`] with the window's clock.
+fn waiting_check_clock() -> (tempfile::TempDir, SharedSession, AppHarness, Clock) {
+    let (d, s, mut h, clock) = fresh_check();
+    past_quiet(&mut h, &clock);
+    (d, s, h, clock)
 }
 
-/// Like [`waiting_check`], in the frame the check opened by itself, with
-/// the window's clock standing still.
+/// Like [`waiting_check`], in the frame the card first showed in Jobs,
+/// with the window's clock standing still.
 fn fresh_check() -> (tempfile::TempDir, SharedSession, AppHarness, Clock) {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
     test_machine(&s);
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
     h.run_plan();
-    step_until(&mut h, "the start check", |h| {
-        h.query_by_label(&title_of(h)).is_some()
-    });
+    to_jobs(&mut h);
     (dir, s, h, clock)
 }
 
+/// Waits for a card, switches to Jobs and steps until the first card's
+/// title shows there.
+fn to_jobs(h: &mut AppHarness) {
+    step_until(h, "a start check card", |h| {
+        !app(h).ui.start_check.cards.is_empty()
+    });
+    app_mut(h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    step_until(h, "the card in Jobs", |h| {
+        h.query_by_label(&title_of(h)).is_some()
+    });
+}
+
+/// The title of the first card.
 fn title_of(h: &AppHarness) -> String {
-    match &app(h).ui.start_check.open {
+    match app(h).ui.start_check.cards.first() {
         Some(c) => c.title(),
-        None => "no start check open".into(),
+        None => "no start check card".into(),
     }
+}
+
+/// The check of the first card.
+fn first_check(h: &AppHarness) -> Check {
+    app(h).ui.start_check.cards[0].check.clone()
 }
 
 fn waiting(s: &SharedSession) -> bool {
     jobs(s)
         .iter()
         .any(|j| matches!(&j.state, JobState::Waiting(c) if c.reason == CheckReason::Start))
+}
+
+/// How long [`holds`] looks for a stray start. The runner takes a start
+/// within a few milliseconds; a loaded computer needs longer.
+const STRAY_START: Duration = Duration::from_millis(400);
+
+/// `check` holds now and goes on holding: the runner's own thread takes a
+/// start a little after the click or the key, so one look right after it
+/// would miss a start that should not be there. Every "this starts
+/// nothing" ends with it; after a row of keys once is enough.
+#[track_caller]
+fn holds(what: &str, check: impl Fn() -> bool) {
+    let until = Instant::now() + STRAY_START;
+    loop {
+        assert!(check(), "{what}: started");
+        if Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// [`holds`] for the one job of a session, [`waiting`].
+#[track_caller]
+fn keeps_waiting(s: &SharedSession, what: &str) {
+    holds(what, || waiting(s));
+}
+
+/// [`holds`] for job `id`, [`waits_at_start`].
+#[track_caller]
+fn stays_waiting(s: &SharedSession, id: JobId, what: &str) {
+    holds(what, || waits_at_start(s, id));
 }
 
 #[test]
@@ -147,7 +155,7 @@ fn the_check_lists_machine_mat_material_and_blade() {
             "{line}"
         );
     }
-    let open = app(&h).ui.start_check.open.as_ref().unwrap().check.clone();
+    let open = first_check(&h);
     assert_eq!(open.machine, "Workbench test");
     assert!(open.material.starts_with("Cardstock"), "{}", open.material);
     assert!(!open.mat.is_empty());
@@ -212,7 +220,7 @@ fn beside(h: &AppHarness, tick: &str, text: &str) {
     assert!(found, "{text} beside {tick} {b:?}: {all:?}");
 }
 
-/// A hand-made check, shown by the dialog alone.
+/// A hand-made check, shown by a card alone.
 fn check(reason: CheckReason, tool: ToolLine) -> Check {
     Check {
         reason,
@@ -230,6 +238,7 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
         mat: "Standard 12 x 12".into(),
         mat_stays_loaded: false,
         material: "Cardstock".into(),
+        material_colour: None,
         values: "Cardstock: speed 3, force 18, 1 pass, blade 3 (suggestion)".into(),
         source: flatcraft_materials::ValueSource::Suggestion,
         speed: 3,
@@ -242,30 +251,226 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
         hidden: false,
         info: Vec::new(),
         mirror: None,
+        changed_since: Vec::new(),
     }
 }
 
-type DialogHarness = Harness<'static, (StartCheck, Vec<Answer>)>;
+/// A card alone: its cards, the clock it reads, the keyboard preference
+/// and what the person answered.
+struct Alone {
+    sc: StartChecks,
+    now: Instant,
+    keyboard: bool,
+    answers: Vec<CardAnswer>,
+}
+
+type DialogHarness = Harness<'static, Alone>;
 
 fn dialog(c: Check) -> DialogHarness {
     dialog_of(StartCheck::new(JobId(7), c, None))
 }
 
+/// The card of `check` alone, in a 360 pt column like the Jobs panel,
+/// past its quiet moment.
 fn dialog_of(check: StartCheck) -> DialogHarness {
+    alone(check, false)
+}
+
+fn alone(check: StartCheck, keyboard: bool) -> DialogHarness {
+    let mut h = in_quiet(check, keyboard);
+    h.state_mut().now += start_check::QUIET + Duration::from_millis(1);
+    h.run(); // run: the card alone, no workers to wait for
+    h
+}
+
+/// [`alone`], still in its quiet moment.
+fn in_quiet(check: StartCheck, keyboard: bool) -> DialogHarness {
+    let mut sc = StartChecks::default();
+    sc.cards.push(check);
     let mut h = Harness::builder()
         .with_size([900.0, 900.0])
         .with_context_setup(flatcraft::ui::fonts::install)
         .build_ui_state(
-            |ui, st: &mut (StartCheck, Vec<Answer>)| {
+            |ui, st: &mut Alone| {
                 let t = Tokens::dark();
-                if let Some(a) = start_check::show(ui.ctx(), &mut st.0, &t, Instant::now(), false) {
-                    st.1.push(a);
-                }
+                ui.set_max_width(flatcraft::ui::metrics::JOBS_PANEL_W);
+                let job = st.sc.cards[0].job;
+                start_check::card_ui(ui, &mut st.sc, job, &t, st.keyboard, st.now);
+                st.answers
+                    .extend(st.sc.take_answers().into_iter().map(|(_, a)| a));
             },
-            (check, Vec::new()),
+            Alone {
+                sc,
+                now: Instant::now(),
+                keyboard,
+                answers: Vec::new(),
+            },
         );
-    h.run(); // run: the dialog alone, no workers to wait for
+    h.run(); // run: the card alone, no workers to wait for
     h
+}
+
+/// The left button goes down (`pressed`) or up at `at`.
+fn pointer(at: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// What began in the quiet moment does not count when it ends after it,
+/// on every button of the card, and what begins after it counts.
+#[test]
+fn a_press_that_began_in_the_quiet_moment_does_not_count_after_it() {
+    let card = || {
+        let mut c = next_step(ToolLine::Pen);
+        c.changed_since = vec!["The blade offset is another one.".into()];
+        StartCheck::new(JobId(7), c, None)
+    };
+    let mut wrong = Vec::new();
+    for (button, answer) in [
+        (start_check::AS_THEN, CardAnswer::Start),
+        (start_check::NOT_NOW, CardAnswer::NotNow),
+        (start_check::STOP_JOB, CardAnswer::Stop),
+        (start_check::USE_INSTEAD, CardAnswer::UseSettings),
+    ] {
+        for key in [None, Some(Key::Enter), Some(Key::Space)] {
+            // The start button lets go of the focus in the quiet moment.
+            if key.is_some() && button == start_check::AS_THEN {
+                continue;
+            }
+            let what = format!("{button}, {key:?}");
+            let mut h = in_quiet(card(), true);
+            let at = h.get_by_role_and_label(Role::Button, button).rect();
+            let at = at.center();
+            let press = |h: &mut DialogHarness, down: bool| {
+                let event = key.map_or(pointer(at, down), |k| {
+                    key_event(k, down, false, Modifiers::NONE)
+                });
+                h.input_mut().events.push(event);
+                h.step();
+            };
+            if key.is_some() {
+                h.get_by_role_and_label(Role::Button, button).focus();
+                h.step();
+            } else {
+                h.hover_at(at);
+                h.step();
+            }
+            h.state_mut().now += start_check::QUIET - Duration::from_millis(1);
+            h.step();
+            press(&mut h, true);
+            h.state_mut().now += Duration::from_millis(1);
+            // A held key repeats; the finger lifts.
+            if key.is_some() {
+                press(&mut h, true);
+                press(&mut h, true);
+            }
+            press(&mut h, false);
+            h.step();
+            let got = std::mem::take(&mut h.state_mut().answers);
+            if !got.is_empty() {
+                wrong.push(format!("{what}: begun too soon, it counts: {got:?}"));
+            }
+            press(&mut h, true);
+            press(&mut h, false);
+            let got = std::mem::take(&mut h.state_mut().answers);
+            if got != [answer] {
+                wrong.push(format!("{what}: begun after it: {got:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The mouse is judged by the mouse alone: a key held since the quiet
+/// moment takes no click away, and gives no answer of its own.
+#[test]
+fn a_key_held_since_the_quiet_moment_takes_no_click_away() {
+    let mut wrong = Vec::new();
+    for (key, focus, click, want) in [
+        (Key::F5, None, start_check::STOP_JOB, CardAnswer::Stop),
+        (
+            Key::ArrowDown,
+            None,
+            start_check::STOP_JOB,
+            CardAnswer::Stop,
+        ),
+        (Key::Space, None, start_check::STOP_JOB, CardAnswer::Stop),
+        (Key::Space, None, "the start button", CardAnswer::Start),
+        // The held key has a button of its own.
+        (
+            Key::Space,
+            Some(start_check::STOP_JOB),
+            start_check::NOT_NOW,
+            CardAnswer::NotNow,
+        ),
+        (
+            Key::Enter,
+            Some(start_check::STOP_JOB),
+            start_check::NOT_NOW,
+            CardAnswer::NotNow,
+        ),
+    ] {
+        let what = format!("{key:?} held, {focus:?} focused, a click on {click}");
+        let c = next_step(ToolLine::Pen);
+        let start = start_check::start_label(&c);
+        let click = if want == CardAnswer::Start {
+            &start
+        } else {
+            click
+        };
+        let mut h = in_quiet(StartCheck::new(JobId(7), c, None), true);
+        if let Some(focus) = focus {
+            h.get_by_role_and_label(Role::Button, focus).focus();
+        }
+        let at = h.get_by_role_and_label(Role::Button, click).rect();
+        let at = at.center();
+        h.hover_at(at);
+        h.step();
+        let held = || key_event(key, true, false, Modifiers::NONE);
+        h.input_mut().events.push(held());
+        h.step();
+        h.state_mut().now += start_check::QUIET + Duration::from_millis(1);
+        // Every frame of the click has a repeat of the held key.
+        for down in [true, false] {
+            h.input_mut().events.extend([held(), pointer(at, down)]);
+            h.step();
+        }
+        h.input_mut().events.push(held());
+        h.step();
+        let got = std::mem::take(&mut h.state_mut().answers);
+        if got != [want] {
+            wrong.push(format!("{what}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The press of the quiet moment ends in the frame the next one begins.
+#[test]
+fn a_new_press_in_the_frame_the_old_one_ends_counts() {
+    let mut h = in_quiet(
+        StartCheck::new(JobId(7), next_step(ToolLine::Pen), None),
+        false,
+    );
+    let stop = h.get_by_role_and_label(Role::Button, start_check::STOP_JOB);
+    let at = stop.rect().center();
+    h.hover_at(at);
+    h.step();
+    h.input_mut().events.push(pointer(at, true));
+    h.step();
+    h.state_mut().now += start_check::QUIET + Duration::from_millis(1);
+    h.input_mut()
+        .events
+        .extend([pointer(at, false), pointer(at, true)]);
+    h.step();
+    assert_eq!(h.state().answers, [], "the old press");
+    h.input_mut().events.push(pointer(at, false));
+    h.step();
+    assert_eq!(h.state().answers, [CardAnswer::Stop], "the new one");
 }
 
 /// The check before step 2 of 2, "Cut out", with the mat kept loaded.
@@ -412,6 +617,98 @@ fn pause_card_head_uses_the_step_colour() {
     assert!(!t.step_colours.iter().any(|c| has_dot(&h, *c)));
 }
 
+/// The filled squares of `colour` the last frame painted.
+fn squares(h: &DialogHarness, colour: [u8; 3]) -> usize {
+    let [r, g, b] = colour;
+    let fill = egui::Color32::from_rgb(r, g, b);
+    // output: every frame paints the swatch again
+    let shapes = h.output().shapes.iter();
+    shapes
+        .filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == fill))
+        .count()
+}
+
+/// The colour's square stands on the last line of the words `label`, right
+/// after the last one.
+fn square_after(h: &DialogHarness, label: &str) -> bool {
+    fn end_of(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().find_map(|s| end_of(s, label)),
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let row = t.galley.rows.last()?;
+                Some(row.rect().translate(t.pos.to_vec2()))
+            }
+            _ => None,
+        }
+    }
+    // output: what the last frame painted is the state to read
+    let mut shapes = h.output().shapes.iter();
+    let last = shapes.find_map(|c| end_of(&c.shape, label)).unwrap();
+    let square = h
+        .get_by_role_and_label(Role::Image, "Material colour: red")
+        .rect();
+    let gap = square.left() - last.right();
+    (0.0..=8.0).contains(&gap) && last.y_range().contains(square.center().y)
+}
+
+/// Whatever the length of the material's name, the square stays with its
+/// last word and inside the card.
+#[test]
+fn a_long_material_name_keeps_the_square_at_its_last_word() {
+    let red = [0xD6, 0x28, 0x28];
+    let mut c = next_step(ToolLine::Blade {
+        setting: Some("3".into()),
+    });
+    c.material_colour = Some(red);
+    for n in 0..40 {
+        c.material = format!("Adhesive vinyl {}(permanent)", "a".repeat(n));
+        let h = dialog(c.clone());
+        let label = format!("{} in red", c.material);
+        assert!(square_after(&h, &label), "{label}");
+        let square = h
+            .get_by_role_and_label(Role::Image, "Material colour: red")
+            .rect();
+        assert!(
+            square.right() <= flatcraft::ui::metrics::JOBS_PANEL_W,
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn the_check_shows_the_sheet_colour() {
+    let red = [0xD6, 0x28, 0x28];
+    let mut c = next_step(ToolLine::Blade {
+        setting: Some("3".into()),
+    });
+    let plain = dialog(c.clone());
+    plain.get_by_label("Cardstock");
+    assert!(plain.query_by_label_contains("Material colour").is_none());
+    c.material_colour = Some(red);
+    let h = dialog(c);
+    h.get_by_label("Cardstock in red");
+    h.get_by_role_and_label(Role::Image, "Material colour: red");
+    assert_eq!(squares(&h, red), 1);
+    assert!(square_after(&h, "Cardstock in red"));
+    // The values stay on their own line.
+    h.get_by_label("speed 3, force 18, 1 pass, blade 3 (suggestion)");
+}
+
+#[test]
+fn the_check_shows_the_pen_colour() {
+    let red = [0xD6, 0x28, 0x28];
+    let mut c = next_step(ToolLine::Pen);
+    let plain = dialog(c.clone());
+    assert!(plain.query_by_label_contains("Colour:").is_none());
+    c.material_colour = Some(red);
+    let h = dialog(c);
+    h.get_by_label("Cardstock");
+    h.get_by_label(start_check::PEN_LINE);
+    assert!(square_after(&h, "Colour: red"));
+    assert_eq!(squares(&h, red), 1);
+    assert!(h.query_by_label_contains("in red").is_none());
+}
+
 #[test]
 fn pen_step_button_says_start_drawing() {
     let h = dialog(next_step(ToolLine::Pen));
@@ -489,8 +786,8 @@ fn between_steps_the_check_leads_with_the_hand_actions_and_the_machine_changes()
     h.get_by_role_and_label(Role::Button, "Start step 2");
     h.get_by_role_and_label(Role::Button, start_check::STOP_JOB)
         .click();
-    h.run(); // run: the dialog alone, no workers to wait for
-    assert_eq!(h.state().1, vec![Answer::Secondary]);
+    h.run(); // run: the card alone, no workers to wait for
+    assert_eq!(h.state().answers, vec![CardAnswer::Stop]);
     // A resume and a failure before it can stop the job too; a first
     // start cannot.
     let resume = dialog(check(CheckReason::Resume, ToolLine::Pen));
@@ -509,31 +806,54 @@ fn between_steps_the_check_leads_with_the_hand_actions_and_the_machine_changes()
 }
 
 #[test]
-fn not_now_keeps_the_job_waiting() {
-    let (_d, s, mut h) = waiting_check();
+fn not_now_folds_the_card_and_the_job_keeps_waiting() {
+    let (_d, s, mut h, clock) = waiting_check_clock();
     let title = title_of(&h);
-    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
-        .click();
+    let job = app(&h).ui.start_check.cards[0].job;
+    press(&mut h, start_check::NOT_NOW);
     h.run_plan();
-    // The dialog is gone, the job still waits at its check.
-    assert!(h.query_by_label(&title).is_none());
+    // Folded to its title: the lines and the buttons are gone, the job
+    // still waits at its check and still counts.
+    h.get_by_label(&title);
+    assert!(h.query_by_label(start_check::LEAD).is_none());
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Start cutting")
+            .is_none()
+    );
     assert!(waiting(&s));
-    // It does not pop up again on its own.
+    assert!(app(&h).ui.start_check.folded(job));
+    assert_eq!(app(&h).ui.start_check.waiting(), 1);
+    // Its row stays open and marked: the waiting step shows.
+    assert_eq!(
+        h.query_all_by_label(flatcraft::ui::jobs::panel::WAITS)
+            .count(),
+        2,
+        "the job and its step"
+    );
+    // It does not open again on its own, and no message comes.
     for _ in 0..5 {
         h.step();
     }
-    assert!(h.query_by_label(&title).is_none());
-    // A toast offers it again.
-    // The design has no file: the message names its tab.
-    let job = "Untitled 1";
-    let text = start_check::waits(job, "Workbench test");
-    assert!(!text.contains('\u{2014}'));
-    assert!(app(&h).ui.toasts.iter().any(|t| t.text == text));
-    h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
-        .click();
+    assert!(h.query_by_label(start_check::LEAD).is_none());
+    assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
+    assert!(card_says(
+        &mut h,
+        start_check::OPEN_AGAIN,
+        start_check::OPEN_AGAIN_CARD
+    ));
+    assert_eq!(start_check::OPEN_AGAIN, "Show the check");
+    assert_eq!(
+        start_check::OPEN_AGAIN_CARD,
+        "Opens this job's start check again: what to set up on the machine, and the button that starts it."
+    );
+    // "Show the check" brings it back, quiet for its first moment again.
+    press(&mut h, start_check::OPEN_AGAIN);
     h.run_plan();
-    h.get_by_label(&title);
-    assert!(waiting(&s));
+    h.get_by_label(start_check::LEAD);
+    assert!(!app(&h).ui.start_check.folded(job));
+    let now = *clock.lock().unwrap();
+    assert!(app(&h).ui.start_check.quiet(job, now));
+    keeps_waiting(&s, "folded and shown again");
     // Nothing is shown in a session without a window.
     let dir = tempfile::tempdir().unwrap();
     let headless = session(&dir);
@@ -558,7 +878,7 @@ fn not_now_keeps_the_job_waiting() {
     for _ in 0..5 {
         h2.step();
     }
-    assert!(app(&h2).ui.start_check.open.is_none());
+    assert!(app(&h2).ui.start_check.cards.is_empty());
 }
 
 #[test]
@@ -566,11 +886,10 @@ fn start_cutting_runs_the_test_machine() {
     let (_d, s, mut h, clock) = fresh_check();
     past_quiet(&mut h, &clock);
     let title = title_of(&h);
-    h.get_by_role_and_label(Role::Button, "Start cutting")
-        .click();
+    press(&mut h, "Start cutting");
     h.run_plan();
-    // The check closes once the runner takes the start, on its own thread.
-    step_until(&mut h, "the check closes", |h| {
+    // The card goes once the runner takes the start.
+    step_until(&mut h, "the card goes", |h| {
         h.query_by_label(&title).is_none()
     });
     step_until(&mut h, "the test machine runs", |_| {
@@ -602,12 +921,12 @@ fn start_cutting_runs_the_test_machine() {
     .unwrap();
     let id = JobId(r["job_id"].as_u64().unwrap());
     step_until(&mut h, "the agent's start check", |h| {
-        app(h).ui.start_check.open.as_ref().map(|c| c.job) == Some(id)
+        app(h).ui.start_check.card(id).is_some()
     });
+    h.run_plan();
     assert!(runner.start(id, Origin::Agent, false).is_err());
     past_quiet(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, "Start cutting")
-        .click();
+    press(&mut h, "Start cutting");
     h.run_plan();
     step_until(&mut h, "the agent's job runs", |_| {
         runner
@@ -618,60 +937,18 @@ fn start_cutting_runs_the_test_machine() {
 }
 
 #[test]
-fn the_dialog_owns_the_keys() {
-    let (_d, s, mut h) = waiting_check();
-    let title = title_of(&h);
-    let before = s.lock().unwrap().doc().document.objects.len();
-    // Cmd+A and Delete do not reach the document behind the dialog.
-    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    h.run_plan();
-    h.key_press(Key::Delete);
-    h.run_plan();
-    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
-    h.run_plan();
-    assert_eq!(s.lock().unwrap().doc().document.objects.len(), before);
-    assert!(flatcraft::ui::modal_open(app(&h)));
-    h.get_by_label(&title);
-    assert!(waiting(&s));
-}
-
-#[test]
-fn escape_is_not_now() {
-    let (_d, s, mut h) = waiting_check();
-    let title = title_of(&h);
-    // Escape is Not now: the job keeps waiting, it is never stopped.
-    h.key_press(Key::Escape);
-    h.run_plan();
-    assert!(h.query_by_label(&title).is_none());
-    assert!(waiting(&s));
-    assert!(!flatcraft::ui::modal_open(app(&h)));
-    // The design has no file: the message names its tab.
-    let job = "Untitled 1";
-    let text = start_check::waits(job, "Workbench test");
-    assert!(app(&h).ui.toasts.iter().any(|t| t.text == text));
-}
-
-#[test]
 fn enter_does_not_start_the_knife() {
+    // Enter does nothing to a card: it stays open and the job waits.
     let (_d, s, mut h) = waiting_check();
     let title = title_of(&h);
-    // Enter is Not now, like Escape: the safe answer.
     h.key_press(Key::Enter);
     h.run_plan();
-    assert!(h.query_by_label(&title).is_none());
-    assert!(waiting(&s));
-    // Opened again: the start button never keeps the keyboard focus, so
-    // neither Tab and Enter nor Tab and Space start the knife.
-    h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
-        .click();
-    h.run_plan();
+    reopen(&mut h, &title);
+    keeps_waiting(&s, "Enter");
+    // The start button never takes the keyboard focus, so neither Tab
+    // and Enter nor Tab and Space start the knife.
     for key in [Key::Enter, Key::Space] {
-        if h.query_by_label(&title).is_none() {
-            h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
-                .click();
-            h.run_plan();
-        }
-        h.get_by_label(&title);
+        let (_d, s, mut h) = waiting_check();
         for _ in 0..6 {
             h.key_press(Key::Tab);
             h.run_plan();
@@ -680,16 +957,10 @@ fn enter_does_not_start_the_knife() {
         }
         h.key_press(key);
         h.run_plan();
-        assert!(waiting(&s), "{key:?}");
+        holds(&format!("Tab and {key:?}"), || !started(&s));
     }
     // Only a click starts it.
-    if h.query_by_label(&title).is_none() {
-        h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
-            .click();
-        h.run_plan();
-    }
-    h.get_by_role_and_label(Role::Button, "Start cutting")
-        .click();
+    press(&mut h, "Start cutting");
     h.run_plan();
     step_until(&mut h, "the job left its check", |_| !waiting(&s));
     let runner = s.lock().unwrap().jobs.clone();
@@ -711,25 +982,28 @@ fn a_check_that_opens_by_itself_ignores_a_click_in_the_first_moment() {
             .any(|t| t.text == flatcraft::ui::QUEUED)
     );
     // A click and a key in the first moment: meant for something else.
-    h.get_by_role_and_label(Role::Button, "Start cutting")
-        .click();
-    h.run_plan();
+    for button in ["Start cutting", start_check::NOT_NOW] {
+        h.get_by_role_and_label(Role::Button, button).click();
+        h.run_plan();
+    }
     h.key_press(Key::Escape);
     h.run_plan();
     h.get_by_label(&title);
-    assert!(waiting(&s));
+    h.get_by_label(start_check::LEAD);
+    keeps_waiting(&s, "in the first moment");
     // After the moment, the click counts.
     past_quiet(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
-        .click();
+    press(&mut h, start_check::NOT_NOW);
     h.run_plan();
-    assert!(h.query_by_label(&title).is_none());
-    // Opened by the person's own click, it has no quiet moment.
-    h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
-        .click();
+    assert!(h.query_by_label(start_check::LEAD).is_none());
+    // Shown again, it has its quiet moment again.
+    press(&mut h, start_check::OPEN_AGAIN);
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, "Start cutting")
-        .click();
+    press(&mut h, "Start cutting");
+    h.run_plan();
+    keeps_waiting(&s, "shown again");
+    past_quiet(&mut h, &clock);
+    press(&mut h, "Start cutting");
     h.run_plan();
     step_until(&mut h, "the job left its check", |_| !waiting(&s));
     let runner = s.lock().unwrap().jobs.clone();
@@ -756,30 +1030,42 @@ fn one_frame(h: &mut AppHarness, keys: &[Key]) {
     h.step();
 }
 
-/// Opens the check again from its message when it is closed.
+/// The card is still there and open: no key folded it.
 fn reopen(h: &mut AppHarness, title: &str) {
-    if h.query_by_label(title).is_none() {
-        h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
-            .click();
-        h.run_plan();
-    }
     h.get_by_label(title);
+    h.get_by_label(start_check::LEAD);
+}
+
+/// True once a job ran: the start button was pressed.
+fn started(s: &SharedSession) -> bool {
+    jobs(s).iter().any(|j| {
+        matches!(
+            j.state,
+            JobState::Running { .. } | JobState::Paused { .. } | JobState::Done
+        )
+    })
 }
 
 /// Tab and then `key` in one frame, after `before` Tabs on their own, for
-/// every place the focus can be: the start button is never pressed.
+/// every place the focus can be: the start button is never pressed. (The
+/// key may press another button the Tabs reached, Not now or a row's
+/// Cancel: each place gets a card of its own.)
 fn tab_and(key: Key) {
-    let (_d, s, mut h) = waiting_check();
-    let title = title_of(&h);
-    for before in 0..10 {
-        reopen(&mut h, &title);
+    let mut all = Vec::new();
+    for before in 0..12 {
+        let (d, s, mut h) = waiting_check();
         for _ in 0..before {
             one_frame(&mut h, &[Key::Tab]);
         }
         one_frame(&mut h, &[Key::Tab, key]);
         h.run_plan();
-        assert!(waiting(&s), "{key:?} after {before} tabs");
+        assert!(!started(&s), "{key:?} after {before} tabs");
+        all.push((d, s));
     }
+    // One wait for all the cards.
+    holds(&format!("Tab and {key:?}"), || {
+        all.iter().all(|(_d, s)| !started(s))
+    });
 }
 
 #[test]
@@ -793,80 +1079,46 @@ fn tab_and_space_in_one_frame_do_not_start_the_knife() {
 }
 
 #[test]
-fn no_other_dialog_opens_over_a_start_check() {
-    let (_d, s, mut h, clock) = fresh_check();
-    past_quiet(&mut h, &clock);
-    let title = title_of(&h);
-    // Quit goes through the menu while a dialog is open; it asks about
-    // the unsaved document.
-    let ctx = h.ctx.clone();
-    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Quit]);
-    h.run_plan();
-    assert!(app(&h).ui.unsaved.is_some());
-    // The check stepped aside: one dialog at a time, the job still waits.
-    assert!(app(&h).ui.start_check.open.is_none());
-    assert!(h.query_by_label(&title).is_none());
-    assert!(waiting(&s));
-    h.get_by_role_and_label(Role::Button, "Cancel").click();
-    h.run_plan();
-    assert!(app(&h).ui.unsaved.is_none());
-    // Back after it, with its quiet moment.
-    h.get_by_label(&title);
-    let back = app(&h).ui.start_check.open.as_ref().unwrap();
-    assert!(back.opened_by_itself.is_some());
-    // While the check is open, the outcome question waits too.
-    app_mut(&mut h).ui.outcome = Some(flatcraft::ui::outcome::RatingDialog {
-        entry: "x".into(),
-        about: "A cut".into(),
-        ..Default::default()
-    });
-    h.run_plan();
-    assert!(app(&h).ui.start_check.open.is_none());
-    assert!(h.query_by_label(&title).is_none());
-    assert!(waiting(&s));
-}
-
-#[test]
 fn a_click_on_a_stale_check_does_not_start_the_next_step() {
     let (_d, s, mut h, clock) = fresh_check();
     past_quiet(&mut h, &clock);
-    // The check shown is out of date: it says step 2, the job waits at
+    // The card shown is out of date: it says step 2, the job waits at
     // its first start.
     {
-        let open = app_mut(&mut h).ui.start_check.open.as_mut().unwrap();
+        let open = &mut app_mut(&mut h).ui.start_check.cards[0];
         open.check.reason = CheckReason::NextStep;
         open.check.step_index = 1;
         open.check.step_count = 2;
     }
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, "Start step 2")
-        .click();
+    past_quiet(&mut h, &clock);
+    press(&mut h, "Start step 2");
     h.run_plan();
-    assert!(waiting(&s));
+    keeps_waiting(&s, "the stale check");
     // The check the job waits at is shown again, quietly.
-    let open = app(&h).ui.start_check.open.as_ref().unwrap();
-    assert_eq!(open.check.reason, CheckReason::Start);
-    assert_eq!(open.check.step_index, 0);
-    assert!(open.opened_by_itself.is_some());
-    h.get_by_role_and_label(Role::Button, "Start cutting")
-        .click();
+    let open = first_check(&h);
+    assert_eq!(open.reason, CheckReason::Start);
+    assert_eq!(open.step_index, 0);
+    let job = app(&h).ui.start_check.cards[0].job;
+    assert!(app(&h).ui.start_check.quiet(job, *clock.lock().unwrap()));
+    press(&mut h, "Start cutting");
     h.run_plan();
-    assert!(waiting(&s), "the quiet moment of the rebuilt check");
+    keeps_waiting(&s, "the quiet moment of the rebuilt check");
 }
 
 #[test]
 fn an_open_check_closes_when_its_job_is_cancelled() {
     let (_d, s, mut h) = waiting_check();
     let title = title_of(&h);
-    let id = app(&h).ui.start_check.open.as_ref().unwrap().job;
+    let id = app(&h).ui.start_check.cards[0].job;
     let runner = s.lock().unwrap().jobs.clone();
     runner.cancel(id);
-    step_until(&mut h, "the check closes", |h| {
-        app(h).ui.start_check.open.is_none()
+    step_until(&mut h, "the card goes", |h| {
+        app(h).ui.start_check.cards.is_empty()
     });
     assert!(h.query_by_label(&title).is_none());
     assert_eq!(runner.get(id).unwrap().state, JobState::Cancelled);
-    // No message offers it again.
+    // Nothing offers it again.
     assert!(
         h.query_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
             .is_none()
@@ -928,37 +1180,34 @@ fn a_check_is_rebuilt_quietly_for_the_next_step() {
         job.steps.push(step);
         common::square_in_step(&mut g, 2);
     }
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
     h.run_plan();
-    step_until(&mut h, "the first check", |h| {
-        app(h).ui.start_check.open.is_some()
-    });
+    to_jobs(&mut h);
     past_quiet(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, "Start cutting")
-        .click();
-    // The first step runs at once; the check of the second opens by
+    press(&mut h, "Start cutting");
+    // The first step runs at once; the card of the second shows by
     // itself.
     let next = "Step 2 of 2 - Draw";
     step_until(&mut h, "the next step's check", |h| {
         h.query_by_label(next).is_some()
     });
-    let open = app(&h).ui.start_check.open.as_ref().unwrap();
+    let open = &app(&h).ui.start_check.cards[0];
     assert_eq!(open.check.reason, CheckReason::NextStep);
-    assert!(open.opened_by_itself.is_some());
+    assert!(
+        app(&h)
+            .ui
+            .start_check
+            .quiet(open.job, *clock.lock().unwrap())
+    );
     // The head takes the colour of the step it is about.
     assert_eq!(open.colour, Some(4));
     h.get_by_label_contains("Leave the mat in.");
     // A click in its first moment does not start step 2.
-    h.get_by_role_and_label(Role::Button, "Start step 2")
-        .click();
+    press(&mut h, "Start step 2");
     h.run_plan();
     let at_step_2 = |s: &SharedSession| {
         jobs(s)
@@ -967,8 +1216,7 @@ fn a_check_is_rebuilt_quietly_for_the_next_step() {
     };
     assert!(at_step_2(&s));
     past_quiet(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, "Start step 2")
-        .click();
+    press(&mut h, "Start step 2");
     h.run_plan();
     step_until(&mut h, "the job is done", |_| {
         jobs(&s).iter().all(|j| j.state == JobState::Done)
@@ -1001,7 +1249,7 @@ fn no_check_opens_for_a_folder_wait() {
         id.unwrap()
     };
     let mut h = harness(&dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let s2 = s.clone();
     let r = std::thread::spawn(move || {
@@ -1020,10 +1268,15 @@ fn no_check_opens_for_a_folder_wait() {
         h.query_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
             .is_some()
     });
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
     for _ in 0..5 {
         h.step();
     }
-    assert!(app(&h).ui.start_check.open.is_none());
+    assert!(app(&h).ui.start_check.cards.is_empty());
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Start cutting")
+            .is_none()
+    );
     assert!(!flatcraft::ui::modal_open(app(&h)));
 }
 
@@ -1048,7 +1301,7 @@ fn with_the_preference_tab_then_enter_starts() {
     // Tab, one frame at a time, reaches the start button.
     let mut tabs = 0;
     while !start_focused(&h) {
-        assert!(tabs < 10, "Tab never reaches the start button");
+        assert!(tabs < 60, "Tab never reaches the start button");
         one_frame(&mut h, &[Key::Tab]);
         h.run_plan();
         tabs += 1;
@@ -1071,7 +1324,7 @@ fn with_the_preference_space_on_the_start_button_starts() {
     h.run_plan();
     let mut tabs = 0;
     while !start_focused(&h) {
-        assert!(tabs < 10, "Tab never reaches the start button");
+        assert!(tabs < 60, "Tab never reaches the start button");
         one_frame(&mut h, &[Key::Tab]);
         h.run_plan();
         tabs += 1;
@@ -1088,18 +1341,23 @@ fn with_the_preference_space_on_the_start_button_starts() {
 /// Like [`tab_and`], with the preference on: Tab and `key` in one frame
 /// never press the start button, wherever the focus was.
 fn tab_and_with_the_preference(key: Key) {
-    let (_d, s, mut h) = waiting_check();
-    keyboard_start(&s);
-    let title = title_of(&h);
-    for before in 0..10 {
-        reopen(&mut h, &title);
+    let mut all = Vec::new();
+    for before in 0..30 {
+        let (d, s, mut h) = waiting_check();
+        keyboard_start(&s);
+        h.run_plan();
         for _ in 0..before {
             one_frame(&mut h, &[Key::Tab]);
         }
         one_frame(&mut h, &[Key::Tab, key]);
         h.run_plan();
-        assert!(waiting(&s), "{key:?} after {before} tabs");
+        assert!(!started(&s), "{key:?} after {before} tabs");
+        all.push((d, s));
     }
+    // One wait for all the cards.
+    holds(&format!("Tab and {key:?}"), || {
+        all.iter().all(|(_d, s)| !started(s))
+    });
 }
 
 #[test]
@@ -1113,25 +1371,20 @@ fn with_the_preference_tab_and_space_in_one_frame_do_not_start() {
 }
 
 #[test]
-fn with_the_preference_enter_alone_is_still_not_now() {
+fn with_the_preference_enter_alone_starts_nothing() {
     let (_d, s, mut h) = waiting_check();
     keyboard_start(&s);
     h.run_plan();
     let title = title_of(&h);
-    h.key_press(Key::Enter);
-    h.run_plan();
-    assert!(h.query_by_label(&title).is_none());
-    assert!(waiting(&s));
-    // The design has no file: the message names its tab.
-    let job = "Untitled 1";
-    let text = start_check::waits(job, "Workbench test");
-    assert!(app(&h).ui.toasts.iter().any(|t| t.text == text));
-    // Escape alone too.
-    reopen(&mut h, &title);
-    h.key_press(Key::Escape);
-    h.run_plan();
-    assert!(h.query_by_label(&title).is_none());
-    assert!(waiting(&s));
+    // Enter and Escape on their own do nothing to the card.
+    for key in [Key::Enter, Key::Escape, Key::Space] {
+        h.key_press(key);
+        h.run_plan();
+        reopen(&mut h, &title);
+        assert!(waiting(&s), "{key:?}");
+    }
+    keeps_waiting(&s, "Enter, Escape and Space");
+    assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
 }
 
 #[test]
@@ -1147,7 +1400,7 @@ fn with_the_preference_tabs_in_the_quiet_moment_do_not_reach_the_start_button() 
     assert!(!start_focused(&h));
     one_frame(&mut h, &[Key::Enter]);
     h.run_plan();
-    assert!(waiting(&s));
+    keeps_waiting(&s, "Enter after the quiet Tabs");
 }
 
 // ------------------------------------------------------- fix round 1 (T12)
@@ -1167,7 +1420,7 @@ fn key_event(key: Key, pressed: bool, repeat: bool, modifiers: Modifiers) -> egu
 fn tab_to_start(h: &mut AppHarness) -> usize {
     let mut tabs = 0;
     while !start_focused(h) {
-        assert!(tabs < 10, "Tab never reaches the start button");
+        assert!(tabs < 60, "Tab never reaches the start button");
         one_frame(h, &[Key::Tab]);
         h.run_plan();
         tabs += 1;
@@ -1177,22 +1430,22 @@ fn tab_to_start(h: &mut AppHarness) -> usize {
 
 #[test]
 fn with_the_preference_a_held_enter_after_tab_does_not_start() {
-    let (_d, s, mut h) = waiting_check();
+    let (_d, s, mut h, clock) = waiting_check_clock();
     keyboard_start(&s);
     let title = title_of(&h);
     h.run_plan();
     let tabs = tab_to_start(&mut h);
-    // The check opens again while a key is still held, so Enter does not
-    // answer it with Not now yet (it is not armed).
-    h.key_press(Key::Escape);
+    // The card shows again while a key is still held, so it is not armed:
+    // no key press counts on its start button yet.
+    press(&mut h, start_check::NOT_NOW);
     h.run_plan();
     h.input_mut()
         .events
         .push(key_event(Key::A, true, false, Modifiers::NONE));
     h.step();
-    h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
-        .click();
+    press(&mut h, start_check::OPEN_AGAIN);
     h.run_plan();
+    past_quiet(&mut h, &clock);
     h.get_by_label(&title);
     for _ in 1..tabs {
         one_frame(&mut h, &[Key::Tab]);
@@ -1222,7 +1475,7 @@ fn with_the_preference_a_held_enter_after_tab_does_not_start() {
     }
     h.step();
     h.run_plan();
-    assert!(waiting(&s));
+    keeps_waiting(&s, "a held Enter");
 }
 
 #[test]
@@ -1245,6 +1498,7 @@ fn with_the_preference_arrow_and_enter_in_one_frame_do_not_start() {
         h.run_plan();
         assert!(waiting(&s), "{arrow:?}");
     }
+    keeps_waiting(&s, "an arrow and Enter");
 }
 
 #[test]
@@ -1265,7 +1519,7 @@ fn with_the_preference_shift_tab_and_enter_in_one_frame_do_not_start() {
     }
     h.step();
     h.run_plan();
-    assert!(waiting(&s));
+    keeps_waiting(&s, "Shift+Tab and Enter");
 }
 
 #[test]
@@ -1285,36 +1539,24 @@ fn with_the_preference_focus_from_assistive_tech_and_enter_in_one_frame_do_not_s
     }
     h.step();
     h.run_plan();
-    assert!(waiting(&s));
+    keeps_waiting(&s, "focus and Enter");
 }
 
 #[test]
 fn a_rebuilt_check_drops_the_start_buttons_focus() {
-    let mut h = Harness::builder()
-        .with_size([900.0, 900.0])
-        .with_context_setup(flatcraft::ui::fonts::install)
-        .build_ui_state(
-            |ui, st: &mut (StartCheck, Vec<Answer>)| {
-                let t = Tokens::dark();
-                if let Some(a) = start_check::show(ui.ctx(), &mut st.0, &t, Instant::now(), true) {
-                    st.1.push(a);
-                }
-            },
-            (
-                StartCheck::new(
-                    JobId(7),
-                    check(
-                        CheckReason::Start,
-                        ToolLine::Blade {
-                            setting: Some("3".into()),
-                        },
-                    ),
-                    None,
-                ),
-                Vec::new(),
+    let mut h = alone(
+        StartCheck::new(
+            JobId(7),
+            check(
+                CheckReason::Start,
+                ToolLine::Blade {
+                    setting: Some("3".into()),
+                },
             ),
-        );
-    h.run(); // run: the dialog alone, no workers to wait for
+            None,
+        ),
+        true,
+    );
     let mut tabs = 0;
     while !h
         .get_by_role_and_label(Role::Button, "Start cutting")
@@ -1323,11 +1565,11 @@ fn a_rebuilt_check_drops_the_start_buttons_focus() {
     {
         assert!(tabs < 10);
         h.key_press(Key::Tab);
-        h.run(); // run: the dialog alone, no workers to wait for
+        h.run(); // run: the card alone, no workers to wait for
         tabs += 1;
     }
-    // The check is rebuilt for the next step, and Enter comes in the same
-    // frame: the focus belonged to the old question.
+    // The card is rebuilt for the next step, and Enter comes in the same
+    // frame: the focus belonged to the old check.
     let mut next = check(
         CheckReason::NextStep,
         ToolLine::Blade {
@@ -1336,20 +1578,31 @@ fn a_rebuilt_check_drops_the_start_buttons_focus() {
     );
     next.step_index = 1;
     next.step_count = 2;
-    h.state_mut().0 = StartCheck::new(JobId(7), next, None);
+    h.state_mut().sc.cards[0] = StartCheck::new(JobId(7), next, None);
     for pressed in [true, false] {
         h.input_mut()
             .events
             .push(key_event(Key::Enter, pressed, false, Modifiers::NONE));
     }
     h.step();
-    assert!(!h.state().1.contains(&Answer::Primary), "{:?}", h.state().1);
-    // And it does not keep it for a later Enter.
-    h.state_mut().1.clear();
-    h.run(); // run: the dialog alone, no workers to wait for
+    assert!(
+        !h.state().answers.contains(&CardAnswer::Start),
+        "{:?}",
+        h.state().answers
+    );
+    // And it does not keep it for a later key, past the new card's quiet
+    // moment.
+    h.state_mut().answers.clear();
+    h.run(); // run: the card alone, no workers to wait for
+    h.state_mut().now += start_check::QUIET + Duration::from_millis(1);
+    h.run(); // run: the card alone, no workers to wait for
     h.key_press(Key::Space);
-    h.run(); // run: the dialog alone, no workers to wait for
-    assert!(!h.state().1.contains(&Answer::Primary), "{:?}", h.state().1);
+    h.run(); // run: the card alone, no workers to wait for
+    assert!(
+        !h.state().answers.contains(&CardAnswer::Start),
+        "{:?}",
+        h.state().answers
+    );
 }
 
 /// Plan-1 carry: the start check compares values the way the Job card
@@ -1367,15 +1620,13 @@ fn a_step_with_its_own_passes_is_set_by_hand_in_the_check() {
     };
     run(&s, "steps.set", json!({ "id": id, "passes": 2 }));
     let mut h = harness_with(&dir, s.clone(), |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
     h.run_plan();
-    step_until(&mut h, "the start check", |h| {
-        h.query_by_label(&title_of(h)).is_some()
-    });
-    let open = app(&h).ui.start_check.open.as_ref().unwrap().check.clone();
+    to_jobs(&mut h);
+    let open = first_check(&h);
     assert_eq!(open.passes, 2);
     assert!(
         open.values.ends_with("2 passes, blade 3 (set by hand)"),
@@ -1394,64 +1645,17 @@ fn a_ladder_run_reads_force_ladder_not_set_by_hand() {
     run(&s, "job.set_material", json!({ "id": "copy-paper" }));
     run(&s, "materials.force_ladder", json!({ "id": "copy-paper" }));
     let mut h = harness_with(&dir, s.clone(), |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
     h.run_plan();
-    step_until(&mut h, "the start check", |h| {
-        h.query_by_label(&title_of(h)).is_some()
-    });
-    let open = app(&h).ui.start_check.open.as_ref().unwrap().check.clone();
+    to_jobs(&mut h);
+    let open = first_check(&h);
     assert!(open.values.ends_with(" (force ladder)"), "{}", open.values);
     assert!(!open.values.contains("set by hand"), "{}", open.values);
     let shown = open.values.split_once(": ").unwrap().1.to_string();
     h.get_by_label(&shown);
-}
-
-/// A start check that opens over the Journal stands above the notices: a
-/// notice that stays (an Undo of a Remove, an error here) must not cover
-/// the safety dialog or take its clicks.
-#[test]
-fn a_start_check_over_the_journal_stays_above_the_notices() {
-    let (_d, s, mut h) = waiting_check();
-    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
-        .click();
-    h.run_plan();
-    assert!(app(&h).ui.start_check.open.is_none());
-    let job = jobs(&s)[0].clone();
-    // A notice that stays until closed.
-    const NOTICE: &str = "Something else went wrong.";
-    app_mut(&mut h).toast(flatcraft::ui::toasts::Toast::error(NOTICE));
-    app_mut(&mut h).ui.journal.show();
-    h.run_plan();
-    assert!(app(&h).ui.journal.open);
-    app_mut(&mut h).ui.start_check.ask(job.id);
-    step_until(&mut h, "the check opens over the journal", |h| {
-        app(h).ui.start_check.open.is_some()
-    });
-    for _ in 0..4 {
-        h.step();
-    }
-    h.run_plan();
-    // The notice lies under the check's backdrop: the topmost layer at its
-    // place is not the notice stack.
-    let at = h.get_by_label(NOTICE).rect().center();
-    let top = h.ctx.layer_id_at(at).expect("a layer there");
-    assert_ne!(
-        top.id,
-        egui::Id::unique("flatcraft-toasts"),
-        "the notices cover the start check"
-    );
-    // Not now reaches the check.
-    let not_now = h
-        .get_by_role_and_label(Role::Button, start_check::NOT_NOW)
-        .rect()
-        .center();
-    common::click_at(&mut h, not_now);
-    h.run_plan();
-    assert!(app(&h).ui.start_check.open.is_none(), "Not now closed it");
-    assert!(app(&h).ui.journal.open, "the journal stays");
 }
 
 // ------------------------------------------------- the last good cut
@@ -1491,37 +1695,29 @@ fn recall_check() -> (tempfile::TempDir, SharedSession, AppHarness, Clock) {
     (dir, s, h, clock)
 }
 
-/// A window on Cut; the Send button `send` clicked, the check open and
-/// past its quiet moment.
+/// A window on Prepare; the Send button `send` clicked, then Jobs with
+/// the card past its quiet moment.
 fn sent(dir: &tempfile::TempDir, s: &SharedSession, send: &str) -> (AppHarness, Clock) {
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
+    let (mut h, clock) = harness_with_clock(dir, s.clone());
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, send).click();
     h.run_plan();
-    step_until(&mut h, "the start check", |h| {
-        app(h).ui.start_check.open.is_some()
-    });
     off_cut(&mut h);
     past_quiet(&mut h, &clock);
     (h, clock)
 }
 
-/// Back to Prepare with the check open: the Cut panel names the same
-/// difference behind the check, and the tests read the check's.
+/// On to Jobs, where the card shows: the Plan panel of Prepare names the
+/// same difference, and the tests read the card's.
 fn off_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Prepare;
-    h.run_plan();
+    to_jobs(h);
 }
 
 fn open_job(h: &AppHarness) -> JobId {
-    app(h).ui.start_check.open.as_ref().expect("a check").job
+    app(h).ui.start_check.cards.first().expect("a card").job
 }
 
 fn use_disabled(h: &AppHarness) -> bool {
@@ -1540,12 +1736,34 @@ fn error_toasts(h: &AppHarness) -> Vec<String> {
         .collect()
 }
 
+/// The start check goes by the machine, too: a good cut of another one with
+/// the same preset is not compared.
+#[test]
+fn the_check_compares_with_a_cut_of_this_machine() {
+    for here in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        let own = test_machine(&s);
+        let other = common::held::add_machine(&s, "test-machine", "Other test", None);
+        let doc = s.lock().unwrap().doc().id();
+        s.lock().unwrap().pick_machine(doc, Some(own.clone()));
+        set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
+        let extra = json!({ "machine_id": if here { own.0 } else { other.0 } });
+        good_cut(dir.path(), "good", "test-machine", 14, 1, extra);
+        let (h, _clock) = sent(&dir, &s, "Send to Workbench test");
+        open_job(&h);
+        let shown = h.query_by_label("Force 18 (last good: 14)").is_some();
+        assert_eq!(shown, here);
+    }
+}
+
 #[test]
 fn the_recall_texts_are_plain() {
     assert_eq!(recall::HEADING, "Different from your last good cut");
     assert_eq!(
         recall::HEADING_CARD,
-        "FlatCraft compares these values with your newest cut of this material on this plotter that you rated Worked, a kiss cut with a kiss cut and a through cut with a through cut. It is only a hint: what you set now is what gets cut."
+        "FlatCraft compares these values with your newest cut of this material on this machine that you rated Worked, a kiss cut with a kiss cut and a through cut with a through cut. It is only a hint: what you set now is what gets cut."
     );
     assert_eq!(recall::USE, "Use those");
     assert_eq!(
@@ -1554,7 +1772,7 @@ fn the_recall_texts_are_plain() {
     );
     assert_eq!(
         recall::USE_CHECK_CARD,
-        "Puts the force, speed, passes and blade depth of your last good cut back on the design, as one change you can undo, and sends it again. This check closes and a new one opens with those values; the new job goes to the end of this machine's line. Nothing is cut until you start it."
+        "Puts the force, speed, passes and blade depth of your last good cut back on the design, as one change you can undo, and sends it again. This card goes, and a new one with those values shows once the job, now at the end of this machine's line, has its turn. Nothing is cut until you start it."
     );
     assert_eq!(
         recall::USE_CHECK_CARD_HPGL,
@@ -1562,7 +1780,7 @@ fn the_recall_texts_are_plain() {
     );
     assert_eq!(
         recall::ONE_OFF_WHY,
-        "This job cuts only part of the design. Change the values in the Cut panel, then send that part again."
+        "This job has only part of the design. Change the values in the Plan panel, then send that part again."
     );
     assert_eq!(
         recall::RUNNING_WHY,
@@ -1570,7 +1788,7 @@ fn the_recall_texts_are_plain() {
     );
     assert_eq!(
         recall::AGENT_JOB_WHY,
-        "An agent sent this job. Change the values in the Cut panel and send again, or ask the agent to."
+        "An agent sent this job. Change the values in the Plan panel and send again, or ask the agent to."
     );
     assert_eq!(recall::SAVING_WHY, "Wait until the design is saved.");
     assert_eq!(
@@ -1583,7 +1801,7 @@ fn the_recall_texts_are_plain() {
     );
     assert_eq!(
         recall::CHANGED_WHY,
-        "The design changed after Send, so this job no longer matches it. Change the values in the Cut panel and send again."
+        "The design changed after Send, so this job no longer matches it. Change the values in the Plan panel and send again."
     );
     for text in [
         recall::HEADING,
@@ -1650,22 +1868,13 @@ fn no_line_when_nothing_differs() {
     let (h, _clock) = sent(&dir, &s, "Send to Workbench test");
     assert!(h.query_by_label(recall::HEADING).is_none());
     assert!(h.query_by_label(recall::USE).is_none());
-    assert!(
-        app(&h)
-            .ui
-            .start_check
-            .open
-            .as_ref()
-            .unwrap()
-            .recall
-            .is_empty()
-    );
+    assert!(app(&h).ui.start_check.cards[0].recall.is_empty());
 }
 
 #[test]
 fn the_line_card_names_the_job_and_day() {
     let (_dir, _s, mut h, _clock) = recall_check();
-    let r = app(&h).ui.start_check.open.as_ref().unwrap().recall[0].clone();
+    let r = app(&h).ui.start_check.cards[0].recall[0].clone();
     let card = recall::card(&r);
     assert!(card.starts_with("Last good cut: \"Fox\" on "), "{card}");
     assert!(card.ends_with(", rated Worked."), "{card}");
@@ -1676,16 +1885,32 @@ fn the_line_card_names_the_job_and_day() {
 
 #[test]
 fn use_those_sends_again_with_the_last_good_values() {
-    let (_dir, s, mut h, _clock) = recall_check();
+    let (_dir, s, mut h, clock) = recall_check();
     let old = open_job(&h);
-    h.get_by_role_and_label(Role::Button, recall::USE).click();
+    // Back in Jobs the card is quiet again: a press that begins now does
+    // not count when it ends later.
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    to_jobs(&mut h);
+    h.get_by_role_and_label(Role::Button, recall::USE)
+        .scroll_to_me();
+    h.run_plan();
+    let at = h.get_by_role_and_label(Role::Button, recall::USE).rect();
+    assert!(app(&h).ui.start_check.quiet(old, *clock.lock().unwrap()));
+    h.drag_at(at.center());
+    h.step();
+    *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
+    h.drop_at(at.center());
+    h.run_plan();
+    assert_eq!(jobs(&s).len(), 1, "it sent again");
+    press(&mut h, recall::USE);
     h.run_plan();
     step_until(&mut h, "the new check", |h| {
         app(h)
             .ui
             .start_check
-            .open
-            .as_ref()
+            .cards
+            .first()
             .is_some_and(|o| o.job != old)
     });
     let runner = s.lock().unwrap().jobs.clone();
@@ -1738,12 +1963,9 @@ fn a_failed_apply_keeps_the_waiting_job() {
 #[test]
 fn use_those_is_dimmed_after_an_edit() {
     let (_dir, s, mut h, _clock) = recall_check();
-    h.key_press(Key::Escape);
-    h.run_plan();
-    assert!(app(&h).ui.start_check.open.is_none());
+    assert!(!use_disabled(&h));
+    // The design changes while the card shows.
     import_square(&s);
-    h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
-        .click();
     h.run_plan();
     assert!(use_disabled(&h));
     assert!(card_says(&mut h, recall::USE, recall::CHANGED_WHY));
@@ -1766,16 +1988,10 @@ fn use_those_is_dimmed_for_an_agents_job() {
     .unwrap();
     let id = JobId(r["job_id"].as_u64().unwrap());
     s.lock().unwrap().jobs.clone().wait_settled(id);
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
-    step_until(&mut h, "the start check", |h| {
-        app(h).ui.start_check.open.is_some()
-    });
+    to_jobs(&mut h);
     past_quiet(&mut h, &clock);
     h.get_by_label("Force 18 (last good: 14)");
     assert!(use_disabled(&h));
@@ -1804,8 +2020,7 @@ fn use_those_is_dimmed_between_steps() {
     // Step 2 cuts at the material's force: not the good cut's.
     good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
     let (mut h, clock) = sent(&dir, &s, "Send to Workbench test");
-    h.get_by_role_and_label(Role::Button, "Start cutting")
-        .click();
+    press(&mut h, "Start cutting");
     step_until(&mut h, "the next step's check", |h| {
         h.query_by_label("Step 2 of 2 - Second").is_some()
     });
@@ -1833,7 +2048,7 @@ fn use_those_is_dimmed_whenever_the_blade_differs() {
         );
         let (mut h, _clock) = sent(&dir, &s, "Send to Workbench test");
         h.get_by_label(recall::HEADING);
-        let r = app(&h).ui.start_check.open.as_ref().unwrap().recall[0].clone();
+        let r = app(&h).ui.start_check.cards[0].recall[0].clone();
         assert!(
             recall::card(&r).ends_with(
                 " FlatCraft cannot swap the blade for you: the blade sits in your machine."
@@ -1863,7 +2078,7 @@ fn a_good_cut_of_another_intent_shows_no_line() {
         json!({ "cut_intent": "kiss" }),
     );
     let (h, _clock) = sent(&dir, &s, "Send to Workbench test");
-    let open = app(&h).ui.start_check.open.as_ref().unwrap();
+    let open = &app(&h).ui.start_check.cards[0];
     let frozen = s.lock().unwrap().jobs.frozen(open.job).unwrap();
     assert_eq!(
         frozen.steps[0].cut_intent,
@@ -1881,14 +2096,10 @@ fn use_those_is_dimmed_for_cut_selected_only() {
     test_machine(&s);
     set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
     good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let doc_id = s.lock().unwrap().doc().id();
     let ctx = h.ctx.clone();
@@ -1900,9 +2111,6 @@ fn use_those_is_dimmed_for_cut_selected_only() {
             ids: vec![square],
         }],
     );
-    step_until(&mut h, "the start check", |h| {
-        app(h).ui.start_check.open.is_some()
-    });
     off_cut(&mut h);
     past_quiet(&mut h, &clock);
     h.get_by_label(recall::HEADING);
@@ -1980,14 +2188,14 @@ fn an_hpgl_check_names_no_force() {
     assert!(card_says(&mut h, recall::USE, recall::USE_CHECK_CARD_HPGL));
     assert!(!card_says(&mut h, recall::USE, recall::USE_CHECK_CARD));
     let old = open_job(&h);
-    h.get_by_role_and_label(Role::Button, recall::USE).click();
+    press(&mut h, recall::USE);
     h.run_plan();
     step_until(&mut h, "the new check", |h| {
         app(h)
             .ui
             .start_check
-            .open
-            .as_ref()
+            .cards
+            .first()
             .is_some_and(|o| o.job != old)
     });
     let step = s.lock().unwrap().doc().document.job.steps[0].clone();
@@ -2004,25 +2212,18 @@ fn use_those_ignores_a_click_in_the_first_moment() {
     test_machine(&s);
     set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
     good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    let (mut h, _clock) = harness_with_clock(&dir, s.clone());
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
     h.run_plan();
-    step_until(&mut h, "the start check", |h| {
-        app(h).ui.start_check.open.is_some()
-    });
     off_cut(&mut h);
     let old = open_job(&h);
-    h.get_by_role_and_label(Role::Button, recall::USE).click();
+    press(&mut h, recall::USE);
     h.run_plan();
     assert_eq!(open_job(&h), old, "the same check");
-    assert!(waiting(&s));
+    stays_waiting(&s, old, "a click on Use those");
     assert_eq!(step_force(&s), 18, "nothing put back");
 }
 
@@ -2070,7 +2271,7 @@ fn use_those_is_dimmed_when_only_the_presets_vs_differs() {
     // Nothing of the step can go back: the button stays, dimmed.
     assert_eq!(
         recall::USE_PRESET_WHY,
-        "Nothing here can go back on the design. The difference is the speed in the machine's preset: change Speed (VS) in Settings, under Profiles, Plotters."
+        "Nothing here can go back on the design. The difference is the speed in the machine's preset: change Speed (VS) in Machines, under Presets."
     );
     assert!(!recall::USE_PRESET_WHY.contains('\u{2014}'));
     let dir = tempfile::tempdir().unwrap();
@@ -2157,7 +2358,14 @@ fn use_those_does_nothing_for_an_agents_job() {
     assert_eq!(step_force(&s), 18, "the values stay");
     assert_eq!(jobs(&s).len(), count, "no new job");
     assert!(waiting(&s), "the agent's job still waits");
-    assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
+    // Only the notice of the wait itself (the window is on Home).
+    let said: Vec<_> = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .filter(|t| t.action != Some(flatcraft::ui::toasts::ToastAction::ShowJob(id)))
+        .collect();
+    assert!(said.is_empty(), "{said:?}");
 }
 
 #[test]
@@ -2181,8 +2389,7 @@ fn use_those_does_nothing_for_a_job_between_steps() {
     set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
     let (mut h, _clock) = sent(&dir, &s, "Send to Workbench test");
     let job = open_job(&h);
-    h.get_by_role_and_label(Role::Button, "Start cutting")
-        .click();
+    press(&mut h, "Start cutting");
     step_until(&mut h, "the next step's check", |h| {
         h.query_by_label("Step 2 of 2 - Second").is_some()
     });
@@ -2220,8 +2427,14 @@ fn the_recall_card_sits_between_the_hand_actions_and_the_machine_changes() {
         language: flatcraft_engine::cutlog::CutLanguage::Gpgl,
         hpgl_speed: None,
     };
-    let recalls =
-        flatcraft_engine::recall::recall(&log, "test-machine", &[now], &|b: &str| b.to_string());
+    let here = {
+        let g = session(&dir);
+        let g = g.lock().unwrap();
+        g.cuts_of(&g.profiles.plotter("test-machine").unwrap(), None)
+            .unwrap()
+    };
+    let blade = |b: &str| b.to_string();
+    let recalls = flatcraft_engine::recall::recall(&log, &here, &[now], &blade);
     assert_eq!(recalls.len(), 1);
     let mut c = check(CheckReason::Start, ToolLine::Blade { setting: None });
     c.hand_actions = vec!["Peel off the pen lines.".into()];
@@ -2246,55 +2459,39 @@ fn the_recall_card_sits_between_the_hand_actions_and_the_machine_changes() {
     assert!(changes.bottom() <= footer.top());
 }
 
-/// Send from Cut: the check opens over the Cut panel, whose own "Use
-/// those" (which sends nothing) sits behind it. Neither Tab nor a click
-/// reaches that button while the check is open: a click there is the
-/// dialog's "Not now".
+/// Send from Prepare: the job waits at its card in Jobs, and the Plan
+/// panel's own "Use those" (which sends nothing) is out of reach while it
+/// waits: dimmed with where to press it, and a click does nothing.
 #[test]
-fn the_cut_panels_use_those_is_out_of_reach_behind_the_check() {
+fn the_cut_panels_use_those_waits_while_a_card_waits_in_jobs() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
     test_machine(&s);
     set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
     good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    let (mut h, _clock) = harness_with_clock(&dir, s.clone());
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     // Only the panel shows it before Send.
-    let panel = h.get_by_role_and_label(Role::Button, recall::USE).rect();
+    assert!(!use_disabled(&h));
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
     h.run_plan();
-    step_until(&mut h, "the start check", |h| {
-        app(h).ui.start_check.open.is_some()
+    step_until(&mut h, "the card", |h| {
+        !app(h).ui.start_check.cards.is_empty()
     });
-    past_quiet(&mut h, &clock);
+    h.run_plan();
     let old = open_job(&h);
     let count = jobs(&s).len();
-    for _ in 0..60 {
-        h.key_press(Key::Tab);
-        h.run_plan();
-        assert!(
-            !h.query_all_by_role_and_label(Role::Button, recall::USE)
-                .any(|n| n.accesskit_node().is_focused() && n.rect() == panel),
-            "Tab reached the panel's Use those"
-        );
-    }
-    // A click there lands on the dialog's backdrop: that is "Not now"
-    // (dialog.rs), never the panel's button.
-    common::click_at(&mut h, panel.center());
+    assert!(use_disabled(&h));
+    assert!(card_says(&mut h, recall::USE, recall::WAITING_CHECK_WHY));
+    press(&mut h, recall::USE);
     h.run_plan();
     assert_eq!(step_force(&s), 18, "the values stay");
     assert_eq!(jobs(&s).len(), count, "no new job");
-    assert!(
-        app(&h).ui.start_check.open.is_none(),
-        "the click was Not now"
-    );
     assert!(
         matches!(&s.lock().unwrap().jobs.clone().get(old).unwrap().state,
             JobState::Waiting(c) if c.reason == CheckReason::Start),
@@ -2348,24 +2545,21 @@ fn the_window_title_says_waiting() {
     let s = session(&dir);
     import_square(&s);
     test_machine(&s);
-    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     let before = commands_of(&mut h, 3);
     assert!(titles(&before).is_empty(), "nothing waits: {before:?}");
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
     let sent = commands_until(&mut h, "the start check", |h| {
-        h.query_by_label(&title_of(h)).is_some()
+        !app(h).ui.start_check.cards.is_empty()
     });
     assert_eq!(titles(&sent), ["Waiting: FlatCraft"], "{sent:?}");
     assert_eq!(asks(&sent), 0, "the window has the focus");
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
     past_quiet(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, "Start cutting")
-        .click();
+    press(&mut h, "Start cutting");
     let started = commands_until(&mut h, "the job runs", |_| {
         !waiting(&s)
             && jobs(&s)
@@ -2462,7 +2656,7 @@ fn a_folder_wait_counts_too() {
         id.unwrap()
     };
     let mut h = harness(&dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let s2 = s.clone();
     let r = std::thread::spawn(move || {
@@ -2574,25 +2768,22 @@ fn crowded_check(size: [f32; 2]) -> (tempfile::TempDir, SharedSession, AppHarnes
     let mut h = common::harness_sized(&dir, s.clone(), size, 8, move |a| {
         a.with_clock(move || *c.lock().unwrap())
     });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
     h.run_plan();
-    step_until(&mut h, "the start check", |h| {
-        app(h).ui.start_check.open.is_some()
-    });
     off_cut(&mut h);
     past_quiet(&mut h, &clock);
     (dir, s, h)
 }
 
-/// With the save area, the recall card and a long folder the check still
-/// fits the smallest window: the title and Start cutting stay on screen,
-/// and the lines between scroll.
+/// With the save area, the recall card and a long folder the card fits
+/// the smallest window: the Jobs panel shows it, and its title, its lines
+/// and Start cutting scroll into view.
 #[test]
 fn the_start_check_fits_the_smallest_window() {
-    let (_d, _s, mut h) = crowded_check([1400.0, flatcraft::ui::MIN_WINDOW[1]]);
+    let (_d, _s, mut h) = crowded_check([1000.0, flatcraft::ui::MIN_WINDOW[1]]);
     let screen = h.ctx.content_rect();
     assert!(
         h.query_by_label(recall::HEADING).is_some(),
@@ -2602,27 +2793,22 @@ fn the_start_check_fits_the_smallest_window() {
         h.query_by_label(save_offer::TICK_KNIFE).is_some(),
         "the save area"
     );
-    let start = h
-        .get_by_role_and_label(Role::Button, "Start cutting")
-        .rect();
-    assert!(screen.contains_rect(start), "{start:?} in {screen:?}");
+    // The Jobs panel shows the card at this width, and its lines and
+    // buttons scroll into view one after another.
+    for (role, label) in [
+        (Role::CheckBox, "Blade"),
+        (Role::Button, "Start cutting"),
+        (Role::Button, start_check::NOT_NOW),
+    ] {
+        h.get_by_role_and_label(role, label).scroll_to_me();
+        h.run_plan();
+        let r = h.get_by_role_and_label(role, label).rect();
+        assert!(screen.contains_rect(r), "{label}: {r:?} in {screen:?}");
+    }
+    h.get_by_label_contains("on Workbench test?").scroll_to_me();
+    h.run_plan();
     let title = h.get_by_label_contains("on Workbench test?").rect();
     assert!(screen.contains_rect(title), "{title:?} in {screen:?}");
-    // The last line scrolls into view between the title and the footer.
-    h.get_by_role_and_label(Role::CheckBox, "Blade")
-        .scroll_to_me();
-    h.run_plan();
-    let blade = h.get_by_role_and_label(Role::CheckBox, "Blade").rect();
-    assert!(
-        blade.top() >= title.bottom() && blade.bottom() <= start.top(),
-        "{blade:?} between {title:?} and {start:?}"
-    );
-    assert_eq!(
-        h.get_by_role_and_label(Role::Button, "Start cutting")
-            .rect(),
-        start,
-        "the footer stays"
-    );
 }
 
 /// A design without a file is named after its tab in the title, as the
@@ -2687,16 +2873,638 @@ fn a_hairline_parts_the_save_area_from_the_check() {
     assert!(card.top() - y >= metrics::SPACE_12 - 0.5, "{y} {card:?}");
 }
 
-/// "Not now" names the job in its message the way the title does: the
-/// tab's name of a design without a file.
+/// A card folded with "Not now" names the job in its title the way the
+/// open card does: the tab's name of a design without a file.
 #[test]
 fn not_now_names_the_tab_of_a_design_without_a_file() {
     let (_d, s, mut h) = waiting_check();
     assert_eq!(jobs(&s)[0].name, "flatcraft-job");
-    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+    press(&mut h, start_check::NOT_NOW);
+    h.run_plan();
+    h.get_by_label("Start \"Untitled 1\" on Workbench test?");
+    assert!(h.query_by_label_contains("flatcraft-job").is_none());
+}
+
+// ------------------------------------------------- the card in Jobs
+
+use flatcraft::ui::jobs::tree::RowKey;
+use flatcraft::ui::jobs::{Pick, bar, panel};
+use flatcraft::ui::rails::SidePanel;
+
+/// A square and two test machines, "Workbench test" (the document's) and
+/// "Workbench test 2"; the person sent the design to each, and both jobs
+/// wait at their start check. The window stays in Prepare.
+fn two_waits(
+    offer_save: bool,
+) -> (
+    tempfile::TempDir,
+    SharedSession,
+    AppHarness,
+    Clock,
+    [JobId; 2],
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let first = test_machine(&s);
+    let second = common::jobs::second_test_machine(&s);
+    // With "Offer to save" the first step's check of a design without a
+    // file has the save area.
+    s.lock()
+        .unwrap()
+        .update_prefs(|p| p.offer_save = offer_save)
+        .unwrap();
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    let send = |m: &flatcraft_engine::machines::MachineId| {
+        let s2 = s.clone();
+        let m = m.0.clone();
+        let r = std::thread::spawn(move || {
+            flatcraft_engine::unlocked::execute(
+                &s2,
+                "job.send",
+                json!({ "machine_id": m }),
+                Origin::User,
+            )
+        })
+        .join()
+        .unwrap()
+        .unwrap();
+        JobId(r["job_id"].as_u64().unwrap())
+    };
+    let ids = [send(&first), send(&second)];
+    step_until(&mut h, "both cards", |h| {
+        app(h).ui.start_check.waiting() == 2
+    });
+    (dir, s, h, clock, ids)
+}
+
+/// True while job `id` waits at the check of its first start.
+fn waits_at_start(s: &SharedSession, id: JobId) -> bool {
+    let runner = s.lock().unwrap().jobs.clone();
+    matches!(runner.get(id).map(|j| j.state),
+        Some(JobState::Waiting(c)) if c.reason == CheckReason::Start)
+}
+
+/// The title of the card of job `id`.
+fn card_title(h: &AppHarness, id: JobId) -> String {
+    app(h).ui.start_check.card(id).expect("a card").title()
+}
+
+#[test]
+fn the_check_shows_as_a_card_under_its_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    let (mut h, _clock) = harness_with_clock(&dir, s.clone());
+    common::jobs::send_to(&mut h, "Workbench test");
+    step_until(&mut h, "the job waits", |_| waiting(&s));
+    for _ in 0..3 {
+        h.step();
+    }
+    // No dialog, no switch: the job waits for the person to come to Jobs.
+    assert!(!flatcraft::ui::modal_open(app(&h)));
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    let title = "Start \"Untitled 1\" on Workbench test?";
+    assert!(h.query_by_label(title).is_none());
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    // In Jobs: the card's lines under the step the job waits at.
+    let step = app(&h).ui.jobs.rows[0].steps[0].clone();
+    let row = h
+        .get_by_role_and_label(Role::ListItem, &panel::step_name(&step))
+        .rect();
+    let head = h.get_by_label(title).rect();
+    let lead = h.get_by_label(start_check::LEAD).rect();
+    let start = h
+        .get_by_role_and_label(Role::Button, "Start cutting")
+        .rect();
+    assert!(row.bottom() <= head.top(), "{row:?} above {head:?}");
+    assert!(head.bottom() <= lead.top());
+    assert!(lead.bottom() <= start.top());
+    // Indented under the step, inside the panel.
+    assert!(head.left() > row.left(), "{head:?} {row:?}");
+    h.get_by_role_and_label(Role::CheckBox, "Machine");
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW);
+    assert!(!flatcraft::ui::modal_open(app(&h)));
+}
+
+#[test]
+fn two_waits_show_two_open_cards_and_start_acts_on_the_picked_one() {
+    let (_d, s, mut h, clock, [first, second]) = two_waits(false);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    // Both rows open, both cards drawn.
+    // (The picked one's title also stands over its buttons at the foot.)
+    for id in [first, second] {
+        assert!(h.query_all_by_label(&card_title(&h, id)).count() > 0);
+    }
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::Button, "Start cutting")
+            .count(),
+        2
+    );
+    // Pick the second job's waiting step; the bar's Start starts it.
+    app_mut(&mut h).ui.jobs.picked = Some(Pick::new(RowKey::Job(second), Some(0)));
+    past_quiet(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, bar::START).click();
+    h.run_plan();
+    step_until(&mut h, "the second job starts", |_| {
+        !waits_at_start(&s, second)
+    });
+    stays_waiting(&s, first, "the card not picked");
+    assert!(app(&h).ui.start_check.card(first).is_some());
+    let runner = s.lock().unwrap().jobs.clone();
+    for j in runner.jobs() {
+        runner.stop(j.id);
+    }
+}
+
+#[test]
+fn the_bar_start_follows_the_cards_guard() {
+    let (_d, s, mut h, clock, [first, _second]) = two_waits(false);
+    app_mut(&mut h).ui.jobs.picked = Some(Pick::new(RowKey::Job(first), Some(0)));
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    // In the card's quiet moment the bar's Start does nothing either.
+    h.get_by_role_and_label(Role::Button, bar::START).click();
+    h.run_plan();
+    stays_waiting(&s, first, "in the quiet moment");
+    // Nor does a press that began in it and ends after it.
+    let start = h.get_by_role_and_label(Role::Button, bar::START).rect();
+    let start = start.center();
+    h.drag_at(start);
+    h.step();
+    *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
+    h.drop_at(start);
+    h.step();
+    stays_waiting(&s, first, "a press begun in the quiet moment");
+    past_quiet(&mut h, &clock);
+    // Folded, the card says why Start waits.
+    let open = h.query_all_by_role_and_label(Role::Button, start_check::NOT_NOW);
+    let not_now = open
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap()
+        .rect()
+        .center();
+    common::click_at(&mut h, not_now);
+    h.run_plan();
+    assert!(app(&h).ui.start_check.folded(first));
+    assert!(
+        h.get_by_role_and_label(Role::Button, bar::START)
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(card_says(&mut h, bar::START, bar::FOLDED));
+    // Tab never reaches the bar's Start, with the preference on too.
+    keyboard_start(&s);
+    app_mut(&mut h).ui.start_check.show(first);
+    h.run_plan();
+    past_quiet(&mut h, &clock);
+    for _ in 0..40 {
+        one_frame(&mut h, &[Key::Tab]);
+        assert!(
+            !h.get_by_role_and_label(Role::Button, bar::START)
+                .accesskit_node()
+                .is_focused()
+        );
+    }
+    stays_waiting(&s, first, "40 Tabs");
+    for text in [bar::FOLDED, bar::NO_CARD, start_check::SIM_HOLD] {
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+}
+
+#[test]
+fn typing_in_one_card_starts_nothing() {
+    let (_d, s, mut h, clock, [first, second]) = two_waits(true);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    past_quiet(&mut h, &clock);
+    // An untitled design: each card has the save area's name field.
+    let fields: Vec<_> = h
+        .query_all_by_label(flatcraft::ui::save_offer::NAME)
+        .map(|n| n.rect())
+        .collect();
+    assert_eq!(fields.len(), 2, "{fields:?}");
+    common::click_at(&mut h, fields[0].center());
+    h.run_plan();
+    h.input_mut().events.push(egui::Event::Text("x".into()));
+    h.run_plan();
+    h.key_press(Key::Enter);
+    h.run_plan();
+    h.key_press(Key::Tab);
+    h.run_plan();
+    h.key_press(Key::Enter);
+    h.run_plan();
+    one_frame(&mut h, &[Key::Tab, Key::Enter]);
+    h.run_plan();
+    one_frame(&mut h, &[Key::Tab, Key::Space]);
+    h.run_plan();
+    holds("typing", || {
+        waits_at_start(&s, first) && waits_at_start(&s, second)
+    });
+}
+
+#[test]
+fn a_card_first_seen_is_quiet_for_its_first_moment() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
+    // The wait begins in Prepare, and 2 s pass there.
+    common::jobs::send_to(&mut h, "Workbench test");
+    step_until(&mut h, "the job waits", |_| waiting(&s));
+    *clock.lock().unwrap() += Duration::from_secs(2);
+    h.run_plan();
+    // In the frame the person switches to Jobs, a click on Start does
+    // nothing.
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    let job = app(&h).ui.start_check.cards[0].job;
+    assert!(app(&h).ui.start_check.quiet(job, *clock.lock().unwrap()));
+    press(&mut h, "Start cutting");
+    h.run_plan();
+    keeps_waiting(&s, "the first moment in Jobs");
+    past_quiet(&mut h, &clock);
+    press(&mut h, "Start cutting");
+    h.run_plan();
+    step_until(&mut h, "the job left its check", |_| !waiting(&s));
+    let runner = s.lock().unwrap().jobs.clone();
+    for j in runner.jobs() {
+        runner.stop(j.id);
+    }
+}
+
+#[test]
+fn enter_alone_starts_nothing() {
+    let (_d, s, mut h) = waiting_check();
+    let title = title_of(&h);
+    for key in [Key::Enter, Key::Space, Key::Escape, Key::Enter] {
+        h.key_press(key);
+        h.run_plan();
+        reopen(&mut h, &title);
+        assert!(waiting(&s), "{key:?}");
+    }
+    keeps_waiting(&s, "Enter, Space and Escape");
+    assert!(
+        !app(&h)
+            .ui
+            .start_check
+            .folded(app(&h).ui.start_check.cards[0].job)
+    );
+}
+
+#[test]
+fn with_the_preference_tab_reaches_only_the_picked_cards_start() {
+    // Tall enough for both cards with their buttons, then with the picked
+    // one's at the foot of the panel.
+    for tall in [true, false] {
+        let (_d, s, mut h, clock, [first, second]) = two_waits(false);
+        if tall {
+            h.set_size(egui::vec2(1400.0, 2400.0));
+        }
+        keyboard_start(&s);
+        app_mut(&mut h).ui.jobs.picked = Some(Pick::new(RowKey::Job(first), Some(0)));
+        app_mut(&mut h).ui.workspace = Workspace::Jobs;
+        h.run_plan();
+        past_quiet(&mut h, &clock);
+        // The start button of the card a focused button belongs to: the
+        // card whose title is the nearest above it.
+        let owner = |h: &AppHarness, at: egui::Rect| {
+            [first, second]
+                .into_iter()
+                .filter_map(|id| {
+                    let top = h.get_by_label(&card_title(h, id)).rect().top();
+                    (top < at.top()).then_some((id, top))
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(id, _)| id)
+        };
+        let at_foot = |h: &AppHarness, at: egui::Rect| {
+            let bottom = h.ctx.content_rect().bottom();
+            (0.0..20.0).contains(&(bottom - at.bottom()))
+        };
+        let mut reached = false;
+        for _ in 0..60 {
+            one_frame(&mut h, &[Key::Tab]);
+            let focused: Vec<_> = h
+                .query_all_by_role_and_label(Role::Button, "Start cutting")
+                .filter(|n| n.accesskit_node().is_focused())
+                .map(|n| n.rect())
+                .collect();
+            for r in focused {
+                let mine = match tall {
+                    true => owner(&h, r) == Some(first),
+                    false => at_foot(&h, r),
+                };
+                assert!(mine, "Tab reached the other card, tall: {tall}");
+                reached = true;
+            }
+        }
+        assert!(reached, "Tab never reaches the picked card's Start");
+        holds("60 Tabs", || {
+            waits_at_start(&s, first) && waits_at_start(&s, second)
+        });
+    }
+}
+
+#[test]
+fn the_jobs_panel_shows_while_a_card_waits_at_any_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = common::harness_sized(&dir, s.clone(), [1000.0, 760.0], 8, move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+    });
+    // Folded by hand, and below the width it folds at anyway.
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .panels
+        .set_collapsed(SidePanel::Jobs, true);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    assert!(app(&h).ui.prepare.panels.collapsed(SidePanel::Jobs));
+    common::jobs::send_to(&mut h, "Workbench test");
+    to_jobs(&mut h);
+    assert!(!app(&h).ui.prepare.panels.collapsed(SidePanel::Jobs));
+    h.get_by_label(start_check::LEAD);
+    // Folded with Not now, the card still waits: the panel stays.
+    past_quiet(&mut h, &clock);
+    press(&mut h, start_check::NOT_NOW);
+    h.run_plan();
+    assert!(!app(&h).ui.prepare.panels.collapsed(SidePanel::Jobs));
+    // Once nothing waits, the person's choice holds again.
+    let runner = s.lock().unwrap().jobs.clone();
+    for j in runner.jobs() {
+        runner.cancel(j.id);
+    }
+    step_until(&mut h, "the panel folds again", |h| {
+        app(h).ui.prepare.panels.collapsed(SidePanel::Jobs)
+    });
+}
+
+#[test]
+fn an_agent_start_leaves_no_stale_click_for_the_next_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    {
+        let mut g = s.lock().unwrap();
+        g.use_transports(Box::new(Instantly));
+        let job = &mut g.doc_mut().document.job;
+        let material = job.primary().material_id.clone();
+        job.steps.push(flatcraft_core::document::Step::new(
+            flatcraft_core::document::StepId(2),
+            "Draw",
+            material,
+        ));
+        common::square_in_step(&mut g, 2);
+        g.update_prefs(|p| p.allow_agent_cuts = true).unwrap();
+    }
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
     h.run_plan();
-    let text = start_check::waits("Untitled 1", "Workbench test");
-    let toasts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
-    assert!(toasts.contains(&text), "{toasts:?}");
+    to_jobs(&mut h);
+    past_quiet(&mut h, &clock);
+    let job = open_job(&h);
+    // The person's pointer rests on Start cutting.
+    let at = h
+        .get_by_role_and_label(Role::Button, "Start cutting")
+        .rect()
+        .center();
+    h.hover_at(at);
+    h.run_plan();
+    // The agent starts the job; step 1 ends at once and step 2 waits.
+    let s2 = s.clone();
+    std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "jobs.start",
+            json!({ "id": job.0 }),
+            Origin::Agent,
+        )
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    let runner = s.lock().unwrap().jobs.clone();
+    let at_step_2 = || {
+        matches!(runner.get(job).map(|j| j.state),
+            Some(JobState::Waiting(c)) if c.reason == CheckReason::NextStep)
+    };
+    step_until(&mut h, "step 2 waits", |_| at_step_2());
+    // The next frame's click where Start was does not start step 2.
+    common::click_at(&mut h, at);
+    h.run_plan();
+    assert!(at_step_2(), "step 2 did not start");
+    // The card rebuilt for step 2 is quiet.
+    h.get_by_label_contains("Step 2 of 2");
+    assert!(app(&h).ui.start_check.quiet(job, *clock.lock().unwrap()));
+    runner.stop(job);
+}
+
+/// A press and a release at `at` in one frame: a click the window sees in
+/// the very frame it draws.
+fn click_in_one_frame(h: &mut AppHarness, at: egui::Pos2) {
+    let ev = &mut h.input_mut().events;
+    ev.push(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        ev.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.step();
+    h.run_plan();
+}
+
+/// The waiting job of `waiting_check_clock`, picked in Jobs, and the place
+/// of the bar's Start, which is ready.
+fn bar_start_ready(h: &mut AppHarness) -> (JobId, egui::Pos2) {
+    let job = app(h).ui.start_check.cards[0].job;
+    app_mut(h).ui.jobs.picked = Some(Pick::new(RowKey::Job(job), Some(0)));
+    h.run_plan();
+    let start = h.get_by_role_and_label(Role::Button, bar::START);
+    assert!(
+        !start.accesskit_node().is_disabled(),
+        "the bar's Start is ready"
+    );
+    (job, start.rect().center())
+}
+
+/// A real click on the bar's Start in the very frame Jobs opens again
+/// starts nothing, whatever stops it: this passes without the quiet check
+/// too. That one is held by
+/// `a_start_in_the_frame_a_card_shows_again_starts_nothing`.
+#[test]
+fn a_click_on_the_bar_start_in_the_first_frame_back_in_jobs_starts_nothing() {
+    let (_d, s, mut h, _clock) = waiting_check_clock();
+    let (job, at) = bar_start_ready(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    // Back in Jobs: the card shows again, and the click of that very
+    // frame on the bar's Start starts nothing.
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    click_in_one_frame(&mut h, at);
+    stays_waiting(&s, job, "back in Jobs");
+    s.lock().unwrap().jobs.clone().stop(job);
+}
+
+/// The same for the frame a folded card shows again. The quiet check is
+/// held by `a_start_in_the_frame_a_card_shows_again_starts_nothing`.
+#[test]
+fn a_click_on_the_bar_start_in_the_frame_a_folded_card_shows_again_starts_nothing() {
+    let (_d, s, mut h, clock) = waiting_check_clock();
+    let (job, at) = bar_start_ready(&mut h);
+    press(&mut h, start_check::NOT_NOW);
+    h.run_plan();
+    assert!(app(&h).ui.start_check.folded(job));
+    past_quiet(&mut h, &clock);
+    // Shown again: the click of that very frame starts nothing.
+    app_mut(&mut h).ui.start_check.show(job);
+    click_in_one_frame(&mut h, at);
+    assert!(!app(&h).ui.start_check.folded(job));
+    stays_waiting(&s, job, "shown again");
+    s.lock().unwrap().jobs.clone().stop(job);
+}
+
+/// The bar's Start reaches the cards as an answer after the frame. One
+/// that comes in the frame a card shows again (back in Jobs, or shown
+/// again after Not now) is dropped: the card is quiet then.
+#[test]
+fn a_start_in_the_frame_a_card_shows_again_starts_nothing() {
+    for again in ["back in Jobs", "shown again"] {
+        let (_d, s, mut h, clock) = waiting_check_clock();
+        let card = &app(&h).ui.start_check.cards[0];
+        let (job, key) = (card.job, card.key());
+        if again == "back in Jobs" {
+            app_mut(&mut h).ui.workspace = Workspace::Prepare;
+            h.run_plan();
+            app_mut(&mut h).ui.workspace = Workspace::Jobs;
+        } else {
+            press(&mut h, start_check::NOT_NOW);
+            h.run_plan();
+            past_quiet(&mut h, &clock);
+            app_mut(&mut h).ui.start_check.show(job);
+        }
+        app_mut(&mut h).ui.start_check.start_from_bar(key);
+        h.step();
+        h.run_plan();
+        stays_waiting(&s, job, again);
+        // Past its quiet moment the same Start starts it.
+        past_quiet(&mut h, &clock);
+        app_mut(&mut h).ui.start_check.start_from_bar(key);
+        h.run_plan();
+        // The runner's own thread takes the start, so wait for it.
+        step_until(&mut h, &format!("{again}: then it starts"), |_| {
+            !waits_at_start(&s, job)
+        });
+        s.lock().unwrap().jobs.clone().stop(job);
+    }
+}
+
+// ------------------------------------------- a job on a changed machine
+
+/// What changed stands above what the person does, whatever the check is
+/// for, and its start button never reads like a plain start.
+#[test]
+fn what_changed_stands_first_on_every_kind_of_check() {
+    let mut wrong = Vec::new();
+    let blade = || ToolLine::Blade {
+        setting: Some("3".into()),
+    };
+    for (what, reason, tool) in [
+        ("start", CheckReason::Start, blade()),
+        ("next step", CheckReason::NextStep, blade()),
+        ("resume", CheckReason::Resume, blade()),
+        (
+            "after a failure",
+            CheckReason::AfterFailure("Jam.".into()),
+            blade(),
+        ),
+        ("pen", CheckReason::Start, ToolLine::Pen),
+    ] {
+        let mut c = check(reason, tool);
+        c.hand_actions = vec!["Load the mat again.".into()];
+        c.changed_since = vec!["The mat was calibrated again.".into(), "Off.".into()];
+        let plain = start_check::start_label(&check(c.reason.clone(), c.tool.clone()));
+        let mut h = dialog(c);
+        let changed = h.query_by_label(start_check::CHANGED).map(|n| n.rect());
+        let todo = h.get_by_label(start_check::DO_THIS_NOW).rect();
+        if changed.is_none_or(|r| r.bottom() > todo.top()) {
+            wrong.push(format!("{what}: {changed:?}, then {todo:?}"));
+        }
+        if h.query_by_role_and_label(Role::Button, &plain).is_some() {
+            wrong.push(format!("{what}: {plain}"));
+        }
+        for (button, answer) in [
+            (start_check::USE_INSTEAD, CardAnswer::UseSettings),
+            (start_check::AS_THEN, CardAnswer::Start),
+        ] {
+            match h.query_by_role_and_label(Role::Button, button) {
+                None => wrong.push(format!("{what}: no {button}")),
+                Some(b) => {
+                    b.click();
+                    h.run(); // run: the card alone, no workers to wait for
+                    let answers = std::mem::take(&mut h.state_mut().answers);
+                    if answers != [answer] {
+                        wrong.push(format!("{what}: {button} is {answers:?}"));
+                    }
+                }
+            }
+        }
+    }
+    for text in [
+        start_check::CHANGED,
+        start_check::CHANGED_CARD,
+        start_check::AS_THEN,
+        start_check::AS_THEN_CARD,
+        start_check::USE_INSTEAD,
+        start_check::USE_INSTEAD_CARD,
+        start_check::USE_LATE_WHY,
+        bar::CHANGED_BAR,
+    ] {
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The picture of a job run again comes from a file anybody can edit.
+#[test]
+fn a_picture_over_the_limits_is_not_drawn() {
+    let png = |side: u32| {
+        let p = tiny_skia::Pixmap::new(side, side).unwrap();
+        p.encode_png().unwrap()
+    };
+    // In the card's first frames, decoded or not.
+    let shows = |png: Vec<u8>| {
+        let c = check(CheckReason::Start, ToolLine::Pen);
+        let h = dialog_of(StartCheck::new(JobId(7), c, Some(Arc::new(png))));
+        h.query_by_role_and_label(Role::Image, start_check::DRAWING_NAME)
+            .is_some()
+    };
+    assert!(shows(png(320)));
+    assert!(!shows(png(2049)));
+    let mut long = png(320);
+    long.resize(8 * 1024 * 1024 + 1, 0);
+    assert!(!shows(long));
+    assert!(!shows(
+        b"no picture at all, but a long line of text".to_vec()
+    ));
 }

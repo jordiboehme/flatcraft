@@ -246,7 +246,7 @@ fn more_is_folded_and_prefilled_with_the_depth() {
     assert_eq!(d.blocks[0].blade_depth, Some(4));
 }
 
-/// The jobs list's word is the worst result of the design steps: a cut
+/// The rating word in Jobs is the worst result of the design steps: a cut
 /// with one step that worked and one too deep reads "Too deep", and the
 /// card lists both. A rated ladder alone reads "Rated".
 #[test]
@@ -636,7 +636,7 @@ fn a_failed_rating_still_marks_the_new_blade_with_the_ladder() {
 fn only_in_places_with_backing_cut_points_to_the_troubleshooter() {
     let (dir, s) = sent(VINYL);
     let mut h = tall(&dir, &s);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     open(&mut h, &s);
     assert!(in_dialog(&h, outcome::TROUBLESHOOT).is_none());
@@ -704,7 +704,7 @@ fn a_pen_only_job_is_not_offered_for_rating() {
     assert!(s.lock().unwrap().cut_log().to_rate(VINYL).is_none());
     // The Job card offers no "Rate the cut of ...".
     let mut h = tall(&dir, &s);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     assert!(
         h.query_all_by_label_contains("Rate the cut of")

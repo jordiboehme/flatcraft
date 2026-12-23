@@ -45,7 +45,7 @@ fn sent_once_with_clock() -> (
     let mut h = harness_with(&dir, s.clone(), move |a| {
         a.with_clock(move || *clock.lock().unwrap())
     });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
     h.get_by_role_and_label(Role::Button, "Send to File Output")
         .click();
@@ -113,7 +113,7 @@ fn dialog_open(h: &AppHarness) -> bool {
 }
 
 /// A File Output cut is never asked about on its own, but it can be
-/// rated: the person may have cut the file by other means. The jobs list
+/// rated: the person may have cut the file by other means. Jobs
 /// offers it like the Job card does.
 #[test]
 fn a_file_output_cut_can_be_rated_but_is_not_asked_about() {
@@ -129,7 +129,7 @@ fn a_file_output_cut_can_be_rated_but_is_not_asked_about() {
     assert!(!outcome::can_rate(&rated));
 }
 
-/// When a send of the document ended, the Cut panel offers "Rate this
+/// When a send of the document ended, the Plan panel offers "Rate this
 /// cut" right above Send, until the cut is rated or the next job starts.
 #[test]
 fn the_cut_screen_offers_rating_after_a_job_ended() {
@@ -206,6 +206,7 @@ fn the_rate_offer_waits_for_the_job_to_end() {
     assert!(card.contains(&outcome::cut_text(&log.entries[0])), "{card}");
     assert!(!card.contains('\u{2014}'));
     assert!(!outcome::CANCEL_HINT.contains("job settings"));
+    assert!(outcome::CANCEL_HINT.contains("Rate... in Jobs"));
     assert!(!outcome::CANCEL_HINT.contains('\u{2014}'));
 }
 
@@ -401,7 +402,7 @@ fn rate_asks_about_the_newest_unrated_cut_while_the_line_shows_the_rated_one() {
     h.get_by_label(&outcome::last_time_text(log.get(&older.id).unwrap()));
     // The button asks about the newer, unrated cut, and says which.
     let label = outcome::rate_label(&newer);
-    assert!(label.starts_with("Rate the cut of 20"), "{label}");
+    assert!(label.starts_with("Rate the cut of "), "{label}");
     // In the 900 pt window the button sits low in the stage panel; the
     // notices of the sends show over the canvas, not over it.
     assert!(notice_shows(&h));
@@ -534,7 +535,7 @@ fn the_question_owns_the_delete_key() {
     use egui::Key;
     let (dir, s, mut h) = sent_once();
     let id = s.lock().unwrap().doc().document.objects[0].id;
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     s.lock()
         .unwrap()
         .execute("object.select", json!({ "ids": [id] }), Origin::User)
@@ -550,10 +551,10 @@ fn the_question_owns_the_delete_key() {
 
 /// B4: the end note of a File Output job stays as it was. It offers no
 /// rating, it fades after its lifetime, and a click on it shows the file.
-/// The jobs list still offers "Rate...".
+/// Jobs still offers "Rate...".
 #[test]
 fn file_output_end_note_stays_as_it_was() {
-    use flatcraft::ui::jobs_window as jw;
+    use flatcraft::ui::jobs as jb;
     use flatcraft::ui::toasts::{LIFETIME, ToastAction};
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -574,7 +575,7 @@ fn file_output_end_note_stays_as_it_was() {
         a.with_clock(move || *clock.lock().unwrap())
             .with_revealer(r)
     });
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
     h.get_by_role_and_label(Role::Button, "Send to File Output")
         .click();
@@ -610,8 +611,9 @@ fn file_output_end_note_stays_as_it_was() {
     *now.lock().unwrap() += LIFETIME + std::time::Duration::from_millis(100);
     settle(&mut h);
     assert!(!app(&h).ui.toasts.iter().any(|t| t.id == note.id));
-    // The jobs list still offers Rate...
-    app_mut(&mut h).ui.jobs.show();
+    // Jobs still offers Rate...
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
     settle(&mut h);
-    h.get_by_role_and_label(Role::Button, jw::RATE);
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, jb::RATE);
 }

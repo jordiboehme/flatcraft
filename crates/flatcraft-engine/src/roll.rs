@@ -8,6 +8,7 @@
 use kurbo::Rect;
 
 use crate::session::Session;
+use crate::start::Edge;
 
 /// Roll left below the lowest object, so the end of the design clears the
 /// rollers and the material can be cut off.
@@ -87,6 +88,10 @@ pub struct RollExtent {
     pub used: Rect,
     /// How far it may grow: the roll width by the longest feed.
     pub limit: Rect,
+    /// The end of the drawn sheet, from the top edge.
+    pub length_mm: f64,
+    /// The end where the cut begins. The roll goes on at the other one.
+    pub edge: Edge,
 }
 
 impl RollExtent {
@@ -97,25 +102,27 @@ impl RollExtent {
     }
 }
 
-/// The roll of the active document; `None` on a mat. The window asks for
-/// it every frame, so it looks the plotter up once.
-pub fn extent(s: &mut Session) -> Option<RollExtent> {
+/// The roll of the active document on `plotter`, the preset its job is
+/// planned with; `None` on a mat. The window asks for it every frame.
+pub fn extent(s: &mut Session, plotter: &flatcraft_device::PlotterProfile) -> Option<RollExtent> {
     let job = &s.doc().document.job;
-    let plotter = s.profiles.plotter(&job.plotter_id).ok()?;
-    let (media, _) = crate::commands::effective_media(&plotter, job).ok()?;
+    let (media, _) = crate::commands::effective_media(plotter, job).ok()?;
     if !media.is_roll() {
         return None;
     }
     let limit = plotter.cutting_area_for(&media.id, job.roll_width_mm)?;
     let max_width_mm = media.grid.width_mm;
     let reach = weed_reach(job);
-    let knife = crate::commands::knife_of_plotter(&plotter);
+    let knife = crate::commands::knife_of_plotter(plotter);
     let bottom = crate::commands::design_bottom_with(s, knife);
+    let used = used_area(limit, bottom.map(|b| b + reach));
     Some(RollExtent {
         width_mm: limit.x1 + limit.x0,
         max_width_mm,
-        used: used_area(limit, bottom.map(|b| b + reach)),
+        used,
         limit,
+        length_mm: used.y1 + limit.y0,
+        edge: crate::start::edge(plotter),
     })
 }
 
@@ -165,6 +172,23 @@ pub fn cut_media(
     } else {
         media.clone()
     }
+}
+
+/// `media` cut to the roll a job uses that starts at the origin: `width_mm`
+/// wide (the job's roll) and as long as `start` says, the grid origin
+/// around it. Unlike [`job_media`] it adds no inset: at the start edges
+/// such a job has none.
+pub fn moved_media(
+    media: &flatcraft_device::Media,
+    width_mm: f64,
+    start: &crate::start::Start,
+) -> flatcraft_device::Media {
+    let mut m = media.clone();
+    m.grid.width_mm = width_mm;
+    m.grid.height_mm = start.length_mm;
+    m.width_mm = m.grid.width_mm + m.grid.origin_x_mm;
+    m.height_mm = m.grid.height_mm + m.grid.origin_y_mm;
+    m
 }
 
 /// The end of the whole design of `doc` on the roll, the weed box reach

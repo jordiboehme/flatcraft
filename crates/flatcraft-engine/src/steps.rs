@@ -5,10 +5,11 @@
 
 use std::collections::HashMap;
 
-use flatcraft_core::document::{Document, ObjectId, Step, StepId};
+use flatcraft_core::colour;
+use flatcraft_core::document::{Document, JobSettings, ObjectId, Step, StepId, Tool};
 
 use crate::jobs::ToolLine;
-use crate::jobs::check::{ActionKind, Next, actions, pause_reason, sentences};
+use crate::jobs::check::{ActionKind, Next, actions, pause_reason, sentences, swap};
 use crate::jobs::state::Setup;
 use crate::session::{CommandError, Session};
 
@@ -41,6 +42,101 @@ pub fn exists(doc: &Document, id: StepId) -> Result<(), CommandError> {
 /// The step new objects go into: the active step.
 pub fn active(doc: &Document) -> StepId {
     doc.active_step()
+}
+
+/// Whether steps `a` and `b` are cut from two different sheets: both are
+/// blade steps, and they have another material, or both have a material
+/// colour and these do not look the same ([`colour::same`]), or one has a
+/// colour and the other one holds the "Mixed colours" of a split
+/// ([`crate::colours::is_mixed`]).
+///
+/// It answers "can what these two cut overlap": the hints about close and
+/// overlapping objects ask it ([`on_different_sheets`]), and the split by
+/// colour takes the mat out by it. It is false beside a pen step, and it
+/// takes "Mixed colours" for a sheet of their own, so it is not for a cut
+/// that must stay clear of what lies on a sheet: that is
+/// [`surely_another_sheet`]. What the person is told to load is a third
+/// question (`jobs::check::swap`), about the sheet that is in now. A step
+/// whose sheet nobody knows the colour of may be cut
+/// from the same one. The order of `a` and `b` does not matter.
+pub fn another_sheet(a: &Step, b: &Step) -> bool {
+    a.tool == Tool::Blade
+        && b.tool == Tool::Blade
+        && (a.material_id != b.material_id || other_colour(a, b))
+}
+
+/// What a step says about the sheet it is cut from.
+#[derive(Debug, Clone, Copy)]
+pub struct CutFrom<'a> {
+    pub tool: Tool,
+    pub material_id: &'a str,
+    pub material_colour: Option<[u8; 3]>,
+}
+
+impl<'a> From<&'a Step> for CutFrom<'a> {
+    fn from(s: &'a Step) -> Self {
+        Self {
+            tool: s.tool,
+            material_id: &s.material_id,
+            material_colour: s.material_colour,
+        }
+    }
+}
+
+/// Whether steps `a` and `b` surely need two different sheets: another
+/// material, whatever the tools, or two blade steps with two known colours
+/// that do not look the same. In any doubt they share one: no colour, "Mixed
+/// colours", or a pen, whose colour says nothing about the sheet.
+///
+/// It answers "may a cut of `a` ignore what `b` has on the mat", once the
+/// mat came out between them: the warm-up cut goes by it
+/// (`sheet::on_the_sheet_of`). The sentences for
+/// the person must not be used for that: they say what is not in now, and a
+/// sheet that comes back still has its pieces on it.
+pub fn surely_another_sheet<'a>(a: impl Into<CutFrom<'a>>, b: impl Into<CutFrom<'a>>) -> bool {
+    let (a, b) = (a.into(), b.into());
+    a.material_id != b.material_id
+        || a.tool == Tool::Blade
+            && b.tool == Tool::Blade
+            && matches!(
+                (a.material_colour, b.material_colour),
+                (Some(x), Some(y)) if !colour::same(x, y)
+            )
+}
+
+/// Whether the material colours of `a` and `b` surely differ: the sheets of
+/// two blade steps, or the pens of two pen steps. What nobody knows does not
+/// differ, but the "Mixed colours" of a split are another one than any colour.
+pub(crate) fn other_colour(a: &Step, b: &Step) -> bool {
+    match (a.material_colour, b.material_colour) {
+        (Some(x), Some(y)) => !colour::same(x, y),
+        (Some(_), None) => crate::colours::is_mixed(b),
+        (None, Some(_)) => crate::colours::is_mixed(a),
+        (None, None) => false,
+    }
+}
+
+/// Whether steps `a` and `b` of `job` surely lie on two different sheets
+/// when they are cut: they need different ones ([`another_sheet`]), and the
+/// mat comes out somewhere between them. While it stays in, both cut what
+/// lies on it. A step between them counts only when it `holds_a_cut`: the
+/// job leaves the others out, and their "Mat stays loaded" with them. False
+/// for a step the job does not have.
+pub fn on_different_sheets(
+    job: &JobSettings,
+    a: StepId,
+    b: StepId,
+    holds_a_cut: impl Fn(StepId) -> bool,
+) -> bool {
+    let (Some(i), Some(j)) = (job.index_of(a), job.index_of(b)) else {
+        return false;
+    };
+    let first = i.min(j);
+    another_sheet(&job.steps[i], &job.steps[j])
+        && job.steps[first..i.max(j)]
+            .iter()
+            .enumerate()
+            .any(|(k, s)| !s.mat_stays_loaded && (k == 0 || holds_a_cut(s.id)))
 }
 
 /// Puts the new objects `ids` into the active step. A group id stands
@@ -209,9 +305,10 @@ fn tool_and_material(s: &Session, doc: &Document, step: &Step) -> (ToolLine, Str
 
 /// What the person does by hand before step `id` of `doc`, against the
 /// step before it in the document: the same sentences as the job's check
-/// (`jobs::check::hand_actions`). For the first step only its note: what
-/// the machine holds before a job is not known here. Empty for a step
-/// that does not exist.
+/// (`jobs::check::hand_actions`). A step before with nothing to cut does not
+/// count, as the job leaves it out, unless none before has anything to cut.
+/// For the first step only its note: what the machine holds before a job is
+/// not known here. Empty for a step that does not exist.
 pub fn hand_actions_of(s: &Session, doc: &Document, id: StepId) -> Vec<String> {
     sentences(kinds_of(s, doc, id))
 }
@@ -230,7 +327,8 @@ fn kinds_of(s: &Session, doc: &Document, id: StepId) -> Vec<(ActionKind, String)
         return Vec::new();
     };
     let step = &doc.job.steps[i];
-    let before = match i.checked_sub(1).map(|p| &doc.job.steps[p]) {
+    let earlier = steps_before(doc, i);
+    let before = match earlier.last() {
         Some(prev) => {
             let (tool, material) = tool_and_material(s, doc, prev);
             Setup {
@@ -238,20 +336,20 @@ fn kinds_of(s: &Session, doc: &Document, id: StepId) -> Vec<(ActionKind, String)
                 blade: tool.setting().map(str::to_string),
                 material_id: Some(prev.material_id.clone()),
                 material: Some(material),
+                material_colour: prev.material_colour,
                 ..Setup::default()
             }
         }
         None => Setup::default(),
     };
     let (tool, material) = tool_and_material(s, doc, step);
-    let mat_kept = (i > 0).then(|| doc.job.steps[i - 1].mat_stays_loaded);
+    let mat_kept = earlier.last().map(|prev| prev.mat_stays_loaded);
     // The mat's name is said only when the mat comes out.
     let mat = if mat_kept == Some(false) {
-        s.profiles
-            .plotter(&doc.job.plotter_id)
+        s.destination_for(doc)
             .ok()
-            .and_then(|p| {
-                crate::commands::effective_media(&p, &doc.job)
+            .and_then(|to| {
+                crate::commands::effective_media(&to.plotter, &doc.job)
                     .ok()
                     .map(|(m, _)| m.name.clone())
             })
@@ -266,11 +364,29 @@ fn kinds_of(s: &Session, doc: &Document, id: StepId) -> Vec<(ActionKind, String)
             tool: &tool,
             material_id: &step.material_id,
             material: &material,
+            material_colour: step.material_colour,
+            swap: swap(&earlier, step),
             mat_id: &doc.job.media_id,
             mat: &mat,
             mat_kept,
         },
     )
+}
+
+/// The steps the job runs before step `i` of `doc`, in order: those that
+/// hold something to cut. All of them while none does.
+fn steps_before(doc: &Document, i: usize) -> Vec<&Step> {
+    let all: Vec<&Step> = doc.job.steps[..i].iter().collect();
+    if i < 2 {
+        return all;
+    }
+    let left = crate::offset::links::left_out(doc);
+    let run: Vec<&Step> = all
+        .iter()
+        .copied()
+        .filter(|st| crate::jobs::freeze::holds_a_cut(doc, &left, st))
+        .collect();
+    if run.is_empty() { all } else { run }
 }
 
 /// Turns the pause back on before every step of the open document

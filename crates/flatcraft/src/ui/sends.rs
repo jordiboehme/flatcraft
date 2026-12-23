@@ -78,11 +78,13 @@ fn waits_for_folder(state: &JobState) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pending {
     pub id: JobId,
-    pub doc_id: u64,
+    /// The document it was sent from; `None` for a job run again, which
+    /// touches none.
+    pub doc_id: Option<u64>,
     /// The document's material at the click: its test cut card folds
     /// when the send went through.
     pub material: Option<String>,
-    /// The window sent it with Cut selected only (a one-off send of part
+    /// The window sent it with Send selected only (a one-off send of part
     /// of the design).
     pub only: bool,
 }
@@ -143,7 +145,7 @@ impl Sends {
         self.pending.push(pending);
     }
 
-    /// True for a job the window sent with Cut selected only, while it is
+    /// True for a job the window sent with Send selected only, while it is
     /// active.
     pub fn one_off(&self, id: JobId) -> bool {
         self.one_offs.contains(&id)
@@ -156,7 +158,7 @@ impl Sends {
 
     /// True while a send of the document `doc_id` waits for its reply.
     pub fn sending(&self, doc_id: u64) -> bool {
-        self.pending.iter().any(|p| p.doc_id == doc_id)
+        self.pending.iter().any(|p| p.doc_id == Some(doc_id))
     }
 
     /// Asks `ctx` for a frame at every change of a job of `runner`. Only
@@ -326,7 +328,7 @@ impl super::FlatCraftApp {
         }
         // The picker is a dialog too: one at a time. The job keeps its
         // place and is asked about once the open dialog closes.
-        if super::dialog_open(self) {
+        if super::modal_open(self) {
             return;
         }
         if let Some(id) = self.sends.next_ask() {
@@ -382,7 +384,7 @@ impl super::FlatCraftApp {
     }
 
     /// Reads `machines.toml` again into the session: the runner may have
-    /// kept a picked folder or a last use there, which the Cut bar, the
+    /// kept a picked folder or a last use there, which the Prepare bar, the
     /// Machines panel and the next send must see. Read under the session
     /// lock, so a change a command makes there meanwhile (an agent's
     /// `machines.set_folder`, which writes the file and the session under

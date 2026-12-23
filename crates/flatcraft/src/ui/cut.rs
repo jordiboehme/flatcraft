@@ -1,6 +1,8 @@
-//! The Cut workspace on one screen: the Cut bar on top
+//! Draws the Prepare workspace (`Workspace::Prepare`).
+//!
+//! The Prepare workspace on one screen: the Prepare bar on top
 //! ([`super::cut_bar`]), the mat canvas with the planned cut and the
-//! playback bar under it, and the Cut panel on the right with the hints,
+//! playback bar under it, and the Plan panel on the right with the hints,
 //! the folded Details and the Send button.
 //!
 //! The job is planned with the engine's `job::build_classified`, the same
@@ -22,11 +24,15 @@ use std::sync::Arc;
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use flatcraft_device::TransportSpec;
 use flatcraft_engine::CommandError;
+use flatcraft_engine::destination::Goes;
 use flatcraft_engine::job::{BuildFailure, JobInput, JobResult, build_classified};
 use flatcraft_engine::preview::{LinePattern, PlanInk, PlanLine, PlanLook, plan_look};
+use flatcraft_path::{Alignment, Toolpath, ToolpathKind};
 
 use super::canvas::{self, CanvasView};
 use super::inspector::blocks;
+use super::jobs::tree::Swatch;
+use super::machines::roll::Roll;
 use super::prepare::Snapshot;
 use super::rails::{self, Side, SidePanel};
 use super::save_offer::{NO_FOLDER_FILE, OfferState, SAVE_BUSY, SAVING_FIRST, Where};
@@ -64,6 +70,38 @@ pub fn plan_colour(look: PlanLook, (contrast, cut, weed): (Color32, Color32, Col
     }
 }
 
+/// The most dashes of weed paths in one drawing; with more, all of them
+/// are plain lines. Each dash is a shape in every frame, also outside the
+/// canvas, and a file somebody edited can hold lines of any length. A
+/// design's own weed paths can get here too, on a long roll zoomed in far.
+const MAX_DASHES: f64 = 500_000.0;
+
+/// How the weed paths of all `plans` that are drawn together look at
+/// `view`'s zoom: dashed, or plain when that were more than
+/// [`MAX_DASHES`].
+pub(crate) fn weed_look<'a>(
+    plans: impl Iterator<Item = &'a [Toolpath]>,
+    view: &CanvasView,
+) -> PlanLook {
+    let look = plan_look(PlanLine::Weed);
+    let LinePattern::Dashed { dash, gap } = look.pattern else {
+        return look;
+    };
+    let long: f64 = plans
+        .flatten()
+        .filter(|tp| tp.kind == flatcraft_path::ToolpathKind::Weed)
+        .flat_map(|tp| tp.points.windows(2))
+        .map(|w| w[0].distance(w[1]))
+        .sum();
+    if long * f64::from(view.px_per_mm) / f64::from(dash + gap) <= MAX_DASHES {
+        return look;
+    }
+    PlanLook {
+        pattern: LinePattern::Solid,
+        ..look
+    }
+}
+
 /// Draws `pts` as `look` says (the table the plan picture uses too), in
 /// `colour`, `width` points wide.
 pub fn plan_stroke(
@@ -76,7 +114,7 @@ pub fn plan_stroke(
     let stroke = Stroke::new(width, colour);
     match look.pattern {
         LinePattern::Solid => {
-            painter.add(egui::Shape::line(pts.to_vec(), stroke));
+            painter.add(super::lines::line(pts.to_vec(), false, stroke));
         }
         LinePattern::Dashed { dash, gap } => {
             painter.extend(egui::Shape::dashed_line(pts, stroke, dash, gap));
@@ -94,7 +132,7 @@ pub type Plan = Result<Arc<JobResult>, CommandError>;
 /// the same frame; a big one is taken in a later frame.
 pub const PLAN_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// The note on the canvas and in the Cut panel while a plan is built.
+/// The note on the canvas and in the Plan panel while a plan is built.
 pub const PLANNING: &str = "Planning...";
 
 /// The hover card of the note and of a value that waits for the plan.
@@ -155,17 +193,20 @@ impl std::fmt::Debug for PlanWorker {
     }
 }
 
-/// The document, its revision, the profiles' revision and the materials
+/// The document, its revision, the profiles' revision, the materials
 /// revision (`Session::materials_revision`: a new setting changes the
-/// speed) the times of the steps are worked out for.
-pub type EstimateKey = (u64, u64, u64, u64);
+/// speed), the default distance on a roll ([`Snapshot::roll_gap`]) and
+/// where the job goes ([`Snapshot::goes`]) the times of the steps are
+/// worked out for.
+pub type EstimateKey = (u64, u64, u64, u64, u64, Goes);
 
-/// What the flip of a cut is worked out from: the document, its revision
+/// What the place of a cut is worked out from: the document, its revision
 /// (the mirror answer is in it), the profiles' revision, the materials
-/// revision (which materials are cut from the back) and the plotter.
-pub type FlipKey = (u64, u64, u64, u64, String);
+/// revision (which materials are cut from the back), the default distance
+/// on a roll ([`Snapshot::roll_gap`]) and the plotter.
+pub type PlaceKey = (u64, u64, u64, u64, u64, String);
 
-/// What the Cut panel's "what differs from the last good cut" was worked
+/// What the Plan panel's "what differs from the last good cut" was worked
 /// out from: the document, its revision, the profiles' revision, the
 /// materials' revision (which holds the cut log's), the active step, the
 /// preset a send plans with, the machine and the default material (a step
@@ -251,13 +292,13 @@ type EstimateRun = (
 /// (`flatcraft_engine::jobs::freeze::estimate`). One worker plans one
 /// step at a time, the steps the newest document state asks for; a step
 /// whose input did not change keeps its time. The active step is never
-/// planned here: its time comes from the Cut workspace's own plan. A
+/// planned here: its time comes from the Prepare workspace's own plan. A
 /// document of one step has none: its plan is the job.
 #[derive(Default)]
 pub struct Estimates {
     key: Option<EstimateKey>,
     steps: Vec<StepEstimate>,
-    /// The step the Cut workspace plans itself.
+    /// The step the Prepare workspace plans itself.
     active: u32,
     running: Option<EstimateRun>,
     /// How many steps were planned here, for tests.
@@ -268,7 +309,7 @@ impl Clone for Estimates {
     /// A copy keeps the times and starts idle.
     fn clone(&self) -> Self {
         Self {
-            key: self.key,
+            key: self.key.clone(),
             steps: self.steps.clone(),
             active: self.active,
             running: None,
@@ -289,12 +330,12 @@ impl std::fmt::Debug for Estimates {
 
 impl Estimates {
     /// The document state the times belong to (or are worked out for).
-    pub fn key(&self) -> Option<EstimateKey> {
-        self.key
+    pub fn key(&self) -> Option<&EstimateKey> {
+        self.key.as_ref()
     }
 
     /// True while the time of a step other than the active one is still
-    /// worked out (the active step's comes with the Cut workspace's plan).
+    /// worked out (the active step's comes with the Prepare workspace's plan).
     pub fn busy(&self) -> bool {
         self.running.is_some()
             || self
@@ -310,14 +351,15 @@ impl Estimates {
 
     /// The time of each step of the document state `key`, in cut order,
     /// `None` when they belong to another state.
-    pub fn of(&self, key: EstimateKey) -> Option<Vec<(u32, StepTime)>> {
-        (self.key == Some(key)).then(|| self.steps.iter().map(|e| (e.id, e.time)).collect())
+    pub fn of(&self, key: &EstimateKey) -> Option<Vec<(u32, StepTime)>> {
+        (self.key.as_ref() == Some(key))
+            .then(|| self.steps.iter().map(|e| (e.id, e.time)).collect())
     }
 
     /// The plans of the steps of the document state `key` other than
     /// `active`, in cut order, as far as they are built.
-    pub fn other_plans(&self, key: EstimateKey, active: u32) -> Vec<&Arc<JobResult>> {
-        if self.key != Some(key) {
+    pub fn other_plans(&self, key: &EstimateKey, active: u32) -> Vec<&Arc<JobResult>> {
+        if self.key.as_ref() != Some(key) {
             return Vec::new();
         }
         self.steps
@@ -360,7 +402,7 @@ impl Estimates {
             .collect();
     }
 
-    /// Takes the time of the active step from the Cut workspace's plan of
+    /// Takes the time of the active step from the Prepare workspace's plan of
     /// `input`, when that is the step's input now (`nothing` and `issues`
     /// as the plan's [`BuildFailure`] said).
     fn take_active(&mut self, input: &JobInput, plan: &Plan, nothing: bool, issues: bool) {
@@ -448,8 +490,8 @@ impl Estimates {
     }
 }
 
-/// What the Cut canvas shows of the planned cut (the Cut bar's Show
-/// group). Session state, not preferences; the grid is Prepare's
+/// What the Prepare canvas shows of the planned cut (the Prepare bar's Show
+/// group). Session state, not preferences; the grid is Layout's
 /// `show_grid`, shared by both workspaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CutShow {
@@ -474,7 +516,7 @@ impl Default for CutShow {
     }
 }
 
-/// Everything Cut remembers between frames.
+/// Everything Prepare remembers between frames.
 #[derive(Debug, Clone)]
 pub struct CutState {
     /// What the canvas shows of the plan.
@@ -492,6 +534,18 @@ pub struct CutState {
     pub fit_pending: bool,
     /// The document the view was fitted for.
     pub view_doc: Option<u64>,
+    /// The move and the length of the roll the view was fitted for.
+    view_start: Option<(kurbo::Vec2, f64)>,
+    /// The end of the roll where the cut began then.
+    view_edge: Option<flatcraft_engine::start::Edge>,
+    /// The band at the start of the roll is held.
+    pub start_drag: Option<StartDrag>,
+    /// The document and revision in which a drag set the distance: with the
+    /// next one the job stays where it is on the screen.
+    hold_job: Option<(u64, u64)>,
+    /// The view as it was fitted, and whether the folded panel's Send stood
+    /// over the end of the canvas where the job starts.
+    view_fitted: Option<(CanvasView, bool)>,
     /// The canvas area of the last frame, in points.
     pub canvas_rect: Rect,
     /// The compact Send block on the canvas in this frame, if it shows:
@@ -517,8 +571,10 @@ pub struct CutState {
     /// The active plotter's transport.
     pub transport: Option<TransportSpec>,
     pub labels: LabelCache,
-    /// The kept and waste overlay of the plan, for Cut and Prepare.
+    /// The kept and waste overlay of the plan, for Prepare and Layout.
     pub kept: super::kept::KeptCache,
+    /// The meshes of the material colour fills on the Prepare canvas.
+    pub fills: canvas::FillMeshes,
     /// The simulation view: the simulation, its timeline and the
     /// strategy comparison.
     pub sim: super::simulate::SimState,
@@ -526,13 +582,8 @@ pub struct CutState {
     /// the engine: Send rests for [`SEND_REST`] after it, so a double
     /// click sends once.
     pub sent_at: Option<(u64, std::time::Instant)>,
-    /// The machine the person picked in the Cut bar, per document. It
-    /// counts while it is a machine of the document's plotter preset;
-    /// otherwise the document's machine is used
-    /// (`flatcraft_engine::machines::Machines::for_profile`).
-    pub machine_pick: HashMap<u64, flatcraft_engine::machines::MachineId>,
     /// The job of the last send from this window, per document: once it
-    /// ended, the Cut panel offers to rate it ([`rate_offer`]) until it is
+    /// ended, the Plan panel offers to rate it ([`rate_offer`]) until it is
     /// rated or the next send replaces it.
     pub last_job: HashMap<u64, flatcraft_engine::jobs::JobId>,
     /// The machine choice of the last snapshot and what it was made from
@@ -541,17 +592,16 @@ pub struct CutState {
         super::cut_bar::ChoiceKey,
         Arc<super::cut_bar::MachineChoice>,
     )>,
-    /// The flip of the last snapshot's cut and what it was worked out
-    /// from (document, its revision, the profiles' revision, the
-    /// plotter): worked out again only when that changed.
-    pub flip_cache: Option<(FlipKey, Option<flatcraft_engine::mirror::CutFlip>)>,
-    /// The Cut panel's recall of the last snapshot and what it was worked
+    /// How the last snapshot's cut lies and what it was worked out from:
+    /// worked out again only when that changed.
+    pub place_cache: Option<(PlaceKey, flatcraft_engine::start::CutPlace)>,
+    /// The Plan panel's recall of the last snapshot and what it was worked
     /// out from: worked out again only when that changed, never by reading
     /// the cut log every frame.
     pub recall_cache: Option<(RecallKey, Vec<flatcraft_engine::recall::StepRecall>)>,
-    /// Cut the test's one-off send, left for the next frame of the Cut
+    /// Cut the test's one-off send, left for the next frame of the Prepare
     /// workspace: the document and the objects to cut. It fires once, with
-    /// Cut selected only's own gate, for its own document only
+    /// Send selected only's own gate, for its own document only
     /// (`take_pending_selected`).
     pub pending_selected: Option<(u64, Vec<u64>)>,
     /// The time of each step of a document of several steps.
@@ -608,15 +658,17 @@ pub fn offer_case(
 
 /// True when Send of `snap` gets the save area: "Offer to save" is on
 /// (`offer_save`), Send goes to a file or export machine (not the
-/// Simulator), and the design has no file or unsaved changes.
+/// Simulator), and the design has no file or unsaved changes. Never for an
+/// empty document: there is nothing to send, so nothing to save first.
 pub fn file_offer_applies(snap: &Snapshot, offer_save: bool) -> bool {
-    offer_case(
-        snap.cut_plotter.as_ref(),
-        snap.project.as_deref(),
-        snap.dirty,
-        offer_save,
-    )
-    .is_some()
+    !snap.objects.is_empty()
+        && offer_case(
+            snap.cut_plotter.as_ref(),
+            snap.project.as_deref(),
+            snap.dirty,
+            offer_save,
+        )
+        .is_some()
 }
 
 impl CutState {
@@ -654,7 +706,7 @@ impl CutState {
     /// True when the area of `doc_id` was drawn in this pass or the one
     /// before, and already in a pass before this one: a send that fires
     /// in the very pass the area first shows (Cut the test, on the first
-    /// frame of Cut) never saves with picks nobody saw.
+    /// frame of Prepare) never saves with picks nobody saw.
     pub fn offer_seen(&self, doc_id: u64, pass: u64) -> bool {
         self.offer_drawn
             .get(&doc_id)
@@ -678,6 +730,11 @@ impl CutState {
             .map(|(_, o)| o)
     }
 
+    /// Every kept save area with its document.
+    pub(crate) fn offers_mut(&mut self) -> impl Iterator<Item = (u64, &mut OfferState)> {
+        self.offers.iter_mut().map(|(d, (_, o))| (*d, o))
+    }
+
     /// The save area of `doc_id`, if one is kept.
     pub fn offer_of(&mut self, doc_id: u64) -> Option<&mut OfferState> {
         self.offers.get_mut(&doc_id).map(|(_, o)| o)
@@ -688,6 +745,9 @@ impl CutState {
     /// went away (saved by hand, the offer turned off, another machine)
     /// holds nothing back, also while the panel is folded.
     fn offer_now(&self, snap: &Snapshot) -> Option<&OfferState> {
+        if !file_offer_applies(snap, self.offer_on) {
+            return None;
+        }
         let case = offer_case(
             snap.cut_plotter.as_ref(),
             snap.project.as_deref(),
@@ -720,6 +780,11 @@ impl Default for CutState {
             view: CanvasView::default(),
             fit_pending: true,
             view_doc: None,
+            view_start: None,
+            view_edge: None,
+            start_drag: None,
+            hold_job: None,
+            view_fitted: None,
             canvas_rect: Rect::NOTHING,
             compact_send_rect: None,
             timeline: Timeline::default(),
@@ -733,12 +798,12 @@ impl Default for CutState {
             transport: None,
             labels: LabelCache::default(),
             kept: super::kept::KeptCache::default(),
+            fills: Default::default(),
             sim: super::simulate::SimState::default(),
             sent_at: None,
-            machine_pick: HashMap::new(),
             last_job: HashMap::new(),
             machine_cache: None,
-            flip_cache: None,
+            place_cache: None,
             recall_cache: None,
             pending_selected: None,
             estimates: Estimates::default(),
@@ -762,10 +827,10 @@ impl CutState {
         self.worker.builder = Arc::new(f);
     }
 
-    /// Keeps the simulation view open only in Cut (`in_cut`) and for the
+    /// Keeps the simulation view open only in Prepare (`in_cut`) and for the
     /// document it was opened for; the first frame it shows takes the
-    /// active document `doc` as its own. A closed view drops the toast of
-    /// a send's playback.
+    /// active document `doc` as its own. A Simulator job plays in Jobs
+    /// (`app.ui.jobs.sim`), never here.
     pub fn keep_sim_view(&mut self, in_cut: bool, doc: Option<u64>) {
         if !in_cut || doc.is_none() {
             self.sim_view = false;
@@ -779,17 +844,16 @@ impl CutState {
         }
         if !self.sim_view {
             self.sim_doc = None;
-            // Nobody watches: a send's playback ends quietly.
-            self.sim.clock.drop_send();
         }
     }
 
-    /// The keys of the Cut workspace, before it is drawn (and never under
+    /// The keys of the Prepare workspace, before it is drawn (and never under
     /// a dialog): Escape leaves the simulation view, unless a text field,
     /// a combo box or a footer list had the keys in the last frame (egui
     /// and the list close themselves on that Escape).
     pub fn keys(&mut self, ctx: &egui::Context) {
         if !self.sim_view
+            || self.start_drag.is_some()
             || self.keys_taken
             || ctx.egui_wants_keyboard_input()
             || egui::Popup::is_any_open(ctx)
@@ -801,7 +865,7 @@ impl CutState {
         }
     }
 
-    /// Remembers at the end of a Cut frame whether something has the keys
+    /// Remembers at the end of a Prepare frame whether something has the keys
     /// (see [`Self::keys`]).
     pub fn note_keys(&mut self, ctx: &egui::Context) {
         self.keys_taken = ctx.egui_wants_keyboard_input()
@@ -1002,6 +1066,10 @@ impl CutState {
         let plan = built.map_err(|f| f.error).map(Arc::new);
         let total = plan.as_ref().map_or(0, |r| r.plan.toolpaths.len());
         self.timeline.reset(total);
+        self.timeline.uncounted = plan.as_ref().map_or(0, |r| {
+            let paths = r.plan.toolpaths.iter();
+            paths.filter(|t| !is_numbered(t)).count()
+        });
         self.plan = Some(plan);
         self.plan_key = Some((doc, input));
         self.wanted = None;
@@ -1115,50 +1183,42 @@ pub fn send_label(snap: &Snapshot) -> String {
 
 // ---------------------------------------------------------------- layout
 
-/// Draws the Cut workspace: the Cut panel on the right, the Machines
-/// panel left of it, the playback bar under the canvas, and the canvas
-/// with the planned cut.
-pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
+/// Before the Prepare workspace's panels draw: Cut the test's pending send
+/// and the Prepare look of selections (see
+/// [`super::frame::MainView::before_panels`]).
+pub fn before_panels(
+    ui: &mut Ui,
+    app: &mut FlatCraftApp,
+    snap: &Snapshot,
+    actions: &mut Vec<Action>,
+) {
     take_pending_selected(app, snap, actions);
-    let t = app.tokens;
     super::theme::cut_selection(ui.visuals_mut());
-    if app.ui.prepare.panels.collapsed(SidePanel::Cut) {
-        let dot = rails::job_dot(snap, Some(&app.ui.cut));
-        let summary = rails::cut_summary(&send_label(snap), dot);
-        if rails::show_rail(ui, SidePanel::Cut, Side::Right, &t, &summary) {
-            app.ui.prepare.panels.set_collapsed(SidePanel::Cut, false);
-        }
-    } else {
-        egui::Panel::right("flatcraft-cut-panel")
-            .resizable(true)
-            .default_size(metrics::RIGHT_PANEL_W)
-            .frame(
-                egui::Frame::new()
-                    .fill(t.panel)
-                    .inner_margin(super::metrics::panel_margin()),
-            )
-            .show(ui, |ui| {
-                rails::panel_body(ui, |ui| {
-                    cut_panel(ui, app, snap, actions);
-                });
-            });
-    }
-    // Left of the Cut panel or its rail, the whole height under the
-    // ribbon.
-    super::machines_panel::dock(ui, app);
+}
+
+/// The Prepare workspace's main view, after its side panels: the playback bar
+/// under the canvas, and the canvas with the planned cut.
+pub fn main_view(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let t = app.tokens;
     // Always there, so the canvas never jumps when a plan lands.
     playback_bar(ui, &mut app.ui.cut, snap, &t);
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(t.bg))
         .show(ui, |ui| {
             let rect = ui.max_rect();
+            let roll = app.roll_of(snap);
             cut_canvas(
                 ui,
                 rect,
                 snap,
                 &mut app.ui.cut,
                 &t,
-                app.ui.prepare.show_grid,
+                (
+                    app.ui.prepare.show_grid,
+                    app.ui.prepare.show_material_colours,
+                    roll.as_ref(),
+                ),
+                actions,
             );
             // The main action stays in sight at every window size: with
             // the panel folded to its rail, a compact Send sits in the
@@ -1171,11 +1231,11 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
 }
 
 /// The start of the notice when Cut the test cannot send its peel test:
-/// the reason Cut selected only gives follows.
+/// the reason Send selected only gives follows.
 pub const PEEL_ON_MAT: &str = "The peel test is on the mat.";
 
 /// Fires Cut the test's one-off send ([`CutState::pending_selected`]) on
-/// this frame of the Cut workspace, once: with Cut selected only's gate
+/// this frame of the Prepare workspace, once: with Send selected only's gate
 /// open, it is sent like that menu item; otherwise the pattern stays on
 /// the mat, selected, and a notice says why. A pending send of another
 /// document is dropped.
@@ -1206,16 +1266,16 @@ pub const CHECK_SAVE_FIRST: &str = "Pick how to save the design above Send, then
 /// [`CHECK_SAVE_FIRST`] for Cut the test: Send would cut the whole design.
 pub const CHECK_SAVE_FIRST_TEST: &str =
     "Pick how to save the design above Send, then press Cut the test again.";
-/// [`CHECK_SAVE_FIRST`] for Cut selected only: Send would cut the whole design.
+/// [`CHECK_SAVE_FIRST`] for Send selected only: Send would cut the whole design.
 pub const CHECK_SAVE_FIRST_SELECTED: &str =
-    "Pick how to save the design above Send, then press Cut selected only again.";
+    "Pick how to save the design above Send, then press Send selected only again.";
 /// The compact Send's text for a reason the save area gives.
-pub const COMPACT_SAVE: &str = "Open the Cut panel to pick how to save first.";
+pub const COMPACT_SAVE: &str = "Open the Plan panel to pick how to save first.";
 
 /// The name of the compact Send block, for tests and screen readers.
 pub const COMPACT_SEND: &str = "Send, compact";
 
-/// The compact Send in the canvas's bottom-right corner while the Cut
+/// The compact Send in the canvas's bottom-right corner while the Plan
 /// panel is folded: "Back to the job" in the simulation view, the Send
 /// button and its line. As wide as the panel's Send, or half the canvas.
 fn compact_send(
@@ -1489,10 +1549,67 @@ const PLAN_ROWS: [&str; 4] = ["Paths", "Weed paths", "Cut length", "Travel lengt
 /// The cards of the plan rows, in the order of [`PLAN_ROWS`].
 const PLAN_ROW_CARDS: [&str; 4] = [
     "How many paths the knife cuts, weed paths included.",
-    "The weed box and weed lines in the cut, counted in Paths too. They are dashed blue on the mat and cut after the design. Change them in the Cut bar's Weeding group.",
+    "The weed box and weed lines in the cut, counted in Paths too. They are dashed blue on the mat and cut after the design. Change them in the Prepare bar's Weeding group.",
     "How far the knife cuts with the blade down.",
     "How far the head moves with the blade up, between cuts.",
 ];
+
+/// The name of the row of the alignment cut. It shows while FlatCraft steers
+/// the blade, with or without such a cut.
+pub const WARM_UP: &str = "Warm-up cut";
+/// Its card.
+pub const WARM_UP_CARD: &str = "A short cut in the waste, the part you throw away, right before the first shape. It gives the tip of the blade a chance to turn before the real work starts. It counts in Cut length, but not in Paths.";
+/// The value of that row when there is no such cut.
+pub const NO_WARM_UP: &str = "no free spot";
+/// What its card adds then.
+pub const NO_WARM_UP_CARD: &str = "This time there is no free spot near the first shape. The job is fine without it, only the first corner may get a tiny tail. To get one, leave some free space beside the first shape. Objects that are hidden, skipped or in another step take up space too, because they may be cut already.";
+/// The same in one line, for the simulation.
+pub const NO_WARM_UP_LINE: &str = "No free spot for a warm-up cut.";
+
+/// The row of the alignment cut. `job` is `None` while the plan is built.
+fn warm_up_row(ui: &mut Ui, job: Option<&JobResult>, snap: &Snapshot) {
+    let Some(job) = job else {
+        if let Some(Ok(input)) = &snap.job_input
+            && input.steers_a_blade()
+        {
+            blocks::data_row(ui, WARM_UP, WARM_UP_CARD, "...", Some(PLANNING_CARD));
+        }
+        return;
+    };
+    match job.plan.alignment {
+        Alignment::NotAsked => {}
+        Alignment::NoRoom => {
+            blocks::data_row(ui, WARM_UP, &no_warm_up_card(), NO_WARM_UP, None);
+        }
+        Alignment::Cut => {
+            let cut = job
+                .plan
+                .toolpaths
+                .iter()
+                .filter(|t| t.kind == ToolpathKind::Alignment);
+            let mm: f64 = cut
+                .flat_map(|t| t.points.windows(2))
+                .map(|w| w[0].distance(w[1]))
+                .sum();
+            blocks::data_row(ui, WARM_UP, WARM_UP_CARD, &mm_text(mm), None);
+        }
+    }
+}
+
+fn no_warm_up_card() -> String {
+    format!("{WARM_UP_CARD} {NO_WARM_UP_CARD}")
+}
+
+/// The simulation's line when there was no room for the alignment cut.
+/// Returns whether it showed.
+pub(super) fn no_warm_up_line(ui: &mut Ui, job: &JobResult, t: &Tokens) -> bool {
+    if job.plan.alignment != Alignment::NoRoom {
+        return false;
+    }
+    let r = blocks::status_line(ui, NO_WARM_UP_LINE, t.text_dim);
+    super::groups::card(&r, WARM_UP, &no_warm_up_card(), None, false);
+    true
+}
 
 /// "3 paths · 601.5 mm".
 fn plan_summary(job: &JobResult) -> String {
@@ -1520,14 +1637,16 @@ fn plan_rows(ui: &mut Ui, job: &JobResult, snap: &Snapshot) {
         let dim = if i == 1 { why } else { None };
         blocks::data_row(ui, name, PLAN_ROW_CARDS[i], &values[i], dim);
     }
+    warm_up_row(ui, Some(job), snap);
 }
 
 /// The plan rows while the plan of the latest change is built: the same
 /// rows (so nothing jumps), dimmed with "..." for every number.
-fn planning_rows(ui: &mut Ui) {
+fn planning_rows(ui: &mut Ui, snap: &Snapshot) {
     for (i, name) in PLAN_ROWS.into_iter().enumerate() {
         blocks::data_row(ui, name, PLAN_ROW_CARDS[i], "...", Some(PLANNING_CARD));
     }
+    warm_up_row(ui, None, snap);
 }
 
 /// "1 hint", "3 hints", "none".
@@ -1565,14 +1684,14 @@ pub fn step_pick_label(name: &str) -> String {
 pub const TOTAL_TIME: &str = "Total time";
 
 /// The card of a row of the step picker.
-pub const STEP_PICK_CARD: &str = "Shows the plan of this step on the mat and in this panel, and makes it the step the Cut bar changes. Each step cuts only its own objects, with its own material and settings. The time is an estimate for this step alone.";
+pub const STEP_PICK_CARD: &str = "Shows the plan of this step on the mat and in this panel, and makes it the step the Prepare bar changes. Each step cuts only its own objects, with its own material and settings. The time is an estimate for this step alone.";
 
 /// The card of the total time row.
 pub const TOTAL_TIME_CARD: &str = "About how long the whole job takes on the plotter: every step, one after the other, without the pauses where you change something. It is an estimate from a rough speed model until the plotter is measured.";
 
 /// Why a step has no time: it has nothing to cut.
 pub const NOTHING_TIME_CARD: &str =
-    "This step has no time: it has nothing to cut. Pick it to see why.";
+    "This step has no time: it has nothing to send. Pick it to see why.";
 
 /// Why a step has no time: its plan has a problem.
 pub const FAILED_TIME_CARD: &str = "This step's plan has a problem, so it has no time and the job cannot go out yet. Pick it: its cards say what to do.";
@@ -1599,18 +1718,14 @@ fn export_machine(snap: &Snapshot) -> bool {
         .is_some_and(|p| matches!(p.protocol, flatcraft_device::Protocol::Export { .. }))
 }
 
-/// The step picker at the top of the Cut panel of a document of several
-/// steps: a row per step in cut order, in its colour, with its estimated
+/// The step picker at the top of the Plan panel of a document of several
+/// steps: a row per step in cut order, with the square of its material
+/// colour, or the dot of its step colour when it has none, and its estimated
 /// time; a click makes that step active, so its plan shows. Under it the
 /// time of the whole job.
 fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
-    let key = (
-        snap.doc_id,
-        snap.doc_rev,
-        snap.profiles_rev,
-        snap.materials_rev,
-    );
-    let times = st.estimates.of(key);
+    let key = snap.estimate_key();
+    let times = st.estimates.of(&key);
     let time_of = |id: u32| -> StepTime {
         times
             .as_ref()
@@ -1637,9 +1752,12 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
         let step_time = time_of(step.id);
         let time = step_time_text(step_time, export);
         let failed = step_time.blocks(export);
+        let mut on_square = false;
         if ui.is_rect_visible(rect) {
+            // A step with a square shows no second colour.
+            let tint = step.material_colour.map_or(colour, |_| t.text_dim);
             let fill = if step.active {
-                colour.gamma_multiply(0.2)
+                tint.gamma_multiply(0.2)
             } else if row.hovered() {
                 t.surface
             } else {
@@ -1651,7 +1769,10 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
                 rect.left() + metrics::SPACE_8 + metrics::ICON_COMPACT / 2.0,
                 rect.center().y,
             );
-            p.circle_filled(dot, metrics::ICON_COMPACT / 3.0, colour);
+            // One mark a step: the colour of its sheet, else its line colour.
+            if step.material_colour.is_none() {
+                p.circle_filled(dot, metrics::ICON_COMPACT / 3.0, colour);
+            }
             let right = p.text(
                 egui::pos2(rect.right() - metrics::SPACE_8, rect.center().y),
                 Align2::RIGHT_CENTER,
@@ -1660,6 +1781,14 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
                 if failed { t.warn_text } else { t.text_dim },
             );
             let left = dot.x + metrics::ICON_COMPACT / 2.0 + metrics::SPACE_4;
+            if let Some(colour) = step.material_colour {
+                let size = egui::Vec2::splat(metrics::MARKER_W);
+                let square = egui::Rect::from_center_size(dot, size);
+                let r = ui.interact(square, row.id.with("sheet"), Sense::hover());
+                let s = Swatch::named(colour);
+                super::jobs::panel::paint_swatch(ui, t, &s, square, &r);
+                on_square = super::jobs::panel::swatch_card(ui, &s, &r);
+            }
             blocks::one_line(
                 p,
                 &step.name,
@@ -1678,7 +1807,9 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
         } else {
             STEP_PICK_CARD.to_string()
         };
-        super::groups::card(&row, &step.name, &card, None, false);
+        if !on_square {
+            super::groups::card(&row, &step.name, &card, None, false);
+        }
         if row.clicked() && !step.active {
             actions.push(Action::run(
                 snap.doc_id,
@@ -1711,8 +1842,8 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
     );
 }
 
-/// The heading of the Cut panel, and of the simulation view in it.
-pub const PANEL_TITLE: &str = "Cut";
+/// The heading of the Plan panel, and of the simulation view in it.
+pub const PANEL_TITLE: &str = "Plan";
 pub const SIMULATION_TITLE: &str = "Simulation";
 
 /// The button that leaves the simulation view, and its card.
@@ -1723,7 +1854,7 @@ pub const BACK_TO_JOB_CARD: &str =
 /// The quiet quality check's card: its title and hover card, its text,
 /// its text while the latest change is checked, and its button.
 pub const QUALITY_TITLE: &str = "Quality check";
-pub const QUALITY_CARD: &str = "When FlatCraft steers the blade itself (host knife compensation in the plotter profile), it runs a model of the drag knife in the background and checks where the blade tip really goes. When the plotter steers the blade itself, nothing is checked. A drag knife's tip trails a little behind the head, so a corner can come out short or a start off the line. This card shows only when something looks off. It never stops you: you can still send.";
+pub const QUALITY_CARD: &str = "When FlatCraft steers the blade itself (host knife compensation in the plotter preset), it runs a model of the drag knife in the background and checks where the blade tip really goes. When the plotter steers the blade itself, nothing is checked. A drag knife's tip trails a little behind the head, so a corner can come out short or a start off the line. This card shows only when something looks off. It never stops you: you can still send.";
 pub const QUALITY_CHECKING: &str = "Checking your latest change...";
 pub const QUALITY_SOMETHING: &str = "The simulation found something worth a look";
 pub const SHOW_IN_SIMULATOR: &str = "Show in Simulator";
@@ -1787,11 +1918,16 @@ fn quality_card(
 /// The card of the simulation view's heading.
 pub const SIMULATION_CARD: &str = "Plays the cut with a model of the real knife. A drag knife's tip trails a little behind the head, so it can cut a corner short or start off the line. Green is on your line, amber close, red off. Compare the cut orders here, so you spot a torn corner before your vinyl does.";
 
-/// The Cut panel: its heading with the collapse button, the hints and the
+/// The Plan panel: its heading with the collapse button, the hints and the
 /// folded Details in a scroll area, and the Send button with its reason
 /// at the bottom. The Send block is laid out first, from the bottom, so
 /// nothing that comes and goes above it moves it.
-fn cut_panel(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
+pub(crate) fn cut_panel(
+    ui: &mut Ui,
+    app: &mut FlatCraftApp,
+    snap: &Snapshot,
+    actions: &mut Vec<Action>,
+) {
     blocks::panel_spacing(ui);
     let st = &app.ui.cut;
     let planning = st.planning() && st.plan.is_none();
@@ -1848,7 +1984,7 @@ fn cut_panel(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut
     });
 }
 
-/// Why the plotter-only parts of the Cut panel (the plan's numbers, the
+/// Why the plotter-only parts of the Plan panel (the plan's numbers, the
 /// order and the simulation) are dimmed for an export machine.
 pub const EXPORT_NO_PLAN: &str = "This machine writes a file for other cutting software. That software plans the cut, the order and the knife moves itself, so FlatCraft has no plotter plan to show here.";
 
@@ -1890,7 +2026,7 @@ pub const MIRROR_TITLE: &str = "Mirror";
 /// The question card's line on an export machine.
 pub const MIRROR_EXPORT_NOTE: &str = "This machine writes a file for another app, and the file is written the right way round. Your answer is what to set in that app before you cut.";
 /// The card of that title.
-pub const MIRROR_TITLE_CARD: &str = "Material cut from the back, like iron-on vinyl, lies face down on the mat, so its cut must be flipped left to right to read right once ironed on. The Prepare canvas stays the right way round: only the cut is flipped. The Cut bar's Mirror group changes the answer any time.";
+pub const MIRROR_TITLE_CARD: &str = "Material cut from the back, like iron-on vinyl, lies face down on the mat, so its cut must be flipped left to right to read right once ironed on. The Layout canvas stays the right way round: only the cut is flipped. The Prepare bar's Mirror group changes the answer any time.";
 
 /// The mirror question while it is open: the three choices, the usual one
 /// first and marked, each with its card; a pick sets `job.set_mirror` and
@@ -2023,7 +2159,7 @@ fn recall_card(
     ui.add_space(metrics::SPACE_8);
 }
 
-/// The Cut panel's body: hint cards only when there is something to say
+/// The Plan panel's body: hint cards only when there is something to say
 /// (how to mirror material cut from the back, what differs from the last
 /// good cut, what stops the cut, the plan's hints, the test cut), then
 /// the folded Details.
@@ -2086,15 +2222,15 @@ pub fn guide_link_card(setting: GuideSetting) -> String {
     let name = setting.name();
     if setting == GuideSetting::Overcut {
         format!(
-            "Opens your material in the Materials window. The {name} is one of its facts: make your own copy there and change it, then cut the test again."
+            "Opens your material in Materials. The {name} is one of its facts: make your own copy there and change it, then cut the test again."
         )
     } else if setting.in_material() {
         format!(
-            "Opens your material in the Materials window: your setting and what FlatCraft suggests. Try another {name} for this job in the Material group of the Cut bar, in small steps, and cut the test again. Rate the cut that works, and it becomes your setting."
+            "Opens your material in Materials: your setting and what FlatCraft suggests. Try another {name} for this step in the Material group of the Prepare bar, in small steps, and cut the test again. Rate the cut that works, and it becomes your setting."
         )
     } else {
         format!(
-            "Opens your plotter in Settings, where you change its {name}. Save the plotter as your own preset first, then change one value at a time and cut the test again."
+            "Opens the preset of your plotter in Machines, where you change its {name}. Change one value at a time and cut the test again."
         )
     }
 }
@@ -2207,8 +2343,8 @@ fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
                         .inner;
                     super::groups::card(&r, &label, &guide_link_card(line.setting), why, false);
                     if r.clicked() {
-                        // A material setting opens the material in the
-                        // Materials window, a plotter setting the plotter.
+                        // A material setting opens the material in
+                        // Materials, a plotter setting the plotter.
                         let target = if line.setting.in_material() {
                             material
                                 .clone()
@@ -2232,7 +2368,8 @@ fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
 /// The plan's hints as cards: its warnings, then its issues with their fix
 /// buttons, then one quiet note per kind of object the person left out
 /// (hidden, skipped; [`super::left_out::left_out_notes`]). A warning an
-/// issue or a note says again is left out. Returns whether it showed any.
+/// issue or a note says again is left out, and a quiet one is a row of
+/// Details ([`warm_up_row`]). Returns whether it showed any.
 fn hint_cards(
     ui: &mut Ui,
     job: &JobResult,
@@ -2253,7 +2390,11 @@ fn hint_cards(
         .warnings
         .iter()
         .enumerate()
-        .filter(|(i, _)| !job.covered_warnings.contains(i) && !super::left_out::in_a_note(job, *i))
+        .filter(|(i, _)| {
+            !job.covered_warnings.contains(i)
+                && !super::left_out::in_a_note(job, *i)
+                && !job.is_quiet(*i)
+        })
         .map(|(_, w)| w)
         .filter(|w| !cut_alone.contains(w))
         .collect();
@@ -2314,7 +2455,7 @@ fn details_section(
             blocks::labels(ui, &PLAN_ROWS);
             match &job {
                 Some(job) => plan_rows(ui, job, snap),
-                None if planning => planning_rows(ui),
+                None if planning => planning_rows(ui, snap),
                 // An export machine: the rows stay, dimmed, with why.
                 None if export => {
                     for (i, name) in PLAN_ROWS.into_iter().enumerate() {
@@ -2406,7 +2547,7 @@ pub fn sim_status_line(st: &CutState, snap: &Snapshot) -> String {
         return "Pick a material".into();
     }
     match shown_plan(st) {
-        Some(Err(_)) if st.nothing_to_cut => return "Nothing to cut".into(),
+        Some(Err(_)) if st.nothing_to_cut => return "Nothing to send".into(),
         Some(Err(_)) if st.export_only(snap) => return "Not for an export".into(),
         Some(Err(_)) => return "Needs a fix".into(),
         _ => {}
@@ -2441,15 +2582,14 @@ pub fn sim_status_line(st: &CutState, snap: &Snapshot) -> String {
 pub const SEND_CARD: &str = "Sends this job to the machine named on the button. A plotter cuts it, File Output and the export machines write it as a file, and a Simulator only plays it: nothing is cut then. When the machine is busy, the job waits its turn in the machine's queue.";
 
 /// Why Send is dimmed when something is missing.
-pub const NO_PLOTTER: &str = "Pick a machine first, in the Cut bar.";
-pub const NO_MAT: &str = "Pick a mat first, in the Cut bar under Machine.";
-pub const NO_MATERIAL: &str = "Pick a material first, in the Cut bar under Material.";
+pub const NO_PLOTTER: &str = "Pick a machine first, in the Prepare bar.";
+pub const NO_MAT: &str = "Pick a mat first, in the Prepare bar under Machine.";
+pub const NO_MATERIAL: &str = "Pick a material first, in the Prepare bar under Material.";
 /// Why Send is dimmed for a plotter preset no machine uses.
-pub const NO_MACHINE: &str =
-    "No machine uses this plotter yet. Pick one in the Cut bar under Machine, or add one there.";
+pub const NO_MACHINE: &str = "No machine uses this plotter yet. Pick one in the Prepare bar under Machine, or add one there.";
 /// Why Send is dimmed when the plan failed.
 pub const FIX_FIRST: &str = "Fix the problem above first. The cards say what to do.";
-pub const NOTHING_TO_SEND: &str = "There is nothing to cut yet. The cards above say why.";
+pub const NOTHING_TO_SEND: &str = "There is nothing to send yet. The cards above say why.";
 /// Why Send is dimmed while a send of the job runs.
 pub const SENDING: &str = "Sending the job. Send is back when it is done.";
 /// Why Send is dimmed for a moment after a send.
@@ -2555,13 +2695,8 @@ fn other_steps(st: &CutState, snap: &Snapshot) -> Others {
     if !snap.several_steps() {
         return Others::Nothing;
     }
-    let key = (
-        snap.doc_id,
-        snap.doc_rev,
-        snap.profiles_rev,
-        snap.materials_rev,
-    );
-    let Some(times) = st.estimates.of(key) else {
+    let key = snap.estimate_key();
+    let Some(times) = st.estimates.of(&key) else {
         return Others::Unknown;
     };
     let export = export_machine(snap);
@@ -2596,6 +2731,8 @@ pub const READY_FILE: &str = "Ready. Send writes the plotter's commands to a fil
 pub const READY_SIMULATOR: &str =
     "Ready. The simulator plays the job: nothing is cut, no file is written.";
 pub const READY_PLOTTER: &str = "Ready. Load the mat and punch it, Chewie.";
+/// [`READY_PLOTTER`] on a roll.
+pub const READY_ROLL: &str = "Ready. Load the roll and punch it, Chewie.";
 
 /// The line under Send for a machine with no folder to save into (it
 /// always asks, has none yet, or its folder is gone).
@@ -2619,7 +2756,7 @@ pub fn written_to(dir: &std::path::Path) -> String {
 /// Every line the Send button's line can show, for its fixed height.
 /// (The lines with a number or a folder in them take the height of one
 /// of these; a long folder is shortened in the middle.)
-pub const SEND_LINES: [&str; 20] = [
+pub const SEND_LINES: [&str; 21] = [
     SAVING_FIRST,
     SAVE_BUSY,
     NO_FOLDER_FILE,
@@ -2628,6 +2765,7 @@ pub const SEND_LINES: [&str; 20] = [
     READY_FILE,
     READY_SIMULATOR,
     READY_PLOTTER,
+    READY_ROLL,
     ASKS_WHERE,
     NO_MACHINE,
     NO_PLOTTER,
@@ -2668,6 +2806,7 @@ pub fn ready_line(snap: &Snapshot) -> &'static str {
     match snap.plotter.as_ref().map(|p| &p.transport) {
         Some(TransportSpec::Simulator) => READY_SIMULATOR,
         Some(TransportSpec::File { .. }) => READY_FILE,
+        _ if snap.mat.as_ref().is_some_and(|m| m.is_roll()) => READY_ROLL,
         _ => READY_PLOTTER,
     }
 }
@@ -2761,7 +2900,7 @@ pub fn rate_this_cut_card(e: &flatcraft_engine::cutlog::CutEntry) -> String {
     )
 }
 
-/// The cut the Cut panel offers to rate for a job in `state` whose cut
+/// The cut the Plan panel offers to rate for a job in `state` whose cut
 /// log entry is `entry`: none while the job is not finished (the next job
 /// started), else the entry while it can still be rated
 /// ([`super::outcome::can_rate`]).
@@ -2818,7 +2957,7 @@ fn send_line(ui: &mut Ui, line: &str, lines: &[&str], w: f32, t: &Tokens) {
     super::groups::card(&r, "Send", line, None, false);
 }
 
-/// The compact Send's own text for a reason that points at the Cut
+/// The compact Send's own text for a reason that points at the Plan
 /// panel's cards or its save area: in a narrow window they are folded
 /// into the rail, not above the button.
 pub fn compact_reason(why: &'static str) -> &'static str {
@@ -2834,10 +2973,10 @@ pub fn compact_reason(why: &'static str) -> &'static str {
 
 /// [`FIX_FIRST`] in the compact Send.
 pub const COMPACT_FIX_FIRST: &str =
-    "Fix the problem first. Open the Cut panel on the right: its cards say what to do.";
+    "Fix the problem first. Open the Plan panel on the right: its cards say what to do.";
 /// [`NOTHING_TO_SEND`] in the compact Send.
 pub const COMPACT_NOTHING_TO_SEND: &str =
-    "There is nothing to cut yet. Open the Cut panel on the right: its cards say why.";
+    "There is nothing to send yet. Open the Plan panel on the right: its cards say why.";
 
 /// Every line the compact Send's line can show, for its fixed height.
 fn compact_lines() -> Vec<&'static str> {
@@ -2846,11 +2985,11 @@ fn compact_lines() -> Vec<&'static str> {
 
 /// The Send button itself, `w` wide: the workspace's one filled button,
 /// in the cut magenta with dark text while it can be pressed, a plain
-/// dimmed button with its reason in the card while it cannot. The Cut
+/// dimmed button with its reason in the card while it cannot. The Plan
 /// panel and the compact Send of a narrow window both use it.
 ///
 /// It is a split button: the main part sends (`gate`), the chevron part
-/// on its right opens the Send menu ([`send_menu`], `selected` is Cut
+/// on its right opens the Send menu ([`send_menu`], `selected` is Send
 /// selected only's gate). The chevron is filled like the main part while
 /// either can be pressed, and it always opens, so a dimmed item still
 /// says why. Returns the main part.
@@ -2889,32 +3028,34 @@ pub fn send_button(
 /// The name of the Send button's chevron part, which opens the Send menu.
 pub const SEND_MENU: &str = "Send menu";
 /// Its card.
-pub const SEND_MENU_CARD: &str = "More ways to send: cut only the selection.";
+pub const SEND_MENU_CARD: &str = "More ways to send: send only the selection.";
 /// The Send menu's one item.
-pub const CUT_SELECTED: &str = "Cut selected only";
+pub const CUT_SELECTED: &str = "Send selected only";
 
-/// Why Cut selected only is dimmed while all it would cut waits under the
+/// Why Send selected only is dimmed while all it would cut waits under the
 /// frame of its Auto-arrange group (`job::nothing_cut_reason` gives the
 /// text of the group's kind).
 pub use flatcraft_engine::auto_group::OVERFLOW_ONLY;
-/// Why Cut selected only is dimmed while nothing is selected.
+/// Why Send selected only is dimmed while nothing is selected.
 pub use flatcraft_engine::commands::job::NOTHING_SELECTED;
-/// Why Cut selected only is dimmed while nothing selected is cut.
+/// Why Send selected only is dimmed while nothing selected is cut.
 pub use flatcraft_engine::job::NOTHING_SELECTED_IS_CUT as NOTHING_SELECTED_CUT;
-/// Why Cut selected only is dimmed while nothing selected is cut and
+/// Why Send selected only is dimmed while nothing selected is cut and
 /// some of it does not fit its group's frame.
 pub use flatcraft_engine::job::NOTHING_SELECTED_IS_CUT_OR_FITS as NOTHING_SELECTED_CUT_OR_FITS;
-/// Why Cut selected only is dimmed for a simulator. The engine refuses
+/// Why Send selected only is dimmed for a simulator. The engine refuses
 /// it with its own text for agents (`unlocked::SIMULATOR_WHOLE`), which
-/// have no Cut bar to look at.
-pub const SIMULATOR_WHOLE: &str =
-    "The simulator plays the whole job. Pick a machine in the Cut bar to cut just the selection.";
+/// have no Prepare bar to look at.
+pub const SIMULATOR_WHOLE: &str = "The simulator plays the whole job. Pick a machine in the Prepare bar to send just the selection.";
 
-/// The card of Cut selected only while nothing is selected (its reason,
+/// The card of Send selected only while nothing is selected (its reason,
 /// [`NOTHING_SELECTED`], says what to do).
-pub const CUT_SELECTED_NONE_CARD: &str = "Cuts only what you selected in Prepare, once. Skip cutting stays as it is on every object. A test pattern cut this way is left out of your next full Send.";
+pub const CUT_SELECTED_NONE_CARD: &str = "Sends only what you selected in Layout, once. Skip stays as it is on every object. A test pattern sent this way is left out of your next full Send.";
 
-/// The card of Cut selected only, naming what it cuts: up to three names,
+/// What that card adds while the whole job is too large for the roll.
+pub const CUT_SELECTED_ALONE: &str = "The whole job is too large for the roll, so this part starts at the origin on its own. Other parts will not line up with it.";
+
+/// The card of Send selected only, naming what it cuts: up to three names,
 /// then how many more ("Rocket, Tag 1, Tag 2 and 3 more").
 pub fn cut_selected_card(names: &[String]) -> String {
     let n = names.len();
@@ -2933,11 +3074,11 @@ pub fn cut_selected_card(names: &[String]) -> String {
         _ => format!("{} and {} more", names[..3].join(", "), n - 3),
     };
     format!(
-        "Cuts only what you selected in Prepare, once: {count} ({listed}). Skip cutting stays as it is on every object. A test pattern cut this way is left out of your next full Send."
+        "Sends only what you selected in Layout, once: {count} ({listed}). Skip stays as it is on every object. A test pattern sent this way is left out of your next full Send."
     )
 }
 
-/// The objects Cut selected only would send: the selected objects and the
+/// The objects Send selected only would send: the selected objects and the
 /// members of selected groups, in document order.
 fn selected_objects(snap: &Snapshot) -> Vec<&super::prepare::ObjView> {
     use flatcraft_core::document::ObjectId;
@@ -2950,7 +3091,7 @@ fn selected_objects(snap: &Snapshot) -> Vec<&super::prepare::ObjView> {
         .collect()
 }
 
-/// Why Cut selected only cannot run now, or `Ok` when it can: the save
+/// Why Send selected only cannot run now, or `Ok` when it can: the save
 /// area's holds as for Send, the Send gate's own lines for the plotter, the mat, the material, the machine,
 /// the rest and USB, a simulator (it plays the whole job), and the
 /// selection: something must be selected, and something it keeps must be
@@ -3043,7 +3184,7 @@ pub fn selected_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str>
     Ok(())
 }
 
-/// Cut selected only, with its card naming the selection, dimmed with
+/// Send selected only, with its card naming the selection, dimmed with
 /// [`selected_gate`]'s reason.
 fn cut_selected_item(
     ui: &mut Ui,
@@ -3056,13 +3197,11 @@ fn cut_selected_item(
         .iter()
         .map(|o| o.name.clone())
         .collect();
-    super::groups::card(
-        &r,
-        CUT_SELECTED,
-        &cut_selected_card(&names),
-        selected.err(),
-        true,
-    );
+    let mut card = cut_selected_card(&names);
+    if snap.too_large().is_some() {
+        card = format!("{card} {CUT_SELECTED_ALONE}");
+    }
+    super::groups::card(&r, CUT_SELECTED, &card, selected.err(), true);
     settings::set_name(ui, &r, CUT_SELECTED);
     if r.clicked() {
         actions.push(Action::SendSelected {
@@ -3075,7 +3214,7 @@ fn cut_selected_item(
 
 /// The chevron part of the Send button: [`metrics::SPLIT_CHEVRON`] wide,
 /// `height` tall (the main part's height), joined to the main part. In
-/// the cut magenta while Send (`gate`) or Cut selected only (`selected`)
+/// the cut magenta while Send (`gate`) or Send selected only (`selected`)
 /// can be pressed, else framed like the plain main part and faded with it
 /// while Send cannot be pressed. A click opens the Send menu.
 fn send_chevron(
@@ -3223,9 +3362,9 @@ pub const SEND_KEY_NOTE: &str = "Key: Cmd+Enter (Ctrl+Enter on Windows and Linux
 pub const SEND_KEY_FINISH_TYPING: &str =
     "Finish the value you are typing first: press Enter or Tab, then send.";
 
-/// Why the Send key did nothing outside Cut.
+/// Why the Send key did nothing outside Prepare.
 pub const SEND_KEY_ONLY_IN_CUT: &str =
-    "Send works in Cut. Press Cmd+3 (Ctrl+3) to go there and check the job first.";
+    "Send works in Prepare. Press Cmd+3 (Ctrl+3) to go there and check the job first.";
 
 /// The legend rows of the planned cut: name and hover card.
 pub const LEGEND_CUT: (&str, &str) = (
@@ -3234,7 +3373,7 @@ pub const LEGEND_CUT: (&str, &str) = (
 );
 pub const LEGEND_WEED: (&str, &str) = (
     "Weed box and lines",
-    "Dashed blue lines are the weed box and weed lines: extra cuts through the waste only, so it peels off easily after the cut. Change them in the Cut bar's Weeding group.",
+    "Dashed blue lines are the weed box and weed lines: extra cuts through the waste only, so it peels off easily after the cut. Change them in the Prepare bar's Weeding group.",
 );
 pub const LEGEND_TRAVEL: (&str, &str) = (
     "Travel",
@@ -3243,7 +3382,7 @@ pub const LEGEND_TRAVEL: (&str, &str) = (
 
 pub const LEGEND_KEPT: (&str, &str) = (
     "Kept",
-    "Plain paper is what you keep after cutting: the shapes of a sticker, the sheet of a stencil. The blade never starts or overshoots in it. Each object's Keep setting in Prepare decides what is kept.",
+    "Plain paper is what you keep after cutting: the shapes of a sticker, the sheet of a stencil. The blade never starts or overshoots in it. Each object's Keep setting in Layout decides what is kept.",
 );
 pub const LEGEND_WASTE: (&str, &str) = (
     "Waste",
@@ -3251,7 +3390,7 @@ pub const LEGEND_WASTE: (&str, &str) = (
 );
 
 /// Why the weed row of the legend and the weed path count are dimmed.
-pub const WEEDING_OFF: &str = "Weeding is off. Turn it on in the Cut bar's Weeding group.";
+pub const WEEDING_OFF: &str = "Weeding is off. Turn it on in the Prepare bar's Weeding group.";
 
 /// True when the shared sheet is kept (an object set to Stencil or Both
 /// with a closed cut): the plan's own rule when the plan is current for
@@ -3399,7 +3538,7 @@ fn legend_lines(ui: &mut Ui, mat: [u8; 3], contrast: Color32, rows: &[LegendRow]
 }
 
 /// The card of the Notes title in Details.
-pub const SEND_NOTES_HINT: &str = "The notes you keep with this project, right before you cut, so nothing is forgotten. Edit them in Prepare, under Objects.";
+pub const SEND_NOTES_HINT: &str = "The notes you keep with this project, right before you cut, so nothing is forgotten. Edit them in Layout, under Objects.";
 
 /// The project's notes in Details, under a "Notes" title. Nothing shows
 /// when the project has no notes.
@@ -3421,7 +3560,7 @@ fn send_notes(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
 
 // ---------------------------------------------------------------- canvas
 
-/// The mat with the toolpaths on top. Only pan and zoom: Cut edits nothing.
+/// The mat with the toolpaths on top. Only pan and zoom: Prepare edits nothing.
 /// The cuts of the last plan, faded, while the plan of the latest change
 /// is built. No order numbers, starts or travel: they may be gone.
 fn draw_previous(painter: &egui::Painter, view: &CanvasView, job: &JobResult, colour: Color32) {
@@ -3429,7 +3568,7 @@ fn draw_previous(painter: &egui::Painter, view: &CanvasView, job: &JobResult, co
     for tp in &job.plan.toolpaths {
         let points: Vec<Pos2> = tp.points.iter().map(|p| view.mm_to_screen(*p)).collect();
         if points.len() > 1 {
-            painter.add(egui::Shape::line(points, stroke));
+            painter.add(super::lines::line(points, false, stroke));
         }
     }
 }
@@ -3459,16 +3598,558 @@ fn draw_step_lines(
     }
 }
 
-/// Where the cut puts object `id` when it is mirrored: the reflection
-/// across its line ([`Snapshot::cut_flip`]), `None` when it is not.
-fn flipped_at(snap: &Snapshot, id: u64) -> Option<kurbo::Affine> {
-    let x = *snap
-        .cut_flip
-        .as_ref()?
-        .axes
-        .get(&flatcraft_core::document::ObjectId(id))?;
-    Some(kurbo::Affine::new([-1.0, 0.0, 0.0, 1.0, 2.0 * x, 0.0]))
+/// Where the cut puts object `id` ([`Snapshot::place`]): mirrored across its
+/// line, then moved to the origin of the roll. `None` where it lies as in
+/// Layout.
+pub fn placed_at(snap: &Snapshot, id: u64) -> Option<kurbo::Affine> {
+    let id = flatcraft_core::document::ObjectId(id);
+    let axis = snap.place.flip.as_ref().and_then(|f| f.axes.get(&id));
+    let flip = axis.map(|x| kurbo::Affine::new([-1.0, 0.0, 0.0, 1.0, 2.0 * x, 0.0]));
+    let moved = snap.place.start.map(|s| kurbo::Affine::translate(s.by));
+    match (flip, moved) {
+        (Some(flip), Some(moved)) => Some(moved * flip),
+        (flip, moved) => flip.or(moved),
+    }
 }
+
+/// The edge of the roll where the cut begins, across the roll, and the corner
+/// of the origin on it, in mm. `None` on a mat, outside Prepare, on an export
+/// (the other app says where it cuts) and for a job that is too large, which
+/// is not sent.
+pub fn start_line(snap: &Snapshot) -> Option<(kurbo::Line, kurbo::Point)> {
+    use flatcraft_engine::start::{Edge, Stay};
+    let hidden = matches!(
+        snap.start_stay,
+        Some(Stay::Mat | Stay::Export | Stay::TooLarge(_))
+    );
+    if hidden || !snap.in_prepare {
+        return None;
+    }
+    let (roll, plotter) = (snap.roll?, snap.plotter.as_ref()?);
+    let y = match roll.edge {
+        Edge::Top => 0.0,
+        Edge::Bottom => roll.length_mm,
+    };
+    let x = if plotter.axis.mirror_x {
+        roll.width_mm
+    } else {
+        0.0
+    };
+    let line = kurbo::Line::new((0.0, y), (roll.width_mm, y));
+    Some((line, kurbo::Point::new(x, y)))
+}
+
+/// What the card of the start line says.
+fn start_line_card(snap: &Snapshot) -> String {
+    use flatcraft_engine::start::Stay;
+    if let Some(why) = snap.start_stay.and_then(Stay::why) {
+        return format!("{START_DOT} {why}");
+    }
+    let Some(start) = &snap.place.start else {
+        return format!("{START_DOT} {}", super::cut_bar::START_GAP_OFF);
+    };
+    let place = if start.moves() {
+        MOVED_CARD
+    } else {
+        NOT_MOVED_CARD
+    };
+    format!("{place} {DRAG_CARD}")
+}
+
+/// The height of the band at the start of a roll, at every zoom.
+const BAND_H: f32 = metrics::SPACE_12;
+/// The room from one arrow of the band to the next, counted from the origin.
+const BAND_PITCH: f32 = 22.0;
+/// Half the width and half the height of an arrow.
+const BAND_ARROW: Vec2 = Vec2::new(5.0, 2.5);
+/// With fewer arrows than this the band has none.
+const BAND_MIN_ARROWS: usize = 3;
+/// The dot at the origin.
+const ORIGIN_DOT: f32 = 5.0;
+
+/// How near a dragged distance snaps to 0 and to the default, mm.
+const SNAP_MM: f64 = 2.0;
+/// How far along the feed the pointer is away before the band goes with it.
+const PULL_FROM: f32 = metrics::SPACE_4;
+
+/// The band at the start of the roll while it is held: only it moves, and
+/// the project gets the distance when it is let go.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartDrag {
+    doc_id: u64,
+    doc_rev: u64,
+    /// Where the pointer took it, points.
+    from: f32,
+    /// The distance it stood at then, mm.
+    base: f64,
+    /// The default distance, mm.
+    default: f64,
+    /// The project's own distance then.
+    own: Option<f64>,
+    /// Where it stands now, mm.
+    at: f64,
+    /// The pointer is away from where it took the band, along the feed. Else
+    /// it is a press, a long one, which is a drag for egui too, or a drag
+    /// there and back: the band stands where it was.
+    moved: bool,
+}
+
+impl StartDrag {
+    /// Takes the band where it stands: at the distance the project asks for,
+    /// or where a job without room for that starts.
+    fn new(snap: &Snapshot, from: f32) -> Option<Self> {
+        let start = snap.place.start?;
+        let default = f64::from_bits(snap.roll_gap);
+        let (along, _) = flatcraft_engine::start::wanted(&snap.job, default);
+        let base = along.min(start.along_mm);
+        Some(Self {
+            doc_id: snap.doc_id,
+            doc_rev: snap.doc_rev,
+            from,
+            base,
+            default,
+            own: snap.job.start_gap_mm,
+            at: base,
+            moved: false,
+        })
+    }
+
+    /// The pointer is `points` out of the roll from where it took the band,
+    /// at `px_per_mm`: to whole millimetres, and to 0 or the default when
+    /// that is near.
+    fn pull(&mut self, points: f32, px_per_mm: f32) {
+        self.moved = points.abs() >= PULL_FROM;
+        if !self.moved {
+            self.at = self.base;
+            return;
+        }
+        let mm = f64::from(points / px_per_mm);
+        let max = flatcraft_engine::start::MAX_START_GAP_MM;
+        let at = (self.base + mm).round().clamp(0.0, max);
+        let to = |target: f64| (at - target).abs();
+        self.at = if to(self.default) <= SNAP_MM && to(self.default) <= at {
+            self.default
+        } else if at <= SNAP_MM {
+            0.0
+        } else {
+            at
+        };
+    }
+
+    /// The project's own distance as it stands, `None` for the default.
+    pub fn gap(&self) -> Option<f64> {
+        if !self.moved {
+            return self.own;
+        }
+        (self.at != self.default).then_some(self.at)
+    }
+
+    /// How far it is from where it was taken, out of the roll, mm.
+    fn moved_mm(&self) -> f64 {
+        self.at - self.base
+    }
+}
+
+/// The roll while the band at its start is held: it reaches up to the band.
+/// More room is plain, the vinyl that is added.
+struct HeldRoll {
+    roll: Option<flatcraft_engine::roll::RollExtent>,
+    /// The snapshot's area on that roll.
+    area: Option<kurbo::Rect>,
+    /// A roll is counted from the top of the canvas on. Where the start is
+    /// up there, the view of the roll moves with it.
+    view: CanvasView,
+}
+
+impl HeldRoll {
+    fn of(snap: &Snapshot, view: &CanvasView, drag: Option<&StartDrag>) -> Self {
+        let mut out = Self {
+            roll: snap.roll,
+            area: snap.area,
+            view: *view,
+        };
+        let (Some(drag), Some(roll)) = (drag, &mut out.roll) else {
+            return out;
+        };
+        let more = drag.moved_mm();
+        roll.length_mm += more;
+        roll.used.y1 += more;
+        if let Some(area) = &mut out.area {
+            area.y1 += more;
+        }
+        if roll.edge == flatcraft_engine::start::Edge::Top {
+            out.view.offset.y -= more as f32 * view.px_per_mm;
+        }
+        out
+    }
+}
+
+/// Where the band at the start of the roll lies on the screen.
+struct StartBand {
+    band: Rect,
+    /// The start line, on the roll's side of the band.
+    ends: [Pos2; 2],
+    /// The origin.
+    dot: Pos2,
+    /// Above the roll, else below it.
+    above: bool,
+    /// The canvas without its rulers.
+    inner: Rect,
+    /// Brighter: the pointer is on it and can drag it, or does.
+    bright: bool,
+}
+
+impl StartBand {
+    /// The band on the canvas `rect`, moved by `drag`; `None` where there is
+    /// no start.
+    fn of(
+        rect: Rect,
+        view: &CanvasView,
+        snap: &Snapshot,
+        drag: Option<&StartDrag>,
+    ) -> Option<Self> {
+        let (line, dot) = start_line(snap)?;
+        let above = snap
+            .roll
+            .is_some_and(|r| r.edge == flatcraft_engine::start::Edge::Top);
+        // Out of the roll: up from its top edge, down from its end.
+        let out = if above { -1.0 } else { 1.0 };
+        let moved = drag.map_or(0.0, |d| d.moved_mm() as f32) * view.px_per_mm * out;
+        let there = |p| view.mm_to_screen(p) + Vec2::new(0.0, moved);
+        let ends = [there(line.p0), there(line.p1)];
+        let dot = there(dot);
+        let band = Rect::from_two_pos(ends[0], Pos2::new(ends[1].x, dot.y + out * BAND_H));
+        let inner = Rect::from_min_max(rect.min + Vec2::splat(canvas::RULER), rect.max);
+        Some(Self {
+            band,
+            ends,
+            dot,
+            above,
+            inner,
+            bright: false,
+        })
+    }
+
+    fn in_view(&self) -> bool {
+        self.inner.intersects(self.band)
+    }
+
+    /// Where a text of `size` stands that begins at `x`: beyond the band, and
+    /// on the roll where the view has no room there. Never over the band and
+    /// the dot, always inside the canvas.
+    fn beside(&self, x: f32, size: Vec2) -> Rect {
+        let y = self.dot.y;
+        let room = self.inner.shrink(metrics::SPACE_8);
+        let beyond = BAND_H + metrics::SPACE_4;
+        let (over, under) = if self.above {
+            (y - beyond - size.y, y + metrics::SPACE_8)
+        } else {
+            (y - metrics::SPACE_8 - size.y, y + beyond)
+        };
+        let over_it = if self.above {
+            over >= room.top()
+        } else {
+            under + size.y > room.bottom()
+        };
+        let top = if over_it { over } else { under };
+        let at = Pos2::new(
+            x.min(room.right() - size.x).max(room.left()),
+            top.min(room.bottom() - size.y).max(room.top()),
+        );
+        Rect::from_min_size(at, size)
+    }
+
+    /// Where the words of a line `size` large stand: beside the dot.
+    fn words(&self, size: Vec2) -> Rect {
+        let x = if self.dot.x > self.ends[0].x {
+            self.dot.x - size.x
+        } else {
+            self.dot.x
+        };
+        self.beside(x, size)
+    }
+}
+
+/// The words at the start: of the roll, where the machine knows where the
+/// roll comes from.
+fn start_text(snap: &Snapshot) -> &'static str {
+    let known = snap.choice.machine.is_some()
+        && (snap.plotter.as_ref())
+            .and_then(flatcraft_engine::start::RollFrom::of)
+            .is_some();
+    if known {
+        START_LINE
+    } else {
+        START_LINE_UNKNOWN
+    }
+}
+
+fn start_words(painter: &egui::Painter, snap: &Snapshot, t: &Tokens) -> Arc<egui::Galley> {
+    painter.layout_no_wrap(start_text(snap).into(), metrics::small(), t.text)
+}
+
+/// Band, words and dot under the pointer: the card, the menu of a right
+/// click, and the drag that sets the distance. Returns whether the band
+/// lights up.
+fn start_grip(
+    ui: &Ui,
+    painter: &egui::Painter,
+    (snap, roll): (&Snapshot, Option<&Roll>),
+    st: &mut CutState,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) -> bool {
+    let rect = st.canvas_rect;
+    let b = StartBand::of(rect, &st.view, snap, st.start_drag.as_ref());
+    let b = b.filter(|b| st.start_drag.is_some() || b.in_view());
+    let Some(b) = b else {
+        st.start_drag = None;
+        return false;
+    };
+    let drags = snap.place.start.is_some();
+    // No stop for Tab: all of it has another place.
+    let sense = if drags {
+        Sense::CLICK | Sense::DRAG
+    } else {
+        Sense::CLICK
+    };
+    let part = |r: Rect| {
+        let r = r.intersect(b.inner);
+        if r.is_positive() {
+            r
+        } else {
+            Rect::from_min_size(b.inner.min, Vec2::ZERO)
+        }
+    };
+    let id = ui.scope_id().with("flatcraft-start-line");
+    let words = part(b.words(start_words(painter, snap, t).size()));
+    let words = ui.interact(words, id, sense);
+    if st.start_drag.is_none() {
+        words.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, start_text(snap))
+        });
+    }
+    let band = ui.interact(part(b.band), id.with("band"), sense);
+    let dot = Rect::from_center_size(b.dot, Vec2::splat(2.0 * ORIGIN_DOT + metrics::SPACE_2));
+    let dot = ui.interact(part(dot), id.with("dot"), sense);
+    let on_band = band.union(dot);
+    let grip = on_band.union(words.clone());
+
+    let was_held = st.start_drag.is_some();
+    if drags
+        && grip.drag_started_by(egui::PointerButton::Primary)
+        && let Some(from) = ui.input(|i| i.pointer.press_origin())
+    {
+        st.start_drag = StartDrag::new(snap, from.y);
+    }
+    if let Some(drag) = &mut st.start_drag {
+        let (_, escape) = super::calc::keys(ui.ctx());
+        let stale = (drag.doc_id, drag.doc_rev) != (snap.doc_id, snap.doc_rev);
+        if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+            let out = if b.above { -1.0 } else { 1.0 };
+            drag.pull((p.y - drag.from) * out, st.view.px_per_mm);
+        }
+        if escape || stale || !drags {
+            st.start_drag = None;
+        } else if grip.drag_stopped_by(egui::PointerButton::Primary) {
+            let gap = drag.gap();
+            if gap != snap.job.start_gap_mm {
+                actions.push(Action::run(
+                    snap.doc_id,
+                    super::cut_bar::SET_START,
+                    serde_json::json!({ "distance_mm": gap }),
+                ));
+                st.hold_job = Some((snap.doc_id, snap.doc_rev));
+            }
+            st.start_drag = None;
+        } else if !grip.dragged() {
+            st.start_drag = None;
+        }
+    }
+    let held = st.start_drag.is_some();
+    if !held {
+        // It lies over the canvas, which still scrolls under it and pans
+        // with the other buttons.
+        canvas::scroll_over(ui, &grip, &mut st.view);
+        if grip.dragged() && !ui.input(|i| i.pointer.primary_down()) {
+            st.view.offset += grip.drag_delta();
+        }
+        let card = start_line_card(snap);
+        super::groups::card(&words, start_text(snap), &card, None, false);
+        // As wide as the canvas, so its card opens at the pointer.
+        super::groups::card_at_pointer(&on_band, start_text(snap), &card, None, !b.above);
+    }
+    // A right click while it is held only gives up.
+    if !was_held {
+        grip.context_menu(|ui| start_menu(ui, snap, roll, actions));
+    }
+    let bright = held || drags && grip.hovered();
+    if bright {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    bright
+}
+
+/// "Distance: 5 mm (default)", in the menu of the band.
+pub fn default_gap(mm: f64) -> String {
+    format!("Distance: {} mm (default)", super::tools::trim_number(mm))
+}
+
+/// Its card, and why it is dimmed.
+pub const DEFAULT_GAP_CARD: &str = "Puts back your default from Settings, Jobs. A project keeps the distance you drag the band to or type in the Machine list.";
+pub const DEFAULT_GAP_NOW: &str = "The job has this distance already.";
+
+/// The menu of a right click on the band: the switch, the default distance,
+/// and where the roll comes from on a machine that takes only rolls.
+/// Everything in it has another place too.
+fn start_menu(ui: &mut Ui, snap: &Snapshot, roll: Option<&Roll>, actions: &mut Vec<Action>) {
+    use super::cut_bar::{SET_START, START, START_GAP_OFF, start_card, tick};
+    use super::machines::roll;
+    super::theme::cut_selection(ui.visuals_mut());
+    ui.set_min_width(190.0);
+    let on = snap.job.start_at_origin;
+    let mut entry = |ui: &mut Ui, ticked, name: &str, card: &str, why: Option<&str>, action| {
+        let text = (tick(ui, ticked), name.to_string());
+        let r = ui.add_enabled(why.is_none(), egui::Button::selectable(ticked, text));
+        settings::set_name(ui, &r, name);
+        super::groups::card(&r, name, card, why, true);
+        if r.clicked() {
+            actions.push(action);
+            ui.close();
+        }
+    };
+    let set = |params| Action::run(snap.doc_id, SET_START, params);
+    let turn = set(serde_json::json!({ "on": !on }));
+    entry(ui, on, START, &start_card(snap), None, turn);
+    let name = default_gap(f64::from_bits(snap.roll_gap));
+    let why = if !on {
+        Some(START_GAP_OFF)
+    } else {
+        snap.job.start_gap_mm.is_none().then_some(DEFAULT_GAP_NOW)
+    };
+    let default = set(serde_json::json!({ "distance_mm": null }));
+    entry(ui, false, &name, DEFAULT_GAP_CARD, why, default);
+    let Some(r) = roll else { return };
+    ui.separator();
+    for from in roll::BOTH {
+        let turn = Action::TurnRoll(r.machine.clone(), from);
+        let name = roll::entry(from);
+        entry(ui, from == r.now, name, roll::ROLL_CARD, r.why, turn);
+    }
+}
+
+/// Draws the band at the start of the roll with its arrows the way the roll
+/// goes on, and the exact edge. Under the objects and the plan: at distance 0
+/// their numbers and start marks reach over it.
+fn draw_start_band(painter: &egui::Painter, b: &StartBand, t: &Tokens) {
+    let out = if b.above { -1.0 } else { 1.0 };
+    painter.rect_filled(b.band, 0.0, band_colour(b, t));
+    draw_band_arrows(painter, b.band, b.dot.x, out, t);
+    // The edge itself, on the band's side of it.
+    let y = b.dot.y + out * metrics::HAIRLINE / 2.0;
+    let edge = [Pos2::new(b.ends[0].x, y), Pos2::new(b.ends[1].x, y)];
+    painter.line_segment(edge, Stroke::new(metrics::HAIRLINE, t.start_band_ink));
+}
+
+/// Draws the dot at the origin and, beyond the band, the words, over the
+/// plan. While the band is held its distance stands there instead, large and
+/// at the pointer.
+fn draw_start_words(
+    ui: &Ui,
+    painter: &egui::Painter,
+    b: &StartBand,
+    (snap, drag): (&Snapshot, Option<&StartDrag>),
+    t: &Tokens,
+) {
+    let ring = Stroke::new(metrics::SPACE_2, t.start_band_ink);
+    let yellow = band_colour(b, t);
+    painter.circle(b.dot, ORIGIN_DOT, yellow, ring);
+    let Some(drag) = drag else {
+        // Readable on the roll too, where a zoomed view pushes them there.
+        let galley = start_words(painter, snap, t);
+        let words = b.words(galley.size());
+        painter.rect_filled(words.expand(metrics::SPACE_2), 0.0, t.bg);
+        painter.galley(words.min, galley, t.text);
+        return;
+    };
+    let text = format!("{} mm", super::tools::trim_number(drag.at));
+    let galley = painter.layout_no_wrap(text.clone(), metrics::heading(), t.start_band_ink);
+    let pad = Vec2::new(metrics::SPACE_8, metrics::SPACE_2);
+    let size = galley.size() + 2.0 * pad;
+    let x = ui
+        .input(|i| i.pointer.latest_pos())
+        .map_or(b.dot.x, |p| p.x);
+    let plate = b.beside(x - size.x / 2.0, size);
+    painter.rect(
+        plate,
+        t.radius,
+        yellow,
+        Stroke::new(metrics::HAIRLINE, t.start_band_ink),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(plate.min + pad, galley, t.start_band_ink);
+    let id = ui.scope_id().with("flatcraft-start-distance");
+    ui.interact(plate, id, Sense::hover())
+        .widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, &text));
+}
+
+/// The yellow of the band, a little brighter while it can be dragged.
+fn band_colour(b: &StartBand, t: &Tokens) -> Color32 {
+    if b.bright {
+        t.start_band.lerp_to_gamma(Color32::WHITE, 0.35)
+    } else {
+        t.start_band
+    }
+}
+
+/// The arrows on `band`, against `out`: into the roll. They are counted from
+/// the origin at `from`, so they lie still on the roll while the view moves,
+/// and only whole ones in view are drawn. A narrow band has none.
+fn draw_band_arrows(painter: &egui::Painter, band: Rect, from: f32, out: f32, t: &Tokens) {
+    let to_far_end = if from > band.left() { -1.0 } else { 1.0 };
+    let fit = ((band.width() - BAND_ARROW.x) / BAND_PITCH)
+        .floor()
+        .max(0.0) as usize;
+    if fit < BAND_MIN_ARROWS {
+        return;
+    }
+    // How far from the origin the view reaches.
+    let clip = painter.clip_rect().expand(BAND_ARROW.x);
+    let (a, b) = (
+        (clip.left() - from) * to_far_end,
+        (clip.right() - from) * to_far_end,
+    );
+    let first = (a.min(b) / BAND_PITCH).ceil().max(1.0) as usize;
+    let last = ((a.max(b) / BAND_PITCH).floor().max(0.0) as usize).min(fit);
+    let ink = Stroke::new(metrics::SPACE_2, t.start_band_ink);
+    let y = band.center().y + out * metrics::HAIRLINE / 2.0;
+    for i in first..=last {
+        let x = from + to_far_end * i as f32 * BAND_PITCH;
+        let foot = y + out * BAND_ARROW.y;
+        let points = vec![
+            Pos2::new(x - BAND_ARROW.x, foot),
+            Pos2::new(x, y - out * BAND_ARROW.y),
+            Pos2::new(x + BAND_ARROW.x, foot),
+        ];
+        painter.add(super::lines::line(points, false, ink));
+    }
+}
+
+/// The words at the start line.
+pub const START_LINE: &str = "Start of the roll";
+/// The words where the machine does not say where the roll comes from.
+pub const START_LINE_UNKNOWN: &str = "The cut starts here";
+/// The card of the start line when the job lies elsewhere than in Layout.
+pub const MOVED_CARD: &str = "The cut starts at the dot. FlatCraft moved your job there, so it lies elsewhere than in Layout. Turn off Start at the origin beside the Mat to cut it where Layout shows it.";
+/// The card of the start line when the job lies as in Layout.
+pub const NOT_MOVED_CARD: &str =
+    "The cut starts at the dot. Your job is cut where Layout shows it.";
+
+/// Added to it where the band can be dragged.
+pub const DRAG_CARD: &str = "Drag the line to change the room.";
+
+/// What the card says before anything is cut, with the reason after it.
+const START_DOT: &str = "The cut starts at the dot.";
 
 fn cut_canvas(
     ui: &mut Ui,
@@ -3476,16 +4157,63 @@ fn cut_canvas(
     snap: &Snapshot,
     st: &mut CutState,
     t: &Tokens,
-    show_grid: bool,
+    (show_grid, show_material_colours, roll): (bool, bool, Option<&Roll>),
+    actions: &mut Vec<Action>,
 ) {
     st.canvas_rect = rect;
     if st.view_doc != Some(snap.doc_id) {
         st.view_doc = Some(snap.doc_id);
         st.fit_pending = true;
     }
+    // Another start puts the job somewhere else: the view goes with it. The
+    // one a drag set leaves the job where it is on the screen.
+    let start = snap.place.start.map(|s| (s.by, s.length_mm));
+    let hold = st
+        .hold_job
+        .take_if(|then| *then != (snap.doc_id, snap.doc_rev))
+        .is_some_and(|(doc, _)| doc == snap.doc_id);
+    // The other end of the roll: what stands beside it needs its room there.
+    let edge = snap.roll.map(|r| r.edge);
+    if std::mem::replace(&mut st.view_edge, edge) != edge {
+        st.fit_pending = true;
+    }
+    if st.view_start != start {
+        match (st.view_start, start) {
+            (Some((then, _)), Some((now, _))) if hold => {
+                let by = (now - then) * f64::from(st.view.px_per_mm);
+                st.view.offset -= Vec2::new(by.x as f32, by.y as f32);
+            }
+            _ => st.fit_pending = true,
+        }
+        st.view_start = start;
+    }
+    // The folded panel's Send lies over the lower end. A job that starts
+    // there keeps clear of it, unless the person moved the view.
+    let send = start_line(snap)
+        .and(snap.roll)
+        .filter(|r| r.edge == flatcraft_engine::start::Edge::Bottom)
+        .and(st.compact_send_rect);
+    if let Some((view, over)) = st.view_fitted
+        && over != send.is_some()
+        && view == st.view
+    {
+        st.fit_pending = true;
+    }
     if st.fit_pending {
         if let Some(m) = &snap.mat {
-            st.view = CanvasView::fit(snap.view_rect(m), canvas::fit_rect(rect));
+            let mut room = canvas::fit_rect(rect);
+            if let Some(send) = send {
+                room.max.y = room.max.y.min(send.top() - metrics::SPACE_8);
+            }
+            // The band at the start and its words stand beyond the roll.
+            if start_line(snap).is_some() {
+                match snap.roll.map(|r| r.edge) {
+                    Some(flatcraft_engine::start::Edge::Top) => room.min.y += metrics::SPACE_24,
+                    _ => room.max.y -= metrics::SPACE_24,
+                }
+            }
+            st.view = CanvasView::fit(snap.view_rect(m), room);
+            st.view_fitted = Some((st.view, send.is_some()));
         }
         st.fit_pending = false;
     }
@@ -3494,17 +4222,50 @@ fn cut_canvas(
         ui.scope_id().with("flatcraft-cut-canvas"),
         Sense::drag(),
     );
-    canvas::navigate(ui, &resp, &mut st.view);
-
+    // The view stands still while the band is held.
+    if st.start_drag.is_none() {
+        canvas::navigate(ui, &resp, &mut st.view);
+    }
     let painter = ui.painter_at(rect);
+    let bright = start_grip(ui, &painter, (snap, roll), st, t, actions);
     let view = st.view;
-    let (mat_rgb, contrast) = canvas::draw_mat(&painter, rect, snap, &view, show_grid, t);
+    let HeldRoll {
+        roll,
+        area,
+        view: roll_view,
+    } = HeldRoll::of(snap, &view, st.start_drag.as_ref());
+    let (mat_rgb, contrast) =
+        canvas::draw_mat(&painter, rect, snap, roll, &roll_view, show_grid, t);
     let sim_view = st.sim_view;
     // Kept material and waste, under everything the plan draws, unless
     // the Show group hides it (the simulation always shows it).
     if let (Some(job), Some(area), true) = (st.job(), snap.area, st.show.kept || sim_view) {
+        // Where the held band cuts the roll off, the picture ends too.
+        let sheet = match (&st.start_drag, roll) {
+            (Some(_), Some(r)) => {
+                let all = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.length_mm);
+                painter.with_clip_rect(rect.intersect(roll_view.rect_to_screen(all)))
+            }
+            _ => painter.clone(),
+        };
         st.kept
-            .draw(ui.ctx(), &painter, &view, &job, area, mat_rgb, t);
+            .draw(ui.ctx(), &sheet, &view, &job, area, mat_rgb, t);
+    }
+    let band = StartBand::of(rect, &view, snap, st.start_drag.as_ref())
+        .filter(StartBand::in_view)
+        .map(|b| StartBand { bright, ..b });
+    if let Some(band) = &band {
+        draw_start_band(&painter, band, t);
+    }
+    let layer = canvas::ObjectLayer::UnderToolpaths;
+    let strengths = canvas::Strengths::new(snap, t, layer, &[], |_| false);
+    // The steps' material colours, where the cut puts the shapes. Not in
+    // the simulation: a fill would hide which part is kept.
+    if show_material_colours && !sim_view {
+        let fills = canvas::material_fills_of(snap, &strengths, None, &mut st.fills, |id| {
+            placed_at(snap, id)
+        });
+        canvas::draw_material_fills(&painter, &view, &fills, &mut st.fills.painted);
     }
     let job = st.job();
     // While the plan of the latest change is built, the last plan shows
@@ -3514,7 +4275,15 @@ fn cut_canvas(
         _ => None,
     };
     if let Some(prev) = &previous {
-        draw_previous(&painter, &view, prev, contrast);
+        // Never at another place than the objects, and never the other way
+        // round: a mirror can leave the box, and so the start, as it was.
+        let now = match &snap.step_input {
+            Some(Ok(input)) => input.cut_mirror,
+            _ => None,
+        };
+        if prev.start == snap.place.start && prev.cut_mirror == now {
+            draw_previous(&painter, &view, prev, contrast);
+        }
         let galley = painter.layout_no_wrap(
             PLANNING.to_string(),
             fonts::medium(metrics::TEXT_SECONDARY),
@@ -3529,7 +4298,7 @@ fn cut_canvas(
     }
     let faded = if job.is_some() { 0.3 } else { 1.0 };
     // The toolpaths on top are the cut; under them the objects show as
-    // drawn, so the two read apart. A mirrored cut flips them with it.
+    // drawn, so the two read apart. They lie where the cut puts them.
     canvas::draw_objects(
         &painter,
         snap,
@@ -3537,26 +4306,21 @@ fn cut_canvas(
         t,
         mat_rgb,
         faded,
-        canvas::ObjectLayer::UnderToolpaths,
+        layer,
+        &strengths,
         None,
-        &[],
-        |id| flipped_at(snap, id),
+        |id| placed_at(snap, id),
         None,
     );
     // The test numbers, to read the guide against; never in the
     // simulation, which shows only what the knife does.
     if !sim_view {
-        canvas::draw_pattern_numbers(&painter, snap, &view, t, true, None, |_| None);
+        canvas::draw_pattern_numbers(&painter, snap, &view, true, None, |id| placed_at(snap, id));
     }
     if !sim_view && snap.several_steps() {
-        let key = (
-            snap.doc_id,
-            snap.doc_rev,
-            snap.profiles_rev,
-            snap.materials_rev,
-        );
+        let key = snap.estimate_key();
         let inks = step_inks(snap, t, mat_rgb);
-        for plan in st.estimates.other_plans(key, snap.active_step.0) {
+        for plan in st.estimates.other_plans(&key, snap.active_step.0) {
             draw_step_lines(
                 &painter,
                 &view,
@@ -3575,16 +4339,24 @@ fn cut_canvas(
             &painter,
             &view,
             rect,
-            job,
+            (&job.plan.toolpaths, job.plan.home),
             visible,
             (
                 contrast,
                 canvas::rgb(canvas::cut_colour(mat_rgb)),
-                canvas::weed_rgb(mat_rgb, t),
+                (
+                    canvas::weed_rgb(mat_rgb, t),
+                    weed_look(std::iter::once(&job.plan.toolpaths[..]), &view),
+                ),
             ),
             &step_inks(snap, t, mat_rgb),
             &mut st.labels,
-            st.show,
+            CutShow {
+                // It runs to the origin of before.
+                travel: st.show.travel && st.start_drag.is_none(),
+                ..st.show
+            },
+            band.as_ref().map(|b| (b.band, band_colour(b, t), t)),
         );
         if crowded {
             // Above the notices while they show there, so both stay
@@ -3611,7 +4383,10 @@ fn cut_canvas(
             painter.galley(at - Vec2::new(0.0, size.y), galley, t.text_dim);
         }
     }
-    canvas::draw_area(&painter, snap, &view, t, contrast);
+    canvas::draw_area(&painter, snap, area, &roll_view, t, contrast);
+    if let Some(band) = &band {
+        draw_start_words(ui, &painter, band, (snap, st.start_drag.as_ref()), t);
+    }
     canvas::draw_rulers(&painter, rect, &view, t);
 }
 
@@ -3628,7 +4403,9 @@ fn sim_canvas(
     (mat, contrast): ([u8; 3], Color32),
 ) {
     use super::simulate::{self as sim, DrawInput};
+    let travel = st.start_drag.is_none();
     let input = |view, t_mm, faded| DrawInput {
+        travel,
         view,
         mat,
         contrast,
@@ -3684,34 +4461,42 @@ fn step_inks(snap: &Snapshot, t: &Tokens, mat_rgb: [u8; 3]) -> HashMap<u64, (Col
         .collect()
 }
 
-/// Draws the first `visible` toolpaths: the cut lines, dotted travel moves
-/// from the device home, a start dot, a direction arrow and the order
+/// Whether a toolpath gets an order number and counts as a path: the
+/// alignment cut in the waste is no part of the design.
+fn is_numbered(t: &Toolpath) -> bool {
+    t.kind != flatcraft_path::ToolpathKind::Alignment
+}
+
+/// Draws the first `visible` of the toolpaths `paths`: the cut lines, dotted
+/// travel moves from the device's `home`, a start dot, a direction arrow and the order
 /// number. `show` leaves out the order (numbers, dots and arrows), the
 /// travel and the weed paths. Returns true when the order numbers are
-/// left out because too many starts are on screen.
+/// left out because too many starts are on screen. The alignment cut has no
+/// number and no start dot.
 /// Cut moves, start dots and arrows are in the cut magenta (`cut`), weed
 /// paths dashed in the weed blue (`weed`), travel and the order numbers in
 /// the mat's contrast colour, so all read on any mat. With several steps
 /// (`steps` not empty) each cut move and start dot is in its object's
 /// step colour, and the active step's lines are drawn last, on top.
+/// `band` is the band at the start of a roll, which a number may lie on.
 #[allow(clippy::too_many_arguments)]
-fn draw_toolpaths(
+pub(crate) fn draw_toolpaths(
     painter: &egui::Painter,
     view: &CanvasView,
     rect: Rect,
-    job: &Arc<JobResult>,
+    (paths, home): (&[Toolpath], kurbo::Point),
     visible: usize,
-    (contrast, cut, weed): (Color32, Color32, Color32),
+    (contrast, cut, (weed, weed_line)): (Color32, Color32, (Color32, PlanLook)),
     steps: &HashMap<u64, (Color32, bool)>,
     cache: &mut LabelCache,
     show: CutShow,
+    band: Option<(Rect, Color32, &Tokens)>,
 ) -> bool {
-    let paths = &job.plan.toolpaths;
     let inks = (contrast, cut, weed);
     let travel_look = plan_look(PlanLine::Travel);
     let travel = plan_colour(travel_look, inks);
     let font = fonts::medium(10.0);
-    let mut at = job.plan.home;
+    let mut at = home;
     // On-screen starts with their order number and direction.
     let mut starts: Vec<(usize, Pos2)> = Vec::new();
     let mut arrows: Vec<(Pos2, Vec2)> = Vec::new();
@@ -3721,7 +4506,9 @@ fn draw_toolpaths(
     // The active step's lines and start dots, drawn after the others.
     let mut on_top: Vec<(Vec<Pos2>, PlanLook, Color32, f32)> = Vec::new();
     let mut dots_on_top: Vec<(Pos2, Color32)> = Vec::new();
+    let mut number = 0;
     for (i, tp) in paths.iter().take(visible).enumerate() {
+        number += usize::from(is_numbered(tp));
         let Some(first) = tp.points.first().copied() else {
             continue;
         };
@@ -3738,7 +4525,11 @@ fn draw_toolpaths(
             plan_stroke(painter, &[a, start], travel_look, travel, travel_look.width);
         }
         let pts = screen_polyline(view, &tp.points);
-        let look = plan_look(flatcraft_engine::preview::plan_line(tp.kind));
+        let look = if weed_path {
+            weed_line
+        } else {
+            plan_look(flatcraft_engine::preview::plan_line(tp.kind))
+        };
         // The newest drawn path stands out while the timeline is scrubbed.
         let width = if i + 1 == visible && visible < paths.len() {
             look.width + 1.0
@@ -3761,7 +4552,7 @@ fn draw_toolpaths(
         } else {
             plan_stroke(painter, &pts, look, colour, width);
         }
-        if !show.order {
+        if !show.order || !is_numbered(tp) {
             continue;
         }
         if top {
@@ -3770,7 +4561,7 @@ fn draw_toolpaths(
             painter.circle_filled(start, 3.0, ink);
         }
         if rect.contains(start) {
-            starts.push((i + 1, start));
+            starts.push((number, start));
         }
     }
     for (pts, look, colour, width) in on_top {
@@ -3782,23 +4573,71 @@ fn draw_toolpaths(
     if !show.order {
         return false;
     }
-    let key = LabelKey {
-        plan: job.clone(),
-        visible,
-        view: *view,
-        rect,
-    };
-    let Some(labels) = cache.get(key, &starts) else {
+    let Some(labels) = cache.get(&starts) else {
         return true;
     };
     for (start, dir) in arrows {
         painter.arrow(start + dir * 4.0, dir * 12.0, Stroke::new(1.5, cut));
     }
-    for l in labels.iter() {
-        painter.text(l.at, Align2::LEFT_BOTTOM, &l.text, font.clone(), contrast);
+    // Only a number that lies mostly on the band counts as on it: one that
+    // touches it reads as it is.
+    let on_band = |at: Rect| {
+        band.filter(|(band, ..)| {
+            let on = band.intersect(at);
+            on.is_positive() && on.area() * 2.0 > at.area()
+        })
+    };
+    let numbers: Vec<(Rect, Arc<egui::Galley>)> = labels
+        .iter()
+        .map(|l| {
+            let text = painter.layout_no_wrap(l.text.clone(), font.clone(), contrast);
+            (Align2::LEFT_BOTTOM.anchor_size(l.at, text.size()), text)
+        })
+        .collect();
+    // On plates of the band's own yellow, so no arrow runs through the
+    // digits. All of them first: none covers a number beside it.
+    for (at, _) in &numbers {
+        if let Some((band, yellow, _)) = on_band(*at) {
+            let plate = at.intersect(band).expand(metrics::SPACE_2);
+            painter.rect_filled(plate, 0.0, yellow);
+        }
+    }
+    // Kept material may be as light as the digits on a dark mat: a thin rim
+    // of the other end keeps them readable on every ground.
+    let rim = if contrast.intensity() > 0.5 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    for (at, text) in numbers {
+        match on_band(at) {
+            // The mat's contrast colour may be white.
+            Some((.., t)) => {
+                painter.galley_with_override_text_color(at.min, text, t.start_band_ink);
+            }
+            None => {
+                for by in RIM {
+                    let text = text.clone();
+                    painter.galley_with_override_text_color(at.min + by, text, rim);
+                }
+                painter.galley(at.min, text, contrast);
+            }
+        }
     }
     false
 }
+
+/// Where the rim of an order number is drawn, around its digits.
+const RIM: [Vec2; 8] = [
+    Vec2::new(-1.0, 0.0),
+    Vec2::new(1.0, 0.0),
+    Vec2::new(0.0, -1.0),
+    Vec2::new(0.0, 1.0),
+    Vec2::new(-0.7, -0.7),
+    Vec2::new(0.7, -0.7),
+    Vec2::new(-0.7, 0.7),
+    Vec2::new(0.7, 0.7),
+];
 
 /// An order number label: its bottom-left corner and its text.
 #[derive(Debug, Clone, PartialEq)]
@@ -3867,47 +4706,29 @@ pub fn place_labels(starts: &[(usize, Pos2)]) -> Vec<Label> {
     out
 }
 
-/// What the placed labels were made for: the plan, how many toolpaths are
-/// drawn, the view and the canvas.
-#[derive(Debug, Clone)]
-pub struct LabelKey {
-    /// The plan. Holding it keeps its address from being reused, and keys
-    /// compare it with `Arc::ptr_eq`, never by content.
-    pub plan: Arc<JobResult>,
-    pub visible: usize,
-    pub view: CanvasView,
-    pub rect: Rect,
-}
-
-impl PartialEq for LabelKey {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.plan, &other.plan)
-            && self.visible == other.visible
-            && self.view == other.view
-            && self.rect == other.rect
-    }
-}
-
-/// The order numbers of the last frame, reused while nothing moved.
+/// The order numbers of the last frame, reused while nothing moved: they
+/// follow from the starts on screen alone, whatever plan and view those
+/// come from.
 #[derive(Debug, Clone, Default)]
 pub struct LabelCache {
-    key: Option<LabelKey>,
+    /// The on-screen starts the labels were placed for.
+    starts: Vec<(usize, Pos2)>,
     labels: Option<Arc<Vec<Label>>>,
     /// How often labels were placed (tests).
     pub placed: usize,
 }
 
 impl LabelCache {
-    /// The labels for `key`, placing them from `starts` (on-screen starts
-    /// only) when the key changed. `None` when there are more than
-    /// [`MAX_LABELS`] starts.
-    pub fn get(&mut self, key: LabelKey, starts: &[(usize, Pos2)]) -> Option<Arc<Vec<Label>>> {
-        if self.key.as_ref() != Some(&key) {
-            self.key = Some(key);
-            self.labels = (starts.len() <= MAX_LABELS).then(|| {
-                self.placed += 1;
-                Arc::new(place_labels(starts))
-            });
+    /// The labels of `starts` (on-screen starts only), placed when they
+    /// changed. `None` when there are more than [`MAX_LABELS`].
+    pub fn get(&mut self, starts: &[(usize, Pos2)]) -> Option<Arc<Vec<Label>>> {
+        if starts.len() > MAX_LABELS {
+            return None;
+        }
+        if self.labels.is_none() || self.starts != starts {
+            self.placed += 1;
+            self.starts = starts.to_vec();
+            self.labels = Some(Arc::new(place_labels(starts)));
         }
         self.labels.clone()
     }
@@ -4015,43 +4836,20 @@ mod tests {
         static PLAN: Arc<JobResult> = plan();
     }
 
-    fn key(visible: usize, px: f32) -> LabelKey {
-        LabelKey {
-            plan: PLAN.with(Arc::clone),
-            visible,
-            view: CanvasView {
-                offset: Vec2::ZERO,
-                px_per_mm: px,
-            },
-            rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(500.0)),
-        }
-    }
-
     #[test]
-    fn labels_are_placed_once_per_view() {
+    fn labels_are_placed_once_while_the_starts_stay() {
         let mut cache = LabelCache::default();
         let starts = [(1, Pos2::new(10.0, 10.0)), (2, Pos2::new(50.0, 10.0))];
-        let a = cache.get(key(2, 2.0), &starts).unwrap();
-        let b = cache.get(key(2, 2.0), &starts).unwrap();
+        let a = cache.get(&starts).unwrap();
+        let b = cache.get(&starts).unwrap();
         assert!(Arc::ptr_eq(&a, &b));
         assert_eq!(cache.placed, 1);
-        cache.get(key(2, 3.0), &starts);
-        cache.get(key(1, 3.0), &starts[..1]);
-        assert_eq!(cache.placed, 3);
-    }
-
-    #[test]
-    fn an_equal_but_new_plan_places_labels_again() {
-        let mut cache = LabelCache::default();
-        let starts = [(1, Pos2::new(10.0, 10.0))];
-        cache.get(key(1, 2.0), &starts);
-        let mut other = key(1, 2.0);
-        other.plan = Arc::new((*other.plan).clone());
-        assert_eq!(*other.plan, *key(1, 2.0).plan);
-        cache.get(other.clone(), &starts);
-        assert_eq!(cache.placed, 2);
-        cache.get(other, &starts);
-        assert_eq!(cache.placed, 2);
+        // Another place, another number, one less: each is placed again.
+        cache.get(&[(1, Pos2::new(10.0, 10.0)), (2, Pos2::new(60.0, 10.0))]);
+        cache.get(&[(1, Pos2::new(10.0, 10.0)), (3, Pos2::new(60.0, 10.0))]);
+        let one = cache.get(&starts[..1]).unwrap();
+        assert_eq!(cache.placed, 4);
+        assert_eq!(one.len(), 1);
     }
 
     #[test]
@@ -4060,12 +4858,8 @@ mod tests {
         let many: Vec<(usize, Pos2)> = (0..=MAX_LABELS)
             .map(|i| (i + 1, Pos2::new(i as f32, 0.0)))
             .collect();
-        assert!(cache.get(key(many.len(), 2.0), &many).is_none());
-        assert!(
-            cache
-                .get(key(MAX_LABELS, 2.0), &many[..MAX_LABELS])
-                .is_some()
-        );
+        assert!(cache.get(&many).is_none());
+        assert!(cache.get(&many[..MAX_LABELS]).is_some());
     }
 
     /// The travel dots drawn for `job` with `show`: the centres of the
@@ -4085,12 +4879,17 @@ mod tests {
                 &painter,
                 &view,
                 rect,
-                job,
+                (&job.plan.toolpaths, job.plan.home),
                 job.plan.toolpaths.len(),
-                (contrast, Color32::RED, Color32::BLUE),
+                (
+                    contrast,
+                    Color32::RED,
+                    (Color32::BLUE, plan_look(PlanLine::Weed)),
+                ),
                 &HashMap::new(),
                 &mut LabelCache::default(),
                 show,
+                None,
             );
         });
         out.textures_delta.clear();
@@ -4160,12 +4959,13 @@ mod tests {
                 &painter,
                 &view,
                 rect,
-                &job,
+                (&job.plan.toolpaths, job.plan.home),
                 job.plan.toolpaths.len(),
-                (contrast, cut, weed_ink),
+                (contrast, cut, (weed_ink, plan_look(PlanLine::Weed))),
                 &HashMap::new(),
                 &mut LabelCache::default(),
                 CutShow::default(),
+                None,
             );
         });
         out.textures_delta.clear();
@@ -4205,6 +5005,55 @@ mod tests {
             canvas::rgb(canvas::cut_colour(mat)),
             canvas::rgb(flatcraft_engine::preview::picture_ink(PlanInk::Cut, mat))
         );
+    }
+
+    /// Dashes cost by their length on screen, whatever the number of
+    /// points: weed paths of a file somebody edited that are kilometres
+    /// long are drawn as plain lines.
+    #[test]
+    fn weed_paths_too_long_for_dashes_are_plain_lines() {
+        let far = 100_000.0;
+        let lines = |turns: usize| {
+            let points = (0..=turns)
+                .map(|i| kurbo::Point::new(if i % 2 == 0 { 0.0 } else { far }, i as f64))
+                .collect();
+            let mut weed = Toolpath::new(points, false, PLAN.with(|p| p.plan.toolpaths[0].source));
+            weed.kind = flatcraft_path::ToolpathKind::Weed;
+            let ctx = egui::Context::default();
+            let view = CanvasView {
+                offset: Vec2::ZERO,
+                px_per_mm: 2.0,
+            };
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                draw_toolpaths(
+                    &ui.painter().clone(),
+                    &view,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0)),
+                    (std::slice::from_ref(&weed), kurbo::Point::ZERO),
+                    1,
+                    (
+                        Color32::WHITE,
+                        Color32::RED,
+                        (
+                            Color32::BLUE,
+                            weed_look(std::iter::once(std::slice::from_ref(&weed)), &view),
+                        ),
+                    ),
+                    &HashMap::new(),
+                    &mut LabelCache::default(),
+                    CutShow {
+                        travel: false,
+                        order: false,
+                        ..CutShow::default()
+                    },
+                    None,
+                );
+            });
+            out.textures_delta.clear();
+            out.shapes.len()
+        };
+        assert!(lines(1) > 1000, "a long one is still dashed");
+        assert_eq!(lines(40), 1, "one plain line");
     }
 
     #[test]

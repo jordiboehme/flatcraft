@@ -1047,7 +1047,7 @@ pub fn draw_frames(
     live: Option<(u64, Rect)>,
     t: &Tokens,
 ) {
-    let stroke = Stroke::new(canvas::SELECTION_STROKE, t.accent_prepare);
+    let stroke = Stroke::new(canvas::SELECTION_STROKE, t.accent_layout);
     for g in groups {
         let frame = match live {
             Some((lg, f)) if lg == *g => Some(f),
@@ -1077,7 +1077,7 @@ pub fn draw_drop_target(
     painter.rect_stroke(
         view.rect_to_screen(f),
         0.0,
-        Stroke::new(canvas::SELECTION_STROKE, t.accent_prepare),
+        Stroke::new(canvas::SELECTION_STROKE, t.accent_layout),
         egui::StrokeKind::Middle,
     );
 }
@@ -1172,7 +1172,7 @@ pub fn draw_tool(
     tool: &FrameTool,
     t: &Tokens,
 ) {
-    let stroke = Stroke::new(canvas::SELECTION_STROKE, t.accent_prepare);
+    let stroke = Stroke::new(canvas::SELECTION_STROKE, t.accent_layout);
     let shown = match tool.drag {
         Some((a, b)) => frame_of_drag(tool, a, b),
         None => tool.suggestion,

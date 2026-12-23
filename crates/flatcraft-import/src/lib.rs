@@ -26,6 +26,23 @@ pub enum ImportError {
         "A picture in this PDF is too large to read (more than 512 MB unpacked). FlatCraft cuts only the lines of a PDF, so save it without the pictures and try again."
     )]
     PdfImageTooLarge,
+    /// An arc, circle or rounded corner that would become more than
+    /// [`svg::MAX_ARC_CURVES`] curves.
+    #[error(
+        "The file has a curve with a radius far too large to draw. Fix or delete that shape in your drawing app, then import the file again."
+    )]
+    CurveTooLarge,
+    /// An SVG picture inside an SVG that breaks one of these limits. The
+    /// person sees no such shape in the drawing, only the picture.
+    #[error(
+        "A picture in the file is too large or too detailed to read. FlatCraft cuts only lines, so delete the picture in your drawing app, then import the file again."
+    )]
+    SvgPictureTooLarge,
+    /// More than [`svg::MAX_SEGMENTS`] lines and curves.
+    #[error(
+        "The file draws more than 5 million lines and curves, far too many to cut. Simplify its paths in your drawing app, or import it in parts."
+    )]
+    TooManySegments,
 }
 
 impl ImportError {
@@ -39,6 +56,9 @@ impl ImportError {
             ),
             ImportError::TooLarge => "The pasted data is larger than 50 MB.".into(),
             ImportError::UnpacksTooLarge => "The pasted data unpacks to more than 50 MB.".into(),
+            ImportError::CurveTooLarge => "The pasted data has a curve with a radius far too large to draw. Fix or delete that shape in the app it comes from, then copy it again.".into(),
+            ImportError::SvgPictureTooLarge => "A picture in the pasted data is too large or too detailed to read. FlatCraft cuts only lines, so copy the drawing without the picture.".into(),
+            ImportError::TooManySegments => "The pasted data draws more than 5 million lines and curves, far too many to cut. Simplify its paths in the app it comes from, or paste it in parts.".into(),
             ImportError::ImageTooLarge { .. } | ImportError::PdfImageTooLarge => self.to_string(),
         }
     }
@@ -104,6 +124,9 @@ mod tests {
                 height: 10,
             }
             .to_string(),
+            ImportError::CurveTooLarge.to_string(),
+            ImportError::SvgPictureTooLarge.to_string(),
+            ImportError::TooManySegments.to_string(),
         ];
         assert_eq!(texts[0], "The file could not be parsed: bad tag.");
         assert_eq!(texts[1], "The file is larger than 50 MB.");
@@ -125,6 +148,9 @@ mod tests {
                 height: 10,
             },
             ImportError::PdfImageTooLarge,
+            ImportError::CurveTooLarge,
+            ImportError::SvgPictureTooLarge,
+            ImportError::TooManySegments,
         ];
         assert_eq!(
             errors[0].pasted_text(),

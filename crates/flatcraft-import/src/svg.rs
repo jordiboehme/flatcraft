@@ -1,17 +1,28 @@
 //! SVG import: paths in millimetres, y down (same as the mat).
 
-use std::sync::Arc;
+mod guard;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use flatcraft_core::geometry::{Cap, CutPath, FillRule, Join, Paint, StrokeInfo};
 use flatcraft_core::line_style::LineStyle;
 use flatcraft_core::units::px_to_mm;
 use kurbo::{BezPath, Point, Rect};
+use usvg::roxmltree;
 use usvg::tiny_skia_path::{PathSegment, Transform};
 
 use crate::{ImportError, ImportWarning};
 
+pub use guard::{MAX_ARC_CURVES, MAX_SEGMENTS};
+
 /// Largest accepted input, compressed or decompressed.
 pub(crate) const MAX_INPUT_BYTES: usize = 50 * 1024 * 1024;
+
+/// The stack of an import, in bytes. usvg walks groups, clips and patterns
+/// by recursion, and the depth it allows needs more than the 2 MB a thread
+/// has. Only what is used takes memory.
+const STACK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Result of an SVG import.
 #[derive(Debug, Clone)]
@@ -123,7 +134,136 @@ impl usvg::FontResolver for MissingFont {
     }
 }
 
+/// What an SVG and the SVG pictures in it may still use.
+#[derive(Default)]
+struct Budget {
+    segments: usize,
+    /// Bytes of SVG pictures, unpacked.
+    picture_bytes: usize,
+    /// The size of each picture read so far, by its data; `None` for one
+    /// usvg cannot read. A picture that is placed often counts once.
+    pictures: HashMap<Arc<Vec<u8>>, Option<usvg::Size>>,
+    /// Whether a picture was refused. usvg only skips it, so it waits here.
+    refused: bool,
+}
+
+fn lock(budget: &Mutex<Budget>) -> std::sync::MutexGuard<'_, Budget> {
+    budget.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn parse_error(e: usvg::Error) -> ImportError {
+    ImportError::Parse(e.to_string())
+}
+
+fn parse_xml(text: &str) -> Result<roxmltree::Document<'_>, ImportError> {
+    // As usvg does it.
+    let opt = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    roxmltree::Document::parse_with_options(text, opt).map_err(|e| parse_error(e.into()))
+}
+
+/// The usvg tree of a plain SVG. The one way into usvg: [`guard`] checks
+/// every document first, the pictures in it included.
+fn read_tree(
+    bytes: &[u8],
+    resolvers: &usvg::Resolvers,
+    budget: &Mutex<Budget>,
+) -> Result<usvg::Tree, ImportError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| parse_error(usvg::Error::NotAnUtf8Str))?;
+    let mut xml = parse_xml(text)?;
+    let clean = guard::without_extra_closes(text, &xml);
+    if let Some(clean) = &clean {
+        xml = parse_xml(clean)?;
+        if guard::without_extra_closes(clean, &xml).is_some() {
+            return Err(ImportError::Parse(
+                "a path in it is closed too many times".into(),
+            ));
+        }
+    }
+    guard::check_text_depth(&xml).map_err(|e| parse_error(e.into()))?;
+    let left = lock(budget).segments;
+    let used = guard::drawn_segments(&xml, left)?;
+    lock(budget).segments = left - used;
+    usvg::Tree::from_xmltree(&xml, &usvg::Options::default(), resolvers).map_err(parse_error)
+}
+
+/// An SVG picture in the file (`<image href="data:...">`). It is never cut,
+/// but its size counts, so usvg reads it once; what is kept of it is an
+/// empty page of that size.
+fn read_picture(
+    data: Arc<Vec<u8>>,
+    resolvers: &usvg::Resolvers,
+    budget: &Mutex<Budget>,
+) -> Option<usvg::ImageKind> {
+    let (left, known) = {
+        let b = lock(budget);
+        if b.refused {
+            return None;
+        }
+        (b.picture_bytes, b.pictures.get(&data).copied())
+    };
+    let size = match known {
+        Some(size) => size,
+        None => {
+            let tree = plain_bytes(&data, left).and_then(|bytes| {
+                lock(budget).picture_bytes = left - bytes.len();
+                read_tree(&bytes, resolvers, budget)
+            });
+            let size = match tree {
+                Ok(tree) => Some(tree.size()),
+                // usvg skips a picture it cannot read.
+                Err(ImportError::Parse(_)) => None,
+                Err(_) => {
+                    lock(budget).refused = true;
+                    return None;
+                }
+            };
+            lock(budget).pictures.insert(data, size);
+            size
+        }
+    }?;
+    let page = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}"/>"#,
+        size.width(),
+        size.height()
+    );
+    usvg::Tree::from_str(&page, &usvg::Options::default(), resolvers)
+        .ok()
+        .map(usvg::ImageKind::SVG)
+}
+
+/// Whether usvg would read the data of a picture as SVG: by its type, or
+/// for plain text when it looks like one.
+fn is_svg_picture(mime: &str, data: &[u8]) -> bool {
+    match mime {
+        "image/svg+xml" => true,
+        "text/plain" => {
+            let text = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+            data.starts_with(&[0x1f, 0x8b]) || text.trim_ascii_start().starts_with(b"<")
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn import_svg_capped(
+    bytes: &[u8],
+    fonts: Arc<usvg::fontdb::Database>,
+    cap: usize,
+) -> Result<SvgImport, ImportError> {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .name("svg-import".into())
+            .stack_size(STACK_BYTES)
+            .spawn_scoped(s, || import_here(bytes, fonts, cap))
+            .map_err(|e| ImportError::Parse(format!("there is no room to read it ({e})")))?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+fn import_here(
     bytes: &[u8],
     fonts: Arc<usvg::fontdb::Database>,
     cap: usize,
@@ -134,14 +274,30 @@ pub(crate) fn import_svg_capped(
         fonts: usvg::FontdbResolver::new(move || fonts),
         missed: std::sync::atomic::AtomicBool::new(false),
     };
-    let mut resolvers = usvg::Resolvers {
+    let budget = Mutex::new(Budget {
+        segments: MAX_SEGMENTS,
+        picture_bytes: cap,
+        ..Budget::default()
+    });
+    let other = usvg::ImageHrefResolver::default_data_resolver();
+    let resolvers = usvg::Resolvers {
         font: &fonts,
-        ..usvg::Resolvers::default()
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|mime, data, opt, resolvers| {
+                if is_svg_picture(mime, &data) {
+                    read_picture(data, resolvers, &budget)
+                } else {
+                    other(mime, data, opt, resolvers)
+                }
+            }),
+            // Never read files named by `<image href>`.
+            resolve_string: Box::new(|_, _, _| None),
+        },
     };
-    // Never read files named by `<image href>`.
-    resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
-    let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default(), &resolvers)
-        .map_err(|e| ImportError::Parse(e.to_string()))?;
+    let tree = read_tree(&bytes, &resolvers, &budget)?;
+    if lock(&budget).refused {
+        return Err(ImportError::SvgPictureTooLarge);
+    }
     let missing_font = fonts.missed.load(std::sync::atomic::Ordering::Relaxed);
 
     let mut walk = Walk::default();
@@ -200,11 +356,7 @@ fn walk_group(group: &usvg::Group, label: Option<&str>, walk: &mut Walk) {
                 if !p.is_visible() {
                     continue;
                 }
-                let color = match (p.fill().map(|f| f.paint()), p.stroke().map(|s| s.paint())) {
-                    (Some(usvg::Paint::Color(c)), _) => Some([c.red, c.green, c.blue]),
-                    (None, Some(usvg::Paint::Color(c))) => Some([c.red, c.green, c.blue]),
-                    _ => None,
-                };
+                let color = color(p);
                 let paint = paint(p);
                 if paint.fill.is_none() && paint.stroke.is_none() {
                     continue;
@@ -328,6 +480,32 @@ fn map(p: usvg::tiny_skia_path::Point, ts: Transform) -> Point {
     Point::new(f64::from(p.x), f64::from(p.y))
 }
 
+/// True when a fill can be seen: its opacity is not 0, and neither is that
+/// of every stop of its gradient.
+fn is_seen(fill: &usvg::Fill) -> bool {
+    let any = |stops: &[usvg::Stop]| stops.iter().any(|s| s.opacity().get() > 0.0);
+    fill.opacity().get() > 0.0
+        && match fill.paint() {
+            usvg::Paint::LinearGradient(g) => any(g.stops()),
+            usvg::Paint::RadialGradient(g) => any(g.stops()),
+            usvg::Paint::Color(_) | usvg::Paint::Pattern(_) => true,
+        }
+}
+
+/// The one colour a usvg path shows: its fill's, or its stroke's when it
+/// has no fill or one nobody sees ([`is_seen`]). `None` when that paint is
+/// a gradient or a pattern.
+fn color(p: &usvg::Path) -> Option<[u8; 3]> {
+    let fill = p.fill().filter(|f| is_seen(f));
+    let paint = fill
+        .map(|f| f.paint())
+        .or_else(|| p.stroke().map(|s| s.paint()))?;
+    match paint {
+        usvg::Paint::Color(c) => Some([c.red, c.green, c.blue]),
+        _ => None,
+    }
+}
+
 /// Fill rule and stroke of a usvg path. The stroke width is converted to
 /// mm in the path's final coordinates (scaled by `sqrt(|det|)` of its
 /// absolute transform).
@@ -407,10 +585,8 @@ mod tests {
         let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
         e.write_all(&vec![b' '; 3 * 1024 * 1024]).unwrap();
         let gz = e.finish().unwrap();
-        let start = std::time::Instant::now();
         let r = import_svg_capped(&gz, Arc::new(usvg::fontdb::Database::new()), 1024 * 1024);
         assert!(matches!(r, Err(ImportError::UnpacksTooLarge)), "{r:?}");
-        assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

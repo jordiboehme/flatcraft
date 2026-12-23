@@ -1,4 +1,4 @@
-//! Cut selected only: a one-off send of some objects (`job.send` with
+//! Send selected only: a one-off send of some objects (`job.send` with
 //! `ids`) that changes no Skip flag, and a test pattern cut that way left
 //! out of the next full send until it is put back.
 
@@ -390,7 +390,7 @@ fn the_window_sends_only_the_selection_and_lands_the_mark() {
     .unwrap();
     let start = Instant::now();
     let sent = loop {
-        if let Some(r) = prepared_reply(&runner, id, doc_id) {
+        if let Some(r) = prepared_reply(&runner, id, Some(doc_id)) {
             break r.unwrap();
         }
         assert!(start.elapsed() < Duration::from_secs(20), "the job ends");
@@ -440,7 +440,7 @@ fn ids_that_are_not_there_or_not_cut_are_refused() {
     assert_eq!(
         e,
         CommandError::Refused(
-            "Nothing you selected is cut: it is hidden or set to Skip cutting.".into()
+            "Nothing you selected can be sent: it is hidden or set to Skip.".into()
         )
     );
     let _ = a;
@@ -546,12 +546,12 @@ fn empty_ids_send_the_selection() {
 
     run(&mut s, "object.select", json!({ "ids": [] }));
     let nothing = CommandError::Refused(
-        "Select what to cut in Prepare first. Cut selected only sends just that.".into(),
+        "Select what to send in Layout first. Send selected only sends just that.".into(),
     );
     assert_eq!(send(&mut s, json!({ "ids": [] })).unwrap_err(), nothing);
     assert_eq!(
         flatcraft_engine::commands::job::NOTHING_SELECTED,
-        "Select what to cut in Prepare first. Cut selected only sends just that."
+        "Select what to send in Layout first. Send selected only sends just that."
     );
     // Off the lock, as agents run it.
     let session = Mutex::new(s);

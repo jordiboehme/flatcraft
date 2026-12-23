@@ -1,0 +1,31 @@
+Button	Help	1307 11 1341 37
+Button	Settings	1271 11 1305 37
+Button	Machines	1235 11 1269 37
+Button	Home	184 11 218 37
+Button	File	220 12 257 37
+Button	Save	259 11 293 37
+Button	Undo	295 11 329 37
+Button	Redo	331 11 365 37
+Button	Untitled 1	378 11 471 37
+Button	Close Untitled 1	450 16 466 32
+Button	New document	473 11 507 37
+Button	Workspace	16 44 111 132
+Button	Debug panel	1354 70 1380 92
+Button	Start	123 58 163 104
+Button	Pause	167 58 207 104
+Button	Stop	211 58 251 104
+Button	Cancel	255 58 296 104
+Button	Job actions	123 115 296 129
+Button	Run it again	310 58 376 104
+Button	Again actions	310 115 376 129
+Button	Clear	390 58 430 104
+Button	Undo clear	434 58 496 104
+Button	Open the journal	500 58 590 104
+Button	List actions	390 115 590 129
+Button	Collapse the Jobs panel	1358 147 1380 169
+Splitter	Resize panel	1029 136 1035 892
+canvas.prepare	inf inf -inf -inf
+canvas.cut	inf inf -inf -inf
+canvas.jobs	8 136 1032 892
+machines.rect	none
+machines.rail	none

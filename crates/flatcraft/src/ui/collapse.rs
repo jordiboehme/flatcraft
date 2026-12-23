@@ -3,7 +3,7 @@
 //! Each group goes Full (icons and labels), then Icons (icon-only buttons;
 //! each keeps its name as its accessible name and shows it in its
 //! tooltip), then Tile (only its tile, whose list holds every action; a
-//! group without a tile, like the Cut bar's steps, moves into a "»" button
+//! group without a tile, like the Prepare bar's steps, moves into a "»" button
 //! at the right end, which lists it with icons and labels, [`Mode::List`]).
 //! A group with the keep rule (the ribbon's Position and size) goes to
 //! Icons but never to a tile.

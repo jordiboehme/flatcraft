@@ -1,5 +1,5 @@
-//! The Cut timeline: a slider over the toolpath index and a Play button.
-//! Only the toolpaths up to the index are drawn. Prepare folds it away.
+//! The Prepare timeline: a slider over the toolpath index and a Play
+//! button. Only the toolpaths up to the index are drawn. Layout has none.
 //!
 //! In Simulate the timeline runs over the simulation instead: a slider
 //! over the head's travel in mm ([`SimClock`]). At 1x it plays the job in
@@ -25,6 +25,9 @@ pub struct Timeline {
     pub index: usize,
     /// Toolpaths of the current plan.
     pub total: usize,
+    /// How many of them, at the start, are drawn and played but are no path
+    /// of the design: the alignment cut.
+    pub uncounted: usize,
     /// While playing: the frame time and index playback started at.
     pub playing: Option<(f64, usize)>,
 }
@@ -35,8 +38,15 @@ impl Timeline {
         *self = Self {
             index: total,
             total,
+            uncounted: 0,
             playing: None,
         };
+    }
+
+    /// "2 of 5", in paths of the design.
+    pub fn count_text(&self) -> String {
+        let paths = |n: usize| n.saturating_sub(self.uncounted);
+        format!("{} of {}", paths(self.visible()), paths(self.total))
     }
 
     /// The number of toolpaths to draw.
@@ -80,7 +90,7 @@ pub const SIMULATE_CARD: &str = "Opens the knife simulator: it plays the job wit
 /// Why Simulate (and View > Simulation) is dimmed on an empty document.
 pub const NOTHING_TO_SIMULATE: &str = "The document is empty, so there is nothing to simulate. Import a design or open a sample first.";
 
-/// The timeline row at the bottom of the Cut workspace, with Simulate on
+/// The timeline row at the bottom of the Prepare workspace, with Simulate on
 /// its right (dimmed with its reason on an `empty` document). Returns true
 /// when Simulate was clicked.
 pub fn show(ui: &mut Ui, tl: &mut Timeline, empty: bool, t: &Tokens) -> bool {
@@ -92,7 +102,7 @@ pub fn show(ui: &mut Ui, tl: &mut Timeline, empty: bool, t: &Tokens) -> bool {
     ui.horizontal(|ui| {
         let has = tl.total > 0;
         if tl.playing.is_some() {
-            let r = icon_button(ui, Icon::Close, IconLook::Boxed, "Stop", STOP_CARD, None);
+            let r = icon_button(ui, Icon::Close, IconLook::Boxed, STOP, STOP_CARD, None);
             if r.clicked() {
                 tl.playing = None;
             }
@@ -111,9 +121,7 @@ pub fn show(ui: &mut Ui, tl: &mut Timeline, empty: bool, t: &Tokens) -> bool {
             let b = ui.add_enabled(why.is_none(), egui::Button::new(SIMULATE));
             super::groups::card(&b, SIMULATE, SIMULATE_CARD, why, false);
             simulate = b.clicked();
-            ui.label(
-                egui::RichText::new(format!("{} of {}", tl.visible(), tl.total)).color(t.text_dim),
-            );
+            ui.label(egui::RichText::new(tl.count_text()).color(t.text_dim));
             let mut index = tl.visible();
             ui.spacing_mut().slider_width =
                 (ui.available_width() - ui.spacing().item_spacing.x).max(metrics::CONTROL);
@@ -122,6 +130,8 @@ pub fn show(ui: &mut Ui, tl: &mut Timeline, empty: bool, t: &Tokens) -> bool {
                 egui::Slider::new(&mut index, 0..=tl.total.max(1)).show_value(false),
             );
             set_name(ui, &resp, "Toolpath");
+            let why = (!has).then_some(PLAN_NOTHING);
+            super::groups::card(&resp, "Toolpath", PLAN_SLIDER_CARD, why, false);
             if resp.changed() {
                 tl.index = index.min(tl.total);
                 tl.playing = None;
@@ -131,11 +141,16 @@ pub fn show(ui: &mut Ui, tl: &mut Timeline, empty: bool, t: &Tokens) -> bool {
     simulate
 }
 
-/// The hover card of Stop, in both timelines.
-pub const STOP_CARD: &str = "Stops the playback where it is.";
+/// The button that stops the playback, in both timelines: never just
+/// "Stop", which in Jobs stops the job. Its hover card.
+pub const STOP: &str = "Stop playback";
+pub const STOP_CARD: &str =
+    "Stops the playback where it is. Only the picture stops: a job that runs goes on.";
 /// The hover card of Play under the cut plan.
 pub const PLAN_PLAY_CARD: &str = "Plays the cut order: the paths show one after the other, the way the knife cuts them. It starts over when it is at the end.";
-/// Why Play under the cut plan is dimmed.
+/// The hover card of the slider under the cut plan.
+pub const PLAN_SLIDER_CARD: &str = "Shows the plan up to one path: drag it to see what is cut when. The number beside it counts the paths.";
+/// Why Play and the slider under the cut plan are dimmed.
 pub const PLAN_NOTHING: &str = "Nothing to play yet: there is no path to cut.";
 
 /// Head travel per second of playback at 1x when the run has no usable
@@ -148,7 +163,7 @@ pub const SIM_SPEEDS: [f64; 3] = [0.25, 1.0, 4.0];
 /// The hover card of the simulation time slider.
 pub const SIM_SLIDER_CARD: &str = "Drag to move the head along the job. Everything up to this point is drawn: the head's path in thin grey and the blade tip in green, amber or red. The clock beside it says how far into the job that is.";
 /// The hover card of the speed buttons.
-pub const SIM_SPEED_CARD: &str = "How fast Play runs. At 1x the job plays at about the real speed of the plotter: a minute here is about a minute of cutting. That speed is an estimate until the plotter is measured. Slow it to 0.25x to watch a corner, speed it up to 4x for a big job.";
+pub const SIM_SPEED_CARD: &str = "How fast Play runs. At 1x the whole job takes about as long here as on the plotter. The head moves at one even speed, so it does not show where the plotter slows down at corners. The time is an estimate until the plotter is measured. Slow it to 0.25x to watch a corner, speed it up to 4x for a big job.";
 /// The hover card of Play in Simulate.
 pub const SIM_PLAY_CARD: &str = "Plays the cut from the start, the head and the blade tip as they move. It starts over when it is at the end.";
 /// The hover card of the time slider in firmware mode, where the sent
@@ -159,11 +174,11 @@ pub const SENT_PLAY_CARD: &str = "Plays the path the plotter is sent, from the s
 /// The title of the clock beside the time slider.
 pub const CLOCK_TITLE: &str = "Job time (estimate)";
 /// The hover card of the clock beside the time slider.
-pub const CLOCK_CARD: &str = "How far into the job the head is, and how long the whole job takes on the plotter, in minutes and seconds. It is an estimate from a rough speed model until the plotter is measured, so a real cut can be a bit faster or slower.";
+pub const CLOCK_CARD: &str = "How far into the job the head is, and how long the whole job takes on the plotter, in minutes and seconds. The first number spreads the time evenly over the way of the head; the plotter takes more of it at corners and less on straight lines. It is an estimate from a rough speed model until the plotter is measured, so a real cut can be a bit faster or slower.";
 /// The note while a send to the simulator plays.
 pub const HOLODECK: &str = "Cutting on the holodeck...";
 /// The hover card of [`HOLODECK`].
-pub const HOLODECK_CARD: &str = "Your send to the Simulator is playing at about the real speed of the plotter. Nothing is cut, no material is used. When it reaches the end, a note says it is done. Stop or a drag on the time slider ends it quietly. The time is an estimate.";
+pub const HOLODECK_CARD: &str = "Your send to the Simulator is playing, and takes about as long as on the plotter. Nothing is cut, no material is used. When it reaches the end, a note says it is done. Stop playback or a drag on the time slider ends it quietly. The time is an estimate.";
 
 /// Why the simulation timeline is dimmed.
 pub const SIM_NOTHING: &str = "Nothing to play yet: the simulation has not finished.";
@@ -242,7 +257,8 @@ impl SimClock {
         }
     }
 
-    /// The plotter's time up to the head's place, seconds.
+    /// The plotter's time up to the head's place, seconds: the whole time
+    /// spread evenly over the travel, whatever the speed at a corner.
     pub fn elapsed_s(&self) -> f64 {
         self.t_mm.min(self.total_mm).max(0.0) / self.rate()
     }
@@ -363,7 +379,7 @@ pub fn show_sim(ui: &mut Ui, clock: &mut SimClock, has: bool, sent: bool, t: &To
     let why = (!has).then_some(SIM_NOTHING);
     ui.horizontal(|ui| {
         if clock.playing.is_some() {
-            let r = icon_button(ui, Icon::Close, IconLook::Boxed, "Stop", STOP_CARD, None);
+            let r = icon_button(ui, Icon::Close, IconLook::Boxed, STOP, STOP_CARD, None);
             if r.clicked() {
                 clock.stop();
             }

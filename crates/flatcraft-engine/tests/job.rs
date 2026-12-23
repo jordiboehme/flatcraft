@@ -8,6 +8,7 @@ use flatcraft_device::gpgl::check_safe;
 use flatcraft_device::{ProfileStore, TransportSpec};
 use flatcraft_engine::gate::{GateDecision, check_send};
 use flatcraft_engine::job::sanitize_name;
+use flatcraft_engine::jobs::stored;
 use flatcraft_engine::machines::{Machines, SaveTo};
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::registry;
@@ -250,7 +251,7 @@ fn only_skipped_objects_give_nothing_to_cut() {
     assert_eq!(
         e,
         CommandError::Refused(
-            "Nothing to cut: no visible object has cut paths. 'square' is skipped and will not be cut."
+            "Nothing to send: no visible object has cut paths. 'square' is skipped and will not be cut."
                 .into()
         )
     );
@@ -264,7 +265,7 @@ fn send_empty_document_is_refused_and_writes_nothing() {
     let e = s.execute("job.send", json!({}), Origin::User).unwrap_err();
     assert_eq!(
         e,
-        CommandError::Refused("Nothing to cut: no visible object has cut paths.".into())
+        CommandError::Refused("Nothing to send: no visible object has cut paths.".into())
     );
     assert!(files(d.out.path()).is_empty());
     assert!(s.jobs.byte_log().is_empty());
@@ -280,7 +281,7 @@ fn send_empty_document_is_refused_and_writes_nothing() {
     assert_eq!(
         e,
         CommandError::Refused(
-            "Nothing to cut: no visible object has cut paths. 'square' is hidden and will not be cut."
+            "Nothing to send: no visible object has cut paths. 'square' is hidden and will not be cut."
                 .into()
         )
     );
@@ -399,7 +400,7 @@ fn a_job_of_only_too_short_lines_says_why_nothing_is_cut() {
         .to_string();
     assert!(
         err.contains(
-            "Nothing to cut: the only cut path is shorter than half a plotter step (0.025 mm)."
+            "Nothing to send: the only cut path is shorter than half a plotter step (0.025 mm)."
         ),
         "{err}"
     );
@@ -410,7 +411,7 @@ fn a_job_of_only_too_short_lines_says_why_nothing_is_cut() {
     assert_eq!(p["nothing_to_cut"], true);
     assert_eq!(
         p["reason"],
-        "Nothing to cut: the only cut path is shorter than half a plotter step (0.025 mm)."
+        "Nothing to send: the only cut path is shorter than half a plotter step (0.025 mm)."
     );
     assert_eq!(p["issues"][0]["code"], "too_small");
 }
@@ -513,6 +514,22 @@ fn notes_carry_cut_path_labels_and_no_line_breaks() {
 fn names_are_sanitised() {
     assert_eq!(sanitize_name("square"), "square");
     assert_eq!(sanitize_name("My Badge v2.1"), "My_Badge_v2.1");
+    // Umlauts are spelled out, other marks go; a Mac stores a name with the
+    // marks apart.
+    for name in [
+        "Gewürzgläser groß Öl",
+        "Gewu\u{308}rzgla\u{308}ser groß O\u{308}l",
+    ] {
+        assert_eq!(sanitize_name(name), "Gewuerzglaeser_gross_Oel");
+    }
+    let plain = "l L o O i ae Ae oe Oe ss d D".replace(' ', "_");
+    assert_eq!(sanitize_name("ł Ł ø Ø ı æ Æ œ Œ ẞ đ Đ"), plain);
+    // Windows keeps these for devices, with any ending.
+    for (name, file) in [("aux", "aux_"), ("CON.v2", "CON_.v2"), ("Lpt1", "Lpt1_")] {
+        assert_eq!(sanitize_name(name), file);
+    }
+    assert_eq!(sanitize_name("Console"), "Console");
+    assert_eq!(sanitize_name("Café Señor Čaj 日本"), "Cafe_Senor_Caj___");
     assert_eq!(sanitize_name("../../mcp-token"), "_.._mcp-token");
     assert_eq!(sanitize_name("..\\x"), "_x");
     assert_eq!(sanitize_name("..."), "flatcraft-job");
@@ -545,8 +562,8 @@ fn agent_job_names_never_reach_the_config_dir() {
     }
     assert!(!d.config.path().join("mcp-token").exists());
     // Only FlatCraft's own cut log, which every completed send adds to,
-    // with its lock file and the job pictures, and the machines the test
-    // saved, with the lock file their writes take.
+    // with its lock file, the job pictures and the data of recent jobs, and
+    // the machines the test saved, with the lock file their writes take.
     assert_eq!(
         files(d.config.path()),
         [
@@ -554,11 +571,20 @@ fn agent_job_names_never_reach_the_config_dir() {
             flatcraft_engine::cutlog::FILE,
             flatcraft_engine::cutlog::LOCK_FILE,
             flatcraft_engine::machines::FILE_NAME,
-            flatcraft_engine::locks::MACHINES_LOCK
+            flatcraft_engine::locks::MACHINES_LOCK,
+            stored::DIR
         ],
         "{:?}",
         files(d.config.path())
     );
+    // Named by the log's ids, never by the job.
+    let mut kept: Vec<String> = flatcraft_engine::cutlog::read(d.config.path())
+        .entries
+        .iter()
+        .map(|e| format!("{}.{}", e.id, stored::EXTENSION))
+        .collect();
+    kept.sort();
+    assert_eq!(files(&d.config.path().join(stored::DIR)), kept);
 }
 
 /// A session whose File Output machine saves into `dir`.
@@ -640,7 +666,7 @@ fn agent_headless_usb_refused() {
     assert_eq!(
         check_send(Origin::Agent, &usb(), &Preferences::default(), false),
         GateDecision::Refuse(
-            "Agents may not start a job on a machine that moves a knife (a plotter or the test machine) in a headless session. Turn on 'Allow agents to start cuts' in the preferences.".into()
+            "Agents may not start a job on a machine that moves a knife (a plotter or the test machine) in a headless session. Turn on 'Allow agents to start jobs' in the preferences.".into()
         )
     );
 }
@@ -856,7 +882,7 @@ fn build_errors_go_straight_back_to_the_agent() {
         .unwrap_err();
     assert_eq!(
         e,
-        CommandError::Refused("Nothing to cut: no visible object has cut paths.".into())
+        CommandError::Refused("Nothing to send: no visible object has cut paths.".into())
     );
     assert!(s.jobs.jobs().is_empty(), "nothing was queued");
 }
@@ -1036,7 +1062,8 @@ fn saving_into(config: &Path, folder: PathBuf) -> Session {
     s
 }
 
-/// The files in `dir` but the cut log the send adds there.
+/// The files in `dir` but the cut log and the job's data the send adds
+/// there.
 #[cfg(unix)]
 fn listing(dir: &Path) -> Vec<String> {
     files(dir)
@@ -1045,6 +1072,7 @@ fn listing(dir: &Path) -> Vec<String> {
             !n.starts_with("cut-log")
                 && n != flatcraft_engine::machines::FILE_NAME
                 && !n.starts_with("machines.toml")
+                && n != stored::DIR
         })
         .collect()
 }

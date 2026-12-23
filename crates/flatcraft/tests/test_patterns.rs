@@ -11,14 +11,13 @@ use common::{
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::Workspace;
-use flatcraft::ui::settings_window::Page;
 use flatcraft_core::test_pattern::{LADDER_AVAILABLE, Preset};
 use flatcraft_engine::patterns::{GUIDE, GUIDE_TITLE};
 use flatcraft_engine::session::Origin;
 use serde_json::json;
 
 /// The hover card of Home's Test patterns card (the spec's text).
-const CARD_HINT: &str = "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Cut panel says how to read each test. Trust, but verify.";
+const CARD_HINT: &str = "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Plan panel in Prepare says how to read each test. Trust, but verify.";
 
 #[test]
 fn home_test_patterns_makes_a_quick_check_at_once() {
@@ -47,7 +46,7 @@ fn home_test_patterns_makes_a_quick_check_at_once() {
             "the notes stay as they are"
         );
     }
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
 
     // Again from Home: another new project, still without a question.
@@ -103,7 +102,7 @@ fn only_create_adds_a_pattern_from_the_ribbon_and_the_file_menu() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness_with(&dir, s, |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
@@ -113,7 +112,6 @@ fn only_create_adds_a_pattern_from_the_ribbon_and_the_file_menu() {
             workspace: a.ui.workspace,
             snap: Some(&snap),
             prepare: &a.ui.prepare,
-            show_debug: a.ui.show_debug,
             can_undo: true,
             can_redo: false,
             text_focused: false,
@@ -151,7 +149,7 @@ fn cut_with(
     let s = session(dir);
     build(&mut s.lock().unwrap());
     let mut h = harness_sized(dir, s, [1600.0, 1400.0], 8, |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h
 }
@@ -189,7 +187,7 @@ fn the_reading_guide_shows_for_a_test_sheet_only() {
     let s = session(&dir2);
     import_square(&s);
     let mut h = harness_sized(&dir2, s, [1600.0, 1400.0], 8, |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     assert!(h.query_by_label(GUIDE_TITLE).is_none());
 }
@@ -224,7 +222,7 @@ fn each_guide_line_links_its_setting() {
         .unwrap();
     assert!(!material.accesskit_node().is_disabled());
 
-    // The blade offset opens the plotter in Settings.
+    // The blade offset opens the preset in Machines.
     h.query_all_by_role_and_label(Role::Button, "Blade offset...")
         .next()
         .unwrap()
@@ -236,8 +234,9 @@ fn each_guide_line_links_its_setting() {
         .click();
     h.run_plan();
     let a = app(&h);
-    assert!(a.ui.show_settings);
-    assert_eq!(a.ui.settings.page, Page::Plotters);
+    assert!(!a.ui.show_settings);
+    assert_eq!(a.ui.workspace, Workspace::Machines);
+    assert_eq!(a.ui.manage.tab, flatcraft::ui::machines::Tab::Presets);
 }
 
 #[test]
@@ -276,8 +275,8 @@ fn a_guide_material_link_opens_the_sheets_material() {
         .expect("the guide shows")
         .scroll_to_me();
     h.run_plan();
-    // It opens the Materials window on the material the sheet is cut in
-    // (step 1's), not the active step's.
+    // It goes to Materials with the material the sheet is cut in
+    // (step 1's) picked, not the active step's.
     let link = h
         .query_all_by_role_and_label(Role::Button, "Force...")
         .next()
@@ -287,7 +286,7 @@ fn a_guide_material_link_opens_the_sheets_material() {
     h.run_plan();
     let a = app(&h);
     assert!(!a.ui.show_settings);
-    assert!(a.ui.materials.open);
+    assert_eq!(a.ui.workspace, Workspace::Materials);
     assert_eq!(
         a.ui.materials.selected.as_deref(),
         Some("adhesive-vinyl-permanent")
@@ -297,7 +296,7 @@ fn a_guide_material_link_opens_the_sheets_material() {
         flatcraft_engine::patterns::GuideSetting::Overcut,
     ] {
         let card = flatcraft::ui::cut::guide_link_card(setting);
-        assert!(card.contains("Materials window"), "{card}");
+        assert!(card.contains("Opens your material in Materials"), "{card}");
         assert!(!card.contains("for good"), "{card}");
         assert!(!card.contains('\u{2014}'), "{card}");
     }
@@ -315,7 +314,7 @@ fn the_snapshot_knows_a_pattern_and_its_page() {
         .unwrap();
     let id = r["id"].as_u64().unwrap();
     let mut h = harness_with(&dir, s.clone(), |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
@@ -394,7 +393,7 @@ fn the_arrange_preview_never_turns_a_pattern() {
         .as_u64()
         .unwrap();
     let mut h = harness_with(&dir, s.clone(), |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     common::wait_for_workers(&mut h);
     let ctx = h.ctx.clone();
@@ -444,7 +443,7 @@ fn pattern_window(
         .unwrap();
     setup(&s, id);
     let mut h = harness_sized(dir, s.clone(), [1600.0, 1400.0], 8, |a| a);
-    common::to_prepare(&mut h);
+    common::to_layout(&mut h);
     common::wait_for_workers(&mut h);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
@@ -971,7 +970,6 @@ fn every_way_to_turn_or_scale_a_pattern_is_dimmed() {
             workspace: app(&h).ui.workspace,
             snap: Some(&snap),
             prepare: &st,
-            show_debug: false,
             can_undo: true,
             can_redo: false,
             text_focused: false,
@@ -1084,7 +1082,7 @@ fn everything_at_the_default_width_holds_both_rulers() {
         .as_u64()
         .unwrap();
     let mut h = harness_with(&dir, s.clone(), |a| a);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
     h.run_plan();
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
@@ -1587,7 +1585,7 @@ fn cut_mode_and_strokes_are_dimmed_for_a_pattern() {
     use flatcraft_engine::commands::object::PATTERN_CUT_FIXED;
     let dir = tempfile::tempdir().unwrap();
     let (_s, mut h, _) = pattern_window(&dir, |_, _| {});
-    for name in ["Cut mode", "Strokes"] {
+    for name in ["Line mode", "Strokes"] {
         assert!(
             h.query_all_by_label(name)
                 .any(|n| n.accesskit_node().is_disabled()),
@@ -1657,7 +1655,7 @@ fn assert_numbers_at(
     assert!(!want.is_empty());
     let shown = painted_numbers(h, on_screen(v, page));
     assert_eq!(shown.len(), want.len(), "{shown:?} vs {want:?}");
-    let dim = app(h).tokens.text_dim;
+    let dim = on_the_mat(h);
     // The glyph's origin, before its left side bearing.
     let near = 0.6 * v.px_per_mm;
     for (n, rect) in &want {
@@ -1702,7 +1700,7 @@ fn test_numbers_are_drawn_next_to_each_test_and_never_cut() {
     );
 }
 
-/// A pattern drawn dimmed (skipped, or left out after Cut selected only)
+/// A pattern drawn dimmed (skipped, or left out after Send selected only)
 /// has its numbers dimmed with it: bright numbers would read as cut.
 #[test]
 fn test_numbers_fade_with_a_pattern_that_is_not_cut() {
@@ -1729,7 +1727,7 @@ fn test_numbers_fade_with_a_pattern_that_is_not_cut() {
         let v = view_around(&mut h, page);
         let shown = painted_numbers(&h, on_screen(&v, page));
         assert!(!shown.is_empty());
-        let faded = app(&h).tokens.text_dim.gamma_multiply(0.6);
+        let faded = on_the_mat(&h).gamma_multiply(0.6);
         assert!(
             shown.iter().all(|(_, _, c)| *c == faded),
             "left out {left_out}: {shown:?}"
@@ -1767,7 +1765,7 @@ fn the_cut_view_shows_the_numbers_and_a_single_test_has_none() {
     h.run_plan();
     // In the dim text colour: the cut order's numbers are drawn in the
     // mat's contrast colour.
-    let dim = app(&h).tokens.text_dim;
+    let dim = on_the_mat(&h);
     let canvas_rect = app(&h).ui.cut.canvas_rect;
     let inner = canvas_rect.shrink(canvas::RULER + 1.0);
     let shown = painted_numbers(&h, inner);
@@ -1794,9 +1792,68 @@ fn the_cut_view_shows_the_numbers_and_a_single_test_has_none() {
         )
         .unwrap();
     });
-    let dim = app(&h).tokens.text_dim;
+    let dim = on_the_mat(&h);
     let canvas_rect = app(&h).ui.cut.canvas_rect;
     let inner = canvas_rect.shrink(canvas::RULER + 1.0);
     let shown = painted_numbers(&h, inner);
     assert!(!shown.iter().any(|(_, _, c)| *c == dim), "{shown:?}");
+}
+
+/// The dim ink of the numbers on the mat in use.
+fn on_the_mat(h: &common::AppHarness) -> egui::Color32 {
+    let a = app(h);
+    let g = a.session.lock().unwrap();
+    let dark = a.tokens.is_dark();
+    let mat = if dark {
+        g.prefs.mat_color_dark
+    } else {
+        g.prefs.mat_color_light
+    };
+    drop(g);
+    canvas::mat_dim(mat)
+}
+
+/// The mat has a colour of its own whatever the theme is: the numbers read
+/// on that.
+#[test]
+fn the_numbers_read_on_every_mat_in_both_themes() {
+    let light = |c: u8| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let bright = |c: [u8; 3]| 0.2126 * light(c[0]) + 0.7152 * light(c[1]) + 0.0722 * light(c[2]);
+    for theme in [
+        flatcraft_engine::prefs::Theme::Dark,
+        flatcraft_engine::prefs::Theme::Light,
+    ] {
+        for mat in [
+            [0xFF; 3],
+            [0xE8, 0xEA, 0xEC],
+            [0x80; 3],
+            [0x0E, 0x35, 0x33],
+            [0x10; 3],
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let h = cut_with(&dir, |s| {
+                s.prefs.theme = theme;
+                s.prefs.mat_color_light = mat;
+                s.prefs.mat_color_dark = mat;
+                s.execute("tools.test_patterns", json!({}), Origin::User)
+                    .unwrap();
+            });
+            let inner = app(&h).ui.cut.canvas_rect.shrink(canvas::RULER + 1.0);
+            let ink = canvas::mat_dim(mat);
+            let shown = painted_numbers(&h, inner);
+            assert!(shown.iter().any(|(_, _, c)| *c == ink), "{theme:?} {mat:?}");
+            let (a, b) = (bright(mat), bright([ink.r(), ink.g(), ink.b()]));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            // On a mat in between even the strongest ink has no more.
+            let least = if mat == [0x80; 3] { 4.0 } else { 4.5 };
+            assert!(ratio >= least, "{theme:?} {mat:?}: {ratio}");
+        }
+    }
 }

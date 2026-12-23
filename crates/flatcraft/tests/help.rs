@@ -3,7 +3,7 @@
 mod common;
 use common::RunPlan;
 
-use common::{AppHarness, app, app_mut, harness, import_square, session, to_prepare};
+use common::{AppHarness, app, app_mut, harness, import_square, session, to_layout};
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable as _;
@@ -84,6 +84,12 @@ fn report_a_problem_fills_in_version_build_and_system() {
     let form = include_str!("../../../.github/ISSUE_TEMPLATE/bug_report.yml");
     assert!(form.contains("id: version") && form.contains("id: system"));
     assert!(HelpItem::ReportProblem.hint().contains("debug report"));
+    assert!(
+        HelpItem::ReportProblem
+            .hint()
+            .contains("the Prepare bar or the Jobs bar"),
+        "where the Debug panel is"
+    );
 }
 
 #[test]
@@ -245,7 +251,7 @@ fn every_prepare_key_does_what_the_shortcuts_page_says() {
         let picker = common::FakePicker::default();
         let p = picker.clone();
         let mut h = common::harness_with(&dir, sess.clone(), move |app| app.with_file_picker(p));
-        to_prepare(&mut h);
+        to_layout(&mut h);
         let undo_before = common::undo_len(&sess);
         let who = format!("{} {}", s.keys(), s.what);
         // A double-click on an object goes inside it.
@@ -402,7 +408,7 @@ fn the_shortcuts_page_lists_esc_back_to_the_job() {
         .find(|s| s.cut == Some(CutKey::BackToJob))
         .unwrap();
     assert_eq!(row.key(), Some(Key::Escape));
-    assert_eq!(row.what, "In Cut: back to the job from the simulation");
+    assert_eq!(row.what, "In Prepare: back to the job from the simulation");
 }
 
 /// The table has a row for each arrow key, and they are the nudge keys.
@@ -455,7 +461,7 @@ fn space_drag_pans_the_canvas() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness(&dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let before = app(&h).ui.prepare.view;
     let from = app(&h).ui.prepare.canvas_rect.center();
     h.hover_at(from);
@@ -1000,17 +1006,17 @@ fn docs_name_no_material_presets() {
     }
 }
 
-/// The README shows and names the Materials window, its graph, your
+/// The README shows and names the workspace Materials, its graph, your
 /// setting, the two questions of "How did it go?" and the force ladder,
-/// and the blade in Manage machines; neither it nor the material guide
-/// speaks of thumbs or of a Materials window that comes later.
+/// and the blade in Machines; neither it nor the material guide
+/// speaks of thumbs or of a part of Materials that comes later.
 #[test]
-fn readme_names_the_materials_window() {
+fn readme_names_the_materials_workspace() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
     let lower = readme.to_lowercase();
     for named in [
-        "materials window",
+        "materials workspace",
         "graph",
         "your setting",
         "how did it go?",
@@ -1029,7 +1035,7 @@ fn readme_names_the_materials_window() {
     let guide = std::fs::read_to_string(root.join("docs/materials.md"))
         .unwrap()
         .to_lowercase();
-    assert!(guide.contains("materials window"));
+    assert!(guide.contains("the materials workspace"));
     for (file, text) in [("README.md", &lower), ("docs/materials.md", &guide)] {
         for gone in [
             "thumbs",
@@ -1040,4 +1046,34 @@ fn readme_names_the_materials_window() {
             assert!(!text.contains(gone), "{file} still says \"{gone}\"");
         }
     }
+}
+
+/// The table grew by the keys of the Journal, of Materials and of Machines.
+#[test]
+fn the_shortcuts_table_has_81_rows() {
+    assert_eq!(SHORTCUTS.len(), 81);
+}
+
+/// Cmd+4 opens Jobs; the Shortcuts table has its row.
+#[test]
+fn cmd_4_opens_jobs() {
+    use egui::{Key, Modifiers};
+    use flatcraft::ui::{Workspace as W, help};
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = common::harness(&dir, common::session(&dir), false);
+    let row = help::SHORTCUTS
+        .iter()
+        .find(|r| r.key() == Some(Key::Num4) && r.modifiers == Modifiers::COMMAND)
+        .expect("a row for Cmd+4");
+    assert_eq!(row.what, help::SHOW_JOBS);
+    assert_eq!(help::SHOW_JOBS, "Show Jobs");
+    if cfg!(target_os = "macos") {
+        let ctx = h.ctx.clone();
+        let action = (row.run.expect("a global key"))(0);
+        common::app_mut(&mut h).apply(&ctx, vec![action]);
+    } else {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Num4);
+    }
+    common::RunPlan::run_plan(&mut h);
+    assert_eq!(common::app(&h).ui.workspace, W::Jobs);
 }

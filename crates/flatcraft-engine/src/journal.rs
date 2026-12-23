@@ -186,6 +186,8 @@ pub fn logged_steps(e: &CutEntry) -> Vec<LoggedStep> {
             ladder: None,
             step_id: None,
             material_type: String::new(),
+            bounds: None,
+            material_colour: None,
         }];
     }
     let mut seen: Vec<u32> = Vec::new();
@@ -306,6 +308,40 @@ fn rating_matches(e: &CutEntry, k: RatingKind) -> bool {
     }
 }
 
+/// What a design without a file is called, never [`crate::job::DEFAULT_NAME`].
+pub const UNSAVED: &str = "Unsaved design";
+
+/// What follows the engine's name of a job of a design without a file
+/// ([`crate::job::DEFAULT_NAME`]): "" or "-selection" (Send selected only);
+/// `None` for a job named after its file.
+pub fn default_rest(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix(crate::job::DEFAULT_NAME)?;
+    (rest.is_empty() || rest == "-selection").then_some(rest)
+}
+
+/// [`UNSAVED`] for the engine's name `rest` follows ([`default_rest`]).
+pub fn unsaved_name(rest: &str) -> String {
+    if rest.is_empty() {
+        UNSAVED.to_string()
+    } else {
+        format!("{UNSAVED} (selection)")
+    }
+}
+
+/// The name a person sees for a job of the design `name`: [`UNSAVED`] for
+/// the engine's own name of a design without a file, else `name`.
+pub fn person_name(name: &str, has_file: bool) -> String {
+    match default_rest(name) {
+        Some(rest) if !has_file => unsaved_name(rest),
+        _ => name.to_string(),
+    }
+}
+
+/// The name of the design of `e` ([`person_name`]).
+pub fn design_name(e: &CutEntry) -> String {
+    person_name(&e.document, e.path.is_some())
+}
+
 fn text_matches(e: &CutEntry, words: &[String]) -> bool {
     if words.is_empty() {
         return true;
@@ -315,6 +351,8 @@ fn text_matches(e: &CutEntry, words: &[String]) -> bool {
         hay.push_str(&t.to_lowercase());
         hay.push('\n');
     };
+    // As the person sees it, and as the log has it.
+    add(&design_name(e));
     add(&e.document);
     add(&e.material);
     for s in &e.steps {
@@ -337,7 +375,9 @@ fn text_matches(e: &CutEntry, words: &[String]) -> bool {
 fn compare(a: &CutEntry, b: &CutEntry, by: SortBy) -> Ordering {
     match by {
         SortBy::When => a.date.cmp(&b.date),
-        SortBy::Document => a.document.to_lowercase().cmp(&b.document.to_lowercase()),
+        SortBy::Document => design_name(a)
+            .to_lowercase()
+            .cmp(&design_name(b).to_lowercase()),
         SortBy::Machine => machine_name(a)
             .to_lowercase()
             .cmp(&machine_name(b).to_lowercase()),
@@ -408,7 +448,8 @@ pub fn cutting_steps(doc: &Document) -> Vec<StepId> {
 /// plotter's ranges; the blade depth as the blade setting only where the
 /// document's step has one (never on a pen step) and the blade is still
 /// known. An HPGL job's speed and force are never put back: the cutter's
-/// panel sets them. Everything left out gets a line that names it.
+/// panel sets them. Nor are those of a step the job ran with the other
+/// tool, and of a force ladder the force: it had several. Everything left out gets a line that names it.
 ///
 /// Refused when the job and the document have a different number of steps.
 pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
@@ -422,10 +463,7 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
             steps.len()
         ));
     }
-    let plotter = s
-        .profiles
-        .plotter(&doc.job.plotter_id)
-        .map_err(|e| crate::commands::profile_error(e).to_string())?;
+    let plotter = s.plan_plotter().map_err(|e| e.to_string())?;
     let hpgl = entry.language == CutLanguage::Hpgl;
     let [passes_lo, passes_hi] = plotter.passes_range;
     let passes_range = [passes_lo.max(1), passes_hi];
@@ -455,6 +493,12 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
                 "speed and force on step {} (set on the cutter's panel)",
                 l.name
             ));
+        } else if l.tool != step.tool {
+            let tools = match l.tool {
+                Tool::Pen => "the job drew it with a pen, this design cuts it with a blade",
+                Tool::Blade => "the job cut it with a blade, this design draws it with a pen",
+            };
+            left_out.push(format!("speed and force on step {} ({tools})", l.name));
         } else {
             put(
                 "speed",
@@ -462,12 +506,19 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
                 range(plotter.speed_range),
                 &mut left_out,
             );
-            put(
-                "force",
-                u32::from(l.force),
-                range(plotter.force_range),
-                &mut left_out,
-            );
+            if l.ladder.is_some() {
+                left_out.push(format!(
+                    "force on step {} (a force ladder tries several, so there is no one force to put back)",
+                    l.name
+                ));
+            } else {
+                put(
+                    "force",
+                    u32::from(l.force),
+                    range(plotter.force_range),
+                    &mut left_out,
+                );
+            }
         }
         put("passes", l.passes, passes_range, &mut left_out);
         if !l.material_id.is_empty() {

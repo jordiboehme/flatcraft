@@ -21,17 +21,17 @@
 
 use std::sync::Arc;
 
-use flatcraft_core::document::CutStrategy;
+use flatcraft_core::document::{CutStrategy, Tool};
 use flatcraft_device::{KnifeCompensation, Media, PlotterProfile};
 use flatcraft_path::{CORNER_DEG, Toolpath, ToolpathKind};
 use flatcraft_sim::{
     ALGORITHM_LIMIT_MM, DEVICE_LIMIT_MM, DeviceGrid, DisplaySample, END_TO_END_LIMIT_MM, Grade,
-    SimError, SimResult, SimSettings, SpotKind, TimeModel, decimate, estimate_seconds,
-    measure_kept, simulate,
+    SimError, SimResult, SimSettings, SpotKind, decimate, measure_kept, simulate,
 };
 use kurbo::Point;
 use serde_json::{Value, json};
 
+use crate::destination::Goes;
 use crate::job::{self, JobInput, JobResult};
 use crate::session::{CommandError, Session, UnlockedHook};
 
@@ -108,6 +108,11 @@ pub struct SimKey {
     /// [`Session::materials_revision`]: a new result line or an own-layer
     /// change changes what the job cuts with.
     pub materials_revision: u64,
+    /// `Preferences::roll_start_gap()` as bits: where a job on a roll
+    /// starts.
+    pub roll_gap: u64,
+    /// The machine and the preset the job was planned for.
+    pub goes: Goes,
     /// The strategy the job was planned with.
     pub strategy: CutStrategy,
     pub grid: SimGrid,
@@ -241,20 +246,29 @@ pub fn snapshot_step(
         .job
         .step(step)
         .ok_or_else(|| crate::steps::missing(step))?;
-    let plotter = s
-        .profiles
-        .plotter(&doc.job.plotter_id)
-        .map_err(crate::commands::profile_error)?;
-    let material = s.resolve_material(own, &plotter, None)?;
-    let mut input = if doc.job.steps.len() == 1 {
-        JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry())
+    // Planned for where a send of the design goes.
+    let to = s.destination(st.id())?;
+    let material = s.resolve_material(own, &to.plotter, to.machine_id())?;
+    let plotter = to.plotter;
+    let sheet = st.sheet();
+    // As `JobInput::of_step`: a pen draws its lines as they are.
+    let mut input = if doc.job.steps.len() == 1 && own.tool == Tool::Blade {
+        JobInput::from_parts_on(doc, plotter, &material, Some(&sheet))
     } else {
         // The step's part of the document's cut geometry, when the cache
         // holds the geometry of the document as it is.
-        JobInput::for_step(doc, step, plotter, &material).with_seed(st.cached_cut_geometry())
+        JobInput::for_step_on(doc, step, plotter, &material, Some(&sheet))
     }
-    // The Simulator plays the cut: flipped as a send flips it.
-    .for_cut(doc, &crate::mirror::MirrorFacts::from_session(doc, s));
+    .with_seed(st.cached_cut_geometry())
+    // For "Compare with FlatCraft's correction" on a plotter that corrects
+    // the knife itself.
+    .with_sheet(&sheet)
+    // The Simulator plays the cut: flipped and moved as a send does it.
+    .for_cut(
+        doc,
+        &crate::mirror::MirrorFacts::from_session(doc, s),
+        s.prefs.roll_start_gap(),
+    );
     let strategy = strategy.unwrap_or(input.job.primary().strategy);
     input.job.primary_mut().strategy = strategy;
     Ok(SimInput {
@@ -265,6 +279,8 @@ pub fn snapshot_step(
             doc_revision: st.revision(),
             profiles_revision: s.profiles.revision(),
             materials_revision: s.materials_revision(),
+            roll_gap: s.prefs.roll_start_gap().to_bits(),
+            goes: s.goes_to(st.id()),
             strategy,
             grid,
             step,
@@ -299,6 +315,7 @@ pub(crate) fn frozen_input(input: JobInput, key: SimKey, mat_light: [u8; 3]) -> 
 pub fn with_host_compensation(mut input: SimInput) -> SimInput {
     if input.mode == SimMode::Firmware {
         let offset_mm = input.input.plotter.blade_offset_mm;
+        make_room(&mut input.input, offset_mm);
         input.input.plotter.knife_compensation = KnifeCompensation::Host {
             offset_mm,
             pivot_threshold_deg: 0.0,
@@ -306,6 +323,26 @@ pub fn with_host_compensation(mut input: SimInput) -> SimInput {
         input.mode = SimMode::Host;
     }
     input
+}
+
+/// Room on the medium for the holder, which runs `offset_mm` ahead of a cut
+/// the plotter's firmware may put right at the edge of a roll. The run is
+/// only shown, so the grid just starts a little further in.
+fn make_room(input: &mut JobInput, offset_mm: f64) {
+    /// Whole units on every plotter.
+    const ROOM_MM: f64 = 2.0;
+    let Some(start) = &input.start else { return };
+    if start.along_mm.min(start.across_mm)
+        >= offset_mm + flatcraft_path::weed::HOST_EDGE_ROUNDING_MM
+    {
+        return;
+    }
+    for m in &mut input.plotter.media {
+        m.grid.origin_x_mm += ROOM_MM;
+        m.grid.origin_y_mm += ROOM_MM;
+        m.width_mm += 2.0 * ROOM_MM;
+        m.height_mm += 2.0 * ROOM_MM;
+    }
 }
 
 pub(crate) fn sim_error(e: SimError) -> CommandError {
@@ -363,7 +400,7 @@ fn sim_warnings(mode: SimMode, plotter: &PlotterProfile) -> Vec<String> {
     let d = plotter.blade_offset_mm;
     match mode {
         SimMode::Pen if d > 0.0 => vec![format!(
-            "The plotter preset has no knife compensation, so this simulates a blade that trails {d} mm behind the head around every corner and at every start. For a pen, set the blade offset to 0 in the Profiles window. For a knife, pick Host or Firmware compensation."
+            "The plotter preset has no knife compensation, so this simulates a blade that trails {d} mm behind the head around every corner and at every start. For a pen, set the blade offset to 0 in Machines, under Presets. For a knife, pick Host or Firmware compensation."
         )],
         _ => Vec::new(),
     }
@@ -415,7 +452,7 @@ pub(crate) fn compute_with(
         .map(|&i| job.plan.toolpaths[i].clone())
         .collect();
     let home = job.plan.home;
-    let estimate_s = estimate_seconds(&cut, home, job.settings.speed, &TimeModel::PROVISIONAL);
+    let estimate_s = crate::jobs::freeze::estimate_of(&job, &cut);
     let notes = job::toolpath_notes(&job.plan, &input.objects, &input.cut_geometry());
     let mut warnings = job.warnings.clone();
     // A pen step's tip is the pen itself: nothing trails behind the head.
@@ -470,6 +507,8 @@ fn fresh(s: &Session, key: &SimKey) -> bool {
         s.docs[i].revision() == key.doc_revision
             && s.profiles.revision() == key.profiles_revision
             && s.materials_revision() == key.materials_revision
+            && s.prefs.roll_start_gap().to_bits() == key.roll_gap
+            && s.goes_to(key.doc_id) == key.goes
     })
 }
 
@@ -489,7 +528,7 @@ pub fn store(s: &mut Session, run: Arc<SimRun>) -> bool {
     // shown, read by an agent or reused for a send as the job's own.
     let built_for_now = s
         .profiles
-        .plotter(&s.docs[i].document.job.plotter_id)
+        .plotter(&run.key.goes.preset)
         .is_ok_and(|p| p == run.job.built_for);
     if !built_for_now {
         return false;

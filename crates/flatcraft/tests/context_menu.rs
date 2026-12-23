@@ -7,8 +7,8 @@ use common::RunPlan;
 use std::path::{Path, PathBuf};
 
 use common::{
-    AppHarness, FakePicker, app, app_mut, harness, harness_with, import_square, session,
-    to_prepare, undo_len, wait_for_workers,
+    AppHarness, FakePicker, app, app_mut, harness, harness_with, import_square, session, to_layout,
+    undo_len, wait_for_workers,
 };
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
@@ -162,12 +162,13 @@ fn name(item: Item) -> String {
     }
 }
 
-const ALL: [Item; 54] = [
+const ALL: [Item; 55] = [
     Item::Duplicate,
     Item::Copies,
     Item::Offset,
     Item::EditShapes,
     Item::BreakApart,
+    Item::SplitByColour,
     Item::ConvertToPaths,
     Item::LinkCopies,
     Item::UnlinkCopies,
@@ -228,7 +229,7 @@ fn shown(h: &AppHarness) -> Vec<Item> {
         .filter_map(|n| n.accesskit_node().label())
         .collect();
     // The exact name first, else the longest label the entry starts with
-    // ("Paste in place" is no "Paste", "Cut again" no "Cut").
+    // ("Paste in place" is no "Paste", "Include again" no "Cut").
     labels
         .iter()
         .map(|l| {
@@ -299,7 +300,7 @@ fn rig(n: usize) -> Rig {
     let s = session(&dir);
     let ids = squares(&s, n);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let view = known_view(&mut h);
     Rig {
         _dir: dir,
@@ -412,6 +413,7 @@ fn the_menu_of_one_object() {
             Offset,
             EditShapes,
             BreakApart,
+            SplitByColour,
             ConvertToPaths,
             LinkCopies,
             Transform,
@@ -442,6 +444,7 @@ fn the_menu_of_one_object() {
         dimmed_items(&r.h),
         vec![
             BreakApart,
+            SplitByColour,
             ConvertToPaths,
             LinkCopies,
             Distribute,
@@ -464,7 +467,7 @@ fn trace_again_with_several_objects_is_dimmed_and_link_follows_the_design() {
     let pic = import_file(&s, &png);
     let square = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
     let st = &app(&h).ui.prepare;
@@ -506,6 +509,7 @@ fn the_menu_of_two_objects() {
             Offset,
             EditShapes,
             BreakApart,
+            SplitByColour,
             ConvertToPaths,
             LinkCopies,
             Transform,
@@ -537,6 +541,7 @@ fn the_menu_of_two_objects() {
             Copies,
             EditShapes,
             BreakApart,
+            SplitByColour,
             ConvertToPaths,
             Distribute,
             Ungroup,
@@ -569,6 +574,7 @@ fn the_menu_of_three_objects_adds_distribute() {
             Copies,
             EditShapes,
             BreakApart,
+            SplitByColour,
             ConvertToPaths,
             Ungroup,
             AutoCopyGroup,
@@ -589,7 +595,7 @@ fn the_menu_of_a_picture_offers_trace_again() {
     write_ring(&png);
     let id = import_file(&s, &png);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let rect = app(&h).ui.prepare.canvas_rect;
     let bounds = object(&s, id)["bounds_mm"].clone();
     let cx = (bounds["x0"].as_f64().unwrap() + bounds["x1"].as_f64().unwrap()) / 2.0;
@@ -682,7 +688,7 @@ fn the_menu_of_the_empty_mat() {
     // No objects: nothing to select or arrange, so those are dimmed.
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let rect = app(&h).ui.prepare.canvas_rect;
     right_click(&mut h, rect.center());
     assert_eq!(shown(&h), [&pastes[..], &rest[..]].concat());
@@ -923,7 +929,7 @@ fn reload_and_reconnect_follow_the_linked_file() {
     let picker = FakePicker::default();
     let p = picker.clone();
     let mut h = harness_with(&dir, s.clone(), move |app| app.with_file_picker(p));
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let rect = app(&h).ui.prepare.canvas_rect;
     let b = object(&s, id)["bounds_mm"].clone();
     let (cx, cy) = (
@@ -998,7 +1004,7 @@ fn mat_items_import_select_all_arrange_and_fit() {
     let picker = FakePicker::default();
     let p = picker.clone();
     let mut h = harness_with(&dir, s.clone(), move |app| app.with_file_picker(p));
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let view = known_view(&mut h);
     let empty = at_mm(&view, 200.0, 120.0);
     // Select all.
@@ -1063,7 +1069,7 @@ fn cmd_d_duplicates_and_cmd_i_imports() {
     let picker = FakePicker::default();
     let p = picker.clone();
     let mut h = harness_with(&dir, s.clone(), move |app| app.with_file_picker(p));
-    to_prepare(&mut h);
+    to_layout(&mut h);
     select(&s, &[id]);
     h.run_plan();
     h.key_press_modifiers(Modifiers::COMMAND, Key::D);
@@ -1114,7 +1120,7 @@ fn shifted_keys_are_not_duplicate_or_import() {
     let picker = FakePicker::default();
     let p = picker.clone();
     let mut h = harness_with(&dir, s.clone(), move |app| app.with_file_picker(p));
-    to_prepare(&mut h);
+    to_layout(&mut h);
     select(&s, &[id]);
     h.run_plan();
     for key in [Key::D, Key::I, Key::A] {
@@ -1133,7 +1139,7 @@ fn cmd_d_and_cmd_i_wait_while_a_text_field_has_the_keys() {
     let picker = FakePicker::default();
     let p = picker.clone();
     let mut h = harness_with(&dir, s.clone(), move |app| app.with_file_picker(p));
-    to_prepare(&mut h);
+    to_layout(&mut h);
     select(&s, &[id]);
     h.run_plan();
     h.get_by_label("Search commands").click();
@@ -1184,7 +1190,7 @@ fn link_copies_is_offered_after_a_reopen_and_for_two_imports_of_one_file() {
     for (sess, pair) in [(s.clone(), [f1, f2]), (save_and_reopen(&dir, &s), [a, dup])] {
         select(&sess, &pair);
         let mut h = harness(&dir, sess.clone(), false);
-        to_prepare(&mut h);
+        to_layout(&mut h);
         let rect = app(&h).ui.prepare.canvas_rect;
         let b = object(&sess, pair[0])["bounds_mm"].clone();
         let view = CanvasView {
@@ -1434,7 +1440,7 @@ fn the_object_menu_fits_a_900_pt_window_with_a_row_to_spare() {
         .as_u64()
         .unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     let b = object(&s, id)["bounds_mm"].clone();
     let mid = Vec2::new(
         ((b["x0"].as_f64().unwrap() + b["x1"].as_f64().unwrap()) / 2.0) as f32,
@@ -1508,7 +1514,7 @@ fn source_file_is_dimmed_with_a_reason_when_none_of_its_rows_applies() {
         .as_u64()
         .unwrap();
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     wait_for_workers(&mut h);
     let snap = snapshot(&mut h);
     let st = &app(&h).ui.prepare;

@@ -1,6 +1,6 @@
 //! "Pick what stays" (Task 59): people think in "this part stays, that
 //! part goes", not in mode names. The picker shows the kept and waste
-//! overlay on the Prepare canvas, highlights the region under the pointer
+//! overlay on the Layout canvas, highlights the region under the pointer
 //! (the shape of the selection or the sheet around it, by the same
 //! even-odd rule as the planner: [`KeptMaterial::region_at`]) and shows
 //! what a click there would keep. One click sets the keep mode
@@ -64,7 +64,7 @@ pub const TITLE: &str = "Pick what stays";
 pub const POINT_AND_CLICK: &str = "Point at the part that stays and click.";
 /// The bar when the job cannot be planned.
 pub const NO_PLAN: &str =
-    "Picking needs a job that can be planned. The Cut workspace says what to fix.";
+    "Picking needs a job that can be planned. The Prepare workspace says what to fix.";
 /// The card of Cancel.
 pub const CANCEL_HINT: &str = "Leave Keep as it was. Esc does the same.";
 /// The bar after "the sheet is waste" when another object on the mat
@@ -177,7 +177,7 @@ pub fn why_not(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
     (!objs.iter().any(|o| o.is_cut())).then_some(NOT_CUT)
 }
 
-/// The keep picker of the Prepare canvas, while it is on.
+/// The keep picker of the Layout canvas, while it is on.
 #[derive(Clone)]
 pub struct KeepPick {
     pub doc_id: u64,
@@ -443,7 +443,7 @@ impl KeepPick {
             |ui| {
                 egui::Frame::new()
                     .fill(t.surface)
-                    .stroke(egui::Stroke::new(1.0, t.accent_prepare))
+                    .stroke(egui::Stroke::new(1.0, t.accent_layout))
                     .corner_radius(t.radius)
                     .inner_margin(metrics::CARD_PAD)
                     .show(ui, |ui| {
@@ -574,5 +574,5 @@ pub const BAR_WIDTH: f32 = 420.0;
 
 /// The colour of the highlighted region.
 pub fn highlight(t: &Tokens) -> Color32 {
-    t.accent_prepare.gamma_multiply(0.2)
+    t.accent_layout.gamma_multiply(0.2)
 }

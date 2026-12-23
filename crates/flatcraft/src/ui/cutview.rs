@@ -1,4 +1,4 @@
-//! What the Prepare canvas draws of each object: the document's cut
+//! What the Layout canvas draws of each object: the document's cut
 //! geometry (`Session::current_cut_geometry`), so merged and visible
 //! outlines, outlined strokes and dropped slivers look as they will be
 //! cut.
@@ -371,16 +371,22 @@ impl Shown {
     pub fn faint_reason(&self, id: u64) -> String {
         let oid = flatcraft_core::document::ObjectId(id);
         if self.geometry.covered.contains(&oid) {
-            return "Objects in front of it cover all of it, and its cut mode is Visible outline, so none of its lines are cut. Move it out from under them, bring it to the front, or pick another cut mode.".into();
+            return "Objects in front of it cover all of it, and its line mode is Visible outline, so none of its lines are cut. Move it out from under them, bring it to the front, or pick another line mode.".into();
         }
         if self.geometry.facts(oid).slivers > 0 {
-            return format!(
-                "All of its filled shapes are thinner than {} mm (half the blade offset), so the knife would only tear them and they are left out. Make them wider, or give the path a stroke cut as a centre line.",
-                flatcraft_engine::report::mm(self.geometry.min_width_mm)
-            );
+            return too_thin(self.geometry.min_width_mm);
         }
-        "It has nothing to cut around: no filled area and no stroke cut as an outline. Give it a fill or a wider stroke, or pick All lines in its cut options to cut the paths as drawn.".into()
+        "It has nothing to cut around: no filled area and no stroke cut as an outline. Give it a fill or a wider stroke, or pick All lines as its Line mode to cut the paths as drawn.".into()
     }
+}
+
+/// Why nothing of an object is cut whose filled shapes are all thinner than
+/// `min_width_mm`.
+pub fn too_thin(min_width_mm: f64) -> String {
+    format!(
+        "All of its filled shapes are thinner than {}, too thin to cut around, so the knife would only tear them and they are left out. Make them wider, or give the path a stroke cut as a centre line.",
+        flatcraft_engine::report::mm(min_width_mm)
+    )
 }
 
 /// Why a greyed original is not cut: its linked outline `outline` (the
@@ -398,7 +404,7 @@ pub fn greyed_hidden_reason(outline: &str) -> String {
 }
 
 /// Why a greyed original is not cut while its outline `outline` is set
-/// to skip cutting: neither is cut.
+/// to Skip: neither is cut.
 pub fn greyed_skipped_reason(outline: &str) -> String {
     links::greyed_reason(outline, OutlineCut::Skipped)
 }

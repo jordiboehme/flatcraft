@@ -1217,6 +1217,17 @@ fn every_command_has_schema_and_description() {
             "em-dash in schema of {}",
             c.id()
         );
+        // One name for it, the one the window has.
+        for other in ["alignment stroke", "alignment cut"] {
+            let said = c.description().contains(other);
+            assert!(!said, "'{other}' in {}: say warm-up cut", c.id());
+        }
+        // The size limits do not always count from the blade offset of the
+        // preset (`PlotterProfile::limit_offset_mm`).
+        for part in ["times the blade offset", "half the blade offset"] {
+            let said = text.contains(part) || c.description().contains(part);
+            assert!(!said, "'{part}' in {}", c.id());
+        }
         assert!(schema.is_object(), "{}", c.id());
         assert_eq!(schema["type"], "object", "{}: {schema}", c.id());
         assert!(registry::get(c.id()).is_some());
@@ -2474,7 +2485,7 @@ fn the_start_up_preferences_warning_is_one_line() {
 }
 
 /// A broken file put back exactly as it was read last (same time and size,
-/// like `cp -p` of a backup) is read again, so agent cuts come back.
+/// like `cp -p` of a backup) is read again, so agent jobs come back.
 #[test]
 fn an_exact_restore_after_a_broken_file_is_read_again() {
     use std::time::{Duration, Instant, SystemTime};
@@ -4237,8 +4248,7 @@ fn machines_set_folder_refuses_an_always_ask_machine() {
     assert_eq!(
         e,
         CommandError::Refused(
-            "This machine asks where to save each file. The person chose that in Manage machines."
-                .into()
+            "This machine asks where to save each file. The person chose that in Machines.".into()
         )
     );
     assert_eq!(
@@ -4256,7 +4266,7 @@ fn job_send_description_has_no_coming_soon() {
     }
     let send = registry::get("job.send").unwrap().description();
     for part in [
-        "Allow agents to start cuts",
+        "Allow agents to start jobs",
         "cannot clear",
         "Pause is not offered on a USB plotter",
     ] {

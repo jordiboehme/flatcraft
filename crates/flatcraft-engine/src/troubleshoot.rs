@@ -22,7 +22,7 @@ use kurbo::{Rect, Vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::cutlog::CutEntry;
+use crate::cutlog::{CutEntry, CutLanguage};
 use crate::job::{JobInput, JobObject};
 use crate::patterns::{PEEL_SQUARE_MM, peel_page};
 use crate::report::{self, Code, Fix};
@@ -203,6 +203,9 @@ pub struct LastGood {
     pub passes: u32,
     /// The person's note on it (may be empty).
     pub note: String,
+    /// "hpgl" when that cutter was sent no force and no speed of these.
+    #[serde(default, skip_serializing_if = "CutLanguage::is_gpgl")]
+    pub language: CutLanguage,
 }
 
 impl LastGood {
@@ -220,6 +223,7 @@ impl LastGood {
                 .as_ref()
                 .map(|r| r.note.clone())
                 .unwrap_or_default(),
+            language: e.language,
         }
     }
 }
@@ -227,6 +231,9 @@ impl LastGood {
 /// The values the job cuts with now, and what the plotter takes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
+    /// The step they are of.
+    pub step: u32,
+    pub step_name: String,
     pub material_id: String,
     pub material: String,
     pub plotter_id: String,
@@ -265,16 +272,16 @@ pub struct Checklist {
 pub const MIXED_MIRROR_PLAIN: &str = "Some objects are mirrored and some are not. Turn the mirrored ones back with Mirror horizontally.";
 /// Why the mirror fix waits while the flipped design would land on a
 /// test pattern: a test pattern never flips, and it may be cut already.
-pub const PATTERN_IN_THE_WAY: &str = "The flipped design would land on the test pattern, where the material may be cut already. Move the test pattern out of the design's way in Prepare first.";
+pub const PATTERN_IN_THE_WAY: &str = "The flipped design would land on the test pattern, where the material may be cut already. Move the test pattern out of the design's way in Layout first.";
 
 /// Why the mirror fix waits while the flipped design would land on a
 /// test pattern that was cut on its own already: moving the pattern on
 /// screen does not move the spot that was cut.
-pub const CUT_TEST_IN_THE_WAY: &str = "The flipped design would land where the test was cut already. Move the design in Prepare so it misses that spot, or use a fresh sheet.";
+pub const CUT_TEST_IN_THE_WAY: &str = "The flipped design would land where the test was cut already. Move the design in Layout so it misses that spot, or use a fresh sheet.";
 
 /// Why the mirror fix waits while part of the layout is off the mat.
 pub const OFF_MAT_MIRROR: &str =
-    "Part of the design is outside the cutting area. Move it onto the mat in Prepare first.";
+    "Part of the design is outside the cutting area. Move it onto the mat in Layout first.";
 
 /// The lead line of every checklist.
 pub const LEAD: &str = "Work from the top: the first things are the most likely. Change one thing at a time, then cut a test.";
@@ -330,6 +337,8 @@ pub fn order(symptom: Symptom) -> &'static [Check] {
 pub fn settings(input: &JobInput) -> Settings {
     let (job, m, p) = (&input.job, &input.material, &input.plotter);
     Settings {
+        step: job.primary().id.0,
+        step_name: job.primary().name.clone(),
         material_id: m.id.clone(),
         material: m.name.clone(),
         plotter_id: p.id.clone(),
@@ -437,8 +446,10 @@ fn blocked(label: &str, reason: String) -> Blocked {
     }
 }
 
-/// The checklist for `symptom` on this job. `last_good` is the newest cut
-/// with this material rated good ([`crate::cutlog::CutLog::last_good`]).
+/// The checklist for `symptom` on the first step of `input` (a design of
+/// several steps: [`JobInput::about`] its active one). `last_good` is the newest cut
+/// with this material rated good on the job's machine
+/// ([`Session::last_good_cut`](crate::Session::last_good_cut)).
 pub fn checklist(input: &JobInput, symptom: Symptom, last_good: Option<&CutEntry>) -> Checklist {
     let set = settings(input);
     let last_good = last_good.map(LastGood::of);
@@ -458,6 +469,24 @@ pub fn checklist(input: &JobInput, symptom: Symptom, last_good: Option<&CutEntry
         let it = items.remove(i);
         items.insert(0, it);
     }
+    let several = input.job.steps.len() > 1;
+    // The step may not be the active one any more when a fix runs.
+    let of_the_step = ["job.set_overrides", "job.set_strategy"];
+    for fix in items.iter_mut().flat_map(|it| &mut it.fixes) {
+        if of_the_step.contains(&fix.command.as_str()) {
+            fix.args["step"] = json!(set.step);
+            if several {
+                fix.description = of_this_step(&fix.description);
+            }
+        }
+    }
+    for b in items
+        .iter_mut()
+        .filter(|_| several)
+        .flat_map(|it| &mut it.blocked)
+    {
+        b.reason = of_this_step(&b.reason);
+    }
     Checklist {
         symptom,
         title: symptom.label().to_string(),
@@ -466,6 +495,14 @@ pub fn checklist(input: &JobInput, symptom: Symptom, last_good: Option<&CutEntry
         last_good,
         items,
     }
+}
+
+/// `text` about a job of one step, said of one step of several.
+pub fn of_this_step(text: &str) -> String {
+    text.replace("this job", "this step")
+        .replace("This job", "This step")
+        .replace("strategy of this document", "strategy of this step")
+        .replace("This document already uses", "This step already uses")
 }
 
 fn make(
@@ -524,24 +561,25 @@ fn notes(input: &JobInput) -> Option<Item> {
         Check::Notes,
         "Your notes",
         lines.join("\n"),
-        "What you wrote on the plotter and the material. Plotter notes change in Settings, in the plotter presets; notes on a material change in the Materials window, under Your notes.",
+        "What you wrote on the plotter and the material. Plotter notes change in Machines, under Presets; notes on a material change in Materials, under Your notes.",
     ))
 }
 
 fn last_good_item(set: &Settings, g: &LastGood) -> Item {
-    // A simulator imitates its plotter: a good cut on that plotter is "on
-    // this plotter".
-    let on = if g.plotter_id == flatcraft_device::imitated_or_self(&set.plotter_id) {
-        String::new()
+    // An HPGL cutter gets neither the force nor the speed: only the passes
+    // are known, and only they can go back.
+    let hpgl = g.language == CutLanguage::Hpgl;
+    let values = if hpgl {
+        passes_text(g.passes)
     } else {
-        format!(" (on {})", g.plotter)
+        format!(
+            "force {}, {}, speed {}",
+            g.force,
+            passes_text(g.passes),
+            g.speed
+        )
     };
-    let mut message = format!(
-        "Last good cut with this material: force {}, {}, speed {}{on}.",
-        g.force,
-        passes_text(g.passes),
-        g.speed
-    );
+    let mut message = format!("Last good cut with this material: {values}.");
     if !g.note.trim().is_empty() {
         message.push_str(&format!(" You noted: {}", g.note.trim()));
     }
@@ -549,14 +587,13 @@ fn last_good_item(set: &Settings, g: &LastGood) -> Item {
     let label = "Use these settings";
     let (s, f, p) = (u32::from(g.speed), u32::from(g.force), g.passes);
     let within = |v: u32, r: [u32; 2]| v >= r[0] && v <= r[1];
-    if s == set.speed && f == set.force && p == set.passes {
+    if p == set.passes && (hpgl || (s == set.speed && f == set.force)) {
         it.blocked.push(blocked(
             label,
             "This job already cuts with these settings.".into(),
         ));
-    } else if !(within(s, set.speed_range)
-        && within(f, set.force_range)
-        && within(p, set.passes_range))
+    } else if !(within(p, set.passes_range)
+        && (hpgl || (within(s, set.speed_range) && within(f, set.force_range))))
     {
         it.blocked.push(blocked(
             label,
@@ -572,15 +609,22 @@ fn last_good_item(set: &Settings, g: &LastGood) -> Item {
             ),
         ));
     } else {
+        let (to, args) = if hpgl {
+            (passes_text(p), json!({ "passes": p }))
+        } else {
+            (
+                format!("speed {s}, force {f} and {}", passes_text(p)),
+                json!({ "speed": s, "force": f, "passes": p }),
+            )
+        };
         it.fixes.push(Fix {
             label: label.into(),
             description: format!(
-                "Sets this job to speed {s}, force {f} and {}, as in your last good cut with {}. {OVERRIDE_TAIL}",
-                passes_text(p),
+                "Sets this job to {to}, as in your last good cut with {}. {OVERRIDE_TAIL}",
                 set.material
             ),
             command: "job.set_overrides".into(),
-            args: json!({ "speed": s, "force": f, "passes": p }),
+            args,
         });
     }
     it
@@ -747,8 +791,15 @@ fn mat(input: &JobInput) -> Item {
 }
 
 fn tiny_details(input: &JobInput) -> Item {
-    let min = report::min_feature_mm(input.plotter.blade_offset_mm);
-    let found: Vec<report::Issue> = report::check_light(input, None)
+    let min = report::min_feature_mm(input.plotter.limit_offset_mm());
+    let step = input.job.primary().id;
+    let own = input.objects.iter().filter(|o| o.step == step);
+    let own: Vec<_> = own.map(|o| o.id).collect();
+    let place = match input.job.steps.len() {
+        1 => "design",
+        _ => "step",
+    };
+    let found: Vec<report::Issue> = report::check_light(input, Some(&own))
         .issues
         .into_iter()
         .filter(|i| matches!(i.code, Code::Hairline | Code::BelowMinFeature))
@@ -758,7 +809,7 @@ fn tiny_details(input: &JobInput) -> Item {
         report::mm(min)
     );
     let message = match found.as_slice() {
-        [] => format!("{base} FlatCraft finds none in this design."),
+        [] => format!("{base} FlatCraft finds none in this {place}."),
         list => {
             let lines: Vec<&str> = list.iter().map(|i| i.message.as_str()).collect();
             format!("{base} FlatCraft finds these: {}", lines.join(" "))
@@ -795,7 +846,7 @@ fn cut_order(input: &JobInput) -> Item {
         Check::CutOrder,
         "Cut order",
         message,
-        "The strategy decides the order of the cuts. The Cut workspace shows the order with numbers on every line.",
+        "The strategy decides the order of the cuts. The Prepare workspace shows the order with numbers on every line.",
     );
     let label = "Cut outlines last";
     if strategy == CutStrategy::OutlinesLast {
@@ -807,7 +858,7 @@ fn cut_order(input: &JobInput) -> Item {
         it.fixes.push(Fix {
             label: label.into(),
             description: format!(
-                "Sets the strategy of this document to Outlines last: on a mat every outline comes after every hole and inner piece; without a mat, per 50 mm feed band. It was {}. New documents still start with the strategy in Settings, Cutting. Undo takes it back.",
+                "Sets the strategy of this document to Outlines last: on a mat every outline comes after every hole and inner piece; without a mat, per 50 mm feed band. It was {}. New documents still start with the strategy in Settings, Jobs. Undo takes it back.",
                 strategy_name(strategy)
             ),
             command: "job.set_strategy".into(),
@@ -861,12 +912,12 @@ fn mirror(input: &JobInput) -> Item {
         Check::Mirror,
         "Mirror",
         String::new(),
-        "Mirror flips a design left and right. Material cut from the back, like iron-on vinyl, lies face down on the mat, so its cut must be mirrored to read right once it is ironed on. FlatCraft mirrors it when it cuts, and the Prepare canvas stays the right way round: the Cut bar's Mirror group says how.",
+        "Mirror flips a design left and right. Material cut from the back, like iron-on vinyl, lies face down on the mat, so its cut must be mirrored to read right once it is ironed on. FlatCraft mirrors it when it cuts, and the Layout canvas stays the right way round: the Prepare bar's Mirror group says how.",
     );
     let set_mirror = |label: &str, mirror: Mirror, what: &str| Fix {
         label: label.into(),
         description: format!(
-            "Cuts {what} mirrored ({}). Only the cut is flipped: the design in Prepare stays the right way round. Undo takes it back.",
+            "Cuts {what} mirrored ({}). Only the cut is flipped: the design in Layout stays the right way round. Undo takes it back.",
             if mirror == Mirror::EachGroup {
                 "each group in place"
             } else {
@@ -887,7 +938,7 @@ fn mirror(input: &JobInput) -> Item {
     if facts.asks() {
         it.likely = true;
         it.message = format!(
-            "{back_name} {back_is} cut from the back, and FlatCraft does not know yet how to mirror {}. Pick Whole layout in the Cut bar's Mirror group, or Each group in place for designs on separate scraps.",
+            "{back_name} {back_is} cut from the back, and FlatCraft does not know yet how to mirror {}. Pick Whole layout in the Prepare bar's Mirror group, or Each group in place for designs on separate scraps.",
             if back_several { "them" } else { "it" }
         );
         it.object_ids = ids(&|o| facts.back.contains(&o.step));
@@ -942,7 +993,7 @@ fn mirror(input: &JobInput) -> Item {
         let k = plain_back.len();
         it.likely = true;
         it.message = format!(
-            "{back_name} {back_is} cut from the back, but Mirror is Off, so {} {} backwards when you iron {} on. Pick Whole layout in the Cut bar's Mirror group.",
+            "{back_name} {back_is} cut from the back, but Mirror is Off, so {} {} backwards when you iron {} on. Pick Whole layout in the Prepare bar's Mirror group.",
             if k == n && n == 1 {
                 "the object".to_string()
             } else {
@@ -963,9 +1014,9 @@ fn mirror(input: &JobInput) -> Item {
         it.message = if !flipped.is_empty() && hot {
             format!("The cut is mirrored ({how}), as material cut from the back needs.")
         } else if !flipped.is_empty() {
-            format!("The cut is mirrored ({how}), as you chose in the Cut bar's Mirror group.")
+            format!("The cut is mirrored ({how}), as you chose in the Prepare bar's Mirror group.")
         } else if hot {
-            "Every object is mirrored by hand and Mirror is Off, so the cut reads right once ironed on. Easier next time: leave the design as it is and pick Whole layout in the Cut bar's Mirror group.".into()
+            "Every object is mirrored by hand and Mirror is Off, so the cut reads right once ironed on. Easier next time: leave the design as it is and pick Whole layout in the Prepare bar's Mirror group.".into()
         } else {
             "Nothing is mirrored. Only material cut from the back, like iron-on vinyl, is cut mirrored.".into()
         };
@@ -1043,6 +1094,7 @@ fn group_back(
     // The group mirrors in place (its box stays), so the result is inside
     // the cutting area exactly when the objects are now.
     let off_ids: Vec<u64> = cutting_area(&input.plotter, &input.job)
+        .filter(|_| !crate::start::only_size_counts(&input.plotter, &input.job))
         .map(|area| {
             design
                 .iter()
@@ -1116,7 +1168,7 @@ fn patterns_in_the_way(input: &JobInput, design: &[&JobObject]) -> Vec<u64> {
 fn scale(input: &JobInput) -> Item {
     let p = &input.plotter;
     let mut message = format!(
-        "Check the size of your design in Prepare, on the Layout tab. Some apps save SVG files at 72 or 96 dots per inch, so a design can come in at another size. Then cut the peel test and measure it: each of its two squares is {} wide.",
+        "Check the size of your design in Layout, on the Layout tab. Some apps save SVG files at 72 or 96 dots per inch, so a design can come in at another size. Then cut the peel test and measure it: each of its two squares is {} wide.",
         report::mm(PEEL_SQUARE_MM)
     );
     if (p.scale_x - 1.0).abs() > 1e-9 || (p.scale_y - 1.0).abs() > 1e-9 {
@@ -1125,7 +1177,7 @@ fn scale(input: &JobInput) -> Item {
             p.name, p.scale_x, p.scale_y
         ));
     }
-    message.push_str(" For an exact check, make a test pattern (Home, Test patterns), pick Everything in its Test pattern section so it holds both 100 mm rulers, cut it and measure them: 1 mm off there is 1 % off. If the plotter cuts a little too long or too short, change Scale x or Scale y of the plotter in Settings (save it as your own preset first).");
+    message.push_str(" For an exact check, make a test pattern (Home, Test patterns), pick Everything in its Test pattern section so it holds both 100 mm rulers, cut it and measure them: 1 mm off there is 1 % off. If the plotter cuts a little too long or too short, change Scale x or Scale y of the plotter in Machines, under Presets (save it as your own preset first).");
     item(
         Check::Scale,
         "Size",
@@ -1151,7 +1203,7 @@ fn position(input: &JobInput) -> Item {
                 "FlatCraft places everything from the 0,0 of the grid printed on the {name}, not from the edge of the mat. Line your material up with the grid."
             );
             if other.as_ref().is_some_and(|(_, _, calibrated)| !calibrated) {
-                message.push_str(" This mat is not calibrated yet, so FlatCraft keeps 5 mm inside the grid. The calibration wizard is coming soon.");
+                message.push_str(" This mat is not calibrated yet, so FlatCraft keeps 5 mm inside the grid.");
             }
             item(Check::Position, "Position", message, hint)
         }
@@ -1159,7 +1211,7 @@ fn position(input: &JobInput) -> Item {
 }
 
 /// The hint of the test cut item.
-pub const TEST_CUT_HINT: &str = "Then send only the test: in the window, Send's menu has Cut selected only; an agent gives job.send the pattern's id in ids. Skip cutting stays as it is.";
+pub const TEST_CUT_HINT: &str = "Then send only the test: in the window, Send's menu has Send selected only; an agent gives job.send the pattern's id in ids. Skip stays as it is.";
 
 /// The test cut item; none while a test pattern on the mat that is shown
 /// and cut (not skipped, not greyed, not cut on its own already) holds
@@ -1214,4 +1266,4 @@ fn test_cut(input: &JobInput) -> Option<Item> {
 
 /// The card of the "Last good cut" item: where it comes from, and where
 /// a cut is rated.
-pub const LAST_GOOD_CARD: &str = "From the cut log on this computer: the newest cut with this material that you rated as good. Rate a cut with Rate this cut on the Cut screen, under Cut values in Prepare or in All jobs.";
+pub const LAST_GOOD_CARD: &str = "From the cut log on this computer: the newest cut with this material on this machine that you rated as good. Rate a cut with Rate this cut in Prepare, under Cut values in Layout or with Rate... in Jobs.";

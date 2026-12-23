@@ -145,7 +145,7 @@ fn own_type(id: String, name: String, t: &MaterialRef, facts: &FactsOverride) ->
         mat_tack: f.mat_tack,
         overcut_mm: f.overcut_mm,
         corner_mode: f.corner_mode,
-        min_radius_mm: f.min_radius_mm,
+        min_radius_mm: None,
         track_enhancing: f.track_enhancing,
         reverse_alternate_passes: f.reverse_alternate_passes,
         tips: f.tips,
@@ -361,6 +361,9 @@ impl Session {
                 // `m` is the own type itself: its facts, group and starts.
                 let mut file = own_type(own_id.to_string(), name, &m, &facts);
                 clear(&mut file, f.cleared);
+                // Unused, but an older FlatCraft reads it.
+                file.min_radius_mm =
+                    (self.materials.data.own.types.get(own_id)).and_then(|t| t.min_radius_mm);
                 saved(own::save_type(&self.config_dir, &file))?;
             }
         }

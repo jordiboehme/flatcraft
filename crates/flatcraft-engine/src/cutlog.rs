@@ -41,21 +41,30 @@
 //! restore lines of entries and the result lines `read` counts never leave
 //! the log, since the material tips read only the log.
 //!
+//! Two more folders stand beside the log, both named by entry id: the
+//! pictures of the jobs (`cut-log-thumbnails/`, [`THUMBNAIL_DIR`]), and
+//! what the jobs in Recent need to run again (`recent-jobs/`,
+//! [`crate::jobs::stored`]). The second is deleted as soon as Recent does
+//! not show the job any more or the person removes it; its log line stays.
+//!
 //! A line that cannot be read (a crash cut it short, a hand edit broke it)
 //! is skipped and named in [`CutLog::diagnostics`]; the rest of the log
 //! still counts.
 
+use std::collections::{BTreeSet, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use flatcraft_core::document::CutStrategy;
+use flatcraft_core::document::{CutStrategy, Step, Tool};
 use flatcraft_core::test_pattern::Ladder;
 use flatcraft_materials::Materials;
 use flatcraft_materials::facts::CutIntent;
 use flatcraft_materials::record::{CutResult, Local, OwnRecord, RecordOrigin, ResultRecord};
 use serde::{Deserialize, Serialize};
+
+use crate::machines::MachineId;
 
 /// The log's file name in the config dir.
 pub const FILE: &str = "cut-log.jsonl";
@@ -120,7 +129,7 @@ pub enum JobEnd {
 }
 
 /// One step of a logged job, with the settings it ran with.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoggedStep {
     pub name: String,
     pub tool: flatcraft_core::document::Tool,
@@ -148,6 +157,19 @@ pub struct LoggedStep {
     /// when the material itself is gone by then.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub material_type: String,
+    /// The box of what the step cut, in mat coordinates (mm). Missing on
+    /// lines before 0.4.0, and on a step that cut nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<crate::jobs::Bounds>,
+    /// The colour of the sheet the step was cut from (`"#RRGGBB"`), as
+    /// the step had it. Missing on lines before 0.4.0 and on a step
+    /// without one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "flatcraft_core::colour::hex_opt"
+    )]
+    pub material_colour: Option<[u8; 3]>,
 }
 
 /// What a calibration cut tested. Such a cut is not a cut of a design:
@@ -162,7 +184,7 @@ pub enum Calibration {
 }
 
 /// Why a calibration cut cannot be rated good or bad.
-pub const CALIBRATION_NOT_RATED: &str = "This was an offset test series, not a cut of your design, so it is not rated good or bad. Look at the tiles, pick the one that came out best and put its offset into the plotter preset in the Profiles window.";
+pub const CALIBRATION_NOT_RATED: &str = "This was an offset test series, not a cut of your design, so it is not rated good or bad. Look at the tiles, pick the one that came out best and put its offset into the plotter preset in Machines, under Presets.";
 
 /// Why a test machine job cannot be rated good or bad.
 pub const TEST_NOT_RATED: &str =
@@ -252,7 +274,7 @@ pub struct CutEntry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<LoggedStep>,
     /// The job's picture: a PNG file name in [`THUMBNAIL_DIR`] (see
-    /// [`thumbnail_path`]), for the jobs list after a restart.
+    /// [`thumbnail_path`]), for the rows of Jobs after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<String>,
     /// The blade id of the first step, as resolved.
@@ -281,6 +303,15 @@ pub struct CutEntry {
     /// Always `None` for a GPGL job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hpgl_speed: Option<u16>,
+    /// The entry this job was run again from: the one the person picked,
+    /// also when that one was run again itself. `None` for a job sent from
+    /// a design.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again_of: Option<String>,
+    /// "Send selected" of test patterns: a test, so its data is not kept
+    /// to run it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test_cut: bool,
     /// How it went: merged in from the result lines when the log is read,
     /// never written in this line.
     #[serde(skip)]
@@ -505,6 +536,81 @@ fn same_ladder(s: &LoggedStep, step_id: Option<u32>) -> bool {
     s.ladder.is_some() && step_id.is_some() && s.step_id == step_id
 }
 
+/// A machine of the person as the cut log knows it: which cuts are its own
+/// ([`Session::cuts_of`] makes it).
+///
+/// [`Session::cuts_of`]: crate::session::Session::cuts_of
+#[derive(Debug, Clone, PartialEq)]
+pub struct Here {
+    /// The machine; `None` for a preset no machine uses.
+    pub machine: Option<MachineId>,
+    /// The other machines in the list: their cuts are theirs.
+    pub others: HashSet<MachineId>,
+    /// One of them is of the same plotter model.
+    pub twin: bool,
+    /// The presets of its plotter model, its own ones too.
+    pub presets: BTreeSet<String>,
+    /// Its material machine, as a result names it; "" without one.
+    pub model: String,
+    /// The language it is sent now.
+    pub language: CutLanguage,
+    /// It writes files.
+    pub file: bool,
+    /// What its preset takes now.
+    pub speed: [u8; 2],
+    pub force: [u8; 2],
+    pub passes: [u32; 2],
+}
+
+/// Whose a cut is, seen from one machine ([`Here::whose`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    /// This machine's own.
+    Own,
+    /// Of the same model, and of no other machine in the list: its machine is
+    /// gone, or the entry names none.
+    Unclaimed,
+}
+
+impl Here {
+    /// Whose the cut `e` is; `model` is the machine model of its rating. `None`
+    /// for a cut that says nothing about this machine. The preset may be
+    /// another one by now, the plotter model and the language may not. Two
+    /// plotters of one model press differently, so a cut of another machine in
+    /// the list is never one of this one, and neither is an entry that names no
+    /// machine while such a [twin](Here::twin) is there: it may be the twin's.
+    pub fn whose(&self, e: &CutEntry, model: &str) -> Option<Whose> {
+        if e.language != self.language {
+            return None;
+        }
+        let same_preset = self.presets.contains(&e.plotter_id);
+        let (is, whose) = match &e.machine_id {
+            Some(m) if self.machine.as_ref() == Some(m) => {
+                (same_preset || model == self.model, Whose::Own)
+            }
+            Some(m) if self.others.contains(m) => return None,
+            None if self.twin => return None,
+            // Its own preset may be gone with the machine.
+            _ => {
+                let file = matches!(e.target, Target::File { .. });
+                let same_model = !model.is_empty() && model == self.model && file == self.file;
+                (same_preset || same_model, Whose::Unclaimed)
+            }
+        };
+        is.then_some(whose)
+    }
+
+    /// Whether the preset takes the values of `e` now. An HPGL cutter gets
+    /// only the passes of it.
+    fn takes(&self, e: &CutEntry) -> bool {
+        let within = |v: u8, r: [u8; 2]| (r[0]..=r[1]).contains(&v);
+        let [lo, hi] = self.passes;
+        (lo.max(1)..=hi).contains(&e.passes)
+            && (e.language == CutLanguage::Hpgl
+                || (within(e.speed, self.speed) && within(e.force, self.force)))
+    }
+}
+
 impl CutLog {
     /// The own results, oldest first.
     pub fn records(&self) -> &[OwnRecord] {
@@ -531,45 +637,73 @@ impl CutLog {
     /// force ladder whose first run is step 0 is no such rating): the
     /// troubleshooter's "Last good cut with this material".
     pub fn last_good(&self, material_id: &str) -> Option<&CutEntry> {
-        self.last_good_where(material_id, |_| true)
+        // An export's values were the other app's.
+        self.last_good_where(material_id, |_, r| !r.machine.is_empty())
     }
 
-    /// `last_good`, but only a cut sent to the plotter preset `plotter_id`
-    /// and, when both `intent` and the entry's `cut_intent` are set, of that
-    /// cut intent. The filter runs inside the lookup, so an older cut of the
-    /// matching intent is found when the newest good cut has another one.
-    pub fn last_good_on(
+    /// The newest good cut with this material on the machine `here` that its
+    /// preset can cut again and, when both `intent` and the entry's
+    /// `cut_intent` are set, of that cut intent. An older cut that fits is
+    /// found when the newest one does not.
+    ///
+    /// The machine's own cuts come first: a machine that was removed says
+    /// nothing any more once this one has a good cut of its own, not even when
+    /// its preset does not take that one now. Only without one an
+    /// [unclaimed](Whose::Unclaimed) cut counts, as after a machine was removed
+    /// and added again.
+    pub fn last_good_here(
         &self,
         material_id: &str,
-        plotter_id: &str,
+        here: &Here,
         intent: Option<CutIntent>,
     ) -> Option<&CutEntry> {
-        self.last_good_where(material_id, |e| {
-            e.plotter_id == plotter_id
-                && match (intent, e.cut_intent) {
-                    (Some(want), Some(was)) => want == was,
-                    _ => true,
-                }
-        })
+        let newest = |whose: Whose, fits: bool| {
+            self.last_good_where(material_id, |e, r| {
+                // An export's values were the other app's; an HPGL cutter has
+                // no material machine either.
+                (!r.machine.is_empty() || e.language == CutLanguage::Hpgl)
+                    && here.whose(e, &r.machine) == Some(whose)
+                    && (!fits || here.takes(e))
+                    && match (intent, e.cut_intent) {
+                        (Some(want), Some(was)) => want == was,
+                        _ => true,
+                    }
+            })
+        };
+        match newest(Whose::Own, false) {
+            Some(_) => newest(Whose::Own, true),
+            None => newest(Whose::Unclaimed, true),
+        }
     }
 
-    /// The newest entry of [`CutLog::last_good`]'s rule that `keep` also
-    /// takes.
+    /// [`CutLog::last_good_here`] for the step `step`. A pen step has none: a
+    /// blade's values are nothing for a pen.
+    pub fn last_good_for(
+        &self,
+        step: &Step,
+        here: &Here,
+        intent: Option<CutIntent>,
+    ) -> Option<&CutEntry> {
+        (step.tool == Tool::Blade)
+            .then(|| self.last_good_here(&step.material_id, here, intent))
+            .flatten()
+    }
+
+    /// The newest design cut with this material whose step 0 was rated
+    /// worked and that `keep` takes, with the record of that rating.
     fn last_good_where(
         &self,
         material_id: &str,
-        keep: impl Fn(&CutEntry) -> bool,
+        keep: impl Fn(&CutEntry, &ResultRecord) -> bool,
     ) -> Option<&CutEntry> {
         self.entries.iter().rev().find(|e| {
             e.design_cut_with(material_id)
-                && keep(e)
                 && self.records.iter().any(|r| {
                     r.local.entry.as_deref() == Some(e.id.as_str())
                         && r.local.step == Some(0)
                         && r.record.origin == RecordOrigin::Send
-                        // An export's values were the other app's.
-                        && !r.record.machine.is_empty()
                         && r.record.cut.iter().any(|c| c.result == CutResult::Worked)
+                        && keep(e, &r.record)
                 })
         })
     }
@@ -609,7 +743,17 @@ impl CutLog {
 /// "2026-11-26T23:30:00Z" at UTC+1. A text that is not such a time shows
 /// its first ten characters.
 pub fn day_at(date: &str, offset_secs: i32) -> String {
-    let fallback = || date.get(..10).unwrap_or(date).to_string();
+    let Some(secs) = seconds(date) else {
+        return date.get(..10).unwrap_or(date).to_string();
+    };
+    let local = secs + i64::from(offset_secs);
+    let (y, m, d) = crate::commands::sources::civil_from_days(local.div_euclid(86_400));
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Seconds since 1970 of an RFC 3339 UTC time as the log writes them;
+/// `None` for any other text.
+pub(crate) fn seconds(date: &str) -> Option<i64> {
     let num = |r: std::ops::Range<usize>| date.get(r).and_then(|t| t.parse::<i64>().ok());
     let (Some(y), Some(m), Some(d), Some(h), Some(min), Some(sec)) = (
         num(0..4),
@@ -619,15 +763,12 @@ pub fn day_at(date: &str, offset_secs: i32) -> String {
         num(14..16),
         num(17..19),
     ) else {
-        return fallback();
+        return None;
     };
     if date.get(10..11) != Some("T") || !date.ends_with('Z') || !(1..=12).contains(&m) {
-        return fallback();
+        return None;
     }
-    let secs = days_from_civil(y, m, d) * 86_400 + h * 3600 + min * 60 + sec;
-    let local = secs + i64::from(offset_secs);
-    let (y, m, d) = crate::commands::sources::civil_from_days(local.div_euclid(86_400));
-    format!("{y:04}-{m:02}-{d:02}")
+    Some(days_from_civil(y, m, d) * 86_400 + h * 3600 + min * 60 + sec)
 }
 
 /// Days since 1970-01-01 of a date (Howard Hinnant's days-from-civil
@@ -1727,6 +1868,8 @@ mod tests {
             unsaved_changes: false,
             language: CutLanguage::Gpgl,
             hpgl_speed: None,
+            again_of: None,
+            test_cut: false,
             rating: None,
             recipe: None,
             notes: Vec::new(),

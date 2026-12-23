@@ -147,7 +147,20 @@ fn blade_name(id: &str) -> String {
 }
 
 fn recall_on(log: &CutLog, plotter: &str, steps: &[StepNow]) -> Vec<recall::StepRecall> {
-    recall::recall(log, plotter, steps, &blade_name)
+    let language = steps.first().map_or(CutLanguage::Gpgl, |s| s.language);
+    let here = cutlog::Here {
+        machine: Some(flatcraft_engine::machines::MachineId("m-1".into())),
+        others: Default::default(),
+        twin: false,
+        presets: [plotter.to_string()].into(),
+        model: String::new(),
+        language,
+        file: false,
+        speed: [1, 10],
+        force: [1, 33],
+        passes: [1, 20],
+    };
+    recall::recall(log, &here, steps, &blade_name)
 }
 
 #[test]
@@ -400,12 +413,15 @@ fn frozen(tool: Tool, ladder: Option<u8>) -> FrozenStep {
         },
         estimate_s: 1.0,
         result: None::<Arc<_>>,
+        stored: None,
         hidden: false,
         ladder,
         ladder_of: None,
         sim: None,
         sim_error: None,
         mirror: None,
+        bounds: None,
+        shapes: Vec::new(),
     }
 }
 
@@ -456,26 +472,19 @@ fn hpgl_steps_never_compare_force() {
     assert_eq!(recall::line(&r[0], false), "Passes 2 (last good: 1)");
     let p = recall::use_params(&r).unwrap();
     assert_eq!(p["steps"][0], json!({ "id": 1, "passes": 1 }));
-    // A GPGL step now against an hpgl good cut: no force either.
-    let gpgl = StepNow { force: 18, ..now() };
-    assert!(recall_on(&log, CAMEO, &[gpgl]).is_empty());
-    // An hpgl step now against a GPGL good cut: no force, and Use those
-    // puts no force or speed on it.
+    // A cut in the other language is none to compare with.
+    let gpgl = StepNow {
+        force: 18,
+        passes: 2,
+        ..now()
+    };
+    assert!(recall_on(&log, CAMEO, std::slice::from_ref(&gpgl)).is_empty());
     let log = log_of(&[good("g")]);
-    let r = recall_on(
-        &log,
-        CAMEO,
-        &[StepNow {
-            force: 18,
-            passes: 2,
-            ..hpgl_now()
-        }],
-    );
-    assert_eq!(recall::line(&r[0], false), "Passes 2 (last good: 1)");
-    assert_eq!(
-        recall::use_params(&r).unwrap()["steps"][0],
-        json!({ "id": 1, "passes": 1 })
-    );
+    let hpgl = StepNow {
+        language: CutLanguage::Hpgl,
+        ..gpgl
+    };
+    assert!(recall_on(&log, CAMEO, &[hpgl]).is_empty());
 }
 
 #[test]

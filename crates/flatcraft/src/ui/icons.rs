@@ -112,11 +112,11 @@ pub enum Icon {
     NewFile,
     /// Home's Open card.
     FolderOpen,
-    /// The cutting plotter: the Cut bar's Machine group and the Plotters
+    /// The cutting plotter: the Prepare bar's Machine group and the Plotters
     /// page of Settings. FlatCraft's own icon in the Lucide style
     /// (MPL-2.0, not Lucide).
     Plotter,
-    /// The Cut bar's Order group: Lucide "route" with a dotted middle
+    /// The Prepare bar's Order group: Lucide "route" with a dotted middle
     /// (cut, travel, cut).
     RouteTravel,
     /// "Pick on the mat...", the keep picker.
@@ -127,7 +127,7 @@ pub enum Icon {
     Lasso,
     /// Export: what will be cut, saved as a file for other apps.
     Export,
-    /// The weed box (and the Weeding group of the Cut bar): a box cut
+    /// The weed box (and the Weeding group of the Prepare bar): a box cut
     /// around the design.
     WeedBox,
     /// "Unlink file": forget the linked file.
@@ -145,6 +145,8 @@ pub enum Icon {
     EditShapes,
     /// "Break apart": a path that splits in two.
     BreakApart,
+    /// "Split by colour": a book of colour swatches.
+    SplitByColour,
     /// "Auto-arrange group": a dashed frame with bars of different
     /// lengths inside.
     AutoArrangeGroup,
@@ -153,7 +155,7 @@ pub enum Icon {
     /// "Turn into a normal group": boxes stacked by hand.
     MakePlain,
     /// "Cut" to the clipboard: scissors on a dashed line (plain scissors
-    /// are the Cut workspace).
+    /// are the Prepare workspace).
     CutToClipboard,
     /// "Copy" to the clipboard: an arrow into a clipboard.
     CopyToClipboard,
@@ -171,8 +173,10 @@ pub enum Icon {
     Bridge,
     /// "Auto bridges...": points joined by a path.
     AutoBridges,
-    /// The Cut bar's Mirror group: Off (a ban sign).
+    /// The Prepare bar's Mirror group: Off (a ban sign).
     MirrorOff,
+    /// The switch Start at the origin in the Prepare bar.
+    StartAtOrigin,
     /// Mirror the whole layout: arrows away from one dashed line.
     MirrorLayout,
     /// Mirror each group in place: two shapes on both sides of a dashed
@@ -191,6 +195,18 @@ pub enum Icon {
     Polygon,
     /// The Star tool and a star.
     Star,
+    /// The Jobs workspace: a list with ticks.
+    Jobs,
+    /// The Journal workspace: a notebook.
+    Journal,
+    /// The Filter group of the Journal bar: a funnel.
+    Filter,
+    /// Clear filters: a funnel with an x.
+    FilterClear,
+    /// Pause a job.
+    Pause,
+    /// Stop a job.
+    Stop,
 }
 
 macro_rules! svg {
@@ -200,7 +216,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 120] = [
+    pub const ALL: [Icon; 128] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -301,6 +317,7 @@ impl Icon {
         Icon::Offset,
         Icon::EditShapes,
         Icon::BreakApart,
+        Icon::SplitByColour,
         Icon::AutoArrangeGroup,
         Icon::AutoCopyGroup,
         Icon::MakePlain,
@@ -313,6 +330,7 @@ impl Icon {
         Icon::Bridge,
         Icon::AutoBridges,
         Icon::MirrorOff,
+        Icon::StartAtOrigin,
         Icon::MirrorLayout,
         Icon::MirrorEachGroup,
         Icon::Shapes,
@@ -321,6 +339,12 @@ impl Icon {
         Icon::Ellipse,
         Icon::Polygon,
         Icon::Star,
+        Icon::Jobs,
+        Icon::Journal,
+        Icon::Filter,
+        Icon::FilterClear,
+        Icon::Pause,
+        Icon::Stop,
     ];
 
     /// The plain icon a framed "to the cutting area" icon is made from.
@@ -369,7 +393,7 @@ impl Icon {
             Icon::EyeOff => svg!("eye-off"),
             Icon::Plus => svg!("plus"),
             Icon::Close => svg!("x"),
-            Icon::BrokenLink => svg!("link-2-off"),
+            Icon::BrokenLink => svg!("link-horizontal-off"),
             Icon::Reload => svg!("refresh-cw"),
             Icon::SvgFile => svg!("file"),
             Icon::ImageFile => svg!("image"),
@@ -389,6 +413,7 @@ impl Icon {
             Icon::Offset => svg!("squircle-dashed"),
             Icon::EditShapes => svg!("square-dashed-mouse-pointer"),
             Icon::BreakApart => svg!("split"),
+            Icon::SplitByColour => svg!("swatch-book"),
             Icon::AutoArrangeGroup => svg!("square-dashed-kanban"),
             Icon::AutoCopyGroup => svg!("square-stack"),
             Icon::MakePlain => svg!("boxes"),
@@ -401,6 +426,7 @@ impl Icon {
             Icon::Bridge => svg!("bridge"),
             Icon::AutoBridges => svg!("waypoints"),
             Icon::MirrorOff => svg!("ban"),
+            Icon::StartAtOrigin => svg!("locate-fixed"),
             Icon::MirrorLayout => svg!("arrows-from-axis-dashed-vertical"),
             Icon::MirrorEachGroup => svg!("carets-from-axis-dashed-vertical"),
             Icon::RotateLeft => svg!("rotate-ccw"),
@@ -458,6 +484,12 @@ impl Icon {
             Icon::Lasso => svg!("lasso"),
             Icon::Export => svg!("share"),
             Icon::WeedBox => svg!("square-bottom-dashed-scissors"),
+            Icon::Jobs => svg!("list-checks"),
+            Icon::Journal => svg!("notebook-text"),
+            Icon::Filter => svg!("funnel"),
+            Icon::FilterClear => svg!("funnel-x"),
+            Icon::Pause => svg!("pause"),
+            Icon::Stop => svg!("circle-stop"),
             Icon::AlignLeftArea
             | Icon::AlignCentreArea
             | Icon::AlignRightArea

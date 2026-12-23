@@ -8,7 +8,7 @@ use common::RunPlan;
 use std::path::PathBuf;
 
 use common::{
-    AppHarness, app, app_mut, harness, import_square, session, settle, to_prepare, undo_len,
+    AppHarness, app, app_mut, harness, import_square, session, settle, to_layout, undo_len,
 };
 use flatcraft::ui::help::{self, SHORTCUTS};
 use flatcraft::ui::menu_model::{Cmd, Entry, Leaf, MenuInput, MenuModel, Sub};
@@ -32,7 +32,7 @@ fn with_selection(n: usize) -> (tempfile::TempDir, SharedSession, AppHarness, Ve
     let ids: Vec<u64> = (0..3).map(|_| import_square(&s)).collect();
     select(&s, &ids[..n]);
     let mut h = harness(&dir, s.clone(), false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     (dir, s, h, ids)
 }
@@ -45,7 +45,6 @@ fn model_of(h: &mut AppHarness, recent: &[PathBuf]) -> MenuModel {
         workspace: a.ui.workspace,
         snap: Some(&snap),
         prepare: &a.ui.prepare,
-        show_debug: a.ui.show_debug,
         can_undo: true,
         can_redo: false,
         text_focused: false,
@@ -62,7 +61,6 @@ fn home_model(h: &AppHarness) -> MenuModel {
         workspace: Workspace::Home,
         snap: None,
         prepare: &a.ui.prepare,
-        show_debug: false,
         can_undo: false,
         can_redo: false,
         text_focused: false,
@@ -135,7 +133,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Bridge",
             "Auto bridges...",
             "Send to File Output",
-            "Cut Selected Only"
+            "Send Selected Only"
         ]
     );
     assert_eq!(
@@ -163,6 +161,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Edit shapes",
             "Break apart",
             "Convert to paths",
+            "Split by colour",
             "Transform >",
             "Arrange >",
             "-",
@@ -177,7 +176,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Link copies",
             "Unlink",
             "-",
-            "Skip cutting",
+            "Skip",
             "Hide",
             "Pick what stays...",
             "Rename",
@@ -233,8 +232,12 @@ fn the_menus_and_their_items_come_in_order() {
         titles(&menu(&m, "view").entries),
         [
             "Home",
+            "Layout",
             "Prepare",
-            "Cut",
+            "Jobs",
+            "Journal",
+            "Materials",
+            "Machines",
             "Simulation",
             "-",
             "Zoom to fit",
@@ -243,6 +246,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Grid",
             "Rulers",
             "Show kept and waste",
+            "Material colours",
             "-",
             "Objects panel",
             "Settings panel"
@@ -383,7 +387,7 @@ fn hide_and_skip_cutting_flip_their_titles() {
     h.run_plan();
     let m = model_of(&mut h, &[]);
     assert_eq!(leaf(&m, &Cmd::ToggleHide).title, "Show");
-    assert_eq!(leaf(&m, &Cmd::ToggleCut).title, "Cut again");
+    assert_eq!(leaf(&m, &Cmd::ToggleCut).title, "Include again");
     assert!(leaf(&m, &Cmd::ToggleHide).enabled);
 }
 
@@ -406,11 +410,11 @@ fn view_items_show_their_state_as_check_marks() {
     assert_eq!(tool(&m, "panel.settings").checked, Some(false));
     assert_eq!(tool(&m, "zoom.fit").checked, None);
     assert_eq!(
-        leaf(&m, &Cmd::Workspace(Workspace::Prepare)).checked,
+        leaf(&m, &Cmd::Workspace(Workspace::Layout)).checked,
         Some(true)
     );
     assert_eq!(
-        leaf(&m, &Cmd::Workspace(Workspace::Cut)).checked,
+        leaf(&m, &Cmd::Workspace(Workspace::Prepare)).checked,
         Some(false)
     );
     app_mut(&mut h).ui.prepare.show_grid = false;
@@ -439,15 +443,14 @@ fn home_has_no_document_items() {
 #[test]
 fn the_cut_workspace_dims_the_prepare_items_and_enables_send() {
     let (_d, _s, mut h, _) = with_selection(2);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
     let a = app(&h);
     let input = |send_ready| MenuInput {
-        workspace: Workspace::Cut,
+        workspace: Workspace::Prepare,
         snap: Some(&snap),
         prepare: &a.ui.prepare,
-        show_debug: false,
         can_undo: true,
         can_redo: true,
         text_focused: false,
@@ -461,7 +464,7 @@ fn the_cut_workspace_dims_the_prepare_items_and_enables_send() {
     assert!(!tool(&m, "zoom.fit").enabled);
     assert!(leaf(&m, &Cmd::SendToFile).enabled);
     assert_eq!(
-        leaf(&m, &Cmd::Workspace(Workspace::Cut)).checked,
+        leaf(&m, &Cmd::Workspace(Workspace::Prepare)).checked,
         Some(true)
     );
     let m = MenuModel::build(&input(false));
@@ -480,10 +483,9 @@ fn edit_items_work_for_text_fields() {
     let a = app(&h);
     let build = |text_focused: bool, can_undo: bool| {
         MenuModel::build(&MenuInput {
-            workspace: Workspace::Home,
+            workspace: Workspace::Layout,
             snap: None,
             prepare: &a.ui.prepare,
-            show_debug: false,
             can_undo,
             can_redo: false,
             text_focused,
@@ -533,7 +535,6 @@ fn undo_is_on_while_a_bridge_line_is_drawn() {
             workspace: a.ui.workspace,
             snap: Some(&snap),
             prepare: &a.ui.prepare,
-            show_debug: false,
             can_undo: false,
             can_redo: false,
             text_focused: false,
@@ -593,7 +594,6 @@ fn the_edit_menu_cuts_copies_and_pastes_objects_in_prepare() {
         workspace,
         snap: Some(&snap),
         prepare: &a.ui.prepare,
-        show_debug: false,
         can_undo: false,
         can_redo: false,
         text_focused,
@@ -602,20 +602,20 @@ fn the_edit_menu_cuts_copies_and_pastes_objects_in_prepare() {
         recent: &[],
         modal: false,
     };
-    let m = MenuModel::build(&input(Workspace::Prepare, true));
+    let m = MenuModel::build(&input(Workspace::Layout, true));
     assert_eq!(enabled(&m), [true, true, true, false]);
     // The Cut workspace has no objects to cut.
-    let m = MenuModel::build(&input(Workspace::Cut, false));
+    let m = MenuModel::build(&input(Workspace::Prepare, false));
     assert_eq!(enabled(&m), [false, false, false, false]);
     // A dialog: only a text field's items.
     let m = MenuModel::build(&MenuInput {
         modal: true,
-        ..input(Workspace::Prepare, false)
+        ..input(Workspace::Layout, false)
     });
     assert_eq!(enabled(&m), [false, false, false, false]);
     let m = MenuModel::build(&MenuInput {
         modal: true,
-        ..input(Workspace::Prepare, true)
+        ..input(Workspace::Layout, true)
     });
     assert_eq!(enabled(&m), [true, true, true, false]);
 }
@@ -670,19 +670,14 @@ fn ids_are_unique_and_parse_back() {
     assert_eq!(listed, TOOLS.iter().filter(|t| in_menu(t)).count());
 }
 
-/// The actions the menu lists (the one-click Arrange once and the Debug
-/// panel stay in the ribbon; Export is File > Export..., its own item).
+/// The actions the menu lists (the one-click Arrange once stays in the
+/// ribbon; Export is File > Export..., its own item).
 fn in_menu(t: &tools::Tool) -> bool {
     // The clipboard rows are the Edit menu's own items; the shape tools
     // start from the ribbon and their keys.
     !matches!(
         t.act,
-        Act::ArrangeOnce
-            | Act::DebugPanel
-            | Act::Export
-            | Act::Shapes
-            | Act::ShapesMenu
-            | Act::Shape(_)
+        Act::ArrangeOnce | Act::Export | Act::Shapes | Act::ShapesMenu | Act::Shape(_)
     ) && !flatcraft::ui::menu_model::is_clipboard(t.act)
 }
 
@@ -854,7 +849,7 @@ fn menu_actions_run_the_same_things_as_the_ribbon() {
 #[test]
 fn menu_items_do_nothing_outside_prepare() {
     let (_d, s, mut h, _) = with_selection(1);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(&ctx, vec![Action::Menu(Cmd::Tool("duplicate"))]);
     h.run_plan();
@@ -946,7 +941,6 @@ fn the_edit_items_reach_a_text_field_in_a_dialog() {
         workspace: a.ui.workspace,
         snap: Some(&snap),
         prepare: &a.ui.prepare,
-        show_debug: false,
         can_undo: false,
         can_redo: false,
         text_focused: true,
@@ -992,10 +986,9 @@ fn a_text_field_keeps_the_keys_of_duplicate_import_and_delete() {
     let a = app(&h);
     let build = |text_focused| {
         MenuModel::build(&MenuInput {
-            workspace: Workspace::Prepare,
+            workspace: Workspace::Layout,
             snap: Some(&snap),
             prepare: &a.ui.prepare,
-            show_debug: false,
             can_undo: true,
             can_redo: true,
             text_focused,
@@ -1136,7 +1129,7 @@ fn fixture() -> Fixture {
     let mut h = common::harness_with(&dir, s.clone(), |app| {
         app.with_file_picker(p).with_revealer(r)
     });
-    to_prepare(&mut h);
+    to_layout(&mut h);
     app_mut(&mut h).ui.prepare.sources.doc_id = s.lock().unwrap().doc().id();
     app_mut(&mut h).ui.prepare.sources.missing.push(linked);
     h.run_plan();
@@ -1180,11 +1173,12 @@ fn effects(f: &Fixture) -> String {
             p.show_grid,
             p.show_rulers,
             p.show_kept_waste,
+            p.show_material_colours,
             p.panels.clone()
         ),
         a.ui.about.open,
         a.ui.troubleshoot.open,
-        (a.ui.materials.open, a.ui.journal.open),
+        a.ui.materials.form_open(),
         a.ui.show_settings,
         (&a.ui.unsaved, &a.ui.export),
         a.ui.toasts.len(),
@@ -1208,7 +1202,6 @@ fn every_enabled_menu_item_does_something_when_clicked() {
             workspace: a.ui.workspace,
             snap: Some(&snap),
             prepare: &a.ui.prepare,
-            show_debug: false,
             can_undo: true,
             can_redo: false,
             text_focused: false,
@@ -1222,7 +1215,7 @@ fn every_enabled_menu_item_does_something_when_clicked() {
         .leaves()
         .into_iter()
         // The workspace we are in is checked: choosing it again changes nothing.
-        .filter(|l| l.enabled && l.cmd != Cmd::Workspace(Workspace::Prepare))
+        .filter(|l| l.enabled && l.cmd != Cmd::Workspace(Workspace::Layout))
         .map(|l| l.cmd.clone())
         .collect();
     assert!(todo.len() > 40, "{}", todo.len());
@@ -1288,7 +1281,7 @@ fn the_send_item_follows_the_send_buttons_gate() {
     let s = session(&dir);
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let model = |h: &mut AppHarness| {
         let ctx = h.ctx.clone();
@@ -1315,26 +1308,78 @@ fn the_send_item_follows_the_send_buttons_gate() {
 /// menu, Cmd+Enter on File's Send item, all from the Shortcuts table.
 #[test]
 fn workspaces_and_send_have_keys() {
-    use flatcraft::ui::help::{SEND_JOB, SHORTCUTS, SHOW_CUT, SHOW_HOME, SHOW_PREPARE};
-    let key = |what: &str| {
-        SHORTCUTS
-            .iter()
-            .find(|s| s.what == what)
-            .and_then(|s| s.key())
-            .unwrap_or_else(|| panic!("no row {what}"))
-    };
+    use flatcraft::ui::help::{SEND_JOB, SHOW_HOME, SHOW_LAYOUT, SHOW_PREPARE};
     assert_eq!(key(SHOW_HOME), egui::Key::Num1);
-    assert_eq!(key(SHOW_PREPARE), egui::Key::Num2);
-    assert_eq!(key(SHOW_CUT), egui::Key::Num3);
+    assert_eq!(key(SHOW_LAYOUT), egui::Key::Num2);
+    assert_eq!(key(SHOW_PREPARE), egui::Key::Num3);
     assert_eq!(key(SEND_JOB), egui::Key::Enter);
-    for what in [SHOW_HOME, SHOW_PREPARE, SHOW_CUT, SEND_JOB] {
+    for what in [SHOW_HOME, SHOW_LAYOUT, SHOW_PREPARE, SEND_JOB] {
         let row = SHORTCUTS.iter().find(|s| s.what == what).unwrap();
         assert!(row.modifiers.command && !row.modifiers.shift, "{what}");
     }
 }
 
-/// File > Cut Selected Only sits right after the Send item and follows
-/// Cut selected only's gate: dimmed outside Cut, while typing, and while
+/// The key of the Shortcuts row `what`.
+fn key(what: &str) -> egui::Key {
+    SHORTCUTS
+        .iter()
+        .find(|s| s.what == what)
+        .and_then(|s| s.key())
+        .unwrap_or_else(|| panic!("no row {what}"))
+}
+
+/// The menu ids and the View menu name the workspaces Home, Layout and
+/// Prepare, with Cmd+1, Cmd+2 and Cmd+3.
+#[test]
+fn menu_ids_follow_the_new_names() {
+    use flatcraft::ui::help::{SHOW_HOME, SHOW_LAYOUT, SHOW_PREPARE};
+    assert_eq!(
+        Cmd::Workspace(Workspace::Home).id(),
+        "flatcraft.workspace.Home"
+    );
+    assert_eq!(
+        Cmd::Workspace(Workspace::Layout).id(),
+        "flatcraft.workspace.Layout"
+    );
+    assert_eq!(
+        Cmd::Workspace(Workspace::Prepare).id(),
+        "flatcraft.workspace.Prepare"
+    );
+    assert_eq!(
+        Cmd::parse("flatcraft.workspace.Prepare"),
+        Some(Cmd::Workspace(Workspace::Prepare))
+    );
+    assert_eq!(
+        Cmd::parse("flatcraft.workspace.Layout"),
+        Some(Cmd::Workspace(Workspace::Layout))
+    );
+    assert_eq!(Cmd::parse("flatcraft.workspace.Cut"), None);
+    assert_eq!(key(SHOW_LAYOUT), egui::Key::Num2);
+    assert_eq!(key(SHOW_PREPARE), egui::Key::Num3);
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(&dir, session(&dir), false);
+    let m = home_model(&h);
+    let view = m.subs().into_iter().find(|s| s.id == "view").unwrap();
+    let leaves: Vec<&Leaf> = view
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Item(l) => Some(l),
+            _ => None,
+        })
+        .take(3)
+        .collect();
+    let titles: Vec<&str> = leaves.iter().map(|l| l.title.as_str()).collect();
+    assert_eq!(titles, ["Home", "Layout", "Prepare"]);
+    let keys: Vec<_> = leaves.iter().map(|l| l.accel.map(|a| a.key)).collect();
+    assert_eq!(
+        keys,
+        [SHOW_HOME, SHOW_LAYOUT, SHOW_PREPARE].map(|w| Some(key(w)))
+    );
+}
+
+/// File > Send Selected Only sits right after the Send item and follows
+/// Send selected only's gate: dimmed outside Cut, while typing, and while
 /// the gate says no.
 #[test]
 fn file_menu_has_cut_selected_only() {
@@ -1343,7 +1388,6 @@ fn file_menu_has_cut_selected_only() {
         workspace,
         snap: None,
         prepare: &prepare,
-        show_debug: false,
         can_undo: false,
         can_redo: false,
         text_focused,
@@ -1352,22 +1396,22 @@ fn file_menu_has_cut_selected_only() {
         recent: &[],
         modal: false,
     };
-    let m = MenuModel::build(&input(Workspace::Cut, true, false));
+    let m = MenuModel::build(&input(Workspace::Prepare, true, false));
     let leaves = m.leaves();
     let at = leaves
         .iter()
         .position(|l| l.cmd == Cmd::SendToFile)
         .unwrap();
     assert_eq!(leaves[at + 1].cmd, Cmd::SendSelected);
-    assert_eq!(leaves[at + 1].title, "Cut Selected Only");
+    assert_eq!(leaves[at + 1].title, "Send Selected Only");
     assert!(leaves[at + 1].enabled);
     assert!(leaves[at + 1].accel.is_none(), "no key for it yet");
     assert_eq!(Cmd::parse(&Cmd::SendSelected.id()), Some(Cmd::SendSelected));
     for (w, ready, text) in [
-        (Workspace::Prepare, true, false),
+        (Workspace::Layout, true, false),
         (Workspace::Home, true, false),
-        (Workspace::Cut, false, false),
-        (Workspace::Cut, true, true),
+        (Workspace::Prepare, false, false),
+        (Workspace::Prepare, true, true),
     ] {
         let m = MenuModel::build(&input(w, ready, text));
         assert!(
@@ -1378,7 +1422,7 @@ fn file_menu_has_cut_selected_only() {
 }
 
 #[test]
-fn convert_to_paths_follows_break_apart_and_create_follows_import() {
+fn convert_to_paths_and_split_by_colour_follow_break_apart_and_create_follows_import() {
     let (_d, _s, mut h, _) = with_selection(1);
     let shape = model_of(&mut h, &[]).shape();
     let at = |id: &str| {
@@ -1390,6 +1434,7 @@ fn convert_to_paths_follows_break_apart_and_create_follows_import() {
     let object = shape.iter().position(|s| s == "[object").unwrap();
     assert!(at("break_apart") > object);
     assert_eq!(at("convert_to_paths"), at("break_apart") + 1);
+    assert_eq!(at("split_by_colour"), at("break_apart") + 2);
     let file = shape.iter().position(|s| s == "[file").unwrap();
     assert!(at("import") > file);
     assert_eq!(at("text"), at("import") + 1);
@@ -1423,7 +1468,7 @@ fn the_edit_menu_has_paste_as_under_paste() {
     );
     let f = fake.clone();
     let mut h = common::harness_with(&dir, s.clone(), move |app| app.with_system_clipboard(f));
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     common::prepare::focus_window(&mut h);
     let m = model_of(&mut h, &[]);
@@ -1547,8 +1592,104 @@ fn the_simulation_item_is_dimmed_on_an_empty_document() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.run_plan();
     let m = model_of(&mut h, &[]);
     assert!(!leaf(&m, &Cmd::Simulation).enabled);
+}
+
+/// The workspaces have the digits in the order of their table, and the
+/// View menu shows them.
+#[test]
+fn every_workspace_has_the_key_of_its_place() {
+    use egui::{Key, Modifiers};
+    use flatcraft::ui::{Action, frame, help::SHORTCUTS};
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(&dir, session(&dir), false);
+    let m = home_model(&h);
+    assert_eq!(frame::WORKSPACES.len(), 7);
+    for (row, n) in frame::WORKSPACES.iter().zip(1..=7) {
+        let w = row.workspace;
+        let key = Key::from_name(&n.to_string()).expect("a digit");
+        let s = SHORTCUTS
+            .iter()
+            .find(|s| s.key() == Some(key) && s.modifiers == Modifiers::COMMAND)
+            .unwrap_or_else(|| panic!("no Cmd+{n} for {w:?}"));
+        let action = (s.run.expect("a global key"))(0);
+        assert_eq!(action, Action::SetWorkspace(w), "Cmd+{n}");
+        let l = leaf(&m, &Cmd::Workspace(w));
+        assert_eq!(l.title, row.name);
+        assert_eq!(l.accel.map(|a| a.key), Some(key), "{w:?} in the View menu");
+    }
+}
+
+/// The View menu lists Jobs fourth and the Journal fifth, with Cmd+4 and
+/// Cmd+5, under their own ids. Window > Journal goes there too and shows
+/// no key: one key has one place in the menus.
+#[test]
+fn the_view_menu_lists_jobs_fourth_and_the_journal_fifth() {
+    use flatcraft::ui::help::{SHOW_JOBS, SHOW_JOURNAL};
+    assert_eq!(
+        Cmd::Workspace(Workspace::Journal).id(),
+        "flatcraft.workspace.Journal"
+    );
+    assert_eq!(key(SHOW_JOURNAL), egui::Key::Num5);
+    assert_eq!(
+        Cmd::Workspace(Workspace::Jobs).id(),
+        "flatcraft.workspace.Jobs"
+    );
+    assert_eq!(
+        Cmd::parse("flatcraft.workspace.Jobs"),
+        Some(Cmd::Workspace(Workspace::Jobs))
+    );
+    assert_eq!(key(SHOW_JOBS), egui::Key::Num4);
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(&dir, session(&dir), false);
+    let m = home_model(&h);
+    let view = m.subs().into_iter().find(|s| s.id == "view").unwrap();
+    let leaves: Vec<&Leaf> = view
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Item(l) => Some(l),
+            _ => None,
+        })
+        .take(5)
+        .collect();
+    let titles: Vec<&str> = leaves.iter().map(|l| l.title.as_str()).collect();
+    assert_eq!(titles, ["Home", "Layout", "Prepare", "Jobs", "Journal"]);
+    assert_eq!(leaves[3].accel.map(|a| a.key), Some(key(SHOW_JOBS)));
+    assert_eq!(leaves[3].checked, Some(false));
+    assert_eq!(leaves[4].accel.map(|a| a.key), Some(key(SHOW_JOURNAL)));
+    assert_eq!(leaves[4].checked, Some(false));
+    let window = leaf(&m, &Cmd::Journal);
+    assert_eq!((window.title.as_str(), window.enabled), ("Journal", true));
+    assert!(window.accel.is_none());
+}
+
+/// View > Materials and View > Machines come after the Journal, with Cmd+6
+/// and Cmd+7. Window > Materials keeps its own key.
+#[test]
+fn the_view_menu_has_materials_and_machines_after_the_journal() {
+    use flatcraft::ui::help::{SHOW_MACHINES, SHOW_MATERIALS};
+    assert_eq!(key(SHOW_MATERIALS), egui::Key::Num6);
+    assert_eq!(key(SHOW_MACHINES), egui::Key::Num7);
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(&dir, session(&dir), false);
+    let m = home_model(&h);
+    let view = m.subs().into_iter().find(|s| s.id == "view").unwrap();
+    let titles: Vec<(&str, Option<egui::Key>)> = view
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Item(l) => Some((l.title.as_str(), l.accel.map(|a| a.key))),
+            _ => None,
+        })
+        .collect();
+    let at = titles.iter().position(|(t, _)| *t == "Journal").unwrap();
+    assert_eq!(titles[at + 1], ("Materials", Some(egui::Key::Num6)));
+    assert_eq!(titles[at + 2], ("Machines", Some(egui::Key::Num7)));
+    let window = leaf(&m, &Cmd::Materials);
+    assert_eq!(window.title, "Materials");
+    assert_eq!(window.accel.map(|a| a.key), Some(egui::Key::M));
 }

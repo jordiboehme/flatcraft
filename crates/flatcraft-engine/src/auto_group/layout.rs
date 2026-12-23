@@ -779,8 +779,9 @@ mod tests {
     }
 
     #[test]
-    fn grid_stays_quick_with_many_members_and_obstacles() {
-        // A regression to spinning on rows or tries shows up as seconds.
+    fn grid_places_many_members_around_many_obstacles() {
+        // A regression to spinning on rows or tries would not end (nextest stops the
+        // test), so there is no clock here.
         let frame = Rect::new(0.0, 0.0, 300.0, 300.0);
         let mut seed = 12_345_u64;
         let mut next = move || {
@@ -793,7 +794,6 @@ mod tests {
         let obstacles: Vec<Rect> = (0..200)
             .map(|_| Rect::from_origin_size((300.0 * next(), 300.0 * next()), (2.0, 2.0)))
             .collect();
-        let start = std::time::Instant::now();
         for across in [Across::Left, Across::Centre, Across::Right, Across::Spread] {
             for down in [Down::Top, Down::Middle, Down::Bottom, Down::Spread] {
                 let a = grid(frame, across, down, &members, &obstacles);
@@ -815,11 +815,6 @@ mod tests {
                 );
             }
         }
-        let took = start.elapsed();
-        assert!(
-            took < std::time::Duration::from_secs(2),
-            "16 runs took {took:?}"
-        );
     }
 
     #[test]

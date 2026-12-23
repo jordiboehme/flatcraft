@@ -54,7 +54,7 @@ pub struct CopySnapshot {
     /// The copied objects, in document order.
     ids: Vec<ObjectId>,
     /// The words of the copied text objects that are shown and not set to
-    /// Skip cutting, in document order.
+    /// Skip, in document order.
     words: Vec<String>,
 }
 
@@ -84,7 +84,7 @@ pub fn snapshot(s: &Session, ids: &[u64]) -> Result<CopySnapshot, CommandError> 
         .filter_map(|o| o.text.as_ref().map(|t| t.string.clone()))
         .collect();
     Ok(CopySnapshot {
-        input: JobInput::unbuilt(s).ok(),
+        input: JobInput::of_the_design(s).ok(),
         ids: copied().map(|o| o.id).collect(),
         words,
     })

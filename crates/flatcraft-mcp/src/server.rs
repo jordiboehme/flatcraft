@@ -18,8 +18,9 @@ use crate::{OnChange, SharedSession};
 /// What the server tells a connecting agent.
 pub const INSTRUCTIONS: &str = "FlatCraft prepares and sends cutting plotter jobs. \
 Every length is in millimetres. The origin 0,0 is the 0,0 of the grid printed on the selected mat, x runs right and y runs down. \
-Objects must stay inside the cutting area, which the document tool (document.state) reports as cutting_area_mm. \
+On a mat, or on a roll with Start at the origin off, objects must stay inside the cutting area, which the document tool (document.state) reports as cutting_area_mm. \
 On a roll (document.state mat.kind roll) the cutting area is as long as the design; limit_area_mm is how far it may grow. \
+On a roll the job starts at the origin by default: the cut moves, the objects in the document do not (job.set_start_at_origin). Then only the size of the whole job counts and not where the objects lie, also beside the roll or at negative coordinates. \
 Use list_commands to find commands, describe_command for the parameters of one, execute to run it, \
 document to read the state and preview to see the result as a PNG. \
 Materials: materials.list finds a material (search text, type, brand) with the person's own setting and FlatCraft's suggestion for a machine; \
@@ -27,7 +28,8 @@ materials.get shows one in full (facts, tips, notes, the suggestion per pool and
 set a step's material with job.set_material and try values with job.set_overrides. When nothing is known about a material, or a cut went wrong, \
 materials.force_ladder adds a force ladder around the suggestion for the person to cut and rate. Only the person rates cuts, saves a setting, \
 writes material notes or makes own materials, in the window. \
-job.send sends the active document to a machine (machines.list names them; the default is the document's machine). \
+job.send sends the active document to a machine (machines.list names them). Without a machine_id it goes where the Send button in Prepare says: \
+the machine the person picked for it in the window, which you cannot change; with no pick or no window, the machine of its plotter used last. \
 File Output and export machines write their files at once and the call returns them. \
 A machine saves into its own folder: machines.list shows each machine's save_mode (remember or ask) and its folder (or \"no folder yet\"). \
 To set a machine's folder, ask the person for one and run machines.set_folder; add create_folder: true only when the person agreed to create a folder that does not exist. \
@@ -35,16 +37,17 @@ A machine set to ask on every send keeps that: it is the person's choice, and ma
 A send to a machine with no usable folder (it asks on every send, has no folder yet, or its folder is gone) is queued and waits for the person to pick a folder at the window \
 (jobs.get shows state waiting and \"Waiting for you: pick a folder\"); jobs.start does not answer it, but you may cancel it. \
 Without a window nobody can pick, so such a send is refused: set a folder with machines.set_folder first. \
-A job on a plotter or the test machine waits at its start check. Read the check first with jobs.get (machine, mat, material, tool and blade setting, hand_actions: what the person does by hand, machine_changes: what FlatCraft changes on its own), tell the person what it says, \
-and only then confirm it with jobs.start. jobs.start works only if the person turned on 'Allow agents to start cuts'; otherwise the person starts the job at the FlatCraft window, \
+A job on a plotter or the test machine waits at its start check. Read the check first with jobs.get (machine, mat, material, material_colour: the colour of the sheet or pen to load, for the first step only this says it, tool and blade setting, hand_actions: what the person does by hand, machine_changes: what FlatCraft changes on its own), tell the person what it says, \
+and only then confirm it with jobs.start. jobs.start works only if the person turned on 'Allow agents to start jobs'; otherwise the person starts the job at the FlatCraft window, \
 and without a window the send is refused. You may always pause, stop or cancel a job (jobs.pause, jobs.stop, jobs.cancel). jobs.list shows the queue and the history. \
 journal.list finds the jobs of the past (by date, machine, material or text), with their files and settings, so you can answer how something was made. \
 When the person tells you something about a cut (\"note: the vinyl lifted\"), journal.note keeps it with the job; you can only add notes, never change or remove them. \
 Problems come as issues you can act on: object.import and object.import_svg return report.issues, document.check checks objects again, \
-and job.preview returns issues (with ready false instead of an error) when nothing can be cut or objects are off the mat. \
+and job.preview returns issues (with ready false instead of an error) when nothing can be cut, objects are off the mat or the job is too large for the roll. \
+When an import's reply has colours, ask the person whether each colour should be its own step, then run object.split_by_colour. \
 Each issue has a stable code, a severity (info, warning or error), object_ids, paths, message (the text the person sees), hint, \
 and fixes: a list of {label, description, command, args}; run a fix with execute {command, params: args}. No fix means: follow the hint. \
-Codes: open_paths, hairline, below_min_feature, fill_ignored, thin_slivers, outside_area, larger_than_area, missing_font, clip_ignored, images_skipped, \
+Codes: open_paths, hairline, below_min_feature, fill_ignored, thin_slivers, outside_area, larger_than_area, job_too_large, missing_font, clip_ignored, images_skipped, \
 dashes_unusable, no_paths, nothing_traced, trace_downscaled, dpi_ignored, shapes_dropped, floating_islands, strokes_cut_once, objects_close, objects_overlap, group_objects_close, weld_split, offset_vanished, offset_parts_lost, offset_band_thin, shapes_cross, shapes_hidden, auto_arrange_overflow, auto_copy_overflow, bridge_thin, bridge_unused, dash_too_short, line_styles_unused, lines_cut_nowhere (import report and document.check; objects_close, objects_overlap and group_objects_close are hints \
 about close objects, never blocking, with \"Ignore for this object pair\" (document.ignore_issue) or \"Ignore for this group\" (document.ignore_group_hint)); \
 empty_document, hidden, skipped, cut_alone, too_small (job.preview, nothing to cut; cut_alone: a test pattern a job.send with ids cut on its own already, put it back with job.put_back). describe_command document.check explains each code. \

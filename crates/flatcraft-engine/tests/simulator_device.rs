@@ -201,7 +201,7 @@ fn simulator_send_follows_the_send_gates() {
     assert_eq!(sim, file);
     assert!(files(d.out.path()).is_empty());
 
-    // Nothing to cut is refused the same way too.
+    // Nothing to send is refused the same way too.
     let d = dirs();
     let mut s = session_with(&d, false);
     let file = s.execute("job.send", json!({}), Origin::User).unwrap_err();

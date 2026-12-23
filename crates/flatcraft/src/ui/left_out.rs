@@ -1,5 +1,5 @@
 //! What the person left out on purpose (hidden and skipped objects), as
-//! one quiet note per kind in the Cut panel, and several objects outside
+//! one quiet note per kind in the Plan panel, and several objects outside
 //! the cutting area as one red card (#63). The engine and the MCP side
 //! keep one warning and one issue per object; only the window groups.
 
@@ -20,7 +20,7 @@ pub const SELECT_THEM: &str = "Select them";
 /// [`SELECT_THEM`] for one object.
 pub const SELECT_IT: &str = "Select it";
 /// The card of [`SELECT_THEM`] and [`SELECT_IT`].
-pub const SELECT_CARD: &str = "Selects these objects in Prepare and centres the view on them.";
+pub const SELECT_CARD: &str = "Selects these objects in Layout and centres the view on them.";
 
 /// The button that opens one card per object outside the cutting area.
 pub const SHOW_EACH: &str = "Show each";
@@ -35,8 +35,7 @@ pub const HIDE_EACH_CARD: &str =
 /// The title card of the note on hidden objects.
 pub const HIDDEN_CARD: &str = "Hidden objects stay in your project, the knife just skips them. Show them to cut them, or select them to see which ones they are.";
 /// The title card of the note on skipped objects.
-pub const SKIPPED_CARD: &str =
-    "Skipped objects stay visible, but their Cut switch is off. Cut them turns it back on.";
+pub const SKIPPED_CARD: &str = "Skipped objects stay on the mat, but the job leaves them out. Include them again takes them back.";
 /// The title card of the card on objects outside the cutting area.
 pub const OUTSIDE_CARD: &str = "These objects reach past the cutting area, so the cut cannot start. Move each one onto the mat, or pick a bigger mat.";
 

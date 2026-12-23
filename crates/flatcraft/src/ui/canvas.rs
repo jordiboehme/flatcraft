@@ -8,17 +8,21 @@ use crate::ui::metrics;
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use flatcraft_device::MediaKind;
 use flatcraft_engine::placement;
+use flatcraft_engine::roll::RollExtent;
+use flatcraft_engine::start::Edge;
 use serde_json::json;
 
 use super::help::{self, PrepareKey};
 use super::prepare::{Drag, NUDGE_BURST, Nudge, ObjView, PrepareState, SelectTool, Snapshot};
 use super::theme::Tokens;
 use super::{Action, fonts};
-use super::{auto_group, canvas_snap, context_menu, inside};
+use super::{auto_group, canvas_snap, context_menu, covered, inside};
 use flatcraft_core::document::ObjectId;
+use flatcraft_core::geometry::FillRule;
 use flatcraft_core::line_style::LineStyle;
 use flatcraft_core::test_pattern::PatternSize;
 use flatcraft_engine::lasso::{self, Lasso, Outlines};
+use flatcraft_engine::line_styles::{CutAs, RingStyles};
 
 /// Points per millimetre at 100 %: the CSS reference of 96 points per inch.
 pub const PX_PER_MM_100: f32 = 96.0 / 25.4;
@@ -129,7 +133,7 @@ impl CanvasView {
 
 pub use flatcraft_core::colour::{
     contrast_colour, contrast_ratio, cut_colour, luminance, margin_colour, object_colour,
-    selection_colour, weed_colour,
+    reads_on_all, selection_colour, weed_colour,
 };
 
 /// The weed path colour on `mat` for the theme `t` (see [`weed_colour`]).
@@ -1190,7 +1194,6 @@ fn near_outline(o: &ObjView, mm: kurbo::Point, reach: f64) -> bool {
 /// Whether `mm` lies in a filled area of `o`: inside a filled path by its
 /// fill rule (a hole of an even-odd sheet is not filled).
 fn in_fill(o: &ObjView, mm: kurbo::Point) -> bool {
-    use flatcraft_core::geometry::FillRule;
     let p = mm - o.transform.center_mm.to_vec2();
     let mut paths: std::collections::BTreeMap<usize, (FillRule, i32)> = Default::default();
     for l in &o.shape.lines {
@@ -1659,7 +1662,11 @@ pub fn show(
         let job = cut.job();
         let mut picked = None;
         if let Some(pick) = &mut st.keep_pick {
-            picked = pick.pointer(ui.ctx(), job.as_ref(), &st.view, hover, modifiers, clicked);
+            let none = kurbo::Rect::ZERO;
+            let plan = job
+                .as_ref()
+                .map_or(st.view, |j| plan_in_layout(j, &st.view, none).0);
+            picked = pick.pointer(ui.ctx(), job.as_ref(), &plan, hover, modifiers, clicked);
             if pick.hover.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -1750,14 +1757,20 @@ pub fn show(
 
     let painter = ui.painter_at(rect);
     let view = st.view;
-    let (mat_rgb, contrast) = draw_mat(&painter, rect, snap, &view, st.show_grid, t);
+    // Here the roll always goes on below: there is room to drop things.
+    let roll = snap.roll.map(|r| RollExtent {
+        edge: Edge::Top,
+        ..r
+    });
+    let (mat_rgb, contrast) = draw_mat(&painter, rect, snap, roll, &view, st.show_grid, t);
     // The keep picker shows what a click under the pointer would keep,
     // whatever the View toggle says.
     if let (Some(pick), Some(job), Some(area)) = (&mut st.keep_pick, cut.job(), snap.area) {
+        let (plan, area) = plan_in_layout(&job, &view, area);
         pick.draw(
             ui.ctx(),
             &painter,
-            &view,
+            &plan,
             &job,
             area,
             &mut cut.kept,
@@ -1773,8 +1786,9 @@ pub fn show(
         && st.nudge.is_none()
         && let (Some(job), Some(area)) = (cut.job(), snap.area)
     {
+        let (plan, area) = plan_in_layout(&job, &view, area);
         cut.kept
-            .draw(ui.ctx(), &painter, &view, &job, area, mat_rgb, t);
+            .draw(ui.ctx(), &painter, &plan, &job, area, mat_rgb, t);
     } else if !picking
         && st.show_kept_waste
         && matches!(cut.plan, Some(Err(_)))
@@ -1791,8 +1805,29 @@ pub fn show(
             t.text_dim,
         );
     }
-    // The Offset card's last preview for this document and selection,
-    // and the originals it leaves uncut, drawn faint as they will be.
+    let mut uncut = st.panel.as_ref().map_or_else(Vec::new, |p| {
+        super::offset_preview::greyed(snap, p, &st.offset_preview)
+    });
+    // The copies a frame resize will remove, faint while it lasts.
+    uncut.extend(auto_group::copies_going(snap));
+    let layer = ObjectLayer::Prepare(snap.cut.as_deref());
+    let strengths = Strengths::new(snap, t, layer, &uncut, |id| {
+        drag_preview(st.drag.as_ref(), snap, id).is_some()
+    });
+    // The steps' material colours, over the mat and the overlay and under
+    // every line. Not while the keep picker shows which part stays: a
+    // fill would hide it.
+    let sized = match &st.drag {
+        Some(Drag::PatternSize { id, .. }) => Some(*id),
+        _ => None,
+    };
+    if st.show_material_colours && st.keep_pick.is_none() {
+        let fills = material_fills_of(snap, &strengths, sized, &mut st.fills, |id| {
+            drag_preview(st.drag.as_ref(), snap, id)
+        });
+        draw_material_fills(&painter, &view, &fills, &mut st.fills.painted);
+    }
+    // The Offset card's last preview for this document and selection.
     let offset_rings = st
         .panel
         .as_ref()
@@ -1806,11 +1841,6 @@ pub fn show(
                 .filter(|(_, exact)| *exact || busy)
                 .map(|(o, _)| o.to_vec())
         });
-    let mut uncut = st.panel.as_ref().map_or_else(Vec::new, |p| {
-        super::offset_preview::greyed(snap, p, &st.offset_preview)
-    });
-    // The copies a frame resize will remove, faint while it lasts.
-    uncut.extend(auto_group::copies_going(snap));
     inside::draw_ghosts(&painter, &view, snap, mat_rgb);
     // Behind the objects: the faint letters of a selected Centre line
     // text and the boxes of missing letters.
@@ -1823,12 +1853,9 @@ pub fn show(
         t,
         mat_rgb,
         1.0,
-        ObjectLayer::Prepare(snap.cut.as_deref()),
-        match &st.drag {
-            Some(Drag::PatternSize { id, .. }) => Some(*id),
-            _ => None,
-        },
-        &uncut,
+        layer,
+        &strengths,
+        sized,
         |id| drag_preview(st.drag.as_ref(), snap, id),
         shape_drag.as_ref(),
     );
@@ -1857,7 +1884,6 @@ pub fn show(
         &painter,
         snap,
         &view,
-        t,
         false,
         match &st.drag {
             Some(Drag::PatternSize { id, .. }) => Some(*id),
@@ -1902,7 +1928,7 @@ pub fn show(
         );
     }
     if let Some(rings) = &offset_rings {
-        draw_outline_ghosts(&painter, &view, rings, t.accent_prepare);
+        draw_outline_ghosts(&painter, &view, rings, t.accent_layout);
     }
     // A frame resize: the members where the new frame puts them.
     draw_ghosts(
@@ -1913,7 +1939,7 @@ pub fn show(
         &auto_group::preview_ghosts(snap),
     );
     canvas_snap::draw(&painter, &view, snap, st, mat_rgb, contrast);
-    draw_area(&painter, snap, &view, t, contrast);
+    draw_area(&painter, snap, snap.area, &view, t, contrast);
     // The frames of the Auto-arrange groups the selection or the pointer
     // is on.
     let hover = resp.hover_pos().filter(|_| !framing).map(|p| {
@@ -2047,61 +2073,575 @@ pub fn mat_rgb(snap: &Snapshot) -> [u8; 3] {
 
 /// Fills the canvas, draws the mat (the margin in a darker shade of its
 /// colour, the cutting area in the mat colour itself) and the printed grid.
-/// Returns the mat colour and its contrast colour.
+/// `roll` is the snapshot's, going on where this canvas shows it. Returns the
+/// mat colour and its contrast colour.
 pub(crate) fn draw_mat(
     painter: &egui::Painter,
     rect: Rect,
     snap: &Snapshot,
+    roll: Option<RollExtent>,
     view: &CanvasView,
     show_grid: bool,
     t: &Tokens,
 ) -> ([u8; 3], Color32) {
+    let m = MediaDraw {
+        mat_rect: snap
+            .mat
+            .as_ref()
+            .map_or(kurbo::Rect::ZERO, |m| snap.mat_rect(m)),
+        area: snap
+            .mat
+            .as_ref()
+            .map(|m| snap.area.unwrap_or_else(|| snap.mat_rect(m))),
+        grid: snap
+            .mat
+            .as_ref()
+            .map(|m| (m.grid.width_mm, m.grid.height_mm)),
+        roll,
+        guide: snap.roll_is_guide(),
+        mat_rgb: mat_rgb(snap),
+    };
+    draw_media(painter, rect, view, m, show_grid, t)
+}
+
+/// What [`draw_media`] draws: a mat (its rect, the cutting area and the
+/// printed grid) or a roll, in the mat colour. All in mat mm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MediaDraw {
+    /// The physical mat, the grid's 0,0 the origin.
+    pub mat_rect: kurbo::Rect,
+    /// The cutting area; `None` draws no mat at all (no media known).
+    pub area: Option<kurbo::Rect>,
+    /// The printed grid's width and height.
+    pub grid: Option<(f64, f64)>,
+    /// The roll, when the media is one: drawn instead of the mat.
+    pub roll: Option<RollExtent>,
+    /// The roll only shows how wide the material is: the design may lie
+    /// anywhere, so it has no band to keep free and no end of the cut.
+    pub guide: bool,
+    pub mat_rgb: [u8; 3],
+}
+
+/// Fills the canvas and draws the media `m`: a roll, or a mat with its
+/// margin in a darker shade of its colour, its cutting area in the
+/// colour itself and the printed grid. Returns the mat colour and its
+/// contrast colour. The Layout and Prepare canvases draw their snapshot's
+/// mat through [`draw_mat`], the Jobs preview a frozen job's.
+pub(crate) fn draw_media(
+    painter: &egui::Painter,
+    rect: Rect,
+    view: &CanvasView,
+    m: MediaDraw,
+    show_grid: bool,
+    t: &Tokens,
+) -> ([u8; 3], Color32) {
     painter.rect_filled(rect, 0.0, t.bg);
-    let mat_rgb = mat_rgb(snap);
+    let mat_rgb = m.mat_rgb;
     let contrast = rgb(contrast_colour(mat_rgb));
-    if let Some(r) = snap.roll {
-        draw_roll(painter, rect, view, r, mat_rgb, contrast);
+    if let Some(r) = m.roll {
+        draw_roll(painter, rect, view, r, m.guide, mat_rgb, contrast);
         return (mat_rgb, contrast);
     }
-    if let Some(m) = &snap.mat {
+    if let Some(area) = m.area {
         painter.rect_filled(
-            view.rect_to_screen(snap.mat_rect(m)),
+            view.rect_to_screen(m.mat_rect),
             0.0,
             rgb(margin_colour(mat_rgb)),
         );
-        let area = snap.area.unwrap_or_else(|| snap.mat_rect(m));
         painter.rect_filled(view.rect_to_screen(area), 0.0, rgb(mat_rgb));
-        if show_grid {
-            draw_grid(painter, view, m.grid.width_mm, m.grid.height_mm, contrast);
+        if show_grid && let Some((w, h)) = m.grid {
+            draw_grid(painter, view, w, h, contrast);
         }
     }
     (mat_rgb, contrast)
 }
 
+// ---------------------------------------------------------------- fills
+
+/// One object's material colour fill (D24): `mesh` covers its closed
+/// shapes in the object's own mm, in white; `place` maps it onto the mat.
+/// [`draw_material_fills`] colours it `rgb` at `alpha`. The mesh is
+/// shared, so a fill kept from frame to frame costs no new triangles.
+#[derive(Debug, Clone)]
+pub struct MaterialFill {
+    pub rgb: [u8; 3],
+    pub alpha: f32,
+    pub mesh: std::sync::Arc<egui::Mesh>,
+    /// The box of `mesh`, in its own mm: a fill outside the canvas is
+    /// left out by it, without a look at the mesh.
+    pub bounds: kurbo::Rect,
+    pub place: kurbo::Affine,
+}
+
+/// The box of `mesh` as [`MaterialFill::bounds`] takes it.
+pub(crate) fn mesh_bounds(mesh: &egui::Mesh) -> kurbo::Rect {
+    let r = mesh.calc_bounds();
+    if !r.is_finite() {
+        return kurbo::Rect::ZERO;
+    }
+    kurbo::Rect::new(
+        f64::from(r.min.x),
+        f64::from(r.min.y),
+        f64::from(r.max.x),
+        f64::from(r.max.y),
+    )
+}
+
+/// The fills of a canvas as they were painted last, on screen. A fill
+/// whose mesh, colour, place and view did not change is painted from
+/// here, so an idle canvas (a hover, a blinking cursor) maps no vertex.
+#[derive(Debug, Clone, Default)]
+pub struct PaintedFills {
+    /// By place in the list of fills; `None` for one outside the canvas.
+    kept: Vec<Option<PaintedFill>>,
+}
+
+#[derive(Debug, Clone)]
+struct PaintedFill {
+    /// The fill it was painted from. It holds the mesh, so the mesh's
+    /// address is never another one's.
+    of: MaterialFill,
+    view: CanvasView,
+    screen: std::sync::Arc<egui::Mesh>,
+}
+
+impl PaintedFill {
+    fn fits(&self, f: &MaterialFill, view: &CanvasView) -> bool {
+        std::sync::Arc::ptr_eq(&self.of.mesh, &f.mesh)
+            && self.of.rgb == f.rgb
+            && self.of.alpha == f.alpha
+            && self.of.place == f.place
+            && self.view == *view
+    }
+}
+
+/// Draws `fills` in slice order (step order: a later step lies on top,
+/// like vinyl layers), each vertex mapped by its `place` and the view
+/// and coloured in its `rgb` at its `alpha`. Draw them over the mat and
+/// under every line. A fill outside the painter's clip is left out, and
+/// `painted` keeps the others for the next frame.
+pub(crate) fn draw_material_fills(
+    painter: &egui::Painter,
+    view: &CanvasView,
+    fills: &[MaterialFill],
+    painted: &mut PaintedFills,
+) {
+    painted.kept.resize_with(fills.len(), || None);
+    for (f, kept) in fills.iter().zip(&mut painted.kept) {
+        let on_screen = view.rect_to_screen(f.place.transform_rect_bbox(f.bounds));
+        if f.mesh.vertices.is_empty() || !painter.clip_rect().intersects(on_screen) {
+            *kept = None;
+            continue;
+        }
+        let screen = match kept {
+            Some(k) if k.fits(f, view) => std::sync::Arc::clone(&k.screen),
+            _ => {
+                let colour = rgb(f.rgb).gamma_multiply(f.alpha);
+                let mut mesh = (*f.mesh).clone();
+                for v in &mut mesh.vertices {
+                    let mm = f.place * kurbo::Point::new(f64::from(v.pos.x), f64::from(v.pos.y));
+                    v.pos = view.mm_to_screen(mm);
+                    v.color = colour;
+                }
+                let screen = std::sync::Arc::new(mesh);
+                *kept = Some(PaintedFill {
+                    of: f.clone(),
+                    view: *view,
+                    screen: std::sync::Arc::clone(&screen),
+                });
+                screen
+            }
+        };
+        painter.add(egui::Shape::Mesh(screen));
+    }
+}
+
+/// The material colour meshes of a canvas: one per object, in the
+/// object's own mm, kept while its shape stays the same one and is cut the
+/// same way ([`super::covered`]). A move, the
+/// mirror, the active step, "All steps" and a hidden step change no
+/// shape, so they build no mesh. Not kept by the document's revision: a
+/// big shape lands from its worker without a new one.
+#[derive(Debug, Clone, Default)]
+pub struct FillMeshes {
+    /// The document and revision whose gone objects were dropped last.
+    rev: Option<(u64, u64)>,
+    by_object: std::collections::HashMap<u64, ObjectMesh>,
+    built: usize,
+    /// The fills as painted last.
+    pub(crate) painted: PaintedFills,
+}
+
+#[derive(Debug, Clone)]
+struct ObjectMesh {
+    /// The shape it fills, held so its address is never another's.
+    shape: std::sync::Arc<super::prepare::Shape>,
+    mode: flatcraft_core::document::CutMode,
+    styles: Option<std::sync::Arc<RingStyles>>,
+    mesh: std::sync::Arc<egui::Mesh>,
+    bounds: kurbo::Rect,
+}
+
+impl ObjectMesh {
+    fn fits(&self, o: &ObjView) -> bool {
+        let same = |a: &std::sync::Arc<RingStyles>, b| std::sync::Arc::ptr_eq(a, b) || a == b;
+        std::sync::Arc::ptr_eq(&self.shape, &o.shape)
+            && self.mode == o.cut.mode
+            && match (&self.styles, &o.line_styles) {
+                (Some(a), Some(b)) => same(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            }
+    }
+}
+
+impl FillMeshes {
+    /// How many meshes were built so far.
+    pub fn built(&self) -> usize {
+        self.built
+    }
+
+    fn of(&mut self, o: &ObjView) -> &ObjectMesh {
+        if !self.by_object.get(&o.id).is_some_and(|m| m.fits(o)) {
+            let cut = CutAs::of(o.cut.mode, o.line_styles.as_deref());
+            let mesh = colour_mesh(&o.shape.lines, &cut, &mut FillBudget::unlimited());
+            let mesh = mesh.unwrap_or_default();
+            self.built += 1;
+            self.by_object.insert(
+                o.id,
+                ObjectMesh {
+                    shape: std::sync::Arc::clone(&o.shape),
+                    mode: o.cut.mode,
+                    styles: o.line_styles.clone(),
+                    bounds: mesh_bounds(&mesh),
+                    mesh: std::sync::Arc::new(mesh),
+                },
+            );
+        }
+        &self.by_object[&o.id]
+    }
+}
+
+/// The material colour fills of the design: every visible object that is
+/// cut, in a step with a material colour, one fill each. In step order
+/// whichever step is active, so a later step lies on top like the
+/// finished piece; in document order within a step. `extra` places them
+/// like [`draw_objects`] does, and each is as strong as its lines there
+/// ([`Strengths`]). In Layout a hidden step is left out; Prepare fills
+/// every step. `hidden` is left out, as there.
+pub(crate) fn material_fills_of(
+    snap: &Snapshot,
+    strengths: &Strengths<'_>,
+    hidden: Option<u64>,
+    meshes: &mut FillMeshes,
+    extra: impl Fn(u64) -> Option<kurbo::Affine>,
+) -> Vec<MaterialFill> {
+    let rev = Some((snap.doc_id, snap.doc_rev));
+    if meshes.rev != rev {
+        meshes.rev = rev;
+        let ids: std::collections::HashSet<u64> = snap.objects.iter().map(|o| o.id).collect();
+        meshes.by_object.retain(|id, _| ids.contains(id));
+    }
+    let mut out = Vec::new();
+    for step in &snap.steps {
+        let Some(rgb) = snap.step_material_colour(step.id) else {
+            continue;
+        };
+        for o in snap
+            .objects
+            .iter()
+            .filter(|o| o.step == step.id && o.is_cut() && !o.is_bridge())
+            .filter(|o| Some(o.id) != hidden && !(strengths.layout && o.step_hidden))
+        {
+            let m = meshes.of(o);
+            if m.mesh.vertices.is_empty() {
+                continue;
+            }
+            let base = kurbo::Affine::translate(o.transform.center_mm.to_vec2());
+            out.push(MaterialFill {
+                rgb,
+                alpha: strengths.of(o).alpha,
+                mesh: std::sync::Arc::clone(&m.mesh),
+                bounds: m.bounds,
+                place: extra(o.id).map_or(base, |p| p * base),
+            });
+        }
+    }
+    out
+}
+
+/// How much work fills may still be. A design's own shapes have no limit;
+/// those of a job read back from disk do: somebody can edit the file so
+/// that its fill never ends or takes all memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FillBudget {
+    /// Points of the flattened shapes.
+    pub points: u64,
+    /// Edges looked at, over all slabs.
+    pub looks: u64,
+    /// Trapezoids made.
+    pub quads: u64,
+}
+
+impl FillBudget {
+    pub fn unlimited() -> Self {
+        Self {
+            points: u64::MAX,
+            looks: u64::MAX,
+            quads: u64::MAX,
+        }
+    }
+
+    /// Takes `n` from `left`; `None` when there is not that much.
+    pub fn take(left: &mut u64, n: usize) -> Option<()> {
+        *left = left.checked_sub(n as u64)?;
+        Some(())
+    }
+}
+
+/// One mesh, in white, of what a material colour covers of an object: its
+/// closed `lines`, in mm, without its holes ([`covered::areas`]). `None` when
+/// `budget` is used up.
+pub(crate) fn colour_mesh(
+    lines: &[super::prepare::Line],
+    cut: &CutAs,
+    budget: &mut FillBudget,
+) -> Option<egui::Mesh> {
+    let mut mesh = egui::Mesh::default();
+    for area in covered::areas(lines, cut, budget)? {
+        let shapes: Vec<_> = std::iter::once(&area.shape).chain(&area.holes).collect();
+        mesh.append(area_mesh(&shapes, budget)?);
+    }
+    Some(mesh)
+}
+
+/// The mesh, in white, of one shape in mm. `None` when `budget` is used up.
+pub(crate) fn mm_fill_mesh(
+    shape: &covered::Filled<'_>,
+    budget: &mut FillBudget,
+) -> Option<egui::Mesh> {
+    area_mesh(&[shape], budget)
+}
+
+fn area_mesh(shapes: &[&covered::Filled<'_>], budget: &mut FillBudget) -> Option<egui::Mesh> {
+    let shapes: Vec<(FillRule, Vec<Vec<Pos2>>)> = shapes
+        .iter()
+        .map(|(rule, rings)| {
+            let point = |p: &kurbo::Point| pos2(p.x as f32, p.y as f32);
+            let rings = rings.iter().map(|r| r.iter().map(point).collect());
+            (*rule, rings.collect())
+        })
+        .collect();
+    let shapes: Vec<_> = shapes.iter().map(|(rule, r)| (*rule, &r[..])).collect();
+    fill_mesh_within(&shapes, Color32::WHITE, budget)
+}
+
+/// A mesh that fills `rings` by `rule`: the area cut in horizontal slabs
+/// at every corner's height, each slab in trapezoids between the edges
+/// where the inside starts and ends. egui fills only convex polygons,
+/// and a shape can bend around a letter. The slabs are swept top down
+/// with the edges sorted by their top: only the edges that span a slab
+/// are looked at. A trapezoid goes on through the slabs below while its
+/// two edges stay the same, so a corner elsewhere does not split it and
+/// a big trace gives about as many trapezoids as it has points. A slab in
+/// which two edges cross is cut there, so a path that crosses itself is
+/// filled up to the crossing.
+pub(crate) fn fill_mesh(
+    rings: &[Vec<Pos2>],
+    rule: flatcraft_core::geometry::FillRule,
+    colour: Color32,
+) -> egui::Mesh {
+    fill_mesh_within(&[(rule, rings)], colour, &mut FillBudget::unlimited()).unwrap_or_default()
+}
+
+/// [`fill_mesh`] of the first of `shapes`, each filled by its own rule and
+/// turned around where one of the others lies ([`covered::Area`]), within
+/// `budget`; `None` when that is used up.
+fn fill_mesh_within(
+    shapes: &[(FillRule, &[Vec<Pos2>])],
+    colour: Color32,
+    budget: &mut FillBudget,
+) -> Option<egui::Mesh> {
+    // Each edge top down, with its direction and its shape.
+    let mut edges: Vec<(Pos2, Pos2, i32, usize)> = Vec::new();
+    let rings = || {
+        let all = shapes.iter().enumerate();
+        all.flat_map(|(n, (_, rings))| rings.iter().map(move |r| (n, r)))
+    };
+    for (n, r) in rings() {
+        for (i, a) in r.iter().enumerate() {
+            let b = r[(i + 1) % r.len()];
+            if a.y < b.y {
+                edges.push((*a, b, 1, n));
+            } else if a.y > b.y {
+                edges.push((b, *a, -1, n));
+            }
+        }
+    }
+    edges.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+    let mut ys: Vec<f32> = rings().flat_map(|(_, r)| r).map(|p| p.y).collect();
+    ys.sort_by(f32::total_cmp);
+    ys.dedup();
+    let inside = |n: usize, w: i32| match shapes[n].0 {
+        FillRule::NonZero => w != 0,
+        FillRule::EvenOdd => w % 2 != 0,
+    };
+    let x_at =
+        |(a, b, ..): &(Pos2, Pos2, i32, usize), y: f32| a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y);
+    let mut mesh = egui::Mesh::default();
+    let mut next = 0;
+    let mut active: Vec<usize> = Vec::new();
+    let mut cross: Vec<(f32, usize)> = Vec::new();
+    // The trapezoids still growing, left to right: their left and right
+    // edge and their top. `spans` are the ones of the slab at hand.
+    let mut open: Vec<(usize, usize, f32)> = Vec::new();
+    let mut spans: Vec<(usize, usize, f32)> = Vec::new();
+    let mut winding = vec![0; shapes.len()];
+    let mut quads = budget.quads;
+    let mut close = |(s, e, y0): (usize, usize, f32), y1: f32| {
+        FillBudget::take(&mut quads, 1)?;
+        let (s, e) = (&edges[s], &edges[e]);
+        let base = mesh.vertices.len() as u32;
+        for p in [
+            Pos2::new(x_at(s, y0), y0),
+            Pos2::new(x_at(e, y0), y0),
+            Pos2::new(x_at(e, y1), y1),
+            Pos2::new(x_at(s, y1), y1),
+        ] {
+            mesh.colored_vertex(p, colour);
+        }
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base, base + 2, base + 3);
+        Some(())
+    };
+    // Two edges cross in a slab when they swap sides by more than this;
+    // closer to an end of the slab a crossing does not show.
+    const APART: f32 = 1e-3;
+    let crossing = |a: usize, b: usize, y0: f32, y1: f32| -> Option<f32> {
+        let gap = |y| x_at(&edges[b], y) - x_at(&edges[a], y);
+        let (top, bottom) = (gap(y0), gap(y1));
+        if top >= -APART && bottom >= -APART {
+            return None;
+        }
+        let y = y0 + (y1 - y0) * top / (top - bottom);
+        (y > y0 + APART && y < y1 - APART).then_some(y)
+    };
+    // The slabs still to sweep, the next one last.
+    let mut slabs: Vec<(f32, f32)> = ys.windows(2).rev().map(|y| (y[0], y[1])).collect();
+    while let Some((y0, y1)) = slabs.pop() {
+        let mid = (y0 + y1) / 2.0;
+        while next < edges.len() && edges[next].0.y <= mid {
+            active.push(next);
+            next += 1;
+        }
+        FillBudget::take(&mut budget.looks, active.len() + 1)?;
+        active.retain(|&i| mid < edges[i].1.y);
+        cross.clear();
+        cross.extend(active.iter().map(|&i| (x_at(&edges[i], mid), i)));
+        cross.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Kept left to right, so the next slab is nearly sorted already.
+        active.clear();
+        active.extend(cross.iter().map(|&(_, i)| i));
+        let first = active
+            .windows(2)
+            .filter_map(|w| crossing(w[0], w[1], y0, y1))
+            .min_by(f32::total_cmp);
+        if let Some(y) = first {
+            slabs.push((y, y1));
+            slabs.push((y0, y));
+            continue;
+        }
+        spans.clear();
+        // The winding of each shape, and how many of the others lie here.
+        winding.fill(0);
+        let (mut own, mut over) = (false, 0usize);
+        let mut start: Option<usize> = None;
+        for &(_, i) in &cross {
+            let (.., by, n) = edges[i];
+            let before = own != (over > 0);
+            let was = inside(n, winding[n]);
+            winding[n] += by;
+            let is = inside(n, winding[n]);
+            match (n, was, is) {
+                (0, ..) => own = is,
+                (_, false, true) => over += 1,
+                (_, true, false) => over -= 1,
+                _ => {}
+            }
+            let now = own != (over > 0);
+            if !before && now {
+                start = Some(i);
+            } else if before
+                && !now
+                && let Some(s) = start.take()
+            {
+                spans.push((s, i, y0));
+            }
+        }
+        // Both lists run left to right: a span of the slab above with the
+        // same edges goes on, any other ends here.
+        let mut above = open.as_slice();
+        for span in &mut spans {
+            let same = above
+                .iter()
+                .position(|(s, e, _)| (*s, *e) == (span.0, span.1));
+            FillBudget::take(&mut budget.looks, same.unwrap_or(above.len()))?;
+            if let Some(n) = same {
+                above[..n].iter().try_for_each(|gone| close(*gone, y0))?;
+                span.2 = above[n].2;
+                above = &above[n + 1..];
+            }
+        }
+        above.iter().try_for_each(|gone| close(*gone, y0))?;
+        std::mem::swap(&mut open, &mut spans);
+    }
+    if let Some(&bottom) = ys.last() {
+        for rest in open {
+            close(rest, bottom)?;
+        }
+    }
+    budget.quads = quads;
+    Some(mesh)
+}
+
 /// A roll: no printed grid. The part the design uses in the mat colour
-/// (its uncalibrated band around it in the margin colour), below it a
-/// faded strip one view high to show the roll goes on, and a dashed line
-/// where the cut ends.
+/// (its uncalibrated band around it in the margin colour), a faded strip one
+/// view high to show the roll goes on, away from the edge where the cut
+/// begins, and a dashed line where the cut ends. As a `guide` it has neither
+/// the band nor the line.
 fn draw_roll(
     painter: &egui::Painter,
     rect: Rect,
     view: &CanvasView,
-    r: flatcraft_engine::roll::RollExtent,
+    r: RollExtent,
+    guide: bool,
     mat_rgb: [u8; 3],
     contrast: Color32,
 ) {
     let margin = rgb(margin_colour(mat_rgb));
-    let inset = r.used.x0;
-    let sheet = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.used.y1 + inset);
-    painter.rect_filled(view.rect_to_screen(sheet), 0.0, margin);
-    painter.rect_filled(view.rect_to_screen(r.used), 0.0, rgb(mat_rgb));
+    let sheet = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.length_mm);
+    if guide {
+        painter.rect_filled(view.rect_to_screen(sheet), 0.0, rgb(mat_rgb));
+    } else {
+        painter.rect_filled(view.rect_to_screen(sheet), 0.0, margin);
+        painter.rect_filled(view.rect_to_screen(r.used), 0.0, rgb(mat_rgb));
+    }
     let view_mm = f64::from(rect.height() / view.px_per_mm.max(f32::EPSILON));
-    let end = (sheet.y1 + view_mm).min(r.limit.y1 + inset);
-    if end > sheet.y1 {
-        let strip = kurbo::Rect::new(0.0, sheet.y1, r.width_mm, end);
+    let more = view_mm.min(r.limit.y0 + r.limit.y1 - r.length_mm);
+    if more > 0.0 {
+        let from = match r.edge {
+            Edge::Top => sheet.y1,
+            Edge::Bottom => -more,
+        };
+        let strip = kurbo::Rect::new(0.0, from, r.width_mm, from + more);
         painter.rect_filled(view.rect_to_screen(strip), 0.0, margin.gamma_multiply(0.5));
     }
-    let y = r.used.y1;
+    if guide {
+        return;
+    }
+    let y = match r.edge {
+        Edge::Top => r.used.y1,
+        Edge::Bottom => r.used.y0,
+    };
     let pts = [
         view.mm_to_screen(kurbo::Point::new(0.0, y)),
         view.mm_to_screen(kurbo::Point::new(r.width_mm, y)),
@@ -2114,31 +2654,56 @@ fn draw_roll(
     ));
 }
 
+/// The colours under object `o`, moved by `drag`, which its lines contrast
+/// with: the mat's. Around a roll that is only a guide the canvas
+/// background's when it lies wholly beside it, and both when it sticks out.
+fn grounds_of(
+    snap: &Snapshot,
+    o: &ObjView,
+    drag: Option<kurbo::Affine>,
+    t: &Tokens,
+    mat_rgb: [u8; 3],
+) -> ([u8; 3], Option<[u8; 3]>) {
+    let (Some(roll), Some(b)) = (snap.roll.filter(|_| snap.roll_is_guide()), o.bounds()) else {
+        return (mat_rgb, None);
+    };
+    let b = drag.map_or(b, |a| a.transform_rect_bbox(b));
+    let [red, green, blue, _] = t.bg.to_array();
+    let canvas = [red, green, blue];
+    if b.x1 <= 0.0 || b.x0 >= roll.width_mm || b.y1 <= 0.0 {
+        (canvas, None)
+    } else if b.x0 < 0.0 || b.x1 > roll.width_mm || b.y0 < 0.0 {
+        (mat_rgb, Some(canvas))
+    } else {
+        (mat_rgb, None)
+    }
+}
+
 /// Where [`draw_objects`] draws.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ObjectLayer<'a> {
-    /// Prepare: the objects as they will be cut, in the cut colour, from
+    /// Layout: the objects as they will be cut, in the cut colour, from
     /// the cut geometry shown (see `cutview::Look`); their own shapes while
     /// there is none.
     Prepare(Option<&'a super::cutview::Shown>),
-    /// Cut: the objects as drawn, under the toolpaths; skipped ones are
+    /// Prepare: the objects as drawn, under the toolpaths; skipped ones are
     /// left out.
     UnderToolpaths,
 }
 
 /// Draws the visible objects, each placed by its centre and an optional
-/// extra affine (a drag preview). `alpha` fades them (the Cut workspace
+/// extra affine (a drag preview). `alpha` fades them (the Prepare workspace
 /// draws toolpaths on top). An object that is skipped (not cut) is drawn
 /// dimmed with a dashed outline in its own colour (contrast rule), or not
 /// at all under the toolpaths. `hidden` is left out (a test pattern being
-/// sized: its tests are drawn where they go). `uncut` are drawn faint as
-/// they will be (the originals an open Offset card leaves uncut).
+/// sized: its tests are drawn where they go). `strengths` says how strong
+/// each is, made for the same `layer`.
 /// `shape_drag` moves the lines of the given base rings of the object
 /// inside by its affine (a drag of picked shapes, see
 /// [`inside::shape_drag_preview`]). Returns what was drawn.
 ///
 /// What is cut is drawn in its step's colour ([`step_rgb`]); the active
-/// step is drawn last, on top. On the Prepare canvas the other steps are
+/// step is drawn last, on top. On the Layout canvas the other steps are
 /// dimmed to `Tokens::other_step_alpha` unless "All steps" is on, and a
 /// hidden step is left out; under the toolpaths every step is drawn, since
 /// a hidden step is still cut.
@@ -2154,8 +2719,8 @@ pub(crate) fn draw_objects(
     mat_rgb: [u8; 3],
     alpha: f32,
     layer: ObjectLayer<'_>,
+    strengths: &Strengths<'_>,
     hidden: Option<u64>,
-    uncut: &[u64],
     extra: impl Fn(u64) -> Option<kurbo::Affine>,
     shape_drag: Option<&(Vec<usize>, kurbo::Affine)>,
 ) -> super::cutview::Drawn {
@@ -2171,8 +2736,11 @@ pub(crate) fn draw_objects(
         cut_colour: cut_rgb,
         ..Default::default()
     };
-    let looks = cut.map(|c| c.looks(&snap.objects, |id| extra(id).is_some()));
-    // A bridge cuts nothing of its own: the Prepare canvas draws its band
+    // The tint of a colour that has to read on two grounds, worked out once
+    // for all objects of this frame.
+    type Tint = ([[u8; 3]; 3], Color32);
+    let tints: std::cell::RefCell<Vec<Tint>> = Default::default();
+    // A bridge cuts nothing of its own: the Layout canvas draws its band
     // (`bridge_tool::draw_bridges`), the cut view the bridged cuts.
     for o in in_step_order(snap)
         .filter(|o| o.visible && (cut_preview || !o.step_hidden))
@@ -2181,27 +2749,29 @@ pub(crate) fn draw_objects(
         if cut_preview && !o.is_cut() {
             continue;
         }
-        let cut_rgb = step_rgb(t, snap.step_colour(o.step), mat_rgb);
-        let alpha = if cut_preview {
-            alpha
-        } else {
-            alpha * step_alpha(snap, t, o)
-        };
-        let will_be_uncut = uncut.contains(&o.id);
-        // Inside an object, every other object waits outside, faint, and
-        // the object inside shows its own shapes, not what is cut of it
-        // (a weld it is part of draws nothing for it).
-        let waits = snap.inside.as_ref().is_some_and(|v| v.id != o.id);
-        let look = looks
-            .as_ref()
-            .and_then(|l| l.get(&o.id))
-            .filter(|_| !will_be_uncut && snap.inside.is_none());
         let drag = extra(o.id);
-        // A greyed original is drawn faint, with or without a cut
-        // geometry: its outline is cut instead.
-        // The overflow look wins over the greyed one.
-        let faint = !o.overflow
-            && (matches!(look, Some(Look::Faint)) || o.is_greyed() || will_be_uncut || waits);
+        let (mat_rgb, beside) = grounds_of(snap, o, drag, t, mat_rgb);
+        // A line that leaves the roll reads on both sides of its edge.
+        let reads = |c: [u8; 3]| match beside {
+            Some(canvas) => {
+                let key = [c, mat_rgb, canvas];
+                let mut tints = tints.borrow_mut();
+                if let Some((_, tint)) = tints.iter().find(|(k, _)| *k == key) {
+                    return *tint;
+                }
+                let tint = rgb(reads_on_all(c, &[mat_rgb, canvas]));
+                tints.push((key, tint));
+                tint
+            }
+            None => rgb(c),
+        };
+        let [red, green, blue, _] = step_rgb(t, snap.step_colour(o.step), mat_rgb).to_array();
+        let cut_rgb = reads([red, green, blue]);
+        // The colour of the last line: most lines of an object share one.
+        let mut own: Option<(Option<[u8; 3]>, Color32)> = None;
+        let strength = strengths.of(o);
+        let (look, faint) = (strength.look, strength.faint);
+        let alpha = alpha * strength.alpha;
         match look {
             Some(Look::Nothing) => continue,
             Some(Look::Pieces(moved, lines, n, none)) => {
@@ -2214,11 +2784,7 @@ pub(crate) fn draw_objects(
                         .iter()
                         .map(|p| view.mm_to_screen(place * *p))
                         .collect();
-                    if line.closed {
-                        painter.add(egui::Shape::closed_line(pts, stroke));
-                    } else {
-                        painter.add(egui::Shape::line(pts, stroke));
-                    }
+                    painter.add(super::lines::line(pts, line.closed, stroke));
                 }
                 // Its lines not cut: in the step's colour, as faint as
                 // the other steps, and dotted, so they read as "not cut
@@ -2240,13 +2806,6 @@ pub(crate) fn draw_objects(
             _ if faint => drawn.faint += 1,
             Some(Look::Plain) | None => drawn.plain += usize::from(o.is_cut()),
         }
-        let alpha = if faint {
-            alpha * 0.35
-        } else if o.is_cut() {
-            alpha
-        } else {
-            alpha * 0.6
-        };
         let base = kurbo::Affine::translate(o.transform.center_mm.to_vec2());
         let place = drag.map_or(base, |p| p * base);
         // The picked shapes being dragged inside this object, and the
@@ -2310,7 +2869,14 @@ pub(crate) fn draw_objects(
             let colour = if as_cut && o.is_cut() && !faint {
                 cut_rgb
             } else {
-                rgb(object_colour(line.colour, mat_rgb))
+                match own {
+                    Some((of, c)) if of == line.colour => c,
+                    _ => {
+                        let c = reads(object_colour(line.colour, mat_rgb));
+                        own = Some((line.colour, c));
+                        c
+                    }
+                }
             }
             .gamma_multiply(alpha);
             let pts: Vec<Pos2> = line
@@ -2347,10 +2913,8 @@ pub(crate) fn draw_objects(
                     pts.push(first);
                 }
                 painter.extend(egui::Shape::dashed_line(&pts, stroke, 5.0, 4.0));
-            } else if line.closed {
-                painter.add(egui::Shape::closed_line(pts, stroke));
             } else {
-                painter.add(egui::Shape::line(pts, stroke));
+                painter.add(super::lines::line(pts, line.closed, stroke));
             }
         }
         // The dashes of the lines left out above.
@@ -2363,7 +2927,7 @@ pub(crate) fn draw_objects(
                     .iter()
                     .map(|p| view.mm_to_screen(place * *p))
                     .collect();
-                painter.add(egui::Shape::line(pts, stroke));
+                painter.add(super::lines::line(pts, false, stroke));
             }
         }
     }
@@ -2395,7 +2959,91 @@ pub(crate) fn step_rgb(t: &Tokens, colour: u8, mat_rgb: [u8; 3]) -> Color32 {
     }
 }
 
-/// How strong object `o` is drawn on the Prepare canvas: in full in the
+/// How strong each object is drawn on a canvas this frame: the one rule
+/// for its lines ([`draw_objects`]) and its material colour
+/// ([`material_fills_of`]).
+pub(crate) struct Strengths<'a> {
+    snap: &'a Snapshot,
+    t: &'a Tokens,
+    /// Layout: it dims the other steps and shows what is cut. Prepare
+    /// draws every step in full under its toolpaths.
+    layout: bool,
+    looks: Option<std::collections::HashMap<u64, super::cutview::Look>>,
+    uncut: &'a [u64],
+}
+
+/// The strength of one object ([`Strengths::of`]).
+struct Strength<'a> {
+    alpha: f32,
+    /// Drawn as an object that is not cut, or not worked on now.
+    faint: bool,
+    /// What is cut of it, where the canvas shows that.
+    look: Option<&'a super::cutview::Look>,
+}
+
+impl<'a> Strengths<'a> {
+    /// `uncut` are drawn faint as they will be (the originals an open
+    /// Offset card leaves uncut); `dragged` tells the objects a drag moves
+    /// right now.
+    pub(crate) fn new(
+        snap: &'a Snapshot,
+        t: &'a Tokens,
+        layer: ObjectLayer<'_>,
+        uncut: &'a [u64],
+        dragged: impl Fn(u64) -> bool,
+    ) -> Self {
+        let (layout, looks) = match layer {
+            ObjectLayer::Prepare(cut) => (true, cut.map(|c| c.looks(&snap.objects, dragged))),
+            ObjectLayer::UnderToolpaths => (false, None),
+        };
+        Strengths {
+            snap,
+            t,
+            layout,
+            looks,
+            uncut,
+        }
+    }
+
+    fn of(&self, o: &ObjView) -> Strength<'_> {
+        use super::cutview::Look;
+        let snap = self.snap;
+        let step = if self.layout {
+            step_alpha(snap, self.t, o)
+        } else {
+            1.0
+        };
+        let will_be_uncut = self.uncut.contains(&o.id);
+        // Inside an object, every other object waits outside, faint, and
+        // the object inside shows its own shapes, not what is cut of it
+        // (a weld it is part of draws nothing for it).
+        let waits = snap.inside.as_ref().is_some_and(|v| v.id != o.id);
+        let look = self
+            .looks
+            .as_ref()
+            .and_then(|l| l.get(&o.id))
+            .filter(|_| !will_be_uncut && snap.inside.is_none());
+        // A greyed original is drawn faint, with or without a cut
+        // geometry: its outline is cut instead.
+        // The overflow look wins over the greyed one.
+        let faint = !o.overflow
+            && (matches!(look, Some(Look::Faint)) || o.is_greyed() || will_be_uncut || waits);
+        let own = if faint {
+            0.35
+        } else if o.is_cut() {
+            1.0
+        } else {
+            0.6
+        };
+        Strength {
+            alpha: step * own,
+            faint,
+            look,
+        }
+    }
+}
+
+/// How strong object `o` is drawn on the Layout canvas: in full in the
 /// active step, with one step, or with "All steps" on; else at
 /// `Tokens::other_step_alpha`.
 pub(crate) fn step_alpha(snap: &Snapshot, t: &Tokens, o: &ObjView) -> f32 {
@@ -2456,19 +3104,19 @@ fn draw_pattern_drag(
         let at = page.origin().to_vec2() + place.origin.to_vec2();
         for line in item_outline(&paths).iter() {
             let pts: Vec<Pos2> = line.iter().map(|p| view.mm_to_screen(*p + at)).collect();
-            painter.add(egui::Shape::line(pts, stroke));
+            painter.add(super::lines::line(pts, false, stroke));
         }
     }
     let labels = flatcraft_engine::patterns::number_labels(tp, &layout);
     let at = kurbo::Affine::translate(page.origin().to_vec2());
-    let colour = t.text_dim.gamma_multiply(number_fade(snap, o));
+    let colour = mat_dim(snap.mat_colour).gamma_multiply(number_fade(snap, o));
     paint_numbers(painter, view, colour, &labels, at);
 }
 
 /// How much a test pattern's numbers fade, the way [`draw_objects`]
 /// fades the pattern itself: faint (0.35) while it waits outside the
 /// object being edited or is greyed, dimmed (0.6) while it is not cut
-/// (skipped, or left out after Cut selected only), else not at all.
+/// (skipped, or left out after Send selected only), else not at all.
 /// Bright numbers on a dimmed pattern would read as "this is cut".
 pub(crate) fn number_fade(snap: &Snapshot, o: &super::prepare::ObjView) -> f32 {
     let waits = snap.inside.as_ref().is_some_and(|v| v.id != o.id);
@@ -2483,10 +3131,10 @@ pub(crate) fn number_fade(snap: &Snapshot, o: &super::prepare::ObjView) -> f32 {
 
 /// The number of each test of the test patterns shown, next to its test
 /// where the pattern keeps room for it (`patterns::number_labels`). The
-/// numbers are never cut: they are only painted, in the dim text colour
-/// (faded with the pattern, [`number_fade`]), about `patterns::NUMBER_MM` high at any zoom (part of the drawing, like
+/// numbers are never cut: they are only painted, in the mat's dim ink
+/// ([`mat_dim`], faded with the pattern, [`number_fade`]), about `patterns::NUMBER_MM` high at any zoom (part of the drawing, like
 /// the mat), so nothing picks them and no job or simulation holds them.
-/// `only_cut` leaves out patterns that are not cut (the Cut view draws
+/// `only_cut` leaves out patterns that are not cut (the Prepare view draws
 /// only what is cut). `hidden` is a pattern being sized: its numbers
 /// follow its live page in `draw_pattern_drag`. `extra` moves an object
 /// being dragged, as in [`draw_objects`].
@@ -2494,7 +3142,6 @@ pub(crate) fn draw_pattern_numbers(
     painter: &egui::Painter,
     snap: &Snapshot,
     view: &CanvasView,
-    t: &Tokens,
     only_cut: bool,
     hidden: Option<u64>,
     extra: impl Fn(u64) -> Option<kurbo::Affine>,
@@ -2511,8 +3158,26 @@ pub(crate) fn draw_pattern_numbers(
             flatcraft_engine::patterns::number_labels(tp, &flatcraft_engine::patterns::layout(tp));
         let at = extra(o.id).unwrap_or(kurbo::Affine::IDENTITY)
             * kurbo::Affine::translate(page.origin().to_vec2());
-        let colour = t.text_dim.gamma_multiply(number_fade(snap, o));
+        let colour = mat_dim(snap.mat_colour).gamma_multiply(number_fade(snap, o));
         paint_numbers(painter, view, colour, &labels, at);
+    }
+}
+
+/// The dim ink of what is written on a mat of the colour `mat`: that of the
+/// theme the mat would fit in, whatever theme the window has, and black or
+/// white on a mat in between, where neither reads.
+pub fn mat_dim(mat: [u8; 3]) -> Color32 {
+    let contrast = contrast_colour(mat);
+    let theme = if contrast[0] < 0x80 {
+        Tokens::light()
+    } else {
+        Tokens::dark()
+    };
+    let ink = theme.text_dim;
+    if flatcraft_core::colour::contrast_ratio([ink.r(), ink.g(), ink.b()], mat) >= 4.5 {
+        ink
+    } else {
+        rgb(contrast)
     }
 }
 
@@ -2681,7 +3346,7 @@ pub(crate) fn draw_outline_ghosts(
             .iter()
             .map(|p| view.mm_to_screen(kurbo::Point::new(p[0], p[1])))
             .collect();
-        painter.add(egui::Shape::closed_line(pts, stroke));
+        painter.add(super::lines::line(pts, true, stroke));
     }
 }
 
@@ -2732,15 +3397,17 @@ pub(crate) fn draw_ghosts(
     }
 }
 
-/// Shows the band of an uncalibrated mat and outlines the cutting area.
+/// Shows the band of an uncalibrated mat and outlines the cutting area
+/// `area`, the snapshot's.
 pub(crate) fn draw_area(
     painter: &egui::Painter,
     snap: &Snapshot,
+    area: Option<kurbo::Rect>,
     view: &CanvasView,
     t: &Tokens,
     contrast: Color32,
 ) {
-    if let Some(area) = snap.area {
+    if let Some(area) = area.filter(|_| !snap.roll_is_guide()) {
         let a = view.rect_to_screen(area);
         let uncalibrated = snap
             .mat
@@ -2764,6 +3431,23 @@ pub(crate) fn draw_area(
         }
         painter.rect_stroke(a, 0.0, Stroke::new(1.0, contrast), egui::StrokeKind::Middle);
     }
+}
+
+/// The view that draws the plan `job` over the objects of Layout, and the
+/// area it is of. A job that starts at the origin of a roll is planned there,
+/// and the objects stay where they are.
+fn plan_in_layout(
+    job: &flatcraft_engine::job::JobResult,
+    view: &CanvasView,
+    area: kurbo::Rect,
+) -> (CanvasView, kurbo::Rect) {
+    let Some(start) = job.start else {
+        return (*view, area);
+    };
+    let by = start.by * f64::from(view.px_per_mm);
+    let mut there = *view;
+    there.offset -= vec2(by.x as f32, by.y as f32);
+    (there, start.area)
 }
 
 /// The rect the view fits the mat into: the canvas minus rulers and a margin.
@@ -3536,9 +4220,18 @@ fn scroll(
     }
 }
 
-/// Pan and zoom only, for a canvas that edits nothing (Cut): scrolling as
-/// in Prepare, and any drag pans.
+/// Pan and zoom only, for a canvas that edits nothing (Prepare): scrolling as
+/// in Layout, and any drag pans.
 pub(crate) fn navigate(ui: &Ui, resp: &egui::Response, view: &mut CanvasView) {
+    scroll_over(ui, resp, view);
+    if resp.dragged() {
+        view.offset += resp.drag_delta();
+    }
+}
+
+/// The scrolling of [`navigate`] over `resp`: the canvas, or something on it
+/// that takes the pointer.
+pub(crate) fn scroll_over(ui: &Ui, resp: &egui::Response, view: &mut CanvasView) {
     let (wheels, zoom, hover) = ui.input(|i| {
         (
             wheel_events(&i.raw.events),
@@ -3547,9 +4240,6 @@ pub(crate) fn navigate(ui: &Ui, resp: &egui::Response, view: &mut CanvasView) {
         )
     });
     scroll(resp, view, wheels, zoom, hover);
-    if resp.dragged() {
-        view.offset += resp.drag_delta();
-    }
 }
 
 fn pointer(
@@ -4166,6 +4856,289 @@ fn scale_action(d: &Drag) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flatcraft_core::geometry::FillRule;
+
+    /// A fill ends as soon as one of its limits is reached, and makes the
+    /// same mesh as without limits when none is.
+    #[test]
+    fn a_fill_stops_at_its_budget() {
+        // A comb: every tooth is a quad of its own, and all its edges span
+        // the middle.
+        let ring: Vec<Pos2> = (0..40)
+            .map(|i| Pos2::new(i as f32, if i % 2 == 0 { 0.0 } else { 10.0 + i as f32 }))
+            .collect();
+        let fill = |looks, quads| {
+            let mut budget = FillBudget {
+                looks,
+                quads,
+                ..FillBudget::unlimited()
+            };
+            let rings = std::slice::from_ref(&ring);
+            fill_mesh_within(&[(FillRule::NonZero, rings)], Color32::RED, &mut budget)
+        };
+        let whole = fill(u64::MAX, u64::MAX).expect("no limit");
+        assert!(whole.vertices.len() / 4 > 20, "{}", whole.vertices.len());
+        assert_eq!(fill(100_000, 100_000).as_ref(), Some(&whole));
+        assert!(fill(100, u64::MAX).is_none(), "too many looks");
+        assert!(fill(u64::MAX, 20).is_none(), "too many quads");
+    }
+
+    #[test]
+    fn a_square_fills_as_one_slab() {
+        let ring = vec![
+            Pos2::new(0.0, 0.0),
+            Pos2::new(10.0, 0.0),
+            Pos2::new(10.0, 10.0),
+            Pos2::new(0.0, 10.0),
+        ];
+        let m = fill_mesh(&[ring], FillRule::NonZero, Color32::RED);
+        assert_eq!(m.vertices.len(), 4);
+        assert_eq!(m.indices.len(), 6);
+    }
+
+    #[test]
+    fn a_hole_is_left_out() {
+        let outer = vec![
+            Pos2::new(0.0, 0.0),
+            Pos2::new(30.0, 0.0),
+            Pos2::new(30.0, 30.0),
+            Pos2::new(0.0, 30.0),
+        ];
+        // The other way round: a hole.
+        let hole = vec![
+            Pos2::new(10.0, 10.0),
+            Pos2::new(10.0, 20.0),
+            Pos2::new(20.0, 20.0),
+            Pos2::new(20.0, 10.0),
+        ];
+        let m = fill_mesh(&[outer, hole], FillRule::NonZero, Color32::RED);
+        // Above, beside the hole on both sides, below.
+        assert_eq!(m.vertices.len(), 16);
+        let area: f32 = m
+            .indices
+            .chunks(3)
+            .map(|t| {
+                let [a, b, c] = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos);
+                ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
+            })
+            .sum();
+        assert!((area - 800.0).abs() < 1e-3, "{area}");
+    }
+
+    fn tri_area(m: &egui::Mesh) -> f32 {
+        m.indices
+            .chunks(3)
+            .map(|t| {
+                let [a, b, c] = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos);
+                ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
+            })
+            .sum()
+    }
+
+    fn square(x: f32, y: f32, side: f32) -> Vec<Pos2> {
+        vec![
+            Pos2::new(x, y),
+            Pos2::new(x + side, y),
+            Pos2::new(x + side, y + side),
+            Pos2::new(x, y + side),
+        ]
+    }
+
+    #[test]
+    fn even_odd_leaves_a_ring_inside_a_ring_out_whichever_way_it_runs() {
+        // Both the same way round: non-zero fills the hole, even-odd not.
+        let rings = [square(0.0, 0.0, 30.0), square(10.0, 10.0, 10.0)];
+        let even = fill_mesh(&rings, FillRule::EvenOdd, Color32::RED);
+        assert!((tri_area(&even) - 800.0).abs() < 1e-3);
+        let nonzero = fill_mesh(&rings, FillRule::NonZero, Color32::RED);
+        assert!((tri_area(&nonzero) - 900.0).abs() < 1e-3);
+    }
+
+    /// A corner beside a shape does not cut the shape in two: the number
+    /// of trapezoids grows with the corners, not with corners times
+    /// shapes.
+    #[test]
+    fn a_corner_elsewhere_does_not_split_a_trapezoid() {
+        // Side by side, each a little lower than the one before.
+        let rings: Vec<Vec<Pos2>> = (0..20u8)
+            .map(|i| square(f32::from(i) * 20.0, f32::from(i) * 0.1, 10.0))
+            .collect();
+        let m = fill_mesh(&rings, FillRule::EvenOdd, Color32::RED);
+        assert_eq!(m.vertices.len(), 20 * 4);
+        assert!((tri_area(&m) - 2000.0).abs() < 1e-2, "{}", tri_area(&m));
+    }
+
+    /// Edges that cross between two corners: the shape is filled up to
+    /// the crossing, as its line is drawn.
+    #[test]
+    fn a_path_that_crosses_itself_fills_by_its_rule() {
+        // A bow tie: two triangles of 25 that meet in the middle.
+        let bow = vec![
+            Pos2::new(0.0, 0.0),
+            Pos2::new(10.0, 10.0),
+            Pos2::new(10.0, 0.0),
+            Pos2::new(0.0, 10.0),
+        ];
+        for rule in [FillRule::EvenOdd, FillRule::NonZero] {
+            let m = fill_mesh(std::slice::from_ref(&bow), rule, Color32::RED);
+            assert!((tri_area(&m) - 50.0).abs() < 1e-2, "{}", tri_area(&m));
+        }
+        // A star drawn in one line: its middle is a hole under even-odd
+        // only.
+        let star: Vec<Pos2> = (0..5u8)
+            .map(|i| {
+                let a = f32::from(i) * 0.8 * std::f32::consts::PI;
+                Pos2::new(50.0 + 40.0 * a.sin(), 50.0 - 40.0 * a.cos())
+            })
+            .collect();
+        let area = |rule| tri_area(&fill_mesh(std::slice::from_ref(&star), rule, Color32::RED));
+        // The five points and the pentagon between them, for a radius of 1.
+        let (all, middle) = (1.122_57 * 1600.0, 0.346_89 * 1600.0);
+        assert!(
+            (area(FillRule::NonZero) - all).abs() < 0.5,
+            "{}",
+            area(FillRule::NonZero)
+        );
+        let even = area(FillRule::EvenOdd);
+        assert!((even - (all - middle)).abs() < 0.5, "{even}");
+    }
+
+    #[test]
+    fn a_fill_is_mapped_again_only_when_something_changed() {
+        let mesh = fill_mesh(&[square(0.0, 0.0, 10.0)], FillRule::NonZero, Color32::WHITE);
+        let fill = MaterialFill {
+            rgb: [1, 2, 3],
+            alpha: 1.0,
+            bounds: mesh_bounds(&mesh),
+            mesh: std::sync::Arc::new(mesh),
+            place: kurbo::Affine::IDENTITY,
+        };
+        let view = CanvasView {
+            offset: vec2(100.0, 50.0),
+            px_per_mm: 2.0,
+        };
+        let mut painted = PaintedFills::default();
+        let mut draw = |f: &MaterialFill, view: CanvasView| {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                draw_material_fills(ui.painter(), &view, std::slice::from_ref(f), &mut painted);
+            });
+            out.textures_delta.clear();
+            painted.kept[0].as_ref().map(|k| k.screen.clone())
+        };
+        let first = draw(&fill, view).expect("on the canvas");
+        let again = draw(&fill, view).expect("on the canvas");
+        assert!(std::sync::Arc::ptr_eq(&first, &again), "kept");
+        // Another colour, place or view maps it again.
+        let mut last = first;
+        for (f, v) in [
+            (
+                MaterialFill {
+                    rgb: [9, 2, 3],
+                    ..fill.clone()
+                },
+                view,
+            ),
+            (
+                MaterialFill {
+                    alpha: 0.5,
+                    ..fill.clone()
+                },
+                view,
+            ),
+            (
+                MaterialFill {
+                    place: kurbo::Affine::translate((1.0, 0.0)),
+                    ..fill.clone()
+                },
+                view,
+            ),
+            (
+                fill.clone(),
+                CanvasView {
+                    px_per_mm: 3.0,
+                    ..view
+                },
+            ),
+        ] {
+            let now = draw(&f, v).expect("on the canvas");
+            assert_ne!(*now, *last);
+            last = now;
+        }
+        // Outside the canvas nothing is mapped or kept.
+        let away = CanvasView {
+            offset: vec2(5000.0, 0.0),
+            ..view
+        };
+        assert!(draw(&fill, away).is_none());
+    }
+
+    #[test]
+    fn a_mm_mesh_fills_by_its_rule_and_leaves_its_holes_out() {
+        let pt = |p: &Pos2| kurbo::Point::new(f64::from(p.x), f64::from(p.y));
+        let ring = |r: Vec<Pos2>| r.iter().map(pt).collect::<Vec<_>>();
+        let frame = [ring(square(0.0, 0.0, 30.0)), ring(square(10.0, 10.0, 10.0))];
+        let frame: Vec<&[kurbo::Point]> = frame.iter().map(|r| &r[..]).collect();
+        for (rule, want) in [(FillRule::EvenOdd, 800.0), (FillRule::NonZero, 900.0)] {
+            let shape = (rule, frame.clone());
+            let m = mm_fill_mesh(&shape, &mut FillBudget::unlimited()).unwrap();
+            assert!((tri_area(&m) - want).abs() < 1e-3);
+            assert!(m.vertices.iter().all(|v| v.color == Color32::WHITE));
+        }
+        // A hole beside the shape's own, and one across that: turned around.
+        let shape = (FillRule::EvenOdd, frame);
+        let holes = [square(2.0, 2.0, 5.0), square(5.0, 12.0, 10.0)];
+        let holes = holes.map(ring);
+        let holes = [0, 1].map(|i: usize| (FillRule::EvenOdd, vec![&holes[i][..]]));
+        let m = area_mesh(
+            &[&shape, &holes[0], &holes[1]],
+            &mut FillBudget::unlimited(),
+        )
+        .unwrap();
+        assert!((tri_area(&m) - (800.0 - 25.0 - 60.0 + 40.0)).abs() < 1e-3);
+        assert!(m.vertices.iter().all(|v| v.color == Color32::WHITE));
+    }
+
+    #[test]
+    fn a_fill_is_drawn_where_its_place_and_the_view_put_it() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let view = CanvasView {
+                offset: vec2(100.0, 50.0),
+                px_per_mm: 2.0,
+            };
+            let mesh = fill_mesh(&[square(0.0, 0.0, 10.0)], FillRule::NonZero, Color32::WHITE);
+            draw_material_fills(
+                ui.painter(),
+                &view,
+                &[MaterialFill {
+                    rgb: [0xD6, 0x28, 0x28],
+                    alpha: 1.0,
+                    bounds: mesh_bounds(&mesh),
+                    mesh: std::sync::Arc::new(mesh),
+                    place: kurbo::Affine::translate((5.0, 0.0)),
+                }],
+                &mut PaintedFills::default(),
+            );
+        });
+        out.textures_delta.clear();
+        let red = Color32::from_rgb(0xD6, 0x28, 0x28);
+        let mesh = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("a mesh");
+        assert!(mesh.vertices.iter().all(|v| v.color == red));
+        let r = Rect::from_points(&mesh.vertices.iter().map(|v| v.pos).collect::<Vec<_>>());
+        assert_eq!(r, Rect::from_min_max(pos2(110.0, 50.0), pos2(130.0, 70.0)));
+    }
 
     #[test]
     fn a_wheel_page_zooms_like_its_lines() {

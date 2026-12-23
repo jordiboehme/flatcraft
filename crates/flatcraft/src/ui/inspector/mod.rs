@@ -1,4 +1,4 @@
-//! The inspector on the right of Prepare: the job line on top, always
+//! The inspector on the right of Layout: the job line on top, always
 //! visible, and below it what the selection is cut with, or the Job panel.
 //!
 //! - Nothing selected: the Job panel.
@@ -67,8 +67,8 @@ pub const SUBTITLE_LINES: [&str; 2] = ["nothing selected", "Esc goes back"];
 
 /// The cards of the heading "Job", in the order of [`SUBTITLE_LINES`].
 pub const SUBTITLES: [&str; 2] = [
-    "Nothing selected: what this cut uses. Select objects to choose what is cut of them.",
-    "What this cut uses, over your selection. Click the job line or press Esc to go back to the selection.",
+    "Nothing selected: what this job uses. Select objects to choose what is cut of them.",
+    "What this job uses, over your selection. Click the job line or press Esc to go back to the selection.",
 ];
 
 /// The line under "Job" and its card.
@@ -92,7 +92,6 @@ pub fn show(
     snap: &Snapshot,
     dot: Dot,
     t: &Tokens,
-    show_debug: &mut bool,
     actions: &mut Vec<Action>,
 ) {
     let open = job_over_selection(st, snap);
@@ -141,13 +140,13 @@ pub fn show(
         ui.add_space(metrics::SPACE_8);
     }
     let objects = shows_objects(st, snap);
-    // Go to Cut is pinned at the foot, like Send in the Cut panel: laid
+    // Go to Prepare is pinned at the foot, like Send in the Plan panel: laid
     // out first, from the bottom, so the sections scroll above it.
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-        job::go_to_cut(ui, w, t, actions);
+        job::go_to_prepare(ui, w, t, actions);
         ui.add_space(metrics::SPACE_8);
         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-            scroll(ui, st, snap, t, show_debug, actions, objects, pad);
+            scroll(ui, st, snap, t, actions, objects, pad);
         });
     });
 }
@@ -160,7 +159,6 @@ fn scroll(
     st: &mut PrepareState,
     snap: &Snapshot,
     t: &Tokens,
-    show_debug: &mut bool,
     actions: &mut Vec<Action>,
     objects: bool,
     pad: f32,
@@ -186,7 +184,7 @@ fn scroll(
             ui.set_max_width((ui.available_width() - pad).max(0.0));
             blocks::panel_spacing(ui);
             if objects {
-                object::panel(ui, st, snap, t, show_debug, actions);
+                object::panel(ui, st, snap, t, actions);
             } else {
                 let (line, card) = job_subtitle(st, snap);
                 blocks::heading(ui, "Job", line, card);
@@ -197,7 +195,7 @@ fn scroll(
                 }
                 job::panel(ui, st, snap, t, actions);
             }
-            // Room under the last row, so it scrolls clear of Go to Cut.
+            // Room under the last row, so it scrolls clear of Go to Prepare.
             ui.add_space(metrics::SPACE_8);
         });
 }

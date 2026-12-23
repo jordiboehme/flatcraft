@@ -3,8 +3,9 @@
 
 use kurbo::Point;
 
-use crate::gpgl::SafetyError;
-use crate::profile::JobLanguage;
+use crate::facts::JobFacts;
+use crate::gpgl::{EmitError, SafetyError};
+use crate::profile::{JobLanguage, KnifeCompensation};
 
 /// One path to cut, in app millimetres (origin = the 0,0 of the grid printed on the mat).
 #[derive(Debug, Clone, PartialEq)]
@@ -12,6 +13,66 @@ pub struct EmitPath {
     pub points: Vec<Point>,
     /// Shown in the listing, for example "object 3 'star', path 2, pass 1".
     pub note: String,
+    /// The speed of the move to each point; empty: the job's speed. No cut leads to the first
+    /// point, so its value is that of the move after it.
+    pub speeds: Vec<u16>,
+}
+
+impl EmitPath {
+    /// Checks [`EmitPath::speeds`] for a job at the speed `set` on a machine whose slowest
+    /// speed is `min`. Only host compensation may have any: with the machine's own, a speed
+    /// change inside a run sends the head to the left edge in the middle of the cut (gpgl.md
+    /// sections 7 and 9).
+    pub(crate) fn check_speeds(
+        &self,
+        k: KnifeCompensation,
+        min: u16,
+        set: u16,
+    ) -> Result<(), EmitError> {
+        if self.speeds.is_empty() {
+            return Ok(());
+        }
+        let note = &self.note;
+        let refuse = |reason| Err(EmitError::SpeedInPath { reason });
+        if !matches!(k, KnifeCompensation::Host { .. }) {
+            return refuse(format!(
+                "{note} has speeds of its own, and that needs Host knife compensation"
+            ));
+        }
+        let (points, speeds) = (self.points.len(), self.speeds.len());
+        if points != speeds {
+            return refuse(format!(
+                "{note} has {points} points but a list of {speeds} for the speeds"
+            ));
+        }
+        if let Some(v) = self.speeds.iter().find(|v| **v > set) {
+            return refuse(format!(
+                "speed {v} in {note} is above the job's speed {set}"
+            ));
+        }
+        if let Some(v) = self.speeds.iter().find(|v| **v < min) {
+            return refuse(format!(
+                "speed {v} in {note} is below the slowest speed {min}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The device points of this path, `points` (one per point, in order), each with the speed
+    /// of the move to it. A point equal to the one before it is left out, and its speed with it.
+    pub(crate) fn with_speeds<P: PartialEq>(&self, points: Vec<P>, set: u16) -> Vec<(P, u16)> {
+        let speeds = self.speeds.iter().copied().chain(std::iter::repeat(set));
+        let mut out: Vec<(P, u16)> = points.into_iter().zip(speeds).collect();
+        out.dedup_by(|next, kept| next.0 == kept.0);
+        out
+    }
+}
+
+/// The stretches of `moves` at one speed, in order: the speed and the points it leads to.
+pub(crate) fn at_one_speed<P: Copy>(moves: &[(P, u16)]) -> impl Iterator<Item = (u16, Vec<P>)> {
+    moves
+        .chunk_by(|a, b| a.1 == b.1)
+        .map(|c| (c[0].1, c.iter().map(|m| m.0).collect()))
 }
 
 /// What the points of the paths are, so the emitter can refuse to compensate
@@ -87,6 +148,30 @@ impl CheckedJob {
     /// The language the job was checked for.
     pub fn language(&self) -> JobLanguage {
         self.0.language
+    }
+
+    /// Extent, drawn length, speed and force, read back from the bytes.
+    ///
+    /// The box holds every move and draw except the way home (`H`, or the closing `PU0,0`).
+    ///
+    /// `None` when the job moves nowhere, and also when the bytes do not say for sure what it
+    /// does. For GPGL that is:
+    ///
+    /// - `ESC 0x04`, `FN0`, `TB50,0`, `\0,0`, `Z`, or on Cameo3+ and Cameo4+ `TG`, is missing
+    ///   or comes after the first `M`
+    /// - a work area corner other than `\0,0`, or landscape (`TB50,1`), anywhere
+    /// - two `Z` or two `TG` that differ
+    /// - a `D` with no `M` before it, or after an `H` in the middle of the job without a new `M`
+    /// - a `D` before the first speed, force or `FC`
+    /// - an `FC` with another value after the first `D`
+    ///
+    /// In both languages it is also a command that the reader does not know, or a number that
+    /// does not fit; the safety check lets neither through. FlatCraft emits none of these.
+    /// Never send a stored job that has no facts.
+    ///
+    /// `swap_xy` is the HPGL preset's; GPGL ignores it.
+    pub fn facts(&self, swap_xy: bool) -> Option<JobFacts> {
+        crate::facts::read(&self.0.bytes, self.0.language, swap_xy)
     }
 }
 

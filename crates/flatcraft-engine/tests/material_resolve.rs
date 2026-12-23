@@ -496,7 +496,7 @@ fn the_job_card_lines_read_the_material_on_its_own() {
     // is its machine.
     let profile = s.machines.list[0].profile_id.clone();
     let cameo = plotter(&s, &profile);
-    let lines = flatcraft_engine::materials::job_card_lines(&s, &step("copy-paper"), &cameo);
+    let lines = flatcraft_engine::materials::job_card_lines(&s, &step("copy-paper"), &cameo, None);
     assert_eq!(lines.machine.as_ref(), Some(&m));
     assert!(matches!(
         lines.setting,
@@ -518,7 +518,7 @@ fn the_job_card_lines_read_the_material_on_its_own() {
     let mut own = step("copy-paper");
     own.passes = Some(2);
     own.blade_setting = Some(3);
-    let lines = flatcraft_engine::materials::job_card_lines(&s, &own, &cameo);
+    let lines = flatcraft_engine::materials::job_card_lines(&s, &own, &cameo, None);
     match &lines.setting {
         flatcraft_materials::setting::SettingState::Active(set) => {
             assert_eq!((set.speed, set.force, set.passes), (5, 14, 1));
@@ -528,7 +528,7 @@ fn the_job_card_lines_read_the_material_on_its_own() {
     assert_eq!(lines.suggestion.unwrap().passes, 1, "the main pool");
     // An export machine has neither.
     let export = plotter(&s, "cricut-design-space-svg");
-    let lines = flatcraft_engine::materials::job_card_lines(&s, &step("copy-paper"), &export);
+    let lines = flatcraft_engine::materials::job_card_lines(&s, &step("copy-paper"), &export, None);
     assert!(lines.suggestion.is_none());
     assert!(matches!(
         lines.setting,

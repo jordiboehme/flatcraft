@@ -18,6 +18,7 @@ use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+use flatcraft_core::document::Tool;
 use flatcraft_device::link::{Found, LinkError};
 use flatcraft_engine::machines::MachineId;
 
@@ -30,6 +31,10 @@ pub const UNTESTED_CARD: &str = "Nobody has cut with this model in FlatCraft yet
 /// The card of [`UNTESTED`] for an HPGL cutter on USB, which never
 /// answers back.
 pub const UNTESTED_HPGL_CARD: &str = "Nobody has cut with this model in FlatCraft yet. FlatCraft talks to it from the maker's own sample files and other people's notes, so it should work, but it never answers back. Start small: cut a 100 mm line and measure it. Then tell us on GitHub how long it was and whether the design came out turned or mirrored. Speed and force come from the cutter's panel.";
+
+/// The card of [`UNTESTED`] beside a USB id that tested models share with
+/// untested ones.
+pub const UNTESTED_SOME_CARD: &str = "Nobody has cut with some of these models in FlatCraft yet. Pick yours: its card says if it is one of them.";
 
 /// The card of [`UNTESTED`] for a model: [`UNTESTED_HPGL_CARD`] for a
 /// send-only cutter (HPGL over USB), else [`UNTESTED_CARD`].
@@ -123,7 +128,7 @@ pub fn same_model_added(name: &str) -> String {
 
 /// The card of [`flatcraft_engine::jobs::usb::SEVERAL`] in the Machines
 /// panel.
-pub const SEVERAL_CARD: &str = "More than one plotter of this model is plugged in, and FlatCraft does not know which one is this machine. Pick it in Manage machines under Plotter. Plotters without a serial number cannot be told apart: connect only one of them at a time.";
+pub const SEVERAL_CARD: &str = "More than one plotter of this model is plugged in, and FlatCraft does not know which one is this machine. Pick it in Machines under Plotter. Plotters without a serial number cannot be told apart: connect only one of them at a time.";
 
 /// The dimmed entry of "Plotter over USB" while no plotter is found.
 pub const NO_PLOTTER_FOUND: &str = "No plotter found";
@@ -169,7 +174,7 @@ pub const RESET_HINT: &str = "Have you tried turning it off and on again? The ol
 pub const RESET_BUSY: &str =
     "A job is going to this plotter right now, so FlatCraft leaves it alone.";
 /// The card of a plotter that another FlatCraft process sends to.
-pub const SENDING_ELSEWHERE_CARD: &str = "Another FlatCraft window, or the FlatCraft an agent runs, is cutting with this plotter right now. This window leaves the plotter alone until that job ends. Like two DJs on one deck: one at a time.";
+pub const SENDING_ELSEWHERE_CARD: &str = "Another FlatCraft window, or the FlatCraft an agent runs, is running a job on this plotter right now. This window leaves the plotter alone until that job ends. Like two DJs on one deck: one at a time.";
 
 /// A click on [`RESET_BUTTON`] while another FlatCraft window or an agent
 /// sends to the plotter: the mark is that job's own guard, nothing changes.
@@ -183,7 +188,7 @@ pub const BACK_AGAIN: &str =
     "FlatCraft saw the plotter go away and come back. If you switched it off and on, say so below.";
 
 /// The line the Stop question adds for a plotter over USB.
-pub const STOP_PLOTTER: &str = "The plotter cuts on until its buffer is empty, maybe the whole job. Only its touchscreen or its power switch stops the knife.";
+pub const STOP_PLOTTER: &str = "The plotter goes on until its buffer is empty, maybe the whole job. Only its touchscreen or its power switch stops it.";
 
 /// The line of a machine with an Eject mark: a job was cancelled or
 /// stopped before its end, so the head is not at home.
@@ -213,6 +218,7 @@ pub fn texts() -> Vec<String> {
         UNTESTED.into(),
         UNTESTED_CARD.into(),
         UNTESTED_HPGL_CARD.into(),
+        UNTESTED_SOME_CARD.into(),
         usb_printer_label(&Found {
             strings: flatcraft_device::link::UsbStrings {
                 manufacturer: Some("XILI".into()),
@@ -273,18 +279,18 @@ pub fn texts() -> Vec<String> {
         EJECT_NOT_STORED.into(),
         super::machines_panel::SENT_ALL.into(),
         super::machines_panel::sent_line(0.45),
-        super::machines_panel::SOON.into(),
-        super::machines_panel::cut_left(30.0),
-        super::machines_panel::cut_left(200.0),
-        super::machines_panel::cut_left(7.0 * 3600.0),
-        super::machines_panel::cut_left(28_200.0),
+        super::machines_panel::time_left(None, 0.0),
+        super::machines_panel::time_left(Some(Tool::Blade), 30.0),
+        super::machines_panel::time_left(Some(Tool::Pen), 200.0),
+        super::machines_panel::time_left(Some(Tool::Blade), 7.0 * 3600.0),
+        super::machines_panel::time_left(Some(Tool::Blade), 28_200.0),
         super::machines_panel::PAUSED_ON_PLOTTER.into(),
         super::machines_panel::WATCH_CARD.into(),
         super::machines_panel::STOP_USB_HINT.into(),
-        super::jobs_window::CANCELLED_AT_PLOTTER.into(),
-        super::jobs_window::cancelled_card(0),
-        super::jobs_window::cancelled_card(1),
-        super::jobs_window::cancelled_card(3),
+        super::jobs::CANCELLED_AT_PLOTTER.into(),
+        super::jobs::cancelled_card(0),
+        super::jobs::cancelled_card(1),
+        super::jobs::cancelled_card(3),
         super::QUIT_WATCH_LINE.into(),
         super::QUIT_WATCH_HINT.into(),
         super::quit_watch_jobs_line(2),
@@ -345,9 +351,9 @@ pub struct DevicePoll {
     pub(crate) last: Option<Instant>,
     /// The listing that runs on the worker thread.
     pub(crate) pending: Option<Receiver<Result<Vec<Found>, LinkError>>>,
-    /// List at the next frame (Manage machines opened).
+    /// List at the next frame (the person went to Machines).
     pub(crate) soon: bool,
-    /// Manage machines was open at the last frame.
+    /// Machines showed at the last frame.
     manage_open: bool,
     /// The machines with a mark (reset or Eject) whose job is being sent
     /// now (`JobRunner::sending_on`): the mark is the job's own, so no
@@ -445,8 +451,8 @@ impl super::FlatCraftApp {
         {
             ctx.request_repaint_after(ELSEWHERE_EVERY);
         }
-        // Manage machines lists what is plugged in now.
-        let manage = self.ui.manage.open;
+        // Machines lists what is plugged in now.
+        let manage = self.ui.workspace == super::Workspace::Machines;
         if manage && !self.devices.manage_open {
             self.devices.soon = true;
         }

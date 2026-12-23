@@ -275,7 +275,7 @@ const fn gl(seen: &'static str, fix: &'static str, setting: GuideSetting) -> Gui
     GuideLine { seen, fix, setting }
 }
 
-/// How to read each numbered test: the one source of the Cut panel's
+/// How to read each numbered test: the one source of the Plan panel's
 /// guide.
 pub const GUIDE: [GuideTest; 10] = [
     GuideTest {

@@ -55,20 +55,25 @@ pub fn pickable_row<K: Ord + Clone>(
     band: Option<egui::Color32>,
     contents: impl FnOnce(&mut Ui),
 ) {
-    pickable_row_with(ui, height, key, picks, order, band, |ui, _| contents(ui));
+    pickable_row_with(ui, height, key, "", picks, order, band, |ui, _| {
+        contents(ui)
+    });
 }
 
 /// [`pickable_row`] whose `contents` learn whether the row is picked
-/// (after this frame's click), to draw on the selection fill.
+/// (after this frame's click), to draw on the selection fill. `name` is
+/// what a screen reader says of the row. Returns whether it was clicked.
+#[expect(clippy::too_many_arguments, reason = "the parts of a row")]
 pub fn pickable_row_with<K: Ord + Clone>(
     ui: &mut Ui,
     height: f32,
     key: K,
+    name: &str,
     picks: &mut Picks<'_, K>,
     order: &dyn Fn() -> Vec<K>,
     band: Option<egui::Color32>,
     contents: impl FnOnce(&mut Ui, bool),
-) {
+) -> bool {
     let (rect, r) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         // Pointer only: a row draws no focus mark, so Tab skips it.
@@ -78,7 +83,7 @@ pub fn pickable_row_with<K: Ord + Clone>(
         picks.click(key.clone(), ui.input(|i| i.modifiers), order);
     }
     let on = picks.selected.contains(&key);
-    r.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Row, true, on, ""));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Row, true, on, name));
     let fill = if on {
         Some(ui.visuals().selection.bg_fill)
     } else {
@@ -93,4 +98,5 @@ pub fn pickable_row_with<K: Ord + Clone>(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| contents(ui, on),
     );
+    r.clicked()
 }

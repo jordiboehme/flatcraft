@@ -372,6 +372,36 @@ fn the_design_file_is_only_in_with_the_switch() {
     assert!(holds_tilde(&project, &["Art", "star.svg"]), "{project}");
 }
 
+/// The files with the data to run a job again are in no report, whatever
+/// is ticked. The lines of the journal are: the card of the setting Recent
+/// jobs says both.
+#[test]
+fn a_debug_report_has_nothing_of_the_stored_jobs() {
+    use flatcraft_engine::jobs::stored;
+    let r = usb_rig(SERIAL);
+    let files = names_in(&r.h.config.join(stored::DIR));
+    assert_eq!(files.len(), 1, "{files:?}");
+    let all = ReportOptions {
+        include_design: true,
+        ..with_serials()
+    };
+    for opts in [ReportOptions::default(), all] {
+        let zip = report(&r.s, opts).to_zip().unwrap();
+        assert_nowhere(&zip, stored::DIR);
+        assert_nowhere(&zip, stored::EXTENSION);
+        // What every such file starts with, packed or not.
+        assert_nowhere(&zip, "flatcraft-recent-job");
+        assert_nowhere(&zip, "listing.json");
+        for (name, _) in entries(&zip) {
+            assert!(!files.contains(&name), "{name}");
+        }
+        let journal = entry(&zip, "cutlog-tail.jsonl").expect("the newest jobs");
+        for line in ["Badge.flatcraft", "\"document\"", "\"force\""] {
+            assert!(journal.contains(line), "{line} is not in {journal}");
+        }
+    }
+}
+
 /// Saves an own plotter preset "Garage Cameo" (a copy of the Cameo 2) and
 /// puts a third machine on it, named like the preset.
 fn garage_cameo(r: &mut Rig) -> MachineId {

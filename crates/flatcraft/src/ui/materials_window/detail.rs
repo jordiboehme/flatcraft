@@ -1,5 +1,5 @@
-//! The detail panel of the Materials window (spec Part 5 "Detail
-//! panel"): the heading with the pin, "Your setting", FlatCraft's
+//! The details of the picked material, on the right of Materials: the
+//! heading with the pin, "Your setting", FlatCraft's
 //! suggestion with its range, word and count and Lower / Standard /
 //! Higher, the actions, the facts, the tips, the person's notes and the
 //! rated cuts. Every control has its card; what does not apply now stays
@@ -22,19 +22,24 @@ use flatcraft_materials::setting::SettingState;
 use flatcraft_materials::suggest::{Confidence, Suggestion, lower_standard_higher};
 
 use super::list::{Conv, Units};
-use super::{Do, text};
+use super::{Do, parts, text};
+use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
 use crate::ui::icons::{self, Icon};
 use crate::ui::inspector::blocks;
+use crate::ui::rails::{self, Side, SidePanel, Summary};
 use crate::ui::settings::set_name;
 use crate::ui::theme::Tokens;
 use crate::ui::{IconLook, icon_button, metrics, outcome};
 
 /// The job the window's buttons act on: the open document's active step.
-/// `None` on Home, where no document is open.
+/// `None` when the person came from Home, or the plotter preset of the
+/// design is gone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobContext {
     pub doc_id: u64,
+    /// Where the job goes: the machine and the preset it is planned with.
+    pub goes: flatcraft_engine::destination::Goes,
     /// The active step's id.
     pub step: u32,
     /// The canonical id of the material the active step cuts (after
@@ -92,11 +97,15 @@ pub struct Panel<'a> {
     /// The force range of the machine's plotter.
     pub force_range: [u8; 2],
     pub job: Option<&'a JobContext>,
+    /// Why the job's actions are dimmed without a job ([`Shown::no_job`]).
+    pub no_job: &'static str,
     /// Why no force ladder can be added now (an export, another machine
     /// than the job's, a full job).
     pub ladder_why: Option<&'a str>,
     /// Where the ladder and the narrow one can go.
     pub rooms: [TestRoom; 2],
+    /// The buttons drawn so far that need [`Spot`].
+    pub(super) spots: std::cell::RefCell<Vec<Spot>>,
 }
 
 /// The notes field while it is shown: the material it belongs to, the
@@ -106,6 +115,8 @@ pub struct NotesEdit {
     pub id: String,
     pub text: String,
     pub saved: String,
+    /// The text could not be written before.
+    pub refused: bool,
 }
 
 impl NotesEdit {
@@ -132,6 +143,39 @@ fn line(ui: &mut Ui, s: &str, ink: egui::Color32, title: &str, hint: &str) -> eg
     );
     card(&r, title, hint, None, false);
     r
+}
+
+/// A button of the details whose click must mean what the person saw: its
+/// widget and what it asks for.
+#[derive(Debug, Clone)]
+pub(super) struct Spot {
+    pub id: egui::Id,
+    pub ask: Do,
+}
+
+/// Notes what a click on the button `r` asks for.
+fn spot(p: &Panel, r: &egui::Response, ask: Do) {
+    if r.enabled() {
+        p.spots.borrow_mut().push(Spot { id: r.id, ask });
+    }
+}
+
+/// A [`button`] that reads or writes the job, or takes numbers of the
+/// details.
+fn job_button(
+    ui: &mut Ui,
+    p: &Panel,
+    (label, hint): (&str, &str),
+    why: Option<&str>,
+    ask: Do,
+    out: &mut Vec<Do>,
+) {
+    let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
+    card(&r, label, hint, why, false);
+    spot(p, &r, ask.clone());
+    if r.clicked() {
+        out.push(ask);
+    }
 }
 
 /// A button with its card, dimmed with `why`. Returns whether it was
@@ -219,7 +263,7 @@ fn confidence_hint(c: Confidence) -> &'static str {
 /// another machine (F11).
 fn job_why(p: &Panel) -> Option<String> {
     let Some(job) = p.job else {
-        return Some(text::NO_DOCUMENT.into());
+        return Some(p.no_job.into());
     };
     if job.pen {
         return Some(crate::ui::inspector::job::PEN_VALUES_WHY.into());
@@ -233,12 +277,50 @@ fn job_why(p: &Panel) -> Option<String> {
     None
 }
 
-/// The panel. `pinned` is the window's pinned material, `notes` its
-/// notes field.
+/// The rail: the picked material's name, or that it is not on this
+/// computer.
+pub(crate) fn summary(cx: &FrameCx<'_>) -> Summary {
+    let st = &cx.app.ui.materials;
+    let picked = st.selected.is_some();
+    let unknown = || picked.then(|| crate::ui::journal::UNKNOWN_MATERIAL.to_string());
+    let name = st.picked_name().or_else(unknown);
+    Summary {
+        parts: vec![name.unwrap_or_else(|| text::NONE_PICKED_RAIL.to_string())],
+        dot: None,
+        filter: None,
+    }
+}
+
+/// The open panel: its header with the fold button, then the details.
+pub(crate) fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
+    let t = cx.app.tokens;
+    let kind = SidePanel::MaterialDetails;
+    let fold = rails::header(ui, kind, Side::Right, text::DETAILS_TITLE);
+    ui.add_space(metrics::SPACE_8);
+    let st = &mut cx.app.ui.materials;
+    // Taken for the drawing: the details write into the rest of the state.
+    if let Some(now) = st.drawn_from.take() {
+        let mut asked = Vec::new();
+        parts::details_ui(ui, st, &now.0, &t, &mut asked);
+        st.asked.extend(asked);
+        st.drawn_from = Some(now);
+    }
+    if fold {
+        cx.app.ui.prepare.panels.set_collapsed(kind, true);
+    }
+}
+
+/// The notes field, and the notes that could not be saved, by material.
+type Notes<'a> = (
+    &'a mut Option<NotesEdit>,
+    &'a mut std::collections::BTreeMap<String, String>,
+);
+
+/// The panel. `pinned` is the pinned material, `notes` the notes field.
 pub(super) fn detail_panel(
     ui: &mut Ui,
     p: &Panel,
-    notes: &mut Option<NotesEdit>,
+    notes: Notes,
     pinned: &mut Option<String>,
     t: &Tokens,
     out: &mut Vec<Do>,
@@ -264,7 +346,7 @@ pub(super) fn detail_panel(
                 );
                 line(
                     ui,
-                    &text::setting_from(&text::day_words(&outcome::day(&s.at))),
+                    &text::setting_from(&outcome::day(&s.at)),
                     t.text_dim,
                     text::SETTING_TITLE,
                     text::SETTING_HINT,
@@ -497,12 +579,14 @@ fn suggested(ui: &mut Ui, p: &Panel, s: &Suggestion, hint: &str, t: &Tokens, out
             });
         if in_use {
             crate::ui::inspector::blocks::chip(ui, text::IN_USE, text::IN_USE_HINT);
-        } else if button(ui, text::USE_THIS, text::USE_THIS_HINT, why.as_deref()) {
-            out.push(Do::SetValues {
+        } else {
+            let ask = Do::SetValues {
                 speed: s.speed,
                 force: s.force,
                 passes: s.passes,
-            });
+            };
+            let named = (text::USE_THIS, text::USE_THIS_HINT);
+            job_button(ui, p, named, why.as_deref(), ask, out);
         }
         for (label, force) in [
             (text::LOWER, lsh[0]),
@@ -513,18 +597,20 @@ fn suggested(ui: &mut Ui, p: &Panel, s: &Suggestion, hint: &str, t: &Tokens, out
             let r = ui.add_enabled(why.is_none(), egui::Button::selectable(on, label));
             let hint = format!("{} {label}: force {force}.", text::LSH_HINT);
             card(&r, label, &hint, why.as_deref(), false);
+            let ask = Do::SetValues {
+                speed: s.speed,
+                force,
+                passes: s.passes,
+            };
+            spot(p, &r, ask.clone());
             if r.clicked() {
-                out.push(Do::SetValues {
-                    speed: s.speed,
-                    force,
-                    passes: s.passes,
-                });
+                out.push(ask);
             }
         }
     });
 }
 
-/// Use in this job, Save as my setting, the ladders, Add a result and
+/// Use this material, Save as my setting, the ladders, Add a result and
 /// what the person can do with an own material.
 fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
     let d = p.detail;
@@ -539,20 +625,15 @@ fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
         |ui| {
             blocks::buttons_line(ui, |ui| {
                 let use_why = match p.job {
-                    None => Some(text::NO_DOCUMENT.to_string()),
+                    None => Some(p.no_job.to_string()),
                     Some(j) if j.material == p.canonical => {
                         Some(text::USE_IN_JOB_ALREADY.to_string())
                     }
                     Some(_) => None,
                 };
-                if button(
-                    ui,
-                    text::USE_IN_JOB,
-                    text::USE_IN_JOB_HINT,
-                    use_why.as_deref(),
-                ) {
-                    out.push(Do::Use(m.id.clone()));
-                }
+                let named = (text::USE_IN_JOB, text::USE_IN_JOB_HINT);
+                let ask = Do::Use(m.id.clone());
+                job_button(ui, p, named, use_why.as_deref(), ask, out);
                 let save_why = if p.export {
                     Some(materials::ADD_NEEDS_MACHINE.to_string())
                 } else {
@@ -562,23 +643,15 @@ fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
                             .map(|_| materials::NOTHING_TO_SAVE.to_string())
                     })
                 };
-                if button(
-                    ui,
-                    text::SAVE_SETTING,
-                    text::SAVE_SETTING_HINT,
-                    save_why.as_deref(),
-                ) {
-                    out.push(Do::SaveSetting);
-                }
+                let named = (text::SAVE_SETTING, text::SAVE_SETTING_HINT);
+                job_button(ui, p, named, save_why.as_deref(), Do::SaveSetting, out);
                 let b = text::ladder_button(p.rooms[0], p.ladder_why);
-                if button(ui, b.label, b.card, b.why) {
-                    out.push(Do::ForceLadder { narrow: false });
-                }
+                let ask = Do::ForceLadder { narrow: false };
+                job_button(ui, p, (b.label, b.card), b.why, ask, out);
                 let narrow_why = p.ladder_why.or_else(|| p.narrow.map(text::narrow_why));
                 let b = text::narrow_button(p.rooms[1], narrow_why);
-                if button(ui, b.label, b.card, b.why) {
-                    out.push(Do::ForceLadder { narrow: true });
-                }
+                let ask = Do::ForceLadder { narrow: true };
+                job_button(ui, p, (b.label, b.card), b.why, ask, out);
                 let add_why = (!p.driven).then_some(text::ADD_NO_MACHINE);
                 if button(ui, text::ADD_RESULT, text::ADD_RESULT_HINT, add_why) {
                     out.push(Do::AddResult);
@@ -621,20 +694,20 @@ fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
                 }
             }
             for (own, name) in p.linked {
-                ui.horizontal_wrapped(|ui| {
-                    line(
-                        ui,
-                        &text::linked(name),
-                        t.text,
-                        text::UNLINK,
-                        text::UNLINK_HINT,
-                    );
-                    let r = ui.button(text::UNLINK);
-                    set_name(ui, &r, &text::unlink_name(name));
-                    card(&r, text::UNLINK, text::UNLINK_HINT, None, false);
-                    if r.clicked() {
-                        out.push(Do::Unlink(own.clone()));
-                    }
+                ui.push_id(own, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        line(
+                            ui,
+                            &text::linked(name),
+                            t.text,
+                            text::UNLINK,
+                            text::UNLINK_HINT,
+                        );
+                        let r = ui.button(text::UNLINK);
+                        set_name(ui, &r, &text::unlink_name(name));
+                        card(&r, text::UNLINK, text::UNLINK_HINT, None, false);
+                        by_id(ui, p, &r, Do::Unlink(own.clone()), out);
+                    })
                 });
             }
             ui.add_space(metrics::SPACE_4);
@@ -752,7 +825,7 @@ fn tips(ui: &mut Ui, p: &Panel, t: &Tokens) {
 }
 
 /// The person's notes: a field, saved when it is left.
-fn notes_section(ui: &mut Ui, p: &Panel, notes: &mut Option<NotesEdit>, out: &mut Vec<Do>) {
+fn notes_section(ui: &mut Ui, p: &Panel, (notes, unsaved): Notes, out: &mut Vec<Do>) {
     let d = p.detail;
     // Another material: what the field held for the last one is saved
     // first, then the field shows this one's notes.
@@ -765,9 +838,11 @@ fn notes_section(ui: &mut Ui, p: &Panel, notes: &mut Option<NotesEdit>, out: &mu
                 text: n.text,
             });
         }
+        let typed = unsaved.remove(&d.material.id);
         *notes = Some(NotesEdit {
             id: d.material.id.clone(),
-            text: d.notes.clone(),
+            refused: typed.is_some(),
+            text: typed.unwrap_or_else(|| d.notes.clone()),
             saved: d.notes.clone(),
         });
     }
@@ -833,10 +908,7 @@ fn cut_line(p: &Panel, c: &CutPoint) -> String {
 fn cut_hint(c: &CutPoint) -> String {
     let mut s = text::CUT_HINT.to_string();
     if let (Some(at), Some(m)) = (&c.at, &c.machine_name) {
-        s.push_str(&format!(
-            " Cut on {} on {m}.",
-            text::day_words(&outcome::day(at))
-        ));
+        s.push_str(&format!(" Cut on {} on {m}.", outcome::day(at)));
     }
     if let Some(g) = c.grams {
         s.push_str(&format!(" About {g:.0} g."));
@@ -850,15 +922,40 @@ fn cut_hint(c: &CutPoint) -> String {
     s
 }
 
+/// The button `r` of a row that names its thing by an id. A click of the
+/// mouse is worked out from what showed at the press
+/// ([`super::parts::details_ui`]): the row may stand elsewhere by now. Only
+/// the keyboard and a screen reader click `r` itself.
+fn by_id(ui: &Ui, p: &Panel, r: &egui::Response, ask: Do, out: &mut Vec<Do>) {
+    spot(p, r, ask.clone());
+    if r.clicked() && !ui.input(|i| i.pointer.any_released()) {
+        out.push(ask);
+    }
+}
+
 /// A button of a cut's row; its accessible name says which cut.
-fn cut_button(ui: &mut Ui, label: &str, cut: &str, hint: &str, why: Option<&str>) -> bool {
+fn cut_button(
+    ui: &mut Ui,
+    p: &Panel,
+    (label, hint): (&str, &str),
+    cut: &str,
+    why: Option<&str>,
+    ask: Do,
+    out: &mut Vec<Do>,
+) {
     let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
     set_name(ui, &r, &format!("{label}: {cut}"));
     card(&r, label, hint, why, false);
-    r.clicked()
+    by_id(ui, p, &r, ask, out);
 }
 
+/// A rated cut and its buttons, under an id of its own: the keys stay with
+/// it when the rows move.
 fn cut_row(ui: &mut Ui, p: &Panel, c: &CutPoint, t: &Tokens, out: &mut Vec<Do>) {
+    ui.push_id(format!("{:?}", c.source), |ui| cut_row_ui(ui, p, c, t, out));
+}
+
+fn cut_row_ui(ui: &mut Ui, p: &Panel, c: &CutPoint, t: &Tokens, out: &mut Vec<Do>) {
     let s = cut_line(p, c);
     let ink = if c.in_pool && !c.hidden {
         t.text
@@ -872,24 +969,23 @@ fn cut_row(ui: &mut Ui, p: &Panel, c: &CutPoint, t: &Tokens, out: &mut Vec<Do>) 
             cut_index,
             machine_id,
         } => {
-            let (label, hint) = if c.hidden {
+            let named = if c.hidden {
                 (text::PUT_BACK, text::PUT_BACK_HINT)
             } else {
                 (text::LEAVE_OUT, text::LEAVE_OUT_HINT)
             };
-            if cut_button(ui, label, &s, hint, None) {
-                out.push(Do::Hide {
-                    point: HiddenPoint::Own {
-                        record_id: record_id.clone(),
-                        cut: *cut_index,
-                    },
-                    hidden: !c.hidden,
-                });
-            }
-            if matches!(c.origin, RecordOrigin::Added | RecordOrigin::Saved)
-                && cut_button(ui, text::DELETE_RESULT, &s, text::DELETE_RESULT_HINT, None)
-            {
-                out.push(Do::DeleteResult(record_id.clone()));
+            let ask = Do::Hide {
+                point: HiddenPoint::Own {
+                    record_id: record_id.clone(),
+                    cut: *cut_index,
+                },
+                hidden: !c.hidden,
+            };
+            cut_button(ui, p, named, &s, None, ask, out);
+            if matches!(c.origin, RecordOrigin::Added | RecordOrigin::Saved) {
+                let named = (text::DELETE_RESULT, text::DELETE_RESULT_HINT);
+                let ask = Do::DeleteResult(record_id.clone());
+                cut_button(ui, p, named, &s, None, ask, out);
             }
             if c.origin == RecordOrigin::Ladder && c.raw.result == CutResult::Worked {
                 // It becomes the setting of the window's machine and its
@@ -902,42 +998,33 @@ fn cut_row(ui: &mut Ui, p: &Panel, c: &CutPoint, t: &Tokens, out: &mut Vec<Do>) 
                         c.machine_name.as_deref().unwrap_or(&c.machine_model),
                     ))
                 };
-                if cut_button(
-                    ui,
-                    text::SAVE_SETTING,
-                    &s,
-                    text::SAVE_CUT_HINT,
-                    why.as_deref(),
-                ) {
-                    out.push(Do::SaveCut(
-                        CutValues {
-                            speed: c.raw.speed,
-                            force: c.raw.force,
-                            passes: c.raw.passes,
-                            blade_depth: c.blade_depth,
-                        },
-                        record_id.clone(),
-                    ));
-                }
+                let values = CutValues {
+                    speed: c.raw.speed,
+                    force: c.raw.force,
+                    passes: c.raw.passes,
+                    blade_depth: c.blade_depth,
+                };
+                let named = (text::SAVE_SETTING, text::SAVE_CUT_HINT);
+                let ask = Do::SaveCut(values, record_id.clone());
+                cut_button(ui, p, named, &s, why.as_deref(), ask, out);
             }
         }
         ObsSource::Report {
             file_id, cut_index, ..
         } => {
-            let (label, hint) = if c.hidden {
+            let named = if c.hidden {
                 (text::SHOW_POINT, text::SHOW_POINT_HINT)
             } else {
                 (text::HIDE_POINT, text::HIDE_POINT_HINT)
             };
-            if cut_button(ui, label, &s, hint, None) {
-                out.push(Do::Hide {
-                    point: HiddenPoint::Report {
-                        file_id: file_id.clone(),
-                        cut: *cut_index,
-                    },
-                    hidden: !c.hidden,
-                });
-            }
+            let ask = Do::Hide {
+                point: HiddenPoint::Report {
+                    file_id: file_id.clone(),
+                    cut: *cut_index,
+                },
+                hidden: !c.hidden,
+            };
+            cut_button(ui, p, named, &s, None, ask, out);
         }
     });
 }

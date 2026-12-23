@@ -1,6 +1,5 @@
-//! The Settings window: one frame for the app preferences and the plotter
-//! and mat presets. It opens from the Settings button and the
-//! Settings menu item (Cmd+,).
+//! The Settings window: the app preferences. It opens from the Settings
+//! button and the Settings menu item (Cmd+,).
 //!
 //! - The header has the title, a search field (Cmd+F, Ctrl+F elsewhere)
 //!   and a ×. The sidebar lists the pages under group headings. Each page
@@ -11,9 +10,8 @@
 //!   Apply and OK store the fields the draft changed (read-modify-write
 //!   through `Session::update_prefs`), Cancel, × and Escape drop them. The
 //!   theme shows at once while it is staged; Cancel takes it back.
-//! - The preset pages keep their own Save preset, Save as, Revert and
-//!   Delete. Apply and OK store only the staged preferences; closing with
-//!   unsaved preset edits asks "Discard your changes?" first.
+//! - The plotter presets and the mats are in Machines
+//!   ([`super::machines`]); the Machines row has their words for the search.
 //!
 //! Every preference has a row in [`ROWS`]: the sidebar pages, the ⓘ
 //! cards, search and "Restore page defaults" read it. No registry command
@@ -28,13 +26,13 @@ use egui::{
 };
 use flatcraft_core::document::CutStrategy;
 use flatcraft_engine::prefs::{
-    JOBS_LIST_RANGE, JobsListLimit, PanelUser, Preferences, SNAP_DISTANCE_PX, Theme,
-    default_ribbon_pins,
+    JOBS_LIST_RANGE, JobsListLimit, PanelUser, Preferences, ROLL_START_GAP_MM, SNAP_DISTANCE_PX,
+    Theme, default_ribbon_pins,
 };
 
 use super::calc;
 use super::icons::{self, Icon};
-use super::profiles_window::{self, Leave};
+use super::profiles_window;
 use super::settings::set_name;
 use super::theme::{self, Tokens};
 use super::tools::Setting;
@@ -55,8 +53,8 @@ pub const KEYBOARD_START: &str = "Reach the start button with the keyboard";
 /// The switch that offers to save a design with changes before a send.
 pub const OFFER_SAVE: &str = "Offer to save before sending";
 
-/// The card of the jobs list's limit.
-pub const JOBS_LIST_CARD: &str = "How many finished jobs the jobs list shows under the ones going on now: the last few jobs, or the jobs of the last few days. Every job stays in the journal either way.";
+/// The card of how many jobs Recent shows in Jobs.
+pub const JOBS_LIST_CARD: &str = "How many ended jobs show under Recent in Jobs. For each that can run again, FlatCraft keeps a file: lines, picture, settings, names, notes and where your project file is. No agent and no debug report gets that file. A job that leaves the list, also by a smaller number, loses it for good. The journal keeps every job with its name and where its project file is, and a debug report has the newest 20.";
 
 /// The accessible name of the × at the top right.
 pub const CLOSE_NAME: &str = "Close settings";
@@ -72,36 +70,30 @@ pub enum Page {
     #[default]
     General,
     Appearance,
-    Layout,
+    Panels,
     Cutting,
     Agents,
     Shortcuts,
-    Plotters,
-    Mats,
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 6] = [
         Page::General,
         Page::Appearance,
-        Page::Layout,
+        Page::Panels,
         Page::Cutting,
         Page::Agents,
         Page::Shortcuts,
-        Page::Plotters,
-        Page::Mats,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
             Page::General => "General",
             Page::Appearance => "Appearance",
-            Page::Layout => "Layout",
-            Page::Cutting => "Cutting",
+            Page::Panels => "Panels",
+            Page::Cutting => "Jobs",
             Page::Agents => "Agents",
             Page::Shortcuts => "Shortcuts",
-            Page::Plotters => "Plotters",
-            Page::Mats => "Mats",
         }
     }
 
@@ -109,10 +101,18 @@ impl Page {
     pub fn group(self) -> &'static str {
         match self {
             Page::General => "GENERAL",
-            Page::Appearance | Page::Layout => "LOOK",
+            Page::Appearance | Page::Panels => "LOOK",
             Page::Cutting | Page::Agents => "WORK",
             Page::Shortcuts => "INPUT",
-            Page::Plotters | Page::Mats => "PROFILES",
+        }
+    }
+
+    /// The word search still finds the page's rows by: the name it had
+    /// before.
+    fn old_name(self) -> &'static str {
+        match self {
+            Page::Cutting => "cutting",
+            _ => "",
         }
     }
 
@@ -120,12 +120,10 @@ impl Page {
         match self {
             Page::General => Icon::Settings,
             Page::Appearance => Icon::Palette,
-            Page::Layout => Icon::Panels,
-            Page::Cutting => Icon::Cut,
+            Page::Panels => Icon::Panels,
+            Page::Cutting => Icon::Jobs,
             Page::Agents => Icon::Bot,
             Page::Shortcuts => Icon::Keyboard,
-            Page::Plotters => Icon::Plotter,
-            Page::Mats => Icon::Grid,
         }
     }
 
@@ -138,22 +136,15 @@ impl Page {
             Page::Appearance => {
                 "How FlatCraft looks. You see a change at once, and Cancel takes it back."
             }
-            Page::Layout => "Which side panels stay open and which actions sit on the ribbon.",
+            Page::Panels => "Which side panels stay open and which actions sit on the ribbon.",
             Page::Cutting => {
-                "What new documents start with, how arranging treats a selection, how dragging snaps, and how a cut starts."
+                "What new documents start with, how arranging treats a selection, how dragging snaps, and how a job starts."
             }
             Page::Agents => {
                 "Let an AI agent drive FlatCraft over MCP, and decide how far it may go."
             }
             Page::Shortcuts => "Every keyboard shortcut FlatCraft knows. Fewer clicks, more cuts.",
-            Page::Plotters => "How FlatCraft talks to each plotter and how it steers the blade.",
-            Page::Mats => "The mats of each plotter and where their printed grid starts.",
         }
-    }
-
-    /// A preset page with its own Save buttons.
-    pub fn is_profile(self) -> bool {
-        matches!(self, Page::Plotters | Page::Mats)
     }
 }
 
@@ -180,7 +171,7 @@ pub struct Row {
     pub id: &'static str,
     pub page: Page,
     pub section: &'static str,
-    /// The label on the left. On a preset page, the label of the form row.
+    /// The label on the left.
     pub label: &'static str,
     pub card: Card,
     /// More words search finds it by.
@@ -242,9 +233,13 @@ const fn other(
     }
 }
 
+/// The default distance on a roll, in Rolls.
+pub const ROLL_GAP: &str = "Distance from the edge on a roll";
+pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves between the edge of the roll and the first cut. 0 starts right where the knife waits. A few millimetres help the knife to start cleanly and forgive a crooked edge. A project can have its own distance in Prepare. 5 mm by default.";
+
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 32] = [
+pub const ROWS: [Row; 31] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -289,7 +284,7 @@ pub const ROWS: [Row; 32] = [
         "Mat",
         "Mat colour, light theme",
         Card::Text(
-            "The colour of the cutting mat on the canvas while the Light theme is on. It is the colour of every mat that has none of its own: a mat can still have its own colour, in Settings under Mats. White by default. Pick a tint that looks like your real mat. It only changes how the canvas looks, never the cut.",
+            "The colour of the cutting mat on the canvas while the Light theme is on. It is the colour of every mat that has none of its own: a mat can still have its own colour, in Machines under Mats. White by default. Pick a tint that looks like your real mat. It only changes how the canvas looks, never the cut.",
         ),
         "mat colour color canvas white cream paper background swatch",
     ),
@@ -304,48 +299,96 @@ pub const ROWS: [Row; 32] = [
         "mat colour color canvas grey gray dim glare swatch night",
     ),
     pref(
+        "show_material_colours",
+        Page::Appearance,
+        "Mat",
+        "Material colours",
+        Card::Text(super::tools::MATERIAL_COLOURS_CARD),
+        "material colour color sheet vinyl fill layer multicolour preview",
+    ),
+    pref(
         "panel_objects",
-        Page::Layout,
+        Page::Panels,
         "Side panels",
         "Objects panel",
         Card::Text(
-            "The list of objects on the left of Prepare. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The list of objects on the left of Layout. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
-        "left sidebar rail fold",
+        "left sidebar rail fold layout",
     ),
     pref(
         "panel_settings",
-        Page::Layout,
+        Page::Panels,
         "Side panels",
-        "Cut and Job panel",
+        "Object and Job panel",
         Card::Text(
-            "The cut options and the job on the right of Prepare. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The settings of the selected object and the job, on the right of Layout. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
-        "right sidebar rail fold",
+        "cut and job settings right sidebar rail fold layout",
     ),
     pref(
         "panel_cut",
-        Page::Layout,
+        Page::Panels,
         "Side panels",
-        "Cut panel",
+        "Plan panel",
         Card::Text(
-            "The panel on the right of the Cut workspace, with the hints, the details of the cut and the Send button. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The panel on the right of Prepare, with the hints, the details of the job and the Send button. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
-        "cut workspace sidebar rail fold",
+        "cut prepare workspace sidebar rail fold layout",
     ),
     pref(
         "panel_machines",
-        Page::Layout,
+        Page::Panels,
         "Side panels",
         "Machines panel",
         Card::Text(
             "The panel with your machines and their jobs, left of the right panel. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width. The machines button in the title bar opens and folds it too.",
         ),
-        "printer machines queue jobs sidebar rail fold",
+        "printer machines queue jobs sidebar rail fold layout",
+    ),
+    pref(
+        "panel_jobs",
+        Page::Panels,
+        "Side panels",
+        "Jobs panel",
+        Card::Text(
+            "The list of jobs on the right of Jobs. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width. While a job waits for you at its start check or for a folder, the panel shows anyway, so you never miss it.",
+        ),
+        "jobs queue recent right sidebar rail fold layout",
+    ),
+    pref(
+        "panel_journal",
+        Page::Panels,
+        "Side panels",
+        "Details panel",
+        Card::Text(
+            "The details of the picked job, on the right of the Journal. Auto keeps it open. Open and Collapsed keep your choice at every width.",
+        ),
+        "journal details history right sidebar rail fold layout",
+    ),
+    pref(
+        "panel_machine_list",
+        Page::Panels,
+        "Side panels",
+        "Your machines panel",
+        Card::Text(
+            "The list of your machines on the left of Machines. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+        ),
+        "machines list left sidebar rail fold layout",
+    ),
+    pref(
+        "panel_material_details",
+        Page::Panels,
+        "Side panels",
+        "Material details panel",
+        Card::Text(
+            "The details of the picked material, on the right of Materials. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+        ),
+        "materials details right sidebar rail fold layout",
     ),
     pref(
         "ribbon_pins",
-        Page::Layout,
+        Page::Panels,
         "Ribbon",
         "Pinned actions",
         Card::Text(
@@ -382,6 +425,14 @@ pub const ROWS: [Row; 32] = [
         "order quality fast outlines last travel strategy",
     ),
     pref(
+        "roll_start_gap_mm",
+        Page::Cutting,
+        "Rolls",
+        ROLL_GAP,
+        Card::Text(ROLL_GAP_CARD),
+        "roll vinyl origin edge margin distance gap waste start zero jinka",
+    ),
+    pref(
         "rotate_each",
         Page::Cutting,
         "Transform",
@@ -396,7 +447,7 @@ pub const ROWS: [Row; 32] = [
         "Machines",
         "Machines",
         Card::Text(super::manage_machines::OPEN_HINT),
-        "machine plotter file output export cricut silhouette scanncut folder rename add remove manage",
+        "machine plotter file output export cricut silhouette scanncut folder rename add remove manage preset presets profile profiles plotters knife compensation corner corners blade tip trail offset offset (mm) fc firmware host pivot hpgl plt form layout pen select line vinyl cutter send speed (vs) units per mm steps resolution scale size mat mats grid origin x (mm) printed calibration calibrate wizard assistant slow down at corners curve brake",
     ),
     other(
         "materials",
@@ -412,22 +463,22 @@ pub const ROWS: [Row; 32] = [
         "Machines",
         "Start button",
         Card::Text(
-            "On: in the start check, Tab moves to the start button and Enter or Space presses it, for people who work with the keyboard. Enter and Escape on their own still mean Not now. Off: only a click starts the knife, so a stray key never moves it.",
+            "On: Tab reaches the start button of the picked card in Jobs, and Enter or Space presses it, for people who work with the keyboard. Enter on its own does nothing. Off: only a click starts the machine, so a stray key never moves the knife or the pen.",
         ),
         "keyboard tab enter space start check knife focus click accessibility",
     ),
     pref(
         "jobs_list",
         Page::Cutting,
-        "Machines",
-        "Jobs list shows",
+        "Jobs",
+        "Recent jobs",
         Card::Text(JOBS_LIST_CARD),
-        "jobs list history latest recent days count limit journal",
+        "jobs recent list history latest days count limit journal",
     ),
     pref(
         "offer_save",
         Page::Cutting,
-        "Machines",
+        "Jobs",
         "Save offer",
         Card::Text(
             "On: before a job starts, FlatCraft offers to save a design that has no file yet or has unsaved changes, so the journal always points to the file you cut from. Off: jobs go without the offer, as before.",
@@ -437,12 +488,12 @@ pub const ROWS: [Row; 32] = [
     pref(
         "allow_agent_cuts",
         Page::Agents,
-        "Agent cuts",
-        "Agent cuts",
+        "Agent jobs",
+        "Agent jobs",
         Card::Text(
-            "Lets agents start a cut, continue a job to its next step and resume a paused job, without you at the window. Agents can always pause, stop and cancel.",
+            "Lets agents start a job, continue it to its next step and resume a paused job, without you at the window. Agents can always pause, stop and cancel.",
         ),
-        "ai mcp usb allow permission ask confirm start resume step trust",
+        "ai mcp usb cut cuts cutting allow permission ask confirm start resume step trust",
     ),
     other(
         "mcp",
@@ -474,68 +525,6 @@ pub const ROWS: [Row; 32] = [
         ),
         "calculate math formula expression units inch mm",
     ),
-    other(
-        "plotter.knife",
-        Page::Plotters,
-        "Preset",
-        "Knife compensation",
-        Card::Setting(Setting::KnifeCompensation),
-        "corner blade fc firmware host",
-    ),
-    other(
-        "plotter.blade_offset",
-        Page::Plotters,
-        "Preset",
-        "Blade offset (mm)",
-        Card::Setting(Setting::BladeOffset),
-        "blade tip trail",
-    ),
-    other(
-        "plotter.hpgl_form",
-        Page::Plotters,
-        "Preset",
-        "HPGL form",
-        Card::Setting(Setting::HpglForm),
-        "hpgl plt vinyl cutter layout pen select line",
-    ),
-    other(
-        "plotter.hpgl_speed",
-        Page::Plotters,
-        "Preset",
-        "Send speed (VS)",
-        Card::Setting(Setting::HpglSpeed),
-        "hpgl plt vinyl cutter speed vs",
-    ),
-    other(
-        "plotter.units",
-        Page::Plotters,
-        "Preset",
-        "Units per mm",
-        Card::Text(
-            "How many plotter steps make one millimetre. The Cameo 2 uses 20. Change it only for another plotter model. For small size errors, use Scale x and Scale y.",
-        ),
-        "steps resolution scale size",
-    ),
-    other(
-        "mat.origin",
-        Page::Mats,
-        "Mats",
-        "Grid origin x (mm)",
-        Card::Text(
-            "Where the printed grid starts on the mat, from its top left corner. FlatCraft's 0,0 is the grid's 0,0.",
-        ),
-        "mat grid origin offset printed",
-    ),
-    other(
-        "mat.calibration",
-        Page::Mats,
-        "Calibration",
-        "Calibration",
-        Card::Text(
-            "The calibration wizard and the mat assistant are coming soon. Until then a mat is used 5 mm inside its grid.",
-        ),
-        "calibrate wizard assistant",
-    ),
 ];
 
 /// The row with this id.
@@ -545,32 +534,40 @@ pub fn row(id: &str) -> &'static Row {
         .unwrap_or_else(|| panic!("no settings row {id}"))
 }
 
+/// Whether the window has a row for this setting.
+pub fn has_pref(id: &str) -> bool {
+    ROWS.iter().any(|r| r.id == id)
+}
+
 /// The rows that match every word of `query` in their label, section,
-/// page, card or search words, best first: label hits before card hits.
+/// page (its old name too), card or search words, best first: label hits
+/// before others, then the row's own words before those only its card has.
 pub fn search(query: &str) -> Vec<&'static Row> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     if words.is_empty() {
         return Vec::new();
     }
-    let mut hits: Vec<(usize, &'static Row)> = ROWS
+    let mut hits: Vec<(usize, usize, &'static Row)> = ROWS
         .iter()
         .filter_map(|r| {
             let label = r.label.to_lowercase();
-            let all = format!(
+            let own = format!(
                 "{label} {} {} {} {}",
                 r.section.to_lowercase(),
                 r.page.name().to_lowercase(),
-                r.card.text().to_lowercase(),
+                r.page.old_name(),
                 r.words
             );
-            words.iter().all(|w| all.contains(w.as_str())).then(|| {
-                let rank = words.iter().filter(|w| !label.contains(w.as_str())).count();
-                (rank, r)
-            })
+            let card = r.card.text().to_lowercase();
+            let missing = |text: &str| words.iter().filter(|w| !text.contains(w.as_str())).count();
+            words
+                .iter()
+                .all(|w| own.contains(w.as_str()) || card.contains(w.as_str()))
+                .then(|| (missing(&label), missing(&own), r))
         })
         .collect();
-    hits.sort_by_key(|(rank, r)| (*rank, r.page));
-    hits.into_iter().map(|(_, r)| r).collect()
+    hits.sort_by_key(|(label, own, r)| (*label, *own, r.page));
+    hits.into_iter().map(|(.., r)| r).collect()
 }
 
 /// Copies preference `field` from `from` into `to`. Unknown names do
@@ -583,6 +580,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "theme" => to.theme = from.theme,
         "auto_reload" => to.auto_reload = from.auto_reload,
         "rotate_each" => to.rotate_each = from.rotate_each,
+        "show_material_colours" => to.show_material_colours = from.show_material_colours,
         "developer" => to.developer = from.developer,
         "keyboard_start" => to.keyboard_start = from.keyboard_start,
         "jobs_list" => to.jobs_list = from.jobs_list,
@@ -592,10 +590,15 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "panel_settings" => to.panel_settings = from.panel_settings,
         "panel_cut" => to.panel_cut = from.panel_cut,
         "panel_machines" => to.panel_machines = from.panel_machines,
+        "panel_jobs" => to.panel_jobs = from.panel_jobs,
+        "panel_journal" => to.panel_journal = from.panel_journal,
+        "panel_machine_list" => to.panel_machine_list = from.panel_machine_list,
+        "panel_material_details" => to.panel_material_details = from.panel_material_details,
         "default_strategy" => to.default_strategy = from.default_strategy,
         "hidden_tips" => to.hidden_tips.clone_from(&from.hidden_tips),
         "mat_color_light" => to.mat_color_light = from.mat_color_light,
         "mat_color_dark" => to.mat_color_dark = from.mat_color_dark,
+        "roll_start_gap_mm" => to.roll_start_gap_mm = from.roll_start_gap_mm,
         "snap" => to.snap.distance_px = from.snap.distance_px,
         _ => {}
     }
@@ -667,6 +670,10 @@ pub fn strategy_name(s: CutStrategy) -> &'static str {
     }
 }
 
+/// Why the buttons to Machines and Materials are dimmed while a change waits for Apply.
+pub const STORE_FIRST: &str =
+    "You changed something here that is not stored yet. Press Apply first, or Cancel to drop it.";
+
 /// What the window shows besides the session.
 #[derive(Debug, Default)]
 pub struct SettingsState {
@@ -684,9 +691,6 @@ pub struct SettingsState {
     collapsed: BTreeSet<String>,
     /// The staged theme, shown while the window is open.
     pub preview_theme: Option<Theme>,
-    /// Store the staged preferences once "Discard your changes?" lets the
-    /// window close.
-    close_apply: bool,
     focus_search: bool,
 }
 
@@ -750,7 +754,7 @@ const LABEL_W: f32 = 200.0;
 
 /// Draws the window when it is open.
 pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Action>) {
-    let view = profiles_window::load(app);
+    let choices = profiles_window::choices(app);
     if app.ui.settings.draft.is_none() {
         let p = lock(&app.session).prefs.clone();
         app.ui.settings.base = Some(p.clone());
@@ -775,16 +779,6 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
         ctx.request_repaint_after(HIGHLIGHT_FOR.saturating_sub(now.saturating_duration_since(at)));
     }
     let lit = active.map(|(id, _)| id);
-    // The preset forms highlight by their row label.
-    let ps = &mut app.ui.profiles;
-    let label = lit
-        .map(row)
-        .filter(|r| r.page == st.page && r.page.is_profile())
-        .map(|r| r.label);
-    if ps.highlight.label != label {
-        ps.highlight.label = label;
-        ps.highlight.scroll.set(label.is_some());
-    }
 
     let mut draft = st.draft.take().unwrap_or_default();
     let base = st.base.clone().unwrap_or_default();
@@ -825,11 +819,8 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                     .layout(Layout::top_down(Align::Min)),
                 |ui| {
                     ui.set_clip_rect(content);
-                    if ps.leave.is_some() {
-                        profiles_window::discard_banner(ui, ps, &t);
-                    }
                     if st.search.trim().is_empty() {
-                        page_ui(ui, st, ps, &mut draft, &view, lit, &t, actions);
+                        page_ui(ui, st, &mut draft, &choices, lit, &t, actions);
                     } else {
                         results(ui, st, now, &t);
                     }
@@ -840,19 +831,10 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     // The staged theme shows while the window is open.
     st.preview_theme = (draft.theme != base.theme).then_some(draft.theme);
     st.draft = Some(draft);
-    profiles_window::dialogs(ctx, ps, &view, &t, actions);
 
     if idle && modal.is_top_modal && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
     {
-        if app.ui.profiles.leave.is_some() {
-            // Escape on "Discard your changes?" means Keep editing.
-            app.ui.profiles.leave = None;
-        } else {
-            close = true;
-        }
-    }
-    if let Some(n) = profiles_window::take_notice(&mut app.ui.profiles) {
-        app.toast(Toast::warning(n));
+        close = true;
     }
     match footer {
         Some(Footer::Restore) => {
@@ -862,39 +844,34 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
             }
         }
         Some(Footer::Apply) => apply_staged(app, ctx),
-        Some(Footer::Ok) => request_close(app, ctx, true),
+        Some(Footer::Ok) => finish(app, ctx, true),
         Some(Footer::Cancel) => close = true,
         None => {}
     }
     if close {
-        request_close(app, ctx, false);
-    }
-    // "Discard" answered the question a close asked.
-    if app.ui.profiles.closing {
-        let apply = app.ui.settings.close_apply;
-        finish(app, ctx, apply);
+        finish(app, ctx, false);
     }
 }
 
-/// Closes the window, storing the staged preferences when `apply`. With
-/// unsaved preset edits it asks "Discard your changes?" first.
-fn request_close(app: &mut FlatCraftApp, ctx: &egui::Context, apply: bool) {
-    if profiles_window::unsaved(&app.ui.profiles) {
-        app.ui.profiles.leave = Some(Leave::Close);
-        // The staged preferences wait for the answer: Keep editing keeps
-        // them, Discard closes (and stores them after OK).
-        app.ui.settings.close_apply = apply;
-    } else {
-        finish(app, ctx, apply);
+/// Closes the window for a way out of it ([`FlatCraftApp::show_machines`],
+/// [`FlatCraftApp::show_materials`]):
+/// nothing staged is stored.
+pub(crate) fn leave(app: &mut FlatCraftApp) {
+    if app.ui.show_settings {
+        close(app);
     }
 }
 
+/// Closes the window, storing the staged preferences when `apply`.
 fn finish(app: &mut FlatCraftApp, ctx: &egui::Context, apply: bool) {
     if apply {
         apply_staged(app, ctx);
     }
+    close(app);
+}
+
+fn close(app: &mut FlatCraftApp) {
     app.ui.settings.reset();
-    profiles_window::closed(&mut app.ui.profiles);
     app.ui.show_settings = false;
 }
 
@@ -914,10 +891,14 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) {
         let result = s.update_prefs(|p| merge(&draft, &base, p));
         (result, s.prefs.clone())
     };
+    if result.is_ok() && differs("jobs_list", &draft, &base) {
+        super::sweep_recent_jobs(app.config_dir.clone());
+    }
     st.draft = Some(fresh.clone());
     st.base = Some(fresh.clone());
     st.preview_theme = None;
     app.ui.prepare.fields.each = fresh.rotate_each;
+    app.ui.prepare.show_material_colours = fresh.show_material_colours;
     app.ui.prepare.snapping = fresh.snap;
     app.ui.prepare.panels.adopt(&fresh);
     super::inspector::blocks::seed_tips(ctx, fresh.hidden_tips.clone());
@@ -1071,7 +1052,7 @@ fn sidebar(ui: &mut Ui, rect: Rect, st: &mut SettingsState, t: &Tokens) {
                     egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, on, page.name())
                 });
                 let fill = if on {
-                    t.accent_prepare.gamma_multiply(0.2)
+                    t.accent_layout.gamma_multiply(0.2)
                 } else if resp.hovered() {
                     t.surface
                 } else {
@@ -1082,7 +1063,7 @@ fn sidebar(ui: &mut Ui, rect: Rect, st: &mut SettingsState, t: &Tokens) {
                     ui.painter().rect_filled(
                         Rect::from_min_size(r.min, vec2(2.0, r.height())),
                         0.0,
-                        t.accent_prepare,
+                        t.accent_layout,
                     );
                 }
                 let color = if on { t.text } else { t.text_dim };
@@ -1132,10 +1113,8 @@ fn footer_ui(
             .max_rect(rect.shrink2(vec2(PAD, 0.0)))
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
-            let can_restore = !page.is_profile() && page != Page::Shortcuts && page_differs(page, draft);
-            let why = if page.is_profile() {
-                "Presets have no page defaults. Revert drops your edits to a preset, and a system preset always keeps its values."
-            } else if page == Page::Shortcuts {
+            let can_restore = page != Page::Shortcuts && page_differs(page, draft);
+            let why = if page == Page::Shortcuts {
                 "Shortcuts cannot be changed yet, so there is nothing to restore."
             } else {
                 "This page already shows the defaults."
@@ -1163,7 +1142,13 @@ fn footer_ui(
                         .fill(fill)
                         .min_size(vec2(metrics::BUTTON_MIN_W, 0.0)),
                 );
-                super::groups::card(&ok, "OK", "Store your changes and close Settings.", None, false);
+                super::groups::card(
+                    &ok,
+                    "OK",
+                    "Store your changes and close Settings.",
+                    None,
+                    false,
+                );
                 if calc::click(ui, &ok) {
                     out = Some(Footer::Ok);
                 }
@@ -1172,7 +1157,7 @@ fn footer_ui(
                 super::groups::card(
                     &apply,
                     "Apply",
-                    "Store your changes and keep Settings open. Presets have their own Save preset button.",
+                    "Store your changes and keep Settings open.",
                     (!dirty).then_some(apply_why),
                     false,
                 );
@@ -1180,7 +1165,13 @@ fn footer_ui(
                     out = Some(Footer::Apply);
                 }
                 let cancel = ui.button("Cancel");
-                super::groups::card(&cancel, "Cancel", "Close Settings and drop the changes you did not apply.", None, false);
+                super::groups::card(
+                    &cancel,
+                    "Cancel",
+                    "Close Settings and drop the changes you did not apply.",
+                    None,
+                    false,
+                );
                 if cancel.clicked() {
                     out = Some(Footer::Cancel);
                 }
@@ -1199,15 +1190,16 @@ struct Cx<'a> {
     lit: Option<&'static str>,
     scroll_to: &'a mut Option<&'static str>,
     collapsed: &'a mut BTreeSet<String>,
+    /// Staged preferences wait for Apply or OK.
+    dirty: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
 fn page_ui(
     ui: &mut Ui,
     st: &mut SettingsState,
-    ps: &mut profiles_window::ProfilesState,
     draft: &mut Preferences,
-    view: &profiles_window::View,
+    choices: &profiles_window::Choices,
     lit: Option<&'static str>,
     t: &Tokens,
     actions: &mut Vec<Action>,
@@ -1227,15 +1219,10 @@ fn page_ui(
     );
     ui.add(egui::Label::new(RichText::new(page.purpose()).color(t.text_dim)).wrap());
     ui.add_space(metrics::SPACE_8);
-    if page.is_profile() {
-        profiles_window::diagnostics(ui, view, t, actions);
-        match page {
-            Page::Plotters => profiles_window::plotters_page(ui, ps, view, t, actions),
-            _ => profiles_window::mats_page(ui, ps, view, t, actions),
-        }
-        return;
-    }
+    let base = st.base.as_ref();
+    let dirty = base.is_some_and(|b| fields().any(|f| differs(f, draft, b)));
     let mut cx = Cx {
+        dirty,
         t,
         page,
         lit,
@@ -1252,8 +1239,8 @@ fn page_ui(
             match page {
                 Page::General => general(ui, &mut cx, draft),
                 Page::Appearance => appearance(ui, &mut cx, draft),
-                Page::Layout => layout(ui, &mut cx, draft),
-                Page::Cutting => cutting(ui, &mut cx, draft, view, actions),
+                Page::Panels => panels(ui, &mut cx, draft),
+                Page::Cutting => cutting(ui, &mut cx, draft, choices, actions),
                 Page::Agents => agents(ui, &mut cx, draft),
                 _ => shortcuts(ui, &mut cx),
             }
@@ -1316,18 +1303,6 @@ fn section(ui: &mut Ui, cx: &mut Cx<'_>, title: &str, add: impl FnOnce(&mut Ui, 
     ui.add_space(metrics::SPACE_8);
 }
 
-/// Paints the outline and tint of a row a search jumped to.
-pub(crate) fn paint_highlight(ui: &Ui, rect: Rect, t: &Tokens) {
-    let r = rect.expand(4.0);
-    ui.painter().rect(
-        r,
-        t.ribbon_radius,
-        t.accent_prepare.gamma_multiply(0.12),
-        egui::Stroke::new(1.5, t.accent_prepare),
-        egui::StrokeKind::Outside,
-    );
-}
-
 /// A row: the label with its ⓘ on the left, the control on the right. The
 /// control's response gets the row's card.
 fn row_ui(
@@ -1385,12 +1360,12 @@ fn row_ui(
         let rr = rect.expand(4.0);
         ui.painter().set(
             bg,
-            egui::Shape::rect_filled(rr, t.ribbon_radius, t.accent_prepare.gamma_multiply(0.12)),
+            egui::Shape::rect_filled(rr, t.ribbon_radius, t.accent_layout.gamma_multiply(0.12)),
         );
         ui.painter().rect_stroke(
             rr,
             t.ribbon_radius,
-            egui::Stroke::new(1.5, t.accent_prepare),
+            egui::Stroke::new(1.5, t.accent_layout),
             egui::StrokeKind::Outside,
         );
     }
@@ -1463,7 +1438,7 @@ fn segmented<T: Copy + PartialEq>(
         let name = format!("{}: {label}", row.label);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &name));
         let fill = if on {
-            t.accent_prepare.gamma_multiply(0.25)
+            t.accent_layout.gamma_multiply(0.25)
         } else if resp.hovered() {
             t.surface
         } else {
@@ -1603,10 +1578,16 @@ fn appearance(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
                 .inner
             });
         }
+        row_ui(ui, cx, "show_material_colours", |ui| {
+            Some(ui.checkbox(
+                &mut d.show_material_colours,
+                "Fill each step's shapes with its material colour",
+            ))
+        });
         page_note(
             ui,
             &t,
-            "A mat preset can still have its own colour. Pick Custom on its Mat colour row under Profiles, Mats.",
+            "A mat can still have its own colour. Pick Custom on its Mat colour row in Machines, under Mats.",
         );
     });
 }
@@ -1628,7 +1609,7 @@ const PANEL_CHOICES: [(PanelUser, &str, &str); 3] = [
     ),
 ];
 
-fn layout(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
+fn panels(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
     section(ui, cx, "Side panels", |ui, cx| {
         let t = *cx.t;
         for (id, v) in [
@@ -1636,13 +1617,17 @@ fn layout(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
             ("panel_settings", &mut d.panel_settings),
             ("panel_cut", &mut d.panel_cut),
             ("panel_machines", &mut d.panel_machines),
+            ("panel_jobs", &mut d.panel_jobs),
+            ("panel_journal", &mut d.panel_journal),
+            ("panel_machine_list", &mut d.panel_machine_list),
+            ("panel_material_details", &mut d.panel_material_details),
         ] {
             row_ui(ui, cx, id, |ui| {
                 segmented(ui, &t, row(id), v, &PANEL_CHOICES, false);
                 None
             });
         }
-        // One explanation for the four rows.
+        // One explanation for all these rows.
         page_note(ui, &t, PANELS_HELP);
     });
     section(ui, cx, "Ribbon", |ui, cx| {
@@ -1699,12 +1684,12 @@ fn cutting(
     ui: &mut Ui,
     cx: &mut Cx<'_>,
     d: &mut Preferences,
-    view: &profiles_window::View,
+    choices: &profiles_window::Choices,
     actions: &mut Vec<Action>,
 ) {
     section(ui, cx, "New documents", |ui, cx| {
         let t = *cx.t;
-        let plotters: Vec<(String, String)> = view
+        let plotters: Vec<(String, String)> = choices
             .plotters
             .iter()
             .map(|p| (p.id.clone(), p.name.clone()))
@@ -1718,7 +1703,7 @@ fn cutting(
             ))
         });
         row_ui(ui, cx, "default_material", |ui| {
-            let text = view
+            let text = choices
                 .material_cards
                 .iter()
                 .find(|c| c.id == d.default_material)
@@ -1728,7 +1713,7 @@ fn cutting(
                 egui::IdSalt::new(("flatcraft-settings", "Default material")),
                 &d.default_material,
                 text,
-                &view.material_cards,
+                &choices.material_cards,
                 &super::materials::Picks::default(),
                 &t,
                 metrics::SETTINGS_COMBO_WIDTH,
@@ -1773,6 +1758,17 @@ fn cutting(
             "New documents start with these. An open document keeps its own.",
         );
     });
+    section(ui, cx, "Rolls", |ui, cx| {
+        row_ui(ui, cx, "roll_start_gap_mm", |ui| {
+            let (lo, hi) = (*ROLL_START_GAP_MM.start(), *ROLL_START_GAP_MM.end());
+            let field = flatcraft_core::numexpr::Field::length().range(lo, hi);
+            let spec = calc::Number::new(field).unit("mm");
+            let salt = ("flatcraft-settings", ROLL_GAP);
+            let (r, _) = calc::number(ui, salt, true, &mut d.roll_start_gap_mm, &spec);
+            set_name(ui, &r, ROLL_GAP);
+            Some(r)
+        });
+    });
     section(ui, cx, "Transform", |ui, cx| {
         row_ui(ui, cx, "rotate_each", |ui| {
             Some(ui.checkbox(
@@ -1804,24 +1800,35 @@ fn cutting(
         });
     });
     section(ui, cx, "Machines", |ui, cx| {
-        let t = *cx.t;
+        let dirty = cx.dirty;
         row_ui(ui, cx, "machines", |ui| {
-            let r = ui.button(super::manage_machines::OPEN);
+            use super::manage_machines::{OPEN_HINT, SETTINGS_OPEN};
+            // Going there closes Settings, so nothing staged may be lost.
+            let why = dirty.then_some(STORE_FIRST);
+            let r = ui.add_enabled(!dirty, egui::Button::new(SETTINGS_OPEN));
+            super::groups::card(&r, "Machines", OPEN_HINT, why, false);
             if r.clicked() {
                 actions.push(Action::ManageMachines);
             }
-            Some(r)
+            None
         });
         row_ui(ui, cx, "materials", |ui| {
-            let r = ui.button(super::materials_window::text::SETTINGS_OPEN);
+            use super::materials_window::text::{SETTINGS_OPEN, SETTINGS_ROW_HINT, TITLE};
+            // As the button above.
+            let why = dirty.then_some(STORE_FIRST);
+            let r = ui.add_enabled(!dirty, egui::Button::new(SETTINGS_OPEN));
+            super::groups::card(&r, TITLE, SETTINGS_ROW_HINT, why, false);
             if r.clicked() {
                 actions.push(Action::OpenMaterials { select: None });
             }
-            Some(r)
+            None
         });
         row_ui(ui, cx, "keyboard_start", |ui| {
             Some(ui.checkbox(&mut d.keyboard_start, KEYBOARD_START))
         });
+    });
+    section(ui, cx, "Jobs", |ui, cx| {
+        let t = *cx.t;
         row_ui(ui, cx, "jobs_list", |ui| {
             ui.horizontal(|ui| {
                 // The segments pick the kind and keep the count; the
@@ -1843,12 +1850,12 @@ fn cutting(
                     ));
                 let (field, _) = calc::number(
                     ui,
-                    ("flatcraft-settings", "Jobs list count"),
+                    ("flatcraft-settings", "Recent jobs count"),
                     true,
                     &mut count,
                     &spec,
                 );
-                set_name(ui, &field, "Jobs list count");
+                set_name(ui, &field, "Recent jobs count");
                 // The count's unit follows the choice.
                 ui.label(RichText::new(if days { "days" } else { "jobs" }).color(t.text_dim));
                 d.jobs_list = if days {
@@ -1898,10 +1905,10 @@ fn binary_path() -> String {
 }
 
 fn agents(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
-    section(ui, cx, "Agent cuts", |ui, cx| {
+    section(ui, cx, "Agent jobs", |ui, cx| {
         let t = *cx.t;
         row_ui(ui, cx, "allow_agent_cuts", |ui| {
-            let r = ui.checkbox(&mut d.allow_agent_cuts, "Allow agents to start cuts");
+            let r = ui.checkbox(&mut d.allow_agent_cuts, "Allow agents to start jobs");
             let warn = if d.allow_agent_cuts {
                 t.warn_text
             } else {
@@ -1942,7 +1949,7 @@ fn agents(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
             ui.add(
                 egui::Label::new(
                     RichText::new(
-                        "With --window you watch the agent work. An agent can never change these settings, and a USB cut it starts waits for your click unless you allow it above.",
+                        "With --window you watch the agent work. An agent can never change these settings, and a USB job it starts waits for your click unless you allow it above.",
                     )
                     .color(t.text_dim),
                 )
@@ -2126,8 +2133,8 @@ mod tests {
         let mut d = Preferences::default();
         d.ribbon_pins.reverse();
         assert!(!differs("ribbon_pins", &d, &Preferences::default()));
-        // Reset on the Layout page stays dimmed.
-        assert!(!page_differs(Page::Layout, &d));
+        // Reset on the Panels page stays dimmed.
+        assert!(!page_differs(Page::Panels, &d));
         d.ribbon_pins.pop();
         assert!(differs("ribbon_pins", &d, &Preferences::default()));
     }
@@ -2145,12 +2152,17 @@ mod tests {
             keyboard_start: true,
             auto_reload: true,
             rotate_each: true,
+            show_material_colours: false,
             ribbon_pins: Vec::new(),
             tool_cards: Default::default(),
             panel_objects: PanelUser::Open,
             panel_settings: PanelUser::Collapsed,
             panel_cut: PanelUser::Open,
             panel_machines: PanelUser::Collapsed,
+            panel_jobs: PanelUser::Open,
+            panel_journal: PanelUser::Collapsed,
+            panel_machine_list: PanelUser::Open,
+            panel_material_details: PanelUser::Open,
             default_strategy: CutStrategy::Fast,
             recent_details: Vec::new(),
             panel_sections: Default::default(),
@@ -2164,6 +2176,7 @@ mod tests {
             jobs_list: JobsListLimit::Days(30),
             offer_save: false,
             last_save_folder: None,
+            roll_start_gap_mm: 12.0,
         };
         for f in fields() {
             assert!(differs(f, &other, &def), "{f} is not copied");

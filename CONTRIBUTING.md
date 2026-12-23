@@ -17,6 +17,8 @@ CI runs the same checks on macOS, Linux and Windows. A pull request needs a gree
 
 A new feature comes with tests for it, and a bug fix comes with a test that fails without the fix. The tests run with `cargo test --workspace`.
 
+No test checks how fast something is, because that fails on a busy computer. A speed test is marked `#[ignore]` with the command that runs it (`cargo test ... -- --ignored`), and what it checks besides speed stays in a test without a clock. A clock may only stop a hang, with a generous limit.
+
 ## The clean-room rule
 
 Most open-source plotter drivers are GPL or LGPL. FlatCraft is MPL-2.0, so it can't take code from them.

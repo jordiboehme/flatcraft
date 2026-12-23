@@ -337,7 +337,9 @@ fn the_bar_explains_itself_on_hover() {
     // The dot is explained on a tab with unsaved changes.
     hover(&mut h, Role::Button, &format!("Untitled 1 {DIRTY}"));
     h.get_by_label(app_bar::TAB_DIRTY_HINT);
-    // A dimmed Redo says why.
+    // A dimmed Redo says why, where the document shows.
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Layout;
+    h.run_plan();
     hover(&mut h, Role::Button, "Redo");
     h.get_by_label("There is nothing to redo. Redo brings back what Undo took back.");
     for name in ["Home", "Save", "New document", "Close Untitled 2"] {

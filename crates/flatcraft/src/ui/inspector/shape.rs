@@ -5,7 +5,7 @@
 //!   shapes"), hides or shows it (Hidden) and puts it back as the picture
 //!   or file has it (Reset shape).
 //! - Outside, an object with more than one shape, or with changed or
-//!   hidden shapes, shows a Shapes line at the top of its Cut section
+//!   hidden shapes, shows a Shapes line at the top of its Lines section
 //!   ([`shapes_row`]): how many shapes and what changed, with Edit shapes
 //!   and Reset all.
 //!
@@ -194,7 +194,7 @@ fn has_row(o: &ObjView) -> bool {
 }
 
 /// The Shapes line and its buttons, for one object selected on its own,
-/// outside: at the top of the Cut section.
+/// outside: at the top of the Lines section.
 pub fn shapes_row(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Action>) {
     if snap.inside.is_some() {
         return;

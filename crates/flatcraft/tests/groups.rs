@@ -6,7 +6,7 @@
 mod common;
 use common::RunPlan;
 
-use common::{AppHarness, app, app_mut, harness, import_square, session, to_prepare, undo_len};
+use common::{AppHarness, app, app_mut, harness, import_square, session, to_layout, undo_len};
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 use egui_kittest::kittest::Queryable as _;
@@ -62,7 +62,7 @@ fn grouped(dir: &tempfile::TempDir) -> (SharedSession, [u64; 3], u64) {
 /// Prepare with 1 mm = 2 points and 145,45 mm at the canvas centre.
 fn rig(dir: &tempfile::TempDir, s: SharedSession) -> (AppHarness, CanvasView) {
     let mut h = harness(dir, s, false);
-    to_prepare(&mut h);
+    to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let rect = app(&h).ui.prepare.canvas_rect;

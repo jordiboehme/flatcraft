@@ -783,6 +783,8 @@ fn a_preset_edit_rearranges_once() {
     // The Settings window saves a preset: no command, only the revision moves.
     let mut p = s.profiles.plotter("blade").unwrap();
     p.blade_offset_mm = 0.9;
+    // The size limits count from this one; a new blade alone keeps them.
+    p.detail_offset_mm = Some(0.9);
     s.profiles
         .save_user_plotter(&p, "file-output-gpgl-cameo2")
         .unwrap();
@@ -988,6 +990,7 @@ fn many_far_objects(s: &mut Session, n: usize) {
 }
 
 #[test]
+#[ignore = "speed test, run by hand: cargo test -p flatcraft-engine --test auto_group -- --ignored"]
 fn many_outside_objects_keep_commands_quick() {
     let d = dirs();
     let mut s = session(&d);
@@ -2884,7 +2887,7 @@ fn a_group_where_nothing_fits_cuts_nothing_and_says_why() {
         e.to_string().contains("does not fit its group's frame"),
         "{e}"
     );
-    // Cut selected only of the overflow names the same reason.
+    // Send selected only of the overflow names the same reason.
     let e = s
         .execute("job.send", json!({ "ids": [a] }), Origin::User)
         .expect_err("nothing selected is cut");

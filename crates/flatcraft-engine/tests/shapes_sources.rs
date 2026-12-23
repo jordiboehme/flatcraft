@@ -415,7 +415,7 @@ fn the_trace_preview_counts_the_resets_a_retrace_reports() {
         flatcraft_core::document::Source::Raster { bytes, .. } => bytes.clone(),
         _ => panic!("not a picture"),
     };
-    let blade = flatcraft_engine::commands::object::blade_offset_mm(&s);
+    let blade = flatcraft_engine::commands::object::limit_offset_mm(&s);
     let trace = |despeckle_mm2: f64| {
         let settings = flatcraft_core::document::TraceSettings {
             despeckle_mm2,

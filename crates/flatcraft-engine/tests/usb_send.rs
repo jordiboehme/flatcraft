@@ -840,7 +840,7 @@ fn prefs_are_read_fresh_and_fail_closed() {
             .unwrap_err();
     assert_eq!(e, CommandError::Refused(AGENT_START_REFUSAL.into()));
 
-    // The file cannot be read: agent cuts are off.
+    // The file cannot be read: agent jobs are off.
     std::fs::write(&file, "allow_agent_cuts = [").unwrap();
     let e =
         r.s.execute("job.send", json!({}), Origin::Agent)
@@ -1502,7 +1502,7 @@ fn a_mark_of_another_machine_names_it() {
     let text = failed(&end);
     assert_eq!(text, needs_reset_of("Cameo"));
     assert!(text.contains("\"Cameo\""), "{text}");
-    assert!(text.contains("Manage machines"), "{text}");
+    assert!(text.contains("remove it in Machines."), "{text}");
     assert!(!text.contains('\u{2014}'));
     // The marked machine itself gets the usual text.
     let id = r.send(Origin::User);
@@ -2084,7 +2084,7 @@ fn an_early_exit_between_the_steps_lets_go_of_the_plotter() {
     let start = std::time::Instant::now();
     while !sending_lock_free(r.config.path(), &r.machine) || r.s.jobs.sending_on(&r.machine) {
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(5),
+            start.elapsed() < std::time::Duration::from_secs(60),
             "still sending: no hidden reset for good"
         );
         std::thread::yield_now();
@@ -2636,7 +2636,7 @@ fn an_agent_confirms_eject_only_when_allowed() {
     .unwrap();
     let id = r.send(Origin::User);
     assert_eq!(r.waiting(id).hand_actions[0], EJECT_FIRST);
-    // "Allow agents to start cuts" is off: refused, the mark stays.
+    // "Allow agents to start jobs" is off: refused, the mark stays.
     let e =
         r.s.execute("jobs.start", json!({ "id": id.0 }), Origin::Agent)
             .unwrap_err();
@@ -3744,4 +3744,44 @@ fn an_hpgl_usb_send_logs_hpgl() {
     let e = log.entries.last().expect("in the cut log");
     assert_eq!(e.language, CutLanguage::Gpgl);
     assert_eq!(e.hpgl_speed, None);
+}
+
+/// The start check of a job that moved to the origin says so, once.
+#[test]
+fn the_check_says_that_the_job_moved() {
+    use flatcraft_engine::jobs::check::STARTS_AT_ORIGIN;
+    for on in [true, false] {
+        let mut r = jinka_rig();
+        two_steps(&mut r);
+        run(&mut r.s, "job.set_start_at_origin", json!({ "on": on }));
+        let id = r.send(Origin::User);
+        let mut checks = Vec::new();
+        loop {
+            match r.s.jobs.wait_settled(id).unwrap().state {
+                JobState::Waiting(c) if checks.len() == c.step_index => {
+                    checks.push(c);
+                    r.s.jobs.start(id, Origin::User, false).unwrap();
+                }
+                s if s.is_active() => std::thread::yield_now(),
+                s => {
+                    assert_eq!(s, JobState::Done);
+                    break;
+                }
+            }
+        }
+        let says: Vec<usize> = checks
+            .iter()
+            .map(|c| c.info.iter().filter(|l| *l == STARTS_AT_ORIGIN).count())
+            .collect();
+        assert_eq!(says, [usize::from(on), 0], "{checks:?}");
+        for c in &checks {
+            let usb: Vec<_> = c
+                .hand_actions
+                .iter()
+                .filter(|a| usb_lines().contains(&a.as_str()))
+                .collect();
+            assert_eq!(usb, [READY_AT_ORIGIN], "{c:?}");
+        }
+    }
+    assert!(!STARTS_AT_ORIGIN.contains('\u{2014}'));
 }

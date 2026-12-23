@@ -77,6 +77,18 @@ pub const RIGHT_PANEL_W: f32 = 296.0;
 pub const LEFT_PANEL_W: f32 = 224.0;
 /// The width the docked Machines panel opens with.
 pub const MACHINES_PANEL_W: f32 = 340.0;
+/// The width the Jobs panel opens with: a start check card's label column
+/// and its mat drawing side by side.
+pub const JOBS_PANEL_W: f32 = 360.0;
+/// The width the Details panel of the Journal opens with.
+pub const JOURNAL_PANEL_W: f32 = 320.0;
+/// The narrowest a side panel gets.
+pub const PANEL_MIN_W: f32 = 96.0;
+/// The narrowest the Jobs panel gets: its widest button still fits.
+pub const JOBS_PANEL_MIN_W: f32 = 224.0;
+/// The narrowest the Details panel of the Journal gets: "Use these
+/// settings" and "Keep as a recipe" still fit.
+pub const JOURNAL_PANEL_MIN_W: f32 = 224.0;
 /// Room beside the simulation's time slider for its clock ("0:42 of 2:10").
 pub const TIMELINE_CLOCK_W: f32 = 200.0;
 /// More room beside the time slider while a send to the simulator plays,
@@ -109,11 +121,11 @@ pub fn label_column(widest: f32) -> f32 {
 
 /// Icons in compact places: rows, toggles, small buttons.
 pub const ICON_COMPACT: f32 = 16.0;
-/// Icons in the ribbon's big buttons and the Cut steps.
+/// Icons in the ribbon's big buttons and the Prepare bar.
 pub const ICON_BIG: f32 = 24.0;
 /// Small icons inside a control: chevrons, a card's close X.
 pub const ICON_SMALL: f32 = 12.0;
-/// Icons beside a text in the app bar, the ribbon's lists, the Cut steps
+/// Icons beside a text in the app bar, the ribbon's lists, the Prepare bar
 /// and the timeline (`ui::ICON_SIZE`). Off the scale on purpose: tuned by
 /// eye with the app bar (see docs/design/ui-rules.md).
 pub const ICON_BAR: f32 = 18.0;
@@ -246,7 +258,7 @@ pub const TIGHT_BUTTON_PADDING: Vec2 = vec2(SPACE_4, SPACE_2);
 
 // ---------------------------------------------------------------- ribbon
 
-// The ribbon and the Cut bar keep the values they were tuned to by eye; some
+// The ribbon and the Prepare bar keep the values they were tuned to by eye; some
 // are off the 4 pt grid on purpose (see docs/design/ui-rules.md).
 
 /// The tab row above the ribbon panel.
@@ -266,15 +278,15 @@ pub const BIG_PAD_Y: f32 = 3.0;
 pub const GROUP_FOOTER: f32 = 14.0;
 /// Room between the pinned buttons and the footer: none.
 pub const GROUP_GAP: f32 = 0.0;
-/// Room between two buttons of the ribbon and of the Cut bar.
+/// Room between two buttons of the ribbon and of the Prepare bar.
 pub const BUTTON_GAP: f32 = SPACE_4;
 /// The ribbon's tools row on every tab.
 pub const TOOLS_ROW: f32 = BIG_HEIGHT + GROUP_GAP + GROUP_FOOTER;
-/// The Cut bar's row of fields: it has no tab row, so its groups get the
+/// The Prepare bar's row of fields: it has no tab row, so its groups get the
 /// tab row's height on top of a ribbon group's, and their footers sit on
 /// the line of the ribbon's group footers.
 pub const CUT_ROW: f32 = TAB_ROW + BIG_HEIGHT;
-/// The Cut bar's groups: the row of fields and the footer.
+/// The Prepare bar's groups: the row of fields and the footer.
 pub const CUT_TOOLS_ROW: f32 = CUT_ROW + GROUP_GAP + GROUP_FOOTER;
 /// A compact button: two of them stack inside [`BIG_HEIGHT`].
 pub const COMPACT_HEIGHT: f32 = 22.0;
@@ -318,13 +330,18 @@ mod tests {
             RIGHT_PANEL_W,
             LEFT_PANEL_W,
             MACHINES_PANEL_W,
+            JOBS_PANEL_W,
+            JOURNAL_PANEL_W,
+            PANEL_MIN_W,
+            JOBS_PANEL_MIN_W,
+            JOURNAL_PANEL_MIN_W,
         ] {
             assert_eq!(v % GRID, 0.0, "{v}");
         }
         assert_eq!(ROW_GAP, SPACE_4);
     }
 
-    /// The Cut bar fills the workspace tile's height, with the ribbon's
+    /// The Prepare bar fills the workspace tile's height, with the ribbon's
     /// padding above and below its groups.
     #[test]
     fn the_cut_bar_is_as_tall_as_the_tile() {

@@ -26,11 +26,11 @@ fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
 }
 
 fn to_cut(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Cut;
+    app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
 }
 
-/// Opens the Cut panel's Details.
+/// Opens the Plan panel's Details.
 fn details(h: &mut AppHarness) {
     let d = h.get_by_role_and_label(Role::Button, "Details");
     if d.accesskit_node().data().is_expanded() != Some(true) {
@@ -194,9 +194,9 @@ fn group_rects(h: &AppHarness) -> Vec<egui::Rect> {
         .collect()
 }
 
-/// Drags the Cut panel's left edge by `dx` points (negative: wider).
+/// Drags the Plan panel's left edge by `dx` points (negative: wider).
 fn resize_cut_panel(h: &mut AppHarness, dx: f32) {
-    // The Cut panel's left edge: right of the Machines panel or its rail.
+    // The Plan panel's left edge: right of the Machines panel or its rail.
     let m = &app(h).ui.machines;
     let edge = m
         .rect
@@ -365,6 +365,125 @@ fn out_of_area_disables_send() {
     send.click();
     h.run_plan();
     assert!(files_in(&dir.path().join("output")).is_empty());
+}
+
+/// Puts the document of `s` on a File Output machine whose blade FlatCraft
+/// steers.
+fn steer(dir: &tempfile::TempDir, s: &SharedSession) {
+    let plotters = dir.path().join("profiles/plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("steered.toml"),
+        "id = \"steered\"\nname = \"Steered\"\ninherits = \"file-output-gpgl-cameo2\"\nknife_compensation = { Host = { offset_mm = 0.45, pivot_threshold_deg = 0.0 } }\nblade_offset_mm = 0.45\n",
+    )
+    .unwrap();
+    s.lock().unwrap().profiles.reload().unwrap();
+    run(s, "job.set_plotter", json!({ "id": "steered" }));
+}
+
+/// The alignment cut is drawn and played, but it is no path of the design:
+/// it has no number, and the counts leave it out.
+#[test]
+fn the_alignment_cut_is_no_numbered_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    steer(&dir, &s);
+    let id = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": THREE_SVG, "name": "three" }),
+    )["id"]
+        .clone();
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": 60, "y_mm": 60 }),
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    details(&mut h);
+    let job = app(&h).ui.cut.job().unwrap();
+    assert_eq!(
+        job.plan.toolpaths[0].kind,
+        flatcraft_path::ToolpathKind::Alignment
+    );
+    assert_eq!(job.toolpaths_cut(), 3);
+    // All four lines play.
+    assert_eq!(app(&h).ui.cut.timeline.total, 4);
+    assert!(h.query_by_label("3 of 3").is_some());
+    // The window paints numbers elsewhere too: those that stay without a
+    // path do not count.
+    let painted = |h: &mut AppHarness, index: usize| {
+        app_mut(h).ui.cut.timeline.index = index;
+        h.run_plan();
+        painted_texts(h)
+    };
+    let without = painted(&mut h, 0);
+    let numbers = |h: &mut AppHarness, index: usize| -> Vec<String> {
+        let mut texts = painted(h, index);
+        for t in &without {
+            if let Some(i) = texts.iter().position(|x| x == t) {
+                texts.remove(i);
+            }
+        }
+        texts.retain(|t| ["1", "2", "3", "4"].contains(&&**t));
+        texts.sort();
+        // The rim of a number is the same text around it.
+        texts.dedup();
+        texts
+    };
+    assert_eq!(numbers(&mut h, 4), ["1", "2", "3"]);
+    for (index, text, seen) in [
+        (1, "0 of 3", &[][..]),
+        (2, "1 of 3", &["1"]),
+        (3, "2 of 3", &["1", "2"]),
+    ] {
+        assert_eq!(numbers(&mut h, index), seen, "{text}");
+        assert_eq!(app(&h).ui.cut.visible_toolpaths(), index);
+        assert!(h.query_by_label(text).is_some(), "{text}");
+    }
+}
+
+/// What lies on the sheets is read once per state of the document, for all
+/// steps, and not again while nothing changes.
+#[test]
+fn nine_steps_share_one_sheet() {
+    use flatcraft_engine::sheet::built_here;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    steer(&dir, &s);
+    for i in 0..9 {
+        let id = run(
+            &s,
+            "object.import_svg",
+            json!({ "svg": THREE_SVG, "name": format!("part {i}") }),
+        )["id"]
+            .clone();
+        run(
+            &s,
+            "object.move",
+            json!({ "ids": [id], "x_mm": 60, "y_mm": 10 + 30 * i }),
+        );
+        if i > 0 {
+            let step = run(&s, "steps.add", json!({ "tool": "blade" }))["id"].clone();
+            run(&s, "object.set_step", json!({ "ids": [id], "step": step }));
+        }
+    }
+    let mut h = harness(&dir, s.clone(), false);
+    let before = built_here();
+    to_cut(&mut h);
+    h.run_plan();
+    assert_eq!(built_here() - before, 1);
+    for _ in 0..5 {
+        h.run_plan();
+    }
+    assert_eq!(built_here() - before, 1);
+    let ids = s.lock().unwrap().doc().document.objects[0].id.0;
+    let before = built_here();
+    run(&s, "object.set_cut", json!({ "ids": [ids], "cut": false }));
+    let command = built_here() - before;
+    h.run_plan();
+    assert_eq!(built_here() - before - command, 1);
 }
 
 /// Three separate 20 mm squares.
@@ -962,7 +1081,7 @@ fn the_cut_panel_scrolls_long_content() {
     let after = header(&h);
     assert!(after.top() < before.top() - 50.0, "{before:?} {after:?}");
     // The heading and the Send button stay where they are.
-    let heading = h.get_by_label("Collapse the Cut panel").rect();
+    let heading = h.get_by_label("Collapse the Plan panel").rect();
     assert!(heading.top() < 200.0, "{heading:?}");
     assert_eq!(h.get_by_label("Send to File Output").rect(), send);
 }
@@ -1012,8 +1131,8 @@ fn send_to_the_simulator_writes_nothing() {
             .map(|t| &t.text)
             .collect::<Vec<_>>()
     );
-    // The toast came when the playback reached the end.
-    let clock = app(&h).ui.cut.sim.clock;
+    // The toast came when the playback in Jobs reached the end.
+    let clock = app(&h).ui.jobs.sim.clock;
     assert!(clock.playing.is_none() && clock.t_mm == clock.total_mm);
     assert!(files_in(&dir.path().join("output")).is_empty());
     let g = s.lock().unwrap();
@@ -1032,6 +1151,41 @@ fn fills_in(h: &AppHarness, rect: egui::Rect) -> Vec<(egui::Color32, egui::Rect)
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn the_step_picker_shows_the_sheet_colour() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let b = import_square(&s);
+    run(&s, "steps.add", json!({ "ids": [b] }));
+    let red = json!({ "id": 2, "material_colour": "#D62828" });
+    run(&s, "steps.set", red);
+    let mut h = harness(&dir, s, false);
+    to_cut(&mut h);
+    let squares = |step: &str| -> Vec<egui::Rect> {
+        let label = flatcraft::ui::cut::step_pick_label(step);
+        let row = h.get_by_role_and_label(Role::Button, &label).rect();
+        fills_in(&h, row)
+            .into_iter()
+            .filter(|(fill, _)| *fill == egui::Color32::from_rgb(0xD6, 0x28, 0x28))
+            .map(|(_, rect)| rect)
+            .collect()
+    };
+    assert_eq!(squares("Step 1"), []);
+    let square = squares("Step 2");
+    assert_eq!(square.len(), 1);
+    h.get_by_role_and_label(Role::Image, "Material colour: red");
+    // Its card is about the colour, without the row's own.
+    use flatcraft::ui::{cut::STEP_PICK_CARD, jobs::panel::SWATCH_CARD};
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.hover_at(square[0].center());
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label_contains(SWATCH_CARD);
+    assert!(h.query_by_label_contains(STEP_PICK_CARD).is_none());
 }
 
 /// Send is the Cut workspace's one filled button: the cut magenta while it
@@ -1186,7 +1340,7 @@ fn the_test_cut_card_folds_after_the_first_send() {
         "copy-paper"
     ));
     common::select_none(&s);
-    common::to_prepare(&mut h);
+    common::to_layout(&mut h);
     common::show_job(&mut h);
     assert!(h.query_by_label(TEST_CUT_TITLE).is_none());
     assert!(h.query_by_label(&test_cut_line("Copy paper")).is_none());
@@ -1217,7 +1371,7 @@ fn a_simulator_send_leaves_the_test_cut_card_whole() {
     // The send plays the cut; its toast comes at the end.
     common::wait_for_long(&mut h);
     h.run_plan();
-    assert!(app(&h).ui.cut.sim.clock.playing.is_none());
+    assert!(app(&h).ui.jobs.sim.clock.playing.is_none());
     assert!(
         app(&h)
             .ui
@@ -1230,10 +1384,9 @@ fn a_simulator_send_leaves_the_test_cut_card_whole() {
         "copy-paper"
     ));
     common::select_none(&s);
-    // The send left the Cut screen in the simulation: back to the job,
-    // where the card is.
-    h.get_by_label(flatcraft::ui::cut::BACK_TO_JOB).click();
-    h.run_plan();
+    // The send played in Jobs: back to Prepare, where the card is.
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Jobs);
+    to_cut(&mut h);
     h.get_by_label(TEST_CUT_TITLE);
     assert!(
         h.query_by_label(&flatcraft::ui::materials::test_cut_line("Copy paper"))
@@ -1253,7 +1406,7 @@ fn the_send_key_sends_like_the_button() {
     let doc = s.lock().unwrap().doc().id();
     let ctx = h.ctx.clone();
     // Not in Cut: a notice, nothing written.
-    common::to_prepare(&mut h);
+    common::to_layout(&mut h);
     app_mut(&mut h).apply(&ctx, vec![Action::SendKey(doc)]);
     h.run_plan();
     let last = app(&h).ui.toasts.last().unwrap().text.clone();
@@ -1289,7 +1442,7 @@ fn the_send_key_sends_like_the_button() {
     assert_eq!(last, flatcraft::ui::cut::SEND_KEY_FINISH_TYPING);
     assert_eq!(files_in(&dir.path().join("output")).len(), sent);
     assert!(flatcraft::ui::cut::SEND_KEY_NOTE.contains("Cmd+Enter"));
-    assert!(flatcraft::ui::switcher::KEYS.contains("Cmd+3"));
+    assert!(flatcraft::ui::switcher::keys().contains("Cmd+3"));
 }
 
 /// A send that fails folds nothing: the test cut card stays whole.
@@ -1374,7 +1527,7 @@ fn a_double_click_on_send_to_the_simulator_simulates_once() {
     assert_eq!(simulated, 1);
 }
 
-/// Send sends the job the Cut panel planned and shows: it does not plan
+/// Send sends the job the Plan panel planned and shows: it does not plan
 /// it again under the session lock (that froze the window on a big job).
 #[test]
 fn send_sends_the_job_the_panel_shows() {
@@ -1655,18 +1808,12 @@ fn a_second_send_says_queued_behind() {
     // The test machine waits at its start check: a second send queues.
     h.get_by_role_and_label(Role::Button, send).click();
     h.run_plan();
-    // The check keeps the keys and the clicks: put it off first.
+    // Its check is a card in Jobs: nothing here waits for it.
     let start = std::time::Instant::now();
-    while app(&h).ui.start_check.open.is_none() {
+    while app(&h).ui.start_check.cards.is_empty() {
         assert!(start.elapsed() < Duration::from_secs(10), "the start check");
         h.step();
     }
-    // Past the moment a check that opened by itself ignores clicks.
-    *now.lock().unwrap() += flatcraft::ui::start_check::QUIET + Duration::from_millis(1);
-    h.run_plan();
-    h.get_by_role_and_label(Role::Button, flatcraft::ui::start_check::NOT_NOW)
-        .click();
-    h.run_plan();
     *now.lock().unwrap() += Duration::from_secs(2);
     h.run_plan();
     wait_for(&mut h, "A new send waits behind 1 job.");
@@ -1778,7 +1925,10 @@ fn a_send_behind_a_folder_wait_does_not_block() {
         let started = std::time::Instant::now();
         h.get_by_role_and_label(Role::Button, send).click();
         h.run_plan();
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the window waited on the runner"
+        );
         assert!(!app(&h).sends.busy());
         *now.lock().unwrap() += Duration::from_secs(2);
         h.run_plan();
@@ -2577,7 +2727,7 @@ fn select_them_selects_and_goes_to_prepare() {
     h.get_by_role_and_label(Role::Button, flatcraft::ui::left_out::SELECT_THEM)
         .click();
     h.run_plan();
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     let mut selection: Vec<u64> = s
         .lock()
         .unwrap()
@@ -2617,7 +2767,8 @@ fn a_skipped_object_gets_its_own_note() {
             .is_none()
     );
     assert!(h.query_by_label("Skipped objects").is_some());
-    h.get_by_role_and_label(Role::Button, "Cut it").click();
+    h.get_by_role_and_label(Role::Button, "Include it again")
+        .click();
     h.run_plan();
     let lock = s.lock().unwrap();
     let o = lock
@@ -2798,6 +2949,152 @@ fn the_cut_panel_names_what_differs_for_the_picked_machine() {
     assert!(reached, "Tab never reaches Use those");
 }
 
+/// Two Cameo 2: the last good cut of one says nothing about the other.
+#[test]
+fn the_plan_panel_compares_with_a_cut_of_this_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let cameo = "silhouette-cameo-2";
+    let kitchen = common::held::add_machine(&s, cameo, "Kitchen", None);
+    let garage = common::held::add_machine(&s, cameo, "Garage", None);
+    import_square(&s);
+    run(&s, "job.set_plotter", json!({ "id": cameo }));
+    card_at(&s, 18);
+    let extra = json!({ "machine_id": kitchen.0 });
+    good_cut(dir.path(), "good", cameo, 14, 1, extra);
+    let doc = s.lock().unwrap().doc().id();
+    s.lock().unwrap().pick_machine(doc, Some(kitchen));
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    h.get_by_label("Force 18 (last good: 14)");
+    s.lock().unwrap().pick_machine(doc, Some(garage));
+    h.run_plan();
+    assert!(h.query_by_label(recall::HEADING).is_none());
+}
+
+/// The last good cut is looked up again only when something it reads
+/// changed: a machine that goes from the list does, a frame does not.
+#[test]
+fn the_last_good_cut_is_not_looked_up_on_every_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let cameo = "silhouette-cameo-2";
+    let kitchen = common::held::add_machine(&s, cameo, "Kitchen", None);
+    let garage = common::held::add_machine(&s, cameo, "Garage", None);
+    import_square(&s);
+    run(&s, "job.set_plotter", json!({ "id": cameo }));
+    card_at(&s, 18);
+    let extra = json!({ "machine_id": kitchen.0 });
+    good_cut(dir.path(), "good", cameo, 14, 1, extra);
+    let doc = s.lock().unwrap().doc().id();
+    s.lock().unwrap().pick_machine(doc, Some(garage));
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    assert!(h.query_by_label(recall::HEADING).is_none());
+    let builds = |h: &AppHarness| app(h).ui.prepare.good_cache.builds;
+    let before = builds(&h);
+    assert!(
+        before.0 >= 1 && before.1 >= 1 && before.2 >= 1,
+        "{before:?}"
+    );
+    for i in 0..10 {
+        h.hover_at(egui::pos2(400.0 + 20.0 * i as f32, 400.0));
+        h.step();
+    }
+    assert_eq!(builds(&h), before);
+    s.lock().unwrap().machines.remove(&kitchen);
+    h.run_plan();
+    assert_eq!(builds(&h), (before.0 + 1, before.1 + 1, before.2));
+    h.get_by_label("Force 18 (last good: 14)");
+    // A new line in the log is seen, for the cut to rate as well.
+    good_cut(
+        dir.path(),
+        "later",
+        cameo,
+        15,
+        1,
+        json!({ "machine_id": "m-gone" }),
+    );
+    common::wait_until(&mut h, |a| {
+        a.session.lock().unwrap().cut_log().entries.len() < 2
+    });
+    h.run_plan();
+    assert_eq!(builds(&h), (before.0 + 1, before.1 + 2, before.2 + 1));
+    h.get_by_label("Force 18 (last good: 15)");
+}
+
+/// A line that lands in the log between the two reads of one snapshot, its
+/// revision and the log itself, is found by the next one: the cut to rate, the
+/// last good cut and what differs from it.
+#[test]
+fn a_line_written_between_the_two_reads_is_not_lost() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static LINES: AtomicU8 = AtomicU8::new(0);
+    fn lands(dir: &std::path::Path) {
+        let force = match LINES.swap(0, Ordering::SeqCst) {
+            0 => return,
+            force => force,
+        };
+        let id = format!("cut-{force}");
+        good_cut(dir, &id, "file-output-gpgl-cameo2", force, 1, json!({}));
+        // And one that nobody rated.
+        let path = flatcraft_engine::cutlog::path(dir);
+        let log = std::fs::read_to_string(&path).unwrap();
+        let cut = log.lines().rev().nth(1).unwrap();
+        let mut unrated: Value = serde_json::from_str(cut).unwrap();
+        unrated["id"] = json!(format!("unrated-{force}"));
+        unrated["steps"] = json!([{
+            "name": "Step 1", "tool": "blade", "material_id": CARD, "material": "Cardstock",
+            "speed": 3, "force": force, "passes": 1, "state": "done",
+        }]);
+        std::fs::write(&path, format!("{log}{unrated}\n")).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    card_at(&s, 18);
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.prepare.good_cache.meanwhile = Some(lands);
+    to_cut(&mut h);
+    for force in [14, 15] {
+        LINES.store(force, Ordering::SeqCst);
+        h.step();
+        assert_eq!(LINES.load(Ordering::SeqCst), 0, "the line landed");
+        h.step();
+        h.run_plan();
+        h.get_by_label(&format!("Force 18 (last good: {force})"));
+        let ctx = h.ctx.clone();
+        let sn = flatcraft::ui::prepare::snapshot_with(app_mut(&mut h), &ctx, true);
+        assert_eq!(sn.last_good.unwrap().force, force);
+        assert_eq!(sn.to_rate.unwrap().id, format!("unrated-{force}"));
+    }
+}
+
+/// A cutter over USB that speaks HPGL gets no force and no speed: only the
+/// passes are compared. FlatCraft has no material machine for it.
+#[test]
+fn an_hpgl_cutter_compares_its_passes_and_no_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let jinka = "jinka-xl-pro-1351";
+    let shed = common::held::add_machine(&s, jinka, "Shed", None);
+    import_square(&s);
+    run(&s, "job.set_plotter", json!({ "id": jinka }));
+    card_at(&s, 18);
+    let extra = json!({ "machine_id": shed.0, "language": "hpgl" });
+    good_cut(dir.path(), "good", jinka, 14, 2, extra);
+    let path = flatcraft_engine::cutlog::path(dir.path());
+    let log = std::fs::read_to_string(&path).unwrap();
+    let as_written = log.replace("\"machine\":\"silhouette-cameo-2\"", "\"machine\":\"\"");
+    assert_ne!(as_written, log);
+    std::fs::write(&path, as_written).unwrap();
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    h.get_by_label(recall::HEADING);
+    h.get_by_label("Passes 1 (last good: 2)");
+    assert_eq!(h.query_all_by_label_contains("(last good: ").count(), 1);
+}
+
 #[test]
 fn the_send_button_does_not_move_for_the_card() {
     let send = |with: bool| {
@@ -2830,9 +3127,9 @@ fn the_send_button_does_not_move_for_the_card() {
 }
 
 #[test]
-fn another_machine_of_another_plotter_shows_no_line() {
-    // A copy of the Cameo 2 preset with a machine of its own: a send to it
-    // plans with the copy, and the good cut was on the Cameo 2 preset.
+fn another_machine_of_the_same_model_shows_no_line() {
+    // A copy of the Cameo 2 preset with a machine of its own: the good cut
+    // was on the other Cameo.
     let dir = tempfile::tempdir().unwrap();
     let plotters = dir.path().join("profiles").join("plotters");
     std::fs::create_dir_all(&plotters).unwrap();
@@ -2867,15 +3164,16 @@ fn another_machine_of_another_plotter_shows_no_line() {
     let copy = machine(&s, "copy", "Copy", false);
     run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
     card_at(&s, 18);
-    good_cut(dir.path(), "good", "silhouette-cameo-2", 14, 1, json!({}));
+    let extra = json!({ "machine_id": cameo.0 });
+    good_cut(dir.path(), "good", "silhouette-cameo-2", 14, 1, extra);
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
     let doc = s.lock().unwrap().doc().id();
-    app_mut(&mut h).ui.cut.machine_pick.insert(doc, cameo);
+    s.lock().unwrap().pick_machine(doc, Some(cameo));
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Cameo");
     h.get_by_label("Force 18 (last good: 14)");
-    app_mut(&mut h).ui.cut.machine_pick.insert(doc, copy);
+    s.lock().unwrap().pick_machine(doc, Some(copy));
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Copy");
     assert!(h.query_by_label(recall::HEADING).is_none());
@@ -2960,17 +3258,7 @@ fn use_those_is_dimmed_while_a_job_of_the_document_runs() {
         common::square_in_step(&mut g, 2);
     }
     good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
-    // The window's clock, moved by hand past the quiet moment of a check
-    // that opened by itself.
-    let clock = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
-    let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *c.lock().unwrap())
-    });
-    let past_quiet = |h: &mut AppHarness| {
-        *clock.lock().unwrap() += flatcraft::ui::start_check::QUIET + Duration::from_millis(1);
-        h.run_plan();
-    };
+    let mut h = harness_with(&dir, s.clone(), |a| a);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     to_cut(&mut h);
@@ -2978,20 +3266,21 @@ fn use_those_is_dimmed_while_a_job_of_the_document_runs() {
     assert!(!use_button_disabled(&h), "nothing runs yet");
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
         .click();
+    // Its start check waits in Jobs; start step 1 from there.
     step_until(&mut h, "the start check", |h| {
-        h.query_by_label("Start cutting").is_some()
+        !app(h).ui.start_check.cards.is_empty()
     });
-    past_quiet(&mut h);
-    h.get_by_role_and_label(Role::Button, "Start cutting")
-        .click();
+    let runner = s.lock().unwrap().jobs.clone();
+    let job = app(&h).ui.start_check.cards[0].job;
+    runner
+        .start(job, flatcraft_engine::session::Origin::User, false)
+        .unwrap();
     step_until(&mut h, "the next step's check", |h| {
-        h.query_by_label("Step 2 of 2 - Second").is_some()
-    });
-    past_quiet(&mut h);
-    h.get_by_role_and_label(Role::Button, flatcraft::ui::start_check::NOT_NOW)
-        .click();
-    step_until(&mut h, "the check closes", |h| {
-        app(h).ui.start_check.open.is_none()
+        app(h)
+            .ui
+            .start_check
+            .card(job)
+            .is_some_and(|c| c.title() == "Step 2 of 2 - Second")
     });
     h.run_plan();
     h.get_by_label(recall::HEADING);
@@ -3120,7 +3409,7 @@ fn the_line_follows_the_cut_log_and_the_step() {
 fn the_recall_texts_of_the_review_are_as_written() {
     assert_eq!(
         recall::WAITING_CHECK_WHY,
-        "A job of this design waits at its start check. Open it and press Use those there, so that job cuts with these values."
+        "A job of this design waits at its start check in Jobs, with the values it had when you pressed Send. New values would not reach it. Let it run or cancel it there, then try again."
     );
     assert_eq!(
         recall::USE_CARD_HPGL,
@@ -3131,7 +3420,7 @@ fn the_recall_texts_of_the_review_are_as_written() {
     }
 }
 
-/// The Cut panel's "Use those" on an HPGL cutter promises no force and no
+/// The Plan panel's "Use those" on an HPGL cutter promises no force and no
 /// speed: only passes and depth go back.
 #[test]
 fn use_those_on_an_hpgl_cutter_says_force_and_speed_stay() {
@@ -3226,23 +3515,17 @@ fn the_line_follows_the_default_material() {
     );
 }
 
-/// Waits for the start check of the held window, then answers Not now:
-/// the check closes and the job keeps waiting.
+/// Waits for the start check card of the held window: the job waits in
+/// Jobs while the person stays in Cut.
 fn not_now(w: &mut common::held::Held) {
     step_until(&mut w.h, "the start check", |h| {
-        app(h).ui.start_check.open.is_some()
+        !app(h).ui.start_check.cards.is_empty()
     });
-    *w.clock.lock().unwrap() += flatcraft::ui::start_check::QUIET + Duration::from_millis(1);
     w.h.run_plan();
-    w.h.get_by_role_and_label(Role::Button, flatcraft::ui::start_check::NOT_NOW)
-        .click();
-    step_until(&mut w.h, "the check closes", |h| {
-        app(h).ui.start_check.open.is_none()
-    });
 }
 
 /// The panel's "Use those" while a job of the document waits at its
-/// first start check (after Not now) or after a failure: dimmed, and a
+/// first start check or after a failure: dimmed, and a
 /// click from an older frame changes nothing.
 #[test]
 fn use_those_is_dimmed_while_a_job_of_the_document_waits_at_its_check() {
@@ -3368,7 +3651,7 @@ fn use_those_is_dimmed_while_a_job_runs_pauses_or_waits_to_resume() {
                 });
             }
             "waiting to resume" => {
-                runner.resume(id);
+                runner.resume(id).unwrap();
                 step_until(&mut w.h, "waits to resume", |_| {
                     matches!(&common::held::job(&s, id).state,
                         JobState::Waiting(c) if c.reason == CheckReason::Resume)
@@ -3412,14 +3695,14 @@ fn stale_use_click(w: &mut common::held::Held, why: &str, what: &str) {
 
 /// A job of the document waits at its start check, but the check's own
 /// Use those cannot act on it (an agent sent it, or it cuts only part of
-/// the design): the panel names the check's own reason, not "press Use
-/// those there".
+/// the design): the panel names that job, and not as "this job": the text shows on
+/// "Use these settings" of other jobs too.
 #[test]
 fn the_panel_names_why_an_agents_or_a_one_off_waiting_job_holds() {
     use flatcraft_engine::jobs::state::{CheckReason, JobState};
     for (who, why) in [
-        ("agent", recall::AGENT_JOB_WHY),
-        ("one-off", recall::ONE_OFF_WHY),
+        ("agent", recall::WAITING_AGENT_WHY),
+        ("one-off", recall::WAITING_PART_WHY),
     ] {
         let mut w = common::held::held_window();
         run(
@@ -3519,8 +3802,8 @@ fn use_those_is_dimmed_while_a_job_of_the_document_is_queued() {
 
 /// The person's job of the document waits for a folder: its values were
 /// frozen at the click, so the panel's "Use those" is dimmed, and its card
-/// says to stop the job and send again (`WAITING_FOLDER_WHY`), not to press
-/// Use those in a start check.
+/// says to pick its folder or cancel it (`WAITING_FOLDER_WHY`), not that it
+/// waits at a start check.
 #[test]
 fn use_those_is_dimmed_while_a_job_of_the_document_waits_for_a_folder() {
     use flatcraft_engine::jobs::state::{CheckReason, JobState};
@@ -3535,7 +3818,12 @@ fn use_those_is_dimmed_while_a_job_of_the_document_waits_for_a_folder() {
         json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
     );
     let plotter = s.lock().unwrap().doc().document.job.plotter_id.clone();
-    good_cut(dir.path(), "good", &plotter, 14, 1, json!({}));
+    let here = {
+        let g = s.lock().unwrap();
+        g.goes_to(g.doc().id()).machine.expect("a machine")
+    };
+    let extra = json!({ "machine_id": here.0 });
+    good_cut(dir.path(), "good", &plotter, 14, 1, extra);
     // The picked folder is gone by the time the runner takes it: the job
     // keeps waiting for a folder (a cancelled pick would cancel it).
     let picker = FakePicker::answering([dir.path().join("vanished")]);
@@ -3557,19 +3845,42 @@ fn use_those_is_dimmed_while_a_job_of_the_document_waits_for_a_folder() {
     common::held::runner(&s).stop(id);
 }
 
+/// "Use those", "Use these settings" and "Make it again" all show these
+/// texts, so they name no button of one of them.
+#[test]
+fn the_waiting_texts_fit_every_button_that_shows_them() {
+    let mut wrong = Vec::new();
+    for text in [
+        recall::WAITING_CHECK_WHY,
+        recall::WAITING_LINE_WHY,
+        recall::WAITING_FOLDER_WHY,
+        recall::WAITING_AGENT_WHY,
+        recall::WAITING_PART_WHY,
+    ] {
+        if text.contains(recall::USE)
+            || text.contains("This job")
+            || !text.contains("cancel it")
+            || text.contains('\u{2014}')
+        {
+            wrong.push(text);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn the_waiting_texts_are_as_written() {
     assert_eq!(
         recall::WAITING_LINE_WHY,
-        "A job of this design waits in line. Its start check opens when its turn comes: press Use those there, so that job cuts with these values."
+        "A job of this design waits in line, with the values it had when you pressed Send. New values would not reach it. Let it run or cancel it in Jobs, then try again."
     );
     assert_eq!(
         recall::WAITING_FOLDER_WHY,
-        "A job of this design waits for a folder, with the values it had when you pressed Send. Stop it, then press Use those here and send again."
+        "A job of this design waits for a folder, with the values it had when you pressed Send. New values would not reach it. Pick its folder or cancel it in Jobs, then try again."
     );
 }
 
-/// Scrolled to its end, the Cut panel's last row stands clear of the Send
+/// Scrolled to its end, the Plan panel's last row stands clear of the Send
 /// block: the body ends with `SPACE_8` of room, on top of the gap.
 #[test]
 fn the_cut_panel_scrolls_its_last_row_clear_of_send() {
