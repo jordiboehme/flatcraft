@@ -11,7 +11,7 @@
 use egui::{RichText, Ui};
 use flatcraft_device::PlotterProfile;
 use flatcraft_engine::in_use::BladeIn;
-use flatcraft_engine::machine_preset::PRESET_NOT_OFFERED;
+use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_NOT_OFFERED};
 use flatcraft_engine::machines::{self, MachineId, MachineKind, Machines};
 use flatcraft_engine::session::{Origin, Session};
 use serde_json::json;
@@ -185,7 +185,8 @@ pub(crate) struct Uses {
     file: bool,
     /// Filled while no machine is on the preset and it is the person's own.
     offers: Vec<UseFor>,
-    /// The picked machine, when it uses the preset or may use it.
+    /// The machine the changes are for, else the picked one, when it uses
+    /// the preset or may use it.
     picked: Option<UseFor>,
     /// `None` while a machine is on the preset.
     add: Option<AddWith>,
@@ -208,6 +209,8 @@ pub(crate) struct Fitting {
     direct: bool,
     /// The machines that may use it and do not, while none is on it.
     could: Vec<MachineId>,
+    /// The machines over USB that may use it and do not.
+    may: Vec<MachineId>,
 }
 
 impl Fitting {
@@ -220,9 +223,13 @@ impl Fitting {
         };
         let users: Vec<String> = users.into_iter().map(|m| m.name.clone()).collect();
         let direct = !s.machines.users_of(preset).is_empty();
+        let may = match kind {
+            Some(MachineKind::Usb) => s.machines.could_use(&s.profiles, preset),
+            _ => Vec::new(),
+        };
         let could = match kind {
             _ if system || direct => Vec::new(),
-            Some(MachineKind::Usb) => s.machines.could_use(&s.profiles, preset),
+            Some(MachineKind::Usb) => may.clone(),
             // Where the file of a design on this preset goes.
             Some(MachineKind::File) => s.machines.file_output(&s.profiles).into_iter().collect(),
             _ => Vec::new(),
@@ -234,6 +241,7 @@ impl Fitting {
             kind,
             model: machines::family_root(&s.profiles, preset),
             could: could.into_iter().map(|m| m.id.clone()).collect(),
+            may: may.into_iter().map(|m| m.id.clone()).collect(),
             users,
             direct,
         }
@@ -272,9 +280,15 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Option<Uses> {
             name: r.name.clone(),
             why,
         };
+        // Changes are for the machine they were made for.
+        let target = match &app.ui.profiles.made_for {
+            Some(id) => shown.rows.iter().find(|r| &r.id == id),
+            None => picked,
+        };
         // An export machine keeps the preset it was added with.
-        let may = picked
-            .filter(|r| r.kind() != Some(MachineKind::Export) && r.preset_ids().contains(&d.id))
+        let may = target
+            .filter(|r| r.kind() != Some(MachineKind::Export))
+            .filter(|r| r.preset_ids().contains(&d.id) || fits.may.contains(&r.id))
             .map(|r| entry(r, r.preset_why()));
         let mut offers: Vec<UseFor> = shown
             .rows
@@ -334,7 +348,7 @@ impl Uses {
         }
     }
 
-    /// The machine "Save for ..." is about: the picked one, unless the
+    /// The machine "Save for ..." is about ([`Uses::picked`]), unless the
     /// changed values `edit` are for another plotter than those of `root`.
     fn target(&self, edit: &PlotterProfile, root: Option<&PlotterProfile>) -> Option<UseFor> {
         let same = match root {
@@ -740,6 +754,12 @@ impl FlatCraftApp {
             let copy = presets::copy_name(&edit.name, d.system, &s.profiles.plotters());
             (m.profile_id == preset, now_uses(&m.name, &copy))
         };
+        let typed = presets::Typed {
+            id: preset.clone(),
+            edit: edit.clone(),
+            machine: id.clone(),
+            then: None,
+        };
         let values = move |p: &mut PlotterProfile| *p = edit;
         let done = if on_it {
             self.change_preset_of(id, said, values)
@@ -748,6 +768,15 @@ impl FlatCraftApp {
         };
         if !done {
             return;
+        }
+        // Its Undo brings the changes back into the page.
+        for t in &mut self.ui.toasts {
+            if let Some(ToastAction::PresetBack { machine, copy, .. }) = &mut t.action
+                && machine == id
+                && let Some(copy) = copy
+            {
+                copy.typed = Some(Box::new(typed.clone()));
+            }
         }
         let now = lock(&self.session).machines.get(id).cloned();
         if let Some(m) = now {
@@ -759,8 +788,9 @@ impl FlatCraftApp {
 
     /// Changes the preset of machine `id`: in place when only this machine
     /// uses an own one, else in a copy that it uses from then on. One notice,
-    /// which says `said`, with Undo. A refusal is a notice and changes
-    /// nothing. Returns whether the machine has the change. Never an agent's.
+    /// which says `said`, with Undo; none when nothing changes. Refused while
+    /// a job of a plotter runs or waits: jobs in line would cut the old way.
+    /// A refusal is a notice and changes nothing. Returns whether the machine has the change. Never an agent's.
     /// Never call it while holding the session lock.
     pub fn change_preset_of(
         &mut self,
@@ -768,13 +798,37 @@ impl FlatCraftApp {
         said: String,
         change: impl FnOnce(&mut PlotterProfile),
     ) -> bool {
-        let (preset, own) = {
+        // Another FlatCraft may have given the preset to a machine.
+        self.reload_machines();
+        let (preset, own, stored, busy) = {
             let s = lock(&self.session);
             let Some(m) = s.machines.get(id) else {
                 return false;
             };
-            (m.profile_id.clone(), own_values(&s, m))
+            let stored = s.profiles.plotter_unchecked(&m.profile_id);
+            let file = stored
+                .as_ref()
+                .is_ok_and(|p| machines::kind(p) == MachineKind::File);
+            let busy = !file && s.preset_held(id) == Some(PRESET_BUSY);
+            (m.profile_id.clone(), own_values(&s, m), stored, busy)
         };
+        let stored = match stored {
+            Ok(p) => p,
+            Err(e) => {
+                self.toast(Toast::error(e.to_string()));
+                return false;
+            }
+        };
+        let mut changed = stored.clone();
+        change(&mut changed);
+        if changed == stored {
+            return true;
+        }
+        if busy {
+            self.toast(Toast::warning(PRESET_BUSY));
+            return false;
+        }
+        let change = move |p: &mut PlotterProfile| *p = changed;
         if !own {
             return self.copy_for(id, &preset, said, change);
         }

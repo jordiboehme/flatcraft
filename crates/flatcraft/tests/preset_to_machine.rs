@@ -2065,7 +2065,8 @@ fn a_copy_never_follows_another_own_preset() {
             click(&mut h, "Create");
         } else {
             click_machine(&mut h, "Garage");
-            assert!(app_mut(&mut h).change_preset_of(&ids[1], SAID.into(), |_| {}));
+            let named = |p: &mut flatcraft_device::PlotterProfile| p.name = "Shop 2".into();
+            assert!(app_mut(&mut h).change_preset_of(&ids[1], SAID.into(), named));
             h.run_plan();
             h.run_plan();
         }

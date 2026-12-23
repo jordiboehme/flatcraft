@@ -363,7 +363,7 @@ fn a_copy_for_the_machine_keeps_the_start() {
     let mut h = prepare(&dir, &s, WIDE);
     let before = shown_is_cut(&mut h, &s, &id, MIRRORED);
     let said = "Changed.".to_string();
-    assert!(app_mut(&mut h).change_preset_of(&id, said, |_| {}));
+    assert!(app_mut(&mut h).change_preset_of(&id, said, |p| p.notes = Some("Mine.".into())));
     let copy = s
         .lock()
         .unwrap()

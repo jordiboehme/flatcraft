@@ -303,9 +303,12 @@ fn a_changed_value_reaches_the_machine() {
     assert_eq!(preset_of(dir.path(), &id), CAMEO);
     assert!(!preset_file(dir.path(), COPY).exists());
     assert_eq!(planned(&mut h), 0.45);
+    // What was typed is back in the page, not saved.
     to_tab(&mut h, Tab::Presets);
     assert_eq!(draft(&h).id, CAMEO);
-    assert!(!draft(&h).changed());
+    assert_eq!(draft(&h).edit.blade_offset_mm, 0.4);
+    assert_eq!(draft(&h).saved.blade_offset_mm, 0.45);
+    assert!(button(&h, SAVE_FOR).is_some());
 }
 
 #[test]
@@ -1031,4 +1034,270 @@ fn the_machine_tab_leads_to_the_values() {
         assert_eq!(draft(&h).id, CAMEO);
     }
     assert_eq!(own_files(dir.path()), 0, "no copy is made");
+}
+
+// ---------------------------------------------------------------- whose changes
+
+/// Changes for Kitchen, then a click on Garage: they stay Kitchen's.
+#[test]
+fn changes_belong_to_the_machine_they_were_made_for() {
+    for keep in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        copy_of_the_cameo(dir.path(), "user-shop", "Shop");
+        let (s, ids) = rig(&dir, &[(CAMEO, "Kitchen"), ("user-shop", "Garage")]);
+        let mut h = window(&dir, &s, WIDE);
+        page_of(&mut h, "Kitchen");
+        type_only(&mut h, BLADE, "0.4");
+        // The click itself ends the typing.
+        click_machine(&mut h, "Garage");
+        h.run_plan();
+        assert!(shows(&h, presets::DISCARD_TITLE));
+        assert!(button(&h, "Save for Garage").is_none());
+        assert!(button(&h, "Save for Kitchen").is_some());
+        if keep {
+            press(&mut h, presets::KEEP_EDITING);
+            assert_eq!(app(&h).ui.manage.selected.as_ref(), Some(&ids[0]));
+            assert_eq!(draft(&h).edit.blade_offset_mm, 0.4);
+            assert!(!shows(&h, presets::DISCARD_TITLE));
+        }
+        press(&mut h, "Save for Kitchen");
+        assert_ne!(preset_of(dir.path(), &ids[0]), CAMEO);
+        assert_eq!(offset(&s, &preset_of(dir.path(), &ids[0])), 0.4);
+        assert_eq!(preset_of(dir.path(), &ids[1]), "user-shop");
+        // Kitchen is picked, and nothing asks any more.
+        assert_eq!(app(&h).ui.manage.selected.as_ref(), Some(&ids[0]));
+        assert!(!shows(&h, presets::DISCARD_TITLE));
+    }
+    // Both on one preset: no question, and still Kitchen's.
+    let dir = tempfile::tempdir().unwrap();
+    let (s, ids) = rig(&dir, &[(CAMEO, "Kitchen"), (CAMEO, "Garage")]);
+    let mut h = window(&dir, &s, WIDE);
+    page_of(&mut h, "Kitchen");
+    type_into(&mut h, BLADE, "0.4");
+    click_machine(&mut h, "Garage");
+    assert!(!shows(&h, presets::DISCARD_TITLE));
+    press(&mut h, "Save for Kitchen");
+    assert_eq!(preset_of(dir.path(), &ids[1]), CAMEO);
+    // Without changes the next ones are for the machine that is picked.
+    click_machine(&mut h, "Garage");
+    type_into(&mut h, BLADE, "0.5");
+    assert!(button(&h, "Save for Garage").is_some());
+    // From another workspace Keep editing picks it again too.
+    click_machine(&mut h, "Kitchen");
+    go(&mut h, Workspace::Layout);
+    press_dialog(&mut h, presets::KEEP_EDITING);
+    assert_eq!(app(&h).ui.manage.selected.as_ref(), Some(&ids[1]));
+    assert_eq!(draft(&h).edit.blade_offset_mm, 0.5);
+}
+
+/// Undo of "Save for ...": the typed values are back, also when another
+/// machine is clicked before the page shows again.
+#[test]
+fn undo_brings_the_typed_values_back() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), "user-shop", "Shop");
+    let (s, ids) = rig(&dir, &[("user-shop", "Kitchen"), ("user-shop", "Garage")]);
+    let mut h = window(&dir, &s, WIDE);
+    page_of(&mut h, "Garage");
+    type_into(&mut h, "Name", "Thin");
+    type_into(&mut h, BLADE, "0.4");
+    press(&mut h, MORE);
+    press(&mut h, "Save only for Garage");
+    to_tab(&mut h, Tab::Machine);
+    click_undo(&mut h);
+    assert_eq!(preset_of(dir.path(), &ids[1]), "user-shop");
+    assert_eq!(own_files(dir.path()), 1);
+    click_machine(&mut h, "File Output");
+    to_tab(&mut h, Tab::Presets);
+    assert_eq!(draft(&h).id, "user-shop");
+    assert_eq!(draft(&h).edit.name, "Thin");
+    assert_eq!(draft(&h).edit.blade_offset_mm, 0.4);
+    assert_eq!(offset(&s, "user-shop"), 0.45);
+    assert!(shows(&h, presets::DISCARD_TITLE), "File Output was clicked");
+    press(&mut h, presets::KEEP_EDITING);
+    assert_eq!(app(&h).ui.manage.selected.as_ref(), Some(&ids[1]));
+    // Other changes on the page meanwhile: neither is lost.
+    press(&mut h, MORE);
+    press(&mut h, "Save only for Garage");
+    click_preset(&mut h, NAME);
+    type_into(&mut h, "Scale x", "1.01");
+    click_undo(&mut h);
+    assert_eq!(preset_of(dir.path(), &ids[1]), "user-shop");
+    assert_eq!(draft(&h).edit.scale_x, 1.01);
+    assert_eq!(offset(&s, "user-thin"), 0.4, "the copy stays");
+}
+
+// ---------------------------------------------------------------- change_preset_of
+
+#[test]
+fn a_change_that_changes_nothing_makes_no_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = cameo(&dir);
+    let mut h = window(&dir, &s, WIDE);
+    assert!(app_mut(&mut h).change_preset_of(&id, "Said.".into(), |_| {}));
+    assert_eq!(preset_of(dir.path(), &id), CAMEO);
+    assert_eq!(own_files(dir.path()), 0);
+    assert_eq!(notices(&h, "Said."), 0);
+}
+
+/// Another FlatCraft gave Garage the preset this window thinks is only
+/// Kitchen's: Garage keeps its values.
+#[test]
+fn a_change_sees_what_another_flatcraft_shares() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), "user-shop", "Shop");
+    let (s, ids) = rig(&dir, &[("user-shop", "Kitchen"), (CAMEO, "Garage")]);
+    let mut h = window(&dir, &s, WIDE);
+    let other = Machines::read(dir.path()).unwrap();
+    let (_, written) = Machines::update(dir.path(), &other, |m| {
+        m.put_profile(&ids[1], "user-shop");
+    });
+    written.unwrap();
+    let app = app_mut(&mut h);
+    assert!(app.change_preset_of(&ids[0], "Said.".into(), |p| p.blade_offset_mm = 0.4));
+    assert_eq!(preset_of(dir.path(), &ids[0]), "user-shop-2");
+    assert_eq!(preset_of(dir.path(), &ids[1]), "user-shop");
+    assert_eq!(offset(&s, "user-shop"), 0.45);
+}
+
+/// While a job of the machine waits its preset does not change in place
+/// either; the Save of the person works, and the job keeps what it has.
+#[test]
+fn a_waiting_job_keeps_its_machines_values() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), "user-shop", "Shop");
+    let (s, ids) = rig(&dir, &[("user-shop", "Kitchen")]);
+    run(&s, "job.set_plotter", json!({ "id": "user-shop" }));
+    let job = send(&s, &ids[0]);
+    runner(&s).wait_settled(job);
+    let before = runner(&s).frozen(job).unwrap().profile.clone();
+    let mut h = window(&dir, &s, WIDE);
+    let mirror = |p: &mut flatcraft_device::PlotterProfile| p.axis.mirror_y = true;
+    assert!(!app_mut(&mut h).change_preset_of(&ids[0], "Said.".into(), mirror));
+    assert_eq!(notices(&h, PRESET_BUSY), 1);
+    page_of(&mut h, "Kitchen");
+    type_into(&mut h, BLADE, "0.4");
+    press(&mut h, "Save");
+    assert_eq!(offset(&s, "user-shop"), 0.4);
+    assert_eq!(runner(&s).frozen(job).unwrap().profile, before);
+}
+
+/// The open page follows a change in place with all of it: back at its
+/// stored values nothing counts as changed.
+#[test]
+fn the_page_follows_with_the_size_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = "inherits = \"silhouette-cameo-2\"\nblade_offset_mm = 0.3\n";
+    own_preset(dir.path(), "user-shop", "Shop", old);
+    let (s, ids) = rig(&dir, &[("user-shop", "Kitchen")]);
+    let mut h = window(&dir, &s, TALL);
+    page_of(&mut h, "Kitchen");
+    type_into(&mut h, "Scale x", "1.01");
+    let blade = |p: &mut flatcraft_device::PlotterProfile| p.blade_offset_mm = 0.5;
+    assert!(app_mut(&mut h).change_preset_of(&ids[0], "Said.".into(), blade));
+    h.run_plan();
+    assert_eq!(draft(&h).edit.scale_x, 1.01);
+    type_into(&mut h, "Scale x", "1");
+    assert!(!draft(&h).changed());
+    assert!(!shows(&h, "You changed"));
+}
+
+/// Whatever a change does to the id, it stays the preset it was.
+#[test]
+fn a_change_in_place_keeps_the_id() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), "user-shop", "Shop");
+    let (s, ids) = rig(&dir, &[("user-shop", "Kitchen")]);
+    let mut h = window(&dir, &s, WIDE);
+    let odd = |p: &mut flatcraft_device::PlotterProfile| {
+        p.id = "user-odd".into();
+        p.blade_offset_mm = 0.4;
+    };
+    assert!(app_mut(&mut h).change_preset_of(&ids[0], "Said.".into(), odd));
+    assert_eq!(offset(&s, "user-shop"), 0.4);
+    assert_eq!(own_files(dir.path()), 1);
+}
+
+// ---------------------------------------------------------------- small rules
+
+/// An export machine keeps its preset: no button promises another one, and
+/// no way makes a copy for it.
+#[test]
+fn an_export_machine_gets_no_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = cameo(&dir);
+    let id = add_machine(&s, "cricut-design-space-svg", "Cricut", None);
+    let mut h = window(&dir, &s, WIDE);
+    to_tab(&mut h, Tab::Mats);
+    click_machine(&mut h, "Cricut");
+    press(&mut h, "Add mat");
+    assert!(button(&h, "Save for Cricut").is_none());
+    assert!(button(&h, SAVE_NEW).is_some());
+    let app = app_mut(&mut h);
+    assert!(!app.change_preset_of(&id, "Said.".into(), |p| p.scale_x = 1.01));
+    assert_eq!(own_files(dir.path()), 0);
+}
+
+#[test]
+fn save_only_for_needs_another_machine_on_the_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), "user-shop", "Shop");
+    let (s, _) = rig(&dir, &[("user-shop", "Kitchen"), (CAMEO, "Garage")]);
+    let mut h = window(&dir, &s, WIDE);
+    page_of(&mut h, "Kitchen");
+    type_into(&mut h, BLADE, "0.4");
+    press(&mut h, MORE);
+    assert!(button(&h, SAVE_AS).is_some());
+    assert!(button(&h, "Save only for Kitchen").is_none());
+}
+
+/// The number is no number: the field takes its text back, and the click
+/// on Save has nothing to store.
+#[test]
+fn save_without_a_change_stores_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), "user-shop", "Shop");
+    let (s, _) = rig(&dir, &[("user-shop", "Kitchen")]);
+    let mut h = window(&dir, &s, WIDE);
+    page_of(&mut h, "Kitchen");
+    type_only(&mut h, BLADE, "0.4");
+    h.get_by_label(BLADE).type_text("x");
+    h.run_plan();
+    press(&mut h, "Save");
+    h.run_plan();
+    assert_eq!(notices(&h, "Saved Shop."), 0);
+    assert_eq!(offset(&s, "user-shop"), 0.45);
+}
+
+/// A red line comes while the pointer is down on a field below it: the
+/// keys go into that field.
+#[test]
+fn a_red_line_keeps_the_field_that_was_clicked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = cameo(&dir);
+    let mut h = window(&dir, &s, WIDE);
+    page_of(&mut h, NAME);
+    type_only(&mut h, BLADE, "-1");
+    let at = h.get_by_label("Speed min").rect().center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    h.hover_at(at);
+    h.run_plan();
+    h.event(button(true));
+    h.step();
+    h.step();
+    h.event(button(false));
+    h.run_plan();
+    assert!(shows(&h, "The blade offset must not be negative."));
+    assert!(h.get_by_label("Speed min").accesskit_node().is_focused());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    h.event(egui::Event::Text("2".into()));
+    h.key_press(Key::Enter);
+    h.run_plan();
+    assert_eq!(draft(&h).edit.speed_range[0], 2);
 }

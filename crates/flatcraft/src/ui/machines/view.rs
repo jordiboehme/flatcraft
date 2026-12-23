@@ -31,10 +31,14 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
         .inner_margin(metrics::WINDOW_PAD);
     let r = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
         let app = &mut *cx.app;
+        let asked = matches!(app.ui.profiles.leave, Some(Leave::Plotter(_)));
         if !cx.modal {
             escape(ui, &mut app.ui.profiles);
         }
         presets::discard_banner(ui, &mut app.ui.profiles, &t);
+        if asked && app.ui.profiles.leave.is_none() {
+            app.back_to_changes();
+        }
         let tab = app.ui.manage.tab;
         let picked = tabs(ui, &t, tab);
         match tab {
