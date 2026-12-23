@@ -596,6 +596,7 @@ fn make(
         ),
         Check::TinyDetails => tiny_details(input),
         Check::CutOrder => cut_order(input),
+        Check::Mirror if set.tool == Tool::Pen => of_a_pen(mirror(input)),
         Check::Mirror => mirror(input),
         Check::Scale => scale(input),
         Check::Position => position(input),
@@ -991,6 +992,36 @@ fn cut_order(input: &JobInput) -> Item {
     it
 }
 
+/// The mirror item in the words of a pen step: what is flipped is drawn.
+/// The material is still one that is cut from the back.
+fn of_a_pen(mut it: Item) -> Item {
+    let words = |text: &str| {
+        text.replace(
+            "Nothing is mirrored. Only material cut from the back, like iron-on vinyl, is cut mirrored.",
+            "Nothing is mirrored.",
+        )
+        .replace(
+            "Nothing is set to cut yet. Material cut from the back, like iron-on vinyl, is cut mirrored; everything else is not.",
+            "Nothing is set to draw yet.",
+        )
+        .replace("Nothing is set to cut yet", "Nothing is set to draw yet")
+        .replace("The cut is mirrored", "The drawing is mirrored")
+        .replace("so the cut reads", "so the drawing reads")
+        .replace("Only the cut is flipped", "Only what is drawn is flipped")
+        .replace("only the cut flips", "only the plotter flips")
+        .replace("Cuts the material", "Draws on the material")
+    };
+    it.message = words(&it.message);
+    it.hint = "Mirror flips a design left and right. On material that is cut from the back, like iron-on vinyl, a drawing has to be mirrored like the cut around it. The Layout canvas stays the right way round: the Prepare bar's Mirror group says how.".into();
+    for f in &mut it.fixes {
+        f.description = words(&f.description);
+    }
+    for b in &mut it.blocked {
+        b.reason = words(&b.reason);
+    }
+    it
+}
+
 fn mirror(input: &JobInput) -> Item {
     use flatcraft_core::document::Mirror;
     let facts = &input.mirror;
@@ -1327,7 +1358,13 @@ fn position(input: &JobInput) -> Item {
         Some((_, MediaKind::Roll, _)) => item(
             Check::Position,
             "Position",
-            "This is a roll: the rollers move the sheet, so a sheet that goes in at a slant cuts at a slant. Feed it in straight.".into(),
+            format!(
+                "This is a roll: the rollers move the sheet, so a sheet that goes in at a slant {} at a slant. Feed it in straight.",
+                match input.job.primary().tool {
+                    Tool::Blade => "cuts",
+                    Tool::Pen => "draws",
+                }
+            ),
             hint,
         ),
         other => {
@@ -1338,7 +1375,9 @@ fn position(input: &JobInput) -> Item {
                 "FlatCraft places everything from the 0,0 of the grid printed on the {name}, not from the edge of the mat. Line your material up with the grid."
             );
             if other.as_ref().is_some_and(|(_, _, calibrated)| !calibrated) {
-                message.push_str(" This mat is not calibrated yet, so FlatCraft keeps 5 mm inside the grid.");
+                message.push_str(
+                    " This mat is not calibrated yet, so FlatCraft keeps 5 mm inside the grid.",
+                );
             }
             item(Check::Position, "Position", message, hint)
         }

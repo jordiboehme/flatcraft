@@ -1681,7 +1681,15 @@ fn a_pen_step_gets_no_blade_checks() {
         for it in &c.items {
             let words = format!("{} {} {:?} {:?}", it.message, it.hint, it.fixes, it.blocked);
             let words = words.to_lowercase();
-            for no in ["blade", "knife", "peel", "cut a test", "tear", "ladder"] {
+            for no in [
+                "blade",
+                "knife",
+                "peel",
+                "cut a test",
+                "tear",
+                "ladder",
+                "cuts",
+            ] {
                 assert!(!words.contains(no), "{symptom:?} {no}: {words}");
             }
         }
@@ -1737,6 +1745,25 @@ fn the_first_symptom_speaks_of_the_line_for_a_pen() {
         list(&mut s, Symptom::NotThrough).title,
         "It did not cut through"
     );
+}
+
+/// On a roll and about mirroring, a pen draws: only the material is one
+/// that is cut from the back.
+#[test]
+fn a_pen_draws_also_on_a_roll_and_mirrored() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, _, _) = pen_step(&dir);
+    run(&mut s, "job.set_media", json!({ "id": "no-mat" }));
+    let c = list(&mut s, Symptom::WrongPlaceOrSize);
+    let position = &item(&c, Check::Position).message;
+    assert!(position.contains("draws at a slant"), "{position}");
+    let mirror = item(&c, Check::Mirror);
+    assert_eq!(mirror.message, "Nothing is mirrored.");
+    assert!(!mirror.hint.contains("its cut"), "{}", mirror.hint);
+    run(&mut s, "job.set_mirror", json!({ "mirror": "layout" }));
+    let c = list(&mut s, Symptom::WrongPlaceOrSize);
+    let mirror = &item(&c, Check::Mirror).message;
+    assert!(!mirror.contains("The cut"), "{mirror}");
 }
 
 /// The blade step beside a pen step keeps its whole list.
