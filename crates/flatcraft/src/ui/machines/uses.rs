@@ -9,6 +9,7 @@
 //! ([`flatcraft_engine::session::Session::set_machine_preset`]).
 
 use egui::{RichText, Ui};
+use flatcraft_engine::in_use::BladeIn;
 use flatcraft_engine::machine_preset::PRESET_NOT_OFFERED;
 use flatcraft_engine::machines::{self, MachineId, MachineKind, Machines};
 use flatcraft_engine::session::{Origin, Session};
@@ -16,11 +17,11 @@ use serde_json::json;
 
 use crate::ui::groups::card;
 use crate::ui::inspector::blocks::{self, HintButton, Tone};
-use crate::ui::machines::designs::{self, DesignChange};
+use crate::ui::machines::designs::DesignChange;
 use crate::ui::manage_machines::{self as manage, Do};
 use crate::ui::profiles_window as presets;
 use crate::ui::theme::Tokens;
-use crate::ui::toasts::{BladeIn, CopyMade, ToastAction, UNDO_FILE_PRESET_CARD};
+use crate::ui::toasts::{CopyMade, ToastAction, UNDO_FILE_PRESET_CARD};
 use crate::ui::{FlatCraftApp, Toast, cut, left_out, lock, metrics};
 
 /// The title of the card on an own preset without a machine, and its card.
@@ -614,17 +615,26 @@ impl FlatCraftApp {
 
     /// The blade in machine `id`.
     fn blade_in(&self, id: &MachineId) -> Option<BladeIn> {
-        designs::blade_in(&lock(&self.session), id)
+        lock(&self.session).blade_in(id)
     }
 
     /// Takes a design back to its job and its machine from before a change.
+    /// Without its old machine it stays on the one it is on now, and when that
+    /// cannot take its old preset, it keeps its job as it is too: an Undo never
+    /// sends it to a machine nobody named.
     fn design_back(&mut self, d: DesignChange) {
         let done = {
             let mut s = lock(&self.session);
-            // Without its old machine it stays on the one it is on now.
             let there = |id: &MachineId| s.machines.get(id).is_some();
             let machine = match d.before.machine {
-                Some(m) if !there(&m) => s.goes_to(d.doc).machine,
+                Some(m) if !there(&m) => {
+                    let now = s.goes_to(d.doc).machine;
+                    let old = &d.before.job.plotter_id;
+                    if now.is_none() || s.machine_with(now.as_ref(), old) != now {
+                        return;
+                    }
+                    now
+                }
                 m => m,
             };
             s.pick_machine(d.doc, machine);

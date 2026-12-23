@@ -568,6 +568,7 @@ impl Session {
             return Err("That machine is gone.".into());
         }
         let now = cutlog::now();
+        self.note_in_use();
         let (fresh, written) = Machines::update(&self.config_dir, &self.machines, |ms| {
             if let Some(m) = ms.list.iter_mut().find(|m| &m.id == machine) {
                 m.new_blade_at = Some(now.clone());
@@ -581,6 +582,7 @@ impl Session {
     /// its machine file. "Your setting" counts only for the blade in the
     /// machine, so the values a job resolves to may change.
     pub fn set_machine_blade(&mut self, machine: &MachineId, blade: &str) -> Result<(), String> {
+        self.note_in_use();
         let m = self
             .machines
             .get(machine)

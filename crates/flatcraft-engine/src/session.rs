@@ -212,9 +212,11 @@ pub struct DocState {
     /// the save that the file holds what it cut
     /// ([`crate::save_offer::job_offer`]).
     pub saved_from: Option<u64>,
-    /// The revision the last Undo or Redo left, and the job from before it
+    /// The revision the last Undo or Redo left
     /// ([`DocState::came_by_history`]).
-    pub(crate) history: Option<(u64, Box<flatcraft_core::document::JobSettings>)>,
+    pub(crate) history: Option<u64>,
+    /// Where its speed, force and passes were in use.
+    pub(crate) in_use: crate::in_use::InUse,
     /// The job last built by `job.preview` or `job.send`.
     last_job: Option<Arc<JobResult>>,
     /// The job last sent from this document, kept apart from previews.
@@ -339,6 +341,7 @@ impl Clone for DocState {
             dirty: self.dirty,
             saved_from: self.saved_from,
             history: None,
+            in_use: self.in_use.clone(),
             last_job: self.last_job.clone(),
             last_sent: self.last_sent.clone(),
             last_sim: self.last_sim.clone(),
@@ -369,6 +372,7 @@ impl DocState {
             dirty: false,
             saved_from: None,
             history: None,
+            in_use: Default::default(),
             last_job: None,
             last_sent: None,
             last_sim: None,
@@ -595,20 +599,9 @@ impl DocState {
         self.last_sent_rev += 1;
     }
 
-    /// The job from before the Undo or Redo that comes now, and before those
-    /// right before it: several in a row are one way back.
-    pub(crate) fn job_before_history(&self) -> Box<flatcraft_core::document::JobSettings> {
-        match &self.history {
-            Some((r, was)) if *r == self.revision => was.clone(),
-            _ => Box::new(self.document.job.clone()),
-        }
-    }
-
     /// Whether the document is as an Undo or a Redo left it.
     pub fn came_by_history(&self) -> bool {
-        self.history
-            .as_ref()
-            .is_some_and(|(r, _)| *r == self.revision)
+        self.history == Some(self.revision)
     }
 
     /// True for an empty document nobody has touched: no objects, no
@@ -636,6 +629,7 @@ impl DocState {
             dirty: self.dirty,
             saved_from: self.saved_from,
             history: None,
+            in_use: Default::default(),
             last_job: self.last_job.clone(),
             last_sent: self.last_sent.clone(),
             last_sim: self.last_sim.clone(),
@@ -2085,6 +2079,9 @@ impl Session {
         {
             return Err(CommandError::InvalidParams(why));
         }
+        if command.mutates_document() || command.changes_session() {
+            self.note_in_use();
+        }
         if !command.mutates_document() {
             let snapshot = command.changes_session().then(|| self.snapshot());
             let result = run_caught(command, self, params, origin);
@@ -2493,6 +2490,7 @@ impl Session {
                 }
                 None => DocState {
                     history: None,
+                    in_use: Default::default(),
                     id: d.id,
                     document: d.document,
                     selection: d.selection,

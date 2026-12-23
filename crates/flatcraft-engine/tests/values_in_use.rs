@@ -1,0 +1,231 @@
+//! A speed, a force and a number of passes hold for the machine, the blade
+//! and the material they were in use with: Undo and Redo bring them back
+//! only there, for the window and for an agent.
+
+mod common;
+
+use common::*;
+use flatcraft_device::PresetInfo;
+use flatcraft_engine::Origin;
+use flatcraft_engine::Session;
+use flatcraft_engine::machines::MachineId;
+use serde_json::{Value, json};
+
+const CAMEO: &str = "silhouette-cameo-2";
+const JINKA: &str = "jinka-xl-pro-1351";
+const BLADES: [&str; 2] = ["silhouette-ratchet", "silhouette-premium"];
+
+fn add(s: &mut Session, preset: &str, name: &str) -> MachineId {
+    let info = PresetInfo {
+        id: preset.into(),
+        name: name.into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: false,
+        import_hint: None,
+    };
+    s.machines.add(&info, false)
+}
+
+/// Kitchen and Garage, two Cameo 2 with different blades, and a design for
+/// Kitchen, which the person picked.
+fn two(d: &Dirs) -> (Session, u64, [MachineId; 2]) {
+    let mut s = session(d);
+    let ids = ["Kitchen", "Garage"].map(|n| add(&mut s, CAMEO, n));
+    for (id, blade) in ids.iter().zip(BLADES) {
+        s.machines
+            .list
+            .iter_mut()
+            .find(|m| &m.id == id)
+            .unwrap()
+            .blade = Some(blade.into());
+    }
+    run(&mut s, "job.set_plotter", json!({ "id": CAMEO }));
+    run(&mut s, "job.set_media", json!({ "id": "no-mat" }));
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "cardstock-light" }),
+    );
+    let doc = s.doc().id();
+    s.pick_machine(doc, Some(ids[0].clone()));
+    (s, doc, ids)
+}
+
+fn agent(s: &mut Session, id: &str) -> Value {
+    s.execute(id, json!({}), Origin::Agent).unwrap()
+}
+
+fn set(s: &mut Session, v: Value) {
+    run(s, "job.set_overrides", v);
+}
+
+/// Speed, force and passes of the first step.
+fn values(s: &Session) -> (Option<u8>, Option<u8>, Option<u32>) {
+    let step = &s.doc().document.job.steps[0];
+    (step.speed, step.force, step.passes)
+}
+
+/// The preset stays the same, and still a force for the blade in Kitchen
+/// never comes back on Garage.
+#[test]
+fn a_force_never_comes_back_on_another_machine() {
+    let d = dirs();
+    let (mut s, doc, ids) = two(&d);
+    set(&mut s, json!({ "force": 19 }));
+    set(&mut s, json!({ "force": 5 }));
+    s.pick_machine(doc, Some(ids[1].clone()));
+    let reply = agent(&mut s, "edit.undo");
+    assert_eq!(values(&s).1, None, "19 was for the blade in Kitchen");
+    assert_eq!(reply["cleared_overrides"], json!(["force"]));
+    // It was in use there with 5.
+    let reply = agent(&mut s, "edit.redo");
+    assert_eq!(values(&s).1, Some(5));
+    assert_eq!(reply["cleared_overrides"], Value::Null);
+}
+
+/// A Redo is no other way in.
+#[test]
+fn a_redo_brings_no_force_to_another_machine() {
+    let d = dirs();
+    let (mut s, doc, ids) = two(&d);
+    set(&mut s, json!({ "force": 5 }));
+    set(&mut s, json!({ "force": 19 }));
+    agent(&mut s, "edit.undo");
+    s.pick_machine(doc, Some(ids[1].clone()));
+    let reply = agent(&mut s, "edit.redo");
+    assert_eq!(values(&s).1, None);
+    assert_eq!(reply["cleared_overrides"], json!(["force"]));
+}
+
+/// The same machine with another blade is another place, and with the old
+/// blade in it again the old value holds again.
+#[test]
+fn a_force_comes_back_with_its_blade() {
+    for (again, back) in [(false, None), (true, Some(19))] {
+        let d = dirs();
+        let (mut s, _, ids) = two(&d);
+        set(&mut s, json!({ "force": 19 }));
+        set(&mut s, json!({ "force": 5 }));
+        let put = |s: &mut Session, blade: &str| {
+            let m = s.machines.list.iter_mut().find(|m| m.id == ids[0]);
+            m.unwrap().blade = Some(blade.into());
+        };
+        put(&mut s, BLADES[1]);
+        if again {
+            put(&mut s, BLADES[0]);
+        }
+        agent(&mut s, "edit.undo");
+        assert_eq!(values(&s).1, back, "{again}");
+    }
+}
+
+/// What was in use on this machine too comes back, each value on its own.
+#[test]
+fn each_value_is_looked_at_on_its_own() {
+    let d = dirs();
+    let (mut s, doc, ids) = two(&d);
+    set(&mut s, json!({ "speed": 2, "force": 19 }));
+    // Garage cuts with the speed 2 and the force 19 too, then with 3.
+    s.pick_machine(doc, Some(ids[1].clone()));
+    set(&mut s, json!({ "speed": 3 }));
+    s.pick_machine(doc, Some(ids[0].clone()));
+    set(&mut s, json!({ "force": 7, "passes": 2 }));
+    set(&mut s, json!({ "speed": 4, "force": 8, "passes": 3 }));
+    s.pick_machine(doc, Some(ids[1].clone()));
+    let reply = agent(&mut s, "edit.undo");
+    assert_eq!(values(&s), (Some(3), None, None));
+    assert_eq!(reply["cleared_overrides"], json!(["force", "passes"]));
+    agent(&mut s, "edit.undo");
+    assert_eq!(values(&s), (Some(3), Some(19), None));
+}
+
+/// The machine is gone, and an agent undoes and reads the preview at once:
+/// no window looked in between.
+#[test]
+fn an_agent_gets_the_same_when_the_machine_is_gone() {
+    let d = dirs();
+    let (mut s, _, ids) = two(&d);
+    set(&mut s, json!({ "force": 19 }));
+    run(&mut s, "job.set_plotter", json!({ "id": JINKA }));
+    set(&mut s, json!({ "force": 5 }));
+    s.machines.list.retain(|m| m.id != ids[0]);
+    s.forget_machine(&ids[0]);
+    agent(&mut s, "edit.undo");
+    agent(&mut s, "edit.undo");
+    assert_eq!(
+        s.destination(s.doc().id()).unwrap().machine.unwrap().name,
+        "Garage"
+    );
+    assert_eq!(values(&s).1, None);
+}
+
+/// A person who never changes the machine or the blade gets every state
+/// back exactly, whatever they do and in any order: with one machine, with
+/// none, for a file and on a simulator.
+#[test]
+fn undo_is_as_it_always_was_on_one_machine() {
+    let places: [(&str, Option<&str>); 4] = [
+        (CAMEO, Some(CAMEO)),
+        (CAMEO, None),
+        ("file-output-gpgl-cameo2", None),
+        ("simulator:silhouette-cameo-2", Some(CAMEO)),
+    ];
+    let mut seed = 11u64;
+    let mut next = |n: u64| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    for (plotter, machine) in places {
+        for _ in 0..25 {
+            let d = dirs();
+            let mut s = session(&d);
+            if let Some(m) = machine {
+                add(&mut s, m, "Mine");
+            }
+            run(&mut s, "job.set_plotter", json!({ "id": plotter }));
+            // Every state in order, and where the design is in them.
+            let mut states = vec![s.doc().document.job.clone()];
+            let mut at = 0;
+            for _ in 0..40 {
+                match next(8) {
+                    k @ 0..=2 => {
+                        let cmd = if k < 2 { "edit.undo" } else { "edit.redo" };
+                        let can = if k < 2 { at > 0 } else { at + 1 < states.len() };
+                        if !can {
+                            continue;
+                        }
+                        let reply = agent(&mut s, cmd);
+                        assert_eq!(reply["cleared_overrides"], Value::Null);
+                        at = if k < 2 { at - 1 } else { at + 1 };
+                        assert_eq!(s.doc().document.job, states[at], "{plotter}: {cmd}");
+                        continue;
+                    }
+                    3 => {
+                        let m = ["cardstock-light", "adhesive-vinyl-permanent", "copy-paper"];
+                        let id = m[next(3) as usize];
+                        run(&mut s, "job.set_material", json!({ "id": id }));
+                    }
+                    4 if s.doc().document.job.steps.len() < 9 => {
+                        run(&mut s, "steps.add", json!({}));
+                    }
+                    5 => set(&mut s, json!({ "clear": true })),
+                    _ => {
+                        let v = json!({ "speed": 1 + next(9), "force": 1 + next(30),
+                                        "passes": 1 + next(3) });
+                        set(&mut s, v);
+                    }
+                }
+                let job = s.doc().document.job.clone();
+                if job != states[at] {
+                    states.truncate(at + 1);
+                    states.push(job);
+                    at += 1;
+                }
+            }
+        }
+    }
+}

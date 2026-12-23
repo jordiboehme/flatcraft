@@ -380,14 +380,14 @@ fn a_copy_for_the_machine_keeps_the_start() {
 
 // ---------------------------------------------------------------- one answer
 
-/// The own setting of cardstock on `machine` with `blade`: a cut that
+/// The own setting of `material` on `machine` with `blade`: a cut that
 /// worked at `force`.
-fn own_setting(dir: &Path, machine: &MachineId, blade: &str, force: u8) {
-    let id = format!("own-{}", machine.0);
+fn own_setting(dir: &Path, machine: &MachineId, material: &str, blade: &str, force: u8) {
+    let id = format!("own-{}-{material}-{blade}", machine.0);
     let entry = json!({
         "kind": "cut", "id": id, "date": "2026-12-03T10:00:00Z", "document": "Fox",
-        "plotter_id": CAMEO, "plotter": "Plotter", "material_id": "cardstock-light",
-        "material": "Cardstock", "mat_id": "no-mat", "mat": "Roll", "speed": 3,
+        "plotter_id": CAMEO, "plotter": "Plotter", "material_id": material,
+        "material": material, "mat_id": "no-mat", "mat": "Roll", "speed": 3,
         "force": force, "passes": 1, "strategy": "quality",
         "size": { "bytes": 1, "toolpaths": 1, "cut_mm": 1.0, "travel_mm": 1.0 },
         "target": { "kind": "usb" }, "end": { "state": "done" }, "machine_id": machine.0,
@@ -395,12 +395,12 @@ fn own_setting(dir: &Path, machine: &MachineId, blade: &str, force: u8) {
     let result = json!({
         "kind": "result",
         "record": {
-            "schema": 1, "app": "0.3.0", "type": "cardstock-light", "machine": CAMEO,
+            "schema": 1, "app": "0.3.0", "type": material, "machine": CAMEO,
             "blade": blade, "cut_intent": "through", "date": "2026-12", "origin": "send",
             "cut": [{ "speed": 3, "force": force, "passes": 1, "result": "worked" }],
         },
         "local": {
-            "id": format!("r-{id}"), "machine_id": machine.0, "material": "cardstock-light",
+            "id": format!("r-{id}"), "machine_id": machine.0, "material": material,
             "at": "2026-12-03T10:00:00Z", "entry": id, "step": 0,
         },
     });
@@ -418,6 +418,7 @@ fn own_setting(dir: &Path, machine: &MachineId, blade: &str, force: u8) {
 
 const CAMEO: &str = "silhouette-cameo-2";
 const THICK: &str = "user-thick";
+const MATERIALS: [&str; 2] = ["cardstock-light", "adhesive-vinyl-permanent"];
 const BLADES: [&str; 2] = ["silhouette-ratchet", "silhouette-premium"];
 
 /// Two Cameos and two Jinkas, with own presets of other axes and ranges,
@@ -445,8 +446,13 @@ fn shop(dir: &tempfile::TempDir) -> (SharedSession, Vec<MachineId>) {
         written.unwrap();
         g.machines = fresh;
     }
-    own_setting(dir.path(), &ids[0], BLADES[0], 11);
-    own_setting(dir.path(), &ids[1], BLADES[1], 17);
+    // Each Cameo with the blade it has, and with the other one.
+    for (material, more) in MATERIALS.into_iter().zip([0, 1]) {
+        own_setting(dir.path(), &ids[0], material, BLADES[0], 11 + more);
+        own_setting(dir.path(), &ids[1], material, BLADES[1], 17 + more);
+        own_setting(dir.path(), &ids[0], material, BLADES[1], 13 + more);
+        own_setting(dir.path(), &ids[1], material, BLADES[0], 15 + more);
+    }
     (s, ids)
 }
 
@@ -637,7 +643,9 @@ fn next(seed: &mut u64, n: usize) -> usize {
 /// Several machines of two models, own presets with other axes and ranges,
 /// and everything that changes where a design goes, in any order. After each
 /// change all answers are the same, and the knife never moves to a machine
-/// of the same model that nobody named.
+/// of the same model that nobody named. An Undo and a Redo, those of the
+/// notices too, bring a speed, a force or a number of passes only to the
+/// machine, the blade and the material it was in use with.
 #[test]
 fn every_answer_is_the_same() {
     any_order(0, 4);
@@ -659,9 +667,53 @@ fn every_answer_is_the_same_at_length() {
     );
 }
 
-/// `runs` sequences of twelve changes each, after the first `from` ones.
+/// A value of a design where it is in use.
+type InUse = (
+    u64,
+    Option<MachineId>,
+    Option<String>,
+    String,
+    &'static str,
+    u32,
+);
+
+/// The speed, force and passes every open design has of its own now, and
+/// where they are in use.
+fn in_use(s: &SharedSession) -> Vec<InUse> {
+    let g = s.lock().unwrap();
+    let mut all = Vec::new();
+    for d in &g.docs {
+        let machine = g.values_machine(d.id());
+        let blade = machine.as_ref().and_then(|m| g.machines.get(m));
+        let blade = blade.and_then(|m| m.blade.clone());
+        for step in &d.document.job.steps {
+            let of = [
+                ("speed", step.speed.map(u32::from)),
+                ("force", step.force.map(u32::from)),
+                ("passes", step.passes),
+            ];
+            for (name, value) in of {
+                let Some(value) = value else { continue };
+                let (m, b) = (machine.clone(), blade.clone());
+                all.push((d.id(), m, b, step.material_id.clone(), name, value));
+            }
+        }
+    }
+    all
+}
+
+/// Where every open design goes.
+fn all_go(s: &SharedSession) -> Vec<(u64, Option<MachineId>)> {
+    let g = s.lock().unwrap();
+    let ids = g.docs.iter().map(|d| d.id());
+    ids.map(|d| (d, g.goes_to(d).machine)).collect()
+}
+
+/// `runs` sequences of sixteen changes each, after the first `from` ones.
 fn any_order(from: u64, runs: u64) {
     let mut asked = 0;
+    // Undos and Redos, those of the notices, and values left out.
+    let (mut backs, mut notices, mut gone) = (0, 0, 0);
     for run_no in from + 1..=from + runs {
         let mut seed = run_no.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let dir = tempfile::tempdir().unwrap();
@@ -682,7 +734,8 @@ fn any_order(from: u64, runs: u64) {
         let mut h = prepare(&dir, &s, WIDE);
         let mut went: std::collections::HashMap<(u64, String), MachineId> = Default::default();
         let mut trail = Vec::new();
-        for _ in 0..12 {
+        let mut seen: std::collections::HashSet<InUse> = Default::default();
+        for _ in 0..16 {
             let doc = s.lock().unwrap().doc().id();
             let there: Vec<MachineId> = {
                 let g = s.lock().unwrap();
@@ -695,7 +748,41 @@ fn any_order(from: u64, runs: u64) {
             // The machine the person names for the active design.
             let mut named = None;
             let ctx = h.ctx.clone();
-            let what = match next(&mut seed, 10) {
+            let before = in_use(&s);
+            let went_before = all_go(&s);
+            // 1: an Undo or a Redo, 2: the Undo of a notice.
+            let mut back = 0;
+            let mut old_ones: Vec<Option<MachineId>> = Vec::new();
+            let what = match next(&mut seed, 22) {
+                10..=12 => {
+                    let force = 2 + next(&mut seed, 18);
+                    let v = match next(&mut seed, 3) {
+                        0 => json!({ "force": force }),
+                        1 => json!({ "force": force, "speed": 1 + next(&mut seed, 6) }),
+                        _ => json!({ "force": force, "passes": 1 + next(&mut seed, 3) }),
+                    };
+                    run(&s, "job.set_overrides", v.clone());
+                    format!("overrides {v}")
+                }
+                13 => {
+                    // The names of these blades mean a Cameo.
+                    let id = ids[next(&mut seed, 2)].clone();
+                    let blade = BLADES[next(&mut seed, 2)];
+                    let mut g = s.lock().unwrap();
+                    let config = g.config_dir.clone();
+                    let (fresh, _) = Machines::update(&config, &g.machines.clone(), |all| {
+                        if let Some(m) = all.list.iter_mut().find(|m| m.id == id) {
+                            m.blade = Some(blade.into());
+                        }
+                    });
+                    g.machines = fresh;
+                    format!("{blade} in {id:?}")
+                }
+                14 => {
+                    let m = MATERIALS[next(&mut seed, 2)];
+                    run(&s, "job.set_material", json!({ "id": m }));
+                    format!("material {m}")
+                }
                 0 | 1 => {
                     let id = any(&mut seed);
                     let plotter_id = {
@@ -739,16 +826,25 @@ fn any_order(from: u64, runs: u64) {
                     app_mut(&mut h).use_preset(&id, &preset, Some(doc));
                     format!("{id:?} uses {preset}")
                 }
-                5 | 6 => {
+                5 | 6 | 15..=21 => {
                     let at = docs.iter().position(|d| *d == doc).unwrap();
                     let can = s.lock().unwrap().doc().undo.undo_len() > made[at];
-                    let redo = !can || next(&mut seed, 2) == 0;
+                    let redo = !can || next(&mut seed, 3) == 0;
                     let cmd = if redo { "edit.redo" } else { "edit.undo" };
-                    let _ = s.lock().unwrap().execute(
+                    let reply = s.lock().unwrap().execute(
                         cmd,
                         json!({}),
                         flatcraft_engine::session::Origin::User,
                     );
+                    if let Ok(reply) = reply {
+                        back = 1;
+                        backs += 1;
+                        gone += usize::from(reply["cleared_overrides"].is_array());
+                        // Before any window looks: the engine's own rule.
+                        for v in in_use(&s) {
+                            assert!(seen.contains(&v), "run {run_no}: {trail:#?} {cmd}: {v:?}");
+                        }
+                    }
                     cmd.to_string()
                 }
                 7 => {
@@ -756,12 +852,18 @@ fn any_order(from: u64, runs: u64) {
                         .query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
                         .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
                     // The app bar has an Undo too.
-                    let notice = app(&h).ui.toasts.iter().any(|t| {
+                    let mut notice = false;
+                    for t in &app(&h).ui.toasts {
                         use flatcraft::ui::toasts::ToastAction;
-                        matches!(t.action, Some(ToastAction::PresetBack { .. }))
-                    });
+                        if let Some(ToastAction::PresetBack { design, .. }) = &t.action {
+                            notice = true;
+                            old_ones.extend(design.iter().map(|d| d.before.machine.clone()));
+                        }
+                    }
                     if let Some(b) = undo.filter(|_| notice) {
                         b.click();
+                        back = 2;
+                        notices += 1;
                         // It takes the design of its notice back where it was,
                         // also one in another tab.
                         went.clear();
@@ -795,6 +897,23 @@ fn any_order(from: u64, runs: u64) {
             h.run_plan();
             trail.push(what);
             let trail_ = format!("run {run_no}: {trail:#?}");
+            let now = in_use(&s);
+            for v in &now {
+                let new = back == 1 || !before.iter().any(|b| (b.0, b.4, b.5) == (v.0, v.4, v.5));
+                assert!(
+                    back == 0 || !new || seen.contains(v),
+                    "{trail_}: {v:?} was never in use there"
+                );
+            }
+            seen.extend(now);
+            if back == 2 {
+                for (was, now) in went_before.iter().zip(all_go(&s)) {
+                    assert!(
+                        was.1 == now.1 || old_ones.contains(&now.1),
+                        "{trail_}: {was:?} went to {now:?}"
+                    );
+                }
+            }
             let says = every_answer(&mut h, &s, &trail_);
             asked += 1;
             let g = s.lock().unwrap();
@@ -811,7 +930,9 @@ fn any_order(from: u64, runs: u64) {
             }
         }
     }
-    eprintln!("{asked} times every answer was the same");
+    eprintln!(
+        "{asked} times every answer was the same, {backs} Undos and Redos, {gone} left a value out, {notices} Undos of a notice"
+    );
 }
 
 /// Materials names the machine the design goes to and shows its setting.

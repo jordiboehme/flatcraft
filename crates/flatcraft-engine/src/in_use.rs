@@ -1,0 +1,229 @@
+//! Which speed, force and passes were in use where.
+//!
+//! A person sets a force for the blade in one machine and for one material.
+//! Undo and Redo bring old jobs back, and by then the design may go to
+//! another machine, or another blade is in this one. So every open design
+//! remembers which values were in use on which machine, blade and material,
+//! and [`Session::settle_history`] keeps a value that came back only where
+//! it was in use; else the material's own holds. A person who never changes
+//! the machine or the blade has had every value they get back in use right
+//! there, so for them Undo gives back exactly what was.
+
+use flatcraft_core::document::{Step, Tool};
+
+use crate::machines::{self, MachineId};
+use crate::session::Session;
+
+/// The blade in a machine at one moment: its id, and when a new one went in.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BladeIn {
+    pub id: Option<String>,
+    pub new_at: Option<String>,
+}
+
+/// What an open design remembers about the machines it went to.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct InUse {
+    /// The values, each where it was in use, the last one last.
+    values: Vec<Value>,
+    /// Its last machine for each plotter model. Only the window says so.
+    last: Vec<LastMachine>,
+    /// What the last Undo or Redo left out and nobody was told yet.
+    left_out: Option<LeftOut>,
+}
+
+/// One value a step was cut with.
+#[derive(Debug, Clone, PartialEq)]
+struct Value {
+    name: &'static str,
+    value: u32,
+    material: String,
+    tool: Tool,
+    blade_setting: Option<u8>,
+    machine: Option<MachineId>,
+    blade: Option<BladeIn>,
+    /// The design's preset then.
+    plotter: String,
+    /// The machine's name then, to say it also when the machine is gone.
+    on: Option<String>,
+}
+
+/// A machine a design went to while it was for a plotter model.
+#[derive(Debug, Clone)]
+struct LastMachine {
+    model: String,
+    id: MachineId,
+    name: String,
+}
+
+/// The values an Undo or a Redo left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut {
+    /// "speed", "force" and "passes", in this order.
+    pub values: Vec<&'static str>,
+    /// The name of the machine they were in use on; `None` when there was
+    /// none.
+    pub from: Option<String>,
+    /// The design still has values of its own.
+    pub others: bool,
+}
+
+/// The values `step` has of its own, with their names.
+fn values_of(step: &Step) -> impl Iterator<Item = (&'static str, u32)> {
+    [
+        ("speed", step.speed.map(u32::from)),
+        ("force", step.force.map(u32::from)),
+        ("passes", step.passes),
+    ]
+    .into_iter()
+    .filter_map(|(name, v)| v.map(|v| (name, v)))
+}
+
+impl Session {
+    /// The blade in machine `id`.
+    pub fn blade_in(&self, id: &MachineId) -> Option<BladeIn> {
+        let m = self.machines.get(id)?;
+        Some(BladeIn {
+            // The one it comes with, while nobody picked one.
+            id: m.blade.clone().or_else(|| self.machine_blade(id)),
+            new_at: m.new_blade_at.clone(),
+        })
+    }
+
+    /// Remembers the speed, force and passes of every open design as in use
+    /// where the design goes now. Every command that may change something
+    /// calls it first, and everything that changes where a design goes.
+    pub fn note_in_use(&mut self) {
+        for i in 0..self.docs.len() {
+            let doc = &self.docs[i];
+            if !(doc.document.job.steps.iter()).any(|s| values_of(s).next().is_some()) {
+                continue;
+            }
+            let goes = self.goes_to(doc.id());
+            let on = goes.values.as_ref().and_then(|id| self.machines.get(id));
+            let on = on.map(|m| m.name.clone());
+            let doc = &mut self.docs[i];
+            for step in &doc.document.job.steps {
+                for (name, value) in values_of(step) {
+                    let v = Value {
+                        name,
+                        value,
+                        material: step.material_id.clone(),
+                        tool: step.tool,
+                        blade_setting: step.blade_setting,
+                        machine: goes.values.clone(),
+                        blade: goes.blade.clone(),
+                        plotter: doc.document.job.plotter_id.clone(),
+                        on: on.clone(),
+                    };
+                    let known = &mut doc.in_use.values;
+                    if known.last() != Some(&v) {
+                        known.retain(|k| *k != v);
+                        known.push(v);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The plotter model of the preset `plotter`: a design that comes back to
+    /// it takes its machine again.
+    pub fn plotter_model(&self, plotter: &str) -> String {
+        machines::family_root(&self.profiles, plotter).unwrap_or_else(|| plotter.to_string())
+    }
+
+    /// The last machine of the open design `doc_id` for the plotter model of
+    /// the preset `plotter`, with its name, also when it is gone.
+    pub fn last_machine(&self, doc_id: u64, plotter: &str) -> Option<(MachineId, String)> {
+        let model = self.plotter_model(plotter);
+        let last = &self.docs[self.doc_index(doc_id).ok()?].in_use.last;
+        let last = last.iter().find(|l| l.model == model)?;
+        Some((last.id.clone(), last.name.clone()))
+    }
+
+    /// The window looked: the open design `doc_id` goes to `machine`, and
+    /// comes back to it when an Undo brings its plotter model back.
+    pub fn went_to(&mut self, doc_id: u64, machine: &MachineId) {
+        let Ok(i) = self.doc_index(doc_id) else {
+            return;
+        };
+        let Some(name) = self.machines.get(machine).map(|m| m.name.clone()) else {
+            return;
+        };
+        let model = self.plotter_model(&self.docs[i].document.job.plotter_id);
+        let last = &mut self.docs[i].in_use.last;
+        last.retain(|l| l.model != model);
+        last.push(LastMachine {
+            model,
+            id: machine.clone(),
+            name,
+        });
+    }
+
+    /// The end of an Undo or a Redo of the open design `doc_id`, which was on
+    /// the preset `plotter` before it. With another preset it takes the last
+    /// machine it had for that plotter model again, while no pick of the
+    /// person counts. Then every speed, force and number of passes that was
+    /// not in use on the machine, blade and material of now goes, and the
+    /// material's own holds again. Part of that Undo, so no step of its own.
+    /// Returns the names of what it left out.
+    pub(crate) fn settle_history(&mut self, doc_id: u64, plotter: &str) -> Vec<&'static str> {
+        let Ok(i) = self.doc_index(doc_id) else {
+            return Vec::new();
+        };
+        if self.docs[i].document.job.plotter_id != plotter {
+            self.back_to_last(doc_id);
+        }
+        let goes = self.goes_to(doc_id);
+        let state = &mut self.docs[i];
+        let plotter_id = state.document.job.plotter_id.clone();
+        let mut from = None;
+        let mut gone: Vec<&'static str> = Vec::new();
+        let known = &state.in_use.values;
+        for step in &mut state.document.job.steps {
+            let cut = step.clone();
+            for (name, value) in values_of(&cut) {
+                let same = |v: &&Value| {
+                    v.name == name
+                        && v.value == value
+                        && v.material == cut.material_id
+                        && v.tool == cut.tool
+                        && v.blade_setting == cut.blade_setting
+                };
+                let here = |v: &Value| v.machine == goes.values && v.blade == goes.blade;
+                if known.iter().filter(same).any(here) {
+                    continue;
+                }
+                match name {
+                    "speed" => step.speed = None,
+                    "force" => step.force = None,
+                    _ => step.passes = None,
+                }
+                // The job that came back was on this preset.
+                let then = |v: &&Value| same(v) && v.plotter == plotter_id;
+                from = from.or_else(|| known.iter().rev().find(then)?.on.clone());
+                if !gone.contains(&name) {
+                    gone.push(name);
+                }
+            }
+        }
+        let order = ["speed", "force", "passes"];
+        gone.sort_by_key(|n| order.iter().position(|o| o == n));
+        state.in_use.left_out = (!gone.is_empty()).then(|| LeftOut {
+            values: gone.clone(),
+            from,
+            others: (state.document.job.steps.iter()).any(|s| values_of(s).next().is_some()),
+        });
+        if !gone.is_empty() {
+            state.touch();
+        }
+        gone
+    }
+
+    /// What the last Undo or Redo of each open design left out, once.
+    pub fn take_left_out(&mut self) -> Vec<(u64, LeftOut)> {
+        let docs = self.docs.iter_mut();
+        docs.filter_map(|d| Some((d.id(), d.in_use.left_out.take()?)))
+            .collect()
+    }
+}

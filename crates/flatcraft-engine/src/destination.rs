@@ -20,6 +20,7 @@ use flatcraft_core::document::Document;
 use flatcraft_device::{PlotterProfile, TransportSpec};
 
 use crate::commands::profile_error;
+use crate::in_use::BladeIn;
 use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
 use crate::session::{CommandError, Session};
 
@@ -40,6 +41,11 @@ pub struct Destination {
 pub struct Goes {
     pub machine: Option<MachineId>,
     pub preset: String,
+    /// The machine whose blade and settings the job uses: `machine`, and on
+    /// a simulator the one of the plotter it plays.
+    pub values: Option<MachineId>,
+    /// The blade in that machine.
+    pub blade: Option<BladeIn>,
 }
 
 impl Destination {
@@ -61,9 +67,8 @@ struct Answers {
     profiles: u64,
     developer: bool,
     machines: Machines,
-    /// By the design's preset and the pick: where it goes, and whose values
-    /// it cuts with ([`Session::values_machine`]).
-    found: HashMap<(String, Option<MachineId>), (Goes, Option<MachineId>)>,
+    /// By the design's preset and the pick: where it goes.
+    found: HashMap<(String, Option<MachineId>), Goes>,
 }
 
 impl Session {
@@ -76,6 +81,7 @@ impl Session {
     /// goes to `machine` while that fits its plotter; `None` forgets the
     /// pick. Never an agent's, and never saved.
     pub fn pick_machine(&mut self, doc_id: u64, machine: Option<MachineId>) {
+        self.note_in_use();
         self.machine_keeps.remove(&doc_id);
         match machine {
             Some(m) => self.machine_picks.insert(doc_id, m),
@@ -89,6 +95,21 @@ impl Session {
     /// it never takes the place of one.
     pub fn keep_on(&mut self, doc_id: u64, machine: MachineId) {
         self.machine_keeps.insert(doc_id, machine);
+    }
+
+    /// Keeps the open design `doc_id`, which came back to another preset, on
+    /// the last machine the window saw it on for that plotter model, while it
+    /// can still go there. A pick of the person that fits counts first.
+    pub(crate) fn back_to_last(&mut self, doc_id: u64) {
+        let Ok(i) = self.doc_index(doc_id) else {
+            return;
+        };
+        let plotter = self.docs[i].document.job.plotter_id.clone();
+        if let Some((last, _)) = self.last_machine(doc_id, &plotter)
+            && self.machine_with(Some(&last), &plotter).as_ref() == Some(&last)
+        {
+            self.keep_on(doc_id, last);
+        }
     }
 
     /// What counts for the open design `doc_id`: the person's pick while it
@@ -125,45 +146,6 @@ impl Session {
         Ok(self.destination(self.doc().id())?.plotter)
     }
 
-    /// Leaves out what the last Undo or Redo put back of the speed, force and
-    /// passes of the open design `doc_id`: they were chosen for another
-    /// machine or another blade, and the material's own values hold again.
-    /// What was the same before it stays. Part of that Undo, so no step of
-    /// its own. Returns whether something was left out.
-    pub fn leave_out_put_back(&mut self, doc_id: u64) -> bool {
-        let Ok(i) = self.doc_index(doc_id) else {
-            return false;
-        };
-        let state = &mut self.docs[i];
-        if !state.came_by_history() {
-            return false;
-        }
-        let Some((_, was)) = state.history.take() else {
-            return false;
-        };
-        let mut changed = false;
-        for step in &mut state.document.job.steps {
-            let old = was.steps.iter().find(|s| s.id == step.id);
-            if step.speed.is_some() && old.map(|s| s.speed) != Some(step.speed) {
-                step.speed = None;
-                changed = true;
-            }
-            if step.force.is_some() && old.map(|s| s.force) != Some(step.force) {
-                step.force = None;
-                changed = true;
-            }
-            if step.passes.is_some() && old.map(|s| s.passes) != Some(step.passes) {
-                step.passes = None;
-                changed = true;
-            }
-        }
-        if changed {
-            state.touch();
-            state.dirty = true;
-        }
-        changed
-    }
-
     /// [`Session::destination`] for a document in hand: an open one of this
     /// session has its pick, any other one (an edit that is still tried
     /// out) has none.
@@ -180,7 +162,7 @@ impl Session {
         pick: Option<&MachineId>,
         plotter_id: &str,
     ) -> Result<Destination, CommandError> {
-        let to = self.answer(pick, plotter_id).0;
+        let to = self.answer(pick, plotter_id);
         Ok(Destination {
             machine: to.machine.and_then(|id| self.machines.get(&id)).cloned(),
             plotter: self.profiles.plotter(&to.preset).map_err(profile_error)?,
@@ -193,7 +175,7 @@ impl Session {
         let doc = self.doc_index(doc_id).ok().map(|i| &self.docs[i].document);
         doc.map_or_else(Goes::default, |d| {
             let pick = self.choice(doc_id, &d.job.plotter_id);
-            self.answer(pick, &d.job.plotter_id).0
+            self.answer(pick, &d.job.plotter_id)
         })
     }
 
@@ -201,14 +183,12 @@ impl Session {
     /// design `doc_id` uses: the one it goes to, and for a simulator the one
     /// of the plotter it plays.
     pub fn values_machine(&self, doc_id: u64) -> Option<MachineId> {
-        let i = self.doc_index(doc_id).ok()?;
-        let plotter_id = &self.docs[i].document.job.plotter_id;
-        self.answer(self.choice(doc_id, plotter_id), plotter_id).1
+        self.goes_to(doc_id).values
     }
 
     /// The machine a design on `plotter_id` goes to with the pick `pick`.
     pub fn machine_with(&self, pick: Option<&MachineId>, plotter_id: &str) -> Option<MachineId> {
-        self.answer(pick, plotter_id).0.machine
+        self.answer(pick, plotter_id).machine
     }
 
     /// Names in an agent's reply where a job goes: `plotter_id`, the preset
@@ -226,7 +206,7 @@ impl Session {
         &self.machine_picks
     }
 
-    fn answer(&self, pick: Option<&MachineId>, plotter_id: &str) -> (Goes, Option<MachineId>) {
+    fn answer(&self, pick: Option<&MachineId>, plotter_id: &str) -> Goes {
         let mut memo = self.goes.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (profiles, developer) = (self.profiles.revision(), self.prefs.developer);
         if !memo.as_ref().is_some_and(|a| {
@@ -246,14 +226,15 @@ impl Session {
                 let machine = self.machine_for(pick, plotter_id);
                 let preset =
                     crate::jobs::send::plan_profile_id(&self.profiles, machine, plotter_id);
-                let goes = Goes {
-                    machine: machine.map(|m| m.id.clone()),
-                    preset: preset.to_string(),
-                };
                 let played = flatcraft_device::imitated(plotter_id);
                 let played = played.and_then(|p| self.machine_for(None, p));
                 let values = machine.or(played).map(|m| m.id.clone());
-                (goes, values)
+                Goes {
+                    machine: machine.map(|m| m.id.clone()),
+                    preset: preset.to_string(),
+                    blade: values.as_ref().and_then(|id| self.blade_in(id)),
+                    values,
+                }
             })
             .clone()
     }

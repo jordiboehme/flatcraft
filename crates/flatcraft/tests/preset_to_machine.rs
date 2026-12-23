@@ -2339,6 +2339,122 @@ fn undo_brings_no_force_back_for_another_blade() {
     }
 }
 
+/// The same without another preset in between: a force for the blade in
+/// Kitchen never comes back on Garage, also when an agent undoes and nobody
+/// looked yet, and a notice says so.
+#[test]
+fn undo_past_a_pick_brings_no_force_along() {
+    for garage in [CAMEO, COPY] {
+        let dir = tempfile::tempdir().unwrap();
+        copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+        let two = [(CAMEO, "Kitchen", "SER1"), (CAMEO, "Garage", "SER2")];
+        let (s, ids, _) = rig(&dir, &two, Vec::new());
+        put_blade(&s, &ids[1], false);
+        let doc = active_doc(&s);
+        let mut h = window(&dir, &s, WIDE);
+        go(&mut h, Workspace::Prepare);
+        open_list(&mut h);
+        click(&mut h, "Kitchen");
+        for force in [19, 5] {
+            run(&s, "job.set_overrides", json!({ "force": force }));
+            h.run_plan();
+        }
+        let pick = Action::PickPreset {
+            doc_id: doc,
+            machine: ids[1].clone(),
+            preset: garage.into(),
+        };
+        let ctx = h.ctx.clone();
+        app_mut(&mut h).apply(&ctx, vec![pick]);
+        h.run_plan();
+        let force = |s: &SharedSession| s.lock().unwrap().doc().document.job.steps[0].force;
+        assert_eq!(force(&s), Some(5));
+        for _ in 0..if garage == COPY { 2 } else { 1 } {
+            run(&s, "edit.undo", json!({}));
+        }
+        assert_eq!(force(&s), None, "{garage}: before the window looks");
+        h.run_plan();
+        assert_eq!(machine_of(&s, doc), "Garage");
+        assert_eq!(force(&s), None, "{garage}");
+        assert!(shows_notice(&h, "that was in Kitchen"), "{garage}");
+    }
+}
+
+/// Values that were in use on the machine of now stay beside one that was
+/// not: the notice names what the material gives again.
+#[test]
+fn the_notice_names_the_values_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let two = [(CAMEO, "Kitchen", "SER1"), (CAMEO, "Garage", "SER2")];
+    let (s, ids, _) = rig(&dir, &two, Vec::new());
+    let doc = active_doc(&s);
+    let mut h = window(&dir, &s, WIDE);
+    go(&mut h, Workspace::Prepare);
+    open_list(&mut h);
+    click(&mut h, "Kitchen");
+    for v in [json!({ "speed": 4, "force": 19 }), json!({ "force": 5 })] {
+        run(&s, "job.set_overrides", v);
+        h.run_plan();
+    }
+    s.lock().unwrap().pick_machine(doc, Some(ids[1].clone()));
+    h.run_plan();
+    run(&s, "edit.undo", json!({}));
+    h.run_plan();
+    let step = s.lock().unwrap().doc().document.job.steps[0].clone();
+    assert_eq!((step.speed, step.force), (Some(4), None));
+    assert!(shows_notice(&h, "cuts with the force of its material now"));
+}
+
+fn shows_notice(h: &AppHarness, text: &str) -> bool {
+    app(h).ui.toasts.iter().any(|t| t.text.contains(text))
+}
+
+/// The design was on Kitchen, went to the Jinka with one of its presets, and
+/// Kitchen is gone. The notice's Undo puts the preset of the Jinka back and
+/// leaves the design where it is: never on a third machine, never on none.
+#[test]
+fn the_notices_undo_sends_no_design_to_a_third_machine() {
+    const JINKA: &str = "jinka-xl-pro-1351";
+    const OWN: &str = "own-jinka";
+    for third in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        own_preset(
+            dir.path(),
+            OWN,
+            "Own Jinka",
+            "inherits = \"jinka-xl-pro-1351\"\n",
+        );
+        let mut all = vec![(CAMEO, "Kitchen", "SER1"), (JINKA, "Shed", "SER2")];
+        if third {
+            all.push((CAMEO, "Garage", "SER3"));
+        }
+        let (s, ids, _) = rig(&dir, &all, Vec::new());
+        let doc = active_doc(&s);
+        let mut h = window(&dir, &s, WIDE);
+        go(&mut h, Workspace::Prepare);
+        open_list(&mut h);
+        click(&mut h, "Kitchen");
+        run(&s, "job.set_overrides", json!({ "force": 19 }));
+        h.run_plan();
+        let ctx = h.ctx.clone();
+        let pick = Action::PickPreset {
+            doc_id: doc,
+            machine: ids[1].clone(),
+            preset: OWN.into(),
+        };
+        app_mut(&mut h).apply(&ctx, vec![pick]);
+        h.run_plan();
+        app_mut(&mut h).remove_machine(&ids[0], None);
+        h.run_plan();
+        let job = |s: &SharedSession| s.lock().unwrap().doc().document.job.clone();
+        let before = job(&s);
+        click_undo(&mut h);
+        assert_eq!(machine_of(&s, doc), "Shed", "{third}");
+        assert_eq!(preset_of(dir.path(), &ids[1]), JINKA);
+        assert_eq!(job(&s), before, "the design is as it was");
+    }
+}
+
 /// Puts another blade, or a new one of the same kind, into the machine.
 fn put_blade(s: &SharedSession, id: &MachineId, new: bool) {
     let mut g = s.lock().unwrap();

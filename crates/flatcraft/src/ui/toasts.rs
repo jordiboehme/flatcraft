@@ -133,7 +133,7 @@ pub enum ToastAction {
         design: Option<Box<super::machines::designs::DesignChange>>,
         copy: Option<CopyMade>,
         /// The blade that was in the machine the design went to.
-        blade: Option<BladeIn>,
+        blade: Option<flatcraft_engine::in_use::BladeIn>,
         /// The name of `preset`, also once it is deleted.
         name: String,
         card: String,
@@ -158,13 +158,6 @@ pub enum ToastAction {
 pub struct CopyMade {
     pub id: String,
     pub stored: Box<flatcraft_device::PlotterProfile>,
-}
-
-/// The blade in a machine at one moment: its id, and when a new one went in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BladeIn {
-    pub id: Option<String>,
-    pub new_at: Option<String>,
 }
 
 /// What a one-tap rating button picked.
