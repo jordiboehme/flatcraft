@@ -9,7 +9,7 @@
 //! the machine or the blade has had every value they get back in use right
 //! there, so for them Undo gives back exactly what was.
 
-use flatcraft_core::document::{Document, Step, Tool};
+use flatcraft_core::document::{Document, JobSettings, Step, Tool};
 use flatcraft_device::PlotterProfile;
 
 use crate::machines::{self, MachineId};
@@ -57,6 +57,8 @@ pub(crate) struct InUse {
     values: Vec<Value>,
     /// Its last machine for each plotter model. Only the window says so.
     last: Vec<LastMachine>,
+    /// The presets it was on while they were there.
+    presets: Vec<String>,
     /// What the last Undo or Redo left out and nobody was told yet.
     left_out: Option<LeftOut>,
     /// The steps with the values the last Undo or Redo left out, while the
@@ -147,6 +149,13 @@ impl Session {
     /// calls it first, and everything that changes where a design goes.
     pub fn note_in_use(&mut self) {
         for i in 0..self.docs.len() {
+            let plotter = &self.docs[i].document.job.plotter_id;
+            if !self.docs[i].in_use.presets.contains(plotter)
+                && self.profiles.plotter_unchecked(plotter).is_ok()
+            {
+                let plotter = plotter.clone();
+                self.docs[i].in_use.presets.push(plotter);
+            }
             let doc = &self.docs[i];
             if !(doc.document.job.steps.iter()).any(|s| values_of(s).next().is_some()) {
                 continue;
@@ -213,19 +222,32 @@ impl Session {
         });
     }
 
-    /// The end of an Undo or a Redo of the open design `doc_id`, which was on
-    /// the preset `plotter` before it. With another preset it takes the last
+    /// The end of an Undo or a Redo of the open design `doc_id`, which had
+    /// the job `before` before it. A preset that is deleted meanwhile does not
+    /// come back: the design stays on the one it was on. With another preset it takes the last
     /// machine it had for that plotter model again, while no pick of the
     /// person counts. Then every speed, force and number of passes that was
     /// not in use on the machine, blade and material of now goes, and the
     /// material's own holds again. So does one the preset allowed there and
     /// does not allow any more: a preset can change in place. Part of that Undo, so no step of its own.
     /// Returns the names of what it left out.
-    pub(crate) fn settle_history(&mut self, doc_id: u64, plotter: &str) -> Vec<&'static str> {
+    pub(crate) fn settle_history(
+        &mut self,
+        doc_id: u64,
+        before: &JobSettings,
+    ) -> Vec<&'static str> {
         let Ok(i) = self.doc_index(doc_id) else {
             return Vec::new();
         };
-        if self.docs[i].document.job.plotter_id != plotter {
+        let there = |id: &str| self.profiles.plotter_unchecked(id).is_ok();
+        let now = &self.docs[i].document.job.plotter_id;
+        if !there(now) && self.docs[i].in_use.presets.contains(now) && there(&before.plotter_id) {
+            let job = &mut self.docs[i].document.job;
+            job.plotter_id.clone_from(&before.plotter_id);
+            job.media_id.clone_from(&before.media_id);
+            self.docs[i].touch();
+        }
+        if self.docs[i].document.job.plotter_id != before.plotter_id {
             self.back_to_last(doc_id);
         }
         let goes = self.goes_to(doc_id);

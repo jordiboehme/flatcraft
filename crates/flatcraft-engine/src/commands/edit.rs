@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use flatcraft_core::document::{Document, ObjectId};
+use flatcraft_core::document::{Document, JobSettings, ObjectId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -53,10 +53,10 @@ pub(crate) fn carry_step_view(before: &Document, after: &mut Document) {
 }
 
 /// The end of both: values that were not in use where the design goes now go
-/// ([`Session::settle_history`]), and the reply names them. `plotter`: the
-/// design's preset from before.
-fn done(s: &mut Session, doc_id: u64, plotter: &str) -> Result<Value, CommandError> {
-    let cleared = s.settle_history(doc_id, plotter);
+/// ([`Session::settle_history`]), and the reply names them. `before`: the
+/// design's job from before.
+fn done(s: &mut Session, doc_id: u64, before: &JobSettings) -> Result<Value, CommandError> {
+    let cleared = s.settle_history(doc_id, before);
     let st = history_target(s, Some(doc_id))?;
     st.history = Some(st.revision());
     let mut reply = json!({ "can_undo": st.undo.can_undo(), "can_redo": st.undo.can_redo() });
@@ -69,7 +69,7 @@ fn done(s: &mut Session, doc_id: u64, plotter: &str) -> Result<Value, CommandErr
 fn run_undo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, CommandError> {
     let st = history_target(s, p.doc_id)?;
     let current = st.whole_document();
-    let (doc_id, plotter) = (st.id(), current.job.plotter_id.clone());
+    let (doc_id, before) = (st.id(), current.job.clone());
     let mut previous = st
         .undo
         .undo(current)
@@ -83,7 +83,7 @@ fn run_undo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, Comma
     st.dirty = true;
     st.prune_selection();
     copies::select_whole(&st.document, &whole, &mut st.selection);
-    done(s, doc_id, &plotter)
+    done(s, doc_id, &before)
 }
 
 command!(
@@ -100,7 +100,7 @@ command!(
 fn run_redo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, CommandError> {
     let st = history_target(s, p.doc_id)?;
     let current = st.whole_document();
-    let (doc_id, plotter) = (st.id(), current.job.plotter_id.clone());
+    let (doc_id, before) = (st.id(), current.job.clone());
     let mut next = st
         .undo
         .redo(current)
@@ -114,7 +114,7 @@ fn run_redo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, Comma
     st.dirty = true;
     st.prune_selection();
     copies::select_whole(&st.document, &whole, &mut st.selection);
-    done(s, doc_id, &plotter)
+    done(s, doc_id, &before)
 }
 
 command!(

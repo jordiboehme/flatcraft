@@ -993,8 +993,11 @@ fn any_order(from: u64, runs: u64) {
                     let step = g.doc().document.job.primary().clone();
                     (g.plan_plotter().unwrap(), step)
                 };
-                if step.speed.is_some_and(|v| v > p.speed_range[1])
-                    || step.force.is_some_and(|v| v > p.force_range[1])
+                // The Jinka gets neither: they are set on the plotter.
+                let sent = p.material_machine.as_deref() == Some(CAMEO);
+                if sent
+                    && (step.speed.is_some_and(|v| v > p.speed_range[1])
+                        || step.force.is_some_and(|v| v > p.force_range[1]))
                 {
                     let origin = flatcraft_engine::session::Origin::User;
                     let plan = lock(&s).execute("job.preview", json!({}), origin);

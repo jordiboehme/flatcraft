@@ -159,6 +159,38 @@ fn going_back_and_forth_loses_nothing() {
     assert_eq!(s.doc().document.job, before);
 }
 
+/// A copy was made for the machine and is gone again: neither Undo nor Redo
+/// brings the design back to a preset that does not exist any more. One that
+/// was never on this computer comes back as it was.
+#[test]
+fn undo_never_brings_a_deleted_preset() {
+    let d = dirs();
+    let (mut s, _, _) = two(&d);
+    let mut p = s.profiles.plotter(CAMEO).unwrap();
+    p.id = "own".into();
+    s.profiles.save_user_plotter(&p, CAMEO).unwrap();
+    run(&mut s, "job.set_plotter", json!({ "id": "own" }));
+    run(&mut s, "job.set_media", json!({ "id": "mat-12x12" }));
+    run(&mut s, "job.set_plotter", json!({ "id": CAMEO }));
+    s.profiles.delete_user_plotter("own").unwrap();
+    for cmd in [
+        "edit.undo",
+        "edit.undo",
+        "edit.redo",
+        "edit.undo",
+        "edit.undo",
+    ] {
+        agent(&mut s, cmd);
+        assert_eq!(s.doc().document.job.plotter_id, CAMEO, "{cmd}");
+        assert!(s.plan_plotter().is_ok());
+    }
+    let mut s = session(&d);
+    s.doc_mut().document.job.plotter_id = "elsewhere".into();
+    run(&mut s, "job.set_plotter", json!({ "id": CAMEO }));
+    agent(&mut s, "edit.undo");
+    assert_eq!(s.doc().document.job.plotter_id, "elsewhere");
+}
+
 /// The machine is gone, and an agent undoes and reads the preview at once:
 /// no window looked in between.
 #[test]
