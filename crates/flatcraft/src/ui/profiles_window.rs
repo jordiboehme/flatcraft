@@ -771,7 +771,7 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
                 {
                     // The preset may have changed since: only what was
                     // typed comes back.
-                    values::follow(&mut d.edit, &back.saved, &back.edit);
+                    values::type_onto(&mut d.edit, &back.saved, back.edit);
                     st.made_for = Some(back.machine);
                     st.leave = back.then.map(Leave::Plotter);
                 }
@@ -2223,7 +2223,7 @@ fn corners(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
 }
 
 /// An id not used by any mat in `taken`, from `base`.
-fn fresh_mat_id(base: &str, taken: &[&str]) -> String {
+pub(crate) fn fresh_mat_id(base: &str, taken: &[&str]) -> String {
     if !taken.contains(&base) {
         return base.to_string();
     }

@@ -269,7 +269,7 @@ fn fill_only_hairline_sliver_is_dropped_with_warning() {
     let r = run(&mut s, "job.preview", json!({}));
     assert!(
         warnings(&r).contains(
-            &"'thin': FlatCraft leaves out 1 part thinner than 0.125 mm, because a blade cannot cut around it. That is normal for very fine details.".to_string()
+            &"'thin': FlatCraft leaves out 1 part thinner than 0.125 mm, because a blade cannot cut around it.".to_string()
         ),
         "{r}"
     );
@@ -307,6 +307,11 @@ fn an_object_of_slivers_says_why_nothing_cuts() {
     assert_eq!(r["ready"], false, "{r}");
     assert_eq!(codes(&r), ["thin_slivers"], "{r}");
     assert_eq!(r["issues"][0]["severity"], "error");
+    // No comfort where the whole object is missing.
+    assert_eq!(
+        r["issues"][0]["message"],
+        "'thin': FlatCraft leaves out 1 part thinner than 0.12 mm, because a blade cannot cut around it."
+    );
 }
 
 /// A hand-drawn line exported as a fill: out along a line and back with a
@@ -679,7 +684,7 @@ fn a_fill_only_compound_sliver_is_dropped_with_the_warning() {
     assert!(
         p["warnings"]
             .to_string()
-            .contains("'frame': FlatCraft leaves out 1 part thinner than 0.125 mm, because a blade cannot cut around it. That is normal for very fine details."),
+            .contains("'frame': FlatCraft leaves out 1 part thinner than 0.125 mm, because a blade cannot cut around it."),
         "{p}"
     );
     assert_eq!(codes(&c), ["thin_slivers"], "{c}");

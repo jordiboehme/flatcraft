@@ -1156,6 +1156,39 @@ fn undo_brings_back_only_what_was_typed() {
     assert!(shows(&h, "You changed 1 value."));
 }
 
+/// Both machines get a new mat, one after the other, and both mats have the
+/// same id: Undo brings the typed one back beside the stored one.
+#[test]
+fn undo_leaves_the_mat_of_the_other_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), "user-shop", "Shop");
+    let (s, _ids) = rig(&dir, &[("user-shop", "Kitchen"), ("user-shop", "Garage")]);
+    let mut h = window(&dir, &s, WIDE);
+    let add = |h: &mut AppHarness, machine: &str, name: &str| {
+        to_tab(h, Tab::Mats);
+        click_machine(h, machine);
+        press(h, "Add mat");
+        type_into(h, "Mat name", name);
+    };
+    add(&mut h, "Kitchen", "Kitchen mat");
+    press(&mut h, MORE);
+    press(&mut h, "Save only for Kitchen");
+    add(&mut h, "Garage", "Garage mat");
+    press(&mut h, "Save");
+    click_undo(&mut h);
+    h.run_plan();
+    let own = |p: &flatcraft_device::PlotterProfile| -> Vec<(String, String)> {
+        let own = p.media.iter().filter(|m| m.id.starts_with("my-mat"));
+        own.map(|m| (m.id.clone(), m.name.clone())).collect()
+    };
+    let mat = |id: &str, name: &str| (id.to_string(), name.to_string());
+    let garage = mat("my-mat", "Garage mat");
+    let d = draft(&h);
+    assert_eq!(d.id, "user-shop");
+    assert_eq!(own(&d.saved), std::slice::from_ref(&garage));
+    assert_eq!(own(&d.edit), [garage, mat("my-mat-2", "Kitchen mat")]);
+}
+
 /// Undo in another workspace, and the preset breaks before the person comes
 /// back to its page: the list goes on answering. The design is on that
 /// preset, too, so the page has no other one to fall back to.

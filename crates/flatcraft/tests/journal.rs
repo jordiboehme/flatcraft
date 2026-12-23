@@ -6757,6 +6757,7 @@ fn tab_reaches_the_table_and_the_arrows_move_the_pick() {
     h.key_press(egui::Key::ArrowUp);
     h.run_plan();
     assert_eq!(picked(&h), ["bee"]);
+    assert!(on_table(&h), "the arrows leave the table");
     h.key_press(egui::Key::Tab);
     h.run_plan();
     assert!(!on_table(&h) && !ring(&h));
@@ -6909,4 +6910,26 @@ fn a_file_look_ends_in_another_workspace() {
     });
     h.run_plan();
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// Undo in the fields of the details brings back words of this job only.
+#[test]
+fn undo_in_a_field_stays_with_its_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    for field in [jn::NEW_NOTE, jn::RECIPE_NAME] {
+        pick_only(&mut h, "Bee");
+        let start = detail_field(&mut h, field);
+        retype(&mut h, field, "words of the bee");
+        pick_only(&mut h, "Owl");
+        let owl = detail_field(&mut h, field);
+        reveal(&mut h, Role::TextInput, field);
+        node(&h, Role::TextInput, field).click();
+        h.run_plan();
+        for _ in 0..4 {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+            h.run_plan();
+            assert_eq!(detail_field(&mut h, field), owl, "{field}, was {start}");
+        }
+    }
 }

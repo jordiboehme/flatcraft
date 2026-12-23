@@ -547,6 +547,33 @@ pub(crate) fn changes(stored: &PlotterProfile, now: &PlotterProfile) -> usize {
     differing(&Value::ALL, stored, now) + mats + gone
 }
 
+/// Gives every mat of `mine` that is new since `old` a fresh id when `theirs`
+/// has another new mat with the same one.
+fn free_mat_ids(mine: &mut PlotterProfile, old: &PlotterProfile, theirs: &PlotterProfile) {
+    for i in 0..mine.media.len() {
+        let id = mine.media[i].id.clone();
+        let other = mat(theirs, &id).map(|k| &theirs.media[k]);
+        if mat(old, &id).is_some() || other.is_none_or(|m| *m == mine.media[i]) {
+            continue;
+        }
+        let all = mine.media.iter().chain(&old.media).chain(&theirs.media);
+        let taken: Vec<&str> = all.map(|m| m.id.as_str()).collect();
+        let fresh = crate::ui::profiles_window::fresh_mat_id(&id, &taken);
+        mine.media[i].id = fresh;
+    }
+}
+
+/// Types what differs between `saved` and `typed` into `now`, the preset as
+/// it is stored by now.
+pub(crate) fn type_onto(
+    now: &mut PlotterProfile,
+    saved: &PlotterProfile,
+    mut typed: PlotterProfile,
+) {
+    free_mat_ids(&mut typed, saved, now);
+    follow(now, saved, &typed);
+}
+
 /// Brings what changed from `old` to `new` on disk into the open edit of
 /// it; every other value of the edit stays.
 pub(crate) fn follow(edit: &mut PlotterProfile, old: &PlotterProfile, new: &PlotterProfile) {
@@ -559,6 +586,7 @@ pub(crate) fn follow(edit: &mut PlotterProfile, old: &PlotterProfile, new: &Plot
     if old.detail_offset_mm != new.detail_offset_mm {
         edit.detail_offset_mm = new.detail_offset_mm;
     }
+    free_mat_ids(edit, old, new);
     edit.media
         .retain(|m| mat(new, &m.id).is_some() || mat(old, &m.id).is_none());
     for m in &new.media {
@@ -611,6 +639,19 @@ mod tests {
         assert_eq!(edit.media[1].name, "Better");
         assert_eq!(mat(&edit, &gone), None);
         assert!(mat(&edit, "own").is_some());
+        // A new mat behind the page with the id of a new one in it: the
+        // stored one keeps the id, the page's takes the next.
+        let mut page = old.clone();
+        let mut mine = new.media[0].clone();
+        mine.id = "own".into();
+        mine.name = "Typed".into();
+        page.media.push(mine);
+        follow(&mut page, &old, &new);
+        let name = |id| mat(&page, id).map(|i| page.media[i].name.as_str());
+        assert_eq!(
+            (name("own"), name("own-2")),
+            (Some("Better"), Some("Typed"))
+        );
         // Deleted behind it: gone here too.
         let mut less = new.clone();
         less.media.remove(1);

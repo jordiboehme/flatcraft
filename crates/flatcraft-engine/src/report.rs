@@ -645,8 +645,8 @@ struct Shapes {
     hairline_widths: (f64, f64),
     /// Filled paths that give nothing to cut.
     no_area: usize,
-    /// Filled shapes dropped as slivers.
-    slivers: usize,
+    /// What was dropped: `slivers` and `fell_apart` count.
+    left: PieceFacts,
     /// Strokes at least [`WIDE_STROKE_MM`] wide that Auto cuts once.
     cut_once: usize,
 }
@@ -803,7 +803,7 @@ fn measure(input: &JobInput, o: &JobObject, options: &CutOptions, min_feature: f
     let mut m = Shapes {
         hairline_widths: (f64::INFINITY, 0.0),
         no_area: facts.no_area,
-        slivers: facts.slivers,
+        left: facts,
         ..Shapes::default()
     };
     let gap_limit = gap_limit_mm(min_feature);
@@ -1311,14 +1311,8 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
         });
     }
     let strips = object_strips(input, o, limits);
-    if m.slivers > 0 || strips > 0 {
-        issues.push(thin_slivers(
-            o,
-            m.slivers,
-            strips,
-            limits,
-            Severity::Warning,
-        ));
+    if m.left.slivers > 0 || strips > 0 {
+        issues.push(thin_slivers(o, m.left, strips, limits, Severity::Warning));
     }
     // Made by the weld across objects, so read from the shared cut
     // geometry (it holds the weld under its backmost object), never from
@@ -1954,18 +1948,19 @@ fn object_strips(input: &JobInput, o: &JobObject, limits: &Limits) -> usize {
     )
 }
 
-/// The `thin_slivers` issue: `slivers` filled slivers of `o` are dropped,
+/// The `thin_slivers` issue: the filled slivers in `facts` of `o` are dropped,
 /// and `strips` thin strips between two of its shapes ([`thin_strips`])
 /// are cut along both edges and may tear.
 fn thin_slivers(
     o: &JobObject,
-    slivers: usize,
+    facts: PieceFacts,
     strips: usize,
     limits: &Limits,
     severity: Severity,
 ) -> Issue {
+    let slivers = facts.slivers;
     let sliver_text =
-        (slivers > 0).then(|| crate::cutgeom::too_thin(slivers, &mm(limits.min_width_mm)));
+        (slivers > 0).then(|| crate::cutgeom::too_thin(facts, &mm(limits.min_width_mm)));
     let strip_text = (strips > 0).then(|| {
         let feature = mm(limits.min_feature_mm);
         if strips == 1 {
@@ -2375,7 +2370,7 @@ fn group_by_shape(rings: &mut [(usize, Lines)]) {
 pub(crate) fn thin_slivers_issue(
     input: &JobInput,
     o: &JobObject,
-    slivers: usize,
+    facts: PieceFacts,
     pieces: &[CutPiece],
 ) -> Option<Issue> {
     let limits = Limits::of(input);
@@ -2392,8 +2387,8 @@ pub(crate) fn thin_slivers_issue(
             o.text,
         )
     };
-    (slivers > 0 || strips > 0)
-        .then(|| thin_slivers(o, slivers, strips, &limits, Severity::Warning))
+    (facts.slivers > 0 || strips > 0)
+        .then(|| thin_slivers(o, facts, strips, &limits, Severity::Warning))
 }
 
 /// The `fill_ignored` issue of an object the job does cut.
@@ -3918,9 +3913,10 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
         let Some(o) = input.objects.iter().find(|o| o.id == *id) else {
             continue;
         };
-        let slivers = input.cut_geometry().facts(*id).slivers;
+        let facts = input.cut_geometry().facts(*id);
+        let slivers = facts.slivers;
         if slivers > 0 {
-            out.push(thin_slivers(o, slivers, 0, &limits, Severity::Error));
+            out.push(thin_slivers(o, facts, 0, &limits, Severity::Error));
         }
         if slivers > 0 && *no_area == 0 {
             // The slivers are the reason; there is no other path.

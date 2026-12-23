@@ -62,6 +62,8 @@ pub(crate) struct Painted {
     /// Filled shapes without stroke thinner than the knife's narrowest
     /// feature: not cut and not covering (counted as slivers).
     pub slivers: usize,
+    /// How many shapes come out as several pieces without such a neck.
+    pub fell_apart: usize,
 }
 
 fn tolerance_of(tol: f64) -> f64 {
@@ -187,6 +189,7 @@ pub(crate) fn painted(
                         if let Some(spines) = spines {
                             if stroke_width.is_none() {
                                 out.slivers += split.necks.len();
+                                out.fell_apart += usize::from(split.falls_apart(min_width));
                             }
                             out.lines.extend(spines);
                             out.area.extend(split.wide.into_iter().flatten());
@@ -252,6 +255,17 @@ pub(crate) fn weld(
                 facts.no_area += 1;
             }
             facts.slivers += p.slivers;
+            // Another area over it may hold the parts together.
+            let alone = members.iter().enumerate().all(|(n, (_, others))| {
+                let other = |(j, q): (usize, &Painted)| {
+                    (n, j) == (m, i)
+                        || !matches!((p.area_box, q.area_box), (Some(a), Some(b)) if boxes_meet(a, b))
+                };
+                others.iter().enumerate().all(other)
+            });
+            if alone {
+                facts.fell_apart += p.fell_apart;
+            }
             if !p.area.is_empty() {
                 makers.push((m, i));
                 contours.extend(p.area.iter().cloned());

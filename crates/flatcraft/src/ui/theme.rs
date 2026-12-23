@@ -663,7 +663,18 @@ mod tests {
             for (i, mine) in accents.into_iter().enumerate().skip(2) {
                 let others = accents.into_iter().enumerate();
                 let others = others.filter(|(o, _)| *o != i).map(|(_, c)| c);
-                for other in others.chain([t.ok, t.warn, t.changed, t.danger, t.start_band]) {
+                let says = [
+                    t.ok,
+                    t.warn,
+                    t.warn_text,
+                    t.changed,
+                    t.danger,
+                    t.start_band,
+                    t.quality_good,
+                    t.quality_warn,
+                    t.quality_bad,
+                ];
+                for other in others.chain(says) {
                     let away = |i: usize| mine[i].abs_diff(other[i]);
                     let near = (0..3).all(|i| away(i) < 0x20);
                     assert!(!near, "{mine:?} is too near {other:?}");
