@@ -1064,13 +1064,13 @@ fn the_recent_jobs_card_says_what_is_kept_and_where() {
     let mut wrong = Vec::new();
     for fact in [
         "Recent",
-        "To run them again, FlatCraft keeps a file for each on this computer",
+        "For each that can run again, FlatCraft keeps a file",
         "lines, picture, settings, names, notes",
         "where your project file is",
-        "No agent and no debug report gets it",
+        "No agent and no debug report gets that file",
         "A job that leaves the list, also by a smaller number, loses it for good",
-        "The journal keeps every job",
-        "a debug report has the newest",
+        "The journal keeps every job with its name and where its project file is",
+        "a debug report has the newest 20",
     ] {
         if !card.contains(fact) {
             wrong.push(fact);
