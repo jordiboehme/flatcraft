@@ -3,3 +3,14 @@
 # timeout. Nextest reports a test as slow after every minute.
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# Everything but the heaviest simulations and benchmarks, a quarter of the
+# test time. CI uses it on Windows and macOS for a pull request. Linux always
+# runs all tests, and every system does once a week and before a release
+# (`heavy` in .github/workflows/ci.yml).
+[profile.light]
+default-filter = """
+not (binary_id(flatcraft-sim::tuning)
+  or binary_id(flatcraft-sim::properties)
+  or (binary_id(flatcraft-engine::all) and test(/^benchmarks::/)))
+"""

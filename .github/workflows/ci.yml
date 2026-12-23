@@ -4,6 +4,10 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    # Mondays 03:23 UTC: every test on every system, the heaviest included.
+    - cron: '23 3 * * 1'
+  workflow_dispatch: {}
 
 env:
   CARGO_TERM_COLOR: always
@@ -53,6 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.decide.outputs.rust }}
+      heavy: ${{ steps.classify.outputs.heavy }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,6 +82,7 @@ jobs:
           run_everything() {
             echo "changes: $1, so every job runs."
             echo "code=true" >>"$GITHUB_OUTPUT"
+            echo "heavy=true" >>"$GITHUB_OUTPUT"
             exit 0
           }
 
@@ -138,8 +144,26 @@ jobs:
             fi
           done <<<"$files"
 
+          # The heaviest simulations and benchmarks run on Linux for every
+          # change. On Windows and macOS they run for a pull request that
+          # sets a new version (a release), and in the weekly run, which
+          # ends in run_everything above.
+          version_at() {
+            git show "$1:Cargo.toml" 2>/dev/null | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n1
+          }
+          heavy=false
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            old="$(version_at "$(git merge-base "$base" HEAD)")"
+            new="$(version_at HEAD)"
+            if [ -z "$new" ] || [ "$old" != "$new" ]; then
+              heavy=true
+            fi
+            echo "changes: version ${old:-unknown} -> ${new:-unknown}"
+          fi
+
           echo "code=$code" >>"$GITHUB_OUTPUT"
-          echo "changes: code=$code"
+          echo "heavy=$heavy" >>"$GITHUB_OUTPUT"
+          echo "changes: code=$code heavy=$heavy"
 
       - name: Decide whether the Rust jobs run
         id: decide
@@ -249,12 +273,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    # Full debug info for every test binary filled the Linux runner's disk
-    # ("No space left on device") and made the links slow. Line tables
-    # still give file and line in a panic.
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -306,8 +324,11 @@ jobs:
       # --no-tests=fail: a filter or build mistake that selects no test
       # fails instead of passing. --no-fail-fast: one failure does not hide
       # the others on the same system. .config/nextest.toml stops a hung test.
+      # The profile `light` leaves out the heaviest tests.
       - name: cargo nextest run
-        run: cargo nextest run --workspace --locked --no-tests=fail --no-fail-fast
+        env:
+          PROFILE: ${{ (runner.os == 'Linux' || needs.changes.outputs.heavy == 'true') && 'default' || 'light' }}
+        run: cargo nextest run --workspace --locked --no-tests=fail --no-fail-fast --profile "$PROFILE"
 
       # nextest does not run doctests.
       - name: cargo test --doc

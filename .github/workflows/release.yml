@@ -19,7 +19,9 @@ name: Release
 #   rehearsal, then makes the one GitHub pre-release `main-build` again at
 #   the commit, with all files. It never becomes "latest" and never
 #   touches the tap or the website. A merge that changes only docs is
-#   skipped. The app shows the build id main.<N>.<commit>.
+#   skipped, and so is the merge of a release (it sets a new version): its
+#   tag builds the same commit right after. The app shows the build id
+#   main.<N>.<commit>.
 #
 # docs/release.md has the steps and the secret names.
 on:
@@ -60,7 +62,8 @@ jobs:
   # - tag: the release tag, empty for a rehearsal
   # - publish: true for a tag push
   # - prerelease: true for a tag with a "-" (v0.2.0-rc.1)
-  # - mainbuild: true for a push to main
+  # - mainbuild: true for a push to main that is no release
+  # - wanted: false for the merge of a release, then nothing is built
   # - build: the build id for FLATCRAFT_BUILD (.github/scripts/build-id.sh)
   # - sign: true when the Apple secrets are there
   # - dmg, stem: the asset names (see "Asset names" below)
@@ -77,6 +80,7 @@ jobs:
       publish: ${{ steps.version.outputs.publish }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       mainbuild: ${{ steps.version.outputs.mainbuild }}
+      wanted: ${{ steps.version.outputs.wanted }}
       build: ${{ steps.build.outputs.build }}
       sign: ${{ steps.secrets.outputs.sign }}
       dmg: ${{ steps.names.outputs.dmg }}
@@ -98,10 +102,13 @@ jobs:
 
       - name: Version and tag
         id: version
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           version=$(bash .github/scripts/macos-app.sh version)
           mainbuild=false
+          wanted=true
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             tag="$GITHUB_REF_NAME"
             if [ "$tag" != "v$version" ]; then
@@ -114,6 +121,14 @@ jobs:
             publish=false
             if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
               mainbuild=true
+              # A new version with its notes is a release: the tag follows
+              # and builds everything. An unknown version before means build.
+              before=$(git show "$BEFORE:Cargo.toml" 2>/dev/null | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n1 || true)
+              if [ -n "$before" ] && [ "$before" != "$version" ] && [ -s "release-notes/v$version.md" ]; then
+                echo "::notice::This merge sets version $version (before: $before). The tag v$version builds it, so there is no main build."
+                mainbuild=false
+                wanted=false
+              fi
             fi
           fi
           case "$version" in
@@ -127,6 +142,7 @@ jobs:
             echo "publish=$publish"
             echo "prerelease=$prerelease"
             echo "mainbuild=$mainbuild"
+            echo "wanted=$wanted"
           } >>"$GITHUB_OUTPUT"
 
       # The id the app shows in Help and About: main.<N>.<commit> for a main
@@ -244,6 +260,7 @@ jobs:
   licenses:
     name: licenses
     needs: prepare
+    if: ${{ needs.prepare.outputs.wanted == 'true' }}
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
@@ -486,6 +503,7 @@ jobs:
   macos-build:
     name: build (macos thin binaries)
     needs: prepare
+    if: ${{ needs.prepare.outputs.wanted == 'true' }}
     timeout-minutes: 60
     runs-on: macos-26
     env:
