@@ -1179,7 +1179,7 @@ pub fn heading(ui: &mut Ui, title: &str, subtitle: &str, card: &str) -> Response
 }
 
 /// The small reset arrow of a changed row.
-fn reset_button(ui: &mut Ui, name: &str) -> Response {
+pub(crate) fn reset_button(ui: &mut Ui, name: &str) -> Response {
     let size = metrics::ICON_COMPACT;
     let tex = icons::texture(ui.ctx(), Icon::RotateLeft, size);
     let image =
