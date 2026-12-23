@@ -2,27 +2,29 @@
 //! pictures, and the lines that say why there are none.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use flatcraft_engine::cutlog::{self, CutEntry};
 use flatcraft_engine::journal::{self as log_view, Sort, SortBy};
 
-use super::detail::not_rated_why;
+use super::detail::{design_name, job_name, not_rated_why};
 use super::{
     COL_DOCUMENT, COL_END, COL_MACHINE, COL_MATERIAL, COL_RATING, COL_WHEN, EMPTY, FAILED_READ,
-    JournalState, LOADING, NO_REMOVED, NONE_MATCH, ROW_H, SORT_CARD, SORTED_DOWN, SORTED_UP,
-    end_of, listed, recipe_of,
+    JournalState, LOADING, NO_REMOVED, NONE_MATCH, PARTLY_READ, PARTLY_READ_LEAD, ROW_H, SORT_CARD,
+    SORTED_DOWN, SORTED_UP, end_of, listed, recipe_of,
 };
+use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
 use crate::ui::icons::{self, Icon};
 use crate::ui::job_picture::{self, OnePicture, Picture};
+use crate::ui::jobs::tree::CUT_AGAIN_MARK;
 use crate::ui::picks::{Picks, pickable_row_with};
 use crate::ui::theme::Tokens;
 use crate::ui::{jobs, metrics, outcome};
 
 /// The columns (fixed sizes, see docs/design/ui-rules.md). Each holds the
-/// room before its text ([`GAP`]), so together with the thumbnail they
-/// fill the table of a window at [`SIZE`].
+/// room before its text ([`GAP`]).
 const WHEN_W: f32 = 128.0;
 const DOC_W: f32 = 176.0;
 const MACHINE_W: f32 = 128.0;
@@ -34,7 +36,11 @@ const THUMB: f32 = metrics::ROW;
 /// The room before a column's text.
 const GAP: f32 = metrics::SPACE_8;
 
-/// The widths of the columns that change with the window: Document takes
+/// The narrowest the table gets beside the Details panel: every column
+/// but Machine and Material, whole.
+pub const MIN_W: f32 = THUMB + WHEN_W + DOC_W + END_W + RATING_W + 2.0 * metrics::WINDOW_PAD;
+
+/// The widths of the columns that change with the room: Document takes
 /// what the others leave; Material, then Machine, give way when Document
 /// would get less than [`DOC_W`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,7 +52,7 @@ struct Cols {
 
 fn columns(width: f32) -> Cols {
     let fixed = THUMB + WHEN_W + END_W + RATING_W;
-    // Half a point of slack for a window drawn at exactly its size.
+    // Half a point of slack for a table drawn at exactly that width.
     let fits = |others: f32| width - fixed - others + 0.5 >= DOC_W;
     let material = fits(MACHINE_W + MATERIAL_W);
     let machine = material || fits(MACHINE_W);
@@ -166,6 +172,7 @@ fn row_ui(
     picked: bool,
 ) {
     let dim = if picked { t.text } else { t.text_dim };
+    let design = design_name(e);
     // Drawn into the row's own left-to-right space (`pickable_row`).
     {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -173,24 +180,24 @@ fn row_ui(
             vec2(THUMB, ROW_H),
             Layout::left_to_right(Align::Center),
             |ui| {
-                let r = jobs::picture(ui, t, picture.as_ref(), &e.document);
+                let r = jobs::picture(ui, t, picture.as_ref(), &design);
                 if let (Some(small), Some(file)) = (&picture, cutlog::thumbnail_path(config_dir, e))
                 {
                     let row = Rect::from_center_size(r.rect.center(), vec2(THUMB, ROW_H));
                     let key = file.to_string_lossy().into_owned();
                     let source = || job_picture::Source::File(file);
                     let large = (large, key.as_str());
-                    job_picture::hover_card(&r, row, large, small, source, &e.document, t);
+                    job_picture::hover_card(&r, row, large, small, source, &design, t);
                 }
             },
         );
         cell(ui, WHEN_W, |ui| {
             text(ui, RichText::new(list_when(&e.date, tz)).color(dim));
         });
-        cell(ui, cols.doc, |ui| match &e.recipe {
-            Some(name) => recipe_cell(ui, t, name, &e.document, dim),
+        cell(ui, cols.doc, |ui| match under(e) {
+            Some(second) => two_lines(ui, t, &job_name(e), &second, dim),
             None => {
-                text(ui, RichText::new(&e.document).color(t.text).strong());
+                text(ui, RichText::new(&design).color(t.text).strong());
             }
         });
         if let Some(w) = cols.machine {
@@ -229,28 +236,70 @@ fn row_ui(
     }
 }
 
-/// The Document cell of a recipe: its name, and under it "Recipe of
-/// {document}", the two lines centred in the row; the second in `dim`.
-fn recipe_cell(ui: &mut Ui, t: &Tokens, name: &str, document: &str, dim: egui::Color32) {
+/// The line under the job's name in its row: "Recipe of Fox" for a recipe,
+/// "run again" for a repeated job, or both.
+fn under(e: &CutEntry) -> Option<String> {
+    let recipe = e.recipe.as_ref().map(|_| recipe_of(&design_name(e)));
+    let again = e.again_of.as_ref().map(|_| CUT_AGAIN_MARK.to_string());
+    match (recipe, again) {
+        (Some(recipe), Some(again)) => Some(format!("{recipe}, {again}")),
+        (recipe, again) => recipe.or(again),
+    }
+}
+
+/// The name of the row of `e` for a screen reader: what the row says of the
+/// job, when it was sent and how it ended.
+fn row_name(t: &Tokens, e: &CutEntry, tz: &jiff::tz::TimeZone) -> String {
+    let mut parts = vec![job_name(e)];
+    parts.extend(under(e));
+    parts.push(list_when(&e.date, tz));
+    parts.push(end_of(e, t).0.to_string());
+    parts.join(", ")
+}
+
+/// A Document cell of two lines, centred in the row: the job's name, and
+/// `second` under it, small and in `dim`.
+fn two_lines(ui: &mut Ui, t: &Tokens, first: &str, second: &str, dim: egui::Color32) {
     let lines =
         metrics::line_height(ui, &metrics::body()) + metrics::line_height(ui, &metrics::caption());
     let room = ((ui.available_height() - lines) / 2.0).max(0.0);
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(room);
-        text(ui, RichText::new(name).color(t.text).strong());
+        text(ui, RichText::new(first).color(t.text).strong());
         text(
             ui,
-            RichText::new(recipe_of(document))
-                .font(metrics::caption())
-                .color(dim),
+            RichText::new(second).font(metrics::caption()).color(dim),
         );
     });
 }
 
+/// The main view of the Journal: the table on the `panel` fill, and above
+/// it a line when some of the journal was skipped.
+pub fn view(ui: &mut Ui, cx: &mut FrameCx<'_>) {
+    let t = cx.app.tokens;
+    let st = &mut cx.app.ui.journal;
+    let frame = egui::Frame::new()
+        .fill(t.panel)
+        .inner_margin(egui::Margin::symmetric(
+            metrics::WINDOW_PAD as i8,
+            metrics::SPACE_8 as i8,
+        ));
+    let drawn = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+        let skipped = st.log.as_ref().map(|l| l.plain_diagnostics.as_slice());
+        if let Some(skipped) = skipped.filter(|s| !s.is_empty()) {
+            let r = ui.label(RichText::new(PARTLY_READ).color(t.text_dim));
+            let what = format!("{PARTLY_READ_LEAD}\n{}", skipped.join("\n"));
+            card(&r, PARTLY_READ, &what, None, false);
+        }
+        show(ui, &t, st, &jiff::tz::TimeZone::system());
+    });
+    st.rect = Some(drawn.response.rect);
+}
+
 /// The table: the column heads, then the rows, or the line that says why
 /// there are none.
-pub(super) fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz::TimeZone) {
+fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz::TimeZone) {
     let room = ui.max_rect();
     let cols = columns(room.width());
     let stroke = egui::Stroke::new(metrics::HAIRLINE, t.border);
@@ -276,13 +325,14 @@ pub(super) fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz
     // No room between rows, set before `show_rows`: it
     // counts a row as ROW_H plus this spacing.
     ui.spacing_mut().item_spacing.y = 0.0;
-    let shown = st.shown.clone();
+    let shown = Arc::clone(&st.shown);
     // The list the rows were built from: the toggle may
     // have changed above, and the rows follow next frame.
     let built_removed = st.built.as_ref().is_some_and(|b| b.2.removed);
     let list = listed(&log, built_removed);
-    let ids = st.ids.clone();
-    let order = || ids.clone();
+    let ids = Arc::clone(&st.ids);
+    let order = || ids.to_vec();
+    let mut clicked = false;
     let mut area = egui::ScrollArea::vertical()
         .id_salt("flatcraft-journal-rows")
         .auto_shrink([false, false]);
@@ -299,21 +349,29 @@ pub(super) fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz
                 selected: &mut st.picked,
                 anchor: &mut st.anchor,
             };
-            ui.push_id(&e.id, |ui| {
+            let name = row_name(t, e, tz);
+            let row = ui.push_id(&e.id, |ui| {
                 pickable_row_with(
                     ui,
                     ROW_H,
                     e.id.clone(),
+                    &name,
                     &mut picks,
                     &order,
                     None,
                     |ui, on| row_ui(ui, t, pictures, dir, e, cols, tz, on),
-                );
+                )
             });
+            clicked |= row.inner;
         }
         st.thumbs.ask(ui.ctx());
         st.keep_thumbs_near(range);
     });
+    if clicked {
+        st.list_picks();
+        st.look_again();
+        ui.ctx().request_repaint();
+    }
     st.view = Some((
         shown_area.state.clamped_offset().y,
         shown_area.inner_rect.height(),

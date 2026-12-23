@@ -66,6 +66,8 @@ pub fn code_of(key: egui::Key) -> Option<Code> {
         K::Num2 => Code::Digit2,
         K::Num3 => Code::Digit3,
         K::Num4 => Code::Digit4,
+        K::Num5 => Code::Digit5,
+        K::Num7 => Code::Digit7,
         K::Enter => Code::Enter,
         _ => return None,
     })

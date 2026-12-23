@@ -1014,6 +1014,58 @@ fn the_rules_name_tests_that_exist() {
         "control_boundaries_reach_three_to_one",
         "the_main_action_is_visible_at_the_smallest_window",
         "small_windows_collapse_the_panels_on_their_own",
+        "the_list_fits_under_the_tile_in_the_smallest_window",
+        "a_low_window_scrolls_to_every_workspace",
+        "the_arrow_keys_move_the_focus_and_escape_gives_it_back",
+        "a_mouse_pick_leaves_the_keys_to_the_canvas",
+        "a_resting_pointer_does_not_move_the_mark",
+        "a_key_brings_the_mark_back_after_the_scroll_bar",
+        "a_field_or_a_dialog_keeps_the_keys_from_the_list",
+        "a_pick_by_key_gives_the_focus_back_to_the_tile",
+        "escape_leaves_no_focus_when_the_mouse_opened_the_list",
+        "the_rail_names_the_picked_machine",
+        "each_row_tells_a_screen_reader_what_it_is_for",
+        "machines_is_a_workspace_of_its_own",
+        "every_way_leads_to_machines",
+        "the_way_from_settings_closes_settings",
+        "the_tabs_have_names_and_cards",
+        "a_click_on_the_picked_machine_shows_its_preset",
+        "a_deleted_preset_gives_way_to_the_machines",
+        "a_number_that_cannot_be_read_is_said",
+        "the_picked_machine_is_in_view",
+        "a_mark_makes_the_dots_amber_without_the_preset_too",
+        "quitting_keeps_a_typed_name",
+        "a_refused_name_is_said_once",
+        "the_remove_question_follows_to_every_workspace",
+        "removing_a_marked_machine_asks_first",
+        "a_mark_that_comes_late_is_asked_about_too",
+        "a_machine_another_flatcraft_sends_to_stays",
+        "a_machine_with_an_eject_mark_keeps_its_plotter",
+        "picking_a_machine_shows_its_preset",
+        "a_machine_without_its_preset_changes_no_tab",
+        "the_reading_guide_opens_the_preset",
+        "every_preset_stays_reachable_and_none_shows_twice",
+        "none_yet_says_it_only_without_an_own_preset",
+        "presets_are_built_in_or_yours",
+        "presets_are_called_built_in_or_yours",
+        "another_machine_with_preset_changes_asks_first",
+        "the_question_over_the_tabs_goes_with_the_changes",
+        "leaving_with_preset_changes_asks",
+        "the_question_waits_for_another_dialog",
+        "a_number_still_being_typed_is_not_dropped",
+        "no_preset_question_stays_behind_when_machines_is_left",
+        "settings_has_no_preset_pages",
+        "preset_words_find_the_machines_row",
+        "no_dock_in_machines_and_the_card_says_why",
+        "the_pick_starts_on_the_machine_of_the_design",
+        "the_machine_tab_shows_the_eject_mark_and_clears_it",
+        "a_running_job_is_one_click_from_jobs",
+        "a_machine_without_its_preset_keeps_its_reset",
+        "no_mark_shows_while_its_job_is_sent",
+        "machines_without_a_machine_says_how_to_add_one",
+        "the_plotters_are_listed_when_machines_opens",
+        "leaving_machines_keeps_a_typed_name",
+        "an_idle_frame_walks_no_cut_log",
         "send_is_the_one_filled_button_in_cut",
         "an_empty_document_is_a_quiet_card_and_send_stays_dimmed",
         "the_test_cut_card_folds_after_the_first_send",
@@ -1344,7 +1396,7 @@ fn the_release_texts_say_what_is_true() {
     use flatcraft::ui::{cut, cut_bar, home, materials_window::text, settings_window, simulate};
     let mat = settings_window::row("mat_color_light").card.text();
     assert!(
-        !mat.contains("Devices") && mat.contains("Settings under Mats"),
+        !mat.contains("Devices") && mat.contains("Machines under Mats"),
         "{mat}"
     );
     let device = settings_window::row("default_plotter").card.text();
@@ -1458,6 +1510,19 @@ fn no_text_names_the_jobs_list_window_or_the_start_check_dialog() {
     assert!(bad.is_empty(), "texts name the old jobs list: {bad:#?}");
 }
 
+/// The Journal is a workspace: no text and no comment calls it a window.
+#[test]
+fn no_text_names_the_journal_window() {
+    const OLD: [&str; 4] = [
+        "Journal window",
+        "journal window",
+        "JournalWindow",
+        "Journal in the Window menu",
+    ];
+    let bad = lines_with(&OLD, |_, _| false);
+    assert!(bad.is_empty(), "texts name the Journal's window: {bad:#?}");
+}
+
 /// A name is neutral when it is about any job: it says "cut" or "draw"
 /// only where the app knows the tool, so FlatCraft fits a pen plotter
 /// too. No text (and no comment) holds a name that was only for a knife.
@@ -1569,6 +1634,7 @@ fn lines_with(phrases: &[&str], allowed: impl Fn(&std::path::Path, &str) -> bool
     ui_sources(&root.join("crates/flatcraft-engine/src"), &mut files);
     ui_sources(&root.join("crates/flatcraft-core/src"), &mut files);
     ui_sources(&root.join("crates/flatcraft-mcp/src"), &mut files);
+    ui_sources(&root.join("crates/flatcraft-device/src"), &mut files);
     files.push(root.join("docs/design/ui-rules.md"));
     files.push(root.join("DESIGN.md"));
     files.push(root.join("assets/icons/README.md"));
@@ -1578,6 +1644,7 @@ fn lines_with(phrases: &[&str], allowed: impl Fn(&std::path::Path, &str) -> bool
         "flatcraft-engine/src/lib.rs",
         "flatcraft-core/src/document.rs",
         "flatcraft-mcp/src/lib.rs",
+        "flatcraft-device/src/store.rs",
         "DESIGN.md",
         "assets/icons/README.md",
     ] {
@@ -1598,4 +1665,58 @@ fn lines_with(phrases: &[&str], allowed: impl Fn(&std::path::Path, &str) -> bool
         }
     }
     bad
+}
+
+/// Ways to say where the presets, the mats and the machines were before
+/// they got the workspace Machines.
+const OLD_PLACES: [&str; 10] = [
+    "under Profiles",
+    "in Profiles",
+    "Settings, Plotters",
+    "Settings, in the pre",
+    "Settings, in the plotter",
+    "plotter in Settings",
+    "Settings under Mats",
+    "in Manage machines",
+    "Use Manage machines",
+    "Open Settings to fix",
+];
+
+/// Every text, card, refusal and agent description leads to where a thing
+/// is now, and so do the comments and the guides.
+#[test]
+fn no_text_names_an_old_place() {
+    let mut bad = lines_with(&OLD_PLACES, |_, _| false);
+    let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    for guide in ["materials.md", "capture.md", "plotter-support.md"] {
+        let text = std::fs::read_to_string(docs.join(guide)).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            let old = OLD_PLACES.iter().filter(|p| line.contains(**p));
+            bad.extend(old.map(|p| format!("docs/{guide}:{}: {p}", n + 1)));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A preset that comes with FlatCraft is built-in, the others are the
+/// person's: no text a person reads says it another way. Comments do not
+/// count, and ids and code names stay.
+#[test]
+fn presets_are_built_in_or_yours() {
+    let old = [
+        "system preset",
+        "System preset",
+        "System Preset",
+        "SYSTEM PRESET",
+        "user preset",
+        "User preset",
+        "User Preset",
+        "USER PRESET",
+    ];
+    let texts = ["crates/flatcraft/src/", "crates/flatcraft-device/src/"];
+    let found = lines_with(&old, |file, line| {
+        let file = file.to_string_lossy().replace('\\', "/");
+        !texts.iter().any(|t| file.contains(t)) || line.trim_start().starts_with("//")
+    });
+    assert!(found.is_empty(), "{found:#?}");
 }

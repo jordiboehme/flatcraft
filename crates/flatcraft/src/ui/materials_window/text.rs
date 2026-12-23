@@ -592,7 +592,7 @@ pub const FORM_MAT_TACK: &str = "Mat tack";
 pub const FORM_MAT_TACK_HINT: &str = "How sticky the cutting mat should be: light for thin paper, standard for most things, strong for stiff card that would shift.";
 pub const FORM_OVERCUT: &str = "Overcut (mm)";
 pub const FORM_FROM_BACK: &str = "Cut from the back";
-/// The same word as the plotter preset's box (Settings, Plotters).
+/// The same word as the plotter preset's box (Machines, Presets).
 pub const FORM_STEADY: &str = "Steady feed";
 /// Added to the Steady feed card.
 pub const FORM_STEADY_HINT: &str = "FlatCraft sends it on the Cameo 1, Cameo 2 and Portrait 1. Like a good bassline, you notice it most on the long runs.";
@@ -670,7 +670,7 @@ pub const LINK_YOURS_HINT: &str = "Links your material to the built-in product n
 pub const ADD_TITLE: &str = "Add a result";
 /// Why Add a result... is dimmed.
 pub const ADD_NO_MACHINE: &str =
-    "Add a result needs one of your machines that FlatCraft drives. Add one in Manage machines.";
+    "Add a result needs one of your machines that FlatCraft drives. Add one in Machines.";
 pub const ADD_MATERIAL: &str = "Material";
 pub const ADD_MATERIAL_HINT: &str =
     "The material you cut: the one picked in the list. Pick another one there first.";

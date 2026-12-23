@@ -122,7 +122,7 @@ const SAVE_HINT: &str =
     "Store this document as a project file. The first time, FlatCraft asks where.";
 const UNDO_HINT: &str = "Take back the last change to this document.";
 const REDO_HINT: &str = "Bring back the change that Undo just took back.";
-/// Why Undo is dimmed where the document does not show (Home, Jobs).
+/// Why Undo is dimmed where the document does not show.
 pub const UNDO_AWAY: &str = "Undo takes back a change to the design, and the design does not show here. Go to Layout or Prepare first.";
 /// Why Redo is dimmed where the document does not show.
 pub const REDO_AWAY: &str = "Redo brings back a change to the design, and the design does not show here. Go to Layout or Prepare first.";
@@ -176,10 +176,9 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
         let doc = s.doc();
         (tabs, doc.id(), doc.undo.can_undo(), doc.undo.can_redo())
     };
-    // Export works on the document shown, so not on Home or in Jobs.
+    // Export works on the document shown.
     let w = app.ui.workspace;
-    // The design does not show on Home and in Jobs: nothing changes it
-    // from there.
+    // Where the design does not show nothing changes it.
     let (undo_away, redo_away) = (
         w.away_why(UNDO_AWAY, UNDO_AWAY),
         w.away_why(REDO_AWAY, REDO_AWAY),
@@ -209,10 +208,9 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
     };
     let agent = app.agent_status((app.clock)());
     let counts = app.indicator_counts();
-    // Jobs has no Machines panel: the indicator has nothing to open there.
-    let docks = super::frame::row(app.ui.workspace).machines_dock;
-    let machines_open = docks && app.machines_open();
-    let no_dock = (!docks).then_some(machines_panel::NO_DOCK);
+    // Without a Machines panel the indicator has nothing to open.
+    let no_dock = machines_panel::no_dock(w);
+    let machines_open = no_dock.is_none() && app.machines_open();
     let inset = left_inset(app.title_bar, ui.ctx());
     // The two sides are separate closures; the right one collects here.
     let mut right_actions = Vec::new();

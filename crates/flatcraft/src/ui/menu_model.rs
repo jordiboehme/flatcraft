@@ -130,7 +130,7 @@ pub enum Cmd {
     Workspace(Workspace),
     /// View > Simulation: the knife simulator of the Prepare workspace.
     Simulation,
-    /// Window > Journal: the Journal window.
+    /// Window > Journal: goes to the Journal, as View > Journal does.
     Journal,
     /// Window > Materials: the Materials window.
     Materials,
@@ -287,7 +287,7 @@ impl Cmd {
             // [`MenuModel::action`].
             Cmd::SendToFile => return None,
             Cmd::Workspace(w) => Action::SetWorkspace(*w),
-            Cmd::Journal => Action::OpenJournal,
+            Cmd::Journal => Action::SetWorkspace(Workspace::Journal),
             Cmd::Materials => Action::OpenMaterials { select: None },
             Cmd::Simulation => Action::ShowSimulation,
             Cmd::Help(item) => item.action(),
@@ -387,7 +387,7 @@ pub struct MenuModel {
 pub struct MenuInput<'a> {
     pub workspace: Workspace,
     /// The document as Layout draws it; `None` where it does not
-    /// show (Home, Jobs).
+    /// show (Home, Jobs, the Journal, Machines).
     pub snap: Option<&'a Snapshot>,
     pub prepare: &'a PrepareState,
     pub can_undo: bool,
@@ -407,7 +407,7 @@ pub struct MenuInput<'a> {
 }
 
 impl MenuInput<'_> {
-    /// The ids of the selected objects (none on Home and in Jobs).
+    /// The ids of the selected objects (none where the document does not show).
     fn selection(&self) -> Vec<u64> {
         self.snap
             .map(|s| s.selection.iter().copied().collect())
@@ -1068,6 +1068,8 @@ fn view_menu(inp: &MenuInput) -> Sub {
             Workspace::Layout => help::SHOW_LAYOUT,
             Workspace::Prepare => help::SHOW_PREPARE,
             Workspace::Jobs => help::SHOW_JOBS,
+            Workspace::Journal => help::SHOW_JOURNAL,
+            Workspace::Machines => help::SHOW_MACHINES,
         };
         Entry::Item(Leaf {
             checked: Some(inp.workspace == w),
@@ -1085,6 +1087,8 @@ fn view_menu(inp: &MenuInput) -> Sub {
                 workspace(Workspace::Layout),
                 workspace(Workspace::Prepare),
                 workspace(Workspace::Jobs),
+                workspace(Workspace::Journal),
+                workspace(Workspace::Machines),
                 Entry::Item(leaf(
                     Cmd::Simulation,
                     SIMULATION,
@@ -1114,7 +1118,8 @@ fn window_menu() -> Sub {
             "window",
             "Window",
             vec![
-                item(Cmd::Journal, super::journal::TITLE, true, None),
+                // No key here: View > Journal shows it.
+                item(Cmd::Journal, Workspace::Journal.name(), true, None),
                 item(
                     Cmd::Materials,
                     super::materials_window::text::TITLE,

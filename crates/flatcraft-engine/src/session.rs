@@ -78,7 +78,7 @@ pub(crate) const NOT_IN_JOURNAL: &str = "That job is not in the journal.";
 pub(crate) const REMOVED_FROM_JOURNAL: &str = "That job was removed from the journal.";
 
 /// What a note goes to: a journal entry the caller already has (the
-/// Journal window passes the entry it loaded, so the window never reads
+/// Journal passes the entry it loaded, so the window never reads
 /// the archives), or the minted id of a job of this session that has
 /// started and not ended yet.
 #[derive(Debug, Clone, PartialEq)]

@@ -23,24 +23,28 @@
 //! switches with their names (Show). Every value writes through the same
 //! registry commands as Layout's Job panel, one undo step each.
 
+use egui::containers::menu::{MenuState, SubMenu, SubMenuButton};
 use egui::{Id, Response, RichText, Ui};
 use flatcraft_core::document::{CutStrategy, Mirror, WeedLines, WeedSettings};
 use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_device::{PlotterProfile, PresetInfo, Protocol, TransportSpec};
 use flatcraft_engine::jobs::JobRunner;
+use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED};
 use flatcraft_engine::machines::{self, Machine, MachineId, SaveTo};
 use flatcraft_engine::session::Session;
 use flatcraft_engine::start::{MAX_START_GAP_MM, Stay, wanted};
 use serde_json::json;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use super::calc::{self, Number};
 use super::collapse::{self, Fold, Group, Mode};
-use super::cut::CutState;
+use super::cut::{CutState, fit_text};
 use super::groups;
 use super::icons::Icon;
 use super::inspector::blocks::SourceValue;
 use super::inspector::{blocks, job};
+use super::manage_machines::keep_in_view;
 use super::metrics::{
     self, COMPACT_HEIGHT, CUT_ROW, CUT_TOOLS_ROW, GROUP_GAP, RIBBON_PAD, SIZE_GRID_GAP,
 };
@@ -337,7 +341,7 @@ fn footer_title(g: BarGroup, snap: &Snapshot) -> &'static str {
 /// picked there, and closes on a click on the window outside it, on its
 /// footer again, or Escape. Its open state is its own, not egui's one
 /// open popup, so a combo box inside it does not close it.
-fn list_popup(resp: &Response, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn list_popup(resp: &Response, add: impl FnOnce(&mut Ui)) {
     let id = resp.id.with("list-open");
     let ctx = resp.ctx.clone();
     let mut open: bool = ctx.data(|d| d.get_temp(id)).unwrap_or(false);
@@ -415,7 +419,7 @@ fn combo_w(ui: &Ui, mode: Mode) -> f32 {
 /// is given, and a grid gives a cell the width its column had last
 /// frame, so without this a combo box would keep its Full width when its
 /// group goes icon-only.
-fn sized<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(crate) fn sized<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.allocate_ui(egui::vec2(w, ui.spacing().interact_size.y), |ui| {
         ui.set_max_width(w);
         add(ui)
@@ -425,7 +429,7 @@ fn sized<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// A field's label: its text, dimmed when the field is, with the field's
 /// card. Painted only, so its name never clashes with the field's.
-fn label(ui: &mut Ui, text: &str, card: &str, why: Option<&str>) {
+pub(crate) fn label(ui: &mut Ui, text: &str, card: &str, why: Option<&str>) {
     let color = if why.is_none() {
         ui.visuals().text_color()
     } else {
@@ -457,7 +461,7 @@ fn lead_label(ui: &mut Ui, text: &str, card: &str, why: Option<&str>) {
 /// A column of `rows` rows of the bar, [`COMPACT_HEIGHT`] each and
 /// [`SIZE_GRID_GAP`] apart, in the middle of the bar's row (a grid does
 /// not centre itself in a row). In a list it starts at the top.
-fn block<R>(ui: &mut Ui, mode: Mode, rows: usize, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(crate) fn block<R>(ui: &mut Ui, mode: Mode, rows: usize, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = SIZE_GRID_GAP.y;
         if mode != Mode::List {
@@ -529,6 +533,29 @@ pub fn start_gap_smaller(wanted: &str, along: &str, across: &str) -> String {
     format!(
         "There is no room for {wanted} with this job. The first cut lies {along} from the start of the roll and {across} from its side."
     )
+}
+
+/// The caption over the presets of a machine in the machine list, and its
+/// card.
+pub const PRESETS: &str = "PLOTTER PRESET";
+pub const PRESETS_CARD: &str =
+    "The values FlatCraft uses for this machine. Pick another one to change it.";
+
+/// What a screen reader says of a machine with more than one preset.
+pub fn line_description(preset: &str) -> String {
+    format!("Uses {preset}. Right arrow shows its presets.")
+}
+
+/// The card of a preset that a pick gives to `machine`.
+pub fn pick_card(machine: &str, preset: &str) -> String {
+    format!(
+        "{machine} works with {preset} from now on, in this design and in every other one. Jobs you sent already stay as they are."
+    )
+}
+
+/// The card of the preset `machine` uses already.
+pub fn in_use_card(machine: &str) -> String {
+    format!("{machine} uses this preset now. Pick it and this job goes there.")
 }
 
 /// Machine: the machine (yours, then the simulators, then the kinds to
@@ -670,6 +697,11 @@ pub fn pick_action(picked: Picked, snap: &Snapshot) -> Action {
             machine: Some(m.id.clone()),
             plotter_id: m.profile_id.clone(),
         },
+        Picked::Preset { machine, preset } => Action::PickPreset {
+            doc_id: snap.doc_id,
+            machine: machine.id,
+            preset,
+        },
         Picked::Simulator(id) => Action::PickMachine {
             doc_id: snap.doc_id,
             machine: None,
@@ -698,9 +730,70 @@ pub fn machine_name(snap: &Snapshot) -> String {
     }
 }
 
+/// The preset of your machine the job goes to, by its name, while it is
+/// one of your own.
+fn own_preset(snap: &Snapshot) -> Option<&str> {
+    let simulating = snap
+        .plotter
+        .as_ref()
+        .is_some_and(|p| p.transport == TransportSpec::Simulator);
+    let m = snap.choice.machine.as_ref().filter(|_| !simulating)?;
+    let info = snap.plotters.iter().find(|p| p.id == m.profile_id)?;
+    (!info.system).then_some(info.name.as_str())
+}
+
+/// Between a machine and its preset.
+const BESIDE: &str = " \u{b7} ";
+
+/// Where the job goes, as the closed Machine list means it: the machine,
+/// with its preset while that is one of your own.
+pub fn machine_and_preset(snap: &Snapshot) -> String {
+    let name = machine_name(snap);
+    match own_preset(snap) {
+        Some(preset) => format!("{name}{BESIDE}{preset}"),
+        None => name,
+    }
+}
+
+/// The card of the Machine combo, here and on Layout's Job card.
+pub fn machine_card_now(snap: &Snapshot) -> String {
+    format!("{MACHINE_CARD} Now: {}.", machine_and_preset(snap))
+}
+
+/// What the closed list says in a combo box `width` wide, for a machine
+/// with an own preset: one whole thing instead of two halves. The preset
+/// alone when its name has the machine's in it ("My Cameo 2" of "Cameo 2"),
+/// both while both fit, else the machine, cut at its end when it must be.
+fn closed_text(ui: &Ui, machine: &str, preset: &str, width: f32) -> String {
+    // The combo's arrow, the gap before it and its padding.
+    let s = ui.spacing();
+    let room = width - s.icon_width - s.icon_spacing - 2.0 * s.button_padding.x;
+    if names(preset, machine) {
+        return fit_text(ui, preset, room);
+    }
+    let both = format!("{machine}{BESIDE}{preset}");
+    if fit_text(ui, &both, room) == both {
+        both
+    } else {
+        fit_text(ui, machine, room)
+    }
+}
+
+/// Whether `text` has all of `name` in it, as whole words, in any case.
+fn names(text: &str, name: &str) -> bool {
+    let words = |t: &str| -> Vec<String> { t.split_whitespace().map(str::to_lowercase).collect() };
+    let (text, name) = (words(text), words(name));
+    !name.is_empty() && text.windows(name.len()).any(|w| w == name)
+}
+
 /// What the person picked in the machine list.
 pub enum Picked {
     Machine(Box<Machine>),
+    /// Another plotter preset for a machine, which the job goes to then.
+    Preset {
+        machine: Box<Machine>,
+        preset: String,
+    },
     /// A simulator's plotter id.
     Simulator(String),
     /// A plotter preset to add a machine of.
@@ -720,7 +813,7 @@ fn machine_card(m: &Machine, snap: &Snapshot) -> String {
         SaveTo::Remember(None) => String::new(),
     };
     format!(
-        "Your machine {}, a {preset}.{saves} Pick it and this job goes there.",
+        "Your machine {}. It uses the plotter preset {preset}.{saves} Pick it and this job goes there.",
         m.name
     )
 }
@@ -740,20 +833,136 @@ fn heading(ui: &mut Ui, text: &str, card: &str) {
 fn machine_combo(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<Picked> {
     let (r, picked) = machine_list(ui, snap, w, "flatcraft-cut-bar-machine");
     set_name(ui, &r, "Machine");
-    groups::card(
-        &r,
-        "Machine",
-        &format!("{MACHINE_CARD} Now: {}.", machine_name(snap)),
-        None,
-        false,
-    );
+    groups::card(&r, "Machine", &machine_card_now(snap), None, false);
     picked
+}
+
+/// The widest name in the machine list and in the presets of a machine: the
+/// two stand side by side in the smallest window. The card has the whole
+/// name.
+const NAME_W: f32 = 264.0;
+
+/// How strong the tick is drawn.
+const TICK_LINE: f32 = 1.5;
+
+/// A tick, drawn like the one of a checkbox, in the room every entry keeps
+/// for it.
+fn tick(ui: &Ui, on: bool) -> egui::Atom<'static> {
+    egui::Atom::paint(
+        egui::Vec2::splat(ui.spacing().icon_width),
+        move |ui, args| {
+            if on {
+                let r = egui::Rect::from_center_size(args.rect.center(), args.rect.size() * 0.55);
+                let line = vec![
+                    egui::pos2(r.left(), r.center().y),
+                    egui::pos2(r.center().x, r.bottom()),
+                    egui::pos2(r.right(), r.top()),
+                ];
+                let stroke = egui::Stroke::new(TICK_LINE, args.fallback_text_color);
+                ui.painter().add(super::lines::line(line, false, stroke));
+            }
+        },
+    )
+}
+
+/// A machine with more than one preset: a click or Enter on the line picks
+/// the machine with the preset it uses, and its presets stand in a submenu
+/// that opens under the pointer or with the right arrow. `on`: the job goes
+/// there already.
+fn machine_with_presets(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    m: &Machine,
+    on: bool,
+    presets: &[PresetInfo],
+) -> Option<Picked> {
+    let mut picked = None;
+    let there = || (!on).then(|| Picked::Machine(Box::new(m.clone())));
+    let id = SubMenu::id_from_widget_id(ui.next_auto_id());
+    let open = MenuState::from_ui(ui, |state, _| state.open_item == Some(id));
+    let r = ui
+        .scope(|ui| {
+            if open {
+                let w = &mut ui.style_mut().visuals.widgets;
+                w.inactive = w.open;
+            }
+            let arrow = SubMenuButton::arrow_atom(None);
+            let name = fit_text(ui, &m.name, NAME_W);
+            ui.add(egui::Button::selectable(on, name).right_text(arrow))
+        })
+        .inner;
+    set_name(ui, &r, &m.name);
+    let used = presets.iter().find(|p| p.id == m.profile_id);
+    let used = used.map_or(m.profile_id.as_str(), |p| p.name.as_str());
+    describe(ui, &r, &line_description(used));
+    keep_in_view(&r);
+    // The submenu asks only whether the pointer is over the line. A line
+    // that is scrolled out of the list lies under other things.
+    let mut seen = r.clone();
+    seen.rect = r.rect.intersect(ui.clip_rect());
+    if !seen.rect.is_positive() {
+        seen.rect = egui::Rect::NOTHING;
+    }
+    SubMenu::new().show(ui, &seen, |ui| {
+        heading(ui, PRESETS, PRESETS_CARD);
+        let room = ui.ctx().content_rect().height() - 4.0 * metrics::SPACE_24;
+        egui::ScrollArea::vertical()
+            .max_height(room)
+            .show(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                let held = snap.choice.held.iter().find(|(id, _)| id == &m.id);
+                for p in presets {
+                    let uses = p.id == m.profile_id;
+                    let why = held.filter(|_| !uses).map(|(_, why)| *why);
+                    let name = match p.system {
+                        true => format!("{} (built-in)", p.name),
+                        false => p.name.clone(),
+                    };
+                    let text = (tick(ui, uses), fit_text(ui, &name, NAME_W));
+                    let r = ui.add_enabled(why.is_none(), egui::Button::selectable(uses, text));
+                    set_name(ui, &r, &name);
+                    if let Some(why) = why {
+                        describe(ui, &r, why);
+                    }
+                    keep_in_view(&r);
+                    let text = match uses {
+                        true => in_use_card(&m.name),
+                        false => pick_card(&m.name, &p.name),
+                    };
+                    groups::card(&r, &name, &text, why, true);
+                    if r.clicked() {
+                        picked = match uses {
+                            true => there(),
+                            false => Some(Picked::Preset {
+                                machine: Box::new(m.clone()),
+                                preset: p.id.clone(),
+                            }),
+                        };
+                        ui.close();
+                    }
+                }
+            });
+    });
+    groups::card(&r, &m.name, &machine_card(m, snap), None, true);
+    if r.clicked() {
+        picked = there();
+        // egui keeps a list open on a click on a line with a submenu.
+        ui.close();
+    }
+    picked
+}
+
+/// Sets what a screen reader says after the name of `r`.
+fn describe(ui: &Ui, r: &Response, text: &str) {
+    ui.ctx()
+        .accesskit_node_builder(r.id, |node| node.set_description(text));
 }
 
 /// The machine list, `w` wide, with the id `salt`: your machines, then
 /// the simulators, then the kinds to add (the USB kinds dimmed with why).
-/// The Prepare bar and Layout's Job card show the same list. Returns the
-/// combo and what was picked.
+/// A machine with more than one plotter preset has them in a submenu. The
+/// Prepare bar and Layout's Job card show the same list. Returns the combo
+/// and what was picked.
 pub fn machine_list(
     ui: &mut Ui,
     snap: &Snapshot,
@@ -767,7 +976,10 @@ pub fn machine_list(
         .as_ref()
         .is_some_and(|p| p.transport == TransportSpec::Simulator);
     let name = match (&choice.machine, simulating) {
-        (Some(m), false) => m.name.clone(),
+        (Some(m), false) => match own_preset(snap) {
+            Some(preset) => closed_text(ui, &m.name, preset, w),
+            None => m.name.clone(),
+        },
         _ => job::fitting_plotter_name(ui, snap, w),
     };
     let mut picked = None;
@@ -783,7 +995,14 @@ pub fn machine_list(
             );
             for m in &choice.machines {
                 let on = !simulating && choice.machine.as_ref().is_some_and(|c| c.id == m.id);
+                if let Some((_, presets)) = choice.presets.iter().find(|(id, _)| id == &m.id) {
+                    if let Some(p) = machine_with_presets(ui, snap, m, on, presets) {
+                        picked = Some(p);
+                    }
+                    continue;
+                }
                 let r = ui.selectable_label(on, &m.name);
+                keep_in_view(&r);
                 groups::card(&r, &m.name, &machine_card(m, snap), None, true);
                 if r.clicked() && !on {
                     picked = Some(Picked::Machine(Box::new(m.clone())));
@@ -794,6 +1013,7 @@ pub fn machine_list(
                 heading(ui, SIMULATORS, SIMULATORS_CARD);
                 for p in &choice.simulators {
                     let r = ui.selectable_label(&p.id == current, &p.name);
+                    keep_in_view(&r);
                     groups::card(
                         &r,
                         &p.name,
@@ -814,6 +1034,7 @@ pub fn machine_list(
                     let r = ui.add_enabled(!usb, egui::Button::selectable(false, &p.name));
                     let add = format!("Add {}", p.name);
                     set_name(ui, &r, &add);
+                    keep_in_view(&r);
                     groups::card(
                         &r,
                         &add,
@@ -842,6 +1063,12 @@ pub fn machine_list(
             }
         })
         .response;
+    if own_preset(snap).is_some() {
+        // The whole of it, not what fits.
+        let whole = machine_and_preset(snap);
+        ui.ctx()
+            .accesskit_node_builder(r.id, |node| node.set_value(whole));
+    }
     (r, picked)
 }
 
@@ -1897,6 +2124,13 @@ pub struct MachineChoice {
     /// The ids in `add` of the HPGL File Output presets: they sit in one
     /// submenu ([`super::manage_machines::HPGL_MENU`]), as in Add machine.
     pub add_hpgl: Vec<String>,
+    /// The plotter presets of each machine with more than one, the built-in
+    /// one first ([`machines::Machines::presets_for`]). The other machines
+    /// are left out: they stay plain lines.
+    pub presets: Vec<(MachineId, Vec<PresetInfo>)>,
+    /// Why the preset of one of these machines cannot change now
+    /// ([`MachineChoice::with_jobs`]). A pick asks again inside its write.
+    pub held: Vec<(MachineId, &'static str)>,
     /// How many jobs of the machine are not finished: a send now queues
     /// behind them.
     pub ahead: usize,
@@ -2021,6 +2255,14 @@ impl MachineChoice {
             })
             .map(|p| p.id.clone())
             .collect();
+        // Only a preset of the person's own makes a second one of a model.
+        let own = plotters.iter().any(|p| !p.system && !p.simulator);
+        let presets: Vec<(MachineId, Vec<PresetInfo>)> = machines
+            .iter()
+            .filter(|_| own)
+            .map(|m| (m.id.clone(), s.machines.presets_for(&s.profiles, &m.id)))
+            .filter(|(_, presets)| presets.len() > 1)
+            .collect();
         let asks = machine.as_ref().is_some_and(|m| {
             plotter.is_some_and(|p| matches!(p.transport, TransportSpec::File { .. }))
                 && machines::needs_a_pick(m)
@@ -2042,6 +2284,8 @@ impl MachineChoice {
             add,
             add_usb,
             add_hpgl,
+            presets,
+            held: Vec::new(),
             ahead: 0,
             written: None,
             asks,
@@ -2050,10 +2294,25 @@ impl MachineChoice {
     }
 
     /// Fills in the machine's jobs from the runner
-    /// (`JobRunner::machine_summary`).
-    pub fn with_jobs(mut self, runner: &JobRunner) -> Self {
+    /// (`JobRunner::machine_summary`), and which machines keep their preset
+    /// now: by a job here or of another FlatCraft (`elsewhere`), or by a
+    /// mark.
+    pub fn with_jobs(mut self, runner: &JobRunner, elsewhere: &HashSet<MachineId>) -> Self {
         if let Some(m) = &self.machine {
             (self.ahead, self.written) = runner.machine_summary(&m.id);
+        }
+        for (id, _) in &self.presets {
+            let busy =
+                elsewhere.contains(id) || runner.sending_on(id) || runner.machine_summary(id).0 > 0;
+            let marked = || {
+                let mut all = self.machines.iter();
+                all.any(|m| &m.id == id && m.has_mark())
+            };
+            if busy {
+                self.held.push((id.clone(), PRESET_BUSY));
+            } else if marked() {
+                self.held.push((id.clone(), PRESET_MARKED));
+            }
         }
         self
     }
@@ -2072,6 +2331,8 @@ pub struct ChoiceKey {
     pub machines: machines::Machines,
     /// The runner (its address) and its revision.
     pub runner: (usize, u64),
+    /// The machines another FlatCraft sends to.
+    pub elsewhere: HashSet<MachineId>,
 }
 
 impl ChoiceKey {
@@ -2083,8 +2344,10 @@ impl ChoiceKey {
         doc_id: u64,
         pick: Option<&MachineId>,
         plotter_id: &str,
+        elsewhere: &HashSet<MachineId>,
     ) -> bool {
         self.doc_id == doc_id
+            && &self.elsewhere == elsewhere
             && self.profiles_rev == s.profiles.revision()
             && self.developer == s.prefs.developer
             && self.pick.as_ref() == pick
@@ -2094,7 +2357,13 @@ impl ChoiceKey {
     }
 
     /// The key of the session `s` now.
-    pub fn of(s: &Session, doc_id: u64, pick: Option<&MachineId>, plotter_id: &str) -> Self {
+    pub fn of(
+        s: &Session,
+        doc_id: u64,
+        pick: Option<&MachineId>,
+        plotter_id: &str,
+        elsewhere: &HashSet<MachineId>,
+    ) -> Self {
         Self {
             doc_id,
             profiles_rev: s.profiles.revision(),
@@ -2103,6 +2372,7 @@ impl ChoiceKey {
             plotter_id: plotter_id.to_string(),
             machines: s.machines.clone(),
             runner: runner_key(&s.jobs),
+            elsewhere: elsewhere.clone(),
         }
     }
 }
@@ -2171,13 +2441,13 @@ pub const USB_NO_SPEED: &str =
     "FlatCraft sends no speed to this cutter. Set the speed on its panel.";
 /// Why Speed is dimmed on an HPGL cutter over USB that could take a
 /// speed, while its preset sends none.
-pub const USB_NO_SPEED_YET: &str = "FlatCraft sends no speed to this cutter, so it cuts at the speed on its panel. A user preset can send one (VS) in Profiles.";
+pub const USB_NO_SPEED_YET: &str = "FlatCraft sends no speed to this cutter, so it cuts at the speed on its panel. Your own preset can send one (VS): set it in Machines, under Presets.";
 
 /// Why Speed is dimmed on an HPGL cutter over USB whose preset sends
 /// `VS{v}`.
 pub fn usb_speed_sent(v: u16) -> String {
     format!(
-        "FlatCraft sends speed VS{v} from this cutter's preset, instead of the speed on its panel. Change it in Profiles."
+        "FlatCraft sends speed VS{v} from this cutter's preset, instead of the speed on its panel. Change it in Machines, under Presets."
     )
 }
 
@@ -2204,9 +2474,9 @@ pub fn hpgl_reason(plotter: &PlotterProfile, value: CutValue) -> Option<String> 
         (CutValue::Force, _) => {
             "An HPGL file has no force in it. Set the force on your cutter.".into()
         }
-        (CutValue::Speed, None) => "This file sends no speed, so your cutter uses its own. A user preset can send one (VS) in Profiles.".into(),
+        (CutValue::Speed, None) => "This file sends no speed, so your cutter uses its own. Your own preset can send one (VS): set it in Machines, under Presets.".into(),
         (CutValue::Speed, Some(v)) => {
-            format!("This file sends speed VS{v} from its preset. Change it in Profiles.")
+            format!("This file sends speed VS{v} from its preset. Change it in Machines, under Presets.")
         }
     })
 }
@@ -2256,7 +2526,7 @@ mod tests {
     }
 
     const FORCE: &str = "An HPGL file has no force in it. Set the force on your cutter.";
-    const NO_SPEED: &str = "This file sends no speed, so your cutter uses its own. A user preset can send one (VS) in Profiles.";
+    const NO_SPEED: &str = "This file sends no speed, so your cutter uses its own. Your own preset can send one (VS): set it in Machines, under Presets.";
 
     #[test]
     fn hpgl_reason_names_what_the_file_leaves_to_the_cutter() {
@@ -2279,7 +2549,7 @@ mod tests {
         let vs = hpgl_reason(&p, CutValue::Speed).unwrap();
         assert_eq!(
             vs,
-            "This file sends speed VS5 from its preset. Change it in Profiles."
+            "This file sends speed VS5 from its preset. Change it in Machines, under Presets."
         );
         assert_eq!(hpgl_reason(&p, CutValue::Force).unwrap(), FORCE);
         assert_eq!(hpgl_shown(&p, CutValue::Speed), "5");

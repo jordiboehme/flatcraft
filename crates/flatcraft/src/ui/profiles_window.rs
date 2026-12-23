@@ -1,12 +1,12 @@
-//! The preset pages of the Settings window: plotter presets and the mats
-//! of each plotter (see [`super::settings_window`], which
-//! draws the frame around them).
+//! The plotter presets and the mats of each plotter: the tabs Presets and
+//! Mats of Machines (see [`super::machines::view`], which draws the tabs
+//! and what goes around them).
 //!
-//! System presets are read-only; "Save as user preset..." makes a user
-//! preset that inherits from them. The widgets only edit a draft in
+//! Built-in presets are read-only; "Save as my own preset..." makes a
+//! preset of the person's own that inherits from them. The widgets only edit a draft in
 //! [`ProfilesState`] and push [`Request`]s; [`apply`] writes presets under
 //! the session lock, one short step each, so the MCP thread never sees half
-//! a change. The Plotters and Mats pages edit the same plotter draft, and
+//! a change. The Presets and Mats tabs edit the same plotter draft, and
 //! "Save preset" stores both.
 
 use super::tools::Setting;
@@ -20,6 +20,8 @@ use flatcraft_device::{
 };
 
 use super::calc::{self, Number};
+use super::machines::uses::Uses;
+use super::manage_machines::Do;
 use super::settings::set_name;
 use super::theme::Tokens;
 use super::{Action, FlatCraftApp, Toast, canvas, fonts, lock};
@@ -83,8 +85,8 @@ pub fn no_corner_speed(why: NoCornerSpeed) -> &'static str {
 /// The reason on a preset for a pen: Host would start with its blade offset
 /// of 0, which cannot be saved.
 pub const CORNERS_PEN: &str = "The blade offset is 0, so this preset is for a pen, and a pen always draws at one speed. For a blade, set Blade offset first, then set Knife compensation to Host.";
-/// Comes before the reason on the card of a system preset, which says first
-/// that it is read-only.
+/// Comes before the reason on the card of a built-in preset, which says
+/// first that it stays as it is.
 pub const CORNERS_NEXT: &str = "In your own copy, this still applies:";
 /// What the card of Slow down at corners adds on a Vevor EH-720TS, whose
 /// preset has it off (hpgl.md question 14).
@@ -101,9 +103,9 @@ pub const BLADE_ALONE: &str =
 /// What it adds where they count from the blade offset.
 pub const BLADE_AND_DETAILS: &str = "How small a detail may be is counted from it too: with a bigger value, FlatCraft warns about small shapes sooner, and leaves out more of the very thin ones.";
 
-/// Why a field of a system preset is dimmed, on its hover card.
+/// Why a field of a built-in preset is dimmed, on its hover card.
 pub const SYSTEM_READ_ONLY: &str =
-    "This is a system preset, so it cannot be changed. Save a user preset to change it.";
+    "This is a built-in preset, so it stays as it is. Make your own copy to change it.";
 
 /// Why Save preset or Save as is dimmed while a field needs a fix.
 pub const FIX_PROBLEMS_FIRST: &str =
@@ -113,7 +115,7 @@ pub const FIX_PROBLEMS_FIRST: &str =
 pub const NOTHING_TO_SAVE: &str = "Nothing changed yet, so there is nothing to save.";
 
 /// Why Save preset is dimmed for a preset without a parent.
-pub const NO_PARENT: &str = "This preset inherits from nothing, so edit it in its file. Save as user preset makes an editable copy.";
+pub const NO_PARENT: &str = "This preset inherits from nothing, so edit it in its file. Save as my own preset makes an editable copy.";
 
 /// Why Copy mat is dimmed with no mat picked.
 pub const PICK_A_MAT: &str = "No mat is picked. Pick one in the list first.";
@@ -153,7 +155,22 @@ impl<T: PartialEq> Draft<T> {
     }
 }
 
-/// The open "Save as user preset" dialog.
+/// The button that makes a preset of the person's own from the open one.
+pub const SAVE_AS: &str = "Save as my own preset...";
+/// The title of its card and of its dialog.
+pub const SAVE_AS_TITLE: &str = "Save as my own preset";
+
+/// What the dialog says about the machines.
+pub const SAVE_AS_LINE: &str = "This makes a new plotter preset. Your machines stay as they are until you pick it for one of them.";
+
+/// The headings of the preset list.
+pub const FOR_THIS_MACHINE: &str = "For this machine";
+pub const BUILT_IN: &str = "Built-in";
+pub const YOURS: &str = "Yours";
+/// Under "Yours" while the person has no preset of their own.
+pub const NONE_YET: &str = "None yet. Make one from a built-in preset.";
+
+/// The open "Save as my own preset" dialog.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SaveAs {
     pub kind: Option<Kind>,
@@ -165,7 +182,8 @@ pub struct SaveAs {
 #[derive(Debug, Default)]
 pub struct ProfilesState {
     /// The grouped material picker's entries (the Settings default
-    /// material), built again only when the presets or the cut log change.
+    /// material), built again only when the presets or the cut log change
+    /// ([`choices`]).
     pub cards_cache: super::materials::CardsCache,
     pub plotter: Option<Draft<PlotterProfile>>,
     /// The mats of the parent preset: the built-in mats of the selected plotter.
@@ -181,10 +199,11 @@ pub struct ProfilesState {
     pub confirm_delete: Option<(Kind, String, String)>,
     /// Waiting for "Discard your changes?".
     pub leave: Option<Leave>,
-    /// "Discard" answered a close: the Settings window closes this frame.
-    pub(crate) closing: bool,
-    /// The row a search in the Settings window jumped to.
-    pub(crate) highlight: Highlight,
+    /// The draft with the number being typed in it, as leaving its field
+    /// now would store it there ([`keep_typed`]).
+    typed: Option<PlotterProfile>,
+    /// Why the number being typed cannot be read.
+    unread: Option<String>,
     /// A message for a toast, from a widget that cannot reach the app.
     notice: Option<String>,
     /// "Save notes" of a system preset was clicked in a form, which has no
@@ -195,28 +214,20 @@ pub struct ProfilesState {
     hex_editing: bool,
 }
 
-/// The row of a preset form that a search jumped to: its label, and
-/// whether the form still has to scroll it into view.
-#[derive(Debug, Default)]
-pub(crate) struct Highlight {
-    pub(crate) label: Option<&'static str>,
-    pub(crate) scroll: std::cell::Cell<bool>,
-}
-
 /// What waits for "Discard your changes?".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Leave {
     /// Show this plotter preset.
     Plotter(String),
-    /// Close the Settings window.
-    Close,
+    /// The person is in another workspace already ([`leave_dialog`]).
+    Away,
 }
 
 /// What the window asks [`apply`] to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     /// Store a user plotter preset that inherits from `parent`. `new` is
-    /// true for "Save as user preset": an existing id is refused then.
+    /// true for "Save as my own preset": an existing id is refused then.
     SavePlotter {
         profile: Box<PlotterProfile>,
         parent: String,
@@ -236,11 +247,16 @@ pub enum Request {
     ReloadPresets,
 }
 
-/// What the window reads from the session, copied under one lock.
-pub(crate) struct View {
+/// What the choices for new documents in Settings list.
+pub(crate) struct Choices {
     pub(crate) plotters: Vec<PresetInfo>,
     /// The materials as the grouped picker lists them.
     pub(crate) material_cards: Vec<super::materials::MaterialCard>,
+}
+
+/// What the tabs read from the session, copied under one lock.
+pub(crate) struct View {
+    plotters: Vec<PresetInfo>,
     /// (plotter id, mat id) pairs open jobs and new documents use.
     mats_in_use: Vec<(String, String)>,
     /// User preset files the store could not read.
@@ -285,7 +301,7 @@ fn mats_in_use(s: &flatcraft_engine::session::Session) -> Vec<(String, String)> 
     out
 }
 
-/// The prefix of every id "Save as user preset" makes. No built-in preset
+/// The prefix of every id "Save as my own preset" makes. No built-in preset
 /// id starts with it, so a user preset never collides with one that ships
 /// later.
 pub const USER_ID_PREFIX: &str = "user-";
@@ -419,12 +435,45 @@ pub(crate) fn diagnostics(ui: &mut Ui, view: &View, t: &Tokens, actions: &mut Ve
     }
 }
 
-/// Whether a preset draft holds edits that are not saved.
+/// Whether a preset draft holds edits that are not saved. A draft that is
+/// about to be loaded again (after Save preset or Discard) holds none.
 pub(crate) fn unsaved(st: &ProfilesState) -> bool {
-    st.plotter.as_ref().is_some_and(Draft::changed)
+    st.want_plotter.is_none() && st.plotter.as_ref().is_some_and(Draft::changed)
 }
 
-/// The Save as and Delete questions over the window.
+/// Save as, Delete or the question about leaving is open.
+pub(crate) fn asking(st: &ProfilesState) -> bool {
+    st.save_as.is_some() || st.confirm_delete.is_some() || st.leave == Some(Leave::Away)
+}
+
+/// Takes a number that is still being typed into the draft. For a way out
+/// that leaves the field no frame to do it itself: a key or a menu item
+/// that switches the workspace.
+pub(crate) fn keep_typed(st: &mut ProfilesState) {
+    st.unread = None;
+    if let (Some(p), Some(d)) = (st.typed.take(), st.plotter.as_mut()) {
+        d.edit = p;
+    }
+}
+
+/// Shows the preset `id`, or asks first when the open one has changes that
+/// are not saved ([`discard_banner`]).
+pub(crate) fn show_plotter(st: &mut ProfilesState, id: String) {
+    // A simulator shows the plotter it imitates, as in [`load`].
+    let id = flatcraft_device::imitated_or_self(&id).to_string();
+    keep_typed(st);
+    if !unsaved(st) {
+        st.leave = None;
+        st.want_plotter = Some(id);
+    } else if st.plotter.as_ref().is_some_and(|d| d.id == id) {
+        // It shows already, with its changes.
+        st.leave = None;
+    } else {
+        st.leave = Some(Leave::Plotter(id));
+    }
+}
+
+/// The Save as and Delete questions over the tabs.
 pub(crate) fn dialogs(
     ctx: &egui::Context,
     st: &mut ProfilesState,
@@ -436,13 +485,68 @@ pub(crate) fn dialogs(
     delete_dialog(ctx, st, t, actions);
 }
 
-/// Forgets the open questions when the window closes.
-pub(crate) fn closed(st: &mut ProfilesState) {
-    st.closing = false;
-    st.leave = None;
+/// The tabs do not show any more: a number being typed counts (one that
+/// cannot be read is said, as when its field is left), and Save as and
+/// Delete, which only they draw, close.
+pub(crate) fn away(ctx: &egui::Context, st: &mut ProfilesState) {
+    if let Some(why) = st.unread.take() {
+        calc::toast(ctx, calc::dropped(&why));
+    }
+    keep_typed(st);
     st.save_as = None;
     st.confirm_delete = None;
-    st.highlight = Highlight::default();
+}
+
+/// The title of the question about leaving, and what the banner says.
+pub const DISCARD_TITLE: &str = "Discard your changes?";
+/// Its buttons.
+pub const DISCARD: &str = "Discard";
+pub const KEEP_EDITING: &str = "Keep editing";
+/// Their cards in the question about leaving.
+pub const AWAY_DISCARD_CARD: &str = "Drops the changes. The preset stays as it was stored.";
+pub const AWAY_KEEP_CARD: &str = "Goes back to Machines with your changes, so you can save them.";
+/// The card of the banner's Discard.
+pub const DISCARD_CARD: &str =
+    "Drops the changes you did not save and shows the preset you picked.";
+
+/// What the question about leaving says of the preset `name`.
+pub fn leave_body(name: &str) -> String {
+    format!("You changed the plotter preset {name} and did not save it.")
+}
+
+/// The question about changes that are not saved, over the workspace the
+/// person went to ([`Leave::Away`]). Returns true for "Keep editing";
+/// "Discard" puts the stored values back.
+pub(crate) fn leave_dialog(ctx: &egui::Context, st: &mut ProfilesState, t: &Tokens) -> bool {
+    if st.leave != Some(Leave::Away) {
+        return false;
+    }
+    let Some(d) = st.plotter.as_mut() else {
+        st.leave = None;
+        return false;
+    };
+    let answer = super::dialog::Dialog::new(
+        "flatcraft-leave-preset",
+        super::dialog::Kind::Warning,
+        DISCARD_TITLE,
+    )
+    .body(leave_body(&d.saved.name))
+    .safe_default()
+    .primary(DISCARD)
+    .primary_hint(AWAY_DISCARD_CARD)
+    .cancel(KEEP_EDITING)
+    .cancel_hint(AWAY_KEEP_CARD)
+    .show(ctx, t, |_| {});
+    let Some(answer) = answer else { return false };
+    st.leave = None;
+    if answer != super::dialog::Answer::Primary {
+        return true;
+    }
+    d.edit = d.saved.clone();
+    // Read again, so the next visit shows what is on disk.
+    st.want_plotter = Some(d.id.clone());
+    st.hex_editing = false;
+    false
 }
 
 /// Takes the toast a widget asked for.
@@ -450,42 +554,34 @@ pub(crate) fn take_notice(st: &mut ProfilesState) -> Option<String> {
     st.notice.take()
 }
 
-/// "Discard your changes?" at the top of the window, for a preset switch
-/// or Close while a draft has unsaved edits.
+/// "Discard your changes?" over the tabs, for another preset while the
+/// open one has unsaved edits. It goes when nothing is left to discard.
 pub(crate) fn discard_banner(ui: &mut Ui, st: &mut ProfilesState, t: &Tokens) {
+    if !matches!(st.leave, Some(Leave::Plotter(_))) {
+        return;
+    }
+    if !unsaved(st) {
+        st.leave = None;
+        return;
+    }
     egui::Frame::new()
         .stroke(egui::Stroke::new(1.0, t.warn))
         .corner_radius(t.radius)
         .inner_margin(egui::Margin::same(metrics::SPACE_8 as i8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Discard your changes?").color(t.warn_text));
-                let r = ui.button("Discard");
-                action_card(
-                    &r,
-                    "Discard",
-                    "Drops the changes you did not save and goes on: to the preset you picked, or the window closes.",
-                    None,
-                );
-                if r.clicked() {
-                    match st.leave.take() {
-                        Some(Leave::Plotter(id)) => st.want_plotter = Some(id),
-                        Some(Leave::Close) => {
-                            // Reload the stored presets, so the next open
-                            // shows what is on disk.
-                            st.want_plotter = st.plotter.as_ref().map(|d| d.id.clone());
-                            for d in st.plotter.iter_mut() {
-                                d.edit = d.saved.clone();
-                            }
-                            st.closing = true;
-                        }
-                        None => {}
-                    }
+                ui.label(RichText::new(DISCARD_TITLE).color(t.warn_text));
+                let r = ui.button(DISCARD);
+                action_card(&r, DISCARD, DISCARD_CARD, None);
+                if r.clicked()
+                    && let Some(Leave::Plotter(id)) = st.leave.take()
+                {
+                    st.want_plotter = Some(id);
                 }
-                let r = ui.button("Keep editing");
+                let r = ui.button(KEEP_EDITING);
                 action_card(
                     &r,
-                    "Keep editing",
+                    KEEP_EDITING,
                     "Stays on this preset with your changes, so you can save them first.",
                     None,
                 );
@@ -497,8 +593,25 @@ pub(crate) fn discard_banner(ui: &mut Ui, st: &mut ProfilesState, t: &Tokens) {
     ui.add_space(metrics::SPACE_4);
 }
 
-/// Copies the lists and preferences, and loads a newly selected preset,
-/// under one lock.
+/// The presets a person can pick and edit: the simulator entries are none.
+fn presets(s: &flatcraft_engine::session::Session) -> Vec<PresetInfo> {
+    let all = s.profiles.plotters().into_iter();
+    all.filter(|p| !p.simulator).collect()
+}
+
+/// The choices for new documents in Settings, read under one lock.
+pub(crate) fn choices(app: &mut FlatCraftApp) -> Choices {
+    let st = &mut app.ui.profiles;
+    let s = lock(&app.session);
+    let plotter = s.profiles.plotter(&s.doc().document.job.plotter_id).ok();
+    Choices {
+        plotters: presets(&s),
+        material_cards: st.cards_cache.get(&s, plotter.as_ref(), &s.cut_log()),
+    }
+}
+
+/// Copies what the tabs show, and loads a newly selected preset, under one
+/// lock.
 pub(crate) fn load(app: &mut FlatCraftApp) -> View {
     let st = &mut app.ui.profiles;
     let s = lock(&app.session);
@@ -506,16 +619,11 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
     if st.plotter.is_none() && st.want_plotter.is_none() {
         st.want_plotter = Some(job.plotter_id.clone());
     }
-    // The simulator entries are not presets: nothing to edit.
-    let plotters: Vec<_> = s
-        .profiles
-        .plotters()
-        .into_iter()
-        .filter(|p| !p.simulator)
-        .collect();
+    let plotters = presets(&s);
     if let Some(id) = st.want_plotter.take() {
         // A job on a simulator opens the plotter it imitates: a simulator
         // is not a preset to edit.
+        st.typed = None;
         let id = flatcraft_device::imitated_or_self(&id).to_string();
         let info = plotters.iter().find(|p| p.id == id);
         match (info, s.profiles.plotter_unchecked(&id)) {
@@ -556,10 +664,6 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
     View {
         mats_in_use: mats_in_use(&s),
         plotters,
-        material_cards: {
-            let plotter = s.profiles.plotter(&s.doc().document.job.plotter_id).ok();
-            st.cards_cache.get(&s, plotter.as_ref(), &s.cut_log())
-        },
         diagnostics: s.profiles.diagnostics().to_vec(),
         mat_default: (s.prefs.mat_color_light, s.prefs.mat_color_dark),
     }
@@ -574,13 +678,13 @@ fn header(ui: &mut Ui, name: &str, parent: Option<&str>, system: bool, t: &Token
     let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
     ui.painter().galley(rect.left_top(), galley, t.text);
     let origin = match (parent, system) {
-        (Some(p), true) => format!("System preset, based on {p}"),
-        (None, true) => "System preset".to_string(),
-        (Some(p), false) => format!("User preset, inherits from {p}"),
-        (None, false) => "User preset".to_string(),
+        (Some(p), true) => format!("Built-in preset, based on {p}"),
+        (None, true) => "Built-in preset".to_string(),
+        (Some(p), false) => format!("Your preset, based on {p}"),
+        (None, false) => "Your preset".to_string(),
     };
     if system {
-        // A closed lock before the line: read-only at a glance.
+        // A closed lock before the line: it stays as it is, at a glance.
         let r = ui
             .horizontal(|ui| {
                 let (slot, _) = ui
@@ -590,20 +694,18 @@ fn header(ui: &mut Ui, name: &str, parent: Option<&str>, system: bool, t: &Token
                 ui.painter().rect_filled(shape.body, 1.0, t.text_dim);
                 ui.painter()
                     .line(shape.shackle, egui::Stroke::new(1.0, t.text_dim));
-                ui.label(RichText::new(format!("{origin} {READ_ONLY_MARK}")).color(t.text_dim));
+                ui.label(RichText::new(origin).color(t.text_dim));
             })
             .response;
-        super::groups::card(&r, "Read-only", READ_ONLY_CARD, None, false);
+        super::groups::card(&r, BUILT_IN, READ_ONLY_CARD, None, false);
     } else {
         ui.label(RichText::new(origin).color(t.text_dim));
     }
     ui.add_space(metrics::SPACE_4);
 }
 
-/// What the header adds for a system preset.
-pub const READ_ONLY_MARK: &str = "\u{b7} read-only";
 /// The card of the lock line.
-pub const READ_ONLY_CARD: &str = "System presets come with FlatCraft and stay as they are, so you can always go back to them. To change a value, use Save as user preset: your copy keeps up with this one for everything you leave alone.";
+pub const READ_ONLY_CARD: &str = "Built-in presets come with FlatCraft and stay as they are, so you can always go back to them. To change a value, press Save as my own preset: your copy keeps up with this one for everything you leave alone.";
 
 /// Text painted without an accessibility node, so the widget next to it
 /// is the only node with that name. `dot` marks a modified field.
@@ -637,9 +739,7 @@ struct CardExtra<'a> {
 struct Form<'a> {
     modified: &'a [String],
     t: &'a Tokens,
-    /// The row a search jumped to.
-    highlight: &'a Highlight,
-    /// A system preset: every field is dimmed and its card says why.
+    /// A built-in preset: every field is dimmed and its card says why.
     system: bool,
 }
 
@@ -697,15 +797,14 @@ impl Form<'_> {
         add: impl FnOnce(&mut Ui) -> Response,
     ) {
         let dot = self.is_modified(key).then_some(self.t.accent_layout);
-        let at = paint_text(ui, label, ui.visuals().text_color(), dot);
+        paint_text(ui, label, ui.visuals().text_color(), dot);
         let r = add(ui);
         set_name(ui, &r, &self.name(label, key));
         self.card(&r, label, setting, extra.reason, extra.note);
-        self.mark(ui, label, at.union(r.rect));
         ui.end_row();
     }
 
-    /// The hover card of an action on `r`. On a system preset it says why
+    /// The hover card of an action on `r`. On a built-in preset it says why
     /// the action is dimmed; otherwise `reason` does, when there is one.
     fn card_text(&self, r: &Response, title: &str, text: &str, reason: Option<&str>) {
         let reason = if self.system {
@@ -717,7 +816,7 @@ impl Form<'_> {
     }
 
     /// The hover card of `setting` on `r`, with `note` after its text. On
-    /// a system preset it says why the field is dimmed; otherwise `reason`
+    /// a built-in preset it says why the field is dimmed; otherwise `reason`
     /// does, when there is one.
     fn card(
         &self,
@@ -741,17 +840,6 @@ impl Form<'_> {
             None => base,
         };
         super::groups::card(r, label, &text, reason, false);
-    }
-
-    /// Outlines the row a search jumped to and scrolls it into view once.
-    fn mark(&self, ui: &Ui, label: &str, rect: egui::Rect) {
-        if self.highlight.label != Some(label) {
-            return;
-        }
-        super::settings_window::paint_highlight(ui, rect, self.t);
-        if self.highlight.scroll.replace(false) {
-            ui.scroll_to_rect(rect, Some(egui::Align::Center));
-        }
     }
 
     /// A checkbox in the widget column, with the hover card of `setting`.
@@ -786,13 +874,12 @@ impl Form<'_> {
         v: &mut bool,
     ) {
         let dot = self.is_modified(key).then_some(self.t.accent_layout);
-        let at = paint_text(ui, "", ui.visuals().text_color(), dot);
+        paint_text(ui, "", ui.visuals().text_color(), dot);
         let r = ui
             .add_enabled_ui(extra.reason.is_none(), |ui| ui.checkbox(v, label))
             .inner;
         set_name(ui, &r, &self.name(label, key));
         self.card(&r, label, setting, extra.reason, extra.note);
-        self.mark(ui, label, at.union(r.rect));
         ui.end_row();
     }
 }
@@ -808,21 +895,94 @@ fn action_card(r: &Response, title: &str, text: &str, reason: Option<&str>) {
 fn num(ui: &mut Ui, on: bool, v: &mut f64, decimals: usize, kind: NumKind) -> Response {
     let salt = ui.next_auto_id();
     let spec = Number::new(Field::new(kind)).decimals(0, decimals);
-    calc::number(ui, salt, on, v, &spec).0
+    number(ui, salt, on, v, &spec)
 }
 
 /// A whole-number field that takes a calculation; it keeps to its type's
 /// limits.
 fn int<T: egui::emath::Numeric>(ui: &mut Ui, on: bool, v: &mut T) -> Response {
     let salt = ui.next_auto_id();
-    calc::number(ui, salt, on, v, &Number::new(Field::plain())).0
+    number(ui, salt, on, v, &Number::new(Field::plain()))
 }
 
 /// A USB id: four hex digits, no calculation.
 fn hex_id(ui: &mut Ui, on: bool, v: &mut u16) -> Response {
     let salt = ui.next_auto_id();
     let spec = Number::hex(4).width(48.0);
-    calc::number(ui, salt, on, v, &spec).0
+    number(ui, salt, on, v, &spec)
+}
+
+/// What the field being typed into says while a form draws for
+/// [`with_typed`].
+#[derive(Debug, Clone, Default, PartialEq)]
+enum Typing {
+    /// Nothing yet.
+    #[default]
+    Asked,
+    /// The draft holds the number.
+    Put,
+    /// Its text cannot be read, for this reason.
+    Unread(String),
+}
+
+/// Where a form keeps its [`Typing`].
+fn typing_id() -> egui::Id {
+    egui::Id::unique("flatcraft-preset-typing")
+}
+
+/// A number field of a form. For the time of [`with_typed`], `v` also takes
+/// what is being typed and does not count yet.
+fn number<T: egui::emath::Numeric>(
+    ui: &mut Ui,
+    salt: egui::Id,
+    on: bool,
+    v: &mut T,
+    spec: &Number<'_>,
+) -> Response {
+    let r = calc::number(ui, salt, on, v, spec).0;
+    let wanted = ui.data(|d| d.get_temp::<Typing>(typing_id()).is_some());
+    if wanted && let Some(typed) = calc::typed(ui.ctx(), r.id, spec) {
+        let said = match typed {
+            Ok(typed) => {
+                *v = typed;
+                Typing::Put
+            }
+            Err(why) => Typing::Unread(why),
+        };
+        ui.data_mut(|d| d.insert_temp(typing_id(), said));
+    }
+    r
+}
+
+/// Draws a form of the draft with `add`. A number that is being typed does
+/// not count before its field is left, but the person may leave the whole
+/// workspace first, by a key or a menu item: the draft as it would be then
+/// is kept beside it ([`keep_typed`]).
+fn with_typed(ui: &mut Ui, st: &mut ProfilesState, add: impl FnOnce(&mut Ui, &mut ProfilesState)) {
+    // While one types nothing else changes the draft. A click may, and it
+    // also ends the typing: that frame keeps nothing.
+    let click = ui.input(|i| {
+        let asked = |e: &egui::Event| matches!(e, egui::Event::AccessKitActionRequest(_));
+        i.pointer.any_down() || i.pointer.any_released() || i.events.iter().any(asked)
+    });
+    let before = match &st.plotter {
+        Some(d) if !click && calc::editing(ui.ctx()).is_some() => Some(d.edit.clone()),
+        _ => None,
+    };
+    if before.is_some() {
+        ui.data_mut(|d| d.insert_temp(typing_id(), Typing::Asked));
+    }
+    add(ui, st);
+    let typing = ui.data_mut(|d| d.remove_temp::<Typing>(typing_id()));
+    let put = typing == Some(Typing::Put);
+    st.unread = match typing {
+        Some(Typing::Unread(why)) => Some(why),
+        _ => None,
+    };
+    st.typed = match (before, st.plotter.as_mut()) {
+        (Some(before), Some(d)) if put => Some(std::mem::replace(&mut d.edit, before)),
+        _ => None,
+    };
 }
 
 /// A combo box of `choices`; sets `value` to the picked one.
@@ -847,23 +1007,50 @@ fn combo<T: PartialEq + Clone>(
         .response
 }
 
-/// Two columns: the preset list and the editor.
+/// The groups of the preset list, each with its heading: the presets
+/// `mine` that fit the picked machine, then the other built-in ones and the
+/// other ones of the person. No preset is in two of them. A group without
+/// a preset is left out, but for "Yours" while the person has none at all.
+fn groups<'a>(
+    presets: &'a [PresetInfo],
+    mine: &[String],
+) -> Vec<(&'static str, Vec<&'a PresetInfo>)> {
+    let fits: Vec<&PresetInfo> = mine
+        .iter()
+        .filter_map(|id| presets.iter().find(|p| p.id == *id))
+        .collect();
+    let rest = |system: bool| -> Vec<&PresetInfo> {
+        presets
+            .iter()
+            .filter(|p| p.system == system && !mine.contains(&p.id))
+            .collect()
+    };
+    let none_own = presets.iter().all(|p| p.system);
+    let mut out = vec![
+        (FOR_THIS_MACHINE, fits),
+        (BUILT_IN, rest(true)),
+        (YOURS, rest(false)),
+    ];
+    out.retain(|(heading, list)| !list.is_empty() || (*heading == YOURS && none_own));
+    out
+}
+
+/// The preset list: the groups under their headings. Returns the preset
+/// that was clicked.
 fn preset_list(
     ui: &mut Ui,
-    presets: &[PresetInfo],
+    groups: &[(&str, Vec<&PresetInfo>)],
     selected: Option<&str>,
     t: &Tokens,
 ) -> Option<String> {
     let mut picked = None;
-    for (system, heading) in [(true, "System"), (false, "User")] {
+    for (heading, presets) in groups {
         ui.label(
-            RichText::new(heading)
+            RichText::new(*heading)
                 .font(metrics::section_title())
                 .color(t.text_dim),
         );
-        let mut any = false;
-        for p in presets.iter().filter(|p| p.system == system) {
-            any = true;
+        for p in presets {
             let on = selected == Some(p.id.as_str());
             let r = ui.add(egui::Button::selectable(on, list_name(ui, &p.name, t)));
             // The whole name stays the row's name.
@@ -878,8 +1065,8 @@ fn preset_list(
                 picked = Some(p.id.clone());
             }
         }
-        if !any {
-            ui.label(RichText::new("None yet. Save one from a system preset.").color(t.text_dim));
+        if presets.is_empty() {
+            ui.label(RichText::new(NONE_YET).color(t.text_dim));
         }
         ui.add_space(metrics::SPACE_8);
     }
@@ -907,6 +1094,35 @@ pub fn list_name(ui: &Ui, name: &str, t: &Tokens) -> egui::text::LayoutJob {
     job
 }
 
+/// The name for a copy of the preset `name`, for Save as and every other
+/// way to make one: "My ..." for a
+/// built-in one, the name itself for an own one, each with the next free
+/// number when a preset of `presets` has it ("My Cameo (2)", then "(3)").
+pub(crate) fn copy_name(name: &str, system: bool, presets: &[PresetInfo]) -> String {
+    let free = |n: &str| {
+        let n = n.to_lowercase();
+        presets.iter().all(|p| p.name.to_lowercase() != n)
+    };
+    let base = if system {
+        format!("My {name}")
+    } else {
+        // "My Cameo (2)" counts on from "My Cameo".
+        let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+        name.strip_suffix(')')
+            .and_then(|n| n.rsplit_once(" ("))
+            .filter(|(_, n)| number(n))
+            .map_or(name, |(base, _)| base)
+            .to_string()
+    };
+    if free(&base) {
+        return base;
+    }
+    (2..)
+        .map(|n| format!("{base} ({n})"))
+        .find(|n| free(n))
+        .unwrap_or(base)
+}
+
 /// The preset an editor shows, for its buttons.
 struct PresetLine<'a> {
     kind: Kind,
@@ -916,6 +1132,8 @@ struct PresetLine<'a> {
     has_parent: bool,
     changed: bool,
     problems: &'a [String],
+    /// Every preset, for the name Save as offers.
+    presets: &'a [PresetInfo],
 }
 
 /// What the buttons under an editor ask for: the Save as and the Delete
@@ -943,6 +1161,7 @@ fn preset_buttons(
         has_parent,
         changed,
         problems,
+        presets,
     } = preset;
     let PresetAsks {
         save_as: st_save_as,
@@ -972,7 +1191,7 @@ fn preset_buttons(
             action_card(
                 &r,
                 "Save preset",
-                "Writes your changes into this user preset's file.",
+                "Writes your changes into your preset's file.",
                 why,
             );
             if calc::click(ui, &r) {
@@ -980,20 +1199,17 @@ fn preset_buttons(
             }
         }
         // Save as writes too, so it waits for valid fields like Save.
-        let r = ui.add_enabled(
-            problems.is_empty(),
-            egui::Button::new("Save as user preset..."),
-        );
+        let r = ui.add_enabled(problems.is_empty(), egui::Button::new(SAVE_AS));
         action_card(
             &r,
-            "Save as user preset",
-            "Saves this preset under a new name as your own user preset. It inherits from this one, so everything you leave alone keeps up with it.",
+            SAVE_AS_TITLE,
+            "Saves this preset under a new name as your own preset. It inherits from this one, so everything you leave alone keeps up with it.",
             (!problems.is_empty()).then_some(FIX_PROBLEMS_FIRST),
         );
         if calc::click(ui, &r) {
             *st_save_as = Some(SaveAs {
                 kind: Some(kind),
-                name: format!("My {name}"),
+                name: copy_name(name, system, presets),
                 error: None,
             });
         }
@@ -1014,7 +1230,7 @@ fn preset_buttons(
             action_card(
                 &r,
                 "Delete preset",
-                "Removes this user preset's file, after you say yes. A preset that an open document or the default uses is not deleted, and neither is one that other presets inherit from.",
+                "Removes your preset's file, after you say yes. A preset that an open document or the default uses is not deleted, and neither is one that other presets inherit from.",
                 None,
             );
             if r.clicked() {
@@ -1025,7 +1241,7 @@ fn preset_buttons(
     if system {
         ui.label(
             RichText::new(
-                "System presets are read-only. Save a user preset to change it. It keeps up with this one for everything you leave alone.",
+                "Built-in presets stay as they are. Make your own copy to change a value. It keeps up with this one for everything you leave alone.",
             )
             .color(t.text_dim),
         );
@@ -1037,9 +1253,16 @@ fn preset_buttons(
     }
 }
 
-/// The plotter preset list in the left column. A pick with unsaved edits
-/// asks first.
-fn plotter_list(ui: &mut Ui, st: &mut ProfilesState, view: &View, t: &Tokens, height: f32) {
+/// The plotter preset list in the left column. Returns the preset that was
+/// clicked.
+fn plotter_list(
+    ui: &mut Ui,
+    st: &ProfilesState,
+    view: &View,
+    mine: &[String],
+    t: &Tokens,
+) -> Option<String> {
+    let height = ui.available_height();
     ui.vertical(|ui| {
         ui.set_width(LIST_WIDTH);
         egui::ScrollArea::vertical()
@@ -1047,34 +1270,41 @@ fn plotter_list(ui: &mut Ui, st: &mut ProfilesState, view: &View, t: &Tokens, he
             .max_height(height)
             .show(ui, |ui| {
                 let sel = st.plotter.as_ref().map(|d| d.id.as_str());
-                if let Some(id) = preset_list(ui, &view.plotters, sel, t) {
-                    if st.plotter.as_ref().is_some_and(Draft::changed) {
-                        st.leave = Some(Leave::Plotter(id));
-                    } else {
-                        st.want_plotter = Some(id);
-                    }
-                }
-            });
-    });
+                preset_list(ui, &groups(&view.plotters, mine), sel, t)
+            })
+            .inner
+    })
+    .inner
 }
 
-/// Width of the preset list column.
-/// The preset list (a fixed size, see docs/design/ui-rules.md).
+/// The width of the preset list (a fixed size, see docs/design/ui-rules.md).
 const LIST_WIDTH: f32 = 176.0;
 
-/// The name, origin and Save buttons of the selected plotter preset, then
-/// `body` with the draft. The Plotters and the Mats page share it.
+/// The machines beside a preset page.
+pub(crate) struct Fits<'a> {
+    /// The presets that fit the picked machine, first in the list.
+    pub(crate) mine: &'a [String],
+    /// What the page says about the machines of its preset.
+    pub(crate) uses: Option<&'a Uses>,
+    /// What the person asked for there.
+    pub(crate) asked: &'a mut Vec<Do>,
+}
+
+/// The name, origin and Save buttons of the selected plotter preset with
+/// the machines that use it, then `body` with the draft. The Presets and
+/// the Mats tab share it.
 fn plotter_page(
     ui: &mut Ui,
     st: &mut ProfilesState,
     view: &View,
+    fits: Fits<'_>,
     t: &Tokens,
     actions: &mut Vec<Action>,
     body: impl FnOnce(&mut Ui, &mut ProfilesState, &View, &Tokens),
 ) {
-    let height = ui.available_height();
+    let mut picked = None;
     ui.horizontal_top(|ui| {
-        plotter_list(ui, st, view, t, height);
+        picked = plotter_list(ui, st, view, fits.mine, t);
         ui.separator();
         let Some(d) = st.plotter.as_ref() else {
             if let Some((Kind::Plotter, id, e)) = &st.load_error {
@@ -1093,7 +1323,15 @@ fn plotter_page(
         let changed = d.changed();
         let mut revert = false;
         ui.vertical(|ui| {
-            header(ui, &name, parent.as_deref(), system, t);
+            // The parent by its name, as the list shows it.
+            let based_on = parent.as_deref().map(|id| {
+                let info = view.plotters.iter().find(|p| p.id == id);
+                info.map_or(id, |p| p.name.as_str())
+            });
+            header(ui, &name, based_on, system, t);
+            if let Some(uses) = fits.uses {
+                uses.line(ui, t, fits.asked);
+            }
             preset_buttons(
                 ui,
                 PresetLine {
@@ -1104,6 +1342,7 @@ fn plotter_page(
                     has_parent: parent.is_some(),
                     changed,
                     problems: &problems,
+                    presets: &view.plotters,
                 },
                 t,
                 || Request::SavePlotter {
@@ -1118,32 +1357,39 @@ fn plotter_page(
                     actions,
                 },
             );
+            if let Some(uses) = fits.uses {
+                uses.offer(ui, t, changed, fits.asked);
+            }
             ui.separator();
-            body(ui, st, view, t);
+            with_typed(ui, st, |ui, st| body(ui, st, view, t));
         });
         if revert && let Some(d) = st.plotter.as_mut() {
             d.edit = d.saved.clone();
         }
     });
+    // After the form: a number field the click left counts by now.
+    if let Some(id) = picked {
+        show_plotter(st, id);
+    }
 }
 
-/// The Plotters page: the preset list and the plotter form.
+/// The Presets tab: the preset list and the plotter form.
 pub(crate) fn plotters_page(
     ui: &mut Ui,
     st: &mut ProfilesState,
     view: &View,
+    fits: Fits<'_>,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    plotter_page(ui, st, view, t, actions, |ui, st, _, t| {
+    plotter_page(ui, st, view, fits, t, actions, |ui, st, _, t| {
         let Some(d) = st.plotter.as_mut() else { return };
-        let hl = &st.highlight;
         let out = &mut st.notes_request;
         egui::ScrollArea::vertical()
             .id_salt("flatcraft-profiles-plotter-form")
             .max_height(ui.available_height())
             .show(ui, |ui| {
-                plotter_form(ui, d, hl, t);
+                plotter_form(ui, d, t);
                 *out = notes_field(ui, Kind::Plotter, d).or(out.take());
             });
     });
@@ -1152,16 +1398,17 @@ pub(crate) fn plotters_page(
     }
 }
 
-/// The Mats page: the preset list and the mats of the selected plotter
+/// The Mats tab: the preset list and the mats of the selected plotter
 /// preset, which "Save preset" stores with it.
 pub(crate) fn mats_page(
     ui: &mut Ui,
     st: &mut ProfilesState,
     view: &View,
+    fits: Fits<'_>,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    plotter_page(ui, st, view, t, actions, |ui, st, view, t| {
+    plotter_page(ui, st, view, fits, t, actions, |ui, st, view, t| {
         let ProfilesState {
             plotter: Some(d),
             notice,
@@ -1169,7 +1416,6 @@ pub(crate) fn mats_page(
             mat,
             hex,
             hex_editing,
-            highlight,
             ..
         } = st
         else {
@@ -1191,7 +1437,6 @@ pub(crate) fn mats_page(
                     MatsView {
                         in_use: &in_use,
                         parent: parent_media,
-                        highlight,
                         default_colour: if t.is_dark() {
                             view.mat_default.1
                         } else {
@@ -1207,39 +1452,25 @@ pub(crate) fn mats_page(
                     t,
                 );
                 ui.add_space(metrics::SPACE_16);
-                // A row search can jump to, like the form rows.
-                let at = ui
-                    .vertical(|ui| {
-                        ui.label(RichText::new("Calibration").font(metrics::heading()));
-                        ui.label(CALIBRATION_LATER);
-                        ui.label(
-                            RichText::new(
-                                "The mat assistant, which finds where the printed grid of your mat starts, arrives there too.",
-                            )
-                            .color(t.text_dim),
-                        );
-                    })
-                    .response
-                    .rect;
-                let f = Form {
-                    modified: &[],
-                    t,
-                    highlight,
-                    system: false,
-                };
-                f.mark(ui, "Calibration", at);
+                ui.label(RichText::new("Calibration").font(metrics::heading()));
+                ui.label(CALIBRATION_LATER);
+                ui.label(
+                    RichText::new(
+                        "The mat assistant, which finds where the printed grid of your mat starts, arrives there too.",
+                    )
+                    .color(t.text_dim),
+                );
             });
     });
 }
 
-/// What the Mats page says about calibration.
+/// What the Mats tab says about calibration.
 pub const CALIBRATION_LATER: &str = "The calibration wizard is coming soon.";
 
-fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highlight, t: &Tokens) {
+fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, t: &Tokens) {
     let f = Form {
         modified: &d.modified,
         t,
-        highlight,
         system: d.system,
     };
     let p = &mut d.edit;
@@ -1562,7 +1793,7 @@ fn hpgl_rows(
                 max: f64::from(hi),
                 ..Field::plain()
             };
-            calc::number(ui, salt, send, &mut v, &Number::new(field)).0
+            number(ui, salt, send, &mut v, &Number::new(field))
         },
     );
     if let Some(s) = speed {
@@ -1680,7 +1911,7 @@ fn corners(ui: &mut Ui, f: &Form<'_>, p: &mut PlotterProfile) {
     let hpgl = matches!(p.protocol, Protocol::Hpgl { .. });
     let mut notes: Vec<String> = Vec::new();
     match &reason {
-        // The card of a system preset says that it is read-only. A copy of
+        // The card of a built-in preset says that it stays as it is. A copy of
         // it still has the reason.
         Some(text) if f.system => notes.push(format!("{CORNERS_NEXT} {text}")),
         Some(_) => {}
@@ -1722,12 +1953,10 @@ fn fresh_mat_id(base: &str, taken: &[&str]) -> String {
 }
 
 /// What the Mats section reads besides the draft: the mats documents use,
-/// the parent's mats, the search highlight and the default mat colour of
-/// the theme.
+/// the parent's mats and the default mat colour of the theme.
 struct MatsView<'a> {
     in_use: &'a [&'a str],
     parent: &'a [Media],
-    highlight: &'a Highlight,
     default_colour: [u8; 3],
 }
 
@@ -1752,7 +1981,6 @@ fn mats(
     let MatsView {
         in_use,
         parent,
-        highlight,
         default_colour,
     } = view;
     let MatsState {
@@ -1764,7 +1992,6 @@ fn mats(
     let f = Form {
         modified: &d.modified,
         t,
-        highlight,
         system: d.system,
     };
     ui.label(
@@ -1958,7 +2185,6 @@ fn mats(
     let f = Form {
         modified: &mat_modified,
         t,
-        highlight,
         system,
     };
     let m = &mut media[i];
@@ -2196,7 +2422,7 @@ pub const CUT_PAST_CORNERS: &str = "Cut past corners (mm)";
 pub const NOTES_UNCHANGED: &str = "The notes did not change, so there is nothing to save.";
 
 /// The notes of a preset, under its form. They are always the person's
-/// own, so the field is open on a system preset too: there "Save notes"
+/// own, so the field is open on a built-in preset too: there "Save notes"
 /// stores them beside the preset, which stays as it ships. On a user
 /// preset "Save preset" stores them with the rest, and on one without a
 /// parent (where Save preset is dimmed) "Save notes" writes them into its
@@ -2228,7 +2454,7 @@ fn notes_field<T: PresetNotes + PartialEq>(
     let changed = d.edit.notes() != d.saved.notes();
     let b = ui.add_enabled(changed, egui::Button::new("Save notes"));
     let what = if d.system {
-        "Stores your notes on this system preset in your own settings folder. The preset itself stays as it ships."
+        "Stores your notes on this built-in preset in your own settings folder. The preset itself stays as it ships."
     } else {
         "Stores your notes in this preset's file. Nothing else in it changes."
     };
@@ -2289,7 +2515,7 @@ fn save_as_dialog(
     let mut close = false;
     egui::Modal::new(egui::Id::unique("flatcraft-profiles-save-as")).show(ctx, |ui| {
         ui.set_width(metrics::SMALL_DIALOG_W);
-        ui.label(RichText::new("Save as user preset").font(metrics::title()));
+        ui.label(RichText::new(SAVE_AS_TITLE).font(metrics::title()));
         ui.add_space(metrics::SPACE_4);
         let r = ui.text_edit_singleline(&mut dialog.name);
         set_name(ui, &r, "Preset name");
@@ -2302,13 +2528,14 @@ fn save_as_dialog(
         if let Some(e) = &dialog.error {
             ui.label(RichText::new(e).color(t.danger));
         }
+        ui.add(egui::Label::new(RichText::new(SAVE_AS_LINE).color(t.text_dim)).wrap());
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.horizontal(|ui| {
             let c = ui.button("Create");
             action_card(
                 &c,
                 "Create",
-                "Saves the new user preset under this name. The name needs at least one letter or digit. Its file is named after it, starting with user-, so it never clashes with a built-in preset.",
+                "Saves your new preset under this name. The name needs at least one letter or digit. Its file is named after it, starting with user-, so it never clashes with a built-in preset.",
                 None,
             );
             if c.clicked() || enter {
@@ -2399,6 +2626,81 @@ fn delete_dialog(
         Some(_) => st.confirm_delete = None,
         None => {}
     }
+}
+
+/// Saves a copy of the preset `id` for one machine, as "Save as my own
+/// preset..." would: with the same name and id, and every value left to the
+/// preset it is a copy of.
+pub(crate) fn make_copy(
+    s: &mut flatcraft_engine::session::Session,
+    id: &str,
+) -> Result<super::toasts::CopyMade, String> {
+    let listed = presets(s);
+    let mut p = s
+        .profiles
+        .plotter_unchecked(id)
+        .map_err(|e| e.to_string())?;
+    let system = listed.iter().any(|i| i.id == id && i.system);
+    let name = copy_name(&p.name, system, &listed);
+    let mut taken: Vec<&str> = listed.iter().map(|i| i.id.as_str()).collect();
+    // A file that can't be read keeps its id taken.
+    let broken = s.profiles.diagnostics().iter();
+    taken.extend(broken.filter_map(|d| d.path.file_stem()?.to_str()));
+    let new = new_preset_id(&name, &taken);
+    p.id.clone_from(&new);
+    p.name.clone_from(&name);
+    p.inherits = Some(id.to_string());
+    s.profiles
+        .save_user_plotter(&p, id)
+        .map_err(|e| format!("Cannot save {name}: {e}"))?;
+    Ok(super::toasts::CopyMade { id: new, name })
+}
+
+/// Deletes the copy `copy` of the preset `of` again while it is nothing but
+/// a copy: no value, name or note of it changed, none is waiting to be
+/// saved, and nothing uses it. Else it stays, without a word: it is a
+/// preset of the person's like any other.
+pub(crate) fn drop_copy(app: &mut FlatCraftApp, copy: &super::toasts::CopyMade, of: &str) {
+    let id = copy.id.as_str();
+    let st = &mut app.ui.profiles;
+    keep_typed(st);
+    let open = st.plotter.as_ref().is_some_and(|d| d.id == id);
+    if open && unsaved(st) {
+        return;
+    }
+    {
+        let mut s = lock(&app.session);
+        let (Ok(now), Ok(first)) = (
+            s.profiles.plotter_unchecked(id),
+            s.profiles.plotter_unchecked(of),
+        ) else {
+            return;
+        };
+        let changed = !s.profiles.modified_plotter_fields(id).is_empty()
+            || now.name != copy.name
+            || now.notes != first.notes;
+        let on_it = |p: &str| flatcraft_device::imitated_or_self(p) == id;
+        let used = !s.machines.users_of(id).is_empty()
+            || on_it(&s.prefs.default_plotter)
+            || s.docs.iter().any(|d| on_it(&d.document.job.plotter_id));
+        // The store keeps a preset that others inherit from.
+        if changed || used || s.profiles.delete_user_plotter(id).is_err() {
+            return;
+        }
+    }
+    if open {
+        forget_open(app);
+    }
+}
+
+/// The open preset is deleted: the tabs go back to the preset of the picked
+/// machine.
+fn forget_open(app: &mut FlatCraftApp) {
+    let st = &mut app.ui.profiles;
+    st.plotter = None;
+    st.want_plotter = None;
+    st.leave = None;
+    app.ui.manage.followed = None;
 }
 
 /// Runs a request of the window. Every write happens under the session
@@ -2535,7 +2837,7 @@ fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
             )
         } else if let Some(name) = machine {
             Err(format!(
-                "The machine {name} uses it, so it was not deleted. Pick another preset for {name} in Manage machines first."
+                "The machine {name} uses it, so it was not deleted. Pick another preset for {name} in the Machine tab first."
             ))
         } else {
             match kind {
@@ -2547,12 +2849,8 @@ fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
     };
     match result {
         Ok(()) => {
-            let st = &mut app.ui.profiles;
             match kind {
-                Kind::Plotter => {
-                    st.plotter = None;
-                    st.want_plotter = None;
-                }
+                Kind::Plotter => forget_open(app),
             }
             app.toast(Toast::info(format!("Deleted {name}.")));
         }
@@ -2575,6 +2873,29 @@ mod tests {
             "user-vellum-3"
         );
         assert_eq!(new_preset_id("!!!", &[]), "");
+    }
+
+    #[test]
+    fn a_copy_is_offered_a_free_name() {
+        let preset = |name: &str| PresetInfo {
+            id: slug(name),
+            name: name.into(),
+            system: false,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        };
+        let all = ["Cameo", "My Cameo", "my cameo (2)", "File (HPGL)"].map(preset);
+        for (name, system, offered) in [
+            ("Cameo", true, "My Cameo (3)"),
+            ("Portrait", true, "My Portrait"),
+            ("My Cameo", false, "My Cameo (3)"),
+            ("My Cameo (2)", false, "My Cameo (3)"),
+            ("File (HPGL)", false, "File (HPGL) (2)"),
+        ] {
+            assert_eq!(copy_name(name, system, &all), offered, "{name}");
+        }
     }
 
     #[test]

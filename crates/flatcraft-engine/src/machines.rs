@@ -758,6 +758,30 @@ impl Machines {
             .unwrap_or_default()
     }
 
+    /// The machines that use the preset `id`, in list order.
+    pub fn users_of(&self, id: &str) -> Vec<&Machine> {
+        self.list.iter().filter(|m| m.profile_id == id).collect()
+    }
+
+    /// The USB machines that may use the preset `id` and do not:
+    /// [`Machines::presets_for`] lists it for them. The family of `id` is
+    /// resolved once, and each machine's preset once.
+    pub fn could_use(&self, profiles: &ProfileStore, id: &str) -> Vec<&Machine> {
+        let Some(root) = family_root(profiles, id) else {
+            return Vec::new();
+        };
+        if !usb_family(profiles, &root).iter().any(|p| p.id == id) {
+            return Vec::new();
+        }
+        self.list
+            .iter()
+            .filter(|m| {
+                m.profile_id != id
+                    && family_root(profiles, &m.profile_id).as_deref() == Some(root.as_str())
+            })
+            .collect()
+    }
+
     /// Points the machine `id` at the plotter preset `profile_id`, in this
     /// copy only, for a caller that writes through [`Machines::update`]
     /// (`Session::set_machine_preset` checks the machine is idle there).

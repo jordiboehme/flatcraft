@@ -128,7 +128,7 @@ pub fn same_model_added(name: &str) -> String {
 
 /// The card of [`flatcraft_engine::jobs::usb::SEVERAL`] in the Machines
 /// panel.
-pub const SEVERAL_CARD: &str = "More than one plotter of this model is plugged in, and FlatCraft does not know which one is this machine. Pick it in Manage machines under Plotter. Plotters without a serial number cannot be told apart: connect only one of them at a time.";
+pub const SEVERAL_CARD: &str = "More than one plotter of this model is plugged in, and FlatCraft does not know which one is this machine. Pick it in Machines under Plotter. Plotters without a serial number cannot be told apart: connect only one of them at a time.";
 
 /// The dimmed entry of "Plotter over USB" while no plotter is found.
 pub const NO_PLOTTER_FOUND: &str = "No plotter found";
@@ -351,9 +351,9 @@ pub struct DevicePoll {
     pub(crate) last: Option<Instant>,
     /// The listing that runs on the worker thread.
     pub(crate) pending: Option<Receiver<Result<Vec<Found>, LinkError>>>,
-    /// List at the next frame (Manage machines opened).
+    /// List at the next frame (the person went to Machines).
     pub(crate) soon: bool,
-    /// Manage machines was open at the last frame.
+    /// Machines showed at the last frame.
     manage_open: bool,
     /// The machines with a mark (reset or Eject) whose job is being sent
     /// now (`JobRunner::sending_on`): the mark is the job's own, so no
@@ -451,8 +451,8 @@ impl super::FlatCraftApp {
         {
             ctx.request_repaint_after(ELSEWHERE_EVERY);
         }
-        // Manage machines lists what is plugged in now.
-        let manage = self.ui.manage.open;
+        // Machines lists what is plugged in now.
+        let manage = self.ui.workspace == super::Workspace::Machines;
         if manage && !self.devices.manage_open {
             self.devices.soon = true;
         }

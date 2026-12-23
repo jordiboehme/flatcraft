@@ -172,7 +172,7 @@ fn back_to_prepare(h: &mut AppHarness) {
 }
 
 fn open_manage(h: &mut AppHarness) {
-    app_mut(h).ui.manage.show();
+    app_mut(h).ui.workspace = flatcraft::ui::Workspace::Machines;
     h.run_plan();
     h.run_plan();
 }
@@ -359,13 +359,13 @@ fn add_lists_the_connected_plotters() {
     assert!(!added.needs_reset);
     // Picked at once, and connected in the list.
     assert_eq!(app(&h).ui.manage.selected.as_ref(), Some(&added.id));
-    // The same plotter cannot be added twice: the menu's entry (after the
+    // The same plotter cannot be added twice: the menu's entry (not the
     // list's row of the new machine) is dimmed and says why.
     open_add_menu(&mut h);
     let again = h
         .query_all_by_role_and_label(Role::Button, "Silhouette Cameo 2")
-        .last()
-        .unwrap();
+        .find(|n| n.accesskit_node().is_disabled())
+        .expect("the dimmed entry of the menu");
     assert!(again.accesskit_node().is_disabled());
     again.hover();
     h.run_plan();
@@ -470,17 +470,17 @@ fn an_untested_model_says_so_in_add_card_and_check() {
         .click();
     h.run_plan();
     h.run_plan();
-    // The Cameo 4's row in Manage machines says it, the Cameo 2's not.
+    // The Cameo 4's row in Machines says it, the Cameo 2's not.
     assert_eq!(h.query_all_by_label(usb_ui::UNTESTED).count(), 1);
     assert!(card_says(&mut h, usb_ui::UNTESTED, usb_ui::UNTESTED_CARD));
     // The machine cards in the Machines panel: the same.
-    app_mut(&mut h).ui.manage.open = false;
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     open_panel(&mut h);
     assert_eq!(h.query_all_by_label(usb_ui::UNTESTED).count(), 1);
     assert!(card_says(&mut h, usb_ui::UNTESTED, usb_ui::UNTESTED_CARD));
     app_mut(&mut h).set_machines_open(false);
-    // Close Manage machines, send a job: the start check says it too.
+    // Send a job: the start check says it too.
     run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-4" }));
     import_square(&s);
     h.run_plan();
@@ -698,7 +698,7 @@ fn a_running_usb_job_shows_no_reset() {
     open_manage(&mut h);
     h.get_by_role_and_label(Role::Button, "Cameo").click();
     h.run_plan();
-    assert!(no_reset(&h), "Manage machines during a healthy job");
+    assert!(no_reset(&h), "Machines during a healthy job");
     // A click from a frame drawn before the job started finds the job
     // holding the plotter: the job's mark stays.
     app_mut(&mut h).clear_reset_mark(&machine);
@@ -1156,7 +1156,7 @@ fn a_job_sent_by_another_window_shows_no_reset() {
     // The window looks at the lock file at most every ELSEWHERE_EVERY,
     // not at every frame.
     drop(other);
-    app_mut(&mut h).ui.manage.open = false;
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     open_panel(&mut h);
     h.run_plan();
     assert!(
@@ -3245,14 +3245,14 @@ fn hpgl_untested_card_asks_for_a_100_mm_line() {
     ));
     runner(&s).cancel(id);
     back_to_prepare(&mut h);
-    // Its row in Manage machines and its card in the Machines panel too.
+    // Its row in Machines and its card in the Machines panel too.
     open_manage(&mut h);
     assert!(card_says(
         &mut h,
         usb_ui::UNTESTED,
         usb_ui::UNTESTED_HPGL_CARD
     ));
-    app_mut(&mut h).ui.manage.open = false;
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     open_panel(&mut h);
     assert!(card_says(
@@ -3483,16 +3483,15 @@ fn a_ladder_only_job_shows_only_rate() {
     assert_eq!(d.ladders.len(), 1);
 }
 
-/// More... on the end note while the Journal is open: "How did it go?"
-/// opens over the Journal at once.
+/// More... on the end note in the Journal: "How did it go?" opens there.
 #[test]
-fn more_opens_how_did_it_go_over_the_journal() {
+fn more_opens_how_did_it_go_in_the_journal() {
     let (_dir, s, mut h, _clock, _machine) = usb_job_done();
     let entry = newest_entry(&s);
-    app_mut(&mut h).ui.journal.show();
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Journal;
     h.run_plan();
     tap(&mut h, outcome::MORE_TAP);
     let d = app(&h).ui.outcome.as_ref().expect("How did it go? opens");
     assert_eq!(d.entry, entry.id);
-    assert!(app(&h).ui.journal.open, "over the Journal");
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Journal);
 }

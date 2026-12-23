@@ -22,6 +22,7 @@ pub mod debug;
 pub mod devices;
 pub mod dialog;
 pub mod export_dialog;
+pub(crate) mod file_looks;
 pub mod files;
 pub mod fonts;
 pub mod frame;
@@ -41,6 +42,7 @@ pub mod left_out;
 pub mod line_style;
 pub(crate) mod lines;
 pub mod long;
+pub mod machines;
 pub mod machines_panel;
 pub mod manage_machines;
 pub mod materials;
@@ -241,7 +243,7 @@ enum SaveFirst {
     Save(flatcraft_engine::save_offer::SaveTarget),
 }
 
-/// The four places of the app.
+/// The places of the app, each a row of [`frame::WORKSPACES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Workspace {
     #[default]
@@ -250,6 +252,10 @@ pub enum Workspace {
     Prepare,
     /// Every job: what runs now, what waits next and what ran lately.
     Jobs,
+    /// Every job ever sent, and how it went.
+    Journal,
+    /// The person's machines: the list, and what each one is.
+    Machines,
 }
 
 impl Workspace {
@@ -263,13 +269,13 @@ impl Workspace {
 
     /// Whether this workspace shows the open document. The one question
     /// every action on the document asks before it runs: Undo, Redo,
-    /// Export, the Journal's and the Materials window's values.
+    /// Export and the Materials window's values.
     pub fn shows_document(self) -> bool {
         frame::row(self).document
     }
 
     /// Why an action on the document is dimmed here: `home` on Home,
-    /// `elsewhere` in another workspace that does not show it (Jobs),
+    /// `elsewhere` in another workspace that does not show it,
     /// `None` where it shows.
     pub fn away_why(self, home: &'static str, elsewhere: &'static str) -> Option<&'static str> {
         if self.shows_document() {
@@ -281,12 +287,12 @@ impl Workspace {
         }
     }
 
-    /// The text a recent project's last workspace is stored as. Home and
-    /// Jobs are never stored: neither shows the document.
+    /// The text a recent project's last workspace is stored as. Only one
+    /// that shows the document is ever stored.
     pub fn saved_key(self) -> Option<&'static str> {
         use flatcraft_engine::prefs::{RECENT_LAYOUT, RECENT_PREPARE};
         match self {
-            Workspace::Home | Workspace::Jobs => None,
+            Workspace::Home | Workspace::Jobs | Workspace::Journal | Workspace::Machines => None,
             Workspace::Layout => Some(RECENT_LAYOUT),
             Workspace::Prepare => Some(RECENT_PREPARE),
         }
@@ -294,7 +300,7 @@ impl Workspace {
 
     /// Reads a stored workspace. Files from 0.1.0 to 0.3.x hold "Prepare"
     /// (now Layout) or "Cut" (now Prepare); new files hold the keys of
-    /// [`Workspace::saved_key`]. It never gives Home or Jobs.
+    /// [`Workspace::saved_key`], so it never gives another workspace.
     pub fn from_saved(text: &str) -> Option<Workspace> {
         use flatcraft_engine::prefs::{RECENT_LAYOUT, RECENT_PREPARE};
         match text {
@@ -374,11 +380,11 @@ pub struct UiState {
     pub start_check: start_check::StartChecks,
     /// The Machines panel and its indicator.
     pub machines: machines_panel::MachinesPanel,
-    /// The Manage machines dialog.
+    /// The Machines workspace.
     pub manage: manage_machines::ManageState,
     /// The jobs and their rows (Now, Next, Recent).
     pub jobs: jobs::JobsState,
-    /// The Journal window.
+    /// The Journal: its table, its filters and its details.
     pub journal: journal::JournalState,
     /// The "It didn't cut right..." helper.
     pub troubleshoot: troubleshoot::TroubleshootState,
@@ -649,7 +655,7 @@ pub enum Action {
     /// link, the quality check's "Show in Simulator" and a send to the
     /// simulator that landed.
     ShowSimulation,
-    /// Open this plotter in Settings, in the presets (the reading guide
+    /// Open this plotter in Machines, in the presets (the reading guide
     /// of a test sheet, for the blade offset, the scale and the mirror).
     EditPlotter(String),
     /// Send this document's job (`job.send`, as the person) to the
@@ -720,6 +726,15 @@ pub enum Action {
         machine: Option<flatcraft_engine::machines::MachineId>,
         plotter_id: String,
     },
+    /// A preset of a machine in the Machine list: your machine `machine`
+    /// uses `preset` from now on, in every design
+    /// ([`FlatCraftApp::use_preset`]), and becomes where the job of document
+    /// `doc_id` goes.
+    PickPreset {
+        doc_id: u64,
+        machine: flatcraft_engine::machines::MachineId,
+        preset: String,
+    },
     /// The Send key: sends the job of document `doc_id` like the Send
     /// button, only in Prepare and only when the button could be pressed;
     /// otherwise a notice says why.
@@ -778,9 +793,9 @@ pub enum Action {
     OpenMaterials {
         select: Option<String>,
     },
-    /// Open the Journal (Window menu, the Jobs bar's "Open the
-    /// journal").
-    OpenJournal,
+    /// Home's "All recipes (n)": goes to the Journal and lists only the
+    /// recipes.
+    ShowRecipes,
     /// "Save as my setting" on the Job card: `values` become the person's
     /// setting for `material` (named `name`) on `machine`. Not a command:
     /// agents cannot make a setting.
@@ -2416,7 +2431,7 @@ impl FlatCraftApp {
                 .into_iter()
                 .chain(s.profiles.developer_plotters())
                 .find(|p| p.id == preset_id && !p.simulator);
-            // A plotter over USB is added in Manage machines, where FlatCraft
+            // A plotter over USB is added in Machines, where FlatCraft
             // sees which plotter it is (its serial).
             let usb = s.profiles.plotter(preset_id).is_ok_and(|p| {
                 flatcraft_engine::machines::kind(&p) == flatcraft_engine::machines::MachineKind::Usb
@@ -2744,8 +2759,12 @@ impl FlatCraftApp {
                     }
                 }
             }
-            long::Then::MakeAgain { path, entry, said } => {
-                self.made_again_opened(&path, &entry, said, &v);
+            long::Then::MakeAgain { path, entry, after } => {
+                let landed = match &job.work {
+                    long::Work::Design { landed, .. } => landed.take(),
+                    _ => None,
+                };
+                self.design_landed(&path, &entry, after, landed, &v);
             }
             long::Then::Sample => {
                 for w in v["warnings"].as_array().into_iter().flatten() {
@@ -3871,7 +3890,7 @@ impl FlatCraftApp {
                     Some(Err(e)) => self.toast(Toast::error(person_text(&e))),
                 }
             }
-            // Where the design does not show (Home, Jobs) the key and a
+            // Where the design does not show (Home, Jobs, the Journal) the key and a
             // late click change nothing: the person would not see it.
             Action::Undo(_) | Action::Redo(_) if !self.ui.workspace.shows_document() => {}
             // Undo with a bridge line in progress drops its last point
@@ -3906,11 +3925,7 @@ impl FlatCraftApp {
             }
             Action::SetWorkspace(w) => self.ui.workspace = w,
             Action::ShowSimulation => self.show_simulation(),
-            Action::EditPlotter(id) => {
-                self.ui.settings.page = settings_window::Page::Plotters;
-                self.ui.profiles.want_plotter = Some(id);
-                self.ui.show_settings = true;
-            }
+            Action::EditPlotter(id) => self.show_preset(id),
             Action::TestPatterns => {
                 if let Some(doc_id) = self.new_project() {
                     self.run_on(doc_id, "tools.test_patterns", json!({}));
@@ -3922,6 +3937,15 @@ impl FlatCraftApp {
                 machine,
                 plotter_id,
             } => self.pick_machine(doc_id, machine, &plotter_id),
+            Action::PickPreset {
+                doc_id,
+                machine,
+                preset,
+            } => {
+                if self.use_preset(&machine, &preset, Some(doc_id)) {
+                    self.pick_machine(doc_id, Some(machine), &preset);
+                }
+            }
             Action::Send { doc_id, plotter_id } => {
                 // The first send that goes through folds the test cut card
                 // of its material (in `sent`), never a failed one and never
@@ -3943,8 +3967,8 @@ impl FlatCraftApp {
                 params,
             } => self.use_last_good(ctx, job, doc_id, params),
             Action::MakeAgain(entry) => {
-                let said = recipes::made_again(recipes::name(&entry));
-                self.make_again(*entry, said);
+                let after = recipes::PutBack::recipe(recipes::name(&entry));
+                self.make_again(*entry, after);
             }
             Action::PutBack { doc_id } => {
                 self.run_on(doc_id, "job.put_back", json!({}));
@@ -4047,9 +4071,9 @@ impl FlatCraftApp {
                 include_serials,
             } => self.save_debug_report(include_design, include_serials),
             Action::ShowSettings => self.ui.show_settings = true,
-            Action::ManageMachines => self.ui.manage.show(),
+            Action::ManageMachines => self.show_machines(),
             Action::OpenMaterials { select } => self.ui.materials.show(select),
-            Action::OpenJournal => self.open_journal(),
+            Action::ShowRecipes => self.open_recipes(),
             Action::SaveSetting {
                 material,
                 name,
@@ -4252,6 +4276,7 @@ impl FlatCraftApp {
 
     /// Closes the window without asking again.
     fn close_window(&mut self, ctx: &egui::Context) {
+        self.store_typed_name();
         self.ui.closing = true;
         self.ui.unsaved = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -4994,10 +5019,8 @@ impl FlatCraftApp {
             }
         };
         match asked {
-            // The person asked for it: over the Journal it opens at once,
-            // as the Journal's own Rate... does. Behind any other dialog
-            // it waits its turn.
-            Ok(d) if journal_on_top(&self.ui) => self.ui.outcome = Some(d),
+            // It opens in the next frame; behind a dialog it waits its
+            // turn.
             Ok(d) => self.ui.outcome_next.push_back(d),
             Err(why) => self.toast(Toast::error(why)),
         }
@@ -5168,7 +5191,7 @@ impl FlatCraftApp {
         }
         .saved_key()
         .expect("Layout and Prepare have a key");
-        // A workspace that does not show the document (Home, Jobs) keeps
+        // A workspace that does not show the document (Home, Jobs, the Journal) keeps
         // the one stored; a new entry starts in Layout.
         let keep = !self.ui.workspace.shows_document();
         let result = lock(&self.session).update_prefs(|p| {
@@ -5450,7 +5473,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let mut actions = Vec::new();
     let (active, open) = {
         let mut s = lock(&app.session);
-        // A preset edit in Settings may change the knife: Auto-arrange
+        // A preset edit in Machines may change the knife: Auto-arrange
         // groups arrange again, once per edit.
         s.refresh_arrangements();
         let open: Vec<u64> = s.docs.iter().map(|d| d.id()).collect();
@@ -5489,6 +5512,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_machines();
     app.pump_devices(&ctx);
     app.pump_jobs();
+    app.pump_journal(&ctx);
+    app.pump_manage(&ctx);
     app.pump_kept_jobs(&ctx);
     app.take_job_pictures(&ctx);
     app.pump_held_design();
@@ -5540,6 +5565,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_awake();
     app.pump_os_quit(&ctx);
     app.ui.prepare.panels.window_w = ctx.content_rect().width();
+    app.guard_preset();
     // A dialog keeps the keys: Escape closes or cancels it, and Delete or
     // Cmd+Z must not change the document behind it.
     let modal = modal_open(app);
@@ -5592,6 +5618,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         app.sysclip.look();
     }
     if focused {
+        app.ui.journal.look_again();
         app.ui.prepare.sources.check_pending = true;
         // Another window may have opened or thrown away a recovered copy.
         home::refresh_recovered(app);
@@ -5876,6 +5903,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     );
     app.machines_panel(&ctx);
     app.jobs_panel(&ctx);
+    app.journal_asks(&ctx);
     app.ui.debug.window_rect = None;
     if app.ui.show_debug && frame::row(workspace).debug {
         debug::show(&ctx, app, &mut actions);
@@ -5887,10 +5915,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if app.ui.show_settings {
         settings_window::show(&ctx, app, &mut actions);
     }
-    // Over the Settings window when it opened from there.
-    app.manage_machines(&ctx);
-    // Opened from the Jobs bar in this frame, it shows at once.
-    app.draw_journal(&ctx);
+    app.machines_workspace(&ctx);
     let now = (app.clock)();
     let t = app.tokens;
     if app.ui.about.open {
@@ -5950,16 +5975,13 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let now = (app.clock)();
     app.check_sources(&ctx, now);
     app.keep_resets_current();
-    // The Undo of a Remove in the Journal lasts while the Journal is open.
-    if !app.ui.journal.open {
-        app.ui
-            .toasts
-            .retain(|t| !matches!(t.action, Some(toasts::ToastAction::RestoreEntries { .. })));
-    }
     app.drop_stale_ratings(now);
-    // Behind Materials or Manage machines a notice cannot be clicked: its
-    // clock stands until the dialog closes, so it does not fade unread.
-    let behind = app.ui.materials.open || app.ui.manage.open;
+    // Behind Materials or a question of Machines (Remove, or about a
+    // preset) a notice cannot be clicked: its clock stands until the
+    // dialog closes, so it does not fade unread.
+    let behind = app.ui.materials.open
+        || app.ui.manage.remove.is_some()
+        || profiles_window::asking(&app.ui.profiles);
     for t in &mut app.ui.toasts {
         t.set_behind(behind, now);
     }
@@ -5987,11 +6009,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // notices keep their keys and clicks while it is open.
     toasts::set_behind_dialog(&ctx, notices_behind(&app.ui));
     let events = toasts::show(&ctx, &mut app.ui.toasts, &t, now, reduce, place, right_free);
-    // Only while no dialog stands over the Journal: the Stop question or
-    // "How did it go?" stays above the notices.
-    if journal_on_top(&app.ui) && !app.ui.toasts.is_empty() {
-        toasts::bring_to_front(&ctx);
-    } else if app.ui.toasts.iter().any(|t| {
+    if app.ui.toasts.iter().any(|t| {
         matches!(
             t.action,
             Some(toasts::ToastAction::Rate { .. } | toasts::ToastAction::ChangeRating { .. })
@@ -6048,6 +6066,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 if let Err(e) = put {
                     app.toast(Toast::error(format!("{}{e}", journal::PUT_BACK_FAILED)));
                 }
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, back @ toasts::ToastAction::PresetBack { .. }) => {
+                app.preset_back(id, back);
                 ctx.request_repaint();
             }
             toasts::Event::Action(
@@ -6109,33 +6131,23 @@ impl FlatCraftApp {
 }
 
 /// A dialog that owns the keyboard is open: About, Settings, Materials, Trace, Rename, Export, unsaved changes,
-/// the "How did it go?" question or the Journal: while one is open, "How
-/// did it go?" after a cut, the Stop question and the folder picker wait.
+/// a question about a preset,
+/// or the "How did it go?" question: while one is open, "How did it go?"
+/// after a cut, the Stop question and the folder picker wait. The Trace
+/// window counts too.
 /// The tool cards and the start check cards in Jobs are not dialogs.
 pub fn modal_open(app: &FlatCraftApp) -> bool {
-    other_modal_open(&app.ui) || app.ui.journal.open
-}
-
-/// The Journal is open and no other dialog stands over it (the Stop
-/// question, "How did it go?", Settings and the rest of
-/// [`other_modal_open`]): its keys and the notices above it are its own.
-pub(crate) fn journal_on_top(ui: &UiState) -> bool {
-    ui.journal.open && !other_modal_open(ui)
-}
-
-/// The dialogs and the Trace window.
-pub(crate) fn other_modal_open(ui: &UiState) -> bool {
-    ui.trace.is_some() || modal_dialog_open(ui)
+    app.ui.trace.is_some() || modal_dialog_open(&app.ui)
 }
 
 /// True when a dialog stands over the notices: they take no keys and no
-/// clicks then. The Journal on top keeps its notices usable, and so does
-/// the Trace window, which stands beside the document, not over it.
+/// clicks then. The Trace window stands beside the document, not over it,
+/// and keeps them usable.
 pub(crate) fn notices_behind(ui: &UiState) -> bool {
     modal_dialog_open(ui)
 }
 
-/// [`other_modal_open`] without the Trace window.
+/// [`modal_open`] without the Trace window.
 fn modal_dialog_open(ui: &UiState) -> bool {
     ui.about.open
         || ui.show_settings
@@ -6146,10 +6158,10 @@ fn modal_dialog_open(ui: &UiState) -> bool {
         || ui.troubleshoot.open
         || ui.outcome.is_some()
         || ui.machines.stop.is_some()
-        || ui.manage.open
         || ui.manage.remove.is_some()
         || ui.materials.open
         || ui.home.discard.is_some()
+        || profiles_window::asking(&ui.profiles)
 }
 
 /// Keeps the window open while documents have unsaved changes, a long
@@ -6171,6 +6183,9 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
     let busy = app.long.busy();
     let jobs = app.unfinished_jobs() > 0;
     if dirty.is_empty() && !busy && !jobs {
+        // The window closes now: a machine's name typed and not left yet
+        // counts, as it does when Machines is left.
+        app.store_typed_name();
         return;
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

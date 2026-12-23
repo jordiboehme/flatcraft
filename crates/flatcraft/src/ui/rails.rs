@@ -47,7 +47,7 @@ pub const MACHINES_BELOW: f32 = 1600.0;
 pub const JOURNAL_BELOW: f32 = 900.0;
 
 /// How many side panels there are.
-pub const PANEL_COUNT: usize = 6;
+pub const PANEL_COUNT: usize = 7;
 
 /// Which side panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +64,8 @@ pub enum SidePanel {
     Jobs,
     /// Journal, right: the details of the picked job.
     Journal,
+    /// Machines, left: the list of your machines.
+    MachineList,
 }
 
 impl SidePanel {
@@ -76,12 +78,21 @@ impl SidePanel {
             SidePanel::Machines => 3,
             SidePanel::Jobs => 4,
             SidePanel::Journal => 5,
+            SidePanel::MachineList => 6,
         }
     }
 
     /// The name of the panel in the words of the tooltips.
     pub fn title(self) -> &'static str {
         super::panel::panel(self).title
+    }
+
+    /// The panel in a sentence: "the Objects panel", "the machine list".
+    fn called(self) -> String {
+        match super::panel::panel(self).called {
+            Some(called) => called.to_string(),
+            None => format!("the {} panel", self.title()),
+        }
     }
 
     fn what(self) -> &'static str {
@@ -135,6 +146,7 @@ impl Panels {
             p.panel_machines,
             p.panel_jobs,
             p.panel_journal,
+            p.panel_machine_list,
         ]
     }
 
@@ -215,6 +227,7 @@ impl Panels {
             p.panel_machines,
             p.panel_jobs,
             p.panel_journal,
+            p.panel_machine_list,
         ] = users;
     }
 }
@@ -677,7 +690,7 @@ pub fn show_rail_at(
         Side::Left => egui::Panel::left(id),
         Side::Right => egui::Panel::right(id),
     };
-    let name = format!("Open the {} panel. {}", kind.title(), summary.full());
+    let name = format!("Open {}. {}", kind.called(), summary.full());
     let mut clicked = false;
     let shown = panel
         .exact_size(RAIL_W)
@@ -691,7 +704,7 @@ pub fn show_rail_at(
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             groups::card(
                 &resp,
-                &format!("Open the {} panel", kind.title()),
+                &format!("Open {}", kind.called()),
                 &format!(
                     "{}. This is {}. Click anywhere on the strip to open it.{}",
                     summary.full(),
@@ -741,13 +754,14 @@ pub fn panel_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// The accessible name of the button that collapses the panel `kind`.
 pub fn collapse_name(kind: SidePanel) -> String {
-    format!("Collapse the {} panel", kind.title())
+    format!("Collapse {}", kind.called())
 }
 
 /// The hover card of the button that collapses the panel `kind`.
 pub fn collapse_card(kind: SidePanel) -> String {
     format!(
-        "Folds this panel into a thin strip to give the canvas more room. The strip still shows a short summary. Click it to open the panel again. This is {}.",
+        "Folds this panel into a thin strip to give {} more room. The strip still shows a short summary. Click it to open the panel again. This is {}.",
+        super::panel::panel(kind).room,
         kind.what()
     )
 }

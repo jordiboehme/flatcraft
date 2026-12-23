@@ -264,6 +264,7 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.sysclip.busy()
         || app.ui.start_check.looking()
         || app.ui.jobs.kept.looking()
+        || app.ui.journal.looks_for_files()
         || reads_job_pictures(app)
 }
 
@@ -948,4 +949,26 @@ impl RunPlan for AppHarness {
 pub fn snapping_on(h: &mut AppHarness) {
     app_mut(h).ui.prepare.snapping.on = true;
     h.run_plan();
+}
+
+/// The dialog with the title `title`.
+pub fn dialog<'a>(h: &'a AppHarness, title: &'a str) -> egui_kittest::Node<'a> {
+    use egui_kittest::kittest::Queryable as _;
+    h.query_all_by_role(egui::accesskit::Role::Dialog)
+        .find(|d| d.query_all_by_label(title).next().is_some())
+        .unwrap_or_else(|| panic!("no dialog {title}"))
+}
+
+/// The button `name` of the dialog with the title `title`: the screen
+/// behind it may have a button of that name too.
+pub fn dialog_button<'a>(
+    h: &'a AppHarness,
+    title: &'a str,
+    name: &'a str,
+) -> egui_kittest::Node<'a> {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    dialog(h, title)
+        .query_all_by_role(egui::accesskit::Role::Button)
+        .find(|n| n.accesskit_node().label().as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("no button {name} in {title}"))
 }

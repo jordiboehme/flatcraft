@@ -11,7 +11,7 @@ use super::icons::Icon;
 use super::prepare::{RibbonTab, Snapshot};
 use super::rails::SidePanel;
 use super::theme::Tokens;
-use super::{FlatCraftApp, Workspace, cut_bar, jobs, panel, toasts};
+use super::{FlatCraftApp, Workspace, cut_bar, jobs, journal, machines, panel, toasts};
 
 pub use super::panel::FrameCx;
 
@@ -26,6 +26,11 @@ pub enum Toolbar {
     CutBar,
     /// The Jobs bar.
     JobsBar,
+    /// The Journal's bar: the search field and the filters.
+    JournalBar,
+    /// The Machines bar: Add machine and Remove. The switcher's list names
+    /// the tabs of the main view instead: they are what Machines holds.
+    MachinesBar,
 }
 
 impl Toolbar {
@@ -36,16 +41,20 @@ impl Toolbar {
             Toolbar::Ribbon => RibbonTab::ALL.iter().map(|t| t.name()).collect(),
             Toolbar::CutBar => cut_bar::GROUPS.iter().map(|g| g.title()).collect(),
             Toolbar::JobsBar => jobs::bar::GROUPS.iter().map(|g| g.title()).collect(),
+            Toolbar::JournalBar => journal::bar::GROUPS.iter().map(|g| g.title()).collect(),
+            Toolbar::MachinesBar => machines::Tab::ALL.iter().map(|t| t.name()).collect(),
         }
     }
 
     /// Draws it right of the workspace tile. The ribbon and the Prepare bar
     /// need the document's snapshot and draw nothing without one; the
-    /// Jobs bar never reads it.
+    /// bars of Jobs, the Journal and Machines never read it.
     pub fn show(self, ui: &mut Ui, cx: &mut FrameCx<'_>) {
         match (self, cx.snap) {
             (Toolbar::HomeBand, _) => super::switcher::home_band(ui, &cx.app.tokens),
             (Toolbar::JobsBar, _) => jobs::bar::show(ui, cx),
+            (Toolbar::JournalBar, _) => journal::bar::show(ui, cx),
+            (Toolbar::MachinesBar, _) => machines::bar::show(ui, cx),
             (Toolbar::Ribbon, Some(snap)) => {
                 let app = &mut *cx.app;
                 super::ribbon::show(ui, &mut app.ui.prepare, snap, cx.actions);
@@ -78,6 +87,12 @@ pub enum MainView {
     /// Jobs' preview of the picked job or step (`jobs/preview.rs`). It
     /// never reads the snapshot.
     Jobs,
+    /// The Journal's table (`journal/table.rs`). It never reads the
+    /// snapshot.
+    Journal,
+    /// The picked machine of Machines (`machines/view.rs`). It never reads
+    /// the snapshot.
+    Machines,
 }
 
 impl MainView {
@@ -85,7 +100,8 @@ impl MainView {
     /// them) and the state its panels read.
     pub fn before_panels(self, ui: &mut Ui, cx: &mut FrameCx<'_>) {
         match self {
-            MainView::Home | MainView::Jobs => {}
+            MainView::Home | MainView::Jobs | MainView::Machines => {}
+            MainView::Journal => journal::before_panels(ui, cx),
             MainView::Arrange => {
                 if let Some(snap) = self.snapshot(cx) {
                     Self::arrange_before_panels(ui, cx, snap);
@@ -99,7 +115,7 @@ impl MainView {
         }
     }
 
-    /// The snapshot a view other than Home and Jobs draws with.
+    /// The snapshot a view of the open document draws with.
     fn snapshot<'a>(self, cx: &FrameCx<'a>) -> Option<&'a Snapshot> {
         let snap = cx.snap;
         debug_assert!(snap.is_some(), "{self:?} draws only with a snapshot");
@@ -149,6 +165,8 @@ impl MainView {
                 }
             }
             MainView::Jobs => jobs::preview::show(ui, cx),
+            MainView::Journal => journal::table::view(ui, cx),
+            MainView::Machines => machines::view::show(ui, cx),
         }
     }
 
@@ -194,29 +212,20 @@ impl MainView {
                 banner: None,
                 debug: None,
             }),
-            // Jobs' preview takes the place of a canvas.
-            MainView::Jobs => app.ui.jobs.preview.rect.map(|canvas| toasts::Place {
-                canvas,
-                report: None,
-                pills: None,
-                bar: None,
-                banner: None,
-                debug: None,
-            }),
+            // Jobs' preview, the Journal's table and the picked machine
+            // take the place of a canvas.
+            MainView::Jobs => app.ui.jobs.preview.rect.map(toasts::Place::over),
+            MainView::Journal => app.ui.journal.rect.map(toasts::Place::over),
+            MainView::Machines => app.ui.manage.rect.map(toasts::Place::over),
             // Home has no canvas: the bottom-right corner, left of the
             // Machines rail, unless the docked Machines panel covers it
             // (its footer holds Manage machines...); then the room left of
             // the panel.
-            MainView::Home => app.ui.machines.rect.map(|panel| toasts::Place {
-                canvas: egui::Rect::from_min_max(
+            MainView::Home => app.ui.machines.rect.map(|panel| {
+                toasts::Place::over(egui::Rect::from_min_max(
                     egui::pos2(ctx.content_rect().left(), panel.top()),
                     egui::pos2(panel.left(), panel.bottom()),
-                ),
-                report: None,
-                pills: None,
-                bar: None,
-                banner: None,
-                debug: None,
+                ))
             }),
         }
     }
@@ -249,12 +258,13 @@ pub struct WorkspaceRow {
     /// The number on the workspace's marker; 0 shows none.
     pub marker: fn(&FlatCraftApp) -> usize,
     /// It shows the open document: a snapshot is taken for it, and it is
-    /// stored as a recent project's workspace. Home and Jobs do not.
+    /// stored as a recent project's workspace. Home, Jobs, the Journal
+    /// and Machines do not.
     pub document: bool,
 }
 
 /// The workspaces, in the order of [`Workspace`].
-pub static WORKSPACES: [WorkspaceRow; 4] = [
+pub static WORKSPACES: [WorkspaceRow; 6] = [
     WorkspaceRow {
         workspace: Workspace::Home,
         name: "Home",
@@ -321,6 +331,40 @@ pub static WORKSPACES: [WorkspaceRow; 4] = [
         debug: true,
         in_switcher: true,
         marker: jobs_marker,
+        document: false,
+    },
+    WorkspaceRow {
+        workspace: Workspace::Journal,
+        name: "Journal",
+        icon: Icon::Journal,
+        accent: |t| t.accent_journal,
+        ink: |t| t.journal_ink,
+        purpose: "Every job you ever sent, and how it went.",
+        toolbar: Toolbar::JournalBar,
+        main: MainView::Journal,
+        left: &[],
+        right: &[SidePanel::Journal],
+        machines_dock: false,
+        debug: false,
+        in_switcher: true,
+        marker: no_marker,
+        document: false,
+    },
+    WorkspaceRow {
+        workspace: Workspace::Machines,
+        name: "Machines",
+        icon: Icon::Machines,
+        accent: |t| t.accent_machines,
+        ink: |t| t.machines_ink,
+        purpose: "Your machines, their plotter presets and their mats.",
+        toolbar: Toolbar::MachinesBar,
+        main: MainView::Machines,
+        left: &[SidePanel::MachineList],
+        right: &[],
+        machines_dock: false,
+        debug: true,
+        in_switcher: true,
+        marker: no_marker,
         document: false,
     },
 ];

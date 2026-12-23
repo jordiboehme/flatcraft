@@ -23,6 +23,7 @@ use super::bar::NOTHING_PICKED;
 use super::tree::{CanRun, JobRow, LOOKING, RowKey, Source};
 use super::{Ask, JobsState, Pick, person_name};
 use crate::ui::cut::SEND_REST;
+use crate::ui::recipes::PutBack;
 use crate::ui::sends::Pending;
 use crate::ui::start_check::USE_LATE_WHY;
 use crate::ui::toasts::Toast;
@@ -43,22 +44,22 @@ pub const JUST_RUN: &str =
 /// The button that puts a job's settings back on its design.
 pub const USE: &str = jn::USE;
 /// Its card.
-pub const USE_CARD: &str = "Opens this job's project file and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Then change what you like and send it from Prepare.";
+pub const USE_CARD: &str = jn::USE_CARD;
 /// Why it is dimmed until the disk said whether the project file is there.
 pub const FILE_LOOKING: &str = "FlatCraft is looking for this job's project file.";
 /// Why it is dimmed for a job of a design without a project file, which may
-/// have been saved later. The Journal puts settings on the open design, so
-/// it needs no file, but as many steps as the job has
+/// have been saved later. The Journal's "Use on the open design" needs no
+/// file, but as many steps as the job has
 /// ([`flatcraft_engine::journal::use_plan`]).
-pub const NEVER_SAVED: &str = "This design had no project file when the job was sent, so FlatCraft does not know which file to open. To get its settings back, open a design in Layout that has as many steps as this job. Then open Journal in the Window menu, pick the job and press Use these settings.";
+pub const NEVER_SAVED: &str = "This design had no project file when the job was sent, so FlatCraft does not know which file to open. To get its settings back, open a design in Layout that has as many steps as this job. Then go to the Journal, pick the job and press Use on the open design.";
 /// Why it is dimmed when the project file is gone, and what an open of it
 /// that finds no file says.
-pub const FILE_GONE: &str = "The project file of this job is not there any more. To get its settings back, open a design in Layout that has as many steps as this job. Then open Journal in the Window menu, pick the job and press Use these settings.";
+pub const FILE_GONE: &str = "The project file of this job is not there any more. To get its settings back, open a design in Layout that has as many steps as this job. Then go to the Journal, pick the job and press Use on the open design.";
 /// [`NEVER_SAVED`] on the card of a job that waits: the Journal does not
 /// have that one yet, only the earlier job it repeats.
-pub const NEVER_SAVED_INSTEAD: &str = "This design had no project file when the job was sent, so FlatCraft does not know which file to open. To get its settings back, open a design in Layout that has as many steps as the earlier job. Then open Journal in the Window menu, pick that job and press Use these settings. Cancel this one, you do not need it then.";
+pub const NEVER_SAVED_INSTEAD: &str = "This design had no project file when the job was sent, so FlatCraft does not know which file to open. To get its settings back, open a design in Layout that has as many steps as the earlier job. Then go to the Journal, pick that job and press Use on the open design. Cancel this one, you do not need it then.";
 /// [`FILE_GONE`] on the same card.
-pub const FILE_GONE_INSTEAD: &str = "The project file of this job is not there any more. To get its settings back, open a design in Layout that has as many steps as the earlier job. Then open Journal in the Window menu, pick that job and press Use these settings. Cancel this one, you do not need it then.";
+pub const FILE_GONE_INSTEAD: &str = "The project file of this job is not there any more. To get its settings back, open a design in Layout that has as many steps as the earlier job. Then go to the Journal, pick that job and press Use on the open design. Cancel this one, you do not need it then.";
 /// Why it is dimmed for a job the log does not have.
 pub const NOT_LOGGED: &str = "This job is not in the journal, so FlatCraft has no settings to put back. Send it again from Prepare.";
 
@@ -68,7 +69,7 @@ pub const USE_WORKS: &str = "Use these settings still works.";
 pub const USE_LATER: &str = "Use these settings works once the job of its open design is over.";
 /// The same while [`USE`] has no project file to open: the Journal puts
 /// the settings on an open design with as many steps.
-pub const USE_IN_JOURNAL: &str = "To get its settings back, open a design in Layout that has as many steps as this job. Then open Journal in the Window menu, pick the job and press Use these settings.";
+pub const USE_IN_JOURNAL: &str = "To get its settings back, open a design in Layout that has as many steps as this job. Then go to the Journal, pick the job and press Use on the open design.";
 
 /// What the button does, up to its last sentence, for a job or one step.
 fn puts(what: &str) -> String {
@@ -92,7 +93,7 @@ pub fn run_card(row: Option<&JobRow>, step: bool) -> String {
 pub type Run =
     Arc<dyn Fn(&Mutex<Session>, &str, Option<usize>) -> Result<JobId, CommandError> + Send + Sync>;
 /// Whether a file is there.
-pub type There = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+pub type There = crate::ui::file_looks::There;
 
 /// Why "Run it again" is dimmed for the pick: the first reason that fits.
 pub fn run_why(st: &JobsState) -> Option<String> {
@@ -156,15 +157,22 @@ pub(super) fn ask(st: &JobsState) -> Option<Ask> {
 pub fn use_why(st: &JobsState, row: &JobRow) -> Option<&'static str> {
     match &row.key {
         RowKey::Job(_) => Some(NOT_LOGGED),
-        RowKey::Entry(_) => file_why(st, row.project.as_deref()).or_else(|| st.held.as_ref()?.why),
+        // The picked job has a [`Held`] while its design is open.
+        RowKey::Entry(_) => file_why(st, row.project.as_deref(), st.held.is_some())
+            .or_else(|| st.held.as_ref()?.why),
     }
 }
 
-/// Why the project `file` of a log entry cannot be opened.
-fn file_why(st: &JobsState, file: Option<&Path>) -> Option<&'static str> {
+/// Why the project `file` of a log entry cannot be opened. A design that
+/// is `open` needs no file: its tab comes to the front, as from the
+/// Journal.
+fn file_why(st: &JobsState, file: Option<&Path>, open: bool) -> Option<&'static str> {
     let Some(file) = file else {
         return Some(NEVER_SAVED);
     };
+    if open {
+        return None;
+    }
     match st.kept.there(file) {
         Some(true) => None,
         Some(false) => Some(FILE_GONE),
@@ -393,7 +401,7 @@ impl FlatCraftApp {
         let held = instead.held.as_ref().and_then(|h| h.why);
         held.filter(|why| *why == NOT_LOGGED)
             .or_else(|| {
-                let why = file_why(&self.ui.jobs, instead.project.as_deref())?;
+                let why = file_why(&self.ui.jobs, instead.project.as_deref(), doc_id.is_some())?;
                 Some(match why {
                     NEVER_SAVED => NEVER_SAVED_INSTEAD,
                     FILE_GONE => FILE_GONE_INSTEAD,
@@ -440,12 +448,12 @@ impl FlatCraftApp {
     }
 
     /// "Use these settings" of the job of `entry`: opens its project file
-    /// and puts its settings on it.
+    /// and puts its settings on it, as the Journal's button does.
     pub(super) fn use_settings_of(&mut self, entry: &str) {
         let log = lock(&self.session).cut_log();
         if let Some(e) = log.get(entry).cloned() {
-            let said = jn::used(&person_name(&e.document, e.path.is_some()));
-            self.make_again(e, said);
+            let name = person_name(&e.document, e.path.is_some());
+            self.make_again(e, PutBack::settings(&name));
         }
     }
 }

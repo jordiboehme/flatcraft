@@ -137,6 +137,9 @@ except the two files below.
 | Polygon | hexagon |
 | Star | star |
 | Jobs (workspace) | list-checks |
+| Journal (workspace) | notebook-text |
+| Filter (Journal bar group) | funnel |
+| Clear filters | funnel-x |
 | Pause (Jobs) | pause |
 | Stop (Jobs) | circle-stop |
 

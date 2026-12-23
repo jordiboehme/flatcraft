@@ -277,6 +277,76 @@ workspace = "Cut"
     assert_eq!(p.recent_details.len(), 2);
 }
 
+/// Files of 0.1.0 and 0.3.0 load with an Auto list in Machines, and every
+/// other value is as before.
+#[test]
+fn an_older_file_gets_an_auto_machine_list() {
+    use PanelUser::{Collapsed, None as Auto, Open};
+    let v010 = r#"
+theme = "Dark"
+panel_objects = "open"
+panel_settings = "open"
+panel_cut = "open"
+recent_projects = ["/tmp/a.flatcraft"]
+
+[[recent_details]]
+path = "/tmp/a.flatcraft"
+opened_unix_s = 1765000000
+workspace = "Prepare"
+"#;
+    let p = load(v010);
+    assert_eq!(p.panel_machine_list, Auto);
+    assert_eq!(
+        (p.panel_objects, p.panel_settings, p.panel_cut),
+        (Open, Open, Open)
+    );
+    assert_eq!((p.panel_machines, p.panel_jobs), (Auto, Auto));
+    assert_eq!(p.theme, Theme::Dark);
+    assert_eq!(p.recent_projects.len(), 1);
+    assert_eq!(p.recent_details[0].workspace, "Prepare");
+
+    let v030 = r#"
+theme = "Dark"
+panel_objects = "open"
+panel_settings = "open"
+panel_cut = "collapsed"
+panel_machines = "collapsed"
+jobs_list = 20
+ribbon_pins = ["panel.objects"]
+recent_projects = ["/tmp/a.flatcraft", "/tmp/b.flatcraft"]
+
+[[recent_details]]
+path = "/tmp/a.flatcraft"
+opened_unix_s = 1765000000
+workspace = "Prepare"
+
+[[recent_details]]
+path = "/tmp/b.flatcraft"
+opened_unix_s = 1765000100
+workspace = "Cut"
+"#;
+    let p = load(v030);
+    assert_eq!(p.panel_machine_list, Auto);
+    assert_eq!((p.panel_objects, p.panel_settings), (Open, Open));
+    assert_eq!((p.panel_cut, p.panel_machines), (Collapsed, Collapsed));
+    assert_eq!((p.panel_jobs, p.panel_journal), (Auto, Auto));
+    assert_eq!(p.ribbon_pins, ["panel.objects"]);
+    assert_eq!(p.recent_projects.len(), 2);
+    assert_eq!(p.recent_details.len(), 2);
+    assert_eq!(p.recent_details[1].workspace, "Cut");
+
+    // A choice round-trips.
+    let dir = tempfile::tempdir().unwrap();
+    let p = Preferences {
+        panel_machine_list: Collapsed,
+        ..Preferences::default()
+    };
+    p.save(dir.path()).unwrap();
+    let back = Preferences::load(dir.path());
+    assert_eq!(back.panel_machine_list, Collapsed);
+    assert_eq!(back.panel_journal, Auto);
+}
+
 #[test]
 fn the_details_panel_choice_round_trips() {
     let dir = tempfile::tempdir().unwrap();

@@ -410,7 +410,8 @@ pub fn cutting_steps(doc: &Document) -> Vec<StepId> {
 /// plotter's ranges; the blade depth as the blade setting only where the
 /// document's step has one (never on a pen step) and the blade is still
 /// known. An HPGL job's speed and force are never put back: the cutter's
-/// panel sets them. Everything left out gets a line that names it.
+/// panel sets them. Nor are those of a step the job ran with the other
+/// tool, and of a force ladder the force: it had several. Everything left out gets a line that names it.
 ///
 /// Refused when the job and the document have a different number of steps.
 pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
@@ -457,6 +458,12 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
                 "speed and force on step {} (set on the cutter's panel)",
                 l.name
             ));
+        } else if l.tool != step.tool {
+            let tools = match l.tool {
+                Tool::Pen => "the job drew it with a pen, this design cuts it with a blade",
+                Tool::Blade => "the job cut it with a blade, this design draws it with a pen",
+            };
+            left_out.push(format!("speed and force on step {} ({tools})", l.name));
         } else {
             put(
                 "speed",
@@ -464,12 +471,19 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
                 range(plotter.speed_range),
                 &mut left_out,
             );
-            put(
-                "force",
-                u32::from(l.force),
-                range(plotter.force_range),
-                &mut left_out,
-            );
+            if l.ladder.is_some() {
+                left_out.push(format!(
+                    "force on step {} (a force ladder tries several, so there is no one force to put back)",
+                    l.name
+                ));
+            } else {
+                put(
+                    "force",
+                    u32::from(l.force),
+                    range(plotter.force_range),
+                    &mut left_out,
+                );
+            }
         }
         put("passes", l.passes, passes_range, &mut left_out);
         if !l.material_id.is_empty() {

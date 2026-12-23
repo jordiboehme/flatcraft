@@ -55,7 +55,7 @@ pub const YOUR_PLOTTER: &str = "Your plotter";
 pub const YOUR_PLOTTER_CARD: &str = "The grade of the job as it is set up: your plotter corrects the knife inside the machine, where FlatCraft cannot look, so it has no grade.";
 pub const NOT_GRADED_SHORT: &str = "Not graded";
 pub const FLATCRAFT_FIX: &str = "With FlatCraft's correction";
-pub const FLATCRAFT_FIX_CARD: &str = "The grade the same job gets when FlatCraft corrects the knife instead (host compensation, with this plotter's blade offset). FlatCraft simulates it by itself, for this view only: the job, the plotter and what is sent stay exactly as they are. A good grade here means FlatCraft's correction is an option for this plotter; you switch it in Settings, Plotters.";
+pub const FLATCRAFT_FIX_CARD: &str = "The grade the same job gets when FlatCraft corrects the knife instead (host compensation, with this plotter's blade offset). FlatCraft simulates it by itself, for this view only: the job, the plotter and what is sent stay exactly as they are. A good grade here means FlatCraft's correction is an option for this plotter; you switch it in Machines, under Presets.";
 pub const NOT_COMPARED: &str = "not compared yet";
 /// The card's button after a failed compare: it tries again.
 pub const COMPARE_HOST: &str = "Compare with FlatCraft's correction";

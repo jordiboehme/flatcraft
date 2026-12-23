@@ -533,6 +533,7 @@ fn the_choices_round_trip_in_the_preferences() {
             PanelUser::Open,
             PanelUser::Collapsed,
             PanelUser::None,
+            PanelUser::Collapsed,
         ],
         &mut p4,
     );
@@ -541,6 +542,8 @@ fn the_choices_round_trip_in_the_preferences() {
     assert_eq!(p4.panel_cut, PanelUser::None);
     assert_eq!(p4.panel_jobs, PanelUser::Collapsed);
     assert!(rails::Panels::from_prefs(&p4).collapsed(SidePanel::Jobs));
+    assert_eq!(p4.panel_machine_list, PanelUser::Collapsed);
+    assert!(rails::Panels::from_prefs(&p4).collapsed(SidePanel::MachineList));
     // Older files without the keys read as "none".
     let p: Preferences = toml::from_str("theme = \"Dark\"").unwrap();
     assert_eq!(p.panel_objects, PanelUser::None);

@@ -41,7 +41,7 @@ How it works, in short: every rated cut says too shallow (it did not cut through
 
 Two more rules:
 
-- A setting belongs to the blade in the machine. Pick the blade in Manage machines; a setting made with another blade is not used, and it comes back when that blade is in again.
+- A setting belongs to the blade in the machine. Pick the blade in Machines; a setting made with another blade is not used, and it comes back when that blade is in again.
 - Only a job that ran to the end can be rated. For a job that stopped half way, send it again and rate that one.
 
 ## The Materials window

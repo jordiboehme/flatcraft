@@ -757,7 +757,8 @@ fn journal(theme: Theme, out: Out) {
     app_mut(&mut h).ui.journal = w
         .with_reader(Arc::new(move |_| log.clone()))
         .with_file_check(Arc::new(|_| true));
-    app_mut(&mut h).ui.journal.show();
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
+    h.step();
     wait_until(&mut h, |a| a.ui.journal.loading());
     // The recipe is the first row; its click picks it.
     let rect = app(&h).ui.journal.rect.expect("the journal is drawn");

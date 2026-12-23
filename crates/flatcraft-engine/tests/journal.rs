@@ -1120,7 +1120,12 @@ fn the_blade_setting_goes_only_where_the_step_has_one() {
     assert_eq!(step_row(&mut s, 1)["blade_setting"], 5);
     let plan = journal::use_plan(&s, &e).unwrap();
     assert!(plan.params["steps"][0].get("blade_setting").is_none());
-    assert!(plan.left_out.is_empty(), "{:?}", plan.left_out);
+    // Only the blade's speed and force are named.
+    assert!(
+        matches!(&plan.left_out[..], [l] if l.starts_with("speed and force on step")),
+        "{:?}",
+        plan.left_out
+    );
     assert_eq!(plan.params["steps"][1]["id"], two);
 }
 
@@ -1143,6 +1148,60 @@ fn use_plan_leaves_hpgl_speed_and_force_alone() {
             .contains(&"speed and force on step Cut (set on the cutter's panel)".to_string()),
         "{:?}",
         plan.left_out
+    );
+}
+
+/// A pen's speed and force are none for a knife, and the other way round.
+#[test]
+fn use_plan_leaves_speed_and_force_of_the_other_tool_out() {
+    use flatcraft_core::document::Tool;
+    let d = dirs();
+    let s = ready(&d);
+    let mut e = entry_of_steps(1);
+    e.steps[0].tool = Tool::Pen;
+    let plan = journal::use_plan(&s, &e).unwrap();
+    let item = &plan.params["steps"][0];
+    assert_eq!(item["material_id"], VINYL);
+    assert!(item.get("passes").is_some(), "{item}");
+    assert!(item.get("speed").is_none(), "{item}");
+    assert!(item.get("force").is_none(), "{item}");
+    assert_eq!(
+        plan.left_out,
+        [
+            "speed and force on step Cut (the job drew it with a pen, this design cuts it with a blade)"
+        ]
+    );
+    let mut s = ready(&d);
+    let pen = serde_json::json!({ "id": 1, "tool": "pen" });
+    s.execute("steps.set", pen, Origin::User).unwrap();
+    let plan = journal::use_plan(&s, &entry_of_steps(1)).unwrap();
+    assert_eq!(
+        plan.left_out,
+        [
+            "speed and force on step Cut (the job cut it with a blade, this design draws it with a pen)"
+        ]
+    );
+}
+
+/// The force of a ladder's first square is no setting of the job.
+#[test]
+fn use_plan_leaves_the_force_of_a_ladder_out() {
+    let d = dirs();
+    let s = ready(&d);
+    let mut e = entry_of_steps(1);
+    e.steps[0].speed = 3;
+    e.steps[0].ladder = Some(flatcraft_core::test_pattern::Ladder {
+        start_force: 5,
+        step: 2,
+        count: 3,
+    });
+    let plan = journal::use_plan(&s, &e).unwrap();
+    let item = &plan.params["steps"][0];
+    assert_eq!(item["speed"], 3);
+    assert!(item.get("force").is_none(), "{item}");
+    assert_eq!(
+        plan.left_out,
+        ["force on step Cut (a force ladder tries several, so there is no one force to put back)"]
     );
 }
 

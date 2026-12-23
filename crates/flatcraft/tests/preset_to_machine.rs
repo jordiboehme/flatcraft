@@ -1,0 +1,1410 @@
+//! A plotter preset a person made finds its way to their machine: the card
+//! on the preset's page, "Change its settings" on the Machine tab, and the
+//! presets of a machine in the machine list of Prepare and Layout.
+
+mod common;
+use common::RunPlan as _;
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use common::held::{run, runner, send};
+use common::{AppHarness, app, app_mut, import_square, undo_len};
+use egui::Key;
+use egui::accesskit::{Role, Toggled};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::cut_bar;
+use flatcraft::ui::devices::Polling;
+use flatcraft::ui::machines::{Tab, uses};
+use flatcraft::ui::prepare::Snapshot;
+use flatcraft::ui::profiles_window::{self as presets, SAVE_AS};
+use flatcraft::ui::toasts::{self, ToastAction};
+use flatcraft::ui::{Action, Workspace};
+use flatcraft_device::PresetInfo;
+use flatcraft_device::link::fake::{FakeEvent, FakeFinder};
+use flatcraft_device::link::{Finder, Found};
+use flatcraft_engine::jobs::JobId;
+use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED};
+use flatcraft_engine::machines::{EjectReason, Machine, MachineId, Machines, SaveTo};
+use flatcraft_engine::prefs::Preferences;
+use flatcraft_engine::session::{Origin, Session};
+use flatcraft_mcp::SharedSession;
+use serde_json::json;
+
+const CAMEO: &str = "silhouette-cameo-2";
+const NAME: &str = "Silhouette Cameo 2";
+const COPY: &str = "user-my-silhouette-cameo-2";
+const COPY_NAME: &str = "My Silhouette Cameo 2";
+const BUILT_IN_LINE: &str = "Silhouette Cameo 2 (built-in)";
+
+// ---------------------------------------------------------------- helpers
+
+/// A Cameo 2 with `serial` on the port `port`.
+fn plotter(serial: Option<&str>, port: &str) -> Found {
+    Found {
+        port: port.into(),
+        vid: 0x0b4d,
+        pid: 0x112b,
+        serial: serial.map(str::to_string),
+        strings: Default::default(),
+    }
+}
+
+/// An own preset in the store, before the session is made.
+fn own_preset(dir: &Path, id: &str, name: &str, body: &str) {
+    let plotters = dir.join("profiles/plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    let text = format!("id = \"{id}\"\nname = \"{name}\"\n{body}");
+    std::fs::write(plotters.join(format!("{id}.toml")), text).unwrap();
+}
+
+fn copy_of_the_cameo(dir: &Path, id: &str, name: &str) {
+    own_preset(dir, id, name, "inherits = \"silhouette-cameo-2\"\n");
+}
+
+fn preset_file(dir: &Path, id: &str) -> std::path::PathBuf {
+    dir.join("profiles/plotters").join(format!("{id}.toml"))
+}
+
+/// A session with File Output and the USB machines `usb` (preset, name,
+/// serial), and the plotters `found` on the bus.
+fn rig(
+    dir: &tempfile::TempDir,
+    usb: &[(&str, &str, &str)],
+    found: Vec<Found>,
+) -> (SharedSession, Vec<MachineId>, Arc<FakeFinder>) {
+    std::fs::create_dir_all(dir.path().join("output")).unwrap();
+    let mut machines = Machines::seeded(Some(dir.path().join("output")));
+    let ids = usb
+        .iter()
+        .map(|(preset, name, serial)| {
+            let info = PresetInfo {
+                id: (*preset).into(),
+                name: (*name).into(),
+                system: true,
+                inherits: None,
+                simulator: false,
+                developer: false,
+                import_hint: None,
+            };
+            machines.add_with_serial(&info, false, Some((*serial).into()))
+        })
+        .collect();
+    machines.save(dir.path()).unwrap();
+    let bus = Arc::new(FakeFinder::new(
+        found
+            .into_iter()
+            .map(|f| (f, vec![FakeEvent::status("0"); 4]))
+            .collect(),
+    ));
+    let profiles = flatcraft_device::ProfileStore::load(&dir.path().join("profiles")).unwrap();
+    let s = Session::with_finder(
+        profiles,
+        Preferences {
+            offer_save: false,
+            ..Preferences::default()
+        },
+        true,
+        dir.path().to_path_buf(),
+        Arc::clone(&bus) as Arc<dyn Finder>,
+    );
+    let s = Arc::new(Mutex::new(s));
+    if usb.iter().any(|(p, ..)| *p == CAMEO) {
+        run(&s, "job.set_plotter", json!({ "id": CAMEO }));
+    }
+    import_square(&s);
+    (s, ids, bus)
+}
+
+/// The owner's machine: a Cameo 2 on USB, plugged in, on the built-in
+/// preset, with a square of the open design on it.
+fn cameo(dir: &tempfile::TempDir) -> (SharedSession, MachineId) {
+    let found = vec![plotter(Some("SER1"), "usb-1")];
+    let (s, ids, _) = rig(dir, &[(CAMEO, NAME, "SER1")], found);
+    (s, ids[0].clone())
+}
+
+fn window(dir: &tempfile::TempDir, s: &SharedSession, size: [f32; 2]) -> AppHarness {
+    let start = std::time::Instant::now();
+    let mut h = common::harness_sized(dir, s.clone(), size, 8, move |a| {
+        a.with_clock(move || start)
+            .with_device_polling(Polling::Inline)
+    });
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.run_plan();
+    h
+}
+
+const WIDE: [f32; 2] = [1400.0, 900.0];
+const SMALL: [f32; 2] = [900.0, 600.0];
+
+fn go(h: &mut AppHarness, w: Workspace) {
+    let ctx = h.ctx.clone();
+    app_mut(h).apply(&ctx, vec![Action::SetWorkspace(w)]);
+    h.run_plan();
+    h.run_plan();
+}
+
+fn to_tab(h: &mut AppHarness, tab: Tab) {
+    go(h, Workspace::Machines);
+    h.get_by_role_and_label(Role::Tab, tab.name()).click();
+    h.run_plan();
+}
+
+fn click(h: &mut AppHarness, name: &str) {
+    h.get_by_role_and_label(Role::Button, name).click();
+    h.run_plan();
+    h.run_plan();
+}
+
+/// A row of the preset list, right of the machine list, which may have a
+/// machine of that name.
+fn click_preset(h: &mut AppHarness, name: &str) {
+    let row = |h: &AppHarness| {
+        h.query_all_by_role_and_label(Role::Button, name)
+            .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+            .expect("a preset")
+            .rect()
+    };
+    h.query_all_by_role_and_label(Role::Button, name)
+        .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .expect("a preset")
+        .scroll_to_me();
+    h.run_plan();
+    let at = row(h).center();
+    common::click_at(h, at);
+    h.run_plan();
+}
+
+/// A row of the machine list on the left of Machines.
+fn click_machine(h: &mut AppHarness, name: &str) {
+    h.query_all_by_role_and_label(Role::Button, name)
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .expect("a machine")
+        .click();
+    h.run_plan();
+}
+
+fn type_into(h: &mut AppHarness, label: &str, text: &str) {
+    h.get_by_label(label).scroll_to_me();
+    h.run_plan();
+    h.get_by_label(label).click();
+    h.run_plan();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    h.get_by_label(label).type_text(text);
+    h.run_plan();
+    h.key_press(Key::Enter);
+    h.run_plan();
+    h.run_plan();
+}
+
+/// Presets, the built-in Cameo 2, Save as, `name`, Create.
+fn save_as(h: &mut AppHarness, name: &str) {
+    to_tab(h, Tab::Presets);
+    click_preset(h, NAME);
+    click(h, SAVE_AS);
+    assert!(shows(h, presets::SAVE_AS_LINE), "the dialog says it");
+    h.get_by_label("Preset name").click();
+    h.run_plan();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    h.get_by_label("Preset name").type_text(name);
+    h.run_plan();
+    click(h, "Create");
+}
+
+fn stored(dir: &Path) -> Vec<Machine> {
+    Machines::read(dir).unwrap().list
+}
+
+fn preset_of(dir: &Path, id: &MachineId) -> String {
+    stored(dir)
+        .into_iter()
+        .find(|m| &m.id == id)
+        .unwrap()
+        .profile_id
+}
+
+fn shows(h: &AppHarness, text: &str) -> bool {
+    h.query_all_by_label_contains(text).next().is_some()
+}
+
+fn notices(h: &AppHarness, text: &str) -> usize {
+    let all = &app(h).ui.toasts;
+    all.iter().filter(|t| t.text == text).count()
+}
+
+fn dimmed(h: &AppHarness, name: &str) -> bool {
+    h.get_by_role_and_label(Role::Button, name)
+        .accesskit_node()
+        .is_disabled()
+}
+
+/// The hover card of the button `name` says `text`.
+fn card_says(h: &mut AppHarness, name: &str, text: &str) -> bool {
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    let count = |h: &AppHarness| h.query_all_by_label_contains(text).count();
+    let before = count(h);
+    let at = h.get_by_role_and_label(Role::Button, name).rect().center();
+    h.hover_at(at);
+    h.run_plan();
+    h.run_plan();
+    let says = count(h) > before;
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    says
+}
+
+fn snap(h: &mut AppHarness) -> Snapshot {
+    let ctx = h.ctx.clone();
+    flatcraft::ui::prepare::snapshot(app_mut(h), &ctx)
+}
+
+fn draft(h: &AppHarness) -> &presets::Draft<flatcraft_device::PlotterProfile> {
+    app(h).ui.profiles.plotter.as_ref().expect("a preset")
+}
+
+fn combo_value(h: &AppHarness) -> String {
+    h.get_by_role_and_label(Role::ComboBox, "Machine")
+        .accesskit_node()
+        .value()
+        .unwrap_or_default()
+}
+
+/// Opens the machine list of the workspace that shows.
+fn open_list(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::ComboBox, "Machine").click();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(h, cut_bar::YOUR_MACHINES), "the list is open");
+}
+
+fn list_is_open(h: &AppHarness) -> bool {
+    h.query_by_label(cut_bar::YOUR_MACHINES).is_some()
+}
+
+/// The pointer on the machine's line: its presets open.
+fn open_presets(h: &mut AppHarness, machine: &str) {
+    let at = h
+        .get_by_role_and_label(Role::Button, machine)
+        .rect()
+        .center();
+    h.hover_at(at);
+    h.run_plan();
+    h.run_plan();
+}
+
+fn ticked(h: &AppHarness, name: &str) -> bool {
+    h.get_by_role_and_label(Role::Button, name)
+        .accesskit_node()
+        .toggled()
+        == Some(Toggled::True)
+}
+
+fn description(h: &AppHarness, name: &str) -> String {
+    h.get_by_role_and_label(Role::Button, name)
+        .accesskit_node()
+        .description()
+        .unwrap_or_default()
+}
+
+fn plotter_of(s: &SharedSession, doc: u64) -> String {
+    let g = s.lock().unwrap();
+    let i = g.doc_index(doc).unwrap();
+    g.docs[i].document.job.plotter_id.clone()
+}
+
+fn active_doc(s: &SharedSession) -> u64 {
+    s.lock().unwrap().doc().id()
+}
+
+/// A job that waits at its start check.
+fn waiting_job(s: &SharedSession, machine: &MachineId) -> JobId {
+    let id = send(s, machine);
+    runner(s).wait_settled(id);
+    id
+}
+
+/// The Undo of the notice: the lowest one, the app bar has an Undo too.
+fn click_undo(h: &mut AppHarness) {
+    let lowest = |a: &egui_kittest::Node<'_>, b: &egui_kittest::Node<'_>| {
+        a.rect().top().total_cmp(&b.rect().top())
+    };
+    h.query_all_by_role_and_label(Role::Button, toasts::UNDO)
+        .max_by(lowest)
+        .expect("a notice with Undo")
+        .click();
+    h.run_plan();
+    h.run_plan();
+}
+
+fn undo_notices(h: &AppHarness) -> usize {
+    let back = |t: &&flatcraft::ui::Toast| matches!(t.action, Some(ToastAction::PresetBack { .. }));
+    app(h).ui.toasts.iter().filter(back).count()
+}
+
+fn undo_notice(h: &AppHarness) -> bool {
+    undo_notices(h) > 0
+}
+
+/// Sets the marks of `id` in the file and in the session.
+fn mark(s: &SharedSession, dir: &Path, id: &MachineId, reset: bool, eject: Option<EjectReason>) {
+    let mut g = s.lock().unwrap();
+    g.machines.set_marks(dir, id, reset, eject).unwrap();
+}
+
+// ---------------------------------------------------------------- the owner's path
+
+#[test]
+fn a_copy_of_the_cameos_preset_reaches_prepare() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = cameo(&dir);
+    let mut h = window(&dir, &s, WIDE);
+    save_as(&mut h, COPY_NAME);
+    assert_eq!(draft(&h).id, COPY);
+    // Its page says that nothing changed for the machine.
+    assert!(shows(&h, uses::UNUSED_TITLE));
+    assert!(shows(&h, &uses::unused_text(COPY_NAME)));
+    assert_eq!(preset_of(dir.path(), &id), CAMEO);
+    let use_it = uses::use_it(NAME);
+    assert!(card_says(&mut h, &use_it, &uses::use_card(NAME, COPY_NAME)));
+    click(&mut h, &use_it);
+    assert_eq!(preset_of(dir.path(), &id), COPY);
+    assert!(!shows(&h, uses::UNUSED_TITLE));
+    assert!(shows(&h, "Used by Silhouette Cameo 2."));
+    assert_eq!(notices(&h, &uses::now_uses(NAME, COPY_NAME)), 1);
+    // The open design goes with it.
+    assert_eq!(plotter_of(&s, active_doc(&s)), COPY);
+    type_into(&mut h, "Blade offset (mm)", "0.6");
+    click(&mut h, "Save preset");
+    go(&mut h, Workspace::Prepare);
+    assert_eq!(combo_value(&h), format!("{NAME} \u{b7} {COPY_NAME}"));
+    let snap = snap(&mut h);
+    assert_eq!(snap.cut_plotter.as_ref().unwrap().blade_offset_mm, 0.6);
+    assert_eq!(cut_bar::machine_name(&snap), NAME, "the plain name");
+    let job = waiting_job(&s, &id);
+    let frozen = runner(&s).frozen(job).expect("planned");
+    assert_eq!(frozen.profile.id, COPY);
+    assert_eq!(frozen.profile.blade_offset_mm, 0.6);
+}
+
+#[test]
+fn doing_nothing_leaves_the_machine_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = cameo(&dir);
+    let before = std::fs::read(dir.path().join("machines.toml")).unwrap();
+    let mut h = window(&dir, &s, WIDE);
+    save_as(&mut h, COPY_NAME);
+    go(&mut h, Workspace::Prepare);
+    assert_eq!(
+        std::fs::read(dir.path().join("machines.toml")).unwrap(),
+        before
+    );
+    assert_eq!(combo_value(&h), NAME);
+    open_list(&mut h);
+    open_presets(&mut h, NAME);
+    assert!(ticked(&h, BUILT_IN_LINE));
+    assert!(!ticked(&h, COPY_NAME));
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert_eq!(preset_of(dir.path(), &id), CAMEO);
+    to_tab(&mut h, Tab::Presets);
+    click_preset(&mut h, COPY_NAME);
+    assert!(shows(&h, uses::UNUSED_TITLE), "the card is still there");
+    // On the Mats tab too: a mat is a value of the preset.
+    to_tab(&mut h, Tab::Mats);
+    assert!(shows(&h, uses::UNUSED_TITLE));
+}
+
+#[test]
+fn unsaved_changes_are_saved_before_a_machine_gets_the_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+    let (s, id) = cameo(&dir);
+    let mut h = window(&dir, &s, WIDE);
+    to_tab(&mut h, Tab::Presets);
+    click_preset(&mut h, COPY_NAME);
+    let use_it = uses::use_it(NAME);
+    assert!(!dimmed(&h, &use_it));
+    // A number still being typed when the button is clicked counts too.
+    h.get_by_label("Scale x").scroll_to_me();
+    h.run_plan();
+    h.get_by_label("Scale x").click();
+    h.run_plan();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    h.get_by_label("Scale x").type_text("1.01");
+    h.run_plan();
+    if !dimmed(&h, &use_it) {
+        click(&mut h, &use_it);
+    }
+    h.key_press(Key::Enter);
+    h.run_plan();
+    assert_eq!(preset_of(dir.path(), &id), CAMEO);
+    assert_eq!(draft(&h).edit.scale_x, 1.01, "nothing typed is lost");
+    assert!(dimmed(&h, &use_it));
+    assert!(card_says(&mut h, &use_it, uses::SAVE_FIRST));
+    click(&mut h, "Save preset");
+    click(&mut h, &use_it);
+    assert_eq!(preset_of(dir.path(), &id), COPY);
+}
+
+#[test]
+fn undo_puts_the_old_preset_back() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+    let (s, id) = cameo(&dir);
+    let doc = active_doc(&s);
+    let mut h = window(&dir, &s, WIDE);
+    to_tab(&mut h, Tab::Presets);
+    click_preset(&mut h, COPY_NAME);
+    click(&mut h, &uses::use_it(NAME));
+    assert_eq!(plotter_of(&s, doc), COPY);
+    let at = h
+        .query_all_by_role_and_label(Role::Button, toasts::UNDO)
+        .map(|b| b.rect().center())
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap();
+    h.hover_at(at);
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, &uses::back_card(NAME)));
+    // The rules hold for the way back too, and the notice stays for later.
+    let job = waiting_job(&s, &id);
+    h.run_plan();
+    click_undo(&mut h);
+    assert_eq!(preset_of(dir.path(), &id), COPY);
+    assert_eq!(plotter_of(&s, doc), COPY);
+    assert_eq!(notices(&h, PRESET_BUSY), 1);
+    assert!(undo_notice(&h));
+    runner(&s).cancel(job);
+    runner(&s).wait_finished(job);
+    h.run_plan();
+    click_undo(&mut h);
+    assert_eq!(preset_of(dir.path(), &id), CAMEO);
+    assert_eq!(plotter_of(&s, doc), CAMEO);
+    assert!(!undo_notice(&h));
+    assert!(
+        preset_file(dir.path(), COPY).exists(),
+        "a preset the person made stays"
+    );
+}
+
+/// Only the last change of a machine can be taken back: an older notice
+/// would put back a preset nobody remembers.
+#[test]
+fn an_older_notice_goes_with_the_next_change() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+    copy_of_the_cameo(dir.path(), "user-b", "Thick card");
+    let (s, id) = cameo(&dir);
+    let mut h = window(&dir, &s, WIDE);
+    assert!(app_mut(&mut h).use_preset(&id, COPY, None));
+    assert!(app_mut(&mut h).use_preset(&id, "user-b", None));
+    h.run_plan();
+    assert_eq!(undo_notices(&h), 1);
+    click_undo(&mut h);
+    assert_eq!(preset_of(dir.path(), &id), COPY);
+    // The same preset again is no change and says nothing.
+    let n = app(&h).ui.toasts.len();
+    assert!(app_mut(&mut h).use_preset(&id, COPY, None));
+    assert_eq!(app(&h).ui.toasts.len(), n);
+    // The Plotter preset row changes it without a notice of its own.
+    assert!(app_mut(&mut h).use_preset(&id, "user-b", None));
+    app_mut(&mut h).pick_preset(&id, CAMEO);
+    assert!(!undo_notice(&h));
+}
+
+/// Two machines of one model on one preset: another preset for one of
+/// them never sends a design to the other one.
+#[test]
+fn a_design_stays_on_its_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+    let two = [(CAMEO, "Kitchen", "SER1"), (CAMEO, "Garage", "SER2")];
+    let (s, ids, _) = rig(&dir, &two, Vec::new());
+    let first = active_doc(&s);
+    run(&s, "document.new", json!({}));
+    run(&s, "job.set_plotter", json!({ "id": CAMEO }));
+    let second = active_doc(&s);
+    let mut h = window(&dir, &s, WIDE);
+    // Both designs go to Kitchen, the first of the two.
+    let goes_to = |h: &mut AppHarness, doc: u64| {
+        run(&s, "document.switch", json!({ "doc_id": doc }));
+        h.run_plan();
+        snap(h).choice.machine.as_ref().unwrap().name.clone()
+    };
+    assert_eq!(goes_to(&mut h, first), "Kitchen");
+    assert_eq!(goes_to(&mut h, second), "Kitchen");
+    // Garage gets the copy: no design moves to it.
+    assert!(app_mut(&mut h).use_preset(&ids[1], COPY, Some(second)));
+    assert_eq!(plotter_of(&s, second), CAMEO, "it is Kitchen's design");
+    assert_eq!(goes_to(&mut h, second), "Kitchen");
+    app_mut(&mut h).pick_preset(&ids[1], CAMEO);
+    // Kitchen gets it: both stay with Kitchen.
+    assert!(app_mut(&mut h).use_preset(&ids[0], COPY, Some(second)));
+    assert_eq!(goes_to(&mut h, first), "Kitchen");
+    assert_eq!(goes_to(&mut h, second), "Kitchen");
+}
+
+// ---------------------------------------------------------------- Change its settings
+
+#[test]
+fn change_its_settings_copies_uses_and_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = cameo(&dir);
+    let doc = active_doc(&s);
+    let mut h = window(&dir, &s, WIDE);
+    let change = |h: &mut AppHarness| {
+        to_tab(h, Tab::Machine);
+        click_machine(h, NAME);
+        click(h, uses::CHANGE);
+    };
+    to_tab(&mut h, Tab::Machine);
+    click_machine(&mut h, NAME);
+    assert!(card_says(&mut h, uses::CHANGE, uses::CHANGE_CARD));
+    change(&mut h);
+    assert_eq!(preset_of(dir.path(), &id), COPY);
+    assert_eq!(app(&h).ui.manage.tab, Tab::Presets);
+    assert_eq!(app(&h).ui.manage.selected.as_ref(), Some(&id));
+    assert_eq!(
+        (draft(&h).id.as_str(), draft(&h).saved.name.as_str()),
+        (COPY, COPY_NAME)
+    );
+    assert!(
+        !h.get_by_label("Blade offset (mm)")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert_eq!(plotter_of(&s, doc), COPY);
+    assert_eq!(notices(&h, &uses::copy_made(NAME, COPY_NAME)), 1);
+    // Undo: nothing is left of it.
+    click_undo(&mut h);
+    assert_eq!(preset_of(dir.path(), &id), CAMEO);
+    assert_eq!(plotter_of(&s, doc), CAMEO);
+    assert!(!preset_file(dir.path(), COPY).exists());
+    assert_eq!(draft(&h).id, CAMEO);
+    // With a value that was changed and saved, the copy stays.
+    change(&mut h);
+    type_into(&mut h, "Blade offset (mm)", "0.6");
+    click(&mut h, "Save preset");
+    click_undo(&mut h);
+    assert_eq!(preset_of(dir.path(), &id), CAMEO);
+    assert!(preset_file(dir.path(), COPY).exists());
+    // With the name taken: the next free number.
+    change(&mut h);
+    assert_eq!(draft(&h).saved.name, "My Silhouette Cameo 2 (2)");
+    assert_eq!(preset_of(dir.path(), &id), draft(&h).id);
+    // Now it is this machine's own: the button only opens it.
+    let mine = draft(&h).id.clone();
+    let count = s.lock().unwrap().profiles.plotters().len();
+    click_preset(&mut h, NAME);
+    change(&mut h);
+    assert_eq!(draft(&h).id, mine);
+    assert_eq!(s.lock().unwrap().profiles.plotters().len(), count);
+}
+
+/// Undo keeps the copy when only its name, its notes or a value that is
+/// not saved yet changed, or when something else uses it.
+#[test]
+fn undo_keeps_a_copy_that_is_no_longer_only_a_copy() {
+    type Change = fn(&mut AppHarness, &SharedSession, &Path);
+    let changes: [(&str, Change); 5] = [
+        ("name", |h, _, _| {
+            type_into(h, "Name", "Mine");
+            click(h, "Save preset");
+        }),
+        ("notes", |h, s, _| {
+            s.lock()
+                .unwrap()
+                .profiles
+                .set_plotter_notes(COPY, "Good for card.")
+                .unwrap();
+            h.run_plan();
+        }),
+        ("not saved", |h, _, _| {
+            type_into(h, "Blade offset (mm)", "0.6")
+        }),
+        ("another machine", |h, s, dir| {
+            let mut g = s.lock().unwrap();
+            let (fresh, _) = Machines::update(dir, &g.machines.clone(), |m| {
+                let file = m.list[0].id.clone();
+                m.put_profile(&file, COPY);
+            });
+            g.machines = fresh;
+            drop(g);
+            h.run_plan();
+        }),
+        ("the default", |h, s, _| {
+            let mut g = s.lock().unwrap();
+            g.update_prefs(|p| p.default_plotter = COPY.into()).unwrap();
+            drop(g);
+            h.run_plan();
+        }),
+    ];
+    for (what, change) in changes {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, id) = cameo(&dir);
+        let mut h = window(&dir, &s, WIDE);
+        to_tab(&mut h, Tab::Machine);
+        click_machine(&mut h, NAME);
+        click(&mut h, uses::CHANGE);
+        change(&mut h, &s, dir.path());
+        click_undo(&mut h);
+        assert_eq!(preset_of(dir.path(), &id), CAMEO, "{what}");
+        assert!(preset_file(dir.path(), COPY).exists(), "{what}");
+        if what == "not saved" {
+            assert_eq!(draft(&h).edit.blade_offset_mm, 0.6);
+            assert!(shows(&h, presets::DISCARD_TITLE));
+        }
+    }
+}
+
+#[test]
+fn a_shared_preset_is_copied_before_it_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), "user-shop", "Shop");
+    let two = [
+        ("user-shop", "Kitchen", "SER1"),
+        ("user-shop", "Garage", "SER2"),
+    ];
+    let (s, ids, _) = rig(&dir, &two, Vec::new());
+    let mut h = window(&dir, &s, WIDE);
+    to_tab(&mut h, Tab::Presets);
+    click_preset(&mut h, "Shop");
+    assert!(shows(
+        &h,
+        "Used by Kitchen and Garage. A change counts for all of them."
+    ));
+    to_tab(&mut h, Tab::Machine);
+    click_machine(&mut h, "Garage");
+    click(&mut h, uses::CHANGE);
+    assert_eq!(preset_of(dir.path(), &ids[0]), "user-shop");
+    assert_eq!(preset_of(dir.path(), &ids[1]), "user-shop-2");
+    assert_eq!(draft(&h).saved.name, "Shop (2)");
+    let shop = std::fs::read(preset_file(dir.path(), "user-shop")).unwrap();
+    type_into(&mut h, "Blade offset (mm)", "0.6");
+    click(&mut h, "Save preset");
+    assert_eq!(
+        std::fs::read(preset_file(dir.path(), "user-shop")).unwrap(),
+        shop
+    );
+    let g = s.lock().unwrap();
+    let offset = |id: &str| g.profiles.plotter(id).unwrap().blade_offset_mm;
+    assert_ne!(offset("user-shop"), 0.6);
+    assert_eq!(offset("user-shop-2"), 0.6);
+}
+
+/// The page of the built-in preset a machine uses leads the same way, for
+/// a File Output machine too; an export has no values to change.
+#[test]
+fn the_page_of_a_built_in_preset_leads_to_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = cameo(&dir);
+    common::held::add_machine(&s, "cricut-design-space-svg", "Cricut", None);
+    let mut h = window(&dir, &s, WIDE);
+    to_tab(&mut h, Tab::Presets);
+    click_machine(&mut h, "Cricut");
+    let cricut = uses::change_for("Cricut");
+    assert!(dimmed(&h, &cricut));
+    assert!(card_says(&mut h, &cricut, uses::EXPORT_NO_VALUES));
+    click_machine(&mut h, "File Output");
+    let file = stored(dir.path())[0].id.clone();
+    click(&mut h, &uses::change_for("File Output"));
+    let copy = preset_of(dir.path(), &file);
+    assert!(copy.starts_with("user-my-file-output"), "{copy}");
+    assert_eq!(draft(&h).id, copy);
+    click_undo(&mut h);
+    assert_eq!(
+        preset_of(dir.path(), &file),
+        flatcraft_engine::machines::SEED_PROFILE
+    );
+    assert!(!preset_file(dir.path(), &copy).exists());
+    assert_eq!(
+        s.lock().unwrap().prefs.default_plotter,
+        flatcraft_engine::machines::SEED_PROFILE,
+        "new designs start on what they started on"
+    );
+    click_machine(&mut h, NAME);
+    assert!(shows(&h, "Used by Silhouette Cameo 2."));
+    assert!(
+        !shows(&h, "A change counts"),
+        "a built-in one never changes"
+    );
+    click(&mut h, &uses::change_for(NAME));
+    assert_eq!(preset_of(dir.path(), &id), COPY);
+    assert_eq!(draft(&h).id, COPY);
+}
+
+// ---------------------------------------------------------------- the rules
+
+/// Every way is dimmed with `why`, and a click that comes too late changes
+/// nothing and says it.
+fn every_way_is_shut(h: &mut AppHarness, dir: &Path, id: &MachineId, why: &str) {
+    let machines = std::fs::read(dir.join("machines.toml")).unwrap();
+    // The machine list.
+    go(h, Workspace::Prepare);
+    open_list(h);
+    open_presets(h, NAME);
+    assert!(dimmed(h, COPY_NAME), "{why}");
+    assert!(!dimmed(h, BUILT_IN_LINE), "the one in use picks");
+    assert!(!dimmed(h, NAME), "the machine itself can be picked");
+    assert!(card_says(h, COPY_NAME, why) || description(h, COPY_NAME) == why);
+    assert_eq!(description(h, COPY_NAME), why);
+    h.key_press(Key::Escape);
+    h.run_plan();
+    // The preset's page.
+    to_tab(h, Tab::Presets);
+    click_preset(h, COPY_NAME);
+    let use_it = uses::use_it(NAME);
+    assert!(dimmed(h, &use_it), "{why}");
+    assert!(card_says(h, &use_it, why));
+    // The built-in one's page and the Machine tab.
+    click_machine(h, NAME);
+    let change = uses::change_for(NAME);
+    assert!(dimmed(h, &change), "{why}");
+    assert!(card_says(h, &change, why));
+    to_tab(h, Tab::Machine);
+    assert!(dimmed(h, uses::CHANGE), "{why}");
+    assert!(card_says(h, uses::CHANGE, why));
+    // Too late: the check inside.
+    let before = notices(h, why);
+    let presets = std::fs::read_dir(dir.join("profiles/plotters"))
+        .unwrap()
+        .count();
+    assert!(!app_mut(h).use_preset(id, COPY, None));
+    app_mut(h).change_machine_settings(id);
+    let ctx = h.ctx.clone();
+    let doc_id = app(h).session.lock().unwrap().doc().id();
+    let undo = app(h).session.clone();
+    let undo = undo_len(&undo);
+    let pick = Action::PickPreset {
+        doc_id,
+        machine: id.clone(),
+        preset: COPY.into(),
+    };
+    app_mut(h).apply(&ctx, vec![pick]);
+    h.run_plan();
+    assert_eq!(notices(h, why), before + 3);
+    let session = app(h).session.clone();
+    assert_eq!(undo_len(&session), undo, "no design changed");
+    assert_eq!(std::fs::read(dir.join("machines.toml")).unwrap(), machines);
+    let now = std::fs::read_dir(dir.join("profiles/plotters"))
+        .unwrap()
+        .count();
+    assert_eq!(now, presets, "no copy was made");
+}
+
+#[test]
+fn a_busy_or_marked_machine_keeps_its_preset() {
+    // A job waits.
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+    let (s, id) = cameo(&dir);
+    let mut h = window(&dir, &s, WIDE);
+    waiting_job(&s, &id);
+    h.run_plan();
+    every_way_is_shut(&mut h, dir.path(), &id, PRESET_BUSY);
+    // Marks.
+    for (reset, eject) in [(true, None), (false, Some(EjectReason::EndNotSeen))] {
+        let dir = tempfile::tempdir().unwrap();
+        copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+        let (s, id) = cameo(&dir);
+        mark(&s, dir.path(), &id, reset, eject);
+        let mut h = window(&dir, &s, WIDE);
+        every_way_is_shut(&mut h, dir.path(), &id, PRESET_MARKED);
+    }
+}
+
+#[test]
+fn a_running_job_keeps_its_machines_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+    let found = vec![plotter(Some("SER1"), "usb-1")];
+    let (s, ids, bus) = rig(&dir, &[(CAMEO, NAME, "SER1")], found);
+    let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(Some((inside_tx, go_rx)));
+    bus.on_write("usb-1", move |bytes| {
+        if bytes != [0x1b, 0x05]
+            && let Some((inside, go)) = held.lock().unwrap().take()
+        {
+            inside.send(()).unwrap();
+            let _ = go.recv();
+        }
+    });
+    let mut h = window(&dir, &s, WIDE);
+    let id = waiting_job(&s, &ids[0]);
+    runner(&s).start(id, Origin::User, false).unwrap();
+    inside_rx.recv().unwrap();
+    h.run_plan();
+    every_way_is_shut(&mut h, dir.path(), &ids[0], PRESET_BUSY);
+    go_tx.send(()).unwrap();
+    runner(&s).wait_finished(id).unwrap();
+}
+
+/// Another FlatCraft sends to the machine: its mark is that job's own, so
+/// the list says that a job runs, and it notices when that job is over.
+#[test]
+fn a_job_of_another_flatcraft_keeps_the_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+    let (s, id) = cameo(&dir);
+    mark(&s, dir.path(), &id, true, None);
+    let path = flatcraft_engine::locks::sending_lock_path(dir.path(), &id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let sending = std::fs::File::create(&path).unwrap();
+    sending.lock().unwrap();
+    let mut h = window(&dir, &s, WIDE);
+    go(&mut h, Workspace::Prepare);
+    let held = |h: &mut AppHarness| snap(h).choice.held.clone();
+    assert_eq!(held(&mut h), [(id.clone(), PRESET_BUSY)]);
+    assert!(!app_mut(&mut h).use_preset(&id, COPY, None));
+    assert_eq!(notices(&h, PRESET_BUSY), 1);
+    // The window looks for that job now and then (`devices.elsewhere`).
+    drop(sending);
+    app_mut(&mut h).devices.elsewhere.clear();
+    assert_eq!(held(&mut h), [(id, PRESET_MARKED)]);
+}
+
+/// A mark another FlatCraft stored after this window read the file: the
+/// write sees it, and a copy that was made for it is gone again.
+#[test]
+fn a_mark_that_comes_late_leaves_no_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = cameo(&dir);
+    let mut h = window(&dir, &s, WIDE);
+    let mut other = Machines::read(dir.path()).unwrap();
+    other.mark_needs_reset(dir.path(), &id).unwrap();
+    assert!(!s.lock().unwrap().machines.get(&id).unwrap().needs_reset);
+    app_mut(&mut h).change_machine_settings(&id);
+    h.run_plan();
+    assert_eq!(notices(&h, PRESET_MARKED), 1);
+    assert_eq!(preset_of(dir.path(), &id), CAMEO);
+    assert!(!preset_file(dir.path(), COPY).exists());
+    assert!(!undo_notice(&h));
+}
+
+// ---------------------------------------------------------------- Add a machine with it
+
+#[test]
+fn add_a_machine_with_it_needs_its_own_plotter() {
+    // Nothing plugged in.
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+    let (s, _, _) = rig(&dir, &[(CAMEO, NAME, "SER1")], Vec::new());
+    let mut h = window(&dir, &s, WIDE);
+    let page = |h: &mut AppHarness| {
+        to_tab(h, Tab::Presets);
+        click_preset(h, COPY_NAME);
+    };
+    page(&mut h);
+    assert!(dimmed(&h, uses::ADD_WITH));
+    assert!(card_says(&mut h, uses::ADD_WITH, uses::PLUG_IN));
+    // The plotter that is a machine already.
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+    let (s, _) = cameo(&dir);
+    let mut h = window(&dir, &s, WIDE);
+    page(&mut h);
+    assert!(dimmed(&h, uses::ADD_WITH));
+    let why = uses::plugged_in_is(NAME);
+    assert!(card_says(&mut h, uses::ADD_WITH, &why));
+    // A second one beside it.
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+    let found = vec![
+        plotter(Some("SER1"), "usb-1"),
+        plotter(Some("SER2"), "usb-2"),
+    ];
+    let (s, ids, _) = rig(&dir, &[(CAMEO, NAME, "SER1")], found);
+    let mut h = window(&dir, &s, WIDE);
+    page(&mut h);
+    click(&mut h, uses::ADD_WITH);
+    let new = stored(dir.path()).pop().unwrap();
+    assert_eq!(
+        (new.profile_id.as_str(), new.serial.as_deref()),
+        (COPY, Some("SER2"))
+    );
+    assert_eq!(preset_of(dir.path(), &ids[0]), CAMEO, "the first one stays");
+    // A preset that writes a file: at once.
+    let dir = tempfile::tempdir().unwrap();
+    own_preset(
+        dir.path(),
+        "user-hp",
+        "My HPGL",
+        "inherits = \"file-output-hpgl\"\n",
+    );
+    let (s, _) = cameo(&dir);
+    let mut h = window(&dir, &s, WIDE);
+    to_tab(&mut h, Tab::Presets);
+    click_preset(&mut h, "My HPGL");
+    assert!(!dimmed(&h, &uses::use_it("File Output")));
+    click(&mut h, uses::ADD_WITH);
+    let new = stored(dir.path()).pop().unwrap();
+    assert_eq!(
+        (new.profile_id.as_str(), new.name.as_str()),
+        ("user-hp", "My HPGL")
+    );
+    // A built-in one without a machine says so and offers the same.
+    click_preset_page(&mut h, "Cricut Design Space (SVG)");
+    assert!(shows(&h, uses::NO_MACHINE));
+    assert!(!shows(&h, uses::UNUSED_TITLE));
+    click(&mut h, uses::ADD_WITH);
+    let new = stored(dir.path()).pop().unwrap();
+    assert_eq!(new.profile_id, "cricut-design-space-svg");
+}
+
+fn click_preset_page(h: &mut AppHarness, name: &str) {
+    to_tab(h, Tab::Presets);
+    click_preset(h, name);
+}
+
+#[test]
+fn a_file_preset_is_offered_to_file_output() {
+    let dir = tempfile::tempdir().unwrap();
+    own_preset(
+        dir.path(),
+        "user-hp",
+        "My HPGL",
+        "inherits = \"file-output-hpgl\"\n",
+    );
+    let (s, _) = cameo(&dir);
+    let file = stored(dir.path())[0].clone();
+    let mut h = window(&dir, &s, WIDE);
+    click_preset_page(&mut h, "My HPGL");
+    assert!(
+        h.query_by_label(&uses::use_it(NAME)).is_none(),
+        "not a Cameo"
+    );
+    click(&mut h, &uses::use_it("File Output"));
+    let now = stored(dir.path())[0].clone();
+    assert_eq!(now.profile_id, "user-hp");
+    assert_eq!(now.save_to, file.save_to, "the folder stays");
+    assert!(shows(&h, "Used by File Output."));
+}
+
+/// A copy that was aimed at another plotter fits no machine, and its page
+/// does not send anyone to plug something in.
+#[test]
+fn a_preset_that_left_its_model_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    own_preset(
+        dir.path(),
+        "user-aimed",
+        "Aimed",
+        "inherits = \"silhouette-cameo-2\"\ntransport = { Usb = { vid = 0x0b4d, pid = 0x1137 } }\n",
+    );
+    let (s, _) = cameo(&dir);
+    let mut h = window(&dir, &s, WIDE);
+    click_preset_page(&mut h, "Aimed");
+    assert!(shows(&h, uses::UNUSED_TITLE));
+    assert!(h.query_by_label(&uses::use_it(NAME)).is_none());
+    assert!(dimmed(&h, uses::ADD_WITH));
+    assert!(card_says(&mut h, uses::ADD_WITH, uses::NO_MODEL));
+    // The machine list stays quiet: no arrow for one preset.
+    go(&mut h, Workspace::Prepare);
+    assert!(snap(&mut h).choice.presets.is_empty());
+}
+
+/// The offer stays short: the picked machine first, three at most.
+#[test]
+fn at_most_three_machines_are_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+    let four = [
+        (CAMEO, "One", "S1"),
+        (CAMEO, "Two", "S2"),
+        (CAMEO, "Three", "S3"),
+        (CAMEO, "Four", "S4"),
+    ];
+    let (s, _, _) = rig(&dir, &four, Vec::new());
+    let mut h = window(&dir, &s, WIDE);
+    to_tab(&mut h, Tab::Presets);
+    click_machine(&mut h, "Four");
+    click_preset(&mut h, COPY_NAME);
+    let at = |name: &str| {
+        let r = h.query_by_label(&uses::use_it(name))?.rect();
+        Some((r.top(), r.left()))
+    };
+    assert!(at("Four") < at("One") && at("One") < at("Two"));
+    assert!(at("Four").is_some() && at("Three").is_none());
+}
+
+// ---------------------------------------------------------------- the machine list
+
+#[test]
+fn one_preset_is_a_plain_line_and_two_are_a_submenu() {
+    // One preset each: nothing new to see.
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = cameo(&dir);
+    let mut h = window(&dir, &s, WIDE);
+    go(&mut h, Workspace::Prepare);
+    open_list(&mut h);
+    open_presets(&mut h, NAME);
+    assert!(h.query_by_label(cut_bar::PRESETS).is_none());
+    assert_eq!(description(&h, NAME), "");
+    // Two own ones, out of order in the store, beside the built-in one.
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), "user-b", "Bristol board");
+    copy_of_the_cameo(dir.path(), "user-a", "Acetate");
+    own_preset(
+        dir.path(),
+        "user-hp",
+        "My HPGL",
+        "inherits = \"file-output-hpgl\"\n",
+    );
+    let (s, _) = cameo(&dir);
+    common::held::add_machine(&s, "cricut-design-space-svg", "Cricut", None);
+    let mut h = window(&dir, &s, WIDE);
+    go(&mut h, Workspace::Prepare);
+    open_list(&mut h);
+    for plain in ["File Output", "Cricut"] {
+        open_presets(&mut h, plain);
+        assert!(h.query_by_label(cut_bar::PRESETS).is_none(), "{plain}");
+    }
+    open_presets(&mut h, NAME);
+    let top = |name: &str| h.get_by_label(name).rect().top();
+    let order = [cut_bar::PRESETS, BUILT_IN_LINE, "Acetate", "Bristol board"];
+    assert!(order.windows(2).all(|w| top(w[0]) < top(w[1])));
+    assert!(ticked(&h, BUILT_IN_LINE) && !ticked(&h, "Acetate"));
+    assert!(h.query_by_label("My HPGL").is_none());
+}
+
+/// The machine list and the way back to it, in Prepare and in Layout.
+#[test]
+fn the_line_picks_the_machine_and_a_preset_changes_it() {
+    for w in [Workspace::Prepare, Workspace::Layout] {
+        let dir = tempfile::tempdir().unwrap();
+        copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+        let (s, id) = cameo(&dir);
+        let first = active_doc(&s);
+        let job = waiting_job(&s, &id);
+        let sent = runner(&s).frozen(job).unwrap();
+        runner(&s).cancel(job);
+        runner(&s).wait_finished(job);
+        run(&s, "document.new", json!({}));
+        import_square(&s);
+        let second = active_doc(&s);
+        let mut h = window(&dir, &s, WIDE);
+        go(&mut h, w);
+        if w == Workspace::Layout {
+            show_job_card(&mut h, &s);
+        }
+        let file = dir.path().join("machines.toml");
+        let before = std::fs::read(&file).unwrap();
+        // The line: the machine with the preset it has.
+        open_list(&mut h);
+        open_presets(&mut h, NAME);
+        click(&mut h, NAME);
+        assert!(!list_is_open(&h), "{w:?}: a pick closes the list");
+        assert_eq!(plotter_of(&s, second), CAMEO);
+        assert_eq!(app(&h).ui.cut.machine_pick.get(&second), Some(&id));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        // The preset in use only picks.
+        open_list(&mut h);
+        click(&mut h, "File Output");
+        open_list(&mut h);
+        open_presets(&mut h, NAME);
+        click(&mut h, BUILT_IN_LINE);
+        assert_eq!(plotter_of(&s, second), CAMEO);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert!(!undo_notice(&h));
+        // Another one changes the machine, for every design.
+        open_list(&mut h);
+        open_presets(&mut h, NAME);
+        assert!(card_says(
+            &mut h,
+            COPY_NAME,
+            &cut_bar::pick_card(NAME, COPY_NAME)
+        ));
+        open_presets(&mut h, NAME);
+        let undo = undo_len(&s);
+        click(&mut h, COPY_NAME);
+        assert!(!list_is_open(&h));
+        assert_eq!(preset_of(dir.path(), &id), COPY);
+        assert_eq!(plotter_of(&s, second), COPY);
+        assert_eq!(undo_len(&s), undo + 1, "{w:?}: one undo step");
+        assert_eq!(notices(&h, &uses::now_uses(NAME, COPY_NAME)), 1);
+        run(&s, "document.switch", json!({ "doc_id": first }));
+        h.run_plan();
+        assert_eq!(snap(&mut h).cut_plotter.as_ref().unwrap().id, COPY);
+        // The job sent before keeps what it was sent with.
+        assert_eq!(runner(&s).frozen(job).unwrap().profile, sent.profile);
+        assert_eq!(sent.profile.id, CAMEO);
+        // Undo from here takes the design along.
+        run(&s, "document.switch", json!({ "doc_id": second }));
+        h.run_plan();
+        click_undo(&mut h);
+        assert_eq!(preset_of(dir.path(), &id), CAMEO);
+        assert_eq!(plotter_of(&s, second), CAMEO);
+    }
+}
+
+fn press(h: &mut AppHarness, key: Key) {
+    h.key_press(key);
+    h.run_plan();
+    h.run_plan();
+}
+
+fn focused(h: &AppHarness, name: &str) -> bool {
+    h.query_by_role_and_label(Role::Button, name)
+        .is_some_and(|n| n.accesskit_node().is_focused())
+}
+
+/// Down until the line `name` has the keys.
+fn down_to(h: &mut AppHarness, name: &str) {
+    for _ in 0..40 {
+        if focused(h, name) {
+            return;
+        }
+        press(h, Key::ArrowDown);
+    }
+    panic!("no way down to {name}");
+}
+
+#[test]
+fn the_preset_submenu_works_with_keys_and_at_the_edge() {
+    for (w, size) in [
+        (Workspace::Prepare, SMALL),
+        (Workspace::Layout, SMALL),
+        (Workspace::Layout, WIDE),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+        // More presets than a small window is high, one with a name wider
+        // than half of it.
+        for i in 0..30 {
+            let name = format!("Preset {i:02}");
+            copy_of_the_cameo(dir.path(), &format!("user-p{i:02}"), &name);
+        }
+        let long = "Z the preset for the thick black glitter card from the shop at the corner of the long street";
+        copy_of_the_cameo(dir.path(), "user-z", long);
+        let (s, id) = cameo(&dir);
+        let mut h = window(&dir, &s, size);
+        go(&mut h, w);
+        if w == Workspace::Layout {
+            show_job_card(&mut h, &s);
+        }
+        let undo = undo_len(&s);
+        open_list(&mut h);
+        down_to(&mut h, NAME);
+        assert_eq!(
+            description(&h, NAME),
+            cut_bar::line_description(NAME),
+            "{w:?}"
+        );
+        press(&mut h, Key::ArrowRight);
+        assert!(focused(&h, BUILT_IN_LINE), "{w:?}: right goes in");
+        // Every entry can be reached and is in the window when it is.
+        let screen = h.ctx.content_rect();
+        let names: Vec<String> = [BUILT_IN_LINE.to_string(), COPY_NAME.to_string()]
+            .into_iter()
+            .chain((0..30).map(|i| format!("Preset {i:02}")))
+            .chain([long.to_string()])
+            .collect();
+        for (i, name) in names.iter().enumerate() {
+            if i > 0 {
+                press(&mut h, Key::ArrowDown);
+            }
+            assert!(focused(&h, name), "{w:?}: {name}");
+            let r = h.get_by_role_and_label(Role::Button, name).rect();
+            assert!(screen.contains_rect(r), "{w:?}: {name} {r:?} {screen:?}");
+            let on = h.ctx.layer_id_at(r.center());
+            assert_eq!(
+                on.map(|l| l.order),
+                Some(egui::Order::Foreground),
+                "{w:?}: nothing covers {name}"
+            );
+        }
+        // Left goes back to the line, Right in again, Enter picks.
+        press(&mut h, Key::ArrowLeft);
+        assert!(focused(&h, NAME), "{w:?}: left goes back");
+        press(&mut h, Key::ArrowRight);
+        press(&mut h, Key::ArrowDown);
+        assert!(focused(&h, COPY_NAME), "{w:?}");
+        press(&mut h, Key::Enter);
+        assert!(!list_is_open(&h), "{w:?}: a pick closes the list");
+        assert_eq!(preset_of(dir.path(), &id), COPY, "{w:?}");
+        assert_eq!(undo_len(&s), undo + 1, "{w:?}: the keys moved no object");
+        // Escape closes the list and changes nothing.
+        open_list(&mut h);
+        down_to(&mut h, NAME);
+        press(&mut h, Key::ArrowRight);
+        assert!(focused(&h, BUILT_IN_LINE));
+        press(&mut h, Key::Escape);
+        assert!(!list_is_open(&h));
+        assert_eq!(preset_of(dir.path(), &id), COPY);
+        // Enter on the line picks the machine with the preset it has.
+        open_list(&mut h);
+        click(&mut h, "File Output");
+        open_list(&mut h);
+        down_to(&mut h, NAME);
+        press(&mut h, Key::Enter);
+        assert!(!list_is_open(&h));
+        assert_eq!(plotter_of(&s, active_doc(&s)), COPY);
+    }
+}
+
+/// The Job card of Layout: the right panel open, nothing selected.
+fn show_job_card(h: &mut AppHarness, s: &SharedSession) {
+    common::select_none(s);
+    let panels = &mut app_mut(h).ui.prepare.panels;
+    panels.set_collapsed(flatcraft::ui::rails::SidePanel::Settings, false);
+    h.run_plan();
+    h.run_plan();
+}
+
+/// Many machines: the list scrolls. A line that is scrolled out of it opens
+/// nothing under the pointer, and the keys bring every line into view.
+#[test]
+fn a_line_scrolled_out_of_the_list_stays_quiet() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+    let names: Vec<(String, String)> = (0..14)
+        .map(|i| (format!("Cameo {i:02}"), format!("S{i}")))
+        .collect();
+    let usb: Vec<(&str, &str, &str)> = names
+        .iter()
+        .map(|(n, x)| (CAMEO, n.as_str(), x.as_str()))
+        .collect();
+    let (s, _, _) = rig(&dir, &usb, Vec::new());
+    let mut h = window(&dir, &s, SMALL);
+    go(&mut h, Workspace::Prepare);
+    open_list(&mut h);
+    let list = |h: &AppHarness| {
+        let head = h.query_all_by_role(Role::Button);
+        let line = head
+            .filter(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.starts_with("Cameo "))
+            })
+            .map(|n| n.rect().center())
+            .find_map(|c| {
+                h.ctx
+                    .layer_id_at(c)
+                    .filter(|l| l.order == egui::Order::Foreground)
+            });
+        let layer = line.expect("a line in the list");
+        h.ctx.memory(|m| m.area_rect(layer.id)).expect("the list")
+    };
+    down_to(&mut h, "Cameo 13");
+    let line = h.get_by_role_and_label(Role::Button, "Cameo 13").rect();
+    assert!(list(&h).contains_rect(line), "{line:?} in {:?}", list(&h));
+    press(&mut h, Key::Escape);
+    open_list(&mut h);
+    h.get_by_role_and_label(Role::Button, "Cameo 13")
+        .scroll_to_me();
+    h.run_plan();
+    h.run_plan();
+    let hidden = h.get_by_role_and_label(Role::Button, "Cameo 00").rect();
+    assert!(!list(&h).intersects(hidden), "{hidden:?}");
+    h.hover_at(hidden.center());
+    h.run_plan();
+    h.run_plan();
+    assert!(h.query_by_label(cut_bar::PRESETS).is_none());
+}
+
+/// The closed combo says one whole thing instead of two halves: the
+/// preset alone when its name has the machine's in it, both while both fit,
+/// else the machine. Its card and a screen reader always have both.
+#[test]
+fn the_combo_names_the_preset_that_is_not_built_in() {
+    // On the built-in preset: the machine alone.
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = cameo(&dir);
+    let mut h = window(&dir, &s, WIDE);
+    go(&mut h, Workspace::Prepare);
+    assert_eq!(combo_value(&h), NAME);
+    assert_eq!(combo_text(&h), NAME);
+    // Machine, preset, and what stands at 168 and at 112 points. "..." at
+    // the end: cut there.
+    let cases = [
+        (NAME, COPY_NAME, COPY_NAME, "My Sil..."),
+        ("C2", "Thick", "C2 \u{b7} Thick", "C2 \u{b7} Thick"),
+        ("cameo", "My Cameo", "My Cameo", "My Cameo"),
+        // Only whole words count: this names no machine.
+        ("A", "Acetate", "A \u{b7} Acetate", "A \u{b7} Acetate"),
+        ("Workshop", "Black glitter card", "Workshop", "Workshop"),
+        (
+            "The plotter in the old garage",
+            "Thick black glitter card",
+            "The plotter...",
+            "The...",
+        ),
+    ];
+    for (machine, preset, wide, narrow) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        copy_of_the_cameo(dir.path(), COPY, preset);
+        let (s, _, _) = rig(&dir, &[(COPY, machine, "SER1")], Vec::new());
+        run(&s, "job.set_plotter", json!({ "id": COPY }));
+        let both = format!("{machine} \u{b7} {preset}");
+        for (size, w, text) in [
+            (WIDE, cut_bar::COMBO_W, wide),
+            ([420.0, 600.0], cut_bar::COMBO_NARROW, narrow),
+        ] {
+            let mut h = window(&dir, &s, size);
+            go(&mut h, Workspace::Prepare);
+            let rect = h.get_by_role_and_label(Role::ComboBox, "Machine").rect();
+            assert!((rect.width() - w).abs() < 1.0, "{rect:?}");
+            let shown = combo_text(&h);
+            match text.strip_suffix("...") {
+                Some(start) => {
+                    assert!(shown.starts_with(start), "{shown}, not {text}");
+                    assert!(
+                        shown.ends_with("...") && !shown.contains('\u{b7}'),
+                        "{shown}"
+                    );
+                }
+                None => assert_eq!(shown, text, "at {w}"),
+            }
+            assert_eq!(combo_value(&h), both, "a screen reader hears both");
+            h.hover_at(rect.center());
+            h.run_plan();
+            h.run_plan();
+            assert!(shows(&h, &format!("Now: {both}.")));
+        }
+    }
+}
+
+/// What the closed Machine combo paints, all of it inside the button and
+/// not cut by egui.
+fn combo_text(h: &AppHarness) -> String {
+    let rect = h.get_by_role_and_label(Role::ComboBox, "Machine").rect();
+    let mut found = common::painted(h).into_iter().filter_map(|s| match s {
+        egui::Shape::Text(t) => {
+            let at = t.galley.rect.translate(t.pos.to_vec2());
+            rect.contains(at.left_center()).then_some((t, at))
+        }
+        _ => None,
+    });
+    let (t, at) = found.next().expect("a text in the combo");
+    assert!(rect.contains_rect(at), "{at:?} in {rect:?}");
+    assert!(!t.galley.elided, "egui had to cut {}", t.galley.text());
+    t.galley.text().to_string()
+}
+
+/// Where a machine saves stays in its card.
+#[test]
+fn the_card_of_a_machine_names_its_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = cameo(&dir);
+    s.lock().unwrap().machines.list[0].save_to = Some(SaveTo::Ask);
+    let mut h = window(&dir, &s, WIDE);
+    go(&mut h, Workspace::Prepare);
+    open_list(&mut h);
+    assert!(card_says(
+        &mut h,
+        NAME,
+        "Your machine Silhouette Cameo 2. It uses the plotter preset Silhouette Cameo 2. Pick it and this job goes there."
+    ));
+    assert!(card_says(
+        &mut h,
+        "File Output",
+        "It uses the plotter preset File Output (GPGL Cameo 2). It asks where to save at every send. Pick it"
+    ));
+}

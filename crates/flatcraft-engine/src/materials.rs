@@ -72,7 +72,7 @@ pub(crate) fn setting_records(
 
 /// Why Steady feed stays off on a plotter whose preset has no such
 /// capability (export presets included).
-pub const STEADY_NO_CAPABILITY: &str = "This plotter has no Steady feed, so it stays off here. If yours does have it, turn on Steady feed in its preset (Settings, Plotters).";
+pub const STEADY_NO_CAPABILITY: &str = "This plotter has no Steady feed, so it stays off here. If yours does have it, turn on Steady feed in its preset (Machines, Presets).";
 
 /// Why Steady feed stays off on a plotter that is no Cameo12 one.
 pub const STEADY_NOT_CAMEO12: &str = "Steady feed works on the Cameo 1, Cameo 2 and Portrait 1 for now. Newer plotters cannot be told to turn it off again, so FlatCraft leaves it off there.";

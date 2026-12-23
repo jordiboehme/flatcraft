@@ -53,7 +53,7 @@ pub enum ProfileError {
     Inheritance { id: String, reason: String },
     #[error("preset '{id}' is invalid: {reason}")]
     Invalid { id: String, reason: String },
-    #[error("user preset '{id}' would shadow a system preset: a built-in preset has this id")]
+    #[error("your preset '{id}' has the id of a built-in preset")]
     ShadowsSystem { id: String },
     #[error("preset file {path} has no id")]
     MissingId { path: PathBuf },
@@ -1272,7 +1272,7 @@ impl ProfileStore {
             return Err(ProfileError::Invalid {
                 id: id.to_string(),
                 reason: format!(
-                    "A preset file with this name exists but can't be read: {}. Fix or remove it first, then press Reload presets in Settings, under Profiles, Plotters.",
+                    "A preset file with this name exists but can't be read: {}. Fix or remove it first, then press Reload presets in Machines, under Presets.",
                     d.reason
                 ),
             });
@@ -1451,7 +1451,7 @@ impl ProfileStore {
                 return Err(invalid(
                     id,
                     format!(
-                        "{} can't be read, so it is not written over. Fix or remove it first, then press Reload presets in Settings, under Profiles, Plotters.",
+                        "{} can't be read, so it is not written over. Fix or remove it first, then press Reload presets in Machines, under Presets.",
                         path.display()
                     ),
                 ));
@@ -1501,7 +1501,7 @@ impl ProfileStore {
         if entry.system {
             return Err(ProfileError::Invalid {
                 id: id.to_string(),
-                reason: "system presets cannot be deleted".into(),
+                reason: "built-in presets cannot be deleted".into(),
             });
         }
         let children: Vec<&str> = self

@@ -1,4 +1,4 @@
-//! The Journal window: every job ever sent, from the cut log and its
+//! The Journal workspace: every job ever sent, from the cut log and its
 //! archives, read on a thread of its own and listed newest first.
 
 mod common;
@@ -11,12 +11,12 @@ use std::time::{Duration, Instant};
 use common::{AppHarness, app, app_mut, session};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use flatcraft::ui::Action;
 use flatcraft::ui::jobs as jb;
 use flatcraft::ui::journal as jn;
 use flatcraft::ui::menu_model::Cmd;
 use flatcraft::ui::panel::{self, FrameCx};
 use flatcraft::ui::rails::SidePanel;
+use flatcraft::ui::{Action, Workspace};
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, Target};
 use flatcraft_mcp::SharedSession;
 
@@ -76,9 +76,21 @@ fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool
     }
 }
 
-/// Opens the journal and waits until its read is in.
+/// Goes to the Journal and draws its first frame.
+fn enter(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = Workspace::Journal;
+    h.step();
+}
+
+/// Goes to another workspace.
+fn leave(h: &mut AppHarness, to: Workspace) {
+    app_mut(h).ui.workspace = to;
+    h.run_plan();
+}
+
+/// Goes to the Journal and waits until its read is in.
 fn open(h: &mut AppHarness) {
-    app_mut(h).ui.journal.show();
+    enter(h);
     step_until(h, "the journal is read", |h| !app(h).ui.journal.loading());
     h.run_plan();
 }
@@ -91,13 +103,26 @@ fn shown(h: &AppHarness, label: &str) -> bool {
     h.query_all_by_label(label).next().is_some()
 }
 
+/// The bar: what stands right of the workspace tile.
+fn bar(h: &AppHarness) -> egui::Rect {
+    let tile = h.get_by_role_and_label(Role::Button, "Workspace").rect();
+    let right = h.ctx.content_rect().right();
+    egui::Rect::from_min_max(tile.right_top(), egui::pos2(right, tile.bottom()))
+}
+
+/// Whether `at` is in the Journal: its bar, its table or its details.
+fn inside(h: &AppHarness, at: egui::Pos2) -> bool {
+    let j = &app(h).ui.journal;
+    [Some(bar(h)), j.rect, j.detail]
+        .into_iter()
+        .flatten()
+        .any(|r| r.contains(at))
+}
+
 /// Whether a node labelled `label` shows inside the journal.
 fn in_journal(h: &AppHarness, label: &str) -> bool {
-    let Some(rect) = app(h).ui.journal.rect else {
-        return false;
-    };
     h.query_all_by_label(label)
-        .any(|n| n.accesskit_node().role() != Role::TextRun && rect.contains(n.rect().center()))
+        .any(|n| n.accesskit_node().role() != Role::TextRun && inside(h, n.rect().center()))
 }
 
 /// Puts `reader` in place of `cutlog::read_all`.
@@ -118,11 +143,9 @@ fn card_shows(h: &mut AppHarness, label: &str, card: &str) -> bool {
 
 #[test]
 fn the_texts_are_as_written() {
-    assert_eq!(jn::TITLE, "Journal");
-    assert_eq!(jn::CLOSE_NAME, "Close Journal");
     assert_eq!(
-        jn::CLOSE_HINT,
-        "Closes the journal. Escape closes it too. Closing removes nothing."
+        jn::FAILED_READ,
+        "The journal could not be read. Go to another workspace and come back to try again."
     );
     assert_eq!(jn::LOADING, "Loading the journal...");
     assert_eq!(
@@ -132,7 +155,7 @@ fn the_texts_are_as_written() {
     assert_eq!(jb::OPEN_JOURNAL, "Open the journal");
     assert_eq!(
         jb::OPEN_JOURNAL_CARD,
-        "Opens the journal: every job you ever sent, with its settings and where its project file is. Use it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again."
+        "Goes to the Journal: every job you ever sent, with its settings and where its project file is. Use it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again."
     );
     assert_eq!(
         [
@@ -154,30 +177,56 @@ fn the_texts_are_as_written() {
     );
 }
 
+/// The menus, the key, the switcher and the Jobs bar go to the Journal;
+/// Home's "All recipes" is in `all_recipes_shows_all_of_them`.
 #[test]
-fn open_the_journal_from_the_window_menu() {
-    assert_eq!(Cmd::Journal.action(0, &[]), Some(Action::OpenJournal));
-    assert_eq!(Cmd::parse(&Cmd::Journal.id()), Some(Cmd::Journal));
+fn every_way_leads_to_the_journal() {
+    use flatcraft::ui::help;
+    let go = Action::SetWorkspace(Workspace::Journal);
+    // Window > Journal keeps its id, View > Journal has its own.
+    let window_item = Cmd::parse("flatcraft.journal").expect("Window > Journal");
+    assert_eq!(window_item, Cmd::Journal);
+    let view_item = Cmd::parse("flatcraft.workspace.Journal").expect("View > Journal");
+    assert_eq!(view_item, Cmd::Workspace(Workspace::Journal));
+    let row = help::SHORTCUTS
+        .iter()
+        .find(|r| r.key() == Some(egui::Key::Num5) && r.modifiers == egui::Modifiers::COMMAND)
+        .expect("a row for Cmd+5");
+    assert_eq!(
+        (row.what, help::SHOW_JOURNAL),
+        ("Show Journal", "Show Journal")
+    );
+    let key = (row.run.expect("a global key"))(0);
+    for action in [
+        window_item.action(0, &[]).unwrap(),
+        view_item.action(0, &[]).unwrap(),
+        key,
+    ] {
+        assert_eq!(action, go);
+        let dir = tempfile::tempdir().unwrap();
+        let (_s, mut h) = window(&dir);
+        let asked = app(&h).menu_gate(vec![action.clone()]);
+        assert_eq!(asked, [action]);
+        let ctx = h.ctx.clone();
+        app_mut(&mut h).apply(&ctx, asked);
+        h.run_plan();
+        assert_eq!(app(&h).ui.workspace, Workspace::Journal);
+    }
+    // The switcher.
     let dir = tempfile::tempdir().unwrap();
     let (_s, mut h) = window(&dir);
-    // Over Jobs it opens the journal, and Jobs stays behind it.
-    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Jobs;
+    h.get_by_role_and_label(Role::Button, "Workspace").click();
     h.run_plan();
-    let asked = app(&h).menu_gate(vec![Action::OpenJournal]);
-    assert_eq!(asked, vec![Action::OpenJournal]);
-    let ctx = h.ctx.clone();
-    app_mut(&mut h).apply(&ctx, asked);
     h.run_plan();
-    assert!(app(&h).ui.journal.open);
-    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Jobs);
-    assert!(shown(&h, jn::TITLE));
-    // Another dialog keeps the menu away.
-    h.key_press(egui::Key::Escape);
+    h.get_by_role_and_label(Role::Button, "Journal").click();
     h.run_plan();
-    assert!(!app(&h).ui.journal.open);
-    app_mut(&mut h).ui.show_settings = true;
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
+    // The Jobs bar.
+    leave(&mut h, Workspace::Jobs);
+    h.get_by_role_and_label(Role::Button, jb::OPEN_JOURNAL)
+        .click();
     h.run_plan();
-    assert!(app(&h).menu_gate(vec![Action::OpenJournal]).is_empty());
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
 }
 
 /// Whether the menu bar's item `cmd` is enabled now.
@@ -195,7 +244,7 @@ fn window_journal_is_enabled_in_jobs_and_dimmed_over_a_dialog() {
     let dir = tempfile::tempdir().unwrap();
     let (_s, mut h) = window(&dir);
     assert!(menu_enabled(&h, &Cmd::Journal));
-    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Jobs;
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
     h.run_plan();
     assert!(menu_enabled(&h, &Cmd::Journal), "in Jobs");
     assert!(menu_enabled(&h, &Cmd::Materials), "Jobs is no dialog");
@@ -257,7 +306,7 @@ fn loading_shows_until_the_read_is_done() {
             cutlog::read_all(p)
         }),
     );
-    app_mut(&mut h).ui.journal.show();
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
     for _ in 0..4 {
         h.step();
     }
@@ -394,7 +443,7 @@ fn a_read_that_ends_after_a_newer_one_is_dropped() {
             log
         }),
     );
-    app_mut(&mut h).ui.journal.show();
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
     for _ in 0..3 {
         h.step();
     }
@@ -407,51 +456,6 @@ fn a_read_that_ends_after_a_newer_one_is_dropped() {
     }
     assert_eq!(*calls.lock().unwrap(), 2);
     assert_eq!(rows(&h), ["b", "a"], "the older read did not win");
-}
-
-#[test]
-fn closing_drops_what_was_read() {
-    let dir = tempfile::tempdir().unwrap();
-    log(&dir, &entry("a", "Ant", "2026-12-01T10:00:00Z"));
-    let (_s, mut h) = window(&dir);
-    open(&mut h);
-    assert!(app(&h).ui.journal.loaded("a").is_some());
-    h.key_press(egui::Key::Escape);
-    h.run_plan();
-    assert!(!app(&h).ui.journal.open);
-    assert!(app(&h).ui.journal.loaded("a").is_none());
-    assert!(rows(&h).is_empty());
-}
-
-#[test]
-fn escape_closes_the_journal() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_s, mut h) = window(&dir);
-    open(&mut h);
-    assert!(shown(&h, jn::TITLE));
-    h.key_press(egui::Key::Escape);
-    h.run_plan();
-    assert!(!app(&h).ui.journal.open);
-    assert!(!shown(&h, jn::TITLE));
-    // The × closes it too.
-    open(&mut h);
-    h.get_by_role_and_label(Role::Button, jn::CLOSE_NAME)
-        .click();
-    h.run_plan();
-    assert!(!app(&h).ui.journal.open);
-}
-
-#[test]
-fn the_window_controls_have_cards() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_s, mut h) = window(&dir);
-    open(&mut h);
-    assert!(card_shows(&mut h, jn::CLOSE_NAME, jn::CLOSE_HINT));
-    h.key_press(egui::Key::Escape);
-    h.run_plan();
-    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Jobs;
-    h.run_plan();
-    assert!(card_shows(&mut h, jb::OPEN_JOURNAL, jb::OPEN_JOURNAL_CARD));
 }
 
 #[test]
@@ -490,6 +494,7 @@ fn a_narrow_window_drops_material_then_machine() {
         let dir = tempfile::tempdir().unwrap();
         let (_s, mut h) = window_sized(&dir, [width, 900.0]);
         open(&mut h);
+        assert!(app(&h).ui.journal.detail.is_some(), "the panel is open");
         assert_eq!(heads(&h), want, "a window {width} wide");
     }
 }
@@ -572,7 +577,7 @@ fn a_frame_takes_only_a_few_pictures() {
     let dir = tempfile::tempdir().unwrap();
     log_pictured(&dir, 60);
     let (_s, mut h) = window(&dir);
-    app_mut(&mut h).ui.journal.show();
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
     let before = std::cell::Cell::new(0);
     // From the first frame on: no frame uploads more than a few.
     step_until(&mut h, "the pictures come", |h| {
@@ -583,38 +588,41 @@ fn a_frame_takes_only_a_few_pictures() {
     });
 }
 
+/// A read that failed says so and is not tried again by itself, only on
+/// the next visit.
 #[test]
-fn a_reader_that_fails_says_so() {
+fn a_failed_read_is_tried_again_on_the_next_visit() {
     let dir = tempfile::tempdir().unwrap();
+    log(&dir, &entry("a", "Ant", "2026-12-01T10:00:00Z"));
     let (_s, mut h) = window(&dir);
     let calls = Arc::new(Mutex::new(0));
     let n = calls.clone();
     with_reader(
         &mut h,
-        Arc::new(move |_| {
-            *n.lock().unwrap() += 1;
-            panic!("a broken disk")
+        Arc::new(move |p| {
+            let call = {
+                let mut n = n.lock().unwrap();
+                *n += 1;
+                *n
+            };
+            assert!(call > 1, "a broken disk");
+            cutlog::read_all(p)
         }),
     );
-    app_mut(&mut h).ui.journal.show();
+    enter(&mut h);
     step_until(&mut h, "the read fails", |h| shown(h, jn::FAILED_READ));
-    assert_eq!(
-        jn::FAILED_READ,
-        "The journal could not be read. Close it and open it again."
-    );
     assert!(!app(&h).ui.journal.loading());
     assert!(!shown(&h, jn::LOADING));
     for _ in 0..10 {
         h.step();
     }
     assert_eq!(*calls.lock().unwrap(), 1, "no retry by itself");
-    // Opening again tries again.
-    h.key_press(egui::Key::Escape);
-    h.run_plan();
-    app_mut(&mut h).ui.journal.show();
-    step_until(&mut h, "the second read fails", |_| {
-        *calls.lock().unwrap() == 2
-    });
+    leave(&mut h, Workspace::Home);
+    assert_eq!(*calls.lock().unwrap(), 1, "no read elsewhere");
+    open(&mut h);
+    assert_eq!(rows(&h), ["a"]);
+    assert!(!shown(&h, jn::FAILED_READ));
+    assert_eq!(*calls.lock().unwrap(), 2);
 }
 
 // ---------------------------------------------------------------- search, filters and sort (Task 9)
@@ -693,9 +701,8 @@ fn journal_of(
 
 /// The node `name` of role `role` inside the journal.
 fn node<'a>(h: &'a AppHarness, role: Role, name: &'a str) -> egui_kittest::Node<'a> {
-    let rect = app(h).ui.journal.rect.expect("the journal is drawn");
     h.query_all_by_role_and_label(role, name)
-        .find(|n| rect.contains(n.rect().center()))
+        .find(|n| inside(h, n.rect().center()))
         .unwrap_or_else(|| panic!("no {role:?} {name} in the journal"))
 }
 
@@ -723,7 +730,6 @@ fn choices(h: &mut AppHarness, combo: &str) -> Vec<String> {
         .collect();
     node(h, Role::ComboBox, combo).click();
     h.run_plan();
-    let rect = app(h).ui.journal.rect.unwrap();
     let combo_rect = node(h, Role::ComboBox, combo).rect();
     // The list opens under the combo.
     let listed = h
@@ -734,7 +740,6 @@ fn choices(h: &mut AppHarness, combo: &str) -> Vec<String> {
                 && r.height() < metrics::ROW * 1.5
                 && r.left() >= combo_rect.left() - 1.0
                 && r.left() <= combo_rect.right()
-                && rect.contains(r.center())
                 && !before.contains(&(n.accesskit_node().label(), r))
         })
         .filter_map(|n| n.accesskit_node().label())
@@ -771,10 +776,33 @@ fn retype(h: &mut AppHarness, name: &str, with: &str) {
 }
 
 #[test]
-fn the_tool_row_texts_are_as_written() {
+fn the_bar_texts_are_as_written() {
     assert_eq!(
         jn::NONE_MATCH,
-        "No job matches. Clear the search or set a filter back to Any."
+        "No job matches. Press Clear filters to see every job again."
+    );
+    assert_eq!(jn::CLEAR_FILTERS, "Clear filters");
+    assert_eq!(
+        jn::CLEAR_FILTERS_CARD,
+        "Shows every job again: empties the search, sets every filter back and turns Recipes and Show removed off. The order stays."
+    );
+    assert_eq!(
+        jn::NOTHING_FILTERED,
+        "Nothing is filtered. You see every job."
+    );
+    assert_eq!(
+        jn::bar::GROUPS.map(|g| (g.title(), g.card())),
+        [
+            (
+                "Find",
+                "Find jobs by their name, material, machine or your notes, and choose which list you see."
+            ),
+            (
+                "Filter",
+                "Show only some jobs: of a time, a machine, a material, or by how it went."
+            ),
+            ("Picked", "What to do with the jobs you picked in the list."),
+        ]
     );
     assert_eq!(jn::SEARCH_NAME, "Search the journal");
     assert_eq!(
@@ -998,7 +1026,7 @@ fn the_machine_and_material_combos_list_the_loaded_values() {
 }
 
 #[test]
-fn filters_stay_over_a_new_read_and_reset_on_close() {
+fn filters_stay_over_a_new_read() {
     let dir = tempfile::tempdir().unwrap();
     let (_s, mut h, log_) = journal_of(&dir, jobs(), vec![]);
     choose(&mut h, jn::FILTER_MACHINE, "Cameo B");
@@ -1019,32 +1047,367 @@ fn filters_stay_over_a_new_read_and_reset_on_close() {
     log(&dir, &entry("ant", "Ant", "2026-12-17T10:00:00Z"));
     step_until(&mut h, "every job shows", |h| rows(h).len() == 4);
     assert_eq!(rows(&h), ["cal", "bee", "fox", "owl"]);
-    // Closing resets the filters.
-    choose(&mut h, jn::FILTER_MACHINE, "Cameo A");
-    retype(&mut h, jn::SEARCH_NAME, "owl");
-    assert_eq!(rows(&h), ["owl"]);
-    h.get_by_role_and_label(Role::Button, jn::CLOSE_NAME)
-        .click();
-    h.run_plan();
-    open(&mut h);
-    assert_eq!(rows(&h), ["cal", "bee", "fox", "owl"]);
 }
 
 #[test]
-fn every_filter_and_head_has_a_card_and_takes_tab() {
+fn a_partly_read_journal_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) =
+        journal_of(&dir, jobs(), vec!["cut-log.jsonl line 3 is damaged".into()]);
+    // Above the heads of the table.
+    let line = h.get_by_label(jn::PARTLY_READ).rect();
+    let table = app(&h).ui.journal.rect.unwrap();
+    assert!(table.contains(line.center()), "{line:?} in {table:?}");
+    let head = node(&h, Role::Button, jn::COL_WHEN).rect();
+    assert!(line.bottom() <= head.top(), "{line:?} above {head:?}");
+    assert!(card_shows(&mut h, jn::PARTLY_READ, jn::PARTLY_READ_LEAD));
+    assert!(
+        h.query_all_by_label_contains("cut-log.jsonl line 3 is damaged")
+            .next()
+            .is_some()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, h, _log) = journal_of(&dir, jobs(), vec![]);
+    assert!(!shown(&h, jn::PARTLY_READ));
+}
+
+// ---------------------------------------------------------------- the bar
+
+use flatcraft::ui::collapse::{self, Level};
+use flatcraft::ui::jobs::bar as jobs_bar;
+use jn::bar::JournalGroup;
+
+/// The six combos of Filter, row by row.
+const COMBOS: [&str; 6] = [
+    jn::FILTER_WHEN,
+    jn::FILTER_MACHINE,
+    jn::FILTER_MATERIAL,
+    jn::FILTER_END,
+    jn::FILTER_RATING,
+    jn::FILTER_KIND,
+];
+
+/// Makes the window `width` wide.
+fn widen(h: &mut AppHarness, width: f32) {
+    h.set_size(egui::vec2(width, 900.0));
+    h.run_plan();
+}
+
+/// The panel the bar is painted on, right of the workspace tile.
+fn bar_panel(h: &AppHarness) -> egui::Rect {
+    let area = bar(h);
+    common::painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) => Some(r.rect),
+            _ => None,
+        })
+        .filter(|r| {
+            (r.height() - metrics::TILE_HEIGHT).abs() < 0.5
+                && r.left() >= area.left() - 0.5
+                && r.width() > 100.0
+        })
+        .max_by(|a, b| a.width().total_cmp(&b.width()))
+        .expect("the bar's panel")
+}
+
+/// The controls on the bar itself: name, role and rect.
+fn on_bar(h: &AppHarness) -> Vec<(String, Role, egui::Rect)> {
+    let area = bar(h);
+    let mut out = Vec::new();
+    for role in [Role::Button, Role::ComboBox, Role::TextInput] {
+        for n in h.query_all_by_role(role) {
+            let r = n.rect();
+            if area.contains(r.center()) {
+                out.push((n.accesskit_node().label().unwrap_or_default(), role, r));
+            }
+        }
+    }
+    out
+}
+
+/// The control `name` on the bar itself.
+fn bar_rect(h: &AppHarness, name: &str) -> Option<egui::Rect> {
+    on_bar(h)
+        .into_iter()
+        .find(|(n, ..)| n == name)
+        .map(|(_, _, r)| r)
+}
+
+/// A footer of the bar, not a tile: as tall as a footer.
+fn is_footer(h: &AppHarness, name: &str) -> bool {
+    bar_rect(h, name).is_some_and(|r| r.height() <= metrics::GROUP_FOOTER + 0.5)
+}
+
+/// Every control stands inside the bar and over no other one.
+fn nothing_cut_off(h: &AppHarness, what: &str) {
+    let panel = bar_panel(h);
+    let all = on_bar(h);
+    for (i, (name, _, r)) in all.iter().enumerate() {
+        assert!(
+            panel.expand(0.5).contains_rect(*r),
+            "{what}: {name} {r:?} is not in {panel:?}"
+        );
+        for (other, _, o) in &all[i + 1..] {
+            assert!(
+                !r.shrink(0.5).intersects(o.shrink(0.5)),
+                "{what}: {name} {r:?} over {other} {o:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_journal_bar_fits_at_every_width() {
     let dir = tempfile::tempdir().unwrap();
     let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    for dates in [false, true] {
+        if dates {
+            widen(&mut h, 1400.0);
+            choose(&mut h, jn::FILTER_WHEN, "Dates...");
+            h.hover_at(egui::pos2(1.0, 1.0));
+        }
+        for width in (900..=1700).step_by(50) {
+            widen(&mut h, width as f32);
+            let what = format!("{width}, dates {dates}");
+            nothing_cut_off(&h, &what);
+            assert!(is_footer(&h, "Find"), "{what}");
+            assert!(is_footer(&h, "Picked"), "{what}");
+            for name in [jn::SEARCH_NAME, jn::RECIPES, jn::REMOVED, jn::REMOVE] {
+                assert!(bar_rect(&h, name).is_some(), "{what}: {name}");
+            }
+            let filter = if dates { "Filter (1)" } else { "Filter" };
+            if !is_footer(&h, filter) {
+                assert!(bar_rect(&h, filter).is_some(), "{what}: no tile");
+                assert!(dates, "{what}: without days every filter shows");
+                continue;
+            }
+            for name in COMBOS {
+                assert!(bar_rect(&h, name).is_some(), "{what}: {name}");
+            }
+            // With its label, so one click clears them.
+            let clear = bar_rect(&h, jn::CLEAR_FILTERS).expect("the button");
+            assert!(clear.width() > metrics::BIG_MIN_WIDTH, "{what}: {clear:?}");
+            assert_eq!(bar_rect(&h, jn::FROM).is_some(), dates, "{what}");
+            assert_eq!(bar_rect(&h, jn::TO).is_some(), dates, "{what}");
+        }
+    }
+}
+
+#[test]
+fn the_journal_bar_folds_filter_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    let widths = |h: &AppHarness| COMBOS.map(|c| bar_rect(h, c).expect(c).width().round());
+    let level = |h: &AppHarness| collapse::level(&h.ctx, jn::bar::bar_id()).expect("drawn");
+    assert_eq!(level(&h), Level::Full);
+    assert_eq!(widths(&h), [176.0, 128.0, 176.0, 176.0, 128.0, 176.0]);
+    // Time, machine and material over end, rating and kind.
+    let at = |h: &AppHarness, c: &str| bar_rect(h, c).unwrap();
+    for i in 0..3 {
+        let (top, under) = (at(&h, COMBOS[i]), at(&h, COMBOS[i + 3]));
+        assert!((top.left() - under.left()).abs() < 0.5, "{}", COMBOS[i]);
+        assert!(top.bottom() <= under.top(), "{}", COMBOS[i]);
+        assert!((top.height() - metrics::COMPACT_HEIGHT).abs() < 0.5);
+    }
+    let search = at(&h, jn::SEARCH_NAME);
+    assert!((search.width() - 200.0).abs() < 0.5, "{search:?}");
+    assert!((search.height() - metrics::COMPACT_HEIGHT).abs() < 0.5);
+    assert!(search.bottom() <= at(&h, jn::RECIPES).top());
+    // Narrower, every combo gives way first; the field keeps its width.
     choose(&mut h, jn::FILTER_WHEN, "Dates...");
+    widen(&mut h, 1050.0);
+    assert_eq!(level(&h), Level::Folded(1));
+    assert_eq!(widths(&h), [112.0; 6]);
+    assert!((at(&h, jn::SEARCH_NAME).width() - 200.0).abs() < 0.5);
+    // At the smallest window Filter is its tile, with all of it in its list.
+    widen(&mut h, flatcraft::ui::MIN_WINDOW[0]);
+    assert_eq!(level(&h), Level::Folded(3));
+    assert!(!is_footer(&h, "Filter (1)"));
+    assert!(h.query_by_label(jn::FILTER_KIND).is_none());
+    press(&mut h, "Filter (1)");
+    h.run_plan();
+    for c in COMBOS {
+        node(&h, Role::ComboBox, c);
+        // With its name beside it.
+        assert!(common::painted_texts(&h).iter().any(|t| t == c), "{c}");
+    }
+    node(&h, Role::TextInput, jn::FROM);
+    node(&h, Role::TextInput, jn::TO);
+    node(&h, Role::Button, jn::CLEAR_FILTERS);
+    // A pick there filters, and the list stays open.
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo B");
+    assert_eq!(rows(&h), ["redfox"]);
+    // It stays open.
+    node(&h, Role::ComboBox, jn::FILTER_KIND);
+}
+
+/// The arrows move the pick, but not while a list of the bar is open.
+#[test]
+fn an_open_list_of_the_journal_bar_keeps_the_arrows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    pick_row(&mut h, "Bee", egui::Modifiers::NONE);
+    press(&mut h, "Filter");
+    h.run_plan();
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_eq!(picked(&h), ["bee"]);
+}
+
+#[test]
+fn clear_filters_brings_every_job_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    let clear_dimmed = |h: &AppHarness| {
+        node(h, Role::Button, jn::CLEAR_FILTERS)
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(clear_dimmed(&h));
+    node(&h, Role::Button, jn::COL_DOCUMENT).click();
+    h.run_plan();
+    assert!(clear_dimmed(&h), "an order hides nothing");
+    // Each of these alone wakes it.
+    retype(&mut h, jn::SEARCH_NAME, "fox");
+    assert!(!clear_dimmed(&h), "a search");
+    retype(&mut h, jn::SEARCH_NAME, "");
+    press(&mut h, jn::REMOVED);
+    assert!(!clear_dimmed(&h), "Show removed");
+    press(&mut h, jn::CLEAR_FILTERS);
+    assert!(clear_dimmed(&h));
+    assert!(node_missing(&h, jn::PUT_BACK), "Show removed is off");
+    retype(&mut h, jn::SEARCH_NAME, "fox");
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo B");
+    press(&mut h, jn::RECIPES);
+    assert!(rows(&h).is_empty());
+    // What the empty table says to press.
+    assert!(shown(&h, jn::NONE_MATCH));
+    assert!(card_shows(
+        &mut h,
+        jn::CLEAR_FILTERS,
+        jn::CLEAR_FILTERS_CARD
+    ));
+    press(&mut h, jn::CLEAR_FILTERS);
+    assert_eq!(rows(&h), ["bee", "fox", "cal", "owl", "redfox"]);
+    assert_eq!(arrow(&h, jn::COL_DOCUMENT).as_deref(), Some("^"));
+    assert!(clear_dimmed(&h));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    assert!(card_shows(&mut h, jn::CLEAR_FILTERS, jn::NOTHING_FILTERED));
+    let field = node(&h, Role::TextInput, jn::SEARCH_NAME);
+    assert_eq!(field.value().unwrap_or_default(), "");
+}
+
+/// Clear filters turns Show removed off, and the pick of the other list
+/// goes, as with the toggle.
+#[test]
+fn clear_filters_leaves_the_removed_list_without_its_pick() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = three_logged(&dir);
+    remove_ant_and_bat(&mut h);
+    press(&mut h, jn::REMOVED);
+    pick_row(&mut h, "Bat", egui::Modifiers::NONE);
+    press(&mut h, jn::CLEAR_FILTERS);
+    assert_eq!(rows(&h), ["c"]);
+    assert!(picked(&h).is_empty());
+}
+
+#[test]
+fn the_filter_group_says_how_many_are_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    assert!(is_footer(&h, "Filter"));
+    retype(&mut h, jn::SEARCH_NAME, "fox");
+    assert!(is_footer(&h, "Filter"), "the search does not count");
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo B");
+    assert!(is_footer(&h, "Filter (1)"));
+    choose(&mut h, jn::FILTER_KIND, "Designs");
+    assert!(is_footer(&h, "Filter (2)"));
+    assert!(bar_rect(&h, "Filter (1)").is_none());
+    press(&mut h, jn::CLEAR_FILTERS);
+    assert!(is_footer(&h, "Filter"));
+}
+
+/// The footers of Find and Picked open their controls as a list too.
+#[test]
+fn the_find_and_picked_footers_open_their_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    let under_bar = |h: &AppHarness, role: Role, name: &str| {
+        let bottom = bar(h).bottom();
+        h.query_all_by_role_and_label(role, name)
+            .map(|n| n.rect())
+            .find(|r| r.top() >= bottom - 1.0 && inside(h, r.center()))
+    };
+    press(&mut h, "Find");
+    h.run_plan();
+    let field = under_bar(&h, Role::TextInput, jn::SEARCH_NAME).expect("the search field");
+    under_bar(&h, Role::Button, jn::REMOVED).expect("Show removed");
+    let recipes = under_bar(&h, Role::Button, jn::RECIPES).expect("Recipes");
+    // One per line, and typing there keeps the list.
+    assert!(recipes.top() >= field.bottom());
+    common::click_at(&mut h, field.center());
+    h.event(egui::Event::Text("owl".into()));
+    h.run_plan();
+    assert_eq!(rows(&h), ["owl"]);
+    assert!(under_bar(&h, Role::TextInput, jn::SEARCH_NAME).is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(under_bar(&h, Role::TextInput, jn::SEARCH_NAME).is_none());
+    pick_row(&mut h, "Owl", egui::Modifiers::NONE);
+    press(&mut h, "Picked");
+    h.run_plan();
+    let remove = under_bar(&h, Role::Button, jn::REMOVE).expect("Remove");
+    common::click_at(&mut h, remove.center());
+    h.run_plan();
+    assert_eq!(restore_toasts(&h), [["owl"]]);
+    assert!(under_bar(&h, Role::Button, jn::REMOVE).is_none(), "closed");
+}
+
+#[test]
+fn every_control_of_the_journal_bar_has_a_card_and_takes_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut es = jobs();
+    let redfox = es.remove(1);
+    let (_s, mut h) = window(&dir);
+    let log_ = Arc::new(Mutex::new(CutLog {
+        entries: es,
+        removed_entries: vec![redfox],
+        ..CutLog::default()
+    }));
+    shared_reader(&mut h, &log_);
+    open(&mut h);
+    // Nothing picked: dimmed, with why.
+    assert!(card_shows(&mut h, jn::REMOVE, jn::NOTHING_PICKED));
+    press(&mut h, jn::REMOVED);
+    assert!(card_shows(&mut h, jn::PUT_BACK, jn::NOTHING_PICKED));
+    press(&mut h, jn::REMOVED);
+    choose(&mut h, jn::FILTER_WHEN, "Dates...");
+    pick_row(&mut h, "Owl", egui::Modifiers::NONE);
+    let find = JournalGroup::Find.card();
+    let filter = JournalGroup::Filter.card();
+    let of_picked = JournalGroup::Picked.card();
+    // In the order Tab takes them.
     let controls = [
         (Role::TextInput, jn::SEARCH_NAME, jn::SEARCH_CARD),
+        (Role::Button, jn::RECIPES, jn::RECIPES_CARD),
+        (Role::Button, jn::REMOVED, jn::REMOVED_CARD),
+        (Role::Button, "Find", find),
         (Role::ComboBox, jn::FILTER_WHEN, jn::WHEN_CARD),
-        (Role::TextInput, jn::FROM, jn::DATE_CARD),
-        (Role::TextInput, jn::TO, jn::DATE_CARD),
         (Role::ComboBox, jn::FILTER_MACHINE, jn::MACHINE_CARD),
         (Role::ComboBox, jn::FILTER_MATERIAL, jn::MATERIAL_CARD),
         (Role::ComboBox, jn::FILTER_END, jn::END_CARD),
         (Role::ComboBox, jn::FILTER_RATING, jn::RATING_CARD),
         (Role::ComboBox, jn::FILTER_KIND, jn::KIND_CARD),
+        (Role::TextInput, jn::FROM, jn::DATE_CARD),
+        (Role::TextInput, jn::TO, jn::DATE_CARD),
+        (Role::Button, jn::CLEAR_FILTERS, jn::CLEAR_FILTERS_CARD),
+        (Role::Button, "Filter (1)", filter),
+        (Role::Button, jn::REMOVE, jn::REMOVE_CARD),
+        (Role::Button, "Picked", of_picked),
         (Role::Button, jn::COL_WHEN, jn::SORT_CARD),
         (Role::Button, jn::COL_DOCUMENT, jn::SORT_CARD),
         (Role::Button, jn::COL_MACHINE, jn::SORT_CARD),
@@ -1061,40 +1424,98 @@ fn every_filter_and_head_has_a_card_and_takes_tab() {
             "{name}: its card"
         );
     }
-    // Tab from the search field reaches each of them.
     h.hover_at(egui::pos2(1.0, 1.0));
     node(&h, Role::TextInput, jn::SEARCH_NAME).click();
     h.run_plan();
-    let mut reached = std::collections::HashSet::new();
-    for _ in 0..40 {
+    let mut reached: Vec<&str> = Vec::new();
+    for _ in 0..60 {
         for (role, name, _) in controls {
-            if node(&h, role, name).accesskit_node().is_focused() {
-                reached.insert(name);
+            if node(&h, role, name).accesskit_node().is_focused() && !reached.contains(&name) {
+                reached.push(name);
             }
         }
         h.key_press(egui::Key::Tab);
         h.run_plan();
     }
+    let bar_order: Vec<&str> = reached
+        .iter()
+        .copied()
+        .filter(|n| controls[..16].iter().any(|(_, c, _)| c == n))
+        .collect();
+    let want: Vec<&str> = controls[..16].iter().map(|(_, n, _)| *n).collect();
+    assert_eq!(bar_order, want, "Tab walks the bar from left to right");
     for (_, name, _) in controls {
-        assert!(reached.contains(name), "Tab never reaches {name}");
+        assert!(reached.contains(&name), "Tab never reaches {name}");
     }
+    // Put back, once a removed job is picked.
+    press(&mut h, jn::REMOVED);
+    pick_row(&mut h, "Red fox", egui::Modifiers::NONE);
+    assert!(card_shows(&mut h, jn::PUT_BACK, jn::PUT_BACK_CARD));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    node(&h, Role::TextInput, jn::SEARCH_NAME).click();
+    h.run_plan();
+    let on_it = (0..40).any(|_| {
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+        node(&h, Role::Button, jn::PUT_BACK)
+            .accesskit_node()
+            .is_focused()
+    });
+    assert!(on_it, "Tab never reaches Put back");
 }
 
+/// The Journal's bar draws its groups like its sisters: footers on one
+/// line at the same height as those of Jobs.
 #[test]
-fn a_partly_read_journal_says_so() {
+fn the_journal_bar_looks_like_the_jobs_bar() {
     let dir = tempfile::tempdir().unwrap();
-    let (_s, mut h, _log) =
-        journal_of(&dir, jobs(), vec!["cut-log.jsonl line 3 is damaged".into()]);
-    assert!(in_journal(&h, jn::PARTLY_READ));
-    assert!(card_shows(&mut h, jn::PARTLY_READ, jn::PARTLY_READ_LEAD));
-    assert!(
-        h.query_all_by_label_contains("cut-log.jsonl line 3 is damaged")
-            .next()
-            .is_some()
-    );
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    let foot = |h: &AppHarness, name: &str| h.get_by_role_and_label(Role::Button, name).rect();
+    let ours: Vec<_> = jn::bar::GROUPS
+        .iter()
+        .map(|g| foot(&h, g.title()).y_range())
+        .collect();
+    leave(&mut h, Workspace::Jobs);
+    let theirs = foot(&h, &jobs_bar::footer_name(jobs_bar::JobsGroup::Job)).y_range();
+    assert!(ours.iter().all(|y| *y == theirs), "{ours:?} {theirs:?}");
+}
+
+/// Dragged as wide as it goes, the Details panel leaves the table its
+/// columns: Material goes, then Machine, and the rest shows whole.
+#[test]
+fn a_wide_details_panel_leaves_the_table_usable() {
     let dir = tempfile::tempdir().unwrap();
-    let (_s, h, _log) = journal_of(&dir, jobs(), vec![]);
-    assert!(!shown(&h, jn::PARTLY_READ));
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    let edge = h.get_by_label("Resize panel").rect().center();
+    h.drag_at(edge);
+    h.run_plan();
+    h.hover_at(egui::pos2(100.0, edge.y));
+    h.run_plan();
+    h.drop_at(egui::pos2(100.0, edge.y));
+    h.run_plan();
+    for width in [1400.0, 1700.0, 1100.0, 900.0] {
+        widen(&mut h, width);
+        let table = app(&h).ui.journal.rect.expect("the table");
+        for head in [jn::COL_WHEN, jn::COL_DOCUMENT, jn::COL_END, jn::COL_RATING] {
+            let r = node(&h, Role::Button, head).rect();
+            assert!(table.contains_rect(r), "{width}: {head} {r:?} in {table:?}");
+        }
+        // The column under the last head shows whole too.
+        let rating = node(&h, Role::Button, jn::COL_RATING).rect();
+        let not_rated = h
+            .query_all_by_label(jb::NOT_RATED)
+            .map(|n| n.rect())
+            .find(|r| table.contains(r.center()))
+            .expect("a cell of Rating");
+        assert!(not_rated.right() <= table.right(), "{width}: {not_rated:?}");
+        assert!(rating.left() - table.left() > 400.0, "{width}: {rating:?}");
+        if width <= 1400.0 {
+            assert!(node_missing(&h, jn::COL_MATERIAL), "{width}");
+            assert!(node_missing(&h, jn::COL_MACHINE), "{width}");
+        }
+        let detail = app(&h).ui.journal.detail.expect("the details");
+        assert!(detail.width() > 250.0, "{width}: {detail:?}");
+    }
 }
 
 // ---------------------------------------------------------------- fix round 1 (Task 9)
@@ -1180,7 +1601,7 @@ fn pick_row(h: &mut AppHarness, doc: &str, mods: egui::Modifiers) {
 }
 
 fn picked(h: &AppHarness) -> Vec<String> {
-    app(h).ui.journal.picked()
+    app(h).ui.journal.picked().to_vec()
 }
 
 /// Clicks the button `name` in the journal.
@@ -1283,7 +1704,7 @@ fn the_remove_card_says_the_data_goes_for_good() {
         (
             jn::REMOVE_CARD,
             &[
-                "deletes the data to run them again",
+                "deletes the data to run these jobs again",
                 "for good",
                 "Undo",
                 jn::PUT_BACK,
@@ -1292,7 +1713,7 @@ fn the_remove_card_says_the_data_goes_for_good() {
         ),
         (
             jn::PUT_BACK_CARD,
-            &["data to run them again", "deleted", "stays gone"][..],
+            &["data to run these jobs again", "deleted", "stays gone"][..],
         ),
     ] {
         for fact in facts {
@@ -1311,7 +1732,7 @@ fn the_remove_texts_are_as_written() {
     assert_eq!(jn::REMOVE, "Remove");
     assert_eq!(
         jn::REMOVE_CARD,
-        "Takes the picked jobs out of the journal and out of Jobs. Their ratings stop counting for your settings. FlatCraft also deletes the data to run them again, for good. Undo, in the notice that follows while the journal is open, and Put back bring the jobs back, but not that data."
+        "Takes the picked jobs out of the journal and out of Jobs. Their ratings stop counting for your settings. FlatCraft also deletes the data to run these jobs again, for good. Undo in the notice (while you are in the Journal) and Put back bring the jobs back, but not that data."
     );
     assert_eq!(
         jn::NOTHING_PICKED,
@@ -1327,7 +1748,7 @@ fn the_remove_texts_are_as_written() {
     assert_eq!(jn::PUT_BACK, "Put back");
     assert_eq!(
         jn::PUT_BACK_CARD,
-        "Brings the picked jobs back into the journal and into Jobs, with their settings and ratings. The data to run them again was deleted when you removed them and stays gone."
+        "Brings the picked jobs back into the journal and into Jobs, with their settings and ratings. The data to run these jobs again was deleted when you removed them and stays gone."
     );
     assert_eq!(jn::put_back(1), "Put 1 job back into the journal.");
     assert_eq!(jn::put_back(2), "Put 2 jobs back into the journal.");
@@ -1470,32 +1891,27 @@ fn remove_takes_the_picked_jobs_out_and_says_how_many() {
     assert!(picked(&h).is_empty());
 }
 
+/// The middle of the notice's Undo: the lowest one, the app bar has its
+/// own.
+fn notice_undo(h: &AppHarness) -> egui::Pos2 {
+    let table = app(h).ui.journal.rect.unwrap();
+    h.query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
+        .map(|n| n.rect().center())
+        .find(|c| table.contains(*c))
+        .expect("the notice's Undo, over the table")
+}
+
 #[test]
-fn undo_in_the_notice_brings_the_jobs_back_while_the_journal_is_open() {
+fn undo_of_a_remove_lasts_while_the_journal_shows() {
     let dir = tempfile::tempdir().unwrap();
     let (s, mut h) = three_logged(&dir);
-    // A notice already up before the journal opened: the stack must still
-    // stand above the journal.
-    h.key_press(egui::Key::Escape);
-    h.run_plan();
-    assert!(!app(&h).ui.journal.open);
-    app_mut(&mut h).toast(flatcraft::ui::toasts::Toast::error("Something else."));
-    h.run_plan();
-    open(&mut h);
     remove_ant_and_bat(&mut h);
-    // The notice's Undo: the one outside the journal, not the app bar's.
-    let journal = app(&h).ui.journal.rect.unwrap();
     let toast = app(&h).ui.toasts.last().unwrap().text.clone();
     assert_eq!(toast, "Removed 2 jobs from the journal.");
-    let at = h
-        .query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
-        .map(|n| n.rect().center())
-        .filter(|c| !journal.contains(*c))
-        .max_by(|a, b| a.y.total_cmp(&b.y))
-        .expect("the notice's Undo");
+    let at = notice_undo(&h);
     common::click_at(&mut h, at);
     h.run_plan();
-    assert!(app(&h).ui.journal.open, "the journal stays open");
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
     step_until(&mut h, "both are back", |h| rows(h) == ["c", "b", "a"]);
     let read = cutlog::read(dir.path());
     assert!(read.get("a").unwrap().rating.is_some());
@@ -1505,26 +1921,25 @@ fn undo_in_the_notice_brings_the_jobs_back_while_the_journal_is_open() {
         "their ratings count again"
     );
     assert!(restore_toasts(&h).is_empty(), "the Undo is used up");
-}
-
-#[test]
-fn closing_the_journal_drops_the_undo() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_s, mut h) = three_logged(&dir);
-    remove_ant_and_bat(&mut h);
-    assert_eq!(restore_toasts(&h).len(), 1);
-    h.key_press(egui::Key::Escape);
-    h.run_plan();
-    assert!(!app(&h).ui.journal.open);
-    assert!(restore_toasts(&h).is_empty());
-    // The × does the same.
-    open(&mut h);
-    pick_row(&mut h, "Cat", egui::Modifiers::NONE);
+    // Removed again: in Jobs the notice is gone.
+    pick_row(&mut h, "Ant", egui::Modifiers::NONE);
     press(&mut h, jn::REMOVE);
+    step_until(&mut h, "Ant is gone", |h| rows(h) == ["c", "b"]);
     assert_eq!(restore_toasts(&h).len(), 1);
-    press(&mut h, jn::CLOSE_NAME);
-    assert!(!app(&h).ui.journal.open);
+    leave(&mut h, Workspace::Jobs);
+    assert!(restore_toasts(&h).is_empty(), "the notice is gone in Jobs");
+    // Show removed and Put back still bring it back.
+    open(&mut h);
     assert!(restore_toasts(&h).is_empty());
+    press(&mut h, jn::REMOVED);
+    assert_eq!(rows(&h), ["a"]);
+    pick_row(&mut h, "Ant", egui::Modifiers::NONE);
+    press(&mut h, jn::PUT_BACK);
+    step_until(&mut h, "Ant leaves the removed jobs", |h| {
+        rows(h).is_empty()
+    });
+    press(&mut h, jn::REMOVED);
+    assert_eq!(rows(&h), ["c", "b", "a"]);
 }
 
 #[test]
@@ -1615,8 +2030,7 @@ fn the_removed_filter_lists_removed_jobs() {
     let dir = tempfile::tempdir().unwrap();
     let (_s, mut h) = three_logged(&dir);
     remove_ant_and_bat(&mut h);
-    h.key_press(egui::Key::Escape);
-    h.run_plan();
+    leave(&mut h, Workspace::Home);
     assert!(restore_toasts(&h).is_empty(), "the Undo is gone");
     open(&mut h);
     assert_eq!(rows(&h), ["c"]);
@@ -1637,9 +2051,8 @@ fn the_removed_filter_lists_removed_jobs() {
 
 /// No button `name` in the journal.
 fn node_missing(h: &AppHarness, name: &str) -> bool {
-    let rect = app(h).ui.journal.rect.unwrap();
     !h.query_all_by_role_and_label(Role::Button, name)
-        .any(|n| rect.contains(n.rect().center()))
+        .any(|n| inside(h, n.rect().center()))
 }
 
 #[test]
@@ -1687,52 +2100,6 @@ fn put_back_is_dimmed_with_nothing_picked() {
             .is_disabled()
     );
     assert!(card_shows(&mut h, jn::PUT_BACK, jn::PUT_BACK_CARD));
-}
-
-#[test]
-fn removed_remove_and_put_back_have_cards_and_take_tab() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut es = jobs();
-    let redfox = es.remove(1);
-    let (_s, mut h) = window(&dir);
-    let log_ = Arc::new(Mutex::new(CutLog {
-        entries: es,
-        removed_entries: vec![redfox],
-        ..CutLog::default()
-    }));
-    shared_reader(&mut h, &log_);
-    open(&mut h);
-    assert!(card_shows(&mut h, jn::REMOVED, jn::REMOVED_CARD));
-    pick_row(&mut h, "Owl", egui::Modifiers::NONE);
-    let reached = |h: &mut AppHarness, names: &[&str]| {
-        h.hover_at(egui::pos2(1.0, 1.0));
-        node(h, Role::TextInput, jn::SEARCH_NAME).click();
-        h.run_plan();
-        let mut seen = std::collections::HashSet::new();
-        for _ in 0..30 {
-            for n in names {
-                let rect = app(h).ui.journal.rect.unwrap();
-                if h.query_all_by_role_and_label(Role::Button, n)
-                    .any(|x| rect.contains(x.rect().center()) && x.accesskit_node().is_focused())
-                {
-                    seen.insert(n.to_string());
-                }
-            }
-            h.key_press(egui::Key::Tab);
-            h.run_plan();
-        }
-        seen
-    };
-    let seen = reached(&mut h, &[jn::REMOVED, jn::REMOVE]);
-    assert!(
-        seen.contains(jn::REMOVED) && seen.contains(jn::REMOVE),
-        "{seen:?}"
-    );
-    // Put back, once a removed job is picked.
-    press(&mut h, jn::REMOVED);
-    pick_row(&mut h, "Red fox", egui::Modifiers::NONE);
-    let seen = reached(&mut h, &[jn::PUT_BACK]);
-    assert!(seen.contains(jn::PUT_BACK), "{seen:?}");
 }
 
 /// Makes the cut log read-only (`true`) or writable again.
@@ -1793,13 +2160,7 @@ fn an_undo_that_cannot_write_says_so_and_changes_nothing() {
     let (_s, mut h) = three_logged(&dir);
     remove_ant_and_bat(&mut h);
     read_only(&dir, true);
-    let journal = app(&h).ui.journal.rect.unwrap();
-    let at = h
-        .query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
-        .map(|n| n.rect().center())
-        .filter(|c| !journal.contains(*c))
-        .max_by(|a, b| a.y.total_cmp(&b.y))
-        .expect("the notice's Undo");
+    let at = notice_undo(&h);
     common::click_at(&mut h, at);
     for _ in 0..5 {
         h.step();
@@ -1996,11 +2357,29 @@ fn the_detail_texts_are_as_written() {
     assert_eq!(jn::USE, "Use these settings");
     assert_eq!(
         jn::USE_CARD,
-        "Puts this job's material and passes on the open document, step by step, and speed and force where FlatCraft sent them, as one change you can undo. Use it to cut the same thing again the same way."
+        "Opens this job's project file and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Then change what you like and send it from Prepare."
+    );
+    // One name, one text, also in Jobs.
+    assert_eq!(
+        [jb::again::USE, jb::again::USE_CARD],
+        [jn::USE, jn::USE_CARD]
     );
     assert_eq!(
-        jn::NO_DOC,
-        "Open a document first: the settings go onto the document that is open."
+        jn::USE_NO_FILE,
+        "This design had no project file when the job was sent. Press Use on the open design to put the settings on the design you have open."
+    );
+    assert_eq!(
+        jn::USE_GONE,
+        "The project file is not there any more. Press Use on the open design to put the settings on the design you have open."
+    );
+    assert_eq!(jn::USE_HERE, "Use on the open design");
+    assert_eq!(
+        jn::USE_HERE_OWN,
+        "The open design is the one of this job. Press Use these settings."
+    );
+    assert_eq!(
+        jn::USE_HERE_EMPTY,
+        "The open design is empty. Open a design or import one first."
     );
     assert_eq!(
         jn::NONE_PICKED,
@@ -2016,7 +2395,7 @@ fn the_detail_texts_are_as_written() {
     );
     assert_eq!(
         jn::OLD_NOT_RATED,
-        "FlatCraft 0.1.0 did not write down how this job ended, so it cannot be rated. Use these settings still works."
+        "FlatCraft 0.1.0 did not write down how this job ended, so it cannot be rated. You can still use its settings."
     );
     assert_eq!(
         jn::NEW_MATERIAL_VALUES,
@@ -2374,11 +2753,11 @@ fn rate_opens_how_did_it_go_for_that_job() {
             assert_eq!(d.loaded.as_deref(), Some(&e));
         }
         assert!(shown(&h, flatcraft::ui::outcome::TITLE));
-        assert!(app(&h).ui.journal.open, "the journal stays under it");
+        assert_eq!(app(&h).ui.workspace, Workspace::Journal);
         h.key_press(egui::Key::Escape);
         h.run_plan();
         assert!(app(&h).ui.outcome.is_none());
-        assert!(app(&h).ui.journal.open, "Escape closed only the question");
+        assert_eq!(app(&h).ui.workspace, Workspace::Journal, "Escape");
     }
 }
 
@@ -2453,7 +2832,7 @@ fn rating_an_archived_job_shows_the_rating_and_drops_rate() {
         .expect("Save in the question")
         .click();
     h.run_plan();
-    // The window keeps the last read until the new one is in, so it never
+    // The Journal keeps the last read until the new one is in, so it never
     // shows as loading meanwhile: wait for the rating itself.
     step_until(&mut h, "re-read with the rating", |h| {
         app(h)
@@ -2470,7 +2849,7 @@ fn rating_an_archived_job_shows_the_rating_and_drops_rate() {
 }
 
 #[test]
-fn a_notice_does_not_cover_rate_over_the_journal() {
+fn a_notice_does_not_cover_how_did_it_go() {
     let dir = tempfile::tempdir().unwrap();
     log(&dir, &filed("f", "Fox", None));
     let (_s, mut h) = window(&dir);
@@ -2498,7 +2877,6 @@ fn a_notice_does_not_cover_rate_over_the_journal() {
     common::click_at(&mut h, cancel);
     h.run_plan();
     assert!(app(&h).ui.outcome.is_none(), "Cancel closed it");
-    assert!(app(&h).ui.journal.open);
 }
 
 #[test]
@@ -2506,15 +2884,15 @@ fn a_job_from_0_1_0_cannot_be_rated_but_can_be_used() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = filed("o", "Old fox", None);
     e.end = None;
-    let (_s, mut h, _log) = journal_of(&dir, vec![e], vec![]);
-    common::to_layout(&mut h);
+    let (s, mut h, _log) = journal_of(&dir, vec![e], vec![]);
+    common::import_square(&s);
     pick_only(&mut h, "Old fox");
     assert!(in_detail(&h, jb::DONE), "it shows Done");
     assert!(!in_detail(&h, jb::NO_END));
     assert!(dimmed(&mut h, jb::RATE), "Rate... stays, dimmed");
     assert!(detail_card(&mut h, jb::RATE, jn::OLD_NOT_RATED));
     assert!(!detail_card(&mut h, jb::RATE, cutlog::NOT_DONE_NOT_RATED));
-    assert!(!dimmed(&mut h, jn::USE), "Use these settings still works");
+    assert!(!dimmed(&mut h, jn::USE_HERE), "its settings still work");
 }
 
 #[test]
@@ -2528,10 +2906,9 @@ fn a_removed_job_cannot_be_rated_or_used() {
     }));
     shared_reader(&mut h, &log_);
     open(&mut h);
-    common::to_layout(&mut h);
     press(&mut h, jn::REMOVED);
     pick_only(&mut h, "Gone fox");
-    for name in [jb::RATE, jn::USE] {
+    for name in [jb::RATE, jn::USE, jn::USE_HERE] {
         assert!(dimmed(&mut h, name), "{name}");
         assert!(detail_card(&mut h, name, jn::REMOVED_WHY), "{name}");
     }
@@ -2674,7 +3051,7 @@ fn use_window(dir: &tempfile::TempDir, s: &SharedSession, entries: Vec<CutEntry>
 }
 
 #[test]
-fn use_these_settings_is_one_undo_step() {
+fn use_on_the_open_design_is_one_undo_step() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let two = two_steps(&s);
@@ -2698,10 +3075,14 @@ fn use_these_settings_is_one_undo_step() {
     );
     let mut h = use_window(&dir, &s, vec![e]);
     pick_only(&mut h, "Two steps");
-    assert!(!dimmed(&mut h, jn::USE));
-    assert!(detail_card(&mut h, jn::USE, jn::USE_CARD));
+    assert!(!dimmed(&mut h, jn::USE_HERE));
+    assert!(detail_card(
+        &mut h,
+        jn::USE_HERE,
+        &jn::use_here_card("Untitled 1")
+    ));
     let undo = common::undo_len(&s);
-    detail_button(&mut h, jn::USE).click();
+    detail_button(&mut h, jn::USE_HERE).click();
     h.run_plan();
     assert_eq!(common::undo_len(&s), undo + 1, "one undo step");
     let one = step_row(&s, 1);
@@ -2712,7 +3093,7 @@ fn use_these_settings_is_one_undo_step() {
         (&4.into(), &9.into(), &2.into())
     );
     let toast = app(&h).ui.toasts.last().unwrap();
-    assert_eq!(toast.text, "Used the settings of Two steps.");
+    assert_eq!(toast.text, jn::used("Two steps"));
     assert_eq!(toast.detail, None, "nothing left out");
     exec(&s, "edit.undo", serde_json::json!({}));
     assert_eq!(step_row(&s, 1)["speed"], 8, "the hand values again");
@@ -2720,7 +3101,7 @@ fn use_these_settings_is_one_undo_step() {
 }
 
 #[test]
-fn use_these_settings_names_what_it_left_out() {
+fn use_on_the_open_design_names_what_it_left_out() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let two = two_steps(&s);
@@ -2737,10 +3118,10 @@ fn use_these_settings_names_what_it_left_out() {
     let e = two_step_job(two, ("glitter-vinyl-gone", "Glitter vinyl"));
     let mut h = use_window(&dir, &s, vec![e]);
     pick_only(&mut h, "Two steps");
-    detail_button(&mut h, jn::USE).click();
+    detail_button(&mut h, jn::USE_HERE).click();
     h.run_plan();
     let toast = app(&h).ui.toasts.last().unwrap();
-    assert_eq!(toast.text, "Used the settings of Two steps.");
+    assert_eq!(toast.text, jn::used("Two steps"));
     assert_eq!(
         toast.detail.as_deref(),
         Some("Left out: material Glitter vinyl (not there any more).")
@@ -2768,7 +3149,7 @@ fn a_new_material_with_a_value_left_out_says_where_values_come_from() {
     e.steps[1].force = 99;
     let mut h = use_window(&dir, &s, vec![e]);
     pick_only(&mut h, "Two steps");
-    detail_button(&mut h, jn::USE).click();
+    detail_button(&mut h, jn::USE_HERE).click();
     h.run_plan();
     let toast = app(&h).ui.toasts.last().unwrap();
     let detail = toast.detail.clone().unwrap();
@@ -2798,34 +3179,24 @@ fn a_new_material_with_a_value_left_out_says_where_values_come_from() {
     e.steps[1].force = 99;
     let mut h = use_window(&dir, &s, vec![e]);
     pick_only(&mut h, "Two steps");
-    detail_button(&mut h, jn::USE).click();
+    detail_button(&mut h, jn::USE_HERE).click();
     h.run_plan();
     let detail = app(&h).ui.toasts.last().unwrap().detail.clone().unwrap();
     assert!(!detail.contains(jn::NEW_MATERIAL_VALUES), "{detail}");
 }
 
 #[test]
-fn use_these_settings_is_dimmed_without_a_document() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_s, mut h, _log) = journal_of(&dir, vec![filed("f", "Fox", None)], vec![]);
-    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Home);
-    pick_only(&mut h, "Fox");
-    assert!(dimmed(&mut h, jn::USE));
-    assert!(detail_card(&mut h, jn::USE, jn::NO_DOC));
-}
-
-#[test]
-fn use_these_settings_is_dimmed_when_the_steps_differ() {
+fn use_on_the_open_design_is_dimmed_when_the_steps_differ() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     common::import_square(&s);
     let e = two_step_job(2, (PAPER, "Copy paper"));
     let mut h = use_window(&dir, &s, vec![e]);
     pick_only(&mut h, "Two steps");
-    assert!(dimmed(&mut h, jn::USE));
+    assert!(dimmed(&mut h, jn::USE_HERE));
     assert!(detail_card(
         &mut h,
-        jn::USE,
+        jn::USE_HERE,
         "This job had 2 steps and the open document has 1, so FlatCraft cannot tell which settings go where."
     ));
     // A second step makes it fit, without picking again.
@@ -2844,7 +3215,798 @@ fn use_these_settings_is_dimmed_when_the_steps_differ() {
         serde_json::json!({ "ids": [sq], "step": two }),
     );
     h.run_plan();
+    assert!(!dimmed(&mut h, jn::USE_HERE));
+}
+
+// ---------------------------------------------------------------- use these settings
+
+/// A project "Fox" with one square at speed 5, force 18, 1 pass, saved
+/// and closed; an empty project is open.
+fn saved_fox(dir: &tempfile::TempDir, s: &SharedSession) -> std::path::PathBuf {
+    let path = dir.path().join("Fox.flatcraft");
+    common::import_square(s);
+    exec(s, "job.set_material", serde_json::json!({ "id": VINYL }));
+    exec(
+        s,
+        "steps.apply",
+        serde_json::json!({ "steps": [{ "id": 1, "speed": 5, "force": 18, "passes": 1 }] }),
+    );
+    exec(s, "project.save", serde_json::json!({ "path": path }));
+    let id = s.lock().unwrap().doc().id();
+    exec(s, "document.new", serde_json::json!({}));
+    exec(s, "document.close", serde_json::json!({ "doc_id": id }));
+    path
+}
+
+/// The job of Fox at speed 3, force 15.
+fn fox_job(path: Option<&std::path::Path>) -> CutEntry {
+    let mut e = filed("f", "Fox", path);
+    e.material_id = VINYL.into();
+    e.steps[0].material_id = VINYL.into();
+    e.steps[0].speed = 3;
+    e.steps[0].force = 15;
+    e
+}
+
+/// Presses `name` in the details and waits until its file is open.
+fn use_it(h: &mut AppHarness, name: &str) {
+    detail_button(h, name).click();
+    h.run_plan();
+    common::wait_for_long(h);
+    h.run_plan();
+}
+
+/// Speed and force of step 1 of the active document.
+fn speed_force(s: &SharedSession) -> (Option<u8>, Option<u8>) {
+    let s = s.lock().unwrap();
+    let step = &s.doc().document.job.steps[0];
+    (step.speed, step.force)
+}
+
+fn active_file(s: &SharedSession) -> Option<std::path::PathBuf> {
+    s.lock().unwrap().doc().path.clone()
+}
+
+/// The last notice: its words, and the card of its Undo if it has one.
+fn notice(h: &AppHarness) -> (String, Option<&'static str>) {
+    use flatcraft::ui::toasts::ToastAction;
+    let t = app(h).ui.toasts.last().expect("a notice");
+    let undo = match &t.action {
+        Some(ToastAction::Undo { card, .. }) => Some(*card),
+        None => None,
+        other => panic!("{other:?}"),
+    };
+    (t.text.clone(), undo)
+}
+
+const UNDO_CARD: Option<&str> = Some("Puts the settings back as they were before.");
+
+#[test]
+fn use_opens_the_file_and_puts_the_settings_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path))]);
+    pick_only(&mut h, "Fox");
     assert!(!dimmed(&mut h, jn::USE));
+    assert!(detail_card(&mut h, jn::USE, jn::USE_CARD));
+    use_it(&mut h, jn::USE);
+    assert_eq!(active_file(&s).as_deref(), Some(&*path));
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+    assert_eq!(common::undo_len(&s), 1);
+    assert_eq!(
+        notice(&h),
+        ("Settings from Fox put back.".to_string(), UNDO_CARD)
+    );
+    assert_eq!(app(&h).ui.toasts.last().unwrap().detail, None);
+    // The app bar has an Undo of its own, above.
+    let undos = h.query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO);
+    let at = undos
+        .map(|n| n.rect().center())
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap();
+    common::click_at(&mut h, at);
+    h.run_plan();
+    assert_eq!(speed_force(&s), (Some(5), Some(18)));
+    assert_eq!(common::undo_len(&s), 0);
+    assert_eq!(notice(&h).1, None, "the button is gone");
+}
+
+#[test]
+fn use_goes_to_the_tab_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    exec(&s, "project.open", serde_json::json!({ "path": path }));
+    let (fox, square) = {
+        let g = s.lock().unwrap();
+        (g.doc().id(), g.doc().document.objects[0].id.0)
+    };
+    let moved = serde_json::json!({ "ids": [square], "x_mm": 77.0, "y_mm": 88.0 });
+    exec(&s, "object.move", moved);
+    let place = |s: &SharedSession| {
+        let s = s.lock().unwrap();
+        let i = s.doc_index(fox).unwrap();
+        format!("{:?}", s.docs[i].document.objects[0].transform)
+    };
+    let there = place(&s);
+    let undo = common::undo_len(&s);
+    exec(&s, "document.new", serde_json::json!({}));
+    let docs = s.lock().unwrap().docs.len();
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path))]);
+    pick_only(&mut h, "Fox");
+    use_it(&mut h, jn::USE);
+    assert_eq!(s.lock().unwrap().docs.len(), docs, "no second Fox");
+    assert_eq!(s.lock().unwrap().doc().id(), fox);
+    assert_eq!(place(&s), there, "the move is there");
+    assert_eq!(common::undo_len(&s), undo + 1);
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(notice(&h).1, UNDO_CARD);
+}
+
+/// The last real change is another one, so an Undo would take that back.
+#[test]
+fn settings_that_are_there_already_offer_no_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    exec(&s, "project.open", serde_json::json!({ "path": path }));
+    let new = serde_json::json!({ "steps": [{ "id": 1, "speed": 3, "force": 15 }] });
+    exec(&s, "steps.apply", new);
+    let (undo, revision) = (common::undo_len(&s), s.lock().unwrap().doc().revision());
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path))]);
+    pick_only(&mut h, "Fox");
+    use_it(&mut h, jn::USE);
+    assert_eq!(
+        notice(&h),
+        (
+            "The settings from Fox are on the design already.".to_string(),
+            None
+        )
+    );
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(common::undo_len(&s), undo);
+    assert_eq!(s.lock().unwrap().doc().revision(), revision);
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+}
+
+/// A pen job on a blade step that has the rest already: the notice does
+/// not say the settings are there and then name the ones that are not.
+#[test]
+fn a_notice_with_something_left_out_does_not_say_all_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    let mut e = fox_job(Some(&path));
+    e.steps[0].tool = flatcraft_core::document::Tool::Pen;
+    let mut h = use_window(&dir, &s, vec![e]);
+    pick_only(&mut h, "Fox");
+    use_it(&mut h, jn::USE);
+    assert_eq!(
+        notice(&h),
+        ("Nothing changed on the design.".to_string(), None)
+    );
+    let detail = app(&h).ui.toasts.last().unwrap().detail.clone();
+    let detail = detail.expect("what was left out");
+    assert!(
+        detail.starts_with("Left out: speed and force on step "),
+        "{detail}"
+    );
+    assert_eq!(speed_force(&s), (Some(5), Some(18)));
+    assert_eq!(common::undo_len(&s), 0);
+}
+
+#[test]
+fn the_undo_goes_when_the_design_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path))]);
+    pick_only(&mut h, "Fox");
+    use_it(&mut h, jn::USE);
+    assert_eq!(notice(&h).1, UNDO_CARD);
+    exec(&s, "steps.set", serde_json::json!({ "id": 1, "passes": 2 }));
+    h.run_plan();
+    assert_eq!(
+        notice(&h),
+        ("Settings from Fox put back.".to_string(), None)
+    );
+}
+
+#[test]
+fn use_without_a_file_points_to_the_open_design() {
+    for (what, saved, why) in [
+        ("never saved", false, jn::USE_NO_FILE),
+        ("moved", true, jn::USE_GONE),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        common::import_square(&s);
+        let gone = dir.path().join("moved/Fox.flatcraft");
+        let job = fox_job(saved.then_some(gone.as_path()));
+        let mut h = use_window(&dir, &s, vec![job]);
+        pick_only(&mut h, "Fox");
+        assert!(dimmed(&mut h, jn::USE), "{what}");
+        assert!(detail_card(&mut h, jn::USE, why), "{what}");
+        assert!(why.contains(jn::USE_HERE), "{why}");
+        assert!(!dimmed(&mut h, jn::USE_HERE), "{what}");
+        let undo = common::undo_len(&s);
+        use_it(&mut h, jn::USE_HERE);
+        assert_eq!(speed_force(&s), (Some(3), Some(15)), "{what}");
+        assert_eq!(app(&h).ui.workspace, Workspace::Prepare, "{what}");
+        assert_eq!(common::undo_len(&s), undo + 1, "{what}");
+        let said = "Settings from Fox put back.".to_string();
+        assert_eq!(notice(&h), (said, UNDO_CARD), "{what}");
+    }
+}
+
+#[test]
+fn use_on_the_open_design_says_which_and_when_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    let mut two = two_step_job(2, (PAPER, "Copy paper"));
+    two.id = "two".into();
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path)), two]);
+    pick_only(&mut h, "Fox");
+    // A new project.
+    assert!(dimmed(&mut h, jn::USE_HERE));
+    assert!(detail_card(&mut h, jn::USE_HERE, jn::USE_HERE_EMPTY));
+    // Another design with one step.
+    common::import_square(&s);
+    let owl = dir.path().join("Owl.flatcraft");
+    exec(&s, "project.save", serde_json::json!({ "path": owl }));
+    h.run_plan();
+    assert!(!dimmed(&mut h, jn::USE_HERE));
+    assert!(detail_card(
+        &mut h,
+        jn::USE_HERE,
+        "Puts this job's material and passes on Owl, step by step, and speed and force where FlatCraft sent them, as one change you can undo. Use it to make another design the same way."
+    ));
+    // Fox itself.
+    exec(&s, "project.open", serde_json::json!({ "path": path }));
+    h.run_plan();
+    assert!(dimmed(&mut h, jn::USE_HERE));
+    assert!(detail_card(&mut h, jn::USE_HERE, jn::USE_HERE_OWN));
+    assert!(!dimmed(&mut h, jn::USE));
+    // The steps do not fit.
+    pick_only(&mut h, "Two steps");
+    assert!(dimmed(&mut h, jn::USE_HERE));
+    assert!(detail_card(&mut h, jn::USE_HERE, TWO_AND_ONE));
+}
+
+const TWO_AND_ONE: &str = "This job had 2 steps and the open document has 1, so FlatCraft cannot tell which settings go where.";
+
+/// The file is gone, but its design is open in a tab: the two buttons
+/// never point at each other while both are dimmed.
+#[test]
+fn use_works_on_an_open_design_whose_file_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    exec(&s, "project.open", serde_json::json!({ "path": path }));
+    std::fs::remove_file(&path).unwrap();
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path))]);
+    pick_only(&mut h, "Fox");
+    assert!(dimmed(&mut h, jn::OPEN_FILE), "the file is gone");
+    assert!(detail_card(&mut h, jn::USE_HERE, jn::USE_HERE_OWN));
+    assert!(!dimmed(&mut h, jn::USE));
+    use_it(&mut h, jn::USE);
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+    assert_eq!(notice(&h).1, UNDO_CARD);
+}
+
+#[test]
+fn settings_that_do_not_fit_leave_the_design_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    let mut e = two_step_job(2, (PAPER, "Copy paper"));
+    e.document = "Fox".into();
+    e.path = Some(path.clone());
+    let mut h = use_window(&dir, &s, vec![e]);
+    pick_only(&mut h, "Fox");
+    use_it(&mut h, jn::USE);
+    assert_eq!(active_file(&s).as_deref(), Some(&*path));
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
+    let t = app(&h).ui.toasts.last().unwrap();
+    assert_eq!(t.text, TWO_AND_ONE);
+    assert_eq!(t.kind, flatcraft::ui::toasts::ToastKind::Warning);
+    assert_eq!(common::undo_len(&s), 0);
+    assert_eq!(speed_force(&s), (Some(5), Some(18)));
+}
+
+#[test]
+fn a_file_that_vanishes_after_the_look_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let gone = dir.path().join("Fox.flatcraft");
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&gone))]);
+    let w = std::mem::take(&mut app_mut(&mut h).ui.journal);
+    app_mut(&mut h).ui.journal = w.with_file_check(Arc::new(|_| true));
+    pick_only(&mut h, "Fox");
+    assert!(!dimmed(&mut h, jn::USE));
+    use_it(&mut h, jn::USE);
+    let t = app(&h).ui.toasts.last().unwrap();
+    assert_eq!(t.text, jb::again::FILE_GONE);
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
+}
+
+/// Another tab becomes active while the button is held down: nothing
+/// lands on a design the card did not name when the press began.
+#[test]
+fn use_on_the_open_design_never_lands_on_another_one() {
+    for switch in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        common::import_square(&s);
+        let first = s.lock().unwrap().doc().id();
+        exec(&s, "document.new", serde_json::json!({}));
+        common::import_square(&s);
+        let mut h = use_window(&dir, &s, vec![fox_job(None)]);
+        pick_only(&mut h, "Fox");
+        let at = detail_button(&mut h, jn::USE_HERE).rect().center();
+        h.drag_at(at);
+        h.step();
+        if switch {
+            exec(
+                &s,
+                "document.switch",
+                serde_json::json!({ "doc_id": first }),
+            );
+            h.step();
+        }
+        h.drop_at(at);
+        h.step();
+        h.run_plan();
+        // Without the switch the same press and release count.
+        let undos: Vec<usize> = {
+            let s = s.lock().unwrap();
+            s.docs.iter().map(|d| d.undo.undo_len()).collect()
+        };
+        assert_eq!(undos, if switch { [1, 1] } else { [1, 2] });
+        assert_eq!(app(&h).ui.workspace == Workspace::Journal, switch);
+    }
+}
+
+/// The project may be on a drive that does not answer: the window draws
+/// on, only what needs the file waits, and another job's file answers.
+#[test]
+fn a_drive_that_hangs_never_holds_the_journal() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let near = saved_fox(&dir, &s);
+    common::import_square(&s);
+    let far = std::path::PathBuf::from("/Volumes/Away/Bat.flatcraft");
+    let mut bat = fox_job(Some(&far));
+    bat.id = "b".into();
+    bat.document = "Bat".into();
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&near)), bat]);
+    let (answer, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let (asked, late) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (n, ran_out) = (asked.clone(), late.clone());
+    let slow = far.clone();
+    let w = std::mem::take(&mut app_mut(&mut h).ui.journal);
+    app_mut(&mut h).ui.journal = w.with_file_check(Arc::new(move |file| {
+        if file == slow {
+            n.fetch_add(1, Ordering::SeqCst);
+            // On the window's own thread this runs out.
+            let late = wait.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            ran_out.store(late.is_err(), Ordering::SeqCst);
+        }
+        true
+    }));
+    // Frames without waiting for the disk.
+    let pick = |h: &mut AppHarness, doc: &str| {
+        let rect = app(h).ui.journal.rect.expect("the journal is drawn");
+        h.query_all_by_label(doc)
+            .find(|n| rect.contains(n.rect().center()) && n.accesskit_node().role() == Role::Label)
+            .expect("the row")
+            .click();
+        for _ in 0..4 {
+            h.step();
+        }
+    };
+    let off =
+        |h: &AppHarness, name: &str| node(h, Role::Button, name).accesskit_node().is_disabled();
+    pick(&mut h, "Bat");
+    assert!(app(&h).ui.journal.looks_for_files());
+    for name in [jn::USE, jn::SHOW_FILE, jn::OPEN_FILE] {
+        assert!(off(&h, name), "{name}");
+        node(&h, Role::Button, name).hover();
+        for _ in 0..4 {
+            h.step();
+        }
+        let says = h.query_all_by_label_contains(jb::again::FILE_LOOKING);
+        assert!(says.count() > 0, "{name}");
+    }
+    assert!(!off(&h, jn::USE_HERE), "a way on");
+    // Another drive answers.
+    h.hover_at(egui::pos2(1.0, 1.0));
+    pick(&mut h, "Fox");
+    step_until(&mut h, "the near file", |h| !off(h, jn::USE));
+    // Back on it, also after another workspace: not asked twice.
+    pick(&mut h, "Bat");
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.step();
+    enter(&mut h);
+    h.step();
+    assert!(off(&h, jn::USE));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(!late.load(Ordering::SeqCst), "the window waited");
+    answer.send(()).unwrap();
+    step_until(&mut h, "the far file", |h| !off(h, jn::USE));
+}
+
+/// The long commands run with `after` right behind each, before the
+/// window takes the reply. Each waits for one word of the sender.
+fn hold_opens(
+    h: &mut AppHarness,
+    after: impl Fn(&SharedSession) + Send + Sync + 'static,
+) -> mpsc::Sender<()> {
+    use flatcraft::ui::long;
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    app_mut(h).long.set_runner(move |s, work| {
+        wait.lock().unwrap().recv().ok();
+        let done = long::run(s, work);
+        after(s);
+        done
+    });
+    go
+}
+
+/// How many tabs show the file `path`, by any of its names.
+fn tabs_of(s: &SharedSession, path: &std::path::Path) -> usize {
+    let real = std::fs::canonicalize(path).unwrap();
+    let s = s.lock().unwrap();
+    let of = |d: &&flatcraft_engine::session::DocState| {
+        let p = d
+            .path
+            .as_deref()
+            .and_then(|p| std::fs::canonicalize(p).ok());
+        p.as_ref() == Some(&real)
+    };
+    s.docs.iter().filter(of).count()
+}
+
+/// The place of a tab says nothing about its design once another one is
+/// closed: both buttons that open a file.
+#[test]
+fn settings_never_land_on_a_tab_an_agent_made_meanwhile() {
+    use flatcraft::ui::recipes;
+    for button in [jn::USE, recipes::MAKE_AGAIN] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let path = saved_fox(&dir, &s);
+        common::import_square(&s);
+        let first = s.lock().unwrap().doc().id();
+        let mut e = fox_job(Some(&path));
+        e.recipe = Some("Fox stickers".into());
+        e.again_of = Some("gone".into());
+        let mut h = use_window(&dir, &s, vec![e]);
+        let go = hold_opens(&mut h, move |s| {
+            let close = serde_json::json!({ "doc_id": first, "discard_changes": true });
+            exec(s, "document.close", close);
+            exec(s, "document.new", serde_json::json!({}));
+            common::import_square(s);
+        });
+        pick_only(&mut h, "Fox stickers");
+        detail_button(&mut h, button).click();
+        go.send(()).unwrap();
+        step_until(&mut h, "it opened", |h| !app(h).long.busy());
+        h.run_plan();
+        let got: Vec<_> = {
+            let s = s.lock().unwrap();
+            let of = |d: &flatcraft_engine::session::DocState| {
+                let step = &d.document.job.steps[0];
+                (d.path.is_some(), step.speed, step.force)
+            };
+            s.docs.iter().map(of).collect()
+        };
+        let fox = (true, Some(5), Some(18));
+        assert_eq!(got, [fox, (false, None, None)], "{button}");
+        let said = "Another document became active, so nothing was changed.";
+        assert_eq!(notice(&h), (said.to_string(), None), "{button}");
+        // The steps are not the reason, so there is no word about them.
+        assert_eq!(app(&h).ui.toasts.last().unwrap().detail, None);
+    }
+}
+
+/// A slow open and an impatient person: the same button twice, then
+/// another job of the same file.
+#[test]
+fn a_file_asked_for_twice_opens_one_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    common::import_square(&s);
+    let mut other = fox_job(Some(&path));
+    other.id = "g".into();
+    other.recipe = Some("Fox again".into());
+    other.steps[0].force = 9;
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path)), other]);
+    let go = hold_opens(&mut h, |_| {});
+    pick_only_now(&mut h, "Fox");
+    for _ in 0..2 {
+        node(&h, Role::Button, jn::USE).click();
+        for _ in 0..3 {
+            h.step();
+        }
+    }
+    assert_eq!(app(&h).long.queued(), 1, "the second click changes nothing");
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
+    pick_only_now(&mut h, "Fox again");
+    node(&h, Role::Button, jn::USE).click();
+    for _ in 0..3 {
+        h.step();
+    }
+    for _ in 0..3 {
+        go.send(()).unwrap();
+    }
+    step_until(&mut h, "they opened", |h| !app(h).long.busy());
+    h.run_plan();
+    assert_eq!(tabs_of(&s, &path), 1);
+    assert_eq!(
+        speed_force(&s),
+        (Some(3), Some(9)),
+        "the last one asked for"
+    );
+    assert_eq!(common::undo_len(&s), 2);
+}
+
+/// Two jobs of Fox and a slow open: the settings of the last click end on
+/// the design, also when that job was asked for before the other one. The
+/// same click twice in a row counts once.
+#[test]
+fn the_last_click_counts() {
+    use flatcraft::ui::recipes;
+    for button in [jn::USE, recipes::MAKE_AGAIN] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let path = saved_fox(&dir, &s);
+        common::import_square(&s);
+        let mut a = fox_job(Some(&path));
+        a.recipe = Some("Job a".into());
+        let mut b = a.clone();
+        b.id = "g".into();
+        b.recipe = Some("Job b".into());
+        b.steps[0].force = 9;
+        let mut h = use_window(&dir, &s, vec![a, b]);
+        let go = hold_opens(&mut h, |_| {});
+        let ask = |h: &mut AppHarness, job: &str| {
+            app_mut(h).ui.workspace = Workspace::Journal;
+            pick_only_now(h, job);
+            node(h, Role::Button, button).click();
+            for _ in 0..3 {
+                h.step();
+            }
+            app(h).long.queued()
+        };
+        let clicks = ["Job a", "Job b", "Job b", "Job a", "Job a"];
+        let queued = clicks.map(|job| ask(&mut h, job));
+        assert_eq!(queued, [1, 2, 2, 3, 3], "{button}");
+        for _ in 0..3 {
+            go.send(()).unwrap();
+        }
+        step_until(&mut h, "they opened", |h| !app(h).long.busy());
+        h.run_plan();
+        assert_eq!(speed_force(&s), (Some(3), Some(15)), "{button}");
+        assert_eq!(tabs_of(&s, &path), 1, "{button}");
+        assert_eq!(common::undo_len(&s), 3, "{button}: a, b, a");
+    }
+}
+
+/// The file is open by now, but another job of it still waits: a click
+/// goes behind that one, or its settings would land last.
+#[test]
+fn a_click_waits_behind_the_others_of_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    exec(&s, "project.open", serde_json::json!({ "path": path }));
+    let mut b = fox_job(Some(&path));
+    b.id = "g".into();
+    b.steps[0].force = 9;
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&path)), b.clone()]);
+    let go = hold_opens(&mut h, |_| {});
+    // The one of job b waits as it does after a slow open.
+    let waits = flatcraft::ui::long::LongJob {
+        work: flatcraft::ui::long::Work::Design {
+            path: path.clone(),
+            landed: flatcraft::ui::long::Landing::default(),
+        },
+        then: flatcraft::ui::long::Then::MakeAgain {
+            path: path.clone(),
+            entry: Box::new(b),
+            after: flatcraft::ui::recipes::PutBack::settings("Fox"),
+        },
+    };
+    app_mut(&mut h).long.push(waits);
+    h.step();
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
+    let ctx = h.ctx.clone();
+    let a = Box::new(fox_job(Some(&path)));
+    app_mut(&mut h).apply(&ctx, vec![Action::MakeAgain(a)]);
+    for _ in 0..2 {
+        go.send(()).unwrap();
+    }
+    step_until(&mut h, "both are done", |h| !app(h).long.busy());
+    h.run_plan();
+    assert_eq!(speed_force(&s), (Some(3), Some(15)), "the last click was a");
+    assert_eq!(tabs_of(&s, &path), 1);
+}
+
+/// [`pick_only`] without waiting for the workers.
+fn pick_only_now(h: &mut AppHarness, doc: &str) {
+    let rect = app(h).ui.journal.rect.expect("the journal is drawn");
+    h.query_all_by_label(doc)
+        .find(|n| rect.contains(n.rect().center()) && n.accesskit_node().role() == Role::Label)
+        .expect("the row")
+        .click();
+    h.step();
+    step_until(h, "its file", |h| {
+        h.query_all_by_role_and_label(Role::Button, jn::USE)
+            .any(|n| !n.accesskit_node().is_disabled())
+    });
+    h.step();
+}
+
+#[test]
+fn use_takes_the_front_one_of_two_tabs_of_the_file() {
+    for front in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let path = saved_fox(&dir, &s);
+        let open_fox = || {
+            exec(&s, "project.open", serde_json::json!({ "path": path }));
+            common::import_square(&s);
+            s.lock().unwrap().doc().id()
+        };
+        let older = open_fox();
+        let newer = open_fox();
+        if !front {
+            exec(&s, "document.new", serde_json::json!({}));
+        }
+        let mut h = use_window(&dir, &s, vec![fox_job(Some(&path))]);
+        pick_only(&mut h, "Fox");
+        if front {
+            assert!(detail_card(&mut h, jn::USE_HERE, jn::USE_HERE_OWN));
+        }
+        use_it(&mut h, jn::USE);
+        let active = s.lock().unwrap().doc().id();
+        assert_eq!(active, if front { newer } else { older }, "front {front}");
+        assert_eq!(speed_force(&s), (Some(3), Some(15)));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_open_under_another_name_is_not_opened_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    let link = dir.path().join("Link.flatcraft");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    exec(&s, "project.open", serde_json::json!({ "path": path }));
+    common::import_square(&s);
+    let fox = s.lock().unwrap().doc().id();
+    exec(&s, "document.new", serde_json::json!({}));
+    common::import_square(&s);
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&link))]);
+    pick_only(&mut h, "Fox");
+    use_it(&mut h, jn::USE);
+    assert_eq!(tabs_of(&s, &path), 1);
+    assert_eq!(s.lock().unwrap().doc().id(), fox);
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(notice(&h).1, UNDO_CARD);
+}
+
+/// The person puts the file back while its job stays picked.
+#[test]
+fn a_file_that_comes_back_is_seen() {
+    for by in ["the focus", "a click on the row"] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let path = saved_fox(&dir, &s);
+        let away = dir.path().join("away");
+        std::fs::rename(&path, &away).unwrap();
+        let mut h = use_window(&dir, &s, vec![fox_job(Some(&path))]);
+        pick_only(&mut h, "Fox");
+        assert!(dimmed(&mut h, jn::USE));
+        std::fs::rename(&away, &path).unwrap();
+        if by == "the focus" {
+            h.event(egui::Event::WindowFocused(true));
+            h.run_plan();
+            h.run_plan();
+        } else {
+            pick_only(&mut h, "Fox");
+            h.run_plan();
+        }
+        assert!(!dimmed(&mut h, jn::USE), "{by}");
+    }
+}
+
+#[test]
+fn make_it_again_works_on_an_open_design_whose_file_is_gone() {
+    use flatcraft::ui::recipes;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    exec(&s, "project.open", serde_json::json!({ "path": path }));
+    std::fs::remove_file(&path).unwrap();
+    let mut e = fox_job(Some(&path));
+    e.recipe = Some("Fox stickers".into());
+    let mut h = use_window(&dir, &s, vec![e]);
+    pick_only(&mut h, "Fox stickers");
+    assert!(!dimmed(&mut h, recipes::MAKE_AGAIN));
+    use_it(&mut h, recipes::MAKE_AGAIN);
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+}
+
+/// Down held over many jobs on a dead drive: a few threads wait, not one
+/// for each job.
+#[test]
+fn a_dead_drive_holds_only_a_few_threads() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let jobs = (0..40).map(|i| {
+        let mut e = fox_job(Some(std::path::Path::new(&format!(
+            "/Volumes/Away/{i}.flatcraft"
+        ))));
+        e.id = format!("e{i:02}");
+        e
+    });
+    let mut h = use_window(&dir, &s, jobs.collect());
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let n = asked.clone();
+    let w = std::mem::take(&mut app_mut(&mut h).ui.journal);
+    app_mut(&mut h).ui.journal = w.with_file_check(Arc::new(move |_| {
+        n.fetch_add(1, Ordering::SeqCst);
+        // Until the sender goes.
+        wait.lock().unwrap().recv().is_err()
+    }));
+    for _ in 0..40 {
+        h.key_press(egui::Key::ArrowDown);
+        h.step();
+    }
+    assert!(app(&h).ui.journal.looks_for_files());
+    drop(go);
+    let live = |h: &AppHarness| {
+        !node(h, Role::Button, jn::USE)
+            .accesskit_node()
+            .is_disabled()
+    };
+    step_until(&mut h, "the last one is asked for in the end", live);
+    let asked = asked.load(Ordering::SeqCst);
+    assert!(asked <= 10, "{asked} looks");
+}
+
+#[test]
+fn make_it_again_still_lands_in_layout() {
+    use flatcraft::ui::recipes;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = saved_fox(&dir, &s);
+    let mut e = fox_job(Some(&path));
+    e.recipe = Some("Fox stickers".into());
+    let mut h = use_window(&dir, &s, vec![e]);
+    pick_only(&mut h, "Fox stickers");
+    use_it(&mut h, recipes::MAKE_AGAIN);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+    assert_eq!(notice(&h), (recipes::made_again("Fox stickers"), None));
 }
 
 #[test]
@@ -2859,7 +4021,13 @@ fn the_detail_buttons_take_tab() {
     h.hover_at(egui::pos2(1.0, 1.0));
     node(&h, Role::TextInput, jn::SEARCH_NAME).click();
     h.run_plan();
-    let names = [jn::SHOW_FILE, jn::OPEN_FILE, jb::RATE, jn::USE];
+    let names = [
+        jn::SHOW_FILE,
+        jn::OPEN_FILE,
+        jn::USE,
+        jn::USE_HERE,
+        jb::RATE,
+    ];
     let mut seen = std::collections::HashSet::new();
     for _ in 0..40 {
         let rect = app(&h).ui.journal.detail.unwrap();
@@ -3203,11 +4371,11 @@ fn the_recipes_toggle_shows_only_recipes() {
         Some(egui::accesskit::Toggled::False),
         "the toggle shows it is off"
     );
-    // Right after the search field.
+    // Right under the search field, before the filters.
     let search = node(&h, Role::TextInput, jn::SEARCH_NAME).rect();
     let toggle = node(&h, Role::Button, jn::RECIPES).rect();
     let when = node(&h, Role::ComboBox, jn::FILTER_WHEN).rect();
-    assert!(search.right() <= toggle.left() && toggle.right() <= when.left());
+    assert!(search.bottom() <= toggle.top() && toggle.right() <= when.left());
 }
 
 /// The detail's labels that contain `text`.
@@ -3602,8 +4770,6 @@ fn an_archived_recipe_renamed_or_unpinned_in_the_log_follows_the_log() {
     let e = archived_job(&dir);
     archive_recipe(&dir, 2025, &e.id, Some("Old fox"));
     let (s, mut h) = window(&dir);
-    // Not on Home: its own "Make it again" rows would sit behind.
-    common::to_layout(&mut h);
     open(&mut h);
     assert_eq!(rows(&h), ["old"]);
     assert_eq!(
@@ -3679,21 +4845,10 @@ fn a_note_on_a_running_job_shows_in_the_journal_once_it_ends() {
 
 // ---------------------------------------------------------------- make it again (Task 10)
 
-/// The Journal's dialog node: queries inside it never reach Home's own
-/// rows behind it.
-fn journal_dialog(h: &AppHarness) -> egui_kittest::Node<'_> {
-    h.root()
-        .children_recursive()
-        .filter(|n| n.accesskit_node().role() == Role::Dialog)
-        .find(|d| d.query_by_label(jn::TITLE).is_some())
-        .expect("the journal is open")
-}
-
-/// The Journal's Make it again over Home, where Home's own "Make it
-/// again" rows sit behind it: the Journal's button opens the file and puts
-/// the settings on.
+/// Make it again in the Journal, right from Home, which has a row of its
+/// own for the recipe: the button opens the file and puts the settings on.
 #[test]
-fn make_it_again_from_the_journal_over_home() {
+fn make_it_again_from_the_journal_after_home() {
     use flatcraft::ui::recipes;
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -3745,25 +4900,15 @@ fn make_it_again_from_the_journal_over_home() {
         !app(h).ui.recipes.loading() && !app(h).ui.recipes.list().is_empty()
     });
     h.run_plan();
-    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Home);
+    assert_eq!(app(&h).ui.workspace, Workspace::Home);
     let home_buttons = h
         .query_all_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
         .count();
     assert_eq!(home_buttons, 1, "Home's own row");
     open(&mut h);
-    journal_dialog(&h)
-        .query_all_by_label("Fox stickers")
-        .find(|n| n.accesskit_node().role() == Role::Label)
-        .expect("the recipe's row in the journal")
-        .click();
-    h.run_plan();
-    let journal = app(&h).ui.journal.rect.expect("the journal is drawn");
-    let button = journal_dialog(&h)
-        .query_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
-        .expect("Make it again in the journal");
-    assert!(!button.accesskit_node().is_disabled());
-    assert!(journal.contains(button.rect().center()));
-    button.click();
+    pick_only(&mut h, "Fox stickers");
+    assert!(!dimmed(&mut h, recipes::MAKE_AGAIN));
+    detail_button(&mut h, recipes::MAKE_AGAIN).click();
     h.run_plan();
     common::wait_for_long(&mut h);
     assert_eq!(
@@ -3774,7 +4919,7 @@ fn make_it_again_from_the_journal_over_home() {
         s.lock().unwrap().doc().document.job.steps[0].force,
         Some(14)
     );
-    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Layout);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     assert_eq!(
         app(&h).ui.toasts.last().unwrap().text,
         recipes::made_again("Fox stickers")
@@ -3833,8 +4978,6 @@ fn make_it_again_from_the_journal() {
         a.with_clock(move || start)
     });
     h.run_plan();
-    // Not on Home: its own "Make it again" rows would sit behind.
-    common::to_layout(&mut h);
     open(&mut h);
     pick_only(&mut h, "Owl");
     assert!(detail_button_missing(&h, recipes::MAKE_AGAIN));
@@ -3873,8 +5016,14 @@ fn make_it_again_from_the_journal() {
         app(&h).ui.toasts.last().unwrap().text,
         recipes::made_again("Fox stickers")
     );
-    // The file gone: dimmed with why.
+    // It went to Layout. The file and its tab gone: dimmed with why.
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     std::fs::remove_file(&path).unwrap();
+    let fox = s.lock().unwrap().doc().id();
+    exec(&s, "document.new", serde_json::json!({}));
+    let close = serde_json::json!({ "doc_id": fox, "discard_changes": true });
+    exec(&s, "document.close", close);
+    open(&mut h);
     pick_only(&mut h, "Owl");
     pick_only(&mut h, "Fox stickers");
     assert!(dimmed(&mut h, recipes::MAKE_AGAIN));
@@ -4040,7 +5189,6 @@ fn a_picked_row_keeps_its_text_readable() {
             .collect();
         assert_eq!(rows.len(), 5, "{theme:?}");
         let mut seen = 0;
-        // The journal's own shapes, not Home's behind it.
         let window = app(&h).ui.journal.rect.unwrap();
         for shape in common::painted_in(&h, window) {
             let egui::Shape::Text(text) = shape else {
@@ -4315,7 +5463,7 @@ fn use_and_make_again_wait_for_a_job_of_the_document() {
     e.path = Some(path);
     e.recipe = Some("Line again".into());
     let log_ = Arc::new(Mutex::new(CutLog {
-        entries: vec![e.clone()],
+        entries: vec![e.clone(), bladed(entry("o", "Owl", "2026-12-09T10:00:00Z"))],
         ..CutLog::default()
     }));
     common::to_layout(&mut w.h);
@@ -4338,6 +5486,11 @@ fn use_and_make_again_wait_for_a_job_of_the_document() {
         recipes::MAKE_AGAIN,
         recall::WAITING_LINE_WHY
     ));
+    // The settings of another job do not go on it either.
+    pick_only(&mut w.h, "Owl");
+    assert!(dimmed(&mut w.h, jn::USE_HERE));
+    let why = recall::WAITING_LINE_WHY;
+    assert!(detail_card(&mut w.h, jn::USE_HERE, why));
     // A click drawn before the job waited.
     let ctx = w.h.ctx.clone();
     app_mut(&mut w.h).apply(&ctx, vec![Action::MakeAgain(Box::new(e))]);
@@ -4354,83 +5507,7 @@ fn use_and_make_again_wait_for_a_job_of_the_document() {
     common::held::runner(&w.s).stop(first);
 }
 
-/// In Jobs the open document is not shown: Use these settings is dimmed
-/// with the Jobs reason and changes nothing.
-#[test]
-fn use_these_settings_is_dimmed_in_jobs() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let two = two_steps(&s);
-    exec(
-        &s,
-        "steps.set",
-        serde_json::json!({ "id": 1, "material_id": VINYL }),
-    );
-    exec(
-        &s,
-        "steps.set",
-        serde_json::json!({ "id": two, "material_id": PAPER }),
-    );
-    let e = two_step_job(two, (PAPER, "Copy paper"));
-    let mut h = use_window(&dir, &s, vec![e]);
-    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Jobs;
-    h.run_plan();
-    pick_only(&mut h, "Two steps");
-    assert!(dimmed(&mut h, jn::USE));
-    assert!(detail_card(&mut h, jn::USE, jn::NOT_SHOWN));
-    assert_eq!(
-        jn::NOT_SHOWN,
-        "Use these settings works on the document in Layout or Prepare. Go to one of them first."
-    );
-    let undo = common::undo_len(&s);
-    detail_button(&mut h, jn::USE).click();
-    h.run_plan();
-    assert_eq!(common::undo_len(&s), undo, "the document did not change");
-}
-
 // ---------------------------------------------------------------- the Details panel
-
-/// Draws `add` with the app of `h` on a context of its own and returns
-/// the texts it painted: no workspace shows the panel yet.
-fn drawn_alone(h: &mut AppHarness, add: impl Fn(&mut egui::Ui, &mut FrameCx<'_>)) -> Vec<String> {
-    fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
-        match shape {
-            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
-            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
-            _ => {}
-        }
-    }
-    let ctx = egui::Context::default();
-    flatcraft::ui::fonts::install(&ctx);
-    let mut out = Vec::new();
-    // The second frame draws with the sizes of the first.
-    for _ in 0..2 {
-        out.clear();
-        let mut actions = Vec::new();
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(metrics::JOURNAL_PANEL_W, 900.0),
-            )),
-            ..Default::default()
-        };
-        let mut frame = ctx.run_ui(input, |ui| {
-            let mut cx = FrameCx {
-                app: app_mut(h),
-                snap: None,
-                modal: false,
-                actions: &mut actions,
-            };
-            add(ui, &mut cx);
-        });
-        // Nothing is painted from it.
-        frame.textures_delta.clear();
-        for c in std::mem::take(&mut frame.shapes) {
-            texts(&c.shape, &mut out);
-        }
-    }
-    out
-}
 
 /// What the rail of the Details panel says.
 fn details_rail(h: &mut AppHarness) -> flatcraft::ui::rails::Summary {
@@ -4475,19 +5552,912 @@ fn the_details_panel_rail_names_the_pick() {
     says(&mut h, "3 jobs picked");
 }
 
+/// A job of a design without a file is no "flatcraft-job" on the rail.
+#[test]
+fn the_details_rail_names_an_unsaved_design_as_jobs_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = flatcraft_engine::job::DEFAULT_NAME;
+    let path = dir.path().join("flatcraft-job.flatcraft");
+    let list = vec![
+        filed("u", own, None),
+        filed("s", &format!("{own}-selection"), None),
+        filed("f", own, Some(&path)),
+    ];
+    let (_s, mut h, _log) = journal_of(&dir, list, vec![]);
+    let mut seen = std::collections::BTreeMap::new();
+    for _ in 0..3 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_plan();
+        seen.insert(picked(&h).concat(), details_rail(&mut h).parts.concat());
+    }
+    let want = [
+        ("f", own),
+        ("s", "Unsaved design (selection)"),
+        ("u", "Unsaved design"),
+    ];
+    let seen: Vec<(&str, &str)> = seen.iter().map(|(k, v)| (&**k, &**v)).collect();
+    assert_eq!(seen, want);
+}
+
+/// What the person types in the panel stays from frame to frame, and a
+/// click there is done once, not again in every later frame.
+#[test]
+fn the_details_keep_the_words_and_do_a_click_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = fox_and_owl(&dir);
+    pick_only(&mut h, "Fox");
+    retype(&mut h, jn::RECIPE_NAME, "Best fox");
+    retype(&mut h, jn::NEW_NOTE, "the vinyl lifted");
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(detail_field(&mut h, jn::RECIPE_NAME), "Best fox");
+    assert_eq!(detail_field(&mut h, jn::NEW_NOTE), "the vinyl lifted");
+    detail_button(&mut h, jn::ADD_NOTE).click();
+    h.run_plan();
+    until_loaded(&mut h, "f", "noted", |e| !e.notes.is_empty());
+    for _ in 0..10 {
+        h.step();
+    }
+    h.run_plan();
+    let read = cutlog::read_all(dir.path());
+    assert_eq!(read.get("f").unwrap().notes.len(), 1, "one click, one note");
+    assert_eq!(detail_field(&mut h, jn::NEW_NOTE), "", "the field empties");
+    assert_eq!(detail_field(&mut h, jn::RECIPE_NAME), "Best fox");
+}
+
 #[test]
 fn the_details_panel_shows_the_picked_job() {
     let dir = tempfile::tempdir().unwrap();
     let entries = vec![entry("a", "Fox", "2026-12-12T10:00:00Z")];
     let (_s, mut h, _log) = journal_of(&dir, entries, Vec::new());
-    let content = panel::panel(SidePanel::Journal).content;
-    let texts = drawn_alone(&mut h, content);
-    assert!(texts.iter().any(|t| t == "Details"), "{texts:?}");
-    assert!(texts.iter().any(|t| t == jn::NONE_PICKED), "{texts:?}");
+    assert!(shown(&h, "Details"));
+    assert!(in_detail(&h, jn::NONE_PICKED));
     h.key_press(egui::Key::ArrowDown);
     h.run_plan();
-    let texts = drawn_alone(&mut h, content);
-    for want in ["Details", "Fox", jn::SENT, jn::HOW_IT_ENDED, jn::KEEP] {
-        assert!(texts.iter().any(|t| t == want), "{want}: {texts:?}");
+    for want in ["Fox", jn::SENT, jn::HOW_IT_ENDED, jn::KEEP] {
+        reveal(&mut h, Role::Button, want);
+        assert!(in_detail(&h, want), "{want}");
+    }
+}
+
+/// The Details panel folds to a rail that names the job, the table takes
+/// the room, and the choice is kept.
+#[test]
+fn the_details_fold_and_open() {
+    use flatcraft::ui::rails;
+    use flatcraft_engine::prefs::PanelUser;
+    let dir = tempfile::tempdir().unwrap();
+    log(&dir, &entry("a", "Fox", "2026-12-12T10:00:00Z"));
+    let (s, mut h) = window_sized(&dir, [1150.0, 900.0]);
+    open(&mut h);
+    pick_only(&mut h, "Fox");
+    // The heads are buttons: the details name a material too.
+    let head = |h: &AppHarness, name: &str| h.query_by_role_and_label(Role::Button, name).is_some();
+    assert!(!head(&h, jn::COL_MATERIAL), "no room for it");
+    let fold = rails::collapse_name(SidePanel::Journal);
+    // The card names what gets the room: this workspace has no canvas.
+    assert!(card_shows(&mut h, &fold, "to give the table more room"));
+    assert!(rails::collapse_card(SidePanel::Jobs).contains("to give the canvas more room"));
+    h.get_by_role_and_label(Role::Button, &fold).click();
+    h.run_plan();
+    h.run_plan();
+    assert!(app(&h).ui.journal.detail.is_none(), "folded");
+    for name in [
+        jn::COL_WHEN,
+        jn::COL_DOCUMENT,
+        jn::COL_MACHINE,
+        jn::COL_MATERIAL,
+        jn::COL_END,
+        jn::COL_RATING,
+    ] {
+        assert!(head(&h, name), "{name}");
+    }
+    assert_eq!(
+        s.lock().unwrap().prefs.panel_journal,
+        PanelUser::Collapsed,
+        "the choice is kept"
+    );
+    // The rail names the job; a click opens the panel.
+    let rail = "Open the Details panel. Fox";
+    h.get_by_role_and_label(Role::Button, rail).click();
+    h.run_plan();
+    h.run_plan();
+    assert!(app(&h).ui.journal.detail.is_some());
+    // Open is what this width gives by itself: no choice to keep.
+    assert_eq!(s.lock().unwrap().prefs.panel_journal, PanelUser::None);
+}
+
+// ---------------------------------------------------------------- a workspace
+
+/// `n` jobs named "Fox <i>", newest first, each a minute older than the one
+/// before, that share one picture.
+fn foxes(dir: &tempfile::TempDir, n: usize) -> Vec<CutEntry> {
+    let name = cutlog::write_thumbnail(dir.path(), "shared", &png(320)).unwrap();
+    (0..n)
+        .map(|i| {
+            let date = jiff::Timestamp::from_second(1_765_000_000 - 60 * i as i64)
+                .unwrap()
+                .to_string();
+            let mut e = bladed(entry(&format!("e{i:02}"), &format!("Fox {i:02}"), &date));
+            e.thumbnail = Some(name.clone());
+            e
+        })
+        .collect()
+}
+
+/// To Prepare in the middle of a note and back: the search, the order,
+/// the pick, the scroll place and the words are there, and a job logged
+/// meanwhile is in the list. Elsewhere no picture is held.
+#[test]
+fn the_journal_keeps_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    for e in foxes(&dir, 60) {
+        log(&dir, &e);
+    }
+    log(&dir, &entry("owl", "Owl", "2026-12-01T10:00:00Z"));
+    let (_s, mut h) = window(&dir);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    open(&mut h);
+    retype(&mut h, jn::SEARCH_NAME, "fox");
+    node(&h, Role::Button, jn::COL_DOCUMENT).click();
+    h.run_plan();
+    assert_eq!(rows(&h).len(), 60);
+    scroll_down(&mut h, 600.0);
+    h.run_plan();
+    pick_only(&mut h, "Fox 25");
+    retype(&mut h, jn::NEW_NOTE, "half a no");
+    // Its picture, large: the one the mouse rests on.
+    let thumb = node(&h, Role::Image, "Picture of Fox 25").rect().center();
+    h.hover_at(thumb);
+    step_until(&mut h, "the large picture", |h| {
+        app(h).ui.journal.large_held().is_some() && app(h).ui.journal.thumbs_held() > 0
+    });
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    let top = |h: &AppHarness| node(h, Role::Image, "Picture of Fox 25").rect().top();
+    let was = (rows(&h), picked(&h), top(&h));
+
+    leave(&mut h, Workspace::Prepare);
+    assert_eq!(app(&h).ui.journal.thumbs_held(), 0);
+    assert!(app(&h).ui.journal.large_held().is_none());
+    assert!(!app(&h).ui.journal.loading());
+    let mut new = entry("new", "Fox 99", "2026-12-20T10:00:00Z");
+    new.machine = Some("Cameo B".into());
+    log(&dir, &new);
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(app(&h).ui.journal.thumbs_held(), 0, "none comes in later");
+
+    open(&mut h);
+    step_until(&mut h, "the new job is listed", |h| rows(h).len() == 61);
+    h.run_plan();
+    let mut want = was.0.clone();
+    want.push("new".into());
+    assert_eq!(rows(&h), want, "the search and the order");
+    assert_eq!(arrow(&h, jn::COL_DOCUMENT).as_deref(), Some("^"));
+    let search = node(&h, Role::TextInput, jn::SEARCH_NAME);
+    assert_eq!(search.accesskit_node().value().as_deref(), Some("fox"));
+    assert_eq!(picked(&h), was.1);
+    assert!((top(&h) - was.2).abs() < 0.5, "the scroll place");
+    assert_eq!(detail_field(&mut h, jn::NEW_NOTE), "half a no");
+    step_until(&mut h, "the pictures come back", |h| {
+        app(h).ui.journal.thumbs_held() > 0
+    });
+}
+
+/// A search, a filter or "All recipes" that hides the picked job keeps
+/// what the person wrote in its details, and the window settles.
+#[test]
+fn a_hidden_pick_keeps_its_half_written_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = jobs();
+    list[2].recipe = Some("Owl cards".into());
+    let (_s, mut h, _log) = journal_of(&dir, list, vec![]);
+    pick_only(&mut h, "Bee");
+    retype(&mut h, jn::NEW_NOTE, "half a no");
+    retype(&mut h, jn::RECIPE_NAME, "Best bee");
+    let kept = |h: &mut AppHarness, what: &str| {
+        assert_eq!(picked(h), ["bee"], "{what}");
+        assert_eq!(detail_field(h, jn::NEW_NOTE), "half a no", "{what}");
+        assert_eq!(detail_field(h, jn::RECIPE_NAME), "Best bee", "{what}");
+    };
+    let hidden = |h: &mut AppHarness, what: &str| {
+        assert!(picked(h).is_empty(), "{what}");
+        assert!(in_detail(h, jn::NONE_PICKED), "{what}");
+        // It settles: it does not ask for frame after frame.
+        h.run_plan();
+    };
+    retype(&mut h, jn::SEARCH_NAME, "owl");
+    hidden(&mut h, "a search");
+    retype(&mut h, jn::SEARCH_NAME, "");
+    kept(&mut h, "a search");
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo B");
+    hidden(&mut h, "a filter");
+    choose(&mut h, jn::FILTER_MACHINE, jn::ANY_MACHINE);
+    kept(&mut h, "a filter");
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::ShowRecipes]);
+    h.run_plan();
+    hidden(&mut h, "All recipes");
+    press(&mut h, jn::RECIPES);
+    kept(&mut h, "All recipes");
+    // Another pick starts with fields of its own.
+    pick_only(&mut h, "Fox");
+    assert_eq!(detail_field(&mut h, jn::NEW_NOTE), "");
+    assert_eq!(detail_field(&mut h, jn::RECIPE_NAME), "Fox");
+}
+
+/// An archive that could not be read for a moment is read again on the
+/// next visit; the rows that were there stay until then.
+#[cfg(unix)]
+#[test]
+fn a_partly_read_journal_is_read_again_on_the_next_visit() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    archive(&dir, 2025, &[entry("old", "Ant", "2025-06-01T10:00:00Z")]);
+    log(&dir, &entry("new", "Bee", "2026-12-01T10:00:00Z"));
+    let file = cutlog::archive_path(dir.path(), 2025);
+    let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
+    let (_s, mut h) = window(&dir);
+    let (calls, (go, wait)) = (Arc::new(Mutex::new(0)), mpsc::channel::<()>());
+    let (n, wait) = (calls.clone(), Mutex::new(wait));
+    with_reader(
+        &mut h,
+        Arc::new(move |p| {
+            let call = {
+                let mut n = n.lock().unwrap();
+                *n += 1;
+                *n
+            };
+            if call > 1 {
+                wait.lock().unwrap().recv().ok();
+            }
+            cutlog::read_all(p)
+        }),
+    );
+    mode(0o000);
+    open(&mut h);
+    mode(0o644);
+    assert_eq!(rows(&h), ["new"]);
+    assert!(shown(&h, jn::PARTLY_READ));
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(*calls.lock().unwrap(), 1, "not again by itself");
+    leave(&mut h, Workspace::Home);
+    enter(&mut h);
+    let n = calls.clone();
+    step_until(&mut h, "it is read again", |_| *n.lock().unwrap() == 2);
+    assert_eq!(rows(&h), ["new"], "the rows stay meanwhile");
+    assert!(!app(&h).ui.journal.loading());
+    // The read still runs: another visit starts no second one.
+    leave(&mut h, Workspace::Home);
+    enter(&mut h);
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(*calls.lock().unwrap(), 2, "one read at a time");
+    go.send(()).unwrap();
+    step_until(&mut h, "the archive is in", |h| rows(h) == ["new", "old"]);
+    h.run_plan();
+    assert!(!shown(&h, jn::PARTLY_READ));
+}
+
+/// A dialog or an open list has the arrow keys: the pick stays.
+#[test]
+fn a_dialog_and_an_open_list_keep_the_arrow_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    pick_only(&mut h, "Bee");
+    let down = |h: &mut AppHarness| {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_plan();
+        picked(h)
+    };
+    // The About window, which has no use for the key itself.
+    app_mut(&mut h).ui.about.open = true;
+    h.run_plan();
+    assert!(flatcraft::ui::modal_open(app(&h)));
+    assert_eq!(down(&mut h), ["bee"], "a dialog");
+    app_mut(&mut h).ui.about.open = false;
+    h.run_plan();
+    // The right-click menu or list of anything that leaves the focus.
+    let id = egui::Id::unique("a list of the test");
+    egui::Popup::open_id(&h.ctx, id);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    h.key_press(egui::Key::ArrowDown);
+    h.step();
+    assert_eq!(picked(&h), ["bee"], "an open list");
+    egui::Popup::close_all(&h.ctx);
+    h.run_plan();
+    assert_eq!(down(&mut h), ["redfox"], "back to the table");
+}
+
+/// What the bar changes shows in the table in the same frame.
+#[test]
+fn the_table_follows_the_bar_in_the_same_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    let painted = |h: &AppHarness| common::painted_texts(h).iter().any(|t| t == "Red fox");
+    assert!(painted(&h));
+    node(&h, Role::Button, jn::RECIPES).click();
+    for _ in 0..10 {
+        h.step();
+        if rows(&h).is_empty() {
+            assert!(!painted(&h), "the old rows in the frame of the click");
+            return;
+        }
+    }
+    panic!("the click never came");
+}
+
+/// "All recipes" shows all of them, from the first one on, whatever
+/// machine was picked and however far down the list stood.
+#[test]
+fn all_recipes_starts_at_the_top_and_on_any_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = foxes(&dir, 60);
+    for (i, e) in list.iter_mut().enumerate() {
+        e.recipe = Some(format!("Recipe {i:02}"));
+        e.machine = Some(if i == 0 { "Cameo B" } else { "Cameo A" }.into());
+    }
+    let (_s, mut h, _log) = journal_of(&dir, list, vec![]);
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo A");
+    assert_eq!(rows(&h).len(), 59);
+    scroll_down(&mut h, 900.0);
+    h.run_plan();
+    assert!(!in_journal(&h, "Recipe 01"), "scrolled away");
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::ShowRecipes]);
+    h.run_plan();
+    assert_eq!(rows(&h).len(), 60, "also the one of Cameo B");
+    assert!(in_journal(&h, "Recipe 00"), "the first one shows");
+}
+
+/// A frame in which nothing changed walks no list, with a job picked and
+/// with none, however many jobs there are.
+#[test]
+fn an_idle_frame_walks_no_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let list: Vec<CutEntry> = (0..500)
+        .map(|i| {
+            entry(
+                &format!("e{i}"),
+                &format!("Job {i}"),
+                "2026-12-01T10:00:00Z",
+            )
+        })
+        .collect();
+    let (_s, mut h, _log) = journal_of(&dir, list, vec![]);
+    let idle = |h: &mut AppHarness| {
+        h.run_plan();
+        let before = app(h).ui.journal.list_walks();
+        for _ in 0..5 {
+            h.step();
+        }
+        app(h).ui.journal.list_walks() - before
+    };
+    assert_eq!(idle(&mut h), 0, "nothing picked");
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_eq!(picked(&h).len(), 1);
+    assert_eq!(idle(&mut h), 0, "one picked");
+}
+
+/// A row says to a screen reader which job it is.
+#[test]
+fn a_row_has_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = jobs();
+    list[1].recipe = Some("Red fox cards".into());
+    let mut own = entry(
+        "own",
+        flatcraft_engine::job::DEFAULT_NAME,
+        "2026-10-01T10:00:00Z",
+    );
+    own.path = None;
+    list.push(own);
+    let (_s, h, _log) = journal_of(&dir, list, vec![]);
+    let tz = jiff::tz::TimeZone::system();
+    let when = |at: &str| jn::list_when(at, &tz);
+    let names: Vec<String> = h
+        .query_all_by_role(Role::Row)
+        .filter_map(|n| n.accesskit_node().label())
+        .collect();
+    let want = [
+        format!(
+            "Red fox cards, Recipe of Red fox, {}, Failed",
+            when("2026-12-06T10:00:00Z")
+        ),
+        format!("Fox, {}, Done", when("2026-12-05T10:00:00Z")),
+        format!("Unsaved design, {}, Done", when("2026-10-01T10:00:00Z")),
+    ];
+    for name in want {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
+}
+
+/// A picture still being read when the person leaves is let go unseen.
+#[test]
+fn a_picture_that_comes_late_is_let_go() {
+    let dir = tempfile::tempdir().unwrap();
+    log_pictured(&dir, 4);
+    let (_s, mut h) = window(&dir);
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let reads = Arc::new(Mutex::new(0));
+    let n = reads.clone();
+    let w = std::mem::take(&mut app_mut(&mut h).ui.journal);
+    app_mut(&mut h).ui.journal = w.with_picture_reader(Arc::new(move |p| {
+        *n.lock().unwrap() += 1;
+        // Without a word any more it reads at once.
+        wait.lock().unwrap().recv().ok();
+        std::fs::read(p).ok()
+    }));
+    enter(&mut h);
+    let r = reads.clone();
+    step_until(&mut h, "a picture is read", |_| *r.lock().unwrap() > 0);
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    h.step();
+    drop(go);
+    step_until(&mut h, "the read ended", |h| {
+        !app(h).ui.journal.reads_pictures()
+    });
+    assert_eq!(app(&h).ui.journal.thumbs_held(), 0);
+    enter(&mut h);
+    step_until(&mut h, "they come on the next visit", |h| {
+        app(h).ui.journal.thumbs_held() == 4
+    });
+}
+
+/// A file that moved while the person was elsewhere is seen on the next
+/// visit, without picking the job again.
+#[test]
+fn a_moved_file_is_seen_on_the_next_visit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Fox.flatcraft");
+    std::fs::write(&path, b"zip").unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, vec![filed("f", "Fox", Some(&path))], vec![]);
+    pick_only(&mut h, "Fox");
+    assert!(!dimmed(&mut h, jn::SHOW_FILE));
+    leave(&mut h, Workspace::Jobs);
+    std::fs::remove_file(&path).unwrap();
+    open(&mut h);
+    assert_eq!(picked(&h), ["f"]);
+    assert!(dimmed(&mut h, jn::SHOW_FILE));
+}
+
+/// Escape leaves the workspace as it is, the menus stay on, and a job that
+/// begins to wait says so with the way to Jobs.
+#[test]
+fn the_journal_is_no_dialog() {
+    use flatcraft::ui::toasts;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    common::import_square(&s);
+    let machine = common::held::test_machine(&s);
+    let start = Instant::now();
+    let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 900.0], 4, move |a| {
+        a.with_clock(move || start)
+    });
+    h.run_plan();
+    open(&mut h);
+    assert!(!flatcraft::ui::modal_open(app(&h)));
+    for cmd in [Cmd::Materials, Cmd::Journal, Cmd::Open, Cmd::Settings] {
+        assert!(menu_enabled(&h, &cmd), "{cmd:?}");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
+    let job = common::held::send(&s, &machine);
+    step_until(&mut h, "the notice", |h| {
+        h.query_by_label(toasts::SHOW_JOB).is_some()
+    });
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(" waits for you on ")
+            .next()
+            .is_some()
+    );
+    h.get_by_role_and_label(Role::Button, toasts::SHOW_JOB)
+        .click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    common::held::runner(&s).stop(job);
+}
+
+/// The Machines button of the app bar has nothing to open here, and its
+/// card says where the machines that need the person are.
+#[test]
+fn the_machines_button_says_where_to_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = window(&dir);
+    open(&mut h);
+    let name = flatcraft::ui::machines_panel::TITLE;
+    assert!(
+        h.get_by_role_and_label(Role::Button, name)
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(card_shows(
+        &mut h,
+        name,
+        "The Machines panel shows in Home, Layout and Prepare. Go to Machines to see your machines."
+    ));
+}
+
+// ---------------------------------------------------------------- the way to the earlier job
+
+/// `e` run again from the entry `of`.
+fn again(mut e: CutEntry, of: &str) -> CutEntry {
+    e.again_of = Some(of.into());
+    e
+}
+
+/// Fox (a), its repeat (b) and a repeat of that (c).
+fn repeats() -> Vec<CutEntry> {
+    let day = |id: &str, d: u8| bladed(entry(id, "Fox", &format!("2026-12-{d}T10:00:00Z")));
+    vec![
+        day("a", 10),
+        again(day("b", 11), "a"),
+        again(day("c", 12), "b"),
+    ]
+}
+
+/// The link to the job "Fox" sent at `date`.
+fn fox_link(date: &str) -> String {
+    let tz = jiff::tz::TimeZone::system();
+    format!("Fox, {}", jn::list_when(date, &tz))
+}
+
+/// The rows as a screen reader hears them.
+fn row_names(h: &AppHarness) -> Vec<String> {
+    h.query_all_by_role(Role::Row)
+        .filter_map(|n| n.accesskit_node().label())
+        .collect()
+}
+
+/// How often the table shows the text `label`.
+fn cells(h: &AppHarness, label: &str) -> usize {
+    let table = app(h).ui.journal.rect.expect("the table is drawn");
+    let detail = app(h).ui.journal.detail;
+    h.query_all_by_role_and_label(Role::Label, label)
+        .map(|n| n.rect().center())
+        .filter(|c| table.contains(*c) && !detail.is_some_and(|d| d.contains(*c)))
+        .count()
+}
+
+/// Whether the row whose name starts with `name` shows whole.
+fn row_in_view(h: &AppHarness, name: &str) -> bool {
+    let table = app(h).ui.journal.rect.expect("the table is drawn");
+    h.query_all_by_role(Role::Row)
+        .filter(|n| {
+            let label = n.accesskit_node().label();
+            label.is_some_and(|l| l.starts_with(name))
+        })
+        .any(|n| table.contains_rect(n.rect()))
+}
+
+fn search_text(h: &AppHarness) -> String {
+    let field = node(h, Role::TextInput, jn::SEARCH_NAME);
+    field.accesskit_node().value().unwrap_or_default()
+}
+
+#[test]
+fn the_texts_of_the_earlier_job_are_as_written() {
+    let texts = [
+        jn::AGAIN_FROM,
+        jn::AGAIN_FROM_CARD,
+        jn::EARLIER_REMOVED_CARD,
+        jn::EARLIER_GONE,
+        jn::MAYBE_ONE_STEP,
+    ];
+    assert_eq!(
+        texts,
+        [
+            "Run again from",
+            "Shows the earlier job that this one repeats, with its settings, its rating and your notes.",
+            "You removed the earlier job. Click to see it in the list of removed jobs, where you can put it back.",
+            "An earlier job that is not in the journal any more.",
+            "This job was run again from an earlier one, maybe only one step of it. The earlier job has the settings of all its steps: pick this job in the Journal and click the one after Run again from.",
+        ]
+    );
+}
+
+#[test]
+fn a_repeated_job_says_so_and_leads_to_the_earlier_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, repeats(), vec![]);
+    let tz = jiff::tz::TimeZone::system();
+    let name = |mark: &str, d: u8| {
+        let when = jn::list_when(&format!("2026-12-{d}T10:00:00Z"), &tz);
+        format!("Fox, {mark}{when}, Done")
+    };
+    let want = [
+        name("run again, ", 12),
+        name("run again, ", 11),
+        name("", 10),
+    ];
+    assert_eq!(row_names(&h), want);
+    assert_eq!(cells(&h, "run again"), 2, "under the names of b and c");
+    let (to_a, to_b) = (
+        fox_link("2026-12-10T10:00:00Z"),
+        fox_link("2026-12-11T10:00:00Z"),
+    );
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_eq!(picked(&h), ["c"]);
+    assert!(in_detail(&h, jn::AGAIN_FROM));
+    assert!(detail_card(&mut h, &to_b, jn::AGAIN_FROM_CARD));
+    // As a click on another row does: the half note goes, the fields
+    // start from the new pick.
+    retype(&mut h, jn::NEW_NOTE, "half a no");
+    detail_button(&mut h, &to_b).click();
+    h.run_plan();
+    assert_eq!(picked(&h), ["b"]);
+    assert_eq!(detail_field(&mut h, jn::NEW_NOTE), "");
+    assert_eq!(detail_field(&mut h, jn::RECIPE_NAME), "Fox");
+    // The next one with Tab and Enter.
+    node(&h, Role::TextInput, jn::SEARCH_NAME).click();
+    h.run_plan();
+    let mut reached = false;
+    for _ in 0..40 {
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+        reached = h
+            .query_all_by_role_and_label(Role::Button, &to_a)
+            .any(|n| n.accesskit_node().is_focused());
+        if reached {
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches the link");
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(picked(&h), ["a"]);
+    assert!(!in_detail(&h, jn::AGAIN_FROM), "a repeats none");
+    // The pick is a pick like any other: the arrows go on from it.
+    h.key_press(egui::Key::ArrowUp);
+    h.run_plan();
+    assert_eq!(picked(&h), ["b"]);
+}
+
+/// A repeat that is a recipe has both on the line under its name.
+#[test]
+fn a_repeated_recipe_says_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = repeats();
+    list[1].recipe = Some("Best fox".into());
+    let (_s, h, _log) = journal_of(&dir, list, vec![]);
+    assert_eq!(cells(&h, "Best fox"), 1);
+    assert_eq!(cells(&h, "Recipe of Fox, run again"), 1);
+    assert_eq!(cells(&h, "run again"), 1, "c");
+    let first = &row_names(&h)[0];
+    assert!(
+        first.starts_with("Best fox, Recipe of Fox, run again, "),
+        "{first}"
+    );
+}
+
+#[test]
+fn the_link_arrives_through_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = foxes(&dir, 60);
+    let link = {
+        let tz = jiff::tz::TimeZone::system();
+        format!("Fox 59, {}", jn::list_when(&list[59].date, &tz))
+    };
+    list.push(again(
+        bladed(entry("b", "Fox again", "2026-12-20T10:00:00Z")),
+        "e59",
+    ));
+    let (_s, mut h) = window(&dir);
+    movable_clock(&mut h, "2026-12-22T12:00:00Z");
+    let read = Arc::new(Mutex::new(CutLog {
+        entries: list,
+        ..CutLog::default()
+    }));
+    shared_reader(&mut h, &read);
+    open(&mut h);
+    node(&h, Role::Button, jn::COL_DOCUMENT).click();
+    h.run_plan();
+    choose(&mut h, jn::FILTER_WHEN, "This month");
+    retype(&mut h, jn::SEARCH_NAME, "again");
+    assert_eq!(rows(&h), ["b"]);
+    pick_only(&mut h, "Fox again");
+    detail_button(&mut h, &link).click();
+    h.run_plan();
+    assert_eq!(picked(&h), ["e59"]);
+    assert_eq!(rows(&h).len(), 61, "every filter is back");
+    assert_eq!(search_text(&h), "");
+    assert!(
+        node(&h, Role::Button, jn::CLEAR_FILTERS)
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert_eq!(arrow(&h, jn::COL_DOCUMENT).as_deref(), Some("^"));
+    assert!(row_in_view(&h, "Fox 59"), "scrolled to");
+    // Listed already, out of sight at the other end: the search stays.
+    retype(&mut h, jn::SEARCH_NAME, "fox");
+    node(&h, Role::Button, jn::COL_WHEN).click();
+    h.run_plan();
+    scroll_down(&mut h, -5000.0);
+    h.run_plan();
+    pick_only(&mut h, "Fox again");
+    assert!(!row_in_view(&h, "Fox 59"));
+    detail_button(&mut h, &link).click();
+    h.run_plan();
+    assert_eq!(picked(&h), ["e59"]);
+    assert_eq!(search_text(&h), "fox");
+    assert!(row_in_view(&h, "Fox 59"));
+}
+
+#[test]
+fn a_removed_earlier_job_shows_in_the_removed_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = repeats();
+    list[0].machine = Some("Cameo A".into());
+    list[1].machine = Some("Cameo B".into());
+    for e in &list {
+        log(&dir, e);
+    }
+    let (s, mut h) = window(&dir);
+    let gone = ["a".to_string()];
+    s.lock().unwrap().remove_cut_entries(&gone).unwrap();
+    open(&mut h);
+    assert_eq!(rows(&h), ["c", "b"]);
+    choose(&mut h, jn::FILTER_MACHINE, "Cameo B");
+    assert_eq!(rows(&h), ["b"]);
+    pick_only(&mut h, "Fox");
+    let link = format!("{} (removed)", fox_link("2026-12-10T10:00:00Z"));
+    assert!(detail_card(&mut h, &link, jn::EARLIER_REMOVED_CARD));
+    detail_button(&mut h, &link).click();
+    h.run_plan();
+    assert_eq!((rows(&h), picked(&h)), (vec!["a".into()], vec!["a".into()]));
+    // Show removed is on, and the filter that hid it is gone, from the
+    // list of machines too.
+    assert_eq!(
+        choices(&mut h, jn::FILTER_MACHINE),
+        [jn::ANY_MACHINE, "Cameo A"]
+    );
+    press(&mut h, jn::PUT_BACK);
+    step_until(&mut h, "it is back", |h| rows(h).is_empty());
+    h.run_plan();
+    press(&mut h, jn::REMOVED);
+    assert_eq!(rows(&h), ["c", "b", "a"]);
+}
+
+/// The other way round: a removed repeat of a job that is not removed.
+#[test]
+fn a_removed_repeat_leads_out_of_the_removed_list() {
+    let dir = tempfile::tempdir().unwrap();
+    for e in &repeats() {
+        log(&dir, e);
+    }
+    let (s, mut h) = window(&dir);
+    let gone = ["b".to_string()];
+    s.lock().unwrap().remove_cut_entries(&gone).unwrap();
+    open(&mut h);
+    press(&mut h, jn::REMOVED);
+    assert_eq!(rows(&h), ["b"]);
+    pick_only(&mut h, "Fox");
+    let link = fox_link("2026-12-10T10:00:00Z");
+    detail_button(&mut h, &link).click();
+    h.run_plan();
+    assert_eq!(rows(&h), ["c", "a"]);
+    assert_eq!(picked(&h), ["a"]);
+}
+
+#[test]
+fn an_earlier_job_that_is_gone_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = again(filed("b", "Fox", None), "gone");
+    let (_s, mut h, _log) = journal_of(&dir, vec![e], vec![]);
+    pick_only(&mut h, "Fox");
+    assert!(in_detail(&h, jn::AGAIN_FROM));
+    assert!(in_detail(&h, jn::EARLIER_GONE));
+    let rect = app(&h).ui.journal.detail.unwrap();
+    let links: Vec<_> = h
+        .query_all_by_role(Role::Button)
+        .filter(|n| rect.contains(n.rect().center()))
+        .filter_map(|n| n.accesskit_node().label())
+        .filter(|l| l.starts_with("Fox, ") || l == jn::EARLIER_GONE)
+        .collect();
+    assert!(links.is_empty(), "{links:?}");
+}
+
+/// Lines as 0.1.0 and 0.3.0 wrote them, without `again_of`.
+#[test]
+fn an_old_log_shows_no_such_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = r#"{"kind":"cut","id":"c-1","date":"2026-12-10T10:00:00Z","document":"Fox","plotter_id":"silhouette-cameo-2","plotter":"Silhouette Cameo 2","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","mat_id":"cameo-12x12","mat":"Cameo 12 x 12 in","speed":5,"force":12,"passes":1,"strategy":"quality","keep_mode":"pieces","size":{"bytes":1200,"toolpaths":3,"cut_mm":400.0,"travel_mm":120.0},"target":{"kind":"usb"}}"#;
+    let new = r#"{"kind":"cut","id":"c-3","date":"2026-12-19T10:00:00.250000000Z","document":"Bee","path":"/designs/Bee.flatcraft","plotter_id":"jinka-xl-pro-1351","plotter":"Jinka XL Pro 1351","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","mat_id":"roll","mat":"Roll","speed":5,"force":12,"passes":1,"strategy":"quality","keep_mode":"pieces","size":{"bytes":900,"toolpaths":2,"cut_mm":300.0,"travel_mm":80.0},"target":{"kind":"usb"},"machine_id":"m-fedcba9876543210","machine":"Jinka","end":{"state":"done"},"steps":[{"name":"Cut","tool":"blade","material_id":"adhesive-vinyl-permanent","material":"Adhesive vinyl","speed":5,"force":12,"passes":1,"state":"done","step_id":1,"material_type":"vinyl"}],"thumbnail":"c-3.png","unsaved_changes":true,"language":"hpgl","hpgl_speed":20}"#;
+    std::fs::write(dir.path().join(cutlog::FILE), format!("{old}\n{new}\n")).unwrap();
+    let (_s, mut h) = window(&dir);
+    open(&mut h);
+    assert_eq!(rows(&h), ["c-3", "c-1"]);
+    assert_eq!(cells(&h, "run again"), 0);
+    assert!(row_names(&h).iter().all(|n| !n.contains("run again")));
+    for doc in ["Bee", "Fox"] {
+        pick_only(&mut h, doc);
+        assert!(in_detail(&h, jn::MAT), "{doc}");
+        assert!(!in_detail(&h, jn::AGAIN_FROM), "{doc}");
+    }
+}
+
+#[test]
+fn a_job_without_a_file_is_an_unsaved_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = flatcraft_engine::job::DEFAULT_NAME;
+    let path = dir.path().join("flatcraft-job.flatcraft");
+    let mut kept = filed("r", own, None);
+    kept.recipe = Some("Best one".into());
+    let mut named = filed("f", own, Some(&path));
+    named.date = "2026-12-09T10:00:00Z".into();
+    let mut later = again(filed("l", own, None), "u");
+    later.date = "2026-12-11T10:00:00Z".into();
+    let list = vec![filed("u", own, None), kept, named, later];
+    let (_s, mut h, _log) = journal_of(&dir, list, vec![]);
+    assert_eq!(rows(&h), ["r", "l", "u", "f"]);
+    assert_eq!(cells(&h, "Unsaved design"), 2, "u and l");
+    assert_eq!(cells(&h, "Recipe of Unsaved design"), 1);
+    assert_eq!(cells(&h, own), 1, "the one with a file keeps its name");
+    let starts = [
+        "Best one, Recipe of Unsaved design, ",
+        "Unsaved design, run again, ",
+        "Unsaved design, ",
+        "flatcraft-job, ",
+    ];
+    for (name, start) in row_names(&h).iter().zip(starts) {
+        assert!(name.starts_with(start), "{name}");
+    }
+    let icon = |h: &AppHarness, of: &str| {
+        let name = format!("Picture of {of}");
+        h.query_all_by_label(&name).count()
+    };
+    assert_eq!((icon(&h, "Unsaved design"), icon(&h, own)), (3, 1));
+    let tz = jiff::tz::TimeZone::system();
+    let link = format!(
+        "Unsaved design, {}",
+        jn::list_when("2026-12-10T10:00:00Z", &tz)
+    );
+    for (title, field) in [
+        ("Unsaved design", "Best one"),
+        ("Unsaved design", "Unsaved design"),
+        ("Unsaved design", "Unsaved design"),
+        (own, own),
+    ] {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_plan();
+        let id = picked(&h).concat();
+        assert!(in_detail(&h, title), "{id}: {title}");
+        assert_eq!(detail_field(&mut h, jn::RECIPE_NAME), field, "{id}");
+        if id == "l" {
+            detail_button(&mut h, &link);
+        }
+    }
+}
+
+#[test]
+fn a_one_step_repeat_says_where_the_other_settings_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    two_steps(&s);
+    let path = dir.path().join("Fox.flatcraft");
+    exec(&s, "project.save", serde_json::json!({ "path": path }));
+    let mut first = fox_job(Some(&path));
+    first.id = "a".into();
+    first.document = "Plain fox".into();
+    let mut h = use_window(&dir, &s, vec![first, again(fox_job(Some(&path)), "a")]);
+    let why = "This job had 1 steps and the open document has 2, so FlatCraft cannot tell which settings go where.";
+    for (doc, detail) in [("Fox", Some(jn::MAYBE_ONE_STEP)), ("Plain fox", None)] {
+        pick_only(&mut h, doc);
+        use_it(&mut h, jn::USE);
+        let t = app(&h).ui.toasts.last().unwrap();
+        assert_eq!((t.text.as_str(), t.detail.as_deref()), (why, detail));
+        open(&mut h);
     }
 }

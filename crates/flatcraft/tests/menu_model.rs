@@ -235,6 +235,8 @@ fn the_menus_and_their_items_come_in_order() {
             "Layout",
             "Prepare",
             "Jobs",
+            "Journal",
+            "Machines",
             "Simulation",
             "-",
             "Zoom to fit",
@@ -1175,7 +1177,7 @@ fn effects(f: &Fixture) -> String {
         ),
         a.ui.about.open,
         a.ui.troubleshoot.open,
-        (a.ui.materials.open, a.ui.journal.open),
+        a.ui.materials.open,
         a.ui.show_settings,
         (&a.ui.unsaved, &a.ui.export),
         a.ui.toasts.len(),
@@ -1595,10 +1597,42 @@ fn the_simulation_item_is_dimmed_on_an_empty_document() {
     assert!(!leaf(&m, &Cmd::Simulation).enabled);
 }
 
-/// The View menu lists Jobs fourth, with Cmd+4, under its own id.
+/// The workspaces have the digits in the order of their table, and the
+/// View menu shows them. Cmd+6 is kept for Materials, so Machines has 7.
 #[test]
-fn the_view_menu_lists_jobs_fourth() {
-    use flatcraft::ui::help::SHOW_JOBS;
+fn every_workspace_has_the_key_of_its_place() {
+    use egui::{Key, Modifiers};
+    use flatcraft::ui::{Action, frame, help::SHORTCUTS};
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(&dir, session(&dir), false);
+    let m = home_model(&h);
+    assert_eq!(frame::WORKSPACES.len(), 6);
+    for (row, n) in frame::WORKSPACES.iter().zip([1, 2, 3, 4, 5, 7]) {
+        let w = row.workspace;
+        let key = Key::from_name(&n.to_string()).expect("a digit");
+        let s = SHORTCUTS
+            .iter()
+            .find(|s| s.key() == Some(key) && s.modifiers == Modifiers::COMMAND)
+            .unwrap_or_else(|| panic!("no Cmd+{n} for {w:?}"));
+        let action = (s.run.expect("a global key"))(0);
+        assert_eq!(action, Action::SetWorkspace(w), "Cmd+{n}");
+        let l = leaf(&m, &Cmd::Workspace(w));
+        assert_eq!(l.title, row.name);
+        assert_eq!(l.accel.map(|a| a.key), Some(key), "{w:?} in the View menu");
+    }
+}
+
+/// The View menu lists Jobs fourth and the Journal fifth, with Cmd+4 and
+/// Cmd+5, under their own ids. Window > Journal goes there too and shows
+/// no key: one key has one place in the menus.
+#[test]
+fn the_view_menu_lists_jobs_fourth_and_the_journal_fifth() {
+    use flatcraft::ui::help::{SHOW_JOBS, SHOW_JOURNAL};
+    assert_eq!(
+        Cmd::Workspace(Workspace::Journal).id(),
+        "flatcraft.workspace.Journal"
+    );
+    assert_eq!(key(SHOW_JOURNAL), egui::Key::Num5);
     assert_eq!(
         Cmd::Workspace(Workspace::Jobs).id(),
         "flatcraft.workspace.Jobs"
@@ -1619,10 +1653,36 @@ fn the_view_menu_lists_jobs_fourth() {
             Entry::Item(l) => Some(l),
             _ => None,
         })
-        .take(4)
+        .take(5)
         .collect();
     let titles: Vec<&str> = leaves.iter().map(|l| l.title.as_str()).collect();
-    assert_eq!(titles, ["Home", "Layout", "Prepare", "Jobs"]);
+    assert_eq!(titles, ["Home", "Layout", "Prepare", "Jobs", "Journal"]);
     assert_eq!(leaves[3].accel.map(|a| a.key), Some(key(SHOW_JOBS)));
     assert_eq!(leaves[3].checked, Some(false));
+    assert_eq!(leaves[4].accel.map(|a| a.key), Some(key(SHOW_JOURNAL)));
+    assert_eq!(leaves[4].checked, Some(false));
+    let window = leaf(&m, &Cmd::Journal);
+    assert_eq!((window.title.as_str(), window.enabled), ("Journal", true));
+    assert!(window.accel.is_none());
+}
+
+/// View > Machines comes after the Journal, with Cmd+7.
+#[test]
+fn the_view_menu_has_machines_after_the_journal() {
+    use flatcraft::ui::help::SHOW_MACHINES;
+    assert_eq!(key(SHOW_MACHINES), egui::Key::Num7);
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(&dir, session(&dir), false);
+    let m = home_model(&h);
+    let view = m.subs().into_iter().find(|s| s.id == "view").unwrap();
+    let titles: Vec<(&str, Option<egui::Key>)> = view
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Item(l) => Some((l.title.as_str(), l.accel.map(|a| a.key))),
+            _ => None,
+        })
+        .collect();
+    let at = titles.iter().position(|(t, _)| *t == "Journal").unwrap();
+    assert_eq!(titles[at + 1], ("Machines", Some(egui::Key::Num7)));
 }

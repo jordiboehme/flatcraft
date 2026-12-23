@@ -407,7 +407,7 @@ Do the items in order. Stop at the first surprise and write it down.
     - Plug in again. Expected: the mark stays, the card says "Connected" again and that FlatCraft saw the plotter go away and come back, also when the FlatCraft window was in the background or minimized meanwhile. Switch the plotter off and on, click "I turned it off and on again", then send a job. Does it work?
 12. Pause: with a job running, would Pause have been safe? Hold the knife and watch whether the Cameo 2 keeps the rest of the job in its own buffer. This decides if pause is offered for USB later. Do not enable it in the code on this evidence alone.
 13. Write timeout: send a job, then switch the plotter off while it receives (the buffer is full). On macOS a write that timed out is always taken as "maybe partly sent", even with 0 bytes counted. Does the system report a byte count for the aborted write? If it is exact, FlatCraft could say "nothing was sent" more often.
-14. Several plotters: with two Silhouette plotters plugged in, does the "Plotter" choice in Manage machines list both with their serials? Does a plotter without a serial show a number?
+14. Several plotters: with two Silhouette plotters plugged in, does the "Plotter" choice in Machines list both with their serials? Does a plotter without a serial show a number?
 15. Stop time on a dense job (driving.md section 5: Cameo12 writes carry at most 256 bytes):
     - Make a dense job (a grid of many small squares or a long line of small text) and cut it at speed 1. Press Stop in the middle and time how long it takes until FlatCraft says the job stopped.
     - Do the same at speed 10.

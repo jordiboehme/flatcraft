@@ -66,6 +66,17 @@ pub struct Tokens {
     pub accent_jobs: Color32,
     /// Violet for text and thin lines. 4.5:1 on the panels. Provisional.
     pub jobs_ink: Color32,
+    /// Leather brown, the colour of the Journal. Fills, bars and icons;
+    /// text in brown is `journal_ink`. Provisional, as `accent_jobs`.
+    pub accent_journal: Color32,
+    /// Brown for text and thin lines, 4.5:1 on the panels. Provisional.
+    pub journal_ink: Color32,
+    /// Steel blue, the colour of Machines. Fills, bars and icons; text in
+    /// blue is `machines_ink`. Provisional, as `accent_jobs`.
+    pub accent_machines: Color32,
+    /// Steel blue for text and thin lines, 4.5:1 on the panels.
+    /// Provisional.
+    pub machines_ink: Color32,
     /// Text on a magenta fill (the Send button): a deep magenta, never
     /// white.
     pub on_cut: Color32,
@@ -191,6 +202,10 @@ impl Tokens {
             cut_ink: Color32::from_rgb(0xFF, 0x8D, 0xBB),
             accent_jobs: Color32::from_rgb(0x8B, 0x7C, 0xF6),
             jobs_ink: Color32::from_rgb(0xB4, 0xA8, 0xFF),
+            accent_journal: Color32::from_rgb(0xB0, 0x89, 0x68),
+            journal_ink: Color32::from_rgb(0xD9, 0xB3, 0x8C),
+            accent_machines: Color32::from_rgb(0x4F, 0xA8, 0xD8),
+            machines_ink: Color32::from_rgb(0x7C, 0xC4, 0xEA),
             on_cut: Color32::from_rgb(0x2B, 0x06, 0x16),
             danger: Color32::from_rgb(0xE5, 0x48, 0x4D),
             weed_path: rgb(flatcraft_core::colour::WEED_DARK),
@@ -235,6 +250,10 @@ impl Tokens {
             cut_ink: Color32::from_rgb(0xB0, 0x14, 0x5A),
             accent_jobs: Color32::from_rgb(0x8B, 0x7C, 0xF6),
             jobs_ink: Color32::from_rgb(0x5B, 0x47, 0xD6),
+            accent_journal: Color32::from_rgb(0xB0, 0x89, 0x68),
+            journal_ink: Color32::from_rgb(0x7A, 0x52, 0x30),
+            accent_machines: Color32::from_rgb(0x4F, 0xA8, 0xD8),
+            machines_ink: Color32::from_rgb(0x1B, 0x6B, 0x94),
             on_cut: Color32::from_rgb(0x2B, 0x06, 0x16),
             danger: Color32::from_rgb(0xC8, 0x2E, 0x34),
             weed_path: rgb(flatcraft_core::colour::WEED_LIGHT),
@@ -636,6 +655,69 @@ mod tests {
         }
     }
 
+    /// The provisional leather brown of the Journal, as the Jobs violet: the
+    /// ink reads on the panels, and the accent is nobody else's colour.
+    #[test]
+    fn the_journal_colours_read_and_stand_apart() {
+        for t in [Tokens::dark(), Tokens::light()] {
+            assert_eq!(t.accent_journal, Color32::from_rgb(0xB0, 0x89, 0x68));
+            assert!(
+                contrast(t.journal_ink, t.panel) >= 4.5,
+                "{:?} on {:?}",
+                t.journal_ink,
+                t.panel
+            );
+            for other in [
+                t.accent_layout,
+                t.accent_cut,
+                t.accent_jobs,
+                t.weed_path,
+                t.danger,
+                t.ok,
+                t.warn,
+                t.warn_text,
+                t.changed,
+                t.quality_good,
+                t.quality_warn,
+                t.quality_bad,
+            ] {
+                assert_ne!(t.accent_journal, other);
+            }
+        }
+    }
+
+    /// The provisional steel blue of Machines, as the Jobs violet: the ink
+    /// reads on the panels, and the accent is nobody else's colour.
+    #[test]
+    fn the_machines_colours_read_and_stand_apart() {
+        for t in [Tokens::dark(), Tokens::light()] {
+            assert_eq!(t.accent_machines, Color32::from_rgb(0x4F, 0xA8, 0xD8));
+            assert!(
+                contrast(t.machines_ink, t.panel) >= 4.5,
+                "{:?} on {:?}",
+                t.machines_ink,
+                t.panel
+            );
+            for other in [
+                t.accent_layout,
+                t.accent_cut,
+                t.accent_jobs,
+                t.accent_journal,
+                t.weed_path,
+                t.danger,
+                t.ok,
+                t.warn,
+                t.warn_text,
+                t.changed,
+                t.quality_good,
+                t.quality_warn,
+                t.quality_bad,
+            ] {
+                assert_ne!(t.accent_machines, other);
+            }
+        }
+    }
+
     #[test]
     fn token_values() {
         let d = Tokens::dark();
@@ -667,6 +749,10 @@ mod tests {
             cut_ink,
             accent_jobs,
             jobs_ink,
+            accent_journal,
+            journal_ink,
+            accent_machines,
+            machines_ink,
             on_cut,
             danger,
             weed_path,
@@ -708,6 +794,10 @@ mod tests {
             ("cut_ink", cut_ink),
             ("accent_jobs", accent_jobs),
             ("jobs_ink", jobs_ink),
+            ("accent_journal", accent_journal),
+            ("journal_ink", journal_ink),
+            ("accent_machines", accent_machines),
+            ("machines_ink", machines_ink),
             ("on_cut", on_cut),
             ("danger", danger),
             ("weed_path", weed_path),

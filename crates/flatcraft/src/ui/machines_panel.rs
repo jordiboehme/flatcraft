@@ -69,6 +69,26 @@ pub const MANAGE: &str = super::manage_machines::OPEN;
 const MANAGE_HINT: &str = super::manage_machines::OPEN_HINT;
 /// Why the indicator is dimmed in Jobs.
 pub const NO_DOCK: &str = "Jobs has no Machines panel: every job and every machine that needs you is in the list on the right.";
+/// Why the indicator is dimmed in another workspace without the panel.
+pub const NO_DOCK_ELSEWHERE: &str =
+    "The Machines panel shows in Home, Layout and Prepare. Go to Machines to see your machines.";
+/// Why the indicator is dimmed in Machines.
+pub const NO_DOCK_MACHINES: &str =
+    "Machines shows every machine in the list on the left, so it has no Machines panel.";
+
+/// Why the indicator is dimmed in the workspace `w`, `None` where the
+/// panel docks.
+pub fn no_dock(w: super::Workspace) -> Option<&'static str> {
+    if super::frame::row(w).machines_dock {
+        return None;
+    }
+    Some(match w {
+        super::Workspace::Jobs => NO_DOCK,
+        super::Workspace::Machines => NO_DOCK_MACHINES,
+        _ => NO_DOCK_ELSEWHERE,
+    })
+}
+
 /// The button of a job's line, and its card.
 pub const SHOW_IN_JOBS: &str = super::toasts::SHOW_JOB;
 pub const SHOW_IN_JOBS_HINT: &str = "Opens Jobs with this job picked: its steps, its start check and the buttons to pause or stop it.";
@@ -303,12 +323,13 @@ pub struct MachinesPanel {
     asked: Vec<Do>,
     /// The runner (its address) and revision of the last read.
     scanned: Option<(usize, u64)>,
-    /// Every job of the runner, oldest first, as last read.
-    jobs: Vec<JobView>,
+    /// Every job of the runner, oldest first, as last read; shared with
+    /// what a frame draws.
+    jobs: Arc<Vec<JobView>>,
     /// The jobs that had ended at the last read.
     ended: HashSet<JobId>,
     /// Whether each file shown is still there, checked once per opening
-    /// of the panel, not every frame.
+    /// of the panel and again when a job ended, not every frame.
     exists: HashMap<PathBuf, bool>,
 }
 
@@ -327,7 +348,7 @@ impl MachinesPanel {
     /// the panel hides (a test machine with the developer switch off).
     pub fn counts(&self) -> Counts {
         let mut c = Counts::default();
-        for j in &self.jobs {
+        for j in self.jobs.iter() {
             c.cutting += usize::from(cuts(j));
             c.waiting += usize::from(waits_for_you(j));
         }
@@ -342,8 +363,14 @@ impl MachinesPanel {
     }
 
     /// Every job of the runner, oldest first, as last read.
-    pub(crate) fn jobs(&self) -> Vec<JobView> {
-        self.jobs.clone()
+    pub(crate) fn jobs(&self) -> Arc<Vec<JobView>> {
+        Arc::clone(&self.jobs)
+    }
+
+    /// Asks for `asked` as a click in the docked panel does: it is done
+    /// after the frame ([`FlatCraftApp::machines_panel`]).
+    pub(crate) fn ask(&mut self, asked: Vec<Do>) {
+        self.asked.extend(asked);
     }
 }
 
@@ -361,7 +388,7 @@ pub(crate) struct Marked {
 
 /// What the person asked for in the panel this frame.
 #[derive(Debug, Clone, PartialEq)]
-enum Do {
+pub(crate) enum Do {
     /// "Show in Jobs" of this job.
     ShowJob(JobId),
     Reveal(PathBuf),
@@ -522,12 +549,12 @@ impl Plug {
 }
 
 /// One machine as its card shows it.
-struct Card {
-    id: MachineId,
+pub(crate) struct Card {
+    pub(crate) id: MachineId,
     name: String,
     tag: String,
     meta: String,
-    status: Status,
+    pub(crate) status: Status,
     /// The card of the meta line: what "Connected" or "Not connected"
     /// means and what to do.
     meta_card: Option<(&'static str, String)>,
@@ -571,75 +598,122 @@ fn ago(last_used: &str, now: std::time::SystemTime) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// The cards of the session's machines, with the jobs `jobs`.
-fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
+/// `active` with the name each job's row shows (every active job has
+/// one): a design without a file goes by its tab.
+fn named(app: &FlatCraftApp, active: Vec<JobView>) -> Vec<(String, JobView)> {
+    active
+        .into_iter()
+        .map(|j| {
+            let key = super::jobs::tree::RowKey::Job(j.id);
+            let row = app.ui.jobs.rows.iter().find(|r| r.key == key);
+            (row.map_or(&j.name, |r| &r.name).clone(), j)
+        })
+        .collect()
+}
+
+/// The card of machine `m`: `None` when its preset cannot be read, and for
+/// the test machine while it is hidden.
+fn listed_card(
+    app: &FlatCraftApp,
+    s: &flatcraft_engine::session::Session,
+    watch: &flatcraft_engine::devices::DeviceWatch,
+    m: &Machine,
+    jobs: &[JobView],
+) -> Option<Card> {
     let now = (app.wall_clock)();
-    // The name each job's row shows (every active job has one): a design
-    // without a file goes by its tab.
-    let named = |active: Vec<JobView>| -> Vec<(String, JobView)> {
-        active
-            .into_iter()
-            .map(|j| {
-                let key = super::jobs::tree::RowKey::Job(j.id);
-                let row = app.ui.jobs.rows.iter().find(|r| r.key == key);
-                (row.map_or(&j.name, |r| &r.name).clone(), j)
-            })
-            .collect()
+    let profile = s.profiles.plotter(&m.profile_id).ok()?;
+    let kind = machines::kind(&profile);
+    let mine: Vec<&JobView> = jobs.iter().filter(|j| j.machine == m.id).collect();
+    let active = active_of(&mine);
+    // A hidden test machine shows while it has a job, so it can be
+    // stopped.
+    if kind == MachineKind::Test && !s.prefs.developer && active.is_empty() {
+        return None;
+    }
+    let file = last_file(&mine);
+    let sending = app.devices.sending.contains(&m.id);
+    let elsewhere = app.devices.elsewhere.contains(&m.id);
+    let plug = (kind == MachineKind::Usb).then(|| Plug::of(watch, m, &profile, sending, elsewhere));
+    // A mark of a job that is being sent is that job's own: not shown.
+    let mark = plug.and(shown_mark(m, sending, elsewhere));
+    let reset = mark == Some(MarkKind::PowerCycle);
+    let (meta, meta_card) = match plug {
+        Some(plug) => usb_meta(m, plug, now, mark.is_some()),
+        None => (meta(m, kind, &profile, &s.materials.data, now), None),
     };
+    Some(Card {
+        id: m.id.clone(),
+        name: m.name.clone(),
+        tag: tag(kind, &profile),
+        meta,
+        status: status_of(
+            &active,
+            plug.map_or(Status::Ready, |p| idle_status(p, mark)),
+        ),
+        meta_card,
+        mark,
+        untested: (kind == MachineKind::Usb && !profile.tested)
+            .then(|| super::devices::untested_card(profile.is_send_only())),
+        back_again: reset && watch.seen_away_and_back(m),
+        jobs: named(app, active),
+        file,
+    })
+}
+
+/// The file the newest ended job of `mine` wrote, if it is done.
+fn last_file(mine: &[&JobView]) -> Option<PathBuf> {
+    mine.iter()
+        .rev()
+        .find(|j| !j.state.is_active())
+        .filter(|j| j.state == JobState::Done)
+        .and_then(|j| j.files.first().cloned())
+}
+
+/// What the machine `id` is doing, for Machines, with the jobs `jobs`. A
+/// machine whose preset is missing has a card too: its mark can be
+/// cleared and its jobs are found, and no plotter is looked for.
+pub(crate) fn card_of(app: &FlatCraftApp, jobs: &[JobView], id: &MachineId) -> Option<Card> {
     let s = lock(&app.session);
     // Lock order: session, watch. Only the last listing is read here.
     let watch = flatcraft_engine::devices::lock(&s.devices);
-    let developer = s.prefs.developer;
-    let mut out = Vec::new();
-    let mut seen: HashSet<&MachineId> = HashSet::new();
-    for m in &s.machines.list {
-        let Ok(profile) = s.profiles.plotter(&m.profile_id) else {
-            continue;
-        };
-        seen.insert(&m.id);
-        let kind = machines::kind(&profile);
-        let mine: Vec<&JobView> = jobs.iter().filter(|j| j.machine == m.id).collect();
-        let active = active_of(&mine);
-        // A hidden test machine shows while it has a job, so it can be
-        // stopped.
-        if kind == MachineKind::Test && !developer && active.is_empty() {
-            continue;
-        }
-        let file = mine
-            .iter()
-            .rev()
-            .find(|j| !j.state.is_active())
-            .filter(|j| j.state == JobState::Done)
-            .and_then(|j| j.files.first().cloned());
-        let sending = app.devices.sending.contains(&m.id);
-        let elsewhere = app.devices.elsewhere.contains(&m.id);
-        let plug =
-            (kind == MachineKind::Usb).then(|| Plug::of(&watch, m, &profile, sending, elsewhere));
-        // A mark of a job that is being sent is that job's own: not shown.
-        let mark = plug.and(shown_mark(m, sending, elsewhere));
-        let reset = mark == Some(MarkKind::PowerCycle);
-        let (meta, meta_card) = match plug {
-            Some(plug) => usb_meta(m, plug, now, mark.is_some()),
-            None => (meta(m, kind, &profile, &s.materials.data, now), None),
-        };
-        out.push(Card {
-            id: m.id.clone(),
-            name: m.name.clone(),
-            tag: tag(kind, &profile),
-            meta,
-            status: status_of(
-                &active,
-                plug.map_or(Status::Ready, |p| idle_status(p, mark)),
-            ),
-            meta_card,
-            mark,
-            untested: (kind == MachineKind::Usb && !profile.tested)
-                .then(|| super::devices::untested_card(profile.is_send_only())),
-            back_again: reset && watch.seen_away_and_back(m),
-            jobs: named(active),
-            file,
-        });
+    let m = s.machines.get(id)?;
+    if s.profiles.plotter(&m.profile_id).is_ok() {
+        return listed_card(app, &s, &watch, m, jobs);
     }
+    let mine: Vec<&JobView> = jobs.iter().filter(|j| j.machine == m.id).collect();
+    let active = active_of(&mine);
+    let mark = shown_mark(
+        m,
+        app.devices.sending.contains(id),
+        app.devices.elsewhere.contains(id),
+    );
+    Some(Card {
+        id: m.id.clone(),
+        name: m.name.clone(),
+        tag: String::new(),
+        meta: super::manage_machines::PRESET_GONE.to_string(),
+        status: status_of(&active, idle_status(Plug::NotConnected, mark)),
+        meta_card: None,
+        mark,
+        untested: None,
+        back_again: mark == Some(MarkKind::PowerCycle) && watch.seen_away_and_back(m),
+        jobs: named(app, active),
+        file: last_file(&mine),
+    })
+}
+
+/// The cards of the session's machines, with the jobs `jobs`.
+fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
+    let s = lock(&app.session);
+    // Lock order: session, watch. Only the last listing is read here.
+    let watch = flatcraft_engine::devices::lock(&s.devices);
+    let mut out: Vec<Card> = s
+        .machines
+        .list
+        .iter()
+        .filter_map(|m| listed_card(app, &s, &watch, m, jobs))
+        .collect();
+    let seen: HashSet<MachineId> = out.iter().map(|c| c.id.clone()).collect();
     // A job whose machine left the list (or whose preset cannot be read)
     // keeps a plain card while it is not finished, so it can be stopped.
     let mut gone: Vec<&MachineId> = Vec::new();
@@ -661,7 +735,7 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             mark: None,
             untested: None,
             back_again: false,
-            jobs: named(active),
+            jobs: named(app, active),
             file: None,
         });
     }
@@ -926,6 +1000,44 @@ pub(crate) fn mark_lines(
     button(ui, label, hint, None).then_some(act)
 }
 
+/// The lines under a machine's name: the connection, its mark with the
+/// button, its jobs and the button to its last file.
+pub(crate) fn state_lines(
+    ui: &mut Ui,
+    t: &Tokens,
+    exists: &mut HashMap<PathBuf, bool>,
+    c: &Card,
+    out: &mut Vec<Do>,
+) {
+    let dim = c.status == Status::NotConnected;
+    let meta = ui.add(
+        egui::Label::new(RichText::new(&c.meta).color(t.text_dim))
+            .wrap()
+            .sense(egui::Sense::hover()),
+    );
+    if let Some((title, text)) = &c.meta_card {
+        card(&meta, title, text, None, false);
+    }
+    match mark_lines(ui, t, &c.id, c.mark, c.back_again) {
+        Some(MarkAsk::Reset(id)) => out.push(Do::Reset(id)),
+        Some(MarkAsk::Eject(id)) => out.push(Do::Eject(id)),
+        None => {}
+    }
+    for (name, j) in &c.jobs {
+        job_line_ui(ui, t, name, j, out);
+    }
+    if c.jobs.is_empty() && !dim && c.mark.is_none() {
+        ui.label(RichText::new(NO_JOB).color(t.text_dim));
+    }
+    if let Some(file) = &c.file {
+        let there = *exists.entry(file.clone()).or_insert_with(|| file.exists());
+        let why = (!there).then_some(SHOWS_WHY);
+        if button(ui, super::files::show_in_label(), SHOW_HINT, why) {
+            out.push(Do::Reveal(file.clone()));
+        }
+    }
+}
+
 /// One machine's card.
 fn machine_card(
     ui: &mut Ui,
@@ -962,32 +1074,7 @@ fn machine_card(
                     }
                 });
             });
-            let meta = ui.add(
-                egui::Label::new(RichText::new(&c.meta).color(t.text_dim))
-                    .wrap()
-                    .sense(egui::Sense::hover()),
-            );
-            if let Some((title, text)) = &c.meta_card {
-                card(&meta, title, text, None, false);
-            }
-            match mark_lines(ui, t, &c.id, c.mark, c.back_again) {
-                Some(MarkAsk::Reset(id)) => out.push(Do::Reset(id)),
-                Some(MarkAsk::Eject(id)) => out.push(Do::Eject(id)),
-                None => {}
-            }
-            for (name, j) in &c.jobs {
-                job_line_ui(ui, t, name, j, out);
-            }
-            if c.jobs.is_empty() && !dim && c.mark.is_none() {
-                ui.label(RichText::new(NO_JOB).color(t.text_dim));
-            }
-            if let Some(file) = &c.file {
-                let there = *exists.entry(file.clone()).or_insert_with(|| file.exists());
-                let why = (!there).then_some(SHOWS_WHY);
-                if button(ui, super::files::show_in_label(), SHOW_HINT, why) {
-                    out.push(Do::Reveal(file.clone()));
-                }
-            }
+            state_lines(ui, t, exists, c, out);
         });
 }
 
@@ -999,7 +1086,7 @@ pub(crate) fn content(ui: &mut Ui, app: &mut FlatCraftApp) {
     // "Show in Jobs (n)" counts the rows as they are now, also in the frame
     // the panel opened.
     app.pump_jobs();
-    let jobs = app.ui.machines.jobs.clone();
+    let jobs = app.ui.machines.jobs();
     let cards = cards(app, &jobs);
     let count = app.ui.jobs.count();
     let mut out = Vec::new();
@@ -1149,7 +1236,7 @@ impl FlatCraftApp {
             return;
         }
         p.scanned = Some(key);
-        p.jobs = runner.jobs();
+        p.jobs = Arc::new(runner.jobs());
         let ended: HashSet<JobId> = p
             .jobs
             .iter()
@@ -1168,6 +1255,9 @@ impl FlatCraftApp {
             p.stop = None;
         }
         if newly {
+            // A job may have written a file that was missing before.
+            self.ui.machines.exists.clear();
+            self.ui.manage.exists.clear();
             self.reload_machines();
         }
     }
@@ -1183,7 +1273,7 @@ impl FlatCraftApp {
             match a {
                 Do::ShowJob(id) => self.show_job(id),
                 Do::Reveal(file) => self.apply(ctx, vec![Action::Reveal(file)]),
-                Do::Manage => self.ui.manage.show(),
+                Do::Manage => self.show_machines(),
                 Do::ShowJobs => self.show_jobs(),
                 Do::Reset(id) => self.clear_reset_mark(&id),
                 Do::Eject(id) => self.clear_eject_mark(&id),
@@ -1300,7 +1390,7 @@ impl FlatCraftApp {
 /// The indicator in the app bar: the machines icon while nothing is
 /// going on, else what runs and what waits. It looks pressed while the
 /// panel is `open`. Dimmed with `why` where the panel does not dock
-/// ([`NO_DOCK`]); it still shows its counts. Returns its response.
+/// ([`no_dock`]); it still shows its counts. Returns its response.
 pub fn indicator(
     ui: &mut Ui,
     t: &Tokens,

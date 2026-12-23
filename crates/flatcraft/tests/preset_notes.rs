@@ -1,11 +1,11 @@
-//! Notes on presets: plotter notes are edited in the Settings window,
+//! Notes on presets: plotter notes are edited in Machines,
 //! material notes live in the own layer of the material database; the
 //! Job card shows both when the preset is picked.
 
 mod common;
 use common::RunPlan;
 
-use common::{AppHarness, harness_sized, session, to_layout};
+use common::{AppHarness, app_mut, harness_sized, session, to_layout};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft_engine::session::Origin;
@@ -16,9 +16,13 @@ fn harness(dir: &tempfile::TempDir, s: &SharedSession) -> AppHarness {
     harness_sized(dir, s.clone(), [1400.0, 900.0], 8, |app| app)
 }
 
+/// Goes to Machines and opens a tab there: "Plotters" is Presets.
 fn open(h: &mut AppHarness, tab: &str) {
-    h.get_by_role_and_label(Role::Button, "Settings").click();
+    let ctx = h.ctx.clone();
+    let go = flatcraft::ui::Action::SetWorkspace(flatcraft::ui::Workspace::Machines);
+    app_mut(h).apply(&ctx, vec![go]);
     h.run_plan();
+    let tab = if tab == "Plotters" { "Presets" } else { tab };
     h.get_by_role_and_label(Role::Tab, tab).click();
     h.run_plan();
 }
@@ -101,7 +105,7 @@ fn notes_on_a_user_preset_save_with_it() {
     let mut h = harness(&dir, &s);
     open(&mut h, "Plotters");
     click(&mut h, "Silhouette Cameo 2");
-    click(&mut h, "Save as user preset...");
+    click(&mut h, flatcraft::ui::profiles_window::SAVE_AS);
     h.get_by_label("Preset name").click();
     h.run_plan();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);

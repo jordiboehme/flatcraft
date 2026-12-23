@@ -1,6 +1,6 @@
 //! The side panels from one table: the Objects panel and the Object and
 //! Job panel of Layout, the Plan panel of Prepare, the Machines panel, the
-//! Jobs panel and the Details panel of the Journal.
+//! Jobs panel, the Details panel of the Journal and the list of Machines.
 //! Each [`Panel`] says where it sits, its egui ids, its width, below which
 //! window width it folds on its own, and how it draws its rail and its
 //! content. [`show`] draws one of them, as a panel or as its rail.
@@ -13,14 +13,14 @@ use super::rails::{self, Side, SidePanel, Summary};
 use super::{Action, FlatCraftApp};
 
 /// What a frame's parts draw with: the app, the open document's snapshot
-/// (None on Home and Jobs), whether a modal window is open, and the
-/// actions to apply after the frame.
+/// (None on Home, in Jobs, in the Journal and in Machines), whether a modal window is
+/// open, and the actions to apply after the frame.
 pub struct FrameCx<'a> {
     pub app: &'a mut FlatCraftApp,
-    /// The open document's snapshot: None on Home and Jobs, the
-    /// workspaces whose row has no `document`. Their panels (Machines,
-    /// Jobs) and main views never read it; every other panel and main
-    /// view expects one (a debug build asserts it).
+    /// The open document's snapshot: None on Home, in Jobs, in the
+    /// Journal and in Machines, the workspaces whose row has no `document`.
+    /// Their panels (Machines, Jobs, Details, Your machines) and main views never read it; every other
+    /// panel and main view expects one (a debug build asserts it).
     pub snap: Option<&'a Snapshot>,
     /// A modal window is open: it owns the keys.
     pub modal: bool,
@@ -40,9 +40,15 @@ pub struct Panel {
     pub side: Side,
     /// The name of the panel in the words of the tooltips.
     pub title: &'static str,
+    /// What the sentences of its rail and its collapse button call it;
+    /// `None`: "the <title> panel".
+    pub called: Option<&'static str>,
     /// What the panel holds, for the hover cards of its rail and its
     /// collapse button.
     pub what: &'static str,
+    /// What gets more room while it is folded, for the card of its collapse
+    /// button.
+    pub room: &'static str,
     /// The `Preferences` field that keeps the person's choice.
     pub pref_key: &'static str,
     /// The egui id of the open panel (egui keeps its width by it).
@@ -52,6 +58,9 @@ pub struct Panel {
     pub default_width: f32,
     /// The narrowest its edge drags it.
     pub min_width: f32,
+    /// The room beside it that its edge never takes, once it is wider than
+    /// `default_width`; 0: none is kept.
+    pub leaves: f32,
     /// The panel folds on its own below this window width.
     pub auto_below: f32,
     pub margin: fn() -> egui::Margin,
@@ -68,12 +77,15 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         id: SidePanel::Objects,
         side: Side::Left,
         title: "Objects",
+        called: None,
         what: "the list of everything on the mat and the project's notes",
+        room: "the canvas",
         pref_key: "panel_objects",
         egui_id: "flatcraft-objects",
         rail_id: "flatcraft-objects-rail",
         default_width: metrics::LEFT_PANEL_W,
         min_width: metrics::PANEL_MIN_W,
+        leaves: 0.0,
         auto_below: rails::LEFT_BELOW,
         margin: metrics::panel_margin,
         summary: objects_summary,
@@ -84,12 +96,15 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         id: SidePanel::Settings,
         side: Side::Right,
         title: "Object and Job",
+        called: None,
         what: "the settings of the selected object and the job: line mode, plotter, mat, material, speed and force",
+        room: "the canvas",
         pref_key: "panel_settings",
         egui_id: "flatcraft-settings",
         rail_id: "flatcraft-settings-rail",
         default_width: metrics::RIGHT_PANEL_W,
         min_width: metrics::PANEL_MIN_W,
+        leaves: 0.0,
         auto_below: rails::RIGHT_BELOW,
         margin: settings_margin,
         summary: settings_summary,
@@ -100,12 +115,15 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         id: SidePanel::Cut,
         side: Side::Right,
         title: "Plan",
+        called: None,
         what: "the hints for this job, its details and the Send button",
+        room: "the canvas",
         pref_key: "panel_cut",
         egui_id: "flatcraft-cut-panel",
         rail_id: "flatcraft-cut-panel-rail",
         default_width: metrics::RIGHT_PANEL_W,
         min_width: metrics::PANEL_MIN_W,
+        leaves: 0.0,
         auto_below: rails::RIGHT_BELOW,
         margin: metrics::panel_margin,
         summary: cut_summary,
@@ -116,12 +134,15 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         id: SidePanel::Machines,
         side: Side::Right,
         title: "Machines",
+        called: None,
         what: "what each machine is doing, its jobs and the way to manage your machines",
+        room: "the canvas",
         pref_key: "panel_machines",
         egui_id: "flatcraft-machines-panel",
         rail_id: "flatcraft-machines-rail",
         default_width: metrics::MACHINES_PANEL_W,
         min_width: metrics::PANEL_MIN_W,
+        leaves: 0.0,
         auto_below: rails::MACHINES_BELOW,
         margin: metrics::panel_margin,
         summary: machines_summary,
@@ -132,12 +153,15 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         id: SidePanel::Jobs,
         side: Side::Right,
         title: "Jobs",
+        called: None,
         what: "every job: what runs now, what waits its turn, and the latest ones that ended",
+        room: "the canvas",
         pref_key: "panel_jobs",
         egui_id: "flatcraft-jobs-panel",
         rail_id: "flatcraft-jobs-rail",
         default_width: metrics::JOBS_PANEL_W,
         min_width: metrics::JOBS_PANEL_MIN_W,
+        leaves: 0.0,
         auto_below: rails::RIGHT_BELOW,
         margin: metrics::panel_margin,
         summary: super::jobs::panel::summary,
@@ -148,16 +172,38 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         id: SidePanel::Journal,
         side: Side::Right,
         title: "Details",
+        called: None,
         what: "how the picked job was made: its file, its settings, how it went and your notes",
+        room: "the table",
         pref_key: "panel_journal",
         egui_id: "flatcraft-journal-panel",
         rail_id: "flatcraft-journal-rail",
         default_width: metrics::JOURNAL_PANEL_W,
         min_width: metrics::JOURNAL_PANEL_MIN_W,
+        leaves: super::journal::table::MIN_W,
         auto_below: rails::JOURNAL_BELOW,
         margin: metrics::panel_margin,
         summary: super::journal::detail::summary,
         content: super::journal::detail::content,
+        shown: super::journal::detail::shown,
+    },
+    Panel {
+        id: SidePanel::MachineList,
+        side: Side::Left,
+        title: super::machines::list::TITLE,
+        called: Some("the machine list"),
+        what: "your machines, with what each one is doing",
+        room: "the picked machine",
+        pref_key: "panel_machine_list",
+        egui_id: "flatcraft-machine-list",
+        rail_id: "flatcraft-machine-list-rail",
+        default_width: metrics::LEFT_PANEL_W,
+        min_width: metrics::PANEL_MIN_W,
+        leaves: 0.0,
+        auto_below: rails::LEFT_BELOW,
+        margin: metrics::panel_margin,
+        summary: super::machines::list::summary,
+        content: super::machines::list::content,
         shown: no_shown,
     },
 ];
@@ -188,10 +234,12 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>, id: SidePanel) {
             Side::Left => egui::Panel::left(p.egui_id),
             Side::Right => egui::Panel::right(p.egui_id),
         };
+        let widest = (ui.available_width() - p.leaves).max(p.default_width);
         let shown = frame
             .resizable(true)
             .default_size(p.default_width)
             .min_size(p.min_width)
+            .max_size(widest)
             .frame(egui::Frame::new().fill(t.panel).inner_margin((p.margin)()))
             .show(ui, |ui| {
                 rails::panel_body(ui, |ui| (p.content)(ui, cx));

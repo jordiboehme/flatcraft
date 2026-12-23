@@ -7,9 +7,8 @@
 //!
 //! Info and success toasts stay 5 s, warnings 8 s, errors until closed
 //! (no ring). Hovering a toast pauses its clock, and so does sitting
-//! behind Materials or Manage machines, where it cannot be clicked. A
-//! toast with a file
-//! (a saved project, a written job) shows that file in Finder or Explorer
+//! behind Materials or a question of Machines, where it cannot be
+//! clicked. A toast with a file (a saved project, a written job) shows that file in Finder or Explorer
 //! when clicked. A toast that asks the person to do something (an
 //! agent's job waits for a folder, the one-tap rating on the end note of
 //! a USB job) has a button for it and stays until it is answered or
@@ -59,6 +58,10 @@ pub const UNDO_BOTH_RESET_CARD: &str =
 /// The hover card of [`UNDO`] on the notice of a material change.
 pub const UNDO_MATERIAL_CARD: &str =
     "Takes back the material change, with the values you set by hand.";
+
+/// The hover card of [`UNDO`] on the notice of a job's settings that are
+/// back on a design.
+pub const UNDO_SETTINGS_CARD: &str = "Puts the settings back as they were before.";
 
 /// The hover card of [`UNDO`] on the notice of a paste.
 pub const UNDO_PASTE_CARD: &str = "Takes the pasted objects away again.";
@@ -112,9 +115,20 @@ pub enum ToastAction {
         revision: u64,
         card: &'static str,
     },
+    /// Gives machine `machine` its preset `preset` back
+    /// ([`super::FlatCraftApp::use_preset`]), and design `doc` with it. A
+    /// `copy` that was made for the machine goes again while nothing of it
+    /// changed. `card` is the button's hover card, which names the preset.
+    PresetBack {
+        machine: flatcraft_engine::machines::MachineId,
+        preset: String,
+        doc: Option<u64>,
+        copy: Option<CopyMade>,
+        card: String,
+    },
     /// Puts the cut log entries `ids` back into the journal, removed a
-    /// moment ago in the Journal. Only while the Journal is open: closing
-    /// it drops the toast.
+    /// moment ago in the Journal. Only while the Journal shows: another
+    /// workspace drops the toast.
     RestoreEntries { ids: Vec<String> },
     /// Rate the cut `entry`: `step: Some(i)` draws Too shallow, Worked,
     /// Too deep and More... for its one blade step; `None` draws Rate...
@@ -124,6 +138,14 @@ pub enum ToastAction {
     /// with the answer in it. The one action that keeps the toast's
     /// success lifetime (it fades as before).
     ChangeRating { entry: String },
+}
+
+/// A copy of a preset "Change its settings" made: its id, and the name it
+/// got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyMade {
+    pub id: String,
+    pub name: String,
 }
 
 /// What a one-tap rating button picked.
@@ -140,18 +162,19 @@ impl ToastAction {
         match self {
             Self::PickFolder(_) => PICK_FOLDER,
             Self::ShowJob(_) => SHOW_JOB,
-            Self::Undo { .. } | Self::RestoreEntries { .. } => UNDO,
+            Self::Undo { .. } | Self::PresetBack { .. } | Self::RestoreEntries { .. } => UNDO,
             Self::Rate { .. } => super::outcome::RATE_TAP,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
         }
     }
 
     /// The button's hover card.
-    pub fn card(&self) -> &'static str {
+    pub fn card(&self) -> &str {
         match self {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
             Self::ShowJob(_) => SHOW_JOB_CARD,
             Self::Undo { card, .. } => card,
+            Self::PresetBack { card, .. } => card,
             Self::RestoreEntries { .. } => RESTORE_CARD,
             Self::Rate { .. } => super::outcome::RATE_TAP_CARD,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP_CARD,
@@ -202,7 +225,7 @@ pub struct Toast {
     pub paused: Duration,
     /// The pointer rests on it since then.
     pub hovered_since: Option<Instant>,
-    /// It sits behind Materials or Manage machines since then, where it
+    /// It sits behind Materials or a question of Machines since then, where it
     /// cannot be clicked: its clock stands.
     pub behind_since: Option<Instant>,
 }
@@ -324,7 +347,7 @@ impl Toast {
         }
     }
 
-    /// It sits behind Materials or Manage machines from `now` (`true`),
+    /// It sits behind Materials or a question of Machines from `now` (`true`),
     /// or not any more: its clock stands meanwhile, as while hovered.
     pub fn set_behind(&mut self, behind: bool, now: Instant) {
         match (behind, self.behind_since) {
@@ -395,6 +418,20 @@ pub struct Place {
     pub debug: Option<egui::Rect>,
 }
 
+impl Place {
+    /// Over `canvas`, with nothing on it to leave free.
+    pub fn over(canvas: egui::Rect) -> Self {
+        Self {
+            canvas,
+            report: None,
+            pills: None,
+            bar: None,
+            banner: None,
+            debug: None,
+        }
+    }
+}
+
 /// The smallest height the stack needs for one notice. With less room
 /// over the canvas the notices fold into one line ([`folded_label`]).
 pub const MIN_STACK_HEIGHT: f32 = 48.0;
@@ -426,20 +463,11 @@ pub fn layer() -> egui::LayerId {
     )
 }
 
-/// Puts the notice stack above a dialog drawn this frame (the Journal), so
-/// its buttons, like Undo, can be clicked while the dialog stays open.
-/// egui raises an area only when it shows up or is pressed: a stack that
-/// was already up when the dialog opened would stay below it.
-pub fn bring_to_front(ctx: &egui::Context) {
-    ctx.move_to_top(layer());
-}
-
 fn behind_id() -> egui::Id {
     egui::Id::unique("flatcraft-toasts-behind")
 }
 
-/// Whether a dialog the window knows of stands over the notices this frame
-/// (the Journal on top does not count: its notices stay usable).
+/// Whether a dialog the window knows of stands over the notices this frame.
 pub fn set_behind_dialog(ctx: &egui::Context, behind: bool) {
     ctx.data_mut(|d| d.insert_temp(behind_id(), behind));
 }

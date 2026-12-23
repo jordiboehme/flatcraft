@@ -596,7 +596,7 @@ fn the_rename_buttons_have_cards_and_a_dimmed_rename_says_why() {
 
 #[test]
 fn enter_in_a_name_field_still_confirms_other_dialogs() {
-    // The profiles "Save as" name window still confirms with the Enter
+    // The "Save as my own preset" name window still confirms with the Enter
     // that ends typing. It is an `egui::Modal` of its own, not a `Dialog`,
     // so it does not pin the `Dialog` rule (only a `safe_default` dialog,
     // the start check, ignores that Enter): `rename_uses_the_dialog` and
@@ -604,15 +604,16 @@ fn enter_in_a_name_field_still_confirms_other_dialogs() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness_steps(&dir, s.clone(), 8, |a| a);
-    h.get_by_role_and_label(Role::Button, "Settings").click();
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Machines;
     h.run_plan();
-    h.get_by_role_and_label(Role::Tab, "Plotters").click();
+    h.get_by_role_and_label(Role::Tab, "Presets").click();
     h.run_plan();
     h.get_by_label("Silhouette Cameo 2").scroll_to_me();
     h.run_plan();
     h.get_by_label("Silhouette Cameo 2").click();
     h.run_plan();
-    h.get_by_label("Save as user preset...").click();
+    h.get_by_label(flatcraft::ui::profiles_window::SAVE_AS)
+        .click();
     h.run_plan();
     h.get_by_label("Preset name").click();
     h.run_plan();

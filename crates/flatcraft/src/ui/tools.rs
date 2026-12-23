@@ -2580,7 +2580,7 @@ impl Setting {
                 "Tips that come with this built-in material: which side goes up, and how to weed. A preset made from it keeps them. Write your own experience in the notes below."
             }
             Setting::PresetNotes => {
-                "Your own notes on this preset: what worked, what to watch out for. The job settings show them whenever this preset is picked. On a system preset they are kept in your own settings folder, so the preset itself stays as it ships. Agents can read them but never change them."
+                "Your own notes on this preset: what worked, what to watch out for. The job settings show them whenever this preset is picked. On a built-in preset they are kept in your own settings folder, so the preset itself stays as it ships. Agents can read them but never change them."
             }
             Setting::AddOverride => {
                 "Pick a plotter to give this material its own speed, force, passes, overcut or corner mode on that plotter only. Everything you leave alone keeps the material's value."

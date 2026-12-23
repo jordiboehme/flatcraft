@@ -6,16 +6,20 @@ use flatcraft_engine::cutlog::{self, CutEntry, JobEnd};
 use flatcraft_engine::journal as log_view;
 
 use super::{
-    ADD_NOTE, ADD_NOTE_CARD, Do, GONE, HOW_IT_ENDED, JournalState, KEEP, KEEP_CARD, MACHINE, MAT,
-    NEW_NOTE, NEW_NOTE_CARD, NO_FILE, NO_NAME_WHY, NO_WORDS_WHY, NONE_PICKED, NONE_PICKED_RAIL,
-    NOT_SENT, NOTES, NOTES_CARD, OLD_NOT_RATED, OPEN_FILE, OPEN_FILE_CARD, PLOTTER, RATING, RECIPE,
+    ADD_NOTE, ADD_NOTE_CARD, AGAIN_FROM, AGAIN_FROM_CARD, Do, EARLIER_GONE, EARLIER_REMOVED_CARD,
+    Earlier, GONE, HOW_IT_ENDED, JournalState, KEEP, KEEP_CARD, MACHINE, MAT, NEW_NOTE,
+    NEW_NOTE_CARD, NO_FILE, NO_NAME_WHY, NO_WORDS_WHY, NONE_PICKED, NONE_PICKED_RAIL, NOT_SENT,
+    NOTES, NOTES_CARD, OLD_NOT_RATED, OPEN_FILE, OPEN_FILE_CARD, PLOTTER, RATING, RECIPE,
     RECIPE_CARD, RECIPE_NAME, RECIPE_NAME_CARD, REMOVE_NOTE, REMOVE_NOTE_CARD, REMOVED_WHY, RENAME,
     RENAME_CARD, SAME_NAME_WHY, SENT, SHOW_FILE, SHOW_FILE_CARD, STEP_HEAD_CARDS, STEP_HEADS,
-    UNPIN, UNPIN_CARD, UNSAVED_CHANGES, USE, USE_CARD, away_why, end_of, many_picked,
-    many_picked_rail, note_line_in, remove_note_name, sent_text,
+    UNPIN, UNPIN_CARD, UNSAVED_CHANGES, USE, USE_CARD, USE_GONE, USE_HERE, USE_HERE_EMPTY,
+    USE_HERE_OWN, USE_NO_FILE, end_of, list_when, many_picked, many_picked_rail, note_line_in,
+    remove_note_name, sent_text, use_here_card,
 };
 use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
+use crate::ui::jobs::again::FILE_LOOKING;
+use crate::ui::panel::Shown;
 use crate::ui::rails::{self, Side, SidePanel, Summary};
 use crate::ui::theme::Tokens;
 use crate::ui::{FlatCraftApp, jobs, lock, metrics, outcome};
@@ -82,8 +86,7 @@ pub const UNKNOWN_MATERIAL: &str = "Unknown material";
 fn material_names(app: &FlatCraftApp) -> Names {
     let w = &app.ui.journal;
     let mut names = Names::new();
-    let picked = w.picked();
-    let [id] = picked.as_slice() else {
+    let [id] = w.picked() else {
         return names;
     };
     let Some(e) = w.loaded(id) else {
@@ -410,63 +413,106 @@ fn notes_ui(
     }
 }
 
-/// Why the detail's buttons that change a document wait for a job of
-/// it, with the Plan panel's reasons (a job runs, or waits at its check,
-/// in line or for a folder): see `FlatCraftApp::doc_job_holds_now`.
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct Held {
-    /// For Use these settings: a job of the open document.
-    pub(super) use_why: Option<&'static str>,
-    /// For Make it again: a job of the picked recipe's file, when it is
-    /// open.
-    pub(super) make_why: Option<&'static str>,
-}
-
 /// What the details need beyond the picked entry, worked out before they
-/// are drawn.
+/// are drawn. A button that changes a document waits for a job of it, with
+/// the Plan panel's reasons (a job runs, or waits at its check, in line or
+/// for a folder): see `FlatCraftApp::doc_job_holds_now`.
+#[derive(Default)]
 pub(super) struct DetailFacts {
     pub(super) names: Names,
-    /// Why Use these settings is dimmed when no document is shown (Home,
-    /// Jobs).
-    pub(super) away: Option<&'static str>,
-    pub(super) held: Held,
+    /// Why Use these settings and Make it again wait: a job of the picked
+    /// job's own design, when it is open.
+    pub(super) held: Option<&'static str>,
+    /// The picked job's own design is open, and whether it is the active
+    /// one.
+    pub(super) own: Option<bool>,
+    /// The open design: its document and its name.
+    pub(super) doc: u64,
+    pub(super) design: String,
+    /// It has no object.
+    pub(super) empty: bool,
+    /// Why Use on the open design waits: a job of the open design.
+    pub(super) here_held: Option<&'static str>,
 }
 
 /// The [`DetailFacts`] of the picked job. Never call it while holding the
 /// session lock.
 pub(super) fn detail_facts(app: &FlatCraftApp) -> DetailFacts {
-    let away = away_why(app.ui.workspace);
-    let names = material_names(app);
-    // A job of the open document (Use these settings) or of the picked
-    // recipe's open file (Make it again) waits or runs: the Plan panel's
-    // reasons.
-    let held = Held {
-        use_why: if away.is_some() {
-            None
-        } else {
-            let doc = lock(&app.session).doc().id();
-            app.doc_job_holds_now(doc)
-        },
-        make_why: app.ui.journal.one_picked().and_then(|id| {
-            app.ui
-                .journal
-                .loaded(&id)
-                .and_then(|e| app.make_again_held(e))
-        }),
+    let st = &app.ui.journal;
+    let picked = st.one_picked();
+    let Some(e) = picked.and_then(|id| st.loaded(&id)) else {
+        return DetailFacts::default();
     };
-    DetailFacts { names, away, held }
+    let (doc, empty) = {
+        let s = lock(&app.session);
+        (s.doc().id(), s.doc().document.objects.is_empty())
+    };
+    let own = e.path.as_deref().and_then(|p| app.open_doc_of(p));
+    DetailFacts {
+        names: material_names(app),
+        held: app.make_again_held(e),
+        own: own.map(|(_, active)| active),
+        doc,
+        design: app.doc_name(doc),
+        empty,
+        here_held: app.doc_job_holds_now(doc),
+    }
+}
+
+/// The name of the design of `e`, as Jobs shows it: "Unsaved design"
+/// without a file.
+pub(crate) fn design_name(e: &CutEntry) -> String {
+    jobs::person_name(&e.document, e.path.is_some())
+}
+
+/// The name of `e` on the rail and in its row: its recipe's, else its
+/// design's.
+pub(super) fn job_name(e: &CutEntry) -> String {
+    e.recipe.clone().unwrap_or_else(|| design_name(e))
+}
+
+/// The line "Run again from" of a repeated job: a link to the `earlier`
+/// one, or that the journal does not have it any more.
+fn earlier_ui(
+    ui: &mut Ui,
+    t: &Tokens,
+    earlier: Earlier<'_>,
+    tz: &jiff::tz::TimeZone,
+    out: &mut Vec<Do>,
+) {
+    let (of, mark, hint) = match earlier {
+        Earlier::Here(of) => (of, "", AGAIN_FROM_CARD),
+        Earlier::Removed(of) => (of, " (removed)", EARLIER_REMOVED_CARD),
+        Earlier::Gone => {
+            ui.add(egui::Label::new(RichText::new(EARLIER_GONE).color(t.text_dim)).wrap());
+            return;
+        }
+    };
+    let text = format!("{}, {}{mark}", design_name(of), list_when(&of.date, tz));
+    let mut text = RichText::new(text).color(t.journal_ink);
+    // Underlined under the mouse and with the focus: a text without a frame
+    // shows neither by itself.
+    let was = ui.ctx().read_response(ui.next_auto_id());
+    if was.is_some_and(|r| r.hovered() || r.has_focus()) {
+        text = text.underline();
+    }
+    let r = ui.add(egui::Button::new(text).frame(false).wrap());
+    in_view_on_focus(&r);
+    card(&r, AGAIN_FROM, hint, None, false);
+    if r.clicked() {
+        out.push(Do::GoTo(of.id.clone()));
+    }
 }
 
 /// The Details panel's rail: the picked job's recipe or document, how
 /// many jobs are picked, or that none is.
 pub fn summary(cx: &FrameCx<'_>) -> Summary {
     let st = &cx.app.ui.journal;
-    let text = match st.picked().as_slice() {
+    let text = match st.picked() {
         [] => NONE_PICKED_RAIL.to_string(),
         [id] => st
             .loaded(id)
-            .map(|e| e.recipe.as_ref().unwrap_or(&e.document).clone())
-            .unwrap_or_default(),
+            .map_or_else(|| NONE_PICKED_RAIL.to_string(), job_name),
         many => many_picked_rail(many.len()),
     };
     Summary {
@@ -483,21 +529,13 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let title = SidePanel::Journal.title();
     let fold = rails::header(ui, SidePanel::Journal, Side::Right, title);
     ui.add_space(metrics::SPACE_8);
-    let DetailFacts { names, away, held } = detail_facts(cx.app);
+    let facts = detail_facts(cx.app);
     let tz = jiff::tz::TimeZone::system();
     let st = &mut cx.app.ui.journal;
+    st.detail = Some(ui.available_rect_before_wrap());
     let mut edits = std::mem::take(&mut st.edits);
     let mut asked = Vec::new();
-    detail_ui(
-        ui,
-        &t,
-        st,
-        (away, held),
-        &tz,
-        &names,
-        &mut edits,
-        &mut asked,
-    );
+    detail_ui(ui, &t, st, &facts, &tz, &mut edits, &mut asked);
     st.edits = edits;
     st.asked.extend(asked);
     if fold {
@@ -509,30 +547,66 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     }
 }
 
-/// The detail area: with one job picked, its file, how it was made, how
-/// it ended, its rating, its recipe and notes, and Use these settings.
-/// `away`: why it is dimmed when no document is shown (Home, Jobs);
-/// `held`: a job of the document holds Use these settings or Make
-/// it again.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the detail's parts; the text fields are lent apart from the window's state"
-)]
+/// Called after the panel or its rail is drawn: no details show while it
+/// is folded.
+pub fn shown(app: &mut FlatCraftApp, shown: Shown) {
+    if shown.panel.is_none() {
+        app.ui.journal.detail = None;
+    }
+}
+
+/// The two buttons that put the settings of `e` back: on its own design,
+/// and on the open one. `file_why` is why its file cannot be opened.
+fn use_ui(
+    ui: &mut Ui,
+    st: &JournalState,
+    e: &CutEntry,
+    file_why: Option<&'static str>,
+    facts: &DetailFacts,
+    out: &mut Vec<Do>,
+) {
+    let gone = st.is_removed(&e.id).then_some(REMOVED_WHY);
+    let file_why = match file_why {
+        Some(NO_FILE) => Some(USE_NO_FILE),
+        Some(GONE) => Some(USE_GONE),
+        why => why,
+    };
+    ui.horizontal_wrapped(|ui| {
+        if button(ui, USE, USE_CARD, gone.or(file_why).or(facts.held)) {
+            out.push(Do::Use(e.id.clone()));
+        }
+        let plan = st.use_why.as_ref().filter(|(key, _)| key.0 == e.id);
+        let why = gone
+            .or((facts.own == Some(true)).then_some(USE_HERE_OWN))
+            .or(facts.empty.then_some(USE_HERE_EMPTY))
+            .or(facts.here_held)
+            .or(plan.and_then(|(_, why)| why.as_deref()));
+        // Another design is another button: a press that began while one
+        // was open never counts for the next.
+        ui.push_id(facts.doc, |ui| {
+            if button(ui, USE_HERE, &use_here_card(&facts.design), why) {
+                out.push(Do::UseHere(e.id.clone()));
+            }
+        });
+    });
+}
+
+/// The detail area: with one job picked, its file, the two ways to use its
+/// settings, how it was made, how it ended, its rating, its recipe and
+/// notes.
 pub(super) fn detail_ui(
     ui: &mut Ui,
     t: &Tokens,
     st: &JournalState,
-    (away, held): (Option<&'static str>, Held),
+    facts: &DetailFacts,
     tz: &jiff::tz::TimeZone,
-    names: &Names,
     edits: &mut Edits,
     out: &mut Vec<Do>,
 ) {
     let dim = |ui: &mut Ui, s: &str| {
         ui.add(egui::Label::new(RichText::new(s).color(t.text_dim)).wrap());
     };
-    let picked = st.picked();
-    let id = match picked.as_slice() {
+    let id = match st.picked() {
         [] => return dim(ui, NONE_PICKED),
         [id] => id,
         many => return dim(ui, &many_picked(many.len())),
@@ -545,7 +619,7 @@ pub(super) fn detail_ui(
         .show(ui, |ui| {
             ui.add(
                 egui::Label::new(
-                    RichText::new(&e.document)
+                    RichText::new(design_name(e))
                         .font(metrics::heading())
                         .color(t.text),
                 )
@@ -558,14 +632,13 @@ pub(super) fn detail_ui(
                         .wrap(),
                 );
             }
-            let there = st
-                .there
-                .as_ref()
-                .is_some_and(|(at, there)| at == id && *there);
             let why = match &e.path {
                 None => Some(NO_FILE),
-                Some(_) if !there => Some(GONE),
-                Some(_) => None,
+                Some(file) => match st.files.there(file) {
+                    Some(true) => None,
+                    Some(false) => Some(GONE),
+                    None => Some(FILE_LOOKING),
+                },
             };
             let file_why = why;
             ui.add_space(metrics::SPACE_4);
@@ -581,6 +654,10 @@ pub(super) fn detail_ui(
                     out.push(Do::OpenFile(p.clone()));
                 }
             });
+            // A design that is open needs no file: its tab comes to the
+            // front.
+            let file_why = file_why.filter(|_| facts.own.is_none());
+            use_ui(ui, st, e, file_why, facts, out);
             if e.unsaved_changes {
                 ui.add_space(metrics::SPACE_8);
                 crate::ui::inspector::blocks::tone_card(
@@ -610,11 +687,16 @@ pub(super) fn detail_ui(
                         ui.add(egui::Label::new(RichText::new(value).color(t.text)).wrap());
                         ui.end_row();
                     }
+                    if let Some(earlier) = st.earlier(e) {
+                        ui.label(RichText::new(AGAIN_FROM).color(t.text_dim));
+                        earlier_ui(ui, t, earlier, tz, out);
+                        ui.end_row();
+                    }
                 });
             ui.add_space(metrics::SPACE_12);
             egui::ScrollArea::horizontal()
                 .id_salt("flatcraft-journal-step-table")
-                .show(ui, |ui| step_table(ui, t, e, names));
+                .show(ui, |ui| step_table(ui, t, e, &facts.names));
             section(ui, t, HOW_IT_ENDED);
             let (word, ink, what) = end_of(e, t);
             let r = ui.label(RichText::new(word).color(ink));
@@ -629,23 +711,7 @@ pub(super) fn detail_ui(
             rating_ui(ui, t, e, removed, out);
             let r = section(ui, t, RECIPE);
             card(&r, RECIPE, RECIPE_CARD, None, false);
-            recipe_ui(ui, e, removed, file_why.or(held.make_why), edits, out);
+            recipe_ui(ui, e, removed, file_why.or(facts.held), edits, out);
             notes_ui(ui, t, e, removed, tz, edits, out);
-            ui.add_space(metrics::SPACE_16);
-            let why = if removed {
-                Some(REMOVED_WHY)
-            } else if let Some(why) = away {
-                Some(why)
-            } else if let Some(why) = held.use_why {
-                Some(why)
-            } else {
-                st.use_why
-                    .as_ref()
-                    .filter(|(key, _)| key.0 == *id)
-                    .and_then(|(_, why)| why.as_deref())
-            };
-            if button(ui, USE, USE_CARD, why) {
-                out.push(Do::Use(id.clone()));
-            }
         });
 }

@@ -3,7 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
 
 use flatcraft::ui::jobs::JobsState;
 use flatcraft::ui::jobs::tree::{Group, RowKey, TreeInput};
@@ -1671,17 +1672,20 @@ fn clear_and_undo_clear_work_from_the_bar() {
 fn open_the_journal_from_the_bar() {
     let (_dir, _s, mut h) = one_done_job();
     assert!(card_says(&mut h, jb::OPEN_JOURNAL, jb::OPEN_JOURNAL_CARD));
-    // A Clear before keeps its undo: Jobs stays behind the journal.
+    // A Clear before keeps its undo: it works after a look in the Journal.
     h.get_by_role_and_label(Role::Button, jb::CLEAR).click();
     h.run_plan();
     assert!(app(&h).ui.jobs.can_undo());
-    assert!(!app(&h).ui.journal.open);
     h.get_by_role_and_label(Role::Button, jb::OPEN_JOURNAL)
         .click();
     h.run_plan();
-    assert!(app(&h).ui.journal.open, "the journal opens");
-    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
-    assert!(app(&h).ui.jobs.can_undo(), "the undo stays");
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
+    to_jobs(&mut h);
+    assert_eq!(app(&h).ui.jobs.count(), 0);
+    h.get_by_role_and_label(Role::Button, jb::UNDO_CLEAR)
+        .click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.jobs.count(), 1, "Undo clear still works");
 }
 
 /// The bar folds List first and Job last, and Job never becomes a tile
@@ -2628,14 +2632,23 @@ fn a_held_back_question_waits_for_manage_or_stop_in_jobs() {
     log(&dir, &e);
     let q = outcome::RatingDialog::about(&e, &s.lock().unwrap()).unwrap();
     to_jobs(&mut h);
-    app_mut(&mut h).ui.manage.show();
+    // The Remove question of Machines.
+    app_mut(&mut h).ui.manage.remove = Some(flatcraft::ui::manage_machines::RemoveAsk {
+        machine: flatcraft_engine::machines::MachineId("m-elsewhere".into()),
+        name: "Elsewhere".into(),
+        jobs: vec![flatcraft_engine::jobs::JobId(1)],
+        mark: None,
+    });
     h.run_plan();
     app_mut(&mut h).ui.outcome_next.push_back(q.clone());
     h.run_plan();
-    assert!(app(&h).ui.outcome.is_none(), "not over Manage machines");
-    app_mut(&mut h).ui.manage.open = false;
+    assert!(app(&h).ui.outcome.is_none(), "not over the Remove question");
+    app_mut(&mut h).ui.manage.remove = None;
     h.run_plan();
-    assert!(app(&h).ui.outcome.is_some(), "once Manage closed");
+    assert!(
+        app(&h).ui.outcome.is_some(),
+        "once the Remove question closed"
+    );
     app_mut(&mut h).ui.outcome = None;
     // The same with Stop's question.
     app_mut(&mut h).ui.machines.stop = Some(mp::StopAsk {
@@ -3280,8 +3293,8 @@ fn the_fold_button_is_dimmed_while_a_job_waits() {
 
 // ---------------------------------------------------------------- the stored jobs of Recent
 
+use std::sync::Condvar;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use flatcraft::ui::jobs::kept::Files;
@@ -3598,33 +3611,79 @@ fn a_disk_that_hangs_keeps_the_window_going() {
     }
 }
 
+/// The threads that worked for Jobs, and the ones that asked for a frame.
+/// Each asks once, as the last thing it does.
+#[derive(Default, Clone)]
+struct Threads {
+    worked: Arc<Mutex<HashSet<ThreadId>>>,
+    asked: Arc<Mutex<HashSet<ThreadId>>>,
+}
+
+impl Threads {
+    fn works(&self) {
+        let me = std::thread::current().id();
+        self.worked.lock().unwrap().insert(me);
+    }
+
+    /// Whether each thread that worked asked for its frame.
+    fn done(&self) -> bool {
+        let asked = self.asked.lock().unwrap();
+        self.worked.lock().unwrap().is_subset(&asked)
+    }
+}
+
+/// A thread hands over its answer and then asks for a frame. The window may
+/// draw between the two and take the answer already: the frame asked for
+/// comes a moment later, whenever the thread runs on. So the test counts
+/// the threads that asked before it calls the window idle.
 #[test]
 fn idle_frames_read_no_files() {
     let (dir, _) = fox_sent();
     let looks = Arc::new(AtomicUsize::new(0));
     let reads = Arc::new(AtomicUsize::new(0));
     let (l, r) = (looks.clone(), reads.clone());
-    let mut h = next_start(
+    let threads = Threads::default();
+    let [t1, t2, t3, t4] = std::array::from_fn(|_| threads.clone());
+    let plain = Files::default();
+    let mut h = next_start_with(
         &dir,
         Files {
             look: Arc::new(move |dir, id| {
+                t1.works();
                 l.fetch_add(1, Ordering::SeqCst);
                 stored::look(dir, id)
             }),
             read: Arc::new(move |dir, id| {
+                t2.works();
                 r.fetch_add(1, Ordering::SeqCst);
                 stored::read(dir, id)
             }),
+            fills: Arc::new(move |job| {
+                t3.works();
+                (plain.fills)(job)
+            }),
+            there: Arc::new(move |file| {
+                t4.works();
+                (plain.there)(file)
+            }),
             ..Files::default()
         },
+        // Home draws its pictures in the frame, not on a thread.
+        |a| a.with_inline_pictures(true),
     );
+    let asks = threads.asked.clone();
+    h.ctx.set_repaint_observer(move |_| {
+        asks.lock().unwrap().insert(std::thread::current().id());
+    });
     let asked = || (looks.load(Ordering::SeqCst), reads.load(Ordering::SeqCst));
     let quiet = Duration::MAX;
     let idle = |h: &mut AppHarness, want: (usize, usize), what: &str| {
+        step_patiently(h, what, |_| asked() == want && threads.done());
         for _ in 0..20 {
             h.step();
         }
         assert_eq!(asked(), want, "{what}");
+        assert!(threads.done(), "{what}: a thread started");
         assert_eq!(repaint_delay(h), quiet, "{what}: it asks for frames");
     };
     idle(&mut h, (0, 0), "Home asks nothing");
@@ -4482,7 +4541,7 @@ fn run_it_again_after_a_restart() {
     assert!(kept, "an old file changed");
 }
 
-/// An entry of an earlier FlatCraft, "Bee", without stored data, that was
+/// An entry of an earlier FlatCraft, "Bee", without the data to run it again, that was
 /// sent from `path`.
 fn old_entry(dir: &tempfile::TempDir, path: Option<std::path::PathBuf>) {
     let mut bee = log_entry("bee");
@@ -4527,10 +4586,23 @@ fn a_row_that_cannot_run_says_why_and_offers_the_settings() {
     let s = app(&h).session.clone();
     let step = s.lock().unwrap().doc().document.job.steps[0].clone();
     assert_eq!((step.speed, step.force), (Some(7), Some(21)));
-    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
-    let used = jn::used("Bee");
-    assert!(app(&h).ui.toasts.iter().any(|t| t.text == used));
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(undo_of(&h, "Settings from Bee put back."), Some(true));
     assert!(runner_jobs(&s).is_empty(), "nothing is sent");
+}
+
+/// Whether the notice `text` has the Undo of settings put back; `None`
+/// without such a notice.
+fn undo_of(h: &AppHarness, text: &str) -> Option<bool> {
+    use flatcraft::ui::toasts::{ToastAction, UNDO_SETTINGS_CARD};
+    let t = app(h).ui.toasts.iter().find(|t| t.text == text)?;
+    Some(matches!(
+        t.action,
+        Some(ToastAction::Undo {
+            card: UNDO_SETTINGS_CARD,
+            ..
+        })
+    ))
 }
 
 #[test]
@@ -4548,7 +4620,7 @@ fn use_these_settings_needs_the_file() {
             wrong.push(what);
         }
         // What to do, too, and it works: the Journal needs no file.
-        for way in ["Layout", "Journal in the Window menu", ra::USE] {
+        for way in ["Layout", "go to the Journal", jn::USE_HERE] {
             assert!(why.contains(way), "{way:?} is not in {why:?}");
         }
         let s = app(&h).session.clone();
@@ -4565,12 +4637,42 @@ fn use_these_settings_needs_the_file() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+/// The same rule as in the Journal: a design that is open needs no file,
+/// its tab comes to the front.
+#[test]
+fn use_these_settings_works_on_an_open_design_whose_file_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = bee_file(&dir);
+    old_entry(&dir, Some(file.clone()));
+    let mut h = next_start(&dir, Files::default());
+    let s = app(&h).session.clone();
+    run(&s, "project.open", json!({ "path": file }));
+    run(&s, "document.new", json!({}));
+    std::fs::remove_file(&file).unwrap();
+    to_jobs(&mut h);
+    step_patiently(&mut h, "the disk's answer", |h| {
+        !app(h).ui.jobs.kept.looking()
+    });
+    h.run_plan();
+    assert!(!bar_dimmed(&h, ra::USE));
+    assert!(card_says(&mut h, ra::RUN_AGAIN, ra::USE_WORKS));
+    press_bar(&mut h, ra::USE);
+    let g = s.lock().unwrap();
+    assert_eq!(g.doc().path.as_deref(), Some(&*file), "its tab");
+    let step = &g.doc().document.job.steps[0];
+    assert_eq!((step.speed, step.force), (Some(7), Some(21)));
+    assert!(error_toasts(&h).is_empty(), "{:?}", error_toasts(&h));
+}
+
 /// Goes to Layout and picks the job `name` in the Journal.
 fn pick_in_the_journal(h: &mut AppHarness, name: &str) {
     app_mut(h).ui.workspace = Workspace::Layout;
     h.run_plan();
     let ctx = h.ctx.clone();
-    app_mut(h).apply(&ctx, vec![flatcraft::ui::Action::OpenJournal]);
+    app_mut(h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::SetWorkspace(Workspace::Journal)],
+    );
     step_patiently(h, "the job in the Journal", |h| {
         h.query_all_by_label(name).next().is_some()
     });
@@ -4578,15 +4680,15 @@ fn pick_in_the_journal(h: &mut AppHarness, name: &str) {
     h.run_plan();
 }
 
-/// Presses "Use these settings" of the job `name` in the Journal.
+/// Presses "Use on the open design" of the job `name` in the Journal.
 fn use_in_the_journal(h: &mut AppHarness, name: &str) {
     pick_in_the_journal(h, name);
-    step_patiently(h, "the button in the Journal", |h| offered(h, jn::USE));
+    step_patiently(h, "the button in the Journal", |h| offered(h, jn::USE_HERE));
     // It can stand below the end of the detail area.
-    h.get_by_role_and_label(Role::Button, jn::USE)
+    h.get_by_role_and_label(Role::Button, jn::USE_HERE)
         .scroll_to_me();
     h.run_plan();
-    press_bar(h, jn::USE);
+    press_bar(h, jn::USE_HERE);
 }
 
 /// The way over the Journal needs an open design with as many steps as
@@ -4622,13 +4724,14 @@ fn the_way_over_the_journal_needs_as_many_steps() {
     pick_in_the_journal(&mut h, "Bee");
     let why = "This job had 2 steps and the open document has 1, so FlatCraft cannot tell which settings go where.";
     step_patiently(&mut h, "the dimmed button", |h| {
-        h.query_by_role_and_label(Role::Button, jn::USE).is_some()
+        h.query_by_role_and_label(Role::Button, jn::USE_HERE)
+            .is_some()
     });
-    h.get_by_role_and_label(Role::Button, jn::USE)
+    h.get_by_role_and_label(Role::Button, jn::USE_HERE)
         .scroll_to_me();
     h.run_plan();
-    assert!(bar_dimmed(&h, jn::USE), "one step");
-    assert!(card_says(&mut h, jn::USE, why));
+    assert!(bar_dimmed(&h, jn::USE_HERE), "one step");
+    assert!(card_says(&mut h, jn::USE_HERE, why));
 
     let svg = RECT_SVG.replace("x=\"20\"", "x=\"100\"");
     let params = json!({ "name": "rect", "svg": svg });
@@ -4696,7 +4799,7 @@ fn the_data_and_the_presets_have_one_name() {
         again::PRESET_UNREADABLE_LATER,
         again::PRESET_UNREADABLE_PAUSED,
     ] {
-        let place = "in Settings, under Profiles, Plotters";
+        let place = "in Machines, under Presets";
         assert!(text.contains(place), "{text}");
     }
     let missing = again::whats_wrong(Unusable::Missing);
@@ -5753,16 +5856,16 @@ fn use_these_settings_instead_cancels_and_opens_the_design() {
             picked,
             b.opened(),
             cutlog::read(b.dir.path()).entries.len(),
-            error_toasts(&b.h),
+            (error_toasts(&b.h), undo_of(&b.h, &jn::used("Rect"))),
         );
         let want = (
             1,
-            Workspace::Layout,
+            Workspace::Prepare,
             true,
             Some(RowKey::Entry(b.entry.clone())),
             opened,
             logged,
-            Vec::new(),
+            (Vec::new(), Some(true)),
         );
         if got != want {
             wrong.push(format!("open {open}: {got:?}"));
@@ -5774,6 +5877,59 @@ fn use_these_settings_instead_cancels_and_opens_the_design() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An agent closes a tab and makes a design of its own while the file
+/// opens: the settings go on neither, from both buttons.
+#[test]
+fn settings_never_go_on_an_agents_new_design() {
+    use flatcraft::ui::long;
+    /// Right behind each long command, before the window takes its reply:
+    /// closes the first tab and makes a design with a square.
+    fn agent_steps_in(h: &mut AppHarness, s: &SharedSession) {
+        common::import_square(s);
+        let first = s.lock().unwrap().doc().id();
+        app_mut(h).long.set_runner(move |s, work| {
+            let done = long::run(s, work);
+            let close = json!({ "doc_id": first, "discard_changes": true });
+            run(s, "document.close", close);
+            run(s, "document.new", json!({}));
+            common::import_square(s);
+            done
+        });
+    }
+    let untouched = |s: &SharedSession| {
+        let g = s.lock().unwrap();
+        let step = &g.doc().document.job.steps[0];
+        g.docs.len() == 2 && g.doc().path.is_none() && step.speed.is_none()
+    };
+    // The button in Jobs.
+    let dir = tempfile::tempdir().unwrap();
+    old_entry(&dir, Some(bee_file(&dir)));
+    let mut h = next_start(&dir, Files::default());
+    to_jobs(&mut h);
+    let s = app(&h).session.clone();
+    agent_steps_in(&mut h, &s);
+    press_bar(&mut h, ra::USE);
+    step_patiently(&mut h, "the open", |h| !app(h).long.busy());
+    assert!(untouched(&s), "{:?}", app(&h).ui.toasts);
+    assert_eq!(undo_of(&h, &jn::used("Bee")), None);
+    // "Use these settings instead".
+    let mut b = Bench::new(On::Plotter);
+    let doc = b.s.lock().unwrap().doc().id();
+    let close = json!({ "doc_id": doc, "discard_changes": true });
+    run(&b.s, "document.close", close);
+    b.changed(None);
+    step_patiently(&mut b.h, "the disk's answer", |h| {
+        !app(h).ui.jobs.kept.looking()
+    });
+    agent_steps_in(&mut b.h, &b.s);
+    b.h.run_plan();
+    let at = b.button(start_check::USE_INSTEAD);
+    common::click_at(&mut b.h, at);
+    step_patiently(&mut b.h, "the open", |h| !app(h).long.busy());
+    assert!(untouched(&b.s), "{:?}", app(&b.h).ui.toasts);
+    assert_eq!(undo_of(&b.h, &jn::used("Rect")), None);
 }
 
 /// The file goes after the last look at it: the open finds out, and says
@@ -5798,6 +5954,25 @@ fn a_file_that_goes_after_the_look_is_said_in_plain_words() {
     assert_eq!(b.state(id), JobState::Cancelled);
 }
 
+/// The design is open: its settings can go back though its file is gone.
+#[test]
+fn the_other_way_works_on_an_open_design_whose_file_is_gone() {
+    let mut b = Bench::new(On::Plotter);
+    std::fs::remove_file(b.dir.path().join("Rect.flatcraft")).unwrap();
+    let id = b.changed(None);
+    step_patiently(&mut b.h, "the disk's answer", |h| {
+        !app(h).ui.jobs.kept.looking()
+    });
+    b.h.run_plan();
+    assert!(!bar_dimmed(&b.h, start_check::USE_INSTEAD));
+    let at = b.button(start_check::USE_INSTEAD);
+    common::click_at(&mut b.h, at);
+    b.h.run_plan();
+    assert_eq!(b.state(id), JobState::Cancelled);
+    assert!(error_toasts(&b.h).is_empty(), "{:?}", error_toasts(&b.h));
+    assert_eq!(app(&b.h).ui.workspace, Workspace::Prepare);
+}
+
 /// Dimmed with the reason of "Use these settings", and a click on it does
 /// not take the job out of the line.
 #[test]
@@ -5820,7 +5995,13 @@ fn without_a_file_the_other_way_is_dimmed_with_why() {
         );
         let file = b.dir.path().join("Rect.flatcraft");
         match what {
-            "moved" => std::fs::rename(&file, b.dir.path().join("Other.flatcraft")).unwrap(),
+            "moved" => {
+                std::fs::rename(&file, b.dir.path().join("Other.flatcraft")).unwrap();
+                // Open, it would need no file.
+                let doc = b.s.lock().unwrap().doc().id();
+                let close = json!({ "doc_id": doc, "discard_changes": true });
+                run(&b.s, "document.close", close);
+            }
             "a job of the design waits" => {
                 let other = common::held::add_machine(&b.s, "test-machine", "Other", None);
                 let id = send(&b.s, &other);
@@ -5868,6 +6049,10 @@ fn without_a_file_the_other_way_is_dimmed_with_why() {
 fn a_drive_that_hangs_only_holds_the_other_way() {
     let drive = SlowDisk::default();
     let mut b = Bench::new(On::Plotter);
+    // Open, the design would need no file.
+    let doc = b.s.lock().unwrap().doc().id();
+    let close = json!({ "doc_id": doc, "discard_changes": true });
+    run(&b.s, "document.close", close);
     let slow = drive.clone();
     app_mut(&mut b.h).ui.jobs.kept.files.there = Arc::new(move |file| {
         slow.wait();

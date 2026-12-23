@@ -345,39 +345,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let t = cx.app.tokens;
     let start_why = start_why(cx.app);
     let start = start_key(cx.app, start_why.as_deref(), ui.ctx());
-    let mut full = ui.available_rect_before_wrap();
-    full.set_height(metrics::TILE_HEIGHT);
-    ui.painter().rect(
-        full,
-        t.ribbon_radius,
-        t.panel,
-        egui::Stroke::new(metrics::HAIRLINE, t.border),
-        egui::StrokeKind::Inside,
-    );
-    let inner = full.shrink2(RIBBON_PAD);
-    let row = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), CUT_ROW));
-    let debug = ui
-        .scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(row)
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            |ui| {
-                ribbon::toggle(
-                    ui,
-                    Mode::Icons,
-                    Icon::Debug,
-                    "Debug panel",
-                    cut_bar::DEBUG_CARD,
-                    &mut cx.app.ui.show_debug,
-                );
-            },
-        )
-        .response
-        .rect;
-    ui.spacing_mut().item_spacing.x = BUTTON_GAP;
-    let gap = ui.spacing().item_spacing.x;
-    let mut rest = inner;
-    rest.set_right((debug.left() - gap).max(inner.left()));
+    let (full, rest) = panel(ui, &t, &mut cx.app.ui.show_debug);
     let mut bar = BarCx {
         jobs: &mut cx.app.ui.jobs,
         start_why,
@@ -407,6 +375,50 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
         },
     );
     ui.advance_cursor_after_rect(full);
+}
+
+/// The panel of a bar with the Debug panel switch at its right end, as
+/// tall as the workspace tile. Returns the whole panel and the room left
+/// of the switch for the groups. The bars of Jobs and Machines share it.
+pub(crate) fn panel(
+    ui: &mut Ui,
+    t: &theme::Tokens,
+    show_debug: &mut bool,
+) -> (egui::Rect, egui::Rect) {
+    let mut full = ui.available_rect_before_wrap();
+    full.set_height(metrics::TILE_HEIGHT);
+    ui.painter().rect(
+        full,
+        t.ribbon_radius,
+        t.panel,
+        egui::Stroke::new(metrics::HAIRLINE, t.border),
+        egui::StrokeKind::Inside,
+    );
+    let inner = full.shrink2(RIBBON_PAD);
+    let row = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), CUT_ROW));
+    let debug = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(row)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| {
+                ribbon::toggle(
+                    ui,
+                    Mode::Icons,
+                    Icon::Debug,
+                    "Debug panel",
+                    cut_bar::DEBUG_CARD,
+                    show_debug,
+                );
+            },
+        )
+        .response
+        .rect;
+    ui.spacing_mut().item_spacing.x = BUTTON_GAP;
+    let gap = ui.spacing().item_spacing.x;
+    let mut rest = inner;
+    rest.set_right((debug.left() - gap).max(inner.left()));
+    (full, rest)
 }
 
 /// What the widths of the groups depend on, besides the window: the
@@ -459,7 +471,7 @@ fn group(ui: &mut Ui, mode: Mode, g: JobsGroup, cx: &mut BarCx) {
 
 /// The list a footer or a tile opens: the group's buttons with their
 /// names, one per line. A click on one does it and closes the list.
-fn list_popup(resp: &egui::Response, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn list_popup(resp: &egui::Response, add: impl FnOnce(&mut Ui)) {
     egui::Popup::menu(resp).style(theme::tight_menu).show(|ui| {
         ui.vertical(add);
     });

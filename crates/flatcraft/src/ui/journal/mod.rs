@@ -1,79 +1,76 @@
-//! The Journal: one window with every job ever sent, from the cut log and
-//! its yearly archives ([`cutlog::read_all`]), newest first. A table on
-//! the left (thumbnail, When, Document, Machine, Material, How it ended,
-//! Rating) and the detail area on the right.
+//! The Journal, a workspace: every job ever sent, from the cut log and
+//! its yearly archives ([`cutlog::read_all`]), newest first. A table in
+//! the middle ([`table`]: thumbnail, When, Document, Machine, Material,
+//! How it ended, Rating) and the Details panel on the right ([`detail`]).
 //!
-//! Above the table a tool row searches and filters the jobs (the Recipes
-//! toggle lists only the recipes, which always sit at the top), and a
-//! click on a column head sorts by it. The filters stay while the window is
-//! open, also over a new read, and reset when it closes.
+//! The bar in the ribbon's place ([`bar`]) searches and filters the jobs
+//! (the Recipes toggle lists only the recipes, which always sit at the
+//! top), and a click on a column head sorts by it.
 //!
-//! The detail area keeps a job as a recipe (pin, rename, unpin) and holds
-//! its notes: the person adds and removes them here, an agent only adds
-//! (`journal.note`), and each note says who wrote it. Each of these goes
-//! to the session with the entry as the window loaded it, so a job only in
-//! an archive needs no read here.
+//! The Details panel keeps a job as a recipe (pin, rename, unpin) and
+//! holds its notes: the person adds and removes them here, an agent only
+//! adds (`journal.note`), and each note says who wrote it. Each of these
+//! goes to the session with the entry as the Journal loaded it, so a job
+//! only in an archive needs no read here.
 //!
 //! The journal is read on a thread of its own, never on the UI thread:
-//! when the window opens and whenever the session's cut log changes (a
-//! send, a rating, a Remove, a pin or a note) while it is open. The table says
+//! on the first visit and, while it shows, whenever the session's cut log
+//! changed (a send, a rating, a Remove, a pin or a note). The table says
 //! [`LOADING`] until the first read is in, or [`FAILED_READ`] when the
 //! read failed; a read that ends after a newer one started is dropped.
 //! Row pictures are read and decoded small on a thread, a few in one go,
 //! and only those of rows near the visible ones stay held; the mouse on
-//! one shows it large ([`job_picture`]). What was read is kept while the window is
-//! open and dropped when it closes.
+//! one shows it large ([`job_picture`]).
 //!
-//! It opens from the Jobs bar's "Open the journal" and from Window >
-//! Journal, and counts as a dialog for the document's keys and the menus.
-//! Escape closes it when no other dialog, text field or menu has the
-//! keys. Test machine jobs show only with the Developer switch on.
+//! The person finds it as they left it: what was read, the search, the
+//! filters, the order, the pick, the scroll place and a half-written note
+//! stay while FlatCraft runs. Only the pictures are let go elsewhere, and
+//! the notice of a Remove goes ([`FlatCraftApp::pump_journal`]).
+//!
+//! Test machine jobs show only with the Developer switch on.
 
-pub mod detail;
-mod table;
+pub mod bar;
+pub(super) mod detail;
+pub(super) mod table;
 
 pub use detail::{UNKNOWN_MATERIAL, VS_CARD};
 pub use table::list_when;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
-use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
+use egui::{Rect, Ui};
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, JobEnd};
 use flatcraft_engine::journal::{self as log_view, EndKind, Filter, Kind, RatingKind, Sort, When};
+use flatcraft_engine::session::Origin;
 
 use self::detail::Edits;
-use crate::ui::groups::card;
-use crate::ui::icons::Icon;
+use crate::ui::cut_bar;
+use crate::ui::file_looks::{self, FileLooks};
+use crate::ui::frame::FrameCx;
 use crate::ui::job_picture::{self, OnePicture, RowPictures, Shows};
 use crate::ui::jobs;
-use crate::ui::metrics;
 use crate::ui::outcome;
+use crate::ui::recipes::PutBack;
 use crate::ui::theme::Tokens;
 use crate::ui::toasts::{Toast, ToastAction};
-use crate::ui::{FlatCraftApp, IconLook, icon_button, lock};
+use crate::ui::{Action, FlatCraftApp, Workspace, lock, person_text};
 
 // ---------------------------------------------------------------- texts
 
-/// The window's title.
-pub const TITLE: &str = "Journal";
-/// The accessible name of the ×.
-pub const CLOSE_NAME: &str = "Close Journal";
-/// The card of the ×.
-pub const CLOSE_HINT: &str = "Closes the journal. Escape closes it too. Closing removes nothing.";
 /// What the table says until the journal is read.
 pub const LOADING: &str = "Loading the journal...";
 /// What the table says when the journal has no job.
 pub const EMPTY: &str =
     "No jobs in the journal yet. Every job you send lands here, so you can make it again later.";
 /// What the table says when the journal could not be read.
-pub const FAILED_READ: &str = "The journal could not be read. Close it and open it again.";
-/// How many row pictures the window holds at most.
+pub const FAILED_READ: &str =
+    "The journal could not be read. Go to another workspace and come back to try again.";
+/// How many row pictures are held at most.
 pub const THUMBS_KEPT: usize = 96;
-/// The rows above and below the visible ones whose pictures stay held.
-/// The window shows at most 21 rows (720 pt), so 21 + 2 × 32 stays under
-/// [`THUMBS_KEPT`].
+/// The rows above and below the visible ones whose pictures stay held;
+/// fewer in a window so tall that they would be more than [`THUMBS_KEPT`].
 const THUMB_MARGIN: usize = 32;
 /// The column heads.
 pub const COL_WHEN: &str = "When";
@@ -89,7 +86,12 @@ pub const SORTED_UP: &str = "Sorted ascending";
 pub const SORT_CARD: &str = "Sorts the jobs by this column. Click again to turn the order around. Newest first is where it starts.";
 /// What the table says when jobs are there but none passes the search
 /// and the filters.
-pub const NONE_MATCH: &str = "No job matches. Clear the search or set a filter back to Any.";
+pub const NONE_MATCH: &str = "No job matches. Press Clear filters to see every job again.";
+/// The button that shows every job again, and its card.
+pub const CLEAR_FILTERS: &str = "Clear filters";
+pub const CLEAR_FILTERS_CARD: &str = "Shows every job again: empties the search, sets every filter back and turns Recipes and Show removed off. The order stays.";
+/// Why Clear filters is dimmed.
+pub const NOTHING_FILTERED: &str = "Nothing is filtered. You see every job.";
 /// The search field's name and its card.
 pub const SEARCH_NAME: &str = "Search the journal";
 pub const SEARCH_CARD: &str =
@@ -138,13 +140,13 @@ pub const RATING_CARD: &str = "Good: every rated step worked. Not good: a step w
 pub const KIND_CHOICES: [&str; 3] = ["Designs and calibration", "Designs", "Calibration"];
 pub const KIND_CARD: &str =
     "Calibration jobs are test series and force ladders: they test settings and cut no design.";
-/// The line at the end of the tool row when some of the journal was
+/// The line above the table when some of the journal was
 /// skipped; its card lists what, after [`PARTLY_READ_LEAD`].
 pub const PARTLY_READ: &str = "Some of the journal could not be read.";
 pub const PARTLY_READ_LEAD: &str = "These parts were skipped:";
 /// The button that removes the picked jobs, and its card.
 pub const REMOVE: &str = "Remove";
-pub const REMOVE_CARD: &str = "Takes the picked jobs out of the journal and out of Jobs. Their ratings stop counting for your settings. FlatCraft also deletes the data to run them again, for good. Undo, in the notice that follows while the journal is open, and Put back bring the jobs back, but not that data.";
+pub const REMOVE_CARD: &str = "Takes the picked jobs out of the journal and out of Jobs. Their ratings stop counting for your settings. FlatCraft also deletes the data to run these jobs again, for good. Undo in the notice (while you are in the Journal) and Put back bring the jobs back, but not that data.";
 /// Why Remove and Put back are dimmed.
 pub const NOTHING_PICKED: &str = "Pick one or more jobs first: click a row, Shift-click for a range, Cmd-click or Ctrl-click to add one.";
 /// The toggle that lists the removed jobs, and its card.
@@ -152,7 +154,7 @@ pub const REMOVED: &str = "Show removed";
 pub const REMOVED_CARD: &str = "Shows the jobs you removed from the journal, so you can put one back. Their ratings do not count for your settings while they are removed.";
 /// The button that brings the picked removed jobs back, and its card.
 pub const PUT_BACK: &str = "Put back";
-pub const PUT_BACK_CARD: &str = "Brings the picked jobs back into the journal and into Jobs, with their settings and ratings. The data to run them again was deleted when you removed them and stays gone.";
+pub const PUT_BACK_CARD: &str = "Brings the picked jobs back into the journal and into Jobs, with their settings and ratings. The data to run these jobs again was deleted when you removed them and stays gone.";
 /// Why the detail area's actions are dimmed for a removed job (Task 11).
 pub const REMOVED_WHY: &str = "This job is removed. Put it back first.";
 /// What the table says when the Show removed toggle is on and no job is
@@ -183,19 +185,17 @@ pub const NO_FILE: &str =
 pub const UNSAVED_CHANGES: &str = "Sent with unsaved changes: the file may differ.";
 /// "Use these settings" in the detail area.
 pub const USE: &str = "Use these settings";
-pub const USE_CARD: &str = "Puts this job's material and passes on the open document, step by step, and speed and force where FlatCraft sent them, as one change you can undo. Use it to cut the same thing again the same way.";
-/// Why Use these settings is dimmed on Home.
-pub const NO_DOC: &str = "Open a document first: the settings go onto the document that is open.";
-/// Why Use these settings is dimmed in Jobs, which does not show the
-/// document.
-pub const NOT_SHOWN: &str =
-    "Use these settings works on the document in Layout or Prepare. Go to one of them first.";
-
-/// Why Use these settings is dimmed in a workspace that does not show
-/// the document, or `None` where it shows.
-fn away_why(w: crate::ui::Workspace) -> Option<&'static str> {
-    w.away_why(NO_DOC, NOT_SHOWN)
-}
+pub const USE_CARD: &str = "Opens this job's project file and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Then change what you like and send it from Prepare.";
+/// Why it is dimmed for a job of a design without a project file.
+pub const USE_NO_FILE: &str = "This design had no project file when the job was sent. Press Use on the open design to put the settings on the design you have open.";
+/// Why it is dimmed when the project file is gone.
+pub const USE_GONE: &str = "The project file is not there any more. Press Use on the open design to put the settings on the design you have open.";
+/// "Use on the open design" beside it.
+pub const USE_HERE: &str = "Use on the open design";
+/// Why it is dimmed on the job's own design.
+pub const USE_HERE_OWN: &str = "The open design is the one of this job. Press Use these settings.";
+/// Why it is dimmed while the open design has no object.
+pub const USE_HERE_EMPTY: &str = "The open design is empty. Open a design or import one first.";
 /// The detail area with no job picked.
 pub const NONE_PICKED: &str = "Pick a job to see how it was made and to make it again.";
 /// The rail of the Details panel with no job picked.
@@ -203,7 +203,7 @@ pub const NONE_PICKED_RAIL: &str = "No job picked";
 /// The card of a "-" in the step table of an HPGL job.
 pub const NOT_SENT: &str = "Set on the cutter's panel. FlatCraft did not send it.";
 /// Why a job FlatCraft 0.1.0 logged (no `end`) cannot be rated.
-pub const OLD_NOT_RATED: &str = "FlatCraft 0.1.0 did not write down how this job ended, so it cannot be rated. Use these settings still works.";
+pub const OLD_NOT_RATED: &str = "FlatCraft 0.1.0 did not write down how this job ended, so it cannot be rated. You can still use its settings.";
 /// Added to the Use toast's detail when a step gets a new material and
 /// something was left out: `steps.apply` starts such a step from the new
 /// material's values.
@@ -278,6 +278,17 @@ pub const SENT: &str = "Sent";
 pub const PLOTTER: &str = "Plotter";
 pub const MACHINE: &str = "Machine";
 pub const MAT: &str = "Mat";
+/// The line of a job that was run again: the job it repeats, as a link.
+pub const AGAIN_FROM: &str = "Run again from";
+pub const AGAIN_FROM_CARD: &str =
+    "Shows the earlier job that this one repeats, with its settings, its rating and your notes.";
+/// The link's card when that job is removed.
+pub const EARLIER_REMOVED_CARD: &str = "You removed the earlier job. Click to see it in the list of removed jobs, where you can put it back.";
+/// The line without the link when the journal does not have that job.
+pub const EARLIER_GONE: &str = "An earlier job that is not in the journal any more.";
+/// The second line of a refusal when the job was run again from another:
+/// it may hold only one step of the design.
+pub const MAYBE_ONE_STEP: &str = "This job was run again from an earlier one, maybe only one step of it. The earlier job has the settings of all its steps: pick this job in the Journal and click the one after Run again from.";
 pub const HOW_IT_ENDED: &str = "How it ended";
 pub const RATING: &str = "Rating";
 
@@ -307,12 +318,28 @@ pub fn many_picked_rail(n: usize) -> String {
     format!("{n} jobs picked")
 }
 
-/// The toast after Use these settings.
-pub fn used(document: &str) -> String {
-    format!("Used the settings of {document}.")
+/// The card of [`USE_HERE`] while the design `design` is open.
+pub fn use_here_card(design: &str) -> String {
+    format!(
+        "Puts this job's material and passes on {design}, step by step, and speed and force where FlatCraft sent them, as one change you can undo. Use it to make another design the same way."
+    )
 }
 
-/// Why Use these settings is dimmed when nothing of the job fits.
+/// The notice once the settings of the job `job` are back on a design.
+pub fn used(job: &str) -> String {
+    format!("Settings from {job} put back.")
+}
+
+/// The same when the design had them already.
+pub fn same(job: &str) -> String {
+    format!("The settings from {job} are on the design already.")
+}
+
+/// The same when something was left out: the design has the rest already,
+/// and the notice names what it does not have.
+pub const NOTHING_CHANGED: &str = "Nothing changed on the design.";
+
+/// Why Use on the open design is dimmed when nothing of the job fits.
 pub fn nothing_to_use(left_out: &[String]) -> String {
     format!(
         "None of this job's settings fit the open document. Left out: {}.",
@@ -353,31 +380,8 @@ pub fn put_back(n: usize) -> String {
 
 // ---------------------------------------------------------------- sizes
 
-/// The window's size on a large screen (a fixed size, see
-/// docs/design/ui-rules.md).
-const SIZE: Vec2 = vec2(1180.0, 720.0);
-/// The detail area on the right.
-const DETAIL_W: f32 = 320.0;
 /// The height of a row.
 const ROW_H: f32 = jobs::ROW_H;
-const PAD: f32 = metrics::WINDOW_PAD;
-const BAR: f32 = metrics::WINDOW_BAR;
-const MARGIN: f32 = metrics::SPACE_16;
-/// The tool row (fixed sizes, see docs/design/ui-rules.md): the search
-/// field, the combos and the day fields. The row wraps in a small window.
-const SEARCH_W: f32 = 200.0;
-const WHEN_FILTER_W: f32 = 112.0;
-const MACHINE_FILTER_W: f32 = 128.0;
-const MATERIAL_FILTER_W: f32 = 128.0;
-const END_FILTER_W: f32 = 176.0;
-const RATING_FILTER_W: f32 = 104.0;
-const KIND_FILTER_W: f32 = 176.0;
-const DATE_W: f32 = 96.0;
-
-/// The window's size on a screen of `screen`.
-pub fn window_size(screen: Vec2) -> Vec2 {
-    SIZE.min(screen - vec2(2.0 * MARGIN, 2.0 * MARGIN))
-}
 
 // ---------------------------------------------------------------- filters
 
@@ -393,8 +397,8 @@ enum WhenPick {
     Dates,
 }
 
-/// What the tool row and the column heads ask for. Kept while the window
-/// is open, also over a new read; closing resets it.
+/// What the bar and the column heads ask for. Kept while FlatCraft runs,
+/// also over a new read.
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Filters {
     text: String,
@@ -426,6 +430,34 @@ fn day(text: &str) -> Result<Option<jiff::civil::Date>, ()> {
 }
 
 impl Filters {
+    /// How many of time, machine, material, end, rating and kind are set.
+    fn set(&self) -> usize {
+        [
+            self.when != WhenPick::Any,
+            self.machine.is_some(),
+            self.material.is_some(),
+            self.end.is_some(),
+            self.rating.is_some(),
+            self.kind.is_some(),
+        ]
+        .into_iter()
+        .filter(|set| *set)
+        .count()
+    }
+
+    /// Something hides jobs: a filter, the search, Recipes or Show removed.
+    fn hides(&self) -> bool {
+        self.set() > 0 || !self.text.trim().is_empty() || self.recipes || self.removed
+    }
+
+    /// Everything back, the order stays.
+    fn clear(&mut self) {
+        *self = Filters {
+            sort: self.sort,
+            ..Filters::default()
+        };
+    }
+
     /// The engine's filter. A day field that does not read turns the
     /// dates off; an empty one leaves that end open.
     fn filter(&self, developer: bool) -> Filter {
@@ -469,20 +501,45 @@ fn listed(log: &CutLog, removed: bool) -> &[CutEntry] {
     }
 }
 
+/// Where the entries of a read are, by id: whether in the removed ones,
+/// and at which place ([`listed`]).
+type Places = HashMap<String, (bool, usize)>;
+
+/// The [`Places`] of `log`, worked out on the thread that read it.
+fn places(log: &CutLog) -> Places {
+    let mut at = Places::with_capacity(log.entries.len() + log.removed_entries.len());
+    for removed in [false, true] {
+        for (i, e) in listed(log, removed).iter().enumerate() {
+            at.entry(e.id.clone()).or_insert((removed, i));
+        }
+    }
+    at
+}
+
 /// What reads the journal: [`cutlog::read_all`], or a test's stand-in.
 pub type Reader = Arc<dyn Fn(&Path) -> CutLog + Send + Sync>;
 /// Whether a job's file is there (tests and the screenshots put their own
-/// in place of `Path::exists`).
-pub type FileCheck = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+/// in place of `Path::exists`). It runs on a thread.
+pub type FileCheck = file_looks::There;
 
-/// The Journal's state in the window.
+/// The job an entry was run again from ([`JournalState::earlier`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Earlier<'a> {
+    /// It is in the journal.
+    Here(&'a CutEntry),
+    /// The person removed it: Show removed lists it.
+    Removed(&'a CutEntry),
+    /// The journal does not have it any more.
+    Gone,
+}
+
+/// The Journal's state.
 pub struct JournalState {
-    pub open: bool,
-    /// Where the window was drawn last frame.
+    /// The Journal was the workspace in the last frame.
+    here: bool,
+    /// Where the table was drawn, `None` in another workspace: the notices
+    /// stand over it.
     pub rect: Option<Rect>,
-    /// At the end of the last frame a text field or a menu had the keys:
-    /// that Escape was theirs.
-    keys_taken: bool,
     reader: Reader,
     /// Whether a job's file exists.
     file_check: FileCheck,
@@ -491,13 +548,14 @@ pub struct JournalState {
     read_for: Option<Arc<CutLog>>,
     /// The read under way, the latest one. A newer read replaces it, and
     /// the older one's result then has nowhere to go.
-    pending: Option<mpsc::Receiver<Arc<CutLog>>>,
-    /// The journal as last read.
+    pending: Option<mpsc::Receiver<(Arc<CutLog>, Places)>>,
+    /// The journal as last read, and where its entries are.
     log: Option<Arc<CutLog>>,
+    at: Places,
     /// What the rows were built from: the read (held, so a new read is a
     /// new log), the Developer switch, the filters and the day.
     built: Option<(Arc<CutLog>, bool, Filters, jiff::civil::Date)>,
-    /// What the tool row and the heads ask for.
+    /// What the bar and the heads ask for.
     filters: Filters,
     /// The machine names of the loaded entries, for the Machine combo.
     machines: Vec<String>,
@@ -508,12 +566,12 @@ pub struct JournalState {
     /// says [`EMPTY`], else an empty list says [`NONE_MATCH`].
     listable: usize,
     /// The Developer switch and the time of the last build, to build again
-    /// after the tool row changed.
+    /// after the bar or a head changed.
     last: Option<(bool, jiff::Timestamp)>,
     /// The listed entries, as indexes into [`listed`], in order.
-    shown: Vec<usize>,
-    /// The ids of the listed entries, in order.
-    ids: Vec<String>,
+    shown: Arc<[usize]>,
+    /// The ids of the listed entries, in order. A new list is a new one.
+    ids: Arc<[String]>,
     /// The config dir the last read was made in, for the thumbnails.
     config_dir: PathBuf,
     /// The thumbnails of the rows, by entry id.
@@ -521,11 +579,14 @@ pub struct JournalState {
     /// The large picture of the thumbnail the mouse rests on.
     large: OnePicture,
     /// The last read failed (the reader panicked or no thread started):
-    /// no read is tried again until the cut log changes or the window
-    /// opens again.
+    /// no read is tried again until the cut log changes or the person
+    /// comes back from another workspace.
     failed: bool,
     /// The picked rows, by entry id. Only those a row shows count.
     picked: BTreeSet<String>,
+    /// The picked rows that are listed, in their order: worked out when
+    /// the pick or the list changes ([`Self::list_picks`]).
+    pick: Vec<String>,
     /// Where the last plain click or Cmd-click picked: a Shift-click picks
     /// from here.
     anchor: Option<String>,
@@ -534,12 +595,15 @@ pub struct JournalState {
     scroll_to: Option<usize>,
     /// The table's scroll offset and height when it was drawn last.
     view: Option<(f32, f32)>,
-    /// Where the detail area was drawn last frame.
+    /// Where the details were drawn last frame, under the panel's header;
+    /// `None` while the panel is folded and in another workspace.
     pub detail: Option<Rect>,
-    /// The picked entry whose file was looked at, and whether it is there:
-    /// looked at once per pick.
-    there: Option<(String, bool)>,
-    /// Why Use these settings is dimmed (`None`: it is not), worked out
+    /// Whether the picked jobs' files are there, asked on threads
+    /// ([`FileLooks`]).
+    files: FileLooks,
+    /// The picked entry whose file was asked for: once per pick.
+    looked: Option<String>,
+    /// Why Use on the open design is dimmed (`None`: it is not), worked out
     /// for (entry id, document id, document revision).
     use_why: Option<(UseKey, Option<String>)>,
     /// The detail's text fields.
@@ -547,6 +611,8 @@ pub struct JournalState {
     /// What the person asked for in the Details panel, to do after the
     /// frame drew.
     pub(super) asked: Vec<Do>,
+    /// How often the whole list was walked ([`Self::list_walks`]).
+    walks: std::cell::Cell<usize>,
 }
 
 /// What [`JournalState::use_why`] was worked out for.
@@ -555,9 +621,15 @@ type UseKey = (String, u64, u64);
 /// What putting a job's settings on the open document came to
 /// ([`FlatCraftApp::apply_entry`]).
 pub(crate) enum Applied {
-    /// Done, as one undo step; `detail` names what was left out.
-    Done { detail: Option<String> },
-    /// Nothing changed: why (the steps do not match, or nothing fits).
+    /// Done. `detail` names what was left out. `undo` is the document and
+    /// its revision after this one undo step; `None`: nothing changed, the
+    /// settings were there already.
+    Done {
+        detail: Option<String>,
+        undo: Option<(u64, u64)>,
+    },
+    /// Not done: why (another document is active, the steps do not match,
+    /// or nothing fits).
     Refused(String),
     /// `steps.apply` failed; a toast said why already.
     Failed,
@@ -566,35 +638,38 @@ pub(crate) enum Applied {
 impl Default for JournalState {
     fn default() -> Self {
         JournalState {
-            open: false,
+            here: false,
             rect: None,
-            keys_taken: false,
             reader: Arc::new(cutlog::read_all),
             file_check: Arc::new(|p| p.exists()),
             read_for: None,
             pending: None,
             log: None,
+            at: Places::new(),
             built: None,
             filters: Filters::default(),
             machines: Vec::new(),
             materials: Vec::new(),
             listable: 0,
             last: None,
-            shown: Vec::new(),
-            ids: Vec::new(),
+            shown: Arc::default(),
+            ids: Arc::default(),
             config_dir: PathBuf::new(),
             thumbs: RowPictures::default(),
             large: OnePicture::new(Shows::Design, job_picture::HOVER_PX),
             failed: false,
             picked: BTreeSet::new(),
+            pick: Vec::new(),
             anchor: None,
             scroll_to: None,
             view: None,
             detail: None,
-            there: None,
+            files: FileLooks::default(),
+            looked: None,
             use_why: None,
             edits: Edits::default(),
             asked: Vec::new(),
+            walks: std::cell::Cell::new(0),
         }
     }
 }
@@ -602,7 +677,7 @@ impl Default for JournalState {
 impl std::fmt::Debug for JournalState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JournalState")
-            .field("open", &self.open)
+            .field("here", &self.here)
             .field("loading", &self.loading())
             .field("rows", &self.ids.len())
             .finish_non_exhaustive()
@@ -610,15 +685,52 @@ impl std::fmt::Debug for JournalState {
 }
 
 impl JournalState {
-    /// Opens the window. The journal is read on the next frame.
-    pub fn show(&mut self) {
-        self.open = true;
-        self.read_for = None;
+    /// Lists only the recipes, from the top (Home's "All recipes (n)"):
+    /// every other filter goes back, so all n show; the order stays.
+    pub(crate) fn only_recipes(&mut self) {
+        if self.filters.removed {
+            self.unpick();
+        }
+        self.filters.clear();
+        self.filters.recipes = true;
+        self.scroll_to = Some(0);
     }
 
-    /// Lists only the recipes (Home's "All recipes").
-    pub(crate) fn only_recipes(&mut self) {
-        self.filters.recipes = true;
+    /// Picks nothing.
+    fn unpick(&mut self) {
+        self.picked.clear();
+        self.pick.clear();
+        self.anchor = None;
+    }
+
+    /// The person came: a moved file is seen, and a read that failed or
+    /// missed a part is tried again, once the one under way is over. The
+    /// rows stay until the new one is in.
+    fn arrive(&mut self) {
+        self.looked = None;
+        // It may have failed after they left.
+        self.take_read();
+        let partly = |l: &Arc<CutLog>| !l.plain_diagnostics.is_empty();
+        if self.pending.is_none() && (self.failed || self.log.as_ref().is_some_and(partly)) {
+            self.failed = false;
+            self.read_for = None;
+        }
+    }
+
+    /// Asks again whether the picked job's file is there: the person comes
+    /// back to the window, or clicks the row. The answer from before stays
+    /// until the new one is in.
+    pub(crate) fn look_again(&mut self) {
+        self.looked = None;
+    }
+
+    /// The person went elsewhere: the pictures are let go, the rest waits
+    /// for them.
+    fn leave(&mut self) {
+        self.thumbs.let_go();
+        self.large.let_go();
+        self.rect = None;
+        self.detail = None;
     }
 
     /// Reads the journal with `reader` in place of [`cutlog::read_all`]
@@ -627,6 +739,11 @@ impl JournalState {
     pub fn with_reader(mut self, f: Reader) -> Self {
         self.reader = f;
         self
+    }
+
+    /// A thread still looks whether a job's file is there.
+    pub fn looks_for_files(&self) -> bool {
+        self.files.looking()
     }
 
     /// Asks `f` whether a job's file is there, in place of `Path::exists`
@@ -646,15 +763,16 @@ impl JournalState {
         self
     }
 
-    /// Closes the window and drops what was read.
-    pub(crate) fn close(&mut self) {
-        let pictures = Arc::clone(&self.thumbs.reader);
-        let reader = Arc::clone(&self.reader);
-        let file_check = Arc::clone(&self.file_check);
-        *self = JournalState::default()
-            .with_reader(reader)
-            .with_file_check(file_check)
-            .with_picture_reader(pictures);
+    /// How often the entries or the rows were walked from end to end
+    /// (tests): a frame in which nothing changed walks none.
+    #[doc(hidden)]
+    pub fn list_walks(&self) -> usize {
+        self.walks.get()
+    }
+
+    /// Counts one walk over the whole list.
+    fn walked(&self) {
+        self.walks.set(self.walks.get() + 1);
     }
 
     /// The ids of the listed entries, in order.
@@ -664,12 +782,15 @@ impl JournalState {
 
     /// The ids of the picked rows that are listed, in their order. A pick
     /// no row shows counts as none.
-    pub fn picked(&self) -> Vec<String> {
-        self.ids
-            .iter()
-            .filter(|id| self.picked.contains(*id))
-            .cloned()
-            .collect()
+    pub fn picked(&self) -> &[String] {
+        &self.pick
+    }
+
+    /// Works out [`Self::picked`], after the pick or the list changed.
+    fn list_picks(&mut self) {
+        self.walked();
+        let ids = self.ids.iter().filter(|id| self.picked.contains(*id));
+        self.pick = ids.cloned().collect();
     }
 
     /// Up or Down (`down`): one row picked, the one above the highest
@@ -691,6 +812,7 @@ impl JournalState {
         let id = self.ids[to].clone();
         self.picked.clear();
         self.picked.insert(id.clone());
+        self.pick = vec![id.clone()];
         self.anchor = Some(id);
         self.scroll_to = Some(to);
     }
@@ -709,30 +831,59 @@ impl JournalState {
         }
     }
 
-    /// The window is open and the journal not read yet (nor failed).
+    /// The Journal shows and is not read yet (nor failed).
     pub fn loading(&self) -> bool {
-        self.open && self.log.is_none() && !self.failed
+        self.here && self.log.is_none() && !self.failed
     }
 
     /// The entry `id` as read, also a removed one.
     pub fn loaded(&self, id: &str) -> Option<&CutEntry> {
-        let log = self.log.as_ref()?;
-        log.entries
-            .iter()
-            .chain(&log.removed_entries)
-            .find(|e| e.id == id)
+        let &(removed, i) = self.at.get(id)?;
+        listed(self.log.as_ref()?, removed).get(i)
+    }
+
+    /// The job `e` was run again from; `None` for a job that repeats none.
+    pub fn earlier(&self, e: &CutEntry) -> Option<Earlier<'_>> {
+        let id = e.again_of.as_deref()?;
+        Some(match self.loaded(id) {
+            Some(of) if self.is_removed(id) => Earlier::Removed(of),
+            Some(of) => Earlier::Here(of),
+            None => Earlier::Gone,
+        })
+    }
+
+    /// Picks the entry `id` alone and scrolls to it. Turns Show removed on
+    /// or off as it needs, and clears the filters when they hide it. For
+    /// the rest it is a pick like a click on the row: the text fields start
+    /// again.
+    fn go_to(&mut self, id: &str, tz: &jiff::tz::TimeZone) {
+        if self.loaded(id).is_none() {
+            return;
+        }
+        let removed = self.is_removed(id);
+        self.filters.removed = removed;
+        self.rebuild(tz);
+        if !self.ids.iter().any(|i| i == id) {
+            self.filters.clear();
+            self.filters.removed = removed;
+            // The combos too: a machine kept for the filter goes.
+            self.built = None;
+            self.rebuild(tz);
+        }
+        self.picked = BTreeSet::from([id.to_string()]);
+        self.anchor = Some(id.to_string());
+        self.list_picks();
+        self.scroll_to = self.ids.iter().position(|i| i == id);
     }
 
     /// The entry `id` is a removed one.
     fn is_removed(&self, id: &str) -> bool {
-        self.log
-            .as_ref()
-            .is_some_and(|l| l.removed_entries.iter().any(|e| e.id == id))
+        self.at.get(id).is_some_and(|(removed, _)| *removed)
     }
 
     /// The one picked entry's id, when exactly one is picked.
     fn one_picked(&self) -> Option<String> {
-        match self.picked().as_slice() {
+        match self.picked() {
             [id] => Some(id.clone()),
             _ => None,
         }
@@ -748,8 +899,9 @@ impl JournalState {
             .name("flatcraft-journal-read".into())
             .spawn(move || {
                 let log = reader(&config_dir);
-                // Gone when a newer read started or the window closed.
-                if tx.send(Arc::new(log)).is_ok() {
+                let at = places(&log);
+                // Gone when a newer read started.
+                if tx.send((Arc::new(log), at)).is_ok() {
                     ctx.request_repaint();
                 }
             });
@@ -761,8 +913,9 @@ impl JournalState {
     fn take_read(&mut self) {
         let Some(rx) = &self.pending else { return };
         match rx.try_recv() {
-            Ok(log) => {
+            Ok((log, at)) => {
                 self.log = Some(log);
+                self.at = at;
                 self.pending = None;
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -803,11 +956,21 @@ impl JournalState {
         }
         let f = &self.filters;
         let list = listed(&log, removed);
-        self.shown = log_view::select(list, &f.filter(developer), f.sort, now, tz);
+        self.walked();
+        self.shown = log_view::select(list, &f.filter(developer), f.sort, now, tz).into();
         self.ids = self.shown.iter().map(|&i| list[i].id.clone()).collect();
         self.built = Some((Arc::clone(&log), developer, self.filters.clone(), today));
         let ids: std::collections::HashSet<&String> = self.ids.iter().collect();
         self.thumbs.retain(|k| ids.contains(k));
+        self.list_picks();
+    }
+
+    /// Lists again as the last [`Self::build`] did, after the bar or a head
+    /// changed the filters.
+    fn rebuild(&mut self, tz: &jiff::tz::TimeZone) {
+        if let Some((developer, now)) = self.last {
+            self.build(developer, now, tz);
+        }
     }
 
     /// Lists the machines and materials of the `entries` that can be
@@ -861,8 +1024,9 @@ impl JournalState {
     /// Lets go of the pictures of rows more than [`THUMB_MARGIN`] rows
     /// away from the visible `rows` (indexes into the listed rows).
     fn keep_thumbs_near(&mut self, rows: std::ops::Range<usize>) {
-        let from = rows.start.saturating_sub(THUMB_MARGIN);
-        let to = (rows.end + THUMB_MARGIN).min(self.ids.len());
+        let margin = (THUMBS_KEPT.saturating_sub(rows.len()) / 2).min(THUMB_MARGIN);
+        let from = rows.start.saturating_sub(margin);
+        let to = (rows.end + margin).min(self.ids.len());
         let near: std::collections::HashSet<&String> = self.ids[from..to].iter().collect();
         self.thumbs.retain(|k| near.contains(k));
     }
@@ -930,9 +1094,8 @@ fn end_of(e: &CutEntry, t: &Tokens) -> (&'static str, egui::Color32, Option<Stri
 
 // ---------------------------------------------------------------- drawing
 
-/// What the person asked for in the window this frame.
+/// What the person asked for in the bar or the details this frame.
 pub(super) enum Do {
-    Close,
     /// Remove the jobs with these ids.
     Remove(Vec<String>),
     /// Put the removed jobs with these ids back.
@@ -945,364 +1108,34 @@ pub(super) enum Do {
     MakeAgain(String),
     /// "How did it go?" for the loaded entry with this id.
     Rate(String),
-    /// Put the settings of the loaded entry with this id on the open
-    /// document.
+    /// Put the settings of the loaded entry with this id back on its own
+    /// design.
     Use(String),
+    /// Put them on the open design.
+    UseHere(String),
     /// Keep the loaded entry `id` as a recipe named `name`, or rename it.
-    Pin {
-        id: String,
-        name: String,
-    },
+    Pin { id: String, name: String },
     /// Take the pin off the loaded entry with this id.
     Unpin(String),
     /// Add the note `text` to the loaded entry `id`.
-    AddNote {
-        id: String,
-        text: String,
-    },
+    AddNote { id: String, text: String },
     /// Remove the note `note` of the loaded entry `id`.
-    RemoveNote {
-        id: String,
-        note: String,
-    },
+    RemoveNote { id: String, note: String },
+    /// Pick the loaded entry with this id, whatever hides it
+    /// ([`JournalState::go_to`]).
+    GoTo(String),
 }
 
-/// A filter combo named `name`: picks one of `choices` into `value`.
-fn combo<T: PartialEq + Clone>(
-    ui: &mut Ui,
-    name: &str,
-    hint: &str,
-    width: f32,
-    value: &mut T,
-    choices: &[(T, String)],
-) {
-    let shown = choices
-        .iter()
-        .find(|(v, _)| v == value)
-        .map_or("", |(_, n)| n.as_str());
-    let r = egui::ComboBox::from_id_salt(("flatcraft-journal-filter", name))
-        .selected_text(shown)
-        .width(width)
-        .truncate()
-        .show_ui(ui, |ui| {
-            for (v, n) in choices {
-                if ui.selectable_label(v == value, n).clicked() {
-                    *value = v.clone();
-                }
-            }
-        });
-    crate::ui::settings::set_name(ui, &r.response, name);
-    card(&r.response, name, hint, None, false);
-}
-
-/// A day field named `name` ("From" or "To"), red while its text is not
-/// a day.
-fn day_field(ui: &mut Ui, t: &Tokens, name: &str, value: &mut String) {
-    crate::ui::settings::painted_label(ui, name);
-    let bad = day(value).is_err();
-    let r = ui.add(
-        egui::TextEdit::singleline(value)
-            .desired_width(DATE_W)
-            .text_color_opt(bad.then_some(t.danger)),
-    );
-    if bad {
-        ui.painter().rect_stroke(
-            r.rect,
-            t.radius,
-            egui::Stroke::new(metrics::HAIRLINE, t.danger),
-            egui::StrokeKind::Outside,
-        );
-    }
-    crate::ui::settings::set_name(ui, &r, name);
-    card(&r, name, DATE_CARD, bad.then_some(BAD_DATE_CARD), false);
-}
-
-/// `values` paired with the words that name them.
-fn pick<T>(words: &[&str], values: Vec<T>) -> Vec<(T, String)> {
-    values
-        .into_iter()
-        .zip(words.iter().map(|w| (*w).to_string()))
-        .collect()
-}
-
-/// The tool row: search, the Recipes toggle, When (and its days),
-/// Machine, Material, How it ended, Rating and Kind, the Show removed toggle and Remove (or Put back),
-/// then a line when some of the journal was skipped. It wraps in a small
-/// window. `picked` says whether a listed row is picked; returns whether
-/// Remove or Put back was clicked.
-fn tool_row(
-    ui: &mut Ui,
-    t: &Tokens,
-    f: &mut Filters,
-    machines: &[String],
-    materials: &[(String, String)],
-    skipped: &[String],
-    picked: bool,
-) -> bool {
-    let mut act = false;
-    ui.horizontal_wrapped(|ui| {
-        let r = ui.add(
-            egui::TextEdit::singleline(&mut f.text)
-                .hint_text(SEARCH_NAME)
-                .desired_width(SEARCH_W),
-        );
-        crate::ui::settings::set_name(ui, &r, SEARCH_NAME);
-        card(&r, SEARCH_NAME, SEARCH_CARD, None, false);
-        // Framed also while off.
-        let r = ui.add(egui::Button::new(RECIPES).selected(f.recipes));
-        card(&r, RECIPES, RECIPES_CARD, None, false);
-        if r.clicked() {
-            f.recipes = !f.recipes;
-        }
-        let when = pick(
-            &WHEN_CHOICES,
-            vec![
-                WhenPick::Any,
-                WhenPick::Today,
-                WhenPick::ThisWeek,
-                WhenPick::ThisMonth,
-                WhenPick::ThisYear,
-                WhenPick::Dates,
-            ],
-        );
-        combo(
-            ui,
-            FILTER_WHEN,
-            WHEN_CARD,
-            WHEN_FILTER_W,
-            &mut f.when,
-            &when,
-        );
-        if f.when == WhenPick::Dates {
-            day_field(ui, t, FROM, &mut f.from);
-            day_field(ui, t, TO, &mut f.to);
-        }
-        let machines: Vec<(Option<String>, String)> = std::iter::once((None, ANY_MACHINE.into()))
-            .chain(machines.iter().map(|m| (Some(m.clone()), m.clone())))
-            .collect();
-        combo(
-            ui,
-            FILTER_MACHINE,
-            MACHINE_CARD,
-            MACHINE_FILTER_W,
-            &mut f.machine,
-            &machines,
-        );
-        let materials: Vec<(Option<String>, String)> = std::iter::once((None, ANY_MATERIAL.into()))
-            .chain(
-                materials
-                    .iter()
-                    .map(|(id, n)| (Some(id.clone()), n.clone())),
-            )
-            .collect();
-        combo(
-            ui,
-            FILTER_MATERIAL,
-            MATERIAL_CARD,
-            MATERIAL_FILTER_W,
-            &mut f.material,
-            &materials,
-        );
-        let ends = pick(
-            &END_CHOICES,
-            vec![
-                None,
-                Some(EndKind::Done),
-                Some(EndKind::Failed),
-                Some(EndKind::Stopped),
-                Some(EndKind::CancelledAtPlotter),
-            ],
-        );
-        combo(ui, FILTER_END, END_CARD, END_FILTER_W, &mut f.end, &ends);
-        let ratings = pick(
-            &RATING_CHOICES,
-            vec![
-                None,
-                Some(RatingKind::Rated),
-                Some(RatingKind::NotRated),
-                Some(RatingKind::Good),
-                Some(RatingKind::NotGood),
-            ],
-        );
-        combo(
-            ui,
-            FILTER_RATING,
-            RATING_CARD,
-            RATING_FILTER_W,
-            &mut f.rating,
-            &ratings,
-        );
-        let kinds = pick(
-            &KIND_CHOICES,
-            vec![None, Some(Kind::Designs), Some(Kind::Calibration)],
-        );
-        combo(
-            ui,
-            FILTER_KIND,
-            KIND_CARD,
-            KIND_FILTER_W,
-            &mut f.kind,
-            &kinds,
-        );
-        let r = ui.add(egui::Button::new(REMOVED).selected(f.removed));
-        card(&r, REMOVED, REMOVED_CARD, None, false);
-        if r.clicked() {
-            f.removed = !f.removed;
-        }
-        let (name, hint) = if f.removed {
-            (PUT_BACK, PUT_BACK_CARD)
-        } else {
-            (REMOVE, REMOVE_CARD)
-        };
-        let r = ui.add_enabled(picked, egui::Button::new(name));
-        card(&r, name, hint, (!picked).then_some(NOTHING_PICKED), false);
-        act = r.clicked();
-        if !skipped.is_empty() {
-            // One piece: in a wrapped row it starts a line of its own
-            // rather than break across two.
-            let r = ui.add(egui::Label::new(RichText::new(PARTLY_READ).color(t.text_dim)).extend());
-            let what = format!("{PARTLY_READ_LEAD}\n{}", skipped.join("\n"));
-            card(&r, PARTLY_READ, &what, None, false);
-        }
-    });
-    act
-}
-
-/// Draws the window and returns what the person asked for.
-fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) -> Vec<Do> {
-    let mut out = Vec::new();
-    let t = app.tokens;
-    // Escape closes the window, unless a text field, a menu or a dialog
-    // over it has it.
-    let others = !crate::ui::journal_on_top(&app.ui);
-    let detail::DetailFacts { names, away, held } = detail::detail_facts(app);
-    let st = &mut app.ui.journal;
-    let idle = !st.keys_taken && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
-    let size = window_size(ctx.content_rect().size());
-    let frame = egui::Frame::new()
-        .fill(t.panel)
-        .stroke(egui::Stroke::new(metrics::HAIRLINE, t.border))
-        .corner_radius(t.ribbon_radius * 3)
-        .inner_margin(0);
-    let modal = egui::Modal::new(egui::Id::unique("flatcraft-journal-window"))
-        .frame(frame)
-        .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            st.rect = Some(rect);
-            let header = Rect::from_min_size(rect.min, vec2(size.x, BAR));
-            let body = Rect::from_min_max(pos2(rect.left(), header.bottom()), rect.max);
-            let stroke = egui::Stroke::new(metrics::HAIRLINE, t.border);
-            ui.painter().hline(rect.x_range(), header.bottom(), stroke);
-            ui.painter().text(
-                pos2(header.left() + PAD, header.center().y),
-                egui::Align2::LEFT_CENTER,
-                TITLE,
-                metrics::title(),
-                t.text,
-            );
-            let title = ui.interact(
-                header,
-                egui::Id::unique("flatcraft-journal-title"),
-                Sense::hover(),
-            );
-            title.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, TITLE));
-            let x_rect = Rect::from_center_size(
-                pos2(
-                    header.right() - metrics::CLOSE_INSET - metrics::CLOSE_BUTTON / 2.0,
-                    header.center().y,
-                ),
-                Vec2::splat(metrics::CLOSE_BUTTON),
-            );
-            ui.scope_builder(egui::UiBuilder::new().max_rect(x_rect), |ui| {
-                let x = icon_button(
-                    ui,
-                    Icon::Close,
-                    IconLook::Flat,
-                    CLOSE_NAME,
-                    CLOSE_HINT,
-                    None,
-                );
-                if x.clicked() {
-                    out.push(Do::Close);
-                }
-            });
-            let inner = body.shrink2(vec2(PAD, metrics::SPACE_12));
-            // The table on the left, the detail area on the right.
-            let split = (inner.right() - DETAIL_W).max(inner.left());
-            let table = Rect::from_min_max(inner.min, pos2(split, inner.bottom()));
-            ui.painter().vline(split, body.y_range(), stroke);
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(table)
-                    .layout(Layout::top_down(Align::Min)),
-                |ui| {
-                    ui.set_clip_rect(table.intersect(ui.clip_rect()));
-                    let skipped = st
-                        .log
-                        .as_ref()
-                        .map(|l| l.plain_diagnostics.clone())
-                        .unwrap_or_default();
-                    let picked = st.picked();
-                    let was_removed = st.filters.removed;
-                    let act = tool_row(
-                        ui,
-                        &t,
-                        &mut st.filters,
-                        &st.machines,
-                        &st.materials,
-                        &skipped,
-                        !picked.is_empty(),
-                    );
-                    if act {
-                        out.push(if was_removed {
-                            Do::PutBack(picked)
-                        } else {
-                            Do::Remove(picked)
-                        });
-                    }
-                    if st.filters.removed != was_removed {
-                        st.picked.clear();
-                        st.anchor = None;
-                    }
-                    ui.add_space(metrics::SPACE_8);
-                    // The table keeps its width, whatever the tool row took.
-                    let top = ui.cursor().top();
-                    let rows = Rect::from_min_max(
-                        pos2(table.left(), top),
-                        pos2(table.right(), table.bottom().max(top)),
-                    );
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(rows), |ui| {
-                        table::show(ui, &t, st, tz);
-                    });
-                },
-            );
-            let detail = Rect::from_min_max(
-                pos2((split + MARGIN).min(inner.right()), inner.top()),
-                inner.max,
-            );
-            st.detail = Some(detail);
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(detail)
-                    .layout(Layout::top_down(Align::Min)),
-                |ui| {
-                    ui.set_clip_rect(detail.intersect(ui.clip_rect()));
-                    let mut edits = std::mem::take(&mut st.edits);
-                    detail::detail_ui(ui, &t, st, (away, held), tz, &names, &mut edits, &mut out);
-                    st.edits = edits;
-                },
-            );
-        });
-    if idle
-        && !others
-        && modal.is_top_modal
-        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-    {
-        out.push(Do::Close);
-    }
-    // Up and Down move the pick, unless a text field, a menu or a dialog
-    // over the journal has the keys.
-    if idle && !others && modal.is_top_modal {
+/// Before the panels draw: Up and Down move the pick, unless a dialog
+/// (`cx.modal`), a text field or an open list has the keys, also one of
+/// the bar's footers ([`cut_bar::list_open`]). Then the rows
+/// follow what the bar changed in this frame, and the details what is
+/// picked now.
+pub(crate) fn before_panels(ui: &mut Ui, cx: &mut FrameCx<'_>) {
+    let ctx = ui.ctx();
+    let st = &mut cx.app.ui.journal;
+    let list_open = egui::Popup::is_any_open(ctx) || cut_bar::list_open(ctx);
+    if !cx.modal && !ctx.egui_wants_keyboard_input() && !list_open {
         for (key, down) in [(egui::Key::ArrowUp, false), (egui::Key::ArrowDown, true)] {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
                 st.step_pick(down);
@@ -1310,37 +1143,26 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp, tz: &jiff::tz::TimeZone) ->
             }
         }
     }
-    st.keys_taken = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx);
-    out
+    st.rebuild(&jiff::tz::TimeZone::system());
+    cx.app.look_at_pick(ui.ctx());
 }
 
 // ---------------------------------------------------------------- app
 
 impl FlatCraftApp {
-    /// Opens the journal (the Jobs bar's "Open the journal", Window >
-    /// Journal). Jobs stays behind the journal as it is, its Undo clear
-    /// too.
-    pub(crate) fn open_journal(&mut self) {
-        self.ui.journal.show();
-    }
-
-    /// Closes the journal. The Undo of its Removes goes with it.
-    fn close_journal(&mut self) {
-        self.ui.journal.close();
-        self.ui
-            .toasts
-            .retain(|t| !matches!(t.action, Some(ToastAction::RestoreEntries { .. })));
+    /// Goes to the Journal (the Jobs bar's "Open the journal").
+    pub(crate) fn show_journal(&mut self) {
+        self.ui.workspace = Workspace::Journal;
     }
 
     /// Removes the jobs `ids` from the journal (only the person does
-    /// this): a notice says how many and has Undo while the window is
-    /// open. A failed write says why; the list stays as it was.
+    /// this): a notice says how many and has Undo while the Journal
+    /// shows. A failed write says why; the list stays as it was.
     fn remove_entries(&mut self, ids: Vec<String>) {
         let written = lock(&self.session).remove_cut_entries(&ids);
         match written {
             Ok(()) => {
-                self.ui.journal.picked.clear();
-                self.ui.journal.anchor = None;
+                self.ui.journal.unpick();
                 self.toast(
                     Toast::info(removed(ids.len()))
                         .with_action(ToastAction::RestoreEntries { ids }),
@@ -1355,8 +1177,7 @@ impl FlatCraftApp {
         let written = lock(&self.session).restore_cut_entries(&ids);
         match written {
             Ok(()) => {
-                self.ui.journal.picked.clear();
-                self.ui.journal.anchor = None;
+                self.ui.journal.unpick();
                 self.toast(Toast::info(put_back(ids.len())));
             }
             Err(e) => self.toast(Toast::error(format!("{PUT_BACK_FAILED}{e}"))),
@@ -1364,16 +1185,16 @@ impl FlatCraftApp {
     }
 
     /// What the detail area of the one picked job needs beyond the entry:
-    /// its text fields (filled once per pick), whether its file is there
-    /// (looked at once per pick) and why Use these settings is dimmed (worked out again when the pick or the
-    /// open document changed).
-    fn look_at_pick(&mut self) {
-        let away = away_why(self.ui.workspace).is_some();
+    /// its text fields (filled for each new pick; they stay while a search
+    /// or a filter hides the job), whether its file is there
+    /// (asked on a thread, once per pick) and why Use on the open design is
+    /// dimmed (worked out again when the pick or the open document changed).
+    fn look_at_pick(&mut self, ctx: &egui::Context) {
         let w = &mut self.ui.journal;
+        w.files.take();
         let Some(id) = w.one_picked() else {
-            w.there = None;
+            w.looked = None;
             w.use_why = None;
-            w.edits = Edits::default();
             return;
         };
         let Some(e) = w.loaded(&id).cloned() else {
@@ -1384,7 +1205,7 @@ impl FlatCraftApp {
                 id: Some(id.clone()),
                 // A document name may be longer than a recipe name.
                 recipe: e.recipe.clone().unwrap_or_else(|| {
-                    e.document
+                    detail::design_name(&e)
                         .chars()
                         .take(flatcraft_engine::session::MAX_RECIPE_NAME_CHARS)
                         .collect()
@@ -1392,11 +1213,14 @@ impl FlatCraftApp {
                 note: String::new(),
             };
         }
-        if w.there.as_ref().is_none_or(|(at, _)| *at != id) {
-            let there = e.path.as_ref().is_some_and(|p| (w.file_check)(p));
-            w.there = Some((id.clone(), there));
+        if let Some(file) = &e.path {
+            if w.looked.as_ref() != Some(&id) {
+                w.files.stale(file);
+            }
+            w.files.ask(file, &w.file_check, ctx);
         }
-        if away || w.is_removed(&id) {
+        w.looked = Some(id.clone());
+        if w.is_removed(&id) {
             return;
         }
         let s = lock(&self.session);
@@ -1415,10 +1239,9 @@ impl FlatCraftApp {
 
     /// "Rate..." in the detail: "How did it go?" for the entry `id` as the
     /// journal loaded it, so a job only in an archive opens too and is
-    /// saved from that copy. Only while no other dialog stands over the
-    /// journal.
+    /// saved from that copy. Only while no dialog is open.
     fn rate_loaded(&mut self, id: &str) {
-        if !crate::ui::journal_on_top(&self.ui) || self.ui.journal.is_removed(id) {
+        if crate::ui::modal_open(self) || self.ui.journal.is_removed(id) {
             return;
         }
         let Some(e) = self.ui.journal.loaded(id).cloned() else {
@@ -1436,82 +1259,92 @@ impl FlatCraftApp {
         }
     }
 
-    /// "Use these settings": the plan of the entry `id` for the open
-    /// document, as one `steps.apply` (one undo step), then a notice that
-    /// names what was left out.
+    /// "Use these settings": puts the settings of the entry `id` back on its
+    /// own design, whose tab comes to the front or whose file opens
+    /// ([`Self::make_again`]).
     fn use_settings(&mut self, id: &str) {
-        if away_why(self.ui.workspace).is_some() || self.ui.journal.is_removed(id) {
-            return;
-        }
-        let Some(e) = self.ui.journal.loaded(id).cloned() else {
-            return;
-        };
-        // The click may come from a frame drawn before a job of the open
-        // document waited.
-        let doc = lock(&self.session).doc().id();
-        if let Some(why) = self.doc_job_holds_now(doc) {
-            self.toast(Toast::info(why));
-            return;
-        }
-        match self.apply_entry(&e) {
-            Applied::Done { detail } => {
-                let mut toast = Toast::info(used(&e.document));
-                if let Some(detail) = detail {
-                    toast = toast.with_detail(detail);
-                }
-                self.toast(toast);
-            }
-            Applied::Refused(why) => self.toast(Toast::info(why)),
-            Applied::Failed => {}
+        if let Some((e, after)) = self.settings_of(id) {
+            self.make_again(e, after);
         }
     }
 
-    /// Puts the settings of the job `e` on the active document: its plan
-    /// ([`log_view::use_plan`]) as one `steps.apply` (one undo step). Used
-    /// by Use these settings and Make it again, which say it in their own
-    /// words.
-    pub(crate) fn apply_entry(&mut self, e: &CutEntry) -> Applied {
-        let (plan, doc_id, new_material) = {
-            let s = lock(&self.session);
-            let plan = log_view::use_plan(&s, e);
+    /// "Use on the open design": the same on the design the details named.
+    /// Refused, the person stays here.
+    fn use_here(&mut self, id: &str) {
+        let shown = self.ui.journal.use_why.as_ref();
+        let Some(doc_id) = shown.filter(|(k, _)| k.0 == id).map(|(k, _)| k.1) else {
+            return;
+        };
+        if let Some((e, after)) = self.settings_of(id) {
+            self.put_back_here(doc_id, &e, after);
+        }
+    }
+
+    /// The loaded entry `id` and what follows once its settings are back;
+    /// `None` for a removed job.
+    fn settings_of(&self, id: &str) -> Option<(CutEntry, PutBack)> {
+        let w = &self.ui.journal;
+        let e = w.loaded(id).filter(|_| !w.is_removed(id))?.clone();
+        let after = PutBack::settings(&detail::design_name(&e));
+        Some((e, after))
+    }
+
+    /// Puts the settings of the job `e` on the document `doc_id` while it is
+    /// the active one: its plan ([`log_view::use_plan`]) as one
+    /// `steps.apply` (one undo step). Planned, done and compared under one
+    /// lock, so a change of an agent never counts as this one. Used by
+    /// [`Self::put_back_here`], which says it.
+    pub(crate) fn apply_entry(&mut self, doc_id: u64, e: &CutEntry) -> Applied {
+        let (result, left_out, new_material, undo) = {
+            let mut s = lock(&self.session);
+            if s.doc().id() != doc_id {
+                return Applied::Refused(flatcraft_engine::unlocked::NOT_ACTIVE.into());
+            }
+            let plan = match log_view::use_plan(&s, e) {
+                Ok(p) if p.applied > 0 => p,
+                Ok(p) => return Applied::Refused(nothing_to_use(&p.left_out)),
+                Err(why) => return Applied::Refused(why),
+            };
             let job = &s.doc().document.job;
             // A step whose material changes starts from that material's
             // values (`steps.apply`).
-            let new_material = plan.as_ref().is_ok_and(|p| {
-                p.params["steps"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|it| {
-                        let step = it["id"]
-                            .as_u64()
-                            .and_then(|n| u32::try_from(n).ok())
-                            .and_then(|n| job.step(flatcraft_core::document::StepId(n)));
-                        match (it["material_id"].as_str(), step) {
-                            (Some(m), Some(st)) => st.material_id != m,
-                            _ => false,
-                        }
-                    })
-            });
-            (plan, s.doc().id(), new_material)
+            let new_material = plan.params["steps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|it| {
+                    let step = it["id"]
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .and_then(|n| job.step(flatcraft_core::document::StepId(n)));
+                    match (it["material_id"].as_str(), step) {
+                        (Some(m), Some(st)) => st.material_id != m,
+                        _ => false,
+                    }
+                });
+            let before = s.doc().revision();
+            let result = s.execute("steps.apply", plan.params, Origin::User);
+            let after = s.doc().revision();
+            // The same revision: nothing changed and there is no undo step.
+            let undo = (after != before).then_some((doc_id, after));
+            (result, plan.left_out, new_material, undo)
         };
-        let plan = match plan {
-            Ok(p) if p.applied > 0 => p,
-            Ok(p) => return Applied::Refused(nothing_to_use(&p.left_out)),
-            Err(why) => return Applied::Refused(why),
-        };
-        if self.run_on(doc_id, "steps.apply", plan.params).is_none() {
-            return Applied::Failed;
+        match result {
+            Ok(v) => self.after_command("steps.apply", &v),
+            Err(why) => {
+                self.toast(Toast::error(person_text(&why)));
+                return Applied::Failed;
+            }
         }
-        let detail = (!plan.left_out.is_empty()).then(|| {
-            let mut detail = format!("Left out: {}.", plan.left_out.join(", "));
+        let detail = (!left_out.is_empty()).then(|| {
+            let mut detail = format!("Left out: {}.", left_out.join(", "));
             if new_material {
                 detail.push(' ');
                 detail.push_str(NEW_MATERIAL_VALUES);
             }
             detail
         });
-        Applied::Done { detail }
+        Applied::Done { detail, undo }
     }
 
     /// Keep as a recipe and Rename (`name`), Stop keeping it (`None`) for
@@ -1585,10 +1418,27 @@ impl FlatCraftApp {
         }
     }
 
-    /// Reads the journal again when the session's cut log changed, takes
-    /// a read that came in and lists its entries, while the window is
-    /// open. Never call it while holding the session lock.
-    fn pump_journal(&mut self, ctx: &egui::Context, tz: &jiff::tz::TimeZone) {
+    /// While the Journal shows: reads the journal again when the session's
+    /// cut log changed, takes a read that came in and lists its entries.
+    /// Elsewhere nothing is read, and in the first frame there the
+    /// pictures and the notices of a Remove go, with their Undo. Never call
+    /// it while holding the session lock.
+    pub(crate) fn pump_journal(&mut self, ctx: &egui::Context) {
+        let here = self.ui.workspace == Workspace::Journal;
+        let w = &mut self.ui.journal;
+        let was = std::mem::replace(&mut w.here, here);
+        if !here {
+            if was {
+                w.leave();
+                self.ui
+                    .toasts
+                    .retain(|t| !matches!(t.action, Some(ToastAction::RestoreEntries { .. })));
+            }
+            return;
+        }
+        if !was {
+            w.arrive();
+        }
         let (log, config_dir, developer) = {
             let s = lock(&self.session);
             (s.cut_log(), s.config_dir.clone(), s.prefs.developer)
@@ -1605,54 +1455,49 @@ impl FlatCraftApp {
             w.start_read(ctx, config_dir);
         }
         w.take_read();
-        w.build(developer, now, tz);
+        w.build(developer, now, &jiff::tz::TimeZone::system());
     }
 
-    /// Draws the journal while it is open and does what the person asked
-    /// for.
-    pub(crate) fn draw_journal(&mut self, ctx: &egui::Context) {
-        if !self.ui.journal.open {
+    /// After the Journal drew: lists again when a head changed the order,
+    /// and does what the person asked for in the bar and the details, with
+    /// the session lock released.
+    pub(crate) fn journal_asks(&mut self, ctx: &egui::Context) {
+        let w = &mut self.ui.journal;
+        if !w.here {
             return;
         }
-        let tz = jiff::tz::TimeZone::system();
-        self.pump_journal(ctx, &tz);
-        self.look_at_pick();
-        let asked = draw(ctx, self, &tz);
-        // List again at once when the tool row or a head changed.
-        let w = &mut self.ui.journal;
-        if let Some((developer, now)) = w.last
-            && w.open
-        {
-            let before = w.ids.clone();
-            w.build(developer, now, &tz);
-            if w.ids != before {
-                ctx.request_repaint();
-            }
+        let before = Arc::clone(&w.ids);
+        w.rebuild(&jiff::tz::TimeZone::system());
+        // The details drew before the table: a new pick shows in the next
+        // frame.
+        let new_pick = w.one_picked().filter(|id| w.edits.id.as_ref() != Some(id));
+        if !Arc::ptr_eq(&w.ids, &before) || new_pick.is_some() {
+            ctx.request_repaint();
         }
-        for a in asked {
+        for a in std::mem::take(&mut w.asked) {
             match a {
-                Do::Close => {
-                    self.close_journal();
-                    ctx.request_repaint();
-                    return;
-                }
                 Do::Remove(ids) => self.remove_entries(ids),
                 Do::PutBack(ids) => self.put_entries_back(ids),
-                Do::Reveal(file) => self.apply(ctx, vec![crate::ui::Action::Reveal(file)]),
-                Do::OpenFile(file) => self.apply(ctx, vec![crate::ui::Action::Open(file)]),
+                Do::Reveal(file) => self.apply(ctx, vec![Action::Reveal(file)]),
+                Do::OpenFile(file) => self.apply(ctx, vec![Action::Open(file)]),
                 Do::MakeAgain(id) => {
                     if let Some(e) = self.ui.journal.loaded(&id).cloned()
                         && !self.ui.journal.is_removed(&id)
                     {
-                        self.apply(ctx, vec![crate::ui::Action::MakeAgain(Box::new(e))]);
+                        self.apply(ctx, vec![Action::MakeAgain(Box::new(e))]);
                     }
                 }
                 Do::Rate(id) => self.rate_loaded(&id),
                 Do::Use(id) => self.use_settings(&id),
+                Do::UseHere(id) => self.use_here(&id),
                 Do::Pin { id, name } => self.pin_loaded(&id, Some(&name)),
                 Do::Unpin(id) => self.pin_loaded(&id, None),
                 Do::AddNote { id, text } => self.note_loaded(&id, &text),
                 Do::RemoveNote { id, note } => self.unnote_loaded(&id, &note),
+                Do::GoTo(id) => {
+                    let tz = jiff::tz::TimeZone::system();
+                    self.ui.journal.go_to(&id, &tz);
+                }
             }
             ctx.request_repaint();
         }

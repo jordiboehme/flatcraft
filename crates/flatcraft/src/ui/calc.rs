@@ -220,6 +220,24 @@ pub fn editing(ctx: &egui::Context) -> Option<Id> {
     (e.pass + 1 >= now).then_some(e.id)
 }
 
+/// The value typed into the field `id` that does not count yet, as leaving
+/// the field now would take it, or why it cannot be read: `None` when
+/// nobody types there or when the text is the one it began with.
+pub fn typed<T: Numeric>(
+    ctx: &egui::Context,
+    id: Id,
+    spec: &Number<'_>,
+) -> Option<Result<T, String>> {
+    if editing(ctx) != Some(id) {
+        return None;
+    }
+    let e = ctx.data(|d| d.get_temp::<Edit>(id.with("edit")))?;
+    if e.text.trim() == e.shown.trim() {
+        return None;
+    }
+    Some(spec.of::<T>().read(&e.text, e.start).map(T::from_f64))
+}
+
 /// A dialog button's click (OK, Apply, Save preset). While a number field
 /// is being typed into, the click waits: the field is left first, so its
 /// value counts (or, if it cannot be read, comes back with a toast), and
@@ -328,6 +346,17 @@ impl<'a> Number<'a> {
     /// See [`Number::mixed`].
     pub const fn mixed(mut self, mixed: bool) -> Self {
         self.mixed = mixed;
+        self
+    }
+
+    /// The same field for a value of type `T`: a whole number keeps to the
+    /// limits of its type.
+    fn of<T: Numeric>(mut self) -> Self {
+        if T::INTEGRAL {
+            self.field.integer = true;
+            self.field.min = self.field.min.max(T::MIN.to_f64());
+            self.field.max = self.field.max.min(T::MAX.to_f64());
+        }
         self
     }
 
@@ -441,12 +470,7 @@ pub fn number_seen<T: Numeric>(
     spec: &Number<'_>,
     seen: impl Fn(f64),
 ) -> (Response, bool) {
-    let mut spec = *spec;
-    if T::INTEGRAL {
-        spec.field.integer = true;
-        spec.field.min = spec.field.min.max(T::MIN.to_f64());
-        spec.field.max = spec.field.max.min(T::MAX.to_f64());
-    }
+    let spec = spec.of::<T>();
     let id = ui.make_persistent_id(("flatcraft-number", salt));
     let ctx = ui.ctx().clone();
     let pass = ctx.cumulative_pass_nr();

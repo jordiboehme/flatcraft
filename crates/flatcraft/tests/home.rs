@@ -1190,7 +1190,7 @@ fn the_make_it_again_texts_are_as_written() {
     assert_eq!(recipes::all_recipes(7), "All recipes (7)");
     assert_eq!(
         recipes::ALL_RECIPES_CARD,
-        "Opens the journal with only your recipes."
+        "Goes to the Journal and shows only your recipes."
     );
     assert_eq!(recipes::SHOWN_RECIPES, 4);
     for text in [
@@ -1393,6 +1393,30 @@ fn make_it_again_names_unsaved_changes() {
     }
 }
 
+/// An open tab needs no file: one rule on Home, in Jobs and in the
+/// Journal.
+#[test]
+fn make_it_again_needs_no_file_while_its_tab_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    fox_project(&s, &path);
+    let e = cut("f", "Fox", "2026-12-10T10:00:00Z", Some(&path));
+    pinned(&dir, &e, "Fox");
+    let open = json!({ "path": path });
+    let mut g = s.lock().unwrap();
+    g.execute("project.open", open, Origin::User).unwrap();
+    drop(g);
+    std::fs::remove_file(&path).unwrap();
+    let mut h = home_window(&dir, &s);
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, recipes::MAKE_AGAIN)
+        .click();
+    h.run_plan();
+    assert_eq!(step_force(&s), Some(14));
+}
+
 #[test]
 fn a_gone_file_offers_only_the_settings() {
     let dir = tempfile::tempdir().unwrap();
@@ -1410,7 +1434,16 @@ fn a_gone_file_offers_only_the_settings() {
     assert!(make_again_buttons(&h).is_empty());
     let use_ = h.get_by_role_and_label(Role::Button, jn::USE);
     assert!(use_.accesskit_node().is_disabled());
-    assert!(card_shows(&mut h, Role::Button, jn::USE, jn::NO_DOC));
+    assert!(card_shows(
+        &mut h,
+        Role::Button,
+        jn::USE,
+        recipes::NO_FILE_WHY
+    ));
+    assert_eq!(
+        recipes::NO_FILE_WHY,
+        "There is no file to open. Open a design first, then pick this recipe in the Journal and press Use on the open design."
+    );
 }
 
 #[test]
@@ -1475,8 +1508,9 @@ fn more_recipes_than_shown_link_to_the_journal() {
         recipes::ALL_RECIPES_CARD
     ));
     h.get_by_role_and_label(Role::Button, &all).click();
-    h.run_plan();
-    assert!(app(&h).ui.journal.open);
+    h.step();
+    h.step();
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
     wait_until(&mut h, |a| a.ui.journal.loading());
     h.run_plan();
     assert_eq!(app(&h).ui.journal.rows().len(), 6);
@@ -1488,6 +1522,55 @@ fn more_recipes_than_shown_link_to_the_journal() {
         toggle.accesskit_node().toggled(),
         Some(egui::accesskit::Toggled::True)
     );
+}
+
+/// "All recipes (6)" lists the six it names, whatever the person left in
+/// the Journal: every filter goes back, the order stays.
+#[test]
+fn all_recipes_shows_all_of_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    for i in 0..6 {
+        let at = format!("2026-12-1{i}T10:00:00Z");
+        let e = cut(&format!("c-{i}"), &format!("Doc {i}"), &at, None);
+        pinned(&dir, &e, &format!("Fox {i}"));
+    }
+    let mut h = home_window(&dir, &s);
+    let go = |h: &mut common::AppHarness, to: Workspace| {
+        app_mut(h).ui.workspace = to;
+        h.step();
+        wait_until(h, |a| a.ui.journal.loading());
+        h.run_plan();
+    };
+    let press = |h: &mut common::AppHarness, role: Role, name: &str| {
+        h.get_by_role_and_label(role, name).click();
+        h.run_plan();
+    };
+    go(&mut h, Workspace::Journal);
+    press(&mut h, Role::Button, jn::COL_DOCUMENT);
+    press(&mut h, Role::Button, jn::COL_DOCUMENT);
+    let order: Vec<String> = app(&h).ui.journal.rows().to_vec();
+    assert_eq!(order.first().map(String::as_str), Some("c-5"));
+    press(&mut h, Role::ComboBox, jn::FILTER_MACHINE);
+    // The combo's list: its item is a button, the cells are labels.
+    press(&mut h, Role::Button, "File Output");
+    press(&mut h, Role::Button, jn::REMOVED);
+    press(&mut h, Role::TextInput, jn::SEARCH_NAME);
+    h.get_by_role_and_label(Role::TextInput, jn::SEARCH_NAME)
+        .type_text("zzz");
+    h.run_plan();
+    assert!(app(&h).ui.journal.rows().is_empty());
+    go(&mut h, Workspace::Home);
+    press(&mut h, Role::Button, &recipes::all_recipes(6));
+    wait_until(&mut h, |a| a.ui.journal.loading());
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Journal);
+    assert_eq!(app(&h).ui.journal.rows(), order, "all six, the order stays");
+    let on = |h: &common::AppHarness, name: &str| {
+        let n = h.get_by_role_and_label(Role::Button, name);
+        n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(on(&h, jn::RECIPES) && !on(&h, jn::REMOVED));
 }
 
 #[test]

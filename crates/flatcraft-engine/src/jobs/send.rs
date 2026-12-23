@@ -53,7 +53,7 @@ fn unknown_machine(id: &str) -> CommandError {
 /// Refusal of a send on a plotter preset no machine uses.
 fn no_machine(profile: &PlotterProfile) -> CommandError {
     CommandError::Refused(format!(
-        "No machine uses the plotter preset '{}'. Add a machine for it in Manage machines, or send to another machine.",
+        "No machine uses the plotter preset '{}'. Add a machine for it in Machines, or send to another machine.",
         profile.name
     ))
 }
@@ -160,7 +160,7 @@ fn instant(profile: &PlotterProfile) -> bool {
 /// renamed folder). A send never makes it on its own.
 pub fn folder_missing(dir: &Path) -> String {
     format!(
-        "The save folder {} is not there, so nothing was written. Plug in its drive, or pick another folder in Manage machines.",
+        "The save folder {} is not there, so nothing was written. Plug in its drive, or pick another folder in Machines.",
         dir.display()
     )
 }

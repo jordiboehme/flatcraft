@@ -2205,7 +2205,7 @@ pub fn guide_link_card(setting: GuideSetting) -> String {
         )
     } else {
         format!(
-            "Opens your plotter in Settings, where you change its {name}. Save the plotter as your own preset first, then change one value at a time and cut the test again."
+            "Opens the preset of your plotter in Machines, where you change its {name}. A built-in preset needs your own copy first. Change one value at a time and cut the test again."
         )
     }
 }

@@ -593,7 +593,7 @@ pub struct FrozenJob {
     /// at the click (`JobSettings::roll_width_mm`); `None` is the widest
     /// roll, and a mat ignores it. The Jobs preview draws the roll so.
     pub roll_width_mm: Option<f64>,
-    /// Set for a job that runs again from its stored data: its bytes were
+    /// Set for a job made from the data to run it again: its bytes were
     /// made for [`Again::then`], not for `profile`. `None` for a job frozen
     /// from a document.
     pub again: Option<Again>,

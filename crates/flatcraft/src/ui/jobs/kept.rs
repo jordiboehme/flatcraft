@@ -36,6 +36,7 @@ use flatcraft_engine::unlocked;
 use super::tree::{JobRow, RowKey, Source, Thumb};
 use super::{FlatCraftApp, again, preview};
 use crate::ui::canvas::MaterialFill;
+use crate::ui::file_looks::FileLooks;
 use crate::ui::job_picture::{Decoded, Shows, decode};
 use crate::ui::{Workspace, lock};
 
@@ -120,13 +121,6 @@ struct LookedAt {
     entries: Vec<(String, i64)>,
 }
 
-/// Whether a file is there, or the thread that looks. Each file has its
-/// own: a drive that hangs holds no other.
-enum There {
-    Asked(Receiver<bool>),
-    Said(bool),
-}
-
 /// The answers of the disk and the thread that asks it.
 #[derive(Default)]
 pub struct Kept {
@@ -153,7 +147,7 @@ pub struct Kept {
     build: Option<u64>,
     running: Option<Receiver<Answer>>,
     /// The project files asked for this visit.
-    projects: HashMap<PathBuf, There>,
+    projects: FileLooks,
     /// Goes up with every answer that changes a row.
     pub(super) answers: u64,
 }
@@ -161,16 +155,12 @@ pub struct Kept {
 impl Kept {
     /// True while a thread is at work.
     pub fn looking(&self) -> bool {
-        let asked = |t: &There| matches!(t, There::Asked(_));
-        self.running.is_some() || self.making.is_some() || self.projects.values().any(asked)
+        self.running.is_some() || self.making.is_some() || self.projects.looking()
     }
 
     /// Whether the project `file` is there; `None` until the disk said so.
     pub(super) fn there(&self, file: &Path) -> Option<bool> {
-        match self.projects.get(file)? {
-            There::Asked(_) => None,
-            There::Said(there) => Some(*there),
-        }
+        self.projects.there(file)
     }
 
     /// Takes what the disk said about the project files and asks for
@@ -178,17 +168,9 @@ impl Kept {
     /// (`shown`), only the ones that still look are kept: they are not
     /// asked twice.
     fn look_for(&mut self, file: Option<&Path>, shown: bool, ctx: &egui::Context) {
-        for t in self.projects.values_mut() {
-            if let There::Asked(rx) = t {
-                match rx.try_recv() {
-                    Err(TryRecvError::Empty) => {}
-                    Err(TryRecvError::Disconnected) => *t = There::Said(false),
-                    Ok(there) => *t = There::Said(there),
-                }
-            }
-        }
+        self.projects.take();
         if !shown {
-            self.projects.retain(|_, t| matches!(t, There::Asked(_)));
+            self.projects.forget_all();
             return;
         }
         if let Some(file) = file {
@@ -199,32 +181,13 @@ impl Kept {
     /// Drops the answer about the project `file`, so it is asked again. A
     /// look that still runs stays: a disk that hangs gets no second one.
     pub(super) fn forget_there(&mut self, file: &Path) {
-        if self.there(file).is_some() {
-            self.projects.remove(file);
-        }
+        self.projects.forget(file);
     }
 
     /// Asks once per visit whether the project `file` is there
     /// ([`Self::there`]).
     pub(super) fn ask_there(&mut self, file: &Path, ctx: &egui::Context) {
-        if self.projects.contains_key(file) {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        let (there, of, ctx) = (
-            Arc::clone(&self.files.there),
-            file.to_path_buf(),
-            ctx.clone(),
-        );
-        let started = std::thread::Builder::new()
-            .name("flatcraft-project-file".into())
-            .spawn(move || {
-                let _ = tx.send(there(&of));
-                ctx.request_repaint();
-            });
-        if started.is_ok() {
-            self.projects.insert(file.to_path_buf(), There::Asked(rx));
-        }
+        self.projects.ask(file, &self.files.there, ctx);
     }
 
     /// The fills made for `job`, by step.

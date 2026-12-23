@@ -11,7 +11,6 @@ use common::{
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::Workspace;
-use flatcraft::ui::settings_window::Page;
 use flatcraft_core::test_pattern::{LADDER_AVAILABLE, Preset};
 use flatcraft_engine::patterns::{GUIDE, GUIDE_TITLE};
 use flatcraft_engine::session::Origin;
@@ -223,7 +222,7 @@ fn each_guide_line_links_its_setting() {
         .unwrap();
     assert!(!material.accesskit_node().is_disabled());
 
-    // The blade offset opens the plotter in Settings.
+    // The blade offset opens the preset in Machines.
     h.query_all_by_role_and_label(Role::Button, "Blade offset...")
         .next()
         .unwrap()
@@ -235,8 +234,9 @@ fn each_guide_line_links_its_setting() {
         .click();
     h.run_plan();
     let a = app(&h);
-    assert!(a.ui.show_settings);
-    assert_eq!(a.ui.settings.page, Page::Plotters);
+    assert!(!a.ui.show_settings);
+    assert_eq!(a.ui.workspace, Workspace::Machines);
+    assert_eq!(a.ui.manage.tab, flatcraft::ui::machines::Tab::Presets);
 }
 
 #[test]

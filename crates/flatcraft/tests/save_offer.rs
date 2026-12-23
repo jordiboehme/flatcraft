@@ -1389,11 +1389,11 @@ fn a_dialog_over_a_saving_check_stays_on_top() {
         h.step();
     }
     let open = check_open(&h);
-    h.get_by_role_and_label(Role::Tab, "Plotters").click();
+    h.get_by_role_and_label(Role::Tab, "Appearance").click();
     for _ in 0..5 {
         h.step();
     }
-    let reacts = h.query_by_label("Silhouette Cameo 2").is_some();
+    let reacts = h.query_by_label("Theme: Dark").is_some();
     go.send(()).unwrap();
     assert!(open, "the saving check stays");
     assert!(reacts, "Settings takes the click");

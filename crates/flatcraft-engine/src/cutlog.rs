@@ -181,7 +181,7 @@ pub enum Calibration {
 }
 
 /// Why a calibration cut cannot be rated good or bad.
-pub const CALIBRATION_NOT_RATED: &str = "This was an offset test series, not a cut of your design, so it is not rated good or bad. Look at the tiles, pick the one that came out best and put its offset into the plotter preset in Settings, under Profiles, Plotters.";
+pub const CALIBRATION_NOT_RATED: &str = "This was an offset test series, not a cut of your design, so it is not rated good or bad. Look at the tiles, pick the one that came out best and put its offset into the plotter preset in Machines, under Presets.";
 
 /// Why a test machine job cannot be rated good or bad.
 pub const TEST_NOT_RATED: &str =

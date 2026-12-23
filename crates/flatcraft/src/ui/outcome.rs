@@ -137,7 +137,7 @@ pub const DEPTH_UNKNOWN: &str = "FlatCraft does not know the blade depth of this
 const DEPTH_AUTO_WHY: &str = "This blade sets its depth itself (or FlatCraft does not know it), so there is no number to give.";
 const NEW_BLADE_HINT: &str = "Tick it when a fresh blade went in for this cut. FlatCraft counts the blade's age from now on, like a trip meter: a worn blade cuts shallower.";
 const NEW_BLADE_WHY: &str =
-    "This cut names no machine of yours, so there is no blade to note. Use Manage machines.";
+    "This cut names no machine of yours, so there is no blade to note. Pick the blade in Machines.";
 const NOTE_HINT: &str = "What you want to remember about this cut: the roll, the room, what to change next time. It stays with the cut on this computer.";
 const TROUBLESHOOT_HINT: &str = "Saves your answers, then opens the helper for cuts that went wrong. It walks you through the mat, the blade and the material, one check at a time.";
 const NOT_THROUGH_HINT: &str = "The square stays in the material: the blade needs more force.";
