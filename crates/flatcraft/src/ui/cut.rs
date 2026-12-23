@@ -1709,8 +1709,9 @@ fn export_machine(snap: &Snapshot) -> bool {
 }
 
 /// The step picker at the top of the Plan panel of a document of several
-/// steps: a row per step in cut order, in its colour, with the square of its
-/// material colour when it has one and its estimated time; a click makes that step active, so its plan shows. Under it the
+/// steps: a row per step in cut order, with the square of its material
+/// colour, or the dot of its step colour when it has none, and its estimated
+/// time; a click makes that step active, so its plan shows. Under it the
 /// time of the whole job.
 fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let key = snap.estimate_key();
@@ -1744,10 +1745,12 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
         let mut on_square = false;
         if ui.is_rect_visible(rect) {
             let fill = if step.active {
-                colour.gamma_multiply(0.2)
+                tint.gamma_multiply(0.2)
             } else if row.hovered() {
                 t.surface
             } else {
+            // A step with a square shows no second colour.
+            let tint = step.material_colour.map_or(colour, |_| t.text_dim);
                 Color32::TRANSPARENT
             };
             let p = ui.painter();
@@ -1756,7 +1759,10 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
                 rect.left() + metrics::SPACE_8 + metrics::ICON_COMPACT / 2.0,
                 rect.center().y,
             );
-            p.circle_filled(dot, metrics::ICON_COMPACT / 3.0, colour);
+            // One mark a step: the colour of its sheet, else its line colour.
+            if step.material_colour.is_none() {
+                p.circle_filled(dot, metrics::ICON_COMPACT / 3.0, colour);
+            }
             let right = p.text(
                 egui::pos2(rect.right() - metrics::SPACE_8, rect.center().y),
                 Align2::RIGHT_CENTER,
@@ -1764,17 +1770,14 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
                 font.clone(),
                 if failed { t.warn_text } else { t.text_dim },
             );
-            let mut left = dot.x + metrics::ICON_COMPACT / 2.0 + metrics::SPACE_4;
+            let left = dot.x + metrics::ICON_COMPACT / 2.0 + metrics::SPACE_4;
             if let Some(colour) = step.material_colour {
-                let square = egui::Rect::from_center_size(
-                    egui::pos2(left + metrics::MARKER_W / 2.0, rect.center().y),
-                    egui::Vec2::splat(metrics::MARKER_W),
-                );
+                let size = egui::Vec2::splat(metrics::MARKER_W);
+                let square = egui::Rect::from_center_size(dot, size);
                 let r = ui.interact(square, row.id.with("sheet"), Sense::hover());
                 let s = Swatch::named(colour);
                 super::jobs::panel::paint_swatch(ui, t, &s, square, &r);
                 on_square = super::jobs::panel::swatch_card(ui, &s, &r);
-                left = square.right() + metrics::SPACE_4;
             }
             blocks::one_line(
                 p,
