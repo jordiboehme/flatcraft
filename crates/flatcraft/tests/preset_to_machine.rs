@@ -1605,6 +1605,80 @@ fn designs_that_part_ways_get_a_notice_each() {
     }
 }
 
+/// Garage goes too: the notice that the design goes there is no longer true,
+/// and only the new one stays.
+#[test]
+fn an_old_notice_of_where_a_design_goes_leaves_for_the_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let three = [
+        (CAMEO, "Kitchen", "SER1"),
+        (CAMEO, "Garage", "SER2"),
+        (CAMEO, "Shed", "SER3"),
+    ];
+    let (s, ids, _) = rig(&dir, &three, Vec::new());
+    let doc = active_doc(&s);
+    let mut h = window(&dir, &s, WIDE);
+    let all = |h: &AppHarness| -> Vec<String> {
+        let toasts = app(h).ui.toasts.iter();
+        toasts.map(|t| t.text.clone()).collect()
+    };
+    app_mut(&mut h).remove_machine(&ids[0], None);
+    h.run_plan();
+    let first = goes_to(&mut h, &s, doc).0;
+    assert_eq!(all(&h).len(), 1, "{:?}", all(&h));
+    let (gone, stays) = match first.as_str() {
+        "Garage" => (&ids[1], "Shed"),
+        _ => (&ids[2], "Garage"),
+    };
+    app_mut(&mut h).remove_machine(gone, None);
+    h.run_plan();
+    let want = format!("Untitled 1 goes to {stays} now. It cannot go to {first} any more.");
+    assert_eq!(all(&h), [want]);
+}
+
+/// The own preset of the machine changes in place and allows less. Cmd+Z
+/// brings no force it does not allow, and says so; the notice's Undo and the
+/// design's own work in both orders after that.
+#[test]
+fn undo_beside_a_change_in_place() {
+    for notice_first in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+        let (s, ids, _) = rig(&dir, &[(COPY, "Kitchen", "SER1")], Vec::new());
+        run(&s, "job.set_plotter", json!({ "id": COPY }));
+        let doc = active_doc(&s);
+        let mut h = window(&dir, &s, WIDE);
+        for force in [19, 5] {
+            run(&s, "job.set_overrides", json!({ "force": force }));
+            h.run_plan();
+        }
+        let force = |s: &SharedSession| cut_values(s, doc).1;
+        let said = "Kitchen changed.".to_string();
+        let less = |p: &mut flatcraft_device::PlotterProfile| p.force_range = [1, 12];
+        assert!(app_mut(&mut h).change_preset_of(&ids[0], said, less));
+        h.run_plan();
+        assert_eq!(preset_of(dir.path(), &ids[0]), COPY, "in place");
+        if notice_first {
+            click_undo(&mut h);
+            run(&s, "edit.undo", json!({}));
+            h.run_plan();
+            assert_eq!(force(&s), Some(19), "allowed again");
+            continue;
+        }
+        run(&s, "edit.undo", json!({}));
+        h.run_plan();
+        assert_eq!(force(&s), None);
+        assert!(shows_notice(
+            &h,
+            "The plotter preset of Kitchen does not allow what you had set."
+        ));
+        click_undo(&mut h);
+        assert_eq!(values(&s, COPY).force_range, [1, 33]);
+        run(&s, "edit.redo", json!({}));
+        assert_eq!(force(&s), Some(5));
+    }
+}
+
 /// The pick of a design counts, and only a design on the old preset of its
 /// machine takes the new one.
 #[test]

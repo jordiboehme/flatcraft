@@ -81,8 +81,9 @@ impl Session {
             let id = serde_json::json!({ "id": before.plotter_id });
             self.execute_in(doc, "job.set_plotter", id, Origin::User)?;
         }
-        let plotter = self.profiles.plotter(&before.plotter_id).ok();
-        // The preset may allow less now than it did then.
+        // The preset it is cut with, which may allow less now than it did
+        // then.
+        let plotter = self.destination(doc).ok().map(|to| to.plotter);
         let allows = |value: Option<u32>, range: &dyn Fn(&PlotterProfile) -> [u32; 2]| {
             let range = plotter.as_ref().map(range);
             value.is_none_or(|v| range.is_none_or(|[lo, hi]| (lo..=hi).contains(&v)))

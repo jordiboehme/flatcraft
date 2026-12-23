@@ -703,6 +703,10 @@ fn in_use(s: &SharedSession) -> Vec<InUse> {
     all
 }
 
+fn lock(s: &SharedSession) -> std::sync::MutexGuard<'_, flatcraft_engine::Session> {
+    s.lock().unwrap()
+}
+
 /// Where every open design goes.
 fn all_go(s: &SharedSession) -> Vec<(u64, Option<MachineId>)> {
     let g = s.lock().unwrap();
@@ -715,6 +719,8 @@ fn any_order(from: u64, runs: u64) {
     let mut asked = 0;
     // Undos and Redos, those of the notices, and values left out.
     let (mut backs, mut notices, mut gone) = (0, 0, 0);
+    // Changes of a preset, their Undos, and values it does not allow.
+    let (mut in_place, mut copies, mut changes_back, mut too_much) = (0, 0, 0, 0);
     for run_no in from + 1..=from + runs {
         let mut seed = run_no.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let dir = tempfile::tempdir().unwrap();
@@ -754,7 +760,51 @@ fn any_order(from: u64, runs: u64) {
             // 1: an Undo or a Redo, 2: the Undo of a notice.
             let mut back = 0;
             let mut old_ones: Vec<Option<MachineId>> = Vec::new();
-            let what = match next(&mut seed, 22) {
+            let what = match next(&mut seed, 28) {
+                // The values of a machine's preset: "Save for ...", in place
+                // or in a copy.
+                22..=25 => {
+                    let id = any(&mut seed);
+                    let n = next(&mut seed, 5);
+                    let change = |p: &mut flatcraft_device::PlotterProfile| match n {
+                        0 => p.force_range[1] = if p.force_range[1] > 12 { 12 } else { 33 },
+                        1 => p.speed_range[1] = if p.speed_range[1] > 3 { 3 } else { 10 },
+                        2 => p.axis.mirror_x = !p.axis.mirror_x,
+                        3 => p.scale_x = if p.scale_x > 1.005 { 1.0 } else { 1.01 },
+                        _ => p.passes_range[1] = if p.passes_range[1] > 1 { 1 } else { 20 },
+                    };
+                    let old = lock(&s).machines.get(&id).unwrap().profile_id.clone();
+                    let done =
+                        app_mut(&mut h).change_preset_of(&id, "Changed.".to_string(), change);
+                    let new = lock(&s).machines.get(&id).unwrap().profile_id.clone();
+                    if done {
+                        let kind = if new == old {
+                            &mut in_place
+                        } else {
+                            &mut copies
+                        };
+                        *kind += 1;
+                    }
+                    format!("change {n} of {old} for {id:?}: {done}, {new}")
+                }
+                // "Save" on a preset that others may use too.
+                26 | 27 => {
+                    let own = lock(&s).profiles.plotters();
+                    let own: Vec<_> = own.into_iter().filter(|p| !p.system).collect();
+                    let info = own[next(&mut seed, own.len())].clone();
+                    let mut p = lock(&s).profiles.plotter(&info.id).unwrap();
+                    match next(&mut seed, 2) {
+                        0 => p.force_range[1] = if p.force_range[1] > 12 { 12 } else { 33 },
+                        _ => p.axis.mirror_y = !p.axis.mirror_y,
+                    }
+                    let save = flatcraft::ui::profiles_window::Request::SavePlotter {
+                        profile: Box::new(p),
+                        parent: info.inherits.clone(),
+                        new: false,
+                    };
+                    flatcraft::ui::profiles_window::apply(app_mut(&mut h), save);
+                    format!("save {}", info.id)
+                }
                 10..=12 => {
                     let force = 2 + next(&mut seed, 18);
                     let v = match next(&mut seed, 3) {
@@ -762,8 +812,12 @@ fn any_order(from: u64, runs: u64) {
                         1 => json!({ "force": force, "speed": 1 + next(&mut seed, 6) }),
                         _ => json!({ "force": force, "passes": 1 + next(&mut seed, 3) }),
                     };
-                    run(&s, "job.set_overrides", v.clone());
-                    format!("overrides {v}")
+                    let set = lock(&s).execute(
+                        "job.set_overrides",
+                        v.clone(),
+                        flatcraft_engine::session::Origin::User,
+                    );
+                    format!("overrides {v}: {:?}", set.err())
                 }
                 13 => {
                     // The names of these blades mean a Cameo.
@@ -860,9 +914,15 @@ fn any_order(from: u64, runs: u64) {
                             notice = true;
                             old_ones.extend(design.iter().map(|d| d.before.machine.clone()));
                         }
+                        if let Some(ToastAction::ValuesBack { .. }) = &t.action {
+                            notice = true;
+                        }
                     }
                     if let Some(b) = undo.filter(|_| notice) {
+                        let before = lock(&s).profiles.revision();
                         b.click();
+                        h.run_plan();
+                        changes_back += usize::from(lock(&s).profiles.revision() != before);
                         back = 2;
                         notices += 1;
                         // It takes the design of its notice back where it was,
@@ -915,6 +975,34 @@ fn any_order(from: u64, runs: u64) {
                     );
                 }
             }
+            // A speed or a force the preset does not allow any more is refused,
+            // never cut, until the person takes it away.
+            let far = {
+                let g = lock(&s);
+                let p = g.plan_plotter().unwrap();
+                let step = g.doc().document.job.primary();
+                step.speed.is_some_and(|v| v > p.speed_range[1])
+                    || step.force.is_some_and(|v| v > p.force_range[1])
+                    || step.passes.is_some_and(|v| v > p.passes_range[1])
+            };
+            if far {
+                assert_ne!(back, 1, "{trail_}: an Undo brought it");
+                too_much += 1;
+                let (p, step) = {
+                    let g = lock(&s);
+                    let step = g.doc().document.job.primary().clone();
+                    (g.plan_plotter().unwrap(), step)
+                };
+                if step.speed.is_some_and(|v| v > p.speed_range[1])
+                    || step.force.is_some_and(|v| v > p.force_range[1])
+                {
+                    let origin = flatcraft_engine::session::Origin::User;
+                    let plan = lock(&s).execute("job.preview", json!({}), origin);
+                    assert!(plan.is_err(), "{trail_}: {:?} on {}", step, p.id);
+                }
+                run(&s, "job.set_overrides", json!({ "clear": true }));
+                h.run_plan();
+            }
             let says = every_answer(&mut h, &s, &trail_);
             asked += 1;
             let g = s.lock().unwrap();
@@ -932,7 +1020,7 @@ fn any_order(from: u64, runs: u64) {
         }
     }
     eprintln!(
-        "{asked} times every answer was the same, {backs} Undos and Redos, {gone} left a value out, {notices} Undos of a notice"
+        "{asked} times every answer was the same, {backs} Undos and Redos, {gone} left a value out, {notices} Undos of a notice, {in_place} presets changed in place, {copies} in a copy, {changes_back} taken back, {too_much} times a value the preset does not allow"
     );
 }
 

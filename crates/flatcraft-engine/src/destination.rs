@@ -20,7 +20,7 @@ use flatcraft_core::document::Document;
 use flatcraft_device::{PlotterProfile, TransportSpec};
 
 use crate::commands::profile_error;
-use crate::in_use::BladeIn;
+use crate::in_use::{BladeIn, Limits};
 use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
 use crate::session::{CommandError, Session};
 
@@ -46,6 +46,9 @@ pub struct Goes {
     pub values: Option<MachineId>,
     /// The blade in that machine.
     pub blade: Option<BladeIn>,
+    /// What the preset allows; `None` while it cannot be read. A preset can
+    /// change in place, with the same id.
+    pub limits: Option<Limits>,
 }
 
 impl Destination {
@@ -239,7 +242,9 @@ impl Session {
                 let played = flatcraft_device::imitated(plotter_id);
                 let played = played.and_then(|p| self.machine_for(None, p));
                 let values = machine.or(played).map(|m| m.id.clone());
+                let limits = self.profiles.plotter(preset).ok();
                 Goes {
+                    limits: limits.map(|p| Limits::of(&p)),
                     machine: machine.map(|m| m.id.clone()),
                     preset: preset.to_string(),
                     blade: values.as_ref().and_then(|id| self.blade_in(id)),

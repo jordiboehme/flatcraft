@@ -2873,6 +2873,8 @@ pub(crate) fn change_stored(
     if p == before {
         return Ok((before, p));
     }
+    // What the designs cut with was allowed until now.
+    s.note_in_use();
     p.id = id.to_string();
     let infos = s.profiles.plotters();
     let info = infos.into_iter().find(|i| i.id == id);

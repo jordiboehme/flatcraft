@@ -141,6 +141,24 @@ fn each_value_is_looked_at_on_its_own() {
     assert_eq!(values(&s), (Some(3), Some(19), None));
 }
 
+/// What an Undo leaves out is not lost: a Redo and an Undo later it is back
+/// where it was in use.
+#[test]
+fn going_back_and_forth_loses_nothing() {
+    let d = dirs();
+    let (mut s, doc, ids) = two(&d);
+    set(&mut s, json!({ "force": 19 }));
+    let before = s.doc().document.job.clone();
+    set(&mut s, json!({ "force": 5 }));
+    s.pick_machine(doc, Some(ids[1].clone()));
+    agent(&mut s, "edit.undo");
+    assert_eq!(values(&s).1, None);
+    agent(&mut s, "edit.redo");
+    s.pick_machine(doc, Some(ids[0].clone()));
+    agent(&mut s, "edit.undo");
+    assert_eq!(s.doc().document.job, before);
+}
+
 /// The machine is gone, and an agent undoes and reads the preview at once:
 /// no window looked in between.
 #[test]
@@ -220,6 +238,46 @@ fn a_pick_that_does_not_fit_yet_moves_nothing() {
     }
     run(&mut s, "job.set_plotter", json!({ "id": CAMEO }));
     assert_eq!(s.goes_to(doc).machine.as_ref(), Some(&ids[1]));
+}
+
+/// The preset of Kitchen changes in place and allows less. What was in use
+/// there before does not come back then, and does when it is allowed again.
+#[test]
+fn a_force_the_preset_no_longer_allows_stays_out() {
+    let d = dirs();
+    let (mut s, doc, ids) = two(&d);
+    let mut own = s.profiles.plotter(CAMEO).unwrap();
+    own.id = "own".into();
+    let allow = |s: &mut Session, own: &flatcraft_device::PlotterProfile, hi: u8| {
+        s.note_in_use();
+        let mut p = own.clone();
+        p.force_range = [1, hi];
+        s.profiles.save_user_plotter(&p, CAMEO).unwrap();
+    };
+    allow(&mut s, &own, 33);
+    let m = s.machines.list.iter_mut().find(|m| m.id == ids[0]);
+    m.unwrap().profile_id = "own".into();
+    assert_eq!(s.goes_to(doc).preset, "own");
+    set(&mut s, json!({ "force": 19 }));
+    set(&mut s, json!({ "force": 5 }));
+    let before = s.goes_to(doc);
+    allow(&mut s, &own, 12);
+    assert_ne!(s.goes_to(doc), before, "part of every key");
+    let reply = agent(&mut s, "edit.undo");
+    assert_eq!(values(&s).1, None);
+    assert_eq!(reply["cleared_overrides"], json!(["force"]));
+    let left = s.take_left_out();
+    assert!(left[0].1.not_allowed);
+    assert_eq!(left[0].1.from.as_deref(), Some("Kitchen"));
+    // Set while it was allowed, still there when it no longer was.
+    allow(&mut s, &own, 33);
+    set(&mut s, json!({ "force": 19 }));
+    allow(&mut s, &own, 12);
+    set(&mut s, json!({ "force": 5 }));
+    agent(&mut s, "edit.undo");
+    assert_eq!(values(&s).1, None);
+    agent(&mut s, "edit.redo");
+    assert_eq!(values(&s).1, Some(5));
 }
 
 /// A person who never changes the machine or the blade gets every state

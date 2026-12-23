@@ -9,16 +9,45 @@
 //! the machine or the blade has had every value they get back in use right
 //! there, so for them Undo gives back exactly what was.
 
-use flatcraft_core::document::{Step, Tool};
+use flatcraft_core::document::{Document, Step, Tool};
+use flatcraft_device::PlotterProfile;
 
 use crate::machines::{self, MachineId};
-use crate::session::Session;
+use crate::session::{DocState, Session};
 
 /// The blade in a machine at one moment: its id, and when a new one went in.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BladeIn {
     pub id: Option<String>,
     pub new_at: Option<String>,
+}
+
+/// The speed, force and passes a preset allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Limits {
+    speed: [u32; 2],
+    force: [u32; 2],
+    passes: [u32; 2],
+}
+
+impl Limits {
+    pub fn of(p: &PlotterProfile) -> Self {
+        Self {
+            speed: p.speed_range.map(u32::from),
+            force: p.force_range.map(u32::from),
+            passes: p.passes_range,
+        }
+    }
+
+    /// Whether the value `name` ("speed", "force" or "passes") is allowed.
+    fn allow(&self, name: &str, value: u32) -> bool {
+        let [lo, hi] = match name {
+            "speed" => self.speed,
+            "force" => self.force,
+            _ => [self.passes[0].max(1), self.passes[1]],
+        };
+        (lo..=hi).contains(&value)
+    }
 }
 
 /// What an open design remembers about the machines it went to.
@@ -30,6 +59,9 @@ pub(crate) struct InUse {
     last: Vec<LastMachine>,
     /// What the last Undo or Redo left out and nobody was told yet.
     left_out: Option<LeftOut>,
+    /// The steps with the values the last Undo or Redo left out, while the
+    /// document is as it left it: its revision.
+    whole: Option<(u64, Vec<Step>)>,
 }
 
 /// One value a step was cut with.
@@ -42,6 +74,8 @@ struct Value {
     blade_setting: Option<u8>,
     machine: Option<MachineId>,
     blade: Option<BladeIn>,
+    /// The preset of the machine allowed it then.
+    allowed: bool,
     /// The design's preset then.
     plotter: String,
     /// The machine's name then, to say it also when the machine is gone.
@@ -64,6 +98,9 @@ pub struct LeftOut {
     /// The name of the machine they were in use on; `None` when there was
     /// none.
     pub from: Option<String>,
+    /// They were in use on the machine of now, and its preset does not allow
+    /// them any more.
+    pub not_allowed: bool,
     /// The design still has values of its own.
     pub others: bool,
 }
@@ -77,6 +114,21 @@ fn values_of(step: &Step) -> impl Iterator<Item = (&'static str, u32)> {
     ]
     .into_iter()
     .filter_map(|(name, v)| v.map(|v| (name, v)))
+}
+
+impl DocState {
+    /// The document as an Undo or a Redo remembers it: with the values the one
+    /// right before it left out, so going back and forth loses nothing. They
+    /// hold again where they were in use.
+    pub(crate) fn whole_document(&self) -> Document {
+        let mut document = self.document.clone();
+        if let Some((revision, steps)) = &self.in_use.whole
+            && *revision == self.revision()
+        {
+            document.job.steps.clone_from(steps);
+        }
+        document
+    }
 }
 
 impl Session {
@@ -113,6 +165,7 @@ impl Session {
                         blade_setting: step.blade_setting,
                         machine: goes.values.clone(),
                         blade: goes.blade.clone(),
+                        allowed: goes.limits.is_none_or(|l| l.allow(name, value)),
                         plotter: doc.document.job.plotter_id.clone(),
                         on: on.clone(),
                     };
@@ -165,7 +218,8 @@ impl Session {
     /// machine it had for that plotter model again, while no pick of the
     /// person counts. Then every speed, force and number of passes that was
     /// not in use on the machine, blade and material of now goes, and the
-    /// material's own holds again. Part of that Undo, so no step of its own.
+    /// material's own holds again. So does one the preset allowed there and
+    /// does not allow any more: a preset can change in place. Part of that Undo, so no step of its own.
     /// Returns the names of what it left out.
     pub(crate) fn settle_history(&mut self, doc_id: u64, plotter: &str) -> Vec<&'static str> {
         let Ok(i) = self.doc_index(doc_id) else {
@@ -175,11 +229,15 @@ impl Session {
             self.back_to_last(doc_id);
         }
         let goes = self.goes_to(doc_id);
+        let on = goes.values.as_ref().and_then(|id| self.machines.get(id));
+        let on = on.map(|m| m.name.clone());
         let state = &mut self.docs[i];
         let plotter_id = state.document.job.plotter_id.clone();
         let mut from = None;
+        let mut not_allowed = true;
         let mut gone: Vec<&'static str> = Vec::new();
         let known = &state.in_use.values;
+        let whole = state.document.job.steps.clone();
         for step in &mut state.document.job.steps {
             let cut = step.clone();
             for (name, value) in values_of(&cut) {
@@ -191,9 +249,15 @@ impl Session {
                         && v.blade_setting == cut.blade_setting
                 };
                 let here = |v: &Value| v.machine == goes.values && v.blade == goes.blade;
-                if known.iter().filter(same).any(here) {
+                let mut there = known.iter().filter(same).filter(|v| here(v)).peekable();
+                let was_here = there.peek().is_some();
+                let allowed = goes.limits.is_none_or(|l| l.allow(name, value));
+                // One that was never allowed (a project of another computer)
+                // comes back as it was.
+                if was_here && (allowed || !there.any(|v| v.allowed)) {
                     continue;
                 }
+                not_allowed &= was_here;
                 match name {
                     "speed" => step.speed = None,
                     "force" => step.force = None,
@@ -201,7 +265,10 @@ impl Session {
                 }
                 // The job that came back was on this preset.
                 let then = |v: &&Value| same(v) && v.plotter == plotter_id;
-                from = from.or_else(|| known.iter().rev().find(then)?.on.clone());
+                from = from.or_else(|| match was_here {
+                    true => on.clone(),
+                    false => known.iter().rev().find(then)?.on.clone(),
+                });
                 if !gone.contains(&name) {
                     gone.push(name);
                 }
@@ -212,10 +279,13 @@ impl Session {
         state.in_use.left_out = (!gone.is_empty()).then(|| LeftOut {
             values: gone.clone(),
             from,
+            not_allowed,
             others: (state.document.job.steps.iter()).any(|s| values_of(s).next().is_some()),
         });
+        state.in_use.whole = None;
         if !gone.is_empty() {
             state.touch();
+            state.in_use.whole = Some((state.revision(), whole));
         }
         gone
     }

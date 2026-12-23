@@ -68,7 +68,7 @@ fn done(s: &mut Session, doc_id: u64, plotter: &str) -> Result<Value, CommandErr
 
 fn run_undo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, CommandError> {
     let st = history_target(s, p.doc_id)?;
-    let current = st.document.clone();
+    let current = st.whole_document();
     let (doc_id, plotter) = (st.id(), current.job.plotter_id.clone());
     let mut previous = st
         .undo
@@ -99,7 +99,7 @@ command!(
 
 fn run_redo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, CommandError> {
     let st = history_target(s, p.doc_id)?;
-    let current = st.document.clone();
+    let current = st.whole_document();
     let (doc_id, plotter) = (st.id(), current.job.plotter_id.clone());
     let mut next = st
         .undo

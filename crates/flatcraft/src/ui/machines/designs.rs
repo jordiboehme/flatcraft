@@ -34,6 +34,8 @@ pub fn go_elsewhere(n: usize, machine: &str, old: &str) -> String {
 pub(crate) struct Kept {
     from: Option<From>,
     designs: HashMap<u64, Went>,
+    /// The notices that say where designs go: the toast and its designs.
+    told: Vec<(u64, Vec<u64>)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -85,6 +87,9 @@ fn left_out_text(design: &str, left: &LeftOut) -> String {
         _ => "values".to_string(),
     };
     match &left.from {
+        Some(on) if left.not_allowed => format!(
+            "{design} cuts with the {what} of its material now. The plotter preset of {on} does not allow what you had set."
+        ),
         Some(old) if !left.others => values_left_out(design, old),
         Some(old) => format!(
             "{design} cuts with the {what} of its material now. What you had set was for the blade that was in {old}."
@@ -191,13 +196,27 @@ impl FlatCraftApp {
             let text = left_out_text(&self.doc_name(doc), &left);
             self.toast(Toast::info(text));
         }
+        // An older notice about designs that go somewhere else again now is
+        // no longer true.
+        let moved: Vec<u64> = notes.iter().flat_map(|n| n.2.iter().copied()).collect();
+        let mut told = std::mem::take(&mut self.ui.manage.kept.told);
+        told.retain(|(toast, docs)| {
+            let past = docs.iter().all(|d| moved.contains(d));
+            if past {
+                self.ui.toasts.retain(|t| t.id != *toast);
+            }
+            !past && self.ui.toasts.iter().any(|t| t.id == *toast)
+        });
         for (machine, old, docs) in notes {
             let text = match docs.as_slice() {
                 [doc] => goes_elsewhere(&self.doc_name(*doc), &machine, &old),
                 _ => go_elsewhere(docs.len(), &machine, &old),
             };
-            self.toast(Toast::warning(text).sticky());
+            let toast = Toast::warning(text).sticky();
+            told.push((toast.id, docs));
+            self.toast(toast);
         }
+        self.ui.manage.kept.told = told;
     }
 
     /// The job of the open design `doc` now, and the machine it goes to.
