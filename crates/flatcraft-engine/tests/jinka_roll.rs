@@ -15,6 +15,8 @@ fn jinka_roll(d: &Dirs) -> flatcraft_engine::Session {
     run(&mut s, "job.set_plotter", json!({ "id": JINKA }));
     run(&mut s, "job.set_media", json!({ "id": "roll" }));
     run(&mut s, "job.set_roll_width", json!({ "width_mm": 200 }));
+    // Where Layout has it: these tests are about the mirror.
+    run(&mut s, "job.set_start_at_origin", json!({ "on": false }));
     s
 }
 

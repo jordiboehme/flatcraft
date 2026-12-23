@@ -125,6 +125,8 @@ pub struct TypeFile {
     pub overcut_mm: f64,
     #[serde(default)]
     pub corner_mode: CornerModeSpec,
+    /// Does nothing: FlatCraft up to 0.3.1 warned about curves tighter than
+    /// this. Kept so files with it load, and keep it when they are saved.
     #[serde(default)]
     pub min_radius_mm: Option<f64>,
     #[serde(default)]
@@ -157,6 +159,7 @@ pub struct FactsOverride {
     pub overcut_mm: Option<f64>,
     #[serde(default)]
     pub corner_mode: Option<CornerModeSpec>,
+    /// Does nothing, see [`TypeFile::min_radius_mm`].
     #[serde(default)]
     pub min_radius_mm: Option<f64>,
     #[serde(default)]

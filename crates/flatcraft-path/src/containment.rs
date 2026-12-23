@@ -1104,6 +1104,11 @@ impl KeptMaterial {
         self.kept_by(&d, p)
     }
 
+    /// Whether some object keeps the sheet round it: it is Stencil or Both.
+    pub fn keeps_sheet(&self) -> bool {
+        self.sheets > 0
+    }
+
     /// The rule of [`Self::is_kept`] for a point `p` with the ring depths
     /// `d` of every object. Kept wins across objects:
     /// - a piece of a Pieces or a Both object (odd depth);

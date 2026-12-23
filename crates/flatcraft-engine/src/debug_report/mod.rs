@@ -141,9 +141,8 @@ impl Snapshot {
         let doc = s.doc();
         let d = &doc.document;
         let focus = machine.cloned().or_else(|| {
-            s.machines
-                .for_plotter(&s.profiles, &d.job.plotter_id)
-                .map(|m| m.id.clone())
+            let to = s.destination(doc.id()).ok()?;
+            to.machine.map(|m| m.id)
         });
         // The developer presets (the test machine) are left out of
         // `plotters()`, but a machine may use one.

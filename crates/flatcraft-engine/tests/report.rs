@@ -1605,6 +1605,8 @@ fn narrow_roll(width: f64) -> T {
 #[test]
 fn a_pattern_that_cannot_fit_offers_no_fix() {
     let mut t = narrow_roll(100.0);
+    // As Layout has it: at the origin the whole job gets one issue.
+    run(&mut t.s, "job.set_start_at_origin", json!({ "on": false }));
     let width = area_width(&mut t.s);
     let r = run(&mut t.s, "tools.test_patterns", json!({}));
     // Held at its smallest, still wider than the area.

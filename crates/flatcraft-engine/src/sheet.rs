@@ -18,10 +18,10 @@ use flatcraft_core::document::{
 use flatcraft_core::line_style::LineStyle;
 use flatcraft_path::touching::touching_outlines;
 use flatcraft_path::{Compensation, OtherStep, PipelineSettings, PlacedPath, Polyline};
-use kurbo::{Point, Rect};
+use kurbo::{Point, Rect, Vec2};
 
 use crate::cutgeom::{self, CutGeometry, CutPiece};
-use crate::job::{JOIN_TOLERANCE_MM, JobInput, JobObject, place_pieces, plan_area};
+use crate::job::{JOIN_TOLERANCE_MM, JobInput, JobObject, Moved, place_pieces, plan_area};
 use crate::line_styles::RingStyles;
 use crate::steps::{CutFrom, surely_another_sheet};
 
@@ -50,10 +50,20 @@ impl PartStep {
 }
 
 /// One step and its objects.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 struct Part {
     step: PartStep,
     objects: Vec<JobObject>,
+    /// Where the objects were, for a cut that moved them.
+    moved: Option<Moved>,
+}
+
+/// Where the objects were follows from what is compared elsewhere: the move
+/// of the [`Sheet`].
+impl PartialEq for Part {
+    fn eq(&self, other: &Self) -> bool {
+        self.step == other.step && self.objects == other.objects
+    }
 }
 
 impl Part {
@@ -62,6 +72,7 @@ impl Part {
         let mut part = Self {
             step: PartStep::of(step),
             objects: own.collect(),
+            moved: None,
         };
         if step.tool == Tool::Pen {
             // As `JobInput::for_step`: a pen draws every line as it is.
@@ -93,12 +104,19 @@ impl Part {
                 .all(|(a, b)| same_lines(a, b))
     }
 
-    /// The part with its objects reflected across the lines of `flip`.
-    fn placed(&self, flip: Option<&BTreeMap<ObjectId, f64>>) -> Self {
+    /// The part with its objects reflected across the lines of `flip`, then
+    /// moved by `by`.
+    fn placed(&self, flip: Option<&BTreeMap<ObjectId, f64>>, by: Vec2) -> Self {
         let mut out = self.clone();
         for o in &mut out.objects {
             if let Some(x) = flip.and_then(|f| f.get(&o.id)) {
                 crate::mirror::reflect(&mut o.transform, *x);
+            }
+        }
+        if by != Vec2::ZERO {
+            out.moved = Some(Moved::of(&out.objects, by));
+            for o in &mut out.objects {
+                o.transform.center_mm += by;
             }
         }
         out
@@ -112,6 +130,7 @@ impl Part {
         step.tool = self.step.tool;
         step.weed = self.step.weed;
         one.objects = self.objects.clone();
+        one.cut.set_moved(self.moved.clone());
         one
     }
 }
@@ -152,11 +171,14 @@ pub struct Sheet {
     layouts: Vec<Arc<Layout>>,
     /// The line each object is reflected across in a mirrored cut.
     flip: Option<Arc<BTreeMap<ObjectId, f64>>>,
+    /// The move of a job that starts at the origin, after the flip.
+    by: Vec2,
 }
 
 impl PartialEq for Sheet {
     fn eq(&self, other: &Self) -> bool {
         self.flip == other.flip
+            && self.by == other.by
             && self.layouts.len() == other.layouts.len()
             && self
                 .layouts
@@ -179,6 +201,7 @@ impl Sheet {
         Self {
             layouts: vec![Arc::new(Layout { parts })],
             flip: None,
+            by: Vec2::ZERO,
         }
     }
 
@@ -202,6 +225,12 @@ impl Sheet {
         self
     }
 
+    /// The sheets as a cut has them that moves by `by`.
+    pub(crate) fn moved(mut self, by: Vec2) -> Self {
+        self.by += by;
+        self
+    }
+
     /// The parts that may lie on the sheet of step `own`, each once, where
     /// the cut puts them.
     fn parts_for(&self, own: StepId) -> Vec<Part> {
@@ -213,7 +242,7 @@ impl Sheet {
             let own = parts.iter().position(|p| p.step.id == own);
             let here = own.map_or(vec![true; parts.len()], |i| on_the_sheet_of(&steps, i));
             for (part, _) in parts.iter().zip(here).filter(|(_, here)| *here) {
-                let part = part.placed(self.flip.as_deref());
+                let part = part.placed(self.flip.as_deref(), self.by);
                 if !out.iter().any(|p| p.cuts_the_same(&part)) {
                     out.push(part);
                 }
@@ -308,6 +337,7 @@ pub(crate) fn others(input: &JobInput, area: Rect, own: bool) -> Vec<OtherStep> 
     let itself = Part {
         step: PartStep::of(step),
         objects: input.objects.clone(),
+        moved: input.cut.moved_from(),
     };
     let mut parts: Vec<(&Part, bool)> = Vec::new();
     let around = input.sheet.parts_for(step.id);
@@ -388,6 +418,10 @@ fn settings(job: &JobInput, area: Rect) -> PipelineSettings {
     if !job.pen() {
         s.keep_modes = job.keep_modes();
         s.weed = job.job.primary().weed;
+        if let Some(start) = &job.start {
+            s.weed_area = start.weed_area;
+            s.weed_line_end_mm = flatcraft_path::weed::PLACED_LINE_END_MM;
+        }
         s.weed_units = job.weed_units();
         if let flatcraft_device::KnifeCompensation::Host { offset_mm, .. } =
             job.plotter.knife_compensation
@@ -460,7 +494,8 @@ fn left_out(
 
 /// The cut geometry of `objects` with the knife of `job`.
 fn geometry(job: &JobInput, objects: &[JobObject]) -> Arc<CutGeometry> {
-    cutgeom::objects_cut_geometry(objects, job.tolerance_mm(), job.min_width_mm(), None)
+    job.cut_of(objects, None, &|| false)
+        .expect("a build that is never stopped ends")
 }
 
 /// `o` with every line cut solid that is cut at all.

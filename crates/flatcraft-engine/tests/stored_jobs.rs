@@ -1214,7 +1214,7 @@ fn a_version_1_file_reads_to_the_same_values_forever() {
         color: None,
         mat_code: None,
     };
-    assert_eq!(kept.media, vec![Some(media); 5]);
+    assert_eq!(kept.media, vec![Some(media.clone()); 5]);
     let job = &kept.frozen;
     assert_eq!(
         (&*job.name, &*job.document, &*job.mat_id, &*job.mat),
@@ -1365,6 +1365,7 @@ fn a_version_1_file_reads_to_the_same_values_forever() {
             calibration: Some(Calibration::OffsetSeries {
                 offsets_mm: vec![0.2, 0.3],
             }),
+            media: Some(media),
         })),
         hidden: true,
         ladder: None,

@@ -846,10 +846,22 @@ pub fn labels(ui: &Ui, labels: &[&str]) {
     ui.ctx().data_mut(|d| d.insert_temp(id, w));
 }
 
+/// [`labels`] without the upper limit, for a short list of the Prepare bar
+/// whose labels are longer than a panel's: they show whole.
+pub fn labels_whole(ui: &Ui, labels: &[&str]) {
+    let w = metrics::label_column(0.0).max((widest_label(ui, labels) + metrics::SPACE_8).ceil());
+    let id = label_column_id(ui);
+    ui.ctx().data_mut(|d| d.insert_temp(id, w));
+}
+
 /// The label column [`labels`] sets for `labels`, without setting it.
 pub fn label_column_of(ui: &Ui, labels: &[&str]) -> f32 {
+    metrics::label_column(widest_label(ui, labels))
+}
+
+fn widest_label(ui: &Ui, labels: &[&str]) -> f32 {
     let font = metrics::body();
-    let widest = labels
+    labels
         .iter()
         .map(|l| {
             ui.painter()
@@ -857,8 +869,7 @@ pub fn label_column_of(ui: &Ui, labels: &[&str]) -> f32 {
                 .size()
                 .x
         })
-        .fold(0.0, f32::max);
-    metrics::label_column(widest)
+        .fold(0.0, f32::max)
 }
 
 /// Forgets the label column (a section's end).

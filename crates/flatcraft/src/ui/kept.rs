@@ -294,7 +294,8 @@ impl KeptCache {
 
     /// Draws the overlay of `job` on the cutting area: the hatch over all
     /// of it, then the kept paper on top, so only waste shows the hatch.
-    /// Until the mask of a new plan is built, the last one is drawn.
+    /// Until the mask of a new plan is built, the last one is drawn, unless
+    /// it is of another area: then the job lies somewhere else.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -322,7 +323,8 @@ impl KeptCache {
         mat: [u8; 3],
         t: &Tokens,
     ) {
-        let Some(mask) = self.mask_of(ctx, job, area, variant) else {
+        let mask = self.mask_of(ctx, job, area, variant);
+        let Some(mask) = mask.filter(|m| m.area == area) else {
             return;
         };
         let image = &mut self.images.0;
@@ -357,7 +359,8 @@ impl KeptCache {
         waste: bool,
         tint: Color32,
     ) {
-        let Some(mask) = self.mask_of(ctx, job, area, variant) else {
+        let mask = self.mask_of(ctx, job, area, variant);
+        let Some(mask) = mask.filter(|m| m.area == area) else {
             return;
         };
         let (slot, image) = if waste {

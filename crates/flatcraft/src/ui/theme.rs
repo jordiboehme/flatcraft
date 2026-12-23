@@ -112,6 +112,10 @@ pub struct Tokens {
     pub quality_good: Color32,
     pub quality_warn: Color32,
     pub quality_bad: Color32,
+    /// The band at the start of a roll in Prepare, and its arrows and edge.
+    /// It says where the cut begins and warns of nothing.
+    pub start_band: Color32,
+    pub start_band_ink: Color32,
     /// Icons: the paper shapes (the things that get cut) are filled with
     /// `icon_paper` and outlined with `icon_cut`, the part that tells what
     /// happens is `icon_accent`, the rest `icon_ink`.
@@ -139,6 +143,11 @@ pub struct Tokens {
     /// Corner radius in points.
     pub radius: u8,
 }
+
+/// The yellow band at the start of a roll and its ink: the same in both
+/// themes.
+const START_BAND: Color32 = Color32::from_rgb(0xFF, 0xDA, 0x1F);
+const START_BAND_INK: Color32 = Color32::from_rgb(0x14, 0x16, 0x1A);
 
 const fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
@@ -218,6 +227,8 @@ impl Tokens {
             quality_good: Color32::from_rgb(0x3F, 0xB9, 0x50),
             quality_warn: Color32::from_rgb(0xE8, 0xB2, 0x3A),
             quality_bad: Color32::from_rgb(0xE5, 0x48, 0x4D),
+            start_band: START_BAND,
+            start_band_ink: START_BAND_INK,
             icon_paper: Color32::from_rgb(0xED, 0xF0, 0xF4),
             icon_cut: Color32::from_rgb(0xFF, 0x3D, 0x8B),
             icon_accent: Color32::from_rgb(0x35, 0xC9, 0xB9),
@@ -265,6 +276,8 @@ impl Tokens {
             quality_good: Color32::from_rgb(0x1A, 0x7F, 0x45),
             quality_warn: Color32::from_rgb(0xA8, 0x6A, 0x00),
             quality_bad: Color32::from_rgb(0xC8, 0x2E, 0x34),
+            start_band: START_BAND,
+            start_band_ink: START_BAND_INK,
             icon_paper: Color32::from_rgb(0xF4, 0xF7, 0xFB),
             icon_cut: Color32::from_rgb(0xB0, 0x14, 0x5A),
             icon_accent: Color32::from_rgb(0x0F, 0x8A, 0x7E),
@@ -469,6 +482,30 @@ mod tests {
             }
             // The cut line must show against the paper it outlines.
             assert!(contrast(t.icon_cut, t.icon_paper) >= 2.0);
+        }
+    }
+
+    /// The arrows read on the band at the start of a roll, and the band
+    /// stands apart from what lies around it (the canvas, the default mats
+    /// and their margin) and from the warning amber.
+    #[test]
+    fn the_start_band_reads_and_stands_apart() {
+        use flatcraft_core::colour::{difference, margin_colour};
+        let of = |c: Color32| [c.r(), c.g(), c.b()];
+        let prefs = flatcraft_engine::prefs::Preferences::default();
+        for (t, mat) in [
+            (Tokens::dark(), prefs.mat_color_dark),
+            (Tokens::light(), prefs.mat_color_light),
+        ] {
+            assert!(contrast(t.start_band_ink, t.start_band) >= 7.0);
+            for ground in [of(t.bg), mat, margin_colour(mat)] {
+                let d = difference(of(t.start_band), ground);
+                assert!(d >= 25.0, "on {ground:?}: {d:.1}");
+            }
+            for warn in [t.warn, t.warn_text, t.quality_warn, t.changed] {
+                let d = difference(of(t.start_band), of(warn));
+                assert!(d >= 10.0, "beside {warn:?}: {d:.1}");
+            }
         }
     }
 
@@ -774,6 +811,8 @@ mod tests {
             quality_good,
             quality_warn,
             quality_bad,
+            start_band,
+            start_band_ink,
             icon_paper,
             icon_cut,
             icon_accent,
@@ -819,6 +858,8 @@ mod tests {
             ("quality_good", quality_good),
             ("quality_warn", quality_warn),
             ("quality_bad", quality_bad),
+            ("start_band", start_band),
+            ("start_band_ink", start_band_ink),
             ("icon_paper", icon_paper),
             ("icon_cut", icon_cut),
             ("icon_accent", icon_accent),

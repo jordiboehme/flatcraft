@@ -1211,7 +1211,7 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
     let mut media = Vec::with_capacity(job.steps.len());
     let mut elements = MAX_JOB_ELEMENTS;
     let thumbnail = summed(THUMBNAIL)?;
-    for (i, mut s) in job.steps.into_iter().enumerate() {
+    for (i, s) in job.steps.into_iter().enumerate() {
         let bytes = summed(&step_entry(i, "bin"))?;
         let lines = match s.payload {
             PayloadKind::Commands => bytes.len(),
@@ -1222,7 +1222,7 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
         if !plan.is_good(s.payload) || !take_elements(&mut elements, plan.elements()) {
             return Err(Unusable::Damaged);
         }
-        media.push(s.media.take());
+        media.push(s.media.clone());
         steps.push(frozen_step(s, &job.profile, bytes, listing, plan)?);
     }
     Ok(StoredJob {
@@ -1250,6 +1250,10 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
             at_click: None,
             roll_width_mm: job.roll_width_mm,
             again: None,
+            moved: false,
+            on_its_own: false,
+            part_of_a_job: false,
+            without_a_test: false,
         }),
         media,
     })
@@ -1304,6 +1308,7 @@ fn frozen_step(
             toolpaths: c.toolpaths.into_iter().map(toolpath).collect(),
             home: Point::new(c.home[0], c.home[1]),
             calibration,
+            media: s.media,
         })
     });
     Ok(FrozenStep {

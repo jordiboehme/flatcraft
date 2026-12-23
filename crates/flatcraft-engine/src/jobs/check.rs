@@ -499,6 +499,36 @@ pub fn left_out_line(name: &str) -> String {
     format!("{name} has nothing to cut, so it is left out.")
 }
 
+/// The start check's line of a job that moved to the origin of the roll.
+pub const STARTS_AT_ORIGIN: &str = "This job starts at the origin, not where Layout shows it. Is something cut there already? Then move the roll to a clean spot first.";
+
+/// The same for a part whose whole job is too large for the roll.
+pub const STARTS_ON_ITS_OWN: &str = "The whole job is too large for the roll, so this part starts at the origin on its own. Other parts will not line up with it. Is something cut there already? Then move the roll to a clean spot first.";
+
+/// The same for a part of a job that fits: it lies beside the other parts.
+pub const PART_OF_A_JOB: &str = "This part has its place in the whole job. Did you cut another part of it before? Then leave the roll where it is, and they fit together. If you cut the same part again, move the roll to a clean spot first.";
+
+/// The same for such a part after a test the job has no place for.
+pub const PART_AFTER_A_TEST: &str = "A test was cut on this roll already. Move the roll to a clean spot before the first part of this job, then leave it there, and the parts fit together.";
+
+/// The same for a part that holds such a test itself.
+pub const PART_WITH_A_TEST: &str = "This part starts at the origin on its own, so other parts will not line up with it. Is something cut there already? Then move the roll to a clean spot first.";
+
+/// The same for a job that fits only without a test that was cut already.
+pub const STARTS_ON_A_TEST: &str = "A test was cut on this roll already, and this job starts at the origin too. Move the roll to a clean spot first.";
+
+/// What the start check says of where `job` starts on a roll.
+fn start_line(job: &FrozenJob) -> Option<&'static str> {
+    match (job.on_its_own, job.part_of_a_job, job.without_a_test) {
+        (true, _, true) => Some(PART_WITH_A_TEST),
+        (true, _, false) => Some(STARTS_ON_ITS_OWN),
+        (false, true, true) => Some(PART_AFTER_A_TEST),
+        (false, true, false) => Some(PART_OF_A_JOB),
+        (false, false, true) => Some(STARTS_ON_A_TEST),
+        (false, false, false) => job.moved.then_some(STARTS_AT_ORIGIN),
+    }
+}
+
 /// The check before step `i` of `job` on the machine `machine` (its name),
 /// with `before` what the machine held before the job (for step 0).
 pub fn build(
@@ -532,6 +562,7 @@ pub fn build(
             .filter(|s| s.hidden)
             .map(|s| hidden_line(&s.step.name))
             .chain(job.left_out.iter().map(|n| left_out_line(n)))
+            .chain(start_line(job).map(str::to_string))
             .chain(
                 (export && job.steps.iter().any(|s| s.ladder.is_some()))
                     .then(|| LADDER_EXPORT_LINE.to_string()),

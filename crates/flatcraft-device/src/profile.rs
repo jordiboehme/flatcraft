@@ -646,7 +646,7 @@ pub struct PlotterProfile {
     pub speed_range: [u8; 2],
     #[serde(default = "default_force_range")]
     pub force_range: [u8; 2],
-    /// True for a model that has been cut on and checked by FlatCraft's author. Only a shipped
+    /// True for a model that someone has cut with and confirmed. Only a shipped
     /// preset says so: a user preset takes the value of the shipped preset it inherits from
     /// (the store ignores a `tested` key in a user file), and a file without the key is
     /// untested.

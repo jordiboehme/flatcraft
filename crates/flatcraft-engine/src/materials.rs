@@ -300,20 +300,17 @@ impl Session {
         step_material(&self.materials.data, step, &self.prefs.default_material)
     }
 
-    /// What `step` of `doc` cuts with on the plotter of `doc` and the
-    /// machine of that plotter ([`Session::resolve_material`]), without
-    /// the step's overrides.
+    /// What `step` of the open design `doc` cuts with where its job goes
+    /// ([`Session::destination`]): on that preset, with the blade in that
+    /// machine and the person's setting for it, without the step's
+    /// overrides ([`Session::resolve_material`]).
     pub fn resolve_step(
         &self,
         doc: &Document,
         step: &Step,
     ) -> Result<MaterialProfile, CommandError> {
-        let plotter = self
-            .profiles
-            .plotter(&doc.job.plotter_id)
-            .map_err(crate::commands::profile_error)?;
-        let machine = self.machine_of(&plotter.id);
-        self.resolve_material(step, &plotter, machine.as_ref())
+        let to = self.destination_for(doc)?;
+        self.resolve_material(step, &to.plotter, to.machine_id())
     }
 
     /// The blade a job on `plotter` cuts with (the person's `machine`, else

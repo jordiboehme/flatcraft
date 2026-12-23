@@ -1713,7 +1713,7 @@ fn a_closed_document_forgets_its_machine_pick() {
     h.get_by_label("Spare").click();
     h.run_plan();
     let doc = s.lock().unwrap().doc().id();
-    assert!(app(&h).ui.cut.machine_pick.contains_key(&doc));
+    assert!(s.lock().unwrap().machine_pick(doc).is_some());
     run(&s, "document.new", json!({}));
     run(
         &s,
@@ -1721,7 +1721,7 @@ fn a_closed_document_forgets_its_machine_pick() {
         json!({ "doc_id": doc, "discard_changes": true }),
     );
     h.run_plan();
-    assert!(!app(&h).ui.cut.machine_pick.contains_key(&doc));
+    assert!(s.lock().unwrap().machine_pick(doc).is_none());
 }
 
 #[test]

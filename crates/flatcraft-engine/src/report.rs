@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use crate::cutgeom::{self, CLOSE_TOLERANCE_MM, CutPiece, PieceFacts};
 use crate::job::{JobInput, JobObject};
+use crate::start::{Largest, Oversize};
 
 /// What an issue is about. The names are stable: agents match on them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -44,6 +45,9 @@ pub enum Code {
     OutsideArea,
     /// The object is larger than the cutting area.
     LargerThanArea,
+    /// All that is cut is together larger than the roll, where only the size
+    /// counts and not the place ([`crate::start::only_size_counts`]).
+    JobTooLarge,
     /// Text whose font is not installed: it was not drawn, so not cut.
     MissingFont,
     /// Clip paths or masks were ignored; the full shapes are cut.
@@ -137,7 +141,7 @@ pub enum Code {
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 39] = [
+    pub const ALL: [Code; 40] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -145,6 +149,7 @@ impl Code {
         Code::ThinSlivers,
         Code::OutsideArea,
         Code::LargerThanArea,
+        Code::JobTooLarge,
         Code::MissingFont,
         Code::ClipIgnored,
         Code::ImagesSkipped,
@@ -189,6 +194,7 @@ impl Code {
             Code::ThinSlivers => "thin_slivers",
             Code::OutsideArea => "outside_area",
             Code::LargerThanArea => "larger_than_area",
+            Code::JobTooLarge => "job_too_large",
             Code::MissingFont => "missing_font",
             Code::ClipIgnored => "clip_ignored",
             Code::ImagesSkipped => "images_skipped",
@@ -234,6 +240,7 @@ impl Code {
             Code::ThinSlivers => "Slivers too thin to cut",
             Code::OutsideArea => "Off the mat",
             Code::LargerThanArea => "Bigger than the mat",
+            Code::JobTooLarge => "Too large for the roll",
             Code::MissingFont => "Missing font",
             Code::ClipIgnored => "Clip or mask ignored",
             Code::ImagesSkipped => "Pictures skipped",
@@ -457,7 +464,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
     }
 }
 
-fn quoted(name: &str) -> String {
+pub(crate) fn quoted(name: &str) -> String {
     let name: String = name
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -728,6 +735,11 @@ fn pieces_as(
             return (p.clone(), g.facts(o.id));
         }
     }
+    // A check fills in the Auto threshold, which changes nothing of the
+    // cut: a design of thousands of points is not cut a second time.
+    if let Some(own) = input.cut_geometry().alone(o, options) {
+        return own;
+    }
     let affine = o.transform.affine(o.local_bounds);
     // The lines that are not cut solid stay out, as in the shared cut,
     // unless the object's own mode cuts across objects.
@@ -891,6 +903,9 @@ pub fn object_bounds(input: &JobInput, o: &JobObject) -> Option<Rect> {
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub area: Option<Rect>,
+    /// Set where only the size counts and not the place: `area` is then as
+    /// large as this, and where it lies says nothing.
+    pub largest: Option<Largest>,
     pub tolerance_mm: f64,
     pub min_feature_mm: f64,
     /// The narrowest filled shape the knife cuts ([`min_width_mm`]).
@@ -899,17 +914,27 @@ pub struct Limits {
 
 impl Limits {
     pub fn of(input: &JobInput) -> Self {
-        let area = crate::commands::effective_media(&input.plotter, &input.job)
-            .ok()
-            .and_then(|(m, _)| {
-                // The limit area: on a roll an object below the design is
-                // inside as long as the machine can feed that far.
-                input
-                    .plotter
-                    .cutting_area_for(&m.id, input.job.roll_width_mm)
-            });
+        let is_blade = |o: &JobObject| {
+            let step = input.job.step(o.step);
+            step.is_some_and(|s| s.tool == Tool::Blade)
+        };
+        let blade = input.objects.iter().any(is_blade);
+        let largest = crate::start::largest(&input.plotter, &input.job, blade);
+        let by_size = largest.map(|l| Rect::new(0.0, 0.0, l.width_mm, l.height_mm));
+        let in_place = || {
+            crate::commands::effective_media(&input.plotter, &input.job)
+                .ok()
+                .and_then(|(m, _)| {
+                    // The limit area: on a roll an object below the design is
+                    // inside as long as the machine can feed that far.
+                    input
+                        .plotter
+                        .cutting_area_for(&m.id, input.job.roll_width_mm)
+                })
+        };
         Self {
-            area,
+            area: by_size.or_else(in_place),
+            largest,
             tolerance_mm: input.plotter.flatten_tolerance_mm,
             min_feature_mm: min_feature_mm(input.plotter.limit_offset_mm()),
             min_width_mm: input.min_width_mm(),
@@ -981,6 +1006,17 @@ fn check_light_until(
                 seen.push(key);
             }
             report.issues.push(i);
+        }
+    }
+    if let Some(t) = &input.too_large {
+        // One word for the whole job, not one for each object of it.
+        let counted = |id: &u64| t.counted.iter().any(|c| c.id.0 == *id);
+        let asked = |c: &crate::start::Counted| ids.is_none_or(|ids| ids.contains(&c.id));
+        report
+            .issues
+            .retain(|i| i.code != Code::LargerThanArea || !i.object_ids.iter().any(counted));
+        if t.counted.iter().any(asked) {
+            report.issues.push(job_too_large(input, t));
         }
     }
     report.issues.extend(overflow_issues(input, ids));
@@ -1336,8 +1372,11 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
     }
     // An object that does not fit its Auto-arrange group waits under the
     // frame, maybe off the mat: it is not cut, so its place is no issue.
-    if let (Some(area), Some(b), None) = (limits.area, bounds, o.overflow_of) {
-        issues.extend(area_issue(o, b, area, &shared));
+    // Nor is a job by its size judged by what it does not cut.
+    if let (Some(area), Some(b), None) = (limits.area, bounds, o.overflow_of)
+        && (limits.largest.is_none() || o.cut_enabled)
+    {
+        issues.extend(area_issue(o, b, area, limits.largest, &shared));
     }
     issues.extend(outline_issues(o, limits));
     issues.extend(shapes_issues(o, &shared));
@@ -2617,8 +2656,14 @@ fn vanished_issue(o: &JobObject, f: &crate::job::OutlineFacts) -> Issue {
 }
 
 /// The issue of an object with bounds `b` that is larger than `area` or
-/// does not lie inside it.
-fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issue> {
+/// does not lie inside it. With `largest` only its size counts.
+fn area_issue(
+    o: &JobObject,
+    b: Rect,
+    area: Rect,
+    largest: Option<Largest>,
+    shared: &[u64],
+) -> Option<Issue> {
     // The slack of `inside` on one edge: anything not larger than this
     // fits, and clamped to the left (top) edge it passes `inside`.
     // Anything larger gets "Scale to fit".
@@ -2626,13 +2671,17 @@ fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issu
     let name = quoted(&o.name);
     let id = o.id.0;
     if b.width() > area.width() + EPS || b.height() > area.height() + EPS {
-        let message = format!(
-            "{name} is {} x {}, larger than the cutting area ({} x {}).",
-            mm(b.width()).trim_end_matches(" mm"),
-            mm(b.height()),
-            mm(area.width()).trim_end_matches(" mm"),
-            mm(area.height())
-        );
+        let too_large = largest.and_then(|l| l.too_large(b.size()));
+        let in_place = || {
+            format!(
+                "{name} is {} x {}, larger than the cutting area ({} x {}).",
+                mm(b.width()).trim_end_matches(" mm"),
+                mm(b.height()),
+                mm(area.width()).trim_end_matches(" mm"),
+                mm(area.height())
+            )
+        };
+        let message = too_large.map_or_else(in_place, |t| t.of_object(&name));
         // Test patterns only tell the truth at their true size: no
         // scaling for them. A pattern object can be packed narrower; tests
         // brought in from a file cannot.
@@ -2645,7 +2694,11 @@ fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issu
                 object_ids: vec![id],
                 paths: 0,
                 message,
-                hint: OUTLINE_AREA_HINT.into(),
+                hint: if largest.is_some() {
+                    crate::start::OUTLINE_SIZE_HINT.into()
+                } else {
+                    OUTLINE_AREA_HINT.into()
+                },
                 fixes: Vec::new(),
             });
         }
@@ -2675,6 +2728,27 @@ fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issu
         } else {
             " If it then sticks out, Move onto the mat puts it on."
         };
+        if let Some(t) = too_large {
+            // Any anchor: the place does not matter.
+            args["anchor"] = json!("center");
+            return Some(Issue {
+                code: Code::LargerThanArea,
+                severity: Severity::Error,
+                object_ids: shared.to_vec(),
+                paths: 0,
+                message,
+                hint: t.advice(),
+                fixes: vec![Fix {
+                    label: "Scale to fit the roll".into(),
+                    description: format!(
+                        "Scales the object down, keeping its proportions, until it fits on the roll.{}",
+                        shared_note(shared)
+                    ),
+                    command: "object.scale".into(),
+                    args,
+                }],
+            });
+        }
         return Some(Issue {
             code: Code::LargerThanArea,
             severity: Severity::Error,
@@ -2695,7 +2769,7 @@ fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issu
             }],
         });
     }
-    if crate::commands::inside(b, area) {
+    if largest.is_some() || crate::commands::inside(b, area) {
         return None;
     }
     // A box up to EPS wider than the area goes to its left (top) edge;
@@ -3602,6 +3676,7 @@ fn move_apart_fix<'a>(
         }
         let d = dir * shift;
         if let Some(area) = ctx.limits.area
+            && ctx.limits.largest.is_none()
             && !crate::commands::inside(start + d, area)
         {
             continue;
@@ -3925,6 +4000,45 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
     out
 }
 
+/// The one issue of a job that is larger than its roll: the words of the
+/// refusal ([`crate::start::TooLarge::text`]), the objects that are too large
+/// on their own (else every object that is cut), and the fix for one of them.
+pub fn job_too_large(input: &JobInput, t: &Oversize) -> Issue {
+    let alone = t.alone();
+    let of_input = |id: ObjectId| input.objects.iter().find(|o| o.id == id);
+    // One fix for one object, or for linked copies, which share their scale.
+    let fixes = alone
+        .first()
+        .and_then(|first| of_input(first.id))
+        .map(|o| (o, members(input, o)))
+        .filter(|(_, shared)| alone.iter().all(|c| shared.contains(&c.id.0)))
+        .and_then(|(o, shared)| {
+            let (w, h) = (t.size.max_width_mm, t.size.max_height_mm);
+            let largest = Largest {
+                width_mm: w,
+                height_mm: h,
+                widest_mm: w,
+            };
+            let area = Rect::new(0.0, 0.0, w, h);
+            area_issue(o, object_bounds(input, o)?, area, Some(largest), &shared)
+        })
+        .map_or_else(Vec::new, |i| i.fixes);
+    let named: Vec<&crate::start::Counted> = if alone.is_empty() {
+        t.counted.iter().collect()
+    } else {
+        alone
+    };
+    Issue {
+        code: Code::JobTooLarge,
+        severity: Severity::Error,
+        object_ids: named.iter().map(|c| c.id.0).collect(),
+        paths: 0,
+        message: t.size.text(),
+        hint: t.hint(),
+        fixes,
+    }
+}
+
 /// The issues of objects the planner found outside the cutting area.
 pub fn out_of_area(input: &JobInput, ids: &[ObjectId]) -> Vec<Issue> {
     let limits = Limits::of(input);
@@ -3937,8 +4051,8 @@ pub fn out_of_area(input: &JobInput, ids: &[ObjectId]) -> Vec<Issue> {
         .iter()
         .filter(|o| ids.contains(&o.id) && o.overflow_of.is_none())
     {
-        let Some(i) =
-            object_bounds(input, o).and_then(|b| area_issue(o, b, area, &members(input, o)))
+        let Some(i) = object_bounds(input, o)
+            .and_then(|b| area_issue(o, b, area, limits.largest, &members(input, o)))
         else {
             continue;
         };
@@ -4060,6 +4174,46 @@ pub(crate) mod tests {
             .resolve_material(doc.job.primary(), &plotter, None)
             .unwrap();
         JobInput::from_parts(doc, plotter, &material)
+    }
+
+    /// The check reads the cut geometry that is there. It cuts no object
+    /// again, and says the same as with a fresh cut.
+    #[test]
+    fn a_check_does_not_cut_a_design_twice() {
+        use crate::cutgeom::tests::NECK_OPENINGS;
+        let mut doc = sheet_doc(1);
+        let id = doc.objects[0].id;
+        // Two squares joined by a bar thinner than the knife can cut.
+        let bell = "M10 10H20V14.97H40V10H50V20H40V15.03H20V20H10Z";
+        let o = doc.get_mut(id).unwrap();
+        let mut path = o.geometry[0].clone();
+        path.path = BezPath::from_svg(bell).unwrap();
+        path.paint.fill = Some(flatcraft_core::geometry::FillRule::NonZero);
+        o.geometry = std::sync::Arc::new(vec![path]);
+        let input = input_of(&doc);
+        let o = &input.objects[0];
+        assert_eq!(o.cut.auto_threshold_mm, None, "it follows the blade");
+        let built = input.cut_geometry();
+        assert_eq!(built.facts(id).slivers, 1);
+        let filled_in = CutOptions {
+            auto_threshold_mm: Some(o.cut.threshold_or(Limits::of(&input).min_feature_mm)),
+            ..o.cut
+        };
+        let affine = o.transform.affine(o.local_bounds);
+        let (tol, width) = (input.tolerance_mm(), input.min_width_mm());
+        let (fresh, facts, _) = cutgeom::object_pieces(&o.geometry, &filled_in, affine, tol, width);
+        NECK_OPENINGS.set(0);
+        let report = check_light(&input, None);
+        assert!(report.issues.iter().any(|i| i.code == Code::ThinSlivers));
+        assert_eq!(NECK_OPENINGS.get(), 0, "nothing is cut again");
+        let (pieces, found) = pieces_as(&input, o, &filled_in);
+        assert_eq!((&*pieces, found), (&fresh, facts));
+        // Another mode is another cut.
+        let other = CutOptions {
+            mode: CutMode::AllLines,
+            ..o.cut
+        };
+        assert!(built.alone(o, &other).is_none());
     }
 
     /// The steps the hints count are the steps a send runs: a hidden,

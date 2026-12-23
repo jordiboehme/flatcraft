@@ -1215,7 +1215,7 @@ impl ProfileStore {
     }
 
     /// The plotter preset `id` with inheritance resolved but without the
-    /// value checks (mats, tolerances), so the Profiles window can load a
+    /// value checks (mats, tolerances), so Machines can load a
     /// preset with a bad value and let the person fix it. Jobs use
     /// [`ProfileStore::plotter`].
     pub fn plotter_unchecked(&self, id: &str) -> Result<PlotterProfile, ProfileError> {
@@ -1261,7 +1261,7 @@ impl ProfileStore {
         profile: &T,
         id: &str,
         name: &str,
-        parent: &str,
+        parent: Option<&str>,
     ) -> Result<(), ProfileError> {
         validate_id(id)?;
         if self.map(kind).get(id).is_some_and(|e| e.system) {
@@ -1277,6 +1277,29 @@ impl ProfileStore {
                 ),
             });
         }
+        let Some(parent) = parent else {
+            let mut table = Table::try_from(profile)?;
+            // A file of an older build has one offset for both: a new blade
+            // offset leaves the size limits where they were, as below. For
+            // HPGL they count from the blade offset, in every preset.
+            let gpgl = table
+                .get("protocol")
+                .and_then(Value::as_table)
+                .is_some_and(|p| p.contains_key("Gpgl"));
+            let stored = self.resolve_table(kind, id, &mut Vec::new()).ok();
+            if gpgl
+                && !table.contains_key(DETAIL_KEY)
+                && let Some(limit) = stored.as_ref().and_then(limit_of)
+                && limit_of(&table) != Some(limit)
+            {
+                let limit = limit.min(flatcraft_core::limits::MAX_HOST_OFFSET_MM);
+                table.insert(DETAIL_KEY.into(), Value::Float(limit));
+            }
+            table.remove("inherits");
+            table.insert("id".into(), Value::String(id.to_string()));
+            table.insert("name".into(), Value::String(name.to_string()));
+            return self.write_user(kind, id, table);
+        };
         // Walk the parent chain: it must not lead back to this id.
         let mut cur = Some(parent.to_string());
         let mut hops = 0;
@@ -1395,6 +1418,11 @@ impl ProfileStore {
         {
             table.insert(NOTES_KEY.into(), Value::String(n));
         }
+        self.write_user(kind, id, table)
+    }
+
+    /// Writes the user preset `id` with the keys `table` to its file.
+    fn write_user(&mut self, kind: Kind, id: &str, table: Table) -> Result<(), ProfileError> {
         let text = toml::to_string_pretty(&table)?;
         let dir = self.user_dir.join(kind.dir());
         let io = |path: &Path, source| ProfileError::Io {
@@ -1422,6 +1450,20 @@ impl ProfileStore {
         &mut self,
         profile: &PlotterProfile,
         parent: &str,
+    ) -> Result<(), ProfileError> {
+        self.save_plotter(profile, Some(parent))
+    }
+
+    /// Saves a user plotter preset that inherits from nothing: every value
+    /// stands in its file.
+    pub fn save_whole_plotter(&mut self, profile: &PlotterProfile) -> Result<(), ProfileError> {
+        self.save_plotter(profile, None)
+    }
+
+    fn save_plotter(
+        &mut self,
+        profile: &PlotterProfile,
+        parent: Option<&str>,
     ) -> Result<(), ProfileError> {
         validate_media(&profile.id, profile)?;
         profile

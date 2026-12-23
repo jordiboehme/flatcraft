@@ -101,7 +101,7 @@ pub const FORMAT_CARD: &str = "The plotter language this machine writes into its
 /// [`HPGL_MENU_CARD`] too: the submenu opens on hover, which hides the
 /// card of its button.
 pub const HPGL_FORM_CAPTION: &str = "HPGL form";
-/// Why the Prepare bar does not add a plotter over USB: Manage machines adds
+/// Why the Prepare bar does not add a plotter over USB: Machines adds
 /// the very plotter that is plugged in.
 pub const USB_WHY: &str = "Plug the plotter in and switch it on, then add it in Machines under Plotter over USB. There FlatCraft sees which plotter it is, so its jobs never go to another one.";
 /// Remove and why it is dimmed.
@@ -289,6 +289,10 @@ pub struct ManageState {
     /// The pick the other tabs follow: the machine and its preset. They
     /// show its preset anew only when one of the two changed.
     pub(crate) followed: Option<(MachineId, String)>,
+    /// Where each open design goes, so a change of the machines moves none.
+    pub(crate) kept: super::machines::designs::Kept,
+    /// The machines of the preset whose page shows.
+    pub(crate) fits: Option<uses::Fitting>,
     /// A preset was asked for by itself: the next pick does not replace it.
     pub(crate) keep_preset: bool,
     /// The folder each machine had before "Always ask", so "In this
@@ -717,7 +721,7 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
                     None
                 },
                 copies: info.is_some_and(|i| i.system)
-                    || s.machines.users_of(&m.profile_id).len() > 1,
+                    || s.machines.followers_of(&infos, &m.profile_id).len() > 1,
             }),
             formats: if kind == Some(MachineKind::File) {
                 formats.clone()
@@ -844,10 +848,15 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
                 ids: (f.vid, f.pid),
                 preset: profile.as_ref().map(|p| p.id.clone()),
                 presets: Vec::new(),
-                untested: profile
-                    .as_ref()
-                    .and_then(untested_of)
-                    .or_else(|| models.iter().find_map(|m| m.untested)),
+                untested: profile.as_ref().and_then(untested_of).or_else(|| {
+                    let some = models.iter().find_map(|m| m.untested)?;
+                    let all = models.iter().all(|m| m.untested.is_some());
+                    Some(if all {
+                        some
+                    } else {
+                        super::devices::UNTESTED_SOME_CARD
+                    })
+                }),
                 models,
                 ch554: f.strings.product.as_deref() == Some("CH554_CDC"),
                 taken_by: serial.as_ref().and_then(|x| {
@@ -1772,6 +1781,7 @@ impl FlatCraftApp {
         }
         let new = preset_id.to_string();
         self.change_machine(id, |m| m.profile_id = new);
+        self.drop_preset_undo(id);
         // The material machine of the new preset may differ (an HPGL file
         // has none), as for a USB machine's preset.
         let mut failed = None;
@@ -2171,7 +2181,7 @@ impl FlatCraftApp {
     /// again starts without one. All of it is checked inside the machines
     /// write, like [`FlatCraftApp::clear_reset_mark`]: a job saves its mark
     /// through the same lock, and it is shown as sending before that.
-    fn remove_machine(&mut self, id: &MachineId, agreed: Option<MarkKind>) {
+    pub fn remove_machine(&mut self, id: &MachineId, agreed: Option<MarkKind>) {
         let (sending, unasked, waits, written) = {
             let mut s = lock(&self.session);
             let dir = s.config_dir.clone();
@@ -2204,7 +2214,7 @@ impl FlatCraftApp {
             self.open_remove(id, now);
             return;
         }
-        self.ui.cut.machine_pick.retain(|_, m| m != id);
+        lock(&self.session).forget_machine(id);
         self.drop_preset_undo(id);
         if self.ui.manage.selected.as_ref() == Some(id) {
             self.ui.manage.selected = None;

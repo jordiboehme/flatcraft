@@ -25,7 +25,8 @@ use crate::plan::{
 use crate::quantize::DeviceGrid;
 use crate::weed;
 
-// The check of a stored job takes these three as its limits
+// The check of a stored job takes these three as its limits, and lets a cut
+// in the strip before the job ([`StartStrip`]) be farther away
 // (`jobs/again.rs` of flatcraft-engine). A shorter cut or reach, or more
 // free material, refuses the jobs people have on disk: give the check limits
 // of its own then.
@@ -73,6 +74,34 @@ const MAX_WORK: u64 = 2_000_000;
 /// input, mm. Nothing near a spot can be measured against it, so there is
 /// no cut.
 const FARTHEST_MM: f64 = 1e6;
+
+/// The empty strip between the start edges of a roll and a job that starts at
+/// the origin: what lies in it is waste, however far the first path is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StartStrip {
+    /// The corner of the cutting area where the knife waits.
+    pub corner: Point,
+    /// The room between the edge across the roll and the job, mm.
+    pub along_mm: f64,
+    /// The room between the edge at the side and the job, mm.
+    pub across_mm: f64,
+}
+
+impl StartStrip {
+    /// Its two arms in `area`: before the job along the feed, and beside it.
+    fn arms(&self, area: Rect) -> [Rect; 2] {
+        let to = |at: f64, lo: f64, hi: f64, mm: f64| {
+            if at - lo <= hi - at { at + mm } else { at - mm }
+        };
+        let c = self.corner;
+        let y = to(c.y, area.y0, area.y1, self.along_mm);
+        let x = to(c.x, area.x0, area.x1, self.across_mm);
+        [
+            Rect::new(area.x0, c.y.min(y), area.x1, c.y.max(y)),
+            Rect::new(c.x.min(x), area.y0, c.x.max(x), area.y1),
+        ]
+    }
+}
 
 /// Whether a plan starts with an alignment stroke.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -183,14 +212,14 @@ pub(crate) fn stroke_for(
         Compensation::Host(h) if s.align && h.offset_mm > 0.0 => h,
         _ => return (None, Alignment::NotAsked),
     };
-    match place(
-        paths,
-        kept,
-        &s.other_steps,
-        s.cutting_area,
-        host,
-        s.start_heading,
-    ) {
+    let (others, area, heading) = (&s.other_steps, s.cutting_area, s.start_heading);
+    let near = place(paths, kept, others, area, host, heading);
+    let found = near.or_else(|| {
+        let mut work = Work::default();
+        let strip = s.start_strip.as_ref()?;
+        search_strip(paths, kept, others, area, host, heading, strip, &mut work)
+    });
+    match found {
         Some(stroke) => (Some(stroke), Alignment::Cut),
         None => (None, Alignment::NoRoom),
     }
@@ -220,57 +249,16 @@ fn search(
 ) -> Option<AlignmentStroke> {
     let first = paths.first()?;
     let start = *first.points.first()?;
-    let along = first
-        .points
-        .windows(2)
-        .map(|w| w[1] - w[0])
-        .find(|v| v.hypot() > 0.0)?
-        .normalize();
+    let along = first_direction(first)?;
     let heading = knife::unit_or(heading, ASSUMED_START_HEADING);
-    let kept: Vec<&KeptMaterial> = std::iter::once(kept)
-        .chain(others.iter().map(|o| &*o.kept))
-        .collect();
-    if kept.iter().any(|k| k.keeps_sheet_without_shape()) {
-        return None;
-    }
-
-    // The holder goes along the cut and the tip is up to the blade offset away,
-    // on any side: nobody knows yet where the blade points.
-    let clear = ALIGN_CLEAR_MM + host.offset_mm + rounding_mm(host.device_grid.as_ref());
-    // A scaled plotter may not get to every edge of the cutting area, and a
-    // cut out there would have the whole job refused.
-    let on_device = host.device_grid.and_then(|g| g.reach());
-    let area = on_device.map_or(area, |r| area.intersect(r));
-    // In one step: `Rect::inset` turns an inverted rectangle round again.
-    let inside = area.inset(-clear);
-    if area.width().min(area.height()) <= 2.0 * clear {
-        return None;
-    }
-    // Half a step from a check, a line `clear` away is this far from it.
-    let near = clear.hypot(CHECK_STEP_MM / 2.0);
-    let reach = ALIGN_REACH_MM + ALIGN_MM + near;
+    let kept = all_kept(kept, others)?;
+    let room = Room::of(area, host)?;
+    let reach = ALIGN_REACH_MM + ALIGN_MM + room.near;
     let window = Rect::from_center_size(start, (2.0 * reach, 2.0 * reach));
-    let all_paths = paths.iter().chain(others.iter().flat_map(|o| &o.paths));
-    let mut lines = SegmentGrid::default();
-    let edges = all_paths
-        .flat_map(|t| segments(&t.points))
-        // The kept material can have edges nobody cuts in this step
-        // ([`crate::containment::Regions`]).
-        .chain(kept.iter().flat_map(|k| k.edges()));
-    for (a, b) in edges {
-        if ![a.x, a.y, b.x, b.y].iter().all(|v| v.abs() <= FARTHEST_MM) {
-            return None;
-        }
-        if let Some((a, b)) = clip(a, b, window) {
-            work.spend(1 + (a.distance(b) / CELL_MM) as u64)?;
-            lines.insert(a, b, 0);
-        }
-    }
-
     let spot = Spot {
-        inside,
-        lines,
-        near,
+        inside: room.inside,
+        lines: lines_in(window, paths, others, &kept, work)?,
+        near: room.near,
         kept,
     };
     let mut best: Option<(f64, AlignmentStroke)> = None;
@@ -306,6 +294,182 @@ fn search(
         }
     }
     best.map(|(_, stroke)| stroke)
+}
+
+/// The free spot for the alignment cut nearest to the corner of `strip`,
+/// `None` when there is none. For a job whose first path has no waste near
+/// it: the blade keeps its direction on the way there.
+///
+/// The clearances are those of [`search`]. The cut goes along or across the
+/// roll, and of two as near the one that turns less into the first path wins.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "those of `search`, and the strip"
+)]
+fn search_strip(
+    paths: &[Toolpath],
+    kept: &KeptMaterial,
+    others: &[OtherStep],
+    area: Rect,
+    host: &HostSettings,
+    heading: Vec2,
+    strip: &StartStrip,
+    work: &mut Work,
+) -> Option<AlignmentStroke> {
+    let along = first_direction(paths.first()?)?;
+    let heading = knife::unit_or(heading, ASSUMED_START_HEADING);
+    let kept = all_kept(kept, others)?;
+    let room = Room::of(area, host)?;
+    let turn = |from: Vec2, to: Vec2| knife::signed_turn(from, to).abs().to_degrees();
+    let mut directions: Vec<Vec2> = [(1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (-1.0, 0.0)]
+        .map(Vec2::from)
+        .into_iter()
+        .filter(|d| turn(heading, *d) <= MAX_TURN_DEG + 1e-6)
+        .collect();
+    directions.sort_by(|a, b| turn(along, *a).total_cmp(&turn(along, *b)));
+
+    let mut best: Option<(f64, AlignmentStroke)> = None;
+    for arm in strip.arms(area) {
+        // As far from the job as from the edge of the roll.
+        let (w, h) = (arm.width(), arm.height());
+        if w.min(h) < 2.0 * room.clear {
+            continue;
+        }
+        let free = room.inside.intersect(arm.inset(-room.clear));
+        if free.x0 > free.x1 || free.y0 > free.y1 {
+            continue;
+        }
+        let spot = Spot {
+            inside: free,
+            lines: lines_in(arm, paths, others, &kept, work)?,
+            near: room.near,
+            kept: kept.clone(),
+        };
+        // From the corner of the free part nearest to the origin inwards.
+        let c = strip.corner;
+        let from = Point::new(c.x.clamp(free.x0, free.x1), c.y.clamp(free.y0, free.y1));
+        let inward = |at: f64, lo: f64, hi: f64| if at - lo <= hi - at { 1.0 } else { -1.0 };
+        let (sx, sy) = (
+            inward(from.x, free.x0, free.x1),
+            inward(from.y, free.y0, free.y1),
+        );
+        let beaten =
+            |best: &Option<(f64, _)>, cost: f64| best.as_ref().is_some_and(|b| b.0 <= cost + 1e-6);
+        // Millimetre by millimetre along the arm and across it. No spot is
+        // nearer to the corner than either of the two.
+        let (long, short) = (w.max(h) as u32, w.min(h) as u32);
+        'arm: for i in 0..=long {
+            if beaten(&best, f64::from(i)) {
+                break;
+            }
+            for j in 0..=short {
+                if beaten(&best, f64::from(j)) {
+                    break;
+                }
+                if work.spend(1).is_none() {
+                    break 'arm;
+                }
+                let (x, y) = if w >= h { (i, j) } else { (j, i) };
+                let near = from + Vec2::new(sx * f64::from(x), sy * f64::from(y));
+                for d in &directions {
+                    // The end nearest to the corner lies at `near`.
+                    let inwards = d.x * sx + d.y * sy > 0.0;
+                    let a = if inwards { near } else { near - ALIGN_MM * *d };
+                    let b = a + ALIGN_MM * *d;
+                    let cost = a.midpoint(b).distance(c);
+                    if beaten(&best, cost) {
+                        continue;
+                    }
+                    let Some(is_free) = spot.is_free(a, b, work) else {
+                        break 'arm;
+                    };
+                    if is_free {
+                        let stroke = AlignmentStroke {
+                            start: a,
+                            direction: *d,
+                            length_mm: ALIGN_MM,
+                        };
+                        best = Some((cost, stroke));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, stroke)| stroke)
+}
+
+/// The direction a path begins in.
+fn first_direction(t: &Toolpath) -> Option<Vec2> {
+    let v = t.points.windows(2).map(|w| w[1] - w[0]);
+    Some(v.into_iter().find(|v| v.hypot() > 0.0)?.normalize())
+}
+
+/// What this step and the others keep, `None` when one keeps the sheet: then
+/// there is no waste.
+fn all_kept<'a>(kept: &'a KeptMaterial, others: &'a [OtherStep]) -> Option<Vec<&'a KeptMaterial>> {
+    let all: Vec<&KeptMaterial> = std::iter::once(kept)
+        .chain(others.iter().map(|o| &*o.kept))
+        .collect();
+    (!all.iter().any(|k| k.keeps_sheet_without_shape())).then_some(all)
+}
+
+/// Where the holder may go on the sheet, and how much room it needs.
+struct Room {
+    inside: Rect,
+    /// From the cut to the edges, mm.
+    clear: f64,
+    /// See [`Spot::near`].
+    near: f64,
+}
+
+impl Room {
+    fn of(area: Rect, host: &HostSettings) -> Option<Self> {
+        // The holder goes along the cut and the tip is up to the blade offset
+        // away, on any side: nobody knows yet where the blade points.
+        let clear = ALIGN_CLEAR_MM + host.offset_mm + rounding_mm(host.device_grid.as_ref());
+        // A scaled plotter may not get to every edge of the cutting area, and a
+        // cut out there would have the whole job refused.
+        let on_device = host.device_grid.and_then(|g| g.reach());
+        let area = on_device.map_or(area, |r| area.intersect(r));
+        if area.width().min(area.height()) <= 2.0 * clear {
+            return None;
+        }
+        Some(Self {
+            // In one step: `Rect::inset` turns an inverted rectangle round again.
+            inside: area.inset(-clear),
+            clear,
+            // Half a step from a check, a line `clear` away is this far from it.
+            near: clear.hypot(CHECK_STEP_MM / 2.0),
+        })
+    }
+}
+
+/// The lines of all steps in `window`, and the edges of what they keep.
+/// `None` for broken numbers, or when the work is used up.
+fn lines_in(
+    window: Rect,
+    paths: &[Toolpath],
+    others: &[OtherStep],
+    kept: &[&KeptMaterial],
+    work: &mut Work,
+) -> Option<SegmentGrid> {
+    let all_paths = paths.iter().chain(others.iter().flat_map(|o| &o.paths));
+    let mut lines = SegmentGrid::default();
+    let edges = all_paths
+        .flat_map(|t| segments(&t.points))
+        // The kept material can have edges nobody cuts in this step
+        // ([`crate::containment::Regions`]).
+        .chain(kept.iter().flat_map(|k| k.edges()));
+    for (a, b) in edges {
+        if ![a.x, a.y, b.x, b.y].iter().all(|v| v.abs() <= FARTHEST_MM) {
+            return None;
+        }
+        if let Some((a, b)) = clip(a, b, window) {
+            work.spend(1 + (a.distance(b) / CELL_MM) as u64)?;
+            lines.insert(a, b, 0);
+        }
+    }
+    Some(lines)
 }
 
 /// How far rounding to the device units can move the cut, mm: half a unit
@@ -1169,5 +1333,87 @@ mod tests {
                 assert_eq!(other.kept.is_kept(p(x, y)), plan.kept.is_kept(p(x, y)));
             }
         }
+    }
+
+    /// The strip of a job whose first line lies `along` and `across` from the
+    /// corner of `area`.
+    fn strip(corner: Point, along: f64, across: f64) -> Option<StartStrip> {
+        Some(StartStrip {
+            corner,
+            along_mm: along,
+            across_mm: across,
+        })
+    }
+
+    /// A big piece with a small one in the middle, cut first: there is no
+    /// waste near it.
+    fn deep(at: Point) -> [PlacedPath; 2] {
+        [
+            square(1, at.x, at.y, 100.0),
+            square(2, at.x + 40.0, at.y + 40.0, 20.0),
+        ]
+    }
+
+    #[test]
+    fn the_strip_before_the_job_is_the_second_place() {
+        // The job in each corner of the area, 5 mm from its edges.
+        for (corner, at) in [
+            (p(0.0, 0.0), p(5.0, 5.0)),
+            (p(200.0, 0.0), p(95.0, 5.0)),
+            (p(0.0, 200.0), p(5.0, 95.0)),
+            (p(200.0, 200.0), p(95.0, 95.0)),
+        ] {
+            let none = planned(&deep(at), &settings());
+            assert_eq!(none.alignment, Alignment::NoRoom, "{corner:?}");
+            let s = PipelineSettings {
+                start_strip: strip(corner, 5.0, 5.0),
+                ..settings()
+            };
+            let out = planned(&deep(at), &s);
+            assert_eq!(out.alignment, Alignment::Cut, "{corner:?}");
+            let line = &out.toolpaths[0].points;
+            let far = line.iter().map(|q| q.distance(corner)).fold(0.0, f64::max);
+            assert!(far < 6.5, "{corner:?} {line:?}");
+            let job = Rect::from_origin_size(at, (100.0, 100.0));
+            for q in line {
+                let edge = q.x.min(q.y).min(200.0 - q.x).min(200.0 - q.y);
+                assert!(edge >= ALIGN_CLEAR_MM + D, "{q:?}");
+                let (x, y) = (
+                    (job.x0 - q.x).max(q.x - job.x1).max(0.0),
+                    (job.y0 - q.y).max(q.y - job.y1).max(0.0),
+                );
+                assert!(x.hypot(y) >= ALIGN_CLEAR_MM + D, "{q:?}");
+            }
+        }
+    }
+
+    /// Only where it is wide enough, near the first path before all else, and
+    /// clear of what another step has there.
+    #[test]
+    fn the_strip_keeps_every_rule() {
+        let on = |along, across, others: Vec<OtherStep>| PipelineSettings {
+            start_strip: strip(p(0.0, 0.0), along, across),
+            other_steps: others.into(),
+            ..settings()
+        };
+        let at = |x: f64, y: f64| deep(p(x, y));
+        // 2 x (1 + 0.45 + 0.05) mm is the least.
+        let out = planned(&at(2.9, 2.9), &on(2.9, 2.9, Vec::new()));
+        assert_eq!(out.alignment, Alignment::NoRoom);
+        let out = planned(&at(3.1, 0.5), &on(0.5, 3.1, Vec::new()));
+        assert_eq!(out.alignment, Alignment::Cut, "beside it");
+        // Another step has cut the corner: the next spot along the strip.
+        let other = planned(&[square(9, 0.0, 0.0, 30.0)], &settings());
+        let out = planned(&at(40.0, 40.0), &on(40.0, 40.0, vec![as_other(&other)]));
+        let line = &out.toolpaths[0].points;
+        assert_eq!(out.toolpaths[0].kind, ToolpathKind::Alignment);
+        assert!(line.iter().all(|q| q.x > 31.0 || q.y > 31.0), "{line:?}");
+        // A single square has its spot near its corner, as before.
+        let one = [square(1, 40.0, 40.0, 20.0)];
+        let (with, without) = (
+            planned(&one, &on(40.0, 40.0, Vec::new())),
+            planned(&one, &settings()),
+        );
+        assert_eq!(with, without);
     }
 }

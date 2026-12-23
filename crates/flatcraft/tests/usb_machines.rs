@@ -1738,7 +1738,7 @@ fn send_in_window_to(
     app_mut(h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     let doc = s.lock().unwrap().doc().id();
-    app_mut(h).ui.cut.machine_pick.insert(doc, machine.clone());
+    s.lock().unwrap().pick_machine(doc, Some(machine.clone()));
     h.run_plan();
     h.get_by_role_and_label(Role::Button, send).click();
     h.run_plan();
@@ -3010,17 +3010,22 @@ fn a_shared_usb_id_offers_every_model_and_picks_none() {
         "another USB id"
     );
     assert_eq!(stored(dir.path()), before, "the listing adds nothing");
-    // Each model's card is the add card with the HPGL untested card.
-    let card = format!(
-        "{} {}",
-        usb_ui::add_card("Jinka XL Pro 1351"),
-        usb_ui::UNTESTED_HPGL_CARD
-    );
+    // A model's card is the add card, with the HPGL untested card where
+    // nobody has cut with it yet.
+    let untested = usb_ui::UNTESTED_HPGL_CARD;
+    let skycut = "Skycut / Monoprice MakerCraft";
+    h.get_by_role_and_label(Role::Button, skycut).hover();
+    h.run_plan();
+    h.run_plan();
+    let card = format!("{} {untested}", usb_ui::add_card(skycut));
+    assert!(h.query_all_by_label_contains(&card).next().is_some());
     h.get_by_role_and_label(Role::Button, "Jinka XL Pro 1351")
         .hover();
     h.run_plan();
     h.run_plan();
+    let card = usb_ui::add_card("Jinka XL Pro 1351");
     assert!(h.query_all_by_label_contains(&card).next().is_some());
+    assert!(h.query_all_by_label_contains(untested).next().is_none());
     h.get_by_role_and_label(Role::Button, "Jinka XL Pro 1351")
         .click();
     h.run_plan();
@@ -3207,9 +3212,10 @@ fn hpgl_untested_card_asks_for_a_100_mm_line() {
         h.run_plan();
         h.run_plan();
     };
+    // The offer is for five models, and the Jinkas are tested.
     tag(&mut h, 0);
     assert!(
-        h.query_all_by_label_contains(usb_ui::UNTESTED_HPGL_CARD)
+        h.query_all_by_label_contains(usb_ui::UNTESTED_SOME_CARD)
             .next()
             .is_some()
     );
@@ -3220,15 +3226,11 @@ fn hpgl_untested_card_asks_for_a_100_mm_line() {
             .is_some()
     );
     assert!(card_says(&mut h, "Silhouette Cameo", usb_ui::UNTESTED_CARD));
-    // The start check of a Jinka machine says it too.
+    // The start check of a Vevor machine says it too.
     let dir = tempfile::tempdir().unwrap();
     let bus = Arc::new(FakeFinder::new(vec![(jinka(), Vec::new())]));
-    let (s, ids) = usb_session(
-        &dir,
-        &bus,
-        &[("jinka-xl-pro-721", "Jinka", Some("STM3210"))],
-    );
-    run(&s, "job.set_plotter", json!({ "id": "jinka-xl-pro-721" }));
+    let (s, ids) = usb_session(&dir, &bus, &[("vevor-sk-720t", "Vevor", Some("STM3210"))]);
+    run(&s, "job.set_plotter", json!({ "id": "vevor-sk-720t" }));
     import_square(&s);
     let (mut h, _clock) = window(&dir, &s);
     let id = send(&s, &ids[0]);

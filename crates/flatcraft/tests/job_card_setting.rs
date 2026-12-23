@@ -80,7 +80,7 @@ fn lines(s: &SharedSession) -> engine_materials::JobCardLines {
     let doc = &g.doc().document;
     let step = doc.job.step(doc.active_step()).unwrap().clone();
     let plotter = g.profiles.plotter(&doc.job.plotter_id).unwrap();
-    engine_materials::job_card_lines(&g, &step, &plotter)
+    engine_materials::job_card_lines(&g, &step, &plotter, None)
 }
 
 fn suggestion(s: &SharedSession) -> Suggestion {
@@ -1060,7 +1060,7 @@ fn an_old_search_never_comes_back() {
             .profiles
             .plotter(&g.doc().document.job.plotter_id)
             .unwrap();
-        materials::cards(&g, Some(&p), &g.cut_log())
+        materials::cards(&g, Some(&p), None, &g.cut_log())
     };
     // (drawn, open the list before drawing it, the combo's id)
     let mut h = egui_kittest::Harness::builder()

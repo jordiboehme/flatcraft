@@ -1843,7 +1843,7 @@ impl JobRunner {
         };
         'steps: {
             // A job queued for a machine that was removed meanwhile (a send
-            // that raced Manage machines) sends and writes nothing. The
+            // that raced a Remove in Machines) sends and writes nothing. The
             // simulator is no saved machine.
             let plays = matches!(
                 job.steps.first().map(|s| &s.payload),

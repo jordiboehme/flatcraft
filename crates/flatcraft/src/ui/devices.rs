@@ -32,6 +32,10 @@ pub const UNTESTED_CARD: &str = "Nobody has cut with this model in FlatCraft yet
 /// answers back.
 pub const UNTESTED_HPGL_CARD: &str = "Nobody has cut with this model in FlatCraft yet. FlatCraft talks to it from the maker's own sample files and other people's notes, so it should work, but it never answers back. Start small: cut a 100 mm line and measure it. Then tell us on GitHub how long it was and whether the design came out turned or mirrored. Speed and force come from the cutter's panel.";
 
+/// The card of [`UNTESTED`] beside a USB id that tested models share with
+/// untested ones.
+pub const UNTESTED_SOME_CARD: &str = "Nobody has cut with some of these models in FlatCraft yet. Pick yours: its card says if it is one of them.";
+
 /// The card of [`UNTESTED`] for a model: [`UNTESTED_HPGL_CARD`] for a
 /// send-only cutter (HPGL over USB), else [`UNTESTED_CARD`].
 pub fn untested_card(send_only: bool) -> &'static str {
@@ -214,6 +218,7 @@ pub fn texts() -> Vec<String> {
         UNTESTED.into(),
         UNTESTED_CARD.into(),
         UNTESTED_HPGL_CARD.into(),
+        UNTESTED_SOME_CARD.into(),
         usb_printer_label(&Found {
             strings: flatcraft_device::link::UsbStrings {
                 manufacturer: Some("XILI".into()),

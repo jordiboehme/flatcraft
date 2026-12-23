@@ -259,7 +259,7 @@ fn a_new_kind_is_an_own_type() {
     // changes, its starting values stay.
     let edit = NewMaterial {
         facts: FactsOverride {
-            min_radius_mm: Some(2.0),
+            track_enhancing: Some(true),
             ..FactsOverride::default()
         },
         ..new_kind("Cork sheet 2 mm", &id)
@@ -267,7 +267,7 @@ fn a_new_kind_is_an_own_type() {
     s.edit_material(&id, edit).unwrap();
     let file = type_file(&d, &id);
     assert_eq!(file.name, "Cork sheet 2 mm");
-    assert_eq!((file.overcut_mm, file.min_radius_mm), (1.0, Some(2.0)));
+    assert_eq!((file.overcut_mm, file.track_enhancing), (1.0, true));
     assert_eq!(file.start, t.start);
     // Whatever type the form names, an edit starts from the own file: it
     // never resets the facts, group or starts to another type's.
@@ -281,7 +281,7 @@ fn a_new_kind_is_an_own_type() {
     };
     s.edit_material(&id, edit).unwrap();
     let file = type_file(&d, &id);
-    assert_eq!((file.overcut_mm, file.min_radius_mm), (0.75, Some(2.0)));
+    assert_eq!((file.overcut_mm, file.track_enhancing), (0.75, true));
     assert_eq!(file.group, t.group);
     assert_ne!(file.group, paper.group, "the test needs another group");
     assert_eq!(file.cut_intent, t.facts.cut_intent);
@@ -307,6 +307,74 @@ fn a_new_kind_is_an_own_type() {
     s.delete_material(&id).unwrap();
     assert!(s.materials.data.material_ref(&id).is_none());
     assert!(!own_dir(&d).join(format!("types/{id}.toml")).exists());
+}
+
+/// Own materials as 0.1.0 to 0.3.1 wrote them may name a minimum radius
+/// (`min_radius_mm`), for a warning that is gone. They load and cut without a
+/// word, nobody is shown the number, and an edit leaves it in the file.
+#[test]
+fn the_old_minimum_radius_stays_in_the_file_and_does_nothing() {
+    let d = dirs();
+    let put = |rel: &str, text: &str| {
+        let path = own_dir(&d).join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let start = "[[start]]\nmachine = \"silhouette-cameo-2\"\nblade = \"standard\"\nspeed = 5\nforce = 10\npasses = 1\nsource = \"me\"\n";
+    let kind = |id: &str, radius: &str| {
+        format!(
+            "id = \"{id}\"\nname = \"Cork\"\ngroup = \"other\"\ncut_intent = \"kiss\"\novercut_mm = 0.5\n{radius}\n{start}"
+        )
+    };
+    put(
+        "types/own-old.toml",
+        &kind("own-old", "min_radius_mm = 2.0"),
+    );
+    put("types/own-plain.toml", &kind("own-plain", ""));
+    put(
+        "products/own-tile.toml",
+        "id = \"own-tile\"\ntype = \"own-old\"\nbrand = \"Corky\"\nproduct = \"Tile\"\nmin_radius_mm = 0.4\n",
+    );
+    let (mut s, _) = ready(&d);
+    assert!(s.materials.data.own.diagnostics.is_empty());
+
+    // The same job as a material without it, and no warning.
+    let mut built = |id: &str| {
+        run(&mut s, "job.set_material", json!({ "id": id }));
+        let r = job::build(&s).unwrap();
+        (r.job.bytes, r.warnings)
+    };
+    let plain = built("own-plain");
+    assert_eq!(plain.1, Vec::<String>::new());
+    assert_eq!(built("own-old"), plain);
+    assert_eq!(built("own-tile"), plain);
+    for id in ["own-old", "own-tile"] {
+        let told = run(&mut s, "materials.get", json!({ "id": id }));
+        assert!(!told.to_string().contains("min_radius"), "{told}");
+    }
+
+    // Edited, both files keep it.
+    s.edit_material("own-old", new_kind("Cork sheet", "own-old"))
+        .unwrap();
+    let file = type_file(&d, "own-old");
+    assert_eq!(
+        (file.name.as_str(), file.min_radius_mm),
+        ("Cork sheet", Some(2.0))
+    );
+    let facts = product_file(&d, "own-tile").facts;
+    let edit = NewMaterial {
+        facts,
+        ..product("Cork tile", "Corky", "own-old")
+    };
+    s.edit_material("own-tile", edit).unwrap();
+    let file = product_file(&d, "own-tile");
+    assert_eq!(
+        (file.product.as_str(), file.facts.min_radius_mm),
+        ("Cork tile", Some(0.4))
+    );
+    // A new material has none.
+    let id = s.new_material(new_kind("Felt", "own-old")).unwrap();
+    assert_eq!(type_file(&d, &id).min_radius_mm, None);
 }
 
 #[test]

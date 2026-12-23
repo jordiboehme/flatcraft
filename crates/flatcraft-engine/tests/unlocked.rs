@@ -161,10 +161,12 @@ fn comparable(r: Result<Value, CommandError>, dir: &std::path::Path) -> String {
     }
 }
 
-/// `v` without `doc_id`: two sessions give their documents other ids.
+/// `v` without `doc_id` and `machine_id`: two sessions give their documents
+/// and machines other ids.
 fn without_doc(mut v: Value) -> Value {
     if let Some(o) = v.as_object_mut() {
         o.remove("doc_id");
+        o.remove("machine_id");
     }
     v
 }

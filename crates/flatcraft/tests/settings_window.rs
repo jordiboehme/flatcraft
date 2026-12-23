@@ -50,7 +50,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 30] = [
+const REACHABLE: [(&str, &[&str]); 31] = [
     ("hidden_tips", &["Show hidden tips again"]),
     (
         "snap_distance_px",
@@ -94,6 +94,7 @@ const REACHABLE: [(&str, &[&str]); 30] = [
             "Cut strategy: Outlines last",
         ],
     ),
+    ("roll_start_gap_mm", &[settings_window::ROLL_GAP]),
     (
         "rotate_each",
         &["Turn and scale each object about its own centre"],

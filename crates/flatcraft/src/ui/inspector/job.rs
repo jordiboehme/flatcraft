@@ -305,6 +305,8 @@ pub fn roll_width_card(max_mm: f64) -> String {
 
 /// The card of the Mat row.
 pub const MAT_CARD: &str = "The carrier sheet the material sits on, or the Roll when the material goes in without one. A mat's printed grid is where FlatCraft's 0,0 is, and the grid is the area that can be cut. A roll starts at its top edge, takes the Roll width below and is as long as your design.";
+/// [`MAT_CARD`] on a roll where only the size of the design counts.
+pub const MAT_CARD_ROLL: &str = "The carrier sheet the material sits on, or the Roll when the material goes in without one. On a roll the whole job starts at the origin, the corner where the knife waits. So it does not matter where your design lies in Layout, also beside the roll. Only its size counts.";
 /// The card of the Strategy row.
 pub const STRATEGY_CARD: &str = "The order this document cuts in. Quality cleans up the corners, Fast keeps the travel short, and Outlines last cuts every outline after the holes and inner pieces. New documents take it from Settings, Jobs.";
 
@@ -809,6 +811,18 @@ pub fn weeding_summary(snap: &Snapshot, sheet_kept: bool) -> String {
 /// changed, and the reset when its arrow was clicked (with a `source`).
 /// The Roll width row: the job's roll width, from 10 mm to the machine's
 /// widest roll (`job.set_roll_width`). Shown only on a roll.
+/// The width of the unit after a length field, in the font its label uses
+/// and in whole pixels as the label takes them: measured short, the row
+/// would ask for more than it has.
+pub fn mm_unit_width(ui: &Ui) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    ui.painter()
+        .layout_no_wrap("mm".into(), font, egui::Color32::PLACEHOLDER)
+        .size()
+        .x
+        .ceil()
+}
+
 fn roll_width_row(
     ui: &mut Ui,
     snap: &Snapshot,
@@ -821,14 +835,7 @@ fn roll_width_row(
     let mut typed = false;
     let card = format!("{} {}", roll_width_card(hi), calc::hint(Kind::Length));
     blocks::row(ui, ROLL_WIDTH, &card, None, |ui| {
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let unit = ui
-            .painter()
-            .layout_no_wrap("mm".into(), font, egui::Color32::PLACEHOLDER)
-            .size()
-            .x
-            .ceil();
-        let w = ui.available_width() - unit - ui.spacing().item_spacing.x;
+        let w = ui.available_width() - mm_unit_width(ui) - ui.spacing().item_spacing.x;
         let spec = Number::new(Field::new(Kind::Length).range(lo, hi))
             .decimals(0, 2)
             .unit("mm")
@@ -870,18 +877,8 @@ fn weed_mm(
         calc::hint(Kind::Length)
     );
     let row = blocks::row_dimmed(ui, label, &card, why, source, |ui| {
-        // The field fills the value column, less the unit after it. The
-        // unit is measured in the font its label uses, in whole pixels as
-        // the label takes them: measured short, the row would ask for more
-        // than it has.
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let unit = ui
-            .painter()
-            .layout_no_wrap("mm".into(), font, egui::Color32::PLACEHOLDER)
-            .size()
-            .x
-            .ceil();
-        let w = ui.available_width() - unit - ui.spacing().item_spacing.x;
+        // The field fills the value column, less the unit after it.
+        let w = ui.available_width() - mm_unit_width(ui) - ui.spacing().item_spacing.x;
         let spec = Number::new(Field::new(Kind::Length).range(lo, hi))
             .decimals(0, 2)
             .unit("mm")

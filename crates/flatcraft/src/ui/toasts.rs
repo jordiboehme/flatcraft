@@ -67,6 +67,9 @@ pub const UNDO_USED_CARD: &str = "Puts back the material the step had before.";
 /// back on a design.
 pub const UNDO_SETTINGS_CARD: &str = "Puts the settings back as they were before.";
 
+/// The hover card of [`UNDO`] on the notice of a file preset for a design.
+pub const UNDO_FILE_PRESET_CARD: &str = "Gives this design the preset back that it had before.";
+
 /// The hover card of [`UNDO`] on the notice of a paste.
 pub const UNDO_PASTE_CARD: &str = "Takes the pasted objects away again.";
 
@@ -120,14 +123,19 @@ pub enum ToastAction {
         card: &'static str,
     },
     /// Gives machine `machine` its preset `preset` back
-    /// ([`super::FlatCraftApp::use_preset`]), and design `doc` with it. A
+    /// ([`super::FlatCraftApp::use_preset`]), and takes back what that did to
+    /// a design. A
     /// `copy` that was made for the machine goes again while nothing of it
     /// changed. `card` is the button's hover card, which names the preset.
     PresetBack {
         machine: flatcraft_engine::machines::MachineId,
         preset: String,
-        doc: Option<u64>,
+        design: Option<Box<super::machines::designs::DesignChange>>,
         copy: Option<CopyMade>,
+        /// The blade that was in the machine the design went to.
+        blade: Option<BladeIn>,
+        /// The name of `preset`, also once it is deleted.
+        name: String,
         card: String,
     },
     /// Puts the cut log entries `ids` back into the journal, removed a
@@ -144,12 +152,19 @@ pub enum ToastAction {
     ChangeRating { entry: String },
 }
 
-/// A copy of a preset "Change its settings" made: its id, and the name it
-/// got.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A copy of a preset "Change its settings" made: its id, and all of it as
+/// it was stored.
+#[derive(Debug, Clone, PartialEq)]
 pub struct CopyMade {
     pub id: String,
-    pub name: String,
+    pub stored: Box<flatcraft_device::PlotterProfile>,
+}
+
+/// The blade in a machine at one moment: its id, and when a new one went in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BladeIn {
+    pub id: Option<String>,
+    pub new_at: Option<String>,
 }
 
 /// What a one-tap rating button picked.
@@ -900,8 +915,11 @@ fn ring(ui: &egui::Ui, center: egui::Pos2, radius: f32, fraction: f32, color: Co
             center + radius * egui::vec2(a.cos(), a.sin())
         })
         .collect();
-    ui.painter()
-        .add(egui::Shape::line(points, egui::Stroke::new(1.5, color)));
+    ui.painter().add(super::lines::line(
+        points,
+        false,
+        egui::Stroke::new(1.5, color),
+    ));
 }
 
 /// Whether the operating system asks for reduced motion (macOS: the

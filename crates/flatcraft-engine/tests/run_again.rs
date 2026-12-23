@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use common::kept::{self, Entries, edit_json, entry, pack, rehash, unpack};
-use common::{Dirs, dirs, import_svg, run, session};
+use common::{Dirs, dirs, file_output_writes, import_svg, run, session};
 use flatcraft_core::document::{Step, StepId, Tool};
 use flatcraft_core::geometry::RingDirection;
 use flatcraft_device::bytelog::ByteLog;
@@ -1037,6 +1037,7 @@ fn a_mirroring_roll_compares_the_jobs_own_roll() {
         json!({ "ids": [id], "x_mm": 30, "y_mm": 40 }),
     );
     run(&mut s, "job.set_roll_width", json!({ "width_mm": 600 }));
+    run(&mut s, "job.set_start_at_origin", json!({ "on": false }));
     let job = again(frozen_on(&s, JINKA));
     let then = &job.again.as_ref().unwrap().then;
     let own = then.media[0].as_ref().unwrap();
@@ -2592,6 +2593,35 @@ fn every_fresh_job_passes_its_own_checks() {
         String::new(),
         make(roll),
     ));
+    // At the origin, as close as it goes, and with room; and where Layout
+    // has it.
+    for (what, from) in [("the Cameo", CAMEO), ("the Jinka", JINKA), ("HPGL", HPGL)] {
+        for (at, on, gap) in [("0", true, 0.0), ("40", true, 40.0), ("no", false, 0.0)] {
+            for (rest, blade) in [
+                ("", "its own blade"),
+                ("scale_x = 1.01\nscale_y = 1.02\n", "scaled"),
+            ] {
+                cases.push((
+                    format!("at the origin, {at} mm, {what}, {blade}"),
+                    from.into(),
+                    rest.into(),
+                    Box::new(move |s| {
+                        mixed(s);
+                        file_output_writes(s, from);
+                        run(s, "job.set_plotter", json!({ "id": from }));
+                        let media = if from == CAMEO { "no-mat" } else { "roll" };
+                        run(s, "job.set_media", json!({ "id": media }));
+                        run(s, "job.set_roll_width", json!({ "width_mm": 200 }));
+                        run(
+                            s,
+                            "job.set_start_at_origin",
+                            json!({ "on": on, "distance_mm": gap }),
+                        );
+                    }),
+                ));
+            }
+        }
+    }
     cases.push((
         "a mirroring roll with an origin, no width set".into(),
         JINKA.into(),
@@ -3212,6 +3242,51 @@ fn the_whole_job_runs_again_byte_for_byte() {
     assert_eq!(e.steps, log.get(&entry).unwrap().steps);
 }
 
+/// A job that started at the origin repeats its bytes, whatever the switch
+/// and the setting are now, and says nothing about a move.
+#[test]
+fn a_job_at_the_origin_runs_again_as_it_was() {
+    use flatcraft_engine::jobs::check::STARTS_AT_ORIGIN;
+    for from in [HPGL, JINKA] {
+        let mut b = bench();
+        file_output_writes(&mut b.s, from);
+        run(&mut b.s, "job.set_plotter", json!({ "id": from }));
+        run(&mut b.s, "job.set_media", json!({ "id": "roll" }));
+        let square = b.s.doc().document.objects[0].id;
+        run(
+            &mut b.s,
+            "object.move",
+            json!({ "ids": [square], "x_mm": 70, "y_mm": 90 }),
+        );
+        let r = Recent::new(b);
+        r.preset("File Output", from, "");
+        let first = r.send("File Output");
+        let entry = r.finish(first).entry_id;
+        let was = r.jobs().frozen(first).unwrap();
+        assert!(was.moved);
+        {
+            let mut s = r.s();
+            s.prefs.roll_start_gap_mm = 30.0;
+            s.doc_mut().document.job.start_at_origin = false;
+        }
+        let id = r.run(&entry, None).unwrap();
+        r.finish(id);
+        let is = r.jobs().frozen(id).unwrap();
+        assert_eq!(bytes_of(&is), bytes_of(&was), "{from}");
+        assert_eq!(is.thumbnail, was.thumbnail);
+        assert!(!is.moved);
+        let check = flatcraft_engine::jobs::check::build(
+            CheckReason::Start,
+            &is,
+            "it",
+            true,
+            0,
+            &Default::default(),
+        );
+        assert!(!check.info.iter().any(|l| l == STARTS_AT_ORIGIN));
+    }
+}
+
 /// The design is named as the log names it, which anybody can edit too.
 #[test]
 fn a_long_design_name_in_the_log_is_cut() {
@@ -3549,6 +3624,7 @@ fn bytes_past_the_mat_are_refused() {
 
     // A plotter without a reported size: 1200 x 5000 mm at 40 units.
     let r = Recent::on("File Output", HPGL, "");
+    r.s().doc_mut().document.job.start_at_origin = false;
     let entry = r.ran("File Output");
     bad.extend(r.each_edit(
         &entry,
@@ -4303,6 +4379,9 @@ fn turn_first(e: &mut Entries, u: Units, line: &[Mm]) {
 /// Leaves no room for an alignment cut: a hidden frame round the sheet, which
 /// may be cut already.
 fn no_alignment(s: &mut Session) {
+    // Where Layout has it, also on a roll: at the origin there is room
+    // between the frame and the edge.
+    s.doc_mut().document.job.start_at_origin = false;
     let frame = r#"<svg xmlns="http://www.w3.org/2000/svg" width="300mm" height="300mm" viewBox="0 0 300 300"><path d="M0 0H300V300H0Z"/></svg>"#;
     let id = import_svg(s, "frame", frame);
     let id = flatcraft_core::document::ObjectId(id);
@@ -4715,6 +4794,9 @@ fn a_split_design_turns_the_blade_on_every_sheet() {
             run(&mut b.s, "object.split_by_colour", json!({ "ids": [id] }));
             let steps = &mut b.s.doc_mut().document.job.steps;
             assert_eq!(steps.len(), 3);
+            // At the origin of a roll there is a spot before the job.
+            b.s.doc_mut().document.job.start_at_origin = false;
+            let steps = &mut b.s.doc_mut().document.job.steps;
             assert!(!steps[0].mat_stays_loaded && !steps[1].mat_stays_loaded);
             for step in steps.iter_mut() {
                 step.mat_stays_loaded = !mat_out;
@@ -5466,4 +5548,262 @@ fn no_command_runs_a_job_again() {
     let mut params: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
     params.sort();
     assert_eq!(params, ["ids", "machine_id", "name"]);
+}
+
+/// A shape of the random designs below: its box, and whether it is round.
+#[derive(Debug, Clone, Copy)]
+struct Piece(kurbo::Rect, bool);
+
+impl Piece {
+    /// How far `p` lies outside of it, 0 inside.
+    fn room(&self, p: kurbo::Point) -> f64 {
+        let Self(r, round) = *self;
+        if !round {
+            let x = (r.x0 - p.x).max(p.x - r.x1).max(0.0);
+            return x.hypot((r.y0 - p.y).max(p.y - r.y1).max(0.0));
+        }
+        let (c, a, b) = (r.center(), r.width() / 2.0, r.height() / 2.0);
+        if ((p.x - c.x) / a).powi(2) + ((p.y - c.y) / b).powi(2) <= 1.0 {
+            return 0.0;
+        }
+        (0..720)
+            .map(|i| f64::from(i) * std::f64::consts::PI / 360.0)
+            .map(|t| (c + kurbo::Vec2::new(a * t.cos(), b * t.sin())).distance(p))
+            .fold(f64::INFINITY, f64::min)
+    }
+}
+
+/// Random designs on four rolls: a warm-up cut lies in the waste, inside the
+/// roll and clear of every line, also the one before the job far from the
+/// first shape, and every such job passes its own check.
+/// `WARM_UP_DESIGNS=4000` tries more.
+#[test]
+fn a_warm_up_cut_is_only_in_the_waste_of_a_roll() {
+    use flatcraft_engine::Session;
+    use flatcraft_path::{Alignment, ToolpathKind};
+    use kurbo::{Point, Rect};
+    let designs = std::env::var("WARM_UP_DESIGNS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(160);
+    const D: f64 = 0.3;
+    let host = format!(
+        "knife_compensation = {{ Host = {{ offset_mm = {D:?}, pivot_threshold_deg = 0.0 }} }}\nblade_offset_mm = {D:?}\n"
+    );
+    let presets = [
+        (JINKA, "roll", ""),
+        ("vevor-sk-720t", "roll", ""),
+        (HPGL, "roll", ""),
+        (CAMEO, "no-mat", host.as_str()),
+    ];
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut dice = move |from: f64, to: f64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        from + (to - from) * ((seed >> 11) as f64 / (1u64 << 53) as f64)
+    };
+    let mut bad = Vec::new();
+    // Steps, cuts near the first shape, cuts before the job, without one,
+    // too large.
+    let mut n = [0usize; 5];
+    let mut by_gap = std::collections::BTreeMap::<u32, [usize; 3]>::new();
+    let d = dirs();
+    for (id, (from, _, rest)) in ["it-0", "it-1", "it-2", "it-3"].iter().zip(presets) {
+        write_preset(&d, id, from, rest);
+    }
+    for k in 0..designs {
+        let mut s: Session = session(&d);
+        let (preset, media) = (format!("it-{}", k % 4), presets[k % 4].1);
+        run(&mut s, "job.set_plotter", json!({ "id": preset }));
+        run(&mut s, "job.set_media", json!({ "id": media }));
+        let width = dice(150.0, 300.0).round();
+        run(&mut s, "job.set_roll_width", json!({ "width_mm": width }));
+        let gap = [0.0, 5.0, 30.0][dice(0.0, 3.0) as usize];
+        run(
+            &mut s,
+            "job.set_start_at_origin",
+            json!({ "on": true, "distance_mm": gap }),
+        );
+        // Beside, above and on the roll, all of it near each other.
+        let (at_x, at_y) = (dice(-900.0, 900.0), dice(-900.0, 900.0));
+        let mut shapes: Vec<(u64, Piece)> = Vec::new();
+        // In half of them the small ones lie deep in the first, big one.
+        let deep = dice(0.0, 1.0) < 0.5;
+        for i in 0..dice(1.0, 5.0) as usize {
+            let size = if i == 0 { (40.0, 130.0) } else { (6.0, 60.0) };
+            let (w, h) = (dice(size.0, size.1), dice(size.0, size.1));
+            let (x, y) = match shapes.first() {
+                Some((_, Piece(big, _))) if deep => {
+                    let c = big.center();
+                    (
+                        c.x - w / 2.0 + dice(-9.0, 9.0),
+                        c.y - h / 2.0 + dice(-9.0, 9.0),
+                    )
+                }
+                _ => (at_x + dice(0.0, 100.0), at_y + dice(0.0, 100.0)),
+            };
+            let round = dice(0.0, 1.0) < 0.4;
+            let kind = if round { "ellipse" } else { "rectangle" };
+            let id = run(
+                &mut s,
+                "object.add_basic_shape",
+                json!({ "kind": kind, "settings": { "width_mm": w, "height_mm": h },
+                        "center_mm": [x + w / 2.0, y + h / 2.0] }),
+            )["id"]
+                .as_u64()
+                .unwrap();
+            shapes.push((id, Piece(Rect::new(x, y, x + w, y + h), round)));
+        }
+        let ids: Vec<u64> = shapes.iter().map(|(id, _)| *id).collect();
+        if ids.len() > 1 && dice(0.0, 1.0) < 0.5 {
+            let step = run(&mut s, "steps.add", json!({ "tool": "blade" }))["id"].clone();
+            let half = &ids[ids.len() / 2..];
+            run(
+                &mut s,
+                "object.set_step",
+                json!({ "ids": half, "step": step }),
+            );
+        }
+        if dice(0.0, 1.0) < 0.35 {
+            // A box, lines, or both.
+            let (margin, what) = (dice(1.0, 10.0), dice(0.0, 3.0) as usize);
+            let lines = ["off", "both", "vertical"][what];
+            run(
+                &mut s,
+                "job.set_weeding",
+                json!({ "box": what != 1, "margin_mm": margin, "lines": lines }),
+            );
+        }
+        // One that is left out may be cut already.
+        if ids.len() > 2 && dice(0.0, 1.0) < 0.2 {
+            run(
+                &mut s,
+                "object.set_cut",
+                json!({ "ids": [ids[1]], "cut": false }),
+            );
+        }
+        s.machines.list[0].profile_id = preset;
+        let m = s.machines.list[0].clone();
+        let job = match freeze(&s, s.doc().id(), &m, None, None) {
+            Ok(job) => job,
+            Err(CommandError::Refused(t)) if t.starts_with("The job is ") => {
+                n[4] += 1;
+                continue;
+            }
+            Err(e) => panic!("design {k}: {e}"),
+        };
+        for step in &job.steps {
+            let r = step.result.as_deref().unwrap();
+            n[0] += 1;
+            let told = by_gap.entry(gap as u32).or_default();
+            if r.plan.alignment != Alignment::Cut {
+                n[3] += 1;
+                told[2] += 1;
+                continue;
+            }
+            let start = r.start.unwrap();
+            let (cut, design) = r.plan.toolpaths.split_first().unwrap();
+            assert_eq!(cut.kind, ToolpathKind::Alignment);
+            let far = cut.points[1].distance(design[0].points[0]) > 20.0 + 1e-6;
+            n[if far { 2 } else { 1 }] += 1;
+            told[usize::from(far)] += 1;
+            let sent = &cut.runs()[0].points;
+            let offset = match r.built_for.knife_compensation {
+                KnifeCompensation::Host { offset_mm, .. } => offset_mm,
+                _ => panic!("no steered blade"),
+            };
+            let enough = 1.0 + offset;
+            let lines: Vec<(Point, Point)> = job
+                .steps
+                .iter()
+                .flat_map(|s| &s.result.as_deref().unwrap().plan.toolpaths)
+                .filter(|t| t.kind != ToolpathKind::Alignment)
+                .flat_map(|t| t.points.windows(2).map(|w| (w[0], w[1])))
+                .collect();
+            let roll = Rect::new(0.0, 0.0, width, start.length_mm);
+            for i in 0..=40 {
+                let p = sent[0].lerp(sent[1], f64::from(i) / 40.0);
+                let edge = (p.x - roll.x0)
+                    .min(roll.x1 - p.x)
+                    .min(p.y - roll.y0)
+                    .min(roll.y1 - p.y);
+                if edge < enough {
+                    bad.push(format!("design {k}: {p:?} is {edge} mm from the edge"));
+                }
+                for (_, piece) in &shapes {
+                    let room = piece.room(p - start.by);
+                    if room < enough {
+                        bad.push(format!("design {k}: {p:?} is {room} mm from {piece:?}"));
+                    }
+                }
+                let line = lines
+                    .iter()
+                    .map(|(a, b)| flatcraft_path::grid::segment_distance(p, *a, *b))
+                    .fold(f64::INFINITY, f64::min);
+                if line < enough {
+                    bad.push(format!("design {k}: {p:?} is {line} mm from a line"));
+                }
+            }
+        }
+        if let Err(e) = through_its_file(&d, &s, &job) {
+            bad.push(format!("design {k}: {e}"));
+        }
+    }
+    println!(
+        "{designs} designs: {} steps, {} cuts near the first shape, {} before the job, {} without, {} jobs too large. By distance [near, before, without]: {by_gap:?}",
+        n[0], n[1], n[2], n[3], n[4]
+    );
+    all_good(&bad);
+    assert!(n[1] > 0 && n[2] > 0, "{n:?}");
+}
+
+/// The check of a stored job takes a warm-up cut far from the first shape
+/// only on a roll, and only before the job.
+#[test]
+fn a_far_warm_up_cut_is_sound_only_before_the_job() {
+    let mut bad = Vec::new();
+    for media in ["roll", "mat"] {
+        let mut b = bench();
+        let from = if media == "roll" {
+            HPGL
+        } else {
+            "file-output-gpgl-cameo2"
+        };
+        if media == "roll" {
+            file_output_writes(&mut b.s, from);
+            run(&mut b.s, "job.set_plotter", json!({ "id": from }));
+            run(&mut b.s, "job.set_media", json!({ "id": media }));
+        }
+        no_alignment(&mut b.s);
+        let id = b.s.doc().document.objects[0].id;
+        // From 90, 60 to 110, 80.
+        run(
+            &mut b.s,
+            "object.move",
+            json!({ "ids": [id], "x_mm": 90, "y_mm": 60 }),
+        );
+        let r = Recent::new(b);
+        r.preset("File Output", from, HOST);
+        let entry = r.ran("File Output");
+        let units = if media == "roll" {
+            HPGL_UNITS
+        } else {
+            GPGL_UNITS
+        };
+        let before: [(&str, Edit); 2] = [
+            ("above", turns_first(units, &[(10.0, 10.0), (14.0, 10.0)])),
+            ("left", turns_first(units, &[(10.0, 70.0), (10.0, 74.0)])),
+        ];
+        let other: [(&str, Edit); 2] = [
+            ("below", turns_first(units, &[(95.0, 150.0), (99.0, 150.0)])),
+            ("right", turns_first(units, &[(150.0, 65.0), (150.0, 69.0)])),
+        ];
+        let on_roll = if media == "roll" { Try::Ran } else { damaged() };
+        for (cases, want) in [(&before[..], on_roll), (&other[..], damaged())] {
+            let got = r.each_edit(&entry, &want, cases);
+            bad.extend(got.into_iter().map(|b| format!("{media}, {b}")));
+        }
+    }
+    all_good(&bad);
 }

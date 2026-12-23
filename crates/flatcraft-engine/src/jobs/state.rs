@@ -420,9 +420,20 @@ pub struct StoredPlan {
     pub home: kurbo::Point,
     /// What a calibration job tested.
     pub calibration: Option<Calibration>,
+    /// The medium the step was emitted on (`JobResult::media`).
+    pub media: Option<flatcraft_device::Media>,
 }
 
 impl FrozenStep {
+    /// The medium the step was emitted on, from the built job or the plan
+    /// read back from disk; `None` for an export.
+    pub fn media(&self) -> Option<&flatcraft_device::Media> {
+        match &self.result {
+            Some(r) => Some(&r.media),
+            None => self.stored.as_ref()?.media.as_ref(),
+        }
+    }
+
     /// The step's toolpaths and where the first travel move starts, from
     /// the built job or the plan read back from disk; `None` for an
     /// export.
@@ -586,6 +597,20 @@ pub struct FrozenJob {
     /// made for [`Again::then`], not for `profile`. `None` for a job frozen
     /// from a document.
     pub again: Option<Again>,
+    /// The job starts at the origin of the roll and not where Layout has
+    /// it, so the start check says so. A job run again repeats its bytes
+    /// and has false; a stored job does not keep it.
+    pub moved: bool,
+    /// A one-off send of a part whose whole job is too large for the roll:
+    /// it starts at the origin on its own, and no other part lines up with
+    /// it. Not stored either.
+    pub on_its_own: bool,
+    /// A one-off send of a part of a job: it lies where the whole job has
+    /// it. Not stored either.
+    pub part_of_a_job: bool,
+    /// The job starts at the origin although a test was cut on its own
+    /// already ([`crate::start::Start::without_a_test`]). Not stored either.
+    pub without_a_test: bool,
 }
 
 impl FrozenJob {

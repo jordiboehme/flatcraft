@@ -38,7 +38,7 @@ use i_overlay::core::fill_rule::FillRule as OverlayFill;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::core::solver::Solver;
 use i_overlay::float::overlay::{FloatOverlay, OverlayOptions};
-use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, StrokeOpts};
+use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, StrokeOpts, Vec2};
 
 use crate::job::{JobInput, JobObject};
 use crate::line_styles::RingStyles;
@@ -101,6 +101,7 @@ pub type Contour = Vec<[f64; 2]>;
 mod bridges;
 pub(crate) mod cross;
 pub mod dashes;
+pub(crate) mod hairs;
 pub use cross::painted_area;
 pub(crate) use cross::{painted, would_weld};
 
@@ -379,6 +380,20 @@ impl CutGeometry {
         self.per_object.get(&id).map_or(&[], |p| p.as_slice())
     }
 
+    /// What `o` cut on its own with `options` gives and leaves out, as
+    /// [`object_pieces`] would work it out again: before other objects,
+    /// bridges and dashes. `None` when it was built for other options; a
+    /// threshold that follows the blade is the same as its value.
+    pub(crate) fn alone(
+        &self,
+        o: &JobObject,
+        options: &CutOptions,
+    ) -> Option<(Arc<Vec<CutPiece>>, PieceFacts)> {
+        let solo = self.solo.get(&o.id).filter(|s| s.key.fits(o))?;
+        let knife = |c: &CutOptions| for_knife(c, self.min_width_mm);
+        (knife(options) == knife(&o.cut)).then(|| (solo.pieces.clone(), solo.facts))
+    }
+
     /// The box of what is cut of object `id`.
     pub fn bounds(&self, id: ObjectId) -> Option<Rect> {
         self.bounds.get(&id).copied().flatten()
@@ -485,6 +500,104 @@ impl CutGeometry {
             .iter()
             .find(|p| p.is_for(objects, tolerance_mm, min_width_mm))
             .cloned()
+    }
+
+    /// This cut `by` further, as the cut of `objects`: the same objects,
+    /// moved. Nothing is worked out again, since a boolean rounds in
+    /// another way at another place: a weld, a covering or a bridge that
+    /// only just holds could come out differently there.
+    ///
+    /// Only the waste for a new bridge stays behind: it is asked of a
+    /// document's own cut, never of a moved one.
+    pub(crate) fn moved(&self, objects: &[JobObject], by: Vec2) -> CutGeometry {
+        let to = Affine::translate(by);
+        let rings = |r: &[Contour]| -> Vec<Contour> {
+            r.iter()
+                .map(|c| c.iter().map(|p| [p[0] + by.x, p[1] + by.y]).collect())
+                .collect()
+        };
+        let pieces = |p: &Arc<Vec<CutPiece>>| {
+            let moved = p.iter().map(|p| CutPiece {
+                path: to * &p.path,
+                ..p.clone()
+            });
+            Arc::new(moved.collect::<Vec<_>>())
+        };
+        let lines = |l: &Arc<Vec<StyledLine>>| {
+            let moved = l.iter().map(|l| StyledLine {
+                path: to * &l.path,
+                ..l.clone()
+            });
+            Arc::new(moved.collect::<Vec<_>>())
+        };
+        let solo = objects.iter().filter_map(|o| {
+            let s = self.solo.get(&o.id)?;
+            let moved = Solo {
+                key: PieceKey::of(o),
+                pieces: pieces(&s.pieces),
+                facts: s.facts,
+                bounds: s.bounds.map(|b| b + by),
+                clipped: s.clipped,
+                painted: Default::default(),
+                styled: lines(&s.styled),
+                dashes: Default::default(),
+            };
+            Some((o.id, moved))
+        });
+        let bridges = self.bridges.as_deref().map(|layer| {
+            let mut layer = layer.clone();
+            for b in layer.per_bridge.values_mut() {
+                b.band = rings(&b.band);
+                for s in &mut b.spans {
+                    s.area = rings(&s.area);
+                }
+            }
+            Arc::new(layer)
+        });
+        CutGeometry {
+            per_object: self
+                .per_object
+                .iter()
+                .map(|(id, p)| (*id, pieces(p)))
+                .collect(),
+            facts: self.facts.clone(),
+            bounds: self
+                .bounds
+                .iter()
+                .map(|(id, b)| (*id, b.map(|b| b + by)))
+                .collect(),
+            warnings: self.warnings.clone(),
+            tolerance_mm: self.tolerance_mm,
+            min_width_mm: self.min_width_mm,
+            merged_into: self.merged_into.clone(),
+            covered: self.covered.clone(),
+            regions: self
+                .regions
+                .iter()
+                .map(|(id, r)| (*id, Arc::new(rings(r))))
+                .collect(),
+            seen_shapes: self
+                .seen_shapes
+                .iter()
+                .map(|(id, seen)| {
+                    let seen = seen.iter().map(|(w, b)| (*w, b.map(|b| b + by)));
+                    (*id, seen.collect())
+                })
+                .collect(),
+            uncut: self.uncut.iter().map(|(id, l)| (*id, lines(l))).collect(),
+            wholes: self.wholes.iter().map(|(id, l)| (*id, lines(l))).collect(),
+            solo: solo.collect(),
+            order: self.order.clone(),
+            cross: self.cross,
+            bridges,
+            bridged: self.bridged,
+            waste: Default::default(),
+            parts: self
+                .parts
+                .iter()
+                .map(|p| Arc::new(p.moved(objects, by)))
+                .collect(),
+        }
     }
 
     /// The keep mode object `id` was built with, `None` for an unknown id.
@@ -1940,7 +2053,8 @@ fn chain_once(parts: &[Contour]) -> Vec<Contour> {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Necks {
     /// What is left without the necks: shapes (an outer contour and its
-    /// holes) cut as rings. Each closes across the mouths of its necks.
+    /// holes) cut as rings. Each closes across the mouths of its necks,
+    /// and none runs out and back on itself ([`hairs`]).
     pub wide: Vec<Vec<Contour>>,
     /// Every neck.
     pub necks: Vec<Neck>,
@@ -2048,13 +2162,26 @@ fn necks_of(shape: &[Contour], min_width: f64, tolerance: f64, precheck: bool) -
         return None;
     }
     let cut: Vec<Contour> = necks.iter().map(|n| n.contour.clone()).collect();
-    let wide = FloatOverlay::with_subj_and_clip_custom(&subj, &cut, options, Solver::default())
+    let wide = shape_without(shape, &cut, tolerance)
+        .into_iter()
+        .flat_map(|s| hairs::without_hairs(s, tolerance * tolerance))
+        .collect();
+    Some(Necks { wide, necks })
+}
+
+/// `shape` without `cut`, as shapes. The boolean rounds, so where `cut`
+/// runs along the edge of `shape` a hair can stay
+/// (see [`hairs::without_hairs`]).
+fn shape_without(shape: &[Contour], cut: &[Contour], tolerance: f64) -> Vec<Vec<Contour>> {
+    let mut options = OverlayOptions::<f64>::default();
+    options.min_output_area = tolerance * tolerance;
+    let (subj, cut) = (shape.to_vec(), cut.to_vec());
+    FloatOverlay::with_subj_and_clip_custom(&subj, &cut, options, Solver::default())
         .overlay(OverlayRule::Difference, OverlayFill::NonZero)
         .into_iter()
         .map(|s| s.into_iter().filter(|c| c.len() >= 3).collect::<Vec<_>>())
         .filter(|s: &Vec<Contour>| !s.is_empty())
-        .collect();
-    Some(Necks { wide, necks })
+        .collect()
 }
 
 /// True when the edge of `shape` (an outer contour and its holes) faces

@@ -1096,3 +1096,37 @@ fn an_older_build_reads_a_material_colour_and_drops_it() {
     let old: Vec<OldStep> = serde_json::from_value(value["job"]["steps"].clone()).unwrap();
     assert_eq!(old.len(), 1);
 }
+
+// ---------------------------------------------------------------- start at the origin
+
+#[test]
+fn start_at_origin_is_on_in_old_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.flatcraft");
+    for shape in [PROJECT_0_1_0, PROJECT_0_3_0] {
+        write_project(&path, &shape.replace("OBJECT", OLD_OBJECT));
+        let mut doc = project::load(&path).unwrap();
+        assert!(doc.job.start_at_origin);
+        assert_eq!(doc.job.start_gap_mm, None);
+        // Saved again, neither key is there: an older FlatCraft reads the
+        // same file as before.
+        project::save(&doc, &path).unwrap();
+        let text = project_text(&path);
+        assert!(!text.contains("start_at_origin"), "{text}");
+        assert!(!text.contains("start_gap_mm"), "{text}");
+        for (on, gap) in [
+            (false, None),
+            (true, Some(0.0)),
+            (false, Some(40.0)),
+            (true, Some(40.0)),
+        ] {
+            doc.job.start_at_origin = on;
+            doc.job.start_gap_mm = gap;
+            project::save(&doc, &path).unwrap();
+            let back = project::load(&path).unwrap();
+            assert_eq!(back.job.start_at_origin, on);
+            assert_eq!(back.job.start_gap_mm, gap);
+            assert_eq!(back.job, doc.job);
+        }
+    }
+}

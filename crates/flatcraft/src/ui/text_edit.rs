@@ -1384,7 +1384,7 @@ fn draw(
     for line in &lay.lines {
         for g in line.glyphs.iter().filter(|g| g.missing) {
             let r = kurbo::Rect::new(g.x, line.y - p.size_mm, g.x + g.advance, line.y);
-            painter.add(egui::Shape::closed_line(quad(r), thin(t.text_dim)));
+            painter.add(super::lines::line(quad(r), true, thin(t.text_dim)));
         }
     }
     let (a, b) = typing.range();
@@ -1557,15 +1557,17 @@ pub fn draw_selected(
     let boxed = Stroke::new(metrics::HAIRLINE, t.text_dim);
     for d in &now {
         for ring in &d.outlines {
-            painter.add(egui::Shape::closed_line(
+            painter.add(super::lines::line(
                 ring.iter().map(screen).collect(),
+                true,
                 faint,
             ));
         }
         if typed != Some(d.key.id) {
             for b in &d.boxes {
-                painter.add(egui::Shape::closed_line(
+                painter.add(super::lines::line(
                     b.iter().map(screen).collect(),
+                    true,
                     boxed,
                 ));
             }

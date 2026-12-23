@@ -31,6 +31,7 @@ flatcraft-engine/src/export/mod.rs | if is_exported(o.visible, o.cut_enabled, in
 flatcraft-engine/src/report.rs | .filter(|o| o.visible && o.cut_enabled) | 1 | Pair hints between cut objects: reads the derived JobObject value.
 flatcraft-engine/src/report.rs | .filter(|o| o.cut_enabled && !crate::bridge::is_bridge(o)) | 1 | The steps with something to cut, for the pair hints: reads the derived JobObject value.
 flatcraft-engine/src/report.rs | doc.objects[2].cut_enabled = false; | 1 | A test sets the switch, to compare the hints' steps with a send's.
+flatcraft-engine/src/report.rs | && (limits.largest.is_none() || o.cut_enabled) | 1 | Too large for the roll: only for what is cut; reads the derived JobObject value.
 flatcraft-engine/src/troubleshoot.rs | .filter(|o| o.visible && o.cut_enabled && o.test_pattern.is_none() && o.bridge.is_none()) | 1 | The mirror check counts cut objects: reads the derived JobObject value.
 flatcraft-engine/src/troubleshoot.rs | !o.cut_enabled && o.greyed_by.is_none() && o.overflow_of.is_none() && !o.cut_alone | 1 | Counts only the person's skips: derived JobObject value without the greyed, the overflow and the cut-alone ones.
 flatcraft-engine/src/troubleshoot.rs | o.cut_enabled && !o.cut_alone && o.greyed_by.is_none(), | 1 | A cut test pattern brings the peel test: the derived JobObject value without the greyed and the cut-alone ones, as object_is_cut.

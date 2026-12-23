@@ -1,8 +1,8 @@
-# Provisional: from the research (docs/protocol/research/hpgl.md), not cut on hardware.
+# Confirmed by a test cut with FlatCraft 0.3.1 (issue #53). Language from the research (docs/protocol/research/hpgl.md).
 # The Jinka form takes no speed: speed and force come from the cutter's panel.
 # Points are written with the feed first, as in the vendor's job (swap_xy, hpgl.md section 2).
 # The origin is at the front right, the head moves left and the vinyl feeds from the back to
-# the front (issue #53, a test cut on the 1351; the 721 is the same board family). So both axes
+# the front (issue #53, a test cut on the 1351; both models confirmed with 0.3.1). So both axes
 # are mirrored, across the job's own roll: the design's right edge is cut nearest the origin's
 # side and its bottom edge nearest the front. A double flip keeps the cut direction.
 # The blade offset of 0.23 mm is for a 60 degree blade.
@@ -13,7 +13,7 @@ vendor = "Jinka"
 model = "XL Pro 1351"
 protocol = { Hpgl = { variant = "JinkaPage", swap_xy = true } }
 transport = { Usb = { vid = 0x0483, pid = 0x5750 } }
-tested = false
+tested = true
 units_per_mm = 40.0
 scale_x = 1.0
 scale_y = 1.0

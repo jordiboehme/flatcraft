@@ -3745,3 +3745,43 @@ fn an_hpgl_usb_send_logs_hpgl() {
     assert_eq!(e.language, CutLanguage::Gpgl);
     assert_eq!(e.hpgl_speed, None);
 }
+
+/// The start check of a job that moved to the origin says so, once.
+#[test]
+fn the_check_says_that_the_job_moved() {
+    use flatcraft_engine::jobs::check::STARTS_AT_ORIGIN;
+    for on in [true, false] {
+        let mut r = jinka_rig();
+        two_steps(&mut r);
+        run(&mut r.s, "job.set_start_at_origin", json!({ "on": on }));
+        let id = r.send(Origin::User);
+        let mut checks = Vec::new();
+        loop {
+            match r.s.jobs.wait_settled(id).unwrap().state {
+                JobState::Waiting(c) if checks.len() == c.step_index => {
+                    checks.push(c);
+                    r.s.jobs.start(id, Origin::User, false).unwrap();
+                }
+                s if s.is_active() => std::thread::yield_now(),
+                s => {
+                    assert_eq!(s, JobState::Done);
+                    break;
+                }
+            }
+        }
+        let says: Vec<usize> = checks
+            .iter()
+            .map(|c| c.info.iter().filter(|l| *l == STARTS_AT_ORIGIN).count())
+            .collect();
+        assert_eq!(says, [usize::from(on), 0], "{checks:?}");
+        for c in &checks {
+            let usb: Vec<_> = c
+                .hand_actions
+                .iter()
+                .filter(|a| usb_lines().contains(&a.as_str()))
+                .collect();
+            assert_eq!(usb, [READY_AT_ORIGIN], "{c:?}");
+        }
+    }
+    assert!(!STARTS_AT_ORIGIN.contains('\u{2014}'));
+}

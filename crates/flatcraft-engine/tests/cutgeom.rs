@@ -1752,3 +1752,119 @@ fn a_dropped_bar_is_named_in_the_sliver_hint() {
     );
     assert!(!hint.contains('\u{2014}'), "{hint}");
 }
+
+/// The cut of a job that starts at the origin is the cut of Layout,
+/// moved, whether it was there already or not.
+#[test]
+fn a_moved_seed_gives_the_moved_cut() {
+    use flatcraft_engine::cutgeom::CutGeometry;
+    use flatcraft_engine::job::JobInput;
+    use flatcraft_engine::start::Start;
+    use kurbo::Vec2;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let mut add = |shape: &str| {
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="300mm" height="300mm" viewBox="0 0 300 300">{shape}</svg>"##
+        );
+        run(
+            &mut s,
+            "object.import_svg",
+            json!({ "svg": svg, "name": "o" }),
+        )["id"]
+            .as_u64()
+            .unwrap()
+    };
+    let welded = [
+        add(r#"<circle cx="40" cy="40" r="13"/>"#),
+        add(r#"<rect x="45" y="30" width="30" height="17"/>"#),
+    ];
+    let seen = [
+        add(r#"<circle cx="120" cy="40" r="15"/>"#),
+        add(r#"<rect x="125" y="30" width="30" height="17"/>"#),
+    ];
+    let hidden = add(r#"<rect x="130" y="34" width="4" height="4"/>"#);
+    let ring = add(r#"<path fill-rule="evenodd" d="M30 90H90V150H30Z M45 105V135H75V105Z"/>"#);
+    let dashed = add(
+        r#"<path d="M110 90C150 80 160 130 120 150Z" fill="none" stroke="black" stroke-width="3"/>"#,
+    );
+    let mode = |s: &mut Session, ids: &[u64], mode: &str| {
+        run(
+            s,
+            "object.set_cut_options",
+            json!({ "ids": ids, "mode": mode }),
+        );
+    };
+    mode(&mut s, &welded, "merged_outline");
+    mode(&mut s, &seen, "visible_outline");
+    mode(&mut s, &[hidden], "visible_outline");
+    run(
+        &mut s,
+        "object.reorder",
+        json!({ "ids": [hidden], "to": "back" }),
+    );
+    run(
+        &mut s,
+        "object.add_bridge",
+        json!({ "points_mm": [[60.0, 80.0], [60.0, 160.0]], "width_mm": 3.0 }),
+    );
+    run(
+        &mut s,
+        "object.set_line_style",
+        json!({ "ids": [dashed], "style": "dashed" }),
+    );
+    let input = JobInput::of(&s).unwrap();
+    let here = input.cut_geometry();
+    assert!(!here.merged_into.is_empty() && !here.covered.is_empty());
+    assert!(here.bridges.is_some());
+    assert!(
+        here.pieces(flatcraft_core::document::ObjectId(dashed))
+            .len()
+            > 10
+    );
+    let _ = ring;
+
+    let close = |a: &CutGeometry, b: &CutGeometry, by: Vec2| {
+        assert!(a.per_object.keys().eq(b.per_object.keys()));
+        assert_eq!(a.merged_into, b.merged_into);
+        assert_eq!(a.covered, b.covered);
+        assert_eq!(a.facts, b.facts);
+        for (id, pieces) in &a.per_object {
+            let other = b.pieces(*id);
+            assert_eq!(pieces.len(), other.len(), "{id:?}");
+            for (p, q) in pieces.iter().zip(other) {
+                assert_eq!((p.source, &p.label, p.dash), (q.source, &q.label, q.dash));
+                let (p, q) = (p.path.elements(), q.path.elements());
+                assert_eq!(p.len(), q.len(), "{id:?}");
+                for (p, q) in p.iter().zip(q) {
+                    let d = p
+                        .end_point()
+                        .zip(q.end_point())
+                        .map_or(0.0, |(p, q)| (p + by).distance(q));
+                    assert!(d < 1e-9, "{id:?}: {p:?} {q:?}");
+                }
+            }
+            let (x, y) = (a.bounds(*id).unwrap() + by, b.bounds(*id).unwrap());
+            assert!((x.origin() - y.origin()).hypot() < 1e-9);
+        }
+    };
+    for by in [Vec2::new(-37.3, 112.91), Vec2::new(-900.123, -400.7)] {
+        let start = Start {
+            by,
+            area: Rect::new(0.0, 0.0, 300.0, 300.0),
+            length_mm: 300.0,
+            along_mm: 5.0,
+            across_mm: 5.0,
+            ahead_mm: 0.0,
+            weed_area: None,
+            without_a_test: false,
+        };
+        let seeded = input.clone().moved(&start);
+        // A frame gets nothing, and works nothing out.
+        assert!(seeded.cut_geometry_if_ready().is_none());
+        let seeded = seeded.cut_geometry();
+        let fresh = input.clone().with_seed(None).moved(&start).cut_geometry();
+        close(&seeded, &fresh, Vec2::ZERO);
+        close(&here, &seeded, by);
+    }
+}

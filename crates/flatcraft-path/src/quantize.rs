@@ -458,8 +458,9 @@ pub fn round_runs(
         ASSUMED_START_HEADING
     };
     let mut report = RoundReport::default();
-    // The axis minus the tip.
+    // The axis minus the tip, as it is and as it was planned.
     let mut offset = d * h;
+    let mut planned_offset = offset;
     for t in paths.iter_mut() {
         let Some(runs) = t.axis.as_mut() else {
             continue;
@@ -468,7 +469,11 @@ pub fn round_runs(
             let Some(&first) = run.points.first() else {
                 continue;
             };
-            let at = drop_point(grid, first, offset, kept, &mut report);
+            // The blade comes from the end of the run before, which was rounded
+            // too, so it points a little off its plan. The axis makes up for
+            // it: the tip drops where it was planned.
+            let tip = first - planned_offset;
+            let at = drop_point(grid, tip + offset, offset, kept, &mut report);
             let mut r = Rounding {
                 d,
                 kept,
@@ -486,7 +491,7 @@ pub fn round_runs(
             };
             let last = run.points.len() - 1;
             // The tip along the planned (exact) run.
-            let (mut prev, mut planned_tip) = (first, first - offset);
+            let (mut prev, mut planned_tip) = (first, tip);
             for (k, (&p, &seg)) in run.points.iter().zip(&run.seg).enumerate().skip(1) {
                 planned_tip = drag(prev, p, planned_tip, d);
                 prev = p;
@@ -525,6 +530,7 @@ pub fn round_runs(
             }
             let end = r.last();
             offset = end.at - end.tip;
+            planned_offset = prev - planned_tip;
             *run = AxisRun {
                 points: r.out.iter().map(|k| k.at).collect(),
                 seg: r.out.iter().map(|k| k.seg).collect(),
@@ -582,6 +588,25 @@ mod tests {
             speed: Vec::new(),
         }]);
         t
+    }
+
+    /// The first run steps up a whole unit where its plan goes on level, so
+    /// the blade leaves it pointing up. The second one drops a unit higher
+    /// than its nearest point, and its tip lands where it was planned.
+    #[test]
+    fn a_drop_makes_up_for_a_blade_turned_by_rounding() {
+        let (d, h) = (0.25, Vec2::new(1.0, 0.0));
+        let one = vec![Point::new(10.0, 10.024), Point::new(10.2, 10.026)];
+        let two = vec![Point::new(20.3, 15.01), Point::new(30.3, 15.01)];
+        let mut paths = vec![toolpath(one), toolpath(two)];
+        round_runs(&mut paths, &grid(), d, h, &nothing_kept());
+        let run = |k: usize| paths[k].axis.as_ref().unwrap()[0].points.clone();
+        let (one, two) = (run(0), run(1));
+        assert!((one[1].y - one[0].y - 0.05).abs() < 1e-9, "{one:?}");
+        let left = one[1] - drag(one[0], one[1], one[0] - d * h, d);
+        assert!((two[0].y - 15.05).abs() < 1e-9, "{two:?}");
+        let tip = two[0] - left;
+        assert!((tip.y - 15.01).abs() < 0.025, "{tip:?}");
     }
 
     /// Structural: every point lands on the grid, repeats are dropped and

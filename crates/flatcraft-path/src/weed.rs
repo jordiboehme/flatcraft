@@ -123,7 +123,8 @@ pub fn generate(
     area: Rect,
     s: &WeedSettings,
 ) -> Weeds {
-    generate_with_regions(design, &Regions::new(), mode_of, unit_of, area, area, s)
+    let within = Within::new(area);
+    generate_with_regions(design, &Regions::new(), mode_of, unit_of, area, within, s)
 }
 
 /// Room for rounding to plotter steps, mm, on top of the host offset in
@@ -146,20 +147,47 @@ pub fn clamp_area(area: Rect, host_offset_mm: Option<f64>) -> Rect {
     }
 }
 
+/// Where weed boxes and lines may lie.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Within {
+    /// The boxes and the lines are cut off at its edge ([`clamp_area`]).
+    pub clamp: Rect,
+    /// A line this near the far end of its region is not drawn, mm.
+    pub end_mm: f64,
+}
+
+/// See [`Within::end_mm`]: float noise.
+pub const LINE_END_MM: f64 = 1e-9;
+
+/// [`LINE_END_MM`] of a job whose place follows from its first line: far
+/// above the rounding of files, so a line at the very end of the margin is
+/// never there for the plan and not for the place.
+pub const PLACED_LINE_END_MM: f64 = 1e-3;
+
+impl Within {
+    pub fn new(clamp: Rect) -> Self {
+        Self {
+            clamp,
+            end_mm: LINE_END_MM,
+        }
+    }
+}
+
 /// [`generate`], with the kept-material outlines `regions` that stand for
 /// the rings of the objects they list (see
 /// [`KeptMaterial::from_toolpaths_and_regions`]), and the boxes and lines
-/// clamped to `clamp` ([`clamp_area`]) instead of the cutting area.
+/// clamped to `within` instead of the cutting area.
 pub fn generate_with_regions(
     design: &[Toolpath],
     regions: &Regions,
     mode_of: impl Fn(ObjectId) -> KeepMode,
     unit_of: impl Fn(ObjectId) -> ObjectId,
     area: Rect,
-    clamp: Rect,
+    within: Within,
     s: &WeedSettings,
 ) -> Weeds {
     let mut out = Weeds::default();
+    let clamp = within.clamp;
     let design: Vec<&Toolpath> = design
         .iter()
         .filter(|t| t.kind == ToolpathKind::Cut && t.pass == 1 && !t.points.is_empty())
@@ -196,14 +224,16 @@ pub fn generate_with_regions(
         vec![all]
     }
     .into_iter()
-    .map(|b| (b, b.inflate(m, m).intersect(clamp)))
+    .map(|b| (b, region(b, m, clamp)))
     .collect();
     if s.weed_box {
-        let c = WEED_CLEARANCE_MM - 1e-9;
         for &(b, r) in &groups {
-            let fits = b.x0 - r.x0 >= c && r.x1 - b.x1 >= c && b.y0 - r.y0 >= c && r.y1 - b.y1 >= c;
-            if !fits {
+            let fits = box_fits(b, r);
+            if !fits && !kept.keeps_sheet() {
                 out.dropped_boxes += 1;
+            } else if !fits {
+                // More room would be no help: the sheet round it stays.
+                out.blocked_boxes += 1;
             } else if !box_weedable(&kept, r) {
                 out.blocked_boxes += 1;
             } else {
@@ -221,16 +251,64 @@ pub fn generate_with_regions(
         let regions: Vec<Rect> = if s.weed_box && s.per_object {
             groups.iter().map(|g| g.1).collect()
         } else {
-            vec![all.inflate(m, m).intersect(clamp)]
+            vec![region(all, m, clamp)]
         };
         for vertical in [false, true] {
             if (vertical && !s.lines.vertical()) || (!vertical && !s.lines.horizontal()) {
                 continue;
             }
             for &region in &regions {
-                out.lines
-                    .extend(lines(&segs, &kept, region, s.spacing_mm, vertical));
+                out.lines.extend(lines(
+                    &segs,
+                    &kept,
+                    region,
+                    (s.spacing_mm, within.end_mm),
+                    vertical,
+                ));
             }
+        }
+    }
+    out
+}
+
+/// The part of the cutting area a box or the lines round `design` go to.
+fn region(design: Rect, margin: f64, clamp: Rect) -> Rect {
+    design.inflate(margin, margin).intersect(clamp)
+}
+
+/// Whether the box `r` keeps the clearance to `design` on every side.
+fn box_fits(design: Rect, r: Rect) -> bool {
+    let c = WEED_CLEARANCE_MM - 1e-9;
+    design.x0 - r.x0 >= c && r.x1 - design.x1 >= c && design.y0 - r.y0 >= c && r.y1 - design.y1 >= c
+}
+
+/// Where the weed lines of a region from `from` to `to` lie, without one
+/// nearer than `end_mm` to its end.
+pub fn rows(from: f64, to: f64, spacing: f64, end_mm: f64) -> impl Iterator<Item = f64> {
+    (1..)
+        .map(move |k| from + f64::from(k) * spacing)
+        .take_while(move |c| *c < to - end_mm && c.is_finite())
+}
+
+/// `design` and how far the weed box and the weed lines of `s` go round it,
+/// clamped as [`generate_with_regions`] does it. The lines are the ones that
+/// are drawn beside the design; a piece that is left out for being short, and
+/// a box for what is kept, count as drawn.
+pub fn around(design: Rect, within: Within, s: &WeedSettings) -> Rect {
+    let Within { clamp, end_mm } = within;
+    let r = region(design, s.margin_mm, clamp);
+    if s.weed_box && (s.per_object || box_fits(design, r)) {
+        return design.union(r);
+    }
+    let mut out = design;
+    if s.lines.horizontal() {
+        for y in rows(r.y0, r.y1, s.spacing_mm, end_mm) {
+            out = out.union(Rect::new(r.x0, y, r.x1, y));
+        }
+    }
+    if s.lines.vertical() {
+        for x in rows(r.x0, r.x1, s.spacing_mm, end_mm) {
+            out = out.union(Rect::new(x, r.y0, x, r.y1));
         }
     }
     out
@@ -373,7 +451,7 @@ fn lines(
     segs: &[(Point, Point)],
     kept: &KeptMaterial,
     region: Rect,
-    spacing: f64,
+    (spacing, end_mm): (f64, f64),
     vertical: bool,
 ) -> Vec<[Point; 2]> {
     let swap = |p: Point| if vertical { Point::new(p.y, p.x) } else { p };
@@ -385,13 +463,7 @@ fn lines(
     };
     let r = WEED_CLEARANCE_MM + SLACK_MM;
     let mut out = Vec::new();
-    let mut k = 1;
-    loop {
-        let c = y0 + k as f64 * spacing;
-        if c >= y1 - 1e-9 || !c.is_finite() {
-            break;
-        }
-        k += 1;
+    for c in rows(y0, y1, spacing, end_mm) {
         let mut blocked: Vec<(f64, f64)> = segs
             .iter()
             .filter(|(a, b)| a.y.min(b.y) - r <= c && c <= a.y.max(b.y) + r)

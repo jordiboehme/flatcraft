@@ -24,6 +24,7 @@ use serde::Serialize;
 use super::Target;
 use crate::commands::profile_error;
 use crate::commands::tools::PlaceParam;
+use crate::destination::Destination;
 use crate::machines::MachineId;
 use crate::session::{CommandError, Session};
 
@@ -157,22 +158,29 @@ pub fn material_or_not_found(s: &Session, id: &str) -> Result<MaterialRef, Comma
     })
 }
 
-/// The plotter a view is for: the plotter preset of `machine`, else the
-/// active document's plotter. An unknown machine is NotFound.
+/// The plotter a view is for: the plotter preset of `machine`, else the one
+/// of [`view_of`]. An unknown machine is NotFound.
 pub fn plotter_for(
     s: &Session,
     machine: Option<&MachineId>,
 ) -> Result<PlotterProfile, CommandError> {
-    let id = match machine {
-        Some(m) => s
-            .machines
-            .get(m)
-            .ok_or_else(|| unknown_machine(m))?
-            .profile_id
-            .clone(),
-        None => s.doc().document.job.plotter_id.clone(),
+    Ok(view_of(s, machine)?.plotter)
+}
+
+/// What a view is for: `machine` with its own preset, else where the job of
+/// the active document goes ([`Session::destination`]), also when that is
+/// `machine`.
+fn view_of(s: &Session, machine: Option<&MachineId>) -> Result<Destination, CommandError> {
+    let doc = s.doc().id();
+    let goes = s.goes_to(doc).machine;
+    let Some(id) = machine.filter(|m| goes.as_ref() != Some(*m)) else {
+        return s.destination(doc);
     };
-    s.profiles.plotter(&id).map_err(profile_error)
+    let m = s.machines.get(id).ok_or_else(|| unknown_machine(id))?;
+    Ok(Destination {
+        machine: Some(m.clone()),
+        plotter: s.profiles.plotter(&m.profile_id).map_err(profile_error)?,
+    })
 }
 
 /// True when an own record of the cut log has a worked cut of `material`
@@ -197,10 +205,10 @@ pub(super) fn worked_here(
 /// as their shipped product.
 pub fn rows(s: &Session, q: &RowQuery) -> Vec<Row> {
     let data = &s.materials.data;
-    let plotter = plotter_for(s, q.machine.as_ref()).ok();
-    let target = plotter
-        .as_ref()
-        .and_then(|p| s.target(p, q.machine.as_ref()));
+    let to = view_of(s, q.machine.as_ref()).ok();
+    let machine = to.as_ref().and_then(Destination::machine_id);
+    let plotter = to.as_ref().map(|to| &to.plotter);
+    let target = plotter.and_then(|p| s.target(p, machine));
     let own_id = target.as_ref().and_then(|t| t.own.clone());
     let log = s.cut_log();
     let types = data.types();
@@ -227,9 +235,7 @@ pub fn rows(s: &Session, q: &RowQuery) -> Vec<Row> {
                     SettingState::Active(set) => Some(set),
                     _ => None,
                 });
-            let suggestion = plotter
-                .as_ref()
-                .and_then(|p| s.suggestion(&m.id, q.machine.as_ref(), p, None));
+            let suggestion = plotter.and_then(|p| s.suggestion(&m.id, machine, p, None));
             let type_name = types
                 .iter()
                 .find(|t| t.id == m.type_id)
@@ -393,7 +399,8 @@ impl Session {
 pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Detail, CommandError> {
     let data = &s.materials.data;
     let material = material_or_not_found(s, id)?;
-    let plotter = plotter_for(s, machine)?;
+    let to = view_of(s, machine)?;
+    let (machine, plotter) = (to.machine_id(), &to.plotter);
     let link_offer = (material.own && material.kind == Kind::Product)
         .then(|| data.link_offer(&material.id))
         .flatten()
@@ -421,7 +428,7 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
         cuts: Vec::new(),
         hidden: 0,
     };
-    let Some(t) = s.target(&plotter, machine) else {
+    let Some(t) = s.target(plotter, machine) else {
         return Ok(d);
     };
     let Some(fm) = s.fit_material(id) else {
@@ -485,10 +492,10 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
 /// cuts (else its suggested speed plus or minus 10 mm/s), then their hull.
 /// Empty for a plotter without a force mapping.
 pub fn envelopes(s: &Session, machine: Option<&MachineId>) -> Vec<(String, Vec<(f64, f64)>)> {
-    let Ok(plotter) = plotter_for(s, machine) else {
+    let Ok(to) = view_of(s, machine) else {
         return Vec::new();
     };
-    let Some(t) = s.target(&plotter, machine) else {
+    let Some(t) = s.target(&to.plotter, to.machine_id()) else {
         return Vec::new();
     };
     let Some(force) = t.file.force.as_ref().and_then(|a| Mapping::force(a).ok()) else {
@@ -556,22 +563,17 @@ pub const LADDER_OTHER_MACHINE: &str = "That machine is not the plotter of this 
 
 /// The plotter a force ladder in the active document is for: the job's
 /// plotter, when FlatCraft drives it (it has a material machine), the job
-/// has room for one more step, and `machine` (when given) is a machine of
-/// that plotter. [`add_force_ladder`] and the troubleshooter's ladder fix
+/// has room for one more step, and `machine` (when given) is the one the
+/// job goes to. [`add_force_ladder`] and the troubleshooter's ladder fix
 /// both ask this.
 pub fn ladder_plotter(
     s: &Session,
     machine: Option<&MachineId>,
 ) -> Result<PlotterProfile, CommandError> {
-    let plotter = s
-        .profiles
-        .plotter(&s.doc().document.job.plotter_id)
-        .map_err(profile_error)?;
+    let plotter = s.plan_plotter()?;
     if let Some(id) = machine {
-        let m = s.machines.get(id).ok_or_else(|| unknown_machine(id))?;
-        let same = flatcraft_device::imitated_or_self(&m.profile_id)
-            == flatcraft_device::imitated_or_self(&plotter.id);
-        if !same {
+        s.machines.get(id).ok_or_else(|| unknown_machine(id))?;
+        if s.values_machine(s.doc().id()).as_ref() != Some(id) {
             return Err(CommandError::Refused(LADDER_OTHER_MACHINE.into()));
         }
     }
@@ -694,6 +696,8 @@ fn plan_ladder(
 ) -> Result<LadderPlan, CommandError> {
     let label = crate::commands::profiles::material_label(s, id)?;
     let plotter = ladder_plotter(s, machine)?;
+    let goes = s.goes_to(s.doc().id());
+    let machine = machine.or(goes.machine.as_ref());
     let Some(t) = s.target(&plotter, machine) else {
         return Err(CommandError::Refused(LADDER_NEEDS_MACHINE.into()));
     };
@@ -759,10 +763,14 @@ pub struct JobCardLines {
 }
 
 /// [`JobCardLines`] of `step` on `plotter`, resolved as
-/// [`Session::resolve_material`] does with no machine given: the
-/// material `step` names here (or its fallback) on the machine of
-/// `plotter`.
-pub fn job_card_lines(s: &Session, step: &Step, plotter: &PlotterProfile) -> JobCardLines {
+/// [`Session::resolve_material`] does: the material `step` names here (or
+/// its fallback) on the person's `machine`, else on the one of `plotter`.
+pub fn job_card_lines(
+    s: &Session,
+    step: &Step,
+    plotter: &PlotterProfile,
+    machine: Option<&MachineId>,
+) -> JobCardLines {
     let data = &s.materials.data;
     let mut out = JobCardLines {
         setting: SettingState::None,
@@ -773,7 +781,7 @@ pub fn job_card_lines(s: &Session, step: &Step, plotter: &PlotterProfile) -> Job
     let Some(m) = crate::materials::step_material(data, step, &s.prefs.default_material) else {
         return out;
     };
-    let Some(t) = s.target(plotter, None) else {
+    let Some(t) = s.target(plotter, machine) else {
         return out;
     };
     out.machine = t.own.clone();

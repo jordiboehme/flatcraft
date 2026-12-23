@@ -206,12 +206,9 @@ fn run_set_material(s: &mut Session, p: MaterialParams, _: Origin) -> Result<Val
     // The same material again changes nothing, so the session records no
     // undo step and leaves the revision alone.
     let cleared = put_material(step_mut(s, id)?, &material);
-    let plotter = s
-        .profiles
-        .plotter(&s.doc().document.job.plotter_id)
-        .map_err(profile_error)?;
+    let to = s.destination(s.doc().id())?;
     let (setting, suggestion) =
-        crate::materials::setting_and_suggestion(s, &material.id, &plotter, None);
+        crate::materials::setting_and_suggestion(s, &material.id, &to.plotter, to.machine_id());
     Ok(json!({
         "material_id": material.id,
         "cleared_overrides": cleared,
@@ -231,8 +228,8 @@ command!(
 );
 
 fn run_set_media(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, CommandError> {
-    let plotter_id = s.doc().document.job.plotter_id.clone();
-    let plotter = s.profiles.plotter(&plotter_id).map_err(profile_error)?;
+    let plotter = s.plan_plotter()?;
+    let plotter_id = plotter.id.clone();
     let Some(media) = plotter.media.iter().find(|m| m.id == p.id) else {
         let known: Vec<&str> = plotter.media.iter().map(|m| m.id.as_str()).collect();
         return Err(CommandError::NotFound(format!(
@@ -291,10 +288,7 @@ fn run_set_roll_width(
     _: Origin,
 ) -> Result<Value, CommandError> {
     let job = &s.doc().document.job;
-    let plotter = s
-        .profiles
-        .plotter(&job.plotter_id)
-        .map_err(super::profile_error)?;
+    let plotter = s.plan_plotter()?;
     let (media, _) = super::effective_media(&plotter, job)?;
     if !media.is_roll() {
         return Err(CommandError::Refused(NOT_A_ROLL.into()));
@@ -327,6 +321,65 @@ command!(
     params: RollWidthParams,
     run: run_set_roll_width,
     description: "Sets how wide the roll of the active document is, in one undo step, while its media is a roll (document.state mat.kind roll). width_mm: the width in mm, from 10 mm to the machine's widest roll (mat.roll.max_width_mm); null means the widest roll. A roll is as wide as this and as long as the design: the cutting area ends 10 mm below the lowest object (at least 50 mm long) and may grow down to the machine's longest feed (limit_area_mm in document.state). Saved with the project. Refused, and nothing changes: media that is not a roll (\"The mat is not a roll. Pick the Roll first (job.set_media).\"), a width above the widest roll (\"This machine takes rolls up to 304.8 mm.\" with the machine's number), a width below 10 mm (\"A roll is at least 10 mm wide.\"). Returns {width_mm (the width now, the widest roll for null), max_width_mm, cutting_area_mm: {x0,y0,x1,y1} (the limit area)}.",
+);
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartAtOriginParams {
+    /// Start at the origin (true) or cut where Layout has the job (false).
+    pub on: Option<bool>,
+    /// The distance from the edge of the roll to the first cut in mm, 0 to 1000; null takes the person's default.
+    #[serde(default, deserialize_with = "present")]
+    pub distance_mm: Option<Option<f64>>,
+}
+
+/// The refusal of a distance from the edge out of its range.
+pub fn start_gap_range() -> String {
+    format!(
+        "The distance from the edge is 0 to {} mm.",
+        crate::start::MAX_START_GAP_MM
+    )
+}
+
+fn run_set_start_at_origin(
+    s: &mut Session,
+    p: StartAtOriginParams,
+    _: Origin,
+) -> Result<Value, CommandError> {
+    if p.on.is_none() && p.distance_mm.is_none() {
+        return Err(CommandError::InvalidParams(
+            "give on, distance_mm or both".into(),
+        ));
+    }
+    let job = &s.doc().document.job;
+    let plotter = s.plan_plotter()?;
+    let (media, _) = super::effective_media(&plotter, job)?;
+    if !media.is_roll() {
+        return Err(CommandError::Refused(NOT_A_ROLL.into()));
+    }
+    if let Some(Some(mm)) = p.distance_mm
+        && !(0.0..=crate::start::MAX_START_GAP_MM).contains(&mm)
+    {
+        return Err(CommandError::Refused(start_gap_range()));
+    }
+    let job = &mut s.doc_mut().document.job;
+    if let Some(on) = p.on {
+        job.start_at_origin = on;
+    }
+    if let Some(gap) = p.distance_mm {
+        job.start_gap_mm = gap;
+    }
+    Ok(crate::start::state_json(s))
+}
+
+command!(
+    JobSetStartAtOrigin,
+    id: "job.set_start_at_origin",
+    title: "Start at the origin",
+    mutates: true,
+    params: StartAtOriginParams,
+    run: run_set_start_at_origin,
+    description: "On a roll, moves the whole job to the corner where the cut starts (corner), so no material is wasted. on: true (the default) or false, then the job is cut where Layout has it. distance_mm: the room between the edge of the roll and the first cut, 0 to 1000; 0 is as close as the cutter can cut, null takes default_mm, the person's setting, which no command changes. More than default_mm only goes along the feed. true_distance_mm is what the cut really keeps: with FlatCraft's own blade correction 0 becomes about 0.3 mm, and a job nearly as large as the roll gets less than you asked for; the way into a cut may come up to about 4 mm nearer, in the waste. All steps move together, and send with ids moves by the same amount (only when the whole job is too large does the part start at the origin on its own). While it is on, the place of the objects in Layout does not matter, also beside the roll or at negative coordinates: only the size of the whole job counts. A job too large for the roll is not moved and not cut, and why says by how much. The objects in the document never move: add moved_by_mm to their positions to get the place on the roll. Saved with the project. Refused while the media is not a roll. Returns {on, distance_mm (the project's, or null), default_mm, corner (bottom_right, bottom_left, top_right or top_left, as seen on the canvas), moved_by_mm: {x, y} or null, true_distance_mm: {along, across} or null, why (why nothing moves, or null)}.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -387,8 +440,7 @@ impl Overrides {
         force: Option<Option<u32>>,
         passes: Option<Option<u32>>,
     ) -> Result<Self, CommandError> {
-        let plotter_id = s.doc().document.job.plotter_id.clone();
-        let plotter = s.profiles.plotter(&plotter_id).map_err(profile_error)?;
+        let plotter = s.plan_plotter()?;
         let speed = speed
             .map(|v| {
                 v.map(|v| check_range("speed", v, plotter.speed_range))

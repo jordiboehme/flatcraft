@@ -40,6 +40,7 @@ pub mod keep_pick;
 pub mod kept;
 pub mod left_out;
 pub mod line_style;
+pub(crate) mod lines;
 pub mod long;
 pub mod machines;
 pub mod machines_panel;
@@ -184,6 +185,8 @@ fn valid_sim(
                 && r.key.doc_revision == d.revision()
                 && r.key.profiles_revision == s.profiles.revision()
                 && r.key.materials_revision == s.materials_revision()
+                && r.key.roll_gap == s.prefs.roll_start_gap().to_bits()
+                && r.key.goes == s.goes_to(doc_id)
         })
         .cloned()
 }
@@ -2052,7 +2055,8 @@ impl FlatCraftApp {
         plotter_id: &str,
     ) -> Result<flatcraft_engine::jobs::JobId, CommandError> {
         let planned = self.ui.cut.planned(doc_id);
-        let machine = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
+        self.keep_designs();
+        let machine = self.goes_to_machine(doc_id);
         flatcraft_engine::unlocked::queue_window_send(
             &self.session,
             doc_id,
@@ -2100,7 +2104,8 @@ impl FlatCraftApp {
             .iter()
             .find(|d| d.id() == doc_id)
             .map(|d| active_material(&d.document));
-        let machine = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
+        self.keep_designs();
+        let machine = self.goes_to_machine(doc_id);
         let ids: std::collections::BTreeSet<_> = ids
             .iter()
             .map(|id| flatcraft_core::document::ObjectId(*id))
@@ -2159,7 +2164,8 @@ impl FlatCraftApp {
             };
             let doc = &s.docs[i];
             let plotter = s.profiles.plotter(plotter_id).ok();
-            let pick = self.ui.cut.machine_pick.get(&doc_id);
+            let pick = s.goes_to(doc_id).machine;
+            let pick = pick.as_ref();
             let choice = cut_bar::MachineChoice::of(&s, pick, plotter_id, plotter.as_ref());
             cut::offer_case(
                 choice.cut_plotter.as_ref(),
@@ -2218,7 +2224,8 @@ impl FlatCraftApp {
         target: flatcraft_engine::save_offer::SaveTarget,
         material: Option<String>,
     ) {
-        let machine_id = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
+        self.keep_designs();
+        let machine_id = self.goes_to_machine(doc_id);
         let work = save_offer::SaveWork::AndSend {
             doc_id,
             plotter_id: plotter_id.to_string(),
@@ -2362,10 +2369,13 @@ impl FlatCraftApp {
             Some(Ok(made)) => made,
         };
         let cut = &mut self.ui.cut;
-        if let Some(machine) = cut.machine_pick.get(&doc_id).cloned() {
-            cut.machine_pick.insert(made.doc_id, machine);
-        }
         cut.pending_selected = None;
+        {
+            let mut s = lock(&self.session);
+            if let Some(machine) = s.goes_to(doc_id).machine {
+                s.pick_machine(made.doc_id, Some(machine));
+            }
+        }
         self.ui.workspace = Workspace::Prepare;
         self.toast(Toast::info(materials::in_new_project(test, &made.material)));
         true
@@ -2481,7 +2491,7 @@ impl FlatCraftApp {
                 "The new machine works for now, but FlatCraft could not save it: {e}"
             )));
         }
-        self.ui.cut.machine_pick.insert(doc_id, id);
+        lock(&self.session).pick_machine(doc_id, Some(id));
         let current = {
             let s = lock(&self.session);
             s.doc_index(doc_id)
@@ -2506,14 +2516,7 @@ impl FlatCraftApp {
         machine: Option<flatcraft_engine::machines::MachineId>,
         plotter_id: &str,
     ) {
-        match machine {
-            Some(id) => {
-                self.ui.cut.machine_pick.insert(doc_id, id);
-            }
-            None => {
-                self.ui.cut.machine_pick.remove(&doc_id);
-            }
-        }
+        lock(&self.session).pick_machine(doc_id, machine);
         let current = {
             let s = lock(&self.session);
             s.doc_index(doc_id)
@@ -2527,6 +2530,12 @@ impl FlatCraftApp {
                 serde_json::json!({ "id": plotter_id }),
             );
         }
+    }
+
+    /// The machine the button names for the design `doc_id`, so that a send
+    /// goes there whatever changes meanwhile.
+    fn goes_to_machine(&self, doc_id: u64) -> Option<String> {
+        lock(&self.session).goes_to(doc_id).machine.map(|m| m.0)
     }
 
     /// Runs a command on the document `doc_id`, under one lock, only while
@@ -3341,7 +3350,7 @@ impl FlatCraftApp {
             .flatten()
             .filter_map(Value::as_u64)
             .collect();
-        let (revision, mat, arranged, hidden) = {
+        let (revision, mat, arranged, hidden, guide) = {
             let s = lock(&self.session);
             let revision = s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
             let job = &s.doc().document.job;
@@ -3354,6 +3363,11 @@ impl FlatCraftApp {
                         .ok()
                         .map(|(m, _)| prepare::media_rect(m))
                 });
+            // Beside a roll that is only a guide Zoom to fit reaches too.
+            let guide = s
+                .profiles
+                .plotter(&job.plotter_id)
+                .is_ok_and(|p| flatcraft_engine::start::only_size_counts(&p, job));
             // Pasted into an Auto-arrange group, the group placed them after
             // `bounds_mm` was taken: no claim about where they are.
             let tree = s.doc().document.tree();
@@ -3370,7 +3384,7 @@ impl FlatCraftApp {
                 .filter_map(Value::as_u64)
                 .filter_map(|id| doc.get(flatcraft_core::document::ObjectId(id)))
                 .all(|o| !o.visible);
-            (revision, mat, arranged, hidden)
+            (revision, mat, arranged, hidden, guide)
         };
         let p = &self.ui.prepare;
         let landed = match ["x0", "y0", "x1", "y1"].map(|k| b[k].as_f64()) {
@@ -3388,7 +3402,7 @@ impl FlatCraftApp {
                     clipboard::Landed::InView
                 } else {
                     match mat {
-                        Some(m) if meets(m) => clipboard::Landed::OffView,
+                        Some(m) if meets(m) || guide && !hidden => clipboard::Landed::OffView,
                         Some(_) if hidden => clipboard::Landed::OffMatHidden,
                         Some(_) => clipboard::Landed::OffMat,
                         None => clipboard::Landed::InView,
@@ -3969,9 +3983,7 @@ impl FlatCraftApp {
                 machine,
                 preset,
             } => {
-                if self.use_preset(&machine, &preset, Some(doc_id)) {
-                    self.pick_machine(doc_id, Some(machine), &preset);
-                }
+                self.pick_preset_for(doc_id, &machine, &preset);
             }
             Action::Send { doc_id, plotter_id } => {
                 // The first send that goes through folds the test cut card
@@ -5503,6 +5515,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         // A preset edit in Machines may change the knife: Auto-arrange
         // groups arrange again, once per edit.
         s.refresh_arrangements();
+        s.forget_closed_picks();
         let open: Vec<u64> = s.docs.iter().map(|d| d.id()).collect();
         (s.doc().id(), open)
     };
@@ -5518,7 +5531,6 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         app.ui.prepare.typing = None;
     }
     // A closed document's machine pick goes with it.
-    app.ui.cut.machine_pick.retain(|d, _| open.contains(d));
     app.ui.cut.last_job.retain(|d, _| open.contains(d));
     app.ui.cut.keep_offers(&open);
     guard_close(&ctx, app);

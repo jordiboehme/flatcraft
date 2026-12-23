@@ -129,6 +129,7 @@ except the two files below.
 | Mirror Off (Prepare bar) | ban |
 | Mirror the whole layout (Prepare bar) | arrows-from-axis-dashed-vertical |
 | Mirror each group in place (Prepare bar) | carets-from-axis-dashed-vertical |
+| Start at the origin (Prepare bar) | locate-fixed |
 | Shapes (its row in the Create list) | shapes |
 | Line | slash |
 | Rectangle | square |

@@ -1306,8 +1306,8 @@ fn the_knife_never_waits_for_data() {
 #[test]
 fn the_times_of_the_rows_count_the_speed_changes() {
     for (name, want) in [
-        ("t14-corners", [2.7, 14.3, 13.7]),
-        ("t14-small", [2.6, 19.1, 13.1]),
+        ("t14-corners", [2.7, 14.2, 13.4]),
+        ("t14-small", [2.5, 18.5, 12.3]),
         (PEN_JOB, [2.5, 14.4, 12.4]),
     ] {
         let notes = build(name, &default()).unwrap().notes;

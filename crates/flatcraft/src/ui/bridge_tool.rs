@@ -531,7 +531,7 @@ pub fn draw_auto_preview(
     let stroke = Stroke::new(super::metrics::HAIRLINE * 2.0, t.warn);
     for u in &plan.unreached {
         for c in &u.outline {
-            painter.add(egui::Shape::closed_line(ring(c), stroke));
+            painter.add(super::lines::line(ring(c), true, stroke));
         }
     }
 }

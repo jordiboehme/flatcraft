@@ -18,6 +18,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use flatcraft_engine::CommandError;
+use flatcraft_engine::destination::Goes;
 use flatcraft_engine::simulate::{self, SimGrid, SimInput, SimKey, SimMode, SimRun};
 use flatcraft_mcp::SharedSession;
 use flatcraft_path::ToolpathKind;
@@ -108,8 +109,9 @@ type Compared = (CompareKey, Runs);
 type Simulated = (SimKey, Result<SimRun, CommandError>);
 
 /// The document state a strategy comparison is valid for: the document,
-/// its revision, the profiles' revision and the step it simulates.
-type CompareKey = (u64, u64, u64, u32);
+/// its revision, the profiles' revision, the default distance on a roll, the
+/// step it simulates and where the job goes.
+type CompareKey = (u64, u64, u64, u64, u32, Goes);
 
 /// A worst spot as the window shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -307,6 +309,8 @@ pub fn key_of(snap: &Snapshot) -> SimKey {
         doc_revision: snap.doc_rev,
         profiles_revision: snap.profiles_rev,
         materials_revision: snap.materials_rev,
+        roll_gap: snap.roll_gap,
+        goes: snap.goes.clone(),
         strategy: snap.step().strategy,
         grid: SimGrid::Device,
         step: snap.active_step,
@@ -318,7 +322,9 @@ fn compare_key(snap: &Snapshot) -> CompareKey {
         snap.doc_id,
         snap.doc_rev,
         snap.profiles_rev,
+        snap.roll_gap,
         snap.active_step.0,
+        snap.goes.clone(),
     )
 }
 
@@ -649,12 +655,13 @@ impl SimState {
             }
         };
         let (tx, rx) = mpsc::channel();
+        let asked = ckey.clone();
         let computer = self.computer.clone();
         let repaint = ctx.clone();
         let spawned = std::thread::Builder::new()
             .name("flatcraft-host-compare".into())
             .spawn(move || {
-                let _ = tx.send((ckey, computer(input)));
+                let _ = tx.send((asked, computer(input)));
                 repaint.request_repaint();
             });
         if spawned.is_err() {
@@ -815,6 +822,7 @@ impl SimState {
             }
         };
         let (tx, rx) = mpsc::channel();
+        let asked = ckey.clone();
         let computer = self.computer.clone();
         let repaint = ctx.clone();
         let spawned = std::thread::Builder::new()
@@ -839,7 +847,7 @@ impl SimState {
                         })
                         .collect()
                 });
-                let _ = tx.send((ckey, runs));
+                let _ = tx.send((asked, runs));
                 repaint.request_repaint();
             });
         if spawned.is_err() {
@@ -1100,7 +1108,7 @@ pub fn draw(painter: &egui::Painter, run: &SimRun, d: &DrawInput) -> (usize, usi
     let mut up: Vec<Pos2> = Vec::new();
     let flush_axis = |axis: &mut Vec<Pos2>| {
         if axis.len() > 1 {
-            painter.add(egui::Shape::line(std::mem::take(axis), head));
+            painter.add(super::lines::line(std::mem::take(axis), false, head));
         }
         axis.clear();
     };
@@ -1134,8 +1142,9 @@ pub fn draw(painter: &egui::Painter, run: &SimRun, d: &DrawInput) -> (usize, usi
         }
         match ink {
             Some(Ink::Tip(c)) => {
-                painter.add(egui::Shape::line(
+                painter.add(super::lines::line(
                     line,
+                    false,
                     Stroke::new(1.5, c.gamma_multiply(fade)),
                 ));
             }
@@ -1148,7 +1157,7 @@ pub fn draw(painter: &egui::Painter, run: &SimRun, d: &DrawInput) -> (usize, usi
                 ));
             }
             Some(Ink::Alignment) => {
-                painter.add(egui::Shape::line(line, Stroke::new(3.0, accent)));
+                painter.add(super::lines::line(line, false, Stroke::new(3.0, accent)));
             }
             None => {}
         }
@@ -1263,7 +1272,7 @@ fn draw_commanded(
                 drawn += 1;
             }
             if line.len() > 1 {
-                painter.add(egui::Shape::line(line, ink));
+                painter.add(super::lines::line(line, false, ink));
             }
             if stop {
                 break 'runs;

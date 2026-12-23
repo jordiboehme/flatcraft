@@ -24,6 +24,7 @@ use std::sync::Arc;
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use flatcraft_device::TransportSpec;
 use flatcraft_engine::CommandError;
+use flatcraft_engine::destination::Goes;
 use flatcraft_engine::job::{BuildFailure, JobInput, JobResult, build_classified};
 use flatcraft_engine::preview::{LinePattern, PlanInk, PlanLine, PlanLook, plan_look};
 use flatcraft_path::{Alignment, Toolpath, ToolpathKind};
@@ -112,7 +113,7 @@ pub fn plan_stroke(
     let stroke = Stroke::new(width, colour);
     match look.pattern {
         LinePattern::Solid => {
-            painter.add(egui::Shape::line(pts.to_vec(), stroke));
+            painter.add(super::lines::line(pts.to_vec(), false, stroke));
         }
         LinePattern::Dashed { dash, gap } => {
             painter.extend(egui::Shape::dashed_line(pts, stroke, dash, gap));
@@ -191,15 +192,18 @@ impl std::fmt::Debug for PlanWorker {
     }
 }
 
-/// The document, its revision, the profiles' revision and the materials
+/// The document, its revision, the profiles' revision, the materials
 /// revision (`Session::materials_revision`: a new setting changes the
-/// speed) the times of the steps are worked out for.
-pub type EstimateKey = (u64, u64, u64, u64);
+/// speed), the default distance on a roll ([`Snapshot::roll_gap`]) and
+/// where the job goes ([`Snapshot::goes`]) the times of the steps are
+/// worked out for.
+pub type EstimateKey = (u64, u64, u64, u64, u64, Goes);
 
-/// What the flip of a cut is worked out from: the document, its revision
+/// What the place of a cut is worked out from: the document, its revision
 /// (the mirror answer is in it), the profiles' revision, the materials
-/// revision (which materials are cut from the back) and the plotter.
-pub type FlipKey = (u64, u64, u64, u64, String);
+/// revision (which materials are cut from the back), the default distance
+/// on a roll ([`Snapshot::roll_gap`]) and the plotter.
+pub type PlaceKey = (u64, u64, u64, u64, u64, String);
 
 /// What the Plan panel's "what differs from the last good cut" was worked
 /// out from: the document, its revision, the profiles' revision, the
@@ -304,7 +308,7 @@ impl Clone for Estimates {
     /// A copy keeps the times and starts idle.
     fn clone(&self) -> Self {
         Self {
-            key: self.key,
+            key: self.key.clone(),
             steps: self.steps.clone(),
             active: self.active,
             running: None,
@@ -325,8 +329,8 @@ impl std::fmt::Debug for Estimates {
 
 impl Estimates {
     /// The document state the times belong to (or are worked out for).
-    pub fn key(&self) -> Option<EstimateKey> {
-        self.key
+    pub fn key(&self) -> Option<&EstimateKey> {
+        self.key.as_ref()
     }
 
     /// True while the time of a step other than the active one is still
@@ -346,14 +350,15 @@ impl Estimates {
 
     /// The time of each step of the document state `key`, in cut order,
     /// `None` when they belong to another state.
-    pub fn of(&self, key: EstimateKey) -> Option<Vec<(u32, StepTime)>> {
-        (self.key == Some(key)).then(|| self.steps.iter().map(|e| (e.id, e.time)).collect())
+    pub fn of(&self, key: &EstimateKey) -> Option<Vec<(u32, StepTime)>> {
+        (self.key.as_ref() == Some(key))
+            .then(|| self.steps.iter().map(|e| (e.id, e.time)).collect())
     }
 
     /// The plans of the steps of the document state `key` other than
     /// `active`, in cut order, as far as they are built.
-    pub fn other_plans(&self, key: EstimateKey, active: u32) -> Vec<&Arc<JobResult>> {
-        if self.key != Some(key) {
+    pub fn other_plans(&self, key: &EstimateKey, active: u32) -> Vec<&Arc<JobResult>> {
+        if self.key.as_ref() != Some(key) {
             return Vec::new();
         }
         self.steps
@@ -528,6 +533,11 @@ pub struct CutState {
     pub fit_pending: bool,
     /// The document the view was fitted for.
     pub view_doc: Option<u64>,
+    /// The move and the length of the roll the view was fitted for.
+    view_start: Option<(kurbo::Vec2, f64)>,
+    /// The view as it was fitted, and whether the folded panel's Send stood
+    /// over the end of the canvas where the job starts.
+    view_fitted: Option<(CanvasView, bool)>,
     /// The canvas area of the last frame, in points.
     pub canvas_rect: Rect,
     /// The compact Send block on the canvas in this frame, if it shows:
@@ -564,11 +574,6 @@ pub struct CutState {
     /// the engine: Send rests for [`SEND_REST`] after it, so a double
     /// click sends once.
     pub sent_at: Option<(u64, std::time::Instant)>,
-    /// The machine the person picked in the Prepare bar, per document. It
-    /// counts while it is a machine of the document's plotter preset;
-    /// otherwise the document's machine is used
-    /// (`flatcraft_engine::machines::Machines::for_profile`).
-    pub machine_pick: HashMap<u64, flatcraft_engine::machines::MachineId>,
     /// The job of the last send from this window, per document: once it
     /// ended, the Plan panel offers to rate it ([`rate_offer`]) until it is
     /// rated or the next send replaces it.
@@ -579,10 +584,9 @@ pub struct CutState {
         super::cut_bar::ChoiceKey,
         Arc<super::cut_bar::MachineChoice>,
     )>,
-    /// The flip of the last snapshot's cut and what it was worked out
-    /// from (document, its revision, the profiles' revision, the
-    /// plotter): worked out again only when that changed.
-    pub flip_cache: Option<(FlipKey, Option<flatcraft_engine::mirror::CutFlip>)>,
+    /// How the last snapshot's cut lies and what it was worked out from:
+    /// worked out again only when that changed.
+    pub place_cache: Option<(PlaceKey, flatcraft_engine::start::CutPlace)>,
     /// The Plan panel's recall of the last snapshot and what it was worked
     /// out from: worked out again only when that changed, never by reading
     /// the cut log every frame.
@@ -758,6 +762,8 @@ impl Default for CutState {
             view: CanvasView::default(),
             fit_pending: true,
             view_doc: None,
+            view_start: None,
+            view_fitted: None,
             canvas_rect: Rect::NOTHING,
             compact_send_rect: None,
             timeline: Timeline::default(),
@@ -774,10 +780,9 @@ impl Default for CutState {
             fills: Default::default(),
             sim: super::simulate::SimState::default(),
             sent_at: None,
-            machine_pick: HashMap::new(),
             last_job: HashMap::new(),
             machine_cache: None,
-            flip_cache: None,
+            place_cache: None,
             recall_cache: None,
             pending_selected: None,
             estimates: Estimates::default(),
@@ -1691,13 +1696,8 @@ fn export_machine(snap: &Snapshot) -> bool {
 /// material colour when it has one and its estimated time; a click makes that step active, so its plan shows. Under it the
 /// time of the whole job.
 fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
-    let key = (
-        snap.doc_id,
-        snap.doc_rev,
-        snap.profiles_rev,
-        snap.materials_rev,
-    );
-    let times = st.estimates.of(key);
+    let key = snap.estimate_key();
+    let times = st.estimates.of(&key);
     let time_of = |id: u32| -> StepTime {
         times
             .as_ref()
@@ -2665,13 +2665,8 @@ fn other_steps(st: &CutState, snap: &Snapshot) -> Others {
     if !snap.several_steps() {
         return Others::Nothing;
     }
-    let key = (
-        snap.doc_id,
-        snap.doc_rev,
-        snap.profiles_rev,
-        snap.materials_rev,
-    );
-    let Some(times) = st.estimates.of(key) else {
+    let key = snap.estimate_key();
+    let Some(times) = st.estimates.of(&key) else {
         return Others::Unknown;
     };
     let export = export_machine(snap);
@@ -3023,6 +3018,9 @@ pub const SIMULATOR_WHOLE: &str = "The simulator plays the whole job. Pick a mac
 /// [`NOTHING_SELECTED`], says what to do).
 pub const CUT_SELECTED_NONE_CARD: &str = "Sends only what you selected in Layout, once. Skip stays as it is on every object. A test pattern sent this way is left out of your next full Send.";
 
+/// What that card adds while the whole job is too large for the roll.
+pub const CUT_SELECTED_ALONE: &str = "The whole job is too large for the roll, so this part starts at the origin on its own. Other parts will not line up with it.";
+
 /// The card of Send selected only, naming what it cuts: up to three names,
 /// then how many more ("Rocket, Tag 1, Tag 2 and 3 more").
 pub fn cut_selected_card(names: &[String]) -> String {
@@ -3165,13 +3163,11 @@ fn cut_selected_item(
         .iter()
         .map(|o| o.name.clone())
         .collect();
-    super::groups::card(
-        &r,
-        CUT_SELECTED,
-        &cut_selected_card(&names),
-        selected.err(),
-        true,
-    );
+    let mut card = cut_selected_card(&names);
+    if snap.too_large().is_some() {
+        card = format!("{card} {CUT_SELECTED_ALONE}");
+    }
+    super::groups::card(&r, CUT_SELECTED, &card, selected.err(), true);
     settings::set_name(ui, &r, CUT_SELECTED);
     if r.clicked() {
         actions.push(Action::SendSelected {
@@ -3538,7 +3534,7 @@ fn draw_previous(painter: &egui::Painter, view: &CanvasView, job: &JobResult, co
     for tp in &job.plan.toolpaths {
         let points: Vec<Pos2> = tp.points.iter().map(|p| view.mm_to_screen(*p)).collect();
         if points.len() > 1 {
-            painter.add(egui::Shape::line(points, stroke));
+            painter.add(super::lines::line(points, false, stroke));
         }
     }
 }
@@ -3568,16 +3564,219 @@ fn draw_step_lines(
     }
 }
 
-/// Where the cut puts object `id` when it is mirrored: the reflection
-/// across its line ([`Snapshot::cut_flip`]), `None` when it is not.
-fn flipped_at(snap: &Snapshot, id: u64) -> Option<kurbo::Affine> {
-    let x = *snap
-        .cut_flip
-        .as_ref()?
-        .axes
-        .get(&flatcraft_core::document::ObjectId(id))?;
-    Some(kurbo::Affine::new([-1.0, 0.0, 0.0, 1.0, 2.0 * x, 0.0]))
+/// Where the cut puts object `id` ([`Snapshot::place`]): mirrored across its
+/// line, then moved to the origin of the roll. `None` where it lies as in
+/// Layout.
+pub fn placed_at(snap: &Snapshot, id: u64) -> Option<kurbo::Affine> {
+    let id = flatcraft_core::document::ObjectId(id);
+    let axis = snap.place.flip.as_ref().and_then(|f| f.axes.get(&id));
+    let flip = axis.map(|x| kurbo::Affine::new([-1.0, 0.0, 0.0, 1.0, 2.0 * x, 0.0]));
+    let moved = snap.place.start.map(|s| kurbo::Affine::translate(s.by));
+    match (flip, moved) {
+        (Some(flip), Some(moved)) => Some(moved * flip),
+        (flip, moved) => flip.or(moved),
+    }
 }
+
+/// The edge of the roll where the cut begins, across the roll, and the corner
+/// of the origin on it, in mm. `None` on a mat, outside Prepare, on an export
+/// (the other app says where it cuts) and for a job that is too large, which
+/// is not sent.
+pub fn start_line(snap: &Snapshot) -> Option<(kurbo::Line, kurbo::Point)> {
+    use flatcraft_engine::start::{Edge, Stay};
+    let hidden = matches!(
+        snap.start_stay,
+        Some(Stay::Mat | Stay::Export | Stay::TooLarge(_))
+    );
+    if hidden || !snap.in_prepare {
+        return None;
+    }
+    let (roll, plotter) = (snap.roll?, snap.plotter.as_ref()?);
+    let y = match roll.edge {
+        Edge::Top => 0.0,
+        Edge::Bottom => roll.length_mm,
+    };
+    let x = if plotter.axis.mirror_x {
+        roll.width_mm
+    } else {
+        0.0
+    };
+    let line = kurbo::Line::new((0.0, y), (roll.width_mm, y));
+    Some((line, kurbo::Point::new(x, y)))
+}
+
+/// What the card of the start line says.
+fn start_line_card(snap: &Snapshot) -> String {
+    use flatcraft_engine::start::Stay;
+    if let Some(why) = snap.start_stay.and_then(Stay::why) {
+        return format!("{START_DOT} {why}");
+    }
+    let moves = snap.place.start.is_some_and(|s| s.moves());
+    if moves { MOVED_CARD } else { NOT_MOVED_CARD }.into()
+}
+
+/// The height of the band at the start of a roll, at every zoom.
+const BAND_H: f32 = metrics::SPACE_12;
+/// The room from one arrow of the band to the next, counted from the origin.
+const BAND_PITCH: f32 = 22.0;
+/// Half the width and half the height of an arrow.
+const BAND_ARROW: Vec2 = Vec2::new(5.0, 2.5);
+/// With fewer arrows than this the band has none.
+const BAND_MIN_ARROWS: usize = 3;
+/// The dot at the origin.
+const ORIGIN_DOT: f32 = 5.0;
+
+/// Where the band at the start of the roll lies on the screen.
+struct StartBand {
+    band: Rect,
+    /// The start line, on the roll's side of the band.
+    ends: [Pos2; 2],
+    /// The origin.
+    dot: Pos2,
+    /// Above the roll, else below it.
+    above: bool,
+    /// The canvas without its rulers.
+    inner: Rect,
+}
+
+impl StartBand {
+    /// The band on the canvas `rect`, `None` where there is no start or it is
+    /// out of view.
+    fn of(rect: Rect, view: &CanvasView, snap: &Snapshot) -> Option<Self> {
+        let (line, dot) = start_line(snap)?;
+        let ends = [view.mm_to_screen(line.p0), view.mm_to_screen(line.p1)];
+        let dot = view.mm_to_screen(dot);
+        // Out of the roll: up from its top edge, down from its end.
+        let above = snap
+            .roll
+            .is_some_and(|r| r.edge == flatcraft_engine::start::Edge::Top);
+        let out = if above { -BAND_H } else { BAND_H };
+        let band = Rect::from_two_pos(ends[0], Pos2::new(ends[1].x, dot.y + out));
+        let inner = Rect::from_min_max(rect.min + Vec2::splat(canvas::RULER), rect.max);
+        inner.intersects(band).then_some(Self {
+            band,
+            ends,
+            dot,
+            above,
+            inner,
+        })
+    }
+}
+
+/// Draws the band at the start of the roll with its arrows the way the roll
+/// goes on, and the exact edge. Under the objects and the plan: at distance 0
+/// their numbers and start marks reach over it.
+fn draw_start_band(painter: &egui::Painter, b: &StartBand, t: &Tokens) {
+    let out = if b.above { -1.0 } else { 1.0 };
+    painter.rect_filled(b.band, 0.0, t.start_band);
+    draw_band_arrows(painter, b.band, b.dot.x, out, t);
+    // The edge itself, on the band's side of it.
+    let y = b.dot.y + out * metrics::HAIRLINE / 2.0;
+    let edge = [Pos2::new(b.ends[0].x, y), Pos2::new(b.ends[1].x, y)];
+    painter.line_segment(edge, Stroke::new(metrics::HAIRLINE, t.start_band_ink));
+}
+
+/// Draws the dot at the origin and, beyond the band, the words, over the
+/// plan. Band and words have the card.
+fn draw_start_words(ui: &Ui, painter: &egui::Painter, b: &StartBand, snap: &Snapshot, t: &Tokens) {
+    let StartBand {
+        band,
+        ends,
+        dot,
+        above,
+        inner,
+    } = *b;
+    let y = dot.y;
+    let ring = Stroke::new(metrics::SPACE_2, t.start_band_ink);
+    painter.circle(dot, ORIGIN_DOT, t.start_band, ring);
+
+    let galley = painter.layout_no_wrap(START_LINE_UNKNOWN.into(), metrics::small(), t.text);
+    let size = galley.size();
+    let x = if dot.x > ends[0].x {
+        dot.x - size.x
+    } else {
+        dot.x
+    };
+    let room = inner.shrink(metrics::SPACE_8);
+    // Beyond the band, and on the roll where the view has no room there:
+    // never over the band and the dot.
+    let beyond = BAND_H + metrics::SPACE_4;
+    let (over, under) = if above {
+        (y - beyond - size.y, y + metrics::SPACE_8)
+    } else {
+        (y - metrics::SPACE_8 - size.y, y + beyond)
+    };
+    let top = if above && over >= room.top() || !above && under + size.y > room.bottom() {
+        over
+    } else {
+        under
+    };
+    let at = Pos2::new(
+        x.min(room.right() - size.x).max(room.left()),
+        top.min(room.bottom() - size.y).max(room.top()),
+    );
+    let words = Rect::from_min_size(at, size);
+    // Readable on the roll too, where a zoomed view pushes them there.
+    painter.rect_filled(words.expand(metrics::SPACE_2), 0.0, t.bg);
+    painter.galley(at, galley, t.text);
+
+    let card = start_line_card(snap);
+    let id = ui.scope_id().with("flatcraft-start-line");
+    let resp = ui.interact(words, id, Sense::hover());
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, START_LINE_UNKNOWN)
+    });
+    super::groups::card(&resp, START_LINE_UNKNOWN, &card, None, false);
+    // As wide as the canvas, so its card opens at the pointer.
+    let resp = ui.interact(band.intersect(inner), id.with("band"), Sense::hover());
+    super::groups::card_at_pointer(&resp, START_LINE_UNKNOWN, &card, None, !above);
+}
+
+/// The arrows on `band`, against `out`: into the roll. They are counted from
+/// the origin at `from`, so they lie still on the roll while the view moves,
+/// and only whole ones in view are drawn. A narrow band has none.
+fn draw_band_arrows(painter: &egui::Painter, band: Rect, from: f32, out: f32, t: &Tokens) {
+    let to_far_end = if from > band.left() { -1.0 } else { 1.0 };
+    let fit = ((band.width() - BAND_ARROW.x) / BAND_PITCH)
+        .floor()
+        .max(0.0) as usize;
+    if fit < BAND_MIN_ARROWS {
+        return;
+    }
+    // How far from the origin the view reaches.
+    let clip = painter.clip_rect().expand(BAND_ARROW.x);
+    let (a, b) = (
+        (clip.left() - from) * to_far_end,
+        (clip.right() - from) * to_far_end,
+    );
+    let first = (a.min(b) / BAND_PITCH).ceil().max(1.0) as usize;
+    let last = ((a.max(b) / BAND_PITCH).floor().max(0.0) as usize).min(fit);
+    let ink = Stroke::new(metrics::SPACE_2, t.start_band_ink);
+    let y = band.center().y + out * metrics::HAIRLINE / 2.0;
+    for i in first..=last {
+        let x = from + to_far_end * i as f32 * BAND_PITCH;
+        let foot = y + out * BAND_ARROW.y;
+        let points = vec![
+            Pos2::new(x - BAND_ARROW.x, foot),
+            Pos2::new(x, y - out * BAND_ARROW.y),
+            Pos2::new(x + BAND_ARROW.x, foot),
+        ];
+        painter.add(super::lines::line(points, false, ink));
+    }
+}
+
+/// The words at the start line.
+pub const START_LINE: &str = "Start of the roll";
+/// The words while FlatCraft does not know where the roll comes from.
+pub const START_LINE_UNKNOWN: &str = "The cut starts here";
+/// The card of the start line when the job lies elsewhere than in Layout.
+pub const MOVED_CARD: &str = "The cut starts at the dot. FlatCraft moved your job there, so it lies elsewhere than in Layout. Turn off Start at the origin beside the Mat to cut it where Layout shows it.";
+/// The card of the start line when the job lies as in Layout.
+pub const NOT_MOVED_CARD: &str =
+    "The cut starts at the dot. Your job is cut where Layout shows it.";
+
+/// What the card says before anything is cut, with the reason after it.
+const START_DOT: &str = "The cut starts at the dot.";
 
 fn cut_canvas(
     ui: &mut Ui,
@@ -3593,9 +3792,39 @@ fn cut_canvas(
         st.view_doc = Some(snap.doc_id);
         st.fit_pending = true;
     }
+    // Another start puts the job somewhere else: the view goes with it.
+    let start = snap.place.start.map(|s| (s.by, s.length_mm));
+    if st.view_start != start {
+        st.view_start = start;
+        st.fit_pending = true;
+    }
+    // The folded panel's Send lies over the lower end. A job that starts
+    // there keeps clear of it, unless the person moved the view.
+    let send = start_line(snap)
+        .and(snap.roll)
+        .filter(|r| r.edge == flatcraft_engine::start::Edge::Bottom)
+        .and(st.compact_send_rect);
+    if let Some((view, over)) = st.view_fitted
+        && over != send.is_some()
+        && view == st.view
+    {
+        st.fit_pending = true;
+    }
     if st.fit_pending {
         if let Some(m) = &snap.mat {
-            st.view = CanvasView::fit(snap.view_rect(m), canvas::fit_rect(rect));
+            let mut room = canvas::fit_rect(rect);
+            if let Some(send) = send {
+                room.max.y = room.max.y.min(send.top() - metrics::SPACE_8);
+            }
+            // The band at the start and its words stand beyond the roll.
+            if start_line(snap).is_some() {
+                match snap.roll.map(|r| r.edge) {
+                    Some(flatcraft_engine::start::Edge::Top) => room.min.y += metrics::SPACE_24,
+                    _ => room.max.y -= metrics::SPACE_24,
+                }
+            }
+            st.view = CanvasView::fit(snap.view_rect(m), room);
+            st.view_fitted = Some((st.view, send.is_some()));
         }
         st.fit_pending = false;
     }
@@ -3608,7 +3837,8 @@ fn cut_canvas(
 
     let painter = ui.painter_at(rect);
     let view = st.view;
-    let (mat_rgb, contrast) = canvas::draw_mat(&painter, rect, snap, &view, show_grid, t);
+    let (mat_rgb, contrast) =
+        canvas::draw_mat(&painter, rect, snap, snap.roll, &view, show_grid, t);
     let sim_view = st.sim_view;
     // Kept material and waste, under everything the plan draws, unless
     // the Show group hides it (the simulation always shows it).
@@ -3616,13 +3846,17 @@ fn cut_canvas(
         st.kept
             .draw(ui.ctx(), &painter, &view, &job, area, mat_rgb, t);
     }
+    let band = StartBand::of(rect, &view, snap);
+    if let Some(band) = &band {
+        draw_start_band(&painter, band, t);
+    }
     let layer = canvas::ObjectLayer::UnderToolpaths;
     let strengths = canvas::Strengths::new(snap, t, layer, &[], |_| false);
     // The steps' material colours, where the cut puts the shapes. Not in
     // the simulation: a fill would hide which part is kept.
     if show_material_colours && !sim_view {
         let fills = canvas::material_fills_of(snap, &strengths, None, &mut st.fills, |id| {
-            flipped_at(snap, id)
+            placed_at(snap, id)
         });
         canvas::draw_material_fills(&painter, &view, &fills, &mut st.fills.painted);
     }
@@ -3634,7 +3868,15 @@ fn cut_canvas(
         _ => None,
     };
     if let Some(prev) = &previous {
-        draw_previous(&painter, &view, prev, contrast);
+        // Never at another place than the objects, and never the other way
+        // round: a mirror can leave the box, and so the start, as it was.
+        let now = match &snap.step_input {
+            Some(Ok(input)) => input.cut_mirror,
+            _ => None,
+        };
+        if prev.start == snap.place.start && prev.cut_mirror == now {
+            draw_previous(&painter, &view, prev, contrast);
+        }
         let galley = painter.layout_no_wrap(
             PLANNING.to_string(),
             fonts::medium(metrics::TEXT_SECONDARY),
@@ -3649,7 +3891,7 @@ fn cut_canvas(
     }
     let faded = if job.is_some() { 0.3 } else { 1.0 };
     // The toolpaths on top are the cut; under them the objects show as
-    // drawn, so the two read apart. A mirrored cut flips them with it.
+    // drawn, so the two read apart. They lie where the cut puts them.
     canvas::draw_objects(
         &painter,
         snap,
@@ -3660,23 +3902,20 @@ fn cut_canvas(
         layer,
         &strengths,
         None,
-        |id| flipped_at(snap, id),
+        |id| placed_at(snap, id),
         None,
     );
     // The test numbers, to read the guide against; never in the
     // simulation, which shows only what the knife does.
     if !sim_view {
-        canvas::draw_pattern_numbers(&painter, snap, &view, t, true, None, |_| None);
+        canvas::draw_pattern_numbers(&painter, snap, &view, t, true, None, |id| {
+            placed_at(snap, id)
+        });
     }
     if !sim_view && snap.several_steps() {
-        let key = (
-            snap.doc_id,
-            snap.doc_rev,
-            snap.profiles_rev,
-            snap.materials_rev,
-        );
+        let key = snap.estimate_key();
         let inks = step_inks(snap, t, mat_rgb);
-        for plan in st.estimates.other_plans(key, snap.active_step.0) {
+        for plan in st.estimates.other_plans(&key, snap.active_step.0) {
             draw_step_lines(
                 &painter,
                 &view,
@@ -3708,6 +3947,7 @@ fn cut_canvas(
             &step_inks(snap, t, mat_rgb),
             &mut st.labels,
             st.show,
+            band.as_ref().map(|b| (b.band, t)),
         );
         if crowded {
             // Above the notices while they show there, so both stay
@@ -3735,6 +3975,9 @@ fn cut_canvas(
         }
     }
     canvas::draw_area(&painter, snap, &view, t, contrast);
+    if let Some(band) = &band {
+        draw_start_words(ui, &painter, band, snap, t);
+    }
     canvas::draw_rulers(&painter, rect, &view, t);
 }
 
@@ -3824,6 +4067,7 @@ fn is_numbered(t: &Toolpath) -> bool {
 /// the mat's contrast colour, so all read on any mat. With several steps
 /// (`steps` not empty) each cut move and start dot is in its object's
 /// step colour, and the active step's lines are drawn last, on top.
+/// `band` is the band at the start of a roll, which a number may lie on.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_toolpaths(
     painter: &egui::Painter,
@@ -3835,6 +4079,7 @@ pub(crate) fn draw_toolpaths(
     steps: &HashMap<u64, (Color32, bool)>,
     cache: &mut LabelCache,
     show: CutShow,
+    band: Option<(Rect, &Tokens)>,
 ) -> bool {
     let inks = (contrast, cut, weed);
     let travel_look = plan_look(PlanLine::Travel);
@@ -3923,8 +4168,31 @@ pub(crate) fn draw_toolpaths(
     for (start, dir) in arrows {
         painter.arrow(start + dir * 4.0, dir * 12.0, Stroke::new(1.5, cut));
     }
-    for l in labels.iter() {
-        painter.text(l.at, Align2::LEFT_BOTTOM, &l.text, font.clone(), contrast);
+    let on_band = |at: Rect| band.filter(|(band, _)| band.intersects(at));
+    let numbers: Vec<(Rect, Arc<egui::Galley>)> = labels
+        .iter()
+        .map(|l| {
+            let text = painter.layout_no_wrap(l.text.clone(), font.clone(), contrast);
+            (Align2::LEFT_BOTTOM.anchor_size(l.at, text.size()), text)
+        })
+        .collect();
+    // On plates of the band's own yellow, so no arrow runs through the
+    // digits. All of them first: none covers a number beside it.
+    for (at, _) in &numbers {
+        if let Some((_, t)) = on_band(*at) {
+            painter.rect_filled(at.expand(metrics::SPACE_2), 0.0, t.start_band);
+        }
+    }
+    for (at, text) in numbers {
+        match on_band(at) {
+            // The mat's contrast colour may be white.
+            Some((_, t)) => {
+                painter.galley_with_override_text_color(at.min, text, t.start_band_ink);
+            }
+            None => {
+                painter.galley(at.min, text, contrast);
+            }
+        }
     }
     false
 }
@@ -4179,6 +4447,7 @@ mod tests {
                 &HashMap::new(),
                 &mut LabelCache::default(),
                 show,
+                None,
             );
         });
         out.textures_delta.clear();
@@ -4254,6 +4523,7 @@ mod tests {
                 &HashMap::new(),
                 &mut LabelCache::default(),
                 CutShow::default(),
+                None,
             );
         });
         out.textures_delta.clear();
@@ -4334,6 +4604,7 @@ mod tests {
                         order: false,
                         ..CutShow::default()
                     },
+                    None,
                 );
             });
             out.textures_delta.clear();

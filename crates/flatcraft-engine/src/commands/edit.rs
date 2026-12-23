@@ -55,6 +55,7 @@ pub(crate) fn carry_step_view(before: &Document, after: &mut Document) {
 fn run_undo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, CommandError> {
     let st = history_target(s, p.doc_id)?;
     let current = st.document.clone();
+    let was = st.job_before_history();
     let mut previous = st
         .undo
         .undo(current)
@@ -65,6 +66,7 @@ fn run_undo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, Comma
     // step brings copies back.
     let whole = copies::whole_selected(&st.document, &st.selection);
     st.set_document(previous);
+    st.history = Some((st.revision(), was));
     st.dirty = true;
     st.prune_selection();
     copies::select_whole(&st.document, &whole, &mut st.selection);
@@ -85,6 +87,7 @@ command!(
 fn run_redo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, CommandError> {
     let st = history_target(s, p.doc_id)?;
     let current = st.document.clone();
+    let was = st.job_before_history();
     let mut next = st
         .undo
         .redo(current)
@@ -95,6 +98,7 @@ fn run_redo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, Comma
     // step brings copies back.
     let whole = copies::whole_selected(&st.document, &st.selection);
     st.set_document(next);
+    st.history = Some((st.revision(), was));
     st.dirty = true;
     st.prune_selection();
     copies::select_whole(&st.document, &whole, &mut st.selection);

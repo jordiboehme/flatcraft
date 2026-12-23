@@ -1129,7 +1129,7 @@ pub const TOOLS: [Tool; 70] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 84] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 85] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -1242,6 +1242,8 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 84] = [
     // The Prepare bar's Mirror choices: the bar of the ban sign, the arrows
     // that go apart, and the line the two shapes flip across.
     (Icon::MirrorOff, &[], &[1]),
+    // The point in the middle is where the cut starts.
+    (Icon::StartAtOrigin, &[], &[5]),
     (Icon::MirrorLayout, &[], &[4, 5, 6, 7]),
     (Icon::MirrorEachGroup, &[4, 5], &[0, 1, 2, 3]),
 ];
@@ -2033,8 +2035,7 @@ pub fn reorder_action(doc_id: u64, ids: &[u64], to: ReorderTo) -> Action {
 pub const ONLY_HIDDEN_SELECTED: &str = "The selected objects are hidden, so there is nothing to pack. Show them, or select nothing to pack every visible object.";
 
 /// Why an action that needs the cutting area cannot run.
-pub const NO_AREA: &str =
-    "There is no cutting area yet. Pick a plotter and a mat in the Settings panel first.";
+pub const NO_AREA: &str = "There is no cutting area yet. Pick a machine and a mat first.";
 
 /// The one-click Arrange once, with the spacing and Allow turning of the
 /// preferences.
@@ -2142,8 +2143,6 @@ pub enum Setting {
     RingDirection,
     CornerMode,
     CornerOvershoot,
-    MinRadius,
-    MinRadiusOwn,
     MatName,
     MatKind,
     MatWidth,
@@ -2182,7 +2181,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 103] = [
+    pub const ALL: [Setting; 101] = [
         Setting::PositionX,
         Setting::PositionY,
         Setting::Width,
@@ -2249,8 +2248,6 @@ impl Setting {
         Setting::RingDirection,
         Setting::CornerMode,
         Setting::CornerOvershoot,
-        Setting::MinRadius,
-        Setting::MinRadiusOwn,
         Setting::MatName,
         Setting::MatKind,
         Setting::MatWidth,
@@ -2296,9 +2293,7 @@ impl Setting {
         Some(match self {
             PositionX | PositionY | Width | Height | BladeOffset | Overcut | MinFeature
             | FlattenTolerance | HostOffset | MatWidth | MatHeight | GridOriginX | GridOriginY
-            | GridWidth | GridHeight | WeedMargin | WeedSpacing | CornerOvershoot | MinRadius => {
-                Kind::Length
-            }
+            | GridWidth | GridHeight | WeedMargin | WeedSpacing | CornerOvershoot => Kind::Length,
             Angle | CornerThreshold | PivotThreshold => Kind::Angle,
             ScalePercent => Kind::Percent,
             Speed | Force | Passes | Threshold | Despeckle | Smoothing | UnitsPerMm | ScaleX
@@ -2500,12 +2495,6 @@ impl Setting {
             Setting::CornerOvershoot => {
                 "For Lift and overshoot: how far the blade cuts past a sharp corner before it lifts, in millimetres. The overshoot is the small extra cut beyond the corner; it makes sure the corner is cut through. 0.1 mm is the usual value. It always lands in the waste."
             }
-            Setting::MinRadius => {
-                "The smallest curve radius this material cuts cleanly, in millimetres. The radius says how tight a curve is: a smaller radius is a tighter curve. Curves tighter than this get a warning before the cut, because the blade may round or tear them. This works with every knife compensation. Raise it after a test cut shows torn small curves."
-            }
-            Setting::MinRadiusOwn => {
-                "Tick this to give this material its own minimum radius. It starts at 0.25 mm, which suits most blades. While it is off, the plotter's usual value is used, which suits most materials."
-            }
             Setting::MatName => "The name this mat shows in the mat lists.",
             Setting::MatKind => {
                 "Mat is a sticky cutting mat with a printed grid. No mat is material fed in on its own; FlatCraft then cuts it in bands from front to back, so the rollers never pull it back by more than a band."
@@ -2593,7 +2582,7 @@ impl Setting {
                 "Your own notes on this preset: what worked, what to watch out for. The job settings show them whenever this preset is picked. On a built-in preset they are kept in your own settings folder, so the preset itself stays as it ships. Agents can read them but never change them."
             }
             Setting::AddOverride => {
-                "Pick a plotter to give this material its own speed, force, passes, overcut, corner mode or minimum radius on that plotter only. Everything you leave alone keeps the material's value."
+                "Pick a plotter to give this material its own speed, force, passes, overcut or corner mode on that plotter only. Everything you leave alone keeps the material's value."
             }
             Setting::OverrideSet => {
                 "Tick this to use a different value with this one plotter. While it is ticked, the value next to it counts for that plotter; untick it and the material's own value applies again."

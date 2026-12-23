@@ -26,8 +26,8 @@ use egui::{
 };
 use flatcraft_core::document::CutStrategy;
 use flatcraft_engine::prefs::{
-    JOBS_LIST_RANGE, JobsListLimit, PanelUser, Preferences, SNAP_DISTANCE_PX, Theme,
-    default_ribbon_pins,
+    JOBS_LIST_RANGE, JobsListLimit, PanelUser, Preferences, ROLL_START_GAP_MM, SNAP_DISTANCE_PX,
+    Theme, default_ribbon_pins,
 };
 
 use super::calc;
@@ -233,9 +233,13 @@ const fn other(
     }
 }
 
+/// The default distance on a roll, in Rolls.
+pub const ROLL_GAP: &str = "Distance from the edge on a roll";
+pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves between the edge of the roll and the first cut. 0 starts right where the knife waits. A few millimetres help the knife to start cleanly and forgive a crooked edge. A project can have its own distance in Prepare. 5 mm by default.";
+
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 30] = [
+pub const ROWS: [Row; 31] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -421,6 +425,14 @@ pub const ROWS: [Row; 30] = [
         "order quality fast outlines last travel strategy",
     ),
     pref(
+        "roll_start_gap_mm",
+        Page::Cutting,
+        "Rolls",
+        ROLL_GAP,
+        Card::Text(ROLL_GAP_CARD),
+        "roll vinyl origin edge margin distance gap waste start zero jinka",
+    ),
+    pref(
         "rotate_each",
         Page::Cutting,
         "Transform",
@@ -528,32 +540,34 @@ pub fn has_pref(id: &str) -> bool {
 }
 
 /// The rows that match every word of `query` in their label, section,
-/// page (its old name too), card or search words, best first: label hits before card hits.
+/// page (its old name too), card or search words, best first: label hits
+/// before others, then the row's own words before those only its card has.
 pub fn search(query: &str) -> Vec<&'static Row> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     if words.is_empty() {
         return Vec::new();
     }
-    let mut hits: Vec<(usize, &'static Row)> = ROWS
+    let mut hits: Vec<(usize, usize, &'static Row)> = ROWS
         .iter()
         .filter_map(|r| {
             let label = r.label.to_lowercase();
-            let all = format!(
-                "{label} {} {} {} {} {}",
+            let own = format!(
+                "{label} {} {} {} {}",
                 r.section.to_lowercase(),
                 r.page.name().to_lowercase(),
                 r.page.old_name(),
-                r.card.text().to_lowercase(),
                 r.words
             );
-            words.iter().all(|w| all.contains(w.as_str())).then(|| {
-                let rank = words.iter().filter(|w| !label.contains(w.as_str())).count();
-                (rank, r)
-            })
+            let card = r.card.text().to_lowercase();
+            let missing = |text: &str| words.iter().filter(|w| !text.contains(w.as_str())).count();
+            words
+                .iter()
+                .all(|w| own.contains(w.as_str()) || card.contains(w.as_str()))
+                .then(|| (missing(&label), missing(&own), r))
         })
         .collect();
-    hits.sort_by_key(|(rank, r)| (*rank, r.page));
-    hits.into_iter().map(|(_, r)| r).collect()
+    hits.sort_by_key(|(label, own, r)| (*label, *own, r.page));
+    hits.into_iter().map(|(.., r)| r).collect()
 }
 
 /// Copies preference `field` from `from` into `to`. Unknown names do
@@ -584,6 +598,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "hidden_tips" => to.hidden_tips.clone_from(&from.hidden_tips),
         "mat_color_light" => to.mat_color_light = from.mat_color_light,
         "mat_color_dark" => to.mat_color_dark = from.mat_color_dark,
+        "roll_start_gap_mm" => to.roll_start_gap_mm = from.roll_start_gap_mm,
         "snap" => to.snap.distance_px = from.snap.distance_px,
         _ => {}
     }
@@ -1743,6 +1758,17 @@ fn cutting(
             "New documents start with these. An open document keeps its own.",
         );
     });
+    section(ui, cx, "Rolls", |ui, cx| {
+        row_ui(ui, cx, "roll_start_gap_mm", |ui| {
+            let (lo, hi) = (*ROLL_START_GAP_MM.start(), *ROLL_START_GAP_MM.end());
+            let field = flatcraft_core::numexpr::Field::length().range(lo, hi);
+            let spec = calc::Number::new(field).unit("mm");
+            let salt = ("flatcraft-settings", ROLL_GAP);
+            let (r, _) = calc::number(ui, salt, true, &mut d.roll_start_gap_mm, &spec);
+            set_name(ui, &r, ROLL_GAP);
+            Some(r)
+        });
+    });
     section(ui, cx, "Transform", |ui, cx| {
         row_ui(ui, cx, "rotate_each", |ui| {
             Some(ui.checkbox(
@@ -2150,6 +2176,7 @@ mod tests {
             jobs_list: JobsListLimit::Days(30),
             offer_save: false,
             last_save_folder: None,
+            roll_start_gap_mm: 12.0,
         };
         for f in fields() {
             assert!(differs(f, &other, &def), "{f} is not copied");

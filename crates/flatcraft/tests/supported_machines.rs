@@ -9,9 +9,8 @@ use flatcraft_device::presets::{Connection, summaries};
 
 const FORM: &str = "issues/new?template=plotter_support.yml";
 
-const HPGL_USB: [&str; 6] = [
-    "jinka-xl-pro-721",
-    "jinka-xl-pro-1351",
+/// The HPGL cutters on USB that nobody has cut with yet.
+const HPGL_USB: [&str; 4] = [
     "skycut-makercraft",
     "vevor-eh-720ts",
     "vevor-sk-720t",
@@ -99,6 +98,22 @@ fn untested_rows_link_the_plotter_form() {
         let found = block.lines().find(|l| l.starts_with(&line));
         let found = found.unwrap_or_else(|| panic!("{id} not in the block"));
         assert!(found.contains(FORM), "{id}: {found}");
+    }
+}
+
+/// A tester confirmed both with 0.3.1 (issue #53).
+#[test]
+fn the_jinkas_are_tested() {
+    let rows = rows();
+    let (readme, site) = (readme_block(), site_block());
+    for id in ["jinka-xl-pro-721", "jinka-xl-pro-1351"] {
+        let row = rows.iter().find(|r| r.preset_id == id).unwrap();
+        assert_eq!(row.status, Status::Tested, "{id}");
+        assert_eq!(row.connection, "USB", "{id}");
+        let line = format!("| {} | {} | USB | Tested |", row.vendor, row.model);
+        assert!(readme.lines().any(|l| l == line), "{line}");
+        let name = format!("<span class=\"nw\">{}</span>", row.model);
+        assert!(site.contains(&name), "{name}");
     }
 }
 
@@ -241,9 +256,29 @@ fn site_lists_a_model_once() {
         .find(|l| l.starts_with("<p><strong>Skycut</strong> "))
         .expect("a Skycut line");
     assert!(
-        skycut.contains("<span class=\"nw\">C16</span>, <span class=\"nw\">C24</span>"),
+        skycut.contains("</span>, <span class=\"nw\">C24 "),
         "{skycut}"
     );
+}
+
+/// The list says that a name without a note is tested, so every model of an
+/// untested preset has the note.
+#[test]
+fn no_untested_name_stands_without_a_note() {
+    let html = site_block();
+    let mut names = 0;
+    for row in rows().iter().filter(|r| r.status == Status::Untested) {
+        for model in row.model.split(", ") {
+            let plain = format!("<span class=\"nw\">{model}</span>");
+            assert!(!html.contains(&plain), "{plain}");
+            let noted = format!(
+                "<span class=\"nw\">{model} (<a href=\"{PLOTTER_FORM}\">Untested</a>)</span>"
+            );
+            assert!(html.contains(&noted), "{noted}");
+            names += 1;
+        }
+    }
+    assert!(names > 15, "{names}");
 }
 
 #[test]

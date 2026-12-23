@@ -843,7 +843,7 @@ fn preview_box(ui: &mut Ui, d: &TraceDialog, t: &Tokens) {
             let stroke = Stroke::new(1.5, t.accent_layout);
             for line in &p.lines {
                 let pts: Vec<Pos2> = line.iter().map(to_screen).collect();
-                painter.add(egui::Shape::closed_line(pts, stroke));
+                painter.add(super::lines::line(pts, true, stroke));
             }
         }
     }

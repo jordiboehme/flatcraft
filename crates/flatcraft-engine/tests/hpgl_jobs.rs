@@ -229,6 +229,8 @@ fn hpgl_steps_write_one_complete_file_each() {
 fn hpgl_object_outside_the_roll_is_refused_by_name() {
     let d = dirs();
     let mut s = session(&d, "file-output-hpgl");
+    // At the origin the place in Layout does not matter.
+    run(&mut s, "job.set_start_at_origin", json!({ "on": false }));
     let id = import(&mut s, SQUARE, "edge");
     // Past the left edge: the cutting area check names it, nothing is built.
     run(
@@ -271,6 +273,7 @@ fn hpgl_axis_past_the_roll_edge_is_refused_by_name() {
     )
     .unwrap();
     let mut s = session(&d, "flush");
+    run(&mut s, "job.set_start_at_origin", json!({ "on": false }));
     let id = import(&mut s, SQUARE, "edge");
     run(
         &mut s,

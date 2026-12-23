@@ -80,11 +80,19 @@ pub struct PipelineSettings {
     /// ([`align::place`]). Only a host-compensated blade gets one. What
     /// came of it is in [`CutPlan::alignment`].
     pub align: bool,
+    /// Where to look for that spot when there is none near the first path:
+    /// set for a job that starts at the origin of a roll.
+    pub start_strip: Option<align::StartStrip>,
     /// The other steps on the same sheet: the spot for the alignment
     /// stroke keeps clear of them. Read by nothing else.
     pub other_steps: std::sync::Arc<[OtherStep]>,
     /// The weed box and weed lines cut after the design ([`crate::weed`]).
     pub weed: WeedSettings,
+    /// The weed box and the weed lines stay in here as well as in the cutting
+    /// area: a part of a job never comes nearer to the edge than the job.
+    pub weed_area: Option<Rect>,
+    /// See [`weed::Within::end_mm`].
+    pub weed_line_end_mm: f64,
     /// What each object counts as for the weed box per object: the
     /// top-level group of a grouped object, so a group gets one box.
     /// Objects not listed count on their own.
@@ -159,8 +167,11 @@ impl PipelineSettings {
             corner_mode: CornerMode::Arc,
             alignment_stroke: None,
             align: false,
+            start_strip: None,
             other_steps: Default::default(),
             weed: WeedSettings::default(),
+            weed_area: None,
+            weed_line_end_mm: weed::LINE_END_MM,
             weed_units: Default::default(),
             keep_modes: Default::default(),
             overcuts: Default::default(),
@@ -325,7 +336,7 @@ pub struct CutPlan {
     /// its `home`.
     pub end: Point,
     /// The blade heading after the last toolpath: the direction of its last
-    /// move. A later plan that goes on from here uses it as its
+    /// move, or the heading of the curve it ends on. A later plan that goes on from here uses it as its
     /// `start_heading`.
     pub end_heading: Vec2,
     pub compensation: AppliedCompensation,
@@ -616,19 +627,23 @@ fn design_lines(
 fn weeds_of(design: &[Toolpath], regions: &Regions, s: &PipelineSettings) -> weed::Weeds {
     // Weeds read the design as one lap each, before passes and overcut.
     let unit_of = |o: ObjectId| s.weed_units.get(&o).copied().unwrap_or(o);
+    let clamp = weed::clamp_area(
+        s.cutting_area,
+        match s.compensation {
+            crate::knife::Compensation::Host(h) => Some(h.offset_mm),
+            crate::knife::Compensation::Tip => None,
+        },
+    );
     weed::generate_with_regions(
         design,
         regions,
         |o| s.keep_mode(o),
         unit_of,
         s.cutting_area,
-        weed::clamp_area(
-            s.cutting_area,
-            match s.compensation {
-                crate::knife::Compensation::Host(h) => Some(h.offset_mm),
-                crate::knife::Compensation::Tip => None,
-            },
-        ),
+        weed::Within {
+            clamp: s.weed_area.map_or(clamp, |a| clamp.intersect(a)),
+            end_mm: s.weed_line_end_mm,
+        },
         &s.weed,
     )
 }
@@ -755,8 +770,7 @@ pub fn plan_with_regions(
         alignment_stroke: stroke,
         ..s.clone()
     };
-    let (compensation, rounding) =
-        knife::apply_rounded(&mut toolpaths, &with_stroke, &kept, s.start_heading);
+    let knife = knife::apply_rounded(&mut toolpaths, &with_stroke, &kept, s.start_heading);
     let grid = match s.compensation {
         Compensation::Host(h) => h.device_grid,
         Compensation::Tip => None,
@@ -764,7 +778,7 @@ pub fn plan_with_regions(
     let speed_work = s
         .corner_speed
         .map_or(0, |c| speed::apply(&mut toolpaths, &c, grid.as_ref()));
-    let (end, end_heading) = knife::end_state(&toolpaths, s.home, s.start_heading);
+    let (end, _) = knife::end_state(&toolpaths, s.home, s.start_heading);
 
     // Blade-down axis length: the points themselves without host
     // compensation.
@@ -780,15 +794,15 @@ pub fn plan_with_regions(
         cut_mm,
         home: s.home,
         end,
-        end_heading,
-        compensation,
+        end_heading: knife.end_heading,
+        compensation: knife.compensation,
         alignment,
         dropped_short,
         dropped_weed_boxes: weeds.dropped_boxes,
         blocked_weed_boxes: weeds.blocked_boxes,
         freed_early,
         kept: std::sync::Arc::new(kept),
-        rounding,
+        rounding: knife.rounding,
         order_work,
         speed_work,
     })

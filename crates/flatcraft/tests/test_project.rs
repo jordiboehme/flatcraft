@@ -139,11 +139,7 @@ fn a_full_mat_puts_the_peel_test_in_a_new_project_and_sends_nothing() {
     // The machine picked in the Cut bar goes along.
     let machine = s.lock().unwrap().machines.list[0].id.clone();
     let doc = s.lock().unwrap().doc().id();
-    app_mut(&mut h)
-        .ui
-        .cut
-        .machine_pick
-        .insert(doc, machine.clone());
+    s.lock().unwrap().pick_machine(doc, Some(machine.clone()));
     h.run_plan();
     let before = look(&s, 0);
     click(&mut h, PEEL_NEW);
@@ -159,7 +155,7 @@ fn a_full_mat_puts_the_peel_test_in_a_new_project_and_sends_nothing() {
         (step.speed, step.force, step.passes),
         (Some(3), Some(14), Some(2))
     );
-    assert_eq!(app(&h).ui.cut.machine_pick.get(&d.id()), Some(&machine));
+    assert_eq!(g.machine_pick(d.id()), Some(&machine));
 }
 
 #[test]

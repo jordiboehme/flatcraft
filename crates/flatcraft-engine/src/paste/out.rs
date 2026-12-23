@@ -84,7 +84,7 @@ pub fn snapshot(s: &Session, ids: &[u64]) -> Result<CopySnapshot, CommandError> 
         .filter_map(|o| o.text.as_ref().map(|t| t.string.clone()))
         .collect();
     Ok(CopySnapshot {
-        input: JobInput::unbuilt(s).ok(),
+        input: JobInput::of_the_design(s).ok(),
         ids: copied().map(|o| o.id).collect(),
         words,
     })

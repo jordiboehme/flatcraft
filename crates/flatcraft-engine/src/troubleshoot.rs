@@ -1043,6 +1043,7 @@ fn group_back(
     // The group mirrors in place (its box stays), so the result is inside
     // the cutting area exactly when the objects are now.
     let off_ids: Vec<u64> = cutting_area(&input.plotter, &input.job)
+        .filter(|_| !crate::start::only_size_counts(&input.plotter, &input.job))
         .map(|area| {
             design
                 .iter()

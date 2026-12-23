@@ -306,6 +306,9 @@ pub fn footer_text_top(ui: &Ui, center_y: f32) -> f32 {
     center_y - line_height(ui, egui::TextStyle::Small) / 2.0
 }
 
+/// The width of a [`compact_switch`] without its label.
+pub const COMPACT_SWITCH_W: f32 = SMALL_ICON + 2.0 * metrics::SPACE_2;
+
 /// A compact switch ("Each object", "Keep aspect"): a 16 pt icon, with
 /// its label at its right when `show_label` is on. It is a checkbox named
 /// `name` with its state, so it reads as a switch to a screen reader.
@@ -328,7 +331,7 @@ pub fn compact_switch(
         let width = if show_label {
             pad + SMALL_ICON + pad + galley.size().x + pad + 2.0
         } else {
-            SMALL_ICON + 2.0 * pad
+            COMPACT_SWITCH_W
         };
         let (rect, resp) =
             ui.allocate_exact_size(egui::vec2(width, COMPACT_HEIGHT), egui::Sense::click());

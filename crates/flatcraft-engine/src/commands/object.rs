@@ -388,11 +388,18 @@ pub(crate) fn add_raster(
 fn larger_than_area(s: &Session, id: ObjectId) -> Option<String> {
     let mw = knife_of(s);
     let area = cutting_area(s).ok()?;
-    let b = s
-        .doc()
-        .document
-        .get(id)
-        .and_then(|o| placed_bounds(o, mw))?;
+    let doc = &s.doc().document;
+    let o = doc.get(id)?;
+    let b = placed_bounds(o, mw)?;
+    let plotter = s.plan_plotter().ok()?;
+    let blade = doc
+        .job
+        .step(o.step)
+        .is_some_and(|step| step.tool == flatcraft_core::document::Tool::Blade);
+    if let Some(largest) = crate::start::largest(&plotter, &doc.job, blade) {
+        let t = largest.too_large(b.size())?;
+        return Some(format!("{} {}", t.of_object("The design"), t.advice()));
+    }
     const EPS: f64 = 1e-6;
     (b.width() > area.width() + EPS || b.height() > area.height() + EPS).then(|| {
         format!(
@@ -1603,7 +1610,7 @@ fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, Comm
             }
         })?;
     }
-    let area = cutting_area(s).ok();
+    let area = super::area_to_stay_in(s);
     let st = s.doc_mut();
     let leaves: Vec<ObjectId> = units
         .iter()
@@ -1731,7 +1738,7 @@ command!(
     mutates: true,
     params: CopiesParams,
     run: run_copies,
-    description: "Adds count copies (1 to 500) of one object or group in one undo step (a group is copied whole, with its nested groups, and laid out by its common box), laid out next to it by its bounding box plus gap_mm (default 5); gap_x_mm and gap_y_mm set the gap between columns and between rows on their own (each defaults to gap_mm). layout \"row\" (default) puts them in a row to the right of the original. layout {\"grid\": {\"columns\": n}} fills rows of n cells left to right, then goes down; the original is the first cell, so copy k sits in column k mod n and row k div n. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Copies that land outside the cutting area are still added; they are listed in outside_area and get a warning. If a copy would land more than 1 km away, it refuses the whole call and adds nothing. Copies keep the original's file link, so a reload of that file updates all of them. linked: true (default false) makes linked copies: they and the original share the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link, stored once in the project, so a change of one of these on any of them (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them in the same undo step; each keeps its own position, rotation, mirror, name and visibility. Copies of a linked copy join its group. object.unlink_copies makes copies independent again. A linked outline (see object.offset) as id is copied together with its sources, laid out by their common box, and each copy of it follows its own copies of the sources; with linked the sources become linked copies and the outline copies never join a link group. ids then lists the outline copies. With linked, a test pattern is refused: linked copies share one size, and a pattern's size is its own; without linked a copy of a pattern is a pattern of its own. A whole Auto-arrange group (see group.auto_arrange) or Auto-copy group (see group.auto_copy) is laid out by its frame, and each copy keeps its settings with its frame moved along. A copy of an object inside an Auto-arrange group is a member of that group, and the group arranges it. Each copy of a whole Auto-copy group (see group.auto_copy) gets linked sets of its own, with linked true or false: its copies are linked with each other, not with those of the original group. The copies become the selection. Returns {ids: [new id], outside_area: [id], warnings}.",
+    description: "Adds count copies (1 to 500) of one object or group in one undo step (a group is copied whole, with its nested groups, and laid out by its common box), laid out next to it by its bounding box plus gap_mm (default 5); gap_x_mm and gap_y_mm set the gap between columns and between rows on their own (each defaults to gap_mm). layout \"row\" (default) puts them in a row to the right of the original. layout {\"grid\": {\"columns\": n}} fills rows of n cells left to right, then goes down; the original is the first cell, so copy k sits in column k mod n and row k div n. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Copies that land outside the cutting area are still added; they are listed in outside_area and get a warning (none on a roll with Start at the origin on, where the place does not matter). If a copy would land more than 1 km away, it refuses the whole call and adds nothing. Copies keep the original's file link, so a reload of that file updates all of them. linked: true (default false) makes linked copies: they and the original share the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link, stored once in the project, so a change of one of these on any of them (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them in the same undo step; each keeps its own position, rotation, mirror, name and visibility. Copies of a linked copy join its group. object.unlink_copies makes copies independent again. A linked outline (see object.offset) as id is copied together with its sources, laid out by their common box, and each copy of it follows its own copies of the sources; with linked the sources become linked copies and the outline copies never join a link group. ids then lists the outline copies. With linked, a test pattern is refused: linked copies share one size, and a pattern's size is its own; without linked a copy of a pattern is a pattern of its own. A whole Auto-arrange group (see group.auto_arrange) or Auto-copy group (see group.auto_copy) is laid out by its frame, and each copy keeps its settings with its frame moved along. A copy of an object inside an Auto-arrange group is a member of that group, and the group arranges it. Each copy of a whole Auto-copy group (see group.auto_copy) gets linked sets of its own, with linked true or false: its copies are linked with each other, not with those of the original group. The copies become the selection. Returns {ids: [new id], outside_area: [id], warnings}.",
 );
 
 // ---------------------------------------------------------------- circular copies
@@ -1797,7 +1804,7 @@ fn run_circular_copies(
             placement::pattern_centre(&boxes).unwrap_or_default()
         }
     };
-    let area = cutting_area(s).ok();
+    let area = super::area_to_stay_in(s);
     let st = s.doc_mut();
     let mut new_ids = Vec::new();
     let mut selection = Vec::new();
@@ -1941,7 +1948,7 @@ command!(
     mutates: true,
     params: CircularCopiesParams,
     run: run_circular_copies,
-    description: "Copies objects around a circle in one undo step, like the numbers on a clock. count is the number of instances with the original (2 or more; 500 copies in all at most). total_deg (default 360, not 0, at most 360 either way) is the angle they spread over, clockwise on screen with y down: a full turn divides by count, so 4 over 360 puts copies at 90, 180 and 270; a smaller arc divides by count - 1, so the last copy sits at its end (3 over 180 puts copies at 90 and 180). center_mm [x, y] is the centre of the circle; the default is the centre of the objects' common bounding box. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Each object's centre turns about the centre of the circle; a whole group is copied as a new group and turns as one piece about the centre of its box. rotate_copies (default true) also turns each copy by its angle; false keeps the original's rotation. linked (default false) makes linked copies with the same rules as object.copies: a copy shares the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link with its original, and keeps its own position, rotation, mirror, name and visibility; copies of a linked copy join its group. Without linked the copies are independent. A linked outline (see object.offset) in ids is copied together with its sources as one piece about the centre of their common box, and each copy of it follows its own copies of the sources; with linked the sources become linked copies and the outline copies never join a link group. ids lists the copies of the objects and groups given in ids, not of sources added this way. Copies outside the cutting area are still added; they are listed in outside_area and get a warning. If a copy would land more than 1 km away, it refuses the whole call and adds nothing. An empty ids list means the current selection. The copies become the selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. An Auto-arrange group (see group.auto_arrange) or Auto-copy group (see group.auto_copy), or a group that holds one, is refused with \"An Auto-arrange group places its objects itself. Mirror or turn the objects inside it.\" (an Auto-copy group: \"An Auto-copy group places its copies itself. Turn or mirror one object inside it, and every copy follows.\") Returns {ids: [new id], center_mm: [x, y], outside_area: [id], warnings}; ids lists the copies unit by unit (all copies of the first given unit, in turn order, then those of the next), and for a linked outline only the outline copies, not the sources copied with it.",
+    description: "Copies objects around a circle in one undo step, like the numbers on a clock. count is the number of instances with the original (2 or more; 500 copies in all at most). total_deg (default 360, not 0, at most 360 either way) is the angle they spread over, clockwise on screen with y down: a full turn divides by count, so 4 over 360 puts copies at 90, 180 and 270; a smaller arc divides by count - 1, so the last copy sits at its end (3 over 180 puts copies at 90 and 180). center_mm [x, y] is the centre of the circle; the default is the centre of the objects' common bounding box. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Each object's centre turns about the centre of the circle; a whole group is copied as a new group and turns as one piece about the centre of its box. rotate_copies (default true) also turns each copy by its angle; false keeps the original's rotation. linked (default false) makes linked copies with the same rules as object.copies: a copy shares the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link with its original, and keeps its own position, rotation, mirror, name and visibility; copies of a linked copy join its group. Without linked the copies are independent. A linked outline (see object.offset) in ids is copied together with its sources as one piece about the centre of their common box, and each copy of it follows its own copies of the sources; with linked the sources become linked copies and the outline copies never join a link group. ids lists the copies of the objects and groups given in ids, not of sources added this way. Copies outside the cutting area are still added; they are listed in outside_area and get a warning (none on a roll with Start at the origin on, where the place does not matter). If a copy would land more than 1 km away, it refuses the whole call and adds nothing. An empty ids list means the current selection. The copies become the selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. An Auto-arrange group (see group.auto_arrange) or Auto-copy group (see group.auto_copy), or a group that holds one, is refused with \"An Auto-arrange group places its objects itself. Mirror or turn the objects inside it.\" (an Auto-copy group: \"An Auto-copy group places its copies itself. Turn or mirror one object inside it, and every copy follows.\") Returns {ids: [new id], center_mm: [x, y], outside_area: [id], warnings}; ids lists the copies unit by unit (all copies of the first given unit, in turn order, then those of the next), and for a linked outline only the outline copies, not the sources copied with it.",
 );
 
 // ---------------------------------------------------------------- link copies
@@ -3501,8 +3508,22 @@ fn run_keep_at(s: &mut Session, p: KeepAtParams, _: Origin) -> Result<Value, Com
             "these objects are hidden or skipped, so nothing of them is cut: show them or cut them again first".into()
         }));
     }
-    // The window's picker reads the same plan: its rings and its sheet.
-    let job = crate::job::build(s).map_err(|e| {
+    // The window's picker reads the same plan: its rings and its sheet. A
+    // design beside the roll is planned where it starts at the origin.
+    let mut by = kurbo::Vec2::ZERO;
+    let job = crate::job::build(s).or_else(|e| {
+        let input = crate::job::JobInput::of(s)?;
+        let gap = s.prefs.roll_start_gap();
+        let doc = &s.doc().document;
+        match crate::start::place(doc, &input.plotter, input.knife(), gap, None) {
+            Ok(start) => {
+                by = start.by;
+                crate::job::build_input(&input.moved(&start))
+            }
+            Err(_) => Err(e),
+        }
+    });
+    let job = job.map_err(|e| {
         CommandError::Failed(format!(
             "the job cannot be planned, so the shape and the sheet cannot be told apart: {e}"
         ))
@@ -3523,7 +3544,7 @@ fn run_keep_at(s: &mut Session, p: KeepAtParams, _: Origin) -> Result<Value, Com
     let mut regions = Vec::new();
     for (k, q) in p.points.iter().enumerate() {
         let at = Point::new(q.x_mm, q.y_mm);
-        let Some(hit) = kept.region_at(at, |o| reach.contains(&o)) else {
+        let Some(hit) = kept.region_at(at + by, |o| reach.contains(&o)) else {
             return Err(CommandError::InvalidParams(format!(
                 "point {k} ({}, {}) lies on a cut line or outside the cutting area; give a point clearly inside the shape or on the sheet around it",
                 q.x_mm, q.y_mm
@@ -3770,12 +3791,7 @@ pub(crate) fn check_pattern_size(p: &TestPattern, size: PatternSize) -> Result<(
 
 /// The force range of the active document's plotter.
 fn force_range(s: &Session) -> Result<[u8; 2], CommandError> {
-    let job = &s.doc().document.job;
-    let plotter = s
-        .profiles
-        .plotter(&job.plotter_id)
-        .map_err(super::profile_error)?;
-    Ok(plotter.force_range)
+    Ok(s.plan_plotter()?.force_range)
 }
 
 /// The ladder a new pattern starts with: from the force the active step's
@@ -3785,15 +3801,15 @@ fn force_range(s: &Session) -> Result<[u8; 2], CommandError> {
 pub(crate) fn default_ladder(s: &Session) -> Ladder {
     let doc = &s.doc().document;
     let job = &doc.job;
-    let Ok(plotter) = s.profiles.plotter(&job.plotter_id) else {
+    let Ok(to) = s.destination(s.doc().id()) else {
         return Ladder::default_for(16, [1, 33]);
     };
     let step = job.step(doc.active_step()).unwrap_or_else(|| job.primary());
     let force = s
-        .resolve_material(step, &plotter, None)
+        .resolve_material(step, &to.plotter, to.machine_id())
         .map(|m| m.force)
         .unwrap_or(16);
-    Ladder::default_for(force, plotter.force_range)
+    Ladder::default_for(force, to.plotter.force_range)
 }
 
 /// What both pattern commands return: `{id?, width_mm, height_mm, tests,

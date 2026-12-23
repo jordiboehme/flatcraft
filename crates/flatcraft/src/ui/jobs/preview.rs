@@ -28,6 +28,7 @@ use flatcraft_engine::jobs::stored::Unusable;
 use flatcraft_engine::jobs::{Bounds, FrozenJob, FrozenStep};
 use flatcraft_engine::lasso::OUTLINE_TOLERANCE_MM;
 use flatcraft_engine::roll::{self, RollExtent};
+use flatcraft_engine::start::Edge;
 use flatcraft_path::ToolpathKind;
 use kurbo::PathEl;
 
@@ -216,12 +217,13 @@ fn media(frozen: &FrozenJob) -> Option<(MediaDraw, kurbo::Rect)> {
     let m = p.media.iter().find(|m| m.id == frozen.mat_id)?;
     if m.is_roll() {
         let r = roll_extent(frozen, m)?;
-        let fit = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.used.y1 + r.used.y0);
+        let fit = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.length_mm);
         let draw = MediaDraw {
             mat_rect: fit,
             area: Some(r.used),
             grid: None,
             roll: Some(r),
+            guide: false,
             mat_rgb: [0; 3],
         };
         return Some((draw, fit));
@@ -232,6 +234,7 @@ fn media(frozen: &FrozenJob) -> Option<(MediaDraw, kurbo::Rect)> {
         area: Some(p.cutting_area(&m.id).unwrap_or(mat_rect)),
         grid: Some((m.grid.width_mm, m.grid.height_mm)),
         roll: None,
+        guide: false,
         mat_rgb: [0; 3],
     };
     Some((draw, mat_rect))
@@ -283,32 +286,61 @@ pub fn no_plan_reason(frozen: &FrozenJob, only: Option<usize>) -> Option<&'stati
     }
 }
 
-/// The roll the job `frozen` cuts: as wide as the job's roll, as long as
-/// all its steps plus the feed out.
+/// The roll the job `frozen` cuts: as wide as the job's roll and as long as
+/// it was planned. Where the feed is mirrored that is the medium of its
+/// steps, else all its steps plus the feed out.
 fn roll_extent(frozen: &FrozenJob, m: &flatcraft_device::Media) -> Option<RollExtent> {
     let width = frozen.roll_width_mm;
     let limit = frozen.made_for().cutting_area_for(&m.id, width)?;
-    let bottom = picked_bounds(frozen, None).map(|b| b.y1);
+    let bounds = picked_bounds(frozen, None);
+    let width_mm = limit.x1 + limit.x0;
+    let start = frozen.steps.iter().find_map(|s| s.result.as_ref()?.start);
+    let (used, length_mm) = if let Some(start) = start {
+        (start.area, start.length_mm)
+    } else {
+        let mut used = roll::used_area(limit, bounds.map(|b| b.y1));
+        if roll::mirrors_on_roll(frozen.made_for(), m)
+            && let Some(medium) = frozen.steps.iter().find_map(FrozenStep::media)
+        {
+            used.y1 = medium.grid.height_mm - limit.y0;
+        }
+        let length_mm = used.y1 + limit.y0;
+        // The data on disk does not say that a job started at the origin.
+        // Where it cuts in the band there was none.
+        if let Some(b) = bounds {
+            let to_edge = |out: bool, edge: f64, at: f64| if out { edge } else { at };
+            used = kurbo::Rect::new(
+                to_edge(b.x0 < used.x0, 0.0, used.x0),
+                to_edge(b.y0 < used.y0, 0.0, used.y0),
+                to_edge(b.x1 > used.x1, width_mm, used.x1),
+                to_edge(b.y1 > used.y1, length_mm, used.y1),
+            );
+        }
+        (used, length_mm)
+    };
     Some(RollExtent {
-        width_mm: limit.x1 + limit.x0,
+        width_mm,
         max_width_mm: m.grid.width_mm,
-        used: roll::used_area(limit, bottom),
+        used,
         limit,
+        length_mm,
+        edge: flatcraft_engine::start::edge(frozen.made_for()),
     })
+}
+
+/// The roll the preview draws for `frozen`; `None` on a mat, or when the
+/// profile no longer knows it.
+pub fn roll_of(frozen: &FrozenJob) -> Option<RollExtent> {
+    let media = &frozen.made_for().media;
+    let m = media.iter().find(|m| m.id == frozen.mat_id)?;
+    m.is_roll().then(|| roll_extent(frozen, m))?
 }
 
 /// "<machine> · <mat name>", or on a roll "<machine> · Roll <w> mm wide":
 /// what stands above the media. `machine` is the machine's name as the
 /// person sees it (the row's).
 pub fn label(frozen: &FrozenJob, machine: &str) -> String {
-    let roll = frozen
-        .made_for()
-        .media
-        .iter()
-        .find(|m| m.id == frozen.mat_id)
-        .filter(|m| m.is_roll())
-        .and_then(|m| roll_extent(frozen, m));
-    match roll {
+    match roll_of(frozen) {
         Some(r) => format!("{machine} · Roll {} mm wide", r.width_mm.round() as i64),
         // A file can hold any name.
         None => match frozen.mat.char_indices().nth(MAX_MAT_NAME) {
@@ -488,7 +520,8 @@ fn readable(ui: &Ui, texts: impl IntoIterator<Item = (Rect, String)>) {
 }
 
 /// The arrows with the width and height of `bounds` (mat mm): the width
-/// above the box, the height right of it, each with its whole
+/// above the box, the height right of it (left of it where only there is
+/// room for its text), each with its whole
 /// millimetres, "<w> mm" and "<h> mm" (as the rows say the size).
 /// Returns where the two texts stand, with the texts.
 pub fn dimension_arrows(
@@ -523,19 +556,25 @@ pub fn dimension_arrows(
         format!("{} mm", bounds.width().round() as i64),
         t,
     );
-    // The height, right of the box.
-    let x = r.right() + gap;
+    // The height, beside the box.
+    let text = format!("{} mm", bounds.height().round() as i64);
+    let font = fonts::medium(metrics::TEXT_SMALL);
+    let text_w = painter.layout_no_wrap(text.clone(), font, t.text).size().x;
+    let room = gap + head + metrics::SPACE_4 + text_w + metrics::SPACE_2;
+    let clip = painter.clip_rect();
+    let left = r.right() + room > clip.right() && r.left() - room > clip.left() + canvas::RULER;
+    let (edge, out, align) = if left {
+        (r.left(), -1.0, Align2::RIGHT_CENTER)
+    } else {
+        (r.right(), 1.0, Align2::LEFT_CENTER)
+    };
+    let x = edge + out * gap;
     for y in [r.top(), r.bottom()] {
-        mark_line(painter, [pos2(r.right(), y), pos2(x + head, y)], t);
+        mark_line(painter, [pos2(edge, y), pos2(x + out * head, y)], t);
     }
     arrow(pos2(x, r.top()), pos2(x, r.bottom()));
-    let height = plate(
-        painter,
-        pos2(x + head + metrics::SPACE_4, r.center().y),
-        Align2::LEFT_CENTER,
-        format!("{} mm", bounds.height().round() as i64),
-        t,
-    );
+    let at = pos2(x + out * (head + metrics::SPACE_4), r.center().y);
+    let height = plate(painter, at, align, text, t);
     [width, height]
 }
 
@@ -847,6 +886,7 @@ fn plan_view(
             &none,
             &mut labels,
             show,
+            None,
         );
     }
     let mut texts: Vec<(Rect, String)> = bounds
@@ -870,10 +910,11 @@ fn plan_view(
         0,
         (Rect::from_min_size(at, galley.size()), label.to_string()),
     );
-    // Over the mat (the view is closer than the whole mat) it stands on a
-    // plate, readable on any mat.
+    // Over the mat (the view is closer than the whole mat, or a roll goes on
+    // above) it stands on a plate, readable on any mat.
     let on = Rect::from_min_size(at, galley.size()).expand(metrics::SPACE_2);
-    if on.intersects(top) {
+    let goes_on_above = m.roll.is_some_and(|r| r.edge == Edge::Bottom);
+    if goes_on_above || on.intersects(top) {
         painter.rect_filled(on, t.radius, t.panel);
     }
     painter.galley(at, galley, t.text_dim);

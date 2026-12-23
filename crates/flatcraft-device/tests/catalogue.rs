@@ -1,7 +1,7 @@
 //! The Silhouette catalogue (research silhouette-gpgl.md section 1.1): one preset per model,
 //! only the Cameo 2 tested, and a connected USB plotter matched to its preset. The HPGL
-//! printer-class cutters (research hpgl.md section 1.8, hpgl.md section 10): untested presets,
-//! several on one USB id.
+//! printer-class cutters (research hpgl.md section 1.8, hpgl.md section 10): only the Jinkas
+//! tested, several presets on one USB id.
 
 use flatcraft_device::gpgl::*;
 use flatcraft_device::presets::{
@@ -50,11 +50,16 @@ fn every_gpgl_usb_preset_has_a_unique_vid_pid() {
 }
 
 #[test]
-fn only_the_cameo_2_is_tested() {
+fn only_these_are_tested() {
     let store = system();
     assert_eq!(usb_presets().len(), 13 + 6, "the GPGL and the HPGL presets");
     for p in usb_presets() {
-        assert_eq!(p.tested, p.id == "silhouette-cameo-2", "{}", p.id);
+        let tested = [
+            "silhouette-cameo-2",
+            "jinka-xl-pro-721",
+            "jinka-xl-pro-1351",
+        ];
+        assert_eq!(p.tested, tested.contains(&p.id.as_str()), "{}", p.id);
     }
     // A preset that is not a USB plotter is not tested either.
     assert!(!store.plotter("file-output-gpgl-cameo2").unwrap().tested);
@@ -334,7 +339,7 @@ fn store_with(files: &[(&str, String)]) -> (tempfile::TempDir, ProfileStore) {
 }
 
 #[test]
-fn a_user_copy_of_the_cameo_2_stays_tested() {
+fn a_user_copy_of_a_tested_preset_stays_tested() {
     // A 0.1.0 user preset inherits the shipped one and has no `tested` key.
     let (_d, s) = store_with(&[(
         "mine.toml",
@@ -342,6 +347,15 @@ fn a_user_copy_of_the_cameo_2_stays_tested() {
             .into(),
     )]);
     assert!(s.plotter("mine").unwrap().tested);
+    for jinka in ["jinka-xl-pro-721", "jinka-xl-pro-1351"] {
+        let (_d, s) = store_with(&[(
+            "mine.toml",
+            format!(
+                "id = \"mine\"\nname = \"Mine\"\ninherits = \"{jinka}\"\nblade_offset_mm = 0.3\n"
+            ),
+        )]);
+        assert!(s.plotter("mine").unwrap().tested, "{jinka}");
+    }
     // A copy of a copy too.
     let (_d, s) = store_with(&[
         (
@@ -719,7 +733,7 @@ fn hpgl_presets_match_the_table() {
             "{id} protocol"
         );
         assert!(p.is_send_only(), "{id}");
-        assert!(!p.tested, "{id}");
+        assert_eq!(p.tested, id.starts_with("jinka-"), "{id}");
         assert_eq!(p.units_per_mm, 40.0, "{id}");
         assert_eq!((p.scale_x, p.scale_y), (1.0, 1.0), "{id}");
         assert_eq!(
@@ -772,16 +786,22 @@ fn hpgl_presets_match_the_table() {
 }
 
 #[test]
-fn hpgl_presets_say_they_are_provisional() {
+fn hpgl_presets_say_what_they_rest_on() {
     for &(id, ..) in HPGL_TABLE {
         let src = PLOTTERS.iter().find(|(p, _)| *p == id).unwrap().1;
-        assert!(
-            src.contains(
-                "# Provisional: from the research (docs/protocol/research/hpgl.md), not cut on hardware."
-            ),
-            "{id}"
-        );
-        assert!(src.contains("tested = false"), "{id}");
+        let (first, tested) = if id.starts_with("jinka-") {
+            (
+                "# Confirmed by a test cut with FlatCraft 0.3.1 (issue #53). Language from the research (docs/protocol/research/hpgl.md).",
+                "tested = true",
+            )
+        } else {
+            (
+                "# Provisional: from the research (docs/protocol/research/hpgl.md), not cut on hardware.",
+                "tested = false",
+            )
+        };
+        assert_eq!(src.lines().next(), Some(first), "{id}");
+        assert!(src.contains(tested), "{id}");
         assert!(!src.contains("material_machine"), "{id}");
     }
 }
@@ -826,7 +846,7 @@ fn summaries_list_every_system_preset_once() {
             vendor: "Jinka".into(),
             model: "XL Pro 721".into(),
             connection: Connection::UsbHpglPrinter,
-            tested: false,
+            tested: true,
             developer: false,
         }
     );

@@ -1799,3 +1799,213 @@ fn end_to_end_on_curves_stays_within_the_limit() {
         pick(false, 0.025, 0.0375),
     ]);
 }
+
+/// The head goes round a curve in one sense: rounded to the plotter's units
+/// the axis turns about as much as the drawn line does. An exact run with
+/// an arc at every vertex goes back and forth there and turned 14 to 40
+/// times as much. The step sideways that is left on the S-curve lies where two
+/// curves meet and a merged chord is longer than the tolerance allows. At an
+/// offset of 0.9 mm the S-curve shows two of them, and the circle of 0.5 mm
+/// takes more moves for its few chords, so rounding turns them more. The cut
+/// stays within the end-to-end limit. The offsets are those of the Jinka, the
+/// other HPGL and the Silhouette presets.
+#[test]
+fn a_curve_is_steered_without_back_and_forth() {
+    let turned = |points: &[Point]| -> f64 {
+        points
+            .windows(3)
+            .map(|w| rings::turn_deg(w[0], w[1], w[2]))
+            .sum()
+    };
+    let mut cases = circle_cases();
+    cases.push(case("s-curve", vec![placed(1, s_curve())]));
+    let mut fails = Vec::new();
+    table_header(&["case", "units", "d", "turn line", "turn head", "end to end"]);
+    for c in &cases {
+        for (units, d) in [
+            (40.0, 0.23),
+            (40.0, 0.25),
+            (40.0, 0.9),
+            (20.0, 0.45),
+            (20.0, 0.9),
+        ] {
+            let g = DeviceGrid::new(units, p(0.31, 0.017));
+            let knob = Knob {
+                grid: Some(g),
+                ..Knob::pinned()
+            };
+            let out = planned(c, &settings(d, knob));
+            let (trace, m) = measured(&out, &SimSettings::device(d, g));
+            let (mut line, mut head) = (0.0, 0.0);
+            for t in &out.toolpaths {
+                line += turned(&t.points);
+                for r in t.runs() {
+                    // Without the way in, which is waste.
+                    let cut = r.seg.iter().rposition(|&s| s == WASTE_SEG).unwrap_or(0);
+                    head += turned(&r.points[cut..]);
+                }
+            }
+            let (over, under) = end_to_end(c, &out, &trace);
+            let off = over.max(under);
+            row(&[
+                c.name.clone(),
+                format!("{units}"),
+                format!("{d}"),
+                format!("{line:.0}"),
+                format!("{head:.0}"),
+                mm(off),
+            ]);
+            let more = if d < 0.9 { 200.0 } else { 360.0 };
+            if head > line * 1.1 + more || off > END_TO_END_LIMIT_MM || m.pushed > 0 {
+                fails.push(format!(
+                    "{} {units} {d}: {line:.0} {head:.0} {off:.4}",
+                    c.name
+                ));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// Corners rounded so tightly that the blade offset is many times their
+/// radius: a small serif, or the edge of a traced picture. The chords are
+/// short and each turns far, so an axis that went straight from one vertex
+/// to the next would cut across the arc it has to follow and round the
+/// corner off. On a grid of 2000 units per mm nothing of this is rounding.
+#[test]
+fn tiny_rounded_corners_are_followed() {
+    let steps = |l: f64| {
+        let mut at = p(10.0, 10.0);
+        let mut pts = vec![at];
+        for k in 0..=5 {
+            at += if k % 5 == 0 { 5.0 } else { l } * heading(12.0 + 18.0 * f64::from(k));
+            pts.push(at);
+        }
+        polyline(&pts)
+    };
+    let fillet = |r: f64| {
+        let mut b = BezPath::new();
+        b.move_to((10.0, 10.0));
+        b.line_to((14.0, 10.0));
+        let arc = Arc::new(
+            p(14.0, 10.0 + r),
+            (r, r),
+            -std::f64::consts::FRAC_PI_2,
+            std::f64::consts::FRAC_PI_2,
+            0.0,
+        );
+        arc.to_cubic_beziers(1e-6, |x, y, z| b.curve_to(x, y, z));
+        b.line_to((14.0 + r, 14.0));
+        b
+    };
+    let cases = [
+        case("5 steps of 0.02", vec![placed(1, steps(0.02))]),
+        case("5 steps of 0.03", vec![placed(1, steps(0.03))]),
+        case("arc r 0.05", vec![placed(1, fillet(0.05))]),
+        case("arc r 0.1", vec![placed(1, fillet(0.1))]),
+    ];
+    let origins = [
+        p(0.0, 0.0),
+        p(0.31, 0.017),
+        p(0.0125, 0.021),
+        p(0.019, 0.033),
+    ];
+    let mut fails = Vec::new();
+    table_header(&["case", "d", "2000 units", "20 units", "40 units"]);
+    for c in &cases {
+        for d in [0.23, 0.45, 0.9] {
+            // The largest error, and what it may be: about that of the exact
+            // run, which follows every corner.
+            let off = [(2000.0, 0.01), (20.0, 0.042), (40.0, 0.028)].map(|(units, most)| {
+                let worst = origins
+                    .map(|o| {
+                        let g = DeviceGrid::new(units, o);
+                        let knob = Knob {
+                            grid: Some(g),
+                            ..Knob::pinned()
+                        };
+                        let out = planned(c, &settings(d, knob));
+                        let (trace, _) = measured(&out, &SimSettings::device(d, g));
+                        let (over, under) = end_to_end(c, &out, &trace);
+                        over.max(under)
+                    })
+                    .into_iter()
+                    .fold(0.0, f64::max);
+                if worst > most {
+                    fails.push(format!("{} d {d} {units}: {worst:.4} > {most}", c.name));
+                }
+                worst
+            });
+            row(&[
+                c.name.clone(),
+                format!("{d}"),
+                mm(off[0]),
+                mm(off[1]),
+                mm(off[2]),
+            ]);
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// Where an S-curve changes its side a chord leaves it to the same side at
+/// both ends. One straight move of the axis would hold that heading all along
+/// the chord and cut beside it by up to 0.03 mm. The chord takes more moves.
+#[test]
+fn an_s_curve_is_followed_where_it_changes_its_side() {
+    let g = DeviceGrid::new(2000.0, p(0.0, 0.0));
+    for size in [0.6, 1.0] {
+        let at = |x: f64, y: f64| p(20.0 + size * x, 20.0 + size * y);
+        let mut b = BezPath::new();
+        b.move_to(at(0.0, 0.0));
+        b.curve_to(at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0));
+        b.curve_to(at(2.0, 1.0), at(1.0, 2.0), at(2.0, 2.0));
+        let c = case("s", vec![placed(1, b)]);
+        for d in [0.23, 0.45, 0.9] {
+            let knob = Knob {
+                grid: Some(g),
+                ..Knob::pinned()
+            };
+            let out = planned(&c, &settings(d, knob));
+            let (trace, _) = measured(&out, &SimSettings::device(d, g));
+            let (over, under) = end_to_end(&c, &out, &trace);
+            let off = over.max(under);
+            assert!(off <= 0.012, "size {size} d {d}: {off:.4}");
+        }
+    }
+}
+
+/// A plan that ends on a curve ends with the curve's heading: a plan that
+/// goes on from there drops the blade as it really stands. The last chord of
+/// a small circle points up to 13 deg another way.
+#[test]
+fn the_end_heading_is_that_of_the_blade() {
+    let g = DeviceGrid::new(2000.0, p(0.0, 0.0));
+    for d in [0.23, 0.45] {
+        for r in [0.3, 0.5, 1.0, 3.0] {
+            for overcut_mm in [0.0, 0.31, 0.5, 0.77] {
+                let knob = Knob {
+                    grid: Some(g),
+                    ..Knob::pinned()
+                };
+                let s = PipelineSettings {
+                    overcut_mm,
+                    ..settings(d, knob)
+                };
+                let c = case("circle", vec![placed(1, circle(p(20.0, 20.0), r))]);
+                let out = planned(&c, &s);
+                let (trace, _) = measured(&out, &SimSettings::device(d, g));
+                let last = trace.samples.last().unwrap();
+                let blade = (last.axis - last.tip).normalize();
+                let turn = blade
+                    .cross(out.end_heading)
+                    .atan2(blade.dot(out.end_heading));
+                assert!(
+                    turn.to_degrees().abs() < 2.5,
+                    "d {d} r {r} overcut {overcut_mm}: {:.1} deg",
+                    turn.to_degrees()
+                );
+            }
+        }
+    }
+}

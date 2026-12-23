@@ -278,6 +278,13 @@ pub struct Number<'a> {
     pub hex: Option<usize>,
     /// A value outside the range is clamped into it instead of refused.
     pub clamp: bool,
+    /// An empty text counts as this value; `seen` of [`number_seen`] gets
+    /// NaN for it, so a caller can tell it from the same number typed.
+    pub empty: Option<f64>,
+    /// The value is not the field's own but one it takes from elsewhere:
+    /// drawn in the dim colour until something is typed. A typed number
+    /// counts as a change, also the one that is shown.
+    pub dim: bool,
     /// The selected things have different values: the field is empty
     /// (with "Mixed" in it, dimmed), and any typed value is a change.
     pub mixed: bool,
@@ -292,6 +299,8 @@ impl<'a> Number<'a> {
             width: 48.0,
             hex: None,
             clamp: false,
+            empty: None,
+            dim: false,
             mixed: false,
         }
     }
@@ -319,6 +328,18 @@ impl<'a> Number<'a> {
 
     pub const fn clamp(mut self) -> Self {
         self.clamp = true;
+        self
+    }
+
+    /// See [`Number::empty`].
+    pub const fn empty(mut self, v: f64) -> Self {
+        self.empty = Some(v);
+        self
+    }
+
+    /// See [`Number::dim`].
+    pub const fn dim(mut self, dim: bool) -> Self {
+        self.dim = dim;
         self
     }
 
@@ -368,6 +389,9 @@ impl<'a> Number<'a> {
 
     /// [`Number::read`], with the value before a clamping field clamps it.
     fn read_raw(&self, text: &str, current: f64) -> Result<(f64, f64), String> {
+        if let Some(v) = self.empty.filter(|_| text.trim().is_empty()) {
+            return Ok((f64::NAN, v));
+        }
         if let Some(digits) = self.hex {
             return read_hex(text, digits, self.field.max).map(|v| (v, v));
         }
@@ -418,6 +442,8 @@ struct Edit {
     shown: String,
     /// The value then, for a relative edit.
     start: f64,
+    /// Something was typed, maybe the same text again.
+    typed: bool,
     pass: u64,
 }
 
@@ -471,6 +497,7 @@ pub fn number_seen<T: Numeric>(
     let mut text = edit
         .as_ref()
         .map_or_else(|| shown.clone(), |e| e.text.clone());
+    let as_shown = text == shown;
     // As wide as its text, so no digit is cut.
     let width = spec.width.max(super::ribbon::field_width(ui, &text));
     let resp = ui
@@ -487,6 +514,9 @@ pub fn number_seen<T: Numeric>(
             if spec.mixed {
                 field = field.hint_text(MIXED);
             }
+            if spec.dim && as_shown {
+                field = field.text_color(Tokens::of(ui.visuals()).text_dim);
+            }
             let r = ui.add_enabled(enabled, field);
             if !spec.unit.is_empty() {
                 ui.label(egui::RichText::new(spec.unit).weak());
@@ -500,11 +530,13 @@ pub fn number_seen<T: Numeric>(
             text: text.clone(),
             shown: shown.clone(),
             start: current,
+            typed: false,
             pass,
         });
     }
     let mut changed = false;
     if let Some(e) = edit.as_mut() {
+        e.typed |= resp.changed();
         e.text = text;
         e.pass = pass;
     }
@@ -513,14 +545,16 @@ pub fn number_seen<T: Numeric>(
     {
         edit = None;
         let (enter, escape) = keys(&ctx);
-        if escape || e.text.trim() == e.shown.trim() {
+        // A dim value is not the field's own: typed, the same number is.
+        let own = spec.dim && e.typed;
+        if escape || (e.text.trim() == e.shown.trim() && !own) {
             set_message(&ctx, id, None);
         } else {
             match spec.read_raw(&e.text, e.start) {
                 Ok((raw, v)) => {
                     seen(raw);
                     *value = T::from_f64(v);
-                    changed = value.to_f64() != current || spec.mixed;
+                    changed = value.to_f64() != current || spec.mixed || own;
                     set_message(&ctx, id, None);
                 }
                 Err(msg) if enter && enabled => {

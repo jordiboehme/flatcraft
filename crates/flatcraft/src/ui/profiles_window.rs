@@ -19,6 +19,8 @@ use flatcraft_device::{
     MediaKind, NoCornerSpeed, PlotterProfile, PresetInfo, Protocol, RingDirection, TransportSpec,
 };
 
+use flatcraft_engine::machines;
+
 use super::calc::{self, Number};
 use super::machines::uses::Uses;
 use super::manage_machines::Do;
@@ -114,9 +116,6 @@ pub const FIX_PROBLEMS_FIRST: &str =
 /// Why Save preset is dimmed when nothing changed.
 pub const NOTHING_TO_SAVE: &str = "Nothing changed yet, so there is nothing to save.";
 
-/// Why Save preset is dimmed for a preset without a parent.
-pub const NO_PARENT: &str = "This preset inherits from nothing, so edit it in its file. Save as my own preset makes an editable copy.";
-
 /// Why Copy mat is dimmed with no mat picked.
 pub const PICK_A_MAT: &str = "No mat is picked. Pick one in the list first.";
 
@@ -159,6 +158,10 @@ impl<T: PartialEq> Draft<T> {
 pub const SAVE_AS: &str = "Save as my own preset...";
 /// The title of its card and of its dialog.
 pub const SAVE_AS_TITLE: &str = "Save as my own preset";
+
+/// The card of [`SAVE_AS`] on a built-in preset, and on one of the person's.
+pub const SAVE_AS_CARD: &str = "Saves this preset under a new name as your own preset. It inherits from this one, so everything you leave alone keeps up with it.";
+pub const SAVE_AS_OWN_CARD: &str = "Saves this preset under a new name as another preset of your own, with the same values. Later changes to this one do not change the copy.";
 
 /// What the dialog says about the machines.
 pub const SAVE_AS_LINE: &str = "This makes a new plotter preset. Your machines stay as they are until you pick it for one of them.";
@@ -230,7 +233,7 @@ pub enum Request {
     /// true for "Save as my own preset": an existing id is refused then.
     SavePlotter {
         profile: Box<PlotterProfile>,
-        parent: String,
+        parent: Option<String>,
         new: bool,
     },
     Delete(Kind, String),
@@ -603,10 +606,14 @@ fn presets(s: &flatcraft_engine::session::Session) -> Vec<PresetInfo> {
 pub(crate) fn choices(app: &mut FlatCraftApp) -> Choices {
     let st = &mut app.ui.profiles;
     let s = lock(&app.session);
-    let plotter = s.profiles.plotter(&s.doc().document.job.plotter_id).ok();
+    let doc = s.doc().id();
+    let plotter = s.plan_plotter().ok();
+    let machine = s.values_machine(doc);
     Choices {
         plotters: presets(&s),
-        material_cards: st.cards_cache.get(&s, plotter.as_ref(), &s.cut_log()),
+        material_cards: st
+            .cards_cache
+            .get(&s, plotter.as_ref(), machine.as_ref(), &s.cut_log()),
     }
 }
 
@@ -650,7 +657,11 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
                     parent: info.inherits.clone(),
                     saved: p.clone(),
                     edit: p,
-                    modified: s.profiles.modified_plotter_fields(&id),
+                    // Without a parent there is nothing to differ from.
+                    modified: match &info.inherits {
+                        Some(_) => s.profiles.modified_plotter_fields(&id),
+                        None => Vec::new(),
+                    },
                 });
                 st.load_error = None;
             }
@@ -1129,7 +1140,6 @@ struct PresetLine<'a> {
     id: &'a str,
     name: &'a str,
     system: bool,
-    has_parent: bool,
     changed: bool,
     problems: &'a [String],
     /// Every preset, for the name Save as offers.
@@ -1158,7 +1168,6 @@ fn preset_buttons(
         id,
         name,
         system,
-        has_parent,
         changed,
         problems,
         presets,
@@ -1177,11 +1186,9 @@ fn preset_buttons(
             // A value still being typed counts as a change: the click
             // waits for it (see `calc::click`).
             let typing = calc::editing(ui.ctx()).is_some();
-            let ok = problems.is_empty() && (changed || typing) && has_parent;
+            let ok = problems.is_empty() && (changed || typing);
             let r = ui.add_enabled(ok, egui::Button::new("Save preset"));
-            let why = if !has_parent {
-                Some(NO_PARENT)
-            } else if !problems.is_empty() {
+            let why = if !problems.is_empty() {
                 Some(FIX_PROBLEMS_FIRST)
             } else if !changed {
                 Some(NOTHING_TO_SAVE)
@@ -1203,7 +1210,7 @@ fn preset_buttons(
         action_card(
             &r,
             SAVE_AS_TITLE,
-            "Saves this preset under a new name as your own preset. It inherits from this one, so everything you leave alone keeps up with it.",
+            if system { SAVE_AS_CARD } else { SAVE_AS_OWN_CARD },
             (!problems.is_empty()).then_some(FIX_PROBLEMS_FIRST),
         );
         if calc::click(ui, &r) {
@@ -1244,11 +1251,6 @@ fn preset_buttons(
                 "Built-in presets stay as they are. Make your own copy to change a value. It keeps up with this one for everything you leave alone.",
             )
             .color(t.text_dim),
-        );
-    } else if !has_parent {
-        ui.label(
-            RichText::new("This preset inherits from nothing, so edit it in its file.")
-                .color(t.text_dim),
         );
     }
 }
@@ -1339,7 +1341,6 @@ fn plotter_page(
                     id: &id,
                     name: &name,
                     system,
-                    has_parent: parent.is_some(),
                     changed,
                     problems: &problems,
                     presets: &view.plotters,
@@ -1347,7 +1348,7 @@ fn plotter_page(
                 t,
                 || Request::SavePlotter {
                     profile: Box::new(edit),
-                    parent: parent.clone().unwrap_or_default(),
+                    parent: parent.clone(),
                     new: false,
                 },
                 PresetAsks {
@@ -2554,7 +2555,7 @@ fn save_as_dialog(
                     dialog.error =
                         Some("Give the preset a name with at least one letter or digit.".into());
                 } else if let Some(r) =
-                    save_as_request(st_draft(kind, &st.plotter), id, name)
+                    save_as_request(st_draft(kind, &st.plotter), &view.plotters, id, name)
                 {
                     actions.push(Action::Profiles(r));
                     close = true;
@@ -2583,16 +2584,24 @@ fn st_draft<'a>(kind: Kind, plotter: &'a Option<Draft<PlotterProfile>>) -> Optio
     }
 }
 
-fn save_as_request(src: Option<Source<'_>>, id: String, name: String) -> Option<Request> {
+/// A copy of an own preset inherits from the built-in one at its root and
+/// never from another own one, which would change it later. Without a root
+/// it is a whole preset.
+fn save_as_request(
+    src: Option<Source<'_>>,
+    listed: &[PresetInfo],
+    id: String,
+    name: String,
+) -> Option<Request> {
     Some(match src? {
         Source::Plotter(d) => {
             let mut p = d.edit.clone();
             p.id = id;
             p.name = name;
-            p.inherits = Some(d.id.clone());
+            p.inherits = machines::built_in_root(listed, &d.id).map(str::to_string);
             Request::SavePlotter {
+                parent: p.inherits.clone(),
                 profile: Box::new(p),
-                parent: d.id.clone(),
                 new: true,
             }
         }
@@ -2629,8 +2638,8 @@ fn delete_dialog(
 }
 
 /// Saves a copy of the preset `id` for one machine, as "Save as my own
-/// preset..." would: with the same name and id, and every value left to the
-/// preset it is a copy of.
+/// preset..." would: with the same name, id and values, inheriting from the
+/// built-in preset at its root ([`save_as_request`]).
 pub(crate) fn make_copy(
     s: &mut flatcraft_engine::session::Session,
     id: &str,
@@ -2649,18 +2658,46 @@ pub(crate) fn make_copy(
     let new = new_preset_id(&name, &taken);
     p.id.clone_from(&new);
     p.name.clone_from(&name);
-    p.inherits = Some(id.to_string());
-    s.profiles
-        .save_user_plotter(&p, id)
-        .map_err(|e| format!("Cannot save {name}: {e}"))?;
-    Ok(super::toasts::CopyMade { id: new, name })
+    p.inherits = machines::built_in_root(&listed, id).map(str::to_string);
+    keep_limits(&s.profiles, &mut p);
+    store_plotter(&mut s.profiles, &p).map_err(|e| format!("Cannot save {name}: {e}"))?;
+    let stored = s.profiles.plotter_unchecked(&new);
+    Ok(super::toasts::CopyMade {
+        id: new,
+        stored: Box::new(stored.map_err(|e| e.to_string())?),
+    })
 }
 
-/// Deletes the copy `copy` of the preset `of` again while it is nothing but
-/// a copy: no value, name or note of it changed, none is waiting to be
-/// saved, and nothing uses it. Else it stays, without a word: it is a
-/// preset of the person's like any other.
-pub(crate) fn drop_copy(app: &mut FlatCraftApp, copy: &super::toasts::CopyMade, of: &str) {
+/// Writes what the size limits of the new copy `p` count from into it, when
+/// the preset it was made from says it only by its blade offset (a file of
+/// 0.3) and the built-in one has a value of its own, which would win now.
+fn keep_limits(store: &flatcraft_device::ProfileStore, p: &mut PlotterProfile) {
+    let root = p.inherits.as_ref();
+    let own = root.is_some_and(|id| {
+        let root = store.plotter_unchecked(id);
+        root.is_ok_and(|r| r.detail_offset_mm.is_some())
+    });
+    if own && p.detail_offset_mm.is_none() && p.blade_offset_mm > 0.0 {
+        p.detail_offset_mm = Some(p.limit_offset_mm());
+    }
+}
+
+/// Writes the preset `p` against what it inherits from, or whole.
+fn store_plotter(
+    store: &mut flatcraft_device::ProfileStore,
+    p: &PlotterProfile,
+) -> Result<(), flatcraft_device::ProfileError> {
+    match &p.inherits {
+        Some(parent) => store.save_user_plotter(p, parent),
+        None => store.save_whole_plotter(p),
+    }
+}
+
+/// Deletes the copy `copy` again while it is what it was when it was made:
+/// no value, name or note of it changed, none is waiting to be saved, and
+/// nothing uses it. Else it stays, without a word: it is a preset of the
+/// person's like any other.
+pub(crate) fn drop_copy(app: &mut FlatCraftApp, copy: &super::toasts::CopyMade) {
     let id = copy.id.as_str();
     let st = &mut app.ui.profiles;
     keep_typed(st);
@@ -2670,15 +2707,8 @@ pub(crate) fn drop_copy(app: &mut FlatCraftApp, copy: &super::toasts::CopyMade, 
     }
     {
         let mut s = lock(&app.session);
-        let (Ok(now), Ok(first)) = (
-            s.profiles.plotter_unchecked(id),
-            s.profiles.plotter_unchecked(of),
-        ) else {
-            return;
-        };
-        let changed = !s.profiles.modified_plotter_fields(id).is_empty()
-            || now.name != copy.name
-            || now.notes != first.notes;
+        let now = s.profiles.plotter_unchecked(id);
+        let changed = !now.is_ok_and(|now| now == *copy.stored);
         let on_it = |p: &str| flatcraft_device::imitated_or_self(p) == id;
         let used = !s.machines.users_of(id).is_empty()
             || on_it(&s.prefs.default_plotter)
@@ -2731,9 +2761,12 @@ pub fn apply(app: &mut FlatCraftApp, req: Request) {
                         profile.id
                     ))
                 } else {
-                    s.profiles
-                        .save_user_plotter(&profile, &parent)
-                        .map_err(|e| e.to_string())
+                    let mut profile = *profile.clone();
+                    profile.inherits = parent;
+                    if new {
+                        keep_limits(&s.profiles, &mut profile);
+                    }
+                    store_plotter(&mut s.profiles, &profile).map_err(|e| e.to_string())
                 }
             };
             saved(app, Kind::Plotter, &profile.id, &profile.name, result);

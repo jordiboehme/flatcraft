@@ -446,7 +446,7 @@ pub fn draw(
     let stroke = Stroke::new(super::canvas::SELECTION_STROKE, colour);
     for l in lines {
         let pts: Vec<Pos2> = l.into_iter().map(|p| view.mm_to_screen(p)).collect();
-        painter.add(egui::Shape::line(pts, stroke));
+        painter.add(super::lines::line(pts, false, stroke));
     }
     super::canvas_snap::draw_for(painter, view, snap, st, r, mat_rgb, contrast);
 }

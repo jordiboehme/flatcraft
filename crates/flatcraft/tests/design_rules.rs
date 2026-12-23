@@ -695,6 +695,25 @@ fn ui_layout_numbers_come_from_metrics() {
     );
 }
 
+/// Every line of many points is drawn by `ui::lines`: egui's own closed
+/// line shoots out of its sharp corners, far over the window.
+#[test]
+fn lines_are_drawn_by_one_helper() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+    let mut files = Vec::new();
+    ui_sources(&root, &mut files);
+    assert!(files.len() > 30, "scanned {} files", files.len());
+    let bad: Vec<_> = files
+        .iter()
+        .filter(|f| **f != root.join("lines.rs"))
+        .filter(|f| {
+            let src = squash(&strip_comments(&std::fs::read_to_string(f).unwrap()));
+            src.contains("Shape::line(") || src.contains("Shape::closed_line(")
+        })
+        .collect();
+    assert!(bad.is_empty(), "use ui::lines::line in {bad:?}");
+}
+
 /// The image buttons built outside `ui::icon_button`, each with the reason
 /// it is not an icon button of the app bar or a panel.
 const IMAGE_BUTTONS: [(&str, usize, &str); 5] = [
