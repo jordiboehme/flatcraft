@@ -1735,14 +1735,12 @@ const OLD_PLACES: [&str; 12] = [
     "Use in this job",
 ];
 
-/// The guides under `dir`, but for the lists of the screenshots (their
-/// pictures and texts are made anew for a release) and the plans.
+/// The guides under `dir`, but for the plans.
 fn guides_in(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        let left_out = ["docs/images", "docs/site", "docs/superpowers"];
         if path.is_dir() {
-            if !left_out.iter().any(|d| path.ends_with(d)) {
+            if !path.ends_with("docs/superpowers") {
                 guides_in(&path, out);
             }
         } else if path.extension().is_some_and(|e| e == "md") {
