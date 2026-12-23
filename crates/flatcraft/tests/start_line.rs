@@ -336,7 +336,8 @@ fn the_card_says_why_it_lies_elsewhere() {
     let mut h = prepare(&dir, &s);
     assert!(card_of(&mut h, START_LINE_UNKNOWN, MOVED_CARD));
     switch(&mut h, &s, json!({ "on": false }));
-    assert!(card_of(&mut h, START_LINE_UNKNOWN, NOT_MOVED_CARD));
+    assert!(card_of(&mut h, START_LINE_UNKNOWN, START_GAP_OFF));
+    assert!(!card_of(&mut h, START_LINE_UNKNOWN, NOT_MOVED_CARD));
     assert!(!card_of(&mut h, START_LINE_UNKNOWN, MOVED_CARD));
     // Nothing is sent yet: then it does not speak of a job.
     switch(&mut h, &s, json!({ "on": true }));
@@ -1213,11 +1214,6 @@ fn the_band_has_the_card_and_shows_only_in_prepare() {
         h.event(egui::Event::PointerMoved(at));
         h.run_plan();
         assert!(h.query_by_label_contains(MOVED_CARD).is_some(), "{id}");
-        // It takes no drag from the canvas.
-        let before = app(&h).ui.cut.view.offset;
-        common::prepare::drag(&mut h, at, at + egui::vec2(30.0, 20.0));
-        let moved = app(&h).ui.cut.view.offset - before;
-        assert!((moved - egui::vec2(30.0, 20.0)).length() < 1.0, "{moved:?}");
         switch(&mut h, &s, json!({ "on": false }));
         assert!(band(&h).0.is_some(), "with the switch off too");
         layout(&mut h);
@@ -1425,4 +1421,319 @@ fn the_cut_order_reads_on_the_band() {
         }
         assert!(numbers > 0 && marks > 0, "{numbers} {marks}");
     }
+}
+
+/// Presses the button on the band, `x` mm along it.
+fn grab(h: &mut AppHarness, x: f64) -> egui::Pos2 {
+    let band = band(h).0.expect("a band");
+    let at = app(h).ui.cut.view.mm_to_screen(Point::new(x, 0.0)).x;
+    let at = egui::pos2(at, band.center().y);
+    h.hover_at(at);
+    h.run_plan();
+    h.drag_at(at);
+    h.run_plan();
+    at
+}
+
+/// Moves the held pointer `mm` out of the roll from `at`, in steps.
+fn pull(h: &mut AppHarness, at: egui::Pos2, mm: f64) -> egui::Pos2 {
+    let edge = snap(h).roll.unwrap().edge;
+    let out = if edge == Edge::Bottom { 1.0 } else { -1.0 };
+    let by = out * (mm as f32) * app(h).ui.cut.view.px_per_mm;
+    for part in [0.5, 1.0] {
+        h.hover_at(at + egui::vec2(3.0, by * part));
+        h.run_plan();
+    }
+    at + egui::vec2(3.0, by)
+}
+
+fn drag_band(h: &mut AppHarness, mm: f64) {
+    let at = grab(h, 60.0);
+    let to = pull(h, at, mm);
+    h.drop_at(to);
+    wait_for_workers(h);
+}
+
+/// Where the first object is drawn in Prepare, on the screen.
+fn on_screen(h: &mut AppHarness, id: u64) -> egui::Rect {
+    let at = shown(&snap(h), id);
+    app(h).ui.cut.view.rect_to_screen(at)
+}
+
+fn close_to(a: egui::Rect, b: egui::Rect) -> bool {
+    a.min.distance(b.min) < 0.5 && a.max.distance(b.max) < 0.5
+}
+
+/// The band goes with the pointer and says the distance. Nothing else moves
+/// and nothing is planned until it is let go.
+#[test]
+fn dragging_the_band_sets_the_distance() {
+    for id in [JINKA, CAMEO] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = if id == JINKA {
+            jinka(&dir)
+        } else {
+            cameo(&dir)
+        };
+        let object = rect_at(&s, 90.0, 100.0, 20.0, 40.0);
+        let mut h = prepare(&dir, &s);
+        open_list(&mut h);
+        let undo = undo_len(&s);
+        let (view, plans) = (app(&h).ui.cut.view, app(&h).ui.cut.plans_built());
+        let (place, there) = (snap(&mut h).place, on_screen(&mut h, object));
+        let before = band(&h).0.unwrap();
+        let at = grab(&mut h, 60.0);
+        let to = pull(&mut h, at, 20.0);
+        let now = app(&h).ui.cut.view;
+        assert_eq!(now, view, "{id}: the canvas never pans");
+        assert_eq!(snap(&mut h).place, place);
+        assert_eq!((undo_len(&s), gap(&s)), (undo, None));
+        let cut = &app(&h).ui.cut;
+        assert!(cut.plans_built() == plans && !cut.planning());
+        let held = held_band(&h);
+        let by = f64::from((held.center().y - before.center().y).abs() / view.px_per_mm);
+        assert!((by - 20.0).abs() < 0.05, "{id}: {by}");
+        // The number stands at the band, large, and in the open list too.
+        let number = h.get_by_label("25 mm").rect();
+        assert!(app(&h).ui.cut.canvas_rect.contains_rect(number));
+        assert!(!number.intersects(held) && number.distance_to_pos(to) < 40.0);
+        assert!(number.height() > 15.0, "{number:?}");
+        assert!(h.query_by_label(START_LINE_UNKNOWN).is_none());
+        assert_eq!(field_text(&h, START_GAP), "25");
+        h.drop_at(to);
+        wait_for_workers(&mut h);
+        assert_eq!((gap(&s), undo_len(&s)), (Some(25.0), undo + 1), "{id}");
+        assert!(h.query_by_label("25 mm").is_none());
+        // Job and band stay where they were on the screen.
+        let after = on_screen(&mut h, object);
+        assert!(close_to(there, after), "{id}: {there:?} {after:?}");
+        let let_go = band(&h).0.unwrap();
+        assert!((let_go.center().y - held.center().y).abs() < 0.5, "{id}");
+        // Into the roll again.
+        drag_band(&mut h, -15.0);
+        assert_eq!(gap(&s), Some(10.0), "{id}");
+        assert!(close_to(there, on_screen(&mut h, object)), "{id}");
+        run(&s, "edit.undo", json!({}));
+        wait_for_workers(&mut h);
+        assert_eq!(gap(&s), Some(25.0));
+    }
+}
+
+/// The band while it is held: it is brighter then.
+fn held_band(h: &AppHarness) -> egui::Rect {
+    let t = app(h).tokens;
+    painted(h)
+        .iter()
+        .find_map(|s| match s {
+            egui::Shape::Rect(r)
+                if is_band(r.rect)
+                    && r.fill != t.start_band
+                    && r.fill.r() == 255
+                    && r.fill.g() > t.start_band.g()
+                    && r.fill.b() > t.start_band.b()
+                    && r.fill.b() < 200 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("a bright band")
+}
+
+/// 1 mm steps from 0 to 1000, and 0 and the default pull: the nearer one.
+#[test]
+fn it_snaps_to_zero_and_to_the_default() {
+    // The default, the project's own, where it is dragged, what is set.
+    for (default, own, to, set) in [
+        (5.0, None, 1.0, Some(0.0)),
+        (5.0, None, -30.0, Some(0.0)),
+        (5.0, Some(20.0), 6.0, None),
+        (5.0, Some(20.0), 3.0, None),
+        (5.0, Some(20.0), 2.0, Some(0.0)),
+        (5.0, Some(20.0), 12.4, Some(12.0)),
+        (5.0, Some(20.0), 5.0, None),
+        (0.0, Some(20.0), 1.0, None),
+        (2.0, Some(20.0), 1.0, None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = jinka(&dir);
+        s.lock().unwrap().prefs.roll_start_gap_mm = default;
+        rect_at(&s, 90.0, 100.0, 20.0, 40.0);
+        run(&s, "job.set_start_at_origin", json!({ "distance_mm": own }));
+        let mut h = prepare(&dir, &s);
+        drag_band(&mut h, to - own.unwrap_or(default));
+        assert_eq!(gap(&s), set, "default {default}, {own:?} to {to}");
+    }
+    // Never more than the largest distance.
+    let dir = tempfile::tempdir().unwrap();
+    let s = jinka(&dir);
+    rect_at(&s, 90.0, 100.0, 20.0, 40.0);
+    run(&s, "job.set_start_at_origin", json!({ "distance_mm": 990 }));
+    let mut h = prepare(&dir, &s);
+    drag_band(&mut h, 100.0);
+    assert_eq!(gap(&s), Some(1000.0));
+}
+
+#[test]
+fn escape_and_a_click_change_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = cameo(&dir);
+    rect_at(&s, 90.0, 100.0, 20.0, 40.0);
+    let mut h = prepare(&dir, &s);
+    let (undo, view) = (undo_len(&s), app(&h).ui.cut.view);
+    let before = band(&h).0;
+    let at = grab(&mut h, 60.0);
+    pull(&mut h, at, 20.0);
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    // Still held, and moved on: it neither drags nor pans.
+    let to = pull(&mut h, at, 30.0);
+    assert!(h.query_by_label("35 mm").is_none());
+    h.drop_at(to);
+    wait_for_workers(&mut h);
+    h.event(egui::Event::PointerGone);
+    h.run_plan();
+    assert_eq!((undo_len(&s), gap(&s)), (undo, None));
+    assert_eq!(app(&h).ui.cut.view, view);
+    assert_eq!(band(&h).0, before);
+    let at = grab(&mut h, 60.0);
+    h.drop_at(at);
+    wait_for_workers(&mut h);
+    assert_eq!((undo_len(&s), gap(&s)), (undo, None));
+}
+
+/// With the switch off the band is a mark only: a drag on it pans, as one
+/// beside it does. The wheel works over it in any case.
+#[test]
+fn the_band_does_not_drag_when_off() {
+    for on in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = jinka(&dir);
+        rect_at(&s, 90.0, 100.0, 20.0, 40.0);
+        run(&s, "job.set_start_at_origin", json!({ "on": on }));
+        let mut h = prepare(&dir, &s);
+        let at = band(&h).0.unwrap().center();
+        let beside = at + egui::vec2(0.0, if on { -40.0 } else { 0.0 });
+        let before = app(&h).ui.cut.view.offset;
+        common::prepare::drag(&mut h, beside, beside + egui::vec2(30.0, 20.0));
+        let moved = app(&h).ui.cut.view.offset - before;
+        assert!((moved - egui::vec2(30.0, 20.0)).length() < 1.0, "{moved:?}");
+        assert_eq!(gap(&s), None);
+        let at = at + egui::vec2(30.0, 20.0);
+        h.hover_at(at);
+        h.run_plan();
+        let before = app(&h).ui.cut.view;
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -30.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+        });
+        h.run_plan();
+        assert_ne!(app(&h).ui.cut.view, before, "the wheel, {on}");
+    }
+}
+
+/// A distance the job has no room for: the band goes there, and let go it
+/// stands where the cut starts.
+#[test]
+fn a_band_pulled_too_far_shows_the_real_distance() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = cameo(&dir);
+    rect_at(&s, 90.0, 100.0, 20.0, 2900.0);
+    let mut h = prepare(&dir, &s);
+    drag_band(&mut h, 300.0);
+    let own = gap(&s).unwrap();
+    assert!((280.0..320.0).contains(&own), "{own}");
+    let real = snap(&mut h).place.start.unwrap().along_mm;
+    assert!(real < 100.0, "{real}");
+    // The next drag starts from there.
+    drag_band(&mut h, -40.0);
+    let own = gap(&s).unwrap();
+    assert!((own - (real - 40.0)).abs() < 8.0, "{own} from {real}");
+}
+
+fn right_click(h: &mut AppHarness, at: egui::Pos2) {
+    h.hover_at(at);
+    h.run_plan();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_plan();
+    }
+}
+
+/// The menu of the band: the switch and the default distance, on band,
+/// words and dot.
+#[test]
+fn a_right_click_on_the_band_opens_its_menu() {
+    const DEFAULT: &str = "Distance: 5 mm (default)";
+    let dir = tempfile::tempdir().unwrap();
+    let s = jinka(&dir);
+    rect_at(&s, 90.0, 100.0, 20.0, 40.0);
+    run(&s, "job.set_start_at_origin", json!({ "distance_mm": 40 }));
+    let mut h = prepare(&dir, &s);
+    let entry = |h: &AppHarness, name: &str| {
+        h.query_by_role_and_label(Role::Button, name)
+            .map(|n| (n.rect(), n.accesskit_node().is_disabled()))
+    };
+    let places = |h: &mut AppHarness| {
+        // Off the band: under the pointer it is brighter.
+        h.event(egui::Event::PointerGone);
+        h.run_plan();
+        let dot = line(h).1;
+        let dot = app(h).ui.cut.view.mm_to_screen(dot);
+        let words = h.get_by_label(START_LINE_UNKNOWN).rect().center();
+        [band(h).0.unwrap().center(), words, dot]
+    };
+    for at in places(&mut h) {
+        right_click(&mut h, at);
+        assert_eq!(entry(&h, DEFAULT).map(|e| e.1), Some(false), "{at:?}");
+        let start = entry(&h, START).expect("the switch").0;
+        // Ticked in the magenta of Prepare, as everything that is on there.
+        let on = app(&h).tokens.accent_cut.gamma_multiply(0.30);
+        assert!(painted(&h).iter().any(|s| matches!(s,
+            egui::Shape::Rect(r) if r.fill == on && start.expand(2.0).contains_rect(r.rect))));
+        assert!(h.query_by_label_contains("The roll comes").is_none());
+        h.key_press(egui::Key::Escape);
+        h.run_plan();
+        assert!(entry(&h, DEFAULT).is_none());
+    }
+    // The default, in one step. Then there is nothing to put back.
+    let undo = undo_len(&s);
+    let at = places(&mut h)[0];
+    right_click(&mut h, at);
+    let e = entry(&h, DEFAULT).unwrap().0.center();
+    click_at(&mut h, e);
+    wait_for_workers(&mut h);
+    assert_eq!((gap(&s), undo_len(&s)), (None, undo + 1));
+    let at = places(&mut h)[0];
+    right_click(&mut h, at);
+    assert_eq!(entry(&h, DEFAULT).map(|e| e.1), Some(true));
+    // The switch, both ways.
+    let e = entry(&h, START).unwrap().0.center();
+    click_at(&mut h, e);
+    wait_for_workers(&mut h);
+    let on = |s: &SharedSession| s.lock().unwrap().doc().document.job.start_at_origin;
+    assert!(!on(&s));
+    let at = places(&mut h)[0];
+    right_click(&mut h, at);
+    assert_eq!(
+        entry(&h, DEFAULT).map(|e| e.1),
+        Some(true),
+        "off: no distance"
+    );
+    let e = entry(&h, START).unwrap().0.center();
+    click_at(&mut h, e);
+    wait_for_workers(&mut h);
+    assert!(on(&s));
+    // Beside the band there is none.
+    let at = places(&mut h)[0] - egui::vec2(0.0, 60.0);
+    right_click(&mut h, at);
+    assert!(entry(&h, DEFAULT).is_none());
 }

@@ -4180,6 +4180,15 @@ fn scroll(
 /// Pan and zoom only, for a canvas that edits nothing (Prepare): scrolling as
 /// in Layout, and any drag pans.
 pub(crate) fn navigate(ui: &Ui, resp: &egui::Response, view: &mut CanvasView) {
+    scroll_over(ui, resp, view);
+    if resp.dragged() {
+        view.offset += resp.drag_delta();
+    }
+}
+
+/// The scrolling of [`navigate`] over `resp`: the canvas, or something on it
+/// that takes the pointer.
+pub(crate) fn scroll_over(ui: &Ui, resp: &egui::Response, view: &mut CanvasView) {
     let (wheels, zoom, hover) = ui.input(|i| {
         (
             wheel_events(&i.raw.events),
@@ -4188,9 +4197,6 @@ pub(crate) fn navigate(ui: &Ui, resp: &egui::Response, view: &mut CanvasView) {
         )
     });
     scroll(resp, view, wheels, zoom, hover);
-    if resp.dragged() {
-        view.offset += resp.drag_delta();
-    }
 }
 
 fn pointer(

@@ -555,6 +555,11 @@ pub struct CutState {
     pub view_doc: Option<u64>,
     /// The move and the length of the roll the view was fitted for.
     view_start: Option<(kurbo::Vec2, f64)>,
+    /// The band at the start of the roll is held.
+    pub start_drag: Option<StartDrag>,
+    /// The document and revision in which a drag set the distance: with the
+    /// next one the job stays where it is on the screen.
+    hold_job: Option<(u64, u64)>,
     /// The view as it was fitted, and what it was fitted around.
     view_fitted: Option<(CanvasView, Around)>,
     /// The canvas area of the last frame, in points.
@@ -786,6 +791,8 @@ impl Default for CutState {
             fit_pending: true,
             view_doc: None,
             view_start: None,
+            start_drag: None,
+            hold_job: None,
             view_fitted: None,
             canvas_rect: Rect::NOTHING,
             compact_send_rect: None,
@@ -857,6 +864,7 @@ impl CutState {
     /// and the list close themselves on that Escape).
     pub fn keys(&mut self, ctx: &egui::Context) {
         if !self.sim_view
+            || self.start_drag.is_some()
             || self.keys_taken
             || ctx.egui_wants_keyboard_input()
             || egui::Popup::is_any_open(ctx)
@@ -1215,8 +1223,11 @@ pub fn main_view(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: 
                 snap,
                 &mut app.ui.cut,
                 &t,
-                app.ui.prepare.show_grid,
-                app.ui.prepare.show_material_colours,
+                (
+                    app.ui.prepare.show_grid,
+                    app.ui.prepare.show_material_colours,
+                ),
+                actions,
             );
             // The main action stays in sight at every window size: with
             // the panel folded to its rail, a compact Send sits in the
@@ -3636,8 +3647,15 @@ fn start_line_card(snap: &Snapshot) -> String {
     if let Some(why) = snap.start_stay.and_then(Stay::why) {
         return format!("{START_DOT} {why}");
     }
-    let moves = snap.place.start.is_some_and(|s| s.moves());
-    if moves { MOVED_CARD } else { NOT_MOVED_CARD }.into()
+    let Some(start) = &snap.place.start else {
+        return format!("{START_DOT} {}", super::cut_bar::START_GAP_OFF);
+    };
+    let place = if start.moves() {
+        MOVED_CARD
+    } else {
+        NOT_MOVED_CARD
+    };
+    format!("{place} {DRAG_CARD}")
 }
 
 /// The height of the band at the start of a roll, at every zoom.
@@ -3651,6 +3669,69 @@ const BAND_MIN_ARROWS: usize = 3;
 /// The dot at the origin.
 const ORIGIN_DOT: f32 = 5.0;
 
+/// How near a dragged distance snaps to 0 and to the default, mm.
+const SNAP_MM: f64 = 2.0;
+
+/// The band at the start of the roll while it is held: only it moves, and
+/// the project gets the distance when it is let go.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartDrag {
+    doc_id: u64,
+    doc_rev: u64,
+    /// Where the pointer took it, points.
+    from: f32,
+    /// The distance it stood at then, mm.
+    base: f64,
+    /// The default distance, mm.
+    default: f64,
+    /// Where it stands now, mm.
+    at: f64,
+}
+
+impl StartDrag {
+    /// Takes the band where it stands: at the distance the project asks for,
+    /// or where a job without room for that starts.
+    fn new(snap: &Snapshot, from: f32) -> Option<Self> {
+        let start = snap.place.start?;
+        let default = f64::from_bits(snap.roll_gap);
+        let (along, _) = flatcraft_engine::start::wanted(&snap.job, default);
+        let base = along.min(start.along_mm);
+        Some(Self {
+            doc_id: snap.doc_id,
+            doc_rev: snap.doc_rev,
+            from,
+            base,
+            default,
+            at: base,
+        })
+    }
+
+    /// Moves it `mm` out of the roll from where it was taken: to whole
+    /// millimetres, and to 0 or the default when that is near.
+    fn pull(&mut self, mm: f64) {
+        let max = flatcraft_engine::start::MAX_START_GAP_MM;
+        let at = (self.base + mm).round().clamp(0.0, max);
+        let to = |target: f64| (at - target).abs();
+        self.at = if to(self.default) <= SNAP_MM && to(self.default) <= at {
+            self.default
+        } else if at <= SNAP_MM {
+            0.0
+        } else {
+            at
+        };
+    }
+
+    /// The project's own distance as it stands, `None` for the default.
+    pub fn gap(&self) -> Option<f64> {
+        (self.at != self.default).then_some(self.at)
+    }
+
+    /// How far it is from where it was taken, out of the roll, mm.
+    fn moved_mm(&self) -> f64 {
+        self.at - self.base
+    }
+}
+
 /// Where the band at the start of the roll lies on the screen.
 struct StartBand {
     band: Rect,
@@ -3662,30 +3743,215 @@ struct StartBand {
     above: bool,
     /// The canvas without its rulers.
     inner: Rect,
+    /// Brighter: the pointer is on it and can drag it, or does.
+    bright: bool,
 }
 
 impl StartBand {
-    /// The band on the canvas `rect`, `None` where there is no start or it is
-    /// out of view.
-    fn of(rect: Rect, view: &CanvasView, snap: &Snapshot) -> Option<Self> {
+    /// The band on the canvas `rect`, moved by `drag`; `None` where there is
+    /// no start.
+    fn of(
+        rect: Rect,
+        view: &CanvasView,
+        snap: &Snapshot,
+        drag: Option<&StartDrag>,
+    ) -> Option<Self> {
         let (line, dot) = start_line(snap)?;
-        let ends = [view.mm_to_screen(line.p0), view.mm_to_screen(line.p1)];
-        let dot = view.mm_to_screen(dot);
-        // Out of the roll: up from its top edge, down from its end.
         let above = snap
             .roll
             .is_some_and(|r| r.edge == flatcraft_engine::start::Edge::Top);
-        let out = if above { -BAND_H } else { BAND_H };
-        let band = Rect::from_two_pos(ends[0], Pos2::new(ends[1].x, dot.y + out));
+        // Out of the roll: up from its top edge, down from its end.
+        let out = if above { -1.0 } else { 1.0 };
+        let moved = drag.map_or(0.0, |d| d.moved_mm() as f32) * view.px_per_mm * out;
+        let there = |p| view.mm_to_screen(p) + Vec2::new(0.0, moved);
+        let ends = [there(line.p0), there(line.p1)];
+        let dot = there(dot);
+        let band = Rect::from_two_pos(ends[0], Pos2::new(ends[1].x, dot.y + out * BAND_H));
         let inner = Rect::from_min_max(rect.min + Vec2::splat(canvas::RULER), rect.max);
-        inner.intersects(band).then_some(Self {
+        Some(Self {
             band,
             ends,
             dot,
             above,
             inner,
+            bright: false,
         })
     }
+
+    fn in_view(&self) -> bool {
+        self.inner.intersects(self.band)
+    }
+
+    /// Where a text of `size` stands that begins at `x`: beyond the band, and
+    /// on the roll where the view has no room there. Never over the band and
+    /// the dot, always inside the canvas.
+    fn beside(&self, x: f32, size: Vec2) -> Rect {
+        let y = self.dot.y;
+        let room = self.inner.shrink(metrics::SPACE_8);
+        let beyond = BAND_H + metrics::SPACE_4;
+        let (over, under) = if self.above {
+            (y - beyond - size.y, y + metrics::SPACE_8)
+        } else {
+            (y - metrics::SPACE_8 - size.y, y + beyond)
+        };
+        let over_it = if self.above {
+            over >= room.top()
+        } else {
+            under + size.y > room.bottom()
+        };
+        let top = if over_it { over } else { under };
+        let at = Pos2::new(
+            x.min(room.right() - size.x).max(room.left()),
+            top.min(room.bottom() - size.y).max(room.top()),
+        );
+        Rect::from_min_size(at, size)
+    }
+
+    /// Where the words of a line `size` large stand: beside the dot.
+    fn words(&self, size: Vec2) -> Rect {
+        let x = if self.dot.x > self.ends[0].x {
+            self.dot.x - size.x
+        } else {
+            self.dot.x
+        };
+        self.beside(x, size)
+    }
+}
+
+fn start_words(painter: &egui::Painter, t: &Tokens) -> Arc<egui::Galley> {
+    painter.layout_no_wrap(START_LINE_UNKNOWN.into(), metrics::small(), t.text)
+}
+
+/// Band, words and dot under the pointer: the card, the menu of a right
+/// click, and the drag that sets the distance. Returns whether the band
+/// lights up.
+fn start_grip(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    snap: &Snapshot,
+    st: &mut CutState,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) -> bool {
+    let b = StartBand::of(rect, &st.view, snap, st.start_drag.as_ref());
+    let b = b.filter(|b| st.start_drag.is_some() || b.in_view());
+    let Some(b) = b else {
+        st.start_drag = None;
+        return false;
+    };
+    let drags = snap.place.start.is_some();
+    // No stop for Tab: all of it has another place.
+    let sense = if drags {
+        Sense::CLICK | Sense::DRAG
+    } else {
+        Sense::CLICK
+    };
+    let part = |r: Rect| {
+        let r = r.intersect(b.inner);
+        if r.is_positive() {
+            r
+        } else {
+            Rect::from_min_size(b.inner.min, Vec2::ZERO)
+        }
+    };
+    let id = ui.scope_id().with("flatcraft-start-line");
+    let words = part(b.words(start_words(painter, t).size()));
+    let words = ui.interact(words, id, sense);
+    if st.start_drag.is_none() {
+        words.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, START_LINE_UNKNOWN)
+        });
+    }
+    let band = ui.interact(part(b.band), id.with("band"), sense);
+    let dot = Rect::from_center_size(b.dot, Vec2::splat(2.0 * ORIGIN_DOT + metrics::SPACE_2));
+    let dot = ui.interact(part(dot), id.with("dot"), sense);
+    let on_band = band.union(dot);
+    let grip = on_band.union(words.clone());
+
+    if drags
+        && grip.drag_started_by(egui::PointerButton::Primary)
+        && let Some(from) = ui.input(|i| i.pointer.press_origin())
+    {
+        st.start_drag = StartDrag::new(snap, from.y);
+    }
+    if let Some(drag) = &mut st.start_drag {
+        let (_, escape) = super::calc::keys(ui.ctx());
+        let stale = (drag.doc_id, drag.doc_rev) != (snap.doc_id, snap.doc_rev);
+        if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+            let out = if b.above { -1.0 } else { 1.0 };
+            drag.pull(f64::from((p.y - drag.from) * out / st.view.px_per_mm));
+        }
+        if escape || stale || !drags {
+            st.start_drag = None;
+        } else if grip.drag_stopped() {
+            let gap = drag.gap();
+            if gap != snap.job.start_gap_mm {
+                actions.push(Action::run(
+                    snap.doc_id,
+                    super::cut_bar::SET_START,
+                    serde_json::json!({ "distance_mm": gap }),
+                ));
+                st.hold_job = Some((snap.doc_id, snap.doc_rev));
+            }
+            st.start_drag = None;
+        } else if !grip.dragged() {
+            st.start_drag = None;
+        }
+    }
+    let held = st.start_drag.is_some();
+    if !held {
+        // It lies over the canvas, which still scrolls under it.
+        canvas::scroll_over(ui, &grip, &mut st.view);
+        let card = start_line_card(snap);
+        super::groups::card(&words, START_LINE_UNKNOWN, &card, None, false);
+        // As wide as the canvas, so its card opens at the pointer.
+        super::groups::card_at_pointer(&on_band, START_LINE_UNKNOWN, &card, None, !b.above);
+    }
+    grip.context_menu(|ui| start_menu(ui, snap, actions));
+    let bright = held || drags && grip.hovered();
+    if bright {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    bright
+}
+
+/// "Distance: 5 mm (default)", in the menu of the band.
+pub fn default_gap(mm: f64) -> String {
+    format!("Distance: {} mm (default)", super::tools::trim_number(mm))
+}
+
+/// Its card, and why it is dimmed.
+pub const DEFAULT_GAP_CARD: &str = "Puts back your default from Settings, Jobs. A project keeps the distance you drag the band to or type in the Machine list.";
+pub const DEFAULT_GAP_NOW: &str = "The job has this distance already.";
+
+/// The menu of a right click on the band: the switch and the default
+/// distance. Everything in it has another place too.
+fn start_menu(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    use super::cut_bar::{SET_START, START, START_GAP_OFF, start_card, tick};
+    super::theme::cut_selection(ui.visuals_mut());
+    ui.set_min_width(190.0);
+    let on = snap.job.start_at_origin;
+    let mut entry = |ui: &mut Ui, ticked, name: &str, card: &str, why: Option<&str>, params| {
+        let text = (tick(ui, ticked), name.to_string());
+        let r = ui.add_enabled(why.is_none(), egui::Button::selectable(ticked, text));
+        settings::set_name(ui, &r, name);
+        super::groups::card(&r, name, card, why, true);
+        if r.clicked() {
+            actions.push(Action::run(snap.doc_id, SET_START, params));
+            ui.close();
+        }
+    };
+    let params = serde_json::json!({ "on": !on });
+    entry(ui, on, START, &start_card(snap), None, params);
+    let name = default_gap(f64::from_bits(snap.roll_gap));
+    let why = if !on {
+        Some(START_GAP_OFF)
+    } else {
+        snap.job.start_gap_mm.is_none().then_some(DEFAULT_GAP_NOW)
+    };
+    let params = serde_json::json!({ "distance_mm": null });
+    entry(ui, false, &name, DEFAULT_GAP_CARD, why, params);
 }
 
 /// Draws the band at the start of the roll with its arrows the way the roll
@@ -3693,7 +3959,7 @@ impl StartBand {
 /// their numbers and start marks reach over it.
 fn draw_start_band(painter: &egui::Painter, b: &StartBand, t: &Tokens) {
     let out = if b.above { -1.0 } else { 1.0 };
-    painter.rect_filled(b.band, 0.0, t.start_band);
+    painter.rect_filled(b.band, 0.0, band_colour(b, t));
     draw_band_arrows(painter, b.band, b.dot.x, out, t);
     // The edge itself, on the band's side of it.
     let y = b.dot.y + out * metrics::HAIRLINE / 2.0;
@@ -3702,59 +3968,54 @@ fn draw_start_band(painter: &egui::Painter, b: &StartBand, t: &Tokens) {
 }
 
 /// Draws the dot at the origin and, beyond the band, the words, over the
-/// plan. Band and words have the card.
-fn draw_start_words(ui: &Ui, painter: &egui::Painter, b: &StartBand, snap: &Snapshot, t: &Tokens) {
-    let StartBand {
-        band,
-        ends,
-        dot,
-        above,
-        inner,
-    } = *b;
-    let y = dot.y;
+/// plan. While the band is held its distance stands there instead, large and
+/// at the pointer.
+fn draw_start_words(
+    ui: &Ui,
+    painter: &egui::Painter,
+    b: &StartBand,
+    drag: Option<&StartDrag>,
+    t: &Tokens,
+) {
     let ring = Stroke::new(metrics::SPACE_2, t.start_band_ink);
-    painter.circle(dot, ORIGIN_DOT, t.start_band, ring);
-
-    let galley = painter.layout_no_wrap(START_LINE_UNKNOWN.into(), metrics::small(), t.text);
-    let size = galley.size();
-    let x = if dot.x > ends[0].x {
-        dot.x - size.x
-    } else {
-        dot.x
+    let yellow = band_colour(b, t);
+    painter.circle(b.dot, ORIGIN_DOT, yellow, ring);
+    let Some(drag) = drag else {
+        // Readable on the roll too, where a zoomed view pushes them there.
+        let galley = start_words(painter, t);
+        let words = b.words(galley.size());
+        painter.rect_filled(words.expand(metrics::SPACE_2), 0.0, t.bg);
+        painter.galley(words.min, galley, t.text);
+        return;
     };
-    let room = inner.shrink(metrics::SPACE_8);
-    // Beyond the band, and on the roll where the view has no room there:
-    // never over the band and the dot.
-    let beyond = BAND_H + metrics::SPACE_4;
-    let (over, under) = if above {
-        (y - beyond - size.y, y + metrics::SPACE_8)
-    } else {
-        (y - metrics::SPACE_8 - size.y, y + beyond)
-    };
-    let top = if above && over >= room.top() || !above && under + size.y > room.bottom() {
-        over
-    } else {
-        under
-    };
-    let at = Pos2::new(
-        x.min(room.right() - size.x).max(room.left()),
-        top.min(room.bottom() - size.y).max(room.top()),
+    let text = format!("{} mm", super::tools::trim_number(drag.at));
+    let galley = painter.layout_no_wrap(text.clone(), metrics::heading(), t.start_band_ink);
+    let pad = Vec2::new(metrics::SPACE_8, metrics::SPACE_2);
+    let size = galley.size() + 2.0 * pad;
+    let x = ui
+        .input(|i| i.pointer.latest_pos())
+        .map_or(b.dot.x, |p| p.x);
+    let plate = b.beside(x - size.x / 2.0, size);
+    painter.rect(
+        plate,
+        t.radius,
+        yellow,
+        Stroke::new(metrics::HAIRLINE, t.start_band_ink),
+        egui::StrokeKind::Inside,
     );
-    let words = Rect::from_min_size(at, size);
-    // Readable on the roll too, where a zoomed view pushes them there.
-    painter.rect_filled(words.expand(metrics::SPACE_2), 0.0, t.bg);
-    painter.galley(at, galley, t.text);
+    painter.galley(plate.min + pad, galley, t.start_band_ink);
+    let id = ui.scope_id().with("flatcraft-start-distance");
+    ui.interact(plate, id, Sense::hover())
+        .widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, &text));
+}
 
-    let card = start_line_card(snap);
-    let id = ui.scope_id().with("flatcraft-start-line");
-    let resp = ui.interact(words, id, Sense::hover());
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, START_LINE_UNKNOWN)
-    });
-    super::groups::card(&resp, START_LINE_UNKNOWN, &card, None, false);
-    // As wide as the canvas, so its card opens at the pointer.
-    let resp = ui.interact(band.intersect(inner), id.with("band"), Sense::hover());
-    super::groups::card_at_pointer(&resp, START_LINE_UNKNOWN, &card, None, !above);
+/// The yellow of the band, a little brighter while it can be dragged.
+fn band_colour(b: &StartBand, t: &Tokens) -> Color32 {
+    if b.bright {
+        t.start_band.lerp_to_gamma(Color32::WHITE, 0.35)
+    } else {
+        t.start_band
+    }
 }
 
 /// The arrows on `band`, against `out`: into the roll. They are counted from
@@ -3800,6 +4061,9 @@ pub const MOVED_CARD: &str = "The cut starts at the dot. FlatCraft moved your jo
 pub const NOT_MOVED_CARD: &str =
     "The cut starts at the dot. Your job is cut where Layout shows it.";
 
+/// Added to it where the band can be dragged.
+pub const DRAG_CARD: &str = "Drag the line to change the room.";
+
 /// What the card says before anything is cut, with the reason after it.
 const START_DOT: &str = "The cut starts at the dot.";
 
@@ -3809,19 +4073,30 @@ fn cut_canvas(
     snap: &Snapshot,
     st: &mut CutState,
     t: &Tokens,
-    show_grid: bool,
-    show_material_colours: bool,
+    (show_grid, show_material_colours): (bool, bool),
+    actions: &mut Vec<Action>,
 ) {
     st.canvas_rect = rect;
     if st.view_doc != Some(snap.doc_id) {
         st.view_doc = Some(snap.doc_id);
         st.fit_pending = true;
     }
-    // Another start puts the job somewhere else: the view goes with it.
+    // Another start puts the job somewhere else: the view goes with it. The
+    // one a drag set leaves the job where it is on the screen.
     let start = snap.place.start.map(|s| (s.by, s.length_mm));
+    let hold = st
+        .hold_job
+        .take_if(|then| *then != (snap.doc_id, snap.doc_rev))
+        .is_some_and(|(doc, _)| doc == snap.doc_id);
     if st.view_start != start {
+        match (st.view_start, start) {
+            (Some((then, _)), Some((now, _))) if hold => {
+                let by = (now - then) * f64::from(st.view.px_per_mm);
+                st.view.offset -= Vec2::new(by.x as f32, by.y as f32);
+            }
+            _ => st.fit_pending = true,
+        }
         st.view_start = start;
-        st.fit_pending = true;
     }
     // The folded panel's Send lies over the lower end. A job that starts
     // there keeps clear of it, unless the person moved the view.
@@ -3863,9 +4138,12 @@ fn cut_canvas(
         ui.scope_id().with("flatcraft-cut-canvas"),
         Sense::drag(),
     );
-    canvas::navigate(ui, &resp, &mut st.view);
-
+    // The view stands still while the band is held.
+    if st.start_drag.is_none() {
+        canvas::navigate(ui, &resp, &mut st.view);
+    }
     let painter = ui.painter_at(rect);
+    let bright = start_grip(ui, &painter, rect, snap, st, t, actions);
     let view = st.view;
     let (mat_rgb, contrast) =
         canvas::draw_mat(&painter, rect, snap, snap.roll, &view, show_grid, t);
@@ -3876,7 +4154,9 @@ fn cut_canvas(
         st.kept
             .draw(ui.ctx(), &painter, &view, &job, area, mat_rgb, t);
     }
-    let band = StartBand::of(rect, &view, snap);
+    let band = StartBand::of(rect, &view, snap, st.start_drag.as_ref())
+        .filter(StartBand::in_view)
+        .map(|b| StartBand { bright, ..b });
     if let Some(band) = &band {
         draw_start_band(&painter, band, t);
     }
@@ -3977,7 +4257,7 @@ fn cut_canvas(
             &step_inks(snap, t, mat_rgb),
             &mut st.labels,
             st.show,
-            band.as_ref().map(|b| (b.band, t)),
+            band.as_ref().map(|b| (b.band, band_colour(b, t), t)),
         );
         if crowded {
             // Above the notices while they show there, so both stay
@@ -4006,7 +4286,7 @@ fn cut_canvas(
     }
     canvas::draw_area(&painter, snap, &view, t, contrast);
     if let Some(band) = &band {
-        draw_start_words(ui, &painter, band, snap, t);
+        draw_start_words(ui, &painter, band, st.start_drag.as_ref(), t);
     }
     canvas::draw_rulers(&painter, rect, &view, t);
 }
@@ -4109,7 +4389,7 @@ pub(crate) fn draw_toolpaths(
     steps: &HashMap<u64, (Color32, bool)>,
     cache: &mut LabelCache,
     show: CutShow,
-    band: Option<(Rect, &Tokens)>,
+    band: Option<(Rect, Color32, &Tokens)>,
 ) -> bool {
     let inks = (contrast, cut, weed);
     let travel_look = plan_look(PlanLine::Travel);
@@ -4198,7 +4478,7 @@ pub(crate) fn draw_toolpaths(
     for (start, dir) in arrows {
         painter.arrow(start + dir * 4.0, dir * 12.0, Stroke::new(1.5, cut));
     }
-    let on_band = |at: Rect| band.filter(|(band, _)| band.intersects(at));
+    let on_band = |at: Rect| band.filter(|(band, ..)| band.intersects(at));
     let numbers: Vec<(Rect, Arc<egui::Galley>)> = labels
         .iter()
         .map(|l| {
@@ -4209,14 +4489,14 @@ pub(crate) fn draw_toolpaths(
     // On plates of the band's own yellow, so no arrow runs through the
     // digits. All of them first: none covers a number beside it.
     for (at, _) in &numbers {
-        if let Some((_, t)) = on_band(*at) {
-            painter.rect_filled(at.expand(metrics::SPACE_2), 0.0, t.start_band);
+        if let Some((_, yellow, _)) = on_band(*at) {
+            painter.rect_filled(at.expand(metrics::SPACE_2), 0.0, yellow);
         }
     }
     for (at, text) in numbers {
         match on_band(at) {
             // The mat's contrast colour may be white.
-            Some((_, t)) => {
+            Some((.., t)) => {
                 painter.galley_with_override_text_color(at.min, text, t.start_band_ink);
             }
             None => {

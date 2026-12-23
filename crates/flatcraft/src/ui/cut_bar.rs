@@ -39,7 +39,7 @@ use std::path::PathBuf;
 
 use super::calc::{self, Number};
 use super::collapse::{self, Fold, Group, Mode};
-use super::cut::{CutState, fit_text};
+use super::cut::{CutState, StartDrag, fit_text};
 use super::groups;
 use super::icons::Icon;
 use super::inspector::blocks::SourceValue;
@@ -596,7 +596,7 @@ fn machine(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     }
 }
 
-const SET_START: &str = "job.set_start_at_origin";
+pub(super) const SET_START: &str = "job.set_start_at_origin";
 
 /// Why the job cannot start at the origin on this machine: it writes a file
 /// for another app.
@@ -605,7 +605,7 @@ fn start_why(snap: &Snapshot) -> Option<String> {
 }
 
 /// The switch's card, with what keeps the job where it is.
-fn start_card(snap: &Snapshot) -> String {
+pub(super) fn start_card(snap: &Snapshot) -> String {
     match snap.start_stay {
         Some(stay @ (Stay::Nothing | Stay::TooLarge(_))) => {
             format!("{START_CARD}\n\n{}", stay.why().unwrap_or_default())
@@ -659,15 +659,18 @@ fn start_rows(ui: &mut Ui, cx: &mut BarCx) {
         reset: Action::run(snap.doc_id, SET_START, json!({ "distance_mm": null })),
     };
     let mut set = None;
+    // While the band on the canvas is dragged, the distance it stands at.
+    let live = cx.cut.start_drag.as_ref().map(StartDrag::gap);
+    let gap = live.unwrap_or(own);
     let row = blocks::row_dimmed(ui, START_GAP, &card, off.as_deref(), Some(source), |ui| {
-        let mut v = own.unwrap_or(default);
+        let mut v = gap.unwrap_or(default);
         let empty = std::cell::Cell::new(false);
         let w = ui.available_width() - job::mm_unit_width(ui) - ui.spacing().item_spacing.x;
         let spec = Number::new(Field::length().range(0.0, MAX_START_GAP_MM))
             .unit("mm")
             .width(w)
             .empty(default)
-            .dim(own.is_none());
+            .dim(gap.is_none());
         let salt = "flatcraft-start-gap";
         let (r, typed) = calc::number_seen(ui, salt, off.is_none(), &mut v, &spec, |n| {
             empty.set(n.is_nan());
@@ -866,7 +869,7 @@ const TICK_LINE: f32 = 1.5;
 
 /// A tick, drawn like the one of a checkbox, in the room every entry keeps
 /// for it.
-fn tick(ui: &Ui, on: bool) -> egui::Atom<'static> {
+pub(super) fn tick(ui: &Ui, on: bool) -> egui::Atom<'static> {
     egui::Atom::paint(
         egui::Vec2::splat(ui.spacing().icon_width),
         move |ui, args| {
