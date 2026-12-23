@@ -238,7 +238,7 @@ fn graph_ui(
             .collect::<std::collections::BTreeSet<_>>()
     });
     let mut shown: Vec<&Detail> = Vec::new();
-    if let Some(d) = st.cache.detail.as_ref().and_then(|d| d.detail.as_ref()) {
+    if let Some(d) = st.cache.detail.as_ref().and_then(|d| d.detail.as_deref()) {
         shown.push(d);
     }
     if let Some((_, Some(d))) = &st.cache.pinned
@@ -445,7 +445,7 @@ pub(super) fn details_ui(
 ) {
     let f = &s.frame;
     let data = st.cache.detail.take();
-    match data.as_ref().and_then(|d| Some((d, d.detail.as_ref()?))) {
+    match data.as_ref().and_then(|d| Some((d, d.detail.as_deref()?))) {
         None => {
             ui.add(egui::Label::new(RichText::new(text::PICK_ONE).color(t.text_dim)).wrap());
         }

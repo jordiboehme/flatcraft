@@ -9,9 +9,10 @@
 //! open design, from a snapshot of its own ([`FlatCraftApp::pump_materials`]),
 //! without a plan. A person who came from Home ([`crate::ui::UiState::place`])
 //! only looks around, and everything on the job is dimmed. A click counts
-//! only for the step and the machine that showed when the person pressed
-//! ([`Target`]): when a tab, an agent or a closed design changed it in
-//! between, nothing is written.
+//! only for what the person saw when they pressed ([`Seen`]): the design, its
+//! step, all of the job's values and the numbers of the details. When a tab,
+//! an agent or a closed design changed any of it in between, nothing is
+//! written.
 //!
 //! The rows are the engine's ([`materials::rows`]) and are built again
 //! only when the material data, the cut log, the presets, the machine,
@@ -102,10 +103,9 @@ pub struct MaterialsWindowState {
     drawn_from: Option<(Shown, Option<Snapshot>)>,
     /// What the person asked for in this frame.
     asked: Vec<Do>,
-    /// What the job's buttons worked on in the last frame, and when the
-    /// person pressed.
-    seen: Option<Target>,
-    aimed: Option<Target>,
+    /// What the person saw in the last frame, and when they pressed.
+    seen: Option<Seen>,
+    aimed: Option<Seen>,
     /// Scroll the selected row into view on the next frame.
     scroll_to_selected: bool,
     /// The scroll place of the list last frame, in points.
@@ -151,22 +151,44 @@ struct Cache {
     list_builds: u64,
 }
 
-/// What a click in Materials works on: the design, its active step and the
-/// machine the job is for.
-#[derive(Debug, Clone, PartialEq)]
-struct Target {
-    doc_id: u64,
-    step: u32,
-    machine: Option<MachineId>,
+/// What the person saw in one frame that a click in Materials works on or
+/// takes values from.
+#[derive(Debug, Clone)]
+struct Seen {
+    /// The design and its active step; `None`: they came from Home.
+    design: Option<(u64, u32)>,
+    /// The job of that step: its material, its machine and its values.
+    job: Option<JobContext>,
+    /// The details with the numbers the buttons set, and what they are for.
+    numbers: Option<(DetailKey, Arc<Detail>)>,
 }
 
-impl Target {
-    fn of(snap: &Snapshot, job: Option<&JobContext>) -> Self {
+impl Seen {
+    fn of(s: &Shown, snap: Option<&Snapshot>, detail: Option<&DetailData>) -> Self {
         Self {
-            doc_id: snap.doc_id,
-            step: snap.active_step.0,
-            machine: job.and_then(|j| j.machine.clone()),
+            design: snap.map(|x| (x.doc_id, x.active_step.0)),
+            job: s.job.clone(),
+            numbers: detail.and_then(|d| Some((d.key.clone(), d.detail.clone()?))),
         }
+    }
+
+    fn same_job(&self, other: &Self) -> bool {
+        self.design == other.design && self.job == other.job
+    }
+
+    /// Whether the details say the same but for the notes: leaving the
+    /// notes field saves them, and the click that left it still counts.
+    fn same_numbers(&self, other: &Self) -> bool {
+        let (Some((a, x)), Some((b, y))) = (&self.numbers, &other.numbers) else {
+            return self.numbers.is_none() && other.numbers.is_none();
+        };
+        let of = |k: &DetailKey| {
+            let k = k.clone();
+            (k.id, k.plotter, k.machine, k.blade, k.new_blade_at)
+        };
+        of(a) == of(b)
+            && (Arc::ptr_eq(x, y)
+                || (x.setting == y.setting && x.pools == y.pools && x.cuts == y.cuts))
     }
 }
 
@@ -174,7 +196,7 @@ impl Target {
 #[derive(Debug)]
 struct DetailData {
     key: DetailKey,
-    detail: Option<Detail>,
+    detail: Option<Arc<Detail>>,
     /// Why "Narrow it down" has no ladder; `None`: it has one.
     narrow: Option<NarrowWhy>,
     type_name: String,
@@ -288,7 +310,7 @@ impl MaterialsWindowState {
     /// The selected material's details as the panel shows them.
     #[doc(hidden)]
     pub fn detail(&self) -> Option<&Detail> {
-        self.cache.detail.as_ref()?.detail.as_ref()
+        self.cache.detail.as_ref()?.detail.as_deref()
     }
 
     /// The part of the plane the graph shows (tests).
@@ -578,7 +600,7 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
     let can_link = !forms::link_targets(s, &key.id).is_empty();
     st.cache.detail = Some(DetailData {
         key,
-        detail,
+        detail: detail.map(Arc::new),
         narrow,
         type_name,
         canonical,
@@ -769,11 +791,15 @@ enum Do {
 }
 
 impl Do {
-    /// It writes to the design, or takes its values.
-    fn works_on_the_design(&self) -> bool {
+    /// It writes to the job, or takes values of it or of the details.
+    fn reads_the_job(&self) -> bool {
         matches!(
             self,
-            Do::Use(_) | Do::SetValues { .. } | Do::SaveSetting | Do::ForceLadder { .. }
+            Do::Use(_)
+                | Do::SetValues { .. }
+                | Do::SaveSetting
+                | Do::SaveCut(..)
+                | Do::ForceLadder { .. }
         )
     }
 }
@@ -855,13 +881,14 @@ impl FlatCraftApp {
         let (types, steady_why) = (&s.frame.lists.types, s.frame.steady_why);
         let form = st.form.as_mut();
         let submit = form.and_then(|form| forms::show(ctx, form, types, steady_why, &t));
-        self.do_materials(ctx, asked, &s, snap.as_ref(), actions);
+        let now = Seen::of(&s, snap.as_ref(), self.ui.materials.cache.detail.as_ref());
+        self.do_materials(ctx, asked, (&s, &now), snap.as_ref(), actions);
         if let Some(sub) = submit {
             self.form_submit(sub, actions);
             ctx.request_repaint();
         }
-        let seen = snap.map(|snap| Target::of(&snap, s.job.as_ref()));
-        self.ui.materials.seen = seen;
+        let st = &mut self.ui.materials;
+        st.seen = Some(now);
     }
 
     /// Refreshes rows, details and graph and works out [`Shown`]. `snap`:
@@ -922,32 +949,38 @@ impl FlatCraftApp {
         text::target(step, &self.doc_name(snap.doc_id))
     }
 
-    /// Whether what `s` drew is still so: the person pressed while it
-    /// showed the same design, step and machine, and the active design and
-    /// its active step are those of `snap`.
-    fn still_aimed(&mut self, s: &Shown, snap: &Snapshot) -> bool {
-        let target = Target::of(snap, s.job.as_ref());
-        if self.ui.materials.aimed.as_ref() != Some(&target) {
+    /// Whether what the person pressed on is still so: `now`, what this
+    /// frame drew, is what they saw when they pressed, and the design has not
+    /// changed since. A material names itself, so only the job counts for
+    /// it; the other buttons take numbers from the details, too.
+    fn still_aimed(&mut self, a: &Do, now: &Seen, snap: Option<&Snapshot>) -> bool {
+        let Some(aimed) = &self.ui.materials.aimed else {
+            return false;
+        };
+        let by_name = matches!(a, Do::Use(_));
+        if !aimed.same_job(now) || !(by_name || aimed.same_numbers(now)) {
             return false;
         }
+        let Some(snap) = snap else {
+            return true;
+        };
         let g = lock(&self.session);
         if g.doc().id() != snap.doc_id || g.doc().document.active_step() != snap.active_step {
             return false;
         }
         let machine = job_machine(&g, &mut self.ui.materials.cache.doc_machine);
-        let now = job_context(&g, snap.doc_id, snap.active_step, machine);
-        Target::of(snap, now.as_ref()) == target
+        job_context(&g, snap.doc_id, snap.active_step, machine) == now.job
     }
 
-    /// Does what the person asked for. What works on the design is done
-    /// only while the design and its step are still the ones the person saw
+    /// Does what the person asked for. What writes to the job or reads it is
+    /// done only while all of it is still what the person saw
     /// ([`Self::still_aimed`]); else nothing is written and the next frame
-    /// shows the new ones.
+    /// shows what is there now.
     fn do_materials(
         &mut self,
         ctx: &egui::Context,
         asked: Vec<Do>,
-        s: &Shown,
+        (s, now): (&Shown, &Seen),
         snap: Option<&Snapshot>,
         actions: &mut Vec<Action>,
     ) {
@@ -959,11 +992,7 @@ impl FlatCraftApp {
             .detail()
             .map(|d| (d.material.id.clone(), d.material.display_name()));
         for a in asked {
-            // From Home there is no design to mistake.
-            if a.works_on_the_design()
-                && let Some(snap) = snap
-                && !self.still_aimed(s, snap)
-            {
+            if a.reads_the_job() && !self.still_aimed(&a, now, snap) {
                 ctx.request_repaint();
                 continue;
             }

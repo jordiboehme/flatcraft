@@ -4499,3 +4499,191 @@ fn a_refused_ladder_stays_in_materials() {
     assert_eq!(steps(&s, 0).len(), 1);
     assert_eq!(notices(&h).len(), 1, "why: {:?}", notices(&h));
 }
+
+// ------------------------------------------------- what a click counts for
+
+/// What a click in Materials can change: the steps, how many designs there
+/// are and how many records (a setting is one).
+type State = (Vec<(String, Option<u8>)>, usize, usize);
+
+fn state(s: &SharedSession) -> State {
+    let steps = steps(s, 0);
+    let g = s.lock().unwrap();
+    (steps, g.docs.len(), g.cut_log().records().len())
+}
+
+/// Presses the button `name`, with `meanwhile` just before the press or, with
+/// `down`, while the mouse button is down. Returns what stood after
+/// `meanwhile` and what stands after the click.
+fn click_with(
+    h: &mut AppHarness,
+    s: &SharedSession,
+    name: &str,
+    down: bool,
+    meanwhile: impl Fn(),
+) -> (State, State) {
+    in_window(h, Role::Button, name).scroll_to_me();
+    h.run_plan();
+    let n = in_window(h, Role::Button, name);
+    assert!(!n.accesskit_node().is_disabled(), "{name} can be pressed");
+    let at = n.rect().center();
+    h.hover_at(at);
+    h.run_plan();
+    if !down {
+        meanwhile();
+    }
+    mouse(h, at, true);
+    if down {
+        meanwhile();
+        h.step();
+    }
+    let before = state(s);
+    mouse(h, at, false);
+    (before, state(s))
+}
+
+/// Every button that reads or writes the job counts for the job the person
+/// saw: a force an agent sets just before the press, or while the button is
+/// down, never becomes the person's own setting, and nothing else is
+/// written. The next click counts.
+#[test]
+fn a_value_an_agent_set_meanwhile_is_never_taken() {
+    for (name, material) in [
+        (text::SAVE_SETTING, "copy-paper"),
+        (text::HIGHER, "copy-paper"),
+        (text::USE_THIS, "copy-paper"),
+        (text::USE_IN_JOB, "vellum"),
+        (text::LADDER, "copy-paper"),
+        (text::NARROW, "copy-paper"),
+    ] {
+        for down in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = session(&dir);
+            import_square(&s);
+            set_material(&s, "copy-paper");
+            rated_wide_ladder(&s);
+            // The ladder's own steps go: the design has one again.
+            while steps(&s, 0).len() > 1 {
+                let last = s
+                    .lock()
+                    .unwrap()
+                    .doc()
+                    .document
+                    .job
+                    .steps
+                    .last()
+                    .unwrap()
+                    .id
+                    .0;
+                run_cmd(
+                    &s,
+                    "steps.remove",
+                    json!({ "id": last, "objects": "delete" }),
+                );
+            }
+            run_cmd(&s, "job.set_overrides", json!({ "force": 10 }));
+            let mut h = tall(&dir, &s);
+            go(&mut h, Workspace::Prepare);
+            open(&mut h);
+            pick(&mut h, material);
+            let agent = || {
+                run_cmd(&s, "job.set_overrides", json!({ "force": 30 }));
+            };
+            let (before, after) = click_with(&mut h, &s, name, down, agent);
+            assert_eq!(after, before, "{name}, down: {down}");
+            h.run_plan();
+            let (before, after) = click_with(&mut h, &s, name, down, || ());
+            assert_ne!(after, before, "{name}: the next click counts");
+        }
+    }
+}
+
+/// The machine of the job counts too: with another one the numbers mean
+/// something else. Also for a person who came from Home.
+#[test]
+fn a_machine_an_agent_picked_meanwhile_is_never_taken() {
+    for from in [Workspace::Prepare, Workspace::Home] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        set_material(&s, "copy-paper");
+        let other = add_named_machine(&s, "silhouette-cameo-4", "Desk Cameo");
+        let preset = s
+            .lock()
+            .unwrap()
+            .machines
+            .get(&other)
+            .unwrap()
+            .profile_id
+            .clone();
+        let mut h = tall(&dir, &s);
+        go(&mut h, from);
+        open(&mut h);
+        pick(&mut h, "vellum");
+        let agent = || {
+            run_cmd(&s, "job.set_plotter", json!({ "id": preset }));
+        };
+        let name = if from == Workspace::Home {
+            text::LADDER
+        } else {
+            text::USE_IN_JOB
+        };
+        let (before, after) = click_with(&mut h, &s, name, false, agent);
+        assert_eq!(after, before, "from {from:?}");
+    }
+}
+
+/// The numbers on the buttons count: a result that lands before the press
+/// moves the suggestion, and the click that was meant for the old number
+/// sets nothing.
+#[test]
+fn a_suggestion_that_moved_meanwhile_is_never_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    let higher = |h: &AppHarness| {
+        let d = detail(h);
+        lower_standard_higher(d.pools[0].1.as_ref().unwrap(), [1, 33])[2]
+    };
+    let old = higher(&h);
+    let lands = || {
+        for force in [20, 22, 24] {
+            add_paper(&s, force, Through::Yes);
+            add_paper(&s, force - 6, Through::No);
+        }
+    };
+    let (before, after) = click_with(&mut h, &s, text::HIGHER, false, lands);
+    assert_ne!(higher(&h), old, "it moved");
+    assert_eq!(after, before);
+}
+
+/// Leaving the notes field with the click on a button is no change of what
+/// the button reads: the notes are saved, and the click counts.
+#[test]
+fn a_click_out_of_the_notes_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    let at = in_window(&h, Role::Button, text::SAVE_SETTING)
+        .rect()
+        .center();
+    type_notes(&mut h, "Curls.");
+    let records = state(&s).2;
+    h.hover_at(at);
+    h.run_plan();
+    mouse(&mut h, at, true);
+    mouse(&mut h, at, false);
+    h.run_plan();
+    assert_eq!(stored_notes(&s, "copy-paper").as_deref(), Some("Curls."));
+    assert_eq!(state(&s).2, records + 1, "the setting");
+}
