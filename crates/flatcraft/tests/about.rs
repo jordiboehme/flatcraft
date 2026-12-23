@@ -93,12 +93,8 @@ fn about_shows_the_credits() {
 fn the_tagline_is_the_readme_tagline() {
     let readme = include_str!("../../../README.md");
     let flat = readme.split_whitespace().collect::<Vec<_>>().join(" ");
-    // The README may still show the tagline that named a cutting plotter
-    // only; anything else is a drift.
     assert!(
-        [about::TAGLINE, "Your cutting plotter, leveled up."]
-            .iter()
-            .any(|t| flat.contains(&format!("<strong>{t}</strong>"))),
+        flat.contains(&format!("<strong>{}</strong>", about::TAGLINE)),
         "README and About differ"
     );
     assert!(flat.contains(about::PITCH), "README and About differ");

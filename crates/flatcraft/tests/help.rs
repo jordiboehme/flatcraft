@@ -1006,17 +1006,17 @@ fn docs_name_no_material_presets() {
     }
 }
 
-/// The README shows and names the Materials window, its graph, your
+/// The README shows and names the workspace Materials, its graph, your
 /// setting, the two questions of "How did it go?" and the force ladder,
 /// and the blade in Machines; neither it nor the material guide
-/// speaks of thumbs or of a Materials window that comes later.
+/// speaks of thumbs or of a part of Materials that comes later.
 #[test]
-fn readme_names_the_materials_window() {
+fn readme_names_the_materials_workspace() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
     let lower = readme.to_lowercase();
     for named in [
-        "materials window",
+        "materials workspace",
         "graph",
         "your setting",
         "how did it go?",

@@ -22,6 +22,6 @@ FlatCraft opens files from unknown sources and talks to a machine with a sharp b
 - File Output is the default device. Nothing goes to a USB cutter until you pick it.
 - FlatCraft never sends commands that write calibration or firmware settings to a device. A last check refuses every byte it doesn't know.
 - The MCP server talks over stdio only. It opens no network port, so only the program that started FlatCraft can talk to it.
-- An agent can prepare and preview a job. A USB cut started by an agent needs your confirmation in the app, unless you turned on "Allow agents to start cuts" yourself.
+- An agent can prepare and preview a job. A USB cut started by an agent needs your confirmation in the app, unless you turned on "Allow agents to start jobs" yourself.
 
 A way around one of these rules is a security problem. Please report it as described above.
