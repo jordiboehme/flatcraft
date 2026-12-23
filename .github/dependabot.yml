@@ -16,7 +16,16 @@ updates:
     commit-message:
       prefix: chore
       include: scope
+    # A dependency goes into the first group it matches. The first three hold
+    # crates that share types or versions and only build when they move
+    # together, so they take every kind of update.
     groups:
+      egui:
+        patterns: [egui, eframe, egui_kittest, "egui-*", egui_glow, epaint, emath, ecolor]
+      svg-and-text:
+        patterns: [usvg, resvg, svgtypes, tiny-skia, harfrust, skrifa, read-fonts]
+      rmcp:
+        patterns: [rmcp, rmcp-macros]
       cargo-minor-patch:
         update-types: [minor, patch]
 
