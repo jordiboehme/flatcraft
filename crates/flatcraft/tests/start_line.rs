@@ -1646,8 +1646,10 @@ fn right_click(h: &mut AppHarness, at: egui::Pos2) {
             pressed,
             modifiers: egui::Modifiers::NONE,
         });
-        h.run_plan();
+        // One frame: held for longer it is no click.
+        h.step();
     }
+    h.run_plan();
 }
 
 /// The menu of the band: the switch and the default distance, on band,

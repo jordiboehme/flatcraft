@@ -511,8 +511,10 @@ fn menu(h: &mut AppHarness) {
             pressed,
             modifiers: egui::Modifiers::NONE,
         });
-        h.run_plan();
+        // One frame: held for longer it is no click.
+        h.step();
     }
+    h.run_plan();
     let texts = common::painted_texts(h);
     let open = h.query_by_role_and_label(Role::Button, START).is_some();
     assert!(open, "{at:?} in {:?}: {texts:?}", app(h).ui.cut.canvas_rect);
