@@ -16,7 +16,7 @@ use super::theme::Tokens;
 /// The heading of the card.
 pub const HEADING: &str = "Different from your last good cut";
 /// The hover card of [`HEADING`].
-pub const HEADING_CARD: &str = "FlatCraft compares these values with your newest cut of this material on this plotter that you rated Worked, a kiss cut with a kiss cut and a through cut with a through cut. It is only a hint: what you set now is what gets cut.";
+pub const HEADING_CARD: &str = "FlatCraft compares these values with your newest cut of this material on this machine that you rated Worked, a kiss cut with a kiss cut and a through cut with a through cut. It is only a hint: what you set now is what gets cut.";
 /// The button that puts the last good values back.
 pub const USE: &str = "Use those";
 /// The hover card of [`USE`] on a step (no job to send again).

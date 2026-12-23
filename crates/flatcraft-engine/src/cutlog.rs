@@ -559,21 +559,27 @@ impl CutLog {
     /// force ladder whose first run is step 0 is no such rating): the
     /// troubleshooter's "Last good cut with this material".
     pub fn last_good(&self, material_id: &str) -> Option<&CutEntry> {
-        self.last_good_where(material_id, |_| true)
+        self.last_good_where(material_id, false, |_| true)
     }
 
-    /// `last_good`, but only a cut sent to the plotter preset `plotter_id`
-    /// and, when both `intent` and the entry's `cut_intent` are set, of that
-    /// cut intent. The filter runs inside the lookup, so an older cut of the
-    /// matching intent is found when the newest good cut has another one.
-    pub fn last_good_on(
+    /// `last_good`, but only a cut of this very machine: sent to the plotter
+    /// preset `plotter_id` on `machine` (an entry too old to name its machine
+    /// counts) and, when both `intent` and the entry's `cut_intent` are set,
+    /// of that cut intent. Two plotters of one model press differently, so a
+    /// cut of the other one is none of this. A cut of an HPGL cutter counts,
+    /// though FlatCraft has no material machine for it. The filter runs
+    /// inside the lookup, so an older cut that fits is found when the newest
+    /// good cut does not.
+    pub fn last_good_here(
         &self,
         material_id: &str,
         plotter_id: &str,
+        machine: &crate::machines::MachineId,
         intent: Option<CutIntent>,
     ) -> Option<&CutEntry> {
-        self.last_good_where(material_id, |e| {
+        self.last_good_where(material_id, true, |e| {
             e.plotter_id == plotter_id
+                && e.machine_id.as_ref().is_none_or(|m| m == machine)
                 && match (intent, e.cut_intent) {
                     (Some(want), Some(was)) => want == was,
                     _ => true,
@@ -582,10 +588,12 @@ impl CutLog {
     }
 
     /// The newest entry of [`CutLog::last_good`]'s rule that `keep` also
-    /// takes.
+    /// takes; with `hpgl` also one of an HPGL cutter without a material
+    /// machine.
     fn last_good_where(
         &self,
         material_id: &str,
+        hpgl: bool,
         keep: impl Fn(&CutEntry) -> bool,
     ) -> Option<&CutEntry> {
         self.entries.iter().rev().find(|e| {
@@ -596,7 +604,8 @@ impl CutLog {
                         && r.local.step == Some(0)
                         && r.record.origin == RecordOrigin::Send
                         // An export's values were the other app's.
-                        && !r.record.machine.is_empty()
+                        && (!r.record.machine.is_empty()
+                            || (hpgl && e.language == CutLanguage::Hpgl))
                         && r.record.cut.iter().any(|c| c.result == CutResult::Worked)
                 })
         })

@@ -1775,8 +1775,55 @@ fn worked_felt(id: &str, plotter: &str, intent: Option<&str>, date: &str) -> [St
     [cut.to_string(), result.to_string()]
 }
 
+/// The machine [`LINE_0_1_0`] names.
+fn here() -> flatcraft_engine::machines::MachineId {
+    flatcraft_engine::machines::MachineId("m-0123456789abcdef".into())
+}
+
+/// Two machines of one preset: the newest good cut of the other one is not
+/// one of this. An entry too old to name its machine counts, and so does one
+/// of an HPGL cutter, whose results have no material machine.
 #[test]
-fn last_good_on_needs_the_same_plotter() {
+fn last_good_here_is_of_this_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lines = Vec::new();
+    for (id, machine, day) in [
+        ("old", None, 1),
+        ("mine", Some("m-0123456789abcdef"), 2),
+        ("theirs", Some("m-there"), 3),
+    ] {
+        let date = format!("2026-12-0{day}T10:00:00Z");
+        let [cut, result] = worked_felt(id, "cameo-2", None, &date);
+        let mut cut: Value = serde_json::from_str(&cut).unwrap();
+        cut.as_object_mut().unwrap().remove("machine_id");
+        if let Some(m) = machine {
+            cut["machine_id"] = json!(m);
+        }
+        lines.extend([cut.to_string(), result]);
+    }
+    let of = |lines: &[String]| {
+        write_text_lines(&dir, lines);
+        let log = cutlog::read(dir.path());
+        assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+        log.last_good_here("felt", "cameo-2", &here(), None)
+            .map(|e| e.id.clone())
+    };
+    assert_eq!(of(&lines).as_deref(), Some("mine"));
+    assert_eq!(of(&lines[..2]).as_deref(), Some("old"));
+    assert_eq!(of(&lines[4..]), None);
+
+    let mut result: Value = serde_json::from_str(&lines[3]).unwrap();
+    result["record"]["machine"] = json!("");
+    let mut cut: Value = serde_json::from_str(&lines[2]).unwrap();
+    let export = [cut.to_string(), result.to_string()];
+    assert_eq!(of(&export), None, "an export's values were the other app's");
+    cut["language"] = json!("hpgl");
+    let hpgl = [cut.to_string(), result.to_string()];
+    assert_eq!(of(&hpgl).as_deref(), Some("mine"));
+}
+
+#[test]
+fn last_good_here_needs_the_same_plotter() {
     let dir = tempfile::tempdir().unwrap();
     write_text_lines(
         &dir,
@@ -1785,13 +1832,24 @@ fn last_good_on_needs_the_same_plotter() {
     let log = cutlog::read(dir.path());
     assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
     assert_eq!(log.last_good("felt").unwrap().id, "a");
-    assert_eq!(log.last_good_on("felt", "cameo-2", None).unwrap().id, "a");
-    assert!(log.last_good_on("felt", "cameo-4", None).is_none());
-    assert!(log.last_good_on("vinyl", "cameo-2", None).is_none());
+    assert_eq!(
+        log.last_good_here("felt", "cameo-2", &here(), None)
+            .unwrap()
+            .id,
+        "a"
+    );
+    assert!(
+        log.last_good_here("felt", "cameo-4", &here(), None)
+            .is_none()
+    );
+    assert!(
+        log.last_good_here("vinyl", "cameo-2", &here(), None)
+            .is_none()
+    );
 }
 
 #[test]
-fn last_good_on_matches_the_cut_intent() {
+fn last_good_here_matches_the_cut_intent() {
     let dir = tempfile::tempdir().unwrap();
     let mut lines = Vec::new();
     lines.extend(worked_felt(
@@ -1810,7 +1868,7 @@ fn last_good_on_matches_the_cut_intent() {
     let log = cutlog::read(dir.path());
     assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
     let on = |intent| {
-        log.last_good_on("felt", "cameo-2", intent)
+        log.last_good_here("felt", "cameo-2", &here(), intent)
             .map(|e| e.id.clone())
     };
     assert_eq!(on(Some(CutIntent::Kiss)).as_deref(), Some("kiss"));
@@ -1835,7 +1893,7 @@ fn last_good_on_matches_the_cut_intent() {
     write_text_lines(&dir, &lines);
     let log = cutlog::read(dir.path());
     let on = |intent| {
-        log.last_good_on("felt", "cameo-2", intent)
+        log.last_good_here("felt", "cameo-2", &here(), intent)
             .map(|e| e.id.clone())
     };
     assert_eq!(on(Some(CutIntent::Through)).as_deref(), Some("plain"));

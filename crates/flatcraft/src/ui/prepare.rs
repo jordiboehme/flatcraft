@@ -2603,7 +2603,7 @@ fn recall_now(
             .blade(id)
             .map_or_else(|| id.to_string(), |b| b.name.clone())
     };
-    flatcraft_engine::recall::recall(log, &profile.id, &[now], &name)
+    flatcraft_engine::recall::recall(log, &profile.id, &machine.id, &[now], &name)
 }
 
 /// [`snapshot`], plus the job input when `want_job` is true. Shapes with
