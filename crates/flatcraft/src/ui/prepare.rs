@@ -1864,10 +1864,6 @@ pub struct Snapshot {
     /// ([`recall_now`]). Empty elsewhere, on an export machine (that app
     /// sets the values), the Simulator and a pen step.
     pub recall: Vec<flatcraft_engine::recall::StepRecall>,
-    /// The newest cut with the active step's material rated Worked on the
-    /// machine a send goes to, in the Prepare workspace only: with that
-    /// machine's preset and the step's cut intent ([`good_now`]).
-    pub good_here: Option<flatcraft_engine::cutlog::CutEntry>,
     /// The cut geometry the canvas draws (see [`cutview`]): `None` before
     /// the first build of this document, or without a plotter and a
     /// material.
@@ -2610,27 +2606,6 @@ fn recall_now(
     flatcraft_engine::recall::recall(log, &profile.id, &[now], &name)
 }
 
-/// The newest good cut of `step`'s material on the machine a send goes to
-/// (`choice`), for the Material card. `None` where no cut of the material is
-/// one of this machine's: without a machine (the Simulator), on an export,
-/// whose other app sets the values, and for a pen step.
-fn good_now(
-    step: &flatcraft_core::document::Step,
-    material: Option<&MaterialProfile>,
-    choice: &super::cut_bar::MachineChoice,
-    log: &flatcraft_engine::cutlog::CutLog,
-) -> Option<flatcraft_engine::cutlog::CutEntry> {
-    let (machine, profile) = (choice.machine.as_ref()?, choice.cut_plotter.as_ref()?);
-    if step.tool == flatcraft_core::document::Tool::Pen
-        || matches!(profile.protocol, flatcraft_device::Protocol::Export { .. })
-    {
-        return None;
-    }
-    let intent = material.map(|m| m.cut_intent);
-    log.last_good_here(&step.material_id, &profile.id, &machine.id, intent)
-        .cloned()
-}
-
 /// [`snapshot`], plus the job input when `want_job` is true. Shapes with
 /// more than [`INLINE_ELEMENTS`] path elements are built on a worker
 /// thread; until one is ready the object shows its last shape (or none),
@@ -3048,9 +3023,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             }
             _ => None,
         };
-        // What differs from the last good cut, and that cut on this machine:
-        // worked out again only when what they read changed.
-        let last_good = if in_cut {
+        // What differs from the last good cut: worked out again only when
+        // what it reads changed.
+        let recall = if in_cut {
             let key: super::cut::RecallKey = (
                 doc_id,
                 st.revision(),
@@ -3061,20 +3036,14 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 choice.machine.clone(),
                 s.prefs.default_material.clone(),
             );
-            let found = match recall_cached {
-                Some((k, found)) if k == key => found,
-                _ => {
-                    app.ui.cut.recall_builds += 1;
-                    super::cut::LastGood {
-                        recall: recall_now(&s, active_step, &choice, &cut_log),
-                        here: good_now(active_step, material.as_ref(), &choice, &cut_log),
-                    }
-                }
+            let recall = match recall_cached {
+                Some((k, r)) if k == key => r,
+                _ => recall_now(&s, active_step, &choice, &cut_log),
             };
-            app.ui.cut.recall_cache = Some((key, found.clone()));
-            found
+            app.ui.cut.recall_cache = Some((key, recall.clone()));
+            recall
         } else {
-            Default::default()
+            Vec::new()
         };
         runner = Arc::clone(&s.jobs);
         let clipboard = s.clipboard_info();
@@ -3367,8 +3336,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             // Filled in below, off the lock.
             rate_now: None,
             last_good: cut_log.last_good(&step_material_id).cloned(),
-            recall: last_good.recall,
-            good_here: last_good.here,
+            recall,
             cut: None,
             nothing_cut: HashMap::new(),
             links,

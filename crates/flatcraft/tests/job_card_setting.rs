@@ -727,7 +727,6 @@ fn the_test_cut_hint_has_a_force_ladder_button() {
     let mut h = tall(&dir, &s);
     job_panel(&mut h, &s);
     to_cut(&mut h);
-    common::fold_material_card(&mut h);
     h.get_by_label(materials::TEST_CUT_TITLE);
     assert!(!disabled(&h, text::LADDER));
     assert!(card_says(
@@ -842,7 +841,6 @@ fn the_cut_bar_picker_matches_the_job_card() {
     save_setting(&s, "kraft-paper", 12, None);
     let mut h = tall(&dir, &s);
     to_cut(&mut h);
-    common::fold_material_card(&mut h);
     open_picker(&mut h);
     h.get_by_label(materials::RECENT);
     h.get_by_label(text::TRIED_HERE);
@@ -1116,4 +1114,34 @@ fn an_old_search_never_comes_back() {
     h.run(); // run: the bare picker alone, no workers to wait for
     let field = h.get_by_role_and_label(Role::TextInput, materials::PICKER_SEARCH);
     assert_eq!(field.value().as_deref(), Some(""));
+}
+
+/// A pen draws every line once, whatever the passes say: the Cut values
+/// summary and the "This job" line name the one pass that is sent.
+#[test]
+fn a_pen_step_says_one_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    run(
+        &s,
+        "job.set_overrides",
+        json!({ "speed": 4, "force": 11, "passes": 2 }),
+    );
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    let line = texts(&h)
+        .into_iter()
+        .find(|l| l.starts_with("This job: "))
+        .expect("the line");
+    assert!(line.starts_with("This job: speed 4, force 11"), "{line}");
+    assert!(!line.contains("passes"), "{line}");
+    press(&mut h, "Cut values");
+    let painted = common::painted_texts(&h);
+    let summary = painted
+        .iter()
+        .find(|t| t.starts_with("Speed ") && t.contains(" \u{b7} Force "))
+        .unwrap_or_else(|| panic!("no summary in {painted:?}"));
+    assert!(summary.contains("Force 11 \u{b7} 1 pass"), "{summary}");
 }

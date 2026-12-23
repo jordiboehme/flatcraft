@@ -27,7 +27,6 @@ use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
 use crate::ui::icons::{self, Icon};
 use crate::ui::inspector::blocks;
-use crate::ui::press::Spot;
 use crate::ui::rails::{self, Side, SidePanel, Summary};
 use crate::ui::settings::set_name;
 use crate::ui::theme::Tokens;
@@ -106,7 +105,7 @@ pub struct Panel<'a> {
     /// Where the ladder and the narrow one can go.
     pub rooms: [TestRoom; 2],
     /// The buttons drawn so far that need [`Spot`].
-    pub(super) spots: std::cell::RefCell<Vec<Spot<Do>>>,
+    pub(super) spots: std::cell::RefCell<Vec<Spot>>,
 }
 
 /// The notes field while it is shown: the material it belongs to, the
@@ -144,6 +143,14 @@ fn line(ui: &mut Ui, s: &str, ink: egui::Color32, title: &str, hint: &str) -> eg
     );
     card(&r, title, hint, None, false);
     r
+}
+
+/// A button of the details whose click must mean what the person saw: its
+/// widget and what it asks for.
+#[derive(Debug, Clone)]
+pub(super) struct Spot {
+    pub id: egui::Id,
+    pub ask: Do,
 }
 
 /// Notes what a click on the button `r` asks for.

@@ -239,7 +239,7 @@ pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves betwee
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 32] = [
+pub const ROWS: [Row; 31] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -385,16 +385,6 @@ pub const ROWS: [Row; 32] = [
             "The details of the picked material, on the right of Materials. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
         "materials details right sidebar rail fold layout",
-    ),
-    pref(
-        "panel_material",
-        Page::Panels,
-        "Side panels",
-        "Material panel",
-        Card::Text(
-            "The material of the step, on the left of Prepare. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
-        ),
-        "material card prepare step values left sidebar rail fold layout",
     ),
     pref(
         "ribbon_pins",
@@ -604,7 +594,6 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "panel_journal" => to.panel_journal = from.panel_journal,
         "panel_machine_list" => to.panel_machine_list = from.panel_machine_list,
         "panel_material_details" => to.panel_material_details = from.panel_material_details,
-        "panel_material" => to.panel_material = from.panel_material,
         "default_strategy" => to.default_strategy = from.default_strategy,
         "hidden_tips" => to.hidden_tips.clone_from(&from.hidden_tips),
         "mat_color_light" => to.mat_color_light = from.mat_color_light,
@@ -1632,7 +1621,6 @@ fn panels(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
             ("panel_journal", &mut d.panel_journal),
             ("panel_machine_list", &mut d.panel_machine_list),
             ("panel_material_details", &mut d.panel_material_details),
-            ("panel_material", &mut d.panel_material),
         ] {
             row_ui(ui, cx, id, |ui| {
                 segmented(ui, &t, row(id), v, &PANEL_CHOICES, false);
@@ -2175,7 +2163,6 @@ mod tests {
             panel_journal: PanelUser::Collapsed,
             panel_machine_list: PanelUser::Open,
             panel_material_details: PanelUser::Open,
-            panel_material: PanelUser::Open,
             default_strategy: CutStrategy::Fast,
             recent_details: Vec::new(),
             panel_sections: Default::default(),

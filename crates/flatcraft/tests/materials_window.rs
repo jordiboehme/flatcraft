@@ -153,7 +153,6 @@ fn every_way_leads_to_materials() {
     // The material picker's last entry, on the Prepare bar.
     let material = job_material(&s);
     go(&mut h, Workspace::Prepare);
-    common::fold_material_card(&mut h);
     h.get_by_label("Material").click();
     h.run_plan();
     // The last entry: below the fold of the list.
@@ -5369,4 +5368,86 @@ fn the_reason_shows_once_with_an_unsaved_design() {
         assert_eq!(notices(&h).len(), 1, "close {close}: {:?}", notices(&h));
     }
     assert!(app(&h).ui.unsaved.is_some());
+}
+
+/// The first click of a double-click leads to Materials, the second one
+/// falls on a row there: it picks no other material and puts none on the
+/// step. True for every way in that is a button on a design's screen.
+#[test]
+fn a_double_click_on_a_way_in_hits_nothing_there() {
+    use flatcraft::ui::cut_bar::{BarGroup, EDIT_MATERIAL, footer_name};
+    use flatcraft::ui::rails::SidePanel;
+    let guide = flatcraft::ui::cut::guide_link(flatcraft_engine::patterns::GuideSetting::Force);
+    for way in [text::BROWSE, EDIT_MATERIAL, text::OPEN_IN, guide.as_str()] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        if way == guide {
+            let params = json!({ "preset": "everything", "width_mm": 280 });
+            run_cmd(&s, "tools.test_patterns", params);
+        } else {
+            import_square(&s);
+        }
+        set_material(&s, "copy-paper");
+        select_none(&s);
+        // The details are a rail at 1000 pt, so the list is as wide as the
+        // panels of the other screens.
+        let on_the_bar = [text::BROWSE, EDIT_MATERIAL].contains(&way);
+        let w = if on_the_bar { 1400.0 } else { 1000.0 };
+        let mut h = harness_sized(&dir, s.clone(), [w, 900.0], 8, |a| a);
+        for panel in [SidePanel::Settings, SidePanel::Cut] {
+            app_mut(&mut h)
+                .ui
+                .prepare
+                .panels
+                .set_collapsed(panel, false);
+        }
+        let place = if way == text::OPEN_IN {
+            Workspace::Layout
+        } else {
+            Workspace::Prepare
+        };
+        go(&mut h, place);
+        h.run_plan();
+        if way == text::BROWSE {
+            h.get_by_label("Material").click();
+        } else if way == EDIT_MATERIAL {
+            in_window(&h, Role::Button, &footer_name(BarGroup::Material)).click();
+        }
+        h.run_plan();
+        let find = |h: &AppHarness| {
+            let mut all = h.query_all_by_label(way);
+            all.next().unwrap_or_else(|| panic!("no {way}")).rect()
+        };
+        h.query_all_by_label(way).next().unwrap().scroll_to_me();
+        h.run_plan();
+        let at = find(&h).center();
+        let ctx = h.ctx.clone();
+        ctx.options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+        h.hover_at(at);
+        for _ in 0..12 {
+            h.step();
+        }
+        let before = undo_len(&s);
+        common::double_click_at(&mut h, at);
+        h.run_plan();
+        assert!(is_open(&h), "{way}");
+        let row = h
+            .query_all_by_role(Role::ListItem)
+            .find(|n| n.rect().contains(at));
+        assert!(
+            row.is_some(),
+            "{way}: the second click falls on a row, {at:?}"
+        );
+        assert_eq!(st(&h).selected.as_deref(), Some("copy-paper"), "{way}");
+        assert_eq!(job_material(&s), "copy-paper", "{way}");
+        assert_eq!(undo_len(&s), before, "{way}");
+        assert_eq!(notices(&h), Vec::<String>::new(), "{way}");
+        // A click after it is one like any other.
+        for _ in 0..12 {
+            h.step();
+        }
+        common::click_at(&mut h, at);
+        h.run_plan();
+        assert_ne!(st(&h).selected.as_deref(), Some("copy-paper"), "{way}");
+    }
 }
