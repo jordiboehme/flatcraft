@@ -3091,9 +3091,16 @@ impl Recent {
         old
     }
 
-    /// Writes the log. A session reads a changed one again.
+    /// Writes the log. A session reads a changed one again, by its length
+    /// and its time. Two writes of one length can fall into one tick of the
+    /// clock of Windows, so each gets a later time than the one before.
     fn put_log(&self, text: &str) {
-        std::fs::write(cutlog::path(self.config()), text).unwrap();
+        let path = cutlog::path(self.config());
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, text).unwrap();
+        let f = std::fs::File::options().write(true).open(&path).unwrap();
+        f.set_modified(before + std::time::Duration::from_secs(1))
+            .unwrap();
     }
 
     /// Every case of `cases` changes the file of `entry` and comes to
