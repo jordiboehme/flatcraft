@@ -18,7 +18,7 @@ use flatcraft::ui::settings_window::search;
 use flatcraft::ui::{Action, Workspace, simulate};
 use flatcraft_engine::jobs::state::Payload;
 use flatcraft_engine::machines::{MachineId, Machines};
-use flatcraft_engine::start::Edge;
+use flatcraft_engine::start::{Edge, RollFrom};
 use flatcraft_mcp::SharedSession;
 use kurbo::{Point, Rect};
 use serde_json::json;
@@ -729,6 +729,7 @@ fn any_order(from: u64, runs: u64) {
     let (mut backs, mut notices, mut gone) = (0, 0, 0);
     // Changes of a preset, their Undos, and values it does not allow.
     let (mut in_place, mut copies, mut changes_back, mut too_much) = (0, 0, 0, 0);
+    let mut turned = 0;
     for run_no in from + 1..=from + runs {
         let mut seed = run_no.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let dir = tempfile::tempdir().unwrap();
@@ -769,7 +770,25 @@ fn any_order(from: u64, runs: u64) {
             // 1: an Undo or a Redo, 2: the Undo of a notice.
             let mut back = 0;
             let mut old_ones: Vec<Option<MachineId>> = Vec::new();
-            let what = match next(&mut seed, 28) {
+            let what = match next(&mut seed, 32) {
+                // Where the roll of a machine comes from.
+                28..=31 => {
+                    let id = any(&mut seed);
+                    let from = [RollFrom::Behind, RollFrom::Front][next(&mut seed, 2)];
+                    let old = lock(&s).machines.get(&id).unwrap().profile_id.clone();
+                    let of = |s: &SharedSession| {
+                        let g = lock(s);
+                        let on = &g.machines.get(&id).unwrap().profile_id;
+                        RollFrom::of(&g.profiles.plotter(on).unwrap())
+                    };
+                    let before = of(&s);
+                    let done = app_mut(&mut h).turn_roll(&id, from);
+                    // Only a cutter with nothing but rolls has it.
+                    assert_eq!(done, before.is_some());
+                    assert_eq!(of(&s), before.map(|_| from));
+                    turned += usize::from(before.is_some_and(|b| b != from));
+                    format!("{from:?} for {id:?} on {old}: {done}")
+                }
                 // The values of a machine's preset: "Save for ...", in place
                 // or in a copy.
                 22..=25 => {
@@ -1041,8 +1060,9 @@ fn any_order(from: u64, runs: u64) {
         }
     }
     eprintln!(
-        "{asked} times every answer was the same, {backs} Undos and Redos, {gone} left a value out, {notices} Undos of a notice, {in_place} presets changed in place, {copies} in a copy, {changes_back} taken back, {too_much} times a value the preset does not allow"
+        "{asked} times every answer was the same, {backs} Undos and Redos, {gone} left a value out, {notices} Undos of a notice, {in_place} presets changed in place, {copies} in a copy, {changes_back} taken back, {too_much} times a value the preset does not allow, {turned} rolls turned"
     );
+    assert!(turned > 0, "no roll turned");
 }
 
 /// Materials names the machine the design goes to and shows its setting.

@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use crate::cutgeom::Knife;
 use crate::job::JOIN_TOLERANCE_MM;
+use crate::machines::{self, MachineKind};
 use crate::mirror::{CutFlip, MirrorFacts, cut_flip};
 use crate::offset::links::{LeftOut, is_cut, is_cut_or_was, left_out};
 use crate::roll;
@@ -48,6 +49,36 @@ pub fn edge(plotter: &PlotterProfile) -> Edge {
         Edge::Bottom
     } else {
         Edge::Top
+    }
+}
+
+/// Where the roll of a cutter hangs, for a person who stands in front of it.
+/// It is no value of its own: a preset that mirrors the feed starts at the
+/// end of the canvas, as it is with a roll behind the cutter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RollFrom {
+    Behind,
+    Front,
+}
+
+impl RollFrom {
+    /// What `plotter` is set to, for a plotter over USB that takes nothing
+    /// but rolls; `None` for all others.
+    pub fn of(plotter: &PlotterProfile) -> Option<Self> {
+        let rolls = !plotter.media.is_empty() && plotter.media.iter().all(Media::is_roll);
+        (rolls && machines::kind(plotter) == MachineKind::Usb).then(|| match edge(plotter) {
+            Edge::Bottom => Self::Behind,
+            Edge::Top => Self::Front,
+        })
+    }
+
+    /// Sets `plotter` to it: a turn of the whole job by 180 degrees, so both
+    /// axes change and a cut is never mirrored.
+    pub fn set(self, plotter: &mut PlotterProfile) {
+        if Self::of(plotter).is_some_and(|now| now != self) {
+            plotter.axis.mirror_x = !plotter.axis.mirror_x;
+            plotter.axis.mirror_y = !plotter.axis.mirror_y;
+        }
     }
 }
 

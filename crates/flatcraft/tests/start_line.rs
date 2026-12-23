@@ -1712,3 +1712,63 @@ fn a_right_click_on_the_band_opens_its_menu() {
     right_click(&mut h, at);
     assert!(entry(&h, DEFAULT).is_none());
 }
+
+/// While the band is held the roll reaches exactly up to it: out of the
+/// roll it is plain, the vinyl that is added, and into it the roll ends there.
+#[test]
+fn the_roll_goes_with_the_held_band() {
+    for (id, width) in [(JINKA, 200.0), (CAMEO, 304.8)] {
+        for by in [30.0, -25.0] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = if id == JINKA {
+                jinka(&dir)
+            } else {
+                cameo(&dir)
+            };
+            rect_at(&s, 90.0, 100.0, 20.0, 20.0);
+            run(&s, "job.set_start_at_origin", json!({ "distance_mm": 40 }));
+            let mut h = prepare(&dir, &s);
+            let (old, _) = line(&mut h);
+            let out = if id == JINKA { 1.0 } else { -1.0 };
+            let at = grab(&mut h, 60.0);
+            pull(&mut h, at, by);
+            let view = app(&h).ui.cut.view;
+            let edge = old + out * by;
+            let held = held_band(&h);
+            let inner = if id == JINKA {
+                held.top()
+            } else {
+                held.bottom()
+            };
+            let inner = view.screen_to_mm(egui::pos2(0.0, inner)).y;
+            assert!((inner - edge).abs() < 0.2, "{id} {by}: {inner} {edge}");
+            // No sheet beyond the band, and one that ends at it.
+            let ends: Vec<f64> = sheets(&h, view, width)
+                .iter()
+                .filter(|r| (r.height() - 12.0 / f64::from(view.px_per_mm)).abs() > 0.1)
+                .map(|r| if id == JINKA { r.y1 } else { -r.y0 })
+                .collect();
+            let end = ends.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            assert!((end - out * edge).abs() < 0.2, "{id} {by}: {ends:?} {edge}");
+            // The hatch of the waste stays out of what is added, and ends at
+            // the band too.
+            let last = if by > 0.0 { old } else { edge };
+            let clip = app(&h).ui.cut.canvas_rect;
+            // output: what the last frame painted is the state to read
+            for c in &h.output().shapes {
+                let egui::Shape::LineSegment { points, .. } = &c.shape else {
+                    continue;
+                };
+                let d = points[1] - points[0];
+                let slanted = d.x.abs() > 20.0 && (d.x.abs() - d.y.abs()).abs() < 0.1;
+                if !slanted || !clip.contains_rect(c.clip_rect) {
+                    continue;
+                }
+                let r = c.clip_rect;
+                let y = if id == JINKA { r.bottom() } else { r.top() };
+                let y = view.screen_to_mm(egui::pos2(0.0, y)).y;
+                assert!(out * (y - last) < 0.2, "{id} {by}: {y} past {last}");
+            }
+        }
+    }
+}

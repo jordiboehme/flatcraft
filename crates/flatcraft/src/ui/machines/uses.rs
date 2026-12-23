@@ -800,7 +800,7 @@ impl FlatCraftApp {
     ) -> bool {
         // Another FlatCraft may have given the preset to a machine.
         self.reload_machines();
-        let (preset, own, stored, busy) = {
+        let (preset, own, stored, file) = {
             let s = lock(&self.session);
             let Some(m) = s.machines.get(id) else {
                 return false;
@@ -809,8 +809,7 @@ impl FlatCraftApp {
             let file = stored
                 .as_ref()
                 .is_ok_and(|p| machines::kind(p) == MachineKind::File);
-            let busy = !file && s.preset_held(id) == Some(PRESET_BUSY);
-            (m.profile_id.clone(), own_values(&s, m), stored, busy)
+            (m.profile_id.clone(), own_values(&s, m), stored, file)
         };
         let stored = match stored {
             Ok(p) => p,
@@ -824,15 +823,20 @@ impl FlatCraftApp {
         if changed == stored {
             return true;
         }
-        if busy {
-            self.toast(Toast::warning(PRESET_BUSY));
-            return false;
-        }
         let change = move |p: &mut PlotterProfile| *p = changed;
         if !own {
             return self.copy_for(id, &preset, said, change);
         }
-        let done = presets::change_stored(&mut lock(&self.session), &preset, change);
+        let done = {
+            let mut s = lock(&self.session);
+            // An agent may have sent a job meanwhile.
+            if !file && s.preset_held(id) == Some(PRESET_BUSY) {
+                drop(s);
+                self.toast(Toast::warning(PRESET_BUSY));
+                return false;
+            }
+            presets::change_stored(&mut s, &preset, change)
+        };
         match done {
             Err(why) => {
                 self.toast(Toast::error(why));

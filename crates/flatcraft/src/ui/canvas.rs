@@ -1939,7 +1939,7 @@ pub fn show(
         &auto_group::preview_ghosts(snap),
     );
     canvas_snap::draw(&painter, &view, snap, st, mat_rgb, contrast);
-    draw_area(&painter, snap, &view, t, contrast);
+    draw_area(&painter, snap, snap.area, &view, t, contrast);
     // The frames of the Auto-arrange groups the selection or the pointer
     // is on.
     let hover = resp.hover_pos().filter(|_| !framing).map(|p| {
@@ -3356,15 +3356,17 @@ pub(crate) fn draw_ghosts(
     }
 }
 
-/// Shows the band of an uncalibrated mat and outlines the cutting area.
+/// Shows the band of an uncalibrated mat and outlines the cutting area
+/// `area`, the snapshot's.
 pub(crate) fn draw_area(
     painter: &egui::Painter,
     snap: &Snapshot,
+    area: Option<kurbo::Rect>,
     view: &CanvasView,
     t: &Tokens,
     contrast: Color32,
 ) {
-    if let Some(area) = snap.area.filter(|_| !snap.roll_is_guide()) {
+    if let Some(area) = area.filter(|_| !snap.roll_is_guide()) {
         let a = view.rect_to_screen(area);
         let uncalibrated = snap
             .mat

@@ -43,10 +43,12 @@ use flatcraft_engine::machines::{
     self, EjectReason, MachineId, MachineKind, Machines, MarkKind, SaveTo,
 };
 use flatcraft_engine::session::Origin;
+use flatcraft_engine::start::RollFrom;
 
 use super::dialog::{Answer, Dialog, Kind};
 use super::files::FileRequest;
 use super::groups::card;
+use super::machines::roll::{self, Roll};
 use super::machines::uses;
 use super::machines_panel::{self, Status};
 use super::metrics;
@@ -383,6 +385,8 @@ pub(crate) enum Do {
     PickPlotter(MachineId, Option<String>),
     /// The Plotter preset choice: the preset the machine cuts with.
     PickPreset(MachineId, String),
+    /// Where the roll of the machine comes from.
+    TurnRoll(MachineId, flatcraft_engine::start::RollFrom),
     /// "Use it for ..." on the page of this preset.
     UsePreset(MachineId, String),
     /// "Show its settings": this preset in Presets.
@@ -425,6 +429,8 @@ pub(crate) struct Row {
     /// The Plotter preset choice of a machine over USB; filled for the
     /// picked machine only (its family is resolved once a frame).
     preset_row: Option<PresetRow>,
+    /// Where its roll comes from, for a machine that takes only rolls.
+    roll: Option<Roll>,
     /// The Format choices of a File Output machine: the File presets, id
     /// and name. Empty for the other kinds.
     formats: Vec<(String, String)>,
@@ -651,6 +657,14 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
         let active: Vec<JobView> = mine.iter().map(|j| (*j).clone()).collect();
         let sending = app.devices.sending.contains(&m.id);
         let elsewhere = app.devices.elsewhere.contains(&m.id);
+        // Why its preset cannot change now.
+        let held = if sending || elsewhere || !mine.is_empty() {
+            Some(PRESET_BUSY)
+        } else if m.has_mark() {
+            Some(PRESET_MARKED)
+        } else {
+            None
+        };
         let reset = machines_panel::shows_reset(m, sending || elsewhere);
         let idle = match &profile {
             Some(p) if kind == Some(MachineKind::Usb) => {
@@ -708,13 +722,12 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
             preset_row: (kind == Some(MachineKind::Usb)).then(|| PresetRow {
                 current: m.profile_id.clone(),
                 choices: Vec::new(),
-                why: if sending || elsewhere || !mine.is_empty() {
-                    Some(PRESET_BUSY)
-                } else if m.has_mark() {
-                    Some(PRESET_MARKED)
-                } else {
-                    None
-                },
+                why: held,
+            }),
+            roll: profile.as_ref().and_then(RollFrom::of).map(|now| Roll {
+                machine: m.id.clone(),
+                now,
+                why: held.or_else(|| roll::page_waits(&app.ui.profiles, &m.profile_id)),
             }),
             formats: if kind == Some(MachineKind::File) {
                 formats.clone()
@@ -1174,6 +1187,9 @@ pub(crate) fn details_ui(
     }
     if let Some(p) = &row.preset_row {
         preset_ui(ui, t, row, p, out);
+    }
+    if let Some(r) = &row.roll {
+        roll::row(ui, t, r, out);
     }
     if let Some(b) = &row.blade {
         blade_ui(ui, t, row, b, out);
@@ -1700,6 +1716,9 @@ impl FlatCraftApp {
                 Do::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
                 Do::PickPlotter(id, serial) => self.pick_plotter(&id, serial),
                 Do::PickPreset(id, preset) => self.pick_preset(&id, &preset),
+                Do::TurnRoll(id, from) => {
+                    self.turn_roll(&id, from);
+                }
                 Do::UsePreset(id, preset) => self.use_shown_preset(&id, &preset),
                 Do::ShowPreset(preset) => {
                     // The picked machine stays the picked one.

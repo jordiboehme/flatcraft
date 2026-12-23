@@ -32,6 +32,7 @@ use flatcraft_path::{Alignment, Toolpath, ToolpathKind};
 use super::canvas::{self, CanvasView};
 use super::inspector::blocks;
 use super::jobs::tree::Swatch;
+use super::machines::roll::Roll;
 use super::prepare::Snapshot;
 use super::rails::{self, Side, SidePanel};
 use super::save_offer::{NO_FOLDER_FILE, OfferState, SAVE_BUSY, SAVING_FIRST, Where};
@@ -535,6 +536,8 @@ pub struct CutState {
     pub view_doc: Option<u64>,
     /// The move and the length of the roll the view was fitted for.
     view_start: Option<(kurbo::Vec2, f64)>,
+    /// The end of the roll where the cut began then.
+    view_edge: Option<flatcraft_engine::start::Edge>,
     /// The band at the start of the roll is held.
     pub start_drag: Option<StartDrag>,
     /// The document and revision in which a drag set the distance: with the
@@ -768,6 +771,7 @@ impl Default for CutState {
             fit_pending: true,
             view_doc: None,
             view_start: None,
+            view_edge: None,
             start_drag: None,
             hold_job: None,
             view_fitted: None,
@@ -1192,6 +1196,7 @@ pub fn main_view(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: 
         .frame(egui::Frame::new().fill(t.bg))
         .show(ui, |ui| {
             let rect = ui.max_rect();
+            let roll = app.roll_of(snap);
             cut_canvas(
                 ui,
                 rect,
@@ -1201,6 +1206,7 @@ pub fn main_view(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: 
                 (
                     app.ui.prepare.show_grid,
                     app.ui.prepare.show_material_colours,
+                    roll.as_ref(),
                 ),
                 actions,
             );
@@ -3707,6 +3713,40 @@ impl StartDrag {
     }
 }
 
+/// The roll while the band at its start is held: it reaches up to the band.
+/// More room is plain, the vinyl that is added.
+struct HeldRoll {
+    roll: Option<flatcraft_engine::roll::RollExtent>,
+    /// The snapshot's area on that roll.
+    area: Option<kurbo::Rect>,
+    /// A roll is counted from the top of the canvas on. Where the start is
+    /// up there, the view of the roll moves with it.
+    view: CanvasView,
+}
+
+impl HeldRoll {
+    fn of(snap: &Snapshot, view: &CanvasView, drag: Option<&StartDrag>) -> Self {
+        let mut out = Self {
+            roll: snap.roll,
+            area: snap.area,
+            view: *view,
+        };
+        let (Some(drag), Some(roll)) = (drag, &mut out.roll) else {
+            return out;
+        };
+        let more = drag.moved_mm();
+        roll.length_mm += more;
+        roll.used.y1 += more;
+        if let Some(area) = &mut out.area {
+            area.y1 += more;
+        }
+        if roll.edge == flatcraft_engine::start::Edge::Top {
+            out.view.offset.y -= more as f32 * view.px_per_mm;
+        }
+        out
+    }
+}
+
 /// Where the band at the start of the roll lies on the screen.
 struct StartBand {
     band: Rect,
@@ -3793,8 +3833,22 @@ impl StartBand {
     }
 }
 
-fn start_words(painter: &egui::Painter, t: &Tokens) -> Arc<egui::Galley> {
-    painter.layout_no_wrap(START_LINE_UNKNOWN.into(), metrics::small(), t.text)
+/// The words at the start: of the roll, where the machine knows where the
+/// roll comes from.
+fn start_text(snap: &Snapshot) -> &'static str {
+    let known = snap.choice.machine.is_some()
+        && (snap.plotter.as_ref())
+            .and_then(flatcraft_engine::start::RollFrom::of)
+            .is_some();
+    if known {
+        START_LINE
+    } else {
+        START_LINE_UNKNOWN
+    }
+}
+
+fn start_words(painter: &egui::Painter, snap: &Snapshot, t: &Tokens) -> Arc<egui::Galley> {
+    painter.layout_no_wrap(start_text(snap).into(), metrics::small(), t.text)
 }
 
 /// Band, words and dot under the pointer: the card, the menu of a right
@@ -3803,12 +3857,12 @@ fn start_words(painter: &egui::Painter, t: &Tokens) -> Arc<egui::Galley> {
 fn start_grip(
     ui: &Ui,
     painter: &egui::Painter,
-    rect: Rect,
-    snap: &Snapshot,
+    (snap, roll): (&Snapshot, Option<&Roll>),
     st: &mut CutState,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) -> bool {
+    let rect = st.canvas_rect;
     let b = StartBand::of(rect, &st.view, snap, st.start_drag.as_ref());
     let b = b.filter(|b| st.start_drag.is_some() || b.in_view());
     let Some(b) = b else {
@@ -3831,11 +3885,11 @@ fn start_grip(
         }
     };
     let id = ui.scope_id().with("flatcraft-start-line");
-    let words = part(b.words(start_words(painter, t).size()));
+    let words = part(b.words(start_words(painter, snap, t).size()));
     let words = ui.interact(words, id, sense);
     if st.start_drag.is_none() {
         words.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, START_LINE_UNKNOWN)
+            egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, start_text(snap))
         });
     }
     let band = ui.interact(part(b.band), id.with("band"), sense);
@@ -3879,11 +3933,11 @@ fn start_grip(
         // It lies over the canvas, which still scrolls under it.
         canvas::scroll_over(ui, &grip, &mut st.view);
         let card = start_line_card(snap);
-        super::groups::card(&words, START_LINE_UNKNOWN, &card, None, false);
+        super::groups::card(&words, start_text(snap), &card, None, false);
         // As wide as the canvas, so its card opens at the pointer.
-        super::groups::card_at_pointer(&on_band, START_LINE_UNKNOWN, &card, None, !b.above);
+        super::groups::card_at_pointer(&on_band, start_text(snap), &card, None, !b.above);
     }
-    grip.context_menu(|ui| start_menu(ui, snap, actions));
+    grip.context_menu(|ui| start_menu(ui, snap, roll, actions));
     let bright = held || drags && grip.hovered();
     if bright {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -3900,33 +3954,43 @@ pub fn default_gap(mm: f64) -> String {
 pub const DEFAULT_GAP_CARD: &str = "Puts back your default from Settings, Jobs. A project keeps the distance you drag the band to or type in the Machine list.";
 pub const DEFAULT_GAP_NOW: &str = "The job has this distance already.";
 
-/// The menu of a right click on the band: the switch and the default
-/// distance. Everything in it has another place too.
-fn start_menu(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+/// The menu of a right click on the band: the switch, the default distance,
+/// and where the roll comes from on a machine that takes only rolls.
+/// Everything in it has another place too.
+fn start_menu(ui: &mut Ui, snap: &Snapshot, roll: Option<&Roll>, actions: &mut Vec<Action>) {
     use super::cut_bar::{SET_START, START, START_GAP_OFF, start_card, tick};
+    use super::machines::roll;
     super::theme::cut_selection(ui.visuals_mut());
     ui.set_min_width(190.0);
     let on = snap.job.start_at_origin;
-    let mut entry = |ui: &mut Ui, ticked, name: &str, card: &str, why: Option<&str>, params| {
+    let mut entry = |ui: &mut Ui, ticked, name: &str, card: &str, why: Option<&str>, action| {
         let text = (tick(ui, ticked), name.to_string());
         let r = ui.add_enabled(why.is_none(), egui::Button::selectable(ticked, text));
         settings::set_name(ui, &r, name);
         super::groups::card(&r, name, card, why, true);
         if r.clicked() {
-            actions.push(Action::run(snap.doc_id, SET_START, params));
+            actions.push(action);
             ui.close();
         }
     };
-    let params = serde_json::json!({ "on": !on });
-    entry(ui, on, START, &start_card(snap), None, params);
+    let set = |params| Action::run(snap.doc_id, SET_START, params);
+    let turn = set(serde_json::json!({ "on": !on }));
+    entry(ui, on, START, &start_card(snap), None, turn);
     let name = default_gap(f64::from_bits(snap.roll_gap));
     let why = if !on {
         Some(START_GAP_OFF)
     } else {
         snap.job.start_gap_mm.is_none().then_some(DEFAULT_GAP_NOW)
     };
-    let params = serde_json::json!({ "distance_mm": null });
-    entry(ui, false, &name, DEFAULT_GAP_CARD, why, params);
+    let default = set(serde_json::json!({ "distance_mm": null }));
+    entry(ui, false, &name, DEFAULT_GAP_CARD, why, default);
+    let Some(r) = roll else { return };
+    ui.separator();
+    for from in roll::BOTH {
+        let turn = Action::TurnRoll(r.machine.clone(), from);
+        let name = roll::entry(from);
+        entry(ui, from == r.now, name, roll::ROLL_CARD, r.why, turn);
+    }
 }
 
 /// Draws the band at the start of the roll with its arrows the way the roll
@@ -3949,7 +4013,7 @@ fn draw_start_words(
     ui: &Ui,
     painter: &egui::Painter,
     b: &StartBand,
-    drag: Option<&StartDrag>,
+    (snap, drag): (&Snapshot, Option<&StartDrag>),
     t: &Tokens,
 ) {
     let ring = Stroke::new(metrics::SPACE_2, t.start_band_ink);
@@ -3957,7 +4021,7 @@ fn draw_start_words(
     painter.circle(b.dot, ORIGIN_DOT, yellow, ring);
     let Some(drag) = drag else {
         // Readable on the roll too, where a zoomed view pushes them there.
-        let galley = start_words(painter, t);
+        let galley = start_words(painter, snap, t);
         let words = b.words(galley.size());
         painter.rect_filled(words.expand(metrics::SPACE_2), 0.0, t.bg);
         painter.galley(words.min, galley, t.text);
@@ -4028,7 +4092,7 @@ fn draw_band_arrows(painter: &egui::Painter, band: Rect, from: f32, out: f32, t:
 
 /// The words at the start line.
 pub const START_LINE: &str = "Start of the roll";
-/// The words while FlatCraft does not know where the roll comes from.
+/// The words where the machine does not say where the roll comes from.
 pub const START_LINE_UNKNOWN: &str = "The cut starts here";
 /// The card of the start line when the job lies elsewhere than in Layout.
 pub const MOVED_CARD: &str = "The cut starts at the dot. FlatCraft moved your job there, so it lies elsewhere than in Layout. Turn off Start at the origin beside the Mat to cut it where Layout shows it.";
@@ -4048,7 +4112,7 @@ fn cut_canvas(
     snap: &Snapshot,
     st: &mut CutState,
     t: &Tokens,
-    (show_grid, show_material_colours): (bool, bool),
+    (show_grid, show_material_colours, roll): (bool, bool, Option<&Roll>),
     actions: &mut Vec<Action>,
 ) {
     st.canvas_rect = rect;
@@ -4063,6 +4127,11 @@ fn cut_canvas(
         .hold_job
         .take_if(|then| *then != (snap.doc_id, snap.doc_rev))
         .is_some_and(|(doc, _)| doc == snap.doc_id);
+    // The other end of the roll: what stands beside it needs its room there.
+    let edge = snap.roll.map(|r| r.edge);
+    if std::mem::replace(&mut st.view_edge, edge) != edge {
+        st.fit_pending = true;
+    }
     if st.view_start != start {
         match (st.view_start, start) {
             (Some((then, _)), Some((now, _))) if hold => {
@@ -4113,16 +4182,29 @@ fn cut_canvas(
         canvas::navigate(ui, &resp, &mut st.view);
     }
     let painter = ui.painter_at(rect);
-    let bright = start_grip(ui, &painter, rect, snap, st, t, actions);
+    let bright = start_grip(ui, &painter, (snap, roll), st, t, actions);
     let view = st.view;
+    let HeldRoll {
+        roll,
+        area,
+        view: roll_view,
+    } = HeldRoll::of(snap, &view, st.start_drag.as_ref());
     let (mat_rgb, contrast) =
-        canvas::draw_mat(&painter, rect, snap, snap.roll, &view, show_grid, t);
+        canvas::draw_mat(&painter, rect, snap, roll, &roll_view, show_grid, t);
     let sim_view = st.sim_view;
     // Kept material and waste, under everything the plan draws, unless
     // the Show group hides it (the simulation always shows it).
     if let (Some(job), Some(area), true) = (st.job(), snap.area, st.show.kept || sim_view) {
+        // Where the held band cuts the roll off, the picture ends too.
+        let sheet = match (&st.start_drag, roll) {
+            (Some(_), Some(r)) => {
+                let all = kurbo::Rect::new(0.0, 0.0, r.width_mm, r.length_mm);
+                painter.with_clip_rect(rect.intersect(roll_view.rect_to_screen(all)))
+            }
+            _ => painter.clone(),
+        };
         st.kept
-            .draw(ui.ctx(), &painter, &view, &job, area, mat_rgb, t);
+            .draw(ui.ctx(), &sheet, &view, &job, area, mat_rgb, t);
     }
     let band = StartBand::of(rect, &view, snap, st.start_drag.as_ref())
         .filter(StartBand::in_view)
@@ -4254,9 +4336,9 @@ fn cut_canvas(
             painter.galley(at - Vec2::new(0.0, size.y), galley, t.text_dim);
         }
     }
-    canvas::draw_area(&painter, snap, &view, t, contrast);
+    canvas::draw_area(&painter, snap, area, &roll_view, t, contrast);
     if let Some(band) = &band {
-        draw_start_words(ui, &painter, band, st.start_drag.as_ref(), t);
+        draw_start_words(ui, &painter, band, (snap, st.start_drag.as_ref()), t);
     }
     canvas::draw_rulers(&painter, rect, &view, t);
 }

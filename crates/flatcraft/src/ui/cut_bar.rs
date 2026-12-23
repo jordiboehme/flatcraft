@@ -2288,7 +2288,10 @@ impl MachineChoice {
         if let Some(m) = &self.machine {
             (self.ahead, self.written) = runner.machine_summary(&m.id);
         }
-        for (id, _) in &self.presets {
+        // The one it goes to also for where its roll comes from.
+        let there = self.machine.iter().map(|m| &m.id);
+        let more = there.filter(|id| self.presets.iter().all(|(p, _)| p != *id));
+        for id in self.presets.iter().map(|(id, _)| id).chain(more) {
             let busy =
                 elsewhere.contains(id) || runner.sending_on(id) || runner.machine_summary(id).0 > 0;
             let marked = || {

@@ -745,6 +745,12 @@ pub enum Action {
         machine: flatcraft_engine::machines::MachineId,
         preset: String,
     },
+    /// Where the roll of this machine comes from, from the menu of the start
+    /// of the roll ([`FlatCraftApp::turn_roll`]).
+    TurnRoll(
+        flatcraft_engine::machines::MachineId,
+        flatcraft_engine::start::RollFrom,
+    ),
     /// The Send key: sends the job of document `doc_id` like the Send
     /// button, only in Prepare and only when the button could be pressed;
     /// otherwise a notice says why.
@@ -3970,6 +3976,9 @@ impl FlatCraftApp {
                 preset,
             } => {
                 self.pick_preset_for(doc_id, &machine, &preset);
+            }
+            Action::TurnRoll(machine, from) => {
+                self.turn_roll(&machine, from);
             }
             Action::Send { doc_id, plotter_id } => {
                 // The first send that goes through folds the test cut card

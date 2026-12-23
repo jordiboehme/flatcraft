@@ -12,6 +12,7 @@
 pub mod bar;
 pub mod designs;
 pub mod list;
+pub mod roll;
 pub mod save_bar;
 pub mod uses;
 pub(crate) mod values;
