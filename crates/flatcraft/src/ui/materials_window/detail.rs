@@ -33,7 +33,8 @@ use crate::ui::theme::Tokens;
 use crate::ui::{IconLook, icon_button, metrics, outcome};
 
 /// The job the window's buttons act on: the open document's active step.
-/// `None` when the person came from Home.
+/// `None` when the person came from Home, or the plotter preset of the
+/// design is gone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobContext {
     pub doc_id: u64,
@@ -94,6 +95,8 @@ pub struct Panel<'a> {
     /// The force range of the machine's plotter.
     pub force_range: [u8; 2],
     pub job: Option<&'a JobContext>,
+    /// Why the job's actions are dimmed without a job ([`Shown::no_job`]).
+    pub no_job: &'static str,
     /// Why no force ladder can be added now (an export, another machine
     /// than the job's, a full job).
     pub ladder_why: Option<&'a str>,
@@ -221,7 +224,7 @@ fn confidence_hint(c: Confidence) -> &'static str {
 /// another machine (F11).
 fn job_why(p: &Panel) -> Option<String> {
     let Some(job) = p.job else {
-        return Some(text::NO_DOCUMENT.into());
+        return Some(p.no_job.into());
     };
     if job.pen {
         return Some(crate::ui::inspector::job::PEN_VALUES_WHY.into());
@@ -237,8 +240,7 @@ fn job_why(p: &Panel) -> Option<String> {
 
 /// The rail: the picked material's name.
 pub(crate) fn summary(cx: &FrameCx<'_>) -> Summary {
-    let picked = cx.app.ui.materials.detail();
-    let name = picked.map(|d| d.material.display_name());
+    let name = cx.app.ui.materials.picked_name();
     Summary {
         parts: vec![name.unwrap_or_else(|| text::NONE_PICKED_RAIL.to_string())],
         dot: None,
@@ -576,7 +578,7 @@ fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
         |ui| {
             blocks::buttons_line(ui, |ui| {
                 let use_why = match p.job {
-                    None => Some(text::NO_DOCUMENT.to_string()),
+                    None => Some(p.no_job.to_string()),
                     Some(j) if j.material == p.canonical => {
                         Some(text::USE_IN_JOB_ALREADY.to_string())
                     }

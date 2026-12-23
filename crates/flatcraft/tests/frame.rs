@@ -274,7 +274,7 @@ fn jobs_is_the_fourth_workspace() {
     assert_eq!(switcher::holds(W::Jobs), "Job \u{b7} Again \u{b7} List");
     assert_eq!(
         switcher::FOOTER,
-        "Layout and Prepare work on the open document. Jobs follows what your machines do, and the Journal remembers every job."
+        "Layout, Prepare and Materials work on the open document. Jobs follows your machines, and the Journal remembers every job."
     );
     assert_eq!(W::Jobs.saved_key(), None);
     assert_eq!(W::from_saved("Jobs"), None);

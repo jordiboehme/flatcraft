@@ -4204,11 +4204,6 @@ fn undo_in_the_notice(h: &mut AppHarness) {
 /// several; its card has all of a line that is cut short.
 #[test]
 fn the_line_names_the_step_and_the_design() {
-    assert_eq!(text::target(None, "Felt coasters"), "Felt coasters");
-    assert_eq!(
-        text::target(Some(2), "Felt coasters"),
-        "Step 2 of Felt coasters"
-    );
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -4224,15 +4219,60 @@ fn the_line_names_the_step_and_the_design() {
     let heads = in_window(&h, Role::Button, text::COL_BRAND).rect();
     assert!(line.bottom() <= heads.top(), "{line:?} {heads:?}");
 
+    // Several steps: the name of the active one, as Prepare shows it.
+    let on = |what: &str| format!("Puts materials on: {what}");
+    let ids = |s: &SharedSession| -> Vec<u32> {
+        let g = s.lock().unwrap();
+        g.doc().document.job.steps.iter().map(|x| x.id.0).collect()
+    };
     run_cmd(&s, "steps.add", json!({}));
-    let second = s.lock().unwrap().doc().document.job.steps[1].id.0;
+    let [first, second] = ids(&s)[..] else {
+        panic!("two steps")
+    };
     show_step(&s, second);
     h.run_plan();
-    assert!(says(&h, "Puts materials on: Step 2 of Untitled 1"));
-    // Its place in the job counts, not its id.
+    assert!(says(&h, &on("Step 2 of Untitled 1")));
+    // Moved to the front it keeps its name.
     run_cmd(&s, "steps.move", json!({ "id": second, "index": 0 }));
     h.run_plan();
-    assert!(says(&h, "Puts materials on: Step 1 of Untitled 1"));
+    assert!(says(&h, &on("Step 2 of Untitled 1")), "moved");
+    // Renamed.
+    run_cmd(&s, "steps.set", json!({ "id": second, "name": "Kiss cut" }));
+    h.run_plan();
+    assert!(says(&h, &on("Kiss cut of Untitled 1")), "renamed");
+    // Two of one name: the place in the job tells them apart.
+    run_cmd(&s, "steps.add", json!({}));
+    let new = ids(&s).into_iter().find(|id| ![first, second].contains(id));
+    let third = new.expect("a third step");
+    run_cmd(&s, "steps.move", json!({ "id": third, "index": 2 }));
+    run_cmd(&s, "steps.set", json!({ "id": third, "name": "Kiss cut" }));
+    show_step(&s, second);
+    h.run_plan();
+    assert!(
+        says(&h, &on("Kiss cut (1 of 3) of Untitled 1")),
+        "the first"
+    );
+    show_step(&s, third);
+    h.run_plan();
+    assert!(says(&h, &on("Kiss cut (3 of 3) of Untitled 1")), "the last");
+    // The notice says it the same way.
+    pick(&mut h, "vellum");
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    let said = "Vellum is on Kiss cut (3 of 3) of Untitled 1 now. Locked and loaded.";
+    assert_eq!(notices(&h), [said]);
+    app_mut(&mut h).ui.toasts.clear();
+    // Deleted: one of the name is left, then one step.
+    run_cmd(&s, "steps.remove", json!({ "id": third }));
+    show_step(&s, second);
+    h.run_plan();
+    assert!(
+        says(&h, &on("Kiss cut of Untitled 1")),
+        "one of the name left"
+    );
+    run_cmd(&s, "steps.remove", json!({ "id": first }));
+    h.run_plan();
+    assert!(says(&h, &on("Untitled 1")), "one step left");
 
     // A saved design has its file's name; a long one is cut, and whole in
     // the card.
@@ -4243,7 +4283,7 @@ fn the_line_names_the_step_and_the_design() {
         st_mut(&mut h).view = view;
         h.set_size(egui::vec2(900.0, 900.0));
         h.run_plan();
-        let whole = text::target_line(&text::target(Some(1), long.trim()));
+        let whole = on(long.trim());
         let cut_short = common::painted(&h).iter().any(|shape| match shape {
             egui::Shape::Text(t) => t.galley.text() == whole && t.galley.elided,
             _ => false,
@@ -4257,6 +4297,10 @@ fn the_line_names_the_step_and_the_design() {
         h.run_plan();
         h.run_plan();
         assert!(shows(&h, text::TARGET_HINT), "its card");
+        assert_eq!(
+            text::TARGET_HINT,
+            "This is the step a material goes on when you press Use this material. To pick another one, go to Prepare or Layout, or click the tab of another design."
+        );
         assert_eq!(
             h.query_all_by_label(&whole).count(),
             2,
@@ -4391,10 +4435,12 @@ fn back_leads_where_the_person_came_from() {
     import_square(&s);
     let mut h = tall(&dir, &s);
     quick_cards(&mut h);
-    for (from, name) in [
-        (Workspace::Prepare, "Back to Prepare"),
-        (Workspace::Layout, "Back to Layout"),
-        (Workspace::Home, "Back to Home"),
+    let design = "Goes back to your design. What you changed here stays.";
+    let home = "Goes back to Home. What you changed here stays.";
+    for (from, name, card) in [
+        (Workspace::Prepare, "Back to Prepare", design),
+        (Workspace::Layout, "Back to Layout", design),
+        (Workspace::Home, "Back to Home", home),
     ] {
         for through_jobs in [false, true] {
             go(&mut h, from);
@@ -4402,10 +4448,7 @@ fn back_leads_where_the_person_came_from() {
                 go(&mut h, Workspace::Jobs);
             }
             open(&mut h);
-            assert!(
-                card_says(&mut h, Role::Button, name, text::BACK_HINT),
-                "{name}"
-            );
+            assert!(card_says(&mut h, Role::Button, name, card), "{name}");
             press(&mut h, name);
             assert_eq!(app(&h).ui.workspace, from, "{name}, {through_jobs}");
         }
@@ -4458,4 +4501,444 @@ fn a_refused_ladder_stays_in_materials() {
     assert!(is_open(&h), "still in Materials");
     assert_eq!(steps(&s, 0).len(), 1);
     assert_eq!(notices(&h).len(), 1, "why: {:?}", notices(&h));
+}
+
+// ------------------------------------------------- what a click counts for
+
+/// What a click in Materials can change: the steps, how many designs there
+/// are and how many records (a setting is one).
+type State = (Vec<(String, Option<u8>)>, usize, usize);
+
+fn state(s: &SharedSession) -> State {
+    let steps = steps(s, 0);
+    let g = s.lock().unwrap();
+    (steps, g.docs.len(), g.cut_log().records().len())
+}
+
+/// Presses the button `name`, with `meanwhile` just before the press or, with
+/// `down`, while the mouse button is down. Returns what stood after
+/// `meanwhile` and what stands after the click.
+fn click_with(
+    h: &mut AppHarness,
+    s: &SharedSession,
+    name: &str,
+    down: bool,
+    meanwhile: impl Fn(),
+) -> (State, State) {
+    in_window(h, Role::Button, name).scroll_to_me();
+    h.run_plan();
+    let n = in_window(h, Role::Button, name);
+    assert!(!n.accesskit_node().is_disabled(), "{name} can be pressed");
+    let at = n.rect().center();
+    h.hover_at(at);
+    h.run_plan();
+    if !down {
+        meanwhile();
+    }
+    mouse(h, at, true);
+    if down {
+        meanwhile();
+        h.step();
+    }
+    let before = state(s);
+    mouse(h, at, false);
+    (before, state(s))
+}
+
+/// Every button that reads or writes the job counts for the job the person
+/// saw: a force an agent sets just before the press, or while the button is
+/// down, never becomes the person's own setting, and nothing else is
+/// written. The next click counts.
+#[test]
+fn a_value_an_agent_set_meanwhile_is_never_taken() {
+    for (name, material) in [
+        (text::SAVE_SETTING, "copy-paper"),
+        (text::HIGHER, "copy-paper"),
+        (text::USE_THIS, "copy-paper"),
+        (text::USE_IN_JOB, "vellum"),
+        (text::LADDER, "copy-paper"),
+        (text::NARROW, "copy-paper"),
+    ] {
+        for down in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = session(&dir);
+            import_square(&s);
+            set_material(&s, "copy-paper");
+            rated_wide_ladder(&s);
+            // The ladder's own steps go: the design has one again.
+            while steps(&s, 0).len() > 1 {
+                let last = s
+                    .lock()
+                    .unwrap()
+                    .doc()
+                    .document
+                    .job
+                    .steps
+                    .last()
+                    .unwrap()
+                    .id
+                    .0;
+                run_cmd(
+                    &s,
+                    "steps.remove",
+                    json!({ "id": last, "objects": "delete" }),
+                );
+            }
+            run_cmd(&s, "job.set_overrides", json!({ "force": 10 }));
+            let mut h = tall(&dir, &s);
+            go(&mut h, Workspace::Prepare);
+            open(&mut h);
+            pick(&mut h, material);
+            let agent = || {
+                run_cmd(&s, "job.set_overrides", json!({ "force": 30 }));
+            };
+            let (before, after) = click_with(&mut h, &s, name, down, agent);
+            assert_eq!(after, before, "{name}, down: {down}");
+            h.run_plan();
+            let (before, after) = click_with(&mut h, &s, name, down, || ());
+            assert_ne!(after, before, "{name}: the next click counts");
+        }
+    }
+}
+
+/// The machine of the job counts too: with another one the numbers mean
+/// something else. Also for a person who came from Home.
+#[test]
+fn a_machine_an_agent_picked_meanwhile_is_never_taken() {
+    for from in [Workspace::Prepare, Workspace::Home] {
+        let dir = tempfile::tempdir().unwrap();
+        // The same model as File Output's, so every value stays: only the
+        // machine changes.
+        let plotters = dir.path().join("profiles/plotters");
+        std::fs::create_dir_all(&plotters).unwrap();
+        std::fs::write(
+            plotters.join("desk.toml"),
+            "id = \"desk\"\nname = \"Desk\"\ninherits = \"silhouette-cameo-2\"\n",
+        )
+        .unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        set_material(&s, "copy-paper");
+        add_named_machine(&s, "desk", "Desk Cameo");
+        let mut h = tall(&dir, &s);
+        go(&mut h, from);
+        open(&mut h);
+        pick(&mut h, "vellum");
+        let agent = || {
+            run_cmd(&s, "job.set_plotter", json!({ "id": "desk" }));
+        };
+        let name = if from == Workspace::Home {
+            text::LADDER
+        } else {
+            text::USE_IN_JOB
+        };
+        let (before, after) = click_with(&mut h, &s, name, false, agent);
+        assert_eq!(after, before, "from {from:?}");
+    }
+}
+
+/// The numbers on the buttons count: a result that lands before the press
+/// moves the suggestion, and the click that was meant for the old number
+/// sets nothing.
+#[test]
+fn a_suggestion_that_moved_meanwhile_is_never_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    let higher = |h: &AppHarness| {
+        let d = detail(h);
+        lower_standard_higher(d.pools[0].1.as_ref().unwrap(), [1, 33])[2]
+    };
+    let old = higher(&h);
+    let lands = || {
+        for force in [20, 22, 24] {
+            add_paper(&s, force, Through::Yes);
+            add_paper(&s, force - 6, Through::No);
+        }
+    };
+    let (before, after) = click_with(&mut h, &s, text::HIGHER, false, lands);
+    assert_ne!(higher(&h), old, "it moved");
+    assert_eq!(after, before);
+}
+
+/// Leaving the notes field with the click on a button is no change of what
+/// the button reads: the notes are saved, and the click counts.
+#[test]
+fn a_click_out_of_the_notes_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    let at = in_window(&h, Role::Button, text::SAVE_SETTING)
+        .rect()
+        .center();
+    type_notes(&mut h, "Curls.");
+    let records = state(&s).2;
+    h.hover_at(at);
+    h.run_plan();
+    mouse(&mut h, at, true);
+    mouse(&mut h, at, false);
+    h.run_plan();
+    assert_eq!(stored_notes(&s, "copy-paper").as_deref(), Some("Curls."));
+    assert_eq!(state(&s).2, records + 1, "the setting");
+}
+
+// ------------------------------------------------- notes that cannot be written
+
+/// Puts a file where the folder of the own materials goes, so nothing there
+/// can be written; dropped, all is as it was.
+struct Blocked {
+    own: std::path::PathBuf,
+    away: std::path::PathBuf,
+    had: bool,
+}
+
+impl Blocked {
+    fn new(dir: &tempfile::TempDir) -> Self {
+        let own = dir.path().join("materials");
+        let away = dir.path().join("materials-away");
+        let had = own.exists();
+        if had {
+            std::fs::rename(&own, &away).unwrap();
+        }
+        std::fs::write(&own, "in the way").unwrap();
+        Self { own, away, had }
+    }
+}
+
+impl Drop for Blocked {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.own).unwrap();
+        if self.had {
+            std::fs::rename(&self.away, &self.own).unwrap();
+        }
+    }
+}
+
+/// The person closes the window; returns whether it stays.
+fn close_the_window(h: &mut AppHarness) -> bool {
+    let got = common::capture(h, |h| {
+        let id = egui::ViewportId::ROOT;
+        let viewport = h.input_mut().viewports.entry(id).or_default();
+        viewport.events.push(egui::ViewportEvent::Close);
+        h.step();
+        let viewport = h.input_mut().viewports.entry(id).or_default();
+        viewport.events.clear();
+        h.run_plan();
+    });
+    got.viewport.contains(&egui::ViewportCommand::CancelClose)
+}
+
+/// Notes that cannot be saved hold the window once, with the reason; the
+/// second close goes through. Notes that can be saved hold nothing.
+#[test]
+fn notes_that_cannot_be_saved_hold_the_window_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    type_notes(&mut h, "Curls.");
+    let blocked = Blocked::new(&dir);
+    assert!(close_the_window(&mut h), "the first close");
+    assert_eq!(notices(&h).len(), 1, "why: {:?}", notices(&h));
+    let field = in_window(&h, Role::MultilineTextInput, text::NOTES_FIELD);
+    assert_eq!(field.value().as_deref(), Some("Curls."), "still there");
+    assert!(!close_the_window(&mut h), "the second close");
+    drop(blocked);
+    assert!(!close_the_window(&mut h));
+    assert_eq!(stored_notes(&s, "copy-paper").as_deref(), Some("Curls."));
+    // Another time it holds again.
+    type_notes(&mut h, " Use a new blade.");
+    let _blocked = Blocked::new(&dir);
+    assert!(close_the_window(&mut h), "another time");
+}
+
+/// The system may end FlatCraft without asking the window: the notes are
+/// saved all the same.
+#[test]
+fn the_notes_are_saved_on_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    type_notes(&mut h, "Curls.");
+    eframe::App::on_exit(app_mut(&mut h), None);
+    assert_eq!(stored_notes(&s, "copy-paper").as_deref(), Some("Curls."));
+}
+
+/// Notes go with a material that was deleted, and stay when it could not be.
+#[test]
+fn notes_go_only_with_a_material_that_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let own = own_vinyl(&s, "My vinyl", "");
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, &own);
+    type_notes(&mut h, "Curls.");
+    let blocked = Blocked::new(&dir);
+    press(&mut h, text::DELETE);
+    in_window(&h, Role::Button, text::DELETE_CONFIRM).click();
+    h.run_plan();
+    assert!(st(&h).form_open(), "refused");
+    in_window(&h, Role::Button, text::KEEP).click();
+    h.run_plan();
+    let field = in_window(&h, Role::MultilineTextInput, text::NOTES_FIELD);
+    assert_eq!(field.value().as_deref(), Some("Curls."), "kept");
+    drop(blocked);
+    app_mut(&mut h).ui.toasts.clear();
+    press(&mut h, text::DELETE);
+    // Typed and refused before, saved with the click that left the field or
+    // not: they are gone with the material.
+    in_window(&h, Role::Button, text::DELETE_CONFIRM).click();
+    h.run_plan();
+    assert!(!st(&h).form_open());
+    go(&mut h, Workspace::Jobs);
+    assert_eq!(stored_notes(&s, &own), None);
+    assert_eq!(notices(&h), Vec::<String>::new(), "no word about them");
+}
+
+// ------------------------------------------------- which design is meant
+
+/// "+" after Home opens a design the person means, as a click on a tab does;
+/// a tab that is not there any more says nothing about a design.
+#[test]
+fn only_a_design_that_opened_is_picked() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Home);
+    open(&mut h);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::Switch(987_654)]);
+    h.run_plan();
+    assert_eq!(app(&h).ui.place, Workspace::Home, "no such design");
+    app_mut(&mut h).apply(&ctx, vec![Action::NewDocument]);
+    h.run_plan();
+    assert!(is_open(&h));
+    assert_eq!(app(&h).ui.place, Workspace::Layout, "a new design");
+    pick(&mut h, "vellum");
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(steps(&s, 1), [("vellum".to_string(), None)]);
+}
+
+/// The preset of the design's plotter is gone: nothing can go on the step.
+/// The line still names the design, and what is dimmed says that a machine
+/// is missing, not a project.
+#[test]
+fn a_design_without_its_plotter_asks_for_a_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    s.lock().unwrap().doc_mut().document.job.plotter_id = "gone".into();
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "vellum");
+    quick_cards(&mut h);
+    assert!(says(&h, "Puts materials on: Untitled 1"));
+    // No machine, no numbers: the details say why, and not that nothing is
+    // picked.
+    let missing = "The plotter preset of this design is missing. Pick a machine in the toolbar to see the numbers.";
+    h.get_by_label(missing);
+    assert!(h.query_by_label(text::PICK_ONE).is_none());
+    st_mut(&mut h).machine = Some(file_output(&s));
+    h.run_plan();
+    let why = flatcraft::ui::cut::NO_PLOTTER;
+    for name in [
+        text::USE_IN_JOB,
+        text::SAVE_SETTING,
+        text::LADDER,
+        text::NARROW,
+    ] {
+        assert!(disabled_button(&h, name), "{name}");
+        assert!(card_says(&mut h, Role::Button, name, why), "{name}");
+    }
+    let row = "Vellum, any brand";
+    let hint = "Pick a machine first, in the Prepare bar: then a double-click or Enter";
+    assert!(card_says(&mut h, Role::ListItem, row, hint));
+    let before = state(&s);
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(state(&s), before);
+}
+
+/// A dialog over Materials has the keys: the arrows move no pick behind it.
+#[test]
+fn a_dialog_keeps_the_keys_from_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    app_mut(&mut h).ui.about.open = true;
+    h.run_plan();
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_eq!(st(&h).selected.as_deref(), Some("copy-paper"));
+    app_mut(&mut h).ui.about.open = false;
+    h.run_plan();
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_ne!(st(&h).selected.as_deref(), Some("copy-paper"));
+}
+
+/// A new material shows in the filters and in the line at the foot.
+#[test]
+fn the_filters_follow_new_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    h.get_by_label("14 types \u{b7} 6 products \u{b7} 0 reports \u{b7} 0 of your cuts");
+    own_vinyl(&s, "Night sky", "Moonfoil");
+    h.run_plan();
+    h.get_by_label("14 types \u{b7} 7 products \u{b7} 0 reports \u{b7} 0 of your cuts");
+    in_window(&h, Role::ComboBox, text::BRAND).click();
+    h.run_plan();
+    // The cell of the row reads the same; the choice is a button.
+    in_window(&h, Role::Button, "Moonfoil").click();
+    h.run_plan();
+    assert_eq!(st(&h).brand_filter.as_deref(), Some("Moonfoil"));
+}
+
+/// The bar measures itself again when the name of the units changes: after a
+/// machine with a longer one it unfolds again at the same width.
+#[test]
+fn the_materials_bar_unfolds_after_a_longer_name() {
+    use flatcraft::ui::collapse::{self, Level};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let short = file_output(&s);
+    let long = export_machine(&s, "cricut-design-space-svg");
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
+    open(&mut h);
+    let level = |h: &AppHarness| collapse::level(&h.ctx, mw::bar::bar_id()).expect("drawn");
+    let to = |h: &mut AppHarness, m: &MachineId| {
+        st_mut(h).machine = Some(m.clone());
+        h.run_plan();
+        level(h)
+    };
+    // The width at which only the short name fits.
+    let found = (880..1300).rev().step_by(5).any(|w| {
+        h.set_size(egui::vec2(w as f32, 900.0));
+        h.run_plan();
+        let full = to(&mut h, &short) == Level::Full;
+        full && to(&mut h, &long) != Level::Full
+    });
+    assert!(found, "a width where the longer name folds the bar");
+    assert_eq!(to(&mut h, &short), Level::Full, "it unfolds again");
 }

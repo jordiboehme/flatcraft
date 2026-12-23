@@ -9,9 +9,10 @@
 //! open design, from a snapshot of its own ([`FlatCraftApp::pump_materials`]),
 //! without a plan. A person who came from Home ([`crate::ui::UiState::place`])
 //! only looks around, and everything on the job is dimmed. A click counts
-//! only for the step and the machine that showed when the person pressed
-//! ([`Target`]): when a tab, an agent or a closed design changed it in
-//! between, nothing is written.
+//! only for what the person saw when they pressed ([`Seen`]): the design, its
+//! step, all of the job's values and the numbers of the details. When a tab,
+//! an agent or a closed design changed any of it in between, nothing is
+//! written.
 //!
 //! The rows are the engine's ([`materials::rows`]) and are built again
 //! only when the material data, the cut log, the presets, the machine,
@@ -42,7 +43,7 @@ use std::sync::Arc;
 use egui::{Rect, Ui};
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
 use flatcraft_engine::materials::{self, CutValues, Detail, HiddenPoint, NarrowWhy, Row, RowQuery};
-use flatcraft_engine::session::Session;
+use flatcraft_engine::session::{Origin, Session};
 use flatcraft_engine::test_project::{MatTest, TestRoom};
 use flatcraft_materials::facts::MaterialGroup;
 use flatcraft_materials::mapping::Mapping;
@@ -55,7 +56,10 @@ use super::frame::FrameCx;
 use super::materials::{LadderPages, MachineFor, TestCutCache};
 use super::prepare::{self, Snapshot};
 use super::toasts::{Toast, ToastAction, UNDO_USED_CARD};
-use super::{Action, FlatCraftApp, Workspace, cut_bar, lock, person_text, settings_window};
+use super::{
+    Action, FlatCraftApp, OTHER_DOC_ACTIVE, Workspace, cut, cut_bar, lock, person_text,
+    settings_window,
+};
 
 pub(crate) use self::detail::{content as detail_content, summary as detail_summary};
 pub(crate) use self::parts::view;
@@ -102,10 +106,9 @@ pub struct MaterialsWindowState {
     drawn_from: Option<(Shown, Option<Snapshot>)>,
     /// What the person asked for in this frame.
     asked: Vec<Do>,
-    /// What the job's buttons worked on in the last frame, and when the
-    /// person pressed.
-    seen: Option<Target>,
-    aimed: Option<Target>,
+    /// What the person saw in the last frame, and when they pressed.
+    seen: Option<Seen>,
+    aimed: Option<Seen>,
     /// Scroll the selected row into view on the next frame.
     scroll_to_selected: bool,
     /// The scroll place of the list last frame, in points.
@@ -117,6 +120,9 @@ pub struct MaterialsWindowState {
     /// Typed notes that could not be saved, by material: the field shows
     /// them again, so nothing typed is lost.
     unsaved_notes: std::collections::BTreeMap<String, String>,
+    /// The frame in which the window was kept open for such notes. It is
+    /// kept open once: the next close goes through.
+    held_open: Option<u64>,
     /// The graph's view and what it drew last frame.
     graph: graph::GraphState,
     /// The open form (one at a time).
@@ -151,22 +157,44 @@ struct Cache {
     list_builds: u64,
 }
 
-/// What a click in Materials works on: the design, its active step and the
-/// machine the job is for.
-#[derive(Debug, Clone, PartialEq)]
-struct Target {
-    doc_id: u64,
-    step: u32,
-    machine: Option<MachineId>,
+/// What the person saw in one frame that a click in Materials works on or
+/// takes values from.
+#[derive(Debug, Clone)]
+struct Seen {
+    /// The design and its active step; `None`: they came from Home.
+    design: Option<(u64, u32)>,
+    /// The job of that step: its material, its machine and its values.
+    job: Option<JobContext>,
+    /// The details with the numbers the buttons set, and what they are for.
+    numbers: Option<(DetailKey, Arc<Detail>)>,
 }
 
-impl Target {
-    fn of(snap: &Snapshot, job: Option<&JobContext>) -> Self {
+impl Seen {
+    fn of(s: &Shown, snap: Option<&Snapshot>, detail: Option<&DetailData>) -> Self {
         Self {
-            doc_id: snap.doc_id,
-            step: snap.active_step.0,
-            machine: job.and_then(|j| j.machine.clone()),
+            design: snap.map(|x| (x.doc_id, x.active_step.0)),
+            job: s.job.clone(),
+            numbers: detail.and_then(|d| Some((d.key.clone(), d.detail.clone()?))),
         }
+    }
+
+    fn same_job(&self, other: &Self) -> bool {
+        self.design == other.design && self.job == other.job
+    }
+
+    /// Whether the details have the same numbers for the same machine and
+    /// blade. The notes and the tips are no numbers.
+    fn same_numbers(&self, other: &Self) -> bool {
+        let (Some((a, x)), Some((b, y))) = (&self.numbers, &other.numbers) else {
+            return self.numbers.is_none() && other.numbers.is_none();
+        };
+        let of = |k: &DetailKey| {
+            let k = k.clone();
+            (k.id, k.plotter, k.machine, k.blade, k.new_blade_at)
+        };
+        of(a) == of(b)
+            && (Arc::ptr_eq(x, y)
+                || (x.setting == y.setting && x.pools == y.pools && x.cuts == y.cuts))
     }
 }
 
@@ -174,7 +202,7 @@ impl Target {
 #[derive(Debug)]
 struct DetailData {
     key: DetailKey,
-    detail: Option<Detail>,
+    detail: Option<Arc<Detail>>,
     /// Why "Narrow it down" has no ladder; `None`: it has one.
     narrow: Option<NarrowWhy>,
     type_name: String,
@@ -288,7 +316,17 @@ impl MaterialsWindowState {
     /// The selected material's details as the panel shows them.
     #[doc(hidden)]
     pub fn detail(&self) -> Option<&Detail> {
-        self.cache.detail.as_ref()?.detail.as_ref()
+        self.cache.detail.as_ref()?.detail.as_deref()
+    }
+
+    /// The name of the picked material, also when there are no details of it.
+    fn picked_name(&self) -> Option<String> {
+        if let Some(d) = self.detail() {
+            return Some(d.material.display_name());
+        }
+        let id = self.selected.as_ref()?;
+        let row = self.cache.rows.iter().find(|r| &r.id == id)?;
+        Some(row.product.clone().unwrap_or_else(|| row.type_name.clone()))
     }
 
     /// The part of the plane the graph shows (tests).
@@ -377,6 +415,18 @@ struct Shown {
     pub ladder_why: Option<String>,
     /// Where the ladder and the narrow one can go.
     pub rooms: [TestRoom; 2],
+}
+
+impl Shown {
+    /// Why nothing can be done with the job while there is none: the person
+    /// came from Home, or the plotter preset of the design is gone.
+    fn no_job(&self) -> &'static str {
+        if self.target.is_some() {
+            cut::NO_PLOTTER
+        } else {
+            text::NO_DOCUMENT
+        }
+    }
 }
 
 /// The person's machine a job on the active document's plotter cuts on
@@ -578,7 +628,7 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
     let can_link = !forms::link_targets(s, &key.id).is_empty();
     st.cache.detail = Some(DetailData {
         key,
-        detail,
+        detail: detail.map(Arc::new),
         narrow,
         type_name,
         canonical,
@@ -769,11 +819,15 @@ enum Do {
 }
 
 impl Do {
-    /// It writes to the design, or takes its values.
-    fn works_on_the_design(&self) -> bool {
+    /// It writes to the job, or takes values of it or of the details.
+    fn reads_the_job(&self) -> bool {
         matches!(
             self,
-            Do::Use(_) | Do::SetValues { .. } | Do::SaveSetting | Do::ForceLadder { .. }
+            Do::Use(_)
+                | Do::SetValues { .. }
+                | Do::SaveSetting
+                | Do::SaveCut(..)
+                | Do::ForceLadder { .. }
         )
     }
 }
@@ -806,6 +860,14 @@ impl FlatCraftApp {
         let w = self.ui.workspace;
         if matches!(w, Workspace::Home | Workspace::Layout | Workspace::Prepare) {
             self.ui.place = w;
+        }
+    }
+
+    /// The person said which design they mean, by its tab or a new one:
+    /// Materials works on it, also after Home.
+    pub(crate) fn means_this_design(&mut self) {
+        if self.ui.workspace == Workspace::Materials && self.ui.place == Workspace::Home {
+            self.ui.place = Workspace::Layout;
         }
     }
 
@@ -855,13 +917,14 @@ impl FlatCraftApp {
         let (types, steady_why) = (&s.frame.lists.types, s.frame.steady_why);
         let form = st.form.as_mut();
         let submit = form.and_then(|form| forms::show(ctx, form, types, steady_why, &t));
-        self.do_materials(ctx, asked, &s, snap.as_ref(), actions);
+        let now = Seen::of(&s, snap.as_ref(), self.ui.materials.cache.detail.as_ref());
+        self.do_materials(ctx, asked, (&s, &now), snap.as_ref(), actions);
         if let Some(sub) = submit {
             self.form_submit(sub, actions);
             ctx.request_repaint();
         }
-        let seen = snap.map(|snap| Target::of(&snap, s.job.as_ref()));
-        self.ui.materials.seen = seen;
+        let st = &mut self.ui.materials;
+        st.seen = Some(now);
     }
 
     /// Refreshes rows, details and graph and works out [`Shown`]. `snap`:
@@ -880,7 +943,10 @@ impl FlatCraftApp {
             }
             let job =
                 snap.and_then(|snap| job_context(&s, snap.doc_id, snap.active_step, doc_machine));
-            let ladder_why = ladder_why(&s, &f, job.as_ref());
+            let ladder_why = match (snap, &job) {
+                (Some(_), None) => Some(cut::NO_PLOTTER.to_string()),
+                _ => ladder_why(&s, &f, job.as_ref()),
+            };
             // The room counts only where a ladder could go otherwise.
             let shown = self.ui.materials.detail().map(|d| d.material.id.clone());
             let pages = shown
@@ -909,40 +975,51 @@ impl FlatCraftApp {
     }
 
     /// The name of what a material goes on: the design of `snap`, with the
-    /// place of its active step in the job when it has more than one.
+    /// name of its active step, as Prepare shows it, when it has several.
+    /// Steps of the same name get their place in the job.
     fn target_name(&self, snap: &Snapshot) -> String {
-        let step = (snap.steps.len() > 1)
-            .then(|| snap.steps.iter().position(|x| x.id == snap.active_step.0))
-            .flatten();
-        text::target(step.map(|i| i + 1), &self.doc_name(snap.doc_id))
+        let steps = &snap.steps;
+        let at = steps.iter().position(|x| x.id == snap.active_step.0);
+        let step = at.filter(|_| steps.len() > 1).map(|i| {
+            let name = steps[i].name.as_str();
+            let alone = steps.iter().filter(|x| x.name == name).count() == 1;
+            (name, (!alone).then_some((i + 1, steps.len())))
+        });
+        text::target(step, &self.doc_name(snap.doc_id))
     }
 
-    /// Whether what `s` drew is still so: the person pressed while it
-    /// showed the same design, step and machine, and the active design and
-    /// its active step are those of `snap`.
-    fn still_aimed(&mut self, s: &Shown, snap: &Snapshot) -> bool {
-        let target = Target::of(snap, s.job.as_ref());
-        if self.ui.materials.aimed.as_ref() != Some(&target) {
+    /// Whether what the person pressed on is still so: `now`, what this
+    /// frame drew, is what they saw when they pressed, and the design has not
+    /// changed since. A material names itself, so only the job counts for
+    /// it; the other buttons take numbers from the details, too.
+    fn still_aimed(&mut self, a: &Do, now: &Seen, snap: Option<&Snapshot>) -> bool {
+        let Some(aimed) = &self.ui.materials.aimed else {
+            return false;
+        };
+        let by_name = matches!(a, Do::Use(_));
+        if !aimed.same_job(now) || !(by_name || aimed.same_numbers(now)) {
             return false;
         }
+        let Some(snap) = snap else {
+            return true;
+        };
         let g = lock(&self.session);
         if g.doc().id() != snap.doc_id || g.doc().document.active_step() != snap.active_step {
             return false;
         }
         let machine = job_machine(&g, &mut self.ui.materials.cache.doc_machine);
-        let now = job_context(&g, snap.doc_id, snap.active_step, machine);
-        Target::of(snap, now.as_ref()) == target
+        job_context(&g, snap.doc_id, snap.active_step, machine) == now.job
     }
 
-    /// Does what the person asked for. What works on the design is done
-    /// only while the design and its step are still the ones the person saw
+    /// Does what the person asked for. What writes to the job or reads it is
+    /// done only while all of it is still what the person saw
     /// ([`Self::still_aimed`]); else nothing is written and the next frame
-    /// shows the new ones.
+    /// shows what is there now.
     fn do_materials(
         &mut self,
         ctx: &egui::Context,
         asked: Vec<Do>,
-        s: &Shown,
+        (s, now): (&Shown, &Seen),
         snap: Option<&Snapshot>,
         actions: &mut Vec<Action>,
     ) {
@@ -954,11 +1031,7 @@ impl FlatCraftApp {
             .detail()
             .map(|d| (d.material.id.clone(), d.material.display_name()));
         for a in asked {
-            // From Home there is no design to mistake.
-            if a.works_on_the_design()
-                && let Some(snap) = snap
-                && !self.still_aimed(s, snap)
-            {
+            if a.reads_the_job() && !self.still_aimed(&a, now, snap) {
                 ctx.request_repaint();
                 continue;
             }
@@ -1109,38 +1182,41 @@ impl FlatCraftApp {
 
     /// Puts the material `id` on the active step of `snap` and says so with
     /// an Undo. When values set by hand went with the old material, the
-    /// notice about them stands alone (`after_command`).
+    /// notice about them stands alone ([`Self::material_is_set`]). The command
+    /// and both revisions are of one lock, so the Undo never takes back what
+    /// an agent did right after.
     fn use_material(&mut self, snap: &Snapshot, id: &str, name: &str, target: &str) {
         let doc_id = snap.doc_id;
-        let revision = |app: &Self| {
-            let s = lock(&app.session);
-            s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
+        let params = json!({ "id": id, "step": snap.active_step.0 });
+        let done = {
+            let mut s = lock(&self.session);
+            if s.doc().id() == doc_id {
+                let before = s.doc().revision();
+                let done = s.execute("job.set_material", params, Origin::User);
+                Some(done.map(|v| (v, before, s.doc().revision())))
+            } else {
+                None
+            }
         };
-        let before = revision(self);
-        let step = snap.active_step.0;
-        let params = json!({ "id": id, "step": step });
-        let Some(done) = self.run_on(doc_id, "job.set_material", params) else {
+        let (done, before, revision) = match done {
+            Some(Ok(done)) => done,
+            Some(Err(e)) => return self.toast(Toast::error(person_text(&e))),
+            None => return self.toast(Toast::warning(OTHER_DOC_ACTIVE)),
+        };
+        if self.material_is_set(doc_id, &done, Some(revision)) {
             return;
-        };
-        let after = revision(self);
-        if after == before {
+        }
+        if revision == before {
             // Nothing changed, so there is nothing to take back.
             self.toast(Toast::info(text::USE_IN_JOB_ALREADY));
             return;
         }
-        let cleared = done["cleared_overrides"].as_array();
-        if cleared.is_some_and(|c| !c.is_empty()) {
-            return;
-        }
-        let toast = Toast::info(text::used(name, target));
-        self.toast(match after {
-            Some(revision) => toast.with_action(ToastAction::Undo {
-                doc_id,
-                revision,
-                card: UNDO_USED_CARD,
-            }),
-            None => toast,
-        });
+        let undo = ToastAction::Undo {
+            doc_id,
+            revision,
+            card: UNDO_USED_CARD,
+        };
+        self.toast(Toast::info(text::used(name, target)).with_action(undo));
     }
 
     /// Does what the open form asks for. A refusal of the engine keeps the
@@ -1173,13 +1249,13 @@ impl FlatCraftApp {
                 }
             }
             Form::Delete(mut d) => {
-                // Notes typed for it go with it.
-                st.unsaved_notes.remove(&d.id);
-                if st.notes.as_ref().is_some_and(|n| n.id == d.id) {
-                    st.notes = None;
-                }
                 match lock(&self.session).delete_material(&d.id) {
                     Ok(()) => {
+                        // Notes typed for it go with it.
+                        st.unsaved_notes.remove(&d.id);
+                        if st.notes.as_ref().is_some_and(|n| n.id == d.id) {
+                            st.notes = None;
+                        }
                         if st.selected.as_ref() == Some(&d.id) {
                             st.selected = None;
                         }
@@ -1234,6 +1310,30 @@ impl FlatCraftApp {
             st.notes = None;
         }
         st.unsaved_notes.insert(material, text);
+    }
+
+    /// The window is asked to close: saves the typed notes. Whether it has
+    /// to stay open because some could not be saved, so the person can read
+    /// why. The same request may ask twice in one frame (`logic` and
+    /// [`super::shell`]).
+    pub(crate) fn notes_hold_the_window(&mut self, ctx: &egui::Context) -> bool {
+        let frame = ctx.cumulative_frame_nr();
+        if self.ui.materials.held_open == Some(frame) {
+            return true;
+        }
+        let mut said = Vec::new();
+        self.save_typed_notes(&mut said);
+        self.apply(ctx, said);
+        let st = &mut self.ui.materials;
+        if st.unsaved_notes.is_empty() {
+            st.held_open = None;
+            return false;
+        }
+        if st.held_open.is_some() {
+            return false;
+        }
+        st.held_open = Some(frame);
+        true
     }
 
     /// Saves the notes that were typed and not saved yet: the person goes

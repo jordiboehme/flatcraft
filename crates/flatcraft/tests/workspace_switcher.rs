@@ -157,7 +157,7 @@ fn the_list_has_a_heading_rows_a_badge_and_a_footer() {
     assert_eq!(t.iter().filter(|s| *s == "Current").count(), 1);
     assert_eq!(
         switcher::FOOTER,
-        "Layout and Prepare work on the open document. Jobs follows what your machines do, and the Journal remembers every job."
+        "Layout, Prepare and Materials work on the open document. Jobs follows your machines, and the Journal remembers every job."
     );
 }
 

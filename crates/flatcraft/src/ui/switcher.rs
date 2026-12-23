@@ -94,7 +94,7 @@ pub fn marker_card(w: Workspace, n: usize) -> String {
 }
 
 /// The note under the list.
-pub const FOOTER: &str = "Layout and Prepare work on the open document. Jobs follows what your machines do, and the Journal remembers every job.";
+pub const FOOTER: &str = "Layout, Prepare and Materials work on the open document. Jobs follows your machines, and the Journal remembers every job.";
 
 /// The ribbon row: the switcher, then the workspace's tools
 /// ([`frame::toolbar`]).

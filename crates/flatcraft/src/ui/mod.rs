@@ -3074,6 +3074,46 @@ impl FlatCraftApp {
             .map(|c| c.with_header("Parts that fall out"));
     }
 
+    /// What follows `job.set_material` on `doc_id`: when values set by hand
+    /// went with the old material, a notice says so with an Undo, and this
+    /// returns true. `revision`: of the document right after the command,
+    /// read under its lock; `None`: the one it has now.
+    fn material_is_set(&mut self, doc_id: u64, result: &Value, revision: Option<u64>) -> bool {
+        self.stencil_hint(doc_id);
+        let cleared: Vec<&str> = result["cleared_overrides"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if cleared.is_empty() {
+            return false;
+        }
+        // The revision of the document the material was set on, which need
+        // not be the active one.
+        let (revision, name) = {
+            let s = lock(&self.session);
+            let id = result["material_id"].as_str().unwrap_or_default();
+            let name = s
+                .materials
+                .data
+                .material_ref(id)
+                .map_or_else(|| id.to_string(), |m| m.display_name());
+            let now = || s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
+            (revision.or_else(now), name)
+        };
+        let toast = Toast::info(materials::material_toast(&cleared, &name));
+        self.toast(match revision {
+            Some(revision) => toast.with_action(toasts::ToastAction::Undo {
+                doc_id,
+                revision,
+                card: toasts::UNDO_MATERIAL_CARD,
+            }),
+            None => toast,
+        });
+        true
+    }
+
     /// Updates what Layout shows after a command ran.
     fn after_command(&mut self, command: &str, result: &Value) {
         // A click on the selection (again) tries a check that could not
@@ -3156,37 +3196,7 @@ impl FlatCraftApp {
             }
             "object.set_keep" => self.stencil_hint(doc_id),
             "job.set_material" => {
-                self.stencil_hint(doc_id);
-                let cleared: Vec<&str> = result["cleared_overrides"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect();
-                if !cleared.is_empty() {
-                    // The revision of the document the material was set
-                    // on, which need not be the active one.
-                    let (revision, name) = {
-                        let s = lock(&self.session);
-                        let id = result["material_id"].as_str().unwrap_or_default();
-                        let name = s
-                            .materials
-                            .data
-                            .material_ref(id)
-                            .map_or_else(|| id.to_string(), |m| m.display_name());
-                        let revision = s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
-                        (revision, name)
-                    };
-                    let toast = Toast::info(materials::material_toast(&cleared, &name));
-                    self.toast(match revision {
-                        Some(revision) => toast.with_action(toasts::ToastAction::Undo {
-                            doc_id,
-                            revision,
-                            card: toasts::UNDO_MATERIAL_CARD,
-                        }),
-                        None => toast,
-                    });
-                }
+                self.material_is_set(doc_id, result, None);
             }
             "object.reload" => {
                 let done: Vec<u64> = [&result["reloaded"], &result["unchanged"]]
@@ -3874,7 +3884,9 @@ impl FlatCraftApp {
                 }
             }
             Action::NewDocument => {
-                self.execute("document.new", json!({}));
+                if self.execute("document.new", json!({})).is_some() {
+                    self.means_this_design();
+                }
             }
             Action::NewProject => {
                 self.new_project();
@@ -3883,15 +3895,14 @@ impl FlatCraftApp {
             Action::Switch(doc_id) => {
                 // A click on the tab of the active design changes nothing in
                 // it.
-                let there = lock(&self.session).doc().id() == doc_id;
+                let mut there = lock(&self.session).doc().id() == doc_id;
                 if !there {
                     inside::leave(&mut self.ui.prepare);
-                    self.execute("document.switch", json!({ "doc_id": doc_id }));
+                    let params = json!({ "doc_id": doc_id });
+                    there = self.execute("document.switch", params).is_some();
                 }
-                // The person said which design they mean: Materials works
-                // on it, also after Home.
-                if self.ui.workspace == Workspace::Materials && self.ui.place == Workspace::Home {
-                    self.ui.place = Workspace::Layout;
+                if there {
+                    self.means_this_design();
                 }
             }
             Action::Close(doc_id) => {
@@ -6198,11 +6209,13 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
     if !ctx.input(|i| i.viewport().close_requested()) {
         return;
     }
-    // Whatever the answers are: notes typed in Materials and not left yet
-    // are saved. A refusal shows when the window stays.
-    let mut said = Vec::new();
-    app.save_typed_notes(&mut said);
-    app.apply(ctx, said);
+    // Notes typed in Materials and not left yet are saved, whatever the
+    // answers are. When that fails the window stays, once, with the reason.
+    if app.notes_hold_the_window(ctx) {
+        app.ui.closing = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        return;
+    }
     if app.ui.closing {
         return;
     }
