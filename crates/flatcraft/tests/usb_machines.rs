@@ -1738,7 +1738,7 @@ fn send_in_window_to(
     app_mut(h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     let doc = s.lock().unwrap().doc().id();
-    app_mut(h).ui.cut.machine_pick.insert(doc, machine.clone());
+    s.lock().unwrap().pick_machine(doc, Some(machine.clone()));
     h.run_plan();
     h.get_by_role_and_label(Role::Button, send).click();
     h.run_plan();

@@ -196,7 +196,7 @@ fn auto_copy_json(a: &flatcraft_core::auto_arrange::AutoArrange, members: usize)
 /// it is not the document's own mat. Null when the plotter is unknown.
 fn mat_json(s: &Session) -> (Value, Option<String>) {
     let job = &s.doc().document.job;
-    let Ok(plotter) = s.profiles.plotter(&job.plotter_id) else {
+    let Ok(plotter) = s.plan_plotter() else {
         return (Value::Null, None);
     };
     let Ok((m, warning)) = super::effective_media(&plotter, job) else {

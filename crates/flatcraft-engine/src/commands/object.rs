@@ -391,7 +391,7 @@ fn larger_than_area(s: &Session, id: ObjectId) -> Option<String> {
     let doc = &s.doc().document;
     let o = doc.get(id)?;
     let b = placed_bounds(o, mw)?;
-    let plotter = s.profiles.plotter(&doc.job.plotter_id).ok()?;
+    let plotter = s.plan_plotter().ok()?;
     let blade = doc
         .job
         .step(o.step)
@@ -3791,12 +3791,7 @@ pub(crate) fn check_pattern_size(p: &TestPattern, size: PatternSize) -> Result<(
 
 /// The force range of the active document's plotter.
 fn force_range(s: &Session) -> Result<[u8; 2], CommandError> {
-    let job = &s.doc().document.job;
-    let plotter = s
-        .profiles
-        .plotter(&job.plotter_id)
-        .map_err(super::profile_error)?;
-    Ok(plotter.force_range)
+    Ok(s.plan_plotter()?.force_range)
 }
 
 /// The ladder a new pattern starts with: from the force the active step's
@@ -3806,15 +3801,15 @@ fn force_range(s: &Session) -> Result<[u8; 2], CommandError> {
 pub(crate) fn default_ladder(s: &Session) -> Ladder {
     let doc = &s.doc().document;
     let job = &doc.job;
-    let Ok(plotter) = s.profiles.plotter(&job.plotter_id) else {
+    let Ok(to) = s.destination(s.doc().id()) else {
         return Ladder::default_for(16, [1, 33]);
     };
     let step = job.step(doc.active_step()).unwrap_or_else(|| job.primary());
     let force = s
-        .resolve_material(step, &plotter, None)
+        .resolve_material(step, &to.plotter, to.machine_id())
         .map(|m| m.force)
         .unwrap_or(16);
-    Ladder::default_for(force, plotter.force_range)
+    Ladder::default_for(force, to.plotter.force_range)
 }
 
 /// What both pattern commands return: `{id?, width_mm, height_mm, tests,

@@ -183,11 +183,8 @@ pub fn render_png(s: &Session, kind: PreviewKind, max_px: u32) -> Result<Vec<u8>
             "max_px must be between {MIN_PX} and {MAX_PX}, not {max_px}"
         )));
     }
-    let plotter = s
-        .profiles
-        .plotter(&s.doc().document.job.plotter_id)
-        .map_err(crate::commands::profile_error)?;
     let doc = &s.doc().document;
+    let plotter = s.plan_plotter()?;
     match kind {
         PreviewKind::Canvas => {
             let cut = s.cut_geometry()?;

@@ -24,6 +24,7 @@ use std::sync::Arc;
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use flatcraft_device::TransportSpec;
 use flatcraft_engine::CommandError;
+use flatcraft_engine::destination::Goes;
 use flatcraft_engine::job::{BuildFailure, JobInput, JobResult, build_classified};
 use flatcraft_engine::preview::{LinePattern, PlanInk, PlanLine, PlanLook, plan_look};
 use flatcraft_path::{Alignment, Toolpath, ToolpathKind};
@@ -193,10 +194,10 @@ impl std::fmt::Debug for PlanWorker {
 
 /// The document, its revision, the profiles' revision, the materials
 /// revision (`Session::materials_revision`: a new setting changes the
-/// speed), the default distance on a roll ([`Snapshot::roll_gap`]) and the
-/// preset the job is planned with ([`Snapshot::plan_preset`]) the times of
-/// the steps are worked out for.
-pub type EstimateKey = (u64, u64, u64, u64, u64, String);
+/// speed), the default distance on a roll ([`Snapshot::roll_gap`]) and
+/// where the job goes ([`Snapshot::goes`]) the times of the steps are
+/// worked out for.
+pub type EstimateKey = (u64, u64, u64, u64, u64, Goes);
 
 /// What the place of a cut is worked out from: the document, its revision
 /// (the mirror answer is in it), the profiles' revision, the materials
@@ -570,11 +571,6 @@ pub struct CutState {
     /// the engine: Send rests for [`SEND_REST`] after it, so a double
     /// click sends once.
     pub sent_at: Option<(u64, std::time::Instant)>,
-    /// The machine the person picked in the Prepare bar, per document. It
-    /// counts while it is a machine of the document's plotter preset;
-    /// otherwise the document's machine is used
-    /// (`flatcraft_engine::machines::Machines::for_profile`).
-    pub machine_pick: HashMap<u64, flatcraft_engine::machines::MachineId>,
     /// The job of the last send from this window, per document: once it
     /// ended, the Plan panel offers to rate it ([`rate_offer`]) until it is
     /// rated or the next send replaces it.
@@ -780,7 +776,6 @@ impl Default for CutState {
             fills: Default::default(),
             sim: super::simulate::SimState::default(),
             sent_at: None,
-            machine_pick: HashMap::new(),
             last_job: HashMap::new(),
             machine_cache: None,
             place_cache: None,

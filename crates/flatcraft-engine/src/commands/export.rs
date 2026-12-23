@@ -33,6 +33,11 @@ pub fn off_page_warning(name: &str) -> String {
     )
 }
 
+/// The whole design on its own preset, with the document's cut geometry.
+fn design(s: &Session) -> Result<JobInput, CommandError> {
+    Ok(JobInput::of_the_design(s)?.with_seed(Some(s.cut_geometry()?)))
+}
+
 /// What an export of the active document reads: the whole document for
 /// one step, else one input per step in cut order, so each object is
 /// exported with its own step's cut modes and weeding. Never flipped:
@@ -40,13 +45,13 @@ pub fn off_page_warning(name: &str) -> String {
 fn step_inputs(s: &Session) -> Result<Vec<JobInput>, CommandError> {
     let doc = &s.doc().document;
     if doc.job.steps.len() == 1 {
-        return Ok(vec![JobInput::of(s)?]);
+        return Ok(vec![design(s)?]);
     }
     let plotter = s
         .profiles
         .plotter(&doc.job.plotter_id)
         .map_err(super::profile_error)?;
-    let whole = JobInput::of(s)?.cut_geometry();
+    let whole = design(s)?.cut_geometry();
     doc.job
         .steps
         .iter()

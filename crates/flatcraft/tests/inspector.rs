@@ -2248,8 +2248,7 @@ fn prepare_lists_your_machines_like_the_cut_bar() {
         .unwrap()
         .id
         .clone();
-    drop(g);
-    assert_eq!(app(&h).ui.cut.machine_pick.get(&doc_id), Some(&seeded));
+    assert_eq!(g.machine_pick(doc_id), Some(&seeded));
 }
 
 /// Layout's way on to Prepare: "Go to Prepare" is pinned at the foot of

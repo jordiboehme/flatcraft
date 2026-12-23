@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use common::kept::{self, Entries, edit_json, entry, pack, rehash, unpack};
-use common::{Dirs, dirs, import_svg, run, session};
+use common::{Dirs, dirs, file_output_writes, import_svg, run, session};
 use flatcraft_core::document::{Step, StepId, Tool};
 use flatcraft_core::geometry::RingDirection;
 use flatcraft_device::bytelog::ByteLog;
@@ -2607,6 +2607,7 @@ fn every_fresh_job_passes_its_own_checks() {
                     rest.into(),
                     Box::new(move |s| {
                         mixed(s);
+                        file_output_writes(s, from);
                         run(s, "job.set_plotter", json!({ "id": from }));
                         let media = if from == CAMEO { "no-mat" } else { "roll" };
                         run(s, "job.set_media", json!({ "id": media }));
@@ -3248,6 +3249,7 @@ fn a_job_at_the_origin_runs_again_as_it_was() {
     use flatcraft_engine::jobs::check::STARTS_AT_ORIGIN;
     for from in [HPGL, JINKA] {
         let mut b = bench();
+        file_output_writes(&mut b.s, from);
         run(&mut b.s, "job.set_plotter", json!({ "id": from }));
         run(&mut b.s, "job.set_media", json!({ "id": "roll" }));
         let square = b.s.doc().document.objects[0].id;
@@ -5769,6 +5771,7 @@ fn a_far_warm_up_cut_is_sound_only_before_the_job() {
             "file-output-gpgl-cameo2"
         };
         if media == "roll" {
+            file_output_writes(&mut b.s, from);
             run(&mut b.s, "job.set_plotter", json!({ "id": from }));
             run(&mut b.s, "job.set_media", json!({ "id": media }));
         }

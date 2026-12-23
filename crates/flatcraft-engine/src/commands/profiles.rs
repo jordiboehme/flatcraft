@@ -206,12 +206,9 @@ fn run_set_material(s: &mut Session, p: MaterialParams, _: Origin) -> Result<Val
     // The same material again changes nothing, so the session records no
     // undo step and leaves the revision alone.
     let cleared = put_material(step_mut(s, id)?, &material);
-    let plotter = s
-        .profiles
-        .plotter(&s.doc().document.job.plotter_id)
-        .map_err(profile_error)?;
+    let to = s.destination(s.doc().id())?;
     let (setting, suggestion) =
-        crate::materials::setting_and_suggestion(s, &material.id, &plotter, None);
+        crate::materials::setting_and_suggestion(s, &material.id, &to.plotter, to.machine_id());
     Ok(json!({
         "material_id": material.id,
         "cleared_overrides": cleared,
@@ -231,8 +228,8 @@ command!(
 );
 
 fn run_set_media(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, CommandError> {
-    let plotter_id = s.doc().document.job.plotter_id.clone();
-    let plotter = s.profiles.plotter(&plotter_id).map_err(profile_error)?;
+    let plotter = s.plan_plotter()?;
+    let plotter_id = plotter.id.clone();
     let Some(media) = plotter.media.iter().find(|m| m.id == p.id) else {
         let known: Vec<&str> = plotter.media.iter().map(|m| m.id.as_str()).collect();
         return Err(CommandError::NotFound(format!(
@@ -291,10 +288,7 @@ fn run_set_roll_width(
     _: Origin,
 ) -> Result<Value, CommandError> {
     let job = &s.doc().document.job;
-    let plotter = s
-        .profiles
-        .plotter(&job.plotter_id)
-        .map_err(super::profile_error)?;
+    let plotter = s.plan_plotter()?;
     let (media, _) = super::effective_media(&plotter, job)?;
     if !media.is_roll() {
         return Err(CommandError::Refused(NOT_A_ROLL.into()));
@@ -358,10 +352,7 @@ fn run_set_start_at_origin(
         ));
     }
     let job = &s.doc().document.job;
-    let plotter = s
-        .profiles
-        .plotter(&job.plotter_id)
-        .map_err(super::profile_error)?;
+    let plotter = s.plan_plotter()?;
     let (media, _) = super::effective_media(&plotter, job)?;
     if !media.is_roll() {
         return Err(CommandError::Refused(NOT_A_ROLL.into()));
@@ -449,8 +440,7 @@ impl Overrides {
         force: Option<Option<u32>>,
         passes: Option<Option<u32>>,
     ) -> Result<Self, CommandError> {
-        let plotter_id = s.doc().document.job.plotter_id.clone();
-        let plotter = s.profiles.plotter(&plotter_id).map_err(profile_error)?;
+        let plotter = s.plan_plotter()?;
         let speed = speed
             .map(|v| {
                 v.map(|v| check_range("speed", v, plotter.speed_range))

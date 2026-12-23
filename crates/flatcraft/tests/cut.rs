@@ -3020,11 +3020,11 @@ fn another_machine_of_another_plotter_shows_no_line() {
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
     let doc = s.lock().unwrap().doc().id();
-    app_mut(&mut h).ui.cut.machine_pick.insert(doc, cameo);
+    s.lock().unwrap().pick_machine(doc, Some(cameo));
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Cameo");
     h.get_by_label("Force 18 (last good: 14)");
-    app_mut(&mut h).ui.cut.machine_pick.insert(doc, copy);
+    s.lock().unwrap().pick_machine(doc, Some(copy));
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Copy");
     assert!(h.query_by_label(recall::HEADING).is_none());

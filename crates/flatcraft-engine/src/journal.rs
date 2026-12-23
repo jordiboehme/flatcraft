@@ -425,10 +425,7 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
             steps.len()
         ));
     }
-    let plotter = s
-        .profiles
-        .plotter(&doc.job.plotter_id)
-        .map_err(|e| crate::commands::profile_error(e).to_string())?;
+    let plotter = s.plan_plotter().map_err(|e| e.to_string())?;
     let hpgl = entry.language == CutLanguage::Hpgl;
     let [passes_lo, passes_hi] = plotter.passes_range;
     let passes_range = [passes_lo.max(1), passes_hi];

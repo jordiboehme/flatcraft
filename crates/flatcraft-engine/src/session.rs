@@ -22,6 +22,7 @@ use kurbo::Rect;
 use thiserror::Error;
 
 use crate::cutgeom::CutGeometry;
+use crate::destination::Goes;
 use crate::machines::Machines;
 use crate::prefs::Preferences;
 use crate::registry;
@@ -559,16 +560,17 @@ impl DocState {
 
     /// Drops the last simulation's run when its key no longer matches the
     /// document's revision (or the profiles' and the material data's
-    /// revisions and the default distance on a roll, when given), keeping
-    /// only its summary.
-    pub(crate) fn drop_stale_sim(&mut self, revisions: Option<(u64, u64, u64)>) {
+    /// revisions, the default distance on a roll and where the job goes, when
+    /// given), keeping only its summary.
+    pub(crate) fn drop_stale_sim(&mut self, revisions: Option<(u64, u64, u64, Goes)>) {
         let stale = self.last_sim.as_ref().is_some_and(|r| {
             r.key.doc_id != self.id
                 || r.key.doc_revision != self.revision
-                || revisions.is_some_and(|(p, m, gap)| {
+                || revisions.is_some_and(|(p, m, gap, goes)| {
                     p != r.key.profiles_revision
                         || m != r.key.materials_revision
                         || gap != r.key.roll_gap
+                        || goes != r.key.goes
                 })
         });
         if stale {
@@ -882,6 +884,14 @@ pub struct Session {
     pub prefs: Preferences,
     /// The saved machines (`machines.toml`).
     pub machines: Machines,
+    /// The machine the person picked for an open design, by its id
+    /// ([`Session::pick_machine`]).
+    pub(crate) machine_picks: std::collections::HashMap<u64, crate::machines::MachineId>,
+    /// The machine an open design stays on without a pick
+    /// ([`Session::keep_on`]).
+    pub(crate) machine_keeps: std::collections::HashMap<u64, crate::machines::MachineId>,
+    /// See [`Session::destination`].
+    pub(crate) goes: crate::destination::Memo,
     /// The job runner: queues and workers per machine, outside the
     /// session lock. Scratch sessions share it.
     pub jobs: Arc<crate::jobs::JobRunner>,
@@ -1116,6 +1126,9 @@ impl Session {
             save_gate: Arc::default(),
             cut_log_rev: 0,
             arranged_profiles,
+            machine_picks: Default::default(),
+            machine_keeps: Default::default(),
+            goes: Default::default(),
             simulator_sends: std::collections::VecDeque::new(),
             cut_log_cache: Mutex::default(),
             materials,
@@ -1143,6 +1156,9 @@ impl Session {
             profiles: self.profiles.clone(),
             prefs: self.prefs.clone(),
             machines: self.machines.clone(),
+            machine_picks: self.machine_picks.clone(),
+            machine_keeps: self.machine_keeps.clone(),
+            goes: Default::default(),
             jobs: Arc::clone(&self.jobs),
             devices: Arc::clone(&self.devices),
             usb_sleep: UsbSleep(Arc::clone(&self.usb_sleep.0)),
@@ -1376,7 +1392,8 @@ impl Session {
     /// build, the preview, the export, the report and the window all read
     /// this one copy.
     pub fn cut_geometry(&self) -> Result<Arc<CutGeometry>, CommandError> {
-        Ok(crate::job::JobInput::of(self)?.cut_geometry())
+        let input = crate::job::JobInput::of_the_design(self)?;
+        Ok(self.cut_geometry_of(&input))
     }
 
     /// The key of the cut geometry of `input`, taken from the open
@@ -1423,6 +1440,10 @@ impl Session {
     /// and into the document's cache.
     pub(crate) fn cut_geometry_of(&self, input: &crate::job::JobInput) -> Arc<CutGeometry> {
         let st = self.doc();
+        // The cache is of the design with its own preset.
+        if input.plotter.id != st.document.job.plotter_id {
+            return input.cut_geometry();
+        }
         let key = self.cut_key(st, input);
         let (tol, min_width) = (key.tol, key.min_width_mm);
         st.cut_geometry(key, &input.objects, |prev| {
@@ -1484,6 +1505,7 @@ impl Session {
                 && r.key.profiles_revision == self.profiles.revision()
                 && r.key.materials_revision == self.materials_revision()
                 && r.key.roll_gap == self.prefs.roll_start_gap().to_bits()
+                && r.key.goes == self.goes_to(st.id())
         })
     }
 
@@ -1929,13 +1951,13 @@ impl Session {
     /// Drops every stale simulation run (see [`DocState::drop_stale_sim`]),
     /// also those a profile or material data change made stale.
     pub fn drop_stale_sims(&mut self) {
-        let revisions = (
-            self.profiles.revision(),
-            self.materials_revision(),
-            self.prefs.roll_start_gap().to_bits(),
-        );
-        for st in &mut self.docs {
-            st.drop_stale_sim(Some(revisions));
+        let (profiles, materials) = (self.profiles.revision(), self.materials_revision());
+        let gap = self.prefs.roll_start_gap().to_bits();
+        for i in 0..self.docs.len() {
+            if self.docs[i].stored_sim().is_some() {
+                let goes = self.goes_to(self.docs[i].id());
+                self.docs[i].drop_stale_sim(Some((profiles, materials, gap, goes)));
+            }
         }
     }
 

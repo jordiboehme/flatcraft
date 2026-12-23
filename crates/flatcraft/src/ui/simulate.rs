@@ -18,6 +18,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use flatcraft_engine::CommandError;
+use flatcraft_engine::destination::Goes;
 use flatcraft_engine::simulate::{self, SimGrid, SimInput, SimKey, SimMode, SimRun};
 use flatcraft_mcp::SharedSession;
 use flatcraft_path::ToolpathKind;
@@ -109,8 +110,8 @@ type Simulated = (SimKey, Result<SimRun, CommandError>);
 
 /// The document state a strategy comparison is valid for: the document,
 /// its revision, the profiles' revision, the default distance on a roll, the
-/// step it simulates and the preset it is planned with.
-type CompareKey = (u64, u64, u64, u64, u32, String);
+/// step it simulates and where the job goes.
+type CompareKey = (u64, u64, u64, u64, u32, Goes);
 
 /// A worst spot as the window shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -309,7 +310,7 @@ pub fn key_of(snap: &Snapshot) -> SimKey {
         profiles_revision: snap.profiles_rev,
         materials_revision: snap.materials_rev,
         roll_gap: snap.roll_gap,
-        plotter_id: snap.plan_preset().to_string(),
+        goes: snap.goes.clone(),
         strategy: snap.step().strategy,
         grid: SimGrid::Device,
         step: snap.active_step,
@@ -323,7 +324,7 @@ fn compare_key(snap: &Snapshot) -> CompareKey {
         snap.profiles_rev,
         snap.roll_gap,
         snap.active_step.0,
-        snap.plan_preset().to_string(),
+        snap.goes.clone(),
     )
 }
 
@@ -584,19 +585,17 @@ impl SimState {
                     drop(s);
                     self.take(key, Ok(run));
                 }
-                None => {
-                    match simulate::snapshot_on(&s, None, SimGrid::Device, snap.plan_preset()) {
-                        Ok(input) => {
-                            drop(s);
-                            self.wanted = Some(input.key.clone());
-                            self.queued = Some(input);
-                        }
-                        Err(e) => {
-                            drop(s);
-                            self.take(key, Err(e));
-                        }
+                None => match simulate::snapshot(&s, None, SimGrid::Device) {
+                    Ok(input) => {
+                        drop(s);
+                        self.wanted = Some(input.key.clone());
+                        self.queued = Some(input);
                     }
-                }
+                    Err(e) => {
+                        drop(s);
+                        self.take(key, Err(e));
+                    }
+                },
             }
         }
         // A comparison waits for the run of the current state, so the own
@@ -647,8 +646,7 @@ impl SimState {
             return;
         }
         let ckey = compare_key(snap);
-        let input =
-            simulate::snapshot_on(&lock(session), None, SimGrid::Device, snap.plan_preset());
+        let input = simulate::snapshot(&lock(session), None, SimGrid::Device);
         let input = match input {
             Ok(i) => simulate::with_host_compensation(i),
             Err(e) => {
@@ -804,8 +802,7 @@ impl SimState {
             simulate::STRATEGIES
                 .iter()
                 .map(|&st| {
-                    let input =
-                        simulate::snapshot_on(&s, Some(st), SimGrid::Device, snap.plan_preset())?;
+                    let input = simulate::snapshot(&s, Some(st), SimGrid::Device)?;
                     let reuse = match &self.current {
                         Some((k, Ok(c))) if *k == input.key => Some(c.run.clone()),
                         _ => s.last_sim().filter(|r| r.key == input.key).cloned(),

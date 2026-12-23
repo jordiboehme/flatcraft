@@ -31,6 +31,7 @@ use flatcraft_sim::{
 use kurbo::Point;
 use serde_json::{Value, json};
 
+use crate::destination::Goes;
 use crate::job::{self, JobInput, JobResult};
 use crate::session::{CommandError, Session, UnlockedHook};
 
@@ -110,9 +111,8 @@ pub struct SimKey {
     /// `Preferences::roll_start_gap()` as bits: where a job on a roll
     /// starts.
     pub roll_gap: u64,
-    /// The plotter preset the job was planned with: the document's, or the
-    /// one of the machine the window sends it to.
-    pub plotter_id: String,
+    /// The machine and the preset the job was planned for.
+    pub goes: Goes,
     /// The strategy the job was planned with.
     pub strategy: CutStrategy,
     pub grid: SimGrid,
@@ -231,18 +231,6 @@ pub fn snapshot(
     snapshot_step(s, strategy, grid, None)
 }
 
-/// [`snapshot`] on the plotter preset `plotter_id`, for the window: a send
-/// plans with the preset of the machine it goes to
-/// ([`crate::jobs::send::plan_profile_id`]).
-pub fn snapshot_on(
-    s: &Session,
-    strategy: Option<CutStrategy>,
-    grid: SimGrid,
-    plotter_id: &str,
-) -> Result<SimInput, CommandError> {
-    snapshot_with(s, strategy, grid, None, plotter_id)
-}
-
 /// [`snapshot`] of the step `step` (the active step when `None`).
 /// Refused when the document has no such step.
 pub fn snapshot_step(
@@ -251,16 +239,6 @@ pub fn snapshot_step(
     grid: SimGrid,
     step: Option<flatcraft_core::document::StepId>,
 ) -> Result<SimInput, CommandError> {
-    snapshot_with(s, strategy, grid, step, &s.doc().document.job.plotter_id)
-}
-
-fn snapshot_with(
-    s: &Session,
-    strategy: Option<CutStrategy>,
-    grid: SimGrid,
-    step: Option<flatcraft_core::document::StepId>,
-    plotter_id: &str,
-) -> Result<SimInput, CommandError> {
     let st = s.doc();
     let doc = &st.document;
     let step = step.unwrap_or_else(|| doc.active_step());
@@ -268,11 +246,10 @@ fn snapshot_with(
         .job
         .step(step)
         .ok_or_else(|| crate::steps::missing(step))?;
-    let plotter = s
-        .profiles
-        .plotter(plotter_id)
-        .map_err(crate::commands::profile_error)?;
-    let material = s.resolve_material(own, &plotter, None)?;
+    // Planned for where a send of the design goes.
+    let to = s.destination(st.id())?;
+    let material = s.resolve_material(own, &to.plotter, to.machine_id())?;
+    let plotter = to.plotter;
     let sheet = st.sheet();
     // As `JobInput::of_step`: a pen draws its lines as they are.
     let mut input = if doc.job.steps.len() == 1 && own.tool == Tool::Blade {
@@ -303,7 +280,7 @@ fn snapshot_with(
             profiles_revision: s.profiles.revision(),
             materials_revision: s.materials_revision(),
             roll_gap: s.prefs.roll_start_gap().to_bits(),
-            plotter_id: plotter_id.to_string(),
+            goes: s.goes_to(st.id()),
             strategy,
             grid,
             step,
@@ -531,6 +508,7 @@ fn fresh(s: &Session, key: &SimKey) -> bool {
             && s.profiles.revision() == key.profiles_revision
             && s.materials_revision() == key.materials_revision
             && s.prefs.roll_start_gap().to_bits() == key.roll_gap
+            && s.goes_to(key.doc_id) == key.goes
     })
 }
 
@@ -550,7 +528,7 @@ pub fn store(s: &mut Session, run: Arc<SimRun>) -> bool {
     // shown, read by an agent or reused for a send as the job's own.
     let built_for_now = s
         .profiles
-        .plotter(&run.key.plotter_id)
+        .plotter(&run.key.goes.preset)
         .is_ok_and(|p| p == run.job.built_for);
     if !built_for_now {
         return false;

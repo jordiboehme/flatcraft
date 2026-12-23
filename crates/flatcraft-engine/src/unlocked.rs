@@ -135,6 +135,8 @@ struct Key {
     /// `Preferences::roll_start_gap()` as bits: where a job on a roll
     /// starts.
     roll_gap: u64,
+    /// Where the job goes.
+    goes: crate::destination::Goes,
     /// A save gives the document a path without changing its revision; a
     /// new link is relative to it.
     path: Option<PathBuf>,
@@ -150,6 +152,7 @@ impl Key {
             profiles_revision: s.profiles.revision(),
             materials_revision: s.materials_revision(),
             roll_gap: s.prefs.roll_start_gap().to_bits(),
+            goes: s.goes_to(st.id()),
             path: st.path.clone(),
         }
     }

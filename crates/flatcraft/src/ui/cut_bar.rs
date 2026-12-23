@@ -2125,13 +2125,8 @@ pub struct MachineChoice {
     /// Your machines, as the combo lists them: test machines only while
     /// the developer switch is on.
     pub machines: Vec<Machine>,
-    /// The machine a send goes to: the one picked in the bar while it is a
-    /// machine of the document's plotter model (its preset or a copy), or
-    /// a File Output machine for a document on a shipped File Output
-    /// preset ([`machines::plans_with_machine`]), else the document's machine
-    /// ([`machines::Machines::for_plotter`]; for a file preset without a
-    /// machine of its own, File Output). `None` for a simulator or a preset
-    /// without a machine.
+    /// The machine a send goes to (`Session::destination`). `None` for a
+    /// simulator or a preset without a machine.
     pub machine: Option<Machine>,
     /// "Simulator (<plotter>)", one per plotter model among your machines.
     pub simulators: Vec<PresetInfo>,
@@ -2160,11 +2155,7 @@ pub struct MachineChoice {
     /// yet, or its folder is gone): a send asks where to save.
     pub asks: bool,
     /// The preset a send plans with on [`MachineChoice::machine`]
-    /// ([`flatcraft_engine::jobs::send::plan_profile_id`]): the machine's
-    /// own preset while it is one of the document's plotter model (a copy
-    /// with its own capabilities perhaps) or the File Output machine's
-    /// Format for a document on a shipped File Output preset, else the
-    /// document's preset.
+    /// (`Session::destination`).
     /// What the job settings say the job does.
     pub cut_plotter: Option<PlotterProfile>,
 }
@@ -2190,27 +2181,9 @@ impl MachineChoice {
             .filter(|m| developer || !is_test(m))
             .cloned()
             .collect();
-        let visible = |m: &&Machine| developer || !is_test(m);
-        let simulating = plotter.is_some_and(|p| p.transport == TransportSpec::Simulator);
-        let machine = if simulating {
-            None
-        } else {
-            pick.and_then(|id| machines.iter().find(|m| &m.id == id))
-                .filter(|m| machines::plans_with_machine(&s.profiles, &m.profile_id, plotter_id))
-                .cloned()
-                .or_else(|| {
-                    s.machines
-                        .for_plotter(&s.profiles, plotter_id)
-                        .filter(visible)
-                        .cloned()
-                })
-                .or_else(|| {
-                    plotter
-                        .filter(|p| matches!(p.transport, TransportSpec::File { .. }))
-                        .and_then(|_| s.machines.file_output(&s.profiles))
-                        .cloned()
-                })
-        };
+        // Where the job goes, as every plan and send has it.
+        let goes = s.destination_of(pick, plotter_id).ok();
+        let machine = goes.as_ref().and_then(|to| to.machine.clone());
         let every: Vec<&PresetInfo> = plotters.iter().chain(&developer_presets).collect();
         let mut simulators: Vec<PresetInfo> = Vec::new();
         for m in &machines {
@@ -2287,16 +2260,7 @@ impl MachineChoice {
             plotter.is_some_and(|p| matches!(p.transport, TransportSpec::File { .. }))
                 && machines::needs_a_pick(m)
         });
-        let plans_with = flatcraft_engine::jobs::send::plan_profile_id(
-            &s.profiles,
-            machine.as_ref(),
-            plotter_id,
-        );
-        let cut_plotter = if plans_with == plotter_id {
-            plotter.cloned()
-        } else {
-            s.profiles.plotter(plans_with).ok()
-        };
+        let cut_plotter = goes.map(|to| to.plotter);
         Self {
             machines,
             machine,

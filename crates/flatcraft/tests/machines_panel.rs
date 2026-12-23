@@ -866,11 +866,7 @@ fn a_queued_job_that_finishes_later_says_sent() {
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     let doc = s.lock().unwrap().doc().id();
-    app_mut(&mut h)
-        .ui
-        .cut
-        .machine_pick
-        .insert(doc, spare.clone());
+    s.lock().unwrap().pick_machine(doc, Some(spare.clone()));
     h.run_plan();
     // The agent's send was the document's last sent job so far.
     let rev = s.lock().unwrap().doc().last_sent_rev();

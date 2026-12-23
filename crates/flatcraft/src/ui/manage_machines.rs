@@ -2214,7 +2214,7 @@ impl FlatCraftApp {
             self.open_remove(id, now);
             return;
         }
-        self.ui.cut.machine_pick.retain(|_, m| m != id);
+        lock(&self.session).forget_machine(id);
         self.drop_preset_undo(id);
         if self.ui.manage.selected.as_ref() == Some(id) {
             self.ui.manage.selected = None;

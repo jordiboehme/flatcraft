@@ -623,11 +623,11 @@ impl FlatCraftApp {
 
     /// Takes a design back to its job and its machine from before a change.
     fn design_back(&mut self, d: DesignChange) {
-        match d.before.machine {
-            Some(m) => self.ui.cut.machine_pick.insert(d.doc, m),
-            None => self.ui.cut.machine_pick.remove(&d.doc),
+        let done = {
+            let mut s = lock(&self.session);
+            s.pick_machine(d.doc, d.before.machine);
+            s.design_back(d.doc, &d.before.job, &d.after.job)
         };
-        let done = lock(&self.session).design_back(d.doc, &d.before.job, &d.after.job);
         if let Err(e) = done {
             self.toast(Toast::error(e.to_string()));
         }

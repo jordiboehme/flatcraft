@@ -1719,6 +1719,10 @@ pub struct Snapshot {
     pub all_steps_shown: bool,
     /// "Pick what stays" is on (`PrepareState::keep_pick`).
     pub keep_picking: bool,
+    /// Where the job goes (`Session::goes_to`), part of every key of a
+    /// planned cut: a machine can get another preset or blade while the
+    /// document stays as it is.
+    pub goes: flatcraft_engine::destination::Goes,
     /// The preset the job is planned with: [`Snapshot::cut_plotter`], else
     /// the document's. The roll, the start and every plan come from it.
     pub plotter: Option<PlotterProfile>,
@@ -2066,13 +2070,6 @@ impl Snapshot {
             .fold(media, |all, b| all.union(b))
     }
 
-    /// The id of the preset the job is planned with, part of every key of
-    /// a planned cut: a machine can get another one while the document stays
-    /// as it is.
-    pub fn plan_preset(&self) -> &str {
-        plan_preset(self.plotter.as_ref(), &self.job)
-    }
-
     /// What the times of the steps are worked out for.
     pub fn estimate_key(&self) -> super::cut::EstimateKey {
         (
@@ -2081,7 +2078,7 @@ impl Snapshot {
             self.profiles_rev,
             self.materials_rev,
             self.roll_gap,
-            self.plan_preset().to_string(),
+            self.goes.clone(),
         )
     }
 
@@ -2609,14 +2606,6 @@ fn recall_now(
     flatcraft_engine::recall::recall(log, &profile.id, &[now], &name)
 }
 
-/// The id of `plotter`, else the one the document names.
-fn plan_preset<'a>(
-    plotter: Option<&'a PlotterProfile>,
-    job: &'a flatcraft_core::document::JobSettings,
-) -> &'a str {
-    plotter.map_or(job.plotter_id.as_str(), |p| p.id.as_str())
-}
-
 /// [`snapshot`], plus the job input when `want_job` is true. Shapes with
 /// more than [`INLINE_ELEMENTS`] path elements are built on a worker
 /// thread; until one is ready the object shows its last shape (or none),
@@ -2625,7 +2614,6 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let busy = app.long.busy();
     let all_steps_shown = app.ui.prepare.all_steps_shown;
     let keep_picking = app.ui.prepare.keep_pick.is_some();
-    let picks = app.ui.cut.machine_pick.clone();
     let last_jobs = app.ui.cut.last_job.clone();
     let rate_log;
     let cached = app.ui.cut.machine_cache.take();
@@ -2714,7 +2702,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             .filter(|e| matches!(e, flatcraft_device::ProfileError::Invalid { .. }))
             .map(flatcraft_engine::commands::profile_problem_text);
         let document_plotter = plotter_result.ok();
-        let pick = picks.get(&doc_id);
+        let goes = s.goes_to(doc_id);
+        let pick = goes.machine.as_ref();
         let choice = match cached {
             Some((key, choice))
                 if key.matches(&s, doc_id, pick, &job.plotter_id, sent_elsewhere) =>
@@ -3211,7 +3200,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             s.profiles.revision(),
             s.materials_revision(),
             roll_gap,
-            plan_preset(plotter.as_ref(), &job).to_string(),
+            goes.clone(),
         );
         let step_inputs =
             (several && want_job && in_cut && !estimates_known(&estimate_key)).then(|| {
@@ -3242,6 +3231,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 }
             });
         Snapshot {
+            goes,
             doc_id: st.id(),
             clip_offer: app.sysclip.offer(clipboard.is_some()),
             clipboard,

@@ -346,11 +346,10 @@ fn kinds_of(s: &Session, doc: &Document, id: StepId) -> Vec<(ActionKind, String)
     let mat_kept = earlier.last().map(|prev| prev.mat_stays_loaded);
     // The mat's name is said only when the mat comes out.
     let mat = if mat_kept == Some(false) {
-        s.profiles
-            .plotter(&doc.job.plotter_id)
+        s.destination_for(doc)
             .ok()
-            .and_then(|p| {
-                crate::commands::effective_media(&p, &doc.job)
+            .and_then(|to| {
+                crate::commands::effective_media(&to.plotter, &doc.job)
                     .ok()
                     .map(|(m, _)| m.name.clone())
             })

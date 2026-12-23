@@ -622,7 +622,7 @@ pub(crate) fn normalize_deg(deg: f64) -> f64 {
 /// "outside the cutting area" checks use it.
 pub(crate) fn cutting_area(s: &Session) -> Result<Rect, CommandError> {
     let job = &s.doc().document.job;
-    let plotter = s.profiles.plotter(&job.plotter_id).map_err(profile_error)?;
+    let plotter = s.plan_plotter()?;
     let (media, _) = effective_media(&plotter, job)?;
     plotter
         .cutting_area_for(&media.id, job.roll_width_mm)
@@ -633,7 +633,7 @@ pub(crate) fn cutting_area(s: &Session) -> Result<Rect, CommandError> {
 /// the size of the job counts ([`crate::start::only_size_counts`]).
 pub(crate) fn area_to_stay_in(s: &Session) -> Option<Rect> {
     let job = &s.doc().document.job;
-    let plotter = s.profiles.plotter(&job.plotter_id).ok()?;
+    let plotter = s.plan_plotter().ok()?;
     (!crate::start::only_size_counts(&plotter, job))
         .then(|| cutting_area(s).ok())
         .flatten()
@@ -642,8 +642,7 @@ pub(crate) fn area_to_stay_in(s: &Session) -> Option<Rect> {
 /// True when the active document's media is a roll.
 pub(crate) fn on_roll(s: &Session) -> bool {
     let job = &s.doc().document.job;
-    s.profiles
-        .plotter(&job.plotter_id)
+    s.plan_plotter()
         .ok()
         .and_then(|p| effective_media(&p, job).ok().map(|(m, _)| m.is_roll()))
         .unwrap_or(false)

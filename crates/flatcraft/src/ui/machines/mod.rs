@@ -169,9 +169,7 @@ impl FlatCraftApp {
         let st = &mut self.ui.manage;
         let there = |id| s.machines.get(id).is_some();
         if !st.selected.as_ref().is_some_and(there) {
-            let plotter = &s.doc().document.job.plotter_id;
-            let mine = s.machines.for_plotter(&s.profiles, plotter);
-            st.selected = mine.map(|m| m.id.clone());
+            st.selected = s.goes_to(s.doc().id()).machine;
         }
     }
 

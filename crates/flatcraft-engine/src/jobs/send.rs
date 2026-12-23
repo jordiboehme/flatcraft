@@ -62,7 +62,8 @@ fn no_machine(profile: &PlotterProfile) -> CommandError {
 ///
 /// - `machine_id` given: that machine (a test machine only while the
 ///   developer preference is on), with its own profile.
-/// - else the document's machine ([`machines::Machines::for_plotter`]): the one of
+/// - else where the design goes ([`Session::destination`]): the machine the
+///   person picked for it in the window while that fits, else the one of
 ///   its plotter preset that was used last, else the one used last on
 ///   another preset of the same plotter model, with the machine's own
 ///   profile (the document's preset stays as it is). A Simulator preset
@@ -74,7 +75,7 @@ fn no_machine(profile: &PlotterProfile) -> CommandError {
 ///   Any other preset without a machine has none (`None`).
 fn pick(
     s: &Session,
-    plotter_id: &str,
+    doc_id: u64,
     machine_id: Option<&str>,
 ) -> Result<(Option<Machine>, PlotterProfile), CommandError> {
     if let Some(id) = machine_id {
@@ -88,32 +89,17 @@ fn pick(
         }
         return Ok((Some(m.clone()), profile));
     }
-    if let Some(m) = s.machines.for_plotter(&s.profiles, plotter_id) {
-        let profile = s
-            .profiles
-            .plotter(plan_profile_id(&s.profiles, Some(m), plotter_id))
-            .map_err(profile_error)?;
-        return Ok((Some(m.clone()), profile));
+    let to = s.destination(doc_id)?;
+    if to.plotter.transport == TransportSpec::Simulator {
+        return Ok((Some(simulator_machine(&to.plotter)), to.plotter));
     }
-    let profile = s.profiles.plotter(plotter_id).map_err(profile_error)?;
-    if profile.transport == TransportSpec::Simulator {
-        return Ok((Some(simulator_machine(&profile)), profile));
-    }
-    if matches!(profile.transport, TransportSpec::File { .. })
-        && let Some(m) = s.machines.file_output(&s.profiles)
-    {
-        let mut m = m.clone();
-        m.profile_id = plan_profile_id(&s.profiles, Some(&m), &profile.id).to_string();
-        // A document on a shipped File Output preset writes the machine's
-        // Format: the click checks with the preset the job plans with.
-        let profile = if m.profile_id == profile.id {
-            profile
-        } else {
-            s.profiles.plotter(&m.profile_id).map_err(profile_error)?
-        };
-        return Ok((Some(m), profile));
-    }
-    Ok((None, profile))
+    // The File Output machine that writes a design with a preset of its own
+    // plans with that one.
+    let machine = to.machine.map(|mut m| {
+        m.profile_id.clone_from(&to.plotter.id);
+        m
+    });
+    Ok((machine, to.plotter))
 }
 
 /// The preset a job of a document on the preset `plotter_id` plans
@@ -283,8 +269,7 @@ pub fn click(
     origin: Origin,
 ) -> Result<Click, CommandError> {
     let index = s.doc_index(doc_id)?;
-    let plotter_id = s.docs[index].document.job.plotter_id.clone();
-    let (machine, profile) = pick(s, &plotter_id, machine_id)?;
+    let (machine, profile) = pick(s, doc_id, machine_id)?;
     if only.is_some() && profile.transport == TransportSpec::Simulator {
         return Err(CommandError::Refused(
             crate::unlocked::SIMULATOR_WHOLE.into(),
@@ -537,8 +522,7 @@ fn last_of(job: &FrozenJob) -> Option<Arc<JobResult>> {
 /// The reply of a send whose job `view` has found its place (a knife
 /// machine) or has settled (an instant machine): see [`Ready::send`].
 /// Every reply names `plotter_id`, the preset the job was planned with:
-/// it may differ from the document's (and job.preview's), for a File
-/// Output machine whose Format decides.
+/// it may differ from the document's.
 fn reply(
     instant: bool,
     numbers: Value,

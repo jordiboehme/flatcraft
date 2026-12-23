@@ -1102,7 +1102,7 @@ fn the_line_picks_the_machine_and_a_preset_changes_it() {
         click(&mut h, NAME);
         assert!(!list_is_open(&h), "{w:?}: a pick closes the list");
         assert_eq!(plotter_of(&s, second), CAMEO);
-        assert_eq!(app(&h).ui.cut.machine_pick.get(&second), Some(&id));
+        assert_eq!(s.lock().unwrap().machine_pick(second), Some(&id));
         assert_eq!(std::fs::read(&file).unwrap(), before);
         // The preset in use only picks.
         open_list(&mut h);
@@ -1609,8 +1609,7 @@ fn designs_that_part_ways_get_a_notice_each() {
     let second = new_design(&s, "user-b");
     let mut h = window(&dir, &s, WIDE);
     for doc in [first, second] {
-        let picks = &mut app_mut(&mut h).ui.cut.machine_pick;
-        picks.insert(doc, ids[0].clone());
+        s.lock().unwrap().pick_machine(doc, Some(ids[0].clone()));
     }
     h.run_plan();
     app_mut(&mut h).remove_machine(&ids[0], None);
@@ -1635,11 +1634,7 @@ fn only_the_design_of_the_changed_machine_takes_the_preset() {
     let (s, ids, _) = rig(&dir, &two, Vec::new());
     let doc = active_doc(&s);
     let mut h = window(&dir, &s, WIDE);
-    app_mut(&mut h)
-        .ui
-        .cut
-        .machine_pick
-        .insert(doc, ids[1].clone());
+    s.lock().unwrap().pick_machine(doc, Some(ids[1].clone()));
     h.run_plan();
     assert!(app_mut(&mut h).use_preset(&ids[0], COPY, Some(doc)));
     assert_eq!(plotter_of(&s, doc), CAMEO, "it goes to Garage");

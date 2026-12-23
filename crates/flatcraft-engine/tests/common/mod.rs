@@ -88,6 +88,16 @@ pub fn resolved(s: &Session, id: &str) -> flatcraft_materials::MaterialProfile {
     m
 }
 
+/// The File Output machine writes the shipped format `preset` from now on, as
+/// the window sets it when a design takes it: a machine with another format
+/// would write the job of the design in that one.
+pub fn file_output_writes(s: &mut Session, preset: &str) {
+    if flatcraft_engine::machines::shipped_file_output(&s.profiles, preset) {
+        let file = s.machines.file_output(&s.profiles).map(|m| m.id.clone());
+        s.machines.put_profile(&file.expect("File Output"), preset);
+    }
+}
+
 /// Runs `id` as the person and returns its result.
 pub fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, params, Origin::User)

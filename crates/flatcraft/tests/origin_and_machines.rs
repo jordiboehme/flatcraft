@@ -71,12 +71,17 @@ fn rect_at(s: &SharedSession, x: f64, y: f64) -> u64 {
 /// The active design on `preset`, on a roll 200 mm wide, with two rectangles
 /// in the middle of it.
 fn on_the_roll(s: &SharedSession, preset: &str, media: &str) {
+    design(s, preset, media, 400.0);
+}
+
+/// [`on_the_roll`] with the rectangles at `y`.
+fn design(s: &SharedSession, preset: &str, media: &str, y: f64) {
     run(s, "job.set_plotter", json!({ "id": preset }));
     run(s, "job.set_media", json!({ "id": media }));
     run(s, "job.set_roll_width", json!({ "width_mm": 200 }));
-    rect_at(s, 90.0, 400.0);
+    rect_at(s, 90.0, y);
     // Turned by 180 degrees, one rectangle alone gives the same commands.
-    small_at(s, 90.0, 415.0);
+    small_at(s, 90.0, y + 15.0);
     run(s, "object.select", json!({ "ids": [] }));
 }
 
@@ -234,7 +239,7 @@ fn a_design_on_another_preset_shows_the_start_of_its_machine() {
     assert_eq!(s.lock().unwrap().doc().document.job.plotter_id, JINKA);
     assert_eq!(shown_is_cut(&mut h, &s, &id, UNMIRRORED), second);
     let sn = snap(&mut h);
-    assert_ne!(simulate::key_of(&sn).plotter_id, before.plotter_id);
+    assert_ne!(simulate::key_of(&sn).goes, before.goes);
     // The simulation plays that job too.
     app_mut(&mut h).ui.cut.sim_view = true;
     wait_for_workers(&mut h);

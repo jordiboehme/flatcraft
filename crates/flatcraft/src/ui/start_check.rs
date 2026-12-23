@@ -1603,7 +1603,7 @@ impl super::FlatCraftApp {
             let d = &s.doc().document;
             (d.job.plotter_id.clone(), super::active_material(d))
         };
-        self.ui.cut.machine_pick.insert(doc_id, machine);
+        super::lock(&self.session).pick_machine(doc_id, Some(machine));
         match self.queue_send(doc_id, &plotter_id) {
             Ok(new) => {
                 self.ui.start_check.cards.retain(|c| c.job != job);

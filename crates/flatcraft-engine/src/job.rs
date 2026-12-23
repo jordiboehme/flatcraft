@@ -31,6 +31,7 @@ use crate::commands::profile_error;
 use crate::commands::project::{in_config, resolve_strict};
 use crate::cutgeom::{self, CutGeometry, CutPiece, PieceFacts};
 use crate::cutlog;
+use crate::destination::Destination;
 use crate::gate::{self, GateDecision};
 use crate::report::{self, BuildFacts, Issue};
 use crate::session::{CommandError, JobSummary, Origin, Session};
@@ -1401,8 +1402,8 @@ impl JobInput {
         out
     }
 
-    /// The active document's objects, job settings and profiles, with
-    /// the document's cut geometry (`Session::cut_geometry`).
+    /// The active document's job where it goes ([`Session::destination`]),
+    /// with its cut geometry (the document's where they are the same).
     pub fn of(session: &Session) -> Result<Self, CommandError> {
         let input = Self::unbuilt(session)?;
         let cut = session.cut_geometry_of(&input);
@@ -1410,19 +1411,31 @@ impl JobInput {
         Ok(input)
     }
 
-    /// The input of the active document without its cut geometry: cheap,
-    /// for a comparison with the input of a job built before, or for a
-    /// build off the lock (with the document's cached geometry as seed).
+    /// [`JobInput::of`] without its cut geometry: cheap, for a comparison
+    /// with the input of a job built before, or for a build off the lock
+    /// (with the document's cached geometry as seed).
     pub fn unbuilt(session: &Session) -> Result<Self, CommandError> {
-        let st = session.doc();
-        let doc = &st.document;
-        let job = &doc.job;
+        Self::on(session, session.destination(session.doc().id())?)
+    }
+
+    /// The active document as it is, on its own plotter preset and never
+    /// built: what the Layout canvas, a bridge and an export read. No job is
+    /// planned with it.
+    pub fn of_the_design(session: &Session) -> Result<Self, CommandError> {
         let plotter = session
             .profiles
-            .plotter(&job.plotter_id)
+            .plotter(&session.doc().document.job.plotter_id)
             .map_err(profile_error)?;
-        let material = session.resolve_step(doc, job.primary())?;
-        Ok(Self::from_parts(doc, plotter, &material)
+        let machine = None;
+        Self::on(session, Destination { machine, plotter })
+    }
+
+    fn on(session: &Session, to: Destination) -> Result<Self, CommandError> {
+        let st = session.doc();
+        let doc = &st.document;
+        let step = doc.job.primary();
+        let material = session.resolve_material(step, &to.plotter, to.machine_id())?;
+        Ok(Self::from_parts(doc, to.plotter, &material)
             .with_seed(st.cached_cut_geometry())
             .with_mirror(crate::mirror::MirrorFacts::from_session(doc, session)))
     }
@@ -1445,13 +1458,10 @@ impl JobInput {
         if doc.job.steps.len() == 1 && own.tool == Tool::Blade {
             return Ok(Self::of(session)?.for_cut(doc, &facts, session.prefs.roll_start_gap()));
         }
-        let plotter = session
-            .profiles
-            .plotter(&doc.job.plotter_id)
-            .map_err(profile_error)?;
-        let material = session.resolve_step(doc, own)?;
+        let to = session.destination(st.id())?;
+        let material = session.resolve_material(own, &to.plotter, to.machine_id())?;
         let whole = Self::of(session)?.cut_geometry();
-        Ok(Self::for_step(doc, step, plotter, &material)
+        Ok(Self::for_step(doc, step, to.plotter, &material)
             .with_seed(Some(whole))
             .for_cut(doc, &facts, session.prefs.roll_start_gap()))
     }

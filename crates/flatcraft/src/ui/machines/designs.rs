@@ -13,7 +13,6 @@ use std::collections::HashMap;
 
 use flatcraft_core::document::JobSettings;
 use flatcraft_engine::machines::{self, MachineId, MachineKind, Machines};
-use flatcraft_engine::session::Session;
 
 use crate::ui::{FlatCraftApp, Toast, lock};
 
@@ -67,35 +66,25 @@ pub struct DesignChange {
     pub after: DesignJob,
 }
 
-/// The machine a design on `plotter` goes to in the session `s`, with the
-/// pick of the person.
-fn machine_of<'a>(
-    s: &'a Session,
-    pick: Option<&MachineId>,
-    plotter: &str,
-) -> Option<&'a machines::Machine> {
-    s.machines.for_design(&s.profiles, pick, plotter)
-}
-
 impl FlatCraftApp {
     /// Keeps every open design on the machine it went to at the last look,
     /// with a pick of its own when another machine would win it now. A new
     /// preset of the design and a pick of the person count as asked for.
     /// When the machine is gone or no longer of the design's model, a
-    /// notice says where the design goes. Every frame calls it, and so does
+    /// notice says where the design goes. It is never a pick of the person
+    /// (`Session::keep_on`). Every frame calls it, and so does
     /// everything that reads or changes where a design goes. Never call it
     /// while holding the session lock.
     pub(crate) fn keep_designs(&mut self) {
         // The designs of each way from one machine to another.
         let mut notes: Vec<(String, String, Vec<u64>)> = Vec::new();
         {
-            let s = lock(&self.session);
-            let picks = &mut self.ui.cut.machine_pick;
+            let mut s = lock(&self.session);
             let kept = &mut self.ui.manage.kept;
             let same = kept.from.as_ref().is_some_and(|k| {
                 k.profiles == s.profiles.revision()
                     && k.machines == s.machines
-                    && &k.picks == picks
+                    && &k.picks == s.machine_picks()
                     && k.designs.len() == s.docs.len()
                     && (k.designs.iter().zip(&s.docs))
                         .all(|((id, p), d)| *id == d.id() && *p == d.document.job.plotter_id)
@@ -104,25 +93,29 @@ impl FlatCraftApp {
                 return;
             }
             let mut designs = HashMap::new();
-            for d in &s.docs {
-                let (doc, plotter) = (d.id(), &d.document.job.plotter_id);
-                let mut now = machine_of(&s, picks.get(&doc), plotter);
+            let open: Vec<(u64, String, bool)> = (s.docs.iter())
+                .map(|d| {
+                    let plotter = d.document.job.plotter_id.clone();
+                    (d.id(), plotter, !d.is_pristine())
+                })
+                .collect();
+            for (doc, plotter, touched) in open {
+                let mut now = s.goes_to(doc).machine;
                 let before = kept.designs.remove(&doc);
                 if let Some(Went {
                     plotter: was,
                     machine: Some((old, old_name)),
                 }) = before
-                    && was == *plotter
-                    && now.is_none_or(|m| m.id != old)
-                    && now.is_none_or(|m| picks.get(&doc) != Some(&m.id))
+                    && was == plotter
+                    && now.as_ref() != Some(&old)
+                    && (now.is_none() || s.machine_pick(doc) != now.as_ref())
                 {
-                    let back = machine_of(&s, Some(&old), plotter).filter(|m| m.id == old);
-                    if back.is_some() {
-                        now = back;
-                        picks.insert(doc, old);
-                    } else if let Some(m) = now
+                    if s.machine_with(Some(&old), &plotter).as_ref() == Some(&old) {
+                        s.keep_on(doc, old.clone());
+                        now = Some(old);
+                    } else if let Some(m) = now.as_ref().and_then(|id| s.machines.get(id))
                         // A new design nobody touched is not worth a word.
-                        && !d.is_pristine()
+                        && touched
                         && let Ok(p) = s.profiles.plotter(&m.profile_id)
                         && machines::kind(&p) == MachineKind::Usb
                     {
@@ -132,13 +125,11 @@ impl FlatCraftApp {
                         }
                     }
                 }
-                designs.insert(
-                    doc,
-                    Went {
-                        plotter: plotter.clone(),
-                        machine: now.map(|m| (m.id.clone(), m.name.clone())),
-                    },
-                );
+                let machine = now.and_then(|id| {
+                    let name = s.machines.get(&id)?.name.clone();
+                    Some((id, name))
+                });
+                designs.insert(doc, Went { plotter, machine });
             }
             kept.designs = designs;
             kept.from = Some(From {
@@ -147,7 +138,7 @@ impl FlatCraftApp {
                 designs: (s.docs.iter())
                     .map(|d| (d.id(), d.document.job.plotter_id.clone()))
                     .collect(),
-                picks: picks.clone(),
+                picks: s.machine_picks().clone(),
             });
         }
         for (machine, old, docs) in notes {
@@ -164,8 +155,7 @@ impl FlatCraftApp {
         let s = lock(&self.session);
         let i = s.doc_index(doc).ok()?;
         let job = s.docs[i].document.job.clone();
-        let pick = self.ui.cut.machine_pick.get(&doc);
-        let machine = machine_of(&s, pick, &job.plotter_id).map(|m| m.id.clone());
+        let machine = s.goes_to(doc).machine;
         Some(DesignJob { machine, job })
     }
 }

@@ -26,6 +26,7 @@ const CAMEO: &str = "silhouette-cameo-2";
 /// A session on `preset` and its `media`.
 fn on(d: &Dirs, preset: &str, media: &str) -> Session {
     let mut s = session(d);
+    file_output_writes(&mut s, preset);
     run(&mut s, "job.set_plotter", json!({ "id": preset }));
     run(&mut s, "job.set_media", json!({ "id": media }));
     s

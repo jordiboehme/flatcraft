@@ -1077,7 +1077,7 @@ pub fn on_roll(
 /// [`on_roll`] of the active document of `s`.
 pub fn on_roll_now(s: &crate::session::Session) -> Option<OnRoll> {
     let doc = &s.doc().document;
-    let p = s.profiles.plotter(&doc.job.plotter_id).ok()?;
+    let p = s.plan_plotter().ok()?;
     let knife = crate::commands::knife_of_plotter(&p);
     on_roll(doc, &p, knife, s.prefs.roll_start_gap())
 }
@@ -1203,11 +1203,9 @@ pub fn start_json(
 /// [`start_json`] of the active document of `s`.
 pub fn state_json(s: &crate::session::Session) -> Value {
     let doc = &s.doc().document;
-    s.profiles
-        .plotter(&doc.job.plotter_id)
-        .map_or(Value::Null, |p| {
-            let knife = crate::commands::knife_of_plotter(&p);
-            let flip = cut_flip(doc, &MirrorFacts::from_session(doc, s), knife);
-            start_json(doc, &p, knife, s.prefs.roll_start_gap(), flip.as_ref())
-        })
+    s.plan_plotter().map_or(Value::Null, |p| {
+        let knife = crate::commands::knife_of_plotter(&p);
+        let flip = cut_flip(doc, &MirrorFacts::from_session(doc, s), knife);
+        start_json(doc, &p, knife, s.prefs.roll_start_gap(), flip.as_ref())
+    })
 }

@@ -174,10 +174,9 @@ pub fn prepare(
     check_offsets(offsets_mm)?;
     let st = s.doc();
     let doc = &st.document;
-    let plotter = s
-        .profiles
-        .plotter(&doc.job.plotter_id)
-        .map_err(crate::commands::profile_error)?;
+    let to = s.destination(st.id())?;
+    let machine = to.machine_id().cloned();
+    let plotter = to.plotter;
     if send && plotter.transport == TransportSpec::Simulator {
         return Err(CommandError::Refused(SERIES_TO_SIMULATOR.into()));
     }
@@ -190,7 +189,7 @@ pub fn prepare(
     if !matches!(plotter.knife_compensation, KnifeCompensation::Host { .. }) {
         return Err(CommandError::Refused(NEEDS_HOST.into()));
     }
-    let material = s.resolve_material(doc.job.primary(), &plotter, None)?;
+    let material = s.resolve_material(doc.job.primary(), &plotter, machine.as_ref())?;
     let input = JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry());
     // The row lies beside the design where a cut puts it on the roll. It
     // is never mirrored, and neither is the design for it.
