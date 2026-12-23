@@ -496,10 +496,13 @@ fn a_machine_without_its_preset_keeps_its_reset() {
     h.run_plan();
     assert!(!stored_one(dir.path(), &old).needs_reset);
     assert!(h.query_by_label(NEEDS_RESET).is_none());
-    // The rest still draws, and it can be taken out: no mark, no question.
+    // The rest still draws, and it can be taken out, asked like any other.
     h.get_by_role_and_label(Role::TextInput, manage::NAME);
     h.get_by_role_and_label(Role::Button, manage::REMOVE)
         .click();
+    h.run_plan();
+    let ask = manage::remove_title(&stored_one(dir.path(), &old).name);
+    common::dialog_button(&h, &ask, manage::REMOVE_CONFIRM).click();
     h.run_plan();
     assert!(stored(dir.path()).iter().all(|m| m.id != old));
 }

@@ -296,7 +296,7 @@ fn manage_lists_machines_and_shows_the_selected() {
     h.get_by_label("Export for another plotter: Cricut Design Space (SVG)");
     h.get_by_label_contains("In Design Space, choose Upload");
     h.get_by_label(manage::NO_FOLDER_YET);
-    h.get_by_label(manage::MISSING_NOTE);
+    assert!(h.query_by_label(manage::MISSING_NOTE).is_none(), "one line");
     for text in [
         manage::NO_FOLDER_YET,
         manage::MISSING_NOTE,
@@ -305,6 +305,7 @@ fn manage_lists_machines_and_shows_the_selected() {
         manage::DEVELOPER_CARD,
         manage::ADD_HINT,
         manage::REMOVE_HINT,
+        manage::REMOVE_LOSES,
     ] {
         assert!(!text.contains('\u{2014}'), "{text}");
     }
@@ -711,8 +712,13 @@ fn remove_is_dimmed_while_a_job_runs() {
             .accesskit_node()
             .is_disabled()
     );
-    // No queued job: it goes at once.
+    // No queued job: it asks all the same.
     click(&mut h, manage::REMOVE);
+    assert!(stored(&dir).iter().any(|m| m.id == bench));
+    let title = manage::remove_title("Bench");
+    common::dialog(&h, &title).get_by_label(manage::REMOVE_LOSES);
+    common::dialog_button(&h, &title, manage::REMOVE_CONFIRM).click();
+    h.run_plan();
     assert!(!stored(&dir).iter().any(|m| m.id == bench));
 }
 
@@ -1005,7 +1011,7 @@ fn new_blade_resets_the_metres() {
     }
     flatcraft_engine::cutlog::append(dir.path(), &logged_cut(&id, "2021-06-01T10:00:00Z")).unwrap();
     h.run_plan();
-    h.get_by_label(&manage::blade_line(2.5, "2020-01-01"));
+    h.get_by_label(&manage::blade_line(2.5, "1 Jan 2020"));
     // A new blade: the mark is now, after the cut, so the metres start
     // again.
     click(&mut h, manage::NEW_BLADE);

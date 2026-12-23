@@ -627,16 +627,6 @@ fn reload_presets_clears_a_fixed_file() {
 }
 
 #[test]
-fn the_mats_page_says_what_comes_for_calibration() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut h = harness(&dir, &s);
-    open(&mut h, "Mats");
-    h.get_by_label("The calibration wizard is coming soon.");
-    assert!(h.query_by_label_contains("mat assistant").is_some());
-}
-
-#[test]
 fn save_as_a_taken_name_gets_the_next_id() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);

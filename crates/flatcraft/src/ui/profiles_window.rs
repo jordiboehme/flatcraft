@@ -947,7 +947,7 @@ impl<T, P: Part<T>> Form<'_, T, P> {
         let back = self.differs(part, v);
         let mut reset = false;
         ui.horizontal(|ui| {
-            label_cell(ui, text, back.as_ref().map(|_| self.t.accent_layout));
+            label_cell(ui, text, back.as_ref().map(|_| self.t.changed));
             let r = ui
                 .add_enabled_ui(self.locked.is_none(), |ui| add(ui, v))
                 .inner;
@@ -1244,23 +1244,34 @@ fn preset_list(
 
 /// A preset's row in the list: its short name, then what the brackets
 /// held, dimmed ("Cardstock" and "heavy, about 250-300 g/m2"), so the
-/// names line up and the weight or type reads as a detail.
+/// names line up and the weight or type reads as a detail. The number of a
+/// copy keeps its brackets: "My Cameo (2)".
 pub fn list_name(ui: &Ui, name: &str, t: &Tokens) -> egui::text::LayoutJob {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let mut job = egui::text::LayoutJob::default();
-    let (short, detail) = match name.split_once(" (") {
-        Some((a, b)) => (a, b.strip_suffix(')')),
-        None => (name, None),
+    // The number of a copy stays as it is typed, at the end.
+    let number = name
+        .rfind(" (")
+        .filter(|at| name[at + 2..].strip_suffix(')').is_some_and(is_number));
+    let (rest, number) = name.split_at(number.unwrap_or(name.len()));
+    let (short, detail) = match rest.split_once(" (") {
+        Some((a, b)) => (a.to_string(), b.strip_suffix(')')),
+        None => (name.to_string(), None),
     };
-    job.append(short, 0.0, egui::TextFormat::simple(font.clone(), t.text));
+    job.append(&short, 0.0, egui::TextFormat::simple(font.clone(), t.text));
     if let Some(d) = detail {
         job.append(
-            d,
+            &format!("{d}{number}"),
             metrics::SPACE_4,
             egui::TextFormat::simple(metrics::secondary(), t.text_dim),
         );
     }
     job
+}
+
+/// Digits only: what [`copy_name`] puts into the brackets.
+fn is_number(n: &str) -> bool {
+    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The name for a copy of the preset `name`, for Save as and every other
@@ -1276,10 +1287,9 @@ pub(crate) fn copy_name(name: &str, system: bool, presets: &[PresetInfo]) -> Str
         format!("My {name}")
     } else {
         // "My Cameo (2)" counts on from "My Cameo".
-        let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
         name.strip_suffix(')')
             .and_then(|n| n.rsplit_once(" ("))
-            .filter(|(_, n)| number(n))
+            .filter(|(_, n)| is_number(n))
             .map_or(name, |(base, _)| base)
             .to_string()
     };
@@ -1616,21 +1626,9 @@ pub(crate) fn mats_page(
                     },
                     t,
                 );
-                ui.add_space(metrics::SPACE_16);
-                ui.label(RichText::new("Calibration").font(metrics::heading()));
-                ui.label(CALIBRATION_LATER);
-                ui.label(
-                    RichText::new(
-                        "The mat assistant, which finds where the printed grid of your mat starts, arrives there too.",
-                    )
-                    .color(t.text_dim),
-                );
             });
     });
 }
-
-/// What the Mats tab says about calibration.
-pub const CALIBRATION_LATER: &str = "The calibration wizard is coming soon.";
 
 /// A group of the page. One with a value that needs a fix opens.
 fn group(
