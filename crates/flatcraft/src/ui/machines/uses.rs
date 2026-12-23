@@ -16,7 +16,7 @@ use serde_json::json;
 
 use crate::ui::groups::card;
 use crate::ui::inspector::blocks::{self, HintButton, Tone};
-use crate::ui::machines::designs::DesignChange;
+use crate::ui::machines::designs::{self, DesignChange};
 use crate::ui::manage_machines::{self as manage, Do};
 use crate::ui::profiles_window as presets;
 use crate::ui::theme::Tokens;
@@ -614,18 +614,20 @@ impl FlatCraftApp {
 
     /// The blade in machine `id`.
     fn blade_in(&self, id: &MachineId) -> Option<BladeIn> {
-        let s = lock(&self.session);
-        s.machines.get(id).map(|m| BladeIn {
-            id: m.blade.clone(),
-            new_at: m.new_blade_at.clone(),
-        })
+        designs::blade_in(&lock(&self.session), id)
     }
 
     /// Takes a design back to its job and its machine from before a change.
     fn design_back(&mut self, d: DesignChange) {
         let done = {
             let mut s = lock(&self.session);
-            s.pick_machine(d.doc, d.before.machine);
+            // Without its old machine it stays on the one it is on now.
+            let there = |id: &MachineId| s.machines.get(id).is_some();
+            let machine = match d.before.machine {
+                Some(m) if !there(&m) => s.goes_to(d.doc).machine,
+                m => m,
+            };
+            s.pick_machine(d.doc, machine);
             s.design_back(d.doc, &d.before.job, &d.after.job)
         };
         if let Err(e) = done {

@@ -125,6 +125,45 @@ impl Session {
         Ok(self.destination(self.doc().id())?.plotter)
     }
 
+    /// Leaves out what the last Undo or Redo put back of the speed, force and
+    /// passes of the open design `doc_id`: they were chosen for another
+    /// machine or another blade, and the material's own values hold again.
+    /// What was the same before it stays. Part of that Undo, so no step of
+    /// its own. Returns whether something was left out.
+    pub fn leave_out_put_back(&mut self, doc_id: u64) -> bool {
+        let Ok(i) = self.doc_index(doc_id) else {
+            return false;
+        };
+        let state = &mut self.docs[i];
+        if !state.came_by_history() {
+            return false;
+        }
+        let Some((_, was)) = state.history.take() else {
+            return false;
+        };
+        let mut changed = false;
+        for step in &mut state.document.job.steps {
+            let old = was.steps.iter().find(|s| s.id == step.id);
+            if step.speed.is_some() && old.map(|s| s.speed) != Some(step.speed) {
+                step.speed = None;
+                changed = true;
+            }
+            if step.force.is_some() && old.map(|s| s.force) != Some(step.force) {
+                step.force = None;
+                changed = true;
+            }
+            if step.passes.is_some() && old.map(|s| s.passes) != Some(step.passes) {
+                step.passes = None;
+                changed = true;
+            }
+        }
+        if changed {
+            state.touch();
+            state.dirty = true;
+        }
+        changed
+    }
+
     /// [`Session::destination`] for a document in hand: an open one of this
     /// session has its pick, any other one (an edit that is still tried
     /// out) has none.

@@ -212,6 +212,9 @@ pub struct DocState {
     /// the save that the file holds what it cut
     /// ([`crate::save_offer::job_offer`]).
     pub saved_from: Option<u64>,
+    /// The revision the last Undo or Redo left, and the job from before it
+    /// ([`DocState::came_by_history`]).
+    pub(crate) history: Option<(u64, Box<flatcraft_core::document::JobSettings>)>,
     /// The job last built by `job.preview` or `job.send`.
     last_job: Option<Arc<JobResult>>,
     /// The job last sent from this document, kept apart from previews.
@@ -335,6 +338,7 @@ impl Clone for DocState {
             path: self.path.clone(),
             dirty: self.dirty,
             saved_from: self.saved_from,
+            history: None,
             last_job: self.last_job.clone(),
             last_sent: self.last_sent.clone(),
             last_sim: self.last_sim.clone(),
@@ -364,6 +368,7 @@ impl DocState {
             path: None,
             dirty: false,
             saved_from: None,
+            history: None,
             last_job: None,
             last_sent: None,
             last_sim: None,
@@ -590,6 +595,22 @@ impl DocState {
         self.last_sent_rev += 1;
     }
 
+    /// The job from before the Undo or Redo that comes now, and before those
+    /// right before it: several in a row are one way back.
+    pub(crate) fn job_before_history(&self) -> Box<flatcraft_core::document::JobSettings> {
+        match &self.history {
+            Some((r, was)) if *r == self.revision => was.clone(),
+            _ => Box::new(self.document.job.clone()),
+        }
+    }
+
+    /// Whether the document is as an Undo or a Redo left it.
+    pub fn came_by_history(&self) -> bool {
+        self.history
+            .as_ref()
+            .is_some_and(|(r, _)| *r == self.revision)
+    }
+
     /// True for an empty document nobody has touched: no objects, no
     /// unsaved changes, no path and nothing to undo or redo. Opening a
     /// project or starting a new one may reuse it.
@@ -614,6 +635,7 @@ impl DocState {
             path: self.path.clone(),
             dirty: self.dirty,
             saved_from: self.saved_from,
+            history: None,
             last_job: self.last_job.clone(),
             last_sent: self.last_sent.clone(),
             last_sim: self.last_sim.clone(),
@@ -2470,6 +2492,7 @@ impl Session {
                     st
                 }
                 None => DocState {
+                    history: None,
                     id: d.id,
                     document: d.document,
                     selection: d.selection,

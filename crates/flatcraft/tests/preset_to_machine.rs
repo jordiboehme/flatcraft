@@ -2215,3 +2215,141 @@ fn the_cards_promise_nothing_for_every_design() {
     assert_eq!(uses::use_card("Kitchen", "Mine"), text);
     assert_eq!(cut_bar::pick_card("Kitchen", "Mine"), text);
 }
+
+// ---------------------------------------------------------------- the way back
+
+/// The machine the design `doc` goes to, by its name.
+fn machine_of(s: &SharedSession, doc: u64) -> String {
+    let g = s.lock().unwrap();
+    let to = g.destination(doc).unwrap();
+    to.machine.map(|m| m.name).unwrap_or_default()
+}
+
+/// Cmd+Z after the person picked something of another model: the design goes
+/// back to the machine it had, not to another one of the model.
+#[test]
+fn undo_takes_the_design_back_to_its_machine() {
+    for other in ["File Output", "Simulator (Silhouette Cameo 2)"] {
+        let dir = tempfile::tempdir().unwrap();
+        let two = [(CAMEO, "Kitchen", "SER1"), (CAMEO, "Garage", "SER2")];
+        let (s, _, _) = rig(&dir, &two, Vec::new());
+        let doc = active_doc(&s);
+        let mut h = window(&dir, &s, WIDE);
+        go(&mut h, Workspace::Prepare);
+        for m in ["Garage", other] {
+            open_list(&mut h);
+            click(&mut h, m);
+        }
+        assert_ne!(machine_of(&s, doc), "Garage", "{other}");
+        for (cmd, garage) in [
+            ("edit.undo", true),
+            ("edit.redo", false),
+            ("edit.undo", true),
+        ] {
+            run(&s, cmd, json!({}));
+            h.run_plan();
+            assert_eq!(machine_of(&s, doc) == "Garage", garage, "{other}: {cmd}");
+        }
+    }
+}
+
+/// The design's old machine is removed before the Undo of the notice: it
+/// stays on the machine it is on now, never on a third one.
+#[test]
+fn undo_without_the_old_machine_stays_on_the_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+    let three = [
+        (CAMEO, "Shed", "S0"),
+        (CAMEO, "Kitchen", "S1"),
+        (CAMEO, "Garage", "S2"),
+    ];
+    let (s, ids, _) = rig(&dir, &three, Vec::new());
+    let doc = active_doc(&s);
+    let mut h = window(&dir, &s, WIDE);
+    go(&mut h, Workspace::Prepare);
+    open_list(&mut h);
+    click(&mut h, "Garage");
+    open_list(&mut h);
+    open_presets(&mut h, "Kitchen");
+    click(&mut h, COPY_NAME);
+    assert_eq!(machine_of(&s, doc), "Kitchen");
+    app_mut(&mut h).remove_machine(&ids[2], None);
+    h.run_plan();
+    click_undo(&mut h);
+    assert_eq!(machine_of(&s, doc), "Kitchen");
+    assert_eq!(preset_of(dir.path(), &ids[1]), CAMEO);
+}
+
+/// Cmd+Z brings a force back only for the machine and the blade it was set
+/// for; else the material's own holds.
+#[test]
+fn undo_brings_no_force_back_for_another_blade() {
+    type Meanwhile = fn(&mut AppHarness, &SharedSession, &MachineId);
+    let cases: [(&str, Meanwhile, bool); 4] = [
+        ("nothing", |_, _, _| {}, true),
+        ("another blade", |_, s, id| put_blade(s, id, false), false),
+        ("a new blade", |_, s, id| put_blade(s, id, true), false),
+        (
+            "removed",
+            |h, _, id| {
+                app_mut(h).remove_machine(id, None);
+            },
+            false,
+        ),
+    ];
+    for (what, meanwhile, back) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let two = [(CAMEO, "Kitchen", "SER1"), (CAMEO, "Garage", "SER2")];
+        let (s, ids, _) = rig(&dir, &two, Vec::new());
+        let doc = active_doc(&s);
+        let mut h = window(&dir, &s, WIDE);
+        go(&mut h, Workspace::Prepare);
+        open_list(&mut h);
+        click(&mut h, "Garage");
+        run(&s, "job.set_overrides", json!({ "force": 33 }));
+        h.run_plan();
+        let force = |s: &SharedSession| {
+            let g = s.lock().unwrap();
+            let i = g.doc_index(doc).unwrap();
+            g.docs[i].document.job.steps[0].force
+        };
+        run(&s, "job.set_plotter", json!({ "id": "jinka-xl-pro-1351" }));
+        run(&s, "job.set_overrides", json!({ "force": null }));
+        h.run_plan();
+        meanwhile(&mut h, &s, &ids[1]);
+        h.run_plan();
+        for _ in 0..2 {
+            run(&s, "edit.undo", json!({}));
+        }
+        h.run_plan();
+        assert_eq!(force(&s), back.then_some(33), "{what}");
+        let name = if what == "removed" {
+            "Kitchen"
+        } else {
+            "Garage"
+        };
+        assert_eq!(machine_of(&s, doc), name, "{what}");
+        let said = app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("that was in Garage"));
+        assert_eq!(said, !back, "{what}");
+    }
+}
+
+/// Puts another blade, or a new one of the same kind, into the machine.
+fn put_blade(s: &SharedSession, id: &MachineId, new: bool) {
+    let mut g = s.lock().unwrap();
+    let dir = g.config_dir.clone();
+    let (fresh, _) = Machines::update(&dir, &g.machines.clone(), |all| {
+        let m = all.list.iter_mut().find(|m| &m.id == id).unwrap();
+        if new {
+            m.new_blade_at = Some("2026-12-23T08:00:00Z".into());
+        } else {
+            m.blade = Some("silhouette-premium".into());
+        }
+    });
+    g.machines = fresh;
+}
