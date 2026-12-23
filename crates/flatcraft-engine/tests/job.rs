@@ -514,6 +514,15 @@ fn notes_carry_cut_path_labels_and_no_line_breaks() {
 fn names_are_sanitised() {
     assert_eq!(sanitize_name("square"), "square");
     assert_eq!(sanitize_name("My Badge v2.1"), "My_Badge_v2.1");
+    // Umlauts are spelled out, other marks go; a Mac stores a name with the
+    // marks apart.
+    for name in [
+        "Gewürzgläser groß Öl",
+        "Gewu\u{308}rzgla\u{308}ser groß O\u{308}l",
+    ] {
+        assert_eq!(sanitize_name(name), "Gewuerzglaeser_gross_Oel");
+    }
+    assert_eq!(sanitize_name("Café Señor Čaj 日本"), "Cafe_Senor_Caj___");
     assert_eq!(sanitize_name("../../mcp-token"), "_.._mcp-token");
     assert_eq!(sanitize_name("..\\x"), "_x");
     assert_eq!(sanitize_name("..."), "flatcraft-job");

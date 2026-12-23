@@ -1277,7 +1277,7 @@ fn a_job_keeps_its_display_name_with_spaces_and_umlauts() {
     assert_eq!(view.name, "Geschenkanhänger Rocket tags");
     assert_eq!(
         view.files[0],
-        b.out.path().join("Geschenkanh_nger_Rocket_tags.gpgl")
+        b.out.path().join("Geschenkanhaenger_Rocket_tags.gpgl")
     );
     let reply =
         b.s.execute("jobs.get", json!({ "id": id.0 }), Origin::Agent)
