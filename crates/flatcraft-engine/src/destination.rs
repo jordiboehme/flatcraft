@@ -211,6 +211,16 @@ impl Session {
         self.answer(pick, plotter_id).0.machine
     }
 
+    /// Names in an agent's reply where a job goes: `plotter_id`, the preset
+    /// it is planned with, `machine_id` and `machine`, its name; both null
+    /// for a simulator and a preset no machine uses.
+    pub(crate) fn name_place(&self, reply: &mut serde_json::Value, goes: &Goes) {
+        let machine = goes.machine.as_ref().and_then(|id| self.machines.get(id));
+        reply["plotter_id"] = serde_json::json!(goes.preset);
+        reply["machine_id"] = serde_json::json!(goes.machine);
+        reply["machine"] = serde_json::json!(machine.map(|m| &m.name));
+    }
+
     /// Every pick of the person, by the design's id.
     pub fn machine_picks(&self) -> &HashMap<u64, MachineId> {
         &self.machine_picks

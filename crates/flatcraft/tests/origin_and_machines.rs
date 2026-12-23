@@ -17,7 +17,7 @@ use flatcraft::ui::prepare::Snapshot;
 use flatcraft::ui::settings_window::search;
 use flatcraft::ui::{Action, Workspace, simulate};
 use flatcraft_engine::jobs::state::Payload;
-use flatcraft_engine::machines::MachineId;
+use flatcraft_engine::machines::{MachineId, Machines};
 use flatcraft_engine::start::Edge;
 use flatcraft_mcp::SharedSession;
 use kurbo::{Point, Rect};
@@ -376,4 +376,513 @@ fn a_copy_for_the_machine_keeps_the_start() {
     app_mut(&mut h).apply(&ctx, vec![Action::SetWorkspace(Workspace::Prepare)]);
     let after = shown_is_cut(&mut h, &s, &id, (&copy, Edge::Bottom, 200.0));
     assert_eq!(before, after);
+}
+
+// ---------------------------------------------------------------- one answer
+
+/// The own setting of cardstock on `machine` with `blade`: a cut that
+/// worked at `force`.
+fn own_setting(dir: &Path, machine: &MachineId, blade: &str, force: u8) {
+    let id = format!("own-{}", machine.0);
+    let entry = json!({
+        "kind": "cut", "id": id, "date": "2026-12-03T10:00:00Z", "document": "Fox",
+        "plotter_id": CAMEO, "plotter": "Plotter", "material_id": "cardstock-light",
+        "material": "Cardstock", "mat_id": "no-mat", "mat": "Roll", "speed": 3,
+        "force": force, "passes": 1, "strategy": "quality",
+        "size": { "bytes": 1, "toolpaths": 1, "cut_mm": 1.0, "travel_mm": 1.0 },
+        "target": { "kind": "usb" }, "end": { "state": "done" }, "machine_id": machine.0,
+    });
+    let result = json!({
+        "kind": "result",
+        "record": {
+            "schema": 1, "app": "0.3.0", "type": "cardstock-light", "machine": CAMEO,
+            "blade": blade, "cut_intent": "through", "date": "2026-12", "origin": "send",
+            "cut": [{ "speed": 3, "force": force, "passes": 1, "result": "worked" }],
+        },
+        "local": {
+            "id": format!("r-{id}"), "machine_id": machine.0, "material": "cardstock-light",
+            "at": "2026-12-03T10:00:00Z", "entry": id, "step": 0,
+        },
+    });
+    use std::io::Write as _;
+    let path = flatcraft_engine::cutlog::path(dir);
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    writeln!(f, "{entry}\n{result}").unwrap();
+    let log = flatcraft_engine::cutlog::read(dir);
+    assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+}
+
+const CAMEO: &str = "silhouette-cameo-2";
+const THICK: &str = "user-thick";
+const BLADES: [&str; 2] = ["silhouette-ratchet", "silhouette-premium"];
+
+/// Two Cameos and two Jinkas, with own presets of other axes and ranges,
+/// each Cameo with another blade and another own setting.
+fn shop(dir: &tempfile::TempDir) -> (SharedSession, Vec<MachineId>) {
+    unmirrored_copy(dir.path());
+    let body = "inherits = \"silhouette-cameo-2\"\nforce_range = [1, 20]\naxis = { mirror_x = true, mirror_y = true }\n";
+    own_preset(dir.path(), THICK, "Thick card", body);
+    let s = session(dir);
+    let ids = vec![
+        add_machine(&s, CAMEO, "Kitchen", None),
+        add_machine(&s, CAMEO, "Garage", None),
+        add_machine(&s, JINKA, "Shed", None),
+        add_machine(&s, JINKA, "Attic", None),
+    ];
+    {
+        let mut g = s.lock().unwrap();
+        let config = g.config_dir.clone();
+        let (fresh, written) = Machines::update(&config, &g.machines.clone(), |all| {
+            for (id, blade) in ids.iter().zip(BLADES) {
+                let m = all.list.iter_mut().find(|m| &m.id == id).unwrap();
+                m.blade = Some(blade.into());
+            }
+        });
+        written.unwrap();
+        g.machines = fresh;
+    }
+    own_setting(dir.path(), &ids[0], BLADES[0], 11);
+    own_setting(dir.path(), &ids[1], BLADES[1], 17);
+    (s, ids)
+}
+
+/// Everything that says where the active design goes and what it cuts with.
+#[derive(Debug, Clone, PartialEq)]
+struct Says {
+    machine: Option<MachineId>,
+    preset: String,
+    speed: u8,
+    force: u8,
+    passes: u32,
+    blade: Option<String>,
+}
+
+/// Asks the button, the snapshot, the plan, `job.preview`, `job.simulate`,
+/// Materials and a send without a machine, and compares all of them.
+fn every_answer(h: &mut AppHarness, s: &SharedSession, what: &str) -> Says {
+    wait_for_workers(h);
+    let sn = snap(h);
+    let doc = sn.doc_id;
+    let to = s.lock().unwrap().destination(doc).unwrap();
+    let machine = to.machine.clone();
+    // The button, for the person and for a screen reader.
+    let system = sn
+        .plotters
+        .iter()
+        .find(|p| p.id == to.plotter.id)
+        .unwrap()
+        .system;
+    let name = machine
+        .as_ref()
+        .map_or(to.plotter.name.clone(), |m| m.name.clone());
+    let named = if system || machine.is_none() {
+        name.clone()
+    } else {
+        format!("{name} \u{b7} {}", to.plotter.name)
+    };
+    assert_eq!(
+        cut_bar::machine_and_preset(&sn),
+        named,
+        "{what}: the button"
+    );
+    if machine.is_some() {
+        let send = format!("Send to {name}");
+        assert_eq!(h.query_all_by_label(&send).count(), 1, "{what}");
+    }
+    // The snapshot and the plan.
+    assert_eq!(
+        sn.plotter.as_ref().unwrap().id,
+        to.plotter.id,
+        "{what}: the snapshot"
+    );
+    let input = sn.step_input.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(input.plotter, to.plotter, "{what}: the plan's input");
+    let plan = app(h).ui.cut.job().unwrap_or_else(|| {
+        panic!(
+            "{what}: no plan, {:?}",
+            sn.step_input.as_ref().map(|i| i.is_ok())
+        )
+    });
+    assert_eq!(plan.built_for, to.plotter, "{what}: the plan");
+    // An agent.
+    let preview = run(s, "job.preview", json!({}));
+    assert_eq!(preview["ready"], true, "{what}: {preview}");
+    assert_eq!(
+        preview["plotter_id"],
+        json!(to.plotter.id),
+        "{what}: job.preview"
+    );
+    assert_eq!(
+        preview["machine_id"],
+        json!(machine.as_ref().map(|m| &m.id)),
+        "{what}"
+    );
+    let previewed = s
+        .lock()
+        .unwrap()
+        .doc()
+        .last_job()
+        .unwrap()
+        .job
+        .bytes
+        .clone();
+    assert!(
+        previewed == plan.job.bytes,
+        "{what}: the bytes of job.preview"
+    );
+    let played = run(s, "job.simulate", json!({}));
+    assert_eq!(
+        played["plotter_id"],
+        json!(to.plotter.id),
+        "{what}: job.simulate"
+    );
+    assert_eq!(
+        played["start_at_origin"], preview["start_at_origin"],
+        "{what}"
+    );
+    let of_sim = {
+        let g = s.lock().unwrap();
+        g.last_sim().expect("just played").job.job.bytes.clone()
+    };
+    assert!(
+        of_sim == plan.job.bytes,
+        "{what}: the job the simulation plays"
+    );
+    // The values the window shows, and the machine Materials is for.
+    let (m, step) = (sn.material.as_ref().unwrap(), sn.step());
+    let blade = {
+        let g = s.lock().unwrap();
+        let doc = &g.doc().document;
+        let resolved = g.resolve_step(doc, doc.job.primary()).unwrap();
+        assert_eq!(&resolved, m, "{what}: the material");
+        let on = g.values_machine(sn.doc_id);
+        if let Some(m) = &machine {
+            assert_eq!(on.as_ref(), Some(&m.id), "{what}: Materials");
+        }
+        g.blade_for(&to.plotter, on.as_ref())
+    };
+    let says = Says {
+        machine: machine.as_ref().map(|m| m.id.clone()),
+        preset: to.plotter.id.clone(),
+        speed: step.speed.unwrap_or(m.speed),
+        force: step.force.unwrap_or(m.force),
+        passes: step.passes.unwrap_or(m.passes),
+        blade,
+    };
+    if machine.is_none() {
+        return says;
+    }
+    // The send, by the window's own way and by an agent's.
+    let planned = app(h).ui.cut.planned(doc);
+    let plotter = sn.job.plotter_id.clone();
+    let id = to.machine_id().map(|m| m.0.clone());
+    let queue = flatcraft_engine::unlocked::queue_window_send;
+    let by_window = queue(s, doc, &plotter, id.as_deref(), planned).unwrap();
+    let r = runner(s);
+    let by_agent = {
+        let s = s.clone();
+        let send = move || {
+            let send = flatcraft_engine::unlocked::execute;
+            send(
+                &s,
+                "job.send",
+                json!({}),
+                flatcraft_engine::session::Origin::User,
+            )
+        };
+        let reply = std::thread::spawn(send).join().unwrap().unwrap();
+        assert_eq!(
+            reply["plotter_id"],
+            json!(to.plotter.id),
+            "{what}: job.send"
+        );
+        flatcraft_engine::jobs::JobId(reply["job_id"].as_u64().unwrap())
+    };
+    for job in [by_window, by_agent] {
+        r.wait_placed(job);
+        let frozen = r.frozen(job).expect("planned");
+        assert_eq!(
+            Some(&frozen.machine),
+            says.machine.as_ref(),
+            "{what}: the send"
+        );
+        assert_eq!(frozen.profile, to.plotter, "{what}: the send");
+        let f = &frozen.steps[0];
+        let cuts = (f.speed, f.force, f.passes, f.blade.clone());
+        let shown = (says.speed, says.force, says.passes, says.blade.clone());
+        assert_eq!(cuts, shown, "{what}: the values");
+        if let Payload::Commands(sent) = &f.payload {
+            assert!(sent.bytes == plan.job.bytes, "{what}: the bytes");
+        }
+    }
+    for job in [by_agent, by_window] {
+        r.cancel(job);
+        r.wait_settled(job);
+    }
+    says
+}
+
+/// The next number of a seeded sequence below `n`.
+fn next(seed: &mut u64, n: usize) -> usize {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    (*seed % n as u64) as usize
+}
+
+/// Several machines of two models, own presets with other axes and ranges,
+/// and everything that changes where a design goes, in any order. After each
+/// change all answers are the same, and the knife never moves to a machine
+/// of the same model that nobody named.
+#[test]
+fn every_answer_is_the_same() {
+    any_order(0, 4);
+}
+
+#[test]
+fn every_answer_is_the_same_too() {
+    any_order(4, 4);
+}
+
+/// By hand, with `FLATCRAFT_ANSWER_FROM` and `FLATCRAFT_ANSWER_RUNS`.
+#[test]
+#[ignore = "a long run by hand"]
+fn every_answer_is_the_same_at_length() {
+    let of = |name: &str, or: u64| std::env::var(name).map_or(or, |n| n.parse().unwrap());
+    any_order(
+        of("FLATCRAFT_ANSWER_FROM", 8),
+        of("FLATCRAFT_ANSWER_RUNS", 150),
+    );
+}
+
+/// `runs` sequences of twelve changes each, after the first `from` ones.
+fn any_order(from: u64, runs: u64) {
+    let mut asked = 0;
+    for run_no in from + 1..=from + runs {
+        let mut seed = run_no.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let dir = tempfile::tempdir().unwrap();
+        let (s, ids) = shop(&dir);
+        // Also on a mat, which a design gets that comes from a Jinka.
+        design(&s, CAMEO, "no-mat", 100.0);
+        run(&s, "job.set_material", json!({ "id": "cardstock-light" }));
+        let first = s.lock().unwrap().doc().id();
+        run(&s, "document.new", json!({}));
+        design(&s, JINKA, "roll", 100.0);
+        run(&s, "job.set_material", json!({ "id": "cardstock-light" }));
+        let docs = [first, s.lock().unwrap().doc().id()];
+        // An Undo never takes the design itself away.
+        let made = {
+            let g = s.lock().unwrap();
+            docs.map(|d| g.docs[g.doc_index(d).unwrap()].undo.undo_len())
+        };
+        let mut h = prepare(&dir, &s, WIDE);
+        let mut went: std::collections::HashMap<(u64, String), MachineId> = Default::default();
+        let mut trail = Vec::new();
+        for _ in 0..12 {
+            let doc = s.lock().unwrap().doc().id();
+            let there: Vec<MachineId> = {
+                let g = s.lock().unwrap();
+                ids.iter()
+                    .filter(|id| g.machines.get(id).is_some())
+                    .cloned()
+                    .collect()
+            };
+            let any = |seed: &mut u64| there[next(seed, there.len())].clone();
+            // The machine the person names for the active design.
+            let mut named = None;
+            let ctx = h.ctx.clone();
+            let what = match next(&mut seed, 10) {
+                0 | 1 => {
+                    let id = any(&mut seed);
+                    let plotter_id = {
+                        let g = s.lock().unwrap();
+                        g.machines.get(&id).unwrap().profile_id.clone()
+                    };
+                    named = Some(id.clone());
+                    let pick = Action::PickMachine {
+                        doc_id: doc,
+                        machine: Some(id.clone()),
+                        plotter_id,
+                    };
+                    app_mut(&mut h).apply(&ctx, vec![pick]);
+                    format!("pick {id:?}")
+                }
+                2 | 3 => {
+                    let id = any(&mut seed);
+                    let presets = {
+                        let g = s.lock().unwrap();
+                        g.machines.presets_for(&g.profiles, &id)
+                    };
+                    let preset = presets[next(&mut seed, presets.len())].id.clone();
+                    named = Some(id.clone());
+                    let what = format!("pick {id:?} with {preset}");
+                    let pick = Action::PickPreset {
+                        doc_id: doc,
+                        machine: id,
+                        preset,
+                    };
+                    app_mut(&mut h).apply(&ctx, vec![pick]);
+                    what
+                }
+                // In Machines: another preset for a machine.
+                4 => {
+                    let id = any(&mut seed);
+                    let presets = {
+                        let g = s.lock().unwrap();
+                        g.machines.presets_for(&g.profiles, &id)
+                    };
+                    let preset = presets[next(&mut seed, presets.len())].id.clone();
+                    app_mut(&mut h).use_preset(&id, &preset, Some(doc));
+                    format!("{id:?} uses {preset}")
+                }
+                5 | 6 => {
+                    let at = docs.iter().position(|d| *d == doc).unwrap();
+                    let can = s.lock().unwrap().doc().undo.undo_len() > made[at];
+                    let redo = !can || next(&mut seed, 2) == 0;
+                    let cmd = if redo { "edit.redo" } else { "edit.undo" };
+                    let _ = s.lock().unwrap().execute(
+                        cmd,
+                        json!({}),
+                        flatcraft_engine::session::Origin::User,
+                    );
+                    cmd.to_string()
+                }
+                7 => {
+                    let undo = h
+                        .query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
+                        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+                    // The app bar has an Undo too.
+                    let notice = app(&h).ui.toasts.iter().any(|t| {
+                        use flatcraft::ui::toasts::ToastAction;
+                        matches!(t.action, Some(ToastAction::PresetBack { .. }))
+                    });
+                    if let Some(b) = undo.filter(|_| notice) {
+                        b.click();
+                        // It takes the design of its notice back where it was,
+                        // also one in another tab.
+                        went.clear();
+                    }
+                    "the Undo of the notice".to_string()
+                }
+                8 => {
+                    let next = docs[next(&mut seed, 2)];
+                    run(&s, "document.switch", json!({ "doc_id": next }));
+                    "another design".to_string()
+                }
+                _ if there.len() > 2 && next(&mut seed, 2) == 0 => {
+                    let id = any(&mut seed);
+                    app_mut(&mut h).remove_machine(&id, None);
+                    went.retain(|_, m| *m != id);
+                    format!("remove {id:?}")
+                }
+                // An agent puts the design on a simulator, a file or a model.
+                _ => {
+                    let to = [
+                        "simulator:silhouette-cameo-2",
+                        "file-output-gpgl-cameo2",
+                        CAMEO,
+                        JINKA,
+                    ];
+                    let to = to[next(&mut seed, 4)];
+                    run(&s, "job.set_plotter", json!({ "id": to }));
+                    format!("set_plotter {to}")
+                }
+            };
+            h.run_plan();
+            trail.push(what);
+            let trail_ = format!("run {run_no}: {trail:#?}");
+            let says = every_answer(&mut h, &s, &trail_);
+            asked += 1;
+            let g = s.lock().unwrap();
+            let doc = g.doc().id();
+            let model = flatcraft_engine::machines::family_root(&g.profiles, &says.preset);
+            if let (Some(model), Some(now)) = (model, says.machine.clone()) {
+                let key = (doc, model);
+                if named.as_ref().is_none_or(|n| *n != now)
+                    && let Some(old) = went.get(&key)
+                {
+                    assert_eq!(&now, old, "{trail_}: the design moved by itself");
+                }
+                went.insert(key, now);
+            }
+        }
+    }
+    eprintln!("{asked} times every answer was the same");
+}
+
+/// Materials names the machine the design goes to and shows its setting.
+#[test]
+fn materials_is_for_the_machine_the_design_goes_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, ids) = shop(&dir);
+    on_the_roll(&s, CAMEO, "no-mat");
+    run(&s, "job.set_material", json!({ "id": "cardstock-light" }));
+    let mut h = prepare(&dir, &s, WIDE);
+    let mut forces = Vec::new();
+    for (id, name) in ids.iter().zip(["Kitchen", "Garage"]) {
+        app_mut(&mut h).ui.workspace = Workspace::Prepare;
+        h.run_plan();
+        let doc = s.lock().unwrap().doc().id();
+        s.lock().unwrap().pick_machine(doc, Some(id.clone()));
+        forces.push(every_answer(&mut h, &s, name).force);
+        app_mut(&mut h).ui.workspace = Workspace::Materials;
+        h.run_plan();
+        let combo = h.get_by_role_and_label(Role::ComboBox, "Machine");
+        assert_eq!(combo.accesskit_node().value().as_deref(), Some(name));
+    }
+    assert_eq!(forces, [11, 17], "each machine has its own setting");
+}
+
+/// In the window too: what an agent sends or sets never changes what the
+/// person picked, and a design without a pick stays where it was without
+/// getting one.
+#[test]
+fn an_agent_never_moves_a_design() {
+    use flatcraft_engine::session::Origin;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, ids) = shop(&dir);
+    design(&s, CAMEO, "no-mat", 100.0);
+    run(&s, "job.set_material", json!({ "id": "cardstock-light" }));
+    let mut h = prepare(&dir, &s, WIDE);
+    let doc = s.lock().unwrap().doc().id();
+    let agent = |id: &str, params: serde_json::Value| {
+        let (s, id) = (s.clone(), id.to_string());
+        let run = move || flatcraft_engine::unlocked::execute(&s, &id, params, Origin::Agent);
+        std::thread::spawn(run).join().unwrap().unwrap()
+    };
+    // The first machine without a pick, then a picked one.
+    for (pick, stays, other) in [(None, &ids[0], &ids[1]), (Some(&ids[0]), &ids[0], &ids[1])] {
+        s.lock().unwrap().pick_machine(doc, pick.cloned());
+        h.run_plan();
+        let sent = agent("job.send", json!({ "machine_id": other.0 }));
+        assert_eq!(sent["machine"], "Garage");
+        // The job made Garage the machine used last.
+        {
+            let mut g = s.lock().unwrap();
+            let config = g.config_dir.clone();
+            let (fresh, _) = Machines::update(&config, &g.machines.clone(), |all| {
+                let m = all.list.iter_mut().find(|m| &m.id == other).unwrap();
+                m.remembered.last_used = Some("2026-12-23T08:00:00Z".into());
+            });
+            g.machines = fresh;
+        }
+        h.run_plan();
+        for plotter in [JINKA, "file-output-gpgl-cameo2", CAMEO] {
+            agent("job.set_plotter", json!({ "id": plotter }));
+            h.run_plan();
+        }
+        let g = s.lock().unwrap();
+        assert_eq!(g.machine_pick(doc), pick);
+        assert_eq!(g.goes_to(doc).machine.as_ref(), Some(stays));
+        let job = flatcraft_engine::jobs::JobId(sent["job_id"].as_u64().unwrap());
+        g.jobs.cancel(job);
+        drop(g);
+        h.get_by_role_and_label(Role::Button, "Send to Kitchen");
+        let preview = agent("job.preview", json!({}));
+        assert_eq!(preview["machine"], "Kitchen");
+    }
 }

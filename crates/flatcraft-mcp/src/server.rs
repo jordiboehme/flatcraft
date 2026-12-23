@@ -28,7 +28,8 @@ materials.get shows one in full (facts, tips, notes, the suggestion per pool and
 set a step's material with job.set_material and try values with job.set_overrides. When nothing is known about a material, or a cut went wrong, \
 materials.force_ladder adds a force ladder around the suggestion for the person to cut and rate. Only the person rates cuts, saves a setting, \
 writes material notes or makes own materials, in the window. \
-job.send sends the active document to a machine (machines.list names them; the default is the document's machine). \
+job.send sends the active document to a machine (machines.list names them). Without a machine_id it goes where the Send button in Prepare says: \
+the machine the person picked for it in the window, which you cannot change; with no pick or no window, the machine of its plotter used last. \
 File Output and export machines write their files at once and the call returns them. \
 A machine saves into its own folder: machines.list shows each machine's save_mode (remember or ask) and its folder (or \"no folder yet\"). \
 To set a machine's folder, ask the person for one and run machines.set_folder; add create_folder: true only when the person agreed to create a folder that does not exist. \

@@ -538,6 +538,8 @@ fn reply(
     if !instant || matches!(view.state, JobState::Waiting(_) | JobState::Queued) {
         let mut value = placed_json(view);
         value["plotter_id"] = json!(plotter_id);
+        value["machine_id"] = json!(view.machine);
+        value["machine"] = json!(view.machine_name);
         return Ok(Sent {
             value,
             last,
@@ -566,6 +568,8 @@ fn reply(
     value["job_id"] = json!(view.id);
     value["state"] = json!(state_name(&view.state));
     value["plotter_id"] = json!(plotter_id);
+    value["machine_id"] = json!(view.machine);
+    value["machine"] = json!(view.machine_name);
     if let Some(entry) = &view.cut_log_entry {
         value["cut_log_entry"] = json!(entry);
     }
