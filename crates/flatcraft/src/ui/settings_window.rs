@@ -530,32 +530,34 @@ pub fn has_pref(id: &str) -> bool {
 }
 
 /// The rows that match every word of `query` in their label, section,
-/// page (its old name too), card or search words, best first: label hits before card hits.
+/// page (its old name too), card or search words, best first: label hits
+/// before others, then the row's own words before those only its card has.
 pub fn search(query: &str) -> Vec<&'static Row> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     if words.is_empty() {
         return Vec::new();
     }
-    let mut hits: Vec<(usize, &'static Row)> = ROWS
+    let mut hits: Vec<(usize, usize, &'static Row)> = ROWS
         .iter()
         .filter_map(|r| {
             let label = r.label.to_lowercase();
-            let all = format!(
-                "{label} {} {} {} {} {}",
+            let own = format!(
+                "{label} {} {} {} {}",
                 r.section.to_lowercase(),
                 r.page.name().to_lowercase(),
                 r.page.old_name(),
-                r.card.text().to_lowercase(),
                 r.words
             );
-            words.iter().all(|w| all.contains(w.as_str())).then(|| {
-                let rank = words.iter().filter(|w| !label.contains(w.as_str())).count();
-                (rank, r)
-            })
+            let card = r.card.text().to_lowercase();
+            let missing = |text: &str| words.iter().filter(|w| !text.contains(w.as_str())).count();
+            words
+                .iter()
+                .all(|w| own.contains(w.as_str()) || card.contains(w.as_str()))
+                .then(|| (missing(&label), missing(&own), r))
         })
         .collect();
-    hits.sort_by_key(|(rank, r)| (*rank, r.page));
-    hits.into_iter().map(|(_, r)| r).collect()
+    hits.sort_by_key(|(label, own, r)| (*label, *own, r.page));
+    hits.into_iter().map(|(.., r)| r).collect()
 }
 
 /// Copies preference `field` from `from` into `to`. Unknown names do
