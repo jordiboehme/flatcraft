@@ -818,3 +818,18 @@ fn one_large_picture_is_held_however_many_rows_the_mouse_passes() {
         .count();
     assert_eq!(large, 1);
 }
+
+/// A design without a file has its shown name on the picture and under the
+/// large one, never the engine's.
+#[test]
+fn the_large_picture_names_an_unsaved_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = flatcraft_engine::job::DEFAULT_NAME;
+    log(&dir, 0, "Fox", Some(&png(320, 320)));
+    log(&dir, 1, own, Some(&png(320, 320)));
+    let mut h = window(&dir, [1400.0, 900.0]);
+    open(&mut h);
+    rest_on(&mut h, jb::UNSAVED);
+    card_is_right(&h, jb::UNSAVED);
+    assert!(h.query_by_label(own).is_none());
+}

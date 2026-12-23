@@ -167,7 +167,6 @@ pub const REMOVE_FAILED: &str = "Could not remove the jobs: ";
 /// not be written.
 pub const PUT_BACK_FAILED: &str = "Could not put the jobs back: ";
 
-/// The notice after a Remove: "Removed 2 jobs from the journal."
 /// "Show the file" in the detail area.
 pub const SHOW_FILE: &str = "Show the file";
 pub const SHOW_FILE_CARD: &str =
@@ -286,6 +285,9 @@ pub const AGAIN_FROM_CARD: &str =
 pub const EARLIER_REMOVED_CARD: &str = "You removed the earlier job. Click to see it in the list of removed jobs, where you can put it back.";
 /// The line without the link when the journal does not have that job.
 pub const EARLIER_GONE: &str = "An earlier job that is not in the journal any more.";
+/// The same while a part of the journal could not be read: it may be there.
+pub const EARLIER_UNREAD: &str =
+    "An earlier job that is not in the journal any more, or in a part that could not be read.";
 /// The second line of a refusal when the job was run again from another:
 /// it may hold only one step of the design.
 pub const MAYBE_ONE_STEP: &str = "This job was run again from an earlier one, maybe only one step of it. The earlier job has the settings of all its steps: pick this job in the Journal and click the one after Run again from.";
@@ -361,6 +363,7 @@ pub fn sent_at(ts: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> String {
         .to_string()
 }
 
+/// The notice after a Remove: "Removed 2 jobs from the journal."
 pub fn removed(n: usize) -> String {
     if n == 1 {
         "Removed 1 job from the journal.".into()
@@ -379,6 +382,11 @@ pub fn put_back(n: usize) -> String {
 }
 
 // ---------------------------------------------------------------- sizes
+
+/// The id of the table, for the keyboard: Tab reaches it as one control.
+fn table_id() -> egui::Id {
+    egui::Id::unique("flatcraft-journal-table")
+}
 
 /// The height of a row.
 const ROW_H: f32 = jobs::ROW_H;
@@ -529,8 +537,9 @@ pub enum Earlier<'a> {
     Here(&'a CutEntry),
     /// The person removed it: Show removed lists it.
     Removed(&'a CutEntry),
-    /// The journal does not have it any more.
-    Gone,
+    /// The journal does not have it any more; `unread`: or it is in a part
+    /// that could not be read.
+    Gone { unread: bool },
 }
 
 /// The Journal's state.
@@ -864,7 +873,9 @@ impl JournalState {
         Some(match self.loaded(id) {
             Some(of) if self.is_removed(id) => Earlier::Removed(of),
             Some(of) => Earlier::Here(of),
-            None => Earlier::Gone,
+            None => Earlier::Gone {
+                unread: (self.log.as_ref()).is_some_and(|l| !l.plain_diagnostics.is_empty()),
+            },
         })
     }
 
@@ -1142,7 +1153,7 @@ pub(super) enum Do {
 }
 
 /// Before the panels draw: Up and Down move the pick, unless a dialog
-/// (`cx.modal`), a text field or an open list has the keys, also one of
+/// (`cx.modal`), another control or an open list has the keys, also one of
 /// the bar's footers ([`cut_bar::list_open`]). Then the rows
 /// follow what the bar changed in this frame, and the details what is
 /// picked now.
@@ -1150,7 +1161,10 @@ pub(crate) fn before_panels(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let ctx = ui.ctx();
     let st = &mut cx.app.ui.journal;
     let list_open = egui::Popup::is_any_open(ctx) || cut_bar::list_open(ctx);
-    if !cx.modal && !ctx.egui_wants_keyboard_input() && !list_open {
+    let elsewhere = ctx
+        .memory(|m| m.focused())
+        .is_some_and(|id| id != table_id());
+    if !cx.modal && !elsewhere && !list_open {
         for (key, down) in [(egui::Key::ArrowUp, false), (egui::Key::ArrowDown, true)] {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
                 st.step_pick(down);
