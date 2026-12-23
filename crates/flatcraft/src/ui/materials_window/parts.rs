@@ -1,7 +1,7 @@
-//! The parts the materials are drawn from: the filters, the list or the
-//! graph ([`table_ui`]), the details ([`details_ui`]) and the keys of the
-//! list ([`list_keys`]). They only draw from [`Shown`] and collect what the
-//! person asked for ([`Do`]).
+//! The parts Materials is drawn from: the main view ([`view`]) with the
+//! list or the graph ([`table_ui`]) and the line at its foot, the details
+//! ([`details_ui`]) and the keys of the list ([`list_keys`]). They only
+//! draw from [`Shown`] and collect what the person asked for ([`Do`]).
 
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use flatcraft_engine::materials::{self, Detail, Row};
@@ -9,20 +9,14 @@ use flatcraft_engine::materials::{self, Detail, Row};
 use super::detail::{self, Panel};
 use super::list::{self, Column, Conv, Units};
 use super::{Do, Frame, MaterialsWindowState, Shown, View, graph, text};
+use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
 use crate::ui::icons::{self, Icon};
 use crate::ui::metrics;
-use crate::ui::settings::set_name;
 use crate::ui::theme::Tokens;
 
 /// The height of a row of the list.
 const ROW_H: f32 = metrics::ROW;
-/// The filter bar's combos (fixed sizes, see docs/design/ui-rules.md).
-const MACHINE_W: f32 = 184.0;
-const SEARCH_W: f32 = 240.0;
-const TYPE_W: f32 = 168.0;
-const BRAND_W: f32 = 120.0;
-const SHOWN_W: f32 = 168.0;
 
 /// A cell of `w` points in a row.
 /// It never takes more than `w`: what does not fit is cut off, so the
@@ -43,149 +37,6 @@ fn cell<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// A text in a cell, cut short with "..." when it is too long.
 fn label(ui: &mut Ui, text: RichText) -> egui::Response {
     ui.add(egui::Label::new(text).truncate().selectable(false))
-}
-
-/// A labelled combo of the filter bar: `None` picks `all`.
-#[allow(clippy::too_many_arguments)]
-fn filter_combo(
-    ui: &mut Ui,
-    name: &str,
-    hint: &str,
-    width: f32,
-    all: &str,
-    choices: &[(String, String)],
-    value: &mut Option<String>,
-    t: &Tokens,
-) {
-    let l = ui.label(RichText::new(name).color(t.text_dim));
-    card(&l, name, hint, None, false);
-    let shown = value
-        .as_ref()
-        .and_then(|v| choices.iter().find(|(id, _)| id == v))
-        .map_or(all, |(_, n)| n.as_str())
-        .to_string();
-    let r = egui::ComboBox::from_id_salt(("flatcraft-materials-filter", name))
-        .selected_text(shown)
-        .width(width)
-        .truncate()
-        .show_ui(ui, |ui| {
-            if ui.selectable_label(value.is_none(), all).clicked() {
-                *value = None;
-            }
-            for (id, n) in choices {
-                let on = value.as_deref() == Some(id.as_str());
-                if ui.selectable_label(on, n).clicked() {
-                    *value = Some(id.clone());
-                }
-            }
-        });
-    set_name(ui, &r.response, name);
-    card(&r.response, name, hint, None, false);
-}
-
-fn shown_label(s: materials::Shown) -> (&'static str, &'static str) {
-    match s {
-        materials::Shown::Everything => (text::EVERYTHING, text::EVERYTHING_HINT),
-        materials::Shown::HasMySetting => (text::HAS_MY_SETTING, text::HAS_MY_SETTING_HINT),
-        materials::Shown::TriedHere => (text::TRIED_HERE, text::TRIED_HERE_HINT),
-        materials::Shown::StartingGuessesOnly => (text::STARTING_ONLY, text::STARTING_ONLY_HINT),
-    }
-}
-
-/// The filter bar: Machine, search and Units, then Type, Brand and Shown.
-pub(super) fn filters(ui: &mut Ui, st: &mut MaterialsWindowState, f: &Frame, t: &Tokens) {
-    ui.horizontal_wrapped(|ui| {
-        let l = ui.label(RichText::new(text::MACHINE).color(t.text_dim));
-        card(&l, text::MACHINE, text::MACHINE_HINT, None, false);
-        let r = egui::ComboBox::from_id_salt("flatcraft-materials-machine")
-            .selected_text(&f.machine_name)
-            .width(MACHINE_W)
-            .truncate()
-            .show_ui(ui, |ui| {
-                for (id, name) in &f.machines {
-                    let on = f.machine.as_ref() == Some(id);
-                    if ui.selectable_label(on, name).clicked() {
-                        st.machine = Some(id.clone());
-                    }
-                }
-            });
-        set_name(ui, &r.response, text::MACHINE);
-        card(&r.response, text::MACHINE, text::MACHINE_HINT, None, false);
-        let r = ui.add(
-            egui::TextEdit::singleline(&mut st.query)
-                .hint_text(text::SEARCH_PLACEHOLDER)
-                .desired_width(SEARCH_W),
-        );
-        set_name(ui, &r, text::SEARCH);
-        card(&r, text::SEARCH, text::SEARCH_HINT, None, false);
-        // Units: the machine's numbers or grams and mm/s; an export
-        // machine has grams only.
-        let why = f.export.then_some(text::UNITS_EXPORT_WHY);
-        let l = ui.label(RichText::new(text::UNITS).color(t.text_dim));
-        card(&l, text::UNITS, text::UNITS_HINT, why, false);
-        let machine_units = st
-            .cache
-            .conv
-            .as_ref()
-            .map_or(text::MACHINE_UNITS.to_string(), |c| c.short.clone());
-        let units = if f.export { Units::GramsMmS } else { st.units };
-        for (u, name) in [
-            (Units::Machine, machine_units.as_str()),
-            (Units::GramsMmS, text::GRAMS),
-        ] {
-            let r = ui.add_enabled(why.is_none(), egui::Button::selectable(units == u, name));
-            card(&r, text::UNITS, text::UNITS_HINT, why, false);
-            if r.clicked() {
-                st.units = u;
-            }
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        filter_combo(
-            ui,
-            text::TYPE,
-            text::TYPE_HINT,
-            TYPE_W,
-            text::ALL_TYPES,
-            &f.types,
-            &mut st.type_filter,
-            t,
-        );
-        let brands: Vec<(String, String)> =
-            f.brands.iter().map(|b| (b.clone(), b.clone())).collect();
-        filter_combo(
-            ui,
-            text::BRAND,
-            text::BRAND_HINT,
-            BRAND_W,
-            text::ALL_BRANDS,
-            &brands,
-            &mut st.brand_filter,
-            t,
-        );
-        let l = ui.label(RichText::new(text::SHOWN).color(t.text_dim));
-        card(&l, text::SHOWN, text::SHOWN_HINT, None, false);
-        let r = egui::ComboBox::from_id_salt("flatcraft-materials-shown")
-            .selected_text(shown_label(st.shown).0)
-            .width(SHOWN_W)
-            .show_ui(ui, |ui| {
-                for s in [
-                    materials::Shown::Everything,
-                    materials::Shown::HasMySetting,
-                    materials::Shown::TriedHere,
-                    materials::Shown::StartingGuessesOnly,
-                ] {
-                    let (name, hint) = shown_label(s);
-                    let r = ui.selectable_label(st.shown == s, name);
-                    card(&r, name, hint, None, true);
-                    if r.clicked() {
-                        st.shown = s;
-                    }
-                }
-            });
-        set_name(ui, &r.response, text::SHOWN);
-        card(&r.response, text::SHOWN, text::SHOWN_HINT, None, false);
-    });
 }
 
 /// The column heads: a click sorts, a second click reverses.
@@ -402,17 +253,65 @@ fn graph_ui(
     };
     let input = graph::Input {
         envelopes,
-        type_names: &f.types,
+        type_names: &f.lists.types,
         shown,
         pinned: st.pinned.as_deref(),
         matching,
         conv: st.cache.conv.as_ref(),
-        units: if f.export { Units::GramsMmS } else { st.units },
+        units: f.units(st.units),
         export: f.export,
         machine: f.machine.as_ref(),
         machine_name: &f.machine_name,
     };
     graph::show(ui, &mut st.graph, &input, t, out)
+}
+
+/// The main view: the list or the graph, and at its foot what the
+/// database holds.
+pub(crate) fn view(ui: &mut Ui, cx: &mut FrameCx<'_>) {
+    let t = cx.app.tokens;
+    let st = &mut cx.app.ui.materials;
+    let frame = egui::Frame::new()
+        .fill(t.panel)
+        .inner_margin(egui::Margin::symmetric(
+            metrics::WINDOW_PAD as i8,
+            metrics::SPACE_8 as i8,
+        ));
+    let drawn = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+        // Taken for the drawing: the parts write into the rest of the state.
+        let Some(now) = st.drawn_from.take() else {
+            return;
+        };
+        let room = ui.max_rect();
+        let foot = Rect::from_min_max(pos2(room.left(), room.bottom() - metrics::ROW), room.max);
+        let table = Rect::from_min_max(room.min, pos2(room.right(), foot.top()));
+        let mut asked = Vec::new();
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(table)
+                .layout(Layout::top_down(Align::Min)),
+            |ui| {
+                ui.set_clip_rect(table.intersect(ui.clip_rect()));
+                table_ui(ui, st, &now.0, &t, &mut asked);
+            },
+        );
+        let line = egui::Stroke::new(metrics::HAIRLINE, t.border);
+        ui.painter().hline(foot.x_range(), foot.top(), line);
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(foot)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                let (types, products, reports, own) = now.0.frame.lists.counts;
+                let line = text::footer(types, products, reports, own);
+                let r = label(ui, RichText::new(line).color(t.text_dim));
+                card(&r, text::TITLE, text::FOOTER_HINT, None, false);
+            },
+        );
+        st.asked.extend(asked);
+        st.drawn_from = Some(now);
+    });
+    st.rect = Some(drawn.response.rect);
 }
 
 /// The list with its heads, or the graph.
@@ -425,7 +324,7 @@ pub(super) fn table_ui(
 ) {
     let f = &s.frame;
     let home = s.job.is_none();
-    let units = if f.export { Units::GramsMmS } else { st.units };
+    let units = f.units(st.units);
     let stroke = egui::Stroke::new(metrics::HAIRLINE, t.border);
     if st.view == View::Graph {
         if let Some(id) = graph_ui(ui, st, f, t, out) {
@@ -451,9 +350,13 @@ pub(super) fn table_ui(
             .selected
             .as_ref()
             .and_then(|id| st.cache.rows.iter().position(|r| &r.id == id))
-        && !st.drawn.contains(&i)
     {
-        area = area.vertical_scroll_offset(i as f32 * ROW_H);
+        // Whole in view, it stays where it is; else it goes to the top.
+        let top = i as f32 * ROW_H;
+        let end = st.scrolled + ui.available_height();
+        if top < st.scrolled || top + ROW_H > end {
+            area = area.vertical_scroll_offset(top);
+        }
     }
     let conv = st.cache.conv.clone();
     let rows = std::mem::take(&mut st.cache.rows);
@@ -462,8 +365,7 @@ pub(super) fn table_ui(
     // rows it draws and the scroll offset above stay on
     // the rows.
     ui.spacing_mut().item_spacing.y = 0.0;
-    area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
-        st.drawn = range.clone();
+    let area = area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
         for row in &rows[range] {
             let on = st.selected.as_deref() == Some(row.id.as_str());
             let r = ui
@@ -476,7 +378,7 @@ pub(super) fn table_ui(
                         conv.as_ref(),
                         on,
                         if home {
-                            text::row_hint_away(f.workspace)
+                            text::ROW_HINT_HOME
                         } else {
                             text::ROW_HINT
                         },
@@ -493,6 +395,7 @@ pub(super) fn table_ui(
             }
         }
     });
+    st.scrolled = area.state.clamped_offset().y;
     st.cache.rows = rows;
 }
 
@@ -522,7 +425,7 @@ pub(super) fn details_ui(
                 machine_name: &f.machine_name,
                 export: f.export,
                 conv: conv.as_ref(),
-                units: if f.export { Units::GramsMmS } else { st.units },
+                units: f.units(st.units),
                 save_cut_why: &d.save_cut_why,
                 offer: d.offer.as_ref(),
                 can_link: d.can_link,
@@ -530,7 +433,6 @@ pub(super) fn details_ui(
                 is_default: f.default_material == detail.material.id,
                 force_range: f.force_range,
                 job: s.job.as_ref(),
-                no_job: text::no_job_why(f.workspace),
                 ladder_why: s.ladder_why.as_deref(),
                 rooms: s.rooms,
             };
@@ -538,7 +440,8 @@ pub(super) fn details_ui(
                 .id_salt("flatcraft-materials-detail")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    detail::detail_panel(ui, &p, &mut st.notes, &mut st.pinned, t, out);
+                    let notes = (&mut st.notes, &mut st.unsaved_notes);
+                    detail::detail_panel(ui, &p, notes, &mut st.pinned, t, out);
                 });
         }
     }

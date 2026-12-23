@@ -77,6 +77,11 @@ pub struct Tokens {
     /// Steel blue for text and thin lines, 4.5:1 on the panels.
     /// Provisional.
     pub machines_ink: Color32,
+    /// Olive, the colour of Materials. Fills, bars and icons; text in olive
+    /// is `materials_ink`. Provisional, as `accent_jobs`.
+    pub accent_materials: Color32,
+    /// Olive for text and thin lines, 4.5:1 on the panels. Provisional.
+    pub materials_ink: Color32,
     /// Text on a magenta fill (the Send button): a deep magenta, never
     /// white.
     pub on_cut: Color32,
@@ -197,6 +202,8 @@ impl Tokens {
             journal_ink: Color32::from_rgb(0xD9, 0xB3, 0x8C),
             accent_machines: Color32::from_rgb(0x4F, 0xA8, 0xD8),
             machines_ink: Color32::from_rgb(0x7C, 0xC4, 0xEA),
+            accent_materials: Color32::from_rgb(0xA9, 0xB0, 0x4A),
+            materials_ink: Color32::from_rgb(0xC4, 0xCB, 0x6B),
             on_cut: Color32::from_rgb(0x2B, 0x06, 0x16),
             danger: Color32::from_rgb(0xE5, 0x48, 0x4D),
             weed_path: rgb(flatcraft_core::colour::WEED_DARK),
@@ -243,6 +250,8 @@ impl Tokens {
             journal_ink: Color32::from_rgb(0x7A, 0x52, 0x30),
             accent_machines: Color32::from_rgb(0x4F, 0xA8, 0xD8),
             machines_ink: Color32::from_rgb(0x1B, 0x6B, 0x94),
+            accent_materials: Color32::from_rgb(0xA9, 0xB0, 0x4A),
+            materials_ink: Color32::from_rgb(0x62, 0x68, 0x0F),
             on_cut: Color32::from_rgb(0x2B, 0x06, 0x16),
             danger: Color32::from_rgb(0xC8, 0x2E, 0x34),
             weed_path: rgb(flatcraft_core::colour::WEED_LIGHT),
@@ -681,6 +690,41 @@ mod tests {
         }
     }
 
+    /// The provisional olive of Materials, as the Jobs violet: the ink
+    /// reads on the panels, and the accent stands apart from every other
+    /// accent and every status colour.
+    #[test]
+    fn the_materials_colours_read_and_stand_apart() {
+        for t in [Tokens::dark(), Tokens::light()] {
+            assert_eq!(t.accent_materials, Color32::from_rgb(0xA9, 0xB0, 0x4A));
+            assert!(
+                contrast(t.materials_ink, t.panel) >= 4.5,
+                "{:?} on {:?}",
+                t.materials_ink,
+                t.panel
+            );
+            for other in [
+                t.accent_layout,
+                t.accent_cut,
+                t.accent_jobs,
+                t.accent_journal,
+                t.accent_machines,
+                t.weed_path,
+                t.danger,
+                t.ok,
+                t.warn,
+                t.warn_text,
+                t.changed,
+                t.quality_good,
+                t.quality_warn,
+                t.quality_bad,
+            ] {
+                let away = |i: usize| t.accent_materials[i].abs_diff(other[i]);
+                assert!((0..3).any(|i| away(i) >= 0x20), "too near {other:?}");
+            }
+        }
+    }
+
     #[test]
     fn token_values() {
         let d = Tokens::dark();
@@ -716,6 +760,8 @@ mod tests {
             journal_ink,
             accent_machines,
             machines_ink,
+            accent_materials,
+            materials_ink,
             on_cut,
             danger,
             weed_path,
@@ -759,6 +805,8 @@ mod tests {
             ("journal_ink", journal_ink),
             ("accent_machines", accent_machines),
             ("machines_ink", machines_ink),
+            ("accent_materials", accent_materials),
+            ("materials_ink", materials_ink),
             ("on_cut", on_cut),
             ("danger", danger),
             ("weed_path", weed_path),

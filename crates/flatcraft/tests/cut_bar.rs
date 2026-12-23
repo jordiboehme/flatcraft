@@ -941,8 +941,8 @@ fn open_in_materials_opens_the_material() {
     h.get_by_role_and_label(Role::Button, cut_bar::EDIT_MATERIAL)
         .click();
     h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Materials);
     let w = &app(&h).ui.materials;
-    assert!(w.open);
     assert_eq!(w.selected.as_deref(), Some("copy-paper"));
     // No card promises a window that is already there, sends the person
     // to the Settings page that is gone, or promises a release.

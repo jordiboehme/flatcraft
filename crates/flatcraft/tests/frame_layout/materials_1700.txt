@@ -1,0 +1,64 @@
+Button	Help	1607 11 1641 37
+Button	Settings	1571 11 1605 37
+Button	Machines	1535 11 1569 37
+Button	Home	184 11 218 37
+Button	File	220 12 257 37
+Button	Save	259 11 293 37
+Button	Undo	295 11 329 37
+Button	Redo	331 11 365 37
+Button	Untitled 1	378 11 471 37
+Button	Close Untitled 1	450 16 466 32
+Button	New document	473 11 507 37
+Button	Workspace	16 44 111 132
+Button	List	123 57 174 79
+Button	Graph	123 83 189 105
+Button	View	123 115 189 129
+ComboBox	Machine	203 57 387 79
+Button	Cameo 2	203 83 262 105
+Button	g and mm/s	266 83 343 105
+Button	Values for	203 115 387 129
+TextInput	Search materials	401 57 641 79
+ComboBox	Shown	645 57 813 79
+ComboBox	Type	401 83 641 105
+ComboBox	Brand	645 83 813 105
+Button	Find	401 115 813 129
+Button	New material...	827 58 910 104
+Button	Make my own copy	914 58 1015 104
+Button	Yours	827 115 1015 129
+Button	Collapse the material details	1658 147 1680 169
+Splitter	Resize panel	1393 136 1399 892
+Button	Brand	24 148 55 168
+Button	Product	104 148 144 168
+Button	Type	232 148 257 168
+Button	Your setting	376 148 437 168
+Button	Suggests	472 148 518 168
+Button	Blade	584 148 613 168
+Button	Confidence	632 148 690 168
+Button	Thickness	736 148 787 168
+Button	Backing	816 148 857 168
+Button	Mat tack	880 148 924 168
+ListItem	Adhesive vinyl (permanent), any brand	24 178 1380 206
+ListItem	ORACAL 641 by ORAFOL	24 206 1380 234
+ListItem	ORACAL 651 (EU) by ORAFOL	24 234 1380 262
+ListItem	ORACAL 651 (US) by ORAFOL	24 262 1380 290
+ListItem	ORACAL 751C by ORAFOL	24 290 1380 318
+ListItem	ORACAL 951 by ORAFOL	24 318 1380 346
+ListItem	Adhesive vinyl (removable), any brand	24 346 1380 374
+ListItem	ORACAL 631 by ORAFOL	24 374 1380 402
+ListItem	Heat transfer vinyl (flock), any brand	24 402 1380 430
+ListItem	Heat transfer vinyl (glitter), any brand	24 430 1380 458
+ListItem	Heat transfer vinyl (smooth), any brand	24 458 1380 486
+ListItem	Cardstock (heavy), any brand	24 486 1380 514
+ListItem	Cardstock (light), any brand	24 514 1380 542
+ListItem	Copy paper, any brand	24 542 1380 570
+ListItem	Kraft paper, any brand	24 570 1380 598
+ListItem	Sticker paper, any brand	24 598 1380 626
+ListItem	Vellum, any brand	24 626 1380 654
+ListItem	Printable magnet sheet (thin), any brand	24 654 1380 682
+ListItem	Stencil and masking film, any brand	24 682 1380 710
+ListItem	Window cling, any brand	24 710 1380 738
+canvas.prepare	inf inf -inf -inf
+canvas.cut	inf inf -inf -inf
+canvas.jobs	none
+machines.rect	none
+machines.rail	none

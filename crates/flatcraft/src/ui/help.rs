@@ -495,6 +495,7 @@ pub const SHOW_LAYOUT: &str = "Show Layout";
 pub const SHOW_PREPARE: &str = "Show Prepare";
 pub const SHOW_JOBS: &str = "Show Jobs";
 pub const SHOW_JOURNAL: &str = "Show Journal";
+pub const SHOW_MATERIALS: &str = "Show Materials";
 pub const SHOW_MACHINES: &str = "Show Machines";
 pub const SEND_JOB: &str = "Send the job (in Prepare, when Send can be pressed)";
 
@@ -606,7 +607,7 @@ const fn on_double_click(what: &'static str, action: PrepareKey) -> Shortcut {
 /// Every shortcut the app has. The key handler runs the entries with a
 /// `run`, in this order (a Shift variant before its plain key), and the
 /// Shortcuts page of Settings lists all of them.
-pub const SHORTCUTS: [Shortcut; 80] = [
+pub const SHORTCUTS: [Shortcut; 81] = [
     global(
         CMD_SHIFT,
         Key::S,
@@ -660,7 +661,13 @@ pub const SHORTCUTS: [Shortcut; 80] = [
         |_| Action::SetWorkspace(Workspace::Journal),
         true,
     ),
-    // Cmd+6 is kept for Materials.
+    global(
+        CMD,
+        Key::Num6,
+        SHOW_MATERIALS,
+        |_| Action::SetWorkspace(Workspace::Materials),
+        true,
+    ),
     global(
         CMD,
         Key::Num7,

@@ -1,4 +1,4 @@
-//! The graph of the Materials window (spec Part 5 "Graph view"): speed
+//! The graph of Materials (spec Part 5 "Graph view"): speed
 //! in mm/s across (linear), force in grams up (logarithmic). Each type is
 //! an envelope (a faint area with a hairline edge); the selected and the
 //! pinned material show their rated cuts, their start value, "Start here"

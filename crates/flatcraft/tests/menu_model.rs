@@ -236,6 +236,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Prepare",
             "Jobs",
             "Journal",
+            "Materials",
             "Machines",
             "Simulation",
             "-",
@@ -1177,7 +1178,7 @@ fn effects(f: &Fixture) -> String {
         ),
         a.ui.about.open,
         a.ui.troubleshoot.open,
-        a.ui.materials.open,
+        a.ui.materials.form_open(),
         a.ui.show_settings,
         (&a.ui.unsaved, &a.ui.export),
         a.ui.toasts.len(),
@@ -1598,7 +1599,7 @@ fn the_simulation_item_is_dimmed_on_an_empty_document() {
 }
 
 /// The workspaces have the digits in the order of their table, and the
-/// View menu shows them. Cmd+6 is kept for Materials, so Machines has 7.
+/// View menu shows them.
 #[test]
 fn every_workspace_has_the_key_of_its_place() {
     use egui::{Key, Modifiers};
@@ -1606,8 +1607,8 @@ fn every_workspace_has_the_key_of_its_place() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(&dir, session(&dir), false);
     let m = home_model(&h);
-    assert_eq!(frame::WORKSPACES.len(), 6);
-    for (row, n) in frame::WORKSPACES.iter().zip([1, 2, 3, 4, 5, 7]) {
+    assert_eq!(frame::WORKSPACES.len(), 7);
+    for (row, n) in frame::WORKSPACES.iter().zip(1..=7) {
         let w = row.workspace;
         let key = Key::from_name(&n.to_string()).expect("a digit");
         let s = SHORTCUTS
@@ -1666,10 +1667,12 @@ fn the_view_menu_lists_jobs_fourth_and_the_journal_fifth() {
     assert!(window.accel.is_none());
 }
 
-/// View > Machines comes after the Journal, with Cmd+7.
+/// View > Materials and View > Machines come after the Journal, with Cmd+6
+/// and Cmd+7. Window > Materials keeps its own key.
 #[test]
-fn the_view_menu_has_machines_after_the_journal() {
-    use flatcraft::ui::help::SHOW_MACHINES;
+fn the_view_menu_has_materials_and_machines_after_the_journal() {
+    use flatcraft::ui::help::{SHOW_MACHINES, SHOW_MATERIALS};
+    assert_eq!(key(SHOW_MATERIALS), egui::Key::Num6);
     assert_eq!(key(SHOW_MACHINES), egui::Key::Num7);
     let dir = tempfile::tempdir().unwrap();
     let h = harness(&dir, session(&dir), false);
@@ -1684,5 +1687,9 @@ fn the_view_menu_has_machines_after_the_journal() {
         })
         .collect();
     let at = titles.iter().position(|(t, _)| *t == "Journal").unwrap();
-    assert_eq!(titles[at + 1], ("Machines", Some(egui::Key::Num7)));
+    assert_eq!(titles[at + 1], ("Materials", Some(egui::Key::Num6)));
+    assert_eq!(titles[at + 2], ("Machines", Some(egui::Key::Num7)));
+    let window = leaf(&m, &Cmd::Materials);
+    assert_eq!(window.title, "Materials");
+    assert_eq!(window.accel.map(|a| a.key), Some(egui::Key::M));
 }

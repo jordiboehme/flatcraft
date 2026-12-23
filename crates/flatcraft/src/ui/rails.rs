@@ -47,7 +47,7 @@ pub const MACHINES_BELOW: f32 = 1600.0;
 pub const JOURNAL_BELOW: f32 = 900.0;
 
 /// How many side panels there are.
-pub const PANEL_COUNT: usize = 7;
+pub const PANEL_COUNT: usize = 8;
 
 /// Which side panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +66,8 @@ pub enum SidePanel {
     Journal,
     /// Machines, left: the list of your machines.
     MachineList,
+    /// Materials, right: the details of the picked material.
+    MaterialDetails,
 }
 
 impl SidePanel {
@@ -79,6 +81,7 @@ impl SidePanel {
             SidePanel::Jobs => 4,
             SidePanel::Journal => 5,
             SidePanel::MachineList => 6,
+            SidePanel::MaterialDetails => 7,
         }
     }
 
@@ -147,6 +150,7 @@ impl Panels {
             p.panel_jobs,
             p.panel_journal,
             p.panel_machine_list,
+            p.panel_material_details,
         ]
     }
 
@@ -228,6 +232,7 @@ impl Panels {
             p.panel_jobs,
             p.panel_journal,
             p.panel_machine_list,
+            p.panel_material_details,
         ] = users;
     }
 }

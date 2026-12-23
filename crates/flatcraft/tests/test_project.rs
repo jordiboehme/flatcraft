@@ -426,7 +426,7 @@ fn the_materials_window_puts_the_ladder_in_a_new_project() {
     click(&mut h, LADDER_NEW);
     is_in_a_new_project(&mut h, &s, &dir.path().join("output"));
     assert_eq!(look(&s, 0), before, "the design is as it was");
-    assert!(!app(&h).ui.materials.open);
+    assert_ne!(app(&h).ui.workspace, Workspace::Materials);
     assert_eq!(
         toasts(&h),
         ["The force ladder for Vellum is in a new project. Load a spare piece, then press Send."]

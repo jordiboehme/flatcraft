@@ -755,7 +755,9 @@ fn doc_tabs(
         let cap = fit.cap.map(|c| c - if tab.dirty { dot_w } else { 0.0 });
         let (r, close) = doc_tab(ui, t, tab, tab.id == active, cap);
         hot.push(r.rect);
-        if r.clicked() && tab.id != active {
+        // Also on the active one: in Materials it says which design the
+        // person means.
+        if r.clicked() {
             actions.push(Action::Switch(tab.id));
         }
         if close.clicked() {
@@ -780,9 +782,7 @@ fn doc_tabs(
                 let r = ui.add(egui::Button::selectable(tab.id == active, label.as_str()));
                 set_name(ui, &r, &format!("{label} (documents)"));
                 if r.clicked() {
-                    if tab.id != active {
-                        actions.push(Action::Switch(tab.id));
-                    }
+                    actions.push(Action::Switch(tab.id));
                     ui.close();
                 }
             }

@@ -1,16 +1,13 @@
-//! Every card and line text of the Materials window (spec Part 5 and
+//! Every card and line text of Materials (spec Part 5 and
 //! Part 9 copy, the rest in FlatCraft's voice). No em-dash anywhere.
 
 use flatcraft_engine::test_project::TestRoom;
 
 use crate::ui::inspector::blocks::HintButton;
 
-/// The window's title, the Window menu item and the shortcut row.
+/// The title of its row in Settings, the Window menu item and the shortcut
+/// row.
 pub const TITLE: &str = "Materials";
-/// The accessible name of the × at the top right.
-pub const CLOSE_NAME: &str = "Close Materials";
-pub const CLOSE_HINT: &str =
-    "Closes the Materials window. Escape closes it too. Your job keeps what you picked.";
 
 /// The List | Graph switch.
 pub const LIST: &str = "List";
@@ -28,7 +25,7 @@ pub const TYPE: &str = "Type";
 pub const ALL_TYPES: &str = "All types";
 pub const TYPE_HINT: &str = "Shows one type of material and its products only. A type is a kind of material, like permanent adhesive vinyl; a product is one brand's roll or sheet of it.";
 pub const BRAND: &str = "Brand";
-pub const ALL_BRANDS: &str = "All";
+pub const ALL_BRANDS: &str = "All brands";
 pub const BRAND_HINT: &str = "Shows the products of one brand only. Types belong to no brand, so they step aside while a brand is picked.";
 pub const SHOWN: &str = "Shown";
 pub const SHOWN_HINT: &str = "Narrows the list by what you know about a material. Pick Everything to see the whole list again.";
@@ -98,26 +95,23 @@ pub const CLIP_TITLE: &str = "Out of reach";
 /// The card of a row.
 pub const ROW_HINT: &str =
     "Click to see its details on the right. Double-click or press Enter to use it in this job.";
+/// The card of a row while no design is open to put it on: the person came
+/// from Home.
 pub const ROW_HINT_HOME: &str = "Click to see its details on the right. Open a project first to use it in a job: then a double-click or Enter does it.";
-/// The card of a row in Jobs, where a project may be open but is not
-/// shown.
-pub const ROW_HINT_JOBS: &str = "Click to see its details on the right. To use it in a job, go to Layout or Prepare: then a double-click or Enter does it.";
-
-/// The card of a row while no document is shown: on Home there is none,
-/// in Jobs it is not shown.
-pub fn row_hint_away(w: crate::ui::Workspace) -> &'static str {
-    w.away_why(ROW_HINT_HOME, ROW_HINT_JOBS)
-        .unwrap_or(ROW_HINT_JOBS)
-}
 
 /// The list when nothing matches.
-pub const NO_ROWS: &str = "Nothing matches. Try fewer letters, or pick Everything, All types and All to see the whole list.";
+pub const NO_ROWS: &str = "Nothing matches. Try fewer letters, or pick Everything, All types and All brands to see the whole list.";
+/// The title of the details panel.
+pub const DETAILS_TITLE: &str = "Material details";
+/// Its rail with nothing selected.
+pub const NONE_PICKED_RAIL: &str = "No material picked";
 /// The detail panel with nothing selected.
 pub const PICK_ONE: &str = "Pick a material to see where it cuts best.";
 
-/// The footer's button and its card.
+/// The bar's button for a material of your own, and its card.
 pub const NEW_MATERIAL: &str = "New material...";
 pub const NEW_MATERIAL_HINT: &str = "Adds a material of your own, for a roll or sheet that is not in the list. Pick the closest type, and it borrows its starting values from there.";
+/// The card of the line at the foot.
 pub const FOOTER_HINT: &str = "What FlatCraft knows: the kinds of material, the brand products, the cut reports that came with it, and the cuts you rated yourself.";
 
 /// "14 types · 6 products · 0 reports · 0 of your cuts".
@@ -129,16 +123,16 @@ pub fn footer(types: usize, products: usize, reports: usize, own: usize) -> Stri
 
 /// The last entry of every material picker and its card.
 pub const BROWSE: &str = "Browse materials...";
-pub const BROWSE_HINT: &str = "Opens the Materials window: every material with its best settings for your machine, to search, compare and pick one for this job.";
+pub const BROWSE_HINT: &str = "Goes to Materials: every material with its best settings for your machine, to search, compare and put one on this step.";
 /// The Layers button on the Job card's material row.
 pub const OPEN_IN: &str = "Open in Materials";
-pub const OPEN_IN_HINT: &str = "Opens this material in the Materials window: your setting, what FlatCraft suggests, how sure it is, and the other materials next to it.";
+pub const OPEN_IN_HINT: &str = "Goes to Materials with this one picked: your setting, what FlatCraft suggests, how sure it is, and the other materials next to it.";
 /// The row in Settings and its button.
-pub const SETTINGS_ROW_HINT: &str = "Opens the Materials window: every material with your settings and FlatCraft's suggestions for your machine. Your own materials are made there too.";
-pub const SETTINGS_OPEN: &str = "Open Materials...";
+pub const SETTINGS_ROW_HINT: &str = "Goes to Materials: every material with your settings and FlatCraft's suggestions for your machine. Your own materials are made there too.";
+pub const SETTINGS_OPEN: &str = "Go to Materials";
 /// The button on the troubleshooter's force item.
 pub const TROUBLESHOOT_OPEN: &str = "Open Materials";
-pub const TROUBLESHOOT_OPEN_HINT: &str = "Opens this material in the Materials window: the force FlatCraft suggests for your machine, how sure it is, and what worked for you before. Your job changes only when you pick something there.";
+pub const TROUBLESHOOT_OPEN_HINT: &str = "Closes this helper and goes to Materials with this one picked: the force FlatCraft suggests for your machine, how sure it is, and what worked for you before. Your job changes only when you pick something there.";
 
 /// The notice after a row was put into the job.
 pub fn used(name: &str) -> String {
@@ -308,19 +302,10 @@ pub fn unlink_name(name: &str) -> String {
     format!("Unlink {name}")
 }
 
-/// Why the job's actions are dimmed (spec Review Focus 2 and F11).
+/// Why the job's actions are dimmed: the person came from Home, or the
+/// step or the machine is another one (F11).
 pub const NO_DOCUMENT: &str =
     "Open a project first: these set the values of the job you are working on.";
-/// Why the job's actions are dimmed in Jobs, which does not show the
-/// document.
-pub const NOT_SHOWN: &str =
-    "These set the values of the job in Layout or Prepare. Go to one of them first.";
-
-/// Why the job's actions are dimmed while no document is shown: on Home
-/// there is none, in Jobs it is not shown.
-pub fn no_job_why(w: crate::ui::Workspace) -> &'static str {
-    w.away_why(NO_DOCUMENT, NOT_SHOWN).unwrap_or(NOT_SHOWN)
-}
 pub fn other_material(name: &str) -> String {
     format!("The step you are working on cuts {name}. Use in this job first.")
 }

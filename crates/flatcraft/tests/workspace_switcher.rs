@@ -98,6 +98,7 @@ fn the_closed_tile_is_narrow_and_as_tall_as_the_ribbon() {
         Workspace::Prepare,
         Workspace::Jobs,
         Workspace::Journal,
+        Workspace::Materials,
         Workspace::Machines,
     ] {
         app_mut(&mut h).ui.workspace = w;
@@ -514,6 +515,7 @@ fn texts_come_from_the_cut_bar_groups() {
         Workspace::Prepare,
         Workspace::Jobs,
         Workspace::Journal,
+        Workspace::Materials,
         Workspace::Machines,
     ] {
         assert!(!switcher::purpose(w).contains('\u{2014}'));

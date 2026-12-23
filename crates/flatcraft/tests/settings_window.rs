@@ -50,7 +50,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 29] = [
+const REACHABLE: [(&str, &[&str]); 30] = [
     ("hidden_tips", &["Show hidden tips again"]),
     (
         "snap_distance_px",
@@ -82,6 +82,7 @@ const REACHABLE: [(&str, &[&str]); 29] = [
     ("panel_jobs", &["Jobs panel: Auto"]),
     ("panel_journal", &["Details panel: Auto"]),
     ("panel_machine_list", &["Your machines panel: Auto"]),
+    ("panel_material_details", &["Material details panel: Auto"]),
     ("ribbon_pins", &["Reset pins"]),
     ("default_plotter", &["Default device"]),
     ("default_material", &["Default material"]),
@@ -161,7 +162,7 @@ fn settings_has_no_materials_page() {
     open(&mut h, "General");
     assert!(
         h.query_by_role_and_label(Role::Tab, "Materials").is_none(),
-        "the materials live in their own window"
+        "the materials have a workspace of their own"
     );
     assert!(
         ROWS.iter().all(|r| !r.id.starts_with("material.")),

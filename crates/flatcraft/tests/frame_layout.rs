@@ -1,4 +1,5 @@
-//! Golden layout of the workspaces (Home, Arrange, Send, Jobs, Journal) at
+//! Golden layout of the workspaces (Home, Arrange, Send, Jobs, Journal,
+//! Materials, Machines) at
 //! three window widths: one line per labelled accesskit node with its
 //! role, label and rect, plus the canvas, Jobs preview and Machines rects.
 //!
@@ -214,6 +215,24 @@ t!(jobs_1700, "jobs_1700", 1700.0, Workspace::Jobs);
 t!(journal_1000, "journal_1000", 1000.0, Workspace::Journal);
 t!(journal_1400, "journal_1400", 1400.0, Workspace::Journal);
 t!(journal_1700, "journal_1700", 1700.0, Workspace::Journal);
+t!(
+    materials_1000,
+    "materials_1000",
+    1000.0,
+    Workspace::Materials
+);
+t!(
+    materials_1400,
+    "materials_1400",
+    1400.0,
+    Workspace::Materials
+);
+t!(
+    materials_1700,
+    "materials_1700",
+    1700.0,
+    Workspace::Materials
+);
 t!(machines_1000, "machines_1000", 1000.0, Workspace::Machines);
 t!(machines_1400, "machines_1400", 1400.0, Workspace::Machines);
 t!(machines_1700, "machines_1700", 1700.0, Workspace::Machines);
