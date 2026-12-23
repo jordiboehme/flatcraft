@@ -2991,7 +2991,10 @@ fn the_last_good_cut_is_not_looked_up_on_every_frame() {
     assert!(h.query_by_label(recall::HEADING).is_none());
     let builds = |h: &AppHarness| app(h).ui.prepare.good_cache.builds;
     let before = builds(&h);
-    assert!(before.0 >= 1 && before.1 >= 1, "{before:?}");
+    assert!(
+        before.0 >= 1 && before.1 >= 1 && before.2 >= 1,
+        "{before:?}"
+    );
     for i in 0..10 {
         h.hover_at(egui::pos2(400.0 + 20.0 * i as f32, 400.0));
         h.step();
@@ -2999,8 +3002,23 @@ fn the_last_good_cut_is_not_looked_up_on_every_frame() {
     assert_eq!(builds(&h), before);
     s.lock().unwrap().machines.remove(&kitchen);
     h.run_plan();
-    assert_eq!(builds(&h), (before.0 + 1, before.1 + 1));
+    assert_eq!(builds(&h), (before.0 + 1, before.1 + 1, before.2));
     h.get_by_label("Force 18 (last good: 14)");
+    // A new line in the log is seen, for the cut to rate as well.
+    good_cut(
+        dir.path(),
+        "later",
+        cameo,
+        15,
+        1,
+        json!({ "machine_id": "m-gone" }),
+    );
+    common::wait_until(&mut h, |a| {
+        a.session.lock().unwrap().cut_log().entries.len() < 2
+    });
+    h.run_plan();
+    assert_eq!(builds(&h), (before.0 + 1, before.1 + 2, before.2 + 1));
+    h.get_by_label("Force 18 (last good: 15)");
 }
 
 /// A cutter over USB that speaks HPGL gets no force and no speed: only the
@@ -3751,7 +3769,12 @@ fn use_those_is_dimmed_while_a_job_of_the_document_waits_for_a_folder() {
         json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
     );
     let plotter = s.lock().unwrap().doc().document.job.plotter_id.clone();
-    good_cut(dir.path(), "good", &plotter, 14, 1, json!({}));
+    let here = {
+        let g = s.lock().unwrap();
+        g.goes_to(g.doc().id()).machine.expect("a machine")
+    };
+    let extra = json!({ "machine_id": here.0 });
+    good_cut(dir.path(), "good", &plotter, 14, 1, extra);
     // The picked folder is gone by the time the runner takes it: the job
     // keeps waiting for a folder (a cancelled pick would cancel it).
     let picker = FakePicker::answering([dir.path().join("vanished")]);

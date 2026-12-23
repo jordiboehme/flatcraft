@@ -151,6 +151,7 @@ fn recall_on(log: &CutLog, plotter: &str, steps: &[StepNow]) -> Vec<recall::Step
     let here = cutlog::Here {
         machine: Some(flatcraft_engine::machines::MachineId("m-1".into())),
         others: Default::default(),
+        twin: false,
         presets: [plotter.to_string()].into(),
         model: String::new(),
         language,

@@ -1782,6 +1782,7 @@ fn on(preset: &str) -> cutlog::Here {
     cutlog::Here {
         machine: Some(id("m-0123456789abcdef")),
         others: [id("m-there")].into(),
+        twin: false,
         presets: [preset.to_string()].into(),
         model: "silhouette-cameo-2".into(),
         language: cutlog::CutLanguage::Gpgl,
@@ -1880,6 +1881,67 @@ fn last_good_here_outlives_a_preset_and_a_machine() {
         "no file machine"
     );
     assert!(!found(&cut_on("m-there", "mine", cameo), on("mine")));
+}
+
+/// A cut of this machine comes before a newer one of a machine that is gone,
+/// or of none, also when the preset does not take it now. An entry without a
+/// machine may be of a second machine of this model: then it counts for none.
+#[test]
+fn last_good_here_takes_its_own_cut_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let me = "m-0123456789abcdef";
+    let id = |cuts: &[(&str, Option<&str>, u8, &str)], here: cutlog::Here| {
+        let mut lines = Vec::new();
+        for (n, (id, machine, force, intent)) in cuts.iter().enumerate() {
+            let date = format!("2026-12-0{}T10:00:00Z", n + 1);
+            let [cut, result] = worked_felt(id, "cameo-2", Some(intent), &date);
+            let mut cut: Value = serde_json::from_str(&cut).unwrap();
+            cut.as_object_mut().unwrap().remove("machine_id");
+            if let Some(m) = machine {
+                cut["machine_id"] = json!(m);
+            }
+            cut["force"] = json!(force);
+            lines.extend([cut.to_string(), result]);
+        }
+        write_text_lines(&dir, &lines);
+        let log = cutlog::read(dir.path());
+        assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+        let kiss = Some(CutIntent::Kiss);
+        log.last_good_here("felt", &here, kiss)
+            .map(|e| e.id.clone())
+    };
+    let here = || on("cameo-2");
+    let own = ("own", Some(me), 30, "kiss");
+    let older = ("older", Some(me), 12, "kiss");
+    let gone = ("gone", Some("m-gone"), 14, "kiss");
+    let later = ("later", Some("m-gone-too"), 15, "kiss");
+    let unnamed = ("unnamed", None, 16, "kiss");
+    let there = ("there", Some("m-there"), 17, "kiss");
+    let all = [older, own, gone, later, unnamed, there];
+    assert_eq!(id(&all, here()).as_deref(), Some("own"));
+    // Without one of its own: the newest that belongs to nobody.
+    assert_eq!(id(&all[2..], here()).as_deref(), Some("unnamed"));
+    assert_eq!(id(&[gone, later, there], here()).as_deref(), Some("later"));
+    assert_eq!(id(&[there], here()), None);
+    // Its preset takes less force now: an older one of its own, never a cut
+    // of a machine that is gone.
+    let gentle = || cutlog::Here {
+        force: [1, 20],
+        ..here()
+    };
+    assert_eq!(id(&all, gentle()).as_deref(), Some("older"));
+    assert_eq!(id(&[own, gone, unnamed], gentle()), None);
+    // Its own through cut says nothing about a kiss cut.
+    let through = ("through", Some(me), 28, "through");
+    assert_eq!(id(&[through, gone], here()).as_deref(), Some("gone"));
+    // A second machine of this model is there.
+    let twin = || cutlog::Here {
+        twin: true,
+        ..here()
+    };
+    assert_eq!(id(&all, twin()).as_deref(), Some("own"));
+    assert_eq!(id(&[unnamed, there], twin()), None);
+    assert_eq!(id(&[gone, unnamed], twin()).as_deref(), Some("gone"));
 }
 
 /// A value the preset does not take now is not offered: an older good cut

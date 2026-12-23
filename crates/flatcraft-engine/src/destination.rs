@@ -18,7 +18,6 @@ use std::sync::{Mutex, PoisonError};
 
 use flatcraft_core::document::Document;
 use flatcraft_device::{PlotterProfile, Protocol, TransportSpec};
-use flatcraft_materials::facts::CutIntent;
 
 use crate::commands::profile_error;
 use crate::cutlog::{CutEntry, CutLanguage, Here};
@@ -220,34 +219,44 @@ impl Session {
         presets.insert(id.to_string());
         let played = self.profiles.plotter(id);
         let transport = played.map_or_else(|_| plotter.transport.clone(), |p| p.transport);
-        let others = self.machines.list.iter().map(|m| &m.id);
+        let file = matches!(transport, TransportSpec::File { .. });
+        let model = crate::materials::material_machine_of(&self.profiles, id).unwrap_or_default();
+        let others = || (self.machines.list.iter()).filter(|m| Some(&m.id) != machine);
+        let twin = |m: &Machine| {
+            presets.contains(&m.profile_id)
+                || (!model.is_empty()
+                    && self.profiles.plotter(&m.profile_id).is_ok_and(|p| {
+                        p.material_machine.as_ref() == Some(&model)
+                            && matches!(p.transport, TransportSpec::File { .. }) == file
+                    }))
+        };
         Some(Here {
-            others: others.filter(|m| Some(*m) != machine).cloned().collect(),
+            others: others().map(|m| m.id.clone()).collect(),
+            twin: others().any(twin),
             machine: machine.cloned(),
             presets,
-            model: crate::materials::material_machine_of(&self.profiles, id).unwrap_or_default(),
+            model,
             language,
-            file: matches!(transport, TransportSpec::File { .. }),
+            file,
             speed: plotter.speed_range,
             force: plotter.force_range,
             passes: plotter.passes_range,
         })
     }
 
-    /// The last good cut of the material `material_id` on the machine the job
-    /// of the open design `doc_id` goes to ([`CutLog::last_good_here`]).
+    /// The last good cut of the active step's material on the machine the job
+    /// of the open design `doc_id` goes to ([`CutLog::last_good_for`]): the
+    /// step `job.set_overrides` changes, too.
     ///
-    /// [`CutLog::last_good_here`]: crate::cutlog::CutLog::last_good_here
-    pub fn last_good_cut(
-        &self,
-        doc_id: u64,
-        material_id: &str,
-        intent: Option<CutIntent>,
-    ) -> Option<CutEntry> {
+    /// [`CutLog::last_good_for`]: crate::cutlog::CutLog::last_good_for
+    pub fn last_good_cut(&self, doc_id: u64) -> Option<CutEntry> {
+        let doc = &self.docs[self.doc_index(doc_id).ok()?].document;
+        let step = doc.job.step(doc.active_step())?;
         let to = self.destination(doc_id).ok()?;
         let here = self.cuts_of(&to.plotter, self.values_machine(doc_id).as_ref())?;
-        let log = self.cut_log();
-        log.last_good_here(material_id, &here, intent).cloned()
+        let material = self.resolve_material(step, &to.plotter, here.machine.as_ref());
+        let intent = material.ok().map(|m| m.cut_intent);
+        self.cut_log().last_good_for(step, &here, intent).cloned()
     }
 
     /// The machine a design on `plotter_id` goes to with the pick `pick`.

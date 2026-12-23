@@ -667,7 +667,7 @@ fn the_command_returns_what_the_window_shows() {
             json!({ "symptom": symptom.as_str() }),
         );
         let input = JobInput::of(&s).unwrap();
-        let good = s.last_good_cut(s.doc().id(), "copy-paper", None);
+        let good = s.last_good_cut(s.doc().id());
         let want = troubleshoot::checklist(&input, symptom, good.as_ref());
         // The command adds what the material database knows; the rest is
         // the window's list.
