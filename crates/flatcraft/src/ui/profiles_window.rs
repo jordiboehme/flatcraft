@@ -218,6 +218,8 @@ pub struct ProfilesState {
     /// They stay that machine's, whichever is picked later
     /// ([`super::machines`], `keep_changes`).
     pub(crate) made_for: Option<machines::MachineId>,
+    /// Changes an Undo brings back when the page draws next.
+    again: Option<Typed>,
     /// The draft with the number being typed in it, as leaving its field
     /// now would store it there ([`keep_typed`]).
     typed: Option<PlotterProfile>,
@@ -234,6 +236,17 @@ pub struct ProfilesState {
     /// The text of the hex colour field while it has the keyboard.
     hex: String,
     hex_editing: bool,
+}
+
+/// The changes of a page: the preset `id` with the values `edit`, for
+/// `machine`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Typed {
+    pub id: String,
+    pub edit: PlotterProfile,
+    pub machine: machines::MachineId,
+    /// The preset that was asked for before the page drew them.
+    pub then: Option<String>,
 }
 
 /// What waits for "Discard your changes?".
@@ -517,7 +530,10 @@ pub(crate) fn show_plotter(st: &mut ProfilesState, id: String) {
     // A simulator shows the plotter it imitates, as in [`load`].
     let id = flatcraft_device::imitated_or_self(&id).to_string();
     keep_typed(st);
-    if !unsaved(st) {
+    if let Some(back) = st.again.as_mut() {
+        // Its changes come first, then the question about them.
+        back.then = (back.id != id).then_some(id);
+    } else if !unsaved(st) {
         st.leave = None;
         st.want_plotter = Some(id);
     } else if st.plotter.as_ref().is_some_and(|d| d.id == id) {
@@ -526,6 +542,14 @@ pub(crate) fn show_plotter(st: &mut ProfilesState, id: String) {
     } else {
         st.leave = Some(Leave::Plotter(id));
     }
+}
+
+/// Undo of a save: the changes `typed` come back into their page, not
+/// saved.
+pub(crate) fn type_again(st: &mut ProfilesState, typed: Typed) {
+    st.leave = None;
+    st.want_plotter = Some(typed.id.clone());
+    st.again = Some(typed);
 }
 
 /// The changes of the open preset went into the preset `id`: that one shows
@@ -739,6 +763,13 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
                     edit: p,
                     root: root.map(Box::new),
                 });
+                if let Some(back) = st.again.take().filter(|b| b.id == id)
+                    && let Some(d) = st.plotter.as_mut()
+                {
+                    d.edit = back.edit;
+                    st.made_for = Some(back.machine);
+                    st.leave = back.then.map(Leave::Plotter);
+                }
                 st.load_error = None;
             }
             (_, Err(e)) => {
@@ -2857,6 +2888,7 @@ pub(crate) fn make_copy(
     Ok(super::toasts::CopyMade {
         id: new,
         stored: Box::new(stored.map_err(|e| e.to_string())?),
+        typed: None,
     })
 }
 
@@ -2919,13 +2951,15 @@ fn store_plotter(
 /// Deletes the copy `copy` again while it is what it was when it was made:
 /// no value, name or note of it changed, none is waiting to be saved, and
 /// nothing uses it. Else it stays, without a word: it is a preset of the
-/// person's like any other.
+/// person's like any other. The changes that were saved in it are back in
+/// their page then; while another page has some that are not saved it stays
+/// too, so neither are lost.
 pub(crate) fn drop_copy(app: &mut FlatCraftApp, copy: &super::toasts::CopyMade) {
     let id = copy.id.as_str();
     let st = &mut app.ui.profiles;
     keep_typed(st);
     let open = st.plotter.as_ref().is_some_and(|d| d.id == id);
-    if open && unsaved(st) {
+    if (open || copy.typed.is_some()) && unsaved(st) {
         return;
     }
     {
@@ -2943,6 +2977,11 @@ pub(crate) fn drop_copy(app: &mut FlatCraftApp, copy: &super::toasts::CopyMade) 
     }
     if open {
         forget_open(app);
+    }
+    if let Some(typed) = &copy.typed {
+        app.ui.manage.selected = Some(typed.machine.clone());
+        app.ui.manage.keep_preset = true;
+        type_again(&mut app.ui.profiles, (**typed).clone());
     }
 }
 

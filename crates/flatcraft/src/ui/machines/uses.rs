@@ -10,7 +10,7 @@
 
 use egui::{RichText, Ui};
 use flatcraft_device::PlotterProfile;
-use flatcraft_engine::machine_preset::PRESET_NOT_OFFERED;
+use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_NOT_OFFERED};
 use flatcraft_engine::machines::{self, MachineId, MachineKind, Machines};
 use flatcraft_engine::session::{Origin, Session};
 use serde_json::json;
@@ -737,6 +737,12 @@ impl FlatCraftApp {
             let copy = presets::copy_name(&edit.name, d.system, &s.profiles.plotters());
             (m.profile_id == preset, now_uses(&m.name, &copy))
         };
+        let typed = presets::Typed {
+            id: preset.clone(),
+            edit: edit.clone(),
+            machine: id.clone(),
+            then: None,
+        };
         let values = move |p: &mut PlotterProfile| *p = edit;
         let done = if on_it {
             self.change_preset_of(id, said, values)
@@ -745,6 +751,15 @@ impl FlatCraftApp {
         };
         if !done {
             return;
+        }
+        // Its Undo brings the changes back into the page.
+        for t in &mut self.ui.toasts {
+            if let Some(ToastAction::PresetBack { machine, copy, .. }) = &mut t.action
+                && machine == id
+                && let Some(copy) = copy
+            {
+                copy.typed = Some(Box::new(typed.clone()));
+            }
         }
         let now = lock(&self.session).machines.get(id).cloned();
         if let Some(m) = now {
@@ -756,8 +771,9 @@ impl FlatCraftApp {
 
     /// Changes the preset of machine `id`: in place when only this machine
     /// uses an own one, else in a copy that it uses from then on. One notice,
-    /// which says `said`, with Undo. A refusal is a notice and changes
-    /// nothing. Returns whether the machine has the change. Never an agent's.
+    /// which says `said`, with Undo; none when nothing changes. Refused while
+    /// a job of a plotter runs or waits: jobs in line would cut the old way.
+    /// A refusal is a notice and changes nothing. Returns whether the machine has the change. Never an agent's.
     /// Never call it while holding the session lock.
     pub fn change_preset_of(
         &mut self,
@@ -765,13 +781,37 @@ impl FlatCraftApp {
         said: String,
         change: impl FnOnce(&mut PlotterProfile),
     ) -> bool {
-        let (preset, own) = {
+        // Another FlatCraft may have given the preset to a machine.
+        self.reload_machines();
+        let (preset, own, stored, busy) = {
             let s = lock(&self.session);
             let Some(m) = s.machines.get(id) else {
                 return false;
             };
-            (m.profile_id.clone(), own_values(&s, m))
+            let stored = s.profiles.plotter_unchecked(&m.profile_id);
+            let file = stored
+                .as_ref()
+                .is_ok_and(|p| machines::kind(p) == MachineKind::File);
+            let busy = !file && s.preset_held(id) == Some(PRESET_BUSY);
+            (m.profile_id.clone(), own_values(&s, m), stored, busy)
         };
+        let stored = match stored {
+            Ok(p) => p,
+            Err(e) => {
+                self.toast(Toast::error(e.to_string()));
+                return false;
+            }
+        };
+        let mut changed = stored.clone();
+        change(&mut changed);
+        if changed == stored {
+            return true;
+        }
+        if busy {
+            self.toast(Toast::warning(PRESET_BUSY));
+            return false;
+        }
+        let change = move |p: &mut PlotterProfile| *p = changed;
         if !own {
             return self.copy_for(id, &preset, said, change);
         }

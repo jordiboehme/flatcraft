@@ -165,6 +165,8 @@ pub enum ToastAction {
 pub struct CopyMade {
     pub id: String,
     pub stored: Box<flatcraft_device::PlotterProfile>,
+    /// The changes of a page that were saved in it, for its Undo.
+    pub typed: Option<Box<super::profiles_window::Typed>>,
 }
 
 /// The blade in a machine at one moment: its id, and when a new one went in.

@@ -551,6 +551,10 @@ pub(crate) fn follow(edit: &mut PlotterProfile, old: &PlotterProfile, new: &Plot
             v.put(edit, new);
         }
     }
+    // It has no row, but it is stored with them.
+    if old.detail_offset_mm != new.detail_offset_mm {
+        edit.detail_offset_mm = new.detail_offset_mm;
+    }
     if edit.media == old.media {
         edit.media.clone_from(&new.media);
     }
