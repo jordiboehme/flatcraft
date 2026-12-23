@@ -43,7 +43,7 @@ use crate::session::{CommandError, Origin, Session};
 use crate::sheet::{OnSheet, on_the_sheet_of};
 
 /// The refusal of a job made for another plotter than the machine is now.
-pub const OTHER_PLOTTER: &str = "This machine is another plotter now, so this job does not fit it any more. Pick the job in the journal and press Use these settings to make it again for the plotter you have.";
+pub const OTHER_PLOTTER: &str = "This machine is another plotter now, so this job does not fit it any more. Pick the job in Jobs and press Use these settings to make it again for the plotter you have.";
 
 /// The refusal when the machine's preset cannot be read.
 pub const PRESET_UNREADABLE: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the job still fits. Nothing was sent. Look at the preset in Machines, under Presets, then run the job again.";
@@ -55,7 +55,7 @@ pub const PRESET_UNREADABLE_LATER: &str = "FlatCraft cannot read this machine's 
 pub const PRESET_UNREADABLE_PAUSED: &str = "FlatCraft cannot read this machine's plotter preset right now, so it cannot tell whether the rest of the job still fits. The job stays paused and nothing more was sent. Look at the preset in Machines, under Presets, then resume.";
 
 /// [`OTHER_PLOTTER`] before a step after the first.
-pub const OTHER_PLOTTER_LATER: &str = "This machine is another plotter now, so the rest of this job does not fit it any more. The steps before this one are done, nothing more was sent. Pick the job in the journal, press Use these settings and run only the steps that are left on the plotter you have.";
+pub const OTHER_PLOTTER_LATER: &str = "This machine is another plotter now, so the rest of this job does not fit it any more. The steps before this one are done, nothing more was sent. Pick the job in Jobs, press Use these settings and run only the steps that are left on the plotter you have.";
 
 /// [`OTHER_PLOTTER`] at a resume.
 pub const OTHER_PLOTTER_PAUSED: &str = "This machine is another plotter now, so the rest of this job does not fit it any more. The job stays paused and nothing more was sent. Give the machine its plotter preset back, then resume, or stop the job.";
@@ -63,7 +63,7 @@ pub const OTHER_PLOTTER_PAUSED: &str = "This machine is another plotter now, so 
 /// [`mat_gone`] before a step after the first.
 pub fn mat_gone_later(mat: &str) -> String {
     format!(
-        "This machine has no {mat} any more, and this job was made for it. The steps before this one are done, nothing more was sent. Pick the job in the journal, press Use these settings and run only the steps that are left on a mat you have."
+        "This machine has no {mat} any more, and this job was made for it. The steps before this one are done, nothing more was sent. Pick the job in Jobs, press Use these settings and run only the steps that are left on a mat you have."
     )
 }
 
@@ -92,7 +92,7 @@ pub fn past_the_mat(mat: &str) -> String {
 /// [`past_the_mat`] before a step after the first.
 pub fn past_the_mat_later(mat: &str) -> String {
     format!(
-        "The rest of this job reaches past the {mat} as it is set up now. The steps before this one are done, nothing more was sent. Pick the job in the journal, press Use these settings and run only the steps that are left on the mat you have."
+        "The rest of this job reaches past the {mat} as it is set up now. The steps before this one are done, nothing more was sent. Pick the job in Jobs, press Use these settings and run only the steps that are left on the mat you have."
     )
 }
 
@@ -107,7 +107,7 @@ pub fn past_the_mat_paused(mat: &str) -> String {
 pub const OUT_OF_RANGE: &str = "This plotter's preset does not allow the speed or force of this job any more, or the slower speed at its corners, so nothing was sent. Use these settings makes it again with values that fit.";
 
 /// [`OUT_OF_RANGE`] before a step after the first.
-pub const OUT_OF_RANGE_LATER: &str = "This plotter's preset does not allow the speed or force of the rest of this job any more, or the slower speed at its corners. The steps before this one are done, nothing more was sent. Pick the job in the journal, press Use these settings and run only the steps that are left with values that fit.";
+pub const OUT_OF_RANGE_LATER: &str = "This plotter's preset does not allow the speed or force of the rest of this job any more, or the slower speed at its corners. The steps before this one are done, nothing more was sent. Pick the job in Jobs, press Use these settings and run only the steps that are left with values that fit.";
 
 /// [`OUT_OF_RANGE`] at a resume.
 pub const OUT_OF_RANGE_PAUSED: &str = "This plotter's preset does not allow the speed or force of this job any more, or the slower speed at its corners. The job stays paused and nothing more was sent. Give the plotter preset its old ranges back, then resume, or stop the job.";
