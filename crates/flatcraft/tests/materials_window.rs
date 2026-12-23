@@ -5227,3 +5227,145 @@ fn a_system_quit_waits_for_notes_that_cannot_be_saved() {
     assert_eq!(q.decide(), Reply::Now, "the reason was read");
     drop(blocked);
 }
+
+/// Two clicks at `at` as fast as a hand can: with `one_frame` all of them in
+/// one frame, else a click in each of two frames.
+fn very_fast_double_click(h: &mut AppHarness, at: egui::Pos2, one_frame: bool) {
+    h.hover_at(at);
+    h.run_plan();
+    for _ in 0..12 {
+        h.step();
+    }
+    for click in 0..2 {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        if click == 1 || !one_frame {
+            h.step();
+        }
+    }
+    h.run_plan();
+}
+
+/// A double-click deletes one result, or leaves out one cut: the row that
+/// moves up under the pointer is not touched. It says nothing, since the
+/// first click counted.
+#[test]
+fn a_double_click_acts_on_one_cut() {
+    for (label, then) in [(text::DELETE_RESULT, None), (text::LEAVE_OUT, Some(true))] {
+        for speed in ["slow", "two frames", "one frame"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (s, mut h) = paper_with_cuts(&dir);
+            let ctx = h.ctx.clone();
+            ctx.options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+            let mut want = cuts(&s);
+            want.remove(&(true, 13, false));
+            want.extend(then.map(|hidden| (true, 13, hidden)));
+            let name = cut_button(&h, label, 13, true);
+            let at = in_window(&h, Role::Button, &name).rect().center();
+            if speed == "slow" {
+                for _ in 0..12 {
+                    h.step();
+                }
+                common::double_click_at(&mut h, at);
+                h.run_plan();
+            } else {
+                very_fast_double_click(&mut h, at, speed == "one frame");
+            }
+            assert_eq!(cuts(&s), want, "{label}, {speed}");
+            assert_eq!(notices(&h), Vec::<String>::new(), "{label}, {speed}");
+        }
+    }
+}
+
+/// "Use this" gives way to "In use" and Lower moves up under the pointer: a
+/// double-click still sets what Use this says.
+#[test]
+fn a_double_click_on_use_this_sets_no_other_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    run_cmd(&s, "job.set_overrides", json!({ "force": 30 }));
+    let mut h = tall(&dir, &s);
+    let ctx = h.ctx.clone();
+    ctx.options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    let suggested = detail(&h).pools[0].1.as_ref().unwrap().force;
+    // Its right end, where Lower stands next.
+    let at = in_window(&h, Role::Button, text::USE_THIS)
+        .rect()
+        .right_center()
+        - egui::vec2(3.0, 0.0);
+    h.hover_at(at);
+    h.run_plan();
+    for _ in 0..12 {
+        h.step();
+    }
+    common::double_click_at(&mut h, at);
+    h.run_plan();
+    assert_eq!(active_step(&s).force, Some(suggested));
+}
+
+/// egui counts a click a little outside of a button, too: it does what the
+/// button says.
+#[test]
+fn a_click_on_the_edge_of_a_cuts_button_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = paper_with_cuts(&dir);
+    let name = cut_button(&h, text::DELETE_RESULT, 14, true);
+    // Beside it nothing else takes clicks.
+    let at = in_window(&h, Role::Button, &name).rect().right_center() + egui::vec2(3.0, 0.0);
+    let mut want = cuts(&s);
+    want.remove(&(true, 14, false));
+    h.hover_at(at);
+    h.run_plan();
+    mouse(&mut h, at, true);
+    mouse(&mut h, at, false);
+    h.run_plan();
+    assert_eq!(cuts(&s), want);
+}
+
+/// "Nothing was done" goes with the next click that does something.
+#[test]
+fn a_click_that_counts_takes_the_old_notice_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = paper_with_cuts(&dir);
+    let name = cut_button(&h, text::DELETE_RESULT, 14, true);
+    click_with(&mut h, &s, &name, false, || {
+        let id = record(&s, 14);
+        s.lock().unwrap().remove_result(&id).unwrap();
+    });
+    assert_eq!(notices(&h), [CHANGED]);
+    h.run_plan();
+    let name = cut_button(&h, text::DELETE_RESULT, 13, true);
+    press(&mut h, &name);
+    assert_eq!(notices(&h), Vec::<String>::new());
+}
+
+/// With an unsaved design the window asks its question after it was held for
+/// the notes: the reason still stands there once.
+#[test]
+fn the_reason_shows_once_with_an_unsaved_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    type_notes(&mut h, "Curls.");
+    let _blocked = Blocked::new(&dir);
+    for close in 1..=3 {
+        assert!(close_the_window(&mut h), "close {close} asks");
+        h.run_plan();
+        assert_eq!(notices(&h).len(), 1, "close {close}: {:?}", notices(&h));
+    }
+    assert!(app(&h).ui.unsaved.is_some());
+}

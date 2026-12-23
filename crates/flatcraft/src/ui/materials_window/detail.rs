@@ -143,19 +143,18 @@ fn line(ui: &mut Ui, s: &str, ink: egui::Color32, title: &str, hint: &str) -> eg
     r
 }
 
-/// A button of the details whose click must mean what the person saw: where
-/// it stands and what it asks for.
+/// A button of the details whose click must mean what the person saw: its
+/// widget and what it asks for.
 #[derive(Debug, Clone)]
 pub(super) struct Spot {
-    pub rect: egui::Rect,
+    pub id: egui::Id,
     pub ask: Do,
 }
 
-/// Notes where the button `r` stands and what a click on it asks for.
-fn spot(ui: &Ui, p: &Panel, r: &egui::Response, ask: Do) {
+/// Notes what a click on the button `r` asks for.
+fn spot(p: &Panel, r: &egui::Response, ask: Do) {
     if r.enabled() {
-        let rect = r.rect.intersect(ui.clip_rect());
-        p.spots.borrow_mut().push(Spot { rect, ask });
+        p.spots.borrow_mut().push(Spot { id: r.id, ask });
     }
 }
 
@@ -171,7 +170,7 @@ fn job_button(
 ) {
     let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
     card(&r, label, hint, why, false);
-    spot(ui, p, &r, ask.clone());
+    spot(p, &r, ask.clone());
     if r.clicked() {
         out.push(ask);
     }
@@ -601,7 +600,7 @@ fn suggested(ui: &mut Ui, p: &Panel, s: &Suggestion, hint: &str, t: &Tokens, out
                 force,
                 passes: s.passes,
             };
-            spot(ui, p, &r, ask.clone());
+            spot(p, &r, ask.clone());
             if r.clicked() {
                 out.push(ask);
             }
@@ -929,7 +928,7 @@ fn cut_hint(c: &CutPoint) -> String {
 /// ([`super::parts::details_ui`]): the row may stand elsewhere by now. Only
 /// the keyboard and a screen reader click `r` itself.
 fn by_id(ui: &Ui, p: &Panel, r: &egui::Response, ask: Do, out: &mut Vec<Do>) {
-    spot(ui, p, r, ask.clone());
+    spot(p, r, ask.clone());
     if r.clicked() && !ui.input(|i| i.pointer.any_released()) {
         out.push(ask);
     }

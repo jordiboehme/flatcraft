@@ -1090,6 +1090,10 @@ impl FlatCraftApp {
                 ctx.request_repaint();
                 continue;
             }
+            // Something is done: the notice that nothing was is old.
+            if !matches!(a, Do::Notes { .. }) {
+                self.ui.toasts.retain(|t| t.text != text::MISSED);
+            }
             match a {
                 Do::Use(id) => {
                     if let (Some(snap), Some(target)) = (snap, &s.target) {
@@ -1360,7 +1364,11 @@ impl FlatCraftApp {
     fn write_notes(&mut self, material: String, text: String, actions: &mut Vec<Action>) {
         let saved = lock(&self.session).set_notes(&material, &text);
         let Err(e) = saved else { return };
-        actions.push(Action::Error(e));
+        // Tried again and again while it fails, but said once.
+        let says = |a: &Action| matches!(a, Action::Error(x) if *x == e);
+        if !self.ui.toasts.iter().any(|t| t.text == e) && !actions.iter().any(says) {
+            actions.push(Action::Error(e));
+        }
         let st = &mut self.ui.materials;
         if st.notes.as_ref().is_some_and(|n| n.id == material) {
             st.notes = None;

@@ -428,7 +428,8 @@ pub(super) fn table_ui(
 
 /// The details of the selected material, or the line that says why there are
 /// none. A click of the mouse on a button in a row of a cut or a linked copy
-/// acts on the one that showed at the press, by its id.
+/// acts on the one that showed at the press, by its id. The second click of a
+/// double-click does nothing on these buttons and on those of the job.
 pub(super) fn details_ui(
     ui: &mut Ui,
     st: &mut MaterialsWindowState,
@@ -437,18 +438,27 @@ pub(super) fn details_ui(
     out: &mut Vec<Do>,
 ) {
     let f = &s.frame;
-    // What the person pressed on stood where the last frame drew it.
-    let layer = ui.layer_id();
+    // What the person pressed on is a button the last frame drew, as egui
+    // finds it (a little outside of a button counts, too).
     let ctx = ui.ctx().clone();
-    let (pressed, clicked, released, at) = ctx.input(|i| {
+    let (pressed, released, clicked, again) = ctx.input(|i| {
         let p = &i.pointer;
-        let (down, up) = (p.primary_pressed(), p.primary_released());
-        (down, p.primary_clicked(), up, p.interact_pos())
+        let left = egui::PointerButton::Primary;
+        // The second click of a double-click, unless the first one is in this
+        // very frame.
+        let down = |e: &&egui::Event| {
+            matches!(e, egui::Event::PointerButton { button, pressed: true, .. } if *button == left)
+        };
+        let again = (p.button_double_clicked(left) || p.button_triple_clicked(left))
+            && i.events.iter().filter(down).count() < 2;
+        (p.primary_pressed(), p.primary_released(), p.primary_clicked(), again)
     });
     if pressed {
-        let at = at.filter(|p| ctx.layer_id_at(*p) == Some(layer));
-        let mut spots = st.spots.iter();
-        st.pressed = at.and_then(|p| spots.find(|s| s.rect.contains(p)).cloned());
+        let spots = &st.spots;
+        let hit = |s: &egui::InteractionSnapshot| {
+            spots.iter().find(|x| s.hovered.contains(&x.id)).cloned()
+        };
+        st.pressed = ctx.interaction_snapshot(hit);
     }
     st.spots.clear();
     let before = out.len();
@@ -494,20 +504,28 @@ pub(super) fn details_ui(
         }
     }
     st.cache.detail = data;
-    if released
-        && let Some(spot) = st.pressed.take()
-        && clicked
-        && at.is_some_and(|p| spot.rect.contains(p))
-    {
-        if spot.ask.names_its_thing() {
-            // It is done when the thing is still there with the same button,
-            // wherever that stands now.
-            let there = st.spots.iter().any(|s| s.ask == spot.ask);
-            out.push(if there { spot.ask } else { Do::Missed });
-        } else if !out[before..].iter().any(Do::reads_the_job) {
-            // The button went away or dim under the pointer.
-            out.push(Do::Missed);
-        }
+    if !released {
+        return;
+    }
+    let spot = st.pressed.take();
+    if again {
+        // The first click counted, and what it changed may have put another
+        // button under the pointer.
+        let asked = out.split_off(before);
+        out.extend(asked.into_iter().filter(|a| !a.reads_the_job()));
+        return;
+    }
+    let Some(spot) = spot.filter(|_| clicked) else {
+        return;
+    };
+    if spot.ask.names_its_thing() {
+        // It is done when the thing is still there with the same button,
+        // wherever that stands now.
+        let there = st.spots.iter().any(|s| s.ask == spot.ask);
+        out.push(if there { spot.ask } else { Do::Missed });
+    } else if !out[before..].iter().any(Do::reads_the_job) {
+        // The button went away or dim under the pointer.
+        out.push(Do::Missed);
     }
 }
 
