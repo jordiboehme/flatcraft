@@ -6,8 +6,9 @@ the HPGL safety check may be written from
 (clean-room rule). It is written in our own words from protocol facts. No code from other projects was
 read or copied to write it.
 
-Status: provisional. Nothing here was cut on a real HPGL plotter by FlatCraft yet. One job of another
-sender cut on a real Jinka (`I53-SM`, section 5), and the Jinka form follows it.
+Status: provisional, except for the Jinka form. FlatCraft 0.3.1 cut on a Jinka XL Pro 1351 and 721 as on
+the canvas (`I53-T4`). No other HPGL cutter was tried. The Jinka form follows a job of another sender that
+cut on a real Jinka (`I53-SM`, section 5).
 
 ### Where the facts come from
 
@@ -52,6 +53,8 @@ command itself is known (mark), the value or the way FlatCraft uses it is our ch
   (2026-12-19): a FlatCraft 0.3.0 job on a Jinka XL Pro 1351 with a 200 mm roll that came out turned 180
   degrees. `I53-T3` is a design the tester exported from SignMaster and attached to issue #53
   (2026-12-22) as an example of smooth motion. It is that person's design, so only facts are noted here.
+  `I53-T4` is the tester's answer on FlatCraft 0.3.1 in issue #53: on a Jinka 1351 and 721 the cut is "no
+  longer rotated or flipped".
 - spec: the FlatCraft 0.3.0 design, Parts 5 and 6 (`docs/superpowers/specs/2026-12-18-flatcraft-0-3-0-design.md`).
 
 ### Notation
@@ -83,7 +86,7 @@ command itself is known (mark), the value or the way FlatCraft uses it is our ch
 | Axes | HPGL X = app x (across the carriage). HPGL Y = app y (the feed direction). H leaves the axis and its sign open per brand (GCC and Vevor name X the feed axis; Roland +Y points away from the operator), so this is our pick until test cuts say more (section 9). | FlatCraft choice (provisional) | H 3, H 8 rows "Axis direction" and "Roland +Y vs FlatCraft y" |
 | Point order | A point is written `X,Y`, x first. Note: GPGL writes `y,x` (`gpgl.md` section 2). HPGL does not. This stays the default (`swap_xy` off). | [M]; the default is a FlatCraft choice (provisional) | H 2.1, H 4 |
 | Axis swap | With `swap_xy` a point is written `Y,X` (app y first), for cutters whose X axis is the media feed. The swap is the last step: each app axis is transformed, rounded and checked against its own limit first, then the two numbers change places. Vevor: X is the feed. Jinka: the vendor's contour job puts the page's long side (the feed) first. | Vevor [1]; Jinka [I]; where the swap happens: FlatCraft rule | Vevor H 3 (VEV-EH); Jinka H jinka 3 (JI-T2) |
-| Direction and origin corner | Unknown per brand (a tester question, section 9), except on Jinka. The head moves left from the origin, and the origin is at the front right (I53-SM). The vinyl feeds from the back to the front: the first cut is at the origin at the front, later cuts come after the vinyl moved forward (I53-T2). A job written with `swap_xy` and no mirror (app y first as the feed, app x second across the carriage) came out turned 180 degrees on a 200 mm roll: every shape landed at (W - x, H - y), the knife went to the far left edge of the roll first, and the sizes were exact (I53-T2). So on the Jinka both axes are mirrored: the feed number (written first) is the roll length minus app y, the carriage number (written second) the roll width minus app x. The design's bottom edge is nearest the origin and its right edge nearest the origin's side. A double flip keeps the winding of every path, so the cut direction of closed shapes stays as it was. | Jinka XL Pro 1351 [1]; the same for the Jinka XL Pro 721 [I] (same board family) | I53-SM, I53-T2 |
+| Direction and origin corner | Unknown per brand (a tester question, section 9), except on Jinka. The head moves left from the origin, and the origin is at the front right (I53-SM). The vinyl feeds from the back to the front: the first cut is at the origin at the front, later cuts come after the vinyl moved forward (I53-T2). A job written with `swap_xy` and no mirror (app y first as the feed, app x second across the carriage) came out turned 180 degrees on a 200 mm roll: every shape landed at (W - x, H - y), the knife went to the far left edge of the roll first, and the sizes were exact (I53-T2). So on the Jinka both axes are mirrored: the feed number (written first) is the roll length minus app y, the carriage number (written second) the roll width minus app x. The design's bottom edge is nearest the origin and its right edge nearest the origin's side. A double flip keeps the winding of every path, so the cut direction of closed shapes stays as it was. | Jinka XL Pro 1351 [1], 721 [1] | I53-SM, I53-T2, I53-T4 |
 | Number form | Unsigned decimal integers: digits only, no sign, no decimal point, no leading zeros (zero is `0`). | FlatCraft choice (provisional) | - |
 | Never negative | A coordinate is never negative and never past the media size in units (`0..=round(width_mm * 40)` for X, `0..=round(height_mm * 40)` for Y, both ends included). With `swap_xy` the limit of the first number is the media height in units, and that of the second the media width. Chinese boards must never get negative numbers. | [M] | H 3 row "Negative coordinates" (IC `hpgl.py:36-38`, VEV-EH) |
 | Out of range | FlatCraft refuses a job with a point outside that range before any byte is built. It never clamps. The range is checked on the written X and Y, after the transform (scale included). | FlatCraft rule | - |
@@ -212,7 +215,7 @@ buffer [I]. [1] H 2.1 (VEV-EH).
 Why the Jinka page form follows the tester's job: a job that cut on a real Jinka (`I53-SM`, SignMaster
 Cut, #53) beats the vendor tool's sample job, which ends `PU0,0;!PG;` after `IN;PA;` (H jinka 3,
 JI-T3). Controller ruling, 2026-12-18. The `!PG;` form stays a contradiction (H 8) and a tester question
-(section 9). Cost if wrong: a Jinka that takes only `!PG;` ignores the page end; the tester can confirm.
+(section 9). `PG;` runs the job on the 1351 and the 721 (I53-T4).
 
 How SignMaster steers the knife, read from the tester's file (`I53-T3`; one job, so the numbers are
 settings of that person, not limits of the cutter):
@@ -615,8 +618,8 @@ Grammar of each new form for the check, in short (the full grammar is section 5)
 | 4 | USCutter LaserPoint: a bare `PU;` at the end left the display at "Waiting" until a power cycle; end with `PU0,0;`. H says the source of this report could not be found again, so treat it as unconfirmed. | Every job ends with `PU0,0;`. | H 9 has no question for it. FlatCraft's own: on a LaserPoint, end one job with `PU0,0;` and one with `PU;`, and watch the display. | [1], source unlocated | H 6 |
 | 5 | USCutter MH MK2 over usblp: commands corrupted every 68 to 72 bytes unless each command ends with LF. | The one command per line form (section 5). | Send a long job with and without LF after each command over the printer-class port. | [1] | H 2.1, H 6 (IC#367), H 9 question 4 |
 | 6 | `VS` unit and range per brand (cm/s or mm/s). | `VS` off by default; when on, written as is, 1 to 1000. | Send `VS100;` and other values and watch the panel and the cut. | [1] each | H 4, H 9 question 5 |
-| 7 | Jinka job end: the tester's job ends `PG;` and cut; the vendor tool's jobs end `!PG;`. | The Jinka page form ends `PU0,0;PG;` and one CR LF (section 5). `!PG;` is `unrecognised`. | Send the golden with `PG;`, with `!PG;` and with no page end, and see which ones run. | [1] each | I53-SM, H jinka 3 (JI-T3), H 8, H 9 question 18 |
-| 8 | Jinka axes: the head moves left from the origin, the origin is at the front right, the vinyl feeds from the back to the front. Without a mirror the 1351 cut the design turned 180 degrees. | The Jinka presets write with `swap_xy` and mirror both axes across the job's roll (section 2). | Cut a triangle that points right and a heart below a square on the 721 too, and check that both come out as on the canvas. | 1351 [1], 721 [I] | I53-SM, I53-T2, H 9 question 16 |
+| 7 | Jinka job end: the tester's job ends `PG;` and cut; the vendor tool's jobs end `!PG;`. Answered for `PG;`: it runs the job on the 1351 and the 721. | The Jinka page form ends `PU0,0;PG;` and one CR LF (section 5). `!PG;` is `unrecognised`. | Only if a Jinka ever ignores a job: send the golden with `!PG;` and with no page end, and see which ones run. | [1] each | I53-SM, I53-T4, H jinka 3 (JI-T3), H 8, H 9 question 18 |
+| 8 | Jinka axes: the head moves left from the origin, the origin is at the front right, the vinyl feeds from the back to the front. Without a mirror the 1351 cut the design turned 180 degrees. Answered: with the mirrors both models cut as on the canvas. | The Jinka presets write with `swap_xy` and mirror both axes across the job's roll (section 2). | Nothing, it is confirmed with 0.3.1. | 1351 [1], 721 [1] | I53-SM, I53-T2, I53-T4, H 9 question 16 |
 | 9 | Jinka speed and force: the 1351 (2019) takes them only from its panel, the 720 (2025) from the software. | No `VS` in the Jinka page form; panel values rule. | Find out which commands SignMaster sends for speed on the 720 (print to file). | [1] | I53-SM, H 9 questions 17 and 21 |
 | 10 | Vevor SK-720T: one tool sends a prelude `PU;PU0,0;PU;IN;PA;PU;` and a trailer. | FlatCraft sends neither: the CR LF form starts with `IN;` (section 5). | Send the CR LF golden without the prelude and see whether it cuts. | [1] | H 5 (TRF), H 9 question 22 |
 | 11 | Write size and pauses on `0483:5750` boards. | 64 bytes with no pause by default, 16 bytes with 10 ms on the SK-720T (section 10). | Send a long job and watch for lost data or stalls. | [1] each | H 8 row "Write size on 0483:5750 boards", H 9 question 19 |

@@ -9,9 +9,8 @@ use flatcraft_device::presets::{Connection, summaries};
 
 const FORM: &str = "issues/new?template=plotter_support.yml";
 
-const HPGL_USB: [&str; 6] = [
-    "jinka-xl-pro-721",
-    "jinka-xl-pro-1351",
+/// The HPGL cutters on USB that nobody has cut with yet.
+const HPGL_USB: [&str; 4] = [
     "skycut-makercraft",
     "vevor-eh-720ts",
     "vevor-sk-720t",
@@ -99,6 +98,22 @@ fn untested_rows_link_the_plotter_form() {
         let found = block.lines().find(|l| l.starts_with(&line));
         let found = found.unwrap_or_else(|| panic!("{id} not in the block"));
         assert!(found.contains(FORM), "{id}: {found}");
+    }
+}
+
+/// A tester confirmed both with 0.3.1 (issue #53).
+#[test]
+fn the_jinkas_are_tested() {
+    let rows = rows();
+    let (readme, site) = (readme_block(), site_block());
+    for id in ["jinka-xl-pro-721", "jinka-xl-pro-1351"] {
+        let row = rows.iter().find(|r| r.preset_id == id).unwrap();
+        assert_eq!(row.status, Status::Tested, "{id}");
+        assert_eq!(row.connection, "USB", "{id}");
+        let line = format!("| {} | {} | USB | Tested |", row.vendor, row.model);
+        assert!(readme.lines().any(|l| l == line), "{line}");
+        let name = format!("<span class=\"nw\">{}</span>", row.model);
+        assert!(site.contains(&name), "{name}");
     }
 }
 

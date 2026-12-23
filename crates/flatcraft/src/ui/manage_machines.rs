@@ -695,10 +695,15 @@ fn read(app: &mut FlatCraftApp) -> (Vec<Row>, Vec<Offer>, Vec<UsbOffer>, bool) {
                 ids: (f.vid, f.pid),
                 preset: profile.as_ref().map(|p| p.id.clone()),
                 presets: Vec::new(),
-                untested: profile
-                    .as_ref()
-                    .and_then(untested_of)
-                    .or_else(|| models.iter().find_map(|m| m.untested)),
+                untested: profile.as_ref().and_then(untested_of).or_else(|| {
+                    let some = models.iter().find_map(|m| m.untested)?;
+                    let all = models.iter().all(|m| m.untested.is_some());
+                    Some(if all {
+                        some
+                    } else {
+                        super::devices::UNTESTED_SOME_CARD
+                    })
+                }),
                 models,
                 ch554: f.strings.product.as_deref() == Some("CH554_CDC"),
                 taken_by: serial.as_ref().and_then(|x| {

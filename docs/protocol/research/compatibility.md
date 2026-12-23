@@ -2,8 +2,8 @@
 
 Research summary, 2026-12-14, updated 2026-12-18 for the printer-class HP-GL cutters (`jinka.md`). One
 row per machine (or per series that shares one entry), taken from the research notes in this folder and FlatCraft's machine presets
-(`crates/flatcraft-device/presets/*.toml`). Apart from the Cameo 2, nothing here is confirmed on
-hardware by FlatCraft yet; `docs/protocol/gpgl.md` (Cameo 2) is the baseline FlatCraft emits today. Sources and confidence marks are in the linked notes; this list only
+(`crates/flatcraft-device/presets/*.toml`). Apart from the Cameo 2 and the Jinka XL Pro 721 and
+1351, nothing here is confirmed on hardware by FlatCraft yet; `docs/protocol/gpgl.md` (Cameo 2) is the baseline FlatCraft emits today. Sources and confidence marks are in the linked notes; this list only
 summarises them.
 
 ## What the columns mean
@@ -81,8 +81,9 @@ Ready to paste. Plain English, no em-dashes.
 - Untested so far: Silhouette Cameo 1, 3, 4, 4 Plus and 4 Pro, Cameo 5, 5 Alpha and 5 Alpha
   Plus, Cameo Pro MK-II, Portrait 1, 3 and 4. Please make a test cut first and tell us how it
   went.
-- Untested so far, since 0.3.0: the vinyl cutters that take HP-GL over USB as a printer: Jinka XL
-  Pro (PRO 721 and 1351), Skycut C16, C24 and D24, Monoprice MakerCraft, Vevor EH-720TS and
+- Jinka XL Pro 721 and 1351: over USB since 0.3.0, confirmed by a test cut with 0.3.1. Speed and
+  force stay on the cutter's panel.
+- Untested so far, since 0.3.0: the vinyl cutters that take HP-GL over USB as a printer: Skycut C16, C24 and D24, Monoprice MakerCraft, Vevor EH-720TS and
   SK-720T, USCutter MH MK2. FlatCraft sends the job over USB. Speed and force stay on the cutter's
   panel. Please make a test cut first and tell us how it went.
 
@@ -226,7 +227,7 @@ Sorted by manufacturer, then model. "[I]" marks an inference copied from the not
 | Ioline | Studio 8 | 2000s | HP-GL, DM/PL, [hpgl.md 1.7](hpgl.md#17-ioline-houston-instrument-gerber) | RS-232, parallel | no | possible | As SmarTrac. |
 | Janome | Artistic Edge 12, Artistic Edge 15 | about 2015 | unknown, [other-craft-cutters.md 1](other-craft-cutters.md#1-models) | USB; Edge 15 also wireless; file (SVG) | file export (other app) | possible | Artistic SimpleCut or SCAL import SVG. |
 | Jinka | JK, XL, PE/XE/HE, NXL; PixMax 720 (a rebadged JK721) | 2000s-2022 | HP-GL, DM/PL, [hpgl.md 1.8](hpgl.md#18-chinese-mh-family-and-rebrands) | USB serial CH340/CH341 `1a86:7523` (9600 8N1, RTS/CTS), RS-232 | no | planned | Serial link, so 0.4.0. A CR after each command stops crashes on long jobs. |
-| Jinka | XL Pro / PRO 721, 1351 | about 2023 on | HP-GL, [hpgl.md 1.10](hpgl.md#110-readiness-for-an-untested-preset-2026-12-18) | USB printer class `0483:5750` in the panel's "Printer" USB mode | direct (USB) | untested | USB preset in 0.3.0, not tested on this machine yet. A tester's job from another app cut a 250 mm line; speed and force stay on the panel. |
+| Jinka | XL Pro / PRO 721, 1351 | about 2023 on | HP-GL, [hpgl.md 1.10](hpgl.md#110-readiness-for-an-untested-preset-2026-12-18) | USB printer class `0483:5750` in the panel's "Printer" USB mode | direct (USB) | supported | USB preset in 0.3.0, confirmed by a test cut with 0.3.1 on both models (#53). Speed and force stay on the panel. |
 | KNK (Klic-N-Kut) | Force 2, XL | - | unknown, [other-craft-cutters.md 1](other-craft-cutters.md#1-models) | file (SVG) | file export (other app) | possible | SCAL or Easy Cut Studio drive them; protocol unknown. |
 | KNK (Klic-N-Kut) | Force, Force Ultimate | about 2016 | network job upload, [other-craft-cutters.md 1](other-craft-cutters.md#1-models) | Wi-Fi or Ethernet only (built-in Raspberry Pi) | no | possible | Network job upload partly known; SCAL does it; needs a capture. |
 | KNK (Klic-N-Kut) | Klic-N-Kut original | about 2006 | KNK HP-GL variant [I], [hpgl.md 1.9](hpgl.md#19-craft-cutters) | RS-232 (USB-serial adapter) | no | possible | Probably the Zing dialect; a tester with a serial cable settles it. |
@@ -353,7 +354,7 @@ and the notes now say. Conflicts inside one note stay in that note's own contrad
 | 15 | Silver Bullet | `hpgl.md` rebrand row | `other-craft-cutters.md` own row | Agree (possible); one `hpgl.md` row. |
 | 16 | Graphtec CE/FC in HP-GL mode | `hpgl.md` 1.5 rows (possible) | `graphtec-gpgl.md` rows (possible) | Graphtec note owns the rows; HP-GL mode is a note in Connection or Reason, as `hpgl.md` 1.5 already says. |
 | 17 | Cameo 2 USB timing | `silhouette-gpgl.md`: "USB is M3" | Brief: USB comes in 0.2.0 | Uses 0.2.0. The note was not changed. |
-| 17a | Jinka | This list and `hpgl.md` before the Jinka pass: one "Jinka cutters" rebrand row, USB serial, possible | `hpgl.md` 1.8 and 1.10 after the Jinka pass (`jinka.md`, 2026-12-18): JK, XL, PE/XE/HE and NXL on USB serial (planned, 0.4.0); XL Pro / PRO 721 and 1351 on USB printer class `0483:5750` (untested, 0.3.0) | `hpgl.md` wins: two rows here as there. The PixMax 720 (a rebadged JK721) joins the JK row; the PixMax row keeps the other models. |
+| 17a | Jinka | This list and `hpgl.md` before the Jinka pass: one "Jinka cutters" rebrand row, USB serial, possible | `hpgl.md` 1.8 and 1.10 after the Jinka pass (`jinka.md`, 2026-12-18): JK, XL, PE/XE/HE and NXL on USB serial (planned, 0.4.0); XL Pro / PRO 721 and 1351 on USB printer class `0483:5750` (untested then, confirmed with 0.3.1) | `hpgl.md` wins: two rows here as there. The PixMax 720 (a rebadged JK721) joins the JK row; the PixMax row keeps the other models. |
 
 ### IDs, dialect and units
 
