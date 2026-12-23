@@ -1127,6 +1127,61 @@ fn undo_brings_the_typed_values_back() {
     assert_eq!(offset(&s, "user-thin"), 0.4, "the copy stays");
 }
 
+/// The preset was saved again after "Save only for ...": Undo brings back
+/// what was typed and nothing else, or the next save would take the other
+/// machine's values away.
+#[test]
+fn undo_brings_back_only_what_was_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), "user-shop", "Shop");
+    let (s, _ids) = rig(&dir, &[("user-shop", "Kitchen"), ("user-shop", "Garage")]);
+    let mut h = window(&dir, &s, WIDE);
+    page_of(&mut h, "Kitchen");
+    type_into(&mut h, BLADE, "0.4");
+    press(&mut h, MORE);
+    press(&mut h, "Save only for Kitchen");
+    page_of(&mut h, "Garage");
+    type_into(&mut h, "Scale x", "1.02");
+    press(&mut h, "Save");
+    click_undo(&mut h);
+    h.run_plan();
+    let d = draft(&h);
+    assert_eq!(d.id, "user-shop");
+    assert_eq!(d.edit.blade_offset_mm, 0.4, "typed");
+    assert_eq!(
+        (d.edit.scale_x, d.saved.scale_x),
+        (1.02, 1.02),
+        "saved since"
+    );
+    assert!(shows(&h, "You changed 1 value."));
+}
+
+/// Undo in another workspace, and the preset breaks before the person comes
+/// back to its page: the list goes on answering. The design is on that
+/// preset, too, so the page has no other one to fall back to.
+#[test]
+fn the_list_answers_after_a_preset_broke() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), "user-shop", "Shop");
+    copy_of_the_cameo(dir.path(), "user-shed", "Shed");
+    let (s, _ids) = rig(&dir, &[("user-shop", "Kitchen"), ("user-shop", "Garage")]);
+    run(&s, "job.set_plotter", json!({ "id": "user-shop" }));
+    let mut h = window(&dir, &s, WIDE);
+    page_of(&mut h, "Garage");
+    type_into(&mut h, BLADE, "0.4");
+    press(&mut h, MORE);
+    press(&mut h, "Save only for Garage");
+    go(&mut h, Workspace::Layout);
+    click_undo(&mut h);
+    std::fs::write(preset_file(dir.path(), "user-shop"), "id = ").unwrap();
+    s.lock().unwrap().profiles.reload().unwrap();
+    to_tab(&mut h, Tab::Presets);
+    assert!(app(&h).ui.profiles.load_error.is_some());
+    click_preset(&mut h, "Shed");
+    let open = app(&h).ui.profiles.plotter.as_ref();
+    assert_eq!(open.map(|d| d.id.as_str()), Some("user-shed"));
+}
+
 // ---------------------------------------------------------------- change_preset_of
 
 #[test]

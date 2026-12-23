@@ -527,10 +527,14 @@ pub(crate) fn mat_differs(base: &Media, now: &Media) -> bool {
     differing(&MatValue::ALL, base, now) > 0
 }
 
+/// The place of the mat `id` in `of`.
+fn mat(of: &PlotterProfile, id: &str) -> Option<usize> {
+    of.media.iter().position(|m| m.id == id)
+}
+
 /// How many values of `now` differ from `stored`: a mat that is new,
 /// deleted or hidden is one.
 pub(crate) fn changes(stored: &PlotterProfile, now: &PlotterProfile) -> usize {
-    let mat = |of: &PlotterProfile, id: &str| of.media.iter().position(|m| m.id == id);
     let mats: usize = (now.media.iter())
         .map(|m| match mat(stored, &m.id) {
             Some(i) => differing(&MatValue::ALL, &stored.media[i], m),
@@ -555,7 +559,62 @@ pub(crate) fn follow(edit: &mut PlotterProfile, old: &PlotterProfile, new: &Plot
     if old.detail_offset_mm != new.detail_offset_mm {
         edit.detail_offset_mm = new.detail_offset_mm;
     }
-    if edit.media == old.media {
-        edit.media.clone_from(&new.media);
+    edit.media
+        .retain(|m| mat(new, &m.id).is_some() || mat(old, &m.id).is_none());
+    for m in &new.media {
+        let before = mat(old, &m.id).map(|i| &old.media[i]);
+        if before == Some(m) {
+            continue;
+        }
+        match (mat(edit, &m.id), before) {
+            (None, None) => edit.media.push(m.clone()),
+            // It was deleted in the edit.
+            (None, Some(_)) => {}
+            (Some(i), Some(before)) if edit.media[i] != *before => {
+                for v in MatValue::ALL {
+                    if v.shown(before) != v.shown(m) {
+                        v.put(&mut edit.media[i], m);
+                    }
+                }
+            }
+            (Some(i), _) => edit.media[i] = m.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What changed in one mat goes into an edit of the same mat and of
+    /// others, value by value; a mat the edit deleted stays away.
+    #[test]
+    fn mats_follow_value_by_value() {
+        let store = flatcraft_device::ProfileStore::system();
+        let old = store.plotter("silhouette-cameo-2").unwrap();
+        assert!(old.media.len() > 2);
+        let mut edit = old.clone();
+        edit.media[0].width_mm += 1.0;
+        let gone = edit.media.remove(2).id;
+        let mut new = old.clone();
+        new.media[0].height_mm += 2.0;
+        new.media[1].name = "Better".into();
+        new.media[2].name = "Gone there".into();
+        let mut own = new.media[1].clone();
+        own.id = "own".into();
+        new.media.push(own);
+        follow(&mut edit, &old, &new);
+        let first = &edit.media[0];
+        let was = &old.media[0];
+        assert_eq!(first.width_mm, was.width_mm + 1.0);
+        assert_eq!(first.height_mm, was.height_mm + 2.0);
+        assert_eq!(edit.media[1].name, "Better");
+        assert_eq!(mat(&edit, &gone), None);
+        assert!(mat(&edit, "own").is_some());
+        // Deleted behind it: gone here too.
+        let mut less = new.clone();
+        less.media.remove(1);
+        follow(&mut edit, &new, &less);
+        assert_eq!(mat(&edit, &old.media[1].id), None);
     }
 }
