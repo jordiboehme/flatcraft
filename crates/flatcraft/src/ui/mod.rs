@@ -2052,7 +2052,7 @@ impl FlatCraftApp {
     ) -> Result<flatcraft_engine::jobs::JobId, CommandError> {
         let planned = self.ui.cut.planned(doc_id);
         self.keep_designs();
-        let machine = self.picked_machine(doc_id);
+        let machine = self.goes_to_machine(doc_id);
         flatcraft_engine::unlocked::queue_window_send(
             &self.session,
             doc_id,
@@ -2101,7 +2101,7 @@ impl FlatCraftApp {
             .find(|d| d.id() == doc_id)
             .map(|d| active_material(&d.document));
         self.keep_designs();
-        let machine = self.picked_machine(doc_id);
+        let machine = self.goes_to_machine(doc_id);
         let ids: std::collections::BTreeSet<_> = ids
             .iter()
             .map(|id| flatcraft_core::document::ObjectId(*id))
@@ -2221,7 +2221,7 @@ impl FlatCraftApp {
         material: Option<String>,
     ) {
         self.keep_designs();
-        let machine_id = self.picked_machine(doc_id);
+        let machine_id = self.goes_to_machine(doc_id);
         let work = save_offer::SaveWork::AndSend {
             doc_id,
             plotter_id: plotter_id.to_string(),
@@ -2528,11 +2528,10 @@ impl FlatCraftApp {
         }
     }
 
-    /// The machine the person picked for the design `doc_id`.
-    fn picked_machine(&self, doc_id: u64) -> Option<String> {
-        lock(&self.session)
-            .machine_pick(doc_id)
-            .map(|m| m.0.clone())
+    /// The machine the button names for the design `doc_id`, so that a send
+    /// goes there whatever changes meanwhile.
+    fn goes_to_machine(&self, doc_id: u64) -> Option<String> {
+        lock(&self.session).goes_to(doc_id).machine.map(|m| m.0)
     }
 
     /// Runs a command on the document `doc_id`, under one lock, only while

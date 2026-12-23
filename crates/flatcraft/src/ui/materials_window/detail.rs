@@ -38,6 +38,8 @@ use crate::ui::{IconLook, icon_button, metrics, outcome};
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobContext {
     pub doc_id: u64,
+    /// Where the job goes: the machine and the preset it is planned with.
+    pub goes: flatcraft_engine::destination::Goes,
     /// The active step's id.
     pub step: u32,
     /// The canonical id of the material the active step cuts (after

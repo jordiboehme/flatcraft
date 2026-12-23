@@ -53,7 +53,7 @@ use self::detail::{JobContext, NotesEdit};
 use self::list::{Column, Conv, Units};
 use super::LadderIn;
 use super::frame::FrameCx;
-use super::materials::{LadderPages, MachineFor, TestCutCache};
+use super::materials::{LadderPages, TestCutCache};
 use super::prepare::{self, Snapshot};
 use super::toasts::{Toast, ToastAction, UNDO_USED_CARD};
 use super::{
@@ -149,8 +149,6 @@ struct Cache {
     /// The pages of the two ladders and where they can go.
     ladder_pages: LadderPages,
     rooms: TestCutCache,
-    /// The machine of the active document's plotter.
-    doc_machine: MachineFor,
     /// The lists of the filters and what the database holds, by the
     /// revision of the material data and the cut log they are from.
     lists: Option<(u64, Arc<Lists>)>,
@@ -429,10 +427,10 @@ impl Shown {
     }
 }
 
-/// The person's machine a job on the active document's plotter cuts on
-/// ([`flatcraft_engine::machines::Machines::for_plotter`]), kept in `memo`.
-fn job_machine(s: &Session, memo: &mut MachineFor) -> Option<MachineId> {
-    memo.get(s, &s.doc().document.job.plotter_id)
+/// The person's machine whose blade and settings the active design's job
+/// uses ([`Session::values_machine`]).
+fn job_machine(s: &Session) -> Option<MachineId> {
+    s.values_machine(s.doc().id())
 }
 
 /// The machine model's mappings for the plotter preset `profile_id`.
@@ -512,10 +510,7 @@ fn frame(
     let profile = machine
         .as_ref()
         .and_then(|id| s.machines.get(id))
-        .map_or_else(
-            || s.doc().document.job.plotter_id.clone(),
-            |m| m.profile_id.clone(),
-        );
+        .map_or_else(|| s.goes_to(s.doc().id()).preset, |m| m.profile_id.clone());
     let machine_name = machine
         .as_ref()
         .and_then(|id| s.machines.get(id))
@@ -560,7 +555,7 @@ fn refresh(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
     let key = Key {
         materials: s.materials_revision(),
         profiles: s.profiles.revision(),
-        plotter: s.doc().document.job.plotter_id.clone(),
+        plotter: s.goes_to(s.doc().id()).preset,
         blade: f.machine.as_ref().and_then(|m| s.machine_blade(m)),
         query,
         sort: st.sort,
@@ -576,10 +571,7 @@ fn refresh(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
         .machine
         .as_ref()
         .and_then(|id| s.machines.get(id))
-        .map_or_else(
-            || s.doc().document.job.plotter_id.clone(),
-            |m| m.profile_id.clone(),
-        );
+        .map_or_else(|| s.goes_to(s.doc().id()).preset, |m| m.profile_id.clone());
     st.cache.conv = conv_of(s, &profile);
     st.cache.rows = rows;
     st.cache.builds += 1;
@@ -645,7 +637,7 @@ fn detail_key(s: &Session, id: String, f: &Frame) -> DetailKey {
         id,
         materials: s.materials_revision(),
         profiles: s.profiles.revision(),
-        plotter: s.doc().document.job.plotter_id.clone(),
+        plotter: s.goes_to(s.doc().id()).preset,
         machine: f.machine.clone(),
         blade: f.machine.as_ref().and_then(|m| s.machine_blade(m)),
         new_blade_at: f
@@ -742,6 +734,7 @@ fn job_context(
     let m = s.resolve_step(doc, st).ok()?;
     Some(JobContext {
         doc_id,
+        goes: s.goes_to(doc_id),
         step: st.id.0,
         material: s.materials.data.canonical(&m.id).to_string(),
         material_name: m.name.clone(),
@@ -749,9 +742,9 @@ fn job_context(
             .as_ref()
             .and_then(|id| s.machines.get(id).map(|m| m.name.clone()))
             .unwrap_or_else(|| {
-                let id = &s.doc().document.job.plotter_id;
+                let id = s.goes_to(doc_id).preset;
                 s.profiles
-                    .plotter(id)
+                    .plotter(&id)
                     .map_or_else(|_| id.clone(), |p| p.name.clone())
             }),
         machine: doc_machine,
@@ -932,7 +925,7 @@ impl FlatCraftApp {
     fn materials_shown(&mut self, snap: Option<&Snapshot>) -> Shown {
         let (f, job, ladder_why, pages) = {
             let s = lock(&self.session);
-            let doc_machine = job_machine(&s, &mut self.ui.materials.cache.doc_machine);
+            let doc_machine = job_machine(&s);
             let lists = lists(&s, &mut self.ui.materials.cache);
             let f = frame(&s, &self.ui.materials, doc_machine.clone(), lists);
             refresh(&s, &mut self.ui.materials, &f);
@@ -1007,7 +1000,7 @@ impl FlatCraftApp {
         if g.doc().id() != snap.doc_id || g.doc().document.active_step() != snap.active_step {
             return false;
         }
-        let machine = job_machine(&g, &mut self.ui.materials.cache.doc_machine);
+        let machine = job_machine(&g);
         job_context(&g, snap.doc_id, snap.active_step, machine) == now.job
     }
 

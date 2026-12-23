@@ -2704,6 +2704,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         let document_plotter = plotter_result.ok();
         let goes = s.goes_to(doc_id);
         let pick = goes.machine.as_ref();
+        // Whose blade and settings the job uses.
+        let values = s.values_machine(doc_id);
         let choice = match cached {
             Some((key, choice))
                 if key.matches(&s, doc_id, pick, &job.plotter_id, sent_elsewhere) =>
@@ -2750,7 +2752,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         let resolve = |step: &flatcraft_core::document::Step| {
             plotter
                 .as_ref()
-                .and_then(|p| s.resolve_material(step, p, None).ok())
+                .and_then(|p| s.resolve_material(step, p, values.as_ref()).ok())
         };
         let material = resolve(active_step);
         // Without the step's passes and blade setting: the material's own
@@ -2793,7 +2795,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         );
         let cut_log = s.cut_log();
         rate_log = Arc::clone(&cut_log);
-        let job_lines = cards_cache.lines(&s, active_step, plotter.as_ref(), &cut_log);
+        let job_lines =
+            cards_cache.lines(&s, active_step, plotter.as_ref(), values.as_ref(), &cut_log);
         let mat_warning = mat_warning.flatten();
         let trace_source_changed = trace.as_mut().is_some_and(|d| {
             d.doc_id == st.id()
@@ -3282,8 +3285,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             material: material.clone(),
             material_default,
             plotters: s.profiles.plotters(),
-            material_cards: cards_cache.get(&s, plotter.as_ref(), &cut_log),
-            picks: cards_cache.picks(&s, plotter.as_ref(), &cut_log),
+            material_cards: cards_cache.get(&s, plotter.as_ref(), values.as_ref(), &cut_log),
+            picks: cards_cache.picks(&s, values.as_ref(), &cut_log),
             setting: job_lines.setting,
             suggestion: job_lines.suggestion,
             type_hint: job_lines.type_hint,

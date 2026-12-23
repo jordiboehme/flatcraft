@@ -100,7 +100,7 @@ fn the_picker_lists_types_by_group_with_their_products() {
     let cards = {
         let st = s.lock().unwrap();
         let plotter = st.profiles.plotter(&st.doc().document.job.plotter_id).ok();
-        materials::cards(&st, plotter.as_ref(), &st.cut_log())
+        materials::cards(&st, plotter.as_ref(), None, &st.cut_log())
     };
     assert_eq!(cards.len(), order.len() - 4, "four group headings");
     for c in &cards {

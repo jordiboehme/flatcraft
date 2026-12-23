@@ -44,7 +44,12 @@ pub struct MaterialCard {
 /// (by name) with its shipped products under it (by name), then the
 /// person's own types and products of that group by name. The values are
 /// resolved for `plotter`, the active document's.
-pub fn cards(s: &Session, plotter: Option<&PlotterProfile>, log: &CutLog) -> Vec<MaterialCard> {
+pub fn cards(
+    s: &Session,
+    plotter: Option<&PlotterProfile>,
+    machine: Option<&MachineId>,
+    log: &CutLog,
+) -> Vec<MaterialCard> {
     let data = &s.materials.data;
     let types = data.types();
     let products = data.products();
@@ -93,7 +98,7 @@ pub fn cards(s: &Session, plotter: Option<&PlotterProfile>, log: &CutLog) -> Vec
                 system: !m.own,
                 product: m.kind == Kind::Product,
                 group: m.group,
-                profile: plotter.and_then(|p| s.resolve_material(&step, p, None).ok()),
+                profile: plotter.and_then(|p| s.resolve_material(&step, p, machine).ok()),
                 cut_before: log.has_cut(&s.materials.data, &m.id),
                 search: data.search_text(&m.id),
             }
@@ -107,47 +112,12 @@ pub fn cards(s: &Session, plotter: Option<&PlotterProfile>, log: &CutLog) -> Vec
 /// and for the Job card's lines.
 #[derive(Debug, Clone, Default)]
 pub struct CardsCache {
-    key: Option<(Option<String>, u64, u64, std::sync::Arc<CutLog>)>,
+    key: Option<CardsKey>,
     cards: Vec<MaterialCard>,
     picks: Option<(PicksKey, Picks)>,
     lines: Option<(LinesKey, JobCardLines)>,
-    /// The machine of the plotter.
-    machine_for: MachineFor,
     /// How often the entries were built (for tests).
     pub builds: u64,
-}
-
-/// The person's machine a plotter preset cuts on
-/// ([`flatcraft_engine::machines::Machines::for_plotter`]; a simulator's is
-/// its plotter's), looked up again only when the presets (their store
-/// revision), the machines or the preset change: with no machine on that
-/// very preset the lookup resolves the plotter model of every machine,
-/// too much for every frame.
-#[derive(Debug, Clone, Default)]
-pub struct MachineFor {
-    key: Option<(u64, String, flatcraft_engine::machines::Machines)>,
-    machine: Option<MachineId>,
-}
-
-impl MachineFor {
-    /// The machine of `plotter_id` in the session `s`.
-    pub fn get(&mut self, s: &Session, plotter_id: &str) -> Option<MachineId> {
-        let plotter = flatcraft_device::imitated_or_self(plotter_id);
-        let revision = s.profiles.revision();
-        if let Some((r, p, m)) = &self.key
-            && *r == revision
-            && p == plotter
-            && *m == s.machines
-        {
-            return self.machine.clone();
-        }
-        self.machine = s
-            .machines
-            .for_plotter(&s.profiles, plotter)
-            .map(|m| m.id.clone());
-        self.key = Some((revision, plotter.to_string(), s.machines.clone()));
-        self.machine.clone()
-    }
 }
 
 /// "Recent" and "Tried on this machine" of the picker, as canonical ids.
@@ -161,6 +131,16 @@ pub struct Picks {
 
 /// How many materials "Recent" lists.
 pub const RECENT_COUNT: usize = 5;
+
+/// The plotter, the machine, the presets' revision, the materials revision
+/// and the cut log the entries were made with.
+type CardsKey = (
+    Option<String>,
+    Option<MachineId>,
+    u64,
+    u64,
+    std::sync::Arc<CutLog>,
+);
 
 /// The machine, the materials revision and the cut log [`Picks`] were
 /// read with.
@@ -185,30 +165,40 @@ impl CardsCache {
         &mut self,
         s: &Session,
         plotter: Option<&PlotterProfile>,
+        machine: Option<&MachineId>,
         log: &std::sync::Arc<CutLog>,
     ) -> Vec<MaterialCard> {
         let plotter_id = plotter.map(|p| p.id.clone());
         let (profiles, materials) = (s.profiles.revision(), s.materials_revision());
-        let fresh = self.key.as_ref().is_some_and(|(p, r, m, l)| {
-            *p == plotter_id && *r == profiles && *m == materials && std::sync::Arc::ptr_eq(l, log)
+        let fresh = self.key.as_ref().is_some_and(|(p, on, r, m, l)| {
+            *p == plotter_id
+                && on.as_ref() == machine
+                && *r == profiles
+                && *m == materials
+                && std::sync::Arc::ptr_eq(l, log)
         });
         if !fresh {
-            self.cards = cards(s, plotter, log);
+            self.cards = cards(s, plotter, machine, log);
             self.builds += 1;
-            self.key = Some((plotter_id, profiles, materials, log.clone()));
+            self.key = Some((
+                plotter_id,
+                machine.cloned(),
+                profiles,
+                materials,
+                log.clone(),
+            ));
         }
         self.cards.clone()
     }
 
-    /// Recent and Tried on the machine of `plotter`.
+    /// Recent and Tried on `machine`.
     pub fn picks(
         &mut self,
         s: &Session,
-        plotter: Option<&PlotterProfile>,
+        machine: Option<&MachineId>,
         log: &std::sync::Arc<CutLog>,
     ) -> Picks {
-        let machine = plotter.and_then(|p| self.machine_for.get(s, &p.id));
-        let key: PicksKey = (machine.clone(), s.materials_revision(), log.clone());
+        let key: PicksKey = (machine.cloned(), s.materials_revision(), log.clone());
         if let Some((k, p)) = &self.picks
             && k.0 == key.0
             && k.1 == key.1
@@ -219,7 +209,6 @@ impl CardsCache {
         let picks = Picks {
             recent: flatcraft_engine::materials::recent_materials(s, RECENT_COUNT),
             tried_here: machine
-                .as_ref()
                 .map(|m| flatcraft_engine::materials::tried_here(s, m))
                 .unwrap_or_default(),
         };
@@ -227,13 +216,14 @@ impl CardsCache {
         picks
     }
 
-    /// The Job card's lines for `step` on `plotter`
+    /// The Job card's lines for `step` on `plotter` and `machine`
     /// ([`flatcraft_engine::materials::job_card_lines`]).
     pub fn lines(
         &mut self,
         s: &Session,
         step: &flatcraft_core::document::Step,
         plotter: Option<&PlotterProfile>,
+        machine: Option<&MachineId>,
         log: &std::sync::Arc<CutLog>,
     ) -> JobCardLines {
         let key: LinesKey = (
@@ -247,7 +237,7 @@ impl CardsCache {
                 step.material_type.clone(),
                 step.material_name.clone(),
             ],
-            plotter.and_then(|p| self.machine_for.get(s, &p.id)),
+            machine.cloned(),
         );
         if let Some((k, l)) = &self.lines
             && std::sync::Arc::ptr_eq(&k.3, &key.3)
@@ -256,7 +246,7 @@ impl CardsCache {
             return l.clone();
         }
         let lines = match plotter {
-            Some(p) => flatcraft_engine::materials::job_card_lines(s, step, p),
+            Some(p) => flatcraft_engine::materials::job_card_lines(s, step, p, machine),
             None => JobCardLines {
                 setting: SettingState::None,
                 suggestion: None,
@@ -911,8 +901,6 @@ type LadderKey = (
 #[derive(Debug, Clone, Default)]
 pub struct LadderPages {
     memo: [Option<(LadderKey, Option<kurbo::Vec2>)>; 2],
-    /// The machine of the document's plotter.
-    machine_for: MachineFor,
     /// How often a page was laid out (for tests).
     pub builds: u64,
 }
@@ -930,7 +918,7 @@ impl LadderPages {
         let doc = s.doc();
         let doc_machine = match machine {
             Some(_) => None,
-            None => self.machine_for.get(s, &doc.document.job.plotter_id),
+            None => s.values_machine(doc.id()),
         };
         let cuts_on = machine.or(doc_machine.as_ref());
         let key = (

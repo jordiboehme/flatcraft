@@ -606,10 +606,14 @@ fn presets(s: &flatcraft_engine::session::Session) -> Vec<PresetInfo> {
 pub(crate) fn choices(app: &mut FlatCraftApp) -> Choices {
     let st = &mut app.ui.profiles;
     let s = lock(&app.session);
-    let plotter = s.profiles.plotter(&s.doc().document.job.plotter_id).ok();
+    let doc = s.doc().id();
+    let plotter = s.plan_plotter().ok();
+    let machine = s.values_machine(doc);
     Choices {
         plotters: presets(&s),
-        material_cards: st.cards_cache.get(&s, plotter.as_ref(), &s.cut_log()),
+        material_cards: st
+            .cards_cache
+            .get(&s, plotter.as_ref(), machine.as_ref(), &s.cut_log()),
     }
 }
 
