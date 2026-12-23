@@ -506,21 +506,26 @@ pub const STARTS_AT_ORIGIN: &str = "This job starts at the origin, not where Lay
 pub const STARTS_ON_ITS_OWN: &str = "The whole job is too large for the roll, so this part starts at the origin on its own. Other parts will not line up with it. Is something cut there already? Then move the roll to a clean spot first.";
 
 /// The same for a part of a job that fits: it lies beside the other parts.
-pub const PART_OF_A_JOB: &str = "This part has its place in the whole job. Did you cut another part of it before? Then leave the roll where it is, and they fit together.";
+pub const PART_OF_A_JOB: &str = "This part has its place in the whole job. Did you cut another part of it before? Then leave the roll where it is, and they fit together. If you cut the same part again, move the roll to a clean spot first.";
+
+/// The same for such a part after a test the job has no place for.
+pub const PART_AFTER_A_TEST: &str = "A test was cut on this roll already. Move the roll to a clean spot before the first part of this job, then leave it there, and the parts fit together.";
+
+/// The same for a part that holds such a test itself.
+pub const PART_WITH_A_TEST: &str = "This part starts at the origin on its own, so other parts will not line up with it. Is something cut there already? Then move the roll to a clean spot first.";
 
 /// The same for a job that fits only without a test that was cut already.
 pub const STARTS_ON_A_TEST: &str = "A test was cut on this roll already, and this job starts at the origin too. Move the roll to a clean spot first.";
 
 /// What the start check says of where `job` starts on a roll.
 fn start_line(job: &FrozenJob) -> Option<&'static str> {
-    if job.on_its_own {
-        Some(STARTS_ON_ITS_OWN)
-    } else if job.part_of_a_job {
-        Some(PART_OF_A_JOB)
-    } else if job.without_a_test {
-        Some(STARTS_ON_A_TEST)
-    } else {
-        job.moved.then_some(STARTS_AT_ORIGIN)
+    match (job.on_its_own, job.part_of_a_job, job.without_a_test) {
+        (true, _, true) => Some(PART_WITH_A_TEST),
+        (true, _, false) => Some(STARTS_ON_ITS_OWN),
+        (false, true, true) => Some(PART_AFTER_A_TEST),
+        (false, true, false) => Some(PART_OF_A_JOB),
+        (false, false, true) => Some(STARTS_ON_A_TEST),
+        (false, false, false) => job.moved.then_some(STARTS_AT_ORIGIN),
     }
 }
 

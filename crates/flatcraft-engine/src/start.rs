@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::cutgeom::Knife;
 use crate::job::JOIN_TOLERANCE_MM;
 use crate::mirror::{CutFlip, MirrorFacts, cut_flip};
-use crate::offset::links::{LeftOut, is_cut_or_was, left_out};
+use crate::offset::links::{LeftOut, is_cut, is_cut_or_was, left_out};
 use crate::roll;
 
 /// The largest distance from the edge a project can have, mm.
@@ -59,7 +59,8 @@ pub struct Start {
     pub area: Rect,
     /// The length of the roll the job uses, mm: the mirror rect's.
     pub length_mm: f64,
-    /// True distance of the first cut to the start edge, mm.
+    /// True distance of the first cut to the start edge, mm. A finished test
+    /// that keeps its place free counts.
     pub along_mm: f64,
     /// True distance of the first cut to the side edge, mm.
     pub across_mm: f64,
@@ -76,15 +77,16 @@ pub struct Start {
 impl Start {
     /// The same start for a part of the job.
     fn of_a_part(self, plotter: &PlotterProfile) -> Self {
+        let (along, across) = (self.along_mm, self.across_mm);
         let mut r = self.area;
         if plotter.axis.mirror_x {
-            r.x1 -= self.across_mm;
+            r.x1 -= across;
         } else {
-            r.x0 += self.across_mm;
+            r.x0 += across;
         }
         match edge(plotter) {
-            Edge::Top => r.y0 += self.along_mm,
-            Edge::Bottom => r.y1 -= self.along_mm,
+            Edge::Top => r.y0 += along,
+            Edge::Bottom => r.y1 -= along,
         }
         Self {
             weed_area: Some(r),
@@ -526,7 +528,7 @@ fn weeds<'a>(doc: &'a Document, left: &LeftOut, step: StepId) -> Option<&'a Weed
     let sheet_stays = doc
         .objects
         .iter()
-        .any(|o| o.step == step && counts(o, left) && o.keep != KeepMode::Pieces && cuts_a_ring(o));
+        .any(|o| o.step == step && is_cut(o, left) && o.keep != KeepMode::Pieces && cuts_a_ring(o));
     (!sheet_stays).then_some(&own.weed)
 }
 
@@ -748,25 +750,23 @@ fn place_all(
         return Err(Stay::Export);
     }
     let left = left_out(doc);
-    // What each step cuts, on its own.
+    // What each step cuts now, on its own. A finished test keeps its place
+    // free, but the planner knows nothing of it.
     let mut by_step: BTreeMap<StepId, Rect> = BTreeMap::new();
-    let boxes: Vec<(StepId, Rect)> = doc
+    let boxes: Vec<(&Object, Rect)> = doc
         .objects
         .iter()
         .filter(|o| counts(o, &left))
         .filter_map(|o| Some((o, drawn_bounds(doc, o, knife)?)))
         .filter(|(_, b)| b.is_finite())
         .map(|(o, b)| match flip.and_then(|f| f.axes.get(&o.id)) {
-            Some(x) => (
-                o.step,
-                Rect::new(2.0 * x - b.x1, b.y0, 2.0 * x - b.x0, b.y1),
-            ),
-            None => (o.step, b),
+            Some(x) => (o, Rect::new(2.0 * x - b.x1, b.y0, 2.0 * x - b.x0, b.y1)),
+            None => (o, b),
         })
         .collect();
-    for (step, b) in &boxes {
+    for (o, b) in boxes.iter().filter(|(o, _)| is_cut(o, &left)) {
         by_step
-            .entry(*step)
+            .entry(o.step)
             .and_modify(|all| *all = all.union(*b))
             .or_insert(*b);
     }
@@ -777,9 +777,9 @@ fn place_all(
             weeds: weeds(doc, &left, step),
         })
         .collect();
-    let b = steps
+    let b = boxes
         .iter()
-        .map(|l| l.design)
+        .map(|(_, b)| *b)
         .reduce(|a, b| a.union(b))
         .ok_or(Stay::Nothing)?;
 
@@ -886,7 +886,8 @@ fn place_all(
             let design = l.design + start.by;
             l.weeds.map_or(design, |w| weed::around(design, clamp, w))
         });
-        let all = cuts.reduce(|a, b| a.union(b)).unwrap_or(b + start.by);
+        // With a finished test: its cut is there, and its place is kept free.
+        let all = cuts.fold(b + start.by, |a, b| a.union(b));
         let across = if mirror_x { width - all.x1 } else { all.x0 };
         let along = match start_edge {
             Edge::Top => all.y0,
@@ -1126,17 +1127,23 @@ pub fn part_place(
     knife: Knife,
     default_mm: f64,
 ) -> (CutPlace, bool) {
-    let left_out = |s: &Start| {
-        let cut = |o: &Object| o.cut_alone && part.get(o.id).is_some();
-        s.without_a_test && whole.objects.iter().any(cut)
-    };
-    if place.too_large.is_none() && !place.start.as_ref().is_some_and(left_out) {
+    let cut_before = |o: &Object| o.cut_alone && part.get(o.id).is_some();
+    let again = whole.objects.iter().any(cut_before);
+    // A test the job has no room for has no place in it.
+    let no_place = again && place.start.is_some_and(|start| start.without_a_test);
+    if place.too_large.is_none() && !no_place {
         let start = place.start.map(|start| start.of_a_part(plotter));
         return (CutPlace { start, ..place }, false);
     }
     let flip = place.flip;
     let (start, too_large) = match self::place(part, plotter, knife, default_mm, flip.as_ref()) {
-        Ok(start) => (Some(start), None),
+        Ok(start) => {
+            let start = Start {
+                without_a_test: no_place,
+                ..start
+            };
+            (Some(start), None)
+        }
         Err(Stay::TooLarge(t)) => (None, Some(Oversize::of(part, knife, t))),
         Err(_) => (None, None),
     };

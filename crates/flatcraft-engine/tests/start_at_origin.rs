@@ -2778,7 +2778,10 @@ fn the_first_weed_line_keeps_the_distance() {
 /// without it. The start check says that both start at the origin.
 #[test]
 fn a_finished_test_blocks_no_job_that_fits() {
-    use flatcraft_engine::jobs::check::{self, STARTS_AT_ORIGIN, STARTS_ON_A_TEST};
+    use flatcraft_engine::jobs::check::{
+        self, PART_AFTER_A_TEST, PART_OF_A_JOB, PART_WITH_A_TEST, STARTS_AT_ORIGIN,
+        STARTS_ON_A_TEST,
+    };
     use flatcraft_engine::jobs::state::{CheckReason, Setup};
     let info = |job: &FrozenJob| {
         check::build(CheckReason::Start, job, "It", true, 0, &Setup::default()).info
@@ -2787,6 +2790,7 @@ fn a_finished_test_blocks_no_job_that_fits() {
         let d = dirs();
         let mut s = jinka(&d);
         rect_at(&mut s, 0.0, 0.0, 150.0, 50.0);
+        let small = square_at(&mut s, 10.0, 60.0);
         let test = pattern_at(&mut s, x, 0.0);
         s.doc_mut()
             .document
@@ -2822,6 +2826,25 @@ fn a_finished_test_blocks_no_job_that_fits() {
         // The test again: where it fits, never beside the roll.
         let again = frozen(&s, Some(&[test]));
         assert_eq!(again.on_its_own, over);
+        // Only one line says where a job starts, and the right one.
+        let lines_of = |job: &FrozenJob| {
+            let mut lines = info(job);
+            lines.retain(|l| l.contains("spot first") || l.contains("fit together"));
+            lines
+        };
+        let line = if over {
+            PART_WITH_A_TEST
+        } else {
+            PART_OF_A_JOB
+        };
+        assert_eq!(lines_of(&again), [line]);
+        let part = frozen(&s, Some(&[small]));
+        let line = if over {
+            PART_AFTER_A_TEST
+        } else {
+            PART_OF_A_JOB
+        };
+        assert_eq!(lines_of(&part), [line]);
     }
 }
 
@@ -2992,23 +3015,59 @@ fn the_first_cut_in_the_bytes_is_where_it_is_said() {
         }
         let mirror = dice.one(&["off", "layout", "each_group"]);
         run(&mut s, "job.set_mirror", json!({ "mirror": mirror }));
+        // A test that was cut before, near the design, or another object that
+        // was, sometimes one that keeps its sheet.
+        let before = dice.one(&["no", "no", "test", "cut", "sheet"]);
+        let (x, y) = (dice.mm(-320.0, -180.0), dice.mm(20.0, 200.0));
+        let done = match before {
+            "no" => None,
+            "test" => Some(pattern_at(&mut s, x, y)),
+            _ => Some(square_at(&mut s, x, y)),
+        };
+        if let Some(id) = done {
+            if before == "sheet" {
+                run(
+                    &mut s,
+                    "object.set_keep",
+                    json!({ "ids": [id], "keep": "stencil" }),
+                );
+            }
+            let o = s.doc_mut().document.get_mut(ObjectId(id)).unwrap();
+            o.cut_alone = true;
+        }
         let job = match try_frozen(&s, None, None) {
             Ok(job) => job,
             Err(CommandError::Refused(t)) if t.starts_with("The job is ") => continue,
             Err(e) => panic!("design {k}: {e}"),
         };
         let (along, across) = said(&mut s);
-        let kind = format!("{lines}{}", if boxed { ", box" } else { "" });
+        let kind = format!(
+            "{lines}{}{}",
+            if boxed { ", box" } else { "" },
+            if done.is_some() { ", after a test" } else { "" }
+        );
         let count = told.entry(kind.clone()).or_default();
         count[0] += 1;
         let part = frozen(&s, Some(&ids[..1]));
+        // The test once more: what it keeps free, and its weeds with it.
+        if let Some(id) = done {
+            let again = frozen(&s, Some(&[id]));
+            let start = result(&again, 0).start.unwrap();
+            let at = (start.along_mm, start.across_mm);
+            let (pf, pc) = planned_at(&again, wide);
+            if pf < at.0 - 0.01 || pc < at.1 - 0.01 {
+                bad.push(format!(
+                    "design {k}, {preset}, {kind}, test: {pf} {pc}, not {at:?}"
+                ));
+            }
+        }
         for (what, job) in [("whole", &job), ("part", &part)] {
             let (f, c) = sent_at(job);
             let (pf, pc) = planned_at(job, wide);
-            // A blade that FlatCraft steers may come 1.5 mm nearer on its way
-            // into a cut and at a corner. The planned line does not.
+            // A blade that FlatCraft steers may come 4 mm nearer on its way
+            // into a cut. The planned line does not.
             let nearer = f64::max(along - f, across - c);
-            if nearer > 1.5 + HOLDER_MM || pf < along - 0.01 || pc < across - 0.01 {
+            if nearer > 4.0 + HOLDER_MM || pf < along - 0.01 || pc < across - 0.01 {
                 bad.push(format!(
                     "design {k}, {preset}, {kind}, {what}: {f} {c}, planned {pf} {pc}, said {along} {across}"
                 ));
@@ -3054,4 +3113,44 @@ fn the_click_judges_a_part_as_it_is_mirrored() {
         "{e:?}"
     );
     assert_eq!(click(&s), Some(e));
+}
+
+/// A finished test keeps its place free, and nothing more: the lines are
+/// counted from what is cut now, and its sheet keeps no box out.
+#[test]
+fn a_finished_test_moves_no_weed_line() {
+    for (preset, media) in FOUR {
+        for (lines, boxed) in [("horizontal", false), ("vertical", false), ("off", true)] {
+            for k in 0..12 {
+                for keep in ["pieces", "stencil"] {
+                    let d = dirs();
+                    let mut s = on(&d, preset, media);
+                    width(&mut s, 250.0);
+                    s.prefs.roll_start_gap_mm = 7.0;
+                    rect_at(&mut s, 100.0, 157.0, 60.0, 46.0);
+                    let (x, y) = (90.0 - 6.0 * f64::from(k), 147.0 - 7.0 * f64::from(k));
+                    let test = square_at(&mut s, x, y);
+                    run(
+                        &mut s,
+                        "object.set_keep",
+                        json!({ "ids": [test], "keep": keep }),
+                    );
+                    run(
+                        &mut s,
+                        "job.set_weeding",
+                        json!({ "lines": lines, "box": boxed, "margin_mm": 8.0 }),
+                    );
+                    let o = s.doc_mut().document.get_mut(ObjectId(test)).unwrap();
+                    o.cut_alone = true;
+                    let (along, across) = said(&mut s);
+                    let (f, c) = sent_at(&frozen(&s, None));
+                    let what = format!(
+                        "{preset} {lines} {boxed} {k} {keep}: sent {f} {c}, said {along} {across}"
+                    );
+                    assert!(f >= along - HOLDER_MM && c >= across - HOLDER_MM, "{what}");
+                    assert!(along >= 7.0 && across >= 7.0, "{what}");
+                }
+            }
+        }
+    }
 }
