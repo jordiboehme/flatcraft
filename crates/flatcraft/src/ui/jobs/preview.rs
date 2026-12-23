@@ -305,7 +305,19 @@ fn roll_extent(frozen: &FrozenJob, m: &flatcraft_device::Media) -> Option<RollEx
             used.y1 = medium.grid.height_mm - limit.y0;
         }
         let length_mm = used.y1 + limit.y0;
-        // The data on disk does not say that a job started at the origin.
+        // The data on disk does not say whether a job started at the origin,
+        // so no band shows at the edges the roll starts at.
+        if frozen.steps.iter().all(|s| s.result.is_none()) {
+            if frozen.made_for().axis.mirror_x {
+                used.x1 = width_mm;
+            } else {
+                used.x0 = 0.0;
+            }
+            match flatcraft_engine::start::edge(frozen.made_for()) {
+                Edge::Top => used.y0 = 0.0,
+                Edge::Bottom => used.y1 = length_mm,
+            }
+        }
         // Where it cuts in the band there was none.
         if let Some(b) = bounds {
             let to_edge = |out: bool, edge: f64, at: f64| if out { edge } else { at };

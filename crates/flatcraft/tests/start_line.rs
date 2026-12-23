@@ -643,7 +643,8 @@ fn from_disk(job: &flatcraft_engine::jobs::FrozenJob) -> flatcraft_engine::jobs:
 
 /// Jobs draws the roll of the job that was sent, live and from disk: its
 /// length, where it goes on, and the band at the edges only where the job
-/// keeps it free.
+/// keeps it free. What is on disk does not say whether it started at the
+/// origin: no band at the edges the roll starts at then.
 #[test]
 fn jobs_draws_the_same_roll() {
     // Distance, switch, length, the part in use live and from disk.
@@ -654,7 +655,7 @@ fn jobs_draws_the_same_roll() {
             true,
             30.28,
             [5.0, 5.0, 200.0, 30.28],
-            [5.0, 5.0, 195.0, 25.28],
+            [5.0, 5.0, 200.0, 30.28],
         ),
         (
             0,
@@ -668,14 +669,14 @@ fn jobs_draws_the_same_roll() {
             true,
             65.28,
             [5.0, 5.0, 200.0, 65.28],
-            [5.0, 5.0, 195.0, 60.28],
+            [5.0, 5.0, 200.0, 65.28],
         ),
         (
             5,
             false,
             135.0,
             [5.0, 5.0, 195.0, 130.0],
-            [5.0, 5.0, 195.0, 130.0],
+            [5.0, 5.0, 200.0, 135.0],
         ),
     ];
     let on_cameo: [Case; 3] = [
@@ -684,7 +685,7 @@ fn jobs_draws_the_same_roll() {
             true,
             60.0,
             [0.0, 0.0, 299.8, 55.0],
-            [5.0, 5.0, 299.8, 55.0],
+            [0.0, 0.0, 299.8, 55.0],
         ),
         (
             0,
@@ -698,7 +699,7 @@ fn jobs_draws_the_same_roll() {
             false,
             135.0,
             [5.0, 5.0, 299.8, 130.0],
-            [5.0, 5.0, 299.8, 130.0],
+            [0.0, 0.0, 299.8, 130.0],
         ),
     ];
     let cases = on_jinka.map(|c| (JINKA, c)).into_iter();
@@ -1035,7 +1036,13 @@ fn band(h: &AppHarness) -> (Option<egui::Rect>, Vec<[egui::Pos2; 3]>) {
         _ => None,
     });
     let found = (bands.next(), arrows.collect());
-    assert!(bands.next().is_none(), "one band");
+    // A plate may be as high as the band; it lies on it.
+    let on_it = |r| {
+        found
+            .0
+            .is_some_and(|b: egui::Rect| b.expand(2.01).contains_rect(r))
+    };
+    assert!(bands.all(on_it), "one band");
     found
 }
 
@@ -1771,4 +1778,66 @@ fn the_roll_goes_with_the_held_band() {
             }
         }
     }
+}
+
+/// A number that only touches the band stays as it is; the plate of one on
+/// it is no larger than the band and 2 pt. A number has a rim that keeps
+/// it readable on kept material as light as its digits.
+#[test]
+fn a_number_beside_the_band_has_a_rim_and_no_plate() {
+    let mut on = 0;
+    let mut beside = 0;
+    for gap in [0.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = cameo(&dir);
+        s.lock().unwrap().prefs.mat_color_light = [0x10; 3];
+        s.lock().unwrap().prefs.mat_color_dark = [0x10; 3];
+        for x in [10.0, 50.0, 90.0] {
+            rect_at(&s, x, 100.0, 20.0, 20.0);
+        }
+        let params = json!({ "distance_mm": gap });
+        run(&s, "job.set_start_at_origin", params);
+        let h = prepare(&dir, &s);
+        let t = app(&h).tokens;
+        let band = band(&h).0.expect("a band");
+        let shapes = painted(&h);
+        let numbers: Vec<_> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Text(x) if ["1", "2", "3"].contains(&x.galley.text()) => {
+                    Some((x, egui::Rect::from_min_size(x.pos, x.galley.size())))
+                }
+                _ => None,
+            })
+            .collect();
+        for (text, at) in &numbers {
+            let part = band.intersect(*at);
+            let mostly = part.is_positive() && part.area() * 2.0 > at.area();
+            let plate = shapes.iter().find_map(|s| match s {
+                egui::Shape::Rect(r)
+                    if r.fill == t.start_band && r.rect.contains(at.center()) && r.rect != band =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            });
+            if text.override_text_color == Some(t.start_band_ink) {
+                assert!(mostly, "{gap}: {at:?} on {band:?}");
+                let plate = plate.expect("a plate");
+                assert!(band.expand(2.01).contains_rect(plate), "{plate:?}");
+                on += 1;
+            } else if text.override_text_color.is_none() && band.expand(40.0).intersects(*at) {
+                assert!(!mostly, "{gap}: {at:?} on {band:?}");
+                assert_eq!(plate, None);
+                let rim = numbers.iter().filter(|(r, by)| {
+                    r.override_text_color == Some(egui::Color32::BLACK)
+                        && r.galley.text() == text.galley.text()
+                        && by.min.distance(at.min) < 1.5
+                });
+                assert_eq!(rim.count(), 8, "{gap}: the rim of {at:?}");
+                beside += 1;
+            }
+        }
+    }
+    assert!(on > 0 && beside > 0, "{on} {beside}");
 }

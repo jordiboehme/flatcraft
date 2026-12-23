@@ -4530,7 +4530,14 @@ pub(crate) fn draw_toolpaths(
     for (start, dir) in arrows {
         painter.arrow(start + dir * 4.0, dir * 12.0, Stroke::new(1.5, cut));
     }
-    let on_band = |at: Rect| band.filter(|(band, ..)| band.intersects(at));
+    // Only a number that lies mostly on the band counts as on it: one that
+    // touches it reads as it is.
+    let on_band = |at: Rect| {
+        band.filter(|(band, ..)| {
+            let on = band.intersect(at);
+            on.is_positive() && on.area() * 2.0 > at.area()
+        })
+    };
     let numbers: Vec<(Rect, Arc<egui::Galley>)> = labels
         .iter()
         .map(|l| {
@@ -4541,10 +4548,18 @@ pub(crate) fn draw_toolpaths(
     // On plates of the band's own yellow, so no arrow runs through the
     // digits. All of them first: none covers a number beside it.
     for (at, _) in &numbers {
-        if let Some((_, yellow, _)) = on_band(*at) {
-            painter.rect_filled(at.expand(metrics::SPACE_2), 0.0, yellow);
+        if let Some((band, yellow, _)) = on_band(*at) {
+            let plate = at.intersect(band).expand(metrics::SPACE_2);
+            painter.rect_filled(plate, 0.0, yellow);
         }
     }
+    // Kept material may be as light as the digits on a dark mat: a thin rim
+    // of the other end keeps them readable on every ground.
+    let rim = if contrast.intensity() > 0.5 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
     for (at, text) in numbers {
         match on_band(at) {
             // The mat's contrast colour may be white.
@@ -4552,12 +4567,28 @@ pub(crate) fn draw_toolpaths(
                 painter.galley_with_override_text_color(at.min, text, t.start_band_ink);
             }
             None => {
+                for by in RIM {
+                    let text = text.clone();
+                    painter.galley_with_override_text_color(at.min + by, text, rim);
+                }
                 painter.galley(at.min, text, contrast);
             }
         }
     }
     false
 }
+
+/// Where the rim of an order number is drawn, around its digits.
+const RIM: [Vec2; 8] = [
+    Vec2::new(-1.0, 0.0),
+    Vec2::new(1.0, 0.0),
+    Vec2::new(0.0, -1.0),
+    Vec2::new(0.0, 1.0),
+    Vec2::new(-0.7, -0.7),
+    Vec2::new(0.7, -0.7),
+    Vec2::new(-0.7, 0.7),
+    Vec2::new(0.7, 0.7),
+];
 
 /// An order number label: its bottom-left corner and its text.
 #[derive(Debug, Clone, PartialEq)]

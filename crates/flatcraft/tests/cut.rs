@@ -428,6 +428,8 @@ fn the_alignment_cut_is_no_numbered_path() {
         }
         texts.retain(|t| ["1", "2", "3", "4"].contains(&&**t));
         texts.sort();
+        // The rim of a number is the same text around it.
+        texts.dedup();
         texts
     };
     assert_eq!(numbers(&mut h, 4), ["1", "2", "3"]);
