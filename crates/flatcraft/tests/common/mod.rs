@@ -214,8 +214,9 @@ pub fn settle(h: &mut AppHarness) {
 /// worker, the Cut plan, the simulation, the kept mask, a long command,
 /// the object inspector's hints, the canvas's cut geometry, the stencil
 /// check, the Offset card's preview, the bridge preview, Home's pictures,
-/// the clipboard worker, the look for the last save folder and the reads
-/// of the stored jobs in Recent. Each one asks for a frame when it ends (the
+/// the clipboard worker, the look for the last save folder, the reads of
+/// the stored jobs in Recent, the look for the project file of a job in
+/// the Journal and the pictures of jobs. Each one asks for a frame when it ends (the
 /// clipboard worker not for a look that found the same), and the window
 /// takes its result on every frame, whatever workspace shows.
 pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
@@ -238,6 +239,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("save folder", app.ui.start_check.looking()),
         ("stored jobs", app.ui.jobs.kept.looking()),
         ("run again", app.ui.jobs.running_again.is_some()),
+        ("journal files", app.ui.journal.looks_for_files()),
         ("job pictures", reads_job_pictures(app)),
     ]
     .into_iter()

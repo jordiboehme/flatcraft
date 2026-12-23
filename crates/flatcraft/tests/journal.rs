@@ -6851,3 +6851,45 @@ fn the_link_shows_the_focus() {
     assert!(detail.contains_rect(at), "{at:?} in {detail:?}");
     assert!(underlined(&h));
 }
+
+/// The person leaves the Journal before the disk says whether the picked
+/// job's file is there: the answer is taken elsewhere too, nothing is asked
+/// there, and it counts when they come back.
+#[test]
+fn a_file_look_ends_in_another_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let mut h = common::harness_sized(&dir, s, [1400.0, 900.0], 4, |a| a);
+    let w = std::mem::take(&mut app_mut(&mut h).ui.journal);
+    app_mut(&mut h).ui.journal = w.with_file_check(Arc::new(move |_| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        wait.lock().unwrap().recv().is_ok()
+    }));
+    let log = Arc::new(Mutex::new(CutLog {
+        entries: vec![fox_job(Some(&path))],
+        ..CutLog::default()
+    }));
+    shared_reader(&mut h, &log);
+    enter(&mut h);
+    step_until(&mut h, "the journal is read", |h| {
+        !app(h).ui.journal.loading()
+    });
+    h.key_press(egui::Key::ArrowDown);
+    step_until(&mut h, "the look runs", |h| {
+        app(h).ui.journal.looks_for_files()
+    });
+    assert!(common::workers(app(&h)).contains(&"journal files"));
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.step();
+    go.send(()).unwrap();
+    step_until(&mut h, "the answer is taken in Prepare", |h| {
+        !app(h).ui.journal.looks_for_files()
+    });
+    h.run_plan();
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+}

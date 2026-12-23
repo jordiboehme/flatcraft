@@ -1220,7 +1220,6 @@ impl FlatCraftApp {
     /// dimmed (worked out again when the pick or the open document changed).
     fn look_at_pick(&mut self, ctx: &egui::Context) {
         let w = &mut self.ui.journal;
-        w.files.take();
         let Some(id) = w.one_picked() else {
             w.looked = None;
             w.use_why = None;
@@ -1454,12 +1453,14 @@ impl FlatCraftApp {
 
     /// While the Journal shows: reads the journal again when the session's
     /// cut log changed, takes a read that came in and lists its entries.
-    /// Elsewhere nothing is read, and in the first frame there the
-    /// pictures and the notices of a Remove go, with their Undo. Never call
+    /// Elsewhere nothing is read or asked, only the answers about files are
+    /// taken, and in the first frame there the pictures and the notices of a Remove go, with their Undo. Never call
     /// it while holding the session lock.
     pub(crate) fn pump_journal(&mut self, ctx: &egui::Context) {
         let here = self.ui.workspace == Workspace::Journal;
         let w = &mut self.ui.journal;
+        // In every workspace: a look may end after the person left.
+        w.files.take();
         let was = std::mem::replace(&mut w.here, here);
         if !here {
             if was {
