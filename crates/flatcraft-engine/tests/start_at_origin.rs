@@ -3154,3 +3154,49 @@ fn a_finished_test_moves_no_weed_line() {
         }
     }
 }
+
+/// A weed line that falls exactly on the end of the margin: whether it is
+/// drawn must not hang on the rounding of a file or of a place.
+#[test]
+fn a_weed_line_at_the_end_of_the_margin_is_no_surprise() {
+    let mut bad = Vec::new();
+    for (preset, media) in [(JINKA, "roll"), ("file-output-hpgl", "roll")] {
+        for mirror in ["off", "layout", "each_group"] {
+            for wide in (200..300).step_by(7) {
+                for size in [27, 33, 41] {
+                    let d = dirs();
+                    let mut s = on(&d, preset, media);
+                    width(&mut s, f64::from(wide));
+                    s.prefs.roll_start_gap_mm = 20.0;
+                    // From a file, so its edges are a millionth off. With the
+                    // other one it is 78 mm wide: 84 with the margin, 12
+                    // times 7.
+                    let svg = format!(
+                        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size}mm" height="70mm" viewBox="0 0 {size} 70"><path d="M0 0H{size}V70H0Z"/></svg>"#
+                    );
+                    let id = import_svg(&mut s, "it", &svg);
+                    run(
+                        &mut s,
+                        "object.move",
+                        json!({ "ids": [id], "x_mm": -265, "y_mm": 78 }),
+                    );
+                    rect_at(&mut s, -223.0, 74.0, 36.0, 57.0);
+                    run(
+                        &mut s,
+                        "job.set_weeding",
+                        json!({ "lines": "vertical", "margin_mm": 3, "spacing_mm": 7 }),
+                    );
+                    run(&mut s, "job.set_mirror", json!({ "mirror": mirror }));
+                    let (along, across) = said(&mut s);
+                    let (f, c) = planned_at(&frozen(&s, None), f64::from(wide));
+                    if f < along - 0.01 || c < across - 0.01 {
+                        bad.push(format!(
+                            "{preset} {mirror} {wide} {size}: {f} {c}, said {along} {across}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}

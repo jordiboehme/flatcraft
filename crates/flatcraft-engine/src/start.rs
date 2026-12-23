@@ -16,7 +16,9 @@ use flatcraft_core::line_style::LineStyle;
 use flatcraft_device::{KnifeCompensation, Media, PlotterProfile, Protocol};
 use flatcraft_path::StartStrip;
 use flatcraft_path::plan::AREA_SLACK_MM;
-use flatcraft_path::weed::{self, HOST_EDGE_ROUNDING_MM, WEED_CLEARANCE_MM, clamp_area, rows};
+use flatcraft_path::weed::{
+    self, HOST_EDGE_ROUNDING_MM, PLACED_LINE_END_MM, WEED_CLEARANCE_MM, Within, clamp_area, rows,
+};
 use kurbo::{ParamCurve, PathEl, Point, Rect, Size, Vec2};
 use serde_json::{Value, json};
 
@@ -568,9 +570,13 @@ fn reaches(
         most = most.max(first - near);
         // The planner counts them from the top and from the left.
         if from_the_far_end {
-            out.extend(rows(-far, -near, w.spacing_mm).map(|at| first + at));
+            out.extend(rows(-far, -near, w.spacing_mm, PLACED_LINE_END_MM).map(|at| first + at));
         } else {
-            out.extend(rows(near, far, w.spacing_mm).next().map(|at| first - at));
+            out.extend(
+                rows(near, far, w.spacing_mm, PLACED_LINE_END_MM)
+                    .next()
+                    .map(|at| first - at),
+            );
         }
     }
     out.extend([least, least.max(most)]);
@@ -881,10 +887,13 @@ fn place_all(
     };
     // Where the planner puts the first cut of it.
     let first_cut = |start: &Start| {
-        let clamp = clamp_area(start.area, holder_mm(doc, plotter));
+        let within = Within {
+            clamp: clamp_area(start.area, holder_mm(doc, plotter)),
+            end_mm: PLACED_LINE_END_MM,
+        };
         let cuts = steps.iter().map(|l| {
             let design = l.design + start.by;
-            l.weeds.map_or(design, |w| weed::around(design, clamp, w))
+            l.weeds.map_or(design, |w| weed::around(design, within, w))
         });
         // With a finished test: its cut is there, and its place is kept free.
         let all = cuts.fold(b + start.by, |a, b| a.union(b));
@@ -898,9 +907,14 @@ fn place_all(
     // The least room that keeps the first cut where it is wanted. A box off at
     // the edge moves the lines too, so each is tried as the planner has it.
     let has = |size: f64, w: &WeedSettings| {
-        rows(0.0, size + 2.0 * w.margin_mm, w.spacing_mm)
-            .next()
-            .is_some()
+        rows(
+            0.0,
+            size + 2.0 * w.margin_mm,
+            w.spacing_mm,
+            PLACED_LINE_END_MM,
+        )
+        .next()
+        .is_some()
     };
     let ends_x = |l: &Laid, w: &WeedSettings| {
         (

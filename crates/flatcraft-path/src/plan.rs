@@ -91,6 +91,8 @@ pub struct PipelineSettings {
     /// The weed box and the weed lines stay in here as well as in the cutting
     /// area: a part of a job never comes nearer to the edge than the job.
     pub weed_area: Option<Rect>,
+    /// See [`weed::Within::end_mm`].
+    pub weed_line_end_mm: f64,
     /// What each object counts as for the weed box per object: the
     /// top-level group of a grouped object, so a group gets one box.
     /// Objects not listed count on their own.
@@ -169,6 +171,7 @@ impl PipelineSettings {
             other_steps: Default::default(),
             weed: WeedSettings::default(),
             weed_area: None,
+            weed_line_end_mm: weed::LINE_END_MM,
             weed_units: Default::default(),
             keep_modes: Default::default(),
             overcuts: Default::default(),
@@ -637,7 +640,10 @@ fn weeds_of(design: &[Toolpath], regions: &Regions, s: &PipelineSettings) -> wee
         |o| s.keep_mode(o),
         unit_of,
         s.cutting_area,
-        s.weed_area.map_or(clamp, |a| clamp.intersect(a)),
+        weed::Within {
+            clamp: s.weed_area.map_or(clamp, |a| clamp.intersect(a)),
+            end_mm: s.weed_line_end_mm,
+        },
         &s.weed,
     )
 }

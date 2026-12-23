@@ -2308,7 +2308,10 @@ pub(crate) fn build_planned_with(
     if let (PlanUnits::Float, Compensation::Host(h)) = (units, &mut pipeline.compensation) {
         h.device_grid = None;
     }
-    pipeline.weed_area = input.start.and_then(|start| start.weed_area);
+    if let Some(start) = &input.start {
+        pipeline.weed_area = start.weed_area;
+        pipeline.weed_line_end_mm = flatcraft_path::weed::PLACED_LINE_END_MM;
+    }
     if pipeline.align {
         pipeline.start_strip = input.start.map(|start| start.strip(plotter));
         pipeline.other_steps = sheet::others(input, area, true).into();
