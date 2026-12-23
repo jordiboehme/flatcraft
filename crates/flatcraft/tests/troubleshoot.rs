@@ -35,8 +35,7 @@ fn pick(h: &mut AppHarness, symptom: Symptom) {
 fn engine_list(s: &flatcraft_mcp::SharedSession, symptom: Symptom) -> Checklist {
     let s = s.lock().unwrap();
     let input = JobInput::of(&s).unwrap();
-    let material = &input.job.primary().material_id;
-    let good = s.last_good_cut(s.doc().id(), material, None);
+    let good = s.last_good_cut(s.doc().id());
     checklist(&input, symptom, good.as_ref())
 }
 
@@ -109,7 +108,8 @@ fn force_plus_two_changes_the_job_once_and_undo_takes_it_back() {
     assert_eq!(job_force(&s), Some(12));
     // The window ran the engine's fix, with its args.
     assert_eq!(fix.command, "job.set_overrides");
-    assert_eq!(fix.args, json!({ "force": 12 }));
+    let step = s.lock().unwrap().doc().document.active_step().0;
+    assert_eq!(fix.args, json!({ "force": 12, "step": step }));
     // The material stays.
     let material = {
         let s = s.lock().unwrap();
@@ -619,4 +619,166 @@ fn mirror_keeps_an_uneven_design_in_place_in_the_window() {
     assert_eq!(p["ready"], true, "{p}");
     assert_eq!(p["mirror"], "layout", "{p}");
     let _ = (big, small);
+}
+
+/// With several steps the title names the one the list is about, and the list
+/// follows the active step.
+#[test]
+fn the_helper_names_its_step_and_follows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let run = |id: &str, params: serde_json::Value| {
+        let mut g = s.lock().unwrap();
+        g.execute(id, params, Origin::User).unwrap()
+    };
+    let first = s.lock().unwrap().doc().document.active_step().0;
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
+    open_from_send(&mut h);
+    pick(&mut h, Symptom::NotThrough);
+    h.get_by_label(troubleshoot::TITLE);
+
+    run("steps.add", json!({}));
+    let second = s.lock().unwrap().doc().document.job.steps[1].id.0;
+    for (id, name, material, force) in [
+        (first, "Card", "cardstock-light", 21),
+        (second, "Paper", "copy-paper", 11),
+    ] {
+        run("steps.set", json!({ "id": id, "name": name }));
+        run("job.set_material", json!({ "id": material, "step": id }));
+        run("job.set_overrides", json!({ "force": force, "step": id }));
+    }
+    for (id, title, force) in [
+        (second, "It didn't cut right? - Paper", 11),
+        (first, "It didn't cut right? - Card", 21),
+    ] {
+        run("steps.show", json!({ "id": id, "active": true }));
+        h.run_plan();
+        h.get_by_label(title);
+        let ctx = h.ctx.clone();
+        let sn = flatcraft::ui::prepare::snapshot_with(app_mut(&mut h), &ctx, true);
+        let list = app_mut(&mut h).ui.troubleshoot.checklist(&sn).unwrap();
+        assert_eq!((list.settings.step, list.settings.force), (id, force));
+    }
+    // Two steps of one name go by their place in the job.
+    run("steps.set", json!({ "id": second, "name": "Card" }));
+    h.run_plan();
+    h.get_by_label("It didn't cut right? - Card (1 of 2)");
+}
+
+/// Two steps, Card at force 21 (active) and Paper at 11, with the list of
+/// "It did not cut through" open; the ids of the steps.
+fn two_steps(dir: &tempfile::TempDir) -> (flatcraft_mcp::SharedSession, AppHarness, [u32; 2]) {
+    let s = session(dir);
+    import_square(&s);
+    let ids = {
+        let mut g = s.lock().unwrap();
+        let mut run = |id: &str, params| g.execute(id, params, Origin::User).unwrap();
+        run("steps.add", json!({}));
+        run("steps.set", json!({ "id": 1, "name": "Card" }));
+        run("steps.set", json!({ "id": 2, "name": "Paper" }));
+        run("job.set_overrides", json!({ "force": 21, "step": 1 }));
+        run("job.set_overrides", json!({ "force": 11, "step": 2 }));
+        run("steps.show", json!({ "id": 1, "active": true }));
+        [1, 2]
+    };
+    let mut h = harness_sized(dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    open_from_send(&mut h);
+    pick(&mut h, Symptom::NotThrough);
+    (s, h, ids)
+}
+
+/// An agent shows the other step just before the press, or while the button is
+/// down: the click changes neither step.
+#[test]
+fn a_click_never_changes_a_step_that_was_not_shown() {
+    for down in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, mut h, [_, paper]) = two_steps(&dir);
+        let at = h
+            .get_by_role_and_label(Role::Button, "Force +2")
+            .rect()
+            .center();
+        h.hover_at(at);
+        h.run_plan();
+        let agent = || {
+            let mut g = s.lock().unwrap();
+            let show = json!({ "id": paper, "active": true });
+            g.execute("steps.show", show, Origin::Agent).unwrap();
+        };
+        let forces = || {
+            let g = s.lock().unwrap();
+            let steps = &g.doc().document.job.steps;
+            [steps[0].force, steps[1].force]
+        };
+        if !down {
+            agent();
+        }
+        h.drag_at(at);
+        h.step();
+        if down {
+            agent();
+            h.step();
+        }
+        h.drop_at(at);
+        h.step();
+        h.run_plan();
+        assert_eq!(forces(), [Some(21), Some(11)], "down: {down}");
+        // The next click is one on what shows now.
+        click_at(&mut h, at);
+        h.run_plan();
+        assert_eq!(forces(), [Some(21), Some(13)], "down: {down}");
+    }
+}
+
+/// With several steps the cards speak of the step the button changes.
+#[test]
+fn the_cards_speak_of_the_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, _) = two_steps(&dir);
+    let says = |h: &mut AppHarness, text: &str| {
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_plan();
+        h.get_by_role_and_label(Role::Button, "Force +2").hover();
+        h.run_plan();
+        h.run_plan();
+        h.query_by_label_contains(text).is_some()
+    };
+    let step = "Sets the force of this step to 23. Only this step changes, not the material.";
+    assert!(says(&mut h, step));
+    s.lock()
+        .unwrap()
+        .execute("steps.remove", json!({ "id": 2 }), Origin::User)
+        .unwrap();
+    h.run_plan();
+    let job = "Sets the force of this job to 23. Only this job changes, not the material.";
+    assert!(says(&mut h, job));
+}
+
+/// A very long name of a step stays clear of the close button, and the dialog
+/// keeps its size.
+#[test]
+fn a_long_step_name_fits_the_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, _) = two_steps(&dir);
+    for name in ["Wide Mmmmmm Wwwwww ".repeat(10), "W".repeat(200)] {
+        let params = json!({ "id": 1, "name": name.trim() });
+        s.lock()
+            .unwrap()
+            .execute("steps.set", params, Origin::User)
+            .unwrap();
+        h.run_plan();
+        let title = h.query_all_by_label_contains("It didn't cut right? - W");
+        // The dialog itself goes by the same name.
+        let title = title
+            .map(|n| n.rect())
+            .min_by(|a, b| a.height().total_cmp(&b.height()))
+            .expect("the title");
+        let close = h.get_by_label("Close dialog").rect();
+        assert!(!title.intersects(close), "{title:?} {close:?}");
+        assert!(title.height() < 90.0, "{title:?}");
+        assert!(h.ctx.content_rect().contains_rect(close));
+    }
 }

@@ -107,7 +107,7 @@ fn worked(dir: &Path, id: &str, (preset, machine): (&str, Option<&MachineId>), f
 /// the troubleshooter of an agent names, too.
 fn good(s: &mut Session) -> Option<String> {
     let id = s.doc().id();
-    let found = s.last_good_cut(id, CARD, None).map(|e| e.id);
+    let found = s.last_good_cut(id).map(|e| e.id);
     let list = run(s, "job.troubleshoot", json!({ "symptom": "not_through" }));
     assert_eq!(list["last_good"]["entry"].as_str(), found.as_deref());
     found
@@ -211,11 +211,80 @@ fn the_troubleshooter_names_no_force_on_an_hpgl_cutter() {
         "Last good cut with this material: 2 passes."
     );
     let fix = &item["fixes"][0];
-    assert_eq!(fix["args"], json!({ "passes": 2 }));
+    let step = s.doc().document.active_step().0;
+    assert_eq!(fix["args"], json!({ "passes": 2, "step": step }));
     let what = fix["description"].as_str().unwrap();
     assert!(
         what.starts_with("Sets this job to 2 passes, as in"),
         "{what}"
     );
     assert_eq!(list["last_good"]["language"], "hpgl");
+}
+
+/// The Kitchen's later cut never takes the place of the Garage's own one, not
+/// even once the Kitchen is removed.
+#[test]
+fn a_removed_machine_never_beats_the_own_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), "");
+    let garage = machine(&mut s, CAMEO, "Garage");
+    let kitchen = machine(&mut s, CAMEO, "Kitchen");
+    worked(dir.path(), "garage", (CAMEO, Some(&garage)), 30);
+    worked(dir.path(), "kitchen", (CAMEO, Some(&kitchen)), 14);
+    goes_to(&mut s, CAMEO, &garage);
+    assert_eq!(good(&mut s).as_deref(), Some("garage"));
+    s.machines.remove(&kitchen);
+    assert_eq!(good(&mut s).as_deref(), Some("garage"));
+    // Added again it has no cut of its own yet: the one of before counts.
+    let again = machine(&mut s, CAMEO, "Kitchen");
+    goes_to(&mut s, CAMEO, &again);
+    assert_eq!(good(&mut s).as_deref(), Some("kitchen"));
+}
+
+/// An entry that names no machine counts while there is one machine of its
+/// model, also when that one has a preset of its own, and for none of two.
+#[test]
+fn an_entry_without_a_machine_counts_only_for_the_one_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), "");
+    let kitchen = machine(&mut s, CAMEO, "Kitchen");
+    machine(&mut s, JINKA, "Shed");
+    s.machines.list[0].profile_id = OWN.into();
+    worked(dir.path(), "unnamed", (CAMEO, None), 14);
+    goes_to(&mut s, CAMEO, &kitchen);
+    assert_eq!(good(&mut s).as_deref(), Some("unnamed"));
+    let garage = machine(&mut s, CAMEO, "Garage");
+    assert_eq!(good(&mut s), None);
+    goes_to(&mut s, CAMEO, &garage);
+    assert_eq!(good(&mut s), None);
+}
+
+/// A pen step gets no blade's values, whichever step is the first: "Use these
+/// settings" changes the active one.
+#[test]
+fn a_pen_step_is_offered_no_good_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), "");
+    let kitchen = machine(&mut s, CAMEO, "Kitchen");
+    goes_to(&mut s, CAMEO, &kitchen);
+    worked(dir.path(), "good", (CAMEO, Some(&kitchen)), 30);
+    let blade = s.doc().document.active_step().0;
+    run(&mut s, "steps.add", json!({}));
+    let pen = s.doc().document.job.steps[1].id.0;
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": CARD, "step": pen }),
+    );
+    run(&mut s, "steps.set", json!({ "id": pen, "tool": "pen" }));
+    run(&mut s, "steps.show", json!({ "id": pen, "active": true }));
+    assert_eq!(good(&mut s), None);
+    let list = run(
+        &mut s,
+        "job.troubleshoot",
+        json!({ "symptom": "not_through" }),
+    );
+    assert_ne!(list["items"][0]["check"], "last_good");
+    run(&mut s, "steps.show", json!({ "id": blade, "active": true }));
+    assert_eq!(good(&mut s).as_deref(), Some("good"));
 }

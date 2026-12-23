@@ -2993,7 +2993,10 @@ fn the_last_good_cut_is_not_looked_up_on_every_frame() {
     assert!(h.query_by_label(recall::HEADING).is_none());
     let builds = |h: &AppHarness| app(h).ui.prepare.good_cache.builds;
     let before = builds(&h);
-    assert!(before.0 >= 1 && before.1 >= 1, "{before:?}");
+    assert!(
+        before.0 >= 1 && before.1 >= 1 && before.2 >= 1,
+        "{before:?}"
+    );
     for i in 0..10 {
         h.hover_at(egui::pos2(400.0 + 20.0 * i as f32, 400.0));
         h.step();
@@ -3001,8 +3004,70 @@ fn the_last_good_cut_is_not_looked_up_on_every_frame() {
     assert_eq!(builds(&h), before);
     s.lock().unwrap().machines.remove(&kitchen);
     h.run_plan();
-    assert_eq!(builds(&h), (before.0 + 1, before.1 + 1));
+    assert_eq!(builds(&h), (before.0 + 1, before.1 + 1, before.2));
     h.get_by_label("Force 18 (last good: 14)");
+    // A new line in the log is seen, for the cut to rate as well.
+    good_cut(
+        dir.path(),
+        "later",
+        cameo,
+        15,
+        1,
+        json!({ "machine_id": "m-gone" }),
+    );
+    common::wait_until(&mut h, |a| {
+        a.session.lock().unwrap().cut_log().entries.len() < 2
+    });
+    h.run_plan();
+    assert_eq!(builds(&h), (before.0 + 1, before.1 + 2, before.2 + 1));
+    h.get_by_label("Force 18 (last good: 15)");
+}
+
+/// A line that lands in the log between the two reads of one snapshot, its
+/// revision and the log itself, is found by the next one: the cut to rate, the
+/// last good cut and what differs from it.
+#[test]
+fn a_line_written_between_the_two_reads_is_not_lost() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static LINES: AtomicU8 = AtomicU8::new(0);
+    fn lands(dir: &std::path::Path) {
+        let force = match LINES.swap(0, Ordering::SeqCst) {
+            0 => return,
+            force => force,
+        };
+        let id = format!("cut-{force}");
+        good_cut(dir, &id, "file-output-gpgl-cameo2", force, 1, json!({}));
+        // And one that nobody rated.
+        let path = flatcraft_engine::cutlog::path(dir);
+        let log = std::fs::read_to_string(&path).unwrap();
+        let cut = log.lines().rev().nth(1).unwrap();
+        let mut unrated: Value = serde_json::from_str(cut).unwrap();
+        unrated["id"] = json!(format!("unrated-{force}"));
+        unrated["steps"] = json!([{
+            "name": "Step 1", "tool": "blade", "material_id": CARD, "material": "Cardstock",
+            "speed": 3, "force": force, "passes": 1, "state": "done",
+        }]);
+        std::fs::write(&path, format!("{log}{unrated}\n")).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    card_at(&s, 18);
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.prepare.good_cache.meanwhile = Some(lands);
+    to_cut(&mut h);
+    for force in [14, 15] {
+        LINES.store(force, Ordering::SeqCst);
+        h.step();
+        assert_eq!(LINES.load(Ordering::SeqCst), 0, "the line landed");
+        h.step();
+        h.run_plan();
+        h.get_by_label(&format!("Force 18 (last good: {force})"));
+        let ctx = h.ctx.clone();
+        let sn = flatcraft::ui::prepare::snapshot_with(app_mut(&mut h), &ctx, true);
+        assert_eq!(sn.last_good.unwrap().force, force);
+        assert_eq!(sn.to_rate.unwrap().id, format!("unrated-{force}"));
+    }
 }
 
 /// A cutter over USB that speaks HPGL gets no force and no speed: only the
@@ -3753,7 +3818,12 @@ fn use_those_is_dimmed_while_a_job_of_the_document_waits_for_a_folder() {
         json!({ "steps": [{ "id": 1, "speed": 3, "force": 18, "passes": 1 }] }),
     );
     let plotter = s.lock().unwrap().doc().document.job.plotter_id.clone();
-    good_cut(dir.path(), "good", &plotter, 14, 1, json!({}));
+    let here = {
+        let g = s.lock().unwrap();
+        g.goes_to(g.doc().id()).machine.expect("a machine")
+    };
+    let extra = json!({ "machine_id": here.0 });
+    good_cut(dir.path(), "good", &plotter, 14, 1, extra);
     // The picked folder is gone by the time the runner takes it: the job
     // keeps waiting for a folder (a cancelled pick would cancel it).
     let picker = FakePicker::answering([dir.path().join("vanished")]);

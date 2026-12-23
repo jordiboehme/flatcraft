@@ -57,7 +57,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use flatcraft_core::document::CutStrategy;
+use flatcraft_core::document::{CutStrategy, Step, Tool};
 use flatcraft_core::test_pattern::Ladder;
 use flatcraft_materials::Materials;
 use flatcraft_materials::facts::CutIntent;
@@ -546,6 +546,8 @@ pub struct Here {
     pub machine: Option<MachineId>,
     /// The other machines in the list: their cuts are theirs.
     pub others: HashSet<MachineId>,
+    /// One of them is of the same plotter model.
+    pub twin: bool,
     /// The presets of its plotter model, its own ones too.
     pub presets: BTreeSet<String>,
     /// Its material machine, as a result names it; "" without one.
@@ -560,27 +562,42 @@ pub struct Here {
     pub passes: [u32; 2],
 }
 
+/// Whose a cut is, seen from one machine ([`Here::whose`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    /// This machine's own.
+    Own,
+    /// Of the same model, and of no other machine in the list: its machine is
+    /// gone, or the entry names none.
+    Unclaimed,
+}
+
 impl Here {
-    /// Whether the cut `e` was made on this machine; `model` is the machine
-    /// model of its rating. The preset may be another one by now, the plotter
-    /// model and the language may not. Two plotters of one model press
-    /// differently, so a cut of another machine in the list is none of this
-    /// one. An entry too old to name its machine, or whose machine is gone (it
-    /// was removed and added again, say), counts by its model.
-    pub fn has(&self, e: &CutEntry, model: &str) -> bool {
+    /// Whose the cut `e` is; `model` is the machine model of its rating. `None`
+    /// for a cut that says nothing about this machine. The preset may be
+    /// another one by now, the plotter model and the language may not. Two
+    /// plotters of one model press differently, so a cut of another machine in
+    /// the list is never one of this one, and neither is an entry that names no
+    /// machine while such a [twin](Here::twin) is there: it may be the twin's.
+    pub fn whose(&self, e: &CutEntry, model: &str) -> Option<Whose> {
         if e.language != self.language {
-            return false;
+            return None;
         }
         let same_preset = self.presets.contains(&e.plotter_id);
-        match &e.machine_id {
-            Some(m) if self.machine.as_ref() == Some(m) => same_preset || model == self.model,
-            Some(m) if self.others.contains(m) => false,
+        let (is, whose) = match &e.machine_id {
+            Some(m) if self.machine.as_ref() == Some(m) => {
+                (same_preset || model == self.model, Whose::Own)
+            }
+            Some(m) if self.others.contains(m) => return None,
+            None if self.twin => return None,
             // Its own preset may be gone with the machine.
             _ => {
                 let file = matches!(e.target, Target::File { .. });
-                same_preset || (!model.is_empty() && model == self.model && file == self.file)
+                let same_model = !model.is_empty() && model == self.model && file == self.file;
+                (same_preset || same_model, Whose::Unclaimed)
             }
-        }
+        };
+        is.then_some(whose)
     }
 
     /// Whether the preset takes the values of `e` now. An HPGL cutter gets
@@ -624,27 +641,52 @@ impl CutLog {
         self.last_good_where(material_id, |_, r| !r.machine.is_empty())
     }
 
-    /// The newest good cut with this material on the machine `here`
-    /// ([`Here::has`]) that its preset can cut again and, when both `intent`
-    /// and the entry's `cut_intent` are set, of that cut intent. It takes a
-    /// cut of an HPGL cutter, too, though FlatCraft has no material machine
-    /// for it. The filter runs inside the lookup, so an older cut that fits is
-    /// found when the newest good cut does not.
+    /// The newest good cut with this material on the machine `here` that its
+    /// preset can cut again and, when both `intent` and the entry's
+    /// `cut_intent` are set, of that cut intent. An older cut that fits is
+    /// found when the newest one does not.
+    ///
+    /// The machine's own cuts come first: a machine that was removed says
+    /// nothing any more once this one has a good cut of its own, not even when
+    /// its preset does not take that one now. Only without one an
+    /// [unclaimed](Whose::Unclaimed) cut counts, as after a machine was removed
+    /// and added again.
     pub fn last_good_here(
         &self,
         material_id: &str,
         here: &Here,
         intent: Option<CutIntent>,
     ) -> Option<&CutEntry> {
-        self.last_good_where(material_id, |e, r| {
-            (!r.machine.is_empty() || e.language == CutLanguage::Hpgl)
-                && here.has(e, &r.machine)
-                && here.takes(e)
-                && match (intent, e.cut_intent) {
-                    (Some(want), Some(was)) => want == was,
-                    _ => true,
-                }
-        })
+        let newest = |whose: Whose, fits: bool| {
+            self.last_good_where(material_id, |e, r| {
+                // An export's values were the other app's; an HPGL cutter has
+                // no material machine either.
+                (!r.machine.is_empty() || e.language == CutLanguage::Hpgl)
+                    && here.whose(e, &r.machine) == Some(whose)
+                    && (!fits || here.takes(e))
+                    && match (intent, e.cut_intent) {
+                        (Some(want), Some(was)) => want == was,
+                        _ => true,
+                    }
+            })
+        };
+        match newest(Whose::Own, false) {
+            Some(_) => newest(Whose::Own, true),
+            None => newest(Whose::Unclaimed, true),
+        }
+    }
+
+    /// [`CutLog::last_good_here`] for the step `step`. A pen step has none: a
+    /// blade's values are nothing for a pen.
+    pub fn last_good_for(
+        &self,
+        step: &Step,
+        here: &Here,
+        intent: Option<CutIntent>,
+    ) -> Option<&CutEntry> {
+        (step.tool == Tool::Blade)
+            .then(|| self.last_good_here(&step.material_id, here, intent))
+            .flatten()
     }
 
     /// The newest design cut with this material whose step 0 was rated

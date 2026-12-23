@@ -14,7 +14,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use egui::{Pos2, Rect, Ui};
-use flatcraft_core::document::{CutOptions, JobSettings, Object, ObjectId, Source};
+use flatcraft_core::document::{CutOptions, JobSettings, Object, ObjectId, Source, Tool};
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::nodes::Tree;
 use flatcraft_core::transform::Transform;
@@ -2553,20 +2553,25 @@ pub fn media_rect(m: &Media) -> kurbo::Rect {
 }
 
 /// What [`Here`] was worked out from: the profiles' revision, where the job
-/// goes, whose values it uses and the machines in the list.
-type HereKey = (u64, Goes, Option<MachineId>, Vec<MachineId>);
+/// goes, whose values it uses and the machines in the list with their presets.
+type HereKey = (u64, Goes, Option<MachineId>, Vec<(MachineId, String)>);
 /// What the last good cut was looked up with: the materials revision (the
-/// cut log's is in it), the material and its cut intent.
-type GoodKey = (u64, String, Option<CutIntent>);
+/// cut log's is in it), the step's material and tool and the cut intent.
+type GoodKey = (u64, String, Tool, Option<CutIntent>);
 
-/// The machine of the last snapshot's job as the cut log knows it, and the
-/// last good cut on it: worked out again only when what they read changed.
+/// The machine of the last snapshot's job as the cut log knows it, the last
+/// good cut on it, and the cut to rate: worked out again only when what they
+/// read changed.
 #[derive(Debug, Clone, Default)]
 pub struct GoodCache {
     here: Option<(HereKey, Option<Here>)>,
     cut: Option<(GoodKey, Option<flatcraft_engine::cutlog::CutEntry>)>,
+    to_rate: Option<((u64, String), Option<flatcraft_engine::cutlog::CutEntry>)>,
     /// How often each was worked out (for tests).
-    pub builds: (u64, u64),
+    pub builds: (u64, u64, u64),
+    /// Runs between the reads of the revision and of the log (for tests).
+    #[doc(hidden)]
+    pub meanwhile: Option<fn(&std::path::Path)>,
 }
 
 impl GoodCache {
@@ -2578,7 +2583,8 @@ impl GoodCache {
         goes: &Goes,
         values: Option<&MachineId>,
     ) -> bool {
-        let list = s.machines.list.iter().map(|m| m.id.clone()).collect();
+        let list = s.machines.list.iter();
+        let list = list.map(|m| (m.id.clone(), m.profile_id.clone())).collect();
         let key = (s.profiles.revision(), goes.clone(), values.cloned(), list);
         if self.here.as_ref().is_some_and(|(k, _)| *k == key) {
             return false;
@@ -2593,15 +2599,15 @@ impl GoodCache {
         self.here.as_ref()?.1.as_ref()
     }
 
-    /// The last good cut of the material `id` there.
+    /// The last good cut of the material of `step` there.
     fn last_good(
         &mut self,
         revision: u64,
-        id: &str,
+        step: &flatcraft_core::document::Step,
         intent: Option<CutIntent>,
         log: &flatcraft_engine::cutlog::CutLog,
     ) -> Option<flatcraft_engine::cutlog::CutEntry> {
-        let key = (revision, id.to_string(), intent);
+        let key = (revision, step.material_id.clone(), step.tool, intent);
         if let Some((k, found)) = &self.cut
             && *k == key
         {
@@ -2610,9 +2616,27 @@ impl GoodCache {
         self.builds.1 += 1;
         let here = self.here();
         let found = here
-            .and_then(|h| log.last_good_here(id, h, intent))
+            .and_then(|h| log.last_good_for(step, h, intent))
             .cloned();
         self.cut = Some((key, found.clone()));
+        found
+    }
+
+    /// The cut with the material `id` to rate (`CutLog::to_rate`).
+    fn next_to_rate(
+        &mut self,
+        revision: u64,
+        id: &str,
+        log: &flatcraft_engine::cutlog::CutLog,
+    ) -> Option<flatcraft_engine::cutlog::CutEntry> {
+        if let Some(((r, of), found)) = &self.to_rate
+            && (*r, of.as_str()) == (revision, id)
+        {
+            return found.clone();
+        }
+        self.builds.2 += 1;
+        let found = log.to_rate(id).cloned();
+        self.to_rate = Some(((revision, id.to_string()), found.clone()));
         found
     }
 }
@@ -2867,6 +2891,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             || s.prefs.mat_default(dark),
             |m| flatcraft_engine::prefs::resolved_mat_colour(m, &s.prefs, dark),
         );
+        // The revision first: a line written between the two reads is then in
+        // a log of a newer revision, and the next snapshot looks again.
+        let revision = s.materials_revision();
+        if let Some(meanwhile) = app.ui.prepare.good_cache.meanwhile {
+            meanwhile(&s.config_dir);
+        }
         let cut_log = s.cut_log();
         rate_log = Arc::clone(&cut_log);
         let job_lines =
@@ -3101,9 +3131,10 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         if good.at(&s, plotter.as_ref(), &goes, values.as_ref()) {
             recall_cached = None;
         }
+        let to_rate = good.next_to_rate(revision, &step_material_id, &cut_log);
         let last_good = good.last_good(
-            s.materials_revision(),
-            &step_material_id,
+            revision,
+            active_step,
             material.as_ref().map(|m| m.cut_intent),
             &cut_log,
         );
@@ -3114,7 +3145,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 doc_id,
                 st.revision(),
                 s.profiles.revision(),
-                s.materials_revision(),
+                revision,
                 active_step.id.0,
                 choice.cut_plotter.as_ref().map(|p| p.id.clone()),
                 choice.machine.clone(),
@@ -3416,7 +3447,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             description: st.document.description.clone(),
             notes: st.document.notes.clone(),
             last_time: cut_log.last_time(&step_material_id).cloned(),
-            to_rate: cut_log.to_rate(&step_material_id).cloned(),
+            to_rate,
             // Filled in below, off the lock.
             rate_now: None,
             last_good,

@@ -1441,6 +1441,22 @@ impl JobInput {
             .with_mirror(crate::mirror::MirrorFacts::from_session(doc, session)))
     }
 
+    /// This input of a whole design about its step `step`, which cuts with
+    /// `material`: that step comes first, so it is the one
+    /// [`JobSettings::primary`] and [`JobInput::material`] speak of. The
+    /// objects of all steps stay. For the troubleshooter
+    /// ([`crate::troubleshoot::checklist`]), never for a plan.
+    pub fn about(&self, step: StepId, material: &MaterialProfile) -> Self {
+        let mut input = self.clone();
+        if let Some(i) = input.job.steps.iter().position(|s| s.id == step) {
+            input.job.steps[..=i].rotate_right(1);
+            input.material = material.clone();
+            input.material.source =
+                crate::materials::source_with(input.job.primary(), &input.material);
+        }
+        input
+    }
+
     /// The input of the step `step` of the active document, with its
     /// material: what `job.preview` and `job.simulate` build. Its cut
     /// geometry is the step's part of the document's (see
