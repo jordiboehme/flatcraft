@@ -3021,6 +3021,53 @@ fn the_last_good_cut_is_not_looked_up_on_every_frame() {
     h.get_by_label("Force 18 (last good: 15)");
 }
 
+/// A line that lands in the log between the two reads of one snapshot, its
+/// revision and the log itself, is found by the next one: the cut to rate, the
+/// last good cut and what differs from it.
+#[test]
+fn a_line_written_between_the_two_reads_is_not_lost() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static LINES: AtomicU8 = AtomicU8::new(0);
+    fn lands(dir: &std::path::Path) {
+        let force = match LINES.swap(0, Ordering::SeqCst) {
+            0 => return,
+            force => force,
+        };
+        let id = format!("cut-{force}");
+        good_cut(dir, &id, "file-output-gpgl-cameo2", force, 1, json!({}));
+        // And one that nobody rated.
+        let path = flatcraft_engine::cutlog::path(dir);
+        let log = std::fs::read_to_string(&path).unwrap();
+        let cut = log.lines().rev().nth(1).unwrap();
+        let mut unrated: Value = serde_json::from_str(cut).unwrap();
+        unrated["id"] = json!(format!("unrated-{force}"));
+        unrated["steps"] = json!([{
+            "name": "Step 1", "tool": "blade", "material_id": CARD, "material": "Cardstock",
+            "speed": 3, "force": force, "passes": 1, "state": "done",
+        }]);
+        std::fs::write(&path, format!("{log}{unrated}\n")).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    card_at(&s, 18);
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.prepare.good_cache.meanwhile = Some(lands);
+    to_cut(&mut h);
+    for force in [14, 15] {
+        LINES.store(force, Ordering::SeqCst);
+        h.step();
+        assert_eq!(LINES.load(Ordering::SeqCst), 0, "the line landed");
+        h.step();
+        h.run_plan();
+        h.get_by_label(&format!("Force 18 (last good: {force})"));
+        let ctx = h.ctx.clone();
+        let sn = flatcraft::ui::prepare::snapshot_with(app_mut(&mut h), &ctx, true);
+        assert_eq!(sn.last_good.unwrap().force, force);
+        assert_eq!(sn.to_rate.unwrap().id, format!("unrated-{force}"));
+    }
+}
+
 /// A cutter over USB that speaks HPGL gets no force and no speed: only the
 /// passes are compared. FlatCraft has no material machine for it.
 #[test]

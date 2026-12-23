@@ -157,6 +157,10 @@ impl TroubleshootState {
     }
 }
 
+/// The most characters of a step's name in the title: two lines, clear of
+/// the close button.
+const MAX_NAME: usize = 40;
+
 /// The dialog's title: with several steps it names the one the list is
 /// about, "It didn't cut right? - Kiss cut", and steps of the same name by
 /// their place in the job, "Kiss cut (2 of 3)".
@@ -167,10 +171,14 @@ pub fn title(snap: &Snapshot) -> String {
         return TITLE.to_string();
     };
     let name = &steps[i].name;
+    let shown = match name.char_indices().nth(MAX_NAME) {
+        Some((end, _)) => format!("{}...", name[..end].trim_end()),
+        None => name.clone(),
+    };
     if steps.iter().filter(|s| &s.name == name).count() == 1 {
-        format!("{TITLE} - {name}")
+        format!("{TITLE} - {shown}")
     } else {
-        format!("{TITLE} - {name} ({} of {})", i + 1, steps.len())
+        format!("{TITLE} - {shown} ({} of {})", i + 1, steps.len())
     }
 }
 
@@ -218,6 +226,7 @@ pub fn show(
             }
             let doc_id = snap.doc_id;
             let material = snap.step().material_id.clone();
+            let several = snap.several_steps();
             // Made first, so the room belongs to this list.
             st.checklist(snap);
             let peel = st.peel.unwrap_or(TestRoom::Here);
@@ -231,14 +240,17 @@ pub fn show(
                 .id_salt(("flatcraft-troubleshoot-list", list.symptom.as_str()))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for (n, it) in list.items.iter().enumerate() {
-                        if n > 0 {
-                            ui.add_space(metrics::SPACE_8);
+                    // A button of one step is none of another's: a click that
+                    // began before another step showed counts for nothing.
+                    ui.push_id(list.settings.step, |ui| {
+                        let about = (doc_id, material.as_str(), peel, several);
+                        for (n, it) in list.items.iter().enumerate() {
+                            if n > 0 {
+                                ui.add_space(metrics::SPACE_8);
+                            }
+                            close |= item_row(ui, n + 1, it, list, about, t, actions);
                         }
-                        if item_row(ui, n + 1, it, list, (doc_id, &material, peel), t, actions) {
-                            close = true;
-                        }
-                    }
+                    });
                 });
         });
     });
@@ -258,7 +270,7 @@ fn item_row(
     number: usize,
     it: &Item,
     list: &Checklist,
-    (doc_id, material, peel): (u64, &str, TestRoom),
+    (doc_id, material, peel, several): (u64, &str, TestRoom, bool),
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) -> bool {
@@ -325,7 +337,7 @@ fn item_row(
             card(
                 &r,
                 &b.label,
-                &blocked_card(it.check, &b.label),
+                &blocked_card(it.check, &b.label, several),
                 Some(&b.reason),
                 false,
             );
@@ -356,8 +368,8 @@ fn item_row(
 }
 
 /// What a dimmed button would do, under the reason it cannot.
-fn blocked_card(check: Check, label: &str) -> String {
-    match check {
+fn blocked_card(check: Check, label: &str, several: bool) -> String {
+    let text: String = match check {
         Check::Mirror if label == "Mirror back" => {
             "Mirrors the whole layout back as one group, so it reads right on material that is not iron-on.".into()
         }
@@ -374,5 +386,9 @@ fn blocked_card(check: Check, label: &str) -> String {
             "Sets this job's speed, force and passes to those of your last good cut.".into()
         }
         _ => "Changes this job's setting. Only this job changes, not the material.".into(),
+    };
+    match (several, check) {
+        (true, Check::Mirror) | (false, _) => text,
+        (true, _) => troubleshoot::of_this_step(&text),
     }
 }

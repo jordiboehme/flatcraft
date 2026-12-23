@@ -469,12 +469,23 @@ pub fn checklist(input: &JobInput, symptom: Symptom, last_good: Option<&CutEntry
         let it = items.remove(i);
         items.insert(0, it);
     }
+    let several = input.job.steps.len() > 1;
     // The step may not be the active one any more when a fix runs.
     let of_the_step = ["job.set_overrides", "job.set_strategy"];
     for fix in items.iter_mut().flat_map(|it| &mut it.fixes) {
         if of_the_step.contains(&fix.command.as_str()) {
             fix.args["step"] = json!(set.step);
+            if several {
+                fix.description = of_this_step(&fix.description);
+            }
         }
+    }
+    for b in items
+        .iter_mut()
+        .filter(|_| several)
+        .flat_map(|it| &mut it.blocked)
+    {
+        b.reason = of_this_step(&b.reason);
     }
     Checklist {
         symptom,
@@ -484,6 +495,14 @@ pub fn checklist(input: &JobInput, symptom: Symptom, last_good: Option<&CutEntry
         last_good,
         items,
     }
+}
+
+/// `text` about a job of one step, said of one step of several.
+pub fn of_this_step(text: &str) -> String {
+    text.replace("this job", "this step")
+        .replace("This job", "This step")
+        .replace("strategy of this document", "strategy of this step")
+        .replace("This document already uses", "This step already uses")
 }
 
 fn make(

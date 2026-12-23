@@ -2569,6 +2569,9 @@ pub struct GoodCache {
     to_rate: Option<((u64, String), Option<flatcraft_engine::cutlog::CutEntry>)>,
     /// How often each was worked out (for tests).
     pub builds: (u64, u64, u64),
+    /// Runs between the reads of the revision and of the log (for tests).
+    #[doc(hidden)]
+    pub meanwhile: Option<fn(&std::path::Path)>,
 }
 
 impl GoodCache {
@@ -2888,6 +2891,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             || s.prefs.mat_default(dark),
             |m| flatcraft_engine::prefs::resolved_mat_colour(m, &s.prefs, dark),
         );
+        // The revision first: a line written between the two reads is then in
+        // a log of a newer revision, and the next snapshot looks again.
+        let revision = s.materials_revision();
+        if let Some(meanwhile) = app.ui.prepare.good_cache.meanwhile {
+            meanwhile(&s.config_dir);
+        }
         let cut_log = s.cut_log();
         rate_log = Arc::clone(&cut_log);
         let job_lines =
@@ -3122,7 +3131,6 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         if good.at(&s, plotter.as_ref(), &goes, values.as_ref()) {
             recall_cached = None;
         }
-        let revision = s.materials_revision();
         let to_rate = good.next_to_rate(revision, &step_material_id, &cut_log);
         let last_good = good.last_good(
             revision,
@@ -3137,7 +3145,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 doc_id,
                 st.revision(),
                 s.profiles.revision(),
-                s.materials_revision(),
+                revision,
                 active_step.id.0,
                 choice.cut_plotter.as_ref().map(|p| p.id.clone()),
                 choice.machine.clone(),
