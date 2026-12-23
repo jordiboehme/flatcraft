@@ -354,7 +354,7 @@ fn settings_finds_the_origin_and_the_blade_offset() {
     assert_eq!(first("grid origin"), Some("machines"));
 }
 
-/// "Change its settings" gives the machine a copy: the design goes with it
+/// A change for the machine gives it a copy: the design goes with it
 /// and the start stays where the copy has it.
 #[test]
 fn a_copy_for_the_machine_keeps_the_start() {
@@ -362,7 +362,8 @@ fn a_copy_for_the_machine_keeps_the_start() {
     let (s, id) = jinka(&dir);
     let mut h = prepare(&dir, &s, WIDE);
     let before = shown_is_cut(&mut h, &s, &id, MIRRORED);
-    app_mut(&mut h).change_machine_settings(&id);
+    let said = "Changed.".to_string();
+    assert!(app_mut(&mut h).change_preset_of(&id, said, |_| {}));
     let copy = s
         .lock()
         .unwrap()

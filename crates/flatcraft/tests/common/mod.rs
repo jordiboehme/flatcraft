@@ -10,6 +10,7 @@ pub mod jobs;
 pub mod last_good;
 pub mod materials;
 pub mod prepare;
+pub mod preset_page;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

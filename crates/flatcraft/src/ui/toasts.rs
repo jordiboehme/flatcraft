@@ -138,6 +138,13 @@ pub enum ToastAction {
         name: String,
         card: String,
     },
+    /// Puts the values `before` of an own preset back while it is still
+    /// `after` ([`super::FlatCraftApp::change_preset_of`]).
+    ValuesBack {
+        before: Box<flatcraft_device::PlotterProfile>,
+        after: Box<flatcraft_device::PlotterProfile>,
+        card: String,
+    },
     /// Puts the cut log entries `ids` back into the journal, removed a
     /// moment ago in the Journal. Only while the Journal shows: another
     /// workspace drops the toast.
@@ -152,7 +159,7 @@ pub enum ToastAction {
     ChangeRating { entry: String },
 }
 
-/// A copy of a preset "Change its settings" made: its id, and all of it as
+/// A copy of a preset made for a machine: its id, and all of it as
 /// it was stored.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CopyMade {
@@ -174,7 +181,10 @@ impl ToastAction {
         match self {
             Self::PickFolder(_) => PICK_FOLDER,
             Self::ShowJob(_) => SHOW_JOB,
-            Self::Undo { .. } | Self::PresetBack { .. } | Self::RestoreEntries { .. } => UNDO,
+            Self::Undo { .. }
+            | Self::PresetBack { .. }
+            | Self::ValuesBack { .. }
+            | Self::RestoreEntries { .. } => UNDO,
             Self::Rate { .. } => super::outcome::RATE_TAP,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
         }
@@ -186,7 +196,7 @@ impl ToastAction {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
             Self::ShowJob(_) => SHOW_JOB_CARD,
             Self::Undo { card, .. } => card,
-            Self::PresetBack { card, .. } => card,
+            Self::PresetBack { card, .. } | Self::ValuesBack { card, .. } => card,
             Self::RestoreEntries { .. } => RESTORE_CARD,
             Self::Rate { .. } => super::outcome::RATE_TAP_CARD,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP_CARD,

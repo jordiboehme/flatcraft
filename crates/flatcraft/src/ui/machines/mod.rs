@@ -12,7 +12,9 @@
 pub mod bar;
 pub mod designs;
 pub mod list;
+pub mod save_bar;
 pub mod uses;
+pub(crate) mod values;
 pub mod view;
 
 use flatcraft_engine::machines::MachineId;

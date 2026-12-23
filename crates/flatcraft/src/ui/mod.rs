@@ -6112,6 +6112,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 app.preset_back(id, back);
                 ctx.request_repaint();
             }
+            toasts::Event::Action(id, toasts::ToastAction::ValuesBack { before, after, .. }) => {
+                app.values_back(id, &before, &after);
+                ctx.request_repaint();
+            }
             toasts::Event::Action(
                 id,
                 toasts::ToastAction::Undo {

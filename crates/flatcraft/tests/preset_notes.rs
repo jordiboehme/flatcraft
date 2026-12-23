@@ -5,6 +5,7 @@
 mod common;
 use common::RunPlan;
 
+use common::preset_page::{ask_save_as, press, unfold};
 use common::{AppHarness, app_mut, harness_sized, session, to_layout};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -18,6 +19,7 @@ fn harness(dir: &tempfile::TempDir, s: &SharedSession) -> AppHarness {
 
 /// Goes to Machines and opens a tab there: "Plotters" is Presets.
 fn open(h: &mut AppHarness, tab: &str) {
+    unfold(h);
     let ctx = h.ctx.clone();
     let go = flatcraft::ui::Action::SetWorkspace(flatcraft::ui::Workspace::Machines);
     app_mut(h).apply(&ctx, vec![go]);
@@ -72,13 +74,12 @@ fn notes_on_a_system_preset_are_kept_beside_it() {
     let mut h = harness(&dir, &s);
     open(&mut h, "Plotters");
     click(&mut h, "Silhouette Cameo 2");
-    assert!(disabled(&h, "Scale x"), "the preset stays read-only");
-    assert!(
-        !disabled(&h, "Preset notes"),
-        "but its notes are the person's"
-    );
     assert!(disabled(&h, "Save notes"), "nothing to save yet");
     type_into(&mut h, "Preset notes", "Blade holder sticks: tap it.");
+    assert!(
+        h.query_by_label("Revert").is_none(),
+        "notes make no copy of it"
+    );
     assert!(!disabled(&h, "Save notes"));
     click(&mut h, "Save notes");
     let st = s.lock().unwrap();
@@ -105,7 +106,7 @@ fn notes_on_a_user_preset_save_with_it() {
     let mut h = harness(&dir, &s);
     open(&mut h, "Plotters");
     click(&mut h, "Silhouette Cameo 2");
-    click(&mut h, flatcraft::ui::profiles_window::SAVE_AS);
+    ask_save_as(&mut h);
     h.get_by_label("Preset name").click();
     h.run_plan();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -115,12 +116,9 @@ fn notes_on_a_user_preset_save_with_it() {
     h.key_press(egui::Key::Enter);
     h.run_plan();
     h.run_plan();
-    assert!(
-        h.query_by_label("Save notes").is_none(),
-        "Save preset does it"
-    );
+    assert!(h.query_by_label("Save notes").is_none(), "Save does it");
     type_into(&mut h, "Preset notes", "Lives on the left desk.");
-    click(&mut h, "Save preset");
+    press(&mut h, "Save");
     let text =
         std::fs::read_to_string(dir.path().join("profiles/plotters/user-my-cameo.toml")).unwrap();
     assert!(text.contains("Lives on the left desk."), "{text}");

@@ -238,7 +238,7 @@ pub fn typed<T: Numeric>(
     Some(spec.of::<T>().read(&e.text, e.start).map(T::from_f64))
 }
 
-/// A dialog button's click (OK, Apply, Save preset). While a number field
+/// A dialog button's click (OK, Apply, Save). While a number field
 /// is being typed into, the click waits: the field is left first, so its
 /// value counts (or, if it cannot be read, comes back with a toast), and
 /// the click counts a frame later. Use it instead of `resp.clicked()`.
