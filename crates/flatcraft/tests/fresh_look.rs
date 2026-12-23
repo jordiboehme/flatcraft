@@ -920,21 +920,24 @@ fn a_recipe_named_like_its_design_says_the_name_once() {
     assert_eq!(recipe_line("Fox", "Fox"), "Recipe");
 }
 
-/// Jobs has "Use these settings" on every job that ended, also on a recipe,
-/// where the Journal has "Make it again": the advice goes to Jobs.
+/// A step that is refused after others were done stays in the Journal for
+/// good, and in Jobs only for a while: the text names both, and the button
+/// a recipe has in the Journal.
 #[test]
-fn the_way_to_use_these_settings_goes_over_jobs() {
+fn the_way_to_use_these_settings_goes_over_jobs_or_the_journal() {
     use flatcraft_engine::jobs::again as a;
+    let first = a::OTHER_PLOTTER;
+    let way = "Pick the job in Jobs and press Use these settings";
+    assert!(first.contains(way), "{first}");
     let mat = "Mat 12x12";
-    let texts = [
-        a::OTHER_PLOTTER.to_string(),
+    let later = [
         a::OTHER_PLOTTER_LATER.to_string(),
         a::OUT_OF_RANGE_LATER.to_string(),
         a::mat_gone_later(mat),
         a::past_the_mat_later(mat),
     ];
-    for text in texts {
-        assert!(text.contains("Pick the job in Jobs"), "{text}");
-        assert!(text.contains("press Use these settings"), "{text}");
+    let way = "Pick the job in Jobs or in the Journal and press Use these settings (Make it again on a recipe). Then run only the steps that are left";
+    for text in later {
+        assert!(text.contains(way), "{text}");
     }
 }
