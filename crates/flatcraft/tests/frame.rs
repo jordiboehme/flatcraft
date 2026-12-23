@@ -118,7 +118,10 @@ fn the_workspace_table_has_todays_rows() {
         (c.toolbar, c.main),
         (Toolbar::CutBar, MainView::Send)
     ));
-    assert_eq!((c.left, c.right), (&[][..], &[SidePanel::Cut][..]));
+    assert_eq!(
+        (c.left, c.right),
+        (&[SidePanel::Material][..], &[SidePanel::Cut][..])
+    );
     let h = frame::row(Workspace::Home);
     assert!(h.machines_dock && !h.debug && !h.in_switcher);
     assert!(!p.debug && c.debug && p.machines_dock && c.machines_dock);
@@ -387,6 +390,40 @@ fn materials_is_a_workspace_of_its_own() {
         )
     );
     assert_eq!(SidePanel::MaterialDetails.index(), 7);
+}
+
+#[test]
+fn the_material_card_has_its_own_ids_and_pref() {
+    use flatcraft::ui::{
+        material_card, metrics, panel,
+        rails::{self, Side, SidePanel},
+    };
+    let p = panel::panel(SidePanel::Material);
+    assert_eq!(
+        (p.id, p.side, p.title, p.pref_key, p.egui_id, p.rail_id),
+        (
+            SidePanel::Material,
+            Side::Left,
+            "Material",
+            "panel_material",
+            "flatcraft-material-card",
+            "flatcraft-material-card-rail"
+        )
+    );
+    assert_eq!(
+        p.what,
+        "the material of this step: its values, your last good cut and the force ladder"
+    );
+    assert_eq!(
+        (p.default_width, p.min_width, p.auto_below, p.leaves),
+        (
+            metrics::LEFT_PANEL_W,
+            metrics::PANEL_MIN_W,
+            rails::LEFT_BELOW,
+            material_card::LEAVES
+        )
+    );
+    assert_eq!(SidePanel::Material.index(), 8);
 }
 
 #[test]

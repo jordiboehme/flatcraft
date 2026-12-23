@@ -153,6 +153,7 @@ fn every_way_leads_to_materials() {
     // The material picker's last entry, on the Prepare bar.
     let material = job_material(&s);
     go(&mut h, Workspace::Prepare);
+    common::fold_material_card(&mut h);
     h.get_by_label("Material").click();
     h.run_plan();
     // The last entry: below the fold of the list.

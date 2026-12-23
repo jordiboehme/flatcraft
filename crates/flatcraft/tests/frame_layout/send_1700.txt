@@ -36,6 +36,10 @@ CheckBox	Weed paths	1208 83 1228 105
 CheckBox	Kept and waste	1232 83 1252 105
 CheckBox	Material colours	1256 83 1276 105
 Button	Show list	1208 115 1276 129
+Button	Collapse the Material panel	197 147 219 169
+Button	Cut a force ladder	20 377 139 401
+Button	Edit this material	20 405 135 429
+Splitter	Resize panel	229 136 235 892
 Button	Collapse the Plan panel	1658 147 1680 169
 Label	Ready. Send writes the plotter's commands to a file. Nothing is cut. To cut today, pick your cutter's app under Machine.	1409 836 1680 884
 Button	Send to File Output	1409 808 1666 832
@@ -50,11 +54,11 @@ Button	Collapse the Machines panel	1362 147 1384 169
 Button	Show in Jobs (0)	1069 858 1181 883
 Button	Manage machines...	1189 858 1321 883
 Splitter	Resize panel	1053 136 1059 892
-Button	Play	16 858 50 884
+Button	Play	240 858 274 884
 Button	Simulate	980 859 1048 884
-Slider	Toolpath	66 861 931 881
+Slider	Toolpath	290 861 931 881
 canvas.prepare	inf inf -inf -inf
-canvas.cut	8 136 1056 849
+canvas.cut	232 136 1056 849
 canvas.jobs	none
 machines.rect	1056 136 1396 892
 machines.rail	none

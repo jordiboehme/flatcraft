@@ -61,6 +61,7 @@ fn to_cut(h: &mut AppHarness) {
     h.run_plan();
     wait_for_workers(h);
     h.run_plan();
+    common::fold_material_card(h);
 }
 
 /// The last button named `label`: a window's, over the Job card's.

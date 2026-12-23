@@ -1,7 +1,7 @@
 //! The side panels from one table: the Objects panel and the Object and
-//! Job panel of Layout, the Plan panel of Prepare, the Machines panel, the
-//! Jobs panel, the Details panel of the Journal, the list of Machines and
-//! the details of Materials.
+//! Job panel of Layout, the Material card and the Plan panel of Prepare,
+//! the Machines panel, the Jobs panel, the Details panel of the Journal,
+//! the list of Machines and the details of Materials.
 //! Each [`Panel`] says where it sits, its egui ids, its width, below which
 //! window width it folds on its own, and how it draws its rail and its
 //! content. [`show`] draws one of them, as a panel or as its rail.
@@ -225,6 +225,25 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         margin: metrics::panel_margin,
         summary: super::materials_window::detail_summary,
         content: super::materials_window::detail_content,
+        shown: no_shown,
+    },
+    Panel {
+        id: SidePanel::Material,
+        side: Side::Left,
+        title: super::material_card::TITLE,
+        called: None,
+        what: "the material of this step: its values, your last good cut and the force ladder",
+        room: "the canvas",
+        pref_key: "panel_material",
+        egui_id: "flatcraft-material-card",
+        rail_id: "flatcraft-material-card-rail",
+        default_width: metrics::LEFT_PANEL_W,
+        min_width: metrics::PANEL_MIN_W,
+        leaves: super::material_card::LEAVES,
+        auto_below: rails::LEFT_BELOW,
+        margin: metrics::panel_margin,
+        summary: super::material_card::summary,
+        content: super::material_card::content,
         shown: no_shown,
     },
 ];

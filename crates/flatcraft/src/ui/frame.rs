@@ -324,7 +324,7 @@ pub static WORKSPACES: [WorkspaceRow; 7] = [
         purpose: "Choose plotter and material, see the cut and send it.",
         toolbar: Toolbar::CutBar,
         main: MainView::Send,
-        left: &[],
+        left: &[SidePanel::Material],
         right: &[SidePanel::Cut],
         machines_dock: true,
         debug: true,

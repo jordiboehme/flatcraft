@@ -55,6 +55,7 @@ use super::LadderIn;
 use super::frame::FrameCx;
 use super::materials::{LadderPages, TestCutCache};
 use super::prepare::{self, Snapshot};
+use super::press::{Aim, Presses};
 use super::toasts::{Toast, ToastAction, UNDO_USED_CARD};
 use super::{
     Action, FlatCraftApp, OTHER_DOC_ACTIVE, Workspace, cut, cut_bar, lock, person_text,
@@ -107,12 +108,13 @@ pub struct MaterialsWindowState {
     /// What the person asked for in this frame.
     asked: Vec<Do>,
     /// What the person saw in the last frame, and when they pressed.
-    seen: Option<Seen>,
-    aimed: Option<Seen>,
+    aim: Aim<Seen>,
     /// The buttons of the details the last frame drew, and the one the person
     /// pressed.
-    spots: Vec<detail::Spot>,
-    pressed: Option<detail::Spot>,
+    presses: Presses<Do>,
+    /// When the person came here, in seconds of egui's clock: the second
+    /// click of the double-click that led here is no double-click on a row.
+    came_at: f64,
     /// Scroll the selected row into view on the next frame.
     scroll_to_selected: bool,
     /// The scroll place of the list last frame, in points.
@@ -297,22 +299,8 @@ impl MaterialsWindowState {
         self.rect = None;
         self.drawn_from = None;
         self.asked.clear();
-        self.seen = None;
-        self.aimed = None;
-        self.spots.clear();
-        self.pressed = None;
-    }
-
-    /// Remembers what the person saw when they pressed the mouse: a click
-    /// counts for that, not for what shows when they let go.
-    fn aim(&mut self, ctx: &egui::Context) {
-        let held = ctx.input(|i| {
-            let p = &i.pointer;
-            !p.any_pressed() && (p.any_down() || p.any_released())
-        });
-        if !held {
-            self.aimed = self.seen.clone();
-        }
+        self.aim = Aim::default();
+        self.presses = Presses::default();
     }
 
     /// The ids of the rows the list shows, in its order (tests: the list
@@ -942,8 +930,11 @@ impl FlatCraftApp {
         let st = &mut self.ui.materials;
         // The picked row is in view on every visit.
         st.scroll_to_selected |= !was;
+        if !was {
+            st.came_at = ctx.input(|i| i.time);
+        }
         st.keys_free = !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
-        st.aim(ctx);
+        st.aim.follow(ctx);
         st.drawn_from = Some((shown, snap));
     }
 
@@ -966,7 +957,7 @@ impl FlatCraftApp {
             ctx.request_repaint();
         }
         let st = &mut self.ui.materials;
-        st.seen = Some(now);
+        st.aim.showed(now);
     }
 
     /// Refreshes rows, details and graph and works out [`Shown`]. `snap`:
@@ -1036,7 +1027,7 @@ impl FlatCraftApp {
     /// it, and a ladder square brings its own values; the other buttons take
     /// numbers from the details, too.
     fn still_aimed(&mut self, a: &Do, now: &Seen, snap: Option<&Snapshot>) -> bool {
-        let Some(aimed) = &self.ui.materials.aimed else {
+        let Some(aimed) = self.ui.materials.aim.at_press() else {
             return false;
         };
         let same = match a {
@@ -1085,7 +1076,7 @@ impl FlatCraftApp {
             }
             // Something is done: the notice that nothing was is old.
             if !matches!(a, Do::Notes { .. }) {
-                self.ui.toasts.retain(|t| t.text != text::MISSED);
+                self.click_counts();
             }
             match a {
                 Do::Use(id) => {
@@ -1404,9 +1395,14 @@ impl FlatCraftApp {
     }
 
     /// Says that a click did not count, in one notice however often.
-    fn click_missed(&mut self) {
-        self.ui.toasts.retain(|t| t.text != text::MISSED);
+    pub(crate) fn click_missed(&mut self) {
+        self.click_counts();
         self.toast(Toast::info(text::MISSED));
+    }
+
+    /// A click does something: the notice that nothing was done is old.
+    pub(crate) fn click_counts(&mut self) {
+        self.ui.toasts.retain(|t| t.text != text::MISSED);
     }
 
     /// Saves the notes that were typed and not saved yet: the person goes

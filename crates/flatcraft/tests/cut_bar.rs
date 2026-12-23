@@ -64,6 +64,7 @@ fn cut_with_square() -> (tempfile::TempDir, SharedSession, AppHarness) {
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
+    common::fold_material_card(&mut h);
     (dir, s, h)
 }
 
@@ -187,6 +188,7 @@ fn blade_shows_only_without_auto_blade() {
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
+    common::fold_material_card(&mut h);
     // File Output imitates the Cameo 2, whose blade is set by hand: the
     // material's hint shows.
     let texts = texts_of(&common::painted(&h));
@@ -935,7 +937,7 @@ fn open_in_materials_opens_the_material() {
     let at = b.rect().center();
     h.hover_at(at);
     wait(&mut h, "the card", |h| {
-        h.query_by_label_contains("Opens Copy paper in the Materials window")
+        h.query_by_label_contains("Goes to Materials with Copy paper picked: your setting")
             .is_some()
     });
     h.get_by_role_and_label(Role::Button, cut_bar::EDIT_MATERIAL)

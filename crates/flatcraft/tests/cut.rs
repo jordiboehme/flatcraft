@@ -574,6 +574,7 @@ fn paths_count_leaves_out_what_is_not_cut() {
     assert_eq!(planned, 2, "the plan still holds the speck");
     let mut h = harness(&dir, s, false);
     to_cut(&mut h);
+    common::fold_material_card(&mut h);
     details(&mut h);
     let job = app(&h).ui.cut.job().expect("a built job");
     assert_eq!(job.toolpaths_cut(), 1);
@@ -1411,6 +1412,7 @@ fn the_send_key_sends_like_the_button() {
     assert_eq!(last, flatcraft::ui::cut::SEND_KEY_ONLY_IN_CUT);
     // In Cut with nothing to cut: the button's reason.
     to_cut(&mut h);
+    common::fold_material_card(&mut h);
     app_mut(&mut h).apply(&ctx, vec![Action::SendKey(doc)]);
     h.run_plan();
     let last = app(&h).ui.toasts.last().unwrap().text.clone();
@@ -3345,7 +3347,7 @@ fn the_line_follows_the_default_material() {
             .cut
             .recall_cache
             .as_ref()
-            .and_then(|(_, r)| r.first())
+            .and_then(|(_, r)| r.recall.first())
             .map(|r| flatcraft_engine::recall::line(r, false))
     };
     // The vinyl cuts at speed 5, force 8 on this machine.

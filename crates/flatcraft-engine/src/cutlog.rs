@@ -466,6 +466,16 @@ impl CutEntry {
         self.material_id == material_id && self.is_design_cut()
     }
 
+    /// Sent to the plotter preset `plotter_id` and, when both sides name a
+    /// cut intent, of this one.
+    fn is_on(&self, plotter_id: &str, intent: Option<CutIntent>) -> bool {
+        self.plotter_id == plotter_id
+            && match (intent, self.cut_intent) {
+                (Some(want), Some(was)) => want == was,
+                _ => true,
+            }
+    }
+
     /// A cut of a design: not a calibration cut and not a test machine job.
     pub fn is_design_cut(&self) -> bool {
         !self.is_calibration() && !self.is_test()
@@ -559,7 +569,7 @@ impl CutLog {
     /// force ladder whose first run is step 0 is no such rating): the
     /// troubleshooter's "Last good cut with this material".
     pub fn last_good(&self, material_id: &str) -> Option<&CutEntry> {
-        self.last_good_where(material_id, |_| true)
+        self.last_good_where(material_id, false, |_| true)
     }
 
     /// `last_good`, but only a cut sent to the plotter preset `plotter_id`
@@ -572,20 +582,33 @@ impl CutLog {
         plotter_id: &str,
         intent: Option<CutIntent>,
     ) -> Option<&CutEntry> {
-        self.last_good_where(material_id, |e| {
-            e.plotter_id == plotter_id
-                && match (intent, e.cut_intent) {
-                    (Some(want), Some(was)) => want == was,
-                    _ => true,
-                }
+        self.last_good_where(material_id, false, |e| e.is_on(plotter_id, intent))
+    }
+
+    /// `last_good_on`, but never a cut of another machine with the same
+    /// preset (two plotters of one model): `machine` is where the cut ran,
+    /// unless the entry is too old to name one. A cut of an HPGL cutter
+    /// counts too. FlatCraft has no material machine for it, but it was no
+    /// other app's cut.
+    pub fn last_good_here(
+        &self,
+        material_id: &str,
+        plotter_id: &str,
+        machine: &crate::machines::MachineId,
+        intent: Option<CutIntent>,
+    ) -> Option<&CutEntry> {
+        self.last_good_where(material_id, true, |e| {
+            e.is_on(plotter_id, intent) && e.machine_id.as_ref().is_none_or(|m| m == machine)
         })
     }
 
     /// The newest entry of [`CutLog::last_good`]'s rule that `keep` also
-    /// takes.
+    /// takes; with `hpgl` also one of an HPGL cutter without a material
+    /// machine.
     fn last_good_where(
         &self,
         material_id: &str,
+        hpgl: bool,
         keep: impl Fn(&CutEntry) -> bool,
     ) -> Option<&CutEntry> {
         self.entries.iter().rev().find(|e| {
@@ -596,7 +619,8 @@ impl CutLog {
                         && r.local.step == Some(0)
                         && r.record.origin == RecordOrigin::Send
                         // An export's values were the other app's.
-                        && !r.record.machine.is_empty()
+                        && (!r.record.machine.is_empty()
+                            || (hpgl && e.language == CutLanguage::Hpgl))
                         && r.record.cut.iter().any(|c| c.result == CutResult::Worked)
                 })
         })

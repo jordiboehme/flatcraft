@@ -1216,6 +1216,7 @@ fn escape_returns_to_the_job() {
     h.run_plan();
     assert!(!egui::Popup::is_any_open(&h.ctx), "the File menu closed");
     assert!(app(&h).ui.cut.sim_view, "a menu");
+    common::fold_material_card(&mut h);
     // An open footer list: Escape closes the list only.
     h.get_by_label(&flatcraft::ui::cut_bar::footer_name(
         flatcraft::ui::cut_bar::BarGroup::Material,

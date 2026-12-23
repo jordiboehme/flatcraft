@@ -727,6 +727,7 @@ fn the_test_cut_hint_has_a_force_ladder_button() {
     let mut h = tall(&dir, &s);
     job_panel(&mut h, &s);
     to_cut(&mut h);
+    common::fold_material_card(&mut h);
     h.get_by_label(materials::TEST_CUT_TITLE);
     assert!(!disabled(&h, text::LADDER));
     assert!(card_says(
@@ -841,6 +842,7 @@ fn the_cut_bar_picker_matches_the_job_card() {
     save_setting(&s, "kraft-paper", 12, None);
     let mut h = tall(&dir, &s);
     to_cut(&mut h);
+    common::fold_material_card(&mut h);
     open_picker(&mut h);
     h.get_by_label(materials::RECENT);
     h.get_by_label(text::TRIED_HERE);

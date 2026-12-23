@@ -487,6 +487,32 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
     );
 }
 
+/// Speed, force and passes as the job sends them: "-" for a value the
+/// file or the cutter leaves out. `None` without a machine and a material,
+/// and on a machine that cuts from its own app: nothing is sent there.
+pub fn values_sent(snap: &Snapshot) -> Option<[String; 3]> {
+    if super::super::cut_bar::export_reason(snap).is_some() {
+        return None;
+    }
+    step_values(snap)
+}
+
+/// [`values_sent`], also on an export, whose other app sets them.
+fn step_values(snap: &Snapshot) -> Option<[String; 3]> {
+    let now = now_values(snap, snap.material.as_ref()?);
+    // On an HPGL machine speed and force read what the file holds.
+    let held = |v: CutValue, own: u8| {
+        written_with(snap)
+            .filter(|p| hpgl_reason(p, v).is_some())
+            .map_or_else(|| own.to_string(), |p| hpgl_shown(p, v))
+    };
+    Some([
+        held(CutValue::Speed, now.speed),
+        held(CutValue::Force, now.force),
+        now.passes.to_string(),
+    ])
+}
+
 /// Cut values: speed, force and passes, each with the change dot and the
 /// reset arrow against the material, and the cut log's last time.
 fn values(
@@ -496,25 +522,16 @@ fn values(
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    let summary = match (&snap.material, &snap.material_default) {
-        (Some(m), Some(base)) => {
+    let summary = match (step_values(snap), &snap.material, &snap.material_default) {
+        (Some([speed, force, passes]), Some(m), Some(base)) => {
             let step = snap.step();
-            // On an HPGL machine speed and force read what the file holds.
-            let held = |v: CutValue| {
-                let p = written_with(snap)?;
-                hpgl_reason(p, v).map(|_| hpgl_shown(p, v))
-            };
-            let speed = held(CutValue::Speed);
-            let force = held(CutValue::Force);
-            let changed = (speed.is_none() && step.speed.is_some_and(|v| v != m.speed))
-                || (force.is_none() && step.force.is_some_and(|v| v != m.force))
+            // What the file or the cutter leaves out is no change.
+            let sent = |v: CutValue| written_with(snap).is_none_or(|p| hpgl_reason(p, v).is_none());
+            let changed = (sent(CutValue::Speed) && step.speed.is_some_and(|v| v != m.speed))
+                || (sent(CutValue::Force) && step.force.is_some_and(|v| v != m.force))
                 || step.passes.is_some_and(|v| v != base.passes);
-            let mut s = format!(
-                "Speed {} · Force {} · {}",
-                speed.unwrap_or_else(|| step.speed.unwrap_or(m.speed).to_string()),
-                force.unwrap_or_else(|| step.force.unwrap_or(m.force).to_string()),
-                passes_word(step.passes.unwrap_or(m.passes))
-            );
+            let word = if passes == "1" { "pass" } else { "passes" };
+            let mut s = format!("Speed {speed} · Force {force} · {passes} {word}");
             if changed {
                 s.push_str(" · changed");
             }
@@ -1492,13 +1509,17 @@ fn job_buttons(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 }
 
 /// The values the active step cuts with: its overrides, else what its
-/// material gives in the step's own pool.
+/// material gives in the step's own pool. A pen draws every line once,
+/// whatever the passes say.
 fn now_values(snap: &Snapshot, m: &flatcraft_materials::MaterialProfile) -> CutValues {
     let step = snap.step();
     CutValues {
         speed: step.speed.unwrap_or(m.speed),
         force: step.force.unwrap_or(m.force),
-        passes: step.passes.unwrap_or(m.passes),
+        passes: match step.tool {
+            Tool::Pen => 1,
+            Tool::Blade => step.passes.unwrap_or(m.passes),
+        },
         blade_depth: step_depth(step, m),
     }
 }
@@ -1659,13 +1680,22 @@ fn card_line(ui: &mut Ui, text: &str, ink: egui::Color32, title: &str, card: &st
 ///   the job cuts with the suggestion then)
 ///   and the clip warning mark;
 /// - the material's note (another pool, a missing material), quiet.
-pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+///
+/// Returns the buttons that can be pressed, for the Material card, where a
+/// click counts for what showed at the press ([`super::super::press`]).
+pub fn material_lines(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) -> Vec<egui::Id> {
     use super::super::materials_window::text;
+    let mut buttons = Vec::new();
     let (Some(m), Some(base)) = (&snap.material, &snap.material_default) else {
-        return;
+        return buttons;
     };
     if m.source == ValueSource::NoMachine {
-        return;
+        return buttons;
     }
     let step = snap.step();
     let pen = (step.tool == Tool::Pen).then_some(PEN_VALUES_WHY);
@@ -1734,6 +1764,7 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
             return;
         }
         let r = ui.add_enabled(why.is_none(), egui::Button::new(text::USE_THIS));
+        buttons.extend(r.enabled().then_some(r.id));
         groups::card(&r, text::USE_THIS, text::USE_THIS_HINT, why, false);
         if let Some(s) = sug
             && r.clicked()
@@ -1755,6 +1786,7 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
                 None => (BACK_TO_SUGGESTION, BACK_TO_SUGGESTION_HINT.to_string()),
             };
             let r = ui.add_enabled(pen.is_none(), egui::Button::new(label));
+            buttons.extend(r.enabled().then_some(r.id));
             groups::card(&r, label, &card, pen, false);
             if r.clicked() && pen.is_none() {
                 actions.push(Action::run(
@@ -1771,6 +1803,7 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
             }
         }
     });
+    buttons
 }
 
 /// A corner mode in words: "Turn in place", "Lift and overshoot 0.1 mm".

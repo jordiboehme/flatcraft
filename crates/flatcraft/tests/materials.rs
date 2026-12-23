@@ -46,6 +46,7 @@ fn shows(h: &AppHarness, text: &str) -> bool {
 }
 
 fn open_picker(h: &mut AppHarness) {
+    common::fold_material_card(h);
     h.get_by_label("Material").click();
     h.run_plan();
 }

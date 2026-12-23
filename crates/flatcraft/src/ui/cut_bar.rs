@@ -2079,13 +2079,14 @@ fn footer_list(ui: &mut Ui, g: BarGroup, cx: &mut BarCx) {
     }
 }
 
-/// The button that opens the material in the Materials window.
-pub const EDIT_MATERIAL: &str = "Open in Materials...";
+/// The button that goes to Materials with the step's material picked, here
+/// and on the Material card.
+pub const EDIT_MATERIAL: &str = "Edit this material";
 
 /// The card of [`EDIT_MATERIAL`] for the material `name`.
 pub fn edit_material_card(name: &str) -> String {
     format!(
-        "Opens {name} in the Materials window: your setting, what FlatCraft suggests and how sure it is, its tips and your notes. Make your own copy there to change its facts."
+        "Goes to Materials with {name} picked: your setting, what FlatCraft suggests, its facts and your notes. A built-in material stays as it is: make your own copy there to change its facts."
     )
 }
 
@@ -2093,7 +2094,7 @@ pub fn edit_material_card(name: &str) -> String {
 /// suggestion), its values that are changed in its preset (blade depth,
 /// overcut, track enhancing, corner mode) with Lower / Standard / Higher
 /// and "Save as my setting", its tips and notes, the last cut with it,
-/// and "Open in Materials...".
+/// and "Edit this material".
 fn material_list(ui: &mut Ui, cx: &mut BarCx, t: &Tokens) {
     let snap = cx.snap;
     let Some(m) = &snap.material else {
@@ -2110,9 +2111,15 @@ fn material_list(ui: &mut Ui, cx: &mut BarCx, t: &Tokens) {
     let b = ui.button(EDIT_MATERIAL);
     groups::card(&b, EDIT_MATERIAL, &edit_material_card(&m.name), None, false);
     if b.clicked() {
-        cx.actions.push(Action::OpenMaterials {
-            select: Some(snap.step().material_id.clone()),
-        });
+        cx.actions.push(edit_material(m));
+    }
+}
+
+/// What [`EDIT_MATERIAL`] does. It picks the material the card names, also
+/// where that one takes the place of a material that is gone.
+pub fn edit_material(m: &flatcraft_materials::MaterialProfile) -> Action {
+    Action::OpenMaterials {
+        select: Some(m.id.clone()),
     }
 }
 

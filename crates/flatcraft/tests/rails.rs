@@ -535,6 +535,7 @@ fn the_choices_round_trip_in_the_preferences() {
             PanelUser::None,
             PanelUser::Collapsed,
             PanelUser::Open,
+            PanelUser::Collapsed,
         ],
         &mut p4,
     );
@@ -546,6 +547,8 @@ fn the_choices_round_trip_in_the_preferences() {
     assert_eq!(p4.panel_machine_list, PanelUser::Collapsed);
     assert!(rails::Panels::from_prefs(&p4).collapsed(SidePanel::MachineList));
     assert_eq!(p4.panel_material_details, PanelUser::Open);
+    assert_eq!(p4.panel_material, PanelUser::Collapsed);
+    assert!(rails::Panels::from_prefs(&p4).collapsed(SidePanel::Material));
     // Older files without the keys read as "none".
     let p: Preferences = toml::from_str("theme = \"Dark\"").unwrap();
     assert_eq!(p.panel_objects, PanelUser::None);
@@ -575,6 +578,49 @@ fn the_material_details_fold_in_a_narrow_window() {
     h.get_by_label("Open the material details. Vellum").click();
     h.run_plan();
     h.get_by_label("Collapse the material details");
+}
+
+/// The Material card of Prepare folds below 1240 pt; the rail opens it, and
+/// Send stays in reach in the smallest window, also with the card open.
+#[test]
+fn the_material_card_folds_in_a_narrow_window() {
+    use egui::accesskit::Role;
+    let mut p = rails::Panels::default();
+    for (w, folded) in [
+        (900.0, true),
+        (1239.0, true),
+        (1240.0, false),
+        (1700.0, false),
+    ] {
+        p.window_w = w;
+        assert_eq!(p.collapsed(SidePanel::Material), folded, "{w}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness_sized(&dir, s, flatcraft::ui::MIN_WINDOW, 8, |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    let send = |h: &AppHarness| {
+        let b = h.get_by_role_and_label(Role::Button, "Send to File Output");
+        assert!(!b.accesskit_node().is_disabled(), "Send can be pressed");
+        b.rect()
+    };
+    let at = send(&h);
+    assert!(rail_open(&h, "Material"));
+    // The rail names the material.
+    assert!(
+        common::painted_texts(&h)
+            .iter()
+            .any(|t| t.starts_with("Copy paper"))
+    );
+    h.get_by_label_contains("Open the Material panel").click();
+    h.run_plan();
+    assert!(collapse_button(&h, "Material"));
+    assert_eq!(send(&h), at, "Send does not move");
+    let canvas = app(&h).ui.cut.canvas_rect;
+    assert!(canvas.contains_rect(at), "{at:?} in {canvas:?}");
+    assert!(canvas.width() >= 600.0, "{canvas:?}");
 }
 
 /// The Details panel of the Journal stays open in the smallest window;

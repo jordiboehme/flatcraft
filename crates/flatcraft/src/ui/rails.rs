@@ -1,9 +1,9 @@
 //! Collapsible side panels. Every side panel (the Layout Objects panel,
 //! the Layout Object and Job panel, the Prepare workspace's stage panel, the
-//! Machines panel, the Jobs panel and the Details panel of the Journal)
-//! has a chevron in its header that
-//! collapses it into a [`RAIL_W`] wide rail. The rail is one button: a click anywhere on it
-//! opens the panel again.
+//! Machines panel, the Jobs panel, the Details panel of the Journal and the
+//! Material card of Prepare) has a chevron in its header that collapses it
+//! into a [`RAIL_W`] wide rail. The rail is one button: a click anywhere on
+//! it opens the panel again.
 //! It shows the arrow, a state dot (right rails), and a one-line summary
 //! turned on its side, starting right under the arrow. The left rail reads
 //! bottom to top, the right rails top to bottom. A summary that is too long
@@ -47,7 +47,7 @@ pub const MACHINES_BELOW: f32 = 1600.0;
 pub const JOURNAL_BELOW: f32 = 900.0;
 
 /// How many side panels there are.
-pub const PANEL_COUNT: usize = 8;
+pub const PANEL_COUNT: usize = 9;
 
 /// Which side panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +68,8 @@ pub enum SidePanel {
     MachineList,
     /// Materials, right: the details of the picked material.
     MaterialDetails,
+    /// Prepare, left: the material of the step (`material_card`).
+    Material,
 }
 
 impl SidePanel {
@@ -82,6 +84,7 @@ impl SidePanel {
             SidePanel::Journal => 5,
             SidePanel::MachineList => 6,
             SidePanel::MaterialDetails => 7,
+            SidePanel::Material => 8,
         }
     }
 
@@ -151,6 +154,7 @@ impl Panels {
             p.panel_journal,
             p.panel_machine_list,
             p.panel_material_details,
+            p.panel_material,
         ]
     }
 
@@ -233,6 +237,7 @@ impl Panels {
             p.panel_journal,
             p.panel_machine_list,
             p.panel_material_details,
+            p.panel_material,
         ] = users;
     }
 }
