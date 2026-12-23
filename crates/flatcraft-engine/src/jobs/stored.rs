@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use flatcraft_core::document::{Mirror, ObjectId, Step, Tool};
+use flatcraft_core::document::{CutMode, Mirror, ObjectId, Step, Tool};
 use flatcraft_core::geometry::{CutPath, Join, Paint};
 use flatcraft_device::fsio;
 use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
@@ -56,6 +56,7 @@ use super::state::{
 use crate::commands::sources::sha256_hex;
 use crate::commands::steps::MAX_NOTE_CHARS;
 use crate::cutlog::{self, Calibration, CutEntry, CutLog};
+use crate::line_styles::CutAs;
 use crate::machines::MachineId;
 use crate::prefs::{JobsListLimit, Preferences};
 use crate::session::{JobSummary, Origin};
@@ -411,6 +412,16 @@ struct ShapeFile {
     object: u64,
     paths: Vec<DrawnFile>,
     place: [f64; 6],
+    /// How it is cut; as object outlines, cut through, in a file without it.
+    #[serde(default, skip_serializing_if = "is_object_outlines")]
+    mode: CutMode,
+    /// The path and subpath of its lines that are not cut through.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    uncut: Vec<(usize, usize)>,
+}
+
+fn is_object_outlines(mode: &CutMode) -> bool {
+    *mode == CutMode::ObjectOutlines
 }
 
 /// A path to fill. Not the SVG text a [`CutPath`] is saved as elsewhere:
@@ -791,6 +802,8 @@ fn plan_file(s: &FrozenStep) -> Option<PlanFile> {
                 object: s.object.0,
                 paths: s.paths.iter().map(DrawnFile::of).collect(),
                 place: s.place.as_coeffs(),
+                mode: s.cut.mode,
+                uncut: s.cut.uncut.clone(),
             })
             .collect(),
     })
@@ -1352,6 +1365,10 @@ fn frozen_step(
                 object: ObjectId(s.object),
                 paths: Arc::new(s.paths.into_iter().map(DrawnFile::path).collect()),
                 place: Affine::new(s.place),
+                cut: CutAs {
+                    mode: s.mode,
+                    uncut: s.uncut,
+                },
             })
             .collect(),
     })

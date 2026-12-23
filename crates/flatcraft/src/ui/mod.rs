@@ -15,6 +15,7 @@ pub mod canvas_snap;
 pub mod clipboard;
 pub mod collapse;
 pub mod context_menu;
+pub(crate) mod covered;
 pub mod cut;
 pub mod cut_bar;
 pub mod cutview;

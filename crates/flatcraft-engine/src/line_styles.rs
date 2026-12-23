@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
-use flatcraft_core::document::{Document, Object, ObjectId, StepId};
+use flatcraft_core::document::{CutMode, Document, Object, ObjectId, StepId};
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::line_style::{LineException, LineStyle, LineStyles, RingId, StyleBasis};
 use flatcraft_core::shapes::{RingKey, ShapeIndex};
@@ -87,6 +87,34 @@ pub struct RingStyles {
     /// For path `p`, subpath `s` of the object's geometry: its base ring
     /// and that ring's style.
     pub per_path: Vec<Vec<(usize, LineStyle)>>,
+}
+
+/// How the lines of an object are cut, as far as it decides what stays of it:
+/// what its material colour covers.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CutAs {
+    pub mode: CutMode,
+    /// The lines that are not cut through (a fold, a dashed line, a line that
+    /// is not cut), each as its path and subpath in the object's geometry.
+    pub uncut: Vec<(usize, usize)>,
+}
+
+impl CutAs {
+    pub fn of(mode: CutMode, styles: Option<&RingStyles>) -> Self {
+        let paths = styles
+            .into_iter()
+            .flat_map(|s| s.per_path.iter().enumerate());
+        let uncut = paths
+            .flat_map(|(p, subs)| {
+                subs.iter()
+                    .enumerate()
+                    .map(move |(s, (_, style))| (p, s, style))
+            })
+            .filter(|(.., style)| !style.is_cut())
+            .map(|(p, s, _)| (p, s))
+            .collect();
+        Self { mode, uncut }
+    }
 }
 
 /// The base ring of every subpath of `o.geometry`, per path: the last

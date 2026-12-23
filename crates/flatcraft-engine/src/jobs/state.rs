@@ -461,6 +461,8 @@ pub struct StepShape {
     pub object: ObjectId,
     pub paths: Arc<Vec<flatcraft_core::geometry::CutPath>>,
     pub place: kurbo::Affine,
+    /// How its lines are cut: a line inside it may be a hole.
+    pub cut: crate::line_styles::CutAs,
 }
 
 impl StepShape {
@@ -478,6 +480,7 @@ impl StepShape {
                 object: o.id,
                 paths: Arc::clone(&o.geometry),
                 place: o.transform.affine(o.local_bounds),
+                cut: crate::line_styles::CutAs::of(o.cut.mode, o.line_styles.as_deref()),
             })
             .collect()
     }

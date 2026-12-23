@@ -375,7 +375,7 @@ pub fn picked_bounds(frozen: &FrozenJob, only: Option<usize>) -> Option<kurbo::R
 /// The material colour fills of `frozen` (D24), of step `only` or of
 /// every step, in step order: per object of each step with a material
 /// colour, its closed shapes as they were at the click, by the same rule
-/// as Layout and Prepare (`canvas::closed_paths`). The tiles of a
+/// as Layout and Prepare (`covered::areas`). The tiles of a
 /// calibration series are no objects: their closed cut toolpaths (the
 /// first pass, the first lap of each ring) are filled even-odd. Open
 /// paths, weed paths and steps without a material colour or a plan get
@@ -444,7 +444,7 @@ fn step_fills(fs: &FrozenStep, budget: &mut FillBudget) -> Vec<MaterialFill> {
         out.extend(fs.shapes.iter().map_while(|sh| {
             FillBudget::take(&mut budget.points, points_at_most(&sh.paths, sh.place))?;
             let lines = crate::ui::prepare::placed_lines(&sh.paths, sh.place);
-            fill(rgb, &canvas::closed_paths(&lines), budget)
+            colour(rgb, canvas::colour_mesh(&lines, &sh.cut, budget))
         }));
     } else {
         let mut by_object: BTreeMap<u64, Vec<Vec<kurbo::Point>>> = BTreeMap::new();
@@ -461,25 +461,21 @@ fn step_fills(fs: &FrozenStep, budget: &mut FillBudget) -> Vec<MaterialFill> {
                 .or_default()
                 .push(ring.to_vec());
         }
-        out.extend(
-            by_object
-                .into_values()
-                .map_while(|rings| fill(rgb, &[(FillRule::EvenOdd, rings)], budget)),
-        );
+        out.extend(by_object.into_values().map_while(|rings| {
+            let rings = rings.iter().map(|r| &r[..]).collect();
+            let mesh = canvas::mm_fill_mesh(&(FillRule::EvenOdd, rings), budget);
+            colour(rgb, mesh)
+        }));
     }
     // An object of open lines only has nothing to fill.
     out.retain(|f| !f.mesh.vertices.is_empty());
     out
 }
 
-/// The fill of `paths`, in mat mm, in the colour `rgb`; `None` when
-/// `budget` is used up.
-fn fill(
-    rgb: [u8; 3],
-    paths: &[(FillRule, Vec<Vec<kurbo::Point>>)],
-    budget: &mut FillBudget,
-) -> Option<MaterialFill> {
-    let mesh = canvas::mm_fill_mesh_within(paths, budget)?;
+/// The fill of `mesh`, in mat mm, in the colour `rgb`; `None` without one: the
+/// budget is used up.
+fn colour(rgb: [u8; 3], mesh: Option<egui::Mesh>) -> Option<MaterialFill> {
+    let mesh = mesh?;
     Some(MaterialFill {
         rgb,
         alpha: 1.0,

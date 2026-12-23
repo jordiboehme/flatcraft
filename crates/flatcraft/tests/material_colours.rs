@@ -690,3 +690,302 @@ fn a_mirrored_simulator_send_is_filled_where_it_is_cut() {
     // The L's foot points left now.
     assert_eq!((at(42.3, 33.1), at(67.3, 33.1)), (0, 1));
 }
+
+// ---------------------------------------------------------------- holes
+
+/// How the colour lies on the mat: whether it covers a point.
+type Coloured = Box<dyn Fn(kurbo::Point) -> bool>;
+
+/// The job a send of the design in `s` freezes now.
+fn frozen(s: &SharedSession) -> flatcraft_engine::jobs::FrozenJob {
+    let g = s.lock().unwrap();
+    let machine = g.machines.list[0].clone();
+    flatcraft_engine::jobs::freeze(&g, g.doc().id(), &machine, None, None).unwrap()
+}
+
+fn of_job(frozen: &flatcraft_engine::jobs::FrozenJob) -> Coloured {
+    let fills = flatcraft::ui::jobs::preview::material_fills(frozen, None);
+    Box::new(move |p| {
+        fills.iter().any(|f| {
+            let p = f.place.inverse() * p;
+            covers(&f.mesh, egui::pos2(p.x as f32, p.y as f32)) > 0
+        })
+    })
+}
+
+/// The colour of the design in `s` where it shows: Layout, Prepare, the job
+/// frozen now and that job read from disk. Layout only for a job that is not
+/// mirrored.
+fn everywhere(dir: &tempfile::TempDir, s: &SharedSession) -> Vec<(&'static str, Coloured)> {
+    use flatcraft_engine::jobs::stored;
+    let mut out: Vec<(&'static str, Coloured)> = Vec::new();
+    let mut h = layout(dir, s);
+    let meshes =
+        |h: &AppHarness| -> Vec<egui::Mesh> { fills(h, RED).into_iter().map(|(_, m)| m).collect() };
+    let on = |view: flatcraft::ui::canvas::CanvasView, meshes: Vec<egui::Mesh>| -> Coloured {
+        Box::new(move |p| meshes.iter().any(|m| covers(m, view.mm_to_screen(p)) > 0))
+    };
+    let mirrored = s.lock().unwrap().doc().document.job.mirror != Default::default();
+    if !mirrored {
+        out.push(("Layout", on(app(&h).ui.prepare.view, meshes(&h))));
+    }
+    prepare(&mut h);
+    out.push(("Prepare", on(app(&h).ui.cut.view, meshes(&h))));
+    let frozen = frozen(s);
+    out.push(("a frozen job", of_job(&frozen)));
+    let logged = stored::Logged {
+        entry_id: "c-1",
+        machine_name: "File Output",
+        document: "it",
+        path: None,
+        unsaved_changes: false,
+    };
+    stored::write(dir.path(), &frozen, &logged).unwrap();
+    let back = stored::read(dir.path(), "c-1").unwrap().frozen;
+    out.push(("a job from disk", of_job(&back)));
+    out
+}
+
+/// What the plan keeps: what Prepare shows as Kept without a colour.
+fn kept(s: &SharedSession) -> flatcraft_path::KeptMaterial {
+    let plan = frozen(s).steps[0].result.as_ref().unwrap().plan.clone();
+    (*plan.kept).clone()
+}
+
+/// The colour covers what stays, and nothing else, at every point of a
+/// 1 mm grid that is not at a cut. Returns how many points it covers.
+#[track_caller]
+fn covers_what_stays(what: &str, dir: &tempfile::TempDir, s: &SharedSession) -> usize {
+    let kept = kept(s);
+    let mut seen = 0;
+    for (place, coloured) in everywhere(dir, s) {
+        let mut wrong = Vec::new();
+        for x in 0..200 {
+            for y in 0..200 {
+                let p = kurbo::Point::new(f64::from(x) + 0.37, f64::from(y) + 0.41);
+                if !kept.is_clear(p, 0.2) {
+                    continue;
+                }
+                seen += usize::from(kept.is_kept(p));
+                if coloured(p) != kept.is_kept(p) {
+                    wrong.push(p);
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{what}, {place}: {} points, like {:?}, which stays: {}",
+            wrong.len(),
+            wrong[0],
+            kept.is_kept(wrong[0])
+        );
+    }
+    seen
+}
+
+fn words(s: &SharedSession, text: &str, letter_spacing: f64) -> u64 {
+    let params = json!({
+        "text": text,
+        "font": { "family": "IBM Plex Sans", "style": "SemiBold" },
+        "size_mm": 40,
+        "letter_spacing_mm": letter_spacing,
+        "at": { "x": 20, "y": 80 },
+    });
+    run(s, "object.text", params)["id"].as_u64().unwrap()
+}
+
+/// A gift tag with its hole as a path of its own, a frame whose hole is in
+/// the same path, a tag with a ring drawn inside the hole of another, an
+/// open line across it, and strokes without a fill.
+const HOLES: [(&str, &str); 5] = [
+    (
+        "a tag",
+        r#"<path d="M20 20H80V90H20Z"/><circle cx="50" cy="32" r="6"/>"#,
+    ),
+    (
+        "one path",
+        r#"<path fill-rule="evenodd" d="M20 20H80V90H20Z M30 30H70V60H30Z"/>"#,
+    ),
+    (
+        "an island in a hole",
+        r#"<path d="M20 20H120V120H20Z"/><path d="M40 40H100V100H40Z"/><path d="M60 60H80V80H60Z"/>"#,
+    ),
+    (
+        "an open line",
+        r#"<path d="M20 20H80V90H20Z"/><path fill="none" stroke="black" stroke-width="0.1" d="M30 30H70V60"/>"#,
+    ),
+    (
+        "strokes",
+        r#"<g fill="none" stroke="black" stroke-width="0.1"><path d="M20 20H80V90H20Z"/><circle cx="50" cy="42" r="12"/></g>"#,
+    ),
+];
+
+#[test]
+fn the_colour_leaves_the_holes_of_letters_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    words(&s, "OA8", 0.0);
+    colour(&s, 1, "#D62828");
+    assert!(covers_what_stays("OA8", &dir, &s) > 400);
+}
+
+#[test]
+fn the_colour_leaves_the_holes_of_a_drawing_open() {
+    for (what, svg) in HOLES {
+        for mode in [
+            "object_outlines",
+            "all_lines",
+            "visible_outline",
+            "merged_outline",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = session(&dir);
+            import(&s, svg);
+            let params = json!({ "ids": [], "mode": mode });
+            run(&s, "object.set_cut_options", params);
+            select(&s, &[]);
+            colour(&s, 1, "#D62828");
+            let seen = covers_what_stays(&format!("{what}, {mode}"), &dir, &s);
+            assert!(seen > 400, "{what}, {mode}: {seen}");
+        }
+    }
+}
+
+#[test]
+fn the_colour_leaves_the_holes_of_a_picture_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut px = tiny_skia::Pixmap::new(400, 400).unwrap();
+    px.fill(tiny_skia::Color::WHITE);
+    for (grey, at, side) in [(0, 40.0, 320.0), (255, 120.0, 160.0), (0, 170.0, 60.0)] {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color_rgba8(grey, grey, grey, 255);
+        let r = tiny_skia::Rect::from_xywh(at, at, side, side).unwrap();
+        px.fill_rect(r, &paint, tiny_skia::Transform::identity(), None);
+    }
+    let png = dir.path().join("frame.png");
+    px.save_png(&png).unwrap();
+    run(&s, "object.import", json!({ "path": png }));
+    select(&s, &[]);
+    colour(&s, 1, "#D62828");
+    assert!(covers_what_stays("a picture", &dir, &s) > 400);
+}
+
+/// Turned and mirrored, by hand and for material cut from the back.
+#[test]
+fn turned_and_mirrored_holes_stay_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import(&s, HOLES[0].1);
+    run(&s, "object.rotate", json!({ "ids": [id], "degrees": 30 }));
+    run(
+        &s,
+        "object.mirror",
+        json!({ "ids": [id], "axis": "horizontal" }),
+    );
+    select(&s, &[]);
+    colour(&s, 1, "#D62828");
+    covers_what_stays("turned", &dir, &s);
+    run(&s, "job.set_mirror", json!({ "mirror": "layout" }));
+    covers_what_stays("cut from the back", &dir, &s);
+}
+
+/// Shapes of one object that lie partly on each other cut no hole into each
+/// other, and the holes of each stay open where nothing lies over them.
+#[test]
+fn overlapping_shapes_stay_whole_and_keep_their_holes() {
+    let two = r#"<path d="M20 20H80V80H20Z"/><path d="M60 40H120V100H60Z"/><circle cx="35" cy="35" r="8"/><circle cx="105" cy="85" r="8"/><circle cx="70" cy="60" r="6"/>"#;
+    let points = [
+        (25.3, 70.1, true),
+        (75.3, 45.1, true),
+        (115.3, 50.1, true),
+        (35.3, 35.1, false),
+        (105.3, 85.1, false),
+        // The hole lies in both.
+        (70.3, 60.1, false),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import(&s, two);
+    colour(&s, 1, "#D62828");
+    for (place, coloured) in everywhere(&dir, &s) {
+        for (x, y, want) in points {
+            let got = coloured(kurbo::Point::new(x, y));
+            assert_eq!(got, want, "{place}: {x} {y}");
+        }
+    }
+    // Letters pushed into each other: every ring that crosses no other one
+    // is a hole, and nothing of a letter is missing.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    words(&s, "OOO", -4.0);
+    colour(&s, 1, "#D62828");
+    let paths = {
+        let g = s.lock().unwrap();
+        let o = &g.doc().document.objects[0];
+        let at = o.transform.affine(o.local_bounds);
+        o.geometry.iter().map(|p| at * &p.path).collect::<Vec<_>>()
+    };
+    use kurbo::Shape as _;
+    let area = |p: &kurbo::BezPath| p.area().abs();
+    let mut rings = paths;
+    rings.sort_by(|a, b| area(b).total_cmp(&area(a)));
+    assert_eq!(rings.len(), 6, "three letters and their middles");
+    let (outer, inner) = rings.split_at(3);
+    for (place, coloured) in everywhere(&dir, &s) {
+        for x in 0..150 {
+            for y in 0..100 {
+                let p = kurbo::Point::new(f64::from(x) + 0.37, f64::from(y) + 0.41);
+                let near = rings.iter().any(|r| {
+                    r.segments().any(|s| {
+                        use kurbo::ParamCurveNearest as _;
+                        s.nearest(p, 0.01).distance_sq < 0.04
+                    })
+                });
+                let on = |r: &kurbo::BezPath| r.contains(p);
+                // A letter without its own middle, whichever covers it.
+                let want = outer.iter().any(|o| {
+                    let mine = |i: &&kurbo::BezPath| {
+                        let (a, b) = (i.bounding_box(), o.bounding_box());
+                        a.x0 > b.x0 && a.x1 < b.x1
+                    };
+                    on(o) && !inner.iter().filter(mine).any(on)
+                });
+                if !near {
+                    assert_eq!(coloured(p), want, "{place}: {p:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The same shape twice, a hair apart, as drawing apps write a fill and its
+/// outline: it is one shape, never an empty one.
+#[test]
+fn a_shape_drawn_twice_is_filled_once() {
+    let twice = r#"<path d="M20 20H80V80H20Z"/><path fill="none" stroke="black" stroke-width="0.1" d="M20.01 20.01H79.99V79.99H20.01Z"/>"#;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import(&s, twice);
+    colour(&s, 1, "#D62828");
+    for (place, coloured) in everywhere(&dir, &s) {
+        assert!(coloured(kurbo::Point::new(50.3, 50.1)), "{place}");
+    }
+}
+
+/// A ring to fold along or that is not cut at all takes nothing out.
+#[test]
+fn a_ring_that_is_not_cut_through_is_no_hole() {
+    for style in ["fold", "none"] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let id = import(&s, HOLES[0].1);
+        let params = json!({ "id": id, "shapes": [{ "shape": 1, "hole": 1 }], "style": style });
+        run(&s, "shape.set_line_style", params);
+        select(&s, &[]);
+        colour(&s, 1, "#D62828");
+        for (place, coloured) in everywhere(&dir, &s) {
+            assert!(coloured(kurbo::Point::new(50.3, 32.1)), "{place} {style}");
+        }
+    }
+}

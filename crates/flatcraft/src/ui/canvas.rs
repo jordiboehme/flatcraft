@@ -16,11 +16,13 @@ use super::help::{self, PrepareKey};
 use super::prepare::{Drag, NUDGE_BURST, Nudge, ObjView, PrepareState, SelectTool, Snapshot};
 use super::theme::Tokens;
 use super::{Action, fonts};
-use super::{auto_group, canvas_snap, context_menu, inside};
+use super::{auto_group, canvas_snap, context_menu, covered, inside};
 use flatcraft_core::document::ObjectId;
+use flatcraft_core::geometry::FillRule;
 use flatcraft_core::line_style::LineStyle;
 use flatcraft_core::test_pattern::PatternSize;
 use flatcraft_engine::lasso::{self, Lasso, Outlines};
+use flatcraft_engine::line_styles::{CutAs, RingStyles};
 
 /// Points per millimetre at 100 %: the CSS reference of 96 points per inch.
 pub const PX_PER_MM_100: f32 = 96.0 / 25.4;
@@ -1192,7 +1194,6 @@ fn near_outline(o: &ObjView, mm: kurbo::Point, reach: f64) -> bool {
 /// Whether `mm` lies in a filled area of `o`: inside a filled path by its
 /// fill rule (a hole of an even-odd sheet is not filled).
 fn in_fill(o: &ObjView, mm: kurbo::Point) -> bool {
-    use flatcraft_core::geometry::FillRule;
     let p = mm - o.transform.center_mm.to_vec2();
     let mut paths: std::collections::BTreeMap<usize, (FillRule, i32)> = Default::default();
     for l in &o.shape.lines {
@@ -2255,28 +2256,9 @@ pub(crate) fn draw_material_fills(
     }
 }
 
-/// The closed lines of one object, path by path, each with the rule it
-/// is filled by: its own, even-odd for a path that is not filled. Open
-/// lines fill nothing. The one rule for what a material colour covers:
-/// Layout, Prepare and Jobs all fill by it.
-pub(crate) fn closed_paths(
-    lines: &[super::prepare::Line],
-) -> Vec<(flatcraft_core::geometry::FillRule, Vec<Vec<kurbo::Point>>)> {
-    use flatcraft_core::geometry::FillRule;
-    let mut paths: std::collections::BTreeMap<usize, (FillRule, Vec<Vec<kurbo::Point>>)> =
-        Default::default();
-    for l in lines.iter().filter(|l| l.closed && l.points.len() > 2) {
-        paths
-            .entry(l.path)
-            .or_insert_with(|| (l.fill.unwrap_or(FillRule::EvenOdd), Vec::new()))
-            .1
-            .push(l.points.clone());
-    }
-    paths.into_values().collect()
-}
-
 /// The material colour meshes of a canvas: one per object, in the
-/// object's own mm, kept while its shape stays the same one. A move, the
+/// object's own mm, kept while its shape stays the same one and is cut the
+/// same way ([`super::covered`]). A move, the
 /// mirror, the active step, "All steps" and a hidden step change no
 /// shape, so they build no mesh. Not kept by the document's revision: a
 /// big shape lands from its worker without a new one.
@@ -2294,8 +2276,22 @@ pub struct FillMeshes {
 struct ObjectMesh {
     /// The shape it fills, held so its address is never another's.
     shape: std::sync::Arc<super::prepare::Shape>,
+    mode: flatcraft_core::document::CutMode,
+    styles: Option<std::sync::Arc<RingStyles>>,
     mesh: std::sync::Arc<egui::Mesh>,
     bounds: kurbo::Rect,
+}
+
+impl ObjectMesh {
+    fn fits(&self, o: &ObjView) -> bool {
+        let same = |a: &std::sync::Arc<RingStyles>, b| std::sync::Arc::ptr_eq(a, b) || a == b;
+        std::sync::Arc::ptr_eq(&self.shape, &o.shape)
+            && self.mode == o.cut.mode
+            && match (&self.styles, &o.line_styles) {
+                (Some(a), Some(b)) => same(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            }
+    }
 }
 
 impl FillMeshes {
@@ -2305,17 +2301,17 @@ impl FillMeshes {
     }
 
     fn of(&mut self, o: &ObjView) -> &ObjectMesh {
-        let fresh = self
-            .by_object
-            .get(&o.id)
-            .is_some_and(|m| std::sync::Arc::ptr_eq(&m.shape, &o.shape));
-        if !fresh {
-            let mesh = mm_fill_mesh(&closed_paths(&o.shape.lines));
+        if !self.by_object.get(&o.id).is_some_and(|m| m.fits(o)) {
+            let cut = CutAs::of(o.cut.mode, o.line_styles.as_deref());
+            let mesh = colour_mesh(&o.shape.lines, &cut, &mut FillBudget::unlimited());
+            let mesh = mesh.unwrap_or_default();
             self.built += 1;
             self.by_object.insert(
                 o.id,
                 ObjectMesh {
                     shape: std::sync::Arc::clone(&o.shape),
+                    mode: o.cut.mode,
+                    styles: o.line_styles.clone(),
                     bounds: mesh_bounds(&mesh),
                     mesh: std::sync::Arc::new(mesh),
                 },
@@ -2373,15 +2369,6 @@ pub(crate) fn material_fills_of(
     out
 }
 
-/// One mesh, in white, of several closed paths in mm, each filled by
-/// its own rule: a path is its rings together (a ring inside a ring is a
-/// hole under even-odd).
-pub(crate) fn mm_fill_mesh(
-    paths: &[(flatcraft_core::geometry::FillRule, Vec<Vec<kurbo::Point>>)],
-) -> egui::Mesh {
-    mm_fill_mesh_within(paths, &mut FillBudget::unlimited()).unwrap_or_default()
-}
-
 /// How much work fills may still be. A design's own shapes have no limit;
 /// those of a job read back from disk do: somebody can edit the file so
 /// that its fill never ends or takes all memory.
@@ -2411,20 +2398,41 @@ impl FillBudget {
     }
 }
 
-/// [`mm_fill_mesh`] within `budget`; `None` when that is used up.
-pub(crate) fn mm_fill_mesh_within(
-    paths: &[(flatcraft_core::geometry::FillRule, Vec<Vec<kurbo::Point>>)],
+/// One mesh, in white, of what a material colour covers of an object: its
+/// closed `lines`, in mm, without its holes ([`covered::areas`]). `None` when
+/// `budget` is used up.
+pub(crate) fn colour_mesh(
+    lines: &[super::prepare::Line],
+    cut: &CutAs,
     budget: &mut FillBudget,
 ) -> Option<egui::Mesh> {
     let mut mesh = egui::Mesh::default();
-    for (rule, rings) in paths {
-        let rings: Vec<Vec<Pos2>> = rings
-            .iter()
-            .map(|r| r.iter().map(|p| pos2(p.x as f32, p.y as f32)).collect())
-            .collect();
-        mesh.append(fill_mesh_within(&rings, *rule, Color32::WHITE, budget)?);
+    for area in covered::areas(lines, cut, budget)? {
+        let shapes: Vec<_> = std::iter::once(&area.shape).chain(&area.holes).collect();
+        mesh.append(area_mesh(&shapes, budget)?);
     }
     Some(mesh)
+}
+
+/// The mesh, in white, of one shape in mm. `None` when `budget` is used up.
+pub(crate) fn mm_fill_mesh(
+    shape: &covered::Filled<'_>,
+    budget: &mut FillBudget,
+) -> Option<egui::Mesh> {
+    area_mesh(&[shape], budget)
+}
+
+fn area_mesh(shapes: &[&covered::Filled<'_>], budget: &mut FillBudget) -> Option<egui::Mesh> {
+    let shapes: Vec<(FillRule, Vec<Vec<Pos2>>)> = shapes
+        .iter()
+        .map(|(rule, rings)| {
+            let point = |p: &kurbo::Point| pos2(p.x as f32, p.y as f32);
+            let rings = rings.iter().map(|r| r.iter().map(point).collect());
+            (*rule, rings.collect())
+        })
+        .collect();
+    let shapes: Vec<_> = shapes.iter().map(|(rule, r)| (*rule, &r[..])).collect();
+    fill_mesh_within(&shapes, Color32::WHITE, budget)
 }
 
 /// A mesh that fills `rings` by `rule`: the area cut in horizontal slabs
@@ -2442,38 +2450,43 @@ pub(crate) fn fill_mesh(
     rule: flatcraft_core::geometry::FillRule,
     colour: Color32,
 ) -> egui::Mesh {
-    fill_mesh_within(rings, rule, colour, &mut FillBudget::unlimited()).unwrap_or_default()
+    fill_mesh_within(&[(rule, rings)], colour, &mut FillBudget::unlimited()).unwrap_or_default()
 }
 
-/// [`fill_mesh`] within `budget`; `None` when that is used up.
+/// [`fill_mesh`] of the first of `shapes`, each filled by its own rule and
+/// turned around where one of the others lies ([`covered::Area`]), within
+/// `budget`; `None` when that is used up.
 fn fill_mesh_within(
-    rings: &[Vec<Pos2>],
-    rule: flatcraft_core::geometry::FillRule,
+    shapes: &[(FillRule, &[Vec<Pos2>])],
     colour: Color32,
     budget: &mut FillBudget,
 ) -> Option<egui::Mesh> {
-    use flatcraft_core::geometry::FillRule;
-    // Each edge top down, with its direction.
-    let mut edges: Vec<(Pos2, Pos2, i32)> = Vec::new();
-    for r in rings {
+    // Each edge top down, with its direction and its shape.
+    let mut edges: Vec<(Pos2, Pos2, i32, usize)> = Vec::new();
+    let rings = || {
+        let all = shapes.iter().enumerate();
+        all.flat_map(|(n, (_, rings))| rings.iter().map(move |r| (n, r)))
+    };
+    for (n, r) in rings() {
         for (i, a) in r.iter().enumerate() {
             let b = r[(i + 1) % r.len()];
             if a.y < b.y {
-                edges.push((*a, b, 1));
+                edges.push((*a, b, 1, n));
             } else if a.y > b.y {
-                edges.push((b, *a, -1));
+                edges.push((b, *a, -1, n));
             }
         }
     }
     edges.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
-    let mut ys: Vec<f32> = rings.iter().flatten().map(|p| p.y).collect();
+    let mut ys: Vec<f32> = rings().flat_map(|(_, r)| r).map(|p| p.y).collect();
     ys.sort_by(f32::total_cmp);
     ys.dedup();
-    let inside = |w: i32| match rule {
+    let inside = |n: usize, w: i32| match shapes[n].0 {
         FillRule::NonZero => w != 0,
         FillRule::EvenOdd => w % 2 != 0,
     };
-    let x_at = |(a, b, _): &(Pos2, Pos2, i32), y: f32| a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y);
+    let x_at =
+        |(a, b, ..): &(Pos2, Pos2, i32, usize), y: f32| a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y);
     let mut mesh = egui::Mesh::default();
     let mut next = 0;
     let mut active: Vec<usize> = Vec::new();
@@ -2482,6 +2495,7 @@ fn fill_mesh_within(
     // edge and their top. `spans` are the ones of the slab at hand.
     let mut open: Vec<(usize, usize, f32)> = Vec::new();
     let mut spans: Vec<(usize, usize, f32)> = Vec::new();
+    let mut winding = vec![0; shapes.len()];
     let mut quads = budget.quads;
     let mut close = |(s, e, y0): (usize, usize, f32), y1: f32| {
         FillBudget::take(&mut quads, 1)?;
@@ -2537,16 +2551,27 @@ fn fill_mesh_within(
             continue;
         }
         spans.clear();
-        let mut winding = 0;
+        // The winding of each shape, and how many of the others lie here.
+        winding.fill(0);
+        let (mut own, mut over) = (false, 0usize);
         let mut start: Option<usize> = None;
         for &(_, i) in &cross {
-            let e = &edges[i];
-            let before = inside(winding);
-            winding += e.2;
-            if !before && inside(winding) {
+            let (.., by, n) = edges[i];
+            let before = own != (over > 0);
+            let was = inside(n, winding[n]);
+            winding[n] += by;
+            let is = inside(n, winding[n]);
+            match (n, was, is) {
+                (0, ..) => own = is,
+                (_, false, true) => over += 1,
+                (_, true, false) => over -= 1,
+                _ => {}
+            }
+            let now = own != (over > 0);
+            if !before && now {
                 start = Some(i);
             } else if before
-                && !inside(winding)
+                && !now
                 && let Some(s) = start.take()
             {
                 spans.push((s, i, y0));
@@ -4849,8 +4874,7 @@ mod tests {
                 ..FillBudget::unlimited()
             };
             let rings = std::slice::from_ref(&ring);
-            let rule = flatcraft_core::geometry::FillRule::NonZero;
-            fill_mesh_within(rings, rule, Color32::RED, &mut budget)
+            fill_mesh_within(&[(FillRule::NonZero, rings)], Color32::RED, &mut budget)
         };
         let whole = fill(u64::MAX, u64::MAX).expect("no limit");
         assert!(whole.vertices.len() / 4 > 20, "{}", whole.vertices.len());
@@ -5054,17 +5078,28 @@ mod tests {
     }
 
     #[test]
-    fn a_mm_mesh_fills_each_path_by_its_rule() {
+    fn a_mm_mesh_fills_by_its_rule_and_leaves_its_holes_out() {
         let pt = |p: &Pos2| kurbo::Point::new(f64::from(p.x), f64::from(p.y));
         let ring = |r: Vec<Pos2>| r.iter().map(pt).collect::<Vec<_>>();
-        let m = mm_fill_mesh(&[
-            (
-                FillRule::EvenOdd,
-                vec![ring(square(0.0, 0.0, 30.0)), ring(square(10.0, 10.0, 10.0))],
-            ),
-            (FillRule::NonZero, vec![ring(square(50.0, 0.0, 10.0))]),
-        ]);
-        assert!((tri_area(&m) - 900.0).abs() < 1e-3);
+        let frame = [ring(square(0.0, 0.0, 30.0)), ring(square(10.0, 10.0, 10.0))];
+        let frame: Vec<&[kurbo::Point]> = frame.iter().map(|r| &r[..]).collect();
+        for (rule, want) in [(FillRule::EvenOdd, 800.0), (FillRule::NonZero, 900.0)] {
+            let shape = (rule, frame.clone());
+            let m = mm_fill_mesh(&shape, &mut FillBudget::unlimited()).unwrap();
+            assert!((tri_area(&m) - want).abs() < 1e-3);
+            assert!(m.vertices.iter().all(|v| v.color == Color32::WHITE));
+        }
+        // A hole beside the shape's own, and one across that: turned around.
+        let shape = (FillRule::EvenOdd, frame);
+        let holes = [square(2.0, 2.0, 5.0), square(5.0, 12.0, 10.0)];
+        let holes = holes.map(ring);
+        let holes = [0, 1].map(|i: usize| (FillRule::EvenOdd, vec![&holes[i][..]]));
+        let m = area_mesh(
+            &[&shape, &holes[0], &holes[1]],
+            &mut FillBudget::unlimited(),
+        )
+        .unwrap();
+        assert!((tri_area(&m) - (800.0 - 25.0 - 60.0 + 40.0)).abs() < 1e-3);
         assert!(m.vertices.iter().all(|v| v.color == Color32::WHITE));
     }
 

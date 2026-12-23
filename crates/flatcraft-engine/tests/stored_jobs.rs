@@ -1395,6 +1395,8 @@ fn a_version_1_file_reads_to_the_same_values_forever() {
                 },
             }]),
             place: kurbo::Affine::new([1.0, 0.0, 0.0, -1.0, 10.0, 20.0]),
+            // The file is older than this.
+            cut: flatcraft_engine::line_styles::CutAs::default(),
         }],
     };
     assert_eq!(job.steps[0], expected);
