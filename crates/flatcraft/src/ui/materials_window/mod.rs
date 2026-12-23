@@ -117,6 +117,9 @@ pub struct MaterialsWindowState {
     /// Typed notes that could not be saved, by material: the field shows
     /// them again, so nothing typed is lost.
     unsaved_notes: std::collections::BTreeMap<String, String>,
+    /// The frame in which the window was kept open for such notes. It is
+    /// kept open once: the next close goes through.
+    held_open: Option<u64>,
     /// The graph's view and what it drew last frame.
     graph: graph::GraphState,
     /// The open form (one at a time).
@@ -1207,13 +1210,13 @@ impl FlatCraftApp {
                 }
             }
             Form::Delete(mut d) => {
-                // Notes typed for it go with it.
-                st.unsaved_notes.remove(&d.id);
-                if st.notes.as_ref().is_some_and(|n| n.id == d.id) {
-                    st.notes = None;
-                }
                 match lock(&self.session).delete_material(&d.id) {
                     Ok(()) => {
+                        // Notes typed for it go with it.
+                        st.unsaved_notes.remove(&d.id);
+                        if st.notes.as_ref().is_some_and(|n| n.id == d.id) {
+                            st.notes = None;
+                        }
                         if st.selected.as_ref() == Some(&d.id) {
                             st.selected = None;
                         }
@@ -1268,6 +1271,30 @@ impl FlatCraftApp {
             st.notes = None;
         }
         st.unsaved_notes.insert(material, text);
+    }
+
+    /// The window is asked to close: saves the typed notes. Whether it has
+    /// to stay open because some could not be saved, so the person can read
+    /// why. The same request may ask twice in one frame (`logic` and
+    /// [`super::shell`]).
+    pub(crate) fn notes_hold_the_window(&mut self, ctx: &egui::Context) -> bool {
+        let frame = ctx.cumulative_frame_nr();
+        if self.ui.materials.held_open == Some(frame) {
+            return true;
+        }
+        let mut said = Vec::new();
+        self.save_typed_notes(&mut said);
+        self.apply(ctx, said);
+        let st = &mut self.ui.materials;
+        if st.unsaved_notes.is_empty() {
+            st.held_open = None;
+            return false;
+        }
+        if st.held_open.is_some() {
+            return false;
+        }
+        st.held_open = Some(frame);
+        true
     }
 
     /// Saves the notes that were typed and not saved yet: the person goes

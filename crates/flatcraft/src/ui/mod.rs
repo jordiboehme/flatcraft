@@ -6190,11 +6190,13 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
     if !ctx.input(|i| i.viewport().close_requested()) {
         return;
     }
-    // Whatever the answers are: notes typed in Materials and not left yet
-    // are saved. A refusal shows when the window stays.
-    let mut said = Vec::new();
-    app.save_typed_notes(&mut said);
-    app.apply(ctx, said);
+    // Notes typed in Materials and not left yet are saved, whatever the
+    // answers are. When that fails the window stays, once, with the reason.
+    if app.notes_hold_the_window(ctx) {
+        app.ui.closing = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        return;
+    }
     if app.ui.closing {
         return;
     }

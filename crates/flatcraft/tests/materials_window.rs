@@ -4687,3 +4687,120 @@ fn a_click_out_of_the_notes_counts() {
     assert_eq!(stored_notes(&s, "copy-paper").as_deref(), Some("Curls."));
     assert_eq!(state(&s).2, records + 1, "the setting");
 }
+
+// ------------------------------------------------- notes that cannot be written
+
+/// Puts a file where the folder of the own materials goes, so nothing there
+/// can be written; dropped, all is as it was.
+struct Blocked {
+    own: std::path::PathBuf,
+    away: std::path::PathBuf,
+    had: bool,
+}
+
+impl Blocked {
+    fn new(dir: &tempfile::TempDir) -> Self {
+        let own = dir.path().join("materials");
+        let away = dir.path().join("materials-away");
+        let had = own.exists();
+        if had {
+            std::fs::rename(&own, &away).unwrap();
+        }
+        std::fs::write(&own, "in the way").unwrap();
+        Self { own, away, had }
+    }
+}
+
+impl Drop for Blocked {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.own).unwrap();
+        if self.had {
+            std::fs::rename(&self.away, &self.own).unwrap();
+        }
+    }
+}
+
+/// The person closes the window; returns whether it stays.
+fn close_the_window(h: &mut AppHarness) -> bool {
+    let got = common::capture(h, |h| {
+        let id = egui::ViewportId::ROOT;
+        let viewport = h.input_mut().viewports.entry(id).or_default();
+        viewport.events.push(egui::ViewportEvent::Close);
+        h.step();
+        let viewport = h.input_mut().viewports.entry(id).or_default();
+        viewport.events.clear();
+        h.run_plan();
+    });
+    got.viewport.contains(&egui::ViewportCommand::CancelClose)
+}
+
+/// Notes that cannot be saved hold the window once, with the reason; the
+/// second close goes through. Notes that can be saved hold nothing.
+#[test]
+fn notes_that_cannot_be_saved_hold_the_window_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    type_notes(&mut h, "Curls.");
+    let blocked = Blocked::new(&dir);
+    assert!(close_the_window(&mut h), "the first close");
+    assert_eq!(notices(&h).len(), 1, "why: {:?}", notices(&h));
+    let field = in_window(&h, Role::MultilineTextInput, text::NOTES_FIELD);
+    assert_eq!(field.value().as_deref(), Some("Curls."), "still there");
+    assert!(!close_the_window(&mut h), "the second close");
+    drop(blocked);
+    assert!(!close_the_window(&mut h));
+    assert_eq!(stored_notes(&s, "copy-paper").as_deref(), Some("Curls."));
+    // Another time it holds again.
+    type_notes(&mut h, " Use a new blade.");
+    let _blocked = Blocked::new(&dir);
+    assert!(close_the_window(&mut h), "another time");
+}
+
+/// The system may end FlatCraft without asking the window: the notes are
+/// saved all the same.
+#[test]
+fn the_notes_are_saved_on_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    type_notes(&mut h, "Curls.");
+    eframe::App::on_exit(app_mut(&mut h), None);
+    assert_eq!(stored_notes(&s, "copy-paper").as_deref(), Some("Curls."));
+}
+
+/// Notes go with a material that was deleted, and stay when it could not be.
+#[test]
+fn notes_go_only_with_a_material_that_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let own = own_vinyl(&s, "My vinyl", "");
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, &own);
+    type_notes(&mut h, "Curls.");
+    let blocked = Blocked::new(&dir);
+    press(&mut h, text::DELETE);
+    in_window(&h, Role::Button, text::DELETE_CONFIRM).click();
+    h.run_plan();
+    assert!(st(&h).form_open(), "refused");
+    in_window(&h, Role::Button, text::KEEP).click();
+    h.run_plan();
+    let field = in_window(&h, Role::MultilineTextInput, text::NOTES_FIELD);
+    assert_eq!(field.value().as_deref(), Some("Curls."), "kept");
+    drop(blocked);
+    app_mut(&mut h).ui.toasts.clear();
+    press(&mut h, text::DELETE);
+    // Typed and refused before, saved with the click that left the field or
+    // not: they are gone with the material.
+    in_window(&h, Role::Button, text::DELETE_CONFIRM).click();
+    h.run_plan();
+    assert!(!st(&h).form_open());
+    go(&mut h, Workspace::Jobs);
+    assert_eq!(stored_notes(&s, &own), None);
+    assert_eq!(notices(&h), Vec::<String>::new(), "no word about them");
+}
