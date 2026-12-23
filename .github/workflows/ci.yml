@@ -235,8 +235,8 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
-    # A cold Windows build takes over half an hour.
-    timeout-minutes: 60
+    # A cold Windows build and all tests take about an hour.
+    timeout-minutes: 90
     needs: changes
     if: ${{ needs.changes.outputs.rust == 'true' }}
     runs-on: ${{ matrix.os }}
