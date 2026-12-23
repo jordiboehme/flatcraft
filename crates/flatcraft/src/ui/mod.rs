@@ -2739,8 +2739,8 @@ impl FlatCraftApp {
             }
             // A file that cannot be imported: plain words with only its
             // name. The path is in the notice's card.
-            Err(CommandError::Failed(why)) if let Some(path) = job.work.imports() => {
-                self.toast(unreadable(path, &why).with_reveal(path.to_path_buf()));
+            Err(e) if let Some(path) = job.work.imports() => {
+                self.toast(unreadable(path, &e.to_string()).with_reveal(path.to_path_buf()));
                 return;
             }
             Err(e) => {
@@ -5328,13 +5328,21 @@ pub fn write_failed(path: &Path, e: &CommandError) -> Option<&'static str> {
 /// The notice for a file FlatCraft cannot import: its name, and why as the
 /// line under it, without the path the engine puts before it.
 fn unreadable(path: &Path, why: &str) -> Toast {
-    let shown = path.display().to_string();
-    let why = why.strip_prefix("Failed: ").unwrap_or(why);
-    let why = why.strip_prefix(&shown).unwrap_or(why);
-    let why = why
-        .trim_start_matches(": ")
-        .replace(&shown, &display_name(path));
-    Toast::error(format!("FlatCraft cannot read {}.", display_name(path))).with_detail(why)
+    let (shown, name) = (path.display().to_string(), display_name(path));
+    // "Failed: <path>: <why>", "Not found: file <path>".
+    let why = match why.split_once(&shown) {
+        Some((_, "")) => "The file was not found",
+        Some((_, rest)) => rest.trim_start_matches(": "),
+        None => why.split_once(": ").map_or(why, |(_, rest)| rest),
+    };
+    let mut why = why.replace(&shown, &name);
+    if let Some(first) = why.get(..1) {
+        why.replace_range(..1, &first.to_uppercase());
+    }
+    if !why.ends_with('.') {
+        why.push('.');
+    }
+    Toast::error(format!("FlatCraft cannot read {name}.")).with_detail(why)
 }
 
 /// The text of a command error for a person. Missing things and refusals
