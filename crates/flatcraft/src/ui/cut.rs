@@ -535,6 +535,9 @@ pub struct CutState {
     pub view_doc: Option<u64>,
     /// The move and the length of the roll the view was fitted for.
     view_start: Option<(kurbo::Vec2, f64)>,
+    /// The view as it was fitted, and whether the folded panel's Send stood
+    /// over the end of the canvas where the job starts.
+    view_fitted: Option<(CanvasView, bool)>,
     /// The canvas area of the last frame, in points.
     pub canvas_rect: Rect,
     /// The compact Send block on the canvas in this frame, if it shows:
@@ -760,6 +763,7 @@ impl Default for CutState {
             fit_pending: true,
             view_doc: None,
             view_start: None,
+            view_fitted: None,
             canvas_rect: Rect::NOTHING,
             compact_send_rect: None,
             timeline: Timeline::default(),
@@ -3794,9 +3798,24 @@ fn cut_canvas(
         st.view_start = start;
         st.fit_pending = true;
     }
+    // The folded panel's Send lies over the lower end. A job that starts
+    // there keeps clear of it, unless the person moved the view.
+    let send = start_line(snap)
+        .and(snap.roll)
+        .filter(|r| r.edge == flatcraft_engine::start::Edge::Bottom)
+        .and(st.compact_send_rect);
+    if let Some((view, over)) = st.view_fitted
+        && over != send.is_some()
+        && view == st.view
+    {
+        st.fit_pending = true;
+    }
     if st.fit_pending {
         if let Some(m) = &snap.mat {
             let mut room = canvas::fit_rect(rect);
+            if let Some(send) = send {
+                room.max.y = room.max.y.min(send.top() - metrics::SPACE_8);
+            }
             // The band at the start and its words stand beyond the roll.
             if start_line(snap).is_some() {
                 match snap.roll.map(|r| r.edge) {
@@ -3805,6 +3824,7 @@ fn cut_canvas(
                 }
             }
             st.view = CanvasView::fit(snap.view_rect(m), room);
+            st.view_fitted = Some((st.view, send.is_some()));
         }
         st.fit_pending = false;
     }

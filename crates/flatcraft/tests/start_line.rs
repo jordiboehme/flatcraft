@@ -545,6 +545,31 @@ fn the_mat_card_counts_the_moved_roll() {
     assert!(mat_card(&snap(&mut h)).contains("Uses 530 mm of the roll."));
 }
 
+/// In a small window the Send of the folded panel lies over the canvas. The
+/// band and the words of a job that starts at the lower end stay clear of it,
+/// until the person moves the view.
+#[test]
+fn the_send_card_never_hides_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = jinka(&dir);
+    rect_at(&s, 60.0, 300.0, 60.0, 40.0);
+    let mut h = window(&dir, &s, [900.0, 600.0]);
+    h.run_plan();
+    let send = app(&h).ui.cut.compact_send_rect.expect("a folded panel");
+    let words = h.get_by_label(START_LINE_UNKNOWN).rect();
+    assert!(!send.intersects(words), "{send:?} {words:?}");
+    let view = app(&h).ui.cut.view;
+    let end = view.mm_to_screen(line(&mut h).1);
+    assert!(end.y + 12.0 <= send.top(), "{end:?} {send:?}");
+    // All of the roll that is used shows too.
+    let canvas = app(&h).ui.cut.canvas_rect;
+    assert!(canvas.contains(view.mm_to_screen(Point::new(0.0, 0.0))));
+    app_mut(&mut h).ui.cut.view.offset.y += 40.0;
+    let moved = app(&h).ui.cut.view;
+    h.run_plan();
+    assert_eq!(app(&h).ui.cut.view, moved);
+}
+
 /// The switch takes its room from the Mat, so nothing moves.
 #[test]
 fn the_machine_group_keeps_its_width() {
