@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 
 use flatcraft_core::document::ObjectId;
-use flatcraft_core::offset::{Corners, Side};
+use flatcraft_core::offset::{Corners, Ends, Side};
 use flatcraft_engine::offset::object::{apply, rebase, transform_of};
 use flatcraft_engine::offset::*;
 use flatcraft_engine::session::Session;
@@ -22,8 +22,19 @@ fn params(d: f64, side: Side, corners: Corners, fill_holes: bool) -> Params {
         distance_mm: d,
         side,
         corners,
+        ends: None,
         fill_holes,
     }
+}
+/// The outline of one line 3 mm thick.
+fn thick(points: Vec<[f64; 2]>, closed: bool, corners: Corners, ends: Option<Ends>) -> Outline {
+    let p = params(1.5, Side::Outside, corners, false);
+    compute(&line(points, closed, Params { ends, ..p }))
+}
+/// The box as (x0, y0, x1, y1), to the hundredth.
+fn box_of(o: &Outline) -> [f64; 4] {
+    let b = o.bounds().unwrap();
+    [b.x0, b.y0, b.x1, b.y1].map(|v| (v * 100.0).round() / 100.0 + 0.0)
 }
 fn input(area: Vec<Vec<[f64; 2]>>, p: Params) -> Input {
     Input {
@@ -595,6 +606,7 @@ fn apply_makes_an_unpainted_outline_object_built_at_identity() {
         distance_mm: 3.0,
         side: Side::Outside,
         corners: Corners::Round,
+        ends: None,
         fill_holes: true,
         cut_original: false,
         basis: Default::default(),
@@ -806,5 +818,157 @@ fn a_closed_line_drawn_back_to_its_start_is_a_clean_band() {
         for r in &got.rings {
             assert!(r.len() <= 8, "{id}: a sharp square ring, no spike: {r:?}");
         }
+    }
+}
+
+// ---------------------------------------------------------------- line ends
+
+#[test]
+fn each_end_reaches_as_far_as_it_says() {
+    let bar = vec![[0.0, 0.0], [20.0, 0.0]];
+    for (ends, over) in [(Ends::Flat, 0.0), (Ends::Square, 1.5), (Ends::Round, 1.5)] {
+        for corners in [Corners::Round, Corners::Sharp] {
+            let o = thick(bar.clone(), false, corners, Some(ends));
+            assert_eq!(o.rings.len(), 1);
+            let want = [-over, -1.5, 20.0 + over, 1.5].map(|v| v + 0.0);
+            assert_eq!(box_of(&o), want, "{ends:?} {corners:?}");
+            let round = ends == Ends::Round;
+            assert_eq!(o.rings[0].len() > 4, round, "{ends:?} {corners:?}");
+        }
+    }
+}
+
+#[test]
+fn ends_and_corners_are_apart() {
+    let l = vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0]];
+    let has = |o: &Outline, x: f64, y: f64| {
+        let at = |p: &[f64; 2]| close(p[0], x, 1e-3) && close(p[1], y, 1e-3);
+        o.rings.iter().flatten().any(at)
+    };
+    // The outer corner of the L is pointed, the end at the start is an arc.
+    let o = thick(l.clone(), false, Corners::Sharp, Some(Ends::Round));
+    assert!(has(&o, 21.5, -1.5) && !has(&o, -1.5, -1.5), "{:?}", o.rings);
+    let o = thick(l, false, Corners::Round, Some(Ends::Square));
+    assert!(!has(&o, 21.5, -1.5) && has(&o, -1.5, -1.5), "{:?}", o.rings);
+}
+
+/// A dot of handwriting is a short stroke: a flat bar of it is a sliver.
+#[test]
+fn a_dot_stays_a_dot_with_every_end() {
+    for ends in [Ends::Round, Ends::Square, Ends::Flat] {
+        let o = thick(vec![[5.0, 5.0]], false, Corners::Round, Some(ends));
+        assert_eq!(box_of(&o), [3.5, 3.5, 6.5, 6.5], "{ends:?}");
+        assert_eq!(o.rings[0].len() == 4, ends != Ends::Round, "{ends:?}");
+    }
+    let short = vec![[5.0, 5.0], [5.5, 5.0]];
+    for ends in [Ends::Square, Ends::Flat] {
+        let o = thick(short.clone(), false, Corners::Round, Some(ends));
+        assert_eq!(box_of(&o), [3.75, 3.5, 6.75, 6.5], "{ends:?}");
+    }
+    // Half the thickness long is a line again.
+    let line = vec![[0.0, 0.0], [1.5, 0.0]];
+    let o = thick(line, false, Corners::Round, Some(Ends::Flat));
+    assert_eq!(box_of(&o), [0.0, -1.5, 1.5, 1.5]);
+}
+
+#[test]
+fn without_ends_nothing_changes() {
+    let short = vec![[0.0, 0.0], [0.5, 0.0]];
+    let o = thick(short, false, Corners::Sharp, None);
+    assert_eq!(box_of(&o), [-1.5, -1.5, 2.0, 1.5]);
+    let bar = vec![[0.0, 0.0], [20.0, 0.0]];
+    for (corners, ends) in [
+        (Corners::Round, Ends::Round),
+        (Corners::Sharp, Ends::Square),
+    ] {
+        let old = thick(bar.clone(), false, corners, None);
+        assert_eq!(old, thick(bar.clone(), false, corners, Some(ends)));
+    }
+}
+
+/// An o whose ends almost touch is a ring: its hole stays, and the ends
+/// leave no notch.
+#[test]
+fn a_handwritten_loop_keeps_its_hole() {
+    let mut s = common::session(&common::dirs());
+    let body = r##"<path d="M9 5 A4 4 0 1 1 8.99999 4.995" fill="none" stroke="#000" stroke-width="0.1"/>"##;
+    let id = svg_object(&mut s, "o", 10.0, body, 0.0, 0.0);
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    let p = params(1.5, Side::Outside, Corners::Round, false);
+    let ends = Some(Ends::Flat);
+    let made = compute(&input_of(&[o], Params { ends, ..p }));
+    assert_eq!(made.rings.len(), 2, "{:?}", made.bounds());
+    let c = made.bounds().unwrap().center();
+    for p in made.rings.iter().flatten() {
+        let r = (p[0] - c.x).hypot(p[1] - c.y);
+        let off = (r - 5.5).abs().min((r - 2.5).abs());
+        assert!(off < 0.02, "{p:?} is {r} from the middle");
+    }
+}
+
+#[test]
+fn only_lines_tells_lines_from_shapes() {
+    let mut s = common::session(&common::dirs());
+    let stroke = r##"<path d="M1 1 L9 9" fill="none" stroke="#000" stroke-width="0.1"/>"##;
+    let a = svg_object(&mut s, "line", 10.0, stroke, 0.0, 0.0);
+    let b = square_object(&mut s, "square", 10.0, 20.0, 0.0);
+    let get = |id| s.doc().document.get(ObjectId(id)).unwrap();
+    assert!(only_lines(&[get(a)]));
+    assert!(!only_lines(&[get(b)]));
+    assert!(!only_lines(&[get(a), get(b)]));
+    assert!(!only_lines(&[]));
+    let mut empty = get(a).clone();
+    empty.geometry = Arc::default();
+    assert!(!only_lines(&[&empty]));
+    assert!(only_lines(&[&empty, get(a)]));
+}
+
+#[test]
+fn has_lines_finds_a_line_beside_a_shape() {
+    let mut s = common::session(&common::dirs());
+    let stroke = r##"<path d="M1 1 L9 9" fill="none" stroke="#000" stroke-width="0.1"/>"##;
+    let a = svg_object(&mut s, "line", 10.0, stroke, 0.0, 0.0);
+    let b = square_object(&mut s, "square", 10.0, 20.0, 0.0);
+    let get = |id| s.doc().document.get(ObjectId(id)).unwrap();
+    assert!(has_lines(&[get(a)]) && has_lines(&[get(b), get(a)]));
+    assert!(!has_lines(&[get(b)]) && !has_lines(&[]));
+}
+
+/// The square of a short stroke turns with the stroke, so an outline that
+/// followed a turn is the same when it is built again.
+#[test]
+fn the_square_of_a_short_stroke_turns_with_it() {
+    let bent = [[5.0, 5.0], [5.3, 5.1], [5.5, 5.0]];
+    let turn = |p: [f64; 2]| {
+        let (s, c) = 0.7f64.sin_cos();
+        [c * p[0] - s * p[1], s * p[0] + c * p[1]]
+    };
+    for ends in [Ends::Square, Ends::Flat] {
+        let made = |points| thick(points, false, Corners::Round, Some(ends));
+        let flat = made(bent.to_vec());
+        let turned = made(bent.map(turn).to_vec());
+        assert_eq!((flat.rings[0].len(), turned.rings[0].len()), (4, 4));
+        for p in flat.rings[0].iter().map(|p| turn(*p)) {
+            let near = |q: &[f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) < 0.01;
+            assert!(turned.rings[0].iter().any(near), "{p:?} {turned:?}");
+        }
+    }
+}
+
+/// Jordi 2026-12-23: a closed contour without a fill (a cut file, a
+/// detached outline) is a shape; lines have at least one open line.
+#[test]
+fn closed_contours_alone_are_shapes() {
+    let mut s = common::session(&common::dirs());
+    let thin = r##"fill="none" stroke="#000" stroke-width="0.1""##;
+    let closed = format!(r#"<rect x="1" y="1" width="8" height="8" {thin}/>"#);
+    let open = format!(r#"<path d="M1 1 L9 9" {thin}/>"#);
+    let a = svg_object(&mut s, "closed", 10.0, &closed, 0.0, 0.0);
+    let b = svg_object(&mut s, "open", 10.0, &open, 20.0, 0.0);
+    let c = svg_object(&mut s, "word", 10.0, &format!("{closed}{open}"), 40.0, 0.0);
+    let get = |id| s.doc().document.get(ObjectId(id)).unwrap();
+    assert!(!only_lines(&[get(a)]) && !has_lines(&[get(a)]));
+    for with_open in [vec![get(b)], vec![get(c)], vec![get(a), get(b)]] {
+        assert!(only_lines(&with_open) && has_lines(&with_open));
     }
 }

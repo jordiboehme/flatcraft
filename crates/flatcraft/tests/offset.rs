@@ -1107,6 +1107,7 @@ fn square_request(d: f64) -> flatcraft::ui::offset_preview::Request {
             distance_mm: d,
             side: Side::Outside,
             corners: Corners::Round,
+            ends: None,
             fill_holes: true,
         },
     }
@@ -1507,4 +1508,380 @@ fn the_outline_sections_rows_are_reachable_in_a_small_window() {
         assert!(window.contains_rect(r), "{label} at {r:?} in {window:?}");
         assert!(hover_shows(&mut h, label, &card), "{label} shows no card");
     }
+}
+
+// ---------------------------------------------------------------- lines
+
+use flatcraft::ui::offset_card;
+
+/// Imports a line of 40 mm at 20,`y` mm.
+fn line_at(s: &SharedSession, y: f64) -> u64 {
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><path d="M20 {y} H60" fill="none" stroke="#000" stroke-width="0.1"/></svg>"##
+    );
+    let r = run(
+        s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "line" }),
+    );
+    r["id"].as_u64().unwrap()
+}
+
+/// The Offset card, opened on `ids` in the running window.
+fn open_on(h: &mut AppHarness, s: &SharedSession, ids: &[u64]) {
+    select(s, ids);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Offset").click();
+    h.run_plan();
+    wait_for_workers(h);
+}
+
+fn window(dir: &tempfile::TempDir, s: &SharedSession) -> AppHarness {
+    let mut h = harness(dir, s.clone(), false);
+    to_layout(&mut h);
+    wait_for_workers(&mut h);
+    h
+}
+
+/// The params OK would send.
+fn sent(h: &mut AppHarness) -> Value {
+    let sn = snap(h);
+    app(h).ui.prepare.panel.as_ref().unwrap().params(&sn).1
+}
+
+#[test]
+fn lines_get_a_thickness() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = line_at(&s, 40.0);
+    let mut h = window(&dir, &s);
+    open_on(&mut h, &s, &[a]);
+    assert!(h.query_by_label("Distance").is_none());
+    let top = |l: &str| h.get_by_label(l).rect().top();
+    for below in ["Ends", "Corners", "Fill holes", "Side"] {
+        assert!(top("Thickness") < top(below), "{below}");
+    }
+    let p = sent(&mut h);
+    assert_eq!(p["distance_mm"], 0.75, "starts 1.5 mm thick");
+    type_into(&mut h, "Thickness", "3");
+    let p = sent(&mut h);
+    assert_eq!(p["distance_mm"], 1.5);
+    assert_eq!(p["side"], "outside");
+    assert_eq!(p["ends"], "round");
+    assert_eq!(p["fill_holes"], false);
+    assert_eq!(p["cut_original"], false);
+    click_ok(&mut h);
+    let made = selection(&s)[0];
+    assert!((width(&s, made) - 43.0).abs() < 0.05);
+    assert_eq!(offset_state(&s, made)["distance_mm"], 1.5);
+}
+
+#[test]
+fn side_is_dimmed_for_lines_and_ends_for_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (a, b) = (line_at(&s, 90.0), import_square(&s));
+    let mut h = window(&dir, &s);
+    open_on(&mut h, &s, &[a]);
+    assert!(disabled(&h, "Side") && !disabled(&h, "Ends"));
+    assert!(hover_shows(&mut h, "Side", offset_card::NO_SIDE_FOR_LINES));
+    open_on(&mut h, &s, &[b]);
+    assert!(!disabled(&h, "Side") && disabled(&h, "Ends"));
+    assert!(hover_shows(&mut h, "Ends", offset_card::NO_ENDS_FOR_SHAPES));
+}
+
+#[test]
+fn lines_and_shapes_remember_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (a, b) = (line_at(&s, 90.0), import_square(&s));
+    let mut h = window(&dir, &s);
+    open_on(&mut h, &s, &[b]);
+    values(&mut h).set("object.offset", "distance_mm", 5.0);
+    values(&mut h).set("object.offset", "corners", "sharp");
+    values(&mut h).set("object.offset", "side", "both");
+    click_ok(&mut h);
+    open_on(&mut h, &s, &[a]);
+    let p = sent(&mut h);
+    assert_eq!(
+        (&p["distance_mm"], &p["corners"]),
+        (&json!(0.75), &json!("round"))
+    );
+    type_into(&mut h, "Thickness", "4");
+    values(&mut h).set(offset_card::LINES, "ends", "flat");
+    values(&mut h).set("object.offset", "fill_holes", true);
+    click_ok(&mut h);
+    // Now, and after a restart.
+    for again in [false, true] {
+        if again {
+            h = window(&dir, &s);
+        }
+        open_on(&mut h, &s, &[b]);
+        let p = sent(&mut h);
+        assert_eq!(p["distance_mm"], 5.0, "{again}");
+        assert_eq!(
+            (&p["corners"], &p["side"]),
+            (&json!("sharp"), &json!("both"))
+        );
+        assert_eq!(p["fill_holes"], true);
+        open_on(&mut h, &s, &[a]);
+        let p = sent(&mut h);
+        assert_eq!(
+            (&p["distance_mm"], &p["ends"]),
+            (&json!(2.0), &json!("flat"))
+        );
+        assert_eq!(p["fill_holes"], false, "loops always start open");
+        assert_eq!(p["side"], "outside");
+    }
+}
+
+#[test]
+fn a_line_is_never_cut_because_of_the_last_sticker() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (a, b) = (line_at(&s, 90.0), import_square(&s));
+    let mut h = window(&dir, &s);
+    open_on(&mut h, &s, &[b]);
+    values(&mut h).set("object.offset", "cut_original", true);
+    click_ok(&mut h);
+    open_on(&mut h, &s, &[a]);
+    assert_eq!(sent(&mut h)["cut_original"], false);
+    let label = "Cut the original too";
+    assert!(hover_shows(&mut h, label, "right through the middle"));
+    // On for this one line only.
+    values(&mut h).set("object.offset", "cut_original", true);
+    assert_eq!(sent(&mut h)["cut_original"], true);
+    click_ok(&mut h);
+    open_on(&mut h, &s, &[a]);
+    assert_eq!(sent(&mut h)["cut_original"], false);
+    // The sticker's own switch stays as it was.
+    open_on(&mut h, &s, &[b]);
+    assert_eq!(sent(&mut h)["cut_original"], true);
+}
+
+#[test]
+fn lines_and_shapes_together_get_the_shape_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (a, b) = (line_at(&s, 90.0), import_square(&s));
+    let mut h = window(&dir, &s);
+    open_on(&mut h, &s, &[a, b]);
+    assert!(h.query_by_label("Thickness").is_none());
+    for label in ["Distance", "Side", "Ends"] {
+        assert!(!disabled(&h, label), "{label}");
+    }
+    let p = sent(&mut h);
+    assert_eq!(
+        (&p["ends"], &p["fill_holes"]),
+        (&json!("round"), &json!(true))
+    );
+}
+
+#[test]
+fn the_card_of_a_shape_is_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let b = import_square(&s);
+    let mut h = window(&dir, &s);
+    open_on(&mut h, &s, &[b]);
+    let p = sent(&mut h);
+    let want = json!({
+        "distance_mm": 3, "side": "outside", "corners": "round",
+        "fill_holes": true, "one_outline": false, "cut_original": false,
+    });
+    assert_eq!(p, want);
+}
+
+#[test]
+fn the_texts_of_the_lines_card_are_plain() {
+    for t in [
+        offset_card::NO_SIDE_FOR_LINES,
+        offset_card::NO_ENDS_FOR_SHAPES,
+        offset_card::LINES_DESCRIPTION,
+        offset_card::CUT_THE_LINE_CARD,
+        offset_card::CUT_THE_LINES_CARD,
+        offset_card::FILL_LOOPS_CARD,
+    ] {
+        assert!(!t.contains('\u{2014}') && !t.contains("object."), "{t}");
+    }
+}
+
+/// The window with the outline `o` selected.
+fn window_on(dir: &tempfile::TempDir, s: &SharedSession, o: u64) -> AppHarness {
+    select(s, &[o]);
+    window(dir, s)
+}
+
+#[test]
+fn the_section_of_a_line_shows_its_thickness() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = line_at(&s, 40.0);
+    let o = offset(&s, &[a], 1.5);
+    let mut h = window_on(&dir, &s, o);
+    assert!(h.query_by_label("Distance").is_none());
+    let said = folded_summary(&mut h);
+    assert!(said.iter().any(|t| t == "3 mm thick · Round"), "{said:?}");
+    let undo = undo_len(&s);
+    type_into(&mut h, "Thickness", "3");
+    assert_eq!(undo_len(&s), undo, "the same thickness makes no step");
+    type_into(&mut h, "Thickness", "4");
+    assert_eq!(undo_len(&s), undo + 1);
+    assert_eq!(offset_state(&s, o)["distance_mm"], 2.0);
+    assert!(disabled(&h, "Side"));
+    assert!(hover_shows(&mut h, "Side", offset_card::NO_SIDE_FOR_LINES));
+    let label = "Cut the original too";
+    assert!(hover_shows(&mut h, label, "right through the middle"));
+}
+
+/// Picks `choice` in the combo `label`.
+fn pick(h: &mut AppHarness, label: &str, choice: &str) {
+    h.get_by_label(label).click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, choice).click();
+    h.run_plan();
+    wait_for_workers(h);
+}
+
+#[test]
+fn ends_can_be_changed_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = line_at(&s, 40.0);
+    let o = offset(&s, &[a], 1.5);
+    let mut h = window_on(&dir, &s, o);
+    let undo = undo_len(&s);
+    pick(&mut h, "Ends", "Flat");
+    assert_eq!(undo_len(&s), undo + 1);
+    assert_eq!(offset_state(&s, o)["ends"], "flat");
+    assert!((width(&s, o) - 40.0).abs() < 0.05);
+}
+
+/// An outline without ends of its own (from an older file) shows them by
+/// its corners. A change of the corners leaves the ends it shows alone.
+#[test]
+fn new_corners_leave_the_shown_ends_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = line_at(&s, 40.0);
+    let o = offset(&s, &[a], 1.5);
+    let mut h = window_on(&dir, &s, o);
+    pick(&mut h, "Corners", "Sharp");
+    let st = offset_state(&s, o);
+    assert_eq!(
+        (&st["corners"], &st["ends"]),
+        (&json!("sharp"), &json!("round"))
+    );
+}
+
+/// Imports an open ring drawn with a stroke of 4 mm: a band by its outlines, a
+/// line in "all lines".
+fn ring(s: &SharedSession) -> u64 {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><path d="M30 50 A20 20 0 1 1 50 70" fill="none" stroke="#000" stroke-width="4"/></svg>"##;
+    let r = run(s, "object.import_svg", json!({ "svg": svg, "name": "o" }));
+    r["id"].as_u64().unwrap()
+}
+
+#[test]
+fn the_section_follows_its_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = ring(&s);
+    let mode = |m: &str| {
+        run(
+            &s,
+            "object.set_cut_options",
+            json!({ "ids": [a], "mode": m }),
+        )
+    };
+    mode("all_lines");
+    let o = offset(&s, &[a], 1.5);
+    let mut h = window_on(&dir, &s, o);
+    assert!(h.query_by_label("Thickness").is_some() && disabled(&h, "Side"));
+    mode("object_outlines");
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert!(h.query_by_label("Thickness").is_none());
+    assert!(!disabled(&h, "Distance") && !disabled(&h, "Side"));
+    assert!(disabled(&h, "Ends"));
+}
+
+/// The outline inside a shape is gone once its original is a line: Side
+/// stays usable then, or nothing in the section could bring it back.
+#[test]
+fn a_vanished_inside_outline_can_go_outside() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = ring(&s);
+    let mode = |m: &str| {
+        run(
+            &s,
+            "object.set_cut_options",
+            json!({ "ids": [a], "mode": m }),
+        )
+    };
+    mode("object_outlines");
+    let p = json!({ "ids": [a], "distance_mm": 1, "side": "inside" });
+    let o = run(&s, "object.offset", p)["created"][0].as_u64().unwrap();
+    mode("all_lines");
+    assert_eq!(offset_state(&s, o)["vanished"], true);
+    let mut h = window_on(&dir, &s, o);
+    assert!(h.query_by_label("Thickness").is_some() && !disabled(&h, "Side"));
+    pick(&mut h, "Side", "Outside");
+    assert_eq!(offset_state(&s, o)["vanished"], false);
+    assert!(disabled(&h, "Side"));
+}
+
+/// Jordi's condition holds for a line beside a shape too: the switch of
+/// the last sticker never cuts a line, and the sticker keeps its switch.
+#[test]
+fn a_line_beside_a_shape_is_not_cut_because_of_the_last_sticker() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (a, b) = (line_at(&s, 90.0), import_square(&s));
+    let mut h = window(&dir, &s);
+    open_on(&mut h, &s, &[b]);
+    values(&mut h).set("object.offset", "cut_original", true);
+    click_ok(&mut h);
+    open_on(&mut h, &s, &[a, b]);
+    assert_eq!(sent(&mut h)["cut_original"], false);
+    let label = "Cut the original too";
+    assert!(hover_shows(&mut h, label, "right through the middle"));
+    click_ok(&mut h);
+    open_on(&mut h, &s, &[b]);
+    assert_eq!(sent(&mut h)["cut_original"], true);
+}
+
+#[test]
+fn fill_holes_speaks_of_loops_for_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = line_at(&s, 40.0);
+    let mut h = window(&dir, &s);
+    open_on(&mut h, &s, &[a]);
+    assert!(hover_shows(
+        &mut h,
+        "Fill holes",
+        offset_card::FILL_LOOPS_CARD
+    ));
+    click_ok(&mut h);
+    assert!(hover_shows(
+        &mut h,
+        "Fill holes",
+        offset_card::FILL_LOOPS_CARD
+    ));
+}
+
+#[test]
+fn a_detached_border_gets_the_shape_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    run(&s, "object.detach_offset", json!({ "ids": [o] }));
+    let mut h = window(&dir, &s);
+    open_on(&mut h, &s, &[o]);
+    assert!(h.query_by_label("Thickness").is_none());
+    assert!(!disabled(&h, "Side") && disabled(&h, "Ends"));
+    assert_eq!(sent(&mut h)["fill_holes"], true);
 }

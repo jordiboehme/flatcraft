@@ -418,6 +418,7 @@ fn the_range_text_is_the_same_from_the_schema_and_from_the_data() {
             distance_mm: distance,
             side: Default::default(),
             corners: Default::default(),
+            ends: None,
             fill_holes: true,
             cut_original: false,
             basis: Default::default(),
@@ -635,7 +636,7 @@ fn set_offset_refuses_with_its_reason() {
     };
     assert_eq!(
         e(&mut s, json!({ "id": o })),
-        "Invalid parameters: give at least one of distance_mm, side, corners, fill_holes and cut_original"
+        "Invalid parameters: give at least one of distance_mm, side, corners, ends, fill_holes and cut_original"
     );
     assert_eq!(
         e(&mut s, json!({ "id": a, "distance_mm": 2 })),
@@ -1109,4 +1110,170 @@ fn a_threshold_on_an_outline_is_refused() {
         "object.set_cut_options",
         json!({ "ids": [o], "overcut_mm": 1.0 }),
     );
+}
+
+// ---------------------------------------------------------------- lines
+
+/// Imports a drawing of 20 mm with `body` in it, at `x` mm.
+fn drawing(s: &mut Session, name: &str, body: &str, x: f64) -> u64 {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20">{body}</svg>"#
+    );
+    let r = run(s, "object.import_svg", json!({ "name": name, "svg": svg }));
+    let id = r["id"].as_u64().unwrap();
+    let to = json!({ "ids": [id], "x_mm": x, "y_mm": 20 });
+    run(s, "object.move", to);
+    id
+}
+
+const LINE: &str = r##"<path d="M2 10 L18 10" fill="none" stroke="#000" stroke-width="0.1"/>"##;
+const LOOP: &str = r##"<path d="M10 2 A8 8 0 1 0 10 18 A8 8 0 1 0 10 2 M10 18 L16 19" fill="none" stroke="#000" stroke-width="0.1"/>"##;
+const RING: &str =
+    r##"<path fill-rule="evenodd" d="M0 0 H20 V20 H0 Z M5 5 H15 V15 H5 Z" fill="#000"/>"##;
+
+fn settings_of(s: &mut Session, id: u64) -> Value {
+    let st = run(s, "document.state", json!({}));
+    object(&st, id)["offset"].clone()
+}
+
+#[test]
+fn offset_takes_ends_and_state_shows_them() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = drawing(&mut s, "line", LINE, 20.0);
+    for ends in ["round", "square", "flat"] {
+        let o = outline(
+            &mut s,
+            json!({ "ids": [a], "distance_mm": 1.5, "ends": ends }),
+        );
+        assert_eq!(settings_of(&mut s, o)["ends"], ends);
+    }
+    // Not said: they follow the corners.
+    for (corners, ends) in [("round", "round"), ("sharp", "square")] {
+        let o = outline(
+            &mut s,
+            json!({ "ids": [a], "distance_mm": 1.5, "corners": corners }),
+        );
+        assert_eq!(settings_of(&mut s, o)["ends"], ends);
+    }
+}
+
+#[test]
+fn set_offset_changes_the_ends_in_one_step() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = drawing(&mut s, "line", LINE, 20.0);
+    let o = outline(&mut s, json!({ "ids": [a], "distance_mm": 1.5 }));
+    let undo = s.doc().undo.undo_len();
+    let r = run(
+        &mut s,
+        "object.set_offset",
+        json!({ "id": o, "ends": "flat" }),
+    );
+    let b = &r["outlines"][0]["bounds_mm"];
+    let wide = b["x1"].as_f64().unwrap() - b["x0"].as_f64().unwrap();
+    assert!((wide - 16.0).abs() < 0.02, "{b}");
+    assert_eq!(s.doc().undo.undo_len(), undo + 1);
+    assert_eq!(settings_of(&mut s, o)["ends"], "flat");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(settings_of(&mut s, o)["ends"], "round");
+}
+
+#[test]
+fn holes_stay_open_for_lines_and_filled_for_shapes_when_not_said() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let lines = drawing(&mut s, "loop", LOOP, 20.0);
+    let shape = drawing(&mut s, "ring", RING, 60.0);
+    for (id, filled) in [(lines, false), (shape, true)] {
+        let o = outline(&mut s, json!({ "ids": [id], "distance_mm": 1 }));
+        assert_eq!(settings_of(&mut s, o)["fill_holes"], filled);
+        // Said, it always counts.
+        let o = outline(
+            &mut s,
+            json!({ "ids": [id], "distance_mm": 1, "fill_holes": !filled }),
+        );
+        assert_eq!(settings_of(&mut s, o)["fill_holes"], !filled);
+    }
+    // Each outline by its own shapes; one around both is a border.
+    let r = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [lines, shape], "distance_mm": 1 }),
+    );
+    let made = ids(&r["created"]);
+    assert_eq!(settings_of(&mut s, made[0])["fill_holes"], false);
+    assert_eq!(settings_of(&mut s, made[1])["fill_holes"], true);
+    let one = outline(
+        &mut s,
+        json!({ "ids": [lines, shape], "distance_mm": 1, "one_outline": true }),
+    );
+    assert_eq!(settings_of(&mut s, one)["fill_holes"], true);
+}
+
+/// Jordi's condition: the blade goes around the thick line, never along
+/// the line in its middle, also when the outline is a plain shape later.
+#[test]
+fn the_line_itself_is_not_cut() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = drawing(&mut s, "line", LINE, 20.0);
+    let o = outline(&mut s, json!({ "ids": [a], "distance_mm": 1.5 }));
+    let on_the_line = |s: &mut Session| {
+        run(s, "job.preview", json!({}));
+        let job = s.doc().last_job().unwrap();
+        let mut points = job.cut_toolpaths().flat_map(|t| t.points.iter());
+        assert!(job.cut_toolpaths().next().is_some());
+        points.any(|p| (p.y - 30.0).abs() < 0.2 && p.x > 25.0 && p.x < 35.0)
+    };
+    assert!(!on_the_line(&mut s));
+    run(&mut s, "object.detach_offset", json!({ "ids": [o] }));
+    assert!(!on_the_line(&mut s));
+}
+
+#[test]
+fn the_descriptions_name_the_ends_and_the_thickness() {
+    for id in ["object.offset", "object.set_offset"] {
+        let c = flatcraft_engine::registry::get(id).unwrap();
+        for word in ["ends", "flat", "half its thickness"] {
+            assert!(c.description().contains(word), "{id}: {word}");
+        }
+    }
+    let st = flatcraft_engine::registry::get("document.state").unwrap();
+    assert!(st.description().contains("ends: round|square|flat"));
+}
+
+/// The schema states no default that is wrong for lines, and an agent
+/// reads what a change of the corners does to ends that were never set.
+#[test]
+fn the_schema_and_the_help_say_what_is_not_given() {
+    use flatcraft_engine::commands::meta;
+    for path in ["ends", "fill_holes"] {
+        let info = meta::param_info("object.offset", path).unwrap();
+        assert!(info.default.is_none_or(|d| d.is_null()), "{path}");
+    }
+    let c = flatcraft_engine::registry::get("object.set_offset").unwrap();
+    assert!(
+        c.description()
+            .contains("Ends that were never given follow the corners")
+    );
+}
+
+/// Detach a border and offset it again for a second one: one border, as
+/// in 0.4.0, not a second cut inside.
+#[test]
+fn a_detached_border_gets_one_border_again() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 40.0, 40.0);
+    let o = outline(&mut s, json!({ "ids": [a], "distance_mm": 3 }));
+    run(&mut s, "object.detach_offset", json!({ "ids": [o] }));
+    let r = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [o], "distance_mm": 3 }),
+    );
+    assert_eq!(r["outlines"][0]["rings"], 1);
+    let id = r["created"][0].as_u64().unwrap();
+    assert_eq!(settings_of(&mut s, id)["fill_holes"], true);
 }

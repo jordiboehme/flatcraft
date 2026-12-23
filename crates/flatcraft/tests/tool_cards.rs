@@ -13,7 +13,7 @@ use egui::{Event, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::arrange::{self, KINDS, PanelKind};
 use flatcraft::ui::inspector::tool_card::{self, FieldKind};
-use flatcraft::ui::{prepare, tools};
+use flatcraft::ui::{offset_card, prepare, tools};
 use flatcraft_engine::commands::meta;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::Origin;
@@ -216,6 +216,7 @@ fn every_tool_param_has_label_unit_range_and_card() {
         (arrange::COPY.owner, arrange::COPY.id),
         (arrange::ROWS.owner, arrange::ROWS.key),
         (arrange::CENTRE.owner, arrange::CENTRE.key),
+        (offset_card::LINES, offset_card::THICKNESS),
     ];
     for (owner, key, text) in tools::FIELD_CARDS {
         assert!(!text.contains(EM_DASH), "{owner} {key}");
@@ -262,9 +263,11 @@ fn a_command_in_the_table_gets_a_working_card_from_it_alone() {
         let params = card.params(&[a], Some(a));
         for m in meta::fields_of(c) {
             // Left out, the command takes its own default: the selection's
-            // centre, and Turn about as one group (the window opens it with
-            // the Each object switch).
-            if m.path.starts_with("center_mm") || m.path == "about" {
+            // centre, Turn about as one group (the window opens it with
+            // the Each object switch), Ends by the corners and
+            // Fill holes by the sources.
+            if m.path.starts_with("center_mm") || ["about", "ends", "fill_holes"].contains(&m.path)
+            {
                 continue;
             }
             assert!(
