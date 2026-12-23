@@ -1221,7 +1221,8 @@ impl FlatCraftApp {
     /// Each frame: a quit from the system that was refused asks the quit
     /// question now, as the Quit menu item would; and the system learns
     /// whether a quit would ask first (a job not finished, work still
-    /// running, unsaved changes). Never while the window closes.
+    /// running, unsaved changes, notes that could not be written). Never
+    /// while the window closes.
     pub fn pump_os_quit(&mut self, ctx: &egui::Context) {
         let Some(q) = self.os_quit else {
             return;
@@ -1230,7 +1231,10 @@ impl FlatCraftApp {
             self.apply(ctx, vec![Action::Quit]);
         }
         let ask = !self.ui.closing
-            && (self.long.busy() || self.unfinished_jobs() > 0 || !self.dirty_docs().is_empty());
+            && (self.long.busy()
+                || self.unfinished_jobs() > 0
+                || !self.dirty_docs().is_empty()
+                || self.notes_hold_a_quit());
         q.set_ask_first(ask);
     }
 

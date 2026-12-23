@@ -1183,7 +1183,7 @@ pub(super) fn show(
     // material, a right-click on a cut opens its menu.
     g.drawn.clear();
     let mut any_cut = false;
-    for (i, mut m) in marks.into_iter().enumerate() {
+    for mut m in marks {
         let at = view.at(m.drawn.plot.0, m.drawn.plot.1);
         m.drawn.at = at;
         any_cut |= m.drawn.trust.is_some();
@@ -1191,9 +1191,15 @@ pub(super) fn show(
             g.drawn.push(m.drawn);
             continue;
         }
+        // By the cut and not by its place: an open menu stays with its cut.
+        let which = match &m.cut {
+            Some(c) => format!("{:?}", c.source),
+            None => format!("{:?}", m.drawn.mark),
+        };
+        let id = egui::Id::unique(("flatcraft-graph-mark", &m.drawn.material, which));
         let r = ui.interact(
             Rect::from_center_size(at, Vec2::splat(metrics::ICON_SMALL)),
-            egui::Id::unique(("flatcraft-graph-mark", &m.drawn.material, i)),
+            id,
             Sense::click(),
         );
         let label = m.drawn.label.clone();

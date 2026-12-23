@@ -111,9 +111,17 @@ pub const NONE_PICKED_RAIL: &str = "No material picked";
 /// The detail panel with nothing selected.
 pub const PICK_ONE: &str = "Pick a material to see where it cuts best.";
 
-/// The details of a picked material when the plotter preset of the design is
-/// gone and no machine is picked in the bar.
+/// The details of a picked material that is not there: of a design from
+/// another computer, or deleted elsewhere.
+pub const NOT_HERE: &str = "This material is not on this computer. Pick another one in the list.";
+/// The details when the plotter preset of the design is gone and no machine
+/// is picked in the bar.
 pub const NO_NUMBERS: &str = "The plotter preset of this design is missing. Pick a machine in the toolbar to see the numbers.";
+/// The same for the preset of the machine picked in the bar.
+pub const NO_NUMBERS_MACHINE: &str = "The plotter preset of this machine is missing. Pick another machine in the toolbar to see the numbers.";
+
+/// The notice of a click that does not count.
+pub const MISSED: &str = "Something changed just now, so nothing was done. Look again, then click.";
 
 /// The bar's button for a material of your own, and its card.
 pub const NEW_MATERIAL: &str = "New material...";

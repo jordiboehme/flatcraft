@@ -487,8 +487,7 @@ fn yours(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         cx.st.asked.push(Do::NewMaterial);
     }
     let why = match cx.st.detail() {
-        None if cx.st.selected.is_some() => Some(text::NO_NUMBERS),
-        None => Some(text::PICK_ONE),
+        None => Some(cx.st.no_detail()),
         Some(d) if d.material.own => Some(materials::ALREADY_YOURS),
         Some(_) => None,
     };

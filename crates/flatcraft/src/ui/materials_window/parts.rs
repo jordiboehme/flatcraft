@@ -426,7 +426,9 @@ pub(super) fn table_ui(
     st.cache.rows = rows;
 }
 
-/// The details of the selected material, or the line that asks for one.
+/// The details of the selected material, or the line that says why there are
+/// none. A click of the mouse on a button in a row of a cut or a linked copy
+/// acts on the one that showed at the press, by its id.
 pub(super) fn details_ui(
     ui: &mut Ui,
     st: &mut MaterialsWindowState,
@@ -435,14 +437,25 @@ pub(super) fn details_ui(
     out: &mut Vec<Do>,
 ) {
     let f = &s.frame;
+    // What the person pressed on stood where the last frame drew it.
+    let layer = ui.layer_id();
+    let ctx = ui.ctx().clone();
+    let (pressed, clicked, released, at) = ctx.input(|i| {
+        let p = &i.pointer;
+        let (down, up) = (p.primary_pressed(), p.primary_released());
+        (down, p.primary_clicked(), up, p.interact_pos())
+    });
+    if pressed {
+        let at = at.filter(|p| ctx.layer_id_at(*p) == Some(layer));
+        let mut spots = st.spots.iter();
+        st.pressed = at.and_then(|p| spots.find(|s| s.rect.contains(p)).cloned());
+    }
+    st.spots.clear();
+    let before = out.len();
+    let say = st.no_detail();
     let data = st.cache.detail.take();
     match data.as_ref().and_then(|d| Some((d, d.detail.as_deref()?))) {
         None => {
-            let say = if st.selected.is_some() {
-                text::NO_NUMBERS
-            } else {
-                text::PICK_ONE
-            };
             ui.add(egui::Label::new(RichText::new(say).color(t.text_dim)).wrap());
         }
         Some((d, detail)) => {
@@ -468,6 +481,7 @@ pub(super) fn details_ui(
                 no_job: s.no_job(),
                 ladder_why: s.ladder_why.as_deref(),
                 rooms: s.rooms,
+                spots: std::cell::RefCell::default(),
             };
             egui::ScrollArea::vertical()
                 .id_salt("flatcraft-materials-detail")
@@ -476,9 +490,25 @@ pub(super) fn details_ui(
                     let notes = (&mut st.notes, &mut st.unsaved_notes);
                     detail::detail_panel(ui, &p, notes, &mut st.pinned, t, out);
                 });
+            st.spots = p.spots.into_inner();
         }
     }
     st.cache.detail = data;
+    if released
+        && let Some(spot) = st.pressed.take()
+        && clicked
+        && at.is_some_and(|p| spot.rect.contains(p))
+    {
+        if spot.ask.names_its_thing() {
+            // It is done when the thing is still there with the same button,
+            // wherever that stands now.
+            let there = st.spots.iter().any(|s| s.ask == spot.ask);
+            out.push(if there { spot.ask } else { Do::Missed });
+        } else if !out[before..].iter().any(Do::reads_the_job) {
+            // The button went away or dim under the pointer.
+            out.push(Do::Missed);
+        }
+    }
 }
 
 /// Up and Down move the pick, Enter uses it; only in the list.

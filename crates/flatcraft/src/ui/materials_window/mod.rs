@@ -109,6 +109,10 @@ pub struct MaterialsWindowState {
     /// What the person saw in the last frame, and when they pressed.
     seen: Option<Seen>,
     aimed: Option<Seen>,
+    /// The buttons of the details the last frame drew, and the one the person
+    /// pressed.
+    spots: Vec<detail::Spot>,
+    pressed: Option<detail::Spot>,
     /// Scroll the selected row into view on the next frame.
     scroll_to_selected: bool,
     /// The scroll place of the list last frame, in points.
@@ -120,9 +124,9 @@ pub struct MaterialsWindowState {
     /// Typed notes that could not be saved, by material: the field shows
     /// them again, so nothing typed is lost.
     unsaved_notes: std::collections::BTreeMap<String, String>,
-    /// The frame in which the window was kept open for such notes. It is
-    /// kept open once: the next close goes through.
-    held_open: Option<u64>,
+    /// The frame in which such notes last kept a close waiting, and whether
+    /// the window stayed. It stays once: the next close goes through.
+    held_open: Option<(u64, bool)>,
     /// The graph's view and what it drew last frame.
     graph: graph::GraphState,
     /// The open form (one at a time).
@@ -188,13 +192,19 @@ impl Seen {
         let (Some((a, x)), Some((b, y))) = (&self.numbers, &other.numbers) else {
             return self.numbers.is_none() && other.numbers.is_none();
         };
-        let of = |k: &DetailKey| {
-            let k = k.clone();
-            (k.id, k.plotter, k.machine, k.blade, k.new_blade_at)
-        };
-        of(a) == of(b)
+        a.same_place(b)
             && (Arc::ptr_eq(x, y)
                 || (x.setting == y.setting && x.pools == y.pools && x.cuts == y.cuts))
+    }
+
+    /// Whether the details are of the same material on the same machine with
+    /// the same blade.
+    fn same_place(&self, other: &Self) -> bool {
+        match (&self.numbers, &other.numbers) {
+            (Some((a, _)), Some((b, _))) => a.same_place(b),
+            (None, None) => true,
+            _ => false,
+        }
     }
 }
 
@@ -203,6 +213,8 @@ impl Seen {
 struct DetailData {
     key: DetailKey,
     detail: Option<Arc<Detail>>,
+    /// The material is on this computer.
+    known: bool,
     /// Why "Narrow it down" has no ladder; `None`: it has one.
     narrow: Option<NarrowWhy>,
     type_name: String,
@@ -229,6 +241,16 @@ struct DetailKey {
     blade: Option<String>,
     /// When the machine got its new blade.
     new_blade_at: Option<String>,
+}
+
+impl DetailKey {
+    fn same_place(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.plotter == other.plotter
+            && self.machine == other.machine
+            && self.blade == other.blade
+            && self.new_blade_at == other.new_blade_at
+    }
 }
 
 /// What the rows were built from.
@@ -279,6 +301,8 @@ impl MaterialsWindowState {
         self.asked.clear();
         self.seen = None;
         self.aimed = None;
+        self.spots.clear();
+        self.pressed = None;
     }
 
     /// Remembers what the person saw when they pressed the mouse: a click
@@ -317,6 +341,19 @@ impl MaterialsWindowState {
     #[doc(hidden)]
     pub fn detail(&self) -> Option<&Detail> {
         self.cache.detail.as_ref()?.detail.as_deref()
+    }
+
+    /// Why there are no details: nothing is picked, the material is not on
+    /// this computer, or a plotter preset is gone.
+    fn no_detail(&self) -> &'static str {
+        match &self.cache.detail {
+            Some(d) if self.selected.is_some() => match &d.key.machine {
+                _ if !d.known => text::NOT_HERE,
+                Some(_) => text::NO_NUMBERS_MACHINE,
+                None => text::NO_NUMBERS,
+            },
+            _ => text::PICK_ONE,
+        }
     }
 
     /// The name of the picked material, also when there are no details of it.
@@ -607,6 +644,7 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
         data.material_ref(&d.material.type_id)
             .map_or_else(|| d.material.type_id.clone(), |t| t.name)
     });
+    let known = data.material_ref(&key.id).is_some();
     let canonical = data.canonical(&key.id).to_string();
     let linked = data
         .own
@@ -629,6 +667,7 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
     st.cache.detail = Some(DetailData {
         key,
         detail: detail.map(Arc::new),
+        known,
         narrow,
         type_name,
         canonical,
@@ -768,8 +807,10 @@ fn job_context(
 }
 
 /// What the person asked for this frame.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 enum Do {
+    /// A click on something that changed or went under the pointer.
+    Missed,
     /// The way back to where the person came from.
     Back,
     /// Put this material into the active step of the open document.
@@ -819,6 +860,14 @@ enum Do {
 }
 
 impl Do {
+    /// It acts on one cut or one linked copy, which it names by its id.
+    fn names_its_thing(&self) -> bool {
+        matches!(
+            self,
+            Do::Hide { .. } | Do::DeleteResult(_) | Do::SaveCut(..) | Do::Unlink(_)
+        )
+    }
+
     /// It writes to the job, or takes values of it or of the details.
     fn reads_the_job(&self) -> bool {
         matches!(
@@ -991,13 +1040,18 @@ impl FlatCraftApp {
     /// Whether what the person pressed on is still so: `now`, what this
     /// frame drew, is what they saw when they pressed, and the design has not
     /// changed since. A material names itself, so only the job counts for
-    /// it; the other buttons take numbers from the details, too.
+    /// it, and a ladder square brings its own values; the other buttons take
+    /// numbers from the details, too.
     fn still_aimed(&mut self, a: &Do, now: &Seen, snap: Option<&Snapshot>) -> bool {
         let Some(aimed) = &self.ui.materials.aimed else {
             return false;
         };
-        let by_name = matches!(a, Do::Use(_));
-        if !aimed.same_job(now) || !(by_name || aimed.same_numbers(now)) {
+        let same = match a {
+            Do::Use(_) => true,
+            Do::SaveCut(..) => aimed.same_place(now),
+            _ => aimed.same_numbers(now),
+        };
+        if !same || !aimed.same_job(now) {
             return false;
         }
         let Some(snap) = snap else {
@@ -1032,6 +1086,7 @@ impl FlatCraftApp {
             .map(|d| (d.material.id.clone(), d.material.display_name()));
         for a in asked {
             if a.reads_the_job() && !self.still_aimed(&a, now, snap) {
+                self.click_missed();
                 ctx.request_repaint();
                 continue;
             }
@@ -1051,6 +1106,7 @@ impl FlatCraftApp {
                         self.use_material(snap, &id, &name, target);
                     }
                 }
+                Do::Missed => self.click_missed(),
                 Do::Back => self.ui.workspace = self.ui.place,
                 Do::NewMaterial => {
                     self.ui.materials.form =
@@ -1318,22 +1374,38 @@ impl FlatCraftApp {
     /// [`super::shell`]).
     pub(crate) fn notes_hold_the_window(&mut self, ctx: &egui::Context) -> bool {
         let frame = ctx.cumulative_frame_nr();
-        if self.ui.materials.held_open == Some(frame) {
-            return true;
+        let last = self.ui.materials.held_open;
+        if let Some((_, stays)) = last.filter(|(at, _)| *at == frame) {
+            return stays;
         }
         let mut said = Vec::new();
         self.save_typed_notes(&mut said);
-        self.apply(ctx, said);
-        let st = &mut self.ui.materials;
-        if st.unsaved_notes.is_empty() {
-            st.held_open = None;
+        if self.ui.materials.unsaved_notes.is_empty() {
+            self.ui.materials.held_open = None;
             return false;
         }
-        if st.held_open.is_some() {
-            return false;
+        let stays = last.is_none();
+        self.ui.materials.held_open = Some((frame, stays));
+        // The second time the person has read it.
+        if stays {
+            self.apply(ctx, said);
         }
-        st.held_open = Some(frame);
-        true
+        stays
+    }
+
+    /// Whether notes wait that could not be written, and the person has not
+    /// been stopped for them yet: a quit has to ask first.
+    pub(crate) fn notes_hold_a_quit(&self) -> bool {
+        let st = &self.ui.materials;
+        let refused = |n: &NotesEdit| n.refused && n.unsaved();
+        st.held_open.is_none()
+            && (!st.unsaved_notes.is_empty() || st.notes.as_ref().is_some_and(refused))
+    }
+
+    /// Says that a click did not count, in one notice however often.
+    fn click_missed(&mut self) {
+        self.ui.toasts.retain(|t| t.text != text::MISSED);
+        self.toast(Toast::info(text::MISSED));
     }
 
     /// Saves the notes that were typed and not saved yet: the person goes

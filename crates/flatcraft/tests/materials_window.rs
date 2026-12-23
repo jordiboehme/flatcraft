@@ -4754,6 +4754,7 @@ fn notes_that_cannot_be_saved_hold_the_window_once() {
     let field = in_window(&h, Role::MultilineTextInput, text::NOTES_FIELD);
     assert_eq!(field.value().as_deref(), Some("Curls."), "still there");
     assert!(!close_the_window(&mut h), "the second close");
+    assert_eq!(notices(&h).len(), 1, "said once: {:?}", notices(&h));
     drop(blocked);
     assert!(!close_the_window(&mut h));
     assert_eq!(stored_notes(&s, "copy-paper").as_deref(), Some("Curls."));
@@ -4941,4 +4942,288 @@ fn the_materials_bar_unfolds_after_a_longer_name() {
     });
     assert!(found, "a width where the longer name folds the bar");
     assert_eq!(to(&mut h, &short), Level::Full, "it unfolds again");
+}
+
+// ------------------------------------------------- a cut, by its id (0.4.0)
+
+const CHANGED: &str = "Something changed just now, so nothing was done. Look again, then click.";
+
+/// The cuts of copy paper as they stand: own or a report, force and whether
+/// it is left out.
+fn cuts(s: &SharedSession) -> std::collections::BTreeSet<(bool, u8, bool)> {
+    let m = file_output(s);
+    let g = s.lock().unwrap();
+    let d = engine_materials::detail(&g, "copy-paper", Some(&m)).unwrap();
+    d.cuts
+        .iter()
+        .map(|c| (c.own, c.raw.force, c.hidden))
+        .collect()
+}
+
+/// The record of the added result with `force`.
+fn record(s: &SharedSession, force: u8) -> String {
+    let g = s.lock().unwrap();
+    let log = g.cut_log();
+    let mut all = log.records().iter();
+    let r = all.find(|r| r.record.cut[0].force == force);
+    r.expect("the result").local.id.clone()
+}
+
+/// The whole name of the button `label` of the cut with `force`; a report's
+/// when `own` is off.
+fn cut_button(h: &AppHarness, label: &str, force: u8, own: bool) -> String {
+    let who = if own { "Your" } else { "Report" };
+    h.query_all_by_role(Role::Button)
+        .filter_map(|n| n.accesskit_node().label())
+        .find(|l| {
+            l.starts_with(&format!("{label}: {who}")) && l.ends_with(&format!("force {force}."))
+        })
+        .unwrap_or_else(|| panic!("no {label} at force {force}"))
+}
+
+/// Copy paper with three reports and the added results 11 to 14, 11 and 12
+/// left out, and Materials on it with every cut in view.
+fn paper_with_cuts(dir: &tempfile::TempDir) -> (SharedSession, AppHarness) {
+    let s = session(dir);
+    common::materials::with_reports(&s);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    for force in [11, 12, 13, 14] {
+        add_paper(&s, force, Through::Yes);
+    }
+    for force in [11, 12] {
+        let record_id = record(&s, force);
+        let point = HiddenPoint::Own { record_id, cut: 0 };
+        s.lock().unwrap().set_hidden(point, true).unwrap();
+    }
+    let mut h = harness_sized(dir, s.clone(), [1400.0, 2000.0], 8, |a| a);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    let d = detail(&h);
+    unfold(&mut h, &text::cuts_title(d.cuts.len()));
+    unfold(&mut h, &text::hidden(d.hidden));
+    (s, h)
+}
+
+/// The buttons of a cut act on the cut that showed at the press, by its id:
+/// a result that comes or goes above it moves another one under the
+/// pointer, and that one is never touched. When the cut itself is gone,
+/// nothing is done and a notice says so.
+#[test]
+fn a_cuts_button_acts_on_the_cut_the_person_saw() {
+    // The button, whose cut, its force, and what becomes of it.
+    type Case = (&'static str, bool, u8, Option<bool>);
+    let cases: [Case; 4] = [
+        (text::DELETE_RESULT, true, 14, None),
+        (text::LEAVE_OUT, true, 14, Some(true)),
+        (text::PUT_BACK, true, 12, Some(false)),
+        (text::HIDE_POINT, false, 12, Some(true)),
+    ];
+    for (label, own, force, then) in cases {
+        for down in [false, true] {
+            for comes in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let (s, mut h) = paper_with_cuts(&dir);
+                let name = cut_button(&h, label, force, own);
+                let was = cuts(&s);
+                let what = format!("{label}, down: {down}, comes: {comes}");
+                click_with(&mut h, &s, &name, down, || {
+                    if comes {
+                        add_paper(&s, 20, Through::Yes);
+                    } else {
+                        let id = record(&s, 13);
+                        s.lock().unwrap().remove_result(&id).unwrap();
+                    }
+                });
+                let mut want = was.clone();
+                if comes {
+                    want.insert((true, 20, false));
+                } else {
+                    want.remove(&(true, 13, false));
+                }
+                let hidden = label == text::PUT_BACK;
+                assert!(want.remove(&(own, force, hidden)), "{what}");
+                want.extend(then.map(|hidden| (own, force, hidden)));
+                assert_eq!(cuts(&s), want, "{what}");
+                assert_eq!(notices(&h), Vec::<String>::new(), "{what}");
+            }
+        }
+    }
+    // The cut itself went.
+    for (label, force) in [
+        (text::DELETE_RESULT, 13),
+        (text::LEAVE_OUT, 13),
+        (text::PUT_BACK, 11),
+    ] {
+        for down in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (s, mut h) = paper_with_cuts(&dir);
+            let name = cut_button(&h, label, force, true);
+            let mut want = cuts(&s);
+            want.retain(|c| !(c.0 && c.1 == force));
+            click_with(&mut h, &s, &name, down, || {
+                let id = record(&s, force);
+                s.lock().unwrap().remove_result(&id).unwrap();
+            });
+            assert_eq!(cuts(&s), want, "{label}, down: {down}: the others stay");
+            assert_eq!(notices(&h), [CHANGED], "{label}, down: {down}");
+        }
+    }
+}
+
+/// "Save as my setting" on a ladder square saves that square, also when
+/// another result came above it.
+#[test]
+fn a_ladder_squares_setting_is_of_the_square_the_person_saw() {
+    for down in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        set_material(&s, "copy-paper");
+        rated_wide_ladder(&s);
+        let mut h = harness_sized(&dir, s.clone(), [1400.0, 2000.0], 8, |a| a);
+        go(&mut h, Workspace::Prepare);
+        open(&mut h);
+        pick(&mut h, "copy-paper");
+        let n = detail(&h).cuts.len();
+        unfold(&mut h, &text::cuts_title(n));
+        let name = cut_button(&h, text::SAVE_SETTING, 9, true);
+        click_with(&mut h, &s, &name, down, || add_paper(&s, 20, Through::Yes));
+        h.run_plan();
+        let SettingState::Active(set) = detail(&h).setting else {
+            panic!("a setting, down: {down}")
+        };
+        assert_eq!(set.force, 9, "down: {down}");
+    }
+}
+
+/// Two copies are linked to one product and one is unlinked elsewhere: the
+/// click ends the link the person saw, never the other.
+#[test]
+fn unlink_acts_on_the_copy_the_person_saw() {
+    for down in [false, true] {
+        for gone in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = session(&dir);
+            let shipped = "orafol-oracal-651-eu";
+            let own: Vec<String> = ["A copy", "B copy", "C copy"]
+                .map(|n| own_vinyl(&s, n, "ORAFOL"))
+                .into();
+            for id in &own {
+                s.lock().unwrap().link(id, shipped).unwrap();
+            }
+            let mut h = tall(&dir, &s);
+            open(&mut h);
+            pick(&mut h, shipped);
+            // The pressed one, or the one above it, goes.
+            let other = if gone { &own[1] } else { &own[0] };
+            let name = text::unlink_name("B copy");
+            click_with(&mut h, &s, &name, down, || {
+                s.lock().unwrap().unlink(other).unwrap();
+            });
+            let g = s.lock().unwrap();
+            let left: Vec<&String> = g.materials.data.own.links.keys().collect();
+            let want = if gone {
+                vec![&own[0], &own[2]]
+            } else {
+                vec![&own[2]]
+            };
+            assert_eq!(left, want, "down: {down}, gone: {gone}");
+            drop(g);
+            let said = if gone {
+                vec![CHANGED.to_string()]
+            } else {
+                vec![]
+            };
+            assert_eq!(notices(&h), said, "down: {down}, gone: {gone}");
+        }
+    }
+}
+
+/// A click that does not count says so, in one notice however often.
+#[test]
+fn a_click_that_does_not_count_says_so_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    let force = |f: u8| run_cmd(&s, "job.set_overrides", json!({ "force": f }));
+    force(10);
+    h.run_plan();
+    for (f, down) in [(20, false), (30, true)] {
+        click_with(&mut h, &s, text::SAVE_SETTING, down, || {
+            force(f);
+        });
+        assert_eq!(notices(&h), [CHANGED], "force {f}");
+    }
+    // The button went dim under the pointer: it says so, too.
+    app_mut(&mut h).ui.toasts.clear();
+    click_with(&mut h, &s, text::SAVE_SETTING, true, || {
+        set_material(&s, "vellum")
+    });
+    assert_eq!(notices(&h), [CHANGED], "dimmed meanwhile");
+    // A click that counts says only its own.
+    app_mut(&mut h).ui.toasts.clear();
+    set_material(&s, "copy-paper");
+    h.run_plan();
+    press(&mut h, text::SAVE_SETTING);
+    assert_ne!(notices(&h), [CHANGED]);
+}
+
+/// Without details the panel says the true reason: the material is not on
+/// this computer, or a plotter preset is missing.
+#[test]
+fn missing_details_say_the_true_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    quick_cards(&mut h);
+    let ctx = h.ctx.clone();
+    let select = Some("own-from-elsewhere".to_string());
+    app_mut(&mut h).apply(&ctx, vec![Action::OpenMaterials { select }]);
+    h.run_plan();
+    let unknown = "This material is not on this computer. Pick another one in the list.";
+    h.get_by_label(unknown);
+    assert!(card_says(&mut h, Role::Button, text::COPY, unknown));
+    fold_details(&mut h, true);
+    let rail = "Open the material details. Unknown material";
+    h.get_by_role_and_label(Role::Button, rail);
+    fold_details(&mut h, false);
+    // A machine whose preset is gone is no design without one.
+    let gone = add_named_machine(&s, "gone", "Old Cameo");
+    st_mut(&mut h).machine = Some(gone);
+    pick(&mut h, "vellum");
+    h.get_by_label("The plotter preset of this machine is missing. Pick another machine in the toolbar to see the numbers.");
+}
+
+/// A quit from the system asks first while notes wait that could not be
+/// written; once the person read why, it goes through.
+#[test]
+fn a_system_quit_waits_for_notes_that_cannot_be_saved() {
+    use flatcraft::os_quit::{OsQuit, Reply};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let q: &'static OsQuit = Box::leak(Box::new(OsQuit::new()));
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a.with_os_quit(q));
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    h.run_plan();
+    assert_eq!(q.decide(), Reply::Now);
+    type_notes(&mut h, "Curls.");
+    let blocked = Blocked::new(&dir);
+    pick(&mut h, "vellum");
+    h.run_plan();
+    assert_eq!(q.decide(), Reply::Cancel, "they wait");
+    // It asks the window, which stays with the reason; then it may end.
+    app_mut(&mut h).ui.toasts.clear();
+    h.run_plan();
+    assert!(close_the_window(&mut h), "held once");
+    h.run_plan();
+    assert_eq!(q.decide(), Reply::Now, "the reason was read");
+    drop(blocked);
 }
