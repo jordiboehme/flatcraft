@@ -23,7 +23,9 @@
 //! egui holds its lock only for short sections that never run the event
 //! loop or pump messages, so the system's call (between events on macOS,
 //! from the message loop on Windows) never lands inside one, and no other
-//! thread holds it for long. A force quit (or Windows ending the session
+//! thread holds it for long. Words that are being typed are written before
+//! the answer ([`OsQuit::save_first`]), with a session that is free that
+//! very moment, never one that has to be waited for. A force quit (or Windows ending the session
 //! after the person chose "Shut down anyway") cannot be refused.
 
 use std::sync::Mutex;
@@ -38,11 +40,15 @@ pub enum Reply {
     Cancel,
 }
 
+/// Writes what is being typed; false when it could not.
+pub type Save = Box<dyn Fn() -> bool + Send>;
+
 /// What the system's quit hooks read, shared with the window.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct OsQuit {
     ask_first: AtomicBool,
     asked: AtomicBool,
+    save: Mutex<Option<Save>>,
     repaint: Mutex<Option<egui::Context>>,
 }
 
@@ -54,6 +60,7 @@ impl OsQuit {
         Self {
             ask_first: AtomicBool::new(false),
             asked: AtomicBool::new(false),
+            save: Mutex::new(None),
             repaint: Mutex::new(None),
         }
     }
@@ -77,12 +84,31 @@ impl OsQuit {
         changed
     }
 
+    /// What a quit writes before it goes through, each frame; `None` when
+    /// nothing is being typed. When it cannot be written the window asks
+    /// first. It runs on the window's thread and must not wait for a lock.
+    pub fn save_first(&self, save: Option<Save>) {
+        *self
+            .save
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = save;
+    }
+
+    /// Nothing is lost: what is being typed is written.
+    fn saved(&self) -> bool {
+        self.save
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_none_or(|save| save())
+    }
+
     /// The system asks to quit: [`Reply::Now`] unless the window would ask
-    /// first; then the window is told to ask ([`OsQuit::take_asked`]) and
+    /// first or something typed cannot be written; then the window is told to ask ([`OsQuit::take_asked`]) and
     /// woken with `request_repaint`, which takes egui's context lock for a
     /// moment (see the module comment for why that is safe here).
     pub fn decide(&self) -> Reply {
-        if !self.ask_first.load(Ordering::SeqCst) {
+        if !self.ask_first.load(Ordering::SeqCst) && self.saved() {
             return Reply::Now;
         }
         self.asked.store(true, Ordering::SeqCst);

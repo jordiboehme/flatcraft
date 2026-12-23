@@ -1432,6 +1432,25 @@ impl FlatCraftApp {
             && (!st.unsaved_notes.is_empty() || st.notes.as_ref().is_some_and(refused))
     }
 
+    /// Writes the notes that are being typed, for a quit from the system,
+    /// which gives the window no frame to do it ([`crate::os_quit`]). False
+    /// when that fails, so the window asks; not again once the person was
+    /// stopped for it. A session in use right now counts as failed: the
+    /// window writes them then and closes by itself.
+    pub(crate) fn typed_notes_saver(&self) -> Option<crate::os_quit::Save> {
+        let st = &self.ui.materials;
+        let n = st.notes.as_ref().filter(|n| n.unsaved())?;
+        let (id, text) = (n.id.clone(), n.text.clone());
+        let session = self.session.clone();
+        let was_told = st.held_open.is_some();
+        Some(Box::new(move || {
+            let saved = session
+                .try_lock()
+                .is_ok_and(|mut s| s.set_notes(&id, &text).is_ok());
+            saved || was_told
+        }))
+    }
+
     /// Says that a click did not count, in one notice however often.
     fn click_missed(&mut self) {
         self.ui.toasts.retain(|t| t.text != text::MISSED);
