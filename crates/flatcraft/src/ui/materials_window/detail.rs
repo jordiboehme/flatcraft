@@ -1,5 +1,5 @@
-//! The detail panel of the Materials window (spec Part 5 "Detail
-//! panel"): the heading with the pin, "Your setting", FlatCraft's
+//! The details of the picked material, on the right of Materials: the
+//! heading with the pin, "Your setting", FlatCraft's
 //! suggestion with its range, word and count and Lower / Standard /
 //! Higher, the actions, the facts, the tips, the person's notes and the
 //! rated cuts. Every control has its card; what does not apply now stays
@@ -22,16 +22,18 @@ use flatcraft_materials::setting::SettingState;
 use flatcraft_materials::suggest::{Confidence, Suggestion, lower_standard_higher};
 
 use super::list::{Conv, Units};
-use super::{Do, text};
+use super::{Do, parts, text};
+use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
 use crate::ui::icons::{self, Icon};
 use crate::ui::inspector::blocks;
+use crate::ui::rails::{self, Side, SidePanel, Summary};
 use crate::ui::settings::set_name;
 use crate::ui::theme::Tokens;
 use crate::ui::{IconLook, icon_button, metrics, outcome};
 
 /// The job the window's buttons act on: the open document's active step.
-/// `None` on Home, where no document is open.
+/// `None` when the person came from Home.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobContext {
     pub doc_id: u64,
@@ -92,9 +94,6 @@ pub struct Panel<'a> {
     /// The force range of the machine's plotter.
     pub force_range: [u8; 2],
     pub job: Option<&'a JobContext>,
-    /// Why the job's actions are dimmed without a job
-    /// ([`text::no_job_why`]).
-    pub no_job: &'static str,
     /// Why no force ladder can be added now (an export, another machine
     /// than the job's, a full job).
     pub ladder_why: Option<&'a str>,
@@ -222,7 +221,7 @@ fn confidence_hint(c: Confidence) -> &'static str {
 /// another machine (F11).
 fn job_why(p: &Panel) -> Option<String> {
     let Some(job) = p.job else {
-        return Some(p.no_job.into());
+        return Some(text::NO_DOCUMENT.into());
     };
     if job.pen {
         return Some(crate::ui::inspector::job::PEN_VALUES_WHY.into());
@@ -236,12 +235,47 @@ fn job_why(p: &Panel) -> Option<String> {
     None
 }
 
-/// The panel. `pinned` is the window's pinned material, `notes` its
-/// notes field.
+/// The rail: the picked material's name.
+pub(crate) fn summary(cx: &FrameCx<'_>) -> Summary {
+    let picked = cx.app.ui.materials.detail();
+    let name = picked.map(|d| d.material.display_name());
+    Summary {
+        parts: vec![name.unwrap_or_else(|| text::NONE_PICKED_RAIL.to_string())],
+        dot: None,
+        filter: None,
+    }
+}
+
+/// The open panel: its header with the fold button, then the details.
+pub(crate) fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
+    let t = cx.app.tokens;
+    let kind = SidePanel::MaterialDetails;
+    let fold = rails::header(ui, kind, Side::Right, text::DETAILS_TITLE);
+    ui.add_space(metrics::SPACE_8);
+    let st = &mut cx.app.ui.materials;
+    // Taken for the drawing: the details write into the rest of the state.
+    if let Some(now) = st.drawn_from.take() {
+        let mut asked = Vec::new();
+        parts::details_ui(ui, st, &now.0, &t, &mut asked);
+        st.asked.extend(asked);
+        st.drawn_from = Some(now);
+    }
+    if fold {
+        cx.app.ui.prepare.panels.set_collapsed(kind, true);
+    }
+}
+
+/// The notes field, and the notes that could not be saved, by material.
+type Notes<'a> = (
+    &'a mut Option<NotesEdit>,
+    &'a mut std::collections::BTreeMap<String, String>,
+);
+
+/// The panel. `pinned` is the pinned material, `notes` the notes field.
 pub(super) fn detail_panel(
     ui: &mut Ui,
     p: &Panel,
-    notes: &mut Option<NotesEdit>,
+    notes: Notes,
     pinned: &mut Option<String>,
     t: &Tokens,
     out: &mut Vec<Do>,
@@ -527,7 +561,7 @@ fn suggested(ui: &mut Ui, p: &Panel, s: &Suggestion, hint: &str, t: &Tokens, out
     });
 }
 
-/// Use in this job, Save as my setting, the ladders, Add a result and
+/// Use this material, Save as my setting, the ladders, Add a result and
 /// what the person can do with an own material.
 fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
     let d = p.detail;
@@ -542,7 +576,7 @@ fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
         |ui| {
             blocks::buttons_line(ui, |ui| {
                 let use_why = match p.job {
-                    None => Some(p.no_job.to_string()),
+                    None => Some(text::NO_DOCUMENT.to_string()),
                     Some(j) if j.material == p.canonical => {
                         Some(text::USE_IN_JOB_ALREADY.to_string())
                     }
@@ -755,7 +789,7 @@ fn tips(ui: &mut Ui, p: &Panel, t: &Tokens) {
 }
 
 /// The person's notes: a field, saved when it is left.
-fn notes_section(ui: &mut Ui, p: &Panel, notes: &mut Option<NotesEdit>, out: &mut Vec<Do>) {
+fn notes_section(ui: &mut Ui, p: &Panel, (notes, unsaved): Notes, out: &mut Vec<Do>) {
     let d = p.detail;
     // Another material: what the field held for the last one is saved
     // first, then the field shows this one's notes.
@@ -768,9 +802,10 @@ fn notes_section(ui: &mut Ui, p: &Panel, notes: &mut Option<NotesEdit>, out: &mu
                 text: n.text,
             });
         }
+        let typed = unsaved.remove(&d.material.id);
         *notes = Some(NotesEdit {
             id: d.material.id.clone(),
-            text: d.notes.clone(),
+            text: typed.unwrap_or_else(|| d.notes.clone()),
             saved: d.notes.clone(),
         });
     }

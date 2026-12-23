@@ -254,6 +254,8 @@ pub enum Workspace {
     Jobs,
     /// Every job ever sent, and how it went.
     Journal,
+    /// Every material with its best settings for one of the machines.
+    Materials,
     /// The person's machines: the list, and what each one is.
     Machines,
 }
@@ -268,8 +270,8 @@ impl Workspace {
     }
 
     /// Whether this workspace shows the open document. The one question
-    /// every action on the document asks before it runs: Undo, Redo,
-    /// Export and the Materials window's values.
+    /// every action on the document asks before it runs: Undo, Redo
+    /// and Export.
     pub fn shows_document(self) -> bool {
         frame::row(self).document
     }
@@ -292,7 +294,11 @@ impl Workspace {
     pub fn saved_key(self) -> Option<&'static str> {
         use flatcraft_engine::prefs::{RECENT_LAYOUT, RECENT_PREPARE};
         match self {
-            Workspace::Home | Workspace::Jobs | Workspace::Journal | Workspace::Machines => None,
+            Workspace::Home
+            | Workspace::Jobs
+            | Workspace::Journal
+            | Workspace::Materials
+            | Workspace::Machines => None,
             Workspace::Layout => Some(RECENT_LAYOUT),
             Workspace::Prepare => Some(RECENT_PREPARE),
         }
@@ -324,6 +330,9 @@ impl Workspace {
 #[derive(Debug, Default)]
 pub struct UiState {
     pub workspace: Workspace,
+    /// The last of Home, Layout and Prepare the person was in: what
+    /// Materials works on, and where its Back button leads.
+    pub place: Workspace,
     /// The materials whose test cut card folds once their send went
     /// through (`sent`); each send carries its own material.
     sent_materials: Vec<String>,
@@ -388,7 +397,7 @@ pub struct UiState {
     pub journal: journal::JournalState,
     /// The "It didn't cut right..." helper.
     pub troubleshoot: troubleshoot::TroubleshootState,
-    /// The Materials window.
+    /// The Materials workspace.
     pub materials: materials_window::MaterialsWindowState,
 }
 
@@ -787,7 +796,7 @@ pub enum Action {
     ShowSettings,
     /// Open Manage machines (the Machines row in Settings).
     ManageMachines,
-    /// Open the Materials window (Window menu, Cmd+Shift+M, a picker's
+    /// Go to Materials (Window menu, Cmd+Shift+M, a picker's
     /// "Browse materials...", the Job card, Settings, the troubleshooter),
     /// with `select` picked when given.
     OpenMaterials {
@@ -3872,8 +3881,18 @@ impl FlatCraftApp {
             }
             Action::StartWith(start) => self.start_with(ctx, start),
             Action::Switch(doc_id) => {
-                inside::leave(&mut self.ui.prepare);
-                self.execute("document.switch", json!({ "doc_id": doc_id }));
+                // A click on the tab of the active design changes nothing in
+                // it.
+                let there = lock(&self.session).doc().id() == doc_id;
+                if !there {
+                    inside::leave(&mut self.ui.prepare);
+                    self.execute("document.switch", json!({ "doc_id": doc_id }));
+                }
+                // The person said which design they mean: Materials works
+                // on it, also after Home.
+                if self.ui.workspace == Workspace::Materials && self.ui.place == Workspace::Home {
+                    self.ui.place = Workspace::Layout;
+                }
             }
             Action::Close(doc_id) => {
                 let result = {
@@ -4073,7 +4092,7 @@ impl FlatCraftApp {
             } => self.save_debug_report(include_design, include_serials),
             Action::ShowSettings => self.ui.show_settings = true,
             Action::ManageMachines => self.show_machines(),
-            Action::OpenMaterials { select } => self.ui.materials.show(select),
+            Action::OpenMaterials { select } => self.show_materials(select),
             Action::ShowRecipes => self.open_recipes(),
             Action::SaveSetting {
                 material,
@@ -5566,6 +5585,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_awake();
     app.pump_os_quit(&ctx);
     app.ui.prepare.panels.window_w = ctx.content_rect().width();
+    // Before the frame asks whether a dialog is open: a form of Materials
+    // is dropped elsewhere.
+    app.pump_materials(&ctx, &mut actions);
     app.guard_preset();
     // A dialog keeps the keys: Escape closes or cancels it, and Delete or
     // Cmd+Z must not change the document behind it.
@@ -5931,8 +5953,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         }
         None => app.ui.export = None,
     }
-    // Over Settings and the troubleshooter when it opened from there.
-    app.materials_window(&ctx, snap.as_ref(), &mut actions);
+    // What was asked for in Materials, and its open form.
+    app.materials_workspace(&ctx, &mut actions);
     outcome::show(&ctx, &mut app.ui.outcome, &t, &mut actions);
     app.stop_question(&ctx);
     app.start_check_cards(&ctx);
@@ -5977,10 +5999,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.check_sources(&ctx, now);
     app.keep_resets_current();
     app.drop_stale_ratings(now);
-    // Behind Materials or a question of Machines (Remove, or about a
-    // preset) a notice cannot be clicked: its clock stands until the
+    // Behind a form of Materials or a question of Machines (Remove, or
+    // about a preset) a notice cannot be clicked: its clock stands until the
     // dialog closes, so it does not fade unread.
-    let behind = app.ui.materials.open
+    let behind = app.ui.materials.form_open()
         || app.ui.manage.remove.is_some()
         || profiles_window::asking(&app.ui.profiles);
     for t in &mut app.ui.toasts {
@@ -6101,6 +6123,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         // Keeps the agent pill current.
         ctx.request_repaint_after(Duration::from_secs(1));
     }
+    app.note_place();
     app.frame_deadline = None;
 }
 
@@ -6131,8 +6154,8 @@ impl FlatCraftApp {
     }
 }
 
-/// A dialog that owns the keyboard is open: About, Settings, Materials, Trace, Rename, Export, unsaved changes,
-/// a question about a preset,
+/// A dialog that owns the keyboard is open: About, Settings, a form of Materials, Trace, Rename, Export, unsaved
+/// changes, a question about a preset,
 /// or the "How did it go?" question: while one is open, "How did it go?"
 /// after a cut, the Stop question and the folder picker wait. The Trace
 /// window counts too.
@@ -6160,7 +6183,7 @@ fn modal_dialog_open(ui: &UiState) -> bool {
         || ui.outcome.is_some()
         || ui.machines.stop.is_some()
         || ui.manage.remove.is_some()
-        || ui.materials.open
+        || ui.materials.form_open()
         || ui.home.discard.is_some()
         || profiles_window::asking(&ui.profiles)
 }
@@ -6172,7 +6195,15 @@ fn modal_dialog_open(ui: &UiState) -> bool {
 /// (`UiState::closing`), the close goes ahead. Runs in `logic` (also while
 /// the window is hidden) and in [`shell`].
 pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
-    if app.ui.closing || !ctx.input(|i| i.viewport().close_requested()) {
+    if !ctx.input(|i| i.viewport().close_requested()) {
+        return;
+    }
+    // Whatever the answers are: notes typed in Materials and not left yet
+    // are saved. A refusal shows when the window stays.
+    let mut said = Vec::new();
+    app.save_typed_notes(&mut said);
+    app.apply(ctx, said);
+    if app.ui.closing {
         return;
     }
     // The jobs are stopping for a quit: the window closes by itself.
@@ -6764,6 +6795,8 @@ impl eframe::App for FlatCraftApp {
     /// A normal exit: every document was saved or thrown away, so this
     /// window's recovery folder goes.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // The system may end FlatCraft without a close request.
+        self.save_typed_notes(&mut Vec::new());
         self.autosave.exit();
     }
 

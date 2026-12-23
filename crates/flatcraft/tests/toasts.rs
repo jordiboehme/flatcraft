@@ -114,7 +114,7 @@ fn hovering_a_toast_pauses_it() {
     assert!(r.titles().is_empty());
 }
 
-/// a notice raised while Materials or the Remove question stands over
+/// a notice raised while a form of Materials or the Remove question stands over
 /// the notices cannot be clicked there, so its clock stands until the
 /// dialog closes; then it gets its whole lifetime.
 #[test]
@@ -123,8 +123,14 @@ fn notices_behind_materials_or_manage_machines_wait_for_the_dialog() {
         let mut r = rig(false);
         let ctx = r.h.ctx.clone();
         if materials {
+            // Materials itself is no dialog, its forms are.
             let open = Action::OpenMaterials { select: None };
             app_mut(&mut r.h).apply(&ctx, vec![open]);
+            r.h.run_plan();
+            let new = flatcraft::ui::materials_window::text::NEW_MATERIAL;
+            r.h.get_by_role_and_label(Role::Button, new).click();
+            r.h.run_plan();
+            assert!(app(&r.h).ui.materials.form_open());
         } else {
             // Machines itself is no dialog, its Remove question is.
             let ask = flatcraft::ui::manage_machines::RemoveAsk {
@@ -140,8 +146,9 @@ fn notices_behind_materials_or_manage_machines_wait_for_the_dialog() {
         r.later(Duration::from_secs(30));
         assert_eq!(r.titles(), ["Saved"], "materials {materials}");
         {
+            // Going elsewhere drops the form.
             let ui = &mut app_mut(&mut r.h).ui;
-            ui.materials.open = false;
+            ui.workspace = flatcraft::ui::Workspace::Layout;
             ui.manage.remove = None;
         }
         r.h.run_plan();

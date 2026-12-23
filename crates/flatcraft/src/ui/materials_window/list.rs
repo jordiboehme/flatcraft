@@ -1,4 +1,4 @@
-//! The list of the Materials window: its columns (which ones fit, from
+//! The list of Materials: its columns (which ones fit, from
 //! the left), the sort, and the text of each cell in the machine's
 //! numbers or in grams and mm/s. The rows come from
 //! [`flatcraft_engine::materials::rows`]; search and the filters are the

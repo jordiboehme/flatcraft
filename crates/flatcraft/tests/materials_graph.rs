@@ -1,4 +1,4 @@
-//! The graph of the Materials window: its plot transform, the marks and
+//! The graph of Materials: its plot transform, the marks and
 //! their looks, the hover texts, the pin and the search, the empty graph,
 //! no dragging of points, and the points' context menu, driven through
 //! egui_kittest.
@@ -35,7 +35,7 @@ fn st_mut(h: &mut AppHarness) -> &mut mw::MaterialsWindowState {
     &mut app_mut(h).ui.materials
 }
 
-/// Opens the window the way Window > Materials does, on `select`, and
+/// Goes to Materials the way Window > Materials does, on `select`, and
 /// switches to the graph.
 fn open_graph(h: &mut AppHarness, select: Option<&str>) {
     let doc = app(h).session.lock().unwrap().doc().id();

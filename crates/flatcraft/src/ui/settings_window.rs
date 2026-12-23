@@ -239,7 +239,7 @@ pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves betwee
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 30] = [
+pub const ROWS: [Row; 31] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -375,6 +375,16 @@ pub const ROWS: [Row; 30] = [
             "The list of your machines on the left of Machines. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
         "machines list left sidebar rail fold layout",
+    ),
+    pref(
+        "panel_material_details",
+        Page::Panels,
+        "Side panels",
+        "Material details panel",
+        Card::Text(
+            "The details of the picked material, on the right of Materials. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+        ),
+        "materials details right sidebar rail fold layout",
     ),
     pref(
         "ribbon_pins",
@@ -583,6 +593,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "panel_jobs" => to.panel_jobs = from.panel_jobs,
         "panel_journal" => to.panel_journal = from.panel_journal,
         "panel_machine_list" => to.panel_machine_list = from.panel_machine_list,
+        "panel_material_details" => to.panel_material_details = from.panel_material_details,
         "default_strategy" => to.default_strategy = from.default_strategy,
         "hidden_tips" => to.hidden_tips.clone_from(&from.hidden_tips),
         "mat_color_light" => to.mat_color_light = from.mat_color_light,
@@ -659,7 +670,7 @@ pub fn strategy_name(s: CutStrategy) -> &'static str {
     }
 }
 
-/// Why the button to Machines is dimmed while a change waits for Apply.
+/// Why the buttons to Machines and Materials are dimmed while a change waits for Apply.
 pub const STORE_FIRST: &str =
     "You changed something here that is not stored yet. Press Apply first, or Cancel to drop it.";
 
@@ -842,7 +853,8 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     }
 }
 
-/// Closes the window for a way out of it ([`FlatCraftApp::show_machines`]):
+/// Closes the window for a way out of it ([`FlatCraftApp::show_machines`],
+/// [`FlatCraftApp::show_materials`]):
 /// nothing staged is stored.
 pub(crate) fn leave(app: &mut FlatCraftApp) {
     if app.ui.show_settings {
@@ -1608,6 +1620,7 @@ fn panels(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
             ("panel_jobs", &mut d.panel_jobs),
             ("panel_journal", &mut d.panel_journal),
             ("panel_machine_list", &mut d.panel_machine_list),
+            ("panel_material_details", &mut d.panel_material_details),
         ] {
             row_ui(ui, cx, id, |ui| {
                 segmented(ui, &t, row(id), v, &PANEL_CHOICES, false);
@@ -1800,11 +1813,15 @@ fn cutting(
             None
         });
         row_ui(ui, cx, "materials", |ui| {
-            let r = ui.button(super::materials_window::text::SETTINGS_OPEN);
+            use super::materials_window::text::{SETTINGS_OPEN, SETTINGS_ROW_HINT, TITLE};
+            // As the button above.
+            let why = dirty.then_some(STORE_FIRST);
+            let r = ui.add_enabled(!dirty, egui::Button::new(SETTINGS_OPEN));
+            super::groups::card(&r, TITLE, SETTINGS_ROW_HINT, why, false);
             if r.clicked() {
                 actions.push(Action::OpenMaterials { select: None });
             }
-            Some(r)
+            None
         });
         row_ui(ui, cx, "keyboard_start", |ui| {
             Some(ui.checkbox(&mut d.keyboard_start, KEYBOARD_START))
@@ -2145,6 +2162,7 @@ mod tests {
             panel_jobs: PanelUser::Open,
             panel_journal: PanelUser::Collapsed,
             panel_machine_list: PanelUser::Open,
+            panel_material_details: PanelUser::Open,
             default_strategy: CutStrategy::Fast,
             recent_details: Vec::new(),
             panel_sections: Default::default(),

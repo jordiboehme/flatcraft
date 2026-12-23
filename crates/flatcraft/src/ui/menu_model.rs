@@ -132,7 +132,7 @@ pub enum Cmd {
     Simulation,
     /// Window > Journal: goes to the Journal, as View > Journal does.
     Journal,
-    /// Window > Materials: the Materials window.
+    /// Window > Materials: goes to Materials.
     Materials,
     Help(HelpItem),
 }
@@ -387,7 +387,7 @@ pub struct MenuModel {
 pub struct MenuInput<'a> {
     pub workspace: Workspace,
     /// The document as Layout draws it; `None` where it does not
-    /// show (Home, Jobs, the Journal, Machines).
+    /// show (Home, Jobs, the Journal, Materials, Machines).
     pub snap: Option<&'a Snapshot>,
     pub prepare: &'a PrepareState,
     pub can_undo: bool,
@@ -1069,6 +1069,7 @@ fn view_menu(inp: &MenuInput) -> Sub {
             Workspace::Prepare => help::SHOW_PREPARE,
             Workspace::Jobs => help::SHOW_JOBS,
             Workspace::Journal => help::SHOW_JOURNAL,
+            Workspace::Materials => help::SHOW_MATERIALS,
             Workspace::Machines => help::SHOW_MACHINES,
         };
         Entry::Item(Leaf {
@@ -1088,6 +1089,7 @@ fn view_menu(inp: &MenuInput) -> Sub {
                 workspace(Workspace::Prepare),
                 workspace(Workspace::Jobs),
                 workspace(Workspace::Journal),
+                workspace(Workspace::Materials),
                 workspace(Workspace::Machines),
                 Entry::Item(leaf(
                     Cmd::Simulation,

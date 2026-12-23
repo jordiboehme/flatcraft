@@ -1,91 +1,68 @@
-//! The Materials window (spec Part 5): every material with its best
-//! settings for one of the person's machines. A `WINDOW_BAR` header with
-//! the title, the List | Graph switch and the ×; a filter bar (Machine,
-//! search, Units, Type, Brand, Shown); the list on the left and the
-//! detail panel (`RIGHT_PANEL_W`) on the right; a `WINDOW_BAR` footer
-//! with what the database holds and "New material...".
+//! Materials, a workspace: every material with its best settings for one
+//! of the person's machines. The bar ([`bar`]) has List and Graph, the
+//! machine and the units, the search and the filters, and the person's own
+//! materials; the list ([`list`]) or the graph ([`graph`]) fills the middle
+//! with what the database holds at its foot; the details of the picked
+//! material ([`detail`]) stand in a panel on the right.
 //!
-//! It opens from Window > Materials (Cmd+Shift+M), the last entry of
-//! every material picker, the Job card's material row, the Materials row
-//! in Settings and the troubleshooter's force item, over Settings and the
-//! troubleshooter. It counts as a dialog for the one-dialog rule.
+//! Materials shows no design, but it works on one: the active step of the
+//! open design, from a snapshot of its own ([`FlatCraftApp::pump_materials`]),
+//! without a plan. A person who came from Home ([`crate::ui::UiState::place`])
+//! only looks around, and everything on the job is dimmed. A click counts
+//! only for the step and the machine that showed when the person pressed
+//! ([`Target`]): when a tab, an agent or a closed design changed it in
+//! between, nothing is written.
 //!
 //! The rows are the engine's ([`materials::rows`]) and are built again
 //! only when the material data, the cut log, the presets, the machine,
-//! the job's plotter, the search or a filter changed; sorting them is the
-//! window's. Double-click or Enter on a row puts that material into the
-//! active step of the open document (`job.set_material`, one undo step);
-//! on Home there is no document, and the row's card says so.
-//!
-//! The detail panel ([`detail`]) shows the selected material from
-//! [`materials::detail`], built again on the same changes. Its buttons
-//! for the job's values (Use this, Lower / Standard / Higher, Save as my
-//! setting) act only while the active step cuts that material on the
-//! window's machine; "Cut a force ladder" on Home, or with no room on the
-//! mat, makes a new document.
+//! the job's plotter, the search or a filter changed; the details are built
+//! again on the same changes. Double-click or Enter on a row puts that
+//! material into the step (`job.set_material`, one undo step).
 //!
 //! "New material...", "Make my own copy", Edit..., Delete..., Link to...
-//! and Add a result... open small [`forms`] over the window, one at a
-//! time; they write through the session's own methods (GUI only).
+//! and Add a result... open small [`forms`], one at a time, drawn after the
+//! frame; an open form counts as a dialog. They write through the
+//! session's own methods (GUI only).
 //!
-//! The Graph switch shows the [`graph`] in the list's place: every type's
-//! envelope, and the marks of the selected and the pinned material. A
-//! click there selects; nothing on the graph sets a job's values.
+//! The person finds it as they left it: the search, the filters, the pick,
+//! the view, the units and the scroll place stay while FlatCraft runs.
+//! Notes that were typed are saved when the person goes elsewhere or
+//! quits, and an open form is dropped.
 
+pub mod bar;
 mod detail;
 mod forms;
 pub mod graph;
 pub mod list;
+mod parts;
 pub mod text;
 
-use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
+use std::sync::Arc;
+
+use egui::{Rect, Ui};
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
-use flatcraft_engine::materials::{
-    self, CutValues, Detail, HiddenPoint, NarrowWhy, Row, RowQuery, Shown,
-};
+use flatcraft_engine::materials::{self, CutValues, Detail, HiddenPoint, NarrowWhy, Row, RowQuery};
 use flatcraft_engine::session::Session;
 use flatcraft_engine::test_project::{MatTest, TestRoom};
 use flatcraft_materials::facts::MaterialGroup;
 use flatcraft_materials::mapping::Mapping;
 use serde_json::json;
 
-use self::detail::{JobContext, NotesEdit, Panel};
+use self::detail::{JobContext, NotesEdit};
 use self::list::{Column, Conv, Units};
 use super::LadderIn;
-use super::groups::card;
-use super::icons::{self, Icon};
+use super::frame::FrameCx;
 use super::materials::{LadderPages, MachineFor, TestCutCache};
-use super::metrics;
-use super::prepare::Snapshot;
-use super::theme::Tokens;
-use super::{Action, FlatCraftApp, IconLook, icon_button, lock, person_text};
+use super::prepare::{self, Snapshot};
+use super::toasts::{Toast, ToastAction, UNDO_USED_CARD};
+use super::{Action, FlatCraftApp, Workspace, cut_bar, lock, person_text, settings_window};
 
-// ---------------------------------------------------------------- sizes
-
-/// The window's size on a large screen (a fixed size, see
-/// docs/design/ui-rules.md).
-pub const SIZE: Vec2 = vec2(1040.0, 760.0);
-/// Room between the window and the screen's edge.
-const MARGIN: f32 = metrics::SPACE_16;
-const PAD: f32 = metrics::WINDOW_PAD;
-const BAR: f32 = metrics::WINDOW_BAR;
-/// The height of a row of the list.
-const ROW_H: f32 = metrics::ROW;
-/// The filter bar's combos (fixed sizes, see docs/design/ui-rules.md).
-const MACHINE_W: f32 = 184.0;
-const SEARCH_W: f32 = 240.0;
-const TYPE_W: f32 = 168.0;
-const BRAND_W: f32 = 120.0;
-const SHOWN_W: f32 = 168.0;
-
-/// The window's size on a screen of `screen`.
-pub fn window_size(screen: Vec2) -> Vec2 {
-    SIZE.min(screen - vec2(2.0 * MARGIN, 2.0 * MARGIN))
-}
+pub(crate) use self::detail::{content as detail_content, summary as detail_summary};
+pub(crate) use self::parts::view;
 
 // ---------------------------------------------------------------- state
 
-/// What the window shows.
+/// What the main view shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum View {
     #[default]
@@ -93,10 +70,9 @@ pub enum View {
     Graph,
 }
 
-/// The Materials window's state.
+/// The state of Materials.
 #[derive(Debug, Default)]
 pub struct MaterialsWindowState {
-    pub open: bool,
     pub view: View,
     /// The person's machine the values are for; `None`: the machine of
     /// the active document's plotter.
@@ -104,7 +80,7 @@ pub struct MaterialsWindowState {
     pub query: String,
     pub type_filter: Option<String>,
     pub brand_filter: Option<String>,
-    pub shown: Shown,
+    pub shown: materials::Shown,
     pub units: Units,
     /// The column and whether reversed; `None`: the engine's order (type
     /// group, type, brand).
@@ -113,22 +89,37 @@ pub struct MaterialsWindowState {
     pub selected: Option<String>,
     /// The material the graph keeps shown while searching.
     pub pinned: Option<String>,
-    /// Where the window was drawn last frame.
+    /// Where the main view was drawn last frame.
     pub rect: Option<Rect>,
-    /// At the end of the last frame a text field or a menu had the keys:
-    /// that Escape or Enter was theirs.
-    keys_taken: bool,
+    /// Materials showed in the last frame.
+    here: bool,
+    /// At the start of this frame no field and no menu had the keys: an
+    /// Enter that ends the typing in the search field is the field's.
+    keys_free: bool,
+    /// What this frame draws from, and the design it works on; only
+    /// between [`FlatCraftApp::pump_materials`] and
+    /// [`FlatCraftApp::materials_workspace`].
+    drawn_from: Option<(Shown, Option<Snapshot>)>,
+    /// What the person asked for in this frame.
+    asked: Vec<Do>,
+    /// What the job's buttons worked on in the last frame, and when the
+    /// person pressed.
+    seen: Option<Target>,
+    aimed: Option<Target>,
     /// Scroll the selected row into view on the next frame.
     scroll_to_selected: bool,
-    /// The rows of the list shown last frame, first and past the last.
-    drawn: std::ops::Range<usize>,
+    /// The scroll place of the list last frame, in points.
+    scrolled: f32,
     /// The columns shown last frame.
     columns: Vec<Column>,
     /// The notes field of the detail panel.
     notes: Option<NotesEdit>,
+    /// Typed notes that could not be saved, by material: the field shows
+    /// them again, so nothing typed is lost.
+    unsaved_notes: std::collections::BTreeMap<String, String>,
     /// The graph's view and what it drew last frame.
     graph: graph::GraphState,
-    /// The form open over the window (one at a time).
+    /// The open form (one at a time).
     form: Option<forms::Form>,
     cache: Cache,
 }
@@ -154,6 +145,29 @@ struct Cache {
     rooms: TestCutCache,
     /// The machine of the active document's plotter.
     doc_machine: MachineFor,
+    /// The lists of the filters and what the database holds, by the
+    /// revision of the material data and the cut log they are from.
+    lists: Option<(u64, Arc<Lists>)>,
+    list_builds: u64,
+}
+
+/// What a click in Materials works on: the design, its active step and the
+/// machine the job is for.
+#[derive(Debug, Clone, PartialEq)]
+struct Target {
+    doc_id: u64,
+    step: u32,
+    machine: Option<MachineId>,
+}
+
+impl Target {
+    fn of(snap: &Snapshot, job: Option<&JobContext>) -> Self {
+        Self {
+            doc_id: snap.doc_id,
+            step: snap.active_step.0,
+            machine: job.and_then(|j| j.machine.clone()),
+        }
+    }
 }
 
 /// The selected material's details and what they were built from.
@@ -209,28 +223,46 @@ impl MaterialsWindowState {
         (self.cache.ladder_pages.builds, self.cache.rooms.builds)
     }
 
-    /// Opens the window; `select` picks that material and scrolls to it.
-    /// The search and the filters are cleared then, so the material shows
-    /// in the list and in the detail panel.
+    /// Whether a form is open. It counts as a dialog.
+    pub fn form_open(&self) -> bool {
+        self.form.is_some()
+    }
+
+    /// Picks the material `select` and scrolls to it. The search and the
+    /// filters are cleared then, so it shows in the list and in the
+    /// details.
     pub fn show(&mut self, select: Option<String>) {
-        self.open = true;
-        self.keys_taken = false;
         if select.is_some() {
             self.query.clear();
             self.type_filter = None;
             self.brand_filter = None;
-            self.shown = Shown::Everything;
+            self.shown = materials::Shown::Everything;
             self.selected = select;
             self.scroll_to_selected = true;
         }
     }
 
-    fn close(&mut self) {
-        self.open = false;
-        self.notes = None;
+    /// The person went elsewhere: an open form goes, so no dialog that
+    /// does not show locks the window. The rest waits for them.
+    fn leave(&mut self) {
         self.form = None;
         self.rect = None;
-        self.keys_taken = false;
+        self.drawn_from = None;
+        self.asked.clear();
+        self.seen = None;
+        self.aimed = None;
+    }
+
+    /// Remembers what the person saw when they pressed the mouse: a click
+    /// counts for that, not for what shows when they let go.
+    fn aim(&mut self, ctx: &egui::Context) {
+        let held = ctx.input(|i| {
+            let p = &i.pointer;
+            !p.any_pressed() && (p.any_down() || p.any_released())
+        });
+        if !held {
+            self.aimed = self.seen.clone();
+        }
     }
 
     /// The ids of the rows the list shows, in its order (tests: the list
@@ -277,6 +309,12 @@ impl MaterialsWindowState {
         &self.graph.looks
     }
 
+    /// How often the lists of the filters were worked out (tests).
+    #[doc(hidden)]
+    pub fn list_builds(&self) -> u64 {
+        self.cache.list_builds
+    }
+
     /// How often the rows were built (tests: not on every frame).
     #[doc(hidden)]
     pub fn builds(&self) -> u64 {
@@ -286,8 +324,20 @@ impl MaterialsWindowState {
 
 // ---------------------------------------------------------------- one frame
 
-/// What the window needs from the session each frame (cheap: the rows
-/// themselves are in the cache).
+/// The choices of the filters, and what the database holds.
+#[derive(Debug)]
+struct Lists {
+    /// The types for the Type filter: id and name, in list order.
+    types: Vec<(String, String)>,
+    /// The brands of the products, for the Brand filter.
+    brands: Vec<String>,
+    /// Types, products, reports and own cuts.
+    counts: (usize, usize, usize, usize),
+}
+
+/// What Materials needs from the session each frame (cheap: the rows and
+/// the lists are in the cache).
+#[derive(Debug)]
 struct Frame {
     /// The person's machines for the combo: id and name.
     machines: Vec<(MachineId, String)>,
@@ -296,12 +346,7 @@ struct Frame {
     machine_name: String,
     /// The machine is an export for another app: no force numbers.
     export: bool,
-    /// The types for the Type filter: id and name, in list order.
-    types: Vec<(String, String)>,
-    /// The brands of the products, for the Brand filter.
-    brands: Vec<String>,
-    /// Types, products, reports and own cuts.
-    counts: (usize, usize, usize, usize),
+    lists: Arc<Lists>,
     /// The force range of the machine's plotter.
     force_range: [u8; 2],
     /// The person has a machine FlatCraft drives (Add a result).
@@ -311,9 +356,27 @@ struct Frame {
     /// Why the machine never asks for Steady feed, which dims the
     /// switch of the material form.
     steady_why: Option<&'static str>,
-    /// The workspace the window opened over: without a job, it says why
-    /// (Home has no document, Jobs does not show it).
-    workspace: crate::ui::Workspace,
+}
+
+impl Frame {
+    /// The units the values show in: an export machine has grams only.
+    fn units(&self, picked: Units) -> Units {
+        if self.export { Units::GramsMmS } else { picked }
+    }
+}
+
+/// What one frame of the materials draws from, worked out before drawing.
+#[derive(Debug)]
+struct Shown {
+    pub frame: Frame,
+    pub job: Option<JobContext>,
+    /// The design and the step a material goes on, as the line at the top
+    /// names them; `None`: the person came from Home.
+    pub target: Option<String>,
+    /// Why no force ladder can be added now.
+    pub ladder_why: Option<String>,
+    /// Where the ladder and the narrow one can go.
+    pub rooms: [TestRoom; 2],
 }
 
 /// The person's machine a job on the active document's plotter cuts on
@@ -337,12 +400,50 @@ fn conv_of(s: &Session, profile_id: &str) -> Option<Conv> {
     })
 }
 
+/// [`Lists`], kept in `cache` until the material data or the cut log
+/// changes.
+fn lists(s: &Session, cache: &mut Cache) -> Arc<Lists> {
+    let revision = s.materials_revision();
+    if let Some((at, lists)) = &cache.lists
+        && *at == revision
+    {
+        return Arc::clone(lists);
+    }
+    let data = &s.materials.data;
+    let mut types: Vec<(MaterialGroup, String, String)> = data
+        .types()
+        .into_iter()
+        .map(|t| (t.group, t.name.clone(), t.id))
+        .collect();
+    let group = |g: MaterialGroup| MaterialGroup::ALL.iter().position(|x| *x == g);
+    types.sort_by(|a, b| (group(a.0), &a.1).cmp(&(group(b.0), &b.1)));
+    let products = data.products();
+    let mut brands: Vec<String> = products.iter().filter_map(|p| p.brand.clone()).collect();
+    brands.sort_by_key(|b| b.to_lowercase());
+    brands.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    let reports = data.read_only.iter().map(|d| d.reports.len()).sum();
+    let own_cuts = s
+        .cut_log()
+        .records()
+        .iter()
+        .map(|r| r.record.cut.len())
+        .sum();
+    let lists = Arc::new(Lists {
+        counts: (types.len(), products.len(), reports, own_cuts),
+        types: types.into_iter().map(|(_, name, id)| (id, name)).collect(),
+        brands,
+    });
+    cache.lists = Some((revision, Arc::clone(&lists)));
+    cache.list_builds += 1;
+    lists
+}
+
 /// `doc_machine` is [`job_machine`].
 fn frame(
     s: &Session,
     st: &MaterialsWindowState,
     doc_machine: Option<MachineId>,
-    workspace: crate::ui::Workspace,
+    lists: Arc<Lists>,
 ) -> Frame {
     let developer = s.prefs.developer;
     let kind = |profile: &str| s.profiles.plotter(profile).ok().map(|p| machines::kind(&p));
@@ -384,38 +485,16 @@ fn frame(
         Some(materials::STEADY_NO_CAPABILITY),
         materials::steady_feed_why,
     );
-    let data = &s.materials.data;
-    let mut types: Vec<(MaterialGroup, String, String)> = data
-        .types()
-        .into_iter()
-        .map(|t| (t.group, t.name.clone(), t.id))
-        .collect();
-    let group = |g: MaterialGroup| MaterialGroup::ALL.iter().position(|x| *x == g);
-    types.sort_by(|a, b| (group(a.0), &a.1).cmp(&(group(b.0), &b.1)));
-    let products = data.products();
-    let mut brands: Vec<String> = products.iter().filter_map(|p| p.brand.clone()).collect();
-    brands.sort_by_key(|b| b.to_lowercase());
-    brands.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    let reports = data.read_only.iter().map(|d| d.reports.len()).sum();
-    let own_cuts = s
-        .cut_log()
-        .records()
-        .iter()
-        .map(|r| r.record.cut.len())
-        .sum();
     Frame {
         machines: machines_list,
         machine,
         machine_name,
         export,
-        counts: (types.len(), products.len(), reports, own_cuts),
+        lists,
         force_range,
         driven: !forms::driven_machines(s).is_empty(),
         default_material: s.prefs.default_material.clone(),
         steady_why,
-        workspace,
-        types: types.into_iter().map(|(_, name, id)| (id, name)).collect(),
-        brands,
     }
 }
 
@@ -555,57 +634,6 @@ fn refresh_graph(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
     }
 }
 
-/// The graph view in the rest of `ui`: the selected and the pinned
-/// material's marks over every type's envelope. Returns the material a
-/// click selected.
-fn graph_ui(
-    ui: &mut Ui,
-    st: &mut MaterialsWindowState,
-    f: &Frame,
-    t: &Tokens,
-    out: &mut Vec<Do>,
-) -> Option<String> {
-    let searching = !st.query.trim().is_empty()
-        || st.type_filter.is_some()
-        || st.brand_filter.is_some()
-        || st.shown != Shown::Everything;
-    let matching = searching.then(|| {
-        st.cache
-            .rows
-            .iter()
-            .map(|r| r.type_id.clone())
-            .collect::<std::collections::BTreeSet<_>>()
-    });
-    let mut shown: Vec<&Detail> = Vec::new();
-    if let Some(d) = st.cache.detail.as_ref().and_then(|d| d.detail.as_ref()) {
-        shown.push(d);
-    }
-    if let Some((_, Some(d))) = &st.cache.pinned
-        && st.pinned.as_deref() == Some(d.material.id.as_str())
-    {
-        shown.push(d);
-    }
-    // The envelopes come with the next frame after switching to the
-    // graph: fit the view to them, not to the marks alone.
-    let Some((_, envelopes)) = st.cache.envelopes.as_ref() else {
-        ui.ctx().request_repaint();
-        return None;
-    };
-    let input = graph::Input {
-        envelopes,
-        type_names: &f.types,
-        shown,
-        pinned: st.pinned.as_deref(),
-        matching,
-        conv: st.cache.conv.as_ref(),
-        units: if f.export { Units::GramsMmS } else { st.units },
-        export: f.export,
-        machine: f.machine.as_ref(),
-        machine_name: &f.machine_name,
-    };
-    graph::show(ui, &mut st.graph, &input, t, out)
-}
-
 /// The worked ladder squares of `d` that cannot become the setting for
 /// the blade in the machine now (F19): cut with another blade, or before
 /// the new blade went in. By record id, with the reason.
@@ -690,8 +718,10 @@ fn job_context(
 }
 
 /// What the person asked for this frame.
+#[derive(Debug)]
 enum Do {
-    Close,
+    /// The way back to where the person came from.
+    Back,
     /// Put this material into the active step of the open document.
     Use(String),
     /// "New material...": open its form.
@@ -738,654 +768,110 @@ enum Do {
     Link,
 }
 
-// ---------------------------------------------------------------- drawing
-
-/// A cell of `w` points in a row.
-/// It never takes more than `w`: what does not fit is cut off, so the
-/// columns stay in line.
-fn cell<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let rect = Rect::from_min_size(ui.cursor().min, vec2(w, ROW_H));
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    child.set_clip_rect(rect.intersect(ui.clip_rect()));
-    let r = add(&mut child);
-    ui.advance_cursor_after_rect(rect);
-    r
-}
-
-/// A text in a cell, cut short with "..." when it is too long.
-fn label(ui: &mut Ui, text: RichText) -> egui::Response {
-    ui.add(egui::Label::new(text).truncate().selectable(false))
-}
-
-/// A labelled combo of the filter bar: `None` picks `all`.
-#[allow(clippy::too_many_arguments)]
-fn filter_combo(
-    ui: &mut Ui,
-    name: &str,
-    hint: &str,
-    width: f32,
-    all: &str,
-    choices: &[(String, String)],
-    value: &mut Option<String>,
-    t: &Tokens,
-) {
-    let l = ui.label(RichText::new(name).color(t.text_dim));
-    card(&l, name, hint, None, false);
-    let shown = value
-        .as_ref()
-        .and_then(|v| choices.iter().find(|(id, _)| id == v))
-        .map_or(all, |(_, n)| n.as_str())
-        .to_string();
-    let r = egui::ComboBox::from_id_salt(("flatcraft-materials-filter", name))
-        .selected_text(shown)
-        .width(width)
-        .truncate()
-        .show_ui(ui, |ui| {
-            if ui.selectable_label(value.is_none(), all).clicked() {
-                *value = None;
-            }
-            for (id, n) in choices {
-                let on = value.as_deref() == Some(id.as_str());
-                if ui.selectable_label(on, n).clicked() {
-                    *value = Some(id.clone());
-                }
-            }
-        });
-    super::settings::set_name(ui, &r.response, name);
-    card(&r.response, name, hint, None, false);
-}
-
-fn shown_label(s: Shown) -> (&'static str, &'static str) {
-    match s {
-        Shown::Everything => (text::EVERYTHING, text::EVERYTHING_HINT),
-        Shown::HasMySetting => (text::HAS_MY_SETTING, text::HAS_MY_SETTING_HINT),
-        Shown::TriedHere => (text::TRIED_HERE, text::TRIED_HERE_HINT),
-        Shown::StartingGuessesOnly => (text::STARTING_ONLY, text::STARTING_ONLY_HINT),
+impl Do {
+    /// It writes to the design, or takes its values.
+    fn works_on_the_design(&self) -> bool {
+        matches!(
+            self,
+            Do::Use(_) | Do::SetValues { .. } | Do::SaveSetting | Do::ForceLadder { .. }
+        )
     }
-}
-
-/// The filter bar: Machine, search and Units, then Type, Brand and Shown.
-fn filters(ui: &mut Ui, st: &mut MaterialsWindowState, f: &Frame, t: &Tokens) {
-    ui.horizontal_wrapped(|ui| {
-        let l = ui.label(RichText::new(text::MACHINE).color(t.text_dim));
-        card(&l, text::MACHINE, text::MACHINE_HINT, None, false);
-        let r = egui::ComboBox::from_id_salt("flatcraft-materials-machine")
-            .selected_text(&f.machine_name)
-            .width(MACHINE_W)
-            .truncate()
-            .show_ui(ui, |ui| {
-                for (id, name) in &f.machines {
-                    let on = f.machine.as_ref() == Some(id);
-                    if ui.selectable_label(on, name).clicked() {
-                        st.machine = Some(id.clone());
-                    }
-                }
-            });
-        super::settings::set_name(ui, &r.response, text::MACHINE);
-        card(&r.response, text::MACHINE, text::MACHINE_HINT, None, false);
-        let r = ui.add(
-            egui::TextEdit::singleline(&mut st.query)
-                .hint_text(text::SEARCH_PLACEHOLDER)
-                .desired_width(SEARCH_W),
-        );
-        super::settings::set_name(ui, &r, text::SEARCH);
-        card(&r, text::SEARCH, text::SEARCH_HINT, None, false);
-        // Units: the machine's numbers or grams and mm/s; an export
-        // machine has grams only.
-        let why = f.export.then_some(text::UNITS_EXPORT_WHY);
-        let l = ui.label(RichText::new(text::UNITS).color(t.text_dim));
-        card(&l, text::UNITS, text::UNITS_HINT, why, false);
-        let machine_units = st
-            .cache
-            .conv
-            .as_ref()
-            .map_or(text::MACHINE_UNITS.to_string(), |c| c.short.clone());
-        let units = if f.export { Units::GramsMmS } else { st.units };
-        for (u, name) in [
-            (Units::Machine, machine_units.as_str()),
-            (Units::GramsMmS, text::GRAMS),
-        ] {
-            let r = ui.add_enabled(why.is_none(), egui::Button::selectable(units == u, name));
-            card(&r, text::UNITS, text::UNITS_HINT, why, false);
-            if r.clicked() {
-                st.units = u;
-            }
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        filter_combo(
-            ui,
-            text::TYPE,
-            text::TYPE_HINT,
-            TYPE_W,
-            text::ALL_TYPES,
-            &f.types,
-            &mut st.type_filter,
-            t,
-        );
-        let brands: Vec<(String, String)> =
-            f.brands.iter().map(|b| (b.clone(), b.clone())).collect();
-        filter_combo(
-            ui,
-            text::BRAND,
-            text::BRAND_HINT,
-            BRAND_W,
-            text::ALL_BRANDS,
-            &brands,
-            &mut st.brand_filter,
-            t,
-        );
-        let l = ui.label(RichText::new(text::SHOWN).color(t.text_dim));
-        card(&l, text::SHOWN, text::SHOWN_HINT, None, false);
-        let r = egui::ComboBox::from_id_salt("flatcraft-materials-shown")
-            .selected_text(shown_label(st.shown).0)
-            .width(SHOWN_W)
-            .show_ui(ui, |ui| {
-                for s in [
-                    Shown::Everything,
-                    Shown::HasMySetting,
-                    Shown::TriedHere,
-                    Shown::StartingGuessesOnly,
-                ] {
-                    let (name, hint) = shown_label(s);
-                    let r = ui.selectable_label(st.shown == s, name);
-                    card(&r, name, hint, None, true);
-                    if r.clicked() {
-                        st.shown = s;
-                    }
-                }
-            });
-        super::settings::set_name(ui, &r.response, text::SHOWN);
-        card(&r.response, text::SHOWN, text::SHOWN_HINT, None, false);
-    });
-}
-
-/// The column heads: a click sorts, a second click reverses.
-fn heads(ui: &mut Ui, st: &mut MaterialsWindowState, cols: &[Column], t: &Tokens) {
-    ui.horizontal(|ui| {
-        for &c in cols {
-            cell(ui, c.width(), |ui| {
-                let r = ui.add(
-                    egui::Button::new(
-                        RichText::new(c.label())
-                            .font(metrics::caption())
-                            .color(t.text_dim),
-                    )
-                    .frame(false),
-                );
-                card(
-                    &r,
-                    c.label(),
-                    &format!("{} {}", c.hint(), text::SORT_HINT),
-                    None,
-                    false,
-                );
-                if let Some((by, reverse)) = st.sort
-                    && by == c
-                {
-                    // A small triangle: up while ascending, down reversed.
-                    let (rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(metrics::ICON_SMALL), Sense::hover());
-                    let m = rect.center();
-                    let h = metrics::ICON_SMALL / 4.0;
-                    let pts = if reverse {
-                        vec![
-                            pos2(m.x - h, m.y - h),
-                            pos2(m.x + h, m.y - h),
-                            pos2(m.x, m.y + h),
-                        ]
-                    } else {
-                        vec![
-                            pos2(m.x - h, m.y + h),
-                            pos2(m.x + h, m.y + h),
-                            pos2(m.x, m.y - h),
-                        ]
-                    };
-                    ui.painter().add(egui::Shape::convex_polygon(
-                        pts,
-                        t.text_dim,
-                        egui::Stroke::NONE,
-                    ));
-                }
-                if r.clicked() {
-                    // Up, down, then back to the grouped order.
-                    st.sort = match st.sort {
-                        Some((by, false)) if by == c => Some((c, true)),
-                        Some((by, true)) if by == c => None,
-                        _ => Some((c, false)),
-                    };
-                }
-            });
-        }
-    });
-}
-
-/// The accessible name of a row: a product with its brand, a type for
-/// any brand.
-fn row_name(row: &Row) -> String {
-    match (&row.product, &row.brand) {
-        (Some(p), Some(b)) => format!("{p} by {b}"),
-        (Some(p), None) => p.clone(),
-        _ => format!("{}, any brand", row.type_name),
-    }
-}
-
-/// One row: its cells over a click area that selects it.
-#[allow(clippy::too_many_arguments)]
-fn row_ui(
-    ui: &mut Ui,
-    row: &Row,
-    cols: &[Column],
-    units: Units,
-    conv: Option<&Conv>,
-    selected: bool,
-    hint: &'static str,
-    export: bool,
-    t: &Tokens,
-) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-    let name = row_name(row);
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &name));
-    let fill = if selected {
-        Some(ui.visuals().selection.bg_fill)
-    } else if r.hovered() {
-        Some(ui.visuals().widgets.hovered.weak_bg_fill)
-    } else {
-        None
-    };
-    if let Some(fill) = fill {
-        ui.painter().rect_filled(rect, t.radius, fill);
-    }
-    card(&r, &name, hint, None, false);
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(Layout::left_to_right(Align::Center)),
-        |ui| {
-            for &c in cols {
-                cell(ui, c.width(), |ui| {
-                    let ink = match c {
-                        Column::Brand | Column::Product | Column::Type => t.text,
-                        _ => t.text_dim,
-                    };
-                    let shown = list::cell(row, c, units, conv);
-                    let none = shown == text::NONE;
-                    let ink = if none { t.text_dim } else { ink };
-                    let badge = match c {
-                        Column::Product => row.own && row.product.is_some(),
-                        Column::Type => row.own && row.product.is_none(),
-                        _ => false,
-                    };
-                    // The "yours" badge keeps its room: the name is cut
-                    // short before it.
-                    let room = if badge {
-                        let g = ui.painter().layout_no_wrap(
-                            text::YOURS.to_string(),
-                            metrics::caption(),
-                            t.text_dim,
-                        );
-                        g.size().x + ui.spacing().item_spacing.x
-                    } else {
-                        0.0
-                    };
-                    let l = ui
-                        .scope(|ui| {
-                            ui.set_max_width(ui.available_width() - room);
-                            label(ui, RichText::new(shown).color(ink))
-                        })
-                        .inner;
-                    let value = matches!(
-                        c,
-                        Column::YourSetting | Column::Suggests | Column::Blade | Column::Confidence
-                    );
-                    if export && none && value {
-                        card(&l, c.label(), text::EXPORT_NO_VALUES, None, false);
-                    }
-                    if badge {
-                        let b = ui.add(
-                            egui::Label::new(
-                                RichText::new(text::YOURS)
-                                    .font(metrics::caption())
-                                    .color(t.text_dim),
-                            )
-                            .selectable(false),
-                        );
-                        card(&b, text::YOURS, text::YOURS_HINT, None, false);
-                    }
-                    if c == Column::Suggests
-                        && let Some(why) = list::clip_text(row, conv)
-                    {
-                        let tex = icons::texture(ui.ctx(), Icon::Warning, metrics::ICON_SMALL);
-                        let w = ui.add(
-                            egui::Image::from_texture(egui::load::SizedTexture::new(
-                                tex.id(),
-                                Vec2::splat(metrics::ICON_SMALL),
-                            ))
-                            .tint(t.warn)
-                            .sense(Sense::hover()),
-                        );
-                        w.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Image, true, text::CLIP_TITLE)
-                        });
-                        card(&w, text::CLIP_TITLE, &why, None, false);
-                    }
-                });
-            }
-        },
-    );
-    r
-}
-
-/// Draws the window and returns what the person asked for.
-fn draw(
-    ctx: &egui::Context,
-    st: &mut MaterialsWindowState,
-    f: &Frame,
-    job: Option<&JobContext>,
-    (ladder_why, rooms): (Option<&str>, [TestRoom; 2]),
-    t: &Tokens,
-) -> Vec<Do> {
-    let home = job.is_none();
-    let mut out = Vec::new();
-    let idle = !st.keys_taken && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
-    let size = window_size(ctx.content_rect().size());
-    let units = if f.export { Units::GramsMmS } else { st.units };
-    let frame = egui::Frame::new()
-        .fill(t.panel)
-        .stroke(egui::Stroke::new(metrics::HAIRLINE, t.border))
-        .corner_radius(t.ribbon_radius * 3)
-        .inner_margin(0);
-    let modal = egui::Modal::new(egui::Id::unique("flatcraft-materials-window"))
-        .frame(frame)
-        .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            st.rect = Some(rect);
-            let header = Rect::from_min_size(rect.min, vec2(size.x, BAR));
-            let foot = Rect::from_min_max(pos2(rect.left(), rect.bottom() - BAR), rect.max);
-            let body = Rect::from_min_max(
-                pos2(rect.left(), header.bottom()),
-                pos2(rect.right(), foot.top()),
-            );
-            let side = Rect::from_min_max(
-                pos2(rect.right() - metrics::RIGHT_PANEL_W, body.top()),
-                body.max,
-            );
-            let table = Rect::from_min_max(body.min, pos2(side.left(), body.bottom()));
-            let stroke = egui::Stroke::new(metrics::HAIRLINE, t.border);
-            ui.painter().hline(rect.x_range(), header.bottom(), stroke);
-            ui.painter().hline(rect.x_range(), foot.top(), stroke);
-            ui.painter().vline(side.left(), body.y_range(), stroke);
-            // The header: title, List | Graph, ×.
-            ui.painter().text(
-                pos2(header.left() + PAD, header.center().y),
-                egui::Align2::LEFT_CENTER,
-                text::TITLE,
-                metrics::title(),
-                t.text,
-            );
-            let title = ui.interact(
-                header,
-                egui::Id::unique("flatcraft-materials-title"),
-                Sense::hover(),
-            );
-            title.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text::TITLE));
-            let x_rect = Rect::from_center_size(
-                pos2(
-                    header.right() - metrics::CLOSE_INSET - metrics::CLOSE_BUTTON / 2.0,
-                    header.center().y,
-                ),
-                Vec2::splat(metrics::CLOSE_BUTTON),
-            );
-            let switch = Rect::from_min_max(
-                pos2(header.left() + PAD, header.top()),
-                pos2(x_rect.left() - metrics::SPACE_12, header.bottom()),
-            );
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(switch)
-                    .layout(Layout::right_to_left(Align::Center)),
-                |ui| {
-                    // Right to left: Graph first.
-                    for (v, name) in [(View::Graph, text::GRAPH), (View::List, text::LIST)] {
-                        let r = ui.add(egui::Button::selectable(st.view == v, name));
-                        card(&r, name, text::VIEW_HINT, None, false);
-                        if r.clicked() {
-                            st.view = v;
-                        }
-                    }
-                },
-            );
-            ui.scope_builder(egui::UiBuilder::new().max_rect(x_rect), |ui| {
-                let x = icon_button(
-                    ui,
-                    Icon::Close,
-                    IconLook::Flat,
-                    text::CLOSE_NAME,
-                    text::CLOSE_HINT,
-                    None,
-                );
-                if x.clicked() {
-                    out.push(Do::Close);
-                }
-            });
-            // The footer: what the database holds, New material...
-            let (types, products, reports, own) = f.counts;
-            let line = text::footer(types, products, reports, own);
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(foot.shrink2(vec2(PAD, 0.0)))
-                    .layout(Layout::left_to_right(Align::Center)),
-                |ui| {
-                    let r = ui.label(RichText::new(&line).color(t.text_dim));
-                    card(&r, text::TITLE, text::FOOTER_HINT, None, false);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let r = ui.button(text::NEW_MATERIAL);
-                        card(&r, text::NEW_MATERIAL, text::NEW_MATERIAL_HINT, None, false);
-                        if r.clicked() {
-                            out.push(Do::NewMaterial);
-                        }
-                    });
-                },
-            );
-            // The detail panel.
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(side.shrink2(vec2(metrics::PANEL_PAD_X, metrics::SPACE_12)))
-                    .layout(Layout::top_down(Align::Min)),
-                |ui| {
-                    ui.set_clip_rect(side);
-                    let data = st.cache.detail.take();
-                    match data.as_ref().and_then(|d| Some((d, d.detail.as_ref()?))) {
-                        None => {
-                            ui.add(
-                                egui::Label::new(RichText::new(text::PICK_ONE).color(t.text_dim))
-                                    .wrap(),
-                            );
-                        }
-                        Some((d, detail)) => {
-                            let conv = st.cache.conv.clone();
-                            let p = Panel {
-                                detail,
-                                type_name: &d.type_name,
-                                canonical: &d.canonical,
-                                narrow: d.narrow,
-                                linked: &d.linked,
-                                machine: f.machine.as_ref(),
-                                machine_name: &f.machine_name,
-                                export: f.export,
-                                conv: conv.as_ref(),
-                                units: if f.export { Units::GramsMmS } else { st.units },
-                                save_cut_why: &d.save_cut_why,
-                                offer: d.offer.as_ref(),
-                                can_link: d.can_link,
-                                driven: f.driven,
-                                is_default: f.default_material == detail.material.id,
-                                force_range: f.force_range,
-                                job,
-                                no_job: text::no_job_why(f.workspace),
-                                ladder_why,
-                                rooms,
-                            };
-                            egui::ScrollArea::vertical()
-                                .id_salt("flatcraft-materials-detail")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    detail::detail_panel(
-                                        ui,
-                                        &p,
-                                        &mut st.notes,
-                                        &mut st.pinned,
-                                        t,
-                                        &mut out,
-                                    );
-                                });
-                        }
-                    }
-                    st.cache.detail = data;
-                },
-            );
-            // The filters and the list.
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(table.shrink2(vec2(PAD, metrics::SPACE_12)))
-                    .layout(Layout::top_down(Align::Min)),
-                |ui| {
-                    ui.set_clip_rect(table);
-                    filters(ui, st, f, t);
-                    ui.add_space(metrics::SPACE_8);
-                    if st.view == View::Graph {
-                        if let Some(id) = graph_ui(ui, st, f, t, &mut out) {
-                            st.selected = Some(id);
-                        }
-                        return;
-                    }
-                    let cols = list::visible_columns(ui.available_width());
-                    st.columns = cols.to_vec();
-                    heads(ui, st, cols, t);
-                    let line = ui.cursor().top();
-                    ui.painter().hline(ui.max_rect().x_range(), line, stroke);
-                    if st.cache.rows.is_empty() {
-                        ui.add_space(metrics::SPACE_8);
-                        ui.label(RichText::new(text::NO_ROWS).color(t.text_dim));
-                        return;
-                    }
-                    let mut area = egui::ScrollArea::vertical()
-                        .id_salt("flatcraft-materials-rows")
-                        .auto_shrink([false, false]);
-                    if std::mem::take(&mut st.scroll_to_selected)
-                        && let Some(i) = st
-                            .selected
-                            .as_ref()
-                            .and_then(|id| st.cache.rows.iter().position(|r| &r.id == id))
-                        && !st.drawn.contains(&i)
-                    {
-                        area = area.vertical_scroll_offset(i as f32 * ROW_H);
-                    }
-                    let conv = st.cache.conv.clone();
-                    let rows = std::mem::take(&mut st.cache.rows);
-                    // No room between rows, set before `show_rows`: it
-                    // counts a row as ROW_H plus this spacing, so the
-                    // rows it draws and the scroll offset above stay on
-                    // the rows.
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
-                        st.drawn = range.clone();
-                        for row in &rows[range] {
-                            let on = st.selected.as_deref() == Some(row.id.as_str());
-                            let r = ui
-                                .push_id(&row.id, |ui| {
-                                    row_ui(
-                                        ui,
-                                        row,
-                                        cols,
-                                        units,
-                                        conv.as_ref(),
-                                        on,
-                                        if home {
-                                            text::row_hint_away(f.workspace)
-                                        } else {
-                                            text::ROW_HINT
-                                        },
-                                        f.export,
-                                        t,
-                                    )
-                                })
-                                .inner;
-                            if r.clicked() {
-                                st.selected = Some(row.id.clone());
-                            }
-                            if r.double_clicked() && !home {
-                                out.push(Do::Use(row.id.clone()));
-                            }
-                        }
-                    });
-                    st.cache.rows = rows;
-                },
-            );
-        });
-    let keys = idle && modal.is_top_modal;
-    if keys && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        out.push(Do::Close);
-    }
-    if keys && st.view == View::List {
-        // Up and Down move the selection, Enter uses it.
-        let at = st
-            .selected
-            .as_ref()
-            .and_then(|id| st.cache.rows.iter().position(|r| &r.id == id));
-        let n = st.cache.rows.len();
-        let moved = if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown))
-        {
-            Some(at.map_or(0, |i| (i + 1).min(n.saturating_sub(1))))
-        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
-            Some(at.map_or(0, |i| i.saturating_sub(1)))
-        } else {
-            None
-        };
-        if let Some(i) = moved.filter(|_| n > 0) {
-            st.selected = Some(st.cache.rows[i].id.clone());
-            st.scroll_to_selected = true;
-            ctx.request_repaint();
-        }
-        if !home
-            && let Some(id) = at.map(|i| st.cache.rows[i].id.clone())
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
-        {
-            out.push(Do::Use(id));
-        }
-    }
-    st.keys_taken = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx);
-    out
 }
 
 // ---------------------------------------------------------------- app
 
+/// Before the panels draw: the keys of the list, unless a dialog
+/// (`cx.modal`), a text field or an open list has them, also one of the
+/// bar's footers ([`cut_bar::list_open`]).
+pub(crate) fn before_panels(ui: &mut Ui, cx: &mut FrameCx<'_>) {
+    let ctx = ui.ctx();
+    let st = &mut cx.app.ui.materials;
+    let list_open = egui::Popup::is_any_open(ctx) || cut_bar::list_open(ctx);
+    if cx.modal || !st.keys_free || ctx.egui_wants_keyboard_input() || list_open {
+        return;
+    }
+    let Some(now) = st.drawn_from.take() else {
+        return;
+    };
+    let mut asked = Vec::new();
+    parts::list_keys(ctx, st, &now.0, &mut asked);
+    st.asked.extend(asked);
+    st.drawn_from = Some(now);
+}
+
 impl FlatCraftApp {
-    /// Draws the Materials window while it is open and does what the
-    /// person asked for. `snap` is the open document; `None` where it
-    /// does not show (Home, Jobs).
-    pub(crate) fn materials_window(
-        &mut self,
-        ctx: &egui::Context,
-        snap: Option<&Snapshot>,
-        actions: &mut Vec<Action>,
-    ) {
-        if !self.ui.materials.open {
+    /// Keeps [`super::UiState::place`]: the last of Home, Layout and
+    /// Prepare the person was in.
+    pub(crate) fn note_place(&mut self) {
+        let w = self.ui.workspace;
+        if matches!(w, Workspace::Home | Workspace::Layout | Workspace::Prepare) {
+            self.ui.place = w;
+        }
+    }
+
+    /// Goes to Materials, with `select` picked, and closes Settings and the
+    /// troubleshooter (`Action::OpenMaterials`).
+    pub(crate) fn show_materials(&mut self, select: Option<String>) {
+        self.note_place();
+        self.ui.troubleshoot.open = false;
+        settings_window::leave(self);
+        self.ui.materials.show(select);
+        self.ui.workspace = Workspace::Materials;
+    }
+
+    /// Before the app bar draws: works out what Materials shows. In another
+    /// workspace: saves typed notes and drops an open form. Never call it
+    /// while holding the session lock.
+    pub(crate) fn pump_materials(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let here = self.ui.workspace == Workspace::Materials;
+        let was = std::mem::replace(&mut self.ui.materials.here, here);
+        if !here {
+            if was {
+                self.save_typed_notes(actions);
+                self.ui.materials.leave();
+            }
             return;
         }
+        let snap =
+            (self.ui.place != Workspace::Home).then(|| prepare::snapshot_with(self, ctx, false));
+        let shown = self.materials_shown(snap.as_ref());
+        let st = &mut self.ui.materials;
+        // The picked row is in view on every visit.
+        st.scroll_to_selected |= !was;
+        st.keys_free = !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
+        st.aim(ctx);
+        st.drawn_from = Some((shown, snap));
+    }
+
+    /// After the frame: does what was asked and draws the open form. Never
+    /// call it while holding the session lock.
+    pub(crate) fn materials_workspace(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let st = &mut self.ui.materials;
+        let Some((s, snap)) = st.drawn_from.take() else {
+            return;
+        };
+        let asked = std::mem::take(&mut st.asked);
+        let t = self.tokens;
+        let (types, steady_why) = (&s.frame.lists.types, s.frame.steady_why);
+        let form = st.form.as_mut();
+        let submit = form.and_then(|form| forms::show(ctx, form, types, steady_why, &t));
+        self.do_materials(ctx, asked, &s, snap.as_ref(), actions);
+        if let Some(sub) = submit {
+            self.form_submit(sub, actions);
+            ctx.request_repaint();
+        }
+        let seen = snap.map(|snap| Target::of(&snap, s.job.as_ref()));
+        self.ui.materials.seen = seen;
+    }
+
+    /// Refreshes rows, details and graph and works out [`Shown`]. `snap`:
+    /// the design whose active step the buttons act on.
+    fn materials_shown(&mut self, snap: Option<&Snapshot>) -> Shown {
         let (f, job, ladder_why, pages) = {
             let s = lock(&self.session);
             let doc_machine = job_machine(&s, &mut self.ui.materials.cache.doc_machine);
-            let f = frame(
-                &s,
-                &self.ui.materials,
-                doc_machine.clone(),
-                self.ui.workspace,
-            );
+            let lists = lists(&s, &mut self.ui.materials.cache);
+            let f = frame(&s, &self.ui.materials, doc_machine.clone(), lists);
             refresh(&s, &mut self.ui.materials, &f);
             refresh_detail(&s, &mut self.ui.materials, &f);
             refresh_graph(&s, &mut self.ui.materials, &f);
@@ -1412,22 +898,55 @@ impl FlatCraftApp {
             }
             _ => [TestRoom::Here; 2],
         };
-        let t = self.tokens;
-        let asked = draw(
-            ctx,
-            &mut self.ui.materials,
-            &f,
-            job.as_ref(),
-            (ladder_why.as_deref(), rooms),
-            &t,
-        );
-        // The form over the window, drawn after it so it is on top.
-        let submit = self
-            .ui
-            .materials
-            .form
-            .as_mut()
-            .and_then(|form| forms::show(ctx, form, &f.types, f.steady_why, &t));
+        let target = snap.map(|snap| self.target_name(snap));
+        Shown {
+            frame: f,
+            job,
+            target,
+            ladder_why,
+            rooms,
+        }
+    }
+
+    /// The name of what a material goes on: the design of `snap`, with the
+    /// place of its active step in the job when it has more than one.
+    fn target_name(&self, snap: &Snapshot) -> String {
+        let step = (snap.steps.len() > 1)
+            .then(|| snap.steps.iter().position(|x| x.id == snap.active_step.0))
+            .flatten();
+        text::target(step.map(|i| i + 1), &self.doc_name(snap.doc_id))
+    }
+
+    /// Whether what `s` drew is still so: the person pressed while it
+    /// showed the same design, step and machine, and the active design and
+    /// its active step are those of `snap`.
+    fn still_aimed(&mut self, s: &Shown, snap: &Snapshot) -> bool {
+        let target = Target::of(snap, s.job.as_ref());
+        if self.ui.materials.aimed.as_ref() != Some(&target) {
+            return false;
+        }
+        let g = lock(&self.session);
+        if g.doc().id() != snap.doc_id || g.doc().document.active_step() != snap.active_step {
+            return false;
+        }
+        let machine = job_machine(&g, &mut self.ui.materials.cache.doc_machine);
+        let now = job_context(&g, snap.doc_id, snap.active_step, machine);
+        Target::of(snap, now.as_ref()) == target
+    }
+
+    /// Does what the person asked for. What works on the design is done
+    /// only while the design and its step are still the ones the person saw
+    /// ([`Self::still_aimed`]); else nothing is written and the next frame
+    /// shows the new ones.
+    fn do_materials(
+        &mut self,
+        ctx: &egui::Context,
+        asked: Vec<Do>,
+        s: &Shown,
+        snap: Option<&Snapshot>,
+        actions: &mut Vec<Action>,
+    ) {
+        let (f, job, rooms) = (&s.frame, &s.job, s.rooms);
         // The material the detail panel shows, and its name.
         let shown = self
             .ui
@@ -1435,18 +954,17 @@ impl FlatCraftApp {
             .detail()
             .map(|d| (d.material.id.clone(), d.material.display_name()));
         for a in asked {
+            // From Home there is no design to mistake.
+            if a.works_on_the_design()
+                && let Some(snap) = snap
+                && !self.still_aimed(s, snap)
+            {
+                ctx.request_repaint();
+                continue;
+            }
             match a {
-                Do::Close => {
-                    self.save_notes(actions);
-                    self.ui.materials.close();
-                }
                 Do::Use(id) => {
-                    if let Some(snap) = snap {
-                        actions.push(Action::run(
-                            snap.doc_id,
-                            "job.set_material",
-                            json!({ "id": id, "step": snap.active_step.0 }),
-                        ));
+                    if let (Some(snap), Some(target)) = (snap, &s.target) {
                         let name = self
                             .ui
                             .materials
@@ -1457,9 +975,10 @@ impl FlatCraftApp {
                             .map(|r| r.product.clone().unwrap_or_else(|| r.type_name.clone()))
                             .or_else(|| shown.as_ref().filter(|s| s.0 == id).map(|s| s.1.clone()))
                             .unwrap_or_else(|| id.clone());
-                        actions.push(Action::Info(text::used(&name)));
+                        self.use_material(snap, &id, &name, target);
                     }
                 }
+                Do::Back => self.ui.workspace = self.ui.place,
                 Do::NewMaterial => {
                     self.ui.materials.form =
                         Some(forms::Form::Material(forms::MaterialForm::new_material()));
@@ -1469,7 +988,7 @@ impl FlatCraftApp {
                     force,
                     passes,
                 } => {
-                    if let Some(j) = &job {
+                    if let Some(j) = job {
                         actions.push(Action::run(
                             j.doc_id,
                             "job.set_overrides",
@@ -1478,7 +997,7 @@ impl FlatCraftApp {
                     }
                 }
                 Do::SaveSetting => {
-                    if let (Some(j), Some(m), Some((id, name))) = (&job, &f.machine, &shown) {
+                    if let (Some(j), Some(m), Some((id, name))) = (job, &f.machine, &shown) {
                         let from = materials::SaveFrom::Job {
                             force_typed: j.force_typed,
                         };
@@ -1517,8 +1036,11 @@ impl FlatCraftApp {
                         None => self.ladder_from_home(&test).then_some(LadderIn::Home),
                     };
                     if let Some(done) = done {
+                        // To the ladder: back to the design it is in now.
+                        // A new project shows itself.
                         match done {
                             LadderIn::Document => {
+                                self.ui.workspace = self.ui.place;
                                 actions.push(Action::Info(text::ladder_added(name)));
                             }
                             LadderIn::Home => {
@@ -1527,14 +1049,10 @@ impl FlatCraftApp {
                             // It has its own notice.
                             LadderIn::NewProject => {}
                         }
-                        self.save_notes(actions);
-                        self.ui.materials.close();
                     }
                 }
                 Do::Notes { material, text } => {
-                    if let Err(e) = lock(&self.session).set_notes(&material, &text) {
-                        actions.push(Action::Error(e));
-                    }
+                    self.write_notes(material, text, actions);
                 }
                 Do::Hide { point, hidden } => {
                     if let Err(e) = lock(&self.session).set_hidden(point, hidden) {
@@ -1587,10 +1105,42 @@ impl FlatCraftApp {
             }
             ctx.request_repaint();
         }
-        if let Some(sub) = submit {
-            self.form_submit(sub, actions);
-            ctx.request_repaint();
+    }
+
+    /// Puts the material `id` on the active step of `snap` and says so with
+    /// an Undo. When values set by hand went with the old material, the
+    /// notice about them stands alone (`after_command`).
+    fn use_material(&mut self, snap: &Snapshot, id: &str, name: &str, target: &str) {
+        let doc_id = snap.doc_id;
+        let revision = |app: &Self| {
+            let s = lock(&app.session);
+            s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
+        };
+        let before = revision(self);
+        let step = snap.active_step.0;
+        let params = json!({ "id": id, "step": step });
+        let Some(done) = self.run_on(doc_id, "job.set_material", params) else {
+            return;
+        };
+        let after = revision(self);
+        if after == before {
+            // Nothing changed, so there is nothing to take back.
+            self.toast(Toast::info(text::USE_IN_JOB_ALREADY));
+            return;
         }
+        let cleared = done["cleared_overrides"].as_array();
+        if cleared.is_some_and(|c| !c.is_empty()) {
+            return;
+        }
+        let toast = Toast::info(text::used(name, target));
+        self.toast(match after {
+            Some(revision) => toast.with_action(ToastAction::Undo {
+                doc_id,
+                revision,
+                card: UNDO_USED_CARD,
+            }),
+            None => toast,
+        });
     }
 
     /// Does what the open form asks for. A refusal of the engine keeps the
@@ -1624,6 +1174,7 @@ impl FlatCraftApp {
             }
             Form::Delete(mut d) => {
                 // Notes typed for it go with it.
+                st.unsaved_notes.remove(&d.id);
                 if st.notes.as_ref().is_some_and(|n| n.id == d.id) {
                     st.notes = None;
                 }
@@ -1672,14 +1223,30 @@ impl FlatCraftApp {
         }
     }
 
-    /// Saves what the notes field holds and was not saved yet (the window
-    /// closes).
-    fn save_notes(&mut self, actions: &mut Vec<Action>) {
-        if let Some(n) = self.ui.materials.notes.take()
-            && n.unsaved()
-            && let Err(e) = lock(&self.session).set_notes(&n.id, &n.text)
-        {
-            actions.push(Action::Error(e));
+    /// Saves the notes `text` of `material`. When that fails they are kept
+    /// for the field ([`MaterialsWindowState::unsaved_notes`]).
+    fn write_notes(&mut self, material: String, text: String, actions: &mut Vec<Action>) {
+        let saved = lock(&self.session).set_notes(&material, &text);
+        let Err(e) = saved else { return };
+        actions.push(Action::Error(e));
+        let st = &mut self.ui.materials;
+        if st.notes.as_ref().is_some_and(|n| n.id == material) {
+            st.notes = None;
+        }
+        st.unsaved_notes.insert(material, text);
+    }
+
+    /// Saves the notes that were typed and not saved yet: the person goes
+    /// elsewhere, or the window closes. Never call it while holding the
+    /// session lock.
+    pub(crate) fn save_typed_notes(&mut self, actions: &mut Vec<Action>) {
+        let st = &mut self.ui.materials;
+        let mut left = std::mem::take(&mut st.unsaved_notes);
+        if let Some(n) = st.notes.take().filter(NotesEdit::unsaved) {
+            left.insert(n.id, n.text);
+        }
+        for (id, text) in left {
+            self.write_notes(id, text, actions);
         }
     }
 }

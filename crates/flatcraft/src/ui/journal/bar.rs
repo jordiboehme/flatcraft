@@ -270,7 +270,7 @@ fn controls(ui: &mut Ui, mode: Mode, g: JournalGroup, cx: &mut BarCx) {
 
 /// A big button of the bar, or its line in a list; its label goes with
 /// `labelled` off.
-fn button(
+pub(crate) fn button(
     ui: &mut Ui,
     mode: Mode,
     labelled: bool,
@@ -296,7 +296,7 @@ fn button(
 // ---------------------------------------------------------------- Find
 
 /// A text field `w` wide, as tall as a row of the bar.
-fn field(value: &mut String, w: f32) -> egui::TextEdit<'_> {
+pub(crate) fn field(value: &mut String, w: f32) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(value)
         .margin(egui::Margin::symmetric(
             FIELD_MARGIN.x as i8,
@@ -474,7 +474,12 @@ fn day_field(ui: &mut Ui, t: &Tokens, name: &str, value: &mut String, w: f32) {
 }
 
 /// A control with its name before it, the names in a column `name_w` wide.
-fn named(ui: &mut Ui, name_w: f32, (name, hint): (&str, &str), add: impl FnOnce(&mut Ui)) {
+pub(crate) fn named(
+    ui: &mut Ui,
+    name_w: f32,
+    (name, hint): (&str, &str),
+    add: impl FnOnce(&mut Ui),
+) {
     ui.horizontal(|ui| {
         sized(ui, name_w, |ui| {
             ui.set_min_width(name_w);
@@ -485,7 +490,7 @@ fn named(ui: &mut Ui, name_w: f32, (name, hint): (&str, &str), add: impl FnOnce(
 }
 
 /// The width of the widest of `names`.
-fn widest<'a>(ui: &Ui, names: impl Iterator<Item = &'a str>) -> f32 {
+pub(crate) fn widest<'a>(ui: &Ui, names: impl Iterator<Item = &'a str>) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());
     names
         .map(|n| {

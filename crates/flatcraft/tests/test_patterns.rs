@@ -275,8 +275,8 @@ fn a_guide_material_link_opens_the_sheets_material() {
         .expect("the guide shows")
         .scroll_to_me();
     h.run_plan();
-    // It opens the Materials window on the material the sheet is cut in
-    // (step 1's), not the active step's.
+    // It goes to Materials with the material the sheet is cut in
+    // (step 1's) picked, not the active step's.
     let link = h
         .query_all_by_role_and_label(Role::Button, "Force...")
         .next()
@@ -286,7 +286,7 @@ fn a_guide_material_link_opens_the_sheets_material() {
     h.run_plan();
     let a = app(&h);
     assert!(!a.ui.show_settings);
-    assert!(a.ui.materials.open);
+    assert_eq!(a.ui.workspace, Workspace::Materials);
     assert_eq!(
         a.ui.materials.selected.as_deref(),
         Some("adhesive-vinyl-permanent")

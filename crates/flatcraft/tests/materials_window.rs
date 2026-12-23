@@ -1,6 +1,6 @@
-//! The Materials window: where it opens, its size, the list with its sort,
-//! search, filters and units, the columns of a narrow window, the footer,
-//! and Enter on a row, driven through egui_kittest.
+//! Materials: the ways there, the list with its sort, search, filters and
+//! units, the columns of a narrow window, the line at the foot, Enter on a
+//! row, the design a click works on and the bar, driven through egui_kittest.
 
 mod common;
 use common::RunPlan;
@@ -11,7 +11,8 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::materials_window::list::{Column, visible_columns};
 use flatcraft::ui::materials_window::{self as mw, text};
 use flatcraft::ui::menu_model::Cmd;
-use flatcraft::ui::{Workspace, help, troubleshoot};
+use flatcraft::ui::rails::{self, SidePanel};
+use flatcraft::ui::{Action, Workspace, help, metrics, settings_window, troubleshoot};
 use flatcraft_core::test_pattern::{Ladder, PatternTest};
 use flatcraft_device::PresetInfo;
 use flatcraft_engine::machines::{MachineId, Machines};
@@ -32,7 +33,7 @@ fn tall(dir: &tempfile::TempDir, s: &SharedSession) -> AppHarness {
 }
 
 fn is_open(h: &AppHarness) -> bool {
-    app(h).ui.materials.open
+    app(h).ui.workspace == Workspace::Materials
 }
 
 fn st(h: &AppHarness) -> &mw::MaterialsWindowState {
@@ -43,7 +44,7 @@ fn st_mut(h: &mut AppHarness) -> &mut mw::MaterialsWindowState {
     &mut app_mut(h).ui.materials
 }
 
-/// Opens the window the way Window > Materials does.
+/// Goes to Materials the way Window > Materials does.
 fn open(h: &mut AppHarness) {
     let doc = app(h).session.lock().unwrap().doc().id();
     let a = Cmd::Materials.action(doc, &[]).unwrap();
@@ -54,9 +55,16 @@ fn open(h: &mut AppHarness) {
 }
 
 fn close(h: &mut AppHarness) {
-    in_window(h, Role::Button, text::CLOSE_NAME).click();
-    h.run_plan();
+    let place = app(h).ui.place;
+    go(h, place);
     assert!(!is_open(h));
+}
+
+/// Goes to the workspace `w` the way its key does.
+fn go(h: &mut AppHarness, w: Workspace) {
+    let ctx = h.ctx.clone();
+    app_mut(h).apply(&ctx, vec![Action::SetWorkspace(w)]);
+    h.run_plan();
 }
 
 /// The first seeded machine: File Output, a Cameo 2 by its preset.
@@ -84,41 +92,67 @@ fn search(h: &mut AppHarness, what: &str) {
     h.run_plan();
 }
 
+/// The material of the job's only step.
+fn job_material(s: &SharedSession) -> String {
+    active_step(s).material_id
+}
+
+/// Cmd+6 and Cmd+Shift+M, View and Window > Materials and the switcher lead
+/// to Materials as it was; the ways from a design pick its material.
 #[test]
-fn the_window_opens_from_each_entry_point() {
+fn every_way_leads_to_materials() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
     let mut h = tall(&dir, &s);
 
-    // The shortcut: Cmd+Shift+M, the key of Window > Materials.
-    let row = help::SHORTCUTS
-        .iter()
-        .find(|r| r.what == text::TITLE)
-        .unwrap();
-    assert_eq!(row.key(), Some(egui::Key::M));
-    assert!(row.modifiers.command && row.modifiers.shift);
-    if cfg!(target_os = "macos") {
-        // The menu bar owns the key there: its item runs the row's action.
-        open(&mut h);
-    } else {
-        h.key_press_modifiers(
-            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-            egui::Key::M,
-        );
+    // The keys, and the menu items that show them. On macOS the menu bar
+    // owns the keys and runs the row's action.
+    let row = |key: egui::Key, shift: bool| {
+        help::SHORTCUTS
+            .iter()
+            .find(|r| r.key() == Some(key) && r.modifiers.command && r.modifiers.shift == shift)
+            .expect("a row")
+    };
+    let (own, old) = (row(egui::Key::Num6, false), row(egui::Key::M, true));
+    assert_eq!(
+        (own.what, help::SHOW_MATERIALS),
+        ("Show Materials", own.what)
+    );
+    assert_eq!(old.what, text::TITLE);
+    let view = Cmd::parse("flatcraft.workspace.Materials").expect("View > Materials");
+    assert_eq!(view, Cmd::Workspace(Workspace::Materials));
+    let ways = [
+        (own.run.expect("a global key"))(0),
+        (old.run.expect("a global key"))(0),
+        view.action(0, &[]).unwrap(),
+        Cmd::Materials.action(0, &[]).unwrap(),
+    ];
+    for way in ways {
+        go(&mut h, Workspace::Jobs);
+        st_mut(&mut h).selected = Some("vellum".into());
+        let ctx = h.ctx.clone();
+        app_mut(&mut h).apply(&ctx, vec![way.clone()]);
         h.run_plan();
-        assert!(is_open(&h), "Cmd+Shift+M");
+        assert!(is_open(&h), "{way:?}");
+        assert_eq!(st(&h).selected.as_deref(), Some("vellum"), "as it was");
     }
-    close(&mut h);
 
-    // The Window menu.
-    open(&mut h);
-    close(&mut h);
-
-    // The material picker's last entry, on the Cut bar: the window opens
-    // on the job's material.
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    // The switcher.
+    go(&mut h, Workspace::Jobs);
+    in_window(&h, Role::Button, "Workspace").click();
     h.run_plan();
+    h.run_plan();
+    h.query_all_by_role_and_label(Role::Button, "Materials")
+        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .expect("a row in the list")
+        .click();
+    h.run_plan();
+    assert!(is_open(&h), "from the switcher");
+
+    // The material picker's last entry, on the Prepare bar.
+    let material = job_material(&s);
+    go(&mut h, Workspace::Prepare);
     h.get_by_label("Material").click();
     h.run_plan();
     // The last entry: below the fold of the list.
@@ -127,19 +161,22 @@ fn the_window_opens_from_each_entry_point() {
     h.get_by_label(text::BROWSE).click();
     h.run_plan();
     assert!(is_open(&h), "Browse materials...");
-    let material = s
-        .lock()
-        .unwrap()
-        .doc()
-        .document
-        .job
-        .primary()
-        .material_id
-        .clone();
     assert_eq!(st(&h).selected.as_deref(), Some(material.as_str()));
-    close(&mut h);
+
+    // The Prepare bar's Material list.
+    go(&mut h, Workspace::Prepare);
+    st_mut(&mut h).selected = None;
+    let name = flatcraft::ui::cut_bar::EDIT_MATERIAL;
+    let footer = flatcraft::ui::cut_bar::footer_name(flatcraft::ui::cut_bar::BarGroup::Material);
+    in_window(&h, Role::Button, &footer).click();
+    h.run_plan();
+    in_window(&h, Role::Button, name).click();
+    h.run_plan();
+    assert!(is_open(&h), "the Prepare bar's list");
+    assert_eq!(st(&h).selected.as_deref(), Some(material.as_str()));
 
     // The Job card's button on the material row.
+    go(&mut h, Workspace::Layout);
     select_none(&s);
     to_layout(&mut h);
     h.run_plan();
@@ -148,36 +185,9 @@ fn the_window_opens_from_each_entry_point() {
     h.run_plan();
     assert!(is_open(&h), "the Job card");
     assert_eq!(st(&h).selected.as_deref(), Some(material.as_str()));
-    close(&mut h);
 
-    // The Materials row in Settings, over the Settings window.
-    in_window(&h, Role::Button, "Settings").click();
-    h.run_plan();
-    in_window(&h, Role::Tab, "Jobs").click();
-    h.run_plan();
-    // The default material's picker sets a setting, not the job: no
-    // "Browse materials..." there; the Materials row opens the window.
-    h.get_by_label("Default material").click();
-    h.run_plan();
-    assert!(h.query_by_label("Copy paper").is_some(), "its list is open");
-    assert!(h.query_by_label(text::BROWSE).is_none());
-    h.get_by_label("Default material").click();
-    h.run_plan();
-    in_window(&h, Role::Button, text::SETTINGS_OPEN).click();
-    h.run_plan();
-    assert!(is_open(&h), "Settings");
-    assert!(app(&h).ui.show_settings, "Settings stays open under it");
-    // Escape closes the Materials window only.
-    h.key_press(egui::Key::Escape);
-    h.run_plan();
-    assert!(!is_open(&h));
-    assert!(app(&h).ui.show_settings);
-    in_window(&h, Role::Button, "Cancel").click();
-    h.run_plan();
-
-    // The troubleshooter's force item, over the troubleshooter.
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
-    h.run_plan();
+    // The troubleshooter's force item: the helper closes.
+    go(&mut h, Workspace::Prepare);
     in_window(&h, Role::Button, troubleshoot::LABEL).click();
     h.run_plan();
     in_window(&h, Role::Button, Symptom::NotThrough.label()).click();
@@ -186,26 +196,48 @@ fn the_window_opens_from_each_entry_point() {
     in_window(&h, Role::Button, text::TROUBLESHOOT_OPEN).click();
     h.run_plan();
     assert!(is_open(&h), "the troubleshooter");
-    assert!(app(&h).ui.troubleshoot.open, "the helper stays under it");
+    assert!(!app(&h).ui.troubleshoot.open, "the helper closed");
+    assert!(!flatcraft::ui::modal_open(app(&h)));
     assert_eq!(st(&h).selected.as_deref(), Some(material.as_str()));
-    close(&mut h);
-    assert!(app(&h).ui.troubleshoot.open);
+    // What it was opened from is where a ladder leads back to.
+    assert_eq!(app(&h).ui.place, Workspace::Prepare);
 }
 
+/// "Go to Materials" in Settings closes Settings; while a change there is
+/// not stored it is dimmed and says why.
 #[test]
-fn the_window_size_is_the_fixed_size() {
-    assert_eq!(mw::SIZE, egui::vec2(1040.0, 760.0));
+fn the_way_from_settings_closes_it() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = tall(&dir, &s);
-    open(&mut h);
-    let rect = st(&h).rect.unwrap();
-    assert_eq!(rect.size(), mw::SIZE);
-    // A small screen keeps a margin around it.
-    assert_eq!(
-        mw::window_size(egui::vec2(800.0, 600.0)),
-        egui::vec2(768.0, 568.0)
-    );
+    quick_cards(&mut h);
+    in_window(&h, Role::Button, "Settings").click();
+    h.run_plan();
+    in_window(&h, Role::Tab, "Jobs").click();
+    h.run_plan();
+    // The default material's picker sets a setting, not the job: no
+    // "Browse materials..." there.
+    h.get_by_label("Default material").click();
+    h.run_plan();
+    assert!(h.query_by_label("Copy paper").is_some(), "its list is open");
+    assert!(h.query_by_label(text::BROWSE).is_none());
+    h.get_by_label("Default material").click();
+    h.run_plan();
+    assert_eq!(text::SETTINGS_OPEN, "Go to Materials");
+    let turn = |h: &mut AppHarness| {
+        let draft = app_mut(h).ui.settings.draft.as_mut().unwrap();
+        draft.keyboard_start ^= true;
+        h.run_plan();
+    };
+    turn(&mut h);
+    assert!(disabled_button(&h, text::SETTINGS_OPEN));
+    let why = settings_window::STORE_FIRST;
+    assert!(card_says(&mut h, Role::Button, text::SETTINGS_OPEN, why));
+    turn(&mut h);
+    in_window(&h, Role::Button, text::SETTINGS_OPEN).click();
+    h.run_plan();
+    assert!(is_open(&h));
+    assert!(!app(&h).ui.show_settings, "Settings closed");
 }
 
 #[test]
@@ -562,9 +594,8 @@ fn a_blade_change_builds_the_rows_again() {
     );
 }
 
-/// The node `role` named `name` in the Materials window: the Job card
-/// behind it has buttons with the same names ("Use this", "Cut a force
-/// ladder"), and the window is drawn last, on top.
+/// The node `role` named `name` that is drawn last: a dialog over what is
+/// behind it, the details over the bar ("Make my own copy" is in both).
 fn in_window<'a>(h: &'a AppHarness, role: Role, name: &'a str) -> egui_kittest::Node<'a> {
     h.query_all_by_role_and_label(role, name)
         .last()
@@ -577,11 +608,20 @@ fn disabled_button(h: &AppHarness, name: &str) -> bool {
         .is_disabled()
 }
 
+/// Folds or opens the panel with the details.
+fn fold_details(h: &mut AppHarness, folded: bool) {
+    let panels = &mut app_mut(h).ui.prepare.panels;
+    panels.set_collapsed(SidePanel::MaterialDetails, folded);
+    h.run_plan();
+}
+
 #[test]
 fn a_narrow_window_drops_columns_from_the_right() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
-    let mut h = harness_sized(&dir, s.clone(), [760.0, 900.0], 8, |a| a);
+    let mut h = harness_sized(&dir, s.clone(), [900.0, 900.0], 8, |a| a);
+    // With the details open: less room for the list.
+    fold_details(&mut h, false);
     open(&mut h);
     let narrow = st(&h).columns().to_vec();
     assert!(!narrow.contains(&Column::MatTack));
@@ -591,11 +631,10 @@ fn a_narrow_window_drops_columns_from_the_right() {
     // Dropped from the right: what is left starts at Brand.
     assert_eq!(narrow, Column::ALL[..narrow.len()]);
     // Every head that shows sits inside the list, left of the details.
-    let window = st(&h).rect.unwrap();
-    let detail_left = window.right() - flatcraft::ui::metrics::RIGHT_PANEL_W;
+    let list = st(&h).rect.unwrap();
     for c in &narrow {
         let r = in_window(&h, Role::Button, c.label()).rect();
-        assert!(r.right() <= detail_left, "{c:?} reaches into the details");
+        assert!(r.right() <= list.right(), "{c:?} reaches into the details");
     }
 
     // At the full size every column that fits shows: more than here.
@@ -661,7 +700,7 @@ fn the_list_draws_as_many_rows_as_fit() {
         .top();
     let last = rows.last().expect("rows").2;
     assert!(
-        rows.len() == 20 || footer - last < 2.0 * flatcraft::ui::metrics::ROW,
+        rows.len() == 20 || footer - last < 2.0 * metrics::ROW,
         "{} rows, the last ends at {last}, the footer starts at {footer}",
         rows.len()
     );
@@ -673,15 +712,16 @@ fn the_list_draws_as_many_rows_as_fit() {
 fn opening_on_a_row_scrolls_it_to_the_top() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
-    // A short screen: the list shows only some of the rows.
-    let mut h = harness_sized(&dir, s.clone(), [1400.0, 640.0], 8, |a| a);
+    // A low window: the list shows only some of the rows.
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 420.0], 8, |a| a);
     let ids = engine_ids(&s, RowQuery::default());
-    // Far enough from the end that the list can bring it to its top.
-    let pick = ids[5].clone();
+    // Not in view, and far enough from the end that the list can bring it
+    // to its top.
+    let pick = ids[9].clone();
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(
         &ctx,
-        vec![flatcraft::ui::Action::OpenMaterials {
+        vec![Action::OpenMaterials {
             select: Some(pick.clone()),
         }],
     );
@@ -726,13 +766,13 @@ fn enter_on_a_row_uses_it_in_this_job() {
             .ui
             .toasts
             .iter()
-            .any(|t| t.text == text::used("Vellum")),
+            .any(|t| t.text == text::used("Vellum", "Untitled 1")),
         "the notice"
     );
 
-    // On Home there is no document: Enter does nothing.
-    app_mut(&mut h).ui.workspace = Workspace::Home;
-    h.run_plan();
+    // From Home there is no design to put it on: Enter does nothing.
+    go(&mut h, Workspace::Home);
+    open(&mut h);
     st_mut(&mut h).selected = Some("copy-paper".into());
     h.key_press(egui::Key::Enter);
     h.run_plan();
@@ -1182,7 +1222,6 @@ fn cut_a_force_ladder_without_a_document_makes_one() {
     assert_eq!(g.docs[i].document.job.steps.len(), old_steps, "untouched");
     assert_eq!(g.docs[i].document.objects.len(), 1);
     drop(g);
-    assert!(!is_open(&h), "the window steps aside for the ladder");
     assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
@@ -1790,7 +1829,7 @@ fn cut_a_force_ladder_is_dimmed_for_a_machine_of_another_plotter() {
     assert!(disabled_button(&h, text::NARROW));
     quick_cards(&mut h);
     let why = text::other_machine("Desk Cameo", &file_output_name(&s));
-    assert!(why.contains("at the top of this window"), "{why}");
+    assert!(why.contains("pick File Output in the toolbar"), "{why}");
     assert!(card_says(&mut h, Role::Button, text::LADDER, &why));
 }
 
@@ -2883,30 +2922,34 @@ fn reads(n: &egui_kittest::Node<'_>, text: &str) -> bool {
     a.label().as_deref() == Some(text) || a.value().as_deref() == Some(text)
 }
 
-/// The controls of the window (an accesskit dialog) that holds a node
-/// reading `anchor`. Only that window's nodes count, so the Job card
-/// behind it neither hides nor adds one. Machines is no window: there it
+/// The controls of the dialog that holds a node reading `anchor`. Only its
+/// nodes count, so what is behind it neither hides nor adds one. Materials
+/// and Machines are no dialogs: there, without one that reads `anchor`, it
 /// is everything from the workspace tile down.
 fn window_controls(h: &AppHarness, anchor: &str, marks: bool) -> Vec<Control> {
-    let machines = app(h).ui.workspace == flatcraft::ui::Workspace::Machines;
-    let top = h
-        .get_by_role_and_label(Role::Button, "Workspace")
-        .rect()
-        .top();
+    let dialog = |n: &egui_kittest::Node<'_>| n.accesskit_node().role() == Role::Dialog;
+    let holds = |d: &egui_kittest::Node<'_>| d.children_recursive().any(|n| reads(&n, anchor));
+    let here = [Workspace::Materials, Workspace::Machines].contains(&app(h).ui.workspace)
+        && !h
+            .root()
+            .children_recursive()
+            .any(|n| dialog(&n) && holds(&n));
     let window = h
         .root()
         .children_recursive()
-        .filter(|n| machines || n.accesskit_node().role() == Role::Dialog)
-        .filter(|d| d.children_recursive().any(|n| reads(&n, anchor)))
-        .reduce(|first, last| if machines { first } else { last })
+        .filter(|n| here || dialog(n))
+        .filter(|d| holds(d))
+        .reduce(|first, last| if here { first } else { last })
         .unwrap_or_else(|| panic!("no window holds {anchor}"));
     window
         .children_recursive()
+        // What is above in the title bar comes before the tile; a row
+        // that is scrolled out of sight may stand at its height.
+        .skip_while(|n| here && n.accesskit_node().label().as_deref() != Some("Workspace"))
         .filter(|n| {
             let role = n.accesskit_node().role();
             WALKED.contains(&role) || (marks && MARKS.contains(&role))
         })
-        .filter(|n| !machines || n.rect().top() >= top)
         .map(|n| {
             let a = n.accesskit_node();
             Control {
@@ -3054,7 +3097,7 @@ fn walk(h: &mut AppHarness, anchor: &str, marks: bool) -> Walk {
 /// Walks the window that holds `anchor` and checks that every control
 /// showed a card and that there were at least `least` of them.
 fn walk_all(h: &mut AppHarness, anchor: &str, what: &str, least: usize) -> Walk {
-    let w = walk(h, anchor, anchor == text::TITLE);
+    let w = walk(h, anchor, anchor == text::DETAILS_TITLE);
     assert_eq!(
         w.missing,
         Vec::<String>::new(),
@@ -3092,7 +3135,7 @@ fn two_blades(s: &SharedSession) {
     ));
 }
 
-/// Every button, combo, field, row and mark of the Materials window, its
+/// Every button, combo, field, row and mark of Materials, its
 /// forms (New material, Edit, Link to, Add a result, the delete
 /// question), "How did it go?" (a design step and a force ladder) and the
 /// blade row of Machines shows a card when hovered.
@@ -3138,7 +3181,7 @@ fn every_control_in_the_window_has_a_card() {
     press(&mut h, text::TIPS_NAME);
     unfold(&mut h, &text::cuts_title(d.cuts.len()));
     unfold(&mut h, &text::hidden(d.hidden));
-    let w = walk_all(&mut h, text::TITLE, "the list with copy paper", 80);
+    let w = walk_all(&mut h, text::DETAILS_TITLE, "the list with copy paper", 75);
     for name in [
         text::USE_THIS,
         text::SAVE_SETTING,
@@ -3172,14 +3215,19 @@ fn every_control_in_the_window_has_a_card() {
 
     // An own product: Edit, Delete and Link to apply, with the link offer.
     pick(&mut h, &own);
-    let w = walk_all(&mut h, text::TITLE, "the list with an own product", 55);
+    let w = walk_all(
+        &mut h,
+        text::DETAILS_TITLE,
+        "the list with an own product",
+        55,
+    );
     assert!(w.has(Role::Button, text::LINK_YOURS));
 
     // The graph, on a product with reports and own cuts.
     press(&mut h, text::GRAPH);
     pick(&mut h, common::materials::VINYL_651);
     h.run_plan();
-    let w = walk_all(&mut h, text::TITLE, "the graph", 50);
+    let w = walk_all(&mut h, text::DETAILS_TITLE, "the graph", 50);
     assert!(w.has(Role::Button, text::FIT_ALL));
     assert!(w.has(Role::Canvas, text::PLOT_NAME));
     assert!(
@@ -3249,7 +3297,7 @@ fn every_control_in_the_window_has_a_card() {
     // Machines: the blade row with one blade (its name as text) and
     // with two (a combo), and "I put in a new blade".
     let ctx = h.ctx.clone();
-    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::ManageMachines]);
+    app_mut(&mut h).apply(&ctx, vec![Action::ManageMachines]);
     h.run_plan();
     app_mut(&mut h).ui.manage.selected = Some(file_output(&s));
     h.run_plan();
@@ -3433,19 +3481,95 @@ fn the_steady_feed_switch_says_why_it_is_dimmed() {
     ));
 }
 
-/// In Jobs a project may be open, but it is not shown: the job's actions
-/// are dimmed with the Jobs reason, not "Open a project first".
+// ------------------------------------------------- the workspace (0.4.0)
+
+/// A design with two steps, both in copy paper; the ids of the steps.
+fn two_steps(s: &SharedSession) -> (u32, u32) {
+    import_square(s);
+    set_material(s, "copy-paper");
+    let first = active_step(s).id.0;
+    run_cmd(s, "steps.add", json!({}));
+    let second = {
+        let g = s.lock().unwrap();
+        g.doc().document.job.steps.last().unwrap().id.0
+    };
+    assert_ne!(first, second);
+    show_step(s, second);
+    run_cmd(
+        s,
+        "job.set_material",
+        json!({ "id": "copy-paper", "step": second }),
+    );
+    show_step(s, first);
+    (first, second)
+}
+
+fn show_step(s: &SharedSession, id: u32) {
+    run_cmd(s, "steps.show", json!({ "id": id, "active": true }));
+}
+
+/// The material and the values set by hand of every step of the design at
+/// `doc`.
+fn steps(s: &SharedSession, doc: usize) -> Vec<(String, Option<u8>)> {
+    let g = s.lock().unwrap();
+    let steps = &g.docs[doc].document.job.steps;
+    let of = |st: &flatcraft_core::document::Step| (st.material_id.clone(), st.force);
+    steps.iter().map(of).collect()
+}
+
+/// A second design in a tab of its own, made the active one.
+fn another_design(s: &SharedSession) {
+    run_cmd(s, "document.new", json!({}));
+    import_square(s);
+    set_material(s, "copy-paper");
+}
+
+/// The mouse button goes down, or up, where the pointer is.
+fn mouse(h: &mut AppHarness, at: egui::Pos2, pressed: bool) {
+    h.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+}
+
+/// The row of `name`, double-clicked.
+fn double_click(h: &mut AppHarness, name: &str) {
+    // A frame of the test is a quarter of a second.
+    let ctx = h.ctx.clone();
+    ctx.options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+    for _ in 0..12 {
+        h.step();
+    }
+    let at = in_window(h, Role::ListItem, name).rect().center();
+    common::double_click_at(h, at);
+    h.run_plan();
+}
+
+/// From Home a person only looks around, also while a design is open; a
+/// click on a design's tab says which one they mean.
 #[test]
-fn job_actions_are_dimmed_in_jobs() {
+fn materials_from_home_only_looks_around() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
+    set_material(&s, "copy-paper");
     save_setting(&s, "copy-paper", 10);
     let mut h = tall(&dir, &s);
-    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    go(&mut h, Workspace::Home);
+    go(&mut h, Workspace::Materials);
+    assert_eq!(app(&h).ui.place, Workspace::Home);
+    pick(&mut h, "vellum");
+    let before = undo_len(&s);
+    h.key_press(egui::Key::Enter);
     h.run_plan();
-    open(&mut h);
+    double_click(&mut h, "Vellum, any brand");
+    assert_eq!(job_material(&s), "copy-paper");
+    assert_eq!(undo_len(&s), before, "nothing changed");
     pick(&mut h, "copy-paper");
+    quick_cards(&mut h);
     for name in [
         text::USE_THIS,
         text::LOWER,
@@ -3453,21 +3577,885 @@ fn job_actions_are_dimmed_in_jobs() {
         text::SAVE_SETTING,
     ] {
         assert!(disabled_button(&h, name), "{name}");
-    }
-    quick_cards(&mut h);
-    for name in [text::LOWER, text::USE_IN_JOB, text::SAVE_SETTING] {
         assert!(
-            card_says(&mut h, Role::Button, name, text::NOT_SHOWN),
+            card_says(&mut h, Role::Button, name, text::NO_DOCUMENT),
             "{name}"
         );
     }
+
+    // Two designs: a click on the other tab picks it.
+    another_design(&s);
+    let ids: Vec<u64> = s.lock().unwrap().docs.iter().map(|d| d.id()).collect();
+    h.run_plan();
     assert_eq!(
-        text::NOT_SHOWN,
-        "These set the values of the job in Layout or Prepare. Go to one of them first."
+        app(&h).ui.place,
+        Workspace::Home,
+        "an agent's design is no pick"
     );
-    assert_eq!(text::no_job_why(Workspace::Home), text::NO_DOCUMENT);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::Switch(ids[0])]);
+    h.run_plan();
+    assert!(is_open(&h), "still in Materials");
+    assert!(!disabled_button(&h, text::HIGHER));
+    double_click(&mut h, "Vellum, any brand");
+    assert_eq!(steps(&s, 0), [("vellum".to_string(), None)]);
+    assert_eq!(steps(&s, 1), [("copy-paper".to_string(), None)]);
+
+    // The tab of the design that is the active one already picks it too.
+    go(&mut h, Workspace::Home);
+    go(&mut h, Workspace::Materials);
+    assert_eq!(app(&h).ui.place, Workspace::Home);
+    let tab = h
+        .root()
+        .children_recursive()
+        .find(|n| {
+            let a = n.accesskit_node();
+            let named = a.label().is_some_and(|l| l.starts_with("Untitled 1"));
+            named && a.role() == Role::Button
+        })
+        .expect("the tab of the first design")
+        .rect();
+    common::click_at(&mut h, tab.center());
+    h.run_plan();
+    assert_ne!(app(&h).ui.place, Workspace::Home);
+    pick(&mut h, "copy-paper");
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(steps(&s, 0), [("copy-paper".to_string(), None)]);
+}
+
+/// Jobs, the Journal and Machines on the way change nothing: Materials
+/// works on the design the person was in before.
+#[test]
+fn materials_from_jobs_works_on_the_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    let mut h = tall(&dir, &s);
+    for way in [Workspace::Jobs, Workspace::Journal, Workspace::Machines] {
+        go(&mut h, Workspace::Prepare);
+        go(&mut h, way);
+        go(&mut h, Workspace::Materials);
+        assert_eq!(app(&h).ui.place, Workspace::Prepare, "{way:?}");
+        pick(&mut h, "copy-paper");
+        assert!(!disabled_button(&h, text::HIGHER), "{way:?}");
+        double_click(&mut h, "Vellum, any brand");
+        assert_eq!(job_material(&s), "vellum", "{way:?}");
+        set_material(&s, "copy-paper");
+    }
+}
+
+/// The active step, the design or the machine changes between the frame
+/// the person saw and the click: the click writes nowhere, and the next
+/// one writes to what shows then.
+#[test]
+fn a_click_never_writes_to_the_step_of_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (first, second) = two_steps(&s);
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    let paper = || ("copy-paper".to_string(), None);
+    // The step changes: a button of the details, and Enter.
+    pick(&mut h, "copy-paper");
+    let higher = in_window(&h, Role::Button, text::HIGHER).rect().center();
+    h.hover_at(higher);
+    h.run_plan();
+    show_step(&s, second);
+    mouse(&mut h, higher, true);
+    mouse(&mut h, higher, false);
+    assert_eq!(steps(&s, 0), [paper(), paper()], "Higher");
+    mouse(&mut h, higher, true);
+    mouse(&mut h, higher, false);
+    assert!(steps(&s, 0)[1].1.is_some(), "the next click counts");
+    assert_eq!(steps(&s, 0)[0], paper());
+    run_cmd(&s, "edit.undo", json!({}));
+    pick(&mut h, "vellum");
+    show_step(&s, first);
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(steps(&s, 0), [paper(), paper()], "Enter");
+    show_step(&s, second);
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(steps(&s, 0), [paper(), paper()], "Enter");
+    // The next one goes to the step that shows now.
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(steps(&s, 0), [paper(), ("vellum".to_string(), None)]);
+
+    // It changes while the mouse button is down.
+    let at = in_window(&h, Role::ListItem, "Copy paper, any brand")
+        .rect()
+        .center();
+    common::click_at(&mut h, at);
+    h.run_plan();
+    let button = in_window(&h, Role::Button, text::USE_IN_JOB)
+        .rect()
+        .center();
+    h.hover_at(button);
+    h.run_plan();
+    mouse(&mut h, button, true);
+    another_design(&s);
+    set_material(&s, "vellum");
+    h.run_plan();
+    mouse(&mut h, button, false);
+    h.run_plan();
+    assert_eq!(steps(&s, 0), [paper(), ("vellum".to_string(), None)]);
     assert_eq!(
-        text::row_hint_away(Workspace::Jobs),
-        "Click to see its details on the right. To use it in a job, go to Layout or Prepare: then a double-click or Enter does it."
+        steps(&s, 1),
+        [("vellum".to_string(), None)],
+        "the other design"
     );
+
+    // The design was closed: the click does not land in the next one.
+    let ids: Vec<u64> = s.lock().unwrap().docs.iter().map(|d| d.id()).collect();
+    pick(&mut h, "copy-paper");
+    s.lock()
+        .unwrap()
+        .execute(
+            "document.close",
+            json!({ "doc_id": ids[1], "discard_changes": true }),
+            Origin::User,
+        )
+        .unwrap();
+    show_step(&s, second);
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(steps(&s, 0), [paper(), ("vellum".to_string(), None)]);
+}
+
+/// Types `what` into the notes of the picked material and leaves the keys
+/// there.
+fn type_notes(h: &mut AppHarness, what: &str) {
+    in_window(h, Role::MultilineTextInput, text::NOTES_FIELD).scroll_to_me();
+    h.run_plan();
+    in_window(h, Role::MultilineTextInput, text::NOTES_FIELD).click();
+    h.run_plan();
+    in_window(h, Role::MultilineTextInput, text::NOTES_FIELD).type_text(what);
+    h.run_plan();
+}
+
+fn stored_notes(s: &SharedSession, material: &str) -> Option<String> {
+    let g = s.lock().unwrap();
+    g.materials.data.own.notes.get(material).cloned()
+}
+
+/// Notes half typed are saved whichever way the person leaves: a
+/// workspace, the way back, or quitting.
+#[test]
+fn leaving_materials_saves_the_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    type_notes(&mut h, "Sticks to the mat.");
+    assert_eq!(stored_notes(&s, "copy-paper"), None, "not while typing");
+    go(&mut h, Workspace::Jobs);
+    assert_eq!(
+        stored_notes(&s, "copy-paper").as_deref(),
+        Some("Sticks to the mat.")
+    );
+    // With the panel folded over them, too.
+    go(&mut h, Workspace::Materials);
+    pick(&mut h, "vellum");
+    type_notes(&mut h, "Curls.");
+    fold_details(&mut h, true);
+    go(&mut h, Workspace::Layout);
+    assert_eq!(stored_notes(&s, "vellum").as_deref(), Some("Curls."));
+    // Quitting.
+    fold_details(&mut h, false);
+    go(&mut h, Workspace::Materials);
+    type_notes(&mut h, " Use a new blade.");
+    let id = egui::ViewportId::ROOT;
+    let viewport = h.input_mut().viewports.entry(id).or_default();
+    viewport.events.push(egui::ViewportEvent::Close);
+    h.step();
+    let vellum = stored_notes(&s, "vellum").unwrap();
+    assert!(vellum.contains("Use a new blade."), "{vellum}");
+}
+
+/// Notes that cannot be written are not lost: the reason shows, the field
+/// has them again, and the next way out saves them.
+#[test]
+fn notes_that_cannot_be_saved_stay_in_the_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    // A file where the folder of the own materials goes.
+    let own = dir.path().join("materials");
+    let away = dir.path().join("materials-away");
+    let had = own.exists();
+    if had {
+        std::fs::rename(&own, &away).unwrap();
+    }
+    std::fs::write(&own, "in the way").unwrap();
+    type_notes(&mut h, "Sticks to the mat.");
+    // Another material: the notes of the first one are saved, or kept.
+    in_window(&h, Role::ListItem, "Copy paper, any brand").click();
+    h.run_plan();
+    pick(&mut h, "vellum");
+    h.run_plan();
+    assert_eq!(stored_notes(&s, "copy-paper"), None);
+    let errors = app(&h).ui.toasts.len();
+    assert!(errors >= 1, "the reason shows");
+    pick(&mut h, "copy-paper");
+    let field = in_window(&h, Role::MultilineTextInput, text::NOTES_FIELD);
+    assert_eq!(field.value().as_deref(), Some("Sticks to the mat."));
+    for _ in 0..5 {
+        h.run_plan();
+    }
+    assert_eq!(app(&h).ui.toasts.len(), errors, "said once");
+    std::fs::remove_file(&own).unwrap();
+    if had {
+        std::fs::rename(&away, &own).unwrap();
+    }
+    go(&mut h, Workspace::Jobs);
+    assert_eq!(
+        stored_notes(&s, "copy-paper").as_deref(),
+        Some("Sticks to the mat.")
+    );
+}
+
+/// A form that was open when the workspace changed is gone: no dialog that
+/// nobody sees keeps the keys, here or when the person comes back.
+#[test]
+fn no_form_stays_behind_when_materials_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    for form in [text::NEW_MATERIAL, text::ADD_RESULT] {
+        open(&mut h);
+        pick(&mut h, "copy-paper");
+        press(&mut h, form);
+        assert!(
+            st(&h).form_open() && flatcraft::ui::modal_open(app(&h)),
+            "{form}"
+        );
+        // Not by the person: a job or an agent changes the workspace.
+        app_mut(&mut h).ui.workspace = Workspace::Jobs;
+        h.run_plan();
+        assert!(!flatcraft::ui::modal_open(app(&h)), "{form}");
+        open(&mut h);
+        assert!(!st(&h).form_open(), "{form}");
+    }
+}
+
+/// The search, the filters, the pick, the view and the units stay while
+/// FlatCraft runs, and the picked row is in view again.
+#[test]
+fn materials_keeps_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 640.0], 8, |a| a);
+    open(&mut h);
+    search(&mut h, "vinyl");
+    let kind = "adhesive-vinyl-permanent".to_string();
+    st_mut(&mut h).type_filter = Some(kind.clone());
+    st_mut(&mut h).units = flatcraft::ui::materials_window::list::Units::GramsMmS;
+    pick(&mut h, "orafol-oracal-651-eu");
+    press(&mut h, text::GRAPH);
+    let ids = st(&h).shown_ids();
+    go(&mut h, Workspace::Machines);
+    go(&mut h, Workspace::Materials);
+    assert_eq!(st(&h).query, "vinyl");
+    assert_eq!(st(&h).type_filter, Some(kind));
+    assert_eq!(st(&h).selected.as_deref(), Some("orafol-oracal-651-eu"));
+    assert_eq!(st(&h).view, mw::View::Graph);
+    let units = flatcraft::ui::materials_window::list::Units::GramsMmS;
+    assert_eq!(st(&h).units, units);
+    assert_eq!(st(&h).shown_ids(), ids);
+
+    // A pick made out of sight (a lower window, say) is in view on arrival.
+    st_mut(&mut h).view = mw::View::List;
+    st_mut(&mut h).query.clear();
+    st_mut(&mut h).type_filter = None;
+    pick(&mut h, "copy-paper");
+    go(&mut h, Workspace::Jobs);
+    let last = engine_ids(&s, RowQuery::default()).last().unwrap().clone();
+    st_mut(&mut h).selected = Some(last);
+    go(&mut h, Workspace::Materials);
+    let rows = list_rows(&h);
+    let list = st(&h).rect.unwrap();
+    let picked = rows.iter().find(|r| r.0 == "Window cling, any brand");
+    let picked = picked.unwrap_or_else(|| panic!("the pick is out of sight: {rows:?}"));
+    assert!(picked.1 >= list.top() && picked.2 <= list.bottom() - metrics::ROW);
+}
+
+/// Materials takes a snapshot of its own and plans nothing for it; an idle
+/// frame builds no row and no list again.
+#[test]
+fn nothing_is_planned_for_materials() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = tall(&dir, &s);
+    to_layout(&mut h);
+    h.run_plan();
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    let builds = (st(&h).builds(), st(&h).room_builds(), st(&h).list_builds());
+    for _ in 0..5 {
+        h.step();
+    }
+    assert!(app(&h).ui.cut.plan.is_none(), "no plan");
+    let now = (st(&h).builds(), st(&h).room_builds(), st(&h).list_builds());
+    assert_eq!(now, builds, "an idle frame builds nothing");
+    assert!(!app(&h).ui.cut.canvas_rect.is_positive());
+}
+
+/// Enter that ends the typing in the search field is the field's, and an
+/// open list of the bar keeps the arrows; Escape closes it and leaves
+/// Materials as it is.
+#[test]
+fn the_list_keys_wait_for_a_field_or_an_open_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    let mut h = tall(&dir, &s);
+    to_layout(&mut h);
+    h.run_plan();
+    open(&mut h);
+    pick(&mut h, "vellum");
+    search(&mut h, "vellum");
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(job_material(&s), "copy-paper", "the field's Enter");
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(job_material(&s), "vellum", "now it is the list's");
+    st_mut(&mut h).query.clear();
+    pick(&mut h, "copy-paper");
+    in_window(&h, Role::Button, "Find").click();
+    h.run_plan();
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_eq!(st(&h).selected.as_deref(), Some("copy-paper"));
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(is_open(&h), "Escape leaves nothing");
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_ne!(
+        st(&h).selected.as_deref(),
+        Some("copy-paper"),
+        "the keys are back"
+    );
+}
+
+/// The controls on the bar itself: name, role and rect.
+fn on_bar(h: &AppHarness) -> Vec<(String, Role, egui::Rect)> {
+    let tile = h.get_by_role_and_label(Role::Button, "Workspace").rect();
+    [Role::Button, Role::ComboBox, Role::TextInput]
+        .into_iter()
+        .flat_map(|role| h.query_all_by_role(role))
+        .filter(|n| {
+            let r = n.rect();
+            r.left() > tile.right() && r.top() >= tile.top() && r.top() < tile.bottom()
+        })
+        .map(|n| {
+            let a = n.accesskit_node();
+            (a.label().unwrap_or_default(), a.role(), n.rect())
+        })
+        .collect()
+}
+
+fn bar_rect(h: &AppHarness, name: &str) -> Option<egui::Rect> {
+    let mut all = on_bar(h).into_iter();
+    all.find(|(n, ..)| n == name).map(|(_, _, r)| r)
+}
+
+/// A footer of the bar, not a tile: as tall as a footer.
+fn is_footer(h: &AppHarness, name: &str) -> bool {
+    bar_rect(h, name).is_some_and(|r| r.height() <= metrics::GROUP_FOOTER + 0.5)
+}
+
+/// Nothing runs past the edge or over another control at any width, View
+/// and Find never become tiles, and what a folded group leaves out is in
+/// its list.
+#[test]
+fn the_materials_bar_fits_at_every_width() {
+    use flatcraft::ui::materials_window::bar::GROUPS;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    s.lock().unwrap().machines.list[0].name =
+        "The Cameo in the workshop behind the big window".into();
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    let short = "Cameo 2";
+    for width in (900..=1700).step_by(50) {
+        h.set_size(egui::vec2(width as f32, 900.0));
+        h.run_plan();
+        let tile = h.get_by_role_and_label(Role::Button, "Workspace").rect();
+        let panel = egui::Rect::from_min_max(
+            tile.right_top(),
+            egui::pos2(width as f32 - metrics::SPACE_8, tile.bottom()),
+        );
+        let all = on_bar(&h);
+        for (i, (name, _, r)) in all.iter().enumerate() {
+            assert!(panel.expand(0.5).contains_rect(*r), "{width}: {name} {r:?}");
+            for (other, _, o) in &all[i + 1..] {
+                let apart = !r.shrink(0.5).intersects(o.shrink(0.5));
+                assert!(apart, "{width}: {name} {r:?} over {other} {o:?}");
+            }
+        }
+        for name in ["View", "Find"] {
+            assert!(is_footer(&h, name), "{width}: {name}");
+        }
+        for name in [
+            text::LIST,
+            text::GRAPH,
+            text::SEARCH,
+            text::TYPE,
+            text::BRAND,
+            text::SHOWN,
+        ] {
+            assert!(bar_rect(&h, name).is_some(), "{width}: {name}");
+        }
+    }
+    // The smallest window: Yours is its tile, and every control is in the
+    // list of its group.
+    h.set_size(egui::vec2(flatcraft::ui::MIN_WINDOW[0], 900.0));
+    h.run_plan();
+    assert!(!is_footer(&h, "Yours"));
+    let held: [&[(Role, &str)]; 4] = [
+        &[(Role::Button, text::LIST), (Role::Button, text::GRAPH)],
+        &[
+            (Role::ComboBox, text::MACHINE),
+            (Role::Button, short),
+            (Role::Button, text::GRAMS),
+        ],
+        &[
+            (Role::TextInput, text::SEARCH),
+            (Role::ComboBox, text::SHOWN),
+            (Role::ComboBox, text::TYPE),
+            (Role::ComboBox, text::BRAND),
+        ],
+        &[
+            (Role::Button, text::NEW_MATERIAL),
+            (Role::Button, text::COPY),
+        ],
+    ];
+    for (g, controls) in GROUPS.iter().zip(held) {
+        let bottom = bar_rect(&h, g.title()).unwrap().bottom();
+        in_window(&h, Role::Button, g.title()).click();
+        h.run_plan();
+        for (role, name) in controls {
+            let below = h
+                .query_all_by_role_and_label(*role, name)
+                .any(|n| n.rect().top() >= bottom - 0.5);
+            assert!(below, "{}: {name} is not in its list", g.title());
+        }
+        h.key_press(egui::Key::Escape);
+        h.run_plan();
+    }
+    // A list stays open while a combo in it is used.
+    in_window(&h, Role::Button, "Find").click();
+    h.run_plan();
+    let combo = h
+        .query_all_by_role_and_label(Role::ComboBox, text::BRAND)
+        .map(|n| n.rect().center())
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("the one in the list");
+    common::click_at(&mut h, combo);
+    let choice = h
+        .query_all_by_role_and_label(Role::Button, "ORAFOL")
+        .last()
+        .expect("the brand")
+        .rect()
+        .center();
+    common::click_at(&mut h, choice);
+    assert_eq!(st(&h).brand_filter.as_deref(), Some("ORAFOL"));
+    let brands = h.query_all_by_role_and_label(Role::ComboBox, text::BRAND);
+    assert_eq!(brands.count(), 2, "on the bar and in the list");
+}
+
+/// The bar's order of folding: Yours, View, Values for, Find.
+#[test]
+fn the_materials_bar_folds_yours_first() {
+    use flatcraft::ui::collapse::{self, Level};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness_sized(&dir, s.clone(), [1700.0, 900.0], 8, |a| a);
+    open(&mut h);
+    let level = |h: &AppHarness| collapse::level(&h.ctx, mw::bar::bar_id()).expect("drawn");
+    assert_eq!(level(&h), Level::Full);
+    let wide = |h: &AppHarness, n: &str| bar_rect(h, n).expect(n).width().round();
+    // The field over Type, Shown over Brand.
+    let find =
+        |h: &AppHarness| [text::SEARCH, text::TYPE, text::SHOWN, text::BRAND].map(|n| wide(h, n));
+    assert_eq!(find(&h), [240.0, 240.0, 168.0, 168.0]);
+    assert_eq!(wide(&h, text::MACHINE), 184.0);
+    // Narrower than any window gets, to see every step.
+    let mut seen = std::collections::BTreeSet::new();
+    for width in (420..=1000).rev().step_by(10) {
+        h.set_size(egui::vec2(width as f32, 900.0));
+        h.run_plan();
+        let Level::Folded(n) = level(&h) else {
+            continue;
+        };
+        seen.insert(n);
+        let big = |name: &str| bar_rect(&h, name).map(|r| r.width() > metrics::BIG_MIN_WIDTH);
+        assert_eq!(big(text::COPY).is_some(), n < 2, "{width}: {n}");
+        assert_eq!(is_footer(&h, "Yours"), n < 2, "{width}: {n}");
+        assert_eq!(big(text::GRAPH), Some(n < 3), "{width}: {n}");
+        let machine = bar_rect(&h, text::MACHINE).map(|r| r.width().round());
+        let want = [Some(184.0), Some(112.0), None][usize::from(n >= 4) + usize::from(n >= 5)];
+        assert_eq!(machine, want, "{width}: {n}");
+        let want = if n >= 6 {
+            [136.0, 136.0, 112.0, 112.0]
+        } else {
+            [240.0, 240.0, 168.0, 168.0]
+        };
+        assert_eq!(find(&h), want, "{width}: {n}");
+    }
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6]);
+}
+
+/// The buttons of Yours: a copy of the picked material, dimmed without a
+/// pick and on one that is the person's already.
+#[test]
+fn the_bar_makes_a_copy_of_the_picked_material() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness_sized(&dir, s.clone(), [1700.0, 900.0], 8, |a| a);
+    open(&mut h);
+    quick_cards(&mut h);
+    let copy = |h: &AppHarness| {
+        let mut all = h.query_all_by_role_and_label(Role::Button, text::COPY);
+        let n = all.next().unwrap();
+        (n.accesskit_node().is_disabled(), n.rect().center())
+    };
+    let card = |h: &mut AppHarness, what: &str| {
+        let at = copy(h).1;
+        h.hover_at(at);
+        h.run_plan();
+        h.run_plan();
+        let found = shows(h, what);
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_plan();
+        found
+    };
+    st_mut(&mut h).selected = None;
+    h.run_plan();
+    assert!(copy(&h).0 && card(&mut h, text::PICK_ONE));
+    pick(&mut h, "copy-paper");
+    assert!(!copy(&h).0);
+    let at = copy(&h).1;
+    common::click_at(&mut h, at);
+    h.run_plan();
+    assert!(titled(&h, text::EDIT_TITLE), "its form");
+    press(&mut h, text::FORM_CANCEL);
+    assert_ne!(st(&h).selected.as_deref(), Some("copy-paper"), "the copy");
+    assert!(copy(&h).0 && card(&mut h, engine_materials::ALREADY_YOURS));
+}
+
+/// The rail names the picked material.
+#[test]
+fn the_rail_names_the_picked_material() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    st_mut(&mut h).selected = None;
+    fold_details(&mut h, true);
+    let rail = "Open the material details. No material picked";
+    h.get_by_role_and_label(Role::Button, rail);
+    let says = |h: &AppHarness, what: &str| common::painted_texts(h).iter().any(|t| t == what);
+    assert!(says(&h, "No material picked"));
+    pick(&mut h, "vellum");
+    let name = detail(&h).material.display_name();
+    assert!(says(&h, &name));
+    assert_eq!(
+        rails::collapse_name(SidePanel::MaterialDetails),
+        "Collapse the material details"
+    );
+}
+
+// ------------------------------------------------- what it works on (0.4.0)
+
+/// Whether a text the window painted reads `what`, whole.
+fn says(h: &AppHarness, what: &str) -> bool {
+    common::painted_texts(h).iter().any(|t| t == what)
+}
+
+fn notices(h: &AppHarness) -> Vec<String> {
+    app(h).ui.toasts.iter().map(|t| t.text.clone()).collect()
+}
+
+/// Clicks the Undo of the notice; the app bar's is the one above it.
+fn undo_in_the_notice(h: &mut AppHarness) {
+    let at = h
+        .query_all_by_role_and_label(Role::Button, "Undo")
+        .map(|n| n.rect().center())
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap();
+    common::click_at(h, at);
+    h.run_plan();
+}
+
+/// The line at the top names the design, and the step where there are
+/// several; its card has all of a line that is cut short.
+#[test]
+fn the_line_names_the_step_and_the_design() {
+    assert_eq!(text::target(None, "Felt coasters"), "Felt coasters");
+    assert_eq!(
+        text::target(Some(2), "Felt coasters"),
+        "Step 2 of Felt coasters"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    assert!(
+        says(&h, "Puts materials on: Untitled 1"),
+        "one step, untitled"
+    );
+    // It stands above the list, one row high.
+    let line = h.get_by_label("Puts materials on: Untitled 1").rect();
+    let heads = in_window(&h, Role::Button, text::COL_BRAND).rect();
+    assert!(line.bottom() <= heads.top(), "{line:?} {heads:?}");
+
+    run_cmd(&s, "steps.add", json!({}));
+    let second = s.lock().unwrap().doc().document.job.steps[1].id.0;
+    show_step(&s, second);
+    h.run_plan();
+    assert!(says(&h, "Puts materials on: Step 2 of Untitled 1"));
+    // Its place in the job counts, not its id.
+    run_cmd(&s, "steps.move", json!({ "id": second, "index": 0 }));
+    h.run_plan();
+    assert!(says(&h, "Puts materials on: Step 1 of Untitled 1"));
+
+    // A saved design has its file's name; a long one is cut, and whole in
+    // the card.
+    let long = "Felt coasters for the long table in the garden house ".repeat(4);
+    let path = dir.path().join(format!("{}.flatcraft", long.trim()));
+    run_cmd(&s, "project.save", json!({ "path": path }));
+    for view in [mw::View::List, mw::View::Graph] {
+        st_mut(&mut h).view = view;
+        h.set_size(egui::vec2(900.0, 900.0));
+        h.run_plan();
+        let whole = text::target_line(&text::target(Some(1), long.trim()));
+        let cut_short = common::painted(&h).iter().any(|shape| match shape {
+            egui::Shape::Text(t) => t.galley.text() == whole && t.galley.elided,
+            _ => false,
+        });
+        assert!(cut_short, "{view:?}: ends in \"...\"");
+        let line = h.get_by_label(&whole).rect();
+        let room = st(&h).rect.unwrap();
+        assert!(room.contains_rect(line), "{line:?} in {room:?}");
+        quick_cards(&mut h);
+        h.hover_at(line.center());
+        h.run_plan();
+        h.run_plan();
+        assert!(shows(&h, text::TARGET_HINT), "its card");
+        assert_eq!(
+            h.query_all_by_label(&whole).count(),
+            2,
+            "the line and the card"
+        );
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_plan();
+    }
+
+    // From Home there is no step.
+    go(&mut h, Workspace::Home);
+    open(&mut h);
+    assert!(says(
+        &h,
+        "Just looking around. Open a project to put a material on it."
+    ));
+    assert!(
+        !common::painted_texts(&h)
+            .iter()
+            .any(|t| t.starts_with("Puts materials on"))
+    );
+}
+
+/// An agent shows another step: the line names it in the next frame, and a
+/// click then writes to that one.
+#[test]
+fn the_line_and_the_click_agree_after_an_agents_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (_, second) = two_steps(&s);
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "vellum");
+    let button = in_window(&h, Role::Button, text::USE_IN_JOB)
+        .rect()
+        .center();
+    h.hover_at(button);
+    h.run_plan();
+    assert!(says(&h, "Puts materials on: Step 1 of Untitled 1"));
+    show_step(&s, second);
+    h.step();
+    assert!(says(&h, "Puts materials on: Step 2 of Untitled 1"));
+    mouse(&mut h, button, true);
+    mouse(&mut h, button, false);
+    let of = |id: &str| (id.to_string(), None);
+    assert_eq!(steps(&s, 0), [of("copy-paper"), of("vellum")]);
+    assert_eq!(
+        notices(&h),
+        ["Vellum is on Step 2 of Untitled 1 now. Locked and loaded."]
+    );
+}
+
+/// "Use this material" leaves the person in Materials: the notice names
+/// the step and has the Undo, as long as nothing else changed.
+#[test]
+fn use_this_material_stays_and_can_be_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "vellum");
+    let before = undo_len(&s);
+    assert_eq!(text::USE_IN_JOB, "Use this material");
+    press(&mut h, text::USE_IN_JOB);
+    assert!(is_open(&h), "still in Materials");
+    assert_eq!(job_material(&s), "vellum");
+    assert_eq!(undo_len(&s), before + 1, "one undo step");
+    assert_eq!(
+        notices(&h),
+        ["Vellum is on Untitled 1 now. Locked and loaded."]
+    );
+    let action = app(&h).ui.toasts[0].action.clone().expect("an Undo");
+    assert_eq!(action.card(), flatcraft::ui::toasts::UNDO_USED_CARD);
+    undo_in_the_notice(&mut h);
+    assert_eq!(job_material(&s), "copy-paper", "the one before");
+    assert_eq!(undo_len(&s), before);
+    assert!(is_open(&h));
+
+    // It goes once something else changed.
+    app_mut(&mut h).ui.toasts.clear();
+    press(&mut h, text::USE_IN_JOB);
+    assert!(app(&h).ui.toasts[0].action.is_some());
+    import_square(&s);
+    h.run_plan();
+    assert!(
+        app(&h).ui.toasts[0].action.is_none(),
+        "nothing to take back"
+    );
+
+    // Enter on the material the step has already: nothing changes, and no
+    // Undo offers to take back something else.
+    app_mut(&mut h).ui.toasts.clear();
+    let steps = undo_len(&s);
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(notices(&h), [text::USE_IN_JOB_ALREADY]);
+    assert!(app(&h).ui.toasts[0].action.is_none());
+}
+
+/// Values set by hand that go with the old material are named by the one
+/// notice there is, and its Undo brings all of it back.
+#[test]
+fn using_a_material_over_values_set_by_hand_says_so_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    run_cmd(&s, "job.set_overrides", json!({ "force": 20 }));
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "vellum");
+    press(&mut h, text::USE_IN_JOB);
+    assert_eq!(steps(&s, 0), [("vellum".to_string(), None)]);
+    let said = flatcraft::ui::materials::material_toast(&["force"], "Vellum");
+    assert_eq!(notices(&h), [said], "one notice");
+    undo_in_the_notice(&mut h);
+    assert_eq!(steps(&s, 0), [("copy-paper".to_string(), Some(20))]);
+}
+
+/// The button beside the line leads back to Prepare, Layout or Home, also
+/// when the person looked at Jobs in between.
+#[test]
+fn back_leads_where_the_person_came_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = tall(&dir, &s);
+    quick_cards(&mut h);
+    for (from, name) in [
+        (Workspace::Prepare, "Back to Prepare"),
+        (Workspace::Layout, "Back to Layout"),
+        (Workspace::Home, "Back to Home"),
+    ] {
+        for through_jobs in [false, true] {
+            go(&mut h, from);
+            if through_jobs {
+                go(&mut h, Workspace::Jobs);
+            }
+            open(&mut h);
+            assert!(
+                card_says(&mut h, Role::Button, name, text::BACK_HINT),
+                "{name}"
+            );
+            press(&mut h, name);
+            assert_eq!(app(&h).ui.workspace, from, "{name}, {through_jobs}");
+        }
+    }
+}
+
+/// A ladder in the design leads to where it can be seen: back.
+#[test]
+fn a_ladder_leads_back_to_the_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = tall(&dir, &s);
+    for (n, place) in [Workspace::Prepare, Workspace::Layout]
+        .into_iter()
+        .enumerate()
+    {
+        go(&mut h, place);
+        open(&mut h);
+        pick(&mut h, "vellum");
+        press(&mut h, text::LADDER);
+        assert_eq!(steps(&s, 0).len(), n + 2, "the ladder's step");
+        assert_eq!(s.lock().unwrap().docs.len(), 1, "in the design");
+        assert_eq!(app(&h).ui.workspace, place);
+    }
+}
+
+/// A plotter with one force only takes no ladder: the reason shows, and the
+/// person stays where they were.
+#[test]
+fn a_refused_ladder_stays_in_materials() {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles/plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("one.toml"),
+        "id = \"one\"\nname = \"One force\"\ninherits = \"file-output-gpgl-cameo2\"\nforce_range = [5, 5]\n",
+    )
+    .unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run_cmd(&s, "job.set_plotter", json!({ "id": "one" }));
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "vellum");
+    app_mut(&mut h).ui.toasts.clear();
+    assert!(!disabled_button(&h, text::LADDER));
+    press(&mut h, text::LADDER);
+    assert!(is_open(&h), "still in Materials");
+    assert_eq!(steps(&s, 0).len(), 1);
+    assert_eq!(notices(&h).len(), 1, "why: {:?}", notices(&h));
 }
