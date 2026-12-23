@@ -54,6 +54,7 @@ use super::LadderIn;
 use super::frame::FrameCx;
 use super::materials::{LadderPages, MachineFor, TestCutCache};
 use super::prepare::{self, Snapshot};
+use super::toasts::{Toast, ToastAction, UNDO_USED_CARD};
 use super::{Action, FlatCraftApp, Workspace, cut_bar, lock, person_text, settings_window};
 
 pub(crate) use self::detail::{content as detail_content, summary as detail_summary};
@@ -369,6 +370,9 @@ impl Frame {
 struct Shown {
     pub frame: Frame,
     pub job: Option<JobContext>,
+    /// The design and the step a material goes on, as the line at the top
+    /// names them; `None`: the person came from Home.
+    pub target: Option<String>,
     /// Why no force ladder can be added now.
     pub ladder_why: Option<String>,
     /// Where the ladder and the narrow one can go.
@@ -716,6 +720,8 @@ fn job_context(
 /// What the person asked for this frame.
 #[derive(Debug)]
 enum Do {
+    /// The way back to where the person came from.
+    Back,
     /// Put this material into the active step of the open document.
     Use(String),
     /// "New material...": open its form.
@@ -892,12 +898,23 @@ impl FlatCraftApp {
             }
             _ => [TestRoom::Here; 2],
         };
+        let target = snap.map(|snap| self.target_name(snap));
         Shown {
             frame: f,
             job,
+            target,
             ladder_why,
             rooms,
         }
+    }
+
+    /// The name of what a material goes on: the design of `snap`, with the
+    /// place of its active step in the job when it has more than one.
+    fn target_name(&self, snap: &Snapshot) -> String {
+        let step = (snap.steps.len() > 1)
+            .then(|| snap.steps.iter().position(|x| x.id == snap.active_step.0))
+            .flatten();
+        text::target(step.map(|i| i + 1), &self.doc_name(snap.doc_id))
     }
 
     /// Whether what `s` drew is still so: the person pressed while it
@@ -947,12 +964,7 @@ impl FlatCraftApp {
             }
             match a {
                 Do::Use(id) => {
-                    if let Some(snap) = snap {
-                        actions.push(Action::run(
-                            snap.doc_id,
-                            "job.set_material",
-                            json!({ "id": id, "step": snap.active_step.0 }),
-                        ));
+                    if let (Some(snap), Some(target)) = (snap, &s.target) {
                         let name = self
                             .ui
                             .materials
@@ -963,9 +975,10 @@ impl FlatCraftApp {
                             .map(|r| r.product.clone().unwrap_or_else(|| r.type_name.clone()))
                             .or_else(|| shown.as_ref().filter(|s| s.0 == id).map(|s| s.1.clone()))
                             .unwrap_or_else(|| id.clone());
-                        actions.push(Action::Info(text::used(&name)));
+                        self.use_material(snap, &id, &name, target);
                     }
                 }
+                Do::Back => self.ui.workspace = self.ui.place,
                 Do::NewMaterial => {
                     self.ui.materials.form =
                         Some(forms::Form::Material(forms::MaterialForm::new_material()));
@@ -1092,6 +1105,42 @@ impl FlatCraftApp {
             }
             ctx.request_repaint();
         }
+    }
+
+    /// Puts the material `id` on the active step of `snap` and says so with
+    /// an Undo. When values set by hand went with the old material, the
+    /// notice about them stands alone (`after_command`).
+    fn use_material(&mut self, snap: &Snapshot, id: &str, name: &str, target: &str) {
+        let doc_id = snap.doc_id;
+        let revision = |app: &Self| {
+            let s = lock(&app.session);
+            s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
+        };
+        let before = revision(self);
+        let step = snap.active_step.0;
+        let params = json!({ "id": id, "step": step });
+        let Some(done) = self.run_on(doc_id, "job.set_material", params) else {
+            return;
+        };
+        let after = revision(self);
+        if after == before {
+            // Nothing changed, so there is nothing to take back.
+            self.toast(Toast::info(text::USE_IN_JOB_ALREADY));
+            return;
+        }
+        let cleared = done["cleared_overrides"].as_array();
+        if cleared.is_some_and(|c| !c.is_empty()) {
+            return;
+        }
+        let toast = Toast::info(text::used(name, target));
+        self.toast(match after {
+            Some(revision) => toast.with_action(ToastAction::Undo {
+                doc_id,
+                revision,
+                card: UNDO_USED_CARD,
+            }),
+            None => toast,
+        });
     }
 
     /// Does what the open form asks for. A refusal of the engine keeps the

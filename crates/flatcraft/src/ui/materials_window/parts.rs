@@ -9,6 +9,7 @@ use flatcraft_engine::materials::{self, Detail, Row};
 use super::detail::{self, Panel};
 use super::list::{self, Column, Conv, Units};
 use super::{Do, Frame, MaterialsWindowState, Shown, View, graph, text};
+use crate::ui::Workspace;
 use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
 use crate::ui::icons::{self, Icon};
@@ -266,10 +267,35 @@ fn graph_ui(
     graph::show(ui, &mut st.graph, &input, t, out)
 }
 
-/// The main view: the list or the graph, and at its foot what the
-/// database holds.
+/// The way back to `place`, and beside it what a material goes on
+/// (`target`), or that the person only looks around.
+fn target_ui(ui: &mut Ui, place: Workspace, target: Option<&str>, t: &Tokens, out: &mut Vec<Do>) {
+    ui.spacing_mut().item_spacing.x = metrics::SPACE_12;
+    let back = text::back(place);
+    let r = ui.button(&back);
+    card(&r, &back, text::BACK_HINT, None, false);
+    if r.clicked() {
+        out.push(Do::Back);
+    }
+    let (line, ink, hint) = match target {
+        Some(target) => (text::target_line(target), t.text, text::TARGET_HINT),
+        None => (text::LOOKING.to_string(), t.text_dim, text::LOOKING_HINT),
+    };
+    // Its card has the whole line, so egui's own hover text stays away.
+    let r = ui.add(
+        egui::Label::new(RichText::new(&line).color(ink))
+            .truncate()
+            .show_tooltip_when_elided(false)
+            .selectable(false),
+    );
+    card(&r, &line, hint, None, false);
+}
+
+/// The main view: what a material goes on and the way back, the list or the
+/// graph, and at its foot what the database holds.
 pub(crate) fn view(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let t = cx.app.tokens;
+    let place = cx.app.ui.place;
     let st = &mut cx.app.ui.materials;
     let frame = egui::Frame::new()
         .fill(t.panel)
@@ -283,9 +309,19 @@ pub(crate) fn view(ui: &mut Ui, cx: &mut FrameCx<'_>) {
             return;
         };
         let room = ui.max_rect();
+        let head = Rect::from_min_size(room.min, vec2(room.width(), metrics::ROW));
         let foot = Rect::from_min_max(pos2(room.left(), room.bottom() - metrics::ROW), room.max);
-        let table = Rect::from_min_max(room.min, pos2(room.right(), foot.top()));
+        let table = Rect::from_min_max(
+            pos2(room.left(), head.bottom() + metrics::SPACE_4),
+            pos2(room.right(), foot.top()),
+        );
         let mut asked = Vec::new();
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(head)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| target_ui(ui, place, now.0.target.as_deref(), &t, &mut asked),
+        );
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(table)

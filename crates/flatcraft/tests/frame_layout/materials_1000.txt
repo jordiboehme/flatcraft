@@ -26,36 +26,37 @@ Button	New material...	827 58 859 104
 Button	Make my own copy	863 58 895 104
 Button	Yours	827 115 895 129
 Button	Open the material details. No material picked	965 136 992 892
-Button	Brand	24 148 55 168
-Button	Product	104 148 144 168
-Button	Type	232 148 257 168
-Button	Your setting	376 148 437 168
-Button	Suggests	472 148 518 168
-Button	Blade	584 148 613 168
-Button	Confidence	632 148 690 168
-Button	Thickness	736 148 787 168
-Button	Backing	816 148 857 168
-Button	Mat tack	880 148 924 168
-ListItem	Adhesive vinyl (permanent), any brand	24 178 948 206
-ListItem	ORACAL 641 by ORAFOL	24 206 948 234
-ListItem	ORACAL 651 (EU) by ORAFOL	24 234 948 262
-ListItem	ORACAL 651 (US) by ORAFOL	24 262 948 290
-ListItem	ORACAL 751C by ORAFOL	24 290 948 318
-ListItem	ORACAL 951 by ORAFOL	24 318 948 346
-ListItem	Adhesive vinyl (removable), any brand	24 346 948 374
-ListItem	ORACAL 631 by ORAFOL	24 374 948 402
-ListItem	Heat transfer vinyl (flock), any brand	24 402 948 430
-ListItem	Heat transfer vinyl (glitter), any brand	24 430 948 458
-ListItem	Heat transfer vinyl (smooth), any brand	24 458 948 486
-ListItem	Cardstock (heavy), any brand	24 486 948 514
-ListItem	Cardstock (light), any brand	24 514 948 542
-ListItem	Copy paper, any brand	24 542 948 570
-ListItem	Kraft paper, any brand	24 570 948 598
-ListItem	Sticker paper, any brand	24 598 948 626
-ListItem	Vellum, any brand	24 626 948 654
-ListItem	Printable magnet sheet (thin), any brand	24 654 948 682
-ListItem	Stencil and masking film, any brand	24 682 948 710
-ListItem	Window cling, any brand	24 710 948 738
+Button	Back to Home	24 146 122 171
+Button	Brand	24 180 55 200
+Button	Product	104 180 144 200
+Button	Type	232 180 257 200
+Button	Your setting	376 180 437 200
+Button	Suggests	472 180 518 200
+Button	Blade	584 180 613 200
+Button	Confidence	632 180 690 200
+Button	Thickness	736 180 787 200
+Button	Backing	816 180 857 200
+Button	Mat tack	880 180 924 200
+ListItem	Adhesive vinyl (permanent), any brand	24 210 948 238
+ListItem	ORACAL 641 by ORAFOL	24 238 948 266
+ListItem	ORACAL 651 (EU) by ORAFOL	24 266 948 294
+ListItem	ORACAL 651 (US) by ORAFOL	24 294 948 322
+ListItem	ORACAL 751C by ORAFOL	24 322 948 350
+ListItem	ORACAL 951 by ORAFOL	24 350 948 378
+ListItem	Adhesive vinyl (removable), any brand	24 378 948 406
+ListItem	ORACAL 631 by ORAFOL	24 406 948 434
+ListItem	Heat transfer vinyl (flock), any brand	24 434 948 462
+ListItem	Heat transfer vinyl (glitter), any brand	24 462 948 490
+ListItem	Heat transfer vinyl (smooth), any brand	24 490 948 518
+ListItem	Cardstock (heavy), any brand	24 518 948 546
+ListItem	Cardstock (light), any brand	24 546 948 574
+ListItem	Copy paper, any brand	24 574 948 602
+ListItem	Kraft paper, any brand	24 602 948 630
+ListItem	Sticker paper, any brand	24 630 948 658
+ListItem	Vellum, any brand	24 658 948 686
+ListItem	Printable magnet sheet (thin), any brand	24 686 948 714
+ListItem	Stencil and masking film, any brand	24 714 948 742
+ListItem	Window cling, any brand	24 742 948 770
 canvas.prepare	inf inf -inf -inf
 canvas.cut	inf inf -inf -inf
 canvas.jobs	none

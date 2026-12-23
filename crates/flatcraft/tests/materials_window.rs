@@ -766,7 +766,7 @@ fn enter_on_a_row_uses_it_in_this_job() {
             .ui
             .toasts
             .iter()
-            .any(|t| t.text == text::used("Vellum")),
+            .any(|t| t.text == text::used("Vellum", "Untitled 1")),
         "the notice"
     );
 
@@ -1829,7 +1829,7 @@ fn cut_a_force_ladder_is_dimmed_for_a_machine_of_another_plotter() {
     assert!(disabled_button(&h, text::NARROW));
     quick_cards(&mut h);
     let why = text::other_machine("Desk Cameo", &file_output_name(&s));
-    assert!(why.contains("at the top of this window"), "{why}");
+    assert!(why.contains("pick File Output in the toolbar"), "{why}");
     assert!(card_says(&mut h, Role::Button, text::LADDER, &why));
 }
 
@@ -4176,4 +4176,286 @@ fn the_rail_names_the_picked_material() {
         rails::collapse_name(SidePanel::MaterialDetails),
         "Collapse the material details"
     );
+}
+
+// ------------------------------------------------- what it works on (0.4.0)
+
+/// Whether a text the window painted reads `what`, whole.
+fn says(h: &AppHarness, what: &str) -> bool {
+    common::painted_texts(h).iter().any(|t| t == what)
+}
+
+fn notices(h: &AppHarness) -> Vec<String> {
+    app(h).ui.toasts.iter().map(|t| t.text.clone()).collect()
+}
+
+/// Clicks the Undo of the notice; the app bar's is the one above it.
+fn undo_in_the_notice(h: &mut AppHarness) {
+    let at = h
+        .query_all_by_role_and_label(Role::Button, "Undo")
+        .map(|n| n.rect().center())
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap();
+    common::click_at(h, at);
+    h.run_plan();
+}
+
+/// The line at the top names the design, and the step where there are
+/// several; its card has all of a line that is cut short.
+#[test]
+fn the_line_names_the_step_and_the_design() {
+    assert_eq!(text::target(None, "Felt coasters"), "Felt coasters");
+    assert_eq!(
+        text::target(Some(2), "Felt coasters"),
+        "Step 2 of Felt coasters"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    assert!(
+        says(&h, "Puts materials on: Untitled 1"),
+        "one step, untitled"
+    );
+    // It stands above the list, one row high.
+    let line = h.get_by_label("Puts materials on: Untitled 1").rect();
+    let heads = in_window(&h, Role::Button, text::COL_BRAND).rect();
+    assert!(line.bottom() <= heads.top(), "{line:?} {heads:?}");
+
+    run_cmd(&s, "steps.add", json!({}));
+    let second = s.lock().unwrap().doc().document.job.steps[1].id.0;
+    show_step(&s, second);
+    h.run_plan();
+    assert!(says(&h, "Puts materials on: Step 2 of Untitled 1"));
+    // Its place in the job counts, not its id.
+    run_cmd(&s, "steps.move", json!({ "id": second, "index": 0 }));
+    h.run_plan();
+    assert!(says(&h, "Puts materials on: Step 1 of Untitled 1"));
+
+    // A saved design has its file's name; a long one is cut, and whole in
+    // the card.
+    let long = "Felt coasters for the long table in the garden house ".repeat(4);
+    let path = dir.path().join(format!("{}.flatcraft", long.trim()));
+    run_cmd(&s, "project.save", json!({ "path": path }));
+    for view in [mw::View::List, mw::View::Graph] {
+        st_mut(&mut h).view = view;
+        h.set_size(egui::vec2(900.0, 900.0));
+        h.run_plan();
+        let whole = text::target_line(&text::target(Some(1), long.trim()));
+        let cut_short = common::painted(&h).iter().any(|shape| match shape {
+            egui::Shape::Text(t) => t.galley.text() == whole && t.galley.elided,
+            _ => false,
+        });
+        assert!(cut_short, "{view:?}: ends in \"...\"");
+        let line = h.get_by_label(&whole).rect();
+        let room = st(&h).rect.unwrap();
+        assert!(room.contains_rect(line), "{line:?} in {room:?}");
+        quick_cards(&mut h);
+        h.hover_at(line.center());
+        h.run_plan();
+        h.run_plan();
+        assert!(shows(&h, text::TARGET_HINT), "its card");
+        assert_eq!(
+            h.query_all_by_label(&whole).count(),
+            2,
+            "the line and the card"
+        );
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_plan();
+    }
+
+    // From Home there is no step.
+    go(&mut h, Workspace::Home);
+    open(&mut h);
+    assert!(says(
+        &h,
+        "Just looking around. Open a project to put a material on it."
+    ));
+    assert!(
+        !common::painted_texts(&h)
+            .iter()
+            .any(|t| t.starts_with("Puts materials on"))
+    );
+}
+
+/// An agent shows another step: the line names it in the next frame, and a
+/// click then writes to that one.
+#[test]
+fn the_line_and_the_click_agree_after_an_agents_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (_, second) = two_steps(&s);
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "vellum");
+    let button = in_window(&h, Role::Button, text::USE_IN_JOB)
+        .rect()
+        .center();
+    h.hover_at(button);
+    h.run_plan();
+    assert!(says(&h, "Puts materials on: Step 1 of Untitled 1"));
+    show_step(&s, second);
+    h.step();
+    assert!(says(&h, "Puts materials on: Step 2 of Untitled 1"));
+    mouse(&mut h, button, true);
+    mouse(&mut h, button, false);
+    let of = |id: &str| (id.to_string(), None);
+    assert_eq!(steps(&s, 0), [of("copy-paper"), of("vellum")]);
+    assert_eq!(
+        notices(&h),
+        ["Vellum is on Step 2 of Untitled 1 now. Locked and loaded."]
+    );
+}
+
+/// "Use this material" leaves the person in Materials: the notice names
+/// the step and has the Undo, as long as nothing else changed.
+#[test]
+fn use_this_material_stays_and_can_be_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "vellum");
+    let before = undo_len(&s);
+    assert_eq!(text::USE_IN_JOB, "Use this material");
+    press(&mut h, text::USE_IN_JOB);
+    assert!(is_open(&h), "still in Materials");
+    assert_eq!(job_material(&s), "vellum");
+    assert_eq!(undo_len(&s), before + 1, "one undo step");
+    assert_eq!(
+        notices(&h),
+        ["Vellum is on Untitled 1 now. Locked and loaded."]
+    );
+    let action = app(&h).ui.toasts[0].action.clone().expect("an Undo");
+    assert_eq!(action.card(), flatcraft::ui::toasts::UNDO_USED_CARD);
+    undo_in_the_notice(&mut h);
+    assert_eq!(job_material(&s), "copy-paper", "the one before");
+    assert_eq!(undo_len(&s), before);
+    assert!(is_open(&h));
+
+    // It goes once something else changed.
+    app_mut(&mut h).ui.toasts.clear();
+    press(&mut h, text::USE_IN_JOB);
+    assert!(app(&h).ui.toasts[0].action.is_some());
+    import_square(&s);
+    h.run_plan();
+    assert!(
+        app(&h).ui.toasts[0].action.is_none(),
+        "nothing to take back"
+    );
+
+    // Enter on the material the step has already: nothing changes, and no
+    // Undo offers to take back something else.
+    app_mut(&mut h).ui.toasts.clear();
+    let steps = undo_len(&s);
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(notices(&h), [text::USE_IN_JOB_ALREADY]);
+    assert!(app(&h).ui.toasts[0].action.is_none());
+}
+
+/// Values set by hand that go with the old material are named by the one
+/// notice there is, and its Undo brings all of it back.
+#[test]
+fn using_a_material_over_values_set_by_hand_says_so_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    set_material(&s, "copy-paper");
+    run_cmd(&s, "job.set_overrides", json!({ "force": 20 }));
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "vellum");
+    press(&mut h, text::USE_IN_JOB);
+    assert_eq!(steps(&s, 0), [("vellum".to_string(), None)]);
+    let said = flatcraft::ui::materials::material_toast(&["force"], "Vellum");
+    assert_eq!(notices(&h), [said], "one notice");
+    undo_in_the_notice(&mut h);
+    assert_eq!(steps(&s, 0), [("copy-paper".to_string(), Some(20))]);
+}
+
+/// The button beside the line leads back to Prepare, Layout or Home, also
+/// when the person looked at Jobs in between.
+#[test]
+fn back_leads_where_the_person_came_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = tall(&dir, &s);
+    quick_cards(&mut h);
+    for (from, name) in [
+        (Workspace::Prepare, "Back to Prepare"),
+        (Workspace::Layout, "Back to Layout"),
+        (Workspace::Home, "Back to Home"),
+    ] {
+        for through_jobs in [false, true] {
+            go(&mut h, from);
+            if through_jobs {
+                go(&mut h, Workspace::Jobs);
+            }
+            open(&mut h);
+            assert!(
+                card_says(&mut h, Role::Button, name, text::BACK_HINT),
+                "{name}"
+            );
+            press(&mut h, name);
+            assert_eq!(app(&h).ui.workspace, from, "{name}, {through_jobs}");
+        }
+    }
+}
+
+/// A ladder in the design leads to where it can be seen: back.
+#[test]
+fn a_ladder_leads_back_to_the_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = tall(&dir, &s);
+    for (n, place) in [Workspace::Prepare, Workspace::Layout]
+        .into_iter()
+        .enumerate()
+    {
+        go(&mut h, place);
+        open(&mut h);
+        pick(&mut h, "vellum");
+        press(&mut h, text::LADDER);
+        assert_eq!(steps(&s, 0).len(), n + 2, "the ladder's step");
+        assert_eq!(s.lock().unwrap().docs.len(), 1, "in the design");
+        assert_eq!(app(&h).ui.workspace, place);
+    }
+}
+
+/// A plotter with one force only takes no ladder: the reason shows, and the
+/// person stays where they were.
+#[test]
+fn a_refused_ladder_stays_in_materials() {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles/plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("one.toml"),
+        "id = \"one\"\nname = \"One force\"\ninherits = \"file-output-gpgl-cameo2\"\nforce_range = [5, 5]\n",
+    )
+    .unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run_cmd(&s, "job.set_plotter", json!({ "id": "one" }));
+    let mut h = tall(&dir, &s);
+    go(&mut h, Workspace::Prepare);
+    open(&mut h);
+    pick(&mut h, "vellum");
+    app_mut(&mut h).ui.toasts.clear();
+    assert!(!disabled_button(&h, text::LADDER));
+    press(&mut h, text::LADDER);
+    assert!(is_open(&h), "still in Materials");
+    assert_eq!(steps(&s, 0).len(), 1);
+    assert_eq!(notices(&h).len(), 1, "why: {:?}", notices(&h));
 }

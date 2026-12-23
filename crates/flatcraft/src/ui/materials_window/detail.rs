@@ -561,7 +561,7 @@ fn suggested(ui: &mut Ui, p: &Panel, s: &Suggestion, hint: &str, t: &Tokens, out
     });
 }
 
-/// Use in this job, Save as my setting, the ladders, Add a result and
+/// Use this material, Save as my setting, the ladders, Add a result and
 /// what the person can do with an own material.
 fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
     let d = p.detail;

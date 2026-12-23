@@ -3,6 +3,7 @@
 
 use flatcraft_engine::test_project::TestRoom;
 
+use crate::ui::Workspace;
 use crate::ui::inspector::blocks::HintButton;
 
 /// The title of its row in Settings, the Window menu item and the shortcut
@@ -93,8 +94,7 @@ pub const YOURS_HINT: &str =
 pub const CLIP_TITLE: &str = "Out of reach";
 
 /// The card of a row.
-pub const ROW_HINT: &str =
-    "Click to see its details on the right. Double-click or press Enter to use it in this job.";
+pub const ROW_HINT: &str = "Click to see its details on the right. Double-click or press Enter to put it on the step named at the top.";
 /// The card of a row while no design is open to put it on: the person came
 /// from Home.
 pub const ROW_HINT_HOME: &str = "Click to see its details on the right. Open a project first to use it in a job: then a double-click or Enter does it.";
@@ -134,9 +134,33 @@ pub const SETTINGS_OPEN: &str = "Go to Materials";
 pub const TROUBLESHOOT_OPEN: &str = "Open Materials";
 pub const TROUBLESHOOT_OPEN_HINT: &str = "Closes this helper and goes to Materials with this one picked: the force FlatCraft suggests for your machine, how sure it is, and what worked for you before. Your job changes only when you pick something there.";
 
-/// The notice after a row was put into the job.
-pub fn used(name: &str) -> String {
-    format!("{name} is in the job now. Locked and loaded.")
+// ---------------------------------------------------------------- what it works on
+
+/// What Materials puts a material on: "Step 2 of Felt coasters", or the
+/// design's name when it has one step. `step` counts from 1.
+pub fn target(step: Option<usize>, design: &str) -> String {
+    match step {
+        Some(n) => format!("Step {n} of {design}"),
+        None => design.to_string(),
+    }
+}
+/// The line at the top, and its card.
+pub fn target_line(target: &str) -> String {
+    format!("Puts materials on: {target}")
+}
+pub const TARGET_HINT: &str = "This is the step you were working on. \"Use this material\" and the buttons on the right change this step. To pick another one, go to Prepare, or click the tab of another design.";
+/// The same for a person who came from Home.
+pub const LOOKING: &str = "Just looking around. Open a project to put a material on it.";
+pub const LOOKING_HINT: &str = "You came from Home, so nothing here changes a design. If one is open already, click its tab and the buttons work on it.";
+/// The button that leads back, and its card.
+pub fn back(place: Workspace) -> String {
+    format!("Back to {}", place.name())
+}
+pub const BACK_HINT: &str = "Goes back to where you came from. What you changed here stays.";
+
+/// The notice after a material was put on `target`.
+pub fn used(name: &str, target: &str) -> String {
+    format!("{name} is on {target} now. Locked and loaded.")
 }
 
 /// Search words the search card names; each finds rows (tested).
@@ -147,7 +171,7 @@ pub const SEARCH_EXAMPLES: [&str; 3] = ["ORACAL", "oracal", "651"];
 /// The heading's card: what the panel shows and for which machine.
 pub fn heading_hint(machine: &str) -> String {
     format!(
-        "The material you picked in the list. The numbers below are for {machine}, the machine picked at the top."
+        "The material you picked in the list. The numbers below are for {machine}, the machine picked in the toolbar."
     )
 }
 /// The second line of a type's heading.
@@ -229,9 +253,9 @@ pub const IN_USE_HINT: &str = "The job cuts with this suggestion now: you have n
 /// The actions and their cards.
 pub const ACTIONS_TITLE: &str = "Actions";
 pub const ACTIONS_HINT: &str = "What you can do with this material: put it into your job, save a setting, cut a test, or keep your own copy.";
-pub const USE_IN_JOB: &str = "Use in this job";
-pub const USE_IN_JOB_HINT: &str = "Puts this material into the step you are working on. Its values follow: your setting, else the suggestion. One step to undo.";
-pub const USE_IN_JOB_ALREADY: &str = "The step you are working on cuts this material already.";
+pub const USE_IN_JOB: &str = "Use this material";
+pub const USE_IN_JOB_HINT: &str = "Puts this material on the step named at the top. Its values follow: your setting, else the suggestion. One step to undo.";
+pub const USE_IN_JOB_ALREADY: &str = "The step named at the top has this material already.";
 pub const SAVE_SETTING: &str = "Save as my setting";
 pub const SAVE_SETTING_HINT: &str = "Know a good setting already? Save it and FlatCraft uses it every time on this machine. No test cut needed.";
 pub const LADDER: &str = "Cut a force ladder";
@@ -307,11 +331,11 @@ pub fn unlink_name(name: &str) -> String {
 pub const NO_DOCUMENT: &str =
     "Open a project first: these set the values of the job you are working on.";
 pub fn other_material(name: &str) -> String {
-    format!("The step you are working on cuts {name}. Use in this job first.")
+    format!("The step named at the top cuts {name}. Press Use this material first.")
 }
 pub fn other_machine(machine: &str, job_machine: &str) -> String {
     format!(
-        "These numbers are for {machine}, but your job cuts on {job_machine}. Pick {machine} in the job first, or pick {job_machine} at the top of this window."
+        "These numbers are for {machine}, but your job cuts on {job_machine}. Pick {machine} under Machine in Prepare first, or pick {job_machine} in the toolbar."
     )
 }
 /// Why "Narrow it down" is dimmed, for each reason of the engine.
@@ -353,7 +377,7 @@ pub const NOTES_HINT: &str = "Your own notes on this material: where you bought 
 pub fn cuts_title(n: usize) -> String {
     format!("Cuts ({n})")
 }
-pub const CUTS_HINT: &str = "Every rated cut FlatCraft uses for this material on the machine picked at the top, also cuts from other machines: yours first, then the reports that came with FlatCraft. The hidden ones wait folded at the end.";
+pub const CUTS_HINT: &str = "Every rated cut FlatCraft uses for this material on the machine picked in the toolbar, also cuts from other machines: yours first, then the reports that came with FlatCraft. The hidden ones wait folded at the end.";
 pub const NO_CUTS: &str = "No cuts here yet. Every legend starts with a test cut.";
 /// The fold of the hidden cuts: "3 hidden".
 pub fn hidden(n: usize) -> String {
@@ -379,7 +403,7 @@ pub const DELETE_RESULT_HINT: &str = "Deletes this result you added or saved, fo
 /// Why a worked ladder square cannot become the setting.
 pub fn cut_elsewhere(machine: &str) -> String {
     format!(
-        "This square was cut on {machine}. Pick {machine} at the top of this window to save it as your setting there."
+        "This square was cut on {machine}. Pick {machine} in the toolbar to save it as your setting there."
     )
 }
 pub const CUT_OTHER_BLADE: &str = "This square was cut with another blade than the one in the machine now. Your setting is for the blade in the machine: cut a new ladder with it.";
