@@ -289,6 +289,8 @@ pub struct ManageState {
     /// The pick the other tabs follow: the machine and its preset. They
     /// show its preset anew only when one of the two changed.
     pub(crate) followed: Option<(MachineId, String)>,
+    /// Where each open design goes, so a change of the machines moves none.
+    pub(crate) kept: super::machines::designs::Kept,
     /// A preset was asked for by itself: the next pick does not replace it.
     pub(crate) keep_preset: bool,
     /// The folder each machine had before "Always ask", so "In this
@@ -2171,7 +2173,7 @@ impl FlatCraftApp {
     /// again starts without one. All of it is checked inside the machines
     /// write, like [`FlatCraftApp::clear_reset_mark`]: a job saves its mark
     /// through the same lock, and it is shown as sending before that.
-    fn remove_machine(&mut self, id: &MachineId, agreed: Option<MarkKind>) {
+    pub fn remove_machine(&mut self, id: &MachineId, agreed: Option<MarkKind>) {
         let (sending, unasked, waits, written) = {
             let mut s = lock(&self.session);
             let dir = s.config_dir.clone();

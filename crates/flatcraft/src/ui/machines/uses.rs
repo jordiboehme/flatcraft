@@ -397,19 +397,11 @@ impl FlatCraftApp {
     }
 
     /// Stores the preset of machine `id` and says why when it cannot
-    /// change. Every open design that goes to the machine stays with it:
-    /// with a second machine of the model, one that has no pick of its own
-    /// would go to the other one now. Returns whether the machine has the
+    /// change. Every open design stays on its machine
+    /// ([`FlatCraftApp::keep_designs`]). Returns whether the machine has the
     /// preset.
     pub(crate) fn put_preset(&mut self, id: &MachineId, preset: &str) -> bool {
-        let docs: Vec<u64> = {
-            let s = lock(&self.session);
-            s.docs.iter().map(|d| d.id()).collect()
-        };
-        let mine: Vec<u64> = docs
-            .into_iter()
-            .filter(|d| self.goes_to(*d).as_ref() == Some(id))
-            .collect();
+        self.keep_designs();
         let (done, has) = {
             let mut s = lock(&self.session);
             let done = s.set_machine_preset(id, preset);
@@ -425,11 +417,7 @@ impl FlatCraftApp {
         }
         if has {
             self.drop_preset_undo(id);
-            for d in mine {
-                if self.goes_to(d).as_ref() != Some(id) {
-                    self.ui.cut.machine_pick.insert(d, id.clone());
-                }
-            }
+            self.keep_designs();
         }
         has
     }
@@ -440,20 +428,6 @@ impl FlatCraftApp {
         self.ui.toasts.retain(
             |t| !matches!(&t.action, Some(ToastAction::PresetBack { machine, .. }) if machine == id),
         );
-    }
-
-    /// The machine the job of design `doc` goes to, by the rule of the
-    /// machine list ([`crate::ui::cut_bar::MachineChoice::machine`]).
-    fn goes_to(&self, doc: u64) -> Option<MachineId> {
-        let s = lock(&self.session);
-        let i = s.doc_index(doc).ok()?;
-        let plotter = &s.docs[i].document.job.plotter_id;
-        let picked = self.ui.cut.machine_pick.get(&doc);
-        picked
-            .and_then(|id| s.machines.get(id))
-            .filter(|m| machines::plans_with_machine(&s.profiles, &m.profile_id, plotter))
-            .or_else(|| s.machines.for_plotter(&s.profiles, plotter))
-            .map(|m| m.id.clone())
     }
 
     /// Design `doc` takes the preset `new` when it is on `old`, one undo

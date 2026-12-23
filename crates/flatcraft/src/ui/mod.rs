@@ -2039,6 +2039,7 @@ impl FlatCraftApp {
         plotter_id: &str,
     ) -> Result<flatcraft_engine::jobs::JobId, CommandError> {
         let planned = self.ui.cut.planned(doc_id);
+        self.keep_designs();
         let machine = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
         flatcraft_engine::unlocked::queue_window_send(
             &self.session,
@@ -2087,6 +2088,7 @@ impl FlatCraftApp {
             .iter()
             .find(|d| d.id() == doc_id)
             .map(|d| active_material(&d.document));
+        self.keep_designs();
         let machine = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
         let ids: std::collections::BTreeSet<_> = ids
             .iter()
@@ -2205,6 +2207,7 @@ impl FlatCraftApp {
         target: flatcraft_engine::save_offer::SaveTarget,
         material: Option<String>,
     ) {
+        self.keep_designs();
         let machine_id = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
         let work = save_offer::SaveWork::AndSend {
             doc_id,

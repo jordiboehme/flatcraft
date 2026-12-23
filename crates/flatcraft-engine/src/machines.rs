@@ -672,6 +672,28 @@ impl Machines {
         best
     }
 
+    /// The machine a design on the plotter preset `plotter_id` goes to:
+    /// `pick`, the person's, while the design can be planned with it
+    /// ([`plans_with_machine`]), else [`Machines::for_plotter`], else for a
+    /// file preset without a machine of its own the File Output machine.
+    pub fn for_design(
+        &self,
+        profiles: &ProfileStore,
+        pick: Option<&MachineId>,
+        plotter_id: &str,
+    ) -> Option<&Machine> {
+        let files = || {
+            let p = profiles.plotter(plotter_id).ok()?;
+            matches!(p.transport, TransportSpec::File { .. })
+                .then(|| self.file_output(profiles))
+                .flatten()
+        };
+        pick.and_then(|id| self.get(id))
+            .filter(|m| plans_with_machine(profiles, &m.profile_id, plotter_id))
+            .or_else(|| self.for_plotter(profiles, plotter_id))
+            .or_else(files)
+    }
+
     /// Marks the machine `id` as needing a reset (the plotter off and on)
     /// after a failed send, in the file and in this copy. Only the flag
     /// changes.
