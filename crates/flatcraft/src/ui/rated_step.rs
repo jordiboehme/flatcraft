@@ -12,9 +12,10 @@ use super::{FlatCraftApp, Workspace, lock, outcome};
 
 /// The design has a file, and no tab has it.
 pub const OPEN_FIRST: &str = "Open the design first, then this can help you.";
-/// The design had no file when it was sent, and its tab is gone.
+/// The design had no file when it was sent, and no job of this session
+/// leads to its tab: it is closed, or the job was cleared from Jobs.
 pub const CLOSED_UNSAVED: &str =
-    "This design was not saved when it was cut and is closed now, so FlatCraft cannot look at it.";
+    "This design was not saved when it was cut, so FlatCraft cannot find it any more.";
 /// The step is gone, is another one now, or an old entry does not say
 /// which one it was.
 pub const STEP_CHANGED: &str = "This step was changed or removed since the cut, so FlatCraft cannot tell what went wrong with it.";
