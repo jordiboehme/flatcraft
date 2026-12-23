@@ -13,4 +13,4 @@ body:
     id: idea
     attributes:
       label: Your idea
-      description: "How could FlatCraft help? Leave it empty if you are not sure. If your idea is about a plotter or a cut, a debug report helps: open the Debug panel and press \"Save debug report...\". In Prepare it is Debug in the Panels group of the ribbon. In Cut it is the bug button at the right end of the Cut bar."
+      description: "How could FlatCraft help? Leave it empty if you are not sure. If your idea is about a plotter or a cut, a debug report helps: open the Debug panel and press \"Save debug report...\". It is the bug button at the right end of the bar in Prepare, Jobs and Machines."

@@ -22,4 +22,4 @@ body:
     id: details
     attributes:
       label: What you know
-      description: "The protocol it speaks, links to public documentation, or a USB capture of a simple cut. Please don't paste code from other drivers. If FlatCraft already sees your plotter, attach a debug report: open the Debug panel and press \"Save debug report...\". In Prepare it is Debug in the Panels group of the ribbon. In Cut it is the bug button at the right end of the Cut bar."
+      description: "The protocol it speaks, links to public documentation, or a USB capture of a simple cut. Please don't paste code from other drivers. If FlatCraft already sees your plotter, attach a debug report: open the Debug panel and press \"Save debug report...\". It is the bug button at the right end of the bar in Prepare, Jobs and Machines."
