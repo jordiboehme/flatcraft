@@ -13,14 +13,14 @@ const HEBREW_REGULAR: &[u8] =
 const ARABIC_REGULAR: &[u8] =
     include_bytes!("../../../../assets/fonts/IBMPlexSansArabic-Regular.ttf");
 
-/// The fallbacks of every family, after Plex Sans: Hebrew and Arabic
-/// letters in the names and notes of texts. egui has no bidi and no
-/// shaping, so Hebrew shows in stored order and Arabic unjoined, but no
-/// boxes.
 /// Lucide's "copy" for the clipboard sign, which egui's colour picker writes
 /// on its copy button and Plex lacks (see `assets/icons/README.md`).
 const COPY_GLYPH: &[u8] = include_bytes!("../../../../assets/icons/copy-glyph.ttf");
 
+/// The fallbacks of every family, after Plex Sans: Hebrew and Arabic
+/// letters in the names and notes of texts, and the copy icon. egui has no bidi and no
+/// shaping, so Hebrew shows in stored order and Arabic unjoined, but no
+/// boxes.
 const FALLBACKS: [&str; 3] = [
     "plex-sans-hebrew-regular",
     "plex-sans-arabic-regular",
