@@ -176,7 +176,8 @@ point, `d` ahead along the curve's own heading (`flatcraft_path::curve`):
 - Between two vertices the axis goes straight only as long as that is near enough
   to its real way. The blade turns on an arc of radius `d`, and one straight move
   cuts across it by `d * (1 - cos(turn / 2))`. Above 0.0062 mm the chord takes
-  more moves: one for every 27 deg at d 0.23, 19 deg at 0.45 and 13 deg at 0.9.
+  more moves: one for every 27 deg at d 0.23, 19 deg at 0.45 and about
+  13.5 deg at 0.9.
   A tiny rounded corner needs that, a circle of 1 mm at d 0.23 does not.
 - Where an S-curve changes its side, a chord leaves it to the same side at both
   ends. One move would hold that heading all along the chord and cut beside it.
@@ -226,9 +227,10 @@ largest error of a group, exact run -> now:
 | noisy imports | 0.050 -> 0.053 | 0.065 -> 0.067 | 0.025 -> 0.026 |
 
 What is worse by more than half a device unit are a few dots under 0.3 mm at a
-blade offset of 0.9 mm and 20 units per mm, by up to 0.026 mm. A line with points up to 0.01 mm off its curve is cut as the smooth
-curve through them, so without any rounding it can be up to 0.011 mm farther from
-the drawn points than the exact run.
+blade offset of 0.9 mm and 20 units per mm, by up to 0.026 mm. A line with points
+up to 0.01 mm off its curve is cut as the smooth curve through them, so without
+any rounding it can be up to 0.011 mm farther from the drawn points than the
+exact run.
 
 ## Every grid position
 

@@ -1806,8 +1806,9 @@ fn end_to_end_on_curves_stays_within_the_limit() {
 /// times as much. The step sideways that is left on the S-curve lies where two
 /// curves meet and a merged chord is longer than the tolerance allows. At an
 /// offset of 0.9 mm the S-curve shows two of them, and the circle of 0.5 mm
-/// takes more moves for its few chords, so rounding turns them more. The cut stays within the end-to-end limit. The offsets are those
-/// of the Jinka, the other HPGL and the Silhouette presets.
+/// takes more moves for its few chords, so rounding turns them more. The cut
+/// stays within the end-to-end limit. The offsets are those of the Jinka, the
+/// other HPGL and the Silhouette presets.
 #[test]
 fn a_curve_is_steered_without_back_and_forth() {
     let turned = |points: &[Point]| -> f64 {

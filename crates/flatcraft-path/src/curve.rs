@@ -12,9 +12,9 @@ use crate::knife::{rotate, signed_turn};
 use crate::plan::{CORNER_DEG, Toolpath};
 
 /// How far a straight move of the axis may cut across the arc it turns the
-/// blade on, mm. It gives the largest turn in one move: 14 deg at an offset
-/// of 0.9 mm, 27 deg at 0.23 mm. Chosen from 0.005 to 0.01 mm by the quality
-/// benchmarks and by the shapes in `docs/quality/knife-compensation.md`.
+/// blade on, mm. It gives the largest turn in one move: about 13.5 deg at an
+/// offset of 0.9 mm, 27 deg at 0.23 mm. Chosen from 0.005 to 0.01 mm by the
+/// quality benchmarks and by the shapes in `docs/quality/knife-compensation.md`.
 const ARC_MM: f64 = 0.0062;
 
 /// How far a straight move may miss the way of the axis over a chord that
