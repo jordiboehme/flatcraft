@@ -227,17 +227,11 @@ pub fn rows_to_site(rows: &[MachineRow]) -> String {
 
 /// A model name that does not break inside, with its note glued to the end.
 /// A preset for several models ("C16, C24, D24, MakerCraft") may break
-/// between them.
+/// between them, and each has the note: a name without one reads as tested.
 fn site_name(model: &str, note: &str) -> String {
-    let parts: Vec<&str> = model.split(", ").collect();
-    let last = parts.len() - 1;
-    parts
-        .iter()
-        .enumerate()
-        .map(|(i, part)| {
-            let note = if i == last { note } else { "" };
-            format!("<span class=\"nw\">{}{note}</span>", html(part))
-        })
+    model
+        .split(", ")
+        .map(|part| format!("<span class=\"nw\">{}{note}</span>", html(part)))
         .collect::<Vec<_>>()
         .join(", ")
 }

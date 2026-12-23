@@ -256,9 +256,29 @@ fn site_lists_a_model_once() {
         .find(|l| l.starts_with("<p><strong>Skycut</strong> "))
         .expect("a Skycut line");
     assert!(
-        skycut.contains("<span class=\"nw\">C16</span>, <span class=\"nw\">C24</span>"),
+        skycut.contains("</span>, <span class=\"nw\">C24 "),
         "{skycut}"
     );
+}
+
+/// The list says that a name without a note is tested, so every model of an
+/// untested preset has the note.
+#[test]
+fn no_untested_name_stands_without_a_note() {
+    let html = site_block();
+    let mut names = 0;
+    for row in rows().iter().filter(|r| r.status == Status::Untested) {
+        for model in row.model.split(", ") {
+            let plain = format!("<span class=\"nw\">{model}</span>");
+            assert!(!html.contains(&plain), "{plain}");
+            let noted = format!(
+                "<span class=\"nw\">{model} (<a href=\"{PLOTTER_FORM}\">Untested</a>)</span>"
+            );
+            assert!(html.contains(&noted), "{noted}");
+            names += 1;
+        }
+    }
+    assert!(names > 15, "{names}");
 }
 
 #[test]
