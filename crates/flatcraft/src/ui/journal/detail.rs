@@ -10,11 +10,11 @@ use super::{
     Earlier, GONE, HOW_IT_ENDED, JournalState, KEEP, KEEP_CARD, MACHINE, MAT, NEW_NOTE,
     NEW_NOTE_CARD, NO_FILE, NO_NAME_WHY, NO_WORDS_WHY, NONE_PICKED, NONE_PICKED_RAIL, NOT_SENT,
     NOTES, NOTES_CARD, OLD_NOT_RATED, OPEN_FILE, OPEN_FILE_CARD, PLOTTER, RATING, RECIPE,
-    RECIPE_CARD, RECIPE_NAME, RECIPE_NAME_CARD, REMOVE_NOTE, REMOVE_NOTE_CARD, REMOVED_WHY, RENAME,
-    RENAME_CARD, SAME_NAME_WHY, SENT, SHOW_FILE, SHOW_FILE_CARD, STEP_HEAD_CARDS, STEP_HEADS,
-    UNPIN, UNPIN_CARD, UNSAVED_CHANGES, USE, USE_CARD, USE_GONE, USE_HERE, USE_HERE_EMPTY,
-    USE_HERE_OWN, USE_NO_FILE, end_of, list_when, many_picked, many_picked_rail, note_line_in,
-    remove_note_name, sent_text, use_here_card,
+    RECIPE_CARD, RECIPE_HERE_OWN, RECIPE_NAME, RECIPE_NAME_CARD, REMOVE_NOTE, REMOVE_NOTE_CARD,
+    REMOVED_WHY, RENAME, RENAME_CARD, SAME_NAME_WHY, SENT, SHOW_FILE, SHOW_FILE_CARD,
+    STEP_HEAD_CARDS, STEP_HEADS, UNPIN, UNPIN_CARD, UNSAVED_CHANGES, USE, USE_CARD, USE_GONE,
+    USE_HERE, USE_HERE_EMPTY, USE_HERE_OWN, USE_NO_FILE, end_of, list_when, many_picked,
+    many_picked_rail, note_line_in, remove_note_name, sent_text, use_here_card,
 };
 use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
@@ -276,17 +276,9 @@ fn detail_field(
 }
 
 /// The Recipe section of `e`: the name field, then Keep as a recipe, or
-/// Make it again, Rename and Stop keeping it. All dimmed for a removed
-/// job; Make it again also when the file is gone or there was none
-/// (`file_why`).
-fn recipe_ui(
-    ui: &mut Ui,
-    e: &CutEntry,
-    removed: bool,
-    file_why: Option<&str>,
-    edits: &mut Edits,
-    out: &mut Vec<Do>,
-) {
+/// Rename and Stop keeping it. All dimmed for a removed job. (Make it again
+/// stands at the top, see [`use_ui`].)
+fn recipe_ui(ui: &mut Ui, e: &CutEntry, removed: bool, edits: &mut Edits, out: &mut Vec<Do>) {
     let gone = removed.then_some(REMOVED_WHY);
     detail_field(
         ui,
@@ -309,14 +301,6 @@ fn recipe_ui(
             }
         }
         Some(current) => {
-            if button(
-                ui,
-                crate::ui::recipes::MAKE_AGAIN,
-                crate::ui::recipes::MAKE_AGAIN_CARD,
-                gone.or(file_why),
-            ) {
-                out.push(Do::MakeAgain(e.id.clone()));
-            }
             let same = (typed == *current).then_some(SAME_NAME_WHY);
             if button(ui, RENAME, RENAME_CARD, gone.or(no_name).or(same)) {
                 out.push(Do::Pin {
@@ -555,8 +539,8 @@ pub fn shown(app: &mut FlatCraftApp, shown: Shown) {
     }
 }
 
-/// The two buttons that put the settings of `e` back: on its own design,
-/// and on the open one. `file_why` is why its file cannot be opened.
+/// The two buttons that put the settings of `e` back: on its own design
+/// ("Make it again" for a recipe, as on Home), and on the open one. `file_why` is why its file cannot be opened.
 fn use_ui(
     ui: &mut Ui,
     st: &JournalState,
@@ -572,12 +556,22 @@ fn use_ui(
         why => why,
     };
     ui.horizontal_wrapped(|ui| {
-        if button(ui, USE, USE_CARD, gone.or(file_why).or(facts.held)) {
-            out.push(Do::Use(e.id.clone()));
+        use crate::ui::recipes::{MAKE_AGAIN, MAKE_AGAIN_CARD};
+        let (label, text, own, act) = match &e.recipe {
+            Some(_) => (
+                MAKE_AGAIN,
+                MAKE_AGAIN_CARD,
+                RECIPE_HERE_OWN,
+                Do::MakeAgain(e.id.clone()),
+            ),
+            None => (USE, USE_CARD, USE_HERE_OWN, Do::Use(e.id.clone())),
+        };
+        if button(ui, label, text, gone.or(file_why).or(facts.held)) {
+            out.push(act);
         }
         let plan = st.use_why.as_ref().filter(|(key, _)| key.0 == e.id);
         let why = gone
-            .or((facts.own == Some(true)).then_some(USE_HERE_OWN))
+            .or((facts.own == Some(true)).then_some(own))
             .or(facts.empty.then_some(USE_HERE_EMPTY))
             .or(facts.here_held)
             .or(plan.and_then(|(_, why)| why.as_deref()));
@@ -640,7 +634,6 @@ pub(super) fn detail_ui(
                     None => Some(FILE_LOOKING),
                 },
             };
-            let file_why = why;
             ui.add_space(metrics::SPACE_4);
             ui.horizontal_wrapped(|ui| {
                 if button(ui, SHOW_FILE, SHOW_FILE_CARD, why)
@@ -656,7 +649,7 @@ pub(super) fn detail_ui(
             });
             // A design that is open needs no file: its tab comes to the
             // front.
-            let file_why = file_why.filter(|_| facts.own.is_none());
+            let file_why = why.filter(|_| facts.own.is_none());
             use_ui(ui, st, e, file_why, facts, out);
             if e.unsaved_changes {
                 ui.add_space(metrics::SPACE_8);
@@ -711,7 +704,7 @@ pub(super) fn detail_ui(
             rating_ui(ui, t, e, removed, out);
             let r = section(ui, t, RECIPE);
             card(&r, RECIPE, RECIPE_CARD, None, false);
-            recipe_ui(ui, e, removed, file_why.or(facts.held), edits, out);
+            recipe_ui(ui, e, removed, edits, out);
             notes_ui(ui, t, e, removed, tz, edits, out);
         });
 }

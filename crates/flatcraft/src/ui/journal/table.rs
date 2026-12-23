@@ -12,7 +12,7 @@ use super::detail::{design_name, job_name, not_rated_why};
 use super::{
     COL_DOCUMENT, COL_END, COL_MACHINE, COL_MATERIAL, COL_RATING, COL_WHEN, EMPTY, FAILED_READ,
     JournalState, LOADING, NO_REMOVED, NONE_MATCH, PARTLY_READ, PARTLY_READ_LEAD, ROW_H, SORT_CARD,
-    SORTED_DOWN, SORTED_UP, end_of, listed, recipe_of,
+    SORTED_DOWN, SORTED_UP, end_of, listed, recipe_line,
 };
 use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
@@ -239,7 +239,10 @@ fn row_ui(
 /// The line under the job's name in its row: "Recipe of Fox" for a recipe,
 /// "run again" for a repeated job, or both.
 fn under(e: &CutEntry) -> Option<String> {
-    let recipe = e.recipe.as_ref().map(|_| recipe_of(&design_name(e)));
+    let recipe = e
+        .recipe
+        .as_ref()
+        .map(|name| recipe_line(name, &design_name(e)));
     let again = e.again_of.as_ref().map(|_| CUT_AGAIN_MARK.to_string());
     match (recipe, again) {
         (Some(recipe), Some(again)) => Some(format!("{recipe}, {again}")),

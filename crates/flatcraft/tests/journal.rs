@@ -3764,7 +3764,13 @@ fn settings_never_land_on_a_tab_an_agent_made_meanwhile() {
         common::import_square(&s);
         let first = s.lock().unwrap().doc().id();
         let mut e = fox_job(Some(&path));
-        e.recipe = Some("Fox stickers".into());
+        // Make it again is the button of a recipe.
+        let name = if button == jn::USE {
+            "Fox"
+        } else {
+            "Fox stickers"
+        };
+        e.recipe = (button != jn::USE).then(|| name.into());
         e.again_of = Some("gone".into());
         let mut h = use_window(&dir, &s, vec![e]);
         let go = hold_opens(&mut h, move |s| {
@@ -3773,7 +3779,7 @@ fn settings_never_land_on_a_tab_an_agent_made_meanwhile() {
             exec(s, "document.new", serde_json::json!({}));
             common::import_square(s);
         });
-        pick_only(&mut h, "Fox stickers");
+        pick_only(&mut h, name);
         detail_button(&mut h, button).click();
         go.send(()).unwrap();
         step_until(&mut h, "it opened", |h| !app(h).long.busy());
@@ -3805,7 +3811,7 @@ fn a_file_asked_for_twice_opens_one_tab() {
     common::import_square(&s);
     let mut other = fox_job(Some(&path));
     other.id = "g".into();
-    other.recipe = Some("Fox again".into());
+    other.document = "Fox again".into();
     other.steps[0].force = 9;
     let mut h = use_window(&dir, &s, vec![fox_job(Some(&path)), other]);
     let go = hold_opens(&mut h, |_| {});
@@ -3849,10 +3855,14 @@ fn the_last_click_counts() {
         let path = saved_fox(&dir, &s);
         common::import_square(&s);
         let mut a = fox_job(Some(&path));
-        a.recipe = Some("Job a".into());
+        // Make it again is the button of a recipe.
+        let recipe = |name: &str| (button != jn::USE).then(|| name.to_string());
+        a.document = "Job a".into();
+        a.recipe = recipe("Job a");
         let mut b = a.clone();
         b.id = "g".into();
-        b.recipe = Some("Job b".into());
+        b.document = "Job b".into();
+        b.recipe = recipe("Job b");
         b.steps[0].force = 9;
         let mut h = use_window(&dir, &s, vec![a, b]);
         let go = hold_opens(&mut h, |_| {});
@@ -3928,7 +3938,9 @@ fn pick_only_now(h: &mut AppHarness, doc: &str) {
         .click();
     h.step();
     step_until(h, "its file", |h| {
-        h.query_all_by_role_and_label(Role::Button, jn::USE)
+        [jn::USE, flatcraft::ui::recipes::MAKE_AGAIN]
+            .iter()
+            .flat_map(|name| h.query_all_by_role_and_label(Role::Button, name))
             .any(|n| !n.accesskit_node().is_disabled())
     });
     h.step();
@@ -4302,7 +4314,13 @@ fn keep_as_a_recipe_pins_the_job_with_its_name() {
         Some("Fox".into())
     );
     assert_eq!(rows(&h), ["f", "o"], "the recipe sits at the top");
-    assert!(in_journal(&h, &jn::recipe_of("Fox")), "the row says so");
+    // Named like its design, it is said once.
+    let row = app(&h).ui.journal.rect.unwrap();
+    let says = |n: egui_kittest::Node<'_>| row.contains(n.rect().center());
+    assert!(
+        h.query_all_by_label(jn::RECIPE).any(says),
+        "the row says so"
+    );
     // Now it can be renamed or unpinned, not kept again.
     assert!(detail_button_missing(&h, jn::KEEP));
     detail_button(&mut h, jn::RENAME);
@@ -4659,6 +4677,7 @@ fn every_new_control_has_a_card_and_takes_tab() {
     let dir = tempfile::tempdir().unwrap();
     let (_s, mut h) = fox_and_owl(&dir);
     pick_only(&mut h, "Fox");
+    retype(&mut h, jn::RECIPE_NAME, "Fox stickers");
     detail_button(&mut h, jn::KEEP).click();
     h.run_plan();
     until_loaded(&mut h, "f", "pinned", |e| e.recipe.is_some());
@@ -5063,12 +5082,13 @@ fn make_it_again_from_the_journal() {
         recipes::MAKE_AGAIN,
         recipes::MAKE_AGAIN_CARD
     ));
-    // Tab reaches it from the name field: the first button after it.
-    reveal(&mut h, Role::TextInput, jn::RECIPE_NAME);
-    node(&h, Role::TextInput, jn::RECIPE_NAME).click();
-    h.run_plan();
+    // There once, at the top, in the place of Use these settings.
+    let again = detail_button(&mut h, recipes::MAKE_AGAIN).rect();
+    assert!(again.bottom() < node(&h, Role::TextInput, jn::RECIPE_NAME).rect().top());
+    assert!(detail_button_missing(&h, jn::USE));
+    // Tab reaches it.
     let mut reached = false;
-    for _ in 0..3 {
+    for _ in 0..60 {
         h.key_press(egui::Key::Tab);
         h.run_plan();
         reached |= detail_button(&mut h, recipes::MAKE_AGAIN)
@@ -5102,7 +5122,7 @@ fn make_it_again_from_the_journal() {
     pick_only(&mut h, "Owl");
     pick_only(&mut h, "Fox stickers");
     assert!(dimmed(&mut h, recipes::MAKE_AGAIN));
-    assert!(detail_card(&mut h, recipes::MAKE_AGAIN, jn::GONE));
+    assert!(detail_card(&mut h, recipes::MAKE_AGAIN, jn::USE_GONE));
 }
 
 #[test]
@@ -5121,7 +5141,7 @@ fn the_file_check_decides_whether_make_it_again_is_live() {
     pick_only(&mut h, "Fox stickers");
     // The default asks the disk: nothing there, so it is dimmed.
     assert!(dimmed(&mut h, recipes::MAKE_AGAIN));
-    assert!(detail_card(&mut h, recipes::MAKE_AGAIN, jn::GONE));
+    assert!(detail_card(&mut h, recipes::MAKE_AGAIN, jn::USE_GONE));
     // A file check that says yes makes it live, whatever the disk says.
     let w = std::mem::take(&mut app_mut(&mut h).ui.journal);
     app_mut(&mut h).ui.journal = w.with_file_check(Arc::new(|_| true));
@@ -5545,7 +5565,6 @@ fn use_and_make_again_wait_for_a_job_of_the_document() {
     shared_reader(&mut w.h, &log_);
     open(&mut w.h);
     pick_only(&mut w.h, "Line again");
-    assert!(!dimmed(&mut w.h, jn::USE), "nothing waits yet");
     assert!(!dimmed(&mut w.h, recipes::MAKE_AGAIN), "nothing waits yet");
     let id = common::held::send(&w.s, &w.machine);
     let s = w.s.clone();
@@ -5553,8 +5572,6 @@ fn use_and_make_again_wait_for_a_job_of_the_document() {
         matches!(common::held::job(&s, id).state, JobState::Queued)
     });
     w.h.run_plan();
-    assert!(dimmed(&mut w.h, jn::USE));
-    assert!(detail_card(&mut w.h, jn::USE, recall::WAITING_LINE_WHY));
     assert!(dimmed(&mut w.h, recipes::MAKE_AGAIN));
     assert!(detail_card(
         &mut w.h,
