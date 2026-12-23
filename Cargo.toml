@@ -48,9 +48,9 @@ schemars = "=1.2.3"
 rmcp = { version = "=3.13.0", default-features = false }
 tokio = "=1.54.2"
 anyhow = "=1.0.105"
-eframe = { version = "=0.38.0", default-features = false }
-egui = { version = "=0.38.0", default-features = false }
-egui_kittest = "=0.38.0"
+eframe = { version = "=0.38.1", default-features = false }
+egui = { version = "=0.38.1", default-features = false }
+egui_kittest = "=0.38.1"
 rfd = "=0.18.0"
 clap = "=4.6.10"
 muda = "=0.22.2"
