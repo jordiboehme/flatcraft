@@ -336,7 +336,7 @@ pub struct CutPlan {
     /// its `home`.
     pub end: Point,
     /// The blade heading after the last toolpath: the direction of its last
-    /// move. A later plan that goes on from here uses it as its
+    /// move, or the heading of the curve it ends on. A later plan that goes on from here uses it as its
     /// `start_heading`.
     pub end_heading: Vec2,
     pub compensation: AppliedCompensation,
@@ -770,8 +770,7 @@ pub fn plan_with_regions(
         alignment_stroke: stroke,
         ..s.clone()
     };
-    let (compensation, rounding) =
-        knife::apply_rounded(&mut toolpaths, &with_stroke, &kept, s.start_heading);
+    let knife = knife::apply_rounded(&mut toolpaths, &with_stroke, &kept, s.start_heading);
     let grid = match s.compensation {
         Compensation::Host(h) => h.device_grid,
         Compensation::Tip => None,
@@ -779,7 +778,7 @@ pub fn plan_with_regions(
     let speed_work = s
         .corner_speed
         .map_or(0, |c| speed::apply(&mut toolpaths, &c, grid.as_ref()));
-    let (end, end_heading) = knife::end_state(&toolpaths, s.home, s.start_heading);
+    let (end, _) = knife::end_state(&toolpaths, s.home, s.start_heading);
 
     // Blade-down axis length: the points themselves without host
     // compensation.
@@ -795,15 +794,15 @@ pub fn plan_with_regions(
         cut_mm,
         home: s.home,
         end,
-        end_heading,
-        compensation,
+        end_heading: knife.end_heading,
+        compensation: knife.compensation,
         alignment,
         dropped_short,
         dropped_weed_boxes: weeds.dropped_boxes,
         blocked_weed_boxes: weeds.blocked_boxes,
         freed_early,
         kept: std::sync::Arc::new(kept),
-        rounding,
+        rounding: knife.rounding,
         order_work,
         speed_work,
     })

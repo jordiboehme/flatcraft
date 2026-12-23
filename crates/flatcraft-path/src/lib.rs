@@ -13,6 +13,7 @@
 pub mod align;
 pub mod clean;
 pub mod containment;
+mod curve;
 pub mod feed;
 pub mod flatten;
 pub mod grid;
