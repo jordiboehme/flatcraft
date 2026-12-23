@@ -3652,7 +3652,7 @@ const ORIGIN_DOT: f32 = 5.0;
 
 /// How near a dragged distance snaps to 0 and to the default, mm.
 const SNAP_MM: f64 = 2.0;
-/// How far along the feed the pointer moves before the band goes with it.
+/// How far along the feed the pointer is away before the band goes with it.
 const PULL_FROM: f32 = metrics::SPACE_4;
 
 /// The band at the start of the roll while it is held: only it moves, and
@@ -3671,8 +3671,9 @@ pub struct StartDrag {
     own: Option<f64>,
     /// Where it stands now, mm.
     at: f64,
-    /// The pointer has moved along the feed. Until then it is a press: a
-    /// long one counts as a drag for egui too.
+    /// The pointer is away from where it took the band, along the feed. Else
+    /// it is a press, a long one, which is a drag for egui too, or a drag
+    /// there and back: the band stands where it was.
     moved: bool,
 }
 
@@ -3700,8 +3701,9 @@ impl StartDrag {
     /// at `px_per_mm`: to whole millimetres, and to 0 or the default when
     /// that is near.
     fn pull(&mut self, points: f32, px_per_mm: f32) {
-        self.moved |= points.abs() >= PULL_FROM;
+        self.moved = points.abs() >= PULL_FROM;
         if !self.moved {
+            self.at = self.base;
             return;
         }
         let mm = f64::from(points / px_per_mm);

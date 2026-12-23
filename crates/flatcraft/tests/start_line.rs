@@ -1794,12 +1794,12 @@ fn button(h: &mut AppHarness, at: egui::Pos2, button: egui::PointerButton, press
     h.run_plan();
 }
 
-/// Only a move along the feed changes the distance: not a long press, and
-/// not a move to the side.
+/// Only a move along the feed changes the distance: not a long press, not a
+/// move to the side, and not a drag there and back.
 #[test]
 fn a_press_without_a_move_changes_nothing() {
     for (own, tall) in [(3.0, 40.0), (25.4, 40.0), (6.0, 40.0), (300.0, 2900.0)] {
-        for aside in [0.0, 60.0] {
+        for (aside, back) in [(0.0, false), (60.0, false), (0.0, true)] {
             let dir = tempfile::tempdir().unwrap();
             let s = cameo(&dir);
             rect_at(&s, 90.0, 100.0, 20.0, tall);
@@ -1810,7 +1810,13 @@ fn a_press_without_a_move_changes_nothing() {
             let place = |h: &AppHarness| held_or_not(h).center().y;
             let y = place(&h);
             let at = grab(&mut h, 60.0);
-            if aside == 0.0 {
+            if back {
+                // There and back, not quite to the point.
+                pull(&mut h, at, 20.0);
+                assert!((place(&h) - y).abs() > 2.0, "{own}: it moves");
+                h.hover_at(at + egui::vec2(0.0, 3.0));
+                h.run_plan();
+            } else if aside == 0.0 {
                 long_press(&mut h);
             } else {
                 h.hover_at(at + egui::vec2(aside, 1.0));
@@ -1822,7 +1828,7 @@ fn a_press_without_a_move_changes_nothing() {
             assert_eq!(field_text(&h, &field), own.to_string());
             h.drop_at(at + egui::vec2(aside, 0.0));
             wait_for_workers(&mut h);
-            assert_eq!((gap(&s), undo_len(&s)), (Some(own), undo), "{aside}");
+            assert_eq!((gap(&s), undo_len(&s)), (Some(own), undo), "{aside} {back}");
         }
     }
 }
