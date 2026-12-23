@@ -1309,76 +1309,83 @@ fn a_line_scrolled_out_of_the_list_stays_quiet() {
     assert!(h.query_by_label(cut_bar::PRESETS).is_none());
 }
 
+/// The closed combo says one whole thing instead of two halves: the
+/// preset alone when its name has the machine's in it, both while both fit,
+/// else the machine. Its card and a screen reader always have both.
 #[test]
 fn the_combo_names_the_preset_that_is_not_built_in() {
+    // On the built-in preset: the machine alone.
     let dir = tempfile::tempdir().unwrap();
-    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
-    let (s, id) = cameo(&dir);
+    let (s, _) = cameo(&dir);
     let mut h = window(&dir, &s, WIDE);
     go(&mut h, Workspace::Prepare);
     assert_eq!(combo_value(&h), NAME);
-    app_mut(&mut h).pick_preset(&id, COPY);
-    let whole = format!("{NAME} \u{b7} {COPY_NAME}");
-    for (size, w) in [
-        (WIDE, cut_bar::COMBO_W),
-        ([420.0, 600.0], cut_bar::COMBO_NARROW),
-    ] {
-        let mut h = window(&dir, &s, size);
-        go(&mut h, Workspace::Prepare);
-        assert_eq!(combo_value(&h), whole, "a screen reader hears both");
-        let rect = h.get_by_role_and_label(Role::ComboBox, "Machine").rect();
-        assert!((rect.width() - w).abs() < 1.0, "{rect:?}");
-        let shown: Vec<(String, egui::Rect)> = common::painted(&h)
-            .into_iter()
-            .filter_map(|s| match s {
-                egui::Shape::Text(t) => Some((
-                    t.galley.text().to_string(),
-                    t.galley.rect.translate(t.pos.to_vec2()),
-                )),
-                _ => None,
-            })
-            .filter(|(t, at)| t.contains('\u{b7}') && rect.contains(at.left_center()))
-            .collect();
-        let [(text, at)] = shown.as_slice() else {
-            panic!(
-                "{shown:?} at {rect:?}, painted {:?}",
-                common::painted_texts(&h)
-            );
-        };
-        let (machine, preset) = text.split_once(" \u{b7} ").expect("both parts");
-        assert!(
-            machine.starts_with("Sil") && preset.starts_with("My"),
-            "{text}"
-        );
-        assert!(rect.contains_rect(*at), "{at:?} in {rect:?}");
-        let elided = common::painted(&h).iter().any(
-            |s| matches!(s, egui::Shape::Text(t) if t.galley.elided && t.galley.text() == *text),
-        );
-        assert!(!elided, "egui had to cut {text}");
-        h.hover_at(rect.center());
-        h.run_plan();
-        h.run_plan();
-        assert!(shows(&h, &format!("Now: {whole}.")));
+    assert_eq!(combo_text(&h), NAME);
+    // Machine, preset, and what stands at 168 and at 112 points. "..." at
+    // the end: cut there.
+    let cases = [
+        (NAME, COPY_NAME, COPY_NAME, "My Sil..."),
+        ("C2", "Thick", "C2 \u{b7} Thick", "C2 \u{b7} Thick"),
+        ("cameo", "My Cameo", "My Cameo", "My Cameo"),
+        // Only whole words count: this names no machine.
+        ("A", "Acetate", "A \u{b7} Acetate", "A \u{b7} Acetate"),
+        ("Workshop", "Black glitter card", "Workshop", "Workshop"),
+        (
+            "The plotter in the old garage",
+            "Thick black glitter card",
+            "The plotter...",
+            "The...",
+        ),
+    ];
+    for (machine, preset, wide, narrow) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        copy_of_the_cameo(dir.path(), COPY, preset);
+        let (s, _, _) = rig(&dir, &[(COPY, machine, "SER1")], Vec::new());
+        run(&s, "job.set_plotter", json!({ "id": COPY }));
+        let both = format!("{machine} \u{b7} {preset}");
+        for (size, w, text) in [
+            (WIDE, cut_bar::COMBO_W, wide),
+            ([420.0, 600.0], cut_bar::COMBO_NARROW, narrow),
+        ] {
+            let mut h = window(&dir, &s, size);
+            go(&mut h, Workspace::Prepare);
+            let rect = h.get_by_role_and_label(Role::ComboBox, "Machine").rect();
+            assert!((rect.width() - w).abs() < 1.0, "{rect:?}");
+            let shown = combo_text(&h);
+            match text.strip_suffix("...") {
+                Some(start) => {
+                    assert!(shown.starts_with(start), "{shown}, not {text}");
+                    assert!(
+                        shown.ends_with("...") && !shown.contains('\u{b7}'),
+                        "{shown}"
+                    );
+                }
+                None => assert_eq!(shown, text, "at {w}"),
+            }
+            assert_eq!(combo_value(&h), both, "a screen reader hears both");
+            h.hover_at(rect.center());
+            h.run_plan();
+            h.run_plan();
+            assert!(shows(&h, &format!("Now: {both}.")));
+        }
     }
-    // A short name leaves its room to the other part.
-    let mut machines = s.lock().unwrap().machines.clone();
-    machines.rename(&id, "C2").unwrap();
-    machines.save(dir.path()).unwrap();
-    s.lock().unwrap().machines = machines;
-    let mut h = window(&dir, &s, WIDE);
-    go(&mut h, Workspace::Prepare);
-    let texts: Vec<String> = common::painted(&h)
-        .into_iter()
-        .filter_map(|s| match s {
-            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        texts.iter().any(|t| t == &format!("C2 \u{b7} {COPY_NAME}")
-            || (t.starts_with("C2 \u{b7} My Silhouette") && t.ends_with("..."))),
-        "{texts:?}"
-    );
+}
+
+/// What the closed Machine combo paints, all of it inside the button and
+/// not cut by egui.
+fn combo_text(h: &AppHarness) -> String {
+    let rect = h.get_by_role_and_label(Role::ComboBox, "Machine").rect();
+    let mut found = common::painted(h).into_iter().filter_map(|s| match s {
+        egui::Shape::Text(t) => {
+            let at = t.galley.rect.translate(t.pos.to_vec2());
+            rect.contains(at.left_center()).then(|| (t, at))
+        }
+        _ => None,
+    });
+    let (t, at) = found.next().expect("a text in the combo");
+    assert!(rect.contains_rect(at), "{at:?} in {rect:?}");
+    assert!(!t.galley.elided, "egui had to cut {}", t.galley.text());
+    t.galley.text().to_string()
 }
 
 /// Where a machine saves stays in its card.

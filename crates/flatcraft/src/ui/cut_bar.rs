@@ -621,37 +621,30 @@ pub fn machine_card_now(snap: &Snapshot) -> String {
     format!("{MACHINE_CARD} Now: {}.", machine_and_preset(snap))
 }
 
-/// `machine` and `preset` side by side in a combo box `width` wide. Too
-/// wide, each gets half the room, a short one leaves its rest to the other
-/// one, and what does not fit is cut.
-fn fit_both(ui: &Ui, machine: &str, preset: &str, width: f32) -> String {
-    let wide = |text: &str| {
-        let font = egui::TextStyle::Button.resolve(ui.style());
-        let ink = egui::Color32::PLACEHOLDER;
-        let g = ui.painter().layout_no_wrap(text.to_string(), font, ink);
-        // The room `fit_text` leaves.
-        g.size().x * 1.05
-    };
+/// What the closed list says in a combo box `width` wide, for a machine
+/// with an own preset: one whole thing instead of two halves. The preset
+/// alone when its name has the machine's in it ("My Cameo 2" of "Cameo 2"),
+/// both while both fit, else the machine, cut at its end when it must be.
+fn closed_text(ui: &Ui, machine: &str, preset: &str, width: f32) -> String {
     // The combo's arrow, the gap before it and its padding.
     let s = ui.spacing();
-    let taken = s.icon_width + s.icon_spacing + 2.0 * s.button_padding.x;
-    let room = (width - taken - wide(BESIDE)).max(0.0);
-    let (a, b) = (wide(machine), wide(preset));
-    let half = room / 2.0;
-    let (for_a, for_b) = if a + b <= room {
-        (a, b)
-    } else if a <= half {
-        (a, room - a)
-    } else if b <= half {
-        (room - b, b)
+    let room = width - s.icon_width - s.icon_spacing - 2.0 * s.button_padding.x;
+    if names(preset, machine) {
+        return fit_text(ui, preset, room);
+    }
+    let both = format!("{machine}{BESIDE}{preset}");
+    if fit_text(ui, &both, room) == both {
+        both
     } else {
-        (half, half)
-    };
-    format!(
-        "{}{BESIDE}{}",
-        fit_text(ui, machine, for_a),
-        fit_text(ui, preset, for_b)
-    )
+        fit_text(ui, machine, room)
+    }
+}
+
+/// Whether `text` has all of `name` in it, as whole words, in any case.
+fn names(text: &str, name: &str) -> bool {
+    let words = |t: &str| -> Vec<String> { t.split_whitespace().map(str::to_lowercase).collect() };
+    let (text, name) = (words(text), words(name));
+    !name.is_empty() && text.windows(name.len()).any(|w| w == name)
 }
 
 /// What the person picked in the machine list.
@@ -845,7 +838,7 @@ pub fn machine_list(
         .is_some_and(|p| p.transport == TransportSpec::Simulator);
     let name = match (&choice.machine, simulating) {
         (Some(m), false) => match own_preset(snap) {
-            Some(preset) => fit_both(ui, &m.name, preset, w),
+            Some(preset) => closed_text(ui, &m.name, preset, w),
             None => m.name.clone(),
         },
         _ => job::fitting_plotter_name(ui, snap, w),
