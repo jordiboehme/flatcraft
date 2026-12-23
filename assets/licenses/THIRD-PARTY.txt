@@ -235,7 +235,7 @@ Rust crates (every platform, from cargo tree)
   js-sys 0.3.107 - MIT OR Apache-2.0
   keyboard-types 0.8.3 - MIT OR Apache-2.0
   kurbo 0.13.1 - Apache-2.0 OR MIT
-  libc 0.2.191 - MIT OR Apache-2.0
+  libc 0.2.192 - MIT OR Apache-2.0
   libloading 0.8.9 - ISC
   libm 0.2.16 - MIT
   libredox 0.1.25 - MIT
@@ -346,7 +346,7 @@ Rust crates (every platform, from cargo tree)
   roxmltree 0.21.3 - MIT OR Apache-2.0
   rustc-hash 2.1.4 - Apache-2.0 OR MIT
   rustix 0.38.44 - Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
-  rustix 1.1.6 - Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+  rustix 1.1.7 - Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
   rustversion 1.0.23 - MIT OR Apache-2.0
   ryu 1.0.23 - Apache-2.0 OR BSL-1.0
   schemars 1.2.3 - MIT
