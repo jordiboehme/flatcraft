@@ -32,8 +32,18 @@ const MAX_SAMPLES: f64 = 1e6;
 const HEADING: f64 = 0.25;
 
 /// An edge shorter than this many `w` says nothing about a stroke: the
-/// pieces of a curve and the cap of a hairline.
+/// cap of a hairline, the small pieces of a tight curve.
 const EDGE: f64 = 0.6;
+
+/// An edge that goes on into the next one with a smaller turn than this may
+/// be a piece of a curve, degrees. Text follows a curve to 0.0035 mm: a
+/// piece that turns more is part of a tiny one, too short for [`EDGE`].
+const BEND_DEG: f64 = 20.0;
+
+/// It is one when the next edge is not this many times shorter. The pieces
+/// of a curve change their length slowly, and a stem is much longer than
+/// the first piece of its arch.
+const MUCH_LONGER: f64 = 3.0;
 
 /// The two edges of a straight stroke are at most this far from parallel,
 /// degrees.
@@ -143,7 +153,9 @@ struct Stroke {
 struct Edges {
     /// Both ends of each.
     ends: Vec<(Point, Point)>,
-    /// The same, to find those near a point; the tag is the index.
+    /// Whether each is a piece of a curve, not a straight edge.
+    curved: Vec<bool>,
+    /// The same edges, to find those near a point; the tag is the index.
     grid: SegmentGrid,
 }
 
@@ -151,6 +163,7 @@ impl Edges {
     fn of<R: AsRef<[[f64; 2]]>>(rings: &[R]) -> Self {
         let mut edges = Self {
             ends: Vec::new(),
+            curved: Vec::new(),
             grid: SegmentGrid::default(),
         };
         for ring in rings {
@@ -183,6 +196,7 @@ impl Edges {
             }
         }
         let limit = ONE_EDGE_DEG.to_radians();
+        let begin = self.ends.len();
         let mut from = points[first.1];
         for k in first.1..first.1 + n {
             let (a, b) = (points[k % n], points[(k + 1) % n]);
@@ -197,6 +211,18 @@ impl Edges {
                 from = b;
             }
         }
+        // The length of a piece alone does not tell a curve: it depends on
+        // the radius, so in a thin letter it is longer than a stroke is
+        // wide. What comes before and after it does.
+        let ring = &self.ends[begin..];
+        let m = ring.len();
+        let goes_on = |k: usize, next: usize| {
+            let ((a, b), (c, d)) = (ring[k], ring[next]);
+            turn(b - a, d - c) < BEND_DEG.to_radians()
+                && a.distance(b) < MUCH_LONGER * c.distance(d)
+        };
+        self.curved
+            .extend((0..m).map(|k| goes_on(k, (k + 1) % m) || goes_on(k, (k + m - 1) % m)));
     }
 
     /// The straight stroke around `p`, a point near its middle, on a
@@ -224,8 +250,8 @@ impl Edges {
         let line = |e: usize| {
             let (a, b) = self.ends[e];
             let u = (b - a).normalize();
-            let long = a.distance(b) > EDGE * w;
-            long.then_some(Line {
+            let straight = !self.curved[e] && a.distance(b) > EDGE * w;
+            straight.then_some(Line {
                 p: a,
                 u: if u.dot(heading) < 0.0 { -u } else { u },
             })
@@ -649,6 +675,7 @@ mod tests {
             let r = redraw(&s, &rings, w).unwrap();
             assert_eq!(r.branches.len(), 1, "{r:?}");
             assert!(r.junctions.is_empty());
+            assert_eq!(runs_of(&s, &rings, w), 0, "{n}");
             let b = &r.branches[0];
             assert_eq!((b.start, b.end), (End::Loop, End::Loop));
             assert_eq!(b.points.first(), b.points.last());
@@ -656,6 +683,150 @@ mod tests {
                 let d = (p[0] - 5.0).hypot(p[1] - 5.0);
                 assert!((d - 3.5).abs() < 0.03, "{n}: {d}");
             }
+        }
+    }
+
+    /// How many straight parts all branches of `s` have.
+    fn runs_of(s: &Skeleton, rings: &[Vec<[f64; 2]>], w: f64) -> usize {
+        let edges = Edges::of(rings);
+        s.branches
+            .iter()
+            .map(|b| {
+                let closed = b.start == End::Loop;
+                let samples = samples(&Path::of(&b.points), closed, &edges, w).unwrap();
+                runs(&samples, w).len()
+            })
+            .sum()
+    }
+
+    /// A closed outline in SVG path notation as text gives it: its curves
+    /// in pieces at most 0.0035 mm off (`FLATTEN_NOMINAL_MM` in the
+    /// engine), however thin the letter is.
+    fn outline(svg: &str) -> Vec<[f64; 2]> {
+        let mut ring = Vec::new();
+        kurbo::flatten(kurbo::BezPath::from_svg(svg).unwrap(), 0.0035, |el| {
+            if let kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) = el {
+                ring.push([p.x, p.y]);
+            }
+        });
+        if ring.first() == ring.last() {
+            ring.pop();
+        }
+        ring
+    }
+
+    /// An oval around 5,5 with the half axes `a` and `b`. `full` is how
+    /// far its curves are drawn to their corners: 0.5523 is an ellipse,
+    /// more a squarer "O".
+    fn oval(a: f64, b: f64, full: f64) -> Vec<[f64; 2]> {
+        let (l, r, t, d) = (5.0 - a, 5.0 + a, 5.0 + b, 5.0 - b);
+        let (x0, x1) = (5.0 - a * full, 5.0 + a * full);
+        let (y0, y1) = (5.0 - b * full, 5.0 + b * full);
+        outline(&format!(
+            "M{r},5 C{r},{y1} {x1},{t} 5,{t} C{x0},{t} {l},{y1} {l},5 \
+             C{l},{y0} {x0},{d} 5,{d} C{x1},{d} {r},{y0} {r},5 Z"
+        ))
+    }
+
+    #[test]
+    fn a_thin_oval_has_no_straight_strokes() {
+        // The pieces of its curves are longer than a thin stroke is wide.
+        for (a, b, full) in [(3.8, 5.1, 0.5523), (4.0, 4.0, 0.5523), (3.0, 5.0, 0.7)] {
+            for stroke in [0.6, 0.5, 0.4, 0.3, 0.2] {
+                let mut hole = oval(a - stroke, b - stroke, full);
+                hole.reverse();
+                let (s, rings, w) = letter(vec![oval(a, b, full), hole]);
+                assert_eq!(runs_of(&s, &rings, w), 0, "{a} {b} {full}: {stroke}");
+                assert_eq!(redraw(&s, &rings, w), Some(s));
+            }
+        }
+    }
+
+    #[test]
+    fn a_thin_s_has_no_straight_strokes() {
+        // It bends one way, then the other: the long pieces in its middle
+        // are a curve too.
+        for t in [0.6, 0.4, 0.2] {
+            let ring = outline(&format!(
+                "M0,0 C4,0 2,8 6,8 L6,{} C{},{} {},{t} 0,{t} Z",
+                8.0 + t,
+                2.0 - t,
+                8.0 + t,
+                4.0 - t
+            ));
+            let (s, rings, w) = letter(vec![ring]);
+            assert_eq!(runs_of(&s, &rings, w), 0, "{t}");
+            assert_eq!(redraw(&s, &rings, w), Some(s));
+        }
+    }
+
+    #[test]
+    fn a_stem_with_a_slight_bow_is_a_curve() {
+        // 0.3 mm off straight over its 10 mm.
+        for t in [1.0, 0.5, 0.3] {
+            let ring = outline(&format!("M0,0 Q0.6,5 0,10 L{t},10 Q{},5 {t},0 Z", t + 0.6));
+            let (s, rings, w) = letter(vec![ring]);
+            assert_eq!(runs_of(&s, &rings, w), 0, "{t}");
+        }
+    }
+
+    /// Whether `s` has one straight piece longer than `length` along the
+    /// upright line at `x`.
+    fn has_stem(s: &Skeleton, x: f64, length: f64) -> bool {
+        s.branches
+            .iter()
+            .flat_map(|b| b.points.windows(2))
+            .any(|p| {
+                p.iter().all(|p| (p[0] - x).abs() < 1e-6) && (p[1][1] - p[0][1]).abs() > length
+            })
+    }
+
+    #[test]
+    fn a_thin_stem_stays_straight() {
+        for t in [0.6, 0.4, 0.2] {
+            let ring = turned(&[[0.0, 0.0], [10.0, 0.0], [10.0, t], [0.0, t]], 20.0);
+            let (s, rings, w) = letter(vec![ring]);
+            let line = only_line(&redraw(&s, &rings, w).unwrap(), 20.0);
+            assert_eq!(line.len(), 2, "{line:?}");
+            assert!(line.iter().all(|p| (p[1] - t / 2.0).abs() < 1e-6));
+        }
+    }
+
+    #[test]
+    fn a_thin_stem_that_runs_into_an_arch_stays_straight() {
+        for t in [1.0, 0.6, 0.4, 0.2] {
+            // A "J": its stem goes over into a half circle.
+            let (r, k) = (3.0 - t, 0.5523);
+            let ring = outline(&format!(
+                "M6,10 L6,3 C6,{} {},0 3,0 C{},0 0,{} 0,3 L{t},3 \
+                 C{t},{} {},{t} 3,{t} C{},{t} {},{} {},3 L{},10 Z",
+                3.0 - 3.0 * k,
+                3.0 + 3.0 * k,
+                3.0 - 3.0 * k,
+                3.0 - 3.0 * k,
+                3.0 - r * k,
+                3.0 - r * k,
+                3.0 + r * k,
+                6.0 - t,
+                3.0 - r * k,
+                6.0 - t,
+                6.0 - t,
+            ));
+            let (s, rings, w) = letter(vec![ring]);
+            assert_eq!(runs_of(&s, &rings, w), 1, "J {t}");
+            let j = redraw(&s, &rings, w).unwrap();
+            assert!(has_stem(&j, 6.0 - t / 2.0, 6.0), "J {t}: {j:?}");
+            // An "n": the arch leaves the left stem and becomes the right.
+            let ring = outline(&format!(
+                "M0,0 L{t},0 L{t},5 C{t},6.7 1.7,{i} 3,{i} C4.5,{i} {x},6.7 {x},5 \
+                 L{x},0 L6,0 L6,5 C6,7 5,8 3,8 C1.8,8 1,7.6 {t},7 L{t},8 L0,8 Z",
+                i = 8.0 - t,
+                x = 6.0 - t,
+            ));
+            let (s, rings, w) = letter(vec![ring]);
+            let n = redraw(&s, &rings, w).unwrap();
+            assert!(has_stem(&n, t / 2.0, 4.0), "n {t}: {n:?}");
+            assert!(has_stem(&n, 6.0 - t / 2.0, 4.0), "n {t}: {n:?}");
         }
     }
 
