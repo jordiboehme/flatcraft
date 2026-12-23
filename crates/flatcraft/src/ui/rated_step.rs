@@ -7,6 +7,9 @@ use flatcraft_core::document::StepId;
 use flatcraft_engine::cutlog::CutEntry;
 use flatcraft_engine::session::{DocState, Session};
 
+use super::toasts::Toast;
+use super::{FlatCraftApp, Workspace, lock, outcome};
+
 /// The design has a file, and no tab has it.
 pub const OPEN_FIRST: &str = "Open the design first, then this can help you.";
 /// The design had no file when it was sent, and its tab is gone.
@@ -47,6 +50,23 @@ pub fn find(s: &Session, entry: &CutEntry, index: u32) -> Result<RatedStep, &'st
         .ok_or(STEP_CHANGED)
 }
 
+/// [`find`] for the cut `entry` of the log, or for `loaded`, the Journal's
+/// copy of it.
+pub fn find_logged(
+    s: &Session,
+    entry: &str,
+    loaded: Option<&CutEntry>,
+    index: u32,
+) -> Result<RatedStep, &'static str> {
+    match loaded {
+        Some(e) => find(s, e, index),
+        None => {
+            let log = s.cut_log();
+            find(s, log.get(entry).ok_or(outcome::NOT_IN_JOURNAL)?, index)
+        }
+    }
+}
+
 /// The open document `entry` was cut from: the tab it was sent from in
 /// this session, which needs no file, else the tab of its file.
 fn open_doc<'a>(s: &'a Session, entry: &CutEntry) -> Option<&'a DocState> {
@@ -58,4 +78,41 @@ fn open_doc<'a>(s: &'a Session, entry: &CutEntry) -> Option<&'a DocState> {
         .and_then(|j| s.jobs.frozen(j.id)?.at_click)
         .and_then(|at| s.docs.iter().find(|d| d.id() == at.doc_id));
     sent_from.or_else(|| super::recipes::doc_of_file(s, entry.path.as_deref()?))
+}
+
+impl FlatCraftApp {
+    /// Opens "It didn't cut right..." for the step that made the run
+    /// `index` of the cut `entry`: its tab comes to the front, the step is
+    /// the active one, in Prepare. The design may have changed since the
+    /// button was drawn: then a note says why there is no helper.
+    pub(crate) fn troubleshoot_rated(
+        &mut self,
+        entry: &str,
+        index: u32,
+        loaded: Option<&CutEntry>,
+    ) {
+        let found = find_logged(&lock(&self.session), entry, loaded, index);
+        let RatedStep { doc_id, step } = match found {
+            Ok(r) => r,
+            Err(why) => {
+                self.toast(Toast::info(why));
+                return;
+            }
+        };
+        if lock(&self.session).doc().id() != doc_id {
+            super::inside::leave(&mut self.ui.prepare);
+            let switch = serde_json::json!({ "doc_id": doc_id });
+            if self.execute("document.switch", switch).is_none() {
+                return;
+            }
+        }
+        if lock(&self.session).doc().document.active_step().0 != step {
+            let show = serde_json::json!({ "id": step, "active": true });
+            if self.execute("steps.show", show).is_none() {
+                return;
+            }
+        }
+        self.ui.workspace = Workspace::Prepare;
+        self.ui.troubleshoot.open();
+    }
 }

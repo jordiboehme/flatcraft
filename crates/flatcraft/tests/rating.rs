@@ -1070,3 +1070,175 @@ fn an_old_entry_without_a_step_id_is_not_guessed() {
         "no such step"
     );
 }
+
+// ------------------------------------------ the helper for the rated step
+
+/// Answers block `i`: through only in places, with the backing cut.
+fn uneven(h: &mut AppHarness, i: usize) {
+    pick(h, outcome::THROUGH_PLACES, i);
+    pick(h, outcome::BACKING_YES, i);
+}
+
+/// The `i`-th button that leads to the helper.
+fn helper_button(h: &AppHarness, i: usize) -> egui_kittest::Node<'_> {
+    the_dialog(h)
+        .query_all_by_role_and_label(Role::Button, outcome::TROUBLESHOOT)
+        .nth(i)
+        .expect("the button to the helper")
+}
+
+/// The force the active document's step `id` is set to.
+fn force_of(s: &flatcraft_mcp::SharedSession, doc: u64, id: u32) -> Option<u8> {
+    let s = s.lock().unwrap();
+    let doc = s.docs.iter().find(|d| d.id() == doc).unwrap();
+    let step = flatcraft_core::document::StepId(id);
+    doc.document.job.step(step).unwrap().force
+}
+
+#[test]
+fn the_helper_opens_for_the_rated_design() {
+    let (dir, s) = sent(VINYL);
+    let (rated, step) = (doc_id(&s), active_step(&s));
+    run(&s, "document.new", json!({}));
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": PAPER }));
+    let other = doc_id(&s);
+    let mut h = tall(&dir, &s);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    open(&mut h, &s);
+    uneven(&mut h, 0);
+    helper_button(&h, 0).click();
+    h.run_plan();
+    h.run_plan();
+    assert_eq!(doc_id(&s), rated);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert!(app(&h).ui.troubleshoot.open);
+    // Its buttons change the rated design and leave the other alone.
+    let symptom = flatcraft_engine::troubleshoot::Symptom::NotThrough;
+    h.get_by_role_and_label(Role::Button, symptom.label())
+        .click();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Force +2").click();
+    h.run_plan();
+    assert!(force_of(&s, rated, step).is_some());
+    let first = flatcraft_core::document::StepId(1).0;
+    assert_eq!(force_of(&s, other, first), None);
+}
+
+#[test]
+fn the_helper_opens_for_the_rated_step() {
+    let (dir, s, [one, two]) = two_sent();
+    let mut h = tall(&dir, &s);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    assert_eq!(active_step(&s), one);
+    open(&mut h, &s);
+    uneven(&mut h, 0);
+    uneven(&mut h, 1);
+    // Two steps are more than the question shows at once.
+    helper_button(&h, 1).scroll_to_me();
+    h.run_plan();
+    h.run_plan();
+    helper_button(&h, 1).click();
+    h.run_plan();
+    h.run_plan();
+    assert_eq!(active_step(&s), two);
+    h.get_by_label("It didn't cut right? - Two");
+}
+
+#[test]
+fn the_button_is_dimmed_with_the_reason() {
+    let (dir, s, path) = saved_and_sent();
+    let id = doc_id(&s);
+    run(&s, "document.close", json!({ "doc_id": id }));
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    uneven(&mut h, 0);
+    let b = helper_button(&h, 0);
+    assert!(b.accesskit_node().is_disabled());
+    b.hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, rated_step::OPEN_FIRST));
+    // Save works without the helper, and the design can be opened meanwhile.
+    assert!(
+        !in_dialog(&h, outcome::SAVE)
+            .unwrap()
+            .accesskit_node()
+            .is_disabled()
+    );
+    run(&s, "project.open", json!({ "path": path }));
+    h.run_plan();
+    assert!(!helper_button(&h, 0).accesskit_node().is_disabled());
+}
+
+/// "Answer first" comes before any other reason.
+#[test]
+fn an_open_question_is_the_first_reason() {
+    let (dir, s, [one, _]) = two_sent();
+    run(&s, "steps.set", json!({ "id": one, "name": "Other" }));
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    uneven(&mut h, 0);
+    helper_button(&h, 0).hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, outcome::ANSWER_FIRST));
+    assert!(!shows(&h, rated_step::STEP_CHANGED));
+}
+
+/// The design goes away between the frame and the click: a note says why
+/// there is no helper.
+#[test]
+fn a_design_closed_meanwhile_gives_a_toast() {
+    let (dir, s) = sent(VINYL);
+    let id = doc_id(&s);
+    let mut h = tall(&dir, &s);
+    open(&mut h, &s);
+    uneven(&mut h, 0);
+    run(
+        &s,
+        "document.close",
+        json!({ "doc_id": id, "discard_changes": true }),
+    );
+    // What the button of the last frame asks for.
+    let e = newest(&s);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::TroubleshootRated {
+            entry: e.id,
+            index: 0,
+            loaded: None,
+        }],
+    );
+    h.run_plan();
+    assert!(!app(&h).ui.troubleshoot.open);
+    assert!(toasts(&h).contains(&rated_step::CLOSED_UNSAVED.to_string()));
+}
+
+/// The Journal hands its own copy of an entry on, also one that is only
+/// in an archive.
+#[test]
+fn the_helper_opens_from_the_journals_copy() {
+    let (dir, s) = sent(VINYL);
+    let rated = doc_id(&s);
+    let e = newest(&s);
+    run(&s, "document.new", json!({}));
+    let mut h = tall(&dir, &s);
+    let d = RatingDialog::about(&e, &s.lock().unwrap())
+        .unwrap()
+        .with_loaded(&e);
+    app_mut(&mut h).ui.outcome = Some(d);
+    // The log itself does not have it any more.
+    std::fs::write(cutlog::path(dir.path()), "").unwrap();
+    h.run_plan();
+    uneven(&mut h, 0);
+    helper_button(&h, 0).click();
+    h.run_plan();
+    h.run_plan();
+    assert_eq!(doc_id(&s), rated);
+    assert!(app(&h).ui.troubleshoot.open);
+}
