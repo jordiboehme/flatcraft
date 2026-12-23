@@ -1032,3 +1032,57 @@ fn the_machine_tab_leads_to_the_values() {
     }
     assert_eq!(own_files(dir.path()), 0, "no copy is made");
 }
+
+// ---------------------------------------------------------------- whose changes
+
+/// Changes for Kitchen, then a click on Garage: they stay Kitchen's.
+#[test]
+fn changes_belong_to_the_machine_they_were_made_for() {
+    for keep in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        copy_of_the_cameo(dir.path(), "user-shop", "Shop");
+        let (s, ids) = rig(&dir, &[(CAMEO, "Kitchen"), ("user-shop", "Garage")]);
+        let mut h = window(&dir, &s, WIDE);
+        page_of(&mut h, "Kitchen");
+        type_only(&mut h, BLADE, "0.4");
+        // The click itself ends the typing.
+        click_machine(&mut h, "Garage");
+        h.run_plan();
+        assert!(shows(&h, presets::DISCARD_TITLE));
+        assert!(button(&h, "Save for Garage").is_none());
+        assert!(button(&h, "Save for Kitchen").is_some());
+        if keep {
+            press(&mut h, presets::KEEP_EDITING);
+            assert_eq!(app(&h).ui.manage.selected.as_ref(), Some(&ids[0]));
+            assert_eq!(draft(&h).edit.blade_offset_mm, 0.4);
+            assert!(!shows(&h, presets::DISCARD_TITLE));
+        }
+        press(&mut h, "Save for Kitchen");
+        assert_ne!(preset_of(dir.path(), &ids[0]), CAMEO);
+        assert_eq!(offset(&s, &preset_of(dir.path(), &ids[0])), 0.4);
+        assert_eq!(preset_of(dir.path(), &ids[1]), "user-shop");
+        // Kitchen is picked, and nothing asks any more.
+        assert_eq!(app(&h).ui.manage.selected.as_ref(), Some(&ids[0]));
+        assert!(!shows(&h, presets::DISCARD_TITLE));
+    }
+    // Both on one preset: no question, and still Kitchen's.
+    let dir = tempfile::tempdir().unwrap();
+    let (s, ids) = rig(&dir, &[(CAMEO, "Kitchen"), (CAMEO, "Garage")]);
+    let mut h = window(&dir, &s, WIDE);
+    page_of(&mut h, "Kitchen");
+    type_into(&mut h, BLADE, "0.4");
+    click_machine(&mut h, "Garage");
+    assert!(!shows(&h, presets::DISCARD_TITLE));
+    press(&mut h, "Save for Kitchen");
+    assert_eq!(preset_of(dir.path(), &ids[1]), CAMEO);
+    // Without changes the next ones are for the machine that is picked.
+    click_machine(&mut h, "Garage");
+    type_into(&mut h, BLADE, "0.5");
+    assert!(button(&h, "Save for Garage").is_some());
+    // From another workspace Keep editing picks it again too.
+    click_machine(&mut h, "Kitchen");
+    go(&mut h, Workspace::Layout);
+    press_dialog(&mut h, presets::KEEP_EDITING);
+    assert_eq!(app(&h).ui.manage.selected.as_ref(), Some(&ids[1]));
+    assert_eq!(draft(&h).edit.blade_offset_mm, 0.5);
+}

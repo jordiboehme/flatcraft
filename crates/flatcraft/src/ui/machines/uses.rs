@@ -184,7 +184,8 @@ pub(crate) struct Uses {
     file: bool,
     /// Filled while no machine is on the preset and it is the person's own.
     offers: Vec<UseFor>,
-    /// The picked machine, when it uses the preset or may use it.
+    /// The machine the changes are for, else the picked one, when it uses
+    /// the preset or may use it.
     picked: Option<UseFor>,
     /// `None` while a machine is on the preset.
     add: Option<AddWith>,
@@ -207,6 +208,8 @@ pub(crate) struct Fitting {
     direct: bool,
     /// The machines that may use it and do not, while none is on it.
     could: Vec<MachineId>,
+    /// The machines over USB that may use it and do not.
+    may: Vec<MachineId>,
 }
 
 impl Fitting {
@@ -219,9 +222,13 @@ impl Fitting {
         };
         let users: Vec<String> = users.into_iter().map(|m| m.name.clone()).collect();
         let direct = !s.machines.users_of(preset).is_empty();
+        let may = match kind {
+            Some(MachineKind::Usb) => s.machines.could_use(&s.profiles, preset),
+            _ => Vec::new(),
+        };
         let could = match kind {
             _ if system || direct => Vec::new(),
-            Some(MachineKind::Usb) => s.machines.could_use(&s.profiles, preset),
+            Some(MachineKind::Usb) => may.clone(),
             // Where the file of a design on this preset goes.
             Some(MachineKind::File) => s.machines.file_output(&s.profiles).into_iter().collect(),
             _ => Vec::new(),
@@ -233,6 +240,7 @@ impl Fitting {
             kind,
             model: machines::family_root(&s.profiles, preset),
             could: could.into_iter().map(|m| m.id.clone()).collect(),
+            may: may.into_iter().map(|m| m.id.clone()).collect(),
             users,
             direct,
         }
@@ -271,9 +279,15 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Option<Uses> {
             name: r.name.clone(),
             why,
         };
+        // Changes are for the machine they were made for.
+        let target = match &app.ui.profiles.made_for {
+            Some(id) => shown.rows.iter().find(|r| &r.id == id),
+            None => picked,
+        };
         // An export machine keeps the preset it was added with.
-        let may = picked
-            .filter(|r| r.kind() != Some(MachineKind::Export) && r.preset_ids().contains(&d.id))
+        let may = target
+            .filter(|r| r.kind() != Some(MachineKind::Export))
+            .filter(|r| r.preset_ids().contains(&d.id) || fits.may.contains(&r.id))
             .map(|r| entry(r, r.preset_why()));
         let mut offers: Vec<UseFor> = shown
             .rows
@@ -333,7 +347,7 @@ impl Uses {
         }
     }
 
-    /// The machine "Save for ..." is about: the picked one, unless the
+    /// The machine "Save for ..." is about ([`Uses::picked`]), unless the
     /// changed values `edit` are for another plotter than those of `root`.
     fn target(&self, edit: &PlotterProfile, root: Option<&PlotterProfile>) -> Option<UseFor> {
         let same = match root {

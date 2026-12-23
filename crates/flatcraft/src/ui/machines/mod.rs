@@ -175,10 +175,35 @@ impl FlatCraftApp {
         }
     }
 
+    /// Remembers which machine the changes of the open preset are for: the
+    /// one that is picked when they come. Call it before a pick changes.
+    fn keep_changes(&mut self) {
+        let p = &mut self.ui.profiles;
+        if !p.plotter.as_ref().is_some_and(presets::Draft::changed) {
+            p.made_for = None;
+        } else if p.made_for.is_none() {
+            p.made_for.clone_from(&self.ui.manage.selected);
+        }
+    }
+
+    /// "Keep editing": the machine the changes are for is picked again, and
+    /// the page stays on them.
+    fn back_to_changes(&mut self) {
+        if !presets::unsaved(&self.ui.profiles) {
+            return;
+        }
+        if let Some(id) = self.ui.profiles.made_for.clone() {
+            self.ui.manage.selected = Some(id);
+            self.ui.manage.scroll_to_pick = true;
+            self.ui.manage.keep_preset = true;
+        }
+    }
+
     /// After the frame: does what was asked, and draws the Remove question
     /// and the one about preset changes, also in another workspace. Never
     /// call it while holding the session lock.
     pub(crate) fn machines_workspace(&mut self, ctx: &egui::Context) {
+        self.keep_changes();
         let asked = std::mem::take(&mut self.ui.manage.asked);
         self.do_manage(ctx, asked);
         self.remove_question(ctx);
@@ -189,6 +214,7 @@ impl FlatCraftApp {
                 self.ui.manage.tab = Tab::Presets;
             }
             self.ui.workspace = Workspace::Machines;
+            self.back_to_changes();
             ctx.request_repaint();
         }
     }

@@ -214,6 +214,10 @@ pub struct ProfilesState {
     pub confirm_delete: Option<(Kind, String, String)>,
     /// Waiting for "Discard your changes?".
     pub leave: Option<Leave>,
+    /// The machine that was picked when the open preset got its changes.
+    /// They stay that machine's, whichever is picked later
+    /// ([`super::machines`], `keep_changes`).
+    pub(crate) made_for: Option<machines::MachineId>,
     /// The draft with the number being typed in it, as leaving its field
     /// now would store it there ([`keep_typed`]).
     typed: Option<PlotterProfile>,
