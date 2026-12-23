@@ -348,7 +348,7 @@ pub fn hover_text(cut: &CutPoint, machine_short: &str) -> String {
         let day = cut
             .at
             .as_deref()
-            .map_or_else(|| text::month(&cut.month), |at| outcome::day(at));
+            .map_or_else(|| text::month(&cut.month), outcome::day);
         match &cut.machine_name {
             Some(m) => format!("Your cut of {day} on {m}: {result}."),
             None => format!("Your cut of {day}: {result}."),

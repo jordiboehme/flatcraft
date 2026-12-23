@@ -395,7 +395,7 @@ fn install(ctx: &egui::Context, t: &Tokens) -> egui::Theme {
     // Control edges at 3:1, so a field or a button shows where it starts;
     // a hovered or pressed one gets a stronger edge, never a weaker one.
     // The non-interactive stroke stays: separators and windows use it.
-    edges(&mut visuals, &t);
+    edges(&mut visuals, t);
 
     let theme = if t.is_dark() {
         egui::Theme::Dark
