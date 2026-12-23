@@ -1,10 +1,10 @@
 # Icons
 
-Lucide icons (https://github.com/lucide-icons/lucide), tag 1.79.0.
+Lucide icons (https://github.com/lucide-icons/lucide), tag 1.96.0.
 Licensed under the ISC License, see LICENSE (copied from the same tag).
 
 Each file is icons/<name>.svg from
-https://raw.githubusercontent.com/lucide-icons/lucide/1.79.0/icons/<name>.svg, unchanged,
+https://raw.githubusercontent.com/lucide-icons/lucide/1.96.0/icons/<name>.svg, unchanged,
 except the two files below.
 
 - `plotter.svg` is FlatCraft's own icon, not a Lucide icon: a cutting plotter (a carriage
@@ -43,7 +43,7 @@ except the two files below.
 | EyeOff | eye-off |
 | Plus | plus |
 | Close | x |
-| Broken link | link-2-off |
+| Broken link | link-horizontal-off (formerly link-2-off) |
 | Reload | refresh-cw |
 | SVG file | file |
 | Image file | image |

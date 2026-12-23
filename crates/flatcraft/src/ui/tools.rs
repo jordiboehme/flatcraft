@@ -1217,7 +1217,7 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 85] = [
     // The scissors are the accent: the dashed line is cut.
     (Icon::CutToClipboard, &[], &[0, 1, 2, 3, 4]),
     // The arrow goes into the clipboard.
-    (Icon::CopyToClipboard, &[], &[3, 4]),
+    (Icon::CopyToClipboard, &[], &[0, 2]),
     // The arrow comes out of the clipboard.
     (Icon::Paste, &[], &[0, 2]),
     // The letter itself: its stem and its top bar.
