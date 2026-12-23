@@ -13,7 +13,7 @@
 //! with a card that says why ([`BUSY_CARD`]).
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
@@ -98,6 +98,18 @@ impl std::fmt::Debug for Own {
 }
 
 impl Work {
+    /// The one file this imports.
+    pub fn imports(&self) -> Option<&Path> {
+        match self {
+            Work::Command {
+                command: "object.import" | "object.import_svg",
+                params,
+                ..
+            } => params["path"].as_str().map(Path::new),
+            _ => None,
+        }
+    }
+
     /// The document of a send to the Simulator; `None` for other work.
     /// (A send to a machine is the runner's job, see
     /// `FlatCraftApp::send`.)
