@@ -1736,12 +1736,32 @@ fn error_toasts(h: &AppHarness) -> Vec<String> {
         .collect()
 }
 
+/// The start check goes by the machine, too: a good cut of another one with
+/// the same preset is not compared.
+#[test]
+fn the_check_compares_with_a_cut_of_this_machine() {
+    for here in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        let own = test_machine(&s);
+        set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
+        let machine = if here { own.0.as_str() } else { "another" };
+        let extra = json!({ "machine_id": machine });
+        good_cut(dir.path(), "good", "test-machine", 14, 1, extra);
+        let (h, _clock) = sent(&dir, &s, "Send to Workbench test");
+        open_job(&h);
+        let shown = h.query_by_label("Force 18 (last good: 14)").is_some();
+        assert_eq!(shown, here);
+    }
+}
+
 #[test]
 fn the_recall_texts_are_plain() {
     assert_eq!(recall::HEADING, "Different from your last good cut");
     assert_eq!(
         recall::HEADING_CARD,
-        "FlatCraft compares these values with your newest cut of this material on this plotter that you rated Worked, a kiss cut with a kiss cut and a through cut with a through cut. It is only a hint: what you set now is what gets cut."
+        "FlatCraft compares these values with your newest cut of this material on this machine that you rated Worked, a kiss cut with a kiss cut and a through cut with a through cut. It is only a hint: what you set now is what gets cut."
     );
     assert_eq!(recall::USE, "Use those");
     assert_eq!(
@@ -2405,8 +2425,9 @@ fn the_recall_card_sits_between_the_hand_actions_and_the_machine_changes() {
         language: flatcraft_engine::cutlog::CutLanguage::Gpgl,
         hpgl_speed: None,
     };
-    let recalls =
-        flatcraft_engine::recall::recall(&log, "test-machine", &[now], &|b: &str| b.to_string());
+    let here = flatcraft_engine::machines::MachineId("m-1".into());
+    let blade = |b: &str| b.to_string();
+    let recalls = flatcraft_engine::recall::recall(&log, "test-machine", &here, &[now], &blade);
     assert_eq!(recalls.len(), 1);
     let mut c = check(CheckReason::Start, ToolLine::Blade { setting: None });
     c.hand_actions = vec!["Peel off the pen lines.".into()];

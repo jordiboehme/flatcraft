@@ -951,15 +951,6 @@ pub fn snapping_on(h: &mut AppHarness) {
     h.run_plan();
 }
 
-/// Folds the Material card of Prepare. It names the material's values and
-/// buttons like the bar and the Plan panel do: in a test of those, each name
-/// is then on screen once.
-pub fn fold_material_card(h: &mut AppHarness) {
-    let panels = &mut app_mut(h).ui.prepare.panels;
-    panels.set_collapsed(flatcraft::ui::rails::SidePanel::Material, true);
-    h.run_plan();
-}
-
 /// The dialog with the title `title`.
 pub fn dialog<'a>(h: &'a AppHarness, title: &'a str) -> egui_kittest::Node<'a> {
     use egui_kittest::kittest::Queryable as _;

@@ -574,7 +574,6 @@ fn paths_count_leaves_out_what_is_not_cut() {
     assert_eq!(planned, 2, "the plan still holds the speck");
     let mut h = harness(&dir, s, false);
     to_cut(&mut h);
-    common::fold_material_card(&mut h);
     details(&mut h);
     let job = app(&h).ui.cut.job().expect("a built job");
     assert_eq!(job.toolpaths_cut(), 1);
@@ -1412,7 +1411,6 @@ fn the_send_key_sends_like_the_button() {
     assert_eq!(last, flatcraft::ui::cut::SEND_KEY_ONLY_IN_CUT);
     // In Cut with nothing to cut: the button's reason.
     to_cut(&mut h);
-    common::fold_material_card(&mut h);
     app_mut(&mut h).apply(&ctx, vec![Action::SendKey(doc)]);
     h.run_plan();
     let last = app(&h).ui.toasts.last().unwrap().text.clone();
@@ -2949,6 +2947,54 @@ fn the_cut_panel_names_what_differs_for_the_picked_machine() {
     assert!(reached, "Tab never reaches Use those");
 }
 
+/// Two Cameo 2: the last good cut of one says nothing about the other.
+#[test]
+fn the_plan_panel_compares_with_a_cut_of_this_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let cameo = "silhouette-cameo-2";
+    let kitchen = common::held::add_machine(&s, cameo, "Kitchen", None);
+    let garage = common::held::add_machine(&s, cameo, "Garage", None);
+    import_square(&s);
+    run(&s, "job.set_plotter", json!({ "id": cameo }));
+    card_at(&s, 18);
+    let extra = json!({ "machine_id": kitchen.0 });
+    good_cut(dir.path(), "good", cameo, 14, 1, extra);
+    let doc = s.lock().unwrap().doc().id();
+    s.lock().unwrap().pick_machine(doc, Some(kitchen));
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    h.get_by_label("Force 18 (last good: 14)");
+    s.lock().unwrap().pick_machine(doc, Some(garage));
+    h.run_plan();
+    assert!(h.query_by_label(recall::HEADING).is_none());
+}
+
+/// A cutter over USB that speaks HPGL gets no force and no speed: only the
+/// passes are compared. FlatCraft has no material machine for it.
+#[test]
+fn an_hpgl_cutter_compares_its_passes_and_no_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let jinka = "jinka-xl-pro-1351";
+    let shed = common::held::add_machine(&s, jinka, "Shed", None);
+    import_square(&s);
+    run(&s, "job.set_plotter", json!({ "id": jinka }));
+    card_at(&s, 18);
+    let extra = json!({ "machine_id": shed.0, "language": "hpgl" });
+    good_cut(dir.path(), "good", jinka, 14, 2, extra);
+    let path = flatcraft_engine::cutlog::path(dir.path());
+    let log = std::fs::read_to_string(&path).unwrap();
+    let as_written = log.replace("\"machine\":\"silhouette-cameo-2\"", "\"machine\":\"\"");
+    assert_ne!(as_written, log);
+    std::fs::write(&path, as_written).unwrap();
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    h.get_by_label(recall::HEADING);
+    h.get_by_label("Passes 1 (last good: 2)");
+    assert_eq!(h.query_all_by_label_contains("(last good: ").count(), 1);
+}
+
 #[test]
 fn the_send_button_does_not_move_for_the_card() {
     let send = |with: bool| {
@@ -3347,7 +3393,7 @@ fn the_line_follows_the_default_material() {
             .cut
             .recall_cache
             .as_ref()
-            .and_then(|(_, r)| r.recall.first())
+            .and_then(|(_, r)| r.first())
             .map(|r| flatcraft_engine::recall::line(r, false))
     };
     // The vinyl cuts at speed 5, force 8 on this machine.

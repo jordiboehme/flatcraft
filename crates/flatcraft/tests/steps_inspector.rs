@@ -404,7 +404,6 @@ fn cut_picker_switches_the_step() {
     exec(&s, "steps.show", json!({ "id": 1, "active": true }));
     let mut h = prepare(&dir, &s);
     to_cut(&mut h);
-    common::fold_material_card(&mut h);
     wait_until(&mut h, |a| a.ui.cut.planning());
     let planned = |h: &AppHarness| -> Vec<u64> {
         let doc = s.lock().unwrap().doc().id();

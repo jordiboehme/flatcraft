@@ -466,16 +466,6 @@ impl CutEntry {
         self.material_id == material_id && self.is_design_cut()
     }
 
-    /// Sent to the plotter preset `plotter_id` and, when both sides name a
-    /// cut intent, of this one.
-    fn is_on(&self, plotter_id: &str, intent: Option<CutIntent>) -> bool {
-        self.plotter_id == plotter_id
-            && match (intent, self.cut_intent) {
-                (Some(want), Some(was)) => want == was,
-                _ => true,
-            }
-    }
-
     /// A cut of a design: not a calibration cut and not a test machine job.
     pub fn is_design_cut(&self) -> bool {
         !self.is_calibration() && !self.is_test()
@@ -572,24 +562,14 @@ impl CutLog {
         self.last_good_where(material_id, false, |_| true)
     }
 
-    /// `last_good`, but only a cut sent to the plotter preset `plotter_id`
-    /// and, when both `intent` and the entry's `cut_intent` are set, of that
-    /// cut intent. The filter runs inside the lookup, so an older cut of the
-    /// matching intent is found when the newest good cut has another one.
-    pub fn last_good_on(
-        &self,
-        material_id: &str,
-        plotter_id: &str,
-        intent: Option<CutIntent>,
-    ) -> Option<&CutEntry> {
-        self.last_good_where(material_id, false, |e| e.is_on(plotter_id, intent))
-    }
-
-    /// `last_good_on`, but never a cut of another machine with the same
-    /// preset (two plotters of one model): `machine` is where the cut ran,
-    /// unless the entry is too old to name one. A cut of an HPGL cutter
-    /// counts too. FlatCraft has no material machine for it, but it was no
-    /// other app's cut.
+    /// `last_good`, but only a cut of this very machine: sent to the plotter
+    /// preset `plotter_id` on `machine` (an entry too old to name its machine
+    /// counts) and, when both `intent` and the entry's `cut_intent` are set,
+    /// of that cut intent. Two plotters of one model press differently, so a
+    /// cut of the other one is none of this. A cut of an HPGL cutter counts,
+    /// though FlatCraft has no material machine for it. The filter runs
+    /// inside the lookup, so an older cut that fits is found when the newest
+    /// good cut does not.
     pub fn last_good_here(
         &self,
         material_id: &str,
@@ -598,7 +578,12 @@ impl CutLog {
         intent: Option<CutIntent>,
     ) -> Option<&CutEntry> {
         self.last_good_where(material_id, true, |e| {
-            e.is_on(plotter_id, intent) && e.machine_id.as_ref().is_none_or(|m| m == machine)
+            e.plotter_id == plotter_id
+                && e.machine_id.as_ref().is_none_or(|m| m == machine)
+                && match (intent, e.cut_intent) {
+                    (Some(want), Some(was)) => want == was,
+                    _ => true,
+                }
         })
     }
 

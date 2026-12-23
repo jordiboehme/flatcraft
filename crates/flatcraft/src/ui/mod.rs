@@ -45,7 +45,6 @@ pub mod long;
 pub mod machines;
 pub mod machines_panel;
 pub mod manage_machines;
-pub mod material_card;
 pub mod materials;
 pub mod materials_window;
 #[cfg(target_os = "macos")]
@@ -58,7 +57,6 @@ pub mod outcome;
 pub mod panel;
 pub mod picks;
 pub mod prepare;
-pub mod press;
 pub mod profiles_window;
 pub mod rails;
 pub mod recall;

@@ -19,18 +19,17 @@ Button	Mirror	365 47 405 129
 Button	Cut order	419 47 473 129
 Button	Weeding	487 47 538 129
 Button	Show	552 47 592 129
-Button	Open the Material panel. Copy paper · speed 5 · force 10	8 136 35 892
 Button	Open the Plan panel. Send to File Output · Ready to send	965 136 992 892
 Button	Open the Machines panel. Machines	937 136 964 892
-Button	Play	44 858 78 884
+Button	Play	16 858 50 884
 Button	Simulate	860 859 928 884
-Slider	Toolpath	94 861 811 881
+Slider	Toolpath	66 861 811 881
 Label	Ready. Send writes the plotter's commands to a file. Nothing is cut. To cut today, pick your cutter's app under Machine.	649 784 921 832
 Button	Send to File Output	649 754 907 780
 Button	Send menu	907 754 921 780
 Group	Send, compact	640 745 930 841
 canvas.prepare	inf inf -inf -inf
-canvas.cut	36 136 936 849
+canvas.cut	8 136 936 849
 canvas.jobs	none
 machines.rect	none
 machines.rail	936 136 964 892

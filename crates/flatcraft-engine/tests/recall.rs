@@ -147,7 +147,8 @@ fn blade_name(id: &str) -> String {
 }
 
 fn recall_on(log: &CutLog, plotter: &str, steps: &[StepNow]) -> Vec<recall::StepRecall> {
-    recall::recall(log, plotter, steps, &blade_name)
+    let here = flatcraft_engine::machines::MachineId("m-1".into());
+    recall::recall(log, plotter, &here, steps, &blade_name)
 }
 
 #[test]

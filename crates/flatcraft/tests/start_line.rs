@@ -12,7 +12,6 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::cut::{MOVED_CARD, NOT_MOVED_CARD, START_LINE_UNKNOWN, placed_at, start_line};
 use flatcraft::ui::cut_bar::{self, BarGroup, START, START_CARD, START_GAP, START_GAP_OFF};
 use flatcraft::ui::prepare::{Snapshot, mat_card};
-use flatcraft::ui::rails::SidePanel;
 use flatcraft::ui::settings_window::{ROLL_GAP, search};
 use flatcraft::ui::{Workspace, jobs::preview};
 use flatcraft_engine::prefs::{PanelUser, Preferences};
@@ -566,30 +565,8 @@ fn the_send_card_never_hides_the_start() {
     // All of the roll that is used shows too.
     let canvas = app(&h).ui.cut.canvas_rect;
     assert!(canvas.contains(view.mm_to_screen(Point::new(0.0, 0.0))));
-    // Also with the Material card open beside it, and folded again.
-    for folded in [false, true] {
-        let panels = &mut app_mut(&mut h).ui.prepare.panels;
-        panels.set_collapsed(SidePanel::Material, folded);
-        h.run_plan();
-        let canvas = app(&h).ui.cut.canvas_rect;
-        assert_eq!(canvas.left() > 200.0, !folded);
-        let send = app(&h).ui.cut.compact_send_rect.expect("a folded panel");
-        let words = h.get_by_label(START_LINE_UNKNOWN).rect();
-        assert!(!send.intersects(words), "{folded}: {send:?} {words:?}");
-        let view = app(&h).ui.cut.view;
-        let end = view.mm_to_screen(line(&mut h).1);
-        assert!(end.y + 12.0 <= send.top(), "{folded}: {end:?} {send:?}");
-        let corner = view.mm_to_screen(Point::new(0.0, 0.0));
-        assert!(canvas.contains(corner), "{folded}: all of the roll shows");
-        assert!(canvas.contains(end), "{folded}: {end:?}");
-    }
     app_mut(&mut h).ui.cut.view.offset.y += 40.0;
     let moved = app(&h).ui.cut.view;
-    h.run_plan();
-    assert_eq!(app(&h).ui.cut.view, moved);
-    // A view the person moved stays, whatever opens beside it.
-    let panels = &mut app_mut(&mut h).ui.prepare.panels;
-    panels.set_collapsed(SidePanel::Material, false);
     h.run_plan();
     assert_eq!(app(&h).ui.cut.view, moved);
 }
@@ -1392,7 +1369,6 @@ fn the_cut_order_reads_on_the_band() {
             .iter()
             .position(|s| matches!(s, egui::Shape::Rect(r) if r.rect == yellow))
             .unwrap();
-        let canvas = app(&h).ui.cut.canvas_rect;
         let (mut numbers, mut marks) = (0, 0);
         for (i, shape) in shapes.iter().enumerate() {
             match shape {
@@ -1411,8 +1387,7 @@ fn the_cut_order_reads_on_the_band() {
                     assert!(plate, "{number:?}");
                     numbers += 1;
                 }
-                // On the canvas: the Material card has a dot of this size, too.
-                egui::Shape::Circle(c) if c.radius == 3.0 && canvas.contains(c.center) => {
+                egui::Shape::Circle(c) if c.radius == 3.0 => {
                     assert!(i > at_band, "the band hides a start mark");
                     marks += usize::from(yellow.expand(1.0).contains(c.center));
                 }

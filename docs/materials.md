@@ -50,7 +50,7 @@ The materials have a workspace of their own. These ways lead there:
 
 - Pick Materials in the workspace list, or press Cmd+6 (Ctrl+6 on Windows and Linux) or Cmd+Shift+M (Ctrl+Shift+M).
 - "Browse materials..." at the end of the material picker, and the button next to the material on the Job card.
-- "Edit this material" in Prepare, on the Material card on the left and in the Material list of the Prepare bar.
+- "Open in Materials..." in the Material list of the Prepare bar.
 - "Go to Materials" in Settings.
 
 Materials works on the step you came from. The line at the top names it, like "Puts materials on: Felt coasters" or, in a design with more steps, "Puts materials on: Kiss cut of Felt coasters". The button beside it takes you back to where you were. When you come from Home you only look around: click the tab of an open design to work on it.

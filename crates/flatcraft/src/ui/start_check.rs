@@ -1386,7 +1386,7 @@ impl super::FlatCraftApp {
 
     /// Fills `recall` of `check`: on a Start or AfterFailure check every
     /// step of the frozen job, on NextStep or Resume its own step, against
-    /// the last good cut on the job's plotter. An HPGL job's steps compare
+    /// the last good cut on the job's machine. An HPGL job's steps compare
     /// no force, and speed only as the `VS` of the preset its bytes were
     /// made for (ruling X2). Never call it while holding the session lock.
     pub(crate) fn with_recall(&self, mut check: StartCheck) -> StartCheck {
@@ -1429,7 +1429,8 @@ impl super::FlatCraftApp {
                 .blade(id)
                 .map_or_else(|| id.to_string(), |b| b.name.clone())
         };
-        check.recall = flatcraft_engine::recall::recall(&log, &job.profile.id, &now, &name);
+        check.recall =
+            flatcraft_engine::recall::recall(&log, &job.profile.id, &job.machine, &now, &name);
         check
     }
 

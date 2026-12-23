@@ -205,8 +205,8 @@ pub type EstimateKey = (u64, u64, u64, u64, u64, Goes);
 /// on a roll ([`Snapshot::roll_gap`]) and the plotter.
 pub type PlaceKey = (u64, u64, u64, u64, u64, String);
 
-/// What the Plan panel's "what differs from the last good cut" and the
-/// Material card's last good cut were worked out from: the document, its revision, the profiles' revision, the
+/// What the Plan panel's "what differs from the last good cut" was worked
+/// out from: the document, its revision, the profiles' revision, the
 /// materials' revision (which holds the cut log's), the active step, the
 /// preset a send plans with, the machine and the default material (a step
 /// whose material is gone cuts with it).
@@ -220,16 +220,6 @@ pub type RecallKey = (
     Option<flatcraft_engine::machines::Machine>,
     String,
 );
-
-/// What the last good cut of the active step's material says, worked out
-/// together for one [`RecallKey`].
-#[derive(Debug, Clone, Default)]
-pub struct LastGood {
-    /// What differs from it ([`Snapshot::recall`]).
-    pub recall: Vec<flatcraft_engine::recall::StepRecall>,
-    /// The cut itself ([`Snapshot::good_here`]).
-    pub here: Option<flatcraft_engine::cutlog::CutEntry>,
-}
 
 /// The input of every step of one document state, in cut order, for the
 /// time of each step ([`Estimates`]).
@@ -525,16 +515,6 @@ impl Default for CutShow {
     }
 }
 
-/// What stands around the place a view is fitted into and can come and go.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Around {
-    /// The canvas's left edge: the Material card, its rail or its width.
-    left: f32,
-    /// The top of the folded panel's Send, where it stands over the end of
-    /// the canvas the job starts at.
-    send: Option<f32>,
-}
-
 /// Everything Prepare remembers between frames.
 #[derive(Debug, Clone)]
 pub struct CutState {
@@ -560,8 +540,9 @@ pub struct CutState {
     /// The document and revision in which a drag set the distance: with the
     /// next one the job stays where it is on the screen.
     hold_job: Option<(u64, u64)>,
-    /// The view as it was fitted, and what it was fitted around.
-    view_fitted: Option<(CanvasView, Around)>,
+    /// The view as it was fitted, and whether the folded panel's Send stood
+    /// over the end of the canvas where the job starts.
+    view_fitted: Option<(CanvasView, bool)>,
     /// The canvas area of the last frame, in points.
     pub canvas_rect: Rect,
     /// The compact Send block on the canvas in this frame, if it shows:
@@ -611,14 +592,10 @@ pub struct CutState {
     /// How the last snapshot's cut lies and what it was worked out from:
     /// worked out again only when that changed.
     pub place_cache: Option<(PlaceKey, flatcraft_engine::start::CutPlace)>,
-    /// The Plan panel's recall and the Material card's last good cut of the
-    /// last snapshot, and what they were worked out from: worked out again
-    /// only when that changed, never by reading the cut log every frame.
-    pub recall_cache: Option<(RecallKey, LastGood)>,
-    /// How often they were worked out (for tests).
-    pub recall_builds: u64,
-    /// The Material card on the left.
-    pub material_card: super::material_card::CardState,
+    /// The Plan panel's recall of the last snapshot and what it was worked
+    /// out from: worked out again only when that changed, never by reading
+    /// the cut log every frame.
+    pub recall_cache: Option<(RecallKey, Vec<flatcraft_engine::recall::StepRecall>)>,
     /// Cut the test's one-off send, left for the next frame of the Prepare
     /// workspace: the document and the objects to cut. It fires once, with
     /// Send selected only's own gate, for its own document only
@@ -814,8 +791,6 @@ impl Default for CutState {
             machine_cache: None,
             place_cache: None,
             recall_cache: None,
-            recall_builds: 0,
-            material_card: Default::default(),
             pending_selected: None,
             estimates: Estimates::default(),
             test_send: None,
@@ -4104,13 +4079,8 @@ fn cut_canvas(
         .and(snap.roll)
         .filter(|r| r.edge == flatcraft_engine::start::Edge::Bottom)
         .and(st.compact_send_rect);
-    // The Material card on the left opens and folds beside it.
-    let around = Around {
-        left: rect.left(),
-        send: send.map(|r| r.top()),
-    };
-    if let Some((view, then)) = st.view_fitted
-        && then != around
+    if let Some((view, over)) = st.view_fitted
+        && over != send.is_some()
         && view == st.view
     {
         st.fit_pending = true;
@@ -4129,7 +4099,7 @@ fn cut_canvas(
                 }
             }
             st.view = CanvasView::fit(snap.view_rect(m), room);
-            st.view_fitted = Some((st.view, around));
+            st.view_fitted = Some((st.view, send.is_some()));
         }
         st.fit_pending = false;
     }
