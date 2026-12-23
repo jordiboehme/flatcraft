@@ -3354,19 +3354,17 @@ impl FlatCraftApp {
             let s = lock(&self.session);
             let revision = s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
             let job = &s.doc().document.job;
-            let mat = s
-                .profiles
-                .plotter_unchecked(&job.plotter_id)
-                .ok()
-                .and_then(|p| {
-                    flatcraft_engine::commands::effective_media(&p, job)
-                        .ok()
-                        .map(|(m, _)| prepare::media_rect(m))
-                });
+            // Of the preset the machine it goes to cuts it with.
+            let preset = s.goes_to(s.doc().id()).preset;
+            let mat = s.profiles.plotter_unchecked(&preset).ok().and_then(|p| {
+                flatcraft_engine::commands::effective_media(&p, job)
+                    .ok()
+                    .map(|(m, _)| prepare::media_rect(m))
+            });
             // Beside a roll that is only a guide Zoom to fit reaches too.
             let guide = s
                 .profiles
-                .plotter(&job.plotter_id)
+                .plotter(&preset)
                 .is_ok_and(|p| flatcraft_engine::start::only_size_counts(&p, job));
             // Pasted into an Auto-arrange group, the group placed them after
             // `bounds_mm` was taken: no claim about where they are.
