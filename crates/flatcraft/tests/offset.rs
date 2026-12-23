@@ -1703,3 +1703,129 @@ fn the_texts_of_the_lines_card_are_plain() {
         assert!(!t.contains('\u{2014}') && !t.contains("object."), "{t}");
     }
 }
+
+/// The window with the outline `o` selected.
+fn window_on(dir: &tempfile::TempDir, s: &SharedSession, o: u64) -> AppHarness {
+    select(s, &[o]);
+    window(dir, s)
+}
+
+#[test]
+fn the_section_of_a_line_shows_its_thickness() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = line_at(&s, 40.0);
+    let o = offset(&s, &[a], 1.5);
+    let mut h = window_on(&dir, &s, o);
+    assert!(h.query_by_label("Distance").is_none());
+    let said = folded_summary(&mut h);
+    assert!(said.iter().any(|t| t == "3 mm thick · Round"), "{said:?}");
+    let undo = undo_len(&s);
+    type_into(&mut h, "Thickness", "3");
+    assert_eq!(undo_len(&s), undo, "the same thickness makes no step");
+    type_into(&mut h, "Thickness", "4");
+    assert_eq!(undo_len(&s), undo + 1);
+    assert_eq!(offset_state(&s, o)["distance_mm"], 2.0);
+    assert!(disabled(&h, "Side"));
+    assert!(hover_shows(&mut h, "Side", offset_card::NO_SIDE_FOR_LINES));
+    let label = "Cut the original too";
+    assert!(hover_shows(&mut h, label, "right through the middle"));
+}
+
+/// Picks `choice` in the combo `label`.
+fn pick(h: &mut AppHarness, label: &str, choice: &str) {
+    h.get_by_label(label).click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, choice).click();
+    h.run_plan();
+    wait_for_workers(h);
+}
+
+#[test]
+fn ends_can_be_changed_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = line_at(&s, 40.0);
+    let o = offset(&s, &[a], 1.5);
+    let mut h = window_on(&dir, &s, o);
+    let undo = undo_len(&s);
+    pick(&mut h, "Ends", "Flat");
+    assert_eq!(undo_len(&s), undo + 1);
+    assert_eq!(offset_state(&s, o)["ends"], "flat");
+    assert!((width(&s, o) - 40.0).abs() < 0.05);
+}
+
+/// An outline without ends of its own (from an older file) shows them by
+/// its corners. A change of the corners leaves the ends it shows alone.
+#[test]
+fn new_corners_leave_the_shown_ends_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = line_at(&s, 40.0);
+    let o = offset(&s, &[a], 1.5);
+    let mut h = window_on(&dir, &s, o);
+    pick(&mut h, "Corners", "Sharp");
+    let st = offset_state(&s, o);
+    assert_eq!(
+        (&st["corners"], &st["ends"]),
+        (&json!("sharp"), &json!("round"))
+    );
+}
+
+/// Imports a ring drawn with a stroke of 4 mm: a band by its outlines, a
+/// line in "all lines".
+fn ring(s: &SharedSession) -> u64 {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><circle cx="50" cy="50" r="20" fill="none" stroke="#000" stroke-width="4"/></svg>"##;
+    let r = run(s, "object.import_svg", json!({ "svg": svg, "name": "o" }));
+    r["id"].as_u64().unwrap()
+}
+
+#[test]
+fn the_section_follows_its_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = ring(&s);
+    let mode = |m: &str| {
+        run(
+            &s,
+            "object.set_cut_options",
+            json!({ "ids": [a], "mode": m }),
+        )
+    };
+    mode("all_lines");
+    let o = offset(&s, &[a], 1.5);
+    let mut h = window_on(&dir, &s, o);
+    assert!(h.query_by_label("Thickness").is_some() && disabled(&h, "Side"));
+    mode("object_outlines");
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert!(h.query_by_label("Thickness").is_none());
+    assert!(!disabled(&h, "Distance") && !disabled(&h, "Side"));
+    assert!(disabled(&h, "Ends"));
+}
+
+/// The outline inside a shape is gone once its original is a line: Side
+/// stays usable then, or nothing in the section could bring it back.
+#[test]
+fn a_vanished_inside_outline_can_go_outside() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = ring(&s);
+    let mode = |m: &str| {
+        run(
+            &s,
+            "object.set_cut_options",
+            json!({ "ids": [a], "mode": m }),
+        )
+    };
+    mode("object_outlines");
+    let p = json!({ "ids": [a], "distance_mm": 1, "side": "inside" });
+    let o = run(&s, "object.offset", p)["created"][0].as_u64().unwrap();
+    mode("all_lines");
+    assert_eq!(offset_state(&s, o)["vanished"], true);
+    let mut h = window_on(&dir, &s, o);
+    assert!(h.query_by_label("Thickness").is_some() && !disabled(&h, "Side"));
+    pick(&mut h, "Side", "Outside");
+    assert_eq!(offset_state(&s, o)["vanished"], false);
+    assert!(disabled(&h, "Side"));
+}
