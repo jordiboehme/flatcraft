@@ -2491,20 +2491,7 @@ impl FlatCraftApp {
                 "The new machine works for now, but FlatCraft could not save it: {e}"
             )));
         }
-        lock(&self.session).pick_machine(doc_id, Some(id));
-        let current = {
-            let s = lock(&self.session);
-            s.doc_index(doc_id)
-                .ok()
-                .map(|i| s.docs[i].document.job.plotter_id.clone())
-        };
-        if current.is_some_and(|c| c != preset_id) {
-            self.run_on(
-                doc_id,
-                "job.set_plotter",
-                serde_json::json!({ "id": preset_id }),
-            );
-        }
+        self.pick_machine(doc_id, Some(id), &preset_id);
     }
 
     /// A pick in the Machine list ([`Action::PickMachine`]): the machine
@@ -2524,6 +2511,7 @@ impl FlatCraftApp {
                 .map(|i| s.docs[i].document.job.plotter_id.clone())
         };
         if current.is_some_and(|c| c != plotter_id) {
+            lock(&self.session).on_the_way(doc_id);
             self.run_on(
                 doc_id,
                 "job.set_plotter",

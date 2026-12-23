@@ -191,6 +191,62 @@ fn undo_never_brings_a_deleted_preset() {
     assert_eq!(s.doc().document.job.plotter_id, "elsewhere");
 }
 
+/// To the Format HPGL and back: a preset without a blade is no other blade.
+#[test]
+fn a_file_without_a_blade_is_no_other_blade() {
+    let d = dirs();
+    let mut s = session(&d);
+    let file = s.machines.file_output(&s.profiles).unwrap().id.clone();
+    let format = |s: &mut Session, id: &str| {
+        s.machines.put_profile(&file, id);
+        run(s, "job.set_plotter", json!({ "id": id }));
+    };
+    format(&mut s, "file-output-gpgl-cameo2");
+    set(&mut s, json!({ "force": 19 }));
+    set(&mut s, json!({ "force": 5 }));
+    format(&mut s, "file-output-hpgl");
+    agent(&mut s, "edit.undo");
+    agent(&mut s, "edit.undo");
+    assert_eq!(values(&s).1, Some(19));
+}
+
+/// A force that was in use on Kitchen, and then on a preset without a
+/// machine, is still not one for Garage.
+#[test]
+fn a_way_without_a_machine_is_no_way_to_another_one() {
+    let d = dirs();
+    let (mut s, doc, ids) = two(&d);
+    set(&mut s, json!({ "force": 19 }));
+    run(&mut s, "job.set_plotter", json!({ "id": JINKA }));
+    set(&mut s, json!({ "force": 5 }));
+    s.pick_machine(doc, Some(ids[1].clone()));
+    agent(&mut s, "edit.undo");
+    agent(&mut s, "edit.undo");
+    assert_eq!(s.goes_to(doc).machine.as_ref(), Some(&ids[1]));
+    assert_eq!(values(&s).1, None);
+}
+
+/// A pick of Garage, whose preset allows less, comes with that preset. The
+/// force of Kitchen is never in use on Garage in between.
+#[test]
+fn a_pick_and_its_preset_are_one_move() {
+    let d = dirs();
+    let (mut s, doc, ids) = two(&d);
+    let mut p = s.profiles.plotter(CAMEO).unwrap();
+    p.id = "less".into();
+    p.force_range = [1, 12];
+    s.profiles.save_user_plotter(&p, CAMEO).unwrap();
+    s.machines.put_profile(&ids[1], "less");
+    set(&mut s, json!({ "force": 19 }));
+    s.pick_machine(doc, Some(ids[1].clone()));
+    s.on_the_way(doc);
+    run(&mut s, "job.set_plotter", json!({ "id": "less" }));
+    assert_eq!(values(&s).1, None);
+    agent(&mut s, "edit.undo");
+    assert_eq!(s.goes_to(doc).machine.as_ref(), Some(&ids[1]));
+    assert_eq!(values(&s).1, None);
+}
+
 /// The machine is gone, and an agent undoes and reads the preview at once:
 /// no window looked in between.
 #[test]
@@ -312,16 +368,21 @@ fn a_force_the_preset_no_longer_allows_stays_out() {
     assert_eq!(values(&s).1, Some(5));
 }
 
-/// A person who never changes the machine or the blade gets every state
-/// back exactly, whatever they do and in any order: with one machine, with
-/// none, for a file and on a simulator.
+/// A person with one machine gets every state back exactly, whatever they do
+/// and in any order: with a new blade of the same kind on the way, with the
+/// first machine added on the way, with no machine, for a file and on a
+/// simulator.
 #[test]
 fn undo_is_as_it_always_was_on_one_machine() {
-    let places: [(&str, Option<&str>); 4] = [
-        (CAMEO, Some(CAMEO)),
-        (CAMEO, None),
-        ("file-output-gpgl-cameo2", None),
-        ("simulator:silhouette-cameo-2", Some(CAMEO)),
+    // The preset, the machine there is, and whether the first one comes on
+    // the way.
+    let places = [
+        (CAMEO, Some(CAMEO), false),
+        (CAMEO, None, false),
+        (CAMEO, None, true),
+        ("file-output-gpgl-cameo2", None, false),
+        ("simulator:silhouette-cameo-2", Some(CAMEO), false),
+        ("simulator:silhouette-cameo-2", None, true),
     ];
     let mut seed = 11u64;
     let mut next = |n: u64| {
@@ -330,18 +391,29 @@ fn undo_is_as_it_always_was_on_one_machine() {
             .wrapping_add(1442695040888963407);
         (seed >> 33) % n
     };
-    for (plotter, machine) in places {
+    for (plotter, machine, first) in places {
         for _ in 0..25 {
             let d = dirs();
             let mut s = session(&d);
             if let Some(m) = machine {
                 add(&mut s, m, "Mine");
+                s.machines.save(d.config.path()).unwrap();
             }
             run(&mut s, "job.set_plotter", json!({ "id": plotter }));
             // Every state in order, and where the design is in them.
             let mut states = vec![s.doc().document.job.clone()];
             let mut at = 0;
             for _ in 0..40 {
+                if next(6) == 0 {
+                    match s.machines.for_profile(CAMEO).map(|m| m.id.clone()) {
+                        Some(id) => s.mark_new_blade(&id).unwrap(),
+                        None if first => {
+                            add(&mut s, CAMEO, "First");
+                            s.machines.save(d.config.path()).unwrap();
+                        }
+                        None => {}
+                    }
+                }
                 match next(8) {
                     k @ 0..=2 => {
                         let cmd = if k < 2 { "edit.undo" } else { "edit.redo" };

@@ -1803,7 +1803,7 @@ fn undo_puts_no_value_on_something_else() {
             });
             g.machines = fresh;
         }),
-        ("a new blade in the machine", false, |s, _, id| {
+        ("a new blade in the machine", true, |s, _, id| {
             s.lock().unwrap().mark_new_blade(id).unwrap();
         }),
         ("set by hand and cleared again", false, |s, _, _| {
@@ -2341,7 +2341,7 @@ fn undo_brings_no_force_back_for_another_blade() {
     let cases: [(&str, Meanwhile, bool); 4] = [
         ("nothing", |_, _, _| {}, true),
         ("another blade", |_, s, id| put_blade(s, id, false), false),
-        ("a new blade", |_, s, id| put_blade(s, id, true), false),
+        ("a new blade", |_, s, id| put_blade(s, id, true), true),
         (
             "removed",
             |h, _, id| {
@@ -2501,6 +2501,10 @@ fn the_notices_undo_sends_no_design_to_a_third_machine() {
         let job = |s: &SharedSession| s.lock().unwrap().doc().document.job.clone();
         let before = job(&s);
         click_undo(&mut h);
+        assert!(shows_notice(
+            &h,
+            "Untitled 1 stays on Shed. Kitchen is gone."
+        ));
         assert_eq!(machine_of(&s, doc), "Shed", "{third}");
         assert_eq!(preset_of(dir.path(), &ids[1]), JINKA);
         assert_eq!(job(&s), before, "the design is as it was");

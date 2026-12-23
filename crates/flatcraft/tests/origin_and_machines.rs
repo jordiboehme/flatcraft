@@ -678,6 +678,14 @@ type InUse = (
     u32,
 );
 
+/// Whether the value `v` was in use there: on this machine with this blade
+/// and material, or without a machine and on no other one.
+fn was_in_use(seen: &std::collections::HashSet<InUse>, v: &InUse) -> bool {
+    let same = |s: &&InUse| (s.0, &s.3, s.4, s.5) == (v.0, &v.3, v.4, v.5);
+    let mut all = seen.iter().filter(same).peekable();
+    seen.contains(v) || all.peek().is_some() && all.all(|s| s.1.is_none())
+}
+
 /// The speed, force and passes every open design has of its own now, and
 /// where they are in use.
 fn in_use(s: &SharedSession) -> Vec<InUse> {
@@ -742,6 +750,7 @@ fn any_order(from: u64, runs: u64) {
         let mut went: std::collections::HashMap<(u64, String), MachineId> = Default::default();
         let mut trail = Vec::new();
         let mut seen: std::collections::HashSet<InUse> = Default::default();
+        let mut far_before: Vec<InUse> = Vec::new();
         for _ in 0..16 {
             let doc = s.lock().unwrap().doc().id();
             let there: Vec<MachineId> = {
@@ -897,7 +906,10 @@ fn any_order(from: u64, runs: u64) {
                         gone += usize::from(reply["cleared_overrides"].is_array());
                         // Before any window looks: the engine's own rule.
                         for v in in_use(&s) {
-                            assert!(seen.contains(&v), "run {run_no}: {trail:#?} {cmd}: {v:?}");
+                            assert!(
+                                was_in_use(&seen, &v),
+                                "run {run_no}: {trail:#?} {cmd}: {v:?}"
+                            );
                         }
                     }
                     cmd.to_string()
@@ -962,7 +974,7 @@ fn any_order(from: u64, runs: u64) {
             for v in &now {
                 let new = back == 1 || !before.iter().any(|b| (b.0, b.4, b.5) == (v.0, v.4, v.5));
                 assert!(
-                    back == 0 || !new || seen.contains(v),
+                    back == 0 || !new || was_in_use(&seen, v),
                     "{trail_}: {v:?} was never in use there"
                 );
             }
@@ -986,7 +998,13 @@ fn any_order(from: u64, runs: u64) {
                     || step.passes.is_some_and(|v| v > p.passes_range[1])
             };
             if far {
-                assert_ne!(back, 1, "{trail_}: an Undo brought it");
+                // An Undo brings it only when it was there before like this.
+                let all = in_use(&s);
+                assert!(
+                    back != 1 || all.iter().any(|v| far_before.contains(v)),
+                    "{trail_}: an Undo brought it"
+                );
+                far_before.extend(all);
                 too_much += 1;
                 let (p, step) = {
                     let g = lock(&s);

@@ -22,6 +22,15 @@ pub struct BladeIn {
     pub new_at: Option<String>,
 }
 
+impl BladeIn {
+    /// Whether values set for the blade `a` hold for `b`: the same kind of
+    /// blade, also a new one of it. A preset without a blade is no other one.
+    pub fn same(a: Option<&Self>, b: Option<&Self>) -> bool {
+        let id = |b: Option<&Self>| b.and_then(|b| b.id.clone());
+        id(a).zip(id(b)).is_none_or(|(a, b)| a == b)
+    }
+}
+
 /// The speed, force and passes a preset allows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Limits {
@@ -57,6 +66,8 @@ pub(crate) struct InUse {
     values: Vec<Value>,
     /// Its last machine for each plotter model. Only the window says so.
     last: Vec<LastMachine>,
+    /// It has the pick, and its preset comes in the next command.
+    on_the_way: bool,
     /// The presets it was on while they were there.
     presets: Vec<String>,
     /// What the last Undo or Redo left out and nobody was told yet.
@@ -97,8 +108,7 @@ struct LastMachine {
 pub struct LeftOut {
     /// "speed", "force" and "passes", in this order.
     pub values: Vec<&'static str>,
-    /// The name of the machine they were in use on; `None` when there was
-    /// none.
+    /// The name of the machine they were in use on, when it is known.
     pub from: Option<String>,
     /// They were in use on the machine of now, and its preset does not allow
     /// them any more.
@@ -144,11 +154,22 @@ impl Session {
         })
     }
 
+    /// The open design `doc_id` got a pick and takes the preset of it in the
+    /// very next command: between the two its values are in use nowhere.
+    pub fn on_the_way(&mut self, doc_id: u64) {
+        if let Ok(i) = self.doc_index(doc_id) {
+            self.docs[i].in_use.on_the_way = true;
+        }
+    }
+
     /// Remembers the speed, force and passes of every open design as in use
     /// where the design goes now. Every command that may change something
     /// calls it first, and everything that changes where a design goes.
     pub fn note_in_use(&mut self) {
         for i in 0..self.docs.len() {
+            if std::mem::take(&mut self.docs[i].in_use.on_the_way) {
+                continue;
+            }
             let plotter = &self.docs[i].document.job.plotter_id;
             if !self.docs[i].in_use.presets.contains(plotter)
                 && self.profiles.plotter_unchecked(plotter).is_ok()
@@ -270,8 +291,15 @@ impl Session {
                         && v.tool == cut.tool
                         && v.blade_setting == cut.blade_setting
                 };
-                let here = |v: &Value| v.machine == goes.values && v.blade == goes.blade;
-                let mut there = known.iter().filter(same).filter(|v| here(v)).peekable();
+                let here = |v: &Value| {
+                    v.machine == goes.values && BladeIn::same(v.blade.as_ref(), goes.blade.as_ref())
+                };
+                // Without a machine a value was for no other one, unless it
+                // was in use on another one too.
+                let elsewhere = |v: &Value| v.machine.is_some() && !here(v);
+                let free = !known.iter().filter(same).any(elsewhere);
+                let counts = |v: &&Value| here(v) || free && v.machine.is_none();
+                let mut there = known.iter().filter(same).filter(counts).peekable();
                 let was_here = there.peek().is_some();
                 let allowed = goes.limits.is_none_or(|l| l.allow(name, value));
                 // One that was never allowed (a project of another computer)
@@ -286,7 +314,7 @@ impl Session {
                     _ => step.passes = None,
                 }
                 // The job that came back was on this preset.
-                let then = |v: &&Value| same(v) && v.plotter == plotter_id;
+                let then = |v: &&Value| same(v) && v.plotter == plotter_id && v.machine.is_some();
                 from = from.or_else(|| match was_here {
                     true => on.clone(),
                     false => known.iter().rev().find(then)?.on.clone(),

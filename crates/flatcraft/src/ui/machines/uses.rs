@@ -18,7 +18,7 @@ use serde_json::json;
 
 use crate::ui::groups::card;
 use crate::ui::inspector::blocks::{self, HintButton, Tone};
-use crate::ui::machines::designs::DesignChange;
+use crate::ui::machines::designs::{self, DesignChange};
 use crate::ui::machines::save_bar::Way;
 use crate::ui::manage_machines::{self as manage, Do};
 use crate::ui::profiles_window as presets;
@@ -689,6 +689,13 @@ impl FlatCraftApp {
                     let now = s.goes_to(d.doc).machine;
                     let old = &d.before.job.plotter_id;
                     if now.is_none() || s.machine_with(now.as_ref(), old) != now {
+                        let on = now.as_ref().and_then(|id| s.machines.get(id));
+                        let names = on.map(|m| m.name.clone()).zip(d.before.name);
+                        drop(s);
+                        if let Some((on, gone)) = names {
+                            let text = designs::stays_on(&self.doc_name(d.doc), &on, &gone);
+                            self.toast(Toast::info(text));
+                        }
                         return;
                     }
                     now
@@ -927,7 +934,8 @@ impl FlatCraftApp {
             }
             if let Some(mut d) = design {
                 let now = d.before.machine.as_ref().and_then(|m| self.blade_in(m));
-                if now != blade {
+                if now.is_some() != blade.is_some() || !BladeIn::same(now.as_ref(), blade.as_ref())
+                {
                     keep_values(&mut d);
                 }
                 self.design_back(*d);

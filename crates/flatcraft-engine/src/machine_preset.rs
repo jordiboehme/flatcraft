@@ -78,6 +78,7 @@ impl Session {
         };
         let moves = now.plotter_id != before.plotter_id;
         if moves {
+            self.on_the_way(doc);
             let id = serde_json::json!({ "id": before.plotter_id });
             self.execute_in(doc, "job.set_plotter", id, Origin::User)?;
         }

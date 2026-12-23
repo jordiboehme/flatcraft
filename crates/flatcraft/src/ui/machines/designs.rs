@@ -23,6 +23,12 @@ pub fn goes_elsewhere(design: &str, machine: &str, old: &str) -> String {
     format!("{design} goes to {machine} now. It cannot go to {old} any more.")
 }
 
+/// The notice when an Undo leaves a design on `machine`, as its old one is
+/// gone and this one cannot take its old preset.
+pub fn stays_on(design: &str, machine: &str, old: &str) -> String {
+    format!("{design} stays on {machine}. {old} is gone.")
+}
+
 /// [`goes_elsewhere`] for `n` designs, two or more.
 pub fn go_elsewhere(n: usize, machine: &str, old: &str) -> String {
     format!("{n} designs go to {machine} now. They cannot go to {old} any more.")
@@ -58,6 +64,8 @@ struct Went {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesignJob {
     pub machine: Option<MachineId>,
+    /// The machine's name.
+    pub name: Option<String>,
     pub job: JobSettings,
 }
 
@@ -94,9 +102,7 @@ fn left_out_text(design: &str, left: &LeftOut) -> String {
         Some(old) => format!(
             "{design} cuts with the {what} of its material now. What you had set was for the blade that was in {old}."
         ),
-        None => format!(
-            "{design} cuts with the {what} of its material now. What you had set was for no machine."
-        ),
+        None => format!("{design} cuts with the {what} of its material now."),
     }
 }
 
@@ -225,6 +231,8 @@ impl FlatCraftApp {
         let i = s.doc_index(doc).ok()?;
         let job = s.docs[i].document.job.clone();
         let machine = s.goes_to(doc).machine;
-        Some(DesignJob { machine, job })
+        let name = machine.as_ref().and_then(|id| s.machines.get(id));
+        let name = name.map(|m| m.name.clone());
+        Some(DesignJob { machine, name, job })
     }
 }
