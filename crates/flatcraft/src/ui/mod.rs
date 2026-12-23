@@ -2397,6 +2397,24 @@ impl FlatCraftApp {
         }
     }
 
+    /// What the notice of the job `id`, which ended with `e`, says: which
+    /// design failed on which machine, and why.
+    fn failed_text(
+        &self,
+        runner: &flatcraft_engine::jobs::JobRunner,
+        id: flatcraft_engine::jobs::JobId,
+        e: &CommandError,
+    ) -> String {
+        let Some(view) = runner.get(id) else {
+            return person_text(e);
+        };
+        let flatcraft_engine::jobs::state::JobState::Failed(why) = &view.state else {
+            return person_text(e);
+        };
+        let name = self.shown_job_name(runner.frozen(id).as_deref(), &view.name);
+        toasts::failed_notice(&name, &view.machine_name, why)
+    }
+
     /// Takes the replies of the sends the runner prepared (see [`sends`])
     /// and listens to the runner for repaints. Every frame calls it.
     pub fn pump_sends(&mut self, ctx: &egui::Context) {
@@ -2441,7 +2459,10 @@ impl FlatCraftApp {
                     let v = sent.land(&mut lock(&self.session));
                     self.sent(&v, pending.material);
                 }
-                Err(e) => self.toast(Toast::error(person_text(&e))),
+                Err(e) => {
+                    let text = self.failed_text(&runner, pending.id, &e);
+                    self.toast(Toast::error(text));
+                }
             }
         }
         self.pump_folder_waits(ctx, &runner);

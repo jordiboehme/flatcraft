@@ -1244,7 +1244,11 @@ fn a_queued_job_that_fails_gives_one_error_toast() {
     });
     step_until(&mut h, "the error toast", |h| error_toasts(h) == 1);
     assert!(
-        app(&h).ui.toasts.iter().any(|t| t.text.contains(JAMMED)),
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| { t.text == format!("Untitled 1 failed on Workbench test: {JAMMED}") }),
         "{:?}",
         app(&h).ui.toasts
     );

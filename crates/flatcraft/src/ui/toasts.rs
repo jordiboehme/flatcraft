@@ -99,6 +99,11 @@ pub fn waits_notice(job: &str, machine: &str) -> String {
     format!("{job} waits for you on {machine}.")
 }
 
+/// The notice of a job that failed, with its reason.
+pub fn failed_notice(job: &str, machine: &str, why: &str) -> String {
+    format!("{job} failed on {machine}: {why}")
+}
+
 /// The notice of the person's send to a plotter that waits in line
 /// behind another job of its machine. Its button is [`SHOW_JOB`].
 pub fn up_next_notice(machine: &str) -> String {
