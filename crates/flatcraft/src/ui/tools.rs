@@ -2721,6 +2721,11 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     ),
     (
         "object.offset",
+        "ends",
+        "How the thick line looks where the line ends. Round ends like a felt pen, Square goes past the end with corners, Flat stops exactly where the line stops.",
+    ),
+    (
+        "object.offset",
         "fill_holes",
         "Ignores the holes of the original, like the middle of an O, so the outline goes only around the outside. Keep it on for stickers that peel off in one piece.",
     ),

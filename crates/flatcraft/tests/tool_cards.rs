@@ -262,9 +262,9 @@ fn a_command_in_the_table_gets_a_working_card_from_it_alone() {
         let params = card.params(&[a], Some(a));
         for m in meta::fields_of(c) {
             // Left out, the command takes its own default: the selection's
-            // centre, and Turn about as one group (the window opens it with
-            // the Each object switch).
-            if m.path.starts_with("center_mm") || m.path == "about" {
+            // centre, Turn about as one group (the window opens it with
+            // the Each object switch), and Ends by the corners.
+            if m.path.starts_with("center_mm") || ["about", "ends"].contains(&m.path) {
                 continue;
             }
             assert!(

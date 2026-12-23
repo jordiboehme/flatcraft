@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use flatcraft_core::document::{CutOptions, Document, Object, ObjectId, Source};
-use flatcraft_core::offset::{Basis, Corners, Offset, OffsetSource, Side};
+use flatcraft_core::offset::{Basis, Corners, Ends, Offset, OffsetSource, Side};
 use flatcraft_core::transform::Transform;
 use kurbo::Rect;
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ use super::{
     resolve_units, unit_leaves,
 };
 use crate::offset::links::{detach, linked};
-use crate::offset::{Params, SOURCE_NAME, input_of};
+use crate::offset::{Params, SOURCE_NAME, input_of, only_lines};
 use crate::session::{CommandError, Origin, Session};
 
 /// Refused: a test pattern gets no outline.
@@ -88,8 +88,29 @@ impl From<CornersParam> for Corners {
     }
 }
 
-fn yes() -> bool {
-    true
+/// How the outline of a line looks where the line ends.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum EndsParam {
+    /// A half circle past the end, like a felt pen.
+    #[default]
+    Round,
+    /// Past the end by the distance, with corners.
+    Square,
+    /// Exactly where the line stops.
+    Flat,
+}
+
+impl From<EndsParam> for Ends {
+    fn from(p: EndsParam) -> Self {
+        match p {
+            EndsParam::Round => Ends::Round,
+            EndsParam::Square => Ends::Square,
+            EndsParam::Flat => Ends::Flat,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -98,7 +119,7 @@ pub struct OffsetParams {
     /// Object or group ids; empty means the current selection. A group counts as one unit.
     #[serde(default)]
     pub ids: Vec<u64>,
-    /// How far the outline lies from the shape, in mm. Required, 0.1 to 40; out of range is refused, never clamped. The window starts with 3.
+    /// How far the outline lies from the shape, in mm; for a line this is half its thickness. Required, 0.1 to 40; out of range is refused, never clamped. The window starts with 3.
     #[schemars(range(min = 0.1, max = 40))]
     pub distance_mm: f64,
     /// outside (default): around the shape. inside: within it. both: one ring outside and one inside.
@@ -107,9 +128,13 @@ pub struct OffsetParams {
     /// round (default) or sharp corners.
     #[serde(default)]
     pub corners: CornersParam,
-    /// true (default): holes in the shape are left out, so the outline goes only around the outer edge.
-    #[serde(default = "yes")]
-    pub fill_holes: bool,
+    /// How the ends of lines look: round, square (past the end by the distance) or flat (exactly where the line stops). When not given they follow corners: round for round, square for sharp. Filled shapes have no ends.
+    #[serde(default)]
+    pub ends: Option<EndsParam>,
+    /// true: holes in the shape are left out, so the outline goes only around the outer edge. When not given: true, but false for an outline of lines only, so loops stay open.
+    #[serde(default)]
+    #[schemars(with = "bool", extend("default" = true))]
+    pub fill_holes: Option<bool>,
     /// false (default): one outline per unit. true: one outline around every unit together.
     #[serde(default)]
     pub one_outline: bool,
@@ -194,8 +219,9 @@ fn run_offset(s: &mut Session, p: OffsetParams, _: Origin) -> Result<Value, Comm
         distance_mm: p.distance_mm,
         side: p.side.into(),
         corners: p.corners.into(),
-        ends: None,
-        fill_holes: p.fill_holes,
+        ends: p.ends.map(Ends::from),
+        // Settled for each outline by its sources when not given.
+        fill_holes: p.fill_holes.unwrap_or(true),
         cut_original: p.cut_original,
         basis: Basis::default(),
     };
@@ -265,6 +291,7 @@ fn run_offset(s: &mut Session, p: OffsetParams, _: Origin) -> Result<Value, Comm
         offset.check().map_err(CommandError::InvalidParams)?;
         let id = doc.take_id();
         let objects: Vec<&Object> = plan.sources.iter().filter_map(|i| doc.get(*i)).collect();
+        offset.fill_holes = p.fill_holes.unwrap_or_else(|| !only_lines(&objects));
         let first = objects[0];
         let mut o = Object::shape_only(
             Arc::default(),
@@ -335,7 +362,7 @@ command!(
     mutates: true,
     params: OffsetParams,
     run: run_offset,
-    description: "Makes a linked outline at a distance around objects (the window's Offset), in one undo step; the new outlines become the selection. ids are objects or groups; an empty list means the current selection. A group counts as one unit and its objects are the sources (an earlier outline of the same group is left out, so a group can be offset again for layered borders). distance_mm is required, 0.1 to 40 mm; out of range is refused, never clamped. side: outside (default), inside, or both (one ring outside and one inside). corners: round (default) or sharp. fill_holes (default true): holes are left out, so the outline goes only around the outer edge. one_outline (default false): false makes one outline per unit, true one outline around every unit together. cut_original (default false): false leaves the originals uncut while the outline is linked, true cuts them too. Each outline is a new object named \"<name> outline\" (\"Outline N\" for one outline around several units), with the keep mode of its first source, right in front of its frontmost source. A group's outline goes into that group (an Auto-arrange or Auto-copy group's goes beside it, because the group does not place it), an object's into the object's group (one outline around several units: the first unit's). An outline follows its sources: when they move, turn, mirror, scale or change, it is made again, until object.detach_offset makes it a plain shape. The outline goes into the active step (see steps.list), and its sources must be in it: objects of another step are refused with \"The outline and its shapes must be in the same step. Project the shapes into this step first.\" Refused, and nothing changes, for: no objects, a test pattern, an outline as a source (detach it first, or offset its original with a bigger distance), a picture that is not traced yet, an object with nothing to outline, a distance out of range, and an inside outline that leaves nothing. Returns {created: [id], outlines: [{id, sources: [id], bounds_mm: {x0,y0,x1,y1}, rings (closed lines of the outline), parts_lost (parts with no inside outline)}], report: {shapes, issues} (see document.check)}. An outline of a copy in an Auto-copy group (see group.auto_copy) is refused with \"An Auto-copy group only holds copies of its own object.\"",
+    description: "Makes a linked outline at a distance around objects (the window's Offset), in one undo step; the new outlines become the selection. ids are objects or groups; an empty list means the current selection. A group counts as one unit and its objects are the sources (an earlier outline of the same group is left out, so a group can be offset again for layered borders). distance_mm is required, 0.1 to 40 mm; out of range is refused, never clamped. side: outside (default), inside, or both (one ring outside and one inside). corners: round (default) or sharp. A line becomes a shape as thick as twice the distance, so for a line distance_mm is half its thickness; ends says how it ends: round, square (past the end by the distance) or flat (exactly where the line stops); when not given, the ends follow the corners. fill_holes: true leaves holes out, so the outline goes only around the outer edge; when not given it is true, but false for an outline of lines only, so loops stay open. one_outline (default false): false makes one outline per unit, true one outline around every unit together. cut_original (default false): false leaves the originals uncut while the outline is linked, true cuts them too. Each outline is a new object named \"<name> outline\" (\"Outline N\" for one outline around several units), with the keep mode of its first source, right in front of its frontmost source. A group's outline goes into that group (an Auto-arrange or Auto-copy group's goes beside it, because the group does not place it), an object's into the object's group (one outline around several units: the first unit's). An outline follows its sources: when they move, turn, mirror, scale or change, it is made again, until object.detach_offset makes it a plain shape. The outline goes into the active step (see steps.list), and its sources must be in it: objects of another step are refused with \"The outline and its shapes must be in the same step. Project the shapes into this step first.\" Refused, and nothing changes, for: no objects, a test pattern, an outline as a source (detach it first, or offset its original with a bigger distance), a picture that is not traced yet, an object with nothing to outline, a distance out of range, and an inside outline that leaves nothing. Returns {created: [id], outlines: [{id, sources: [id], bounds_mm: {x0,y0,x1,y1}, rings (closed lines of the outline), parts_lost (parts with no inside outline)}], report: {shapes, issues} (see document.check)}. An outline of a copy in an Auto-copy group (see group.auto_copy) is refused with \"An Auto-copy group only holds copies of its own object.\"",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -343,13 +370,15 @@ command!(
 pub struct SetOffsetParams {
     /// The linked outline to change.
     pub id: u64,
-    /// How far the outline lies from the shape, in mm, 0.1 to 40; out of range is refused, never clamped.
+    /// How far the outline lies from the shape, in mm (for a line: half its thickness), 0.1 to 40; out of range is refused, never clamped.
     #[schemars(range(min = 0.1, max = 40))]
     pub distance_mm: Option<f64>,
     /// outside: around the shape. inside: within it. both: one ring outside and one inside.
     pub side: Option<SideParam>,
     /// round or sharp corners.
     pub corners: Option<CornersParam>,
+    /// How the ends of lines look: round, square or flat.
+    pub ends: Option<EndsParam>,
     /// true: holes in the shape are left out, so the outline goes only around the outer edge.
     pub fill_holes: Option<bool>,
     /// false: the originals are not cut while the outline is linked, only the outline is. true: the originals are cut too.
@@ -364,11 +393,13 @@ fn run_set_offset(s: &mut Session, p: SetOffsetParams, _: Origin) -> Result<Valu
     if p.distance_mm.is_none()
         && p.side.is_none()
         && p.corners.is_none()
+        && p.ends.is_none()
         && p.fill_holes.is_none()
         && p.cut_original.is_none()
     {
         return Err(CommandError::InvalidParams(
-            "give at least one of distance_mm, side, corners, fill_holes and cut_original".into(),
+            "give at least one of distance_mm, side, corners, ends, fill_holes and cut_original"
+                .into(),
         ));
     }
     let id = ObjectId(p.id);
@@ -384,6 +415,7 @@ fn run_set_offset(s: &mut Session, p: SetOffsetParams, _: Origin) -> Result<Valu
     new.distance_mm = p.distance_mm.unwrap_or(old.distance_mm);
     new.side = p.side.map_or(old.side, Side::from);
     new.corners = p.corners.map_or(old.corners, Corners::from);
+    new.ends = p.ends.map(Ends::from).or(old.ends);
     new.fill_holes = p.fill_holes.unwrap_or(old.fill_holes);
     new.cut_original = p.cut_original.unwrap_or(old.cut_original);
     new.check().map_err(CommandError::InvalidParams)?;
@@ -419,7 +451,7 @@ command!(
     mutates: true,
     params: SetOffsetParams,
     run: run_set_offset,
-    description: "Changes the settings of one linked outline (the window's Outline section), in one undo step; a change of cut_original alone is one undo step too, and the stored values change nothing and record no step. id is the outline. Give at least one of distance_mm (0.1 to 40 mm; out of range is refused, never clamped), side (outside, inside or both), corners (round or sharp), fill_holes and cut_original (see object.offset); the others stay. Its sources and one_outline cannot change: make a new outline with object.offset for that. A change of distance, side, corners or fill_holes makes the outline again from its sources; cut_original alone does not. Refused, and nothing changes, for: no setting given, an id that is not a linked outline, a distance out of range, and an inside outline that leaves nothing. Returns {created: [] (always empty), outlines: [{id, sources: [id], bounds_mm: {x0,y0,x1,y1}, rings, parts_lost}], report: {shapes, issues} (see document.check)}.",
+    description: "Changes the settings of one linked outline (the window's Outline section), in one undo step; a change of cut_original alone is one undo step too, and the stored values change nothing and record no step. id is the outline. Give at least one of distance_mm (0.1 to 40 mm, for a line half its thickness; out of range is refused, never clamped), side (outside, inside or both), corners (round or sharp), ends (of lines: round, square or flat), fill_holes and cut_original (see object.offset); the others stay. Its sources and one_outline cannot change: make a new outline with object.offset for that. A change of distance, side, corners, ends or fill_holes makes the outline again from its sources; cut_original alone does not. Refused, and nothing changes, for: no setting given, an id that is not a linked outline, a distance out of range, and an inside outline that leaves nothing. Returns {created: [] (always empty), outlines: [{id, sources: [id], bounds_mm: {x0,y0,x1,y1}, rings, parts_lost}], report: {shapes, issues} (see document.check)}.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

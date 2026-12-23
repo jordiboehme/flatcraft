@@ -1107,6 +1107,7 @@ fn square_request(d: f64) -> flatcraft::ui::offset_preview::Request {
             distance_mm: d,
             side: Side::Outside,
             corners: Corners::Round,
+            ends: None,
             fill_holes: true,
         },
     }

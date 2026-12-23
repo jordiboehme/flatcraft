@@ -384,8 +384,8 @@ fn settings(op: &OffsetParams) -> Option<Params> {
             distance_mm: op.distance_mm,
             side: op.side.into(),
             corners: op.corners.into(),
-            ends: None,
-            fill_holes: op.fill_holes,
+            ends: op.ends.map(Into::into),
+            fill_holes: op.fill_holes.unwrap_or(true),
         })
 }
 
