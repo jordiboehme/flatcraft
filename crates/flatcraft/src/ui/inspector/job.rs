@@ -440,7 +440,7 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
             }
             blocks::row(ui, "Material", &material_card, None, |ui| {
                 // The picker, and the button that opens the material in
-                // the Materials window.
+                // Materials.
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = metrics::SPACE_4;
                     let button = icon_button_width(ui, IconLook::Boxed);
@@ -1214,7 +1214,7 @@ pub fn tips_summary(snap: &Snapshot) -> String {
 /// The card of the Material tips section for the material `name`.
 pub fn tips_card(name: &str) -> String {
     format!(
-        "Tips that come with {name}: which side goes up and how to weed, and your own notes on the plotter and the material. Plotter notes go in Machines, under Presets; notes on a material go in the Materials window, under Your notes."
+        "Tips that come with {name}: which side goes up and how to weed, and your own notes on the plotter and the material. Plotter notes go in Machines, under Presets; notes on a material go in Materials, under Your notes."
     )
 }
 
@@ -1260,14 +1260,14 @@ pub fn tips_body(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
             "Material notes",
             &m.name,
             Some(m.notes.as_str()),
-            "Change them in the Materials window, under Your notes.",
+            "Change them in Materials, under Your notes.",
             t,
         );
     }
     if !any {
         blocks::note(
             ui,
-            "No tips for this material, and no notes yet. Add notes on the plotter in Machines, under Presets; notes on a material go in the Materials window, under Your notes.",
+            "No tips for this material, and no notes yet. Add notes on the plotter in Machines, under Presets; notes on a material go in Materials, under Your notes.",
             t.text_dim,
         );
     }
@@ -1308,7 +1308,7 @@ fn preset_notes(
 pub const STEADY_COPY_TO_CHANGE: &str = "Make your own copy of this material to change it.";
 
 /// How to change Steady feed of your own material.
-pub const STEADY_EDIT_TO_CHANGE: &str = "Change it with Edit in the Materials window.";
+pub const STEADY_EDIT_TO_CHANGE: &str = "Change it with Edit in Materials.";
 
 /// The Steady feed row of the job settings, read-only: (value, card).
 /// "On" only when the material has it and the plotter the job cuts with
@@ -1356,7 +1356,7 @@ fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>)
         ui,
         ADVANCED,
         "Advanced",
-        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode. They come from the material: its type, or the product when it sets its own. Below them, Lower, Standard and Higher try another force for this job, and Save as my setting keeps the job's values for next time.",
+        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode. They come from the material: its type, or the product when it sets its own. Below them, Lower, Standard and Higher try another force for this step, and Save as my setting keeps the step's values for next time.",
         &summary,
         false,
         |ui| advanced_rows(ui, snap, t, actions),
@@ -1644,7 +1644,7 @@ pub const BACK_TO_SUGGESTION: &str = "Back to the suggestion";
 pub const BACK_TO_SUGGESTION_HINT: &str = "Puts FlatCraft's suggestion back for this step. It clears the speed, force, passes and blade setting set by hand here, in one undo step.";
 /// The card of the "This job" line.
 pub const THIS_JOB_TITLE: &str = "This job";
-pub const THIS_JOB_HINT: &str = "This step cuts with values set by hand, not with your setting or FlatCraft's suggestion: typed in the cut values, picked with Use this or Lower, Standard and Higher, or the step's own passes or blade setting. They count for this job only. If the cut works and you rate it, they become your setting.";
+pub const THIS_JOB_HINT: &str = "This step cuts with values set by hand, not with your setting or FlatCraft's suggestion: typed in the cut values, picked with Use this or Lower, Standard and Higher, or the step's own passes or blade setting. They count for this step only. If the cut works and you rate it, they become your setting.";
 /// The card of the line that says why a setting ended.
 pub const ENDED_TITLE: &str = "Setting ended";
 pub const ENDED_HINT: &str = "A cut with your setting went wrong, so FlatCraft stopped using it and suggests new values from all your cuts. Rate your next cut: if it works, it becomes your setting.";

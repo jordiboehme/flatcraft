@@ -264,14 +264,14 @@ pub const DISAGREE_HINT: &str = "Some of your cuts at the same force say differe
 pub const LOWER: &str = "Lower";
 pub const STANDARD: &str = "Standard";
 pub const HIGHER: &str = "Higher";
-pub const LSH_HINT: &str = "Gentler, the suggestion, or firmer, all inside the range that works. Sets this job only. They set your machine's own force numbers, even when the Materials window shows grams.";
+pub const LSH_HINT: &str = "Gentler, the suggestion, or firmer, all inside the range that works. Sets this step only. They set your machine's own force numbers, even when Materials shows grams.";
 pub const USE_THIS: &str = "Use this";
 pub const USE_THIS_HINT: &str =
-    "Try the suggestion for this job. If it works, it becomes your setting.";
+    "Try the suggestion for this step. If it works, it becomes your setting.";
 /// What stands in Use this's place while the job cuts with the
 /// suggestion (no setting of your own yet), and its card.
 pub const IN_USE: &str = "In use";
-pub const IN_USE_HINT: &str = "The job cuts with this suggestion now: you have no setting of your own for this material on this machine yet. Rate a cut that worked and it becomes your setting.";
+pub const IN_USE_HINT: &str = "The step cuts with this suggestion now: you have no setting of your own for this material on this machine yet. Rate a cut that worked and it becomes your setting.";
 
 /// The actions and their cards.
 pub const ACTIONS_TITLE: &str = "Actions";

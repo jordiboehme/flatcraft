@@ -14,9 +14,9 @@ A type is a kind of material: permanent adhesive vinyl, smooth iron-on, light ca
 
 A product is one maker's material, like ORACAL 651 (EU). It belongs to a type, borrows the type's starting values and adds its own facts (maker, region, thickness). Cuts rated on a product count for it first, and the type's cuts help while the product has only a few. The first products are the ORACAL vinyls 631, 641, 651 (EU and US), 751C and 951.
 
-The material picker (the Material row of the Job panel in Prepare, and the Material group of the Cut bar) starts with a search field: type a few letters of a brand, a product or a type. Under it "Recent" (the last materials you cut) and "Tried on this machine" (materials that cut well here before), then the groups, each type by name with its products indented under it. Last comes "Browse materials...", which opens the Materials window. Hover a material to read its card: the tips, the values it cuts with on the job's plotter, the mat grip, the backing sheet and a test cut hint when you never cut it.
+The material picker (the Material row of the Job panel in Layout, and the Material group of the Prepare bar) starts with a search field: type a few letters of a brand, a product or a type. Under it "Recent" (the last materials you cut) and "Tried on this machine" (materials that cut well here before), then the groups, each type by name with its products indented under it. Last comes "Browse materials...", which goes to Materials. Hover a material to read its card: the tips, the values it cuts with on the job's plotter, the mat grip, the backing sheet and a test cut hint when you never cut it.
 
-Your own materials are copies of a type or product that you name yourself. They live in your FlatCraft settings folder and never go into the shipped data. Make them in the Materials window: "New material..." starts one from the closest type, and "Make my own copy" copies a built-in one so you can change its facts. When a product of yours turns up in the database later, the window offers to link the two, so your cuts count for it.
+Your own materials are copies of a type or product that you name yourself. They live in your FlatCraft settings folder and never go into the shipped data. Make them in Materials: "New material..." starts one from the closest type, and "Make my own copy" copies a built-in one so you can change its facts. When a product of yours turns up in the database later, Materials offers to link the two, so your cuts count for it.
 
 ## Your setting and FlatCraft's suggestion
 
@@ -44,12 +44,19 @@ Two more rules:
 - A setting belongs to the blade in the machine. Pick the blade in Machines; a setting made with another blade is not used, and it comes back when that blade is in again.
 - Only a job that ran to the end can be rated. For a job that stopped half way, send it again and rate that one.
 
-## The Materials window
+## The Materials workspace
 
-Window > Materials (Cmd+Shift+M on a Mac, Ctrl+Shift+M on Windows and Linux), the button next to the material on the Job card, "Browse materials..." in the picker and the Materials row in Settings open it.
+The materials have a workspace of their own. These ways lead there:
 
-- The list: every type and product with your setting, FlatCraft's suggestion, the blade, how sure it is, the thickness, the backing and the mat tack, in your machine's numbers or in grams and mm/s. Search and filter by type, brand and what you know. Click a column to sort. Double-click a row or press Enter to use it in the job you have open.
-- The details: your setting, the suggestion with the range that cuts, "Use this" and Lower, Standard and Higher for this job. Then the actions: Use in this job, Save as my setting (for a setting you already know), Cut a force ladder, Narrow it down, Add a result (for a cut you made with another app) and Make my own copy. Link to, Edit and Delete are always there. They work for your own materials. For a built-in one they are dimmed, and their card says why. Under them the facts, the tips, your notes and every rated cut. Leave a cut of yours out of the fit, or hide a report that does not match what you see.
+- Pick Materials in the workspace list, or press Cmd+6 (Ctrl+6 on Windows and Linux) or Cmd+Shift+M (Ctrl+Shift+M).
+- "Browse materials..." at the end of the material picker, and the button next to the material on the Job card.
+- "Edit this material" in Prepare, on the Material card on the left and in the Material list of the Prepare bar.
+- "Go to Materials" in Settings.
+
+Materials works on the step you came from. The line at the top names it, like "Puts materials on: Felt coasters" or, in a design with more steps, "Puts materials on: Kiss cut of Felt coasters". The button beside it takes you back to where you were. When you come from Home you only look around: click the tab of an open design to work on it.
+
+- The list: every type and product with your setting, FlatCraft's suggestion, the blade, how sure it is, the thickness, the backing and the mat tack, in your machine's numbers or in grams and mm/s. Search and filter by type, brand and what you know. Click a column to sort. Double-click a row or press Enter to put it on the step named at the top.
+- The details: your setting, the suggestion with the range that cuts, "Use this" and Lower, Standard and Higher for this step. Then the actions: Use this material, Save as my setting (for a setting you already know), Cut a force ladder, Narrow it down, Add a result (for a cut you made with another app) and Make my own copy. Link to, Edit and Delete are always there. They work for your own materials. For a built-in one they are dimmed, and their card says why. Under them the facts, the tips, your notes and every rated cut. Leave a cut of yours out of the fit, or hide a report that does not match what you see.
 - The graph: speed across, force up in grams. Each type is a shaded area where it and its products cut. The picked material shows its starting value, "Start here" and every rated cut as a mark: round for worked, a triangle up for too shallow and down for too deep, filled for your own cuts and outlined for reports. A fresh install shows the 14 types as shaded areas and no dots yet.
 - Export machines (Cricut Design Space, Silhouette Studio and the others) show "-" for the values: they cut from their own app, so FlatCraft has no numbers for them.
 
@@ -72,7 +79,7 @@ Many sources are written for newer machines with an automatic blade. Their force
 - In the app: add a test pattern (Test pattern in the Create group of the ribbon, or Test patterns on Home) and pick "Force only", or switch on the force ladder in any test pattern. Its inspector sets the first force, the step between squares and how many squares (2 to 7); the hardest one must stay inside the plotter's force range.
 - For agents: `materials.force_ladder` adds a ladder for one material as a new step of the job: 7 squares around FlatCraft's suggestion, from about 70 to 140 percent of the suggested force in grams, kept inside the plotter's force range. With no suggestion yet it starts around the middle of the range.
 
-After the cut, "How did it go?" shows the ladder as a grid: one row per square, with "Not through", "Through, backing fine", "Backing cut" and "Skip". Rate the squares you peeled and skip the rest. FlatCraft learns from every rated square, and a worked square can become your setting with "Save as my setting" in the Materials window.
+After the cut, "How did it go?" shows the ladder as a grid: one row per square, with "Not through", "Through, backing fine", "Backing cut" and "Skip". Rate the squares you peeled and skip the rest. FlatCraft learns from every rated square, and a worked square can become your setting with "Save as my setting" in Materials.
 
 ## How we pick a value
 
@@ -128,7 +135,7 @@ The source numbers (S1 and so on) point to the list at the end.
 
 - Found: blade 2 (all sources), force 2 to 6, speed 4 to 8 (S1, S2, S4). One maker's chart gives force 2 for its thinnest film; most give 4 to 6.
 - Picked: blade 2, force 4, speed 5.
-- Mirror: iron-on is cut from the back with the clear, shiny carrier down, so the design is cut mirrored (S3, S11). The iron-on types have "Cut from the back" on. FlatCraft mirrors the cut itself: the Cut workspace asks once per job how to mirror it (Whole layout, Each group in place or Off), and Send waits for the answer. When a job gets its first iron-on step, or loses its last one, the answer is cleared: a job with no iron-on left is cut the right way round, and one with iron-on asks again. A second iron-on layer keeps the answer. The design stays the right way round in Prepare, so the tip says "Cut with the shiny carrier side down" and never asks you to mirror the design by hand.
+- Mirror: iron-on is cut from the back with the clear, shiny carrier down, so the design is cut mirrored (S3, S11). The iron-on types have "Cut from the back" on. FlatCraft mirrors the cut itself: Prepare asks once per job how to mirror it (Whole layout, Each group in place or Off), and Send waits for the answer. When a job gets its first iron-on step, or loses its last one, the answer is cleared: a job with no iron-on left is cut the right way round, and one with iron-on asks again. A second iron-on layer keeps the answer. The design stays the right way round in Layout, so the tip says "Cut with the shiny carrier side down" and never asks you to mirror the design by hand.
 
 ### `heat-transfer-vinyl-glitter` - Heat transfer vinyl (glitter)
 

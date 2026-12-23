@@ -954,7 +954,7 @@ fn open_in_materials_opens_the_material() {
         assert!(!card.contains("in the presets."), "{card}");
         assert!(!card.contains("next FlatCraft"), "{card}");
     }
-    assert!(job.contains("in the Materials window"), "{job}");
+    assert!(job.contains("in Materials, under Your notes"), "{job}");
 }
 
 /// Steady feed in the Material list is read-only and says how to change

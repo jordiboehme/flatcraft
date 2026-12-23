@@ -1,4 +1,4 @@
-//! The material database as the Materials window and agents read it: the
+//! The material database as Materials and agents read it: the
 //! list rows, one material's detail, the type envelopes of the graph, and
 //! the force ladder (spec Part 5 and Part 8).
 

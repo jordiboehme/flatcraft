@@ -296,7 +296,7 @@ fn a_guide_material_link_opens_the_sheets_material() {
         flatcraft_engine::patterns::GuideSetting::Overcut,
     ] {
         let card = flatcraft::ui::cut::guide_link_card(setting);
-        assert!(card.contains("Materials window"), "{card}");
+        assert!(card.contains("Opens your material in Materials"), "{card}");
         assert!(!card.contains("for good"), "{card}");
         assert!(!card.contains('\u{2014}'), "{card}");
     }

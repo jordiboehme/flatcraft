@@ -1729,9 +1729,9 @@ fn lines_with(phrases: &[&str], allowed: impl Fn(&std::path::Path, &str) -> bool
     bad
 }
 
-/// Ways to say where the presets, the mats and the machines were before
-/// they got the workspace Machines.
-const OLD_PLACES: [&str; 10] = [
+/// Ways to say where the presets, the mats, the machines and the materials
+/// were before they got the workspaces Machines and Materials.
+const OLD_PLACES: [&str; 12] = [
     "under Profiles",
     "in Profiles",
     "Settings, Plotters",
@@ -1742,6 +1742,8 @@ const OLD_PLACES: [&str; 10] = [
     "in Manage machines",
     "Use Manage machines",
     "Open Settings to fix",
+    "Materials window",
+    "Use in this job",
 ];
 
 /// Every text, card, refusal and agent description leads to where a thing

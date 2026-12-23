@@ -2217,11 +2217,11 @@ pub fn guide_link_card(setting: GuideSetting) -> String {
     let name = setting.name();
     if setting == GuideSetting::Overcut {
         format!(
-            "Opens your material in the Materials window. The {name} is one of its facts: make your own copy there and change it, then cut the test again."
+            "Opens your material in Materials. The {name} is one of its facts: make your own copy there and change it, then cut the test again."
         )
     } else if setting.in_material() {
         format!(
-            "Opens your material in the Materials window: your setting and what FlatCraft suggests. Try another {name} for this job in the Material group of the Prepare bar, in small steps, and cut the test again. Rate the cut that works, and it becomes your setting."
+            "Opens your material in Materials: your setting and what FlatCraft suggests. Try another {name} for this step in the Material group of the Prepare bar, in small steps, and cut the test again. Rate the cut that works, and it becomes your setting."
         )
     } else {
         format!(
@@ -2338,8 +2338,8 @@ fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
                         .inner;
                     super::groups::card(&r, &label, &guide_link_card(line.setting), why, false);
                     if r.clicked() {
-                        // A material setting opens the material in the
-                        // Materials window, a plotter setting the plotter.
+                        // A material setting opens the material in
+                        // Materials, a plotter setting the plotter.
                         let target = if line.setting.in_material() {
                             material
                                 .clone()

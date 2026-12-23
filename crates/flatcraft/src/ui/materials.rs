@@ -368,13 +368,13 @@ pub const PICKER_HINT: &str = "What you cut. It sets the speed, force and passes
 pub enum Pick {
     /// Another material, by id.
     Material(String),
-    /// "Browse materials...": the Materials window.
+    /// "Browse materials...": the way to Materials.
     Browse,
 }
 
 impl Pick {
     /// The action of a pick in a picker whose current material is
-    /// `current`: "Browse materials..." opens the Materials window on it;
+    /// `current`: "Browse materials..." goes to Materials with it picked;
     /// `None` for a material (the caller sets it).
     pub fn browse_action(&self, current: &str) -> Option<Action> {
         (*self == Pick::Browse).then(|| Action::OpenMaterials {
@@ -412,7 +412,7 @@ pub const RECENT: &str = "Recent";
 /// Its card.
 pub const RECENT_HINT: &str = "The last materials you cut, on any machine, newest first. Back to an old favourite in one click.";
 /// The heading over the materials that worked on this machine (the same
-/// words as the Materials window's filter).
+/// words as the filter in Materials).
 pub const TRIED_HERE: &str = super::materials_window::text::TRIED_HERE;
 /// Its card.
 pub const TRIED_HERE_HINT: &str = "Materials that cut well on this machine before: a cut you rated as worked, or values you saved as your setting.";

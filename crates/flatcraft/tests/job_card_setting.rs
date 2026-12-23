@@ -242,7 +242,7 @@ fn with_a_setting_both_lines_and_use_this() {
         &mut h,
         Role::Button,
         text::USE_THIS,
-        "Try the suggestion for this job. If it works, it becomes your setting."
+        "Try the suggestion for this step. If it works, it becomes your setting."
     ));
     assert!(card_says(
         &mut h,
@@ -542,7 +542,7 @@ fn lower_standard_higher_and_save_as_my_setting_sit_in_advanced() {
         ));
     }
     // The buttons set the machine's own numbers, whatever the window shows.
-    assert!(text::LSH_HINT.contains("even when the Materials window shows grams"));
+    assert!(text::LSH_HINT.contains("even when Materials shows grams"));
     let before = undo_steps(&s);
     press(&mut h, text::HIGHER);
     let step = active_step(&s);

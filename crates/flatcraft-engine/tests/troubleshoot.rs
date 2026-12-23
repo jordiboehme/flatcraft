@@ -220,7 +220,7 @@ fn notes_and_the_last_good_cut_come_first() {
     );
     // The removed Settings page is not where material notes change.
     let hint = &item(&c, Check::Notes).hint;
-    assert!(hint.contains("in the Materials window"), "{hint}");
+    assert!(hint.contains("in Materials, under Your notes"), "{hint}");
     assert!(!hint.contains("come with"), "{hint}");
     assert!(!hint.contains("in the presets."), "{hint}");
     // The brief's own words.

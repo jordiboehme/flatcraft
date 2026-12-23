@@ -1156,7 +1156,7 @@ pub fn pen_why(snap: &Snapshot) -> Option<&'static str> {
 }
 
 /// The card of the Blade line while it shows the material's suggestion.
-pub const BLADE_CARD: &str = "How deep to set the blade by hand on this plotter, as the material suggests. Turn the blade's cap to this number before you cut. It comes from the material: your setting, else FlatCraft's suggestion. To use another depth for one step, set the step's blade setting in Layout; the Materials window shows the material's values with each blade setting.";
+pub const BLADE_CARD: &str = "How deep to set the blade by hand on this plotter, as the material suggests. Turn the blade's cap to this number before you cut. It comes from the material: your setting, else FlatCraft's suggestion. To use another depth for one step, set the step's blade setting in Layout; Materials shows the material's values with each blade setting.";
 
 /// The card of the Blade line while it shows the step's own setting.
 pub const BLADE_STEP_CARD: &str = "How deep to set the blade by hand on this plotter for this step. Turn the blade's cap to this number before you cut. This step has its own blade setting; change it in Layout, in the step's settings, or pick From the material there.";

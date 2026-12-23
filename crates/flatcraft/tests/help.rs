@@ -1035,7 +1035,7 @@ fn readme_names_the_materials_window() {
     let guide = std::fs::read_to_string(root.join("docs/materials.md"))
         .unwrap()
         .to_lowercase();
-    assert!(guide.contains("materials window"));
+    assert!(guide.contains("the materials workspace"));
     for (file, text) in [("README.md", &lower), ("docs/materials.md", &guide)] {
         for gone in [
             "thumbs",

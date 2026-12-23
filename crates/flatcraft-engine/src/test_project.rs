@@ -139,7 +139,7 @@ pub fn open(s: &mut Session, test: &MatTest) -> Result<TestProject, CommandError
             material: here.map_or(from.material_name, |m| m.display_name()),
         });
     };
-    // The Materials window can ask for another material than the design's:
+    // Materials can ask for another material than the design's:
     // then neither the label nor the mirror answer is about it.
     let same = here.is_some_and(|m| m.id == *material);
     in_project(s, Some(new), |s| {
