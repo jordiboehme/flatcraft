@@ -851,6 +851,7 @@ fn plan_view(
     let none = std::collections::HashMap::new();
     if let Some((run, t_mm)) = sim {
         let input = crate::ui::simulate::DrawInput {
+            travel: true,
             view: &view,
             mat: mat_rgb,
             contrast,
