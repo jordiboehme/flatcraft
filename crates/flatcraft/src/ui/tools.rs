@@ -2710,6 +2710,11 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
         "How far the outline sits from the edge of the original. 2 to 3 mm makes a good sticker border.",
     ),
     (
+        super::offset_card::LINES,
+        super::offset_card::THICKNESS,
+        "How wide the line gets, from edge to edge. 1.5 mm suits handwriting. The preview shows when loops close.",
+    ),
+    (
         "object.offset",
         "side",
         "Where the new outline goes. Outside: around the outside, a bit bigger: a sticker border or a backing piece. Inside: inside the edge, a bit smaller: thinner letters or an inset. Thin parts can disappear. Both sides: two cuts, one outside and one inside: a band that follows the edge, like a frame.",

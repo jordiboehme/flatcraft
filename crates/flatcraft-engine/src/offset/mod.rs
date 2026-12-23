@@ -188,8 +188,7 @@ pub fn input_of(sources: &[&Object], params: Params) -> Input {
 }
 
 /// True when an outline of `sources` finds lines and no area: they get a
-/// thickness instead of a border.
-/// It stops at the first path with an area.
+/// thickness instead of a border. It stops at the first path with an area.
 pub fn only_lines(sources: &[&Object]) -> bool {
     let mut lines = false;
     for o in sources {
@@ -204,6 +203,23 @@ pub fn only_lines(sources: &[&Object]) -> bool {
         }
     }
     lines
+}
+
+/// True when an outline of `sources` finds a line. It looks only at the
+/// paths without a fill: a filled one gives a line only where it is a
+/// sliver, and finding those takes long.
+pub fn has_lines(sources: &[&Object]) -> bool {
+    sources.iter().any(|o| {
+        let placement = o.transform.affine(o.local_bounds);
+        o.geometry
+            .iter()
+            .filter(|p| p.paint.fill.is_none())
+            .any(|p| {
+                !crate::cutgeom::painted(p, &o.cut, placement, TOLERANCE_MM, min_width_mm())
+                    .lines
+                    .is_empty()
+            })
+    })
 }
 
 /// The subpaths of `path` flattened within `TOL/4`. A subpath is closed

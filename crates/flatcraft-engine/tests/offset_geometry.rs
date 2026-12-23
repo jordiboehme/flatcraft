@@ -922,3 +922,14 @@ fn only_lines_tells_lines_from_shapes() {
     assert!(!only_lines(&[&empty]));
     assert!(only_lines(&[&empty, get(a)]));
 }
+
+#[test]
+fn has_lines_finds_a_line_beside_a_shape() {
+    let mut s = common::session(&common::dirs());
+    let stroke = r##"<path d="M1 1 L9 9" fill="none" stroke="#000" stroke-width="0.1"/>"##;
+    let a = svg_object(&mut s, "line", 10.0, stroke, 0.0, 0.0);
+    let b = square_object(&mut s, "square", 10.0, 20.0, 0.0);
+    let get = |id| s.doc().document.get(ObjectId(id)).unwrap();
+    assert!(has_lines(&[get(a)]) && has_lines(&[get(b), get(a)]));
+    assert!(!has_lines(&[get(b)]) && !has_lines(&[]));
+}

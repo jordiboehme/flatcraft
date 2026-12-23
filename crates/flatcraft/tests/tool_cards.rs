@@ -13,7 +13,7 @@ use egui::{Event, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::arrange::{self, KINDS, PanelKind};
 use flatcraft::ui::inspector::tool_card::{self, FieldKind};
-use flatcraft::ui::{prepare, tools};
+use flatcraft::ui::{offset_card, prepare, tools};
 use flatcraft_engine::commands::meta;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::Origin;
@@ -216,6 +216,7 @@ fn every_tool_param_has_label_unit_range_and_card() {
         (arrange::COPY.owner, arrange::COPY.id),
         (arrange::ROWS.owner, arrange::ROWS.key),
         (arrange::CENTRE.owner, arrange::CENTRE.key),
+        (offset_card::LINES, offset_card::THICKNESS),
     ];
     for (owner, key, text) in tools::FIELD_CARDS {
         assert!(!text.contains(EM_DASH), "{owner} {key}");
