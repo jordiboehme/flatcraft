@@ -169,6 +169,7 @@ fn a_hundred_turns_and_flips_leave_no_drift() {
             distance_mm: 3.0,
             side: Side::Outside,
             corners: Corners::Round,
+            ends: None,
             fill_holes: true,
         },
     ));

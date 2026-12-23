@@ -286,3 +286,35 @@ fn a_detached_outline_reopens_with_the_same_lines() {
         );
     }
 }
+
+/// A file of 0.4.0 has no line ends: the outline opens with the rings it
+/// had, a very short line with sharp corners too.
+#[test]
+fn a_sharp_outline_without_ends_opens_with_the_same_rings() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><path d="M5 5 L5.5 5" fill="none" stroke="#000" stroke-width="0.1"/></svg>"##;
+    let r = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "name": "i", "svg": svg }),
+    );
+    let r = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [r["id"]], "distance_mm": 1.5, "corners": "sharp" }),
+    );
+    let id = r["created"][0].as_u64().unwrap();
+    let path = d.out.path().join("old.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    edit_outline(&path, |x| {
+        x["offset"].as_object_mut().unwrap().remove("ends");
+    });
+    let (mut s, _) = open(&d, &path);
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    assert_eq!(o.offset.as_ref().unwrap().ends, None);
+    let b = &state_of(&mut s, id)["bounds_mm"];
+    let side = |a: &str, z: &str| b[z].as_f64().unwrap() - b[a].as_f64().unwrap();
+    let (w, h) = (side("x0", "x1"), side("y0", "y1"));
+    assert!((w - 3.5).abs() < 1e-3 && (h - 3.0).abs() < 1e-3, "{b}");
+}

@@ -8,10 +8,13 @@
 //! 2. Offset: Outside grows the area by `d`, Inside shrinks it by `d`,
 //!    Both is the grown area minus the shrunk one.
 //! 3. Lines: for Outside and Both each line becomes a band of width `2 d`
-//!    (round caps for Round corners, square caps for Sharp). A band is
+//!    with the ends of [`Params::ends`] (when not set: round for Round
+//!    corners, square for Sharp). A band is
 //!    already the area within `d` of its line, so it joins the grown area
 //!    and is not grown again. A line of one point (a dot) becomes a disc of
-//!    radius `d` (a square of side `2 d` for Sharp). A line adds to the
+//!    radius `d` (a square of side `2 d` when the ends are not round); so
+//!    does a line shorter than `d` whose ends are set to square or flat,
+//!    or it would be a sliver across. A line adds to the
 //!    outside only: for Inside it adds nothing, and the inner ring of Both
 //!    is the shrunk area alone.
 //! 4. The grown area and the bands are united again, so islands that now
@@ -50,7 +53,7 @@ use std::sync::{Arc, Mutex};
 
 use flatcraft_core::document::Object;
 use flatcraft_core::geometry::{CutPath, Paint};
-use flatcraft_core::offset::{Corners, DISTANCE_MM, Offset, Side};
+use flatcraft_core::offset::{Corners, DISTANCE_MM, Ends, Offset, Side};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::core::solver::Solver;
@@ -97,6 +100,8 @@ pub struct Params {
     pub distance_mm: f64,
     pub side: Side,
     pub corners: Corners,
+    /// How lines end; `None`: by the corners, as before 0.5.0.
+    pub ends: Option<Ends>,
     pub fill_holes: bool,
 }
 
@@ -106,6 +111,7 @@ impl Params {
             distance_mm: o.distance_mm,
             side: o.side,
             corners: o.corners,
+            ends: o.ends,
             fill_holes: o.fill_holes,
         }
     }
@@ -179,6 +185,25 @@ pub fn input_of(sources: &[&Object], params: Params) -> Input {
         lines,
         params,
     }
+}
+
+/// True when an outline of `sources` finds lines and no area: they get a
+/// thickness instead of a border.
+/// It stops at the first path with an area.
+pub fn only_lines(sources: &[&Object]) -> bool {
+    let mut lines = false;
+    for o in sources {
+        let placement = o.transform.affine(o.local_bounds);
+        for path in o.geometry.iter() {
+            let painted =
+                crate::cutgeom::painted(path, &o.cut, placement, TOLERANCE_MM, min_width_mm());
+            if !painted.area.is_empty() {
+                return false;
+            }
+            lines |= !painted.lines.is_empty();
+        }
+    }
+    lines
 }
 
 /// The subpaths of `path` flattened within `TOL/4`. A subpath is closed
@@ -284,6 +309,7 @@ fn hash_of(input: &Input) -> u64 {
     p.distance_mm.to_bits().hash(&mut h);
     p.side.key().hash(&mut h);
     p.corners.key().hash(&mut h);
+    p.ends.map(Ends::key).hash(&mut h);
     p.fill_holes.hash(&mut h);
     h.finish()
 }
@@ -392,7 +418,7 @@ pub fn compute(input: &Input) -> Outline {
     // grown area and is not grown again.
     let grown = || {
         let mut grown = offset(d);
-        grown.extend(line_areas(&input.lines, d, p.corners));
+        grown.extend(line_areas(&input.lines, &p));
         holes_filled(overlay(&grown, &[], OverlayRule::Subject), p.fill_holes)
     };
     let shrunk = || overlay(&offset(-d), &[], OverlayRule::Subject);
@@ -429,7 +455,14 @@ fn holes_filled(mut shapes: Vec<Shape>, fill_holes: bool) -> Vec<Shape> {
 
 /// The lines as areas of width `2 d`: one stroke for the open lines, one
 /// for the closed ones.
-fn line_areas(lines: &[Line], d: f64, corners: Corners) -> Vec<Contour> {
+fn line_areas(lines: &[Line], p: &Params) -> Vec<Contour> {
+    let d = p.distance_mm;
+    let ends = p.ends.unwrap_or(match p.corners {
+        Corners::Round => Ends::Round,
+        Corners::Sharp => Ends::Square,
+    });
+    // Only when the ends are set, so an older outline keeps its rings.
+    let short_is_a_dot = matches!(p.ends, Some(Ends::Square | Ends::Flat));
     let mut out = Vec::new();
     // Repeated points say nothing; a line left with one point is a dot.
     let lines: Vec<(Contour, bool)> = lines
@@ -440,6 +473,9 @@ fn line_areas(lines: &[Line], d: f64, corners: Corners) -> Vec<Contour> {
             if l.closed && points.len() > 1 && points.first() == points.last() {
                 points.pop();
             }
+            if short_is_a_dot && !l.closed && points.len() > 1 && length(&points) < d {
+                points = vec![middle(&points)];
+            }
             (points, l.closed)
         })
         .collect();
@@ -447,7 +483,7 @@ fn line_areas(lines: &[Line], d: f64, corners: Corners) -> Vec<Contour> {
         lines
             .iter()
             .filter(|(points, _)| points.len() == 1)
-            .map(|(points, _)| dot(points[0], d, corners)),
+            .map(|(points, _)| dot(points[0], d, ends)),
     );
     for closed in [false, true] {
         let paths: Vec<&Contour> = lines
@@ -458,12 +494,14 @@ fn line_areas(lines: &[Line], d: f64, corners: Corners) -> Vec<Contour> {
         if paths.is_empty() {
             continue;
         }
-        let (cap, join) = match corners {
-            Corners::Round => (
-                LineCap::Round(round_step(d)),
-                LineJoin::Round(round_step(d)),
-            ),
-            Corners::Sharp => (LineCap::Square, LineJoin::Miter(miter_angle())),
+        let cap = match ends {
+            Ends::Round => LineCap::Round(round_step(d)),
+            Ends::Square => LineCap::Square,
+            Ends::Flat => LineCap::Butt,
+        };
+        let join = match p.corners {
+            Corners::Round => LineJoin::Round(round_step(d)),
+            Corners::Sharp => LineJoin::Miter(miter_angle()),
         };
         let style = StrokeStyle::new(2.0 * d)
             .start_cap(cap.clone())
@@ -475,18 +513,34 @@ fn line_areas(lines: &[Line], d: f64, corners: Corners) -> Vec<Contour> {
     out
 }
 
-/// The area within `d` of the point `c`: a disc with its points on the
-/// circle, `round_step(d)` apart, or a square of side `2 d` for Sharp.
+/// The length of an open line, in mm.
+fn length(points: &Contour) -> f64 {
+    points
+        .windows(2)
+        .map(|w| (w[0][0] - w[1][0]).hypot(w[0][1] - w[1][1]))
+        .sum()
+}
+
+/// The middle of the box around `points`.
+fn middle(points: &Contour) -> [f64; 2] {
+    [0, 1].map(|k| {
+        let of = |f: fn(f64, f64) -> f64, start| points.iter().map(|p| p[k]).fold(start, f);
+        (of(f64::min, f64::INFINITY) + of(f64::max, f64::NEG_INFINITY)) / 2.0
+    })
+}
+
+/// The dot at `c`: a disc of radius `d` with its points on the circle,
+/// `round_step(d)` apart, for round ends, else a square of side `2 d`.
 /// Counter-clockwise, like the outer contours i_overlay gives.
-fn dot(c: [f64; 2], d: f64, corners: Corners) -> Contour {
-    match corners {
-        Corners::Sharp => vec![
+fn dot(c: [f64; 2], d: f64, ends: Ends) -> Contour {
+    match ends {
+        Ends::Square | Ends::Flat => vec![
             [c[0] - d, c[1] - d],
             [c[0] + d, c[1] - d],
             [c[0] + d, c[1] + d],
             [c[0] - d, c[1] + d],
         ],
-        Corners::Round => {
+        Ends::Round => {
             let n = (std::f64::consts::TAU / round_step(d)).ceil() as usize;
             (0..n)
                 .map(|k| {
