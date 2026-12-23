@@ -4204,11 +4204,6 @@ fn undo_in_the_notice(h: &mut AppHarness) {
 /// several; its card has all of a line that is cut short.
 #[test]
 fn the_line_names_the_step_and_the_design() {
-    assert_eq!(text::target(None, "Felt coasters"), "Felt coasters");
-    assert_eq!(
-        text::target(Some(2), "Felt coasters"),
-        "Step 2 of Felt coasters"
-    );
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -4224,15 +4219,60 @@ fn the_line_names_the_step_and_the_design() {
     let heads = in_window(&h, Role::Button, text::COL_BRAND).rect();
     assert!(line.bottom() <= heads.top(), "{line:?} {heads:?}");
 
+    // Several steps: the name of the active one, as Prepare shows it.
+    let on = |what: &str| format!("Puts materials on: {what}");
+    let ids = |s: &SharedSession| -> Vec<u32> {
+        let g = s.lock().unwrap();
+        g.doc().document.job.steps.iter().map(|x| x.id.0).collect()
+    };
     run_cmd(&s, "steps.add", json!({}));
-    let second = s.lock().unwrap().doc().document.job.steps[1].id.0;
+    let [first, second] = ids(&s)[..] else {
+        panic!("two steps")
+    };
     show_step(&s, second);
     h.run_plan();
-    assert!(says(&h, "Puts materials on: Step 2 of Untitled 1"));
-    // Its place in the job counts, not its id.
+    assert!(says(&h, &on("Step 2 of Untitled 1")));
+    // Moved to the front it keeps its name.
     run_cmd(&s, "steps.move", json!({ "id": second, "index": 0 }));
     h.run_plan();
-    assert!(says(&h, "Puts materials on: Step 1 of Untitled 1"));
+    assert!(says(&h, &on("Step 2 of Untitled 1")), "moved");
+    // Renamed.
+    run_cmd(&s, "steps.set", json!({ "id": second, "name": "Kiss cut" }));
+    h.run_plan();
+    assert!(says(&h, &on("Kiss cut of Untitled 1")), "renamed");
+    // Two of one name: the place in the job tells them apart.
+    run_cmd(&s, "steps.add", json!({}));
+    let new = ids(&s).into_iter().find(|id| ![first, second].contains(id));
+    let third = new.expect("a third step");
+    run_cmd(&s, "steps.move", json!({ "id": third, "index": 2 }));
+    run_cmd(&s, "steps.set", json!({ "id": third, "name": "Kiss cut" }));
+    show_step(&s, second);
+    h.run_plan();
+    assert!(
+        says(&h, &on("Kiss cut (1 of 3) of Untitled 1")),
+        "the first"
+    );
+    show_step(&s, third);
+    h.run_plan();
+    assert!(says(&h, &on("Kiss cut (3 of 3) of Untitled 1")), "the last");
+    // The notice says it the same way.
+    pick(&mut h, "vellum");
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    let said = "Vellum is on Kiss cut (3 of 3) of Untitled 1 now. Locked and loaded.";
+    assert_eq!(notices(&h), [said]);
+    app_mut(&mut h).ui.toasts.clear();
+    // Deleted: one of the name is left, then one step.
+    run_cmd(&s, "steps.remove", json!({ "id": third }));
+    show_step(&s, second);
+    h.run_plan();
+    assert!(
+        says(&h, &on("Kiss cut of Untitled 1")),
+        "one of the name left"
+    );
+    run_cmd(&s, "steps.remove", json!({ "id": first }));
+    h.run_plan();
+    assert!(says(&h, &on("Untitled 1")), "one step left");
 
     // A saved design has its file's name; a long one is cut, and whole in
     // the card.
@@ -4243,7 +4283,7 @@ fn the_line_names_the_step_and_the_design() {
         st_mut(&mut h).view = view;
         h.set_size(egui::vec2(900.0, 900.0));
         h.run_plan();
-        let whole = text::target_line(&text::target(Some(1), long.trim()));
+        let whole = on(long.trim());
         let cut_short = common::painted(&h).iter().any(|shape| match shape {
             egui::Shape::Text(t) => t.galley.text() == whole && t.galley.elided,
             _ => false,

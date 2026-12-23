@@ -909,12 +909,17 @@ impl FlatCraftApp {
     }
 
     /// The name of what a material goes on: the design of `snap`, with the
-    /// place of its active step in the job when it has more than one.
+    /// name of its active step, as Prepare shows it, when it has several.
+    /// Steps of the same name get their place in the job.
     fn target_name(&self, snap: &Snapshot) -> String {
-        let step = (snap.steps.len() > 1)
-            .then(|| snap.steps.iter().position(|x| x.id == snap.active_step.0))
-            .flatten();
-        text::target(step.map(|i| i + 1), &self.doc_name(snap.doc_id))
+        let steps = &snap.steps;
+        let at = steps.iter().position(|x| x.id == snap.active_step.0);
+        let step = at.filter(|_| steps.len() > 1).map(|i| {
+            let name = steps[i].name.as_str();
+            let alone = steps.iter().filter(|x| x.name == name).count() == 1;
+            (name, (!alone).then_some((i + 1, steps.len())))
+        });
+        text::target(step, &self.doc_name(snap.doc_id))
     }
 
     /// Whether what `s` drew is still so: the person pressed while it

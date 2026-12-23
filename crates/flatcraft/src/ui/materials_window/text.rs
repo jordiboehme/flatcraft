@@ -136,12 +136,15 @@ pub const TROUBLESHOOT_OPEN_HINT: &str = "Closes this helper and goes to Materia
 
 // ---------------------------------------------------------------- what it works on
 
-/// What Materials puts a material on: "Step 2 of Felt coasters", or the
-/// design's name when it has one step. `step` counts from 1.
-pub fn target(step: Option<usize>, design: &str) -> String {
+/// What Materials puts a material on: "Kiss cut of Felt coasters", or the
+/// design's name when it has one step. `step` is the name of the step and,
+/// when another step has the same name, its place in the job's order and how
+/// many steps there are: "Kiss cut (2 of 3) of Felt coasters".
+pub fn target(step: Option<(&str, Option<(usize, usize)>)>, design: &str) -> String {
     match step {
-        Some(n) => format!("Step {n} of {design}"),
         None => design.to_string(),
+        Some((name, None)) => format!("{name} of {design}"),
+        Some((name, Some((at, of)))) => format!("{name} ({at} of {of}) of {design}"),
     }
 }
 /// The line at the top, and its card.
