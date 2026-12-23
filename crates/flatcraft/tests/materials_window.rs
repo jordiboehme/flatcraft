@@ -5264,6 +5264,35 @@ fn a_system_quit_waits_for_notes_that_cannot_be_saved() {
     drop(blocked);
 }
 
+/// Notes that are still being typed when the system quits are written
+/// first; only when that fails does the window ask.
+#[test]
+fn a_system_quit_writes_typed_notes_first() {
+    use flatcraft::os_quit::{OsQuit, Reply};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let q: &'static OsQuit = Box::leak(Box::new(OsQuit::new()));
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a.with_os_quit(q));
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    h.run_plan();
+    type_notes(&mut h, "Curls.");
+    let blocked = Blocked::new(&dir);
+    assert_eq!(q.decide(), Reply::Cancel, "they cannot be written");
+    assert!(close_the_window(&mut h), "the window stays");
+    h.run_plan();
+    assert_eq!(app(&h).ui.toasts.len(), 1, "and says why");
+    drop(blocked);
+    // The person goes on typing: that is written, and the system may quit.
+    type_notes(&mut h, "Slowly.");
+    assert_eq!(q.decide(), Reply::Now);
+    let stored = stored_notes(&s, "copy-paper").unwrap_or_default();
+    assert!(
+        stored.contains("Slowly.") && stored.contains("Curls."),
+        "{stored}"
+    );
+}
+
 /// Two clicks at `at` as fast as a hand can: with `one_frame` all of them in
 /// one frame, else a click in each of two frames.
 fn very_fast_double_click(h: &mut AppHarness, at: egui::Pos2, one_frame: bool) {
@@ -5543,4 +5572,32 @@ fn a_double_click_on_a_way_in_changes_no_view() {
             assert_eq!(looks(&h) == before, second, "{name}: {:?}", looks(&h));
         }
     }
+}
+
+/// The free room of a wide list goes to the Type column first, so the names
+/// of the built-in types show whole.
+#[test]
+fn a_wide_list_shows_the_type_names_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
+    open(&mut h);
+    let names: std::collections::BTreeSet<String> = {
+        let g = s.lock().unwrap();
+        g.materials
+            .data
+            .types()
+            .iter()
+            .map(|t| t.name.clone())
+            .collect()
+    };
+    let cut: Vec<String> = common::painted(&h)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.elided => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .filter(|t| names.contains(t))
+        .collect();
+    assert!(cut.is_empty(), "{cut:?}");
 }

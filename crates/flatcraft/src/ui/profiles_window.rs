@@ -239,10 +239,12 @@ pub struct ProfilesState {
 }
 
 /// The changes of a page: the preset `id` with the values `edit`, for
-/// `machine`.
+/// `machine`. What differs from `saved`, the preset as it was stored then,
+/// was typed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Typed {
     pub id: String,
+    pub saved: PlotterProfile,
     pub edit: PlotterProfile,
     pub machine: machines::MachineId,
     /// The preset that was asked for before the page drew them.
@@ -733,6 +735,7 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
         // is not a preset to edit.
         st.typed = None;
         let id = flatcraft_device::imitated_or_self(&id).to_string();
+        let back = st.again.take().filter(|b| b.id == id);
         let info = plotters.iter().find(|p| p.id == id);
         match (info, s.profiles.plotter_unchecked(&id)) {
             (Some(info), Ok(p)) => {
@@ -763,10 +766,12 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
                     edit: p,
                     root: root.map(Box::new),
                 });
-                if let Some(back) = st.again.take().filter(|b| b.id == id)
+                if let Some(back) = back
                     && let Some(d) = st.plotter.as_mut()
                 {
-                    d.edit = back.edit;
+                    // The preset may have changed since: only what was
+                    // typed comes back.
+                    values::follow(&mut d.edit, &back.saved, &back.edit);
                     st.made_for = Some(back.machine);
                     st.leave = back.then.map(Leave::Plotter);
                 }
@@ -775,6 +780,8 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
             (_, Err(e)) => {
                 st.plotter = None;
                 st.load_error = Some((Kind::Plotter, id, e.to_string()));
+                // The preset that was asked for since shows next.
+                st.want_plotter = back.and_then(|b| b.then);
             }
             (None, Ok(_)) => st.plotter = None,
         }

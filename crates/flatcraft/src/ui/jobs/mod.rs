@@ -25,6 +25,7 @@ use egui::{Sense, Ui, Vec2};
 use flatcraft_engine::cutlog::{self, CutEntry};
 use flatcraft_engine::jobs::state::{JobState, JobView, StepState};
 use flatcraft_engine::jobs::{FrozenJob, JobId};
+use flatcraft_engine::journal::{default_rest, unsaved_name};
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
 use flatcraft_engine::prefs::JobsListLimit;
 
@@ -37,6 +38,9 @@ use super::theme::Tokens;
 use super::{FlatCraftApp, lock};
 
 // ---------------------------------------------------------------- texts
+
+pub use flatcraft_engine::journal::UNSAVED;
+pub(crate) use flatcraft_engine::journal::person_name;
 
 /// The state of a job that went through to the end.
 pub const DONE: &str = "Done";
@@ -74,36 +78,6 @@ pub const NOTHING_TO_UNDO: &str =
 /// "Open the journal" and its card.
 pub const OPEN_JOURNAL: &str = "Open the journal";
 pub const OPEN_JOURNAL_CARD: &str = "Goes to the Journal: every job you ever sent, with its settings and where its project file is. Use it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again.";
-/// What a job of a design without a file reads as once its tab is
-/// closed: never the engine's own name for it.
-pub const UNSAVED: &str = "Unsaved design";
-
-/// What follows the engine's name of a job of a design without a file
-/// ([`flatcraft_engine::job::DEFAULT_NAME`]): "" or "-selection" (Send
-/// selected only); `None` for a job named after its file.
-fn default_rest(name: &str) -> Option<&str> {
-    let rest = name.strip_prefix(flatcraft_engine::job::DEFAULT_NAME)?;
-    (rest.is_empty() || rest == "-selection").then_some(rest)
-}
-
-/// [`UNSAVED`] for the engine's name `rest` follows ([`default_rest`]).
-fn unsaved_name(rest: &str) -> String {
-    if rest.is_empty() {
-        UNSAVED.to_string()
-    } else {
-        format!("{UNSAVED} (selection)")
-    }
-}
-
-/// The name a person sees for a job of the design `name`: [`UNSAVED`] for
-/// the engine's own name of a design without a file, else `name`.
-pub(crate) fn person_name(name: &str, has_file: bool) -> String {
-    match default_rest(name) {
-        Some(rest) if !has_file => unsaved_name(rest),
-        _ => name.to_string(),
-    }
-}
-
 /// Why Cancel is dimmed on a job that ran already.
 pub const NOT_QUEUED: &str =
     "Cancel takes a job out of the line before it runs. This one runs already: use Stop.";

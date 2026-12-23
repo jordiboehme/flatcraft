@@ -23,8 +23,8 @@
 //! one shows it large ([`job_picture`]).
 //!
 //! The person finds it as they left it: what was read, the search, the
-//! filters, the order, the pick, the scroll place and a half-written note
-//! stay while FlatCraft runs. Only the pictures are let go elsewhere, and
+//! filters, the order, the pick, the scroll place and the half-written note
+//! of each job stay while FlatCraft runs. Only the pictures are let go elsewhere, and
 //! the notice of a Remove goes ([`FlatCraftApp::pump_journal`]).
 //!
 //! Test machine jobs show only with the Developer switch on.
@@ -167,7 +167,6 @@ pub const REMOVE_FAILED: &str = "Could not remove the jobs: ";
 /// not be written.
 pub const PUT_BACK_FAILED: &str = "Could not put the jobs back: ";
 
-/// The notice after a Remove: "Removed 2 jobs from the journal."
 /// "Show the file" in the detail area.
 pub const SHOW_FILE: &str = "Show the file";
 pub const SHOW_FILE_CARD: &str =
@@ -286,6 +285,9 @@ pub const AGAIN_FROM_CARD: &str =
 pub const EARLIER_REMOVED_CARD: &str = "You removed the earlier job. Click to see it in the list of removed jobs, where you can put it back.";
 /// The line without the link when the journal does not have that job.
 pub const EARLIER_GONE: &str = "An earlier job that is not in the journal any more.";
+/// The same while a part of the journal could not be read: it may be there.
+pub const EARLIER_UNREAD: &str =
+    "An earlier job that is not in the journal any more, or in a part that could not be read.";
 /// The second line of a refusal when the job was run again from another:
 /// it may hold only one step of the design.
 pub const MAYBE_ONE_STEP: &str = "This job was run again from an earlier one, maybe only one step of it. The earlier job has the settings of all its steps: pick this job in the Journal and click the one after Run again from.";
@@ -361,6 +363,7 @@ pub fn sent_at(ts: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> String {
         .to_string()
 }
 
+/// The notice after a Remove: "Removed 2 jobs from the journal."
 pub fn removed(n: usize) -> String {
     if n == 1 {
         "Removed 1 job from the journal.".into()
@@ -379,6 +382,11 @@ pub fn put_back(n: usize) -> String {
 }
 
 // ---------------------------------------------------------------- sizes
+
+/// The id of the table, for the keyboard: Tab reaches it as one control.
+fn table_id() -> egui::Id {
+    egui::Id::unique("flatcraft-journal-table")
+}
 
 /// The height of a row.
 const ROW_H: f32 = jobs::ROW_H;
@@ -529,8 +537,9 @@ pub enum Earlier<'a> {
     Here(&'a CutEntry),
     /// The person removed it: Show removed lists it.
     Removed(&'a CutEntry),
-    /// The journal does not have it any more.
-    Gone,
+    /// The journal does not have it any more; `unread`: or it is in a part
+    /// that could not be read.
+    Gone { unread: bool },
 }
 
 /// The Journal's state.
@@ -590,11 +599,11 @@ pub struct JournalState {
     /// Where the last plain click or Cmd-click picked: a Shift-click picks
     /// from here.
     anchor: Option<String>,
-    /// The row (an index into the listed rows) the arrow keys moved the
-    /// pick to: the table scrolls it into view.
-    scroll_to: Option<usize>,
-    /// The table's scroll offset and height when it was drawn last.
-    view: Option<(f32, f32)>,
+    /// The row to scroll into view when the table draws next.
+    scroll_to: Option<ScrollTo>,
+    /// The table's scroll offset and height when it was drawn last, and how
+    /// many rows it had.
+    view: Option<(f32, f32, usize)>,
     /// Where the details were drawn last frame, under the panel's header;
     /// `None` while the panel is folded and in another workspace.
     pub detail: Option<Rect>,
@@ -608,11 +617,22 @@ pub struct JournalState {
     use_why: Option<(UseKey, Option<String>)>,
     /// The detail's text fields.
     edits: Edits,
+    /// The half-written notes of the jobs that are not picked, by entry id.
+    drafts: HashMap<String, String>,
     /// What the person asked for in the Details panel, to do after the
     /// frame drew.
     pub(super) asked: Vec<Do>,
     /// How often the whole list was walked ([`Self::list_walks`]).
     walks: std::cell::Cell<usize>,
+}
+
+/// Where the table scrolls to.
+#[derive(Debug, Clone, PartialEq)]
+enum ScrollTo {
+    Top,
+    /// The row of the entry with this id: jobs may come in before the table
+    /// draws, so its place is looked up then.
+    Row(String),
 }
 
 /// What [`JournalState::use_why`] was worked out for.
@@ -668,6 +688,7 @@ impl Default for JournalState {
             looked: None,
             use_why: None,
             edits: Edits::default(),
+            drafts: HashMap::new(),
             asked: Vec::new(),
             walks: std::cell::Cell::new(0),
         }
@@ -693,7 +714,7 @@ impl JournalState {
         }
         self.filters.clear();
         self.filters.recipes = true;
-        self.scroll_to = Some(0);
+        self.scroll_to = Some(ScrollTo::Top);
     }
 
     /// Picks nothing.
@@ -813,14 +834,18 @@ impl JournalState {
         self.picked.clear();
         self.picked.insert(id.clone());
         self.pick = vec![id.clone()];
-        self.anchor = Some(id);
-        self.scroll_to = Some(to);
+        self.anchor = Some(id.clone());
+        self.scroll_to = Some(ScrollTo::Row(id));
     }
 
     /// The scroll offset that shows the row `to` whole, from the table's
-    /// last offset and height; `None` when it shows already.
-    fn offset_for(&self, to: usize) -> Option<f32> {
-        let (offset, height) = self.view?;
+    /// last offset and height; `None` when it shows already or is not listed.
+    fn offset_for(&self, to: &ScrollTo) -> Option<f32> {
+        let (offset, height, _) = self.view?;
+        let to = match to {
+            ScrollTo::Top => 0,
+            ScrollTo::Row(id) => self.ids.iter().position(|i| i == id)?,
+        };
         let top = to as f32 * ROW_H;
         if top < offset {
             Some(top)
@@ -848,14 +873,15 @@ impl JournalState {
         Some(match self.loaded(id) {
             Some(of) if self.is_removed(id) => Earlier::Removed(of),
             Some(of) => Earlier::Here(of),
-            None => Earlier::Gone,
+            None => Earlier::Gone {
+                unread: (self.log.as_ref()).is_some_and(|l| !l.plain_diagnostics.is_empty()),
+            },
         })
     }
 
     /// Picks the entry `id` alone and scrolls to it. Turns Show removed on
     /// or off as it needs, and clears the filters when they hide it. For
-    /// the rest it is a pick like a click on the row: the text fields start
-    /// again.
+    /// the rest it is a pick like a click on the row.
     fn go_to(&mut self, id: &str, tz: &jiff::tz::TimeZone) {
         if self.loaded(id).is_none() {
             return;
@@ -873,7 +899,7 @@ impl JournalState {
         self.picked = BTreeSet::from([id.to_string()]);
         self.anchor = Some(id.to_string());
         self.list_picks();
-        self.scroll_to = self.ids.iter().position(|i| i == id);
+        self.scroll_to = Some(ScrollTo::Row(id.to_string()));
     }
 
     /// The entry `id` is a removed one.
@@ -1127,7 +1153,7 @@ pub(super) enum Do {
 }
 
 /// Before the panels draw: Up and Down move the pick, unless a dialog
-/// (`cx.modal`), a text field or an open list has the keys, also one of
+/// (`cx.modal`), another control or an open list has the keys, also one of
 /// the bar's footers ([`cut_bar::list_open`]). Then the rows
 /// follow what the bar changed in this frame, and the details what is
 /// picked now.
@@ -1135,7 +1161,10 @@ pub(crate) fn before_panels(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let ctx = ui.ctx();
     let st = &mut cx.app.ui.journal;
     let list_open = egui::Popup::is_any_open(ctx) || cut_bar::list_open(ctx);
-    if !cx.modal && !ctx.egui_wants_keyboard_input() && !list_open {
+    let elsewhere = ctx
+        .memory(|m| m.focused())
+        .is_some_and(|id| id != table_id());
+    if !cx.modal && !elsewhere && !list_open {
         for (key, down) in [(egui::Key::ArrowUp, false), (egui::Key::ArrowDown, true)] {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
                 st.step_pick(down);
@@ -1185,13 +1214,12 @@ impl FlatCraftApp {
     }
 
     /// What the detail area of the one picked job needs beyond the entry:
-    /// its text fields (filled for each new pick; they stay while a search
-    /// or a filter hides the job), whether its file is there
+    /// its text fields (filled for each new pick, with the note begun there;
+    /// they stay while a search or a filter hides the job), whether its file is there
     /// (asked on a thread, once per pick) and why Use on the open design is
     /// dimmed (worked out again when the pick or the open document changed).
     fn look_at_pick(&mut self, ctx: &egui::Context) {
         let w = &mut self.ui.journal;
-        w.files.take();
         let Some(id) = w.one_picked() else {
             w.looked = None;
             w.use_why = None;
@@ -1201,6 +1229,11 @@ impl FlatCraftApp {
             return;
         };
         if w.edits.id.as_deref() != Some(id.as_str()) {
+            let begun = w.drafts.remove(&id).unwrap_or_default();
+            let left = std::mem::take(&mut w.edits);
+            if let Some(job) = left.id.filter(|_| !left.note.trim().is_empty()) {
+                w.drafts.insert(job, left.note);
+            }
             w.edits = Edits {
                 id: Some(id.clone()),
                 // A document name may be longer than a recipe name.
@@ -1210,7 +1243,7 @@ impl FlatCraftApp {
                         .take(flatcraft_engine::session::MAX_RECIPE_NAME_CHARS)
                         .collect()
                 }),
-                note: String::new(),
+                note: begun,
             };
         }
         if let Some(file) = &e.path {
@@ -1420,12 +1453,14 @@ impl FlatCraftApp {
 
     /// While the Journal shows: reads the journal again when the session's
     /// cut log changed, takes a read that came in and lists its entries.
-    /// Elsewhere nothing is read, and in the first frame there the
-    /// pictures and the notices of a Remove go, with their Undo. Never call
+    /// Elsewhere nothing is read or asked, only the answers about files are
+    /// taken, and in the first frame there the pictures and the notices of a Remove go, with their Undo. Never call
     /// it while holding the session lock.
     pub(crate) fn pump_journal(&mut self, ctx: &egui::Context) {
         let here = self.ui.workspace == Workspace::Journal;
         let w = &mut self.ui.journal;
+        // In every workspace: a look may end after the person left.
+        w.files.take();
         let was = std::mem::replace(&mut w.here, here);
         if !here {
             if was {

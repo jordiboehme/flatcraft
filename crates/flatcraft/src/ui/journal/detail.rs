@@ -7,9 +7,9 @@ use flatcraft_engine::journal as log_view;
 
 use super::{
     ADD_NOTE, ADD_NOTE_CARD, AGAIN_FROM, AGAIN_FROM_CARD, Do, EARLIER_GONE, EARLIER_REMOVED_CARD,
-    Earlier, GONE, HOW_IT_ENDED, JournalState, KEEP, KEEP_CARD, MACHINE, MAT, NEW_NOTE,
-    NEW_NOTE_CARD, NO_FILE, NO_NAME_WHY, NO_WORDS_WHY, NONE_PICKED, NONE_PICKED_RAIL, NOT_SENT,
-    NOTES, NOTES_CARD, OLD_NOT_RATED, OPEN_FILE, OPEN_FILE_CARD, PLOTTER, RATING, RECIPE,
+    EARLIER_UNREAD, Earlier, GONE, HOW_IT_ENDED, JournalState, KEEP, KEEP_CARD, MACHINE, MAT,
+    NEW_NOTE, NEW_NOTE_CARD, NO_FILE, NO_NAME_WHY, NO_WORDS_WHY, NONE_PICKED, NONE_PICKED_RAIL,
+    NOT_SENT, NOTES, NOTES_CARD, OLD_NOT_RATED, OPEN_FILE, OPEN_FILE_CARD, PLOTTER, RATING, RECIPE,
     RECIPE_CARD, RECIPE_NAME, RECIPE_NAME_CARD, REMOVE_NOTE, REMOVE_NOTE_CARD, REMOVED_WHY, RENAME,
     RENAME_CARD, SAME_NAME_WHY, SENT, SHOW_FILE, SHOW_FILE_CARD, STEP_HEAD_CARDS, STEP_HEADS,
     UNPIN, UNPIN_CARD, UNSAVED_CHANGES, USE, USE_CARD, USE_GONE, USE_HERE, USE_HERE_EMPTY,
@@ -26,7 +26,8 @@ use crate::ui::{FlatCraftApp, jobs, lock, metrics, outcome};
 
 /// The detail's text fields, for the picked entry they were filled for:
 /// the recipe name starts as the recipe's name (else the document's), the
-/// new note empty. A new pick fills them again; a new read does not.
+/// new note as far as it was written before. A new pick fills them again; a
+/// new read does not.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Edits {
     pub(super) id: Option<String>,
@@ -462,7 +463,7 @@ pub(super) fn detail_facts(app: &FlatCraftApp) -> DetailFacts {
 /// The name of the design of `e`, as Jobs shows it: "Unsaved design"
 /// without a file.
 pub(crate) fn design_name(e: &CutEntry) -> String {
-    jobs::person_name(&e.document, e.path.is_some())
+    flatcraft_engine::journal::design_name(e)
 }
 
 /// The name of `e` on the rail and in its row: its recipe's, else its
@@ -483,8 +484,9 @@ fn earlier_ui(
     let (of, mark, hint) = match earlier {
         Earlier::Here(of) => (of, "", AGAIN_FROM_CARD),
         Earlier::Removed(of) => (of, " (removed)", EARLIER_REMOVED_CARD),
-        Earlier::Gone => {
-            ui.add(egui::Label::new(RichText::new(EARLIER_GONE).color(t.text_dim)).wrap());
+        Earlier::Gone { unread } => {
+            let line = if unread { EARLIER_UNREAD } else { EARLIER_GONE };
+            ui.add(egui::Label::new(RichText::new(line).color(t.text_dim)).wrap());
             return;
         }
     };

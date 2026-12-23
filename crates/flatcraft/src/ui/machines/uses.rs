@@ -746,6 +746,7 @@ impl FlatCraftApp {
             return;
         };
         let (preset, edit) = (d.id.clone(), d.edit.clone());
+        let saved = d.saved.clone();
         let (on_it, said) = {
             let s = lock(&self.session);
             let Some(m) = s.machines.get(id) else {
@@ -756,6 +757,7 @@ impl FlatCraftApp {
         };
         let typed = presets::Typed {
             id: preset.clone(),
+            saved,
             edit: edit.clone(),
             machine: id.clone(),
             then: None,

@@ -1910,3 +1910,18 @@ fn make_it_again_without_a_file_says_it_was_never_saved() {
         "{texts:?}"
     );
 }
+
+/// The card of a recipe of a design without a file has the shown name, not
+/// the engine's.
+#[test]
+fn the_recipe_card_names_an_unsaved_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let own = flatcraft_engine::job::DEFAULT_NAME;
+    let e = cut("c-0", own, "2026-12-10T10:00:00Z", None);
+    pinned(&dir, &e, "Best one");
+    let mut h = home_window(&dir, &s);
+    let says = jn::recipe_of("Unsaved design");
+    assert!(card_shows(&mut h, Role::Label, "Best one", &says));
+    assert!(h.query_by_label_contains(own).is_none());
+}

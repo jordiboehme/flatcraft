@@ -269,7 +269,7 @@ fn fill_only_hairline_sliver_is_dropped_with_warning() {
     let r = run(&mut s, "job.preview", json!({}));
     assert!(
         warnings(&r).contains(
-            &"'thin': 1 filled sliver is thinner than 0.125 mm and is not cut.".to_string()
+            &"'thin': FlatCraft leaves out 1 part thinner than 0.125 mm, because a blade cannot cut around it. That is normal for very fine details.".to_string()
         ),
         "{r}"
     );
@@ -679,7 +679,7 @@ fn a_fill_only_compound_sliver_is_dropped_with_the_warning() {
     assert!(
         p["warnings"]
             .to_string()
-            .contains("'frame': 1 filled sliver is thinner than 0.125 mm and is not cut."),
+            .contains("'frame': FlatCraft leaves out 1 part thinner than 0.125 mm, because a blade cannot cut around it. That is normal for very fine details."),
         "{p}"
     );
     assert_eq!(codes(&c), ["thin_slivers"], "{c}");

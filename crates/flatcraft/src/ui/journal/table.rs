@@ -12,7 +12,7 @@ use super::detail::{design_name, job_name, not_rated_why};
 use super::{
     COL_DOCUMENT, COL_END, COL_MACHINE, COL_MATERIAL, COL_RATING, COL_WHEN, EMPTY, FAILED_READ,
     JournalState, LOADING, NO_REMOVED, NONE_MATCH, PARTLY_READ, PARTLY_READ_LEAD, ROW_H, SORT_CARD,
-    SORTED_DOWN, SORTED_UP, end_of, listed, recipe_of,
+    SORTED_DOWN, SORTED_UP, end_of, listed, recipe_of, table_id,
 };
 use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
@@ -21,7 +21,7 @@ use crate::ui::job_picture::{self, OnePicture, Picture};
 use crate::ui::jobs::tree::CUT_AGAIN_MARK;
 use crate::ui::picks::{Picks, pickable_row_with};
 use crate::ui::theme::Tokens;
-use crate::ui::{jobs, metrics, outcome};
+use crate::ui::{Workspace, jobs, metrics, outcome};
 
 /// The columns (fixed sizes, see docs/design/ui-rules.md). Each holds the
 /// room before its text ([`GAP`]).
@@ -195,7 +195,7 @@ fn row_ui(
             text(ui, RichText::new(list_when(&e.date, tz)).color(dim));
         });
         cell(ui, cols.doc, |ui| match under(e) {
-            Some(second) => two_lines(ui, t, &job_name(e), &second, dim),
+            Some(second) => two_lines(ui, t, &job_name(e), &second, e.again_of.is_some(), dim),
             None => {
                 text(ui, RichText::new(&design).color(t.text).strong());
             }
@@ -257,9 +257,37 @@ fn row_name(t: &Tokens, e: &CutEntry, tz: &jiff::tz::TimeZone) -> String {
     parts.join(", ")
 }
 
+/// `line` with its name cut short so that "run again" at its end still fits
+/// into `room`, at least while a letter of the name does.
+fn short_name(ui: &Ui, line: &str, room: f32) -> String {
+    let width = |text: String| {
+        let ink = egui::Color32::PLACEHOLDER;
+        let galley = ui.painter().layout_no_wrap(text, metrics::caption(), ink);
+        galley.size().x
+    };
+    let mark = format!(", {CUT_AGAIN_MARK}");
+    let Some(name) = line.strip_suffix(&mark) else {
+        return line.to_string();
+    };
+    if width(line.to_string()) <= room {
+        return line.to_string();
+    }
+    let room = room - width(format!("\u{2026}{mark}"));
+    let mut end = 0;
+    for (at, c) in name.char_indices() {
+        let next = at + c.len_utf8();
+        if width(name[..next].to_string()) > room {
+            break;
+        }
+        end = next;
+    }
+    format!("{}\u{2026}{mark}", name[..end].trim_end())
+}
+
 /// A Document cell of two lines, centred in the row: the job's name, and
-/// `second` under it, small and in `dim`.
-fn two_lines(ui: &mut Ui, t: &Tokens, first: &str, second: &str, dim: egui::Color32) {
+/// `second` under it, small and in `dim`. Of a repeated job (`again`) the
+/// second line keeps its end.
+fn two_lines(ui: &mut Ui, t: &Tokens, first: &str, second: &str, again: bool, dim: egui::Color32) {
     let lines =
         metrics::line_height(ui, &metrics::body()) + metrics::line_height(ui, &metrics::caption());
     let room = ((ui.available_height() - lines) / 2.0).max(0.0);
@@ -267,10 +295,17 @@ fn two_lines(ui: &mut Ui, t: &Tokens, first: &str, second: &str, dim: egui::Colo
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(room);
         text(ui, RichText::new(first).color(t.text).strong());
-        text(
-            ui,
-            RichText::new(second).font(metrics::caption()).color(dim),
-        );
+        let small = |s: &str| RichText::new(s).font(metrics::caption()).color(dim);
+        let shown = if again {
+            short_name(ui, second, ui.available_width())
+        } else {
+            second.to_string()
+        };
+        let r = text(ui, small(&shown));
+        if shown != second {
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, second));
+            r.on_hover_text(second);
+        }
     });
 }
 
@@ -330,13 +365,32 @@ fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz::TimeZone)
     // have changed above, and the rows follow next frame.
     let built_removed = st.built.as_ref().is_some_and(|b| b.2.removed);
     let list = listed(&log, built_removed);
+    // One control for Tab: with the focus the arrows are the table's.
+    let rows = ui.available_rect_before_wrap();
+    let focus = ui.interact(rows, table_id(), Sense::focusable_noninteractive());
+    focus.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::ListBox, true, Workspace::Journal.name())
+    });
+    if focus.has_focus() {
+        let arrows = egui::EventFilter {
+            vertical_arrows: true,
+            ..Default::default()
+        };
+        ui.memory_mut(|m| m.set_focus_lock_filter(focus.id, arrows));
+    }
     let ids = Arc::clone(&st.ids);
     let order = || ids.to_vec();
     let mut clicked = false;
     let mut area = egui::ScrollArea::vertical()
         .id_salt("flatcraft-journal-rows")
         .auto_shrink([false, false]);
-    if let Some(offset) = st.scroll_to.take().and_then(|to| st.offset_for(to)) {
+    if st.view.is_some_and(|(.., rows)| rows != shown.len()) {
+        // egui springs back from an offset beyond the rows it drew last: with
+        // others the table scrolls in the next frame.
+        if st.scroll_to.is_some() {
+            ui.ctx().request_repaint();
+        }
+    } else if let Some(offset) = st.scroll_to.take().and_then(|to| st.offset_for(&to)) {
         area = area.vertical_scroll_offset(offset);
     }
     let shown_area = area.show_rows(ui, ROW_H, shown.len(), |ui, range| {
@@ -367,6 +421,11 @@ fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz::TimeZone)
         st.thumbs.ask(ui.ctx());
         st.keep_thumbs_near(range);
     });
+    if focus.has_focus() {
+        let ring = ui.visuals().selection.stroke;
+        ui.painter()
+            .rect_stroke(rows, t.radius, ring, egui::StrokeKind::Inside);
+    }
     if clicked {
         st.list_picks();
         st.look_again();
@@ -375,5 +434,6 @@ fn show(ui: &mut Ui, t: &Tokens, st: &mut JournalState, tz: &jiff::tz::TimeZone)
     st.view = Some((
         shown_area.state.clamped_offset().y,
         shown_area.inner_rect.height(),
+        shown.len(),
     ));
 }

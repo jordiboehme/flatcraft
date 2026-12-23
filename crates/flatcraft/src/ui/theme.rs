@@ -61,26 +61,24 @@ pub struct Tokens {
     /// Magenta for text and thin lines. 4.5:1 on the panels.
     pub cut_ink: Color32,
     /// Violet, the colour of the Jobs workspace. Fills, bars and icons;
-    /// text in violet is `jobs_ink`. Provisional: the colorize pass picks
-    /// the final value.
+    /// text in violet is `jobs_ink`.
     pub accent_jobs: Color32,
-    /// Violet for text and thin lines. 4.5:1 on the panels. Provisional.
+    /// Violet for text and thin lines. 4.5:1 on the panels.
     pub jobs_ink: Color32,
-    /// Leather brown, the colour of the Journal. Fills, bars and icons;
-    /// text in brown is `journal_ink`. Provisional, as `accent_jobs`.
+    /// Copper, the colour of the Journal. Fills, bars and icons; text in
+    /// copper is `journal_ink`.
     pub accent_journal: Color32,
-    /// Brown for text and thin lines, 4.5:1 on the panels. Provisional.
+    /// Copper for text and thin lines, 4.5:1 on the panels.
     pub journal_ink: Color32,
-    /// Steel blue, the colour of Machines. Fills, bars and icons; text in
-    /// blue is `machines_ink`. Provisional, as `accent_jobs`.
+    /// Sky blue, the colour of Machines. Fills, bars and icons; text in blue
+    /// is `machines_ink`.
     pub accent_machines: Color32,
-    /// Steel blue for text and thin lines, 4.5:1 on the panels.
-    /// Provisional.
+    /// Sky blue for text and thin lines, 4.5:1 on the panels.
     pub machines_ink: Color32,
-    /// Olive, the colour of Materials. Fills, bars and icons; text in olive
-    /// is `materials_ink`. Provisional, as `accent_jobs`.
+    /// Lime, the colour of Materials, deeper on light. Fills, bars and icons;
+    /// text in lime is `materials_ink`.
     pub accent_materials: Color32,
-    /// Olive for text and thin lines, 4.5:1 on the panels. Provisional.
+    /// Lime for text and thin lines, 4.5:1 on the panels.
     pub materials_ink: Color32,
     /// Text on a magenta fill (the Send button): a deep magenta, never
     /// white.
@@ -207,12 +205,12 @@ impl Tokens {
             cut_ink: Color32::from_rgb(0xFF, 0x8D, 0xBB),
             accent_jobs: Color32::from_rgb(0x8B, 0x7C, 0xF6),
             jobs_ink: Color32::from_rgb(0xB4, 0xA8, 0xFF),
-            accent_journal: Color32::from_rgb(0xB0, 0x89, 0x68),
-            journal_ink: Color32::from_rgb(0xD9, 0xB3, 0x8C),
-            accent_machines: Color32::from_rgb(0x4F, 0xA8, 0xD8),
-            machines_ink: Color32::from_rgb(0x7C, 0xC4, 0xEA),
-            accent_materials: Color32::from_rgb(0xA9, 0xB0, 0x4A),
-            materials_ink: Color32::from_rgb(0xC4, 0xCB, 0x6B),
+            accent_journal: Color32::from_rgb(0xCB, 0x82, 0x5C),
+            journal_ink: Color32::from_rgb(0xE0, 0xA0, 0x7F),
+            accent_machines: Color32::from_rgb(0x36, 0xA5, 0xE9),
+            machines_ink: Color32::from_rgb(0x60, 0xB6, 0xF0),
+            accent_materials: Color32::from_rgb(0xA5, 0xCA, 0x38),
+            materials_ink: Color32::from_rgb(0xB9, 0xD6, 0x6A),
             on_cut: Color32::from_rgb(0x2B, 0x06, 0x16),
             danger: Color32::from_rgb(0xE5, 0x48, 0x4D),
             weed_path: rgb(flatcraft_core::colour::WEED_DARK),
@@ -257,12 +255,12 @@ impl Tokens {
             cut_ink: Color32::from_rgb(0xB0, 0x14, 0x5A),
             accent_jobs: Color32::from_rgb(0x8B, 0x7C, 0xF6),
             jobs_ink: Color32::from_rgb(0x5B, 0x47, 0xD6),
-            accent_journal: Color32::from_rgb(0xB0, 0x89, 0x68),
-            journal_ink: Color32::from_rgb(0x7A, 0x52, 0x30),
-            accent_machines: Color32::from_rgb(0x4F, 0xA8, 0xD8),
-            machines_ink: Color32::from_rgb(0x1B, 0x6B, 0x94),
-            accent_materials: Color32::from_rgb(0xA9, 0xB0, 0x4A),
-            materials_ink: Color32::from_rgb(0x62, 0x68, 0x0F),
+            accent_journal: Color32::from_rgb(0xCB, 0x82, 0x5C),
+            journal_ink: Color32::from_rgb(0x98, 0x57, 0x34),
+            accent_machines: Color32::from_rgb(0x36, 0xA5, 0xE9),
+            machines_ink: Color32::from_rgb(0x00, 0x6C, 0xA8),
+            accent_materials: Color32::from_rgb(0x7B, 0x9F, 0x00),
+            materials_ink: Color32::from_rgb(0x53, 0x70, 0x00),
             on_cut: Color32::from_rgb(0x2B, 0x06, 0x16),
             danger: Color32::from_rgb(0xC8, 0x2E, 0x34),
             weed_path: rgb(flatcraft_core::colour::WEED_LIGHT),
@@ -634,130 +632,33 @@ mod tests {
         }
     }
 
-    /// The provisional Jobs violet: its ink reads at 4.5:1 on the panels,
-    /// and its accent is no other workspace's colour, no weed blue and no
-    /// status colour.
-    #[test]
-    fn the_jobs_colours_read_and_stand_apart() {
-        for t in [Tokens::dark(), Tokens::light()] {
-            assert!(
-                contrast(t.jobs_ink, t.panel) >= 4.5,
-                "{:?} on {:?}",
-                t.jobs_ink,
-                t.panel
-            );
-            for other in [
-                t.accent_layout,
-                t.accent_cut,
-                t.weed_path,
-                t.danger,
-                t.ok,
-                t.warn,
-                t.warn_text,
-                t.changed,
-                t.quality_good,
-                t.quality_warn,
-                t.quality_bad,
-            ] {
-                assert_ne!(t.accent_jobs, other);
-            }
-        }
-    }
-
-    /// The provisional leather brown of the Journal, as the Jobs violet: the
-    /// ink reads on the panels, and the accent is nobody else's colour.
-    #[test]
-    fn the_journal_colours_read_and_stand_apart() {
-        for t in [Tokens::dark(), Tokens::light()] {
-            assert_eq!(t.accent_journal, Color32::from_rgb(0xB0, 0x89, 0x68));
-            assert!(
-                contrast(t.journal_ink, t.panel) >= 4.5,
-                "{:?} on {:?}",
-                t.journal_ink,
-                t.panel
-            );
-            for other in [
-                t.accent_layout,
-                t.accent_cut,
-                t.accent_jobs,
-                t.weed_path,
-                t.danger,
-                t.ok,
-                t.warn,
-                t.warn_text,
-                t.changed,
-                t.quality_good,
-                t.quality_warn,
-                t.quality_bad,
-            ] {
-                assert_ne!(t.accent_journal, other);
-            }
-        }
-    }
-
-    /// The provisional steel blue of Machines, as the Jobs violet: the ink
-    /// reads on the panels, and the accent is nobody else's colour.
-    #[test]
-    fn the_machines_colours_read_and_stand_apart() {
-        for t in [Tokens::dark(), Tokens::light()] {
-            assert_eq!(t.accent_machines, Color32::from_rgb(0x4F, 0xA8, 0xD8));
-            assert!(
-                contrast(t.machines_ink, t.panel) >= 4.5,
-                "{:?} on {:?}",
-                t.machines_ink,
-                t.panel
-            );
-            for other in [
-                t.accent_layout,
-                t.accent_cut,
-                t.accent_jobs,
-                t.accent_journal,
-                t.weed_path,
-                t.danger,
-                t.ok,
-                t.warn,
-                t.warn_text,
-                t.changed,
-                t.quality_good,
-                t.quality_warn,
-                t.quality_bad,
-            ] {
-                assert_ne!(t.accent_machines, other);
-            }
-        }
-    }
-
-    /// The provisional olive of Materials, as the Jobs violet: the ink
+    /// The colours of Jobs, the Journal, Materials and Machines: the ink
     /// reads on the panels, and the accent stands apart from every other
-    /// accent and every status colour.
+    /// workspace's and from the colours that say something.
     #[test]
-    fn the_materials_colours_read_and_stand_apart() {
+    fn the_workspace_colours_read_and_stand_apart() {
         for t in [Tokens::dark(), Tokens::light()] {
-            assert_eq!(t.accent_materials, Color32::from_rgb(0xA9, 0xB0, 0x4A));
-            assert!(
-                contrast(t.materials_ink, t.panel) >= 4.5,
-                "{:?} on {:?}",
-                t.materials_ink,
-                t.panel
-            );
-            for other in [
+            let accents = [
                 t.accent_layout,
                 t.accent_cut,
                 t.accent_jobs,
                 t.accent_journal,
+                t.accent_materials,
                 t.accent_machines,
-                t.weed_path,
-                t.danger,
-                t.ok,
-                t.warn,
-                t.warn_text,
-                t.changed,
-                t.quality_good,
-                t.quality_warn,
-                t.quality_bad,
-            ] {
-                let away = |i: usize| t.accent_materials[i].abs_diff(other[i]);
-                assert!((0..3).any(|i| away(i) >= 0x20), "too near {other:?}");
+            ];
+            let inks = [t.jobs_ink, t.journal_ink, t.materials_ink, t.machines_ink];
+            for ink in inks {
+                assert!(contrast(ink, t.panel) >= 4.5, "{ink:?} on {:?}", t.panel);
+            }
+            for (i, mine) in accents.into_iter().enumerate().skip(2) {
+                let others = accents.into_iter().enumerate();
+                let others = others.filter(|(o, _)| *o != i).map(|(_, c)| c);
+                for other in others.chain([t.ok, t.warn, t.changed, t.danger, t.start_band]) {
+                    let away = |i: usize| mine[i].abs_diff(other[i]);
+                    let near = (0..3).all(|i| away(i) < 0x20);
+                    assert!(!near, "{mine:?} is too near {other:?}");
+                }
+                assert_ne!(mine, t.weed_path);
             }
         }
     }

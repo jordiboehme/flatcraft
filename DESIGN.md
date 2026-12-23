@@ -12,13 +12,14 @@ single source of the colour values. `crates/flatcraft/src/ui/theme.rs` takes the
   cut lines on the mat and "Craft" in the wordmark. Use it with restraint, never as a large
   background.
 - **Teal is Layout.** Teal marks the Layout workspace, selection and links.
-- **Violet is Jobs.** Violet marks the Jobs workspace. Its values are provisional: the colorize
-  pass picks the final ones.
+- **Violet is Jobs, copper the Journal, lime Materials, sky blue Machines.** Each marks its own
+  workspace and nothing else. Every accent stands apart from the others and from `ok`, `warn`,
+  `changed`, `danger` and `start_band` (`the_workspace_colours_read_and_stand_apart`).
 - **Fills are not text.** The bright accents are for fills, bars, icons and lines. Text and thin
-  lines in an accent use its ink shade: `layout_ink`, `cut_ink` and `jobs_ink`, 4.5:1 on the
-  panels. Text on a magenta fill is `on_cut`, a deep magenta, never white.
+  lines in an accent use its ink shade: `layout_ink`, `cut_ink`, `jobs_ink`, `journal_ink`,
+  `materials_ink` and `machines_ink`, 4.5:1 on the panels. Text on a magenta fill is `on_cut`, a deep magenta, never white.
 - **Status colours stay their own.** Green (ok, good), amber (warning), red (danger, bad) and the
-  orange change dot never reuse the cut magenta, the Layout teal or the Jobs violet.
+  orange change dot never reuse the colour of a workspace.
 - **Control edges reach 3:1.** A field, a button or a combo box has a `field_border` edge at 3:1
   against the panel, so it shows where it starts. `border` is for decorative lines only.
 
@@ -58,14 +59,14 @@ carry no green and no cream, so the teal and the magenta stand out. A value with
 | `accent_cut` | #FF3D8B | #FF3D8B | Cut magenta: fills, bars, icons, the Send button. |
 | `layout_ink` | #2BB3A3 | #0A7468 | Teal text and thin lines: links, badges. |
 | `cut_ink` | #FF8DBB | #B0145A | Magenta text and thin lines. |
-| `accent_jobs` | #8B7CF6 | #8B7CF6 | Jobs violet: fills, bars, icons. Provisional. |
-| `jobs_ink` | #B4A8FF | #5B47D6 | Violet text and thin lines, 4.5:1 on the panels. Provisional. |
-| `accent_journal` | #B08968 | #B08968 | Journal brown: fills, bars, icons. Provisional. |
-| `journal_ink` | #D9B38C | #7A5230 | Brown text and thin lines, 4.5:1 on the panels. Provisional. |
-| `accent_machines` | #4FA8D8 | #4FA8D8 | Machines steel blue: fills, bars, icons. Provisional. |
-| `machines_ink` | #7CC4EA | #1B6B94 | Steel blue text and thin lines, 4.5:1 on the panels. Provisional. |
-| `accent_materials` | #A9B04A | #A9B04A | Materials olive: fills, bars, icons. Provisional. |
-| `materials_ink` | #C4CB6B | #62680F | Olive text and thin lines, 4.5:1 on the panels. Provisional. |
+| `accent_jobs` | #8B7CF6 | #8B7CF6 | Jobs violet: fills, bars, icons. |
+| `jobs_ink` | #B4A8FF | #5B47D6 | Violet text and thin lines, 4.5:1 on the panels. |
+| `accent_journal` | #CB825C | #CB825C | Journal copper: fills, bars, icons. |
+| `journal_ink` | #E0A07F | #985734 | Copper text and thin lines, 4.5:1 on the panels. |
+| `accent_machines` | #36A5E9 | #36A5E9 | Machines sky blue: fills, bars, icons. |
+| `machines_ink` | #60B6F0 | #006CA8 | Sky blue text and thin lines, 4.5:1 on the panels. |
+| `accent_materials` | #A5CA38 | #7B9F00 | Materials lime: fills, bars, icons. |
+| `materials_ink` | #B9D66A | #537000 | Lime text and thin lines, 4.5:1 on the panels. |
 | `on_cut` | #2B0616 | #2B0616 | Text on a magenta fill. |
 | `danger` | #E5484D | #C82E34 | Errors. |
 | `weed_path` | #4A86E8 | #2563EB | Weed paths: a blue, apart from teal and magenta. |

@@ -336,6 +336,9 @@ fn list(
         if fresh {
             rows = rows.vertical_scroll_offset(0.0);
         }
+        // The bar shows without a pointer on it: it tells that there is more.
+        let bar = &mut ui.spacing_mut().scroll;
+        bar.dormant_handle_opacity = bar.interact_handle_opacity;
         rows.show(ui, |ui| {
             for (i, w) in choices.iter().copied().enumerate() {
                 let marker = markers.iter().find(|(m, _)| *m == w).map_or(0, |(_, n)| *n);

@@ -2188,24 +2188,51 @@ impl MachineChoice {
         let goes = s.destination_of(pick, plotter_id).ok();
         let machine = goes.as_ref().and_then(|to| to.machine.clone());
         let every: Vec<&PresetInfo> = plotters.iter().chain(&developer_presets).collect();
-        let mut simulators: Vec<PresetInfo> = Vec::new();
-        for m in &machines {
-            let mut at = Some(m.profile_id.clone());
-            // The plotter a machine is a model of: its preset or the one it
-            // inherits from (File Output is a Cameo 2).
+        // The simulator of a preset and the plotter model it is of: its own or
+        // that of a preset it inherits from (File Output is a Cameo 2, a copy
+        // is of the model of the preset it was made from).
+        let simulator_of = |id: &str| -> Option<(String, &PresetInfo)> {
+            let mut own = None;
+            let mut model = None;
+            let mut at = Some(id.to_string());
             for _ in 0..8 {
                 let Some(id) = at.take() else { break };
                 let sim = flatcraft_device::profile::simulator_id(&id);
                 if let Some(p) = plotters.iter().find(|p| p.simulator && p.id == sim) {
-                    if !simulators.iter().any(|q| q.id == p.id) {
-                        simulators.push(p.clone());
-                    }
-                    break;
+                    own = own.or(Some(p));
+                    model = Some(id.clone());
                 }
                 at = every
                     .iter()
                     .find(|p| p.id == id)
                     .and_then(|p| p.inherits.clone());
+            }
+            model.zip(own)
+        };
+        // One for each model: the one the design is on, else that of its
+        // machine, else that of the first machine of the model.
+        let first = [
+            flatcraft_device::imitated(plotter_id),
+            machine.as_ref().map(|m| m.profile_id.as_str()),
+        ];
+        let first: Vec<_> = first
+            .into_iter()
+            .flatten()
+            .filter_map(simulator_of)
+            .collect();
+        let mut models: Vec<String> = Vec::new();
+        let mut simulators: Vec<PresetInfo> = Vec::new();
+        for m in &machines {
+            let Some((model, sim)) = simulator_of(&m.profile_id) else {
+                continue;
+            };
+            if !models.contains(&model) {
+                let sim = first
+                    .iter()
+                    .find(|(of, _)| *of == model)
+                    .map_or(sim, |f| f.1);
+                simulators.push(sim.clone());
+                models.push(model);
             }
         }
         // A kind you have a machine of, also on another preset of the same

@@ -1549,6 +1549,42 @@ fn the_machine_combo_lists_machines_simulators_and_add() {
     assert!(h.query_by_label("Add File Output (GPGL Cameo 2)").is_none());
 }
 
+/// One simulator for every plotter model, as its card says: a machine on a
+/// preset of the person's own adds none, and the one of the design's machine
+/// shows. The one the design is on stays in the list.
+#[test]
+fn the_machine_list_has_one_simulator_per_model() {
+    let (_d, s, mut h) = cut_with_square();
+    {
+        let mut g = s.lock().unwrap();
+        let mut p = g.profiles.plotter("silhouette-cameo-2").unwrap();
+        p.id = "user-shop".into();
+        p.name = "Shop".into();
+        g.profiles
+            .save_user_plotter(&p, "silhouette-cameo-2")
+            .unwrap();
+    }
+    add_machine(&s, "user-shop", "Kitchen");
+    h.run_plan();
+    let simulators = |h: &mut AppHarness| {
+        open_machines(h);
+        let names = ["Simulator (Silhouette Cameo 2)", "Simulator (Shop)"];
+        let shown = names.map(|n| h.query_by_label(n).is_some());
+        close_list(h);
+        shown
+    };
+    assert_eq!(simulators(&mut h), [true, false], "on File Output");
+    run(&s, "job.set_plotter", json!({ "id": "user-shop" }));
+    h.run_plan();
+    assert_eq!(simulators(&mut h), [false, true], "on Kitchen");
+    for sim in ["simulator:user-shop", "simulator:silhouette-cameo-2"] {
+        run(&s, "job.set_plotter", json!({ "id": sim }));
+        h.run_plan();
+        let own = sim == "simulator:user-shop";
+        assert_eq!(simulators(&mut h), [!own, own], "on {sim}");
+    }
+}
+
 #[test]
 fn picking_an_add_entry_adds_a_machine() {
     let (dir, s, mut h) = cut_with_square();

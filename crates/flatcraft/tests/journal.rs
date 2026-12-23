@@ -6228,6 +6228,7 @@ fn the_texts_of_the_earlier_job_are_as_written() {
         jn::AGAIN_FROM_CARD,
         jn::EARLIER_REMOVED_CARD,
         jn::EARLIER_GONE,
+        jn::EARLIER_UNREAD,
         jn::MAYBE_ONE_STEP,
     ];
     assert_eq!(
@@ -6237,6 +6238,7 @@ fn the_texts_of_the_earlier_job_are_as_written() {
             "Shows the earlier job that this one repeats, with its settings, its rating and your notes.",
             "You removed the earlier job. Click to see it in the list of removed jobs, where you can put it back.",
             "An earlier job that is not in the journal any more.",
+            "An earlier job that is not in the journal any more, or in a part that could not be read.",
             "This job was run again from an earlier one, maybe only one step of it. The earlier job has the settings of all its steps: pick this job in the Journal and click the one after Run again from.",
         ]
     );
@@ -6267,8 +6269,7 @@ fn a_repeated_job_says_so_and_leads_to_the_earlier_one() {
     assert_eq!(picked(&h), ["c"]);
     assert!(in_detail(&h, jn::AGAIN_FROM));
     assert!(detail_card(&mut h, &to_b, jn::AGAIN_FROM_CARD));
-    // As a click on another row does: the half note goes, the fields
-    // start from the new pick.
+    // As a click on another row does: the fields start from the new pick.
     retype(&mut h, jn::NEW_NOTE, "half a no");
     detail_button(&mut h, &to_b).click();
     h.run_plan();
@@ -6442,6 +6443,14 @@ fn an_earlier_job_that_is_gone_says_so() {
         .filter(|l| l.starts_with("Fox, ") || l == jn::EARLIER_GONE)
         .collect();
     assert!(links.is_empty(), "{links:?}");
+    // Read in part, the journal cannot know.
+    let dir = tempfile::tempdir().unwrap();
+    let e = again(filed("b", "Fox", None), "gone");
+    let skipped = vec!["cut-log-2025.jsonl".to_string()];
+    let (_s, mut h, _log) = journal_of(&dir, vec![e], skipped);
+    pick_only(&mut h, "Fox");
+    assert!(in_detail(&h, jn::EARLIER_UNREAD));
+    assert!(!in_detail(&h, jn::EARLIER_GONE));
 }
 
 /// Lines as 0.1.0 and 0.3.0 wrote them, without `again_of`.
@@ -6535,4 +6544,352 @@ fn a_one_step_repeat_says_where_the_other_settings_are() {
         assert_eq!((t.text.as_str(), t.detail.as_deref()), (why, detail));
         open(&mut h);
     }
+}
+
+/// One half-written note per job stays while the Journal does something
+/// else, and goes once it is added or emptied.
+#[test]
+fn each_job_keeps_its_half_written_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = repeats();
+    list[2].document = "Owl".into();
+    list[1].document = "Bee".into();
+    let (_s, mut h, _log) = journal_of(&dir, list, vec![]);
+    let note = |h: &mut AppHarness, doc: &str| {
+        pick_only(h, doc);
+        detail_field(h, jn::NEW_NOTE)
+    };
+    pick_only(&mut h, "Owl");
+    retype(&mut h, jn::NEW_NOTE, "half an owl");
+    assert_eq!(note(&mut h, "Bee"), "");
+    retype(&mut h, jn::NEW_NOTE, "half a bee");
+    // The link leads away from Bee, too.
+    detail_button(&mut h, &fox_link("2026-12-10T10:00:00Z")).click();
+    h.run_plan();
+    assert_eq!(detail_field(&mut h, jn::NEW_NOTE), "");
+    leave(&mut h, Workspace::Home);
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
+    h.run_plan();
+    assert_eq!(note(&mut h, "Bee"), "half a bee");
+    assert_eq!(note(&mut h, "Owl"), "half an owl");
+    // An emptied one is gone.
+    retype(&mut h, jn::NEW_NOTE, "");
+    assert_eq!(note(&mut h, "Bee"), "half a bee");
+    assert_eq!(note(&mut h, "Owl"), "");
+}
+
+/// Two designs: Fox opens slowly, then the person asks for Owl, which is
+/// open already. Owl was asked for last, so it is in front at the end.
+#[test]
+fn the_last_click_decides_which_design_is_in_front() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fox = saved_fox(&dir, &s);
+    let owl = dir.path().join("Owl.flatcraft");
+    std::fs::copy(&fox, &owl).unwrap();
+    exec(&s, "project.open", serde_json::json!({ "path": owl }));
+    let mut b = fox_job(Some(&owl));
+    b.id = "o".into();
+    b.document = "Owl".into();
+    let mut h = use_window(&dir, &s, vec![fox_job(Some(&fox)), b]);
+    let go = hold_opens(&mut h, |_| {});
+    for doc in ["Fox", "Owl"] {
+        app_mut(&mut h).ui.workspace = Workspace::Journal;
+        pick_only_now(&mut h, doc);
+        node(&h, Role::Button, jn::USE).click();
+        for _ in 0..3 {
+            h.step();
+        }
+    }
+    for _ in 0..2 {
+        let _ = go.send(());
+    }
+    step_until(&mut h, "both are done", |h| !app(h).long.busy());
+    h.run_plan();
+    let front = active_file(&s).unwrap();
+    assert_eq!(front.file_name(), owl.file_name());
+    assert_eq!(speed_force(&s), (Some(3), Some(15)));
+}
+
+/// Jobs come in between a pick and the frame that scrolls to it: the table
+/// shows the picked row, not the one that stands in its old place.
+#[test]
+fn the_pick_scrolls_into_view_when_jobs_come_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = foxes(&dir, 60);
+    let tz = jiff::tz::TimeZone::system();
+    let link = format!("Fox 59, {}", jn::list_when(&list[59].date, &tz));
+    for i in 0..8 {
+        let mut t = entry(&format!("t{i}"), "Test run", "2026-12-24T10:00:00Z");
+        t.target = Target::Test;
+        list.push(t);
+    }
+    let repeat = bladed(entry("b", "Fox again", "2026-12-20T10:00:00Z"));
+    list.push(again(repeat, "e59"));
+    let (s, mut h, _log) = journal_of(&dir, list, vec![]);
+    pick_only(&mut h, "Fox again");
+    detail_button(&mut h, &link).click();
+    for _ in 0..10 {
+        if picked(&h) == ["e59"] {
+            break;
+        }
+        h.step();
+    }
+    assert_eq!(picked(&h), ["e59"]);
+    // The test jobs stand for jobs that end in this very moment.
+    s.lock().unwrap().prefs.developer = true;
+    h.run_plan();
+    assert_eq!(rows(&h).len(), 69);
+    assert!(row_in_view(&h, "Fox 59, "));
+}
+
+/// The search and the Document head go by the name the table shows; the
+/// engine's own name of an unsaved design still finds it.
+#[test]
+fn an_unsaved_design_is_found_and_sorted_by_its_shown_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = flatcraft_engine::job::DEFAULT_NAME;
+    let list = vec![
+        filed("u", own, None),
+        filed("a", "Ant", None),
+        filed("g", "Goose", None),
+        filed("z", "Zebra", None),
+    ];
+    let (_s, mut h, _log) = journal_of(&dir, list, vec![]);
+    retype(&mut h, jn::SEARCH_NAME, "unsaved");
+    assert_eq!(rows(&h), ["u"]);
+    retype(&mut h, jn::SEARCH_NAME, own);
+    assert_eq!(rows(&h), ["u"]);
+    retype(&mut h, jn::SEARCH_NAME, "");
+    node(&h, Role::Button, jn::COL_DOCUMENT).click();
+    h.run_plan();
+    assert_eq!(rows(&h), ["a", "g", "u", "z"]);
+}
+
+/// A narrow table shortens the name of a recipe that was run again, never
+/// the words "run again" after it. A screen reader hears the whole line.
+#[test]
+fn a_narrow_row_keeps_run_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = repeats();
+    list[1].document = "Autumn leaves garland for the door".into();
+    list[1].recipe = Some("Garland".into());
+    let s = session(&dir);
+    let mut h = common::harness_sized(&dir, s, [900.0, 600.0], 4, |a| a);
+    let log = Arc::new(Mutex::new(CutLog {
+        entries: list,
+        ..CutLog::default()
+    }));
+    shared_reader(&mut h, &log);
+    open(&mut h);
+    let whole = "Recipe of Autumn leaves garland for the door, run again";
+    assert_eq!(cells(&h, whole), 1);
+    let drawn: Vec<(String, bool)> = common::painted(&h)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.galley.elided)),
+            _ => None,
+        })
+        .filter(|(t, _)| t.starts_with("Recipe of A"))
+        .collect();
+    let [(line, elided)] = drawn.as_slice() else {
+        panic!("{drawn:?}");
+    };
+    assert!(line.ends_with("\u{2026}, run again"), "{line}");
+    assert!(!elided, "{line}");
+}
+
+/// Tab reaches the table as one control, with a ring around it; then the
+/// arrows move the pick, and the next Tab goes on.
+#[test]
+fn tab_reaches_the_table_and_the_arrows_move_the_pick() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _log) = journal_of(&dir, jobs(), vec![]);
+    let on_table = |h: &AppHarness| {
+        node(h, Role::ListBox, Workspace::Journal.name())
+            .accesskit_node()
+            .is_focused()
+    };
+    let ring = |h: &AppHarness| {
+        let table = node(h, Role::ListBox, Workspace::Journal.name()).rect();
+        let stroke = h.ctx.global_style().visuals.selection.stroke;
+        common::painted(h)
+            .iter()
+            .any(|s| matches!(s, egui::Shape::Rect(r) if r.rect == table && r.stroke == stroke))
+    };
+    node(&h, Role::TextInput, jn::SEARCH_NAME).click();
+    h.run_plan();
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    assert!(picked(&h).is_empty(), "the field has the arrows");
+    assert!(!ring(&h));
+    let mut tabs = 0;
+    while !on_table(&h) {
+        assert!(tabs < 40, "Tab never reaches the table");
+        tabs += 1;
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+    }
+    assert!(ring(&h));
+    for want in ["cal", "bee", "redfox"] {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_plan();
+        assert_eq!(picked(&h), [want]);
+        assert!(on_table(&h), "{want}: the arrows leave the table");
+    }
+    h.key_press(egui::Key::ArrowUp);
+    h.run_plan();
+    assert_eq!(picked(&h), ["bee"]);
+    h.key_press(egui::Key::Tab);
+    h.run_plan();
+    assert!(!on_table(&h) && !ring(&h));
+}
+
+/// The link to a removed job turns Show removed on and leaves a filter
+/// alone that the job passes.
+#[test]
+fn the_link_keeps_a_filter_that_fits() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = repeats();
+    for e in &list {
+        log(&dir, e);
+    }
+    let (s, mut h) = window(&dir);
+    let gone = ["a".to_string()];
+    s.lock().unwrap().remove_cut_entries(&gone).unwrap();
+    open(&mut h);
+    retype(&mut h, jn::SEARCH_NAME, "fox");
+    choose(&mut h, jn::FILTER_MACHINE, "File Output");
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    let row = h
+        .query_all_by_role(Role::Row)
+        .last()
+        .expect("the row of b")
+        .rect();
+    h.hover_at(row.left_center() + egui::vec2(60.0, 0.0));
+    h.drag_at(row.left_center() + egui::vec2(60.0, 0.0));
+    h.drop_at(row.left_center() + egui::vec2(60.0, 0.0));
+    h.run_plan();
+    assert_eq!(picked(&h), ["b"]);
+    let link = format!("{} (removed)", fox_link("2026-12-10T10:00:00Z"));
+    detail_button(&mut h, &link).click();
+    h.run_plan();
+    assert_eq!((rows(&h), picked(&h)), (vec!["a".into()], vec!["a".into()]));
+    assert_eq!(search_text(&h), "fox");
+    let machine = node(&h, Role::ComboBox, jn::FILTER_MACHINE);
+    assert_eq!(
+        machine.accesskit_node().value().as_deref(),
+        Some("File Output")
+    );
+}
+
+/// The link leaves the anchor on the job it went to: a Shift-click picks
+/// from there.
+#[test]
+fn a_shift_click_after_the_link_picks_from_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list = repeats();
+    list[2].document = "Owl".into();
+    list[1].document = "Bee".into();
+    let (_s, mut h, _log) = journal_of(&dir, list, vec![]);
+    pick_only(&mut h, "Bee");
+    detail_button(&mut h, &fox_link("2026-12-10T10:00:00Z")).click();
+    h.run_plan();
+    assert_eq!(picked(&h), ["a"]);
+    pick_row(&mut h, "Owl", egui::Modifiers::SHIFT);
+    assert_eq!(picked(&h), ["c", "b", "a"]);
+}
+
+/// The link shows the focus by its underline, and Tab scrolls the details
+/// to it.
+#[test]
+fn the_link_shows_the_focus() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = common::harness_sized(&dir, s, [900.0, 600.0], 4, |a| a);
+    let log = Arc::new(Mutex::new(CutLog {
+        entries: repeats(),
+        ..CutLog::default()
+    }));
+    shared_reader(&mut h, &log);
+    open(&mut h);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_plan();
+    let link = fox_link("2026-12-11T10:00:00Z");
+    let underlined = |h: &AppHarness| {
+        common::painted(h).iter().any(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == link => {
+                let format = &t.galley.job.sections[0].format;
+                format.underline != egui::Stroke::NONE
+            }
+            _ => false,
+        })
+    };
+    h.hover_at(egui::pos2(1.0, 1.0));
+    // To the foot of the details, so the link is out of view.
+    reveal(&mut h, Role::Button, jn::ADD_NOTE);
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    assert!(!underlined(&h));
+    node(&h, Role::TextInput, jn::SEARCH_NAME).click();
+    h.run_plan();
+    let focused = |h: &AppHarness| {
+        h.query_all_by_role_and_label(Role::Button, &link)
+            .find(|n| n.accesskit_node().is_focused())
+            .map(|n| n.rect())
+    };
+    for _ in 0..40 {
+        if focused(&h).is_some() {
+            break;
+        }
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+    }
+    let at = focused(&h).expect("Tab reaches the link");
+    let detail = app(&h).ui.journal.detail.unwrap();
+    assert!(detail.contains_rect(at), "{at:?} in {detail:?}");
+    assert!(underlined(&h));
+}
+
+/// The person leaves the Journal before the disk says whether the picked
+/// job's file is there: the answer is taken elsewhere too, nothing is asked
+/// there, and it counts when they come back.
+#[test]
+fn a_file_look_ends_in_another_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Fox.flatcraft");
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let mut h = common::harness_sized(&dir, s, [1400.0, 900.0], 4, |a| a);
+    let w = std::mem::take(&mut app_mut(&mut h).ui.journal);
+    app_mut(&mut h).ui.journal = w.with_file_check(Arc::new(move |_| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        wait.lock().unwrap().recv().is_ok()
+    }));
+    let log = Arc::new(Mutex::new(CutLog {
+        entries: vec![fox_job(Some(&path))],
+        ..CutLog::default()
+    }));
+    shared_reader(&mut h, &log);
+    enter(&mut h);
+    step_until(&mut h, "the journal is read", |h| {
+        !app(h).ui.journal.loading()
+    });
+    h.key_press(egui::Key::ArrowDown);
+    step_until(&mut h, "the look runs", |h| {
+        app(h).ui.journal.looks_for_files()
+    });
+    assert!(common::workers(app(&h)).contains(&"journal files"));
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.step();
+    go.send(()).unwrap();
+    step_until(&mut h, "the answer is taken in Prepare", |h| {
+        !app(h).ui.journal.looks_for_files()
+    });
+    h.run_plan();
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

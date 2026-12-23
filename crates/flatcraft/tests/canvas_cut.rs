@@ -218,6 +218,8 @@ struct Gate {
     open: Arc<(Mutex<bool>, Condvar)>,
     threads: Arc<Mutex<Vec<std::thread::ThreadId>>>,
     timed_out: Arc<Mutex<bool>>,
+    /// When a frame ended last ([`Gate::beat`]).
+    last_frame: Arc<Mutex<Option<Instant>>>,
 }
 
 impl Gate {
@@ -228,19 +230,26 @@ impl Gate {
             .unwrap()
             .push(std::thread::current().id());
         let (lock, cv) = &*self.open;
-        let end = Instant::now() + Duration::from_secs(30);
+        let start = Instant::now();
         let mut open = lock.lock().unwrap();
         while !*open {
             if stop() {
                 return true;
             }
-            if Instant::now() > end {
+            let since = self.last_frame.lock().unwrap().unwrap_or(start);
+            if since.max(start).elapsed() > Duration::from_secs(30) {
                 *self.timed_out.lock().unwrap() = true;
                 return false;
             }
             open = cv.wait_timeout(open, Duration::from_millis(2)).unwrap().0;
         }
         false
+    }
+
+    /// A frame ended: the gate gives up only when one frame waits for it, not
+    /// when many frames take long on a busy computer.
+    fn beat(&self) {
+        *self.last_frame.lock().unwrap() = Some(Instant::now());
     }
 
     fn set(&self, open: bool) {
@@ -476,6 +485,7 @@ fn frames_over_400_visible_outlines(frame_limit: Option<Duration>) {
             let t = Instant::now();
             h.step();
             longest = longest.max(t.elapsed());
+            gate.beat();
         }
         if let Some(limit) = frame_limit {
             assert!(longest < limit, "{what}: {longest:?}");

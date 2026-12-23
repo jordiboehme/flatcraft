@@ -499,7 +499,8 @@ impl FlatCraftApp {
     /// that is not open opens first (off the session lock), and the
     /// settings follow ([`super::long::Then::MakeAgain`],
     /// [`Self::design_landed`]). The same click again while it opens changes
-    /// nothing; of several jobs the last click counts. `after` says what the
+    /// nothing; of several jobs, of one design or of two, the last click
+    /// counts. `after` says what the
     /// person sees then.
     pub(crate) fn make_again(&mut self, e: CutEntry, after: PutBack) {
         let Some(path) = e.path.clone() else {
@@ -509,9 +510,9 @@ impl FlatCraftApp {
         if self.long.ends_with(&e.id, &after) {
             return;
         }
-        // Behind the ones that still wait for this file: the last click
-        // counts.
-        if !self.long.puts_back_on(&path)
+        // Behind the ones that still wait, for whatever design: the last
+        // click decides what is on it, and which one is in front.
+        if !self.long.puts_back()
             && let Some((doc_id, _)) = self.open_doc_of(&path)
         {
             self.put_back_on_tab(doc_id, &e, after);

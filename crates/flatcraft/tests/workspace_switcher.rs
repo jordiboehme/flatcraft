@@ -727,3 +727,31 @@ fn the_switcher_marks_jobs_while_something_waits() {
     assert!(!badge, "no badge on the Jobs tile");
     common::held::runner(&s).stop(job);
 }
+
+/// In a low window the bar beside the rows shows without a pointer on it:
+/// it tells that there is more. Where all rows fit there is none.
+#[test]
+fn a_low_window_shows_the_scroll_bar() {
+    for (size, shows) in [([900.0, 380.0], true), ([1400.0, 900.0], false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = on_jobs(&dir, size);
+        open_list(&mut h);
+        h.hover_at(egui::pos2(size[0] - 5.0, 100.0));
+        for _ in 0..40 {
+            h.step();
+        }
+        let rows = switcher::choices()
+            .map(|w| row_rect(&h, w))
+            .reduce(egui::Rect::union)
+            .unwrap();
+        let bar = painted(&h).iter().any(|s| match s {
+            egui::Shape::Rect(r) => {
+                let slim = r.rect.width() > 1.0 && r.rect.width() < 12.0;
+                let beside = (r.rect.center().x - rows.right()).abs() < 16.0;
+                slim && beside && r.rect.height() > 40.0 && r.fill.a() > 100
+            }
+            _ => false,
+        });
+        assert_eq!(bar, shows, "{size:?}");
+    }
+}

@@ -42,9 +42,10 @@ fn label(ui: &mut Ui, text: RichText) -> egui::Response {
 
 /// The column heads: a click sorts, a second click reverses.
 fn heads(ui: &mut Ui, st: &mut MaterialsWindowState, cols: &[Column], t: &Tokens) {
+    let width = ui.available_width();
     ui.horizontal(|ui| {
         for &c in cols {
-            cell(ui, c.width(), |ui| {
+            cell(ui, list::column_width(c, cols, width), |ui| {
                 let r = ui.add(
                     egui::Button::new(
                         RichText::new(c.label())
@@ -143,7 +144,7 @@ fn row_ui(
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
             for &c in cols {
-                cell(ui, c.width(), |ui| {
+                cell(ui, list::column_width(c, cols, rect.width()), |ui| {
                     let ink = match c {
                         Column::Brand | Column::Product | Column::Type => t.text,
                         _ => t.text_dim,

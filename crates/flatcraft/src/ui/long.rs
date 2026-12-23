@@ -295,14 +295,13 @@ impl LongJobs {
         })
     }
 
-    /// True while the settings of any job are on their way to the design of
-    /// the file `path`.
-    pub fn puts_back_on(&self, path: &std::path::Path) -> bool {
+    /// True while the settings of any job are on their way to a design.
+    pub fn puts_back(&self) -> bool {
         self.running
             .iter()
             .map(|(j, _)| j)
             .chain(self.queue.iter())
-            .any(|j| matches!(&j.then, Then::MakeAgain { path: p, .. } if p == path))
+            .any(|j| matches!(j.then, Then::MakeAgain { .. }))
     }
 
     /// The recovered copies whose Open runs or waits.

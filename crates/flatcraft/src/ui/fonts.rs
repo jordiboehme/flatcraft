@@ -17,7 +17,15 @@ const ARABIC_REGULAR: &[u8] =
 /// letters in the names and notes of texts. egui has no bidi and no
 /// shaping, so Hebrew shows in stored order and Arabic unjoined, but no
 /// boxes.
-const FALLBACKS: [&str; 2] = ["plex-sans-hebrew-regular", "plex-sans-arabic-regular"];
+/// Lucide's "copy" for the clipboard sign, which egui's colour picker writes
+/// on its copy button and Plex lacks (see `assets/icons/README.md`).
+const COPY_GLYPH: &[u8] = include_bytes!("../../../../assets/icons/copy-glyph.ttf");
+
+const FALLBACKS: [&str; 3] = [
+    "plex-sans-hebrew-regular",
+    "plex-sans-arabic-regular",
+    "copy-glyph",
+];
 
 /// Family name of IBM Plex Sans Medium.
 pub const MEDIUM: &str = "Plex Sans Medium";
@@ -36,6 +44,7 @@ pub fn definitions() -> FontDefinitions {
         ("plex-mono-regular", MONO_REGULAR),
         ("plex-sans-hebrew-regular", HEBREW_REGULAR),
         ("plex-sans-arabic-regular", ARABIC_REGULAR),
+        ("copy-glyph", COPY_GLYPH),
     ] {
         defs.font_data
             .insert(name.into(), Arc::new(FontData::from_static(bytes)));
@@ -92,11 +101,12 @@ mod tests {
     /// Characters egui itself draws as text in the widgets FlatCraft uses:
     /// the ellipsis of elided text, the minus and thin space of drag
     /// values, degrees and the multiplication sign. Arrows, check marks and
-    /// menu chevrons are painted shapes, not glyphs.
+    /// menu chevrons are painted shapes, not glyphs. The clipboard is on the
+    /// copy button of its colour picker.
     #[test]
     fn plex_covers_the_glyphs_egui_draws() {
         assert_eq!(
-            missing("\u{2026}\u{2212}\u{2009}\u{b0}\u{d7}"),
+            missing("\u{2026}\u{2212}\u{2009}\u{b0}\u{d7}\u{1f4cb}"),
             Vec::<char>::new()
         );
     }
