@@ -1549,6 +1549,81 @@ fn a_design_that_must_go_elsewhere_says_so() {
     }
 }
 
+/// Many designs, one machine gone: one notice. A new design nobody touched
+/// is not counted.
+#[test]
+fn many_designs_that_must_go_elsewhere_give_one_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let two = [(CAMEO, "Kitchen", "SER1"), (CAMEO, "Garage", "SER2")];
+    let (s, ids, _) = rig(&dir, &two, Vec::new());
+    for _ in 0..5 {
+        new_design(&s, CAMEO);
+    }
+    s.lock()
+        .unwrap()
+        .update_prefs(|p| p.default_plotter = CAMEO.into())
+        .unwrap();
+    run(&s, "document.new", json!({}));
+    assert!(s.lock().unwrap().doc().is_pristine());
+    let mut h = window(&dir, &s, WIDE);
+    app_mut(&mut h).remove_machine(&ids[0], None);
+    h.run_plan();
+    h.run_plan();
+    let all: Vec<&str> = app(&h).ui.toasts.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(
+        all,
+        ["6 designs go to Garage now. They cannot go to Kitchen any more."]
+    );
+    // Only the untouched one left: nothing to say.
+    let dir = tempfile::tempdir().unwrap();
+    let (s, ids, _) = rig(&dir, &two, Vec::new());
+    let first = active_doc(&s);
+    s.lock()
+        .unwrap()
+        .update_prefs(|p| p.default_plotter = CAMEO.into())
+        .unwrap();
+    run(&s, "document.new", json!({}));
+    let close = json!({ "doc_id": first, "discard_changes": true });
+    run(&s, "document.close", close);
+    let mut h = window(&dir, &s, WIDE);
+    app_mut(&mut h).remove_machine(&ids[0], None);
+    h.run_plan();
+    h.run_plan();
+    assert!(app(&h).ui.toasts.is_empty());
+}
+
+/// Designs that part ways get one notice for each new machine.
+#[test]
+fn designs_that_part_ways_get_a_notice_each() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+    copy_of_the_cameo(dir.path(), "user-b", "Thick card");
+    let three = [
+        (CAMEO, "Kitchen", "SER1"),
+        (COPY, "Garage", "SER2"),
+        ("user-b", "Attic", "SER3"),
+    ];
+    let (s, ids, _) = rig(&dir, &three, Vec::new());
+    let first = active_doc(&s);
+    run(&s, "job.set_plotter", json!({ "id": COPY }));
+    let second = new_design(&s, "user-b");
+    let mut h = window(&dir, &s, WIDE);
+    for doc in [first, second] {
+        let picks = &mut app_mut(&mut h).ui.cut.machine_pick;
+        picks.insert(doc, ids[0].clone());
+    }
+    h.run_plan();
+    app_mut(&mut h).remove_machine(&ids[0], None);
+    h.run_plan();
+    h.run_plan();
+    for text in [
+        "Untitled 1 goes to Garage now. It cannot go to Kitchen any more.",
+        "Untitled 2 goes to Attic now. It cannot go to Kitchen any more.",
+    ] {
+        assert_eq!(notices(&h, text), 1, "{text}");
+    }
+}
+
 /// The pick of a design counts, and only a design on the old preset of its
 /// machine takes the new one.
 #[test]
@@ -2027,6 +2102,72 @@ fn an_old_chain_counts_the_machines_that_follow() {
     assert_eq!(preset_of(dir.path(), &ids[0]), "user-shop-2");
     assert_eq!(preset_of(dir.path(), &ids[1]), "user-old");
     assert_eq!(parent_of(&s, "user-old").as_deref(), Some("user-shop"));
+}
+
+/// The first preset of an old chain, with a machine only on the second one:
+/// it can still be given to a machine.
+#[test]
+fn the_first_of_an_old_chain_is_still_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), "user-one", "One");
+    own_preset(dir.path(), "user-two", "Two", "inherits = \"user-one\"\n");
+    let two = [(CAMEO, "Kitchen", "SER1"), ("user-two", "Garage", "SER2")];
+    let (s, ids, _) = rig(&dir, &two, Vec::new());
+    let mut h = window(&dir, &s, WIDE);
+    to_tab(&mut h, Tab::Presets);
+    click_preset(&mut h, "One");
+    assert!(shows(&h, "Used by Garage."));
+    assert!(!shows(&h, uses::UNUSED_TITLE), "Garage follows it");
+    assert!(shows(&h, "No machine uses this preset directly"));
+    assert!(shows(
+        &h,
+        "Garage uses a preset that was made from it. You can pick a machine for this one too."
+    ));
+    assert_eq!(h.query_all_by_label(uses::ADD_WITH).count(), 1);
+    click(&mut h, &uses::use_it("Kitchen"));
+    assert_eq!(preset_of(dir.path(), &ids[0]), "user-one");
+    assert!(shows(
+        &h,
+        "Used by Kitchen and Garage. A change counts for all of them."
+    ));
+    assert!(h.query_by_label(uses::ADD_WITH).is_none());
+}
+
+/// A whole preset of 0.3 says its size limits only by its blade offset. A
+/// new blade offset leaves them where they were, as for any other preset;
+/// for HPGL they follow the blade, as the card says.
+#[test]
+fn a_whole_preset_keeps_its_size_limits() {
+    for (from, keeps) in [(CAMEO, true), ("jinka-xl-pro-721", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = cameo(&dir);
+        {
+            let mut g = s.lock().unwrap();
+            let mut p = g.profiles.plotter(from).unwrap();
+            p.id = "user-whole".into();
+            p.name = "Whole".into();
+            p.inherits = None;
+            p.detail_offset_mm = None;
+            p.blade_offset_mm = 0.25;
+            g.profiles.save_whole_plotter(&p).unwrap();
+        }
+        let whole = |s: &SharedSession| {
+            let g = s.lock().unwrap();
+            g.profiles.plotter("user-whole").unwrap()
+        };
+        assert_eq!(whole(&s).limit_offset_mm(), 0.25);
+        let mut h = window(&dir, &s, WIDE);
+        to_tab(&mut h, Tab::Presets);
+        click_preset(&mut h, "Whole");
+        for (blade, limit) in [("0.6", 0.25), ("0.4", 0.25)] {
+            type_into(&mut h, "Blade offset (mm)", blade);
+            click(&mut h, "Save preset");
+            let blade: f64 = blade.parse().unwrap();
+            assert_eq!(whole(&s).blade_offset_mm, blade);
+            let limit = if keeps { limit } else { blade };
+            assert_eq!(whole(&s).limit_offset_mm(), limit, "{from}");
+        }
+    }
 }
 
 /// Undo does not delete a copy an open design uses, and a file that cannot

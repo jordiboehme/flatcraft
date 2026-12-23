@@ -22,6 +22,11 @@ pub fn goes_elsewhere(design: &str, machine: &str, old: &str) -> String {
     format!("{design} goes to {machine} now. It cannot go to {old} any more.")
 }
 
+/// [`goes_elsewhere`] for `n` designs, two or more.
+pub fn go_elsewhere(n: usize, machine: &str, old: &str) -> String {
+    format!("{n} designs go to {machine} now. They cannot go to {old} any more.")
+}
+
 /// Where each open design went at the last look, and what that was read
 /// from: nothing is worked out while it is the same.
 #[derive(Debug, Default)]
@@ -81,7 +86,8 @@ impl FlatCraftApp {
     /// everything that reads or changes where a design goes. Never call it
     /// while holding the session lock.
     pub(crate) fn keep_designs(&mut self) {
-        let mut notes = Vec::new();
+        // The designs of each way from one machine to another.
+        let mut notes: Vec<(String, String, Vec<u64>)> = Vec::new();
         {
             let s = lock(&self.session);
             let picks = &mut self.ui.cut.machine_pick;
@@ -115,10 +121,15 @@ impl FlatCraftApp {
                         now = back;
                         picks.insert(doc, old);
                     } else if let Some(m) = now
+                        // A new design nobody touched is not worth a word.
+                        && !d.is_pristine()
                         && let Ok(p) = s.profiles.plotter(&m.profile_id)
                         && machines::kind(&p) == MachineKind::Usb
                     {
-                        notes.push((doc, m.name.clone(), old_name));
+                        match notes.iter_mut().find(|n| n.0 == m.name && n.1 == old_name) {
+                            Some(n) => n.2.push(doc),
+                            None => notes.push((m.name.clone(), old_name, vec![doc])),
+                        }
                     }
                 }
                 designs.insert(
@@ -139,8 +150,11 @@ impl FlatCraftApp {
                 picks: picks.clone(),
             });
         }
-        for (doc, machine, old) in notes {
-            let text = goes_elsewhere(&self.doc_name(doc), &machine, &old);
+        for (machine, old, docs) in notes {
+            let text = match docs.as_slice() {
+                [doc] => goes_elsewhere(&self.doc_name(*doc), &machine, &old),
+                _ => go_elsewhere(docs.len(), &machine, &old),
+            };
             self.toast(Toast::warning(text).sticky());
         }
     }

@@ -1279,6 +1279,22 @@ impl ProfileStore {
         }
         let Some(parent) = parent else {
             let mut table = Table::try_from(profile)?;
+            // A file of an older build has one offset for both: a new blade
+            // offset leaves the size limits where they were, as below. For
+            // HPGL they count from the blade offset, in every preset.
+            let gpgl = table
+                .get("protocol")
+                .and_then(Value::as_table)
+                .is_some_and(|p| p.contains_key("Gpgl"));
+            let stored = self.resolve_table(kind, id, &mut Vec::new()).ok();
+            if gpgl
+                && !table.contains_key(DETAIL_KEY)
+                && let Some(limit) = stored.as_ref().and_then(limit_of)
+                && limit_of(&table) != Some(limit)
+            {
+                let limit = limit.min(flatcraft_core::limits::MAX_HOST_OFFSET_MM);
+                table.insert(DETAIL_KEY.into(), Value::Float(limit));
+            }
             table.remove("inherits");
             table.insert("id".into(), Value::String(id.to_string()));
             table.insert("name".into(), Value::String(name.to_string()));

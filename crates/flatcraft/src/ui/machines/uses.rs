@@ -55,6 +55,19 @@ pub fn unused_text(preset: &str) -> String {
     format!("Your jobs do not use the values of {preset} until you pick a machine for it.")
 }
 
+/// The title of the card while only machines on a preset made from this one
+/// follow it (an old copy), and its text.
+pub const INDIRECT_TITLE: &str = "No machine uses this preset directly";
+
+pub fn indirect_text(machines: &[&str]) -> String {
+    let names = left_out::name_list(machines, machines.len());
+    let use_it = match machines {
+        [_] => "uses a preset that was made from it",
+        _ => "use presets that were made from it",
+    };
+    format!("{names} {use_it}. You can pick a machine for this one too.")
+}
+
 /// The button that gives `machine` the preset of the page, and its card.
 pub fn use_it(machine: &str) -> String {
     format!("Use it for {machine}")
@@ -146,15 +159,17 @@ pub(crate) struct Uses {
     name: String,
     system: bool,
     users: Vec<String>,
+    /// A machine is on the preset itself, not on one made from it.
+    direct: bool,
     /// It writes a file, and the open design is on it.
     design: bool,
     /// It writes a file.
     file: bool,
-    /// Filled while nobody uses the preset and it is the person's own.
+    /// Filled while no machine is on the preset and it is the person's own.
     offers: Vec<UseFor>,
     /// The picked machine, on the page of the built-in preset it uses.
     change: Option<UseFor>,
-    /// `None` while a machine uses the preset.
+    /// `None` while a machine is on the preset.
     add: Option<AddWith>,
 }
 
@@ -171,7 +186,9 @@ pub(crate) struct Fitting {
     /// The machines a change of the preset reaches: also those on an old
     /// copy that inherits from it.
     users: Vec<String>,
-    /// The machines that may use it and do not.
+    /// A machine is on the preset itself.
+    direct: bool,
+    /// The machines that may use it and do not, while none is on it.
     could: Vec<MachineId>,
 }
 
@@ -184,8 +201,9 @@ impl Fitting {
             false => s.machines.followers_of(&s.profiles.plotters(), preset),
         };
         let users: Vec<String> = users.into_iter().map(|m| m.name.clone()).collect();
+        let direct = !s.machines.users_of(preset).is_empty();
         let could = match kind {
-            _ if system || !users.is_empty() => Vec::new(),
+            _ if system || direct => Vec::new(),
             Some(MachineKind::Usb) => s.machines.could_use(&s.profiles, preset),
             // Where the file of a design on this preset goes.
             Some(MachineKind::File) => s.machines.file_output(&s.profiles).into_iter().collect(),
@@ -199,6 +217,7 @@ impl Fitting {
             model: machines::family_root(&s.profiles, preset),
             could: could.into_iter().map(|m| m.id.clone()).collect(),
             users,
+            direct,
         }
     }
 }
@@ -243,21 +262,18 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Option<Uses> {
         // The picked one first, the others in the order of the list.
         offers.sort_by_key(|o| picked.is_none_or(|p| p.id != o.id));
         offers.truncate(OFFERS);
-        let add = fits
-            .users
-            .is_empty()
-            .then(|| match (fits.kind, &fits.model) {
-                (Some(MachineKind::Usb), Some(model)) => {
-                    match manage::free_plotter(&shown.usb, model) {
-                        Ok(serial) => AddWith::Usb(serial, model.clone()),
-                        Err(Some(name)) => AddWith::No(plugged_in_is(&name)),
-                        Err(None) => AddWith::No(PLUG_IN.to_string()),
-                    }
+        let add = (!fits.direct).then(|| match (fits.kind, &fits.model) {
+            (Some(MachineKind::Usb), Some(model)) => {
+                match manage::free_plotter(&shown.usb, model) {
+                    Ok(serial) => AddWith::Usb(serial, model.clone()),
+                    Err(Some(name)) => AddWith::No(plugged_in_is(&name)),
+                    Err(None) => AddWith::No(PLUG_IN.to_string()),
                 }
-                (Some(MachineKind::Usb), None) => AddWith::No(NO_MODEL.to_string()),
-                (Some(_), _) => AddWith::File,
-                (None, _) => AddWith::No(presets::FIX_PROBLEMS_FIRST.to_string()),
-            });
+            }
+            (Some(MachineKind::Usb), None) => AddWith::No(NO_MODEL.to_string()),
+            (Some(_), _) => AddWith::File,
+            (None, _) => AddWith::No(presets::FIX_PROBLEMS_FIRST.to_string()),
+        });
         let file = fits.kind == Some(MachineKind::File);
         Uses {
             preset: d.id.clone(),
@@ -265,7 +281,8 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Option<Uses> {
             system: d.system,
             users: fits.users.clone(),
             // A design on a built-in one follows the Format of its machine.
-            design: file && on && !d.system && fits.users.is_empty(),
+            design: file && on && !d.system && !fits.direct,
+            direct: fits.direct,
             file,
             offers,
             change,
@@ -316,7 +333,8 @@ impl Uses {
                     asked.push(Do::ChangeSettings(m.id.clone()));
                 }
             }
-            if self.add.is_some() {
+            // Without the card, which has the button too.
+            if self.add.is_some() && (self.system || self.design) {
                 let why = self.add_why();
                 let r = ui.add_enabled(why.is_none(), egui::Button::new(ADD_WITH));
                 card(&r, ADD_WITH, ADD_WITH_CARD, why, false);
@@ -327,10 +345,10 @@ impl Uses {
         });
     }
 
-    /// The card on an own preset no machine uses. It stays until one does.
+    /// The card on an own preset no machine is on. It stays until one is.
     /// `changed`: the page has changes that are not saved.
     pub(crate) fn offer(&self, ui: &mut Ui, t: &Tokens, changed: bool, asked: &mut Vec<Do>) {
-        if self.system || self.design || !self.users.is_empty() {
+        if self.system || self.design || self.direct {
             return;
         }
         let texts: Vec<(String, String)> = self
@@ -359,13 +377,18 @@ impl Uses {
             card: ADD_WITH_CARD,
             why: self.add_why().or(changed.then_some(SAVE_FIRST)),
         });
+        let followers: Vec<&str> = self.users.iter().map(String::as_str).collect();
+        let (title, text) = match followers.is_empty() {
+            true => (UNUSED_TITLE, unused_text(&self.name)),
+            false => (INDIRECT_TITLE, indirect_text(&followers)),
+        };
         ui.add_space(metrics::SPACE_4);
         let clicked = blocks::tone_card(
             ui,
             t,
             None,
-            Some((UNUSED_TITLE, UNUSED_CARD)),
-            &unused_text(&self.name),
+            Some((title, UNUSED_CARD)),
+            &text,
             &[],
             None,
             Tone::Info,
