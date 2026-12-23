@@ -109,7 +109,8 @@ fn force_plus_two_changes_the_job_once_and_undo_takes_it_back() {
     assert_eq!(job_force(&s), Some(12));
     // The window ran the engine's fix, with its args.
     assert_eq!(fix.command, "job.set_overrides");
-    assert_eq!(fix.args, json!({ "force": 12 }));
+    let step = s.lock().unwrap().doc().document.active_step().0;
+    assert_eq!(fix.args, json!({ "force": 12, "step": step }));
     // The material stays.
     let material = {
         let s = s.lock().unwrap();
@@ -620,4 +621,49 @@ fn mirror_keeps_an_uneven_design_in_place_in_the_window() {
     assert_eq!(p["ready"], true, "{p}");
     assert_eq!(p["mirror"], "layout", "{p}");
     let _ = (big, small);
+}
+
+/// With several steps the title names the one the list is about, and the list
+/// follows the active step.
+#[test]
+fn the_helper_names_its_step_and_follows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let run = |id: &str, params: serde_json::Value| {
+        let mut g = s.lock().unwrap();
+        g.execute(id, params, Origin::User).unwrap()
+    };
+    let first = s.lock().unwrap().doc().document.active_step().0;
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
+    open_from_send(&mut h);
+    pick(&mut h, Symptom::NotThrough);
+    h.get_by_label(troubleshoot::TITLE);
+
+    run("steps.add", json!({}));
+    let second = s.lock().unwrap().doc().document.job.steps[1].id.0;
+    for (id, name, material, force) in [
+        (first, "Card", "cardstock-light", 21),
+        (second, "Paper", "copy-paper", 11),
+    ] {
+        run("steps.set", json!({ "id": id, "name": name }));
+        run("job.set_material", json!({ "id": material, "step": id }));
+        run("job.set_overrides", json!({ "force": force, "step": id }));
+    }
+    for (id, title, force) in [
+        (second, "It didn't cut right? - Paper", 11),
+        (first, "It didn't cut right? - Card", 21),
+    ] {
+        run("steps.show", json!({ "id": id, "active": true }));
+        h.run_plan();
+        h.get_by_label(title);
+        let ctx = h.ctx.clone();
+        let sn = flatcraft::ui::prepare::snapshot_with(app_mut(&mut h), &ctx, true);
+        let list = app_mut(&mut h).ui.troubleshoot.checklist(&sn).unwrap();
+        assert_eq!((list.settings.step, list.settings.force), (id, force));
+    }
+    // Two steps of one name go by their place in the job.
+    run("steps.set", json!({ "id": second, "name": "Card" }));
+    h.run_plan();
+    h.get_by_label("It didn't cut right? - Card (1 of 2)");
 }

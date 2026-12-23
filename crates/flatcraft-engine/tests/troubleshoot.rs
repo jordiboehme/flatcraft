@@ -667,6 +667,7 @@ fn the_command_returns_what_the_window_shows() {
             json!({ "symptom": symptom.as_str() }),
         );
         let input = JobInput::of(&s).unwrap();
+        assert_eq!(got["settings"]["step"], input.job.primary().id.0);
         let good = s.last_good_cut(s.doc().id());
         let want = troubleshoot::checklist(&input, symptom, good.as_ref());
         // The command adds what the material database knows; the rest is
@@ -1529,4 +1530,122 @@ fn a_peel_test_cut_alone_brings_the_test_cut_item_back() {
     let new = bounds(&mut s, out["id"].as_u64().unwrap());
     let x = old.intersect(new);
     assert!(x.width() <= 0.0 || x.height() <= 0.0, "{old:?} {new:?}");
+}
+
+/// A design of two steps: Card in light cardstock with a small shape, Paper in
+/// copy paper. Each has a good cut, a force, a cut order and notes of its own.
+fn two_steps(dir: &tempfile::TempDir) -> (Session, [u32; 2]) {
+    let mut s = session(dir);
+    let notes = [
+        ("cardstock-light".to_string(), "Card note.".to_string()),
+        ("copy-paper".to_string(), "Paper note.".to_string()),
+    ];
+    flatcraft_materials::own::save_notes(dir.path(), &notes.into()).unwrap();
+    s.reload_materials();
+    square_at(&mut s, "big", 20.0, 40.0, 40.0);
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "cardstock-light" }),
+    );
+    run(&mut s, "job.set_overrides", json!({ "force": 19 }));
+    cut_and_rate(&mut s, dir, Some(true), "");
+    run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
+    run(&mut s, "job.set_overrides", json!({ "force": 9 }));
+    cut_and_rate(&mut s, dir, Some(true), "");
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "cardstock-light" }),
+    );
+    square_at(&mut s, "speck", 0.3, 80.0, 40.0);
+    let card = s.doc().document.active_step().0;
+    run(&mut s, "steps.add", json!({}));
+    let paper = s.doc().document.job.steps[1].id.0;
+    for (id, name, material, force) in [
+        (card, "Card", "cardstock-light", 21),
+        (paper, "Paper", "copy-paper", 11),
+    ] {
+        run(&mut s, "steps.set", json!({ "id": id, "name": name }));
+        run(
+            &mut s,
+            "job.set_material",
+            json!({ "id": material, "step": id }),
+        );
+        run(
+            &mut s,
+            "job.set_overrides",
+            json!({ "force": force, "step": id }),
+        );
+    }
+    let params = json!({ "strategy": "outlines_last", "step": card });
+    run(&mut s, "job.set_strategy", params);
+    (s, [card, paper])
+}
+
+/// The whole list is about the active step, the first or the second one: its
+/// values, its material, its notes, its last good cut, its shapes and its
+/// order. The fixes change that step, also when another one is shown by then.
+#[test]
+fn the_list_is_about_the_active_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, ids) = two_steps(&dir);
+    let shown = [
+        ("Card", "Cardstock (light)", "Card note.", 21, 19),
+        ("Paper", "Copy paper", "Paper note.", 11, 9),
+    ];
+    for (i, (name, material, note, force, good)) in shown.into_iter().enumerate() {
+        let (active, other) = (ids[i], ids[1 - i]);
+        run(
+            &mut s,
+            "steps.show",
+            json!({ "id": active, "active": true }),
+        );
+        let c = list(&mut s, Symptom::NotThrough);
+        let set = &c.settings;
+        assert_eq!((set.step, set.step_name.as_str()), (active, name));
+        assert_eq!((set.material.as_str(), set.force), (material, force));
+        let notes = &item(&c, Check::Notes).message;
+        assert!(notes.contains(note), "{notes}");
+        let text = &item(&c, Check::Force).message;
+        assert!(text.contains(&force.to_string()), "{text}");
+        assert_eq!(u32::from(c.last_good.as_ref().unwrap().force), good);
+        let fix = &item(&c, Check::LastGood).fixes[0];
+        assert!(fix.description.contains(material), "{}", fix.description);
+
+        let tiny = list(&mut s, Symptom::TornOrDragged);
+        assert_eq!(item(&tiny, Check::TinyDetails).likely, i == 0);
+        let moved = list(&mut s, Symptom::PiecesMoved);
+        assert_eq!(item(&moved, Check::CutOrder).fixes.is_empty(), i == 0);
+
+        run(&mut s, "steps.show", json!({ "id": other, "active": true }));
+        let of = |s: &Session| {
+            let steps = &s.doc().document.job.steps;
+            [steps[0].force, steps[1].force]
+        };
+        let before = of(&s);
+        apply(&mut s, &c, Check::LastGood, "Use these settings");
+        let mut want = before;
+        want[i] = Some(u8::try_from(good).unwrap());
+        assert_eq!(of(&s), want);
+        run(&mut s, "edit.undo", json!({}));
+    }
+}
+
+/// A pen step beside a blade step: its own values, and no last good cut.
+#[test]
+fn the_list_of_a_pen_step_has_the_pens_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, [card, paper]) = two_steps(&dir);
+    run(&mut s, "steps.set", json!({ "id": paper, "tool": "pen" }));
+    let params = json!({ "speed": 6, "force": 12, "step": paper });
+    run(&mut s, "job.set_overrides", params);
+    run(&mut s, "steps.show", json!({ "id": paper, "active": true }));
+    let c = list(&mut s, Symptom::NotThrough);
+    assert_eq!((c.settings.speed, c.settings.force), (6, 12));
+    assert_eq!(c.last_good, None);
+    run(&mut s, "steps.show", json!({ "id": card, "active": true }));
+    let c = list(&mut s, Symptom::NotThrough);
+    assert_eq!((c.settings.step, c.settings.force), (card, 21));
+    assert!(c.last_good.is_some());
 }

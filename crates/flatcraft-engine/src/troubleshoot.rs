@@ -231,6 +231,9 @@ impl LastGood {
 /// The values the job cuts with now, and what the plotter takes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
+    /// The step they are of.
+    pub step: u32,
+    pub step_name: String,
     pub material_id: String,
     pub material: String,
     pub plotter_id: String,
@@ -334,6 +337,8 @@ pub fn order(symptom: Symptom) -> &'static [Check] {
 pub fn settings(input: &JobInput) -> Settings {
     let (job, m, p) = (&input.job, &input.material, &input.plotter);
     Settings {
+        step: job.primary().id.0,
+        step_name: job.primary().name.clone(),
         material_id: m.id.clone(),
         material: m.name.clone(),
         plotter_id: p.id.clone(),
@@ -441,7 +446,8 @@ fn blocked(label: &str, reason: String) -> Blocked {
     }
 }
 
-/// The checklist for `symptom` on this job. `last_good` is the newest cut
+/// The checklist for `symptom` on the first step of `input` (a design of
+/// several steps: [`JobInput::about`] its active one). `last_good` is the newest cut
 /// with this material rated good on the job's machine
 /// ([`Session::last_good_cut`](crate::Session::last_good_cut)).
 pub fn checklist(input: &JobInput, symptom: Symptom, last_good: Option<&CutEntry>) -> Checklist {
@@ -462,6 +468,13 @@ pub fn checklist(input: &JobInput, symptom: Symptom, last_good: Option<&CutEntry
     {
         let it = items.remove(i);
         items.insert(0, it);
+    }
+    // The step may not be the active one any more when a fix runs.
+    let of_the_step = ["job.set_overrides", "job.set_strategy"];
+    for fix in items.iter_mut().flat_map(|it| &mut it.fixes) {
+        if of_the_step.contains(&fix.command.as_str()) {
+            fix.args["step"] = json!(set.step);
+        }
     }
     Checklist {
         symptom,
@@ -760,7 +773,14 @@ fn mat(input: &JobInput) -> Item {
 
 fn tiny_details(input: &JobInput) -> Item {
     let min = report::min_feature_mm(input.plotter.limit_offset_mm());
-    let found: Vec<report::Issue> = report::check_light(input, None)
+    let step = input.job.primary().id;
+    let own = input.objects.iter().filter(|o| o.step == step);
+    let own: Vec<_> = own.map(|o| o.id).collect();
+    let place = match input.job.steps.len() {
+        1 => "design",
+        _ => "step",
+    };
+    let found: Vec<report::Issue> = report::check_light(input, Some(&own))
         .issues
         .into_iter()
         .filter(|i| matches!(i.code, Code::Hairline | Code::BelowMinFeature))
@@ -770,7 +790,7 @@ fn tiny_details(input: &JobInput) -> Item {
         report::mm(min)
     );
     let message = match found.as_slice() {
-        [] => format!("{base} FlatCraft finds none in this design."),
+        [] => format!("{base} FlatCraft finds none in this {place}."),
         list => {
             let lines: Vec<&str> = list.iter().map(|i| i.message.as_str()).collect();
             format!("{base} FlatCraft finds these: {}", lines.join(" "))

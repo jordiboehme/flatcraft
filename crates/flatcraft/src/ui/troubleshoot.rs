@@ -62,6 +62,7 @@ struct Key {
     doc_id: u64,
     doc_rev: u64,
     symptom: Symptom,
+    step: u32,
     plotter: Option<flatcraft_device::PlotterProfile>,
     material: Option<flatcraft_materials::MaterialProfile>,
     last_good: Option<CutEntry>,
@@ -73,6 +74,7 @@ impl Key {
         self.doc_id == snap.doc_id
             && self.doc_rev == snap.doc_rev
             && self.symptom == symptom
+            && self.step == snap.active_step.0
             && self.plotter == snap.plotter
             && self.material == snap.material
             && self.last_good == snap.last_good
@@ -113,14 +115,22 @@ impl TroubleshootState {
                 return self
                     .cache
                     .as_ref()
-                    .filter(|(k, _)| k.doc_id == snap.doc_id && k.symptom == symptom)
+                    .filter(|(k, _)| {
+                        (k.doc_id, k.symptom, k.step) == (snap.doc_id, symptom, snap.active_step.0)
+                    })
                     .map(|(_, c)| c);
             }
+            // About the active step, the one the buttons change.
+            let input = match &snap.material {
+                Some(m) => &input.about(snap.active_step, m),
+                None => input,
+            };
             let list = troubleshoot::checklist(input, symptom, snap.last_good.as_ref());
             let key = Key {
                 doc_id: snap.doc_id,
                 doc_rev: snap.doc_rev,
                 symptom,
+                step: snap.active_step.0,
                 plotter: snap.plotter.clone(),
                 material: snap.material.clone(),
                 last_good: snap.last_good.clone(),
@@ -147,6 +157,23 @@ impl TroubleshootState {
     }
 }
 
+/// The dialog's title: with several steps it names the one the list is
+/// about, "It didn't cut right? - Kiss cut", and steps of the same name by
+/// their place in the job, "Kiss cut (2 of 3)".
+pub fn title(snap: &Snapshot) -> String {
+    let steps = &snap.steps;
+    let at = steps.iter().position(|s| s.id == snap.active_step.0);
+    let Some(i) = at.filter(|_| steps.len() > 1) else {
+        return TITLE.to_string();
+    };
+    let name = &steps[i].name;
+    if steps.iter().filter(|s| &s.name == name).count() == 1 {
+        format!("{TITLE} - {name}")
+    } else {
+        format!("{TITLE} - {name} ({} of {})", i + 1, steps.len())
+    }
+}
+
 /// Draws the open helper and collects what its buttons ask for.
 pub fn show(
     ctx: &egui::Context,
@@ -158,7 +185,7 @@ pub fn show(
     if !st.open {
         return;
     }
-    let dialog = Dialog::new("troubleshoot", Kind::Info, TITLE)
+    let dialog = Dialog::new("troubleshoot", Kind::Info, title(snap))
         .body(ASK)
         .cancel("Close")
         .cancel_hint(CLOSE_HINT);

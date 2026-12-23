@@ -211,7 +211,8 @@ fn the_troubleshooter_names_no_force_on_an_hpgl_cutter() {
         "Last good cut with this material: 2 passes."
     );
     let fix = &item["fixes"][0];
-    assert_eq!(fix["args"], json!({ "passes": 2 }));
+    let step = s.doc().document.active_step().0;
+    assert_eq!(fix["args"], json!({ "passes": 2, "step": step }));
     let what = fix["description"].as_str().unwrap();
     assert!(
         what.starts_with("Sets this job to 2 passes, as in"),
