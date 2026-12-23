@@ -25,7 +25,7 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
   test `readme_shots` writes this folder, `site_shots` the website's slots. They run one after the
   other (`--test-threads=1`).
 - A frame is saved only when the window settled and a frame a few steps later looks the same, so a
-  result that lands a frame late (the waste hatching in Cut) is always in the picture. Two runs give
+  result that lands a frame late (the waste hatching in Prepare) is always in the picture. Two runs give
   the same pixels.
 - Rendering needs the `wgpu` feature of `egui_kittest`. The workspace does not switch it on, so the
   test is not built with the workspace. The xtask copies the file into `crates/flatcraft/tests/`,
@@ -36,12 +36,12 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 - It runs on macOS, where `wgpu` finds a Metal adapter. On Linux it needs a GPU or a software adapter
   (lavapipe or llvmpipe).
 - Each shot uses its own temp config dir: no recent files, no personal paths, the theme set in the
-  preferences. The Prepare shots (`prepare.png`, `hero`) show the bundled `make-something`
+  preferences. The Layout shots (`layout.png`, `hero`) show the bundled `make-something`
   sample, saved under its title in the temp dir. The others use the bundled `gift-tags` sample
   with a traced rocket (a PNG drawn by the test, imported, then unlinked so no file path shows),
   saved as `Rocket tags` in the temp dir.
   The simulation shot uses a File Output preset with host knife compensation, "Host steering", so it has a grade.
-  The Prepare shots save a setting for the sample's light cardstock, so the Job card shows your
+  The Layout shots save a setting for the sample's light cardstock, so the Job card shows your
   setting and FlatCraft's suggestion. The Materials shots and the `materials` slot load the
   shipped material data with three cut reports and add a few own cuts (`tests/common/materials.rs`),
   so the list has a setting and the graph has marks. The rating shot sends its job to File Output
@@ -68,26 +68,30 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
   frame once two renders at that time match, so the head stands where the playback puts it then
   and two runs give the same frames.
 - Every shot's session lists plotters through an empty fake USB bus (`common::session`), never the
-  real ports. The Machines shot puts one fake Cameo 2 on its bus (`common::session_on`) and lets
-  the window poll it on the frame thread, so the panel shows a Cameo 2 on USB as connected.
-  Every shot sets the Machines panel to folded (a slim rail beside the Cut panel), so the crops keep
-  their framing; the Machines shot opens it, and it docks between the canvas and the Cut panel.
+  real ports. The Machines and Jobs shots put one fake Cameo 2 on the bus and the roll shots one
+  fake Jinka XL Pro 721 (`usb_session`), and the window polls it on the frame thread, so the machine
+  shows as connected. Every shot sets the Machines panel to folded (a slim rail), so the crops keep
+  their framing.
 - The Machines shot also adds a Cricut export machine (`tests/common/held.rs`); File Output asks
   where to save, so no temp folder shows.
+- The Jobs shot writes two samples with File Output first, then sends the rocket tags to the fake
+  Cameo 2. The job waits at its start check, nobody starts it, and it is cancelled after the shot.
 
 ## The shots
 
 | File | What it shows |
 |---|---|
-| `prepare.png` | Prepare, Layout tab, nothing selected; the `make-something` sample: stencil headline with Auto bridges, planets with outlines, a rocket, a Centre line text and an Auto-copy row of stars; the Job card shows your setting for light cardstock and FlatCraft's suggestion |
-| `cut.png` | Cut, with the cut order, the start arrows and the travel |
-| `simulation.png` | Cut with the simulation open on File Output: "Your plotter: Not graded", the grade with FlatCraft's correction, the numbers and the three cut orders |
+| `layout.png` | Layout, nothing selected; the `make-something` sample: stencil headline with Auto bridges, planets with outlines, a rocket, a Centre line text and an Auto-copy row of stars; the Job card shows your setting for light cardstock and FlatCraft's suggestion |
+| `prepare.png` | Prepare with a mat: the cut order, the start arrows and the travel, the Plan panel on the right |
+| `prepare-dark.png` | The same in the Dark theme |
+| `prepare-roll.png` | Prepare with a roll 300 mm wide on a Jinka XL Pro 721: the yellow band "Start of the roll" at the lower edge, and the job right at it |
+| `simulation.png` | Prepare with the simulation open on File Output: "Your plotter: Not graded", the grade with FlatCraft's correction, the numbers and the three cut orders |
 | `home.png` | Home with the samples |
-| `cut-dark.png` | Cut in the Dark theme |
-| `machines.png` | The Machines panel docked beside the Cut panel in Cut: a Cameo 2 on USB, connected, File Output, which asks where to save each file, and a Cricut export machine, all with nothing to do |
-| `materials-list.png` | The Materials window over Prepare, its list on copy paper: your setting and the suggestion in the list, the details on the right |
-| `materials-graph.png` | The Materials window's graph on ORACAL 651 (EU): the shaded areas of the types and the product's rated cuts as marks |
-| `rating.png` | "How did it go?" over Cut after a job of permanent vinyl and a force ladder of copy paper: both questions answered, four squares rated |
+| `jobs.png` | Jobs: the rocket tags wait at their start check on a Cameo 2, with the large preview, and two jobs under Recent |
+| `machines.png` | The workspace Machines, tab Machine: a Cameo 2 on USB, connected and picked, File Output and a Cricut export machine |
+| `materials-list.png` | Materials, its list on copy paper: your setting and the suggestion in the list, the details on the right |
+| `materials-graph.png` | The graph in Materials on ORACAL 651 (EU): the shaded areas of the types and the product's rated cuts as marks |
+| `rating.png` | "How did it go?" over Prepare after a job of permanent vinyl and a force ladder of copy paper: both questions answered, four squares rated |
 | `journal.png` | The Journal with seven jobs over several months (Cameo 2 and File Output; felt, vinyl and cardstock; ratings and notes), the recipe "Felt coasters, the good ones" at the top and picked, so the detail area shows its settings per step, its rating, its note and "Make it again". The detail area is scrolled down just far enough that the note shows whole, with "Show the file" and "Open the file" at its top. The jobs come through the journal's reader, and the recipe points at a made-up path under Projects and the Journal's file check says it is there, so its buttons are live and no temp path shows, and the wall clock stands on 18 Dec 2026, so the dates read the same on every run (the Journal shows times in the local time zone) |
 
 To add a shot, add a function to `readme_shots.rs`, call it from `readme_shots()` and add it to the
@@ -100,13 +104,15 @@ README and to this table.
 
 | Slot | What it shows |
 |---|---|
-| `hero` | Prepare with the gift tags and the traced rocket in its 3 mm outline |
-| `machines` | The Machines panel docked beside the Cut panel, as `machines.png` |
+| `hero` | Layout, as `layout.png` |
+| `jobs` | Jobs with a start check, as `jobs.png` |
+| `machines` | The workspace Machines, as `machines.png` |
+| `roll` | An 800 x 500 point crop of the canvas of `prepare-roll.png`, rendered at 2x (1600 x 1000 pixels), with the yellow band in it |
 | `journal` | The Journal, as `journal.png` |
 | `trace` | The Trace dialog on the rocket with its preview |
-| `weeding` | The iron-on shirt sample in Cut with a weed box and weed lines |
-| `materials` | An 800 x 500 point crop of the Materials window from its top left corner, rendered at 2x (1600 x 1000 pixels): the filters and the list sorted by Your setting, copy paper picked with its setting in the first row |
-| `sample-gift-tags`, `sample-iron-on-shirt`, `sample-stencil` | The samples in Prepare |
+| `weeding` | The iron-on shirt sample in Prepare with a weed box and weed lines |
+| `materials` | An 800 x 500 point crop of Materials from the top left corner of its main view, rendered at 2x (1600 x 1000 pixels): the line that names the step and the list sorted by Your setting, copy paper picked with its setting in the first row |
+| `sample-gift-tags`, `sample-iron-on-shirt`, `sample-stencil` | The samples in Layout |
 | `text` | "Hello" in IBM Plex Sans SemiBold at 30 mm, cut as an Outline, and below it the same word drawn as a Centre line, selected, so its letters show faint and the Text section is open. The shots use the shipped fonts and one test font only, never this computer's |
 | `steps` | A sticker sheet in two steps on permanent adhesive vinyl: step 1 "Kiss cut" (blade setting 3) holds the planet (drawn by the test) and the traced rocket, step 2 "Cut through" (blade setting 6, with a note) holds their projections with a 3 mm outline around them. Step 2 is active, so its borders lie on top and step 1 is dimmed. Nothing is selected, so the right panel shows the step's settings |
 | `line-styles` | A crop of 800 x 500 of the right of the window. A small gift box net, read from `box-net.svg` in this folder, as one object: the outline Cut, the folds between the sides and of the flaps Fold, the two edges of a tear strip Tear-off and a glue guide None, drawn dotted. Inside the object the fold lines of two top flaps are picked, so the inspector's Line style row says Fold |
@@ -122,7 +128,7 @@ all 960 x 600:
 | `snap` | Three gift tags: two in a row, the third dragged in from below. Near the row it clicks into place, with the guide lines and the equal gap markers. The film ends with the tag still held there |
 | `test-toggle` | A new Quick check, as wide as the cutting area, selected. Real clicks in its inspector section turn 8 Circles and 7 Overcut pair on and 2 Offset and closure off, then pick the Peel test and Quick check presets. The pattern re-packs after each click, and the film ends where it began |
 | `test-resize` | A pattern of the peel test, small details, the mirror check and sharp tips at its narrowest, a tall block. A real drag pulls its bottom handle up, and the tests re-pack wider and wider into the thinnest strip that still fits across the cutting area (the least height of this set is wider than the mat). Snapping is off for this film, so every step of the drag shows |
-| `knife-sim` | The knife simulation in Cut, in a window of 960 x 600 points: a lacy medallion (drawn by the test, 42 mm across, with 49 holes) on the Host steering plotter at speed 3, zoomed in on its middle. The app's playback runs at 0.25x: the blade cuts the last dots of a ring, then the six-point star, and the holder swings round every point. The film ends when the star is done |
+| `knife-sim` | The knife simulation in Prepare, in a window of 960 x 600 points: a lacy medallion (drawn by the test, 42 mm across, with 49 holes) on the Host steering plotter at speed 3, zoomed in on its middle. The app's playback runs at 0.25x: the blade cuts the last dots of a ring, then the six-point star, and the holder swings round every point. The film ends when the star is done |
 | `auto-groups` | Five gift tags (two of the sample's tag and three at 62 %, so three small ones make a row as wide as two big ones) about the mat, selected, with the Objects panel folded to its rail (so the frame tool's prompt at the canvas's top left is not cut in half). Real clicks on the Arrange group's list and its Auto-arrange group row start the frame tool, a real drag draws a 95 x 135 mm frame, and the tags pack inside it in two rows. A real drag of the frame's right handle pulls it to 70 mm, and the small tags flow into a column of three beside the big ones while it moves (the live preview), then back to 95 mm, and they flow back. Real picks in the Auto-arrange section switch Layout to Grid and Across to Spread, and both rows line up from edge to edge. Snapping is off for this film, so every step of the drags shows |
 | `auto-copy` | One gift tag at 62 %, selected. A real drag of the Objects panel's edge makes the panel as wide as the part of the window left of the crop, so the canvas starts at the crop's left edge and the frame tool's prompt shows whole. Real clicks on the Arrange group's list and its Auto-copy group row start the frame tool, and a real drag draws a frame of five columns and three rows of tags from the tag's corner while the count badge next to the pointer counts along; the 15 copies fill it when the drag lets go. A real drag of the frame's right handle pulls it to two columns, and the copies that go show faint while it moves, then back to five, and they come again. A real click turns As many as fit off, 9 is typed into Copies, and six copies go. A last drag pulls the frame to three columns, and the 9 flow into three rows of three. Snapping is off for this film, so every step of the drags shows |
 | `bridges` | A paper stencil of the word BOOK (paths drawn by the test, the engine tests' `book.svg`), 45 mm tall, in the middle of the cutting area on copy paper, with the Objects panel as wide as the part of the window left of the crop. Keep is set to Stencil before the film starts, so the check's card "Parts that fall out" says "'BOOK': 4 parts fall out when you cut it.". A real click on its Auto bridges... opens the Auto bridges card: the preview puts two bridges on each of the 4 middles; 1 typed into Bridges per island makes it 4, 2 again makes it 8, and OK adds them. B starts the Bridge tool, and a real drag with Shift across the K's upper arm, aimed at 33 degrees, draws one more bridge at 30 (snapping stays on). Esc twice leaves the tool and the selection, and real clicks on the View tab and its Kept & waste show every middle held. Each step waits for the bridge worker |
