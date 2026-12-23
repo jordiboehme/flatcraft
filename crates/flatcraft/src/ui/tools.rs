@@ -632,7 +632,7 @@ pub const TOOLS: [Tool; 70] = [
             Icon::Offset,
             G::Edit,
             Big,
-            "Draw a new outline at a set distance around the selection: outside for a sticker border, inside to slim it down, or both sides for a band. The outline follows its original until you detach it. (Not the blade offset: that one lives in your plotter's settings.) Make it so!",
+            "Draw a new outline at a set distance around the selection: outside for a sticker border, inside to slim it down, or both sides for a band. A line gets a thickness instead: handwriting or a centre line text becomes a shape you can cut. The outline follows its original until you detach it. (Not the blade offset: that one lives in your plotter's settings.) Make it so!",
         ),
         "Offset",
     ),
