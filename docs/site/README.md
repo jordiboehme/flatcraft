@@ -16,7 +16,7 @@ All paths are inside `site/`.
 | `assets/css/site.css` | All styles. The colour tokens are at the top, for both themes |
 | `assets/js/site.js` | The theme toggle, the picture swap, the download button and the phone menu |
 | `assets/fonts/` | IBM Plex Sans and IBM Plex Mono: IBM's own split woff2 files (Latin1 and Latin2), unchanged, with `OFL.txt` |
-| `assets/icons/lucide.svg` | A sprite of Lucide icons (1.79.0, unchanged paths), with `LICENSE` (ISC) |
+| `assets/icons/lucide.svg` | A sprite of Lucide icons (1.96.0, unchanged paths), with `LICENSE` (ISC) |
 | `assets/img/` | The mark (`mark.svg`), the touch icon and the social image. All made by `assets/branding/icon/export.py`, see [assets/branding/README.md](../../assets/branding/README.md) |
 | `assets/shots/` | Screenshot slots, light and dark. See [SCREENSHOTS.md](SCREENSHOTS.md) |
 | `favicon.svg` | The favicon: the 16 px drawing of the app icon, made by the same script |

@@ -393,7 +393,7 @@ impl Icon {
             Icon::EyeOff => svg!("eye-off"),
             Icon::Plus => svg!("plus"),
             Icon::Close => svg!("x"),
-            Icon::BrokenLink => svg!("link-2-off"),
+            Icon::BrokenLink => svg!("link-horizontal-off"),
             Icon::Reload => svg!("refresh-cw"),
             Icon::SvgFile => svg!("file"),
             Icon::ImageFile => svg!("image"),
