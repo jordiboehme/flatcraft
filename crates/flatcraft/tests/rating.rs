@@ -10,6 +10,7 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
 use flatcraft::ui::outcome::{self, BlockState, RatingDialog, counts_as};
+use flatcraft::ui::rated_step::{self, RatedStep};
 use flatcraft_core::document::Tool;
 use flatcraft_engine::cutlog::{self, CutEntry};
 use flatcraft_engine::materials::{Backing, Through};
@@ -899,4 +900,173 @@ fn the_rating_cards_say_an_hpgl_job_changes_no_setting() {
         "{ask}"
     );
     assert!(!ask.contains(". It stays"), "{ask}");
+}
+
+// ---------------------------------------------- the step a cut was made from
+
+fn doc_id(s: &flatcraft_mcp::SharedSession) -> u64 {
+    s.lock().unwrap().doc().id()
+}
+
+fn active_step(s: &flatcraft_mcp::SharedSession) -> u32 {
+    s.lock().unwrap().doc().document.active_step().0
+}
+
+/// Where the step `index` of the newest cut is now.
+fn found(s: &flatcraft_mcp::SharedSession, index: u32) -> Result<RatedStep, &'static str> {
+    let e = newest(s);
+    rated_step::find(&s.lock().unwrap(), &e, index)
+}
+
+/// Two steps on vinyl, "One" and "Two", each with a square, sent once:
+/// their ids.
+fn two_sent() -> (tempfile::TempDir, flatcraft_mcp::SharedSession, [u32; 2]) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": VINYL }));
+    let one = active_step(&s);
+    run(&s, "steps.add", json!({}));
+    let two = s.lock().unwrap().doc().document.job.steps[1].id.0;
+    for (id, name) in [(one, "One"), (two, "Two")] {
+        run(
+            &s,
+            "steps.set",
+            json!({ "id": id, "name": name, "material_id": VINYL }),
+        );
+    }
+    run(&s, "steps.show", json!({ "id": two, "active": true }));
+    import_square(&s);
+    run(&s, "steps.show", json!({ "id": one, "active": true }));
+    run(&s, "job.send", json!({}));
+    assert_eq!(newest(&s).steps.len(), 2);
+    (dir, s, [one, two])
+}
+
+#[test]
+fn an_open_design_that_was_never_saved_is_found() {
+    let (_dir, s) = sent(VINYL);
+    let (doc_id, step) = (doc_id(&s), active_step(&s));
+    assert_eq!(newest(&s).path, None);
+    assert_eq!(found(&s, 0), Ok(RatedStep { doc_id, step }));
+}
+
+#[test]
+fn a_design_in_another_tab_is_found() {
+    let (_dir, s) = sent(VINYL);
+    let (doc_id, step) = (doc_id(&s), active_step(&s));
+    run(&s, "document.new", json!({}));
+    assert_ne!(self::doc_id(&s), doc_id);
+    assert_eq!(found(&s, 0), Ok(RatedStep { doc_id, step }));
+}
+
+/// A square on vinyl, saved as `sign.flatcraft` and sent.
+fn saved_and_sent() -> (
+    tempfile::TempDir,
+    flatcraft_mcp::SharedSession,
+    std::path::PathBuf,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": VINYL }));
+    let path = dir.path().join("sign.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    run(&s, "job.send", json!({}));
+    (dir, s, path)
+}
+
+#[test]
+fn a_saved_design_is_found_by_its_file_when_it_is_opened_again() {
+    let (_dir, s, path) = saved_and_sent();
+    let before = doc_id(&s);
+    run(
+        &s,
+        "document.close",
+        json!({ "doc_id": before, "discard_changes": true }),
+    );
+    assert_eq!(found(&s, 0), Err(rated_step::OPEN_FIRST));
+    run(&s, "project.open", json!({ "path": path }));
+    let (doc_id, step) = (doc_id(&s), active_step(&s));
+    assert_ne!(doc_id, before);
+    assert_eq!(found(&s, 0), Ok(RatedStep { doc_id, step }));
+}
+
+#[test]
+fn a_closed_design_that_was_not_saved_says_so() {
+    let (_dir, s) = sent(VINYL);
+    let id = doc_id(&s);
+    run(
+        &s,
+        "document.close",
+        json!({ "doc_id": id, "discard_changes": true }),
+    );
+    assert_eq!(found(&s, 0), Err(rated_step::CLOSED_UNSAVED));
+}
+
+/// The id of a removed last step goes to the next new one.
+#[test]
+fn a_step_that_took_the_id_of_a_removed_one_is_not_it() {
+    let (_dir, s, [_, two]) = two_sent();
+    assert!(found(&s, 1).is_ok());
+    run(&s, "steps.remove", json!({ "id": two }));
+    assert_eq!(found(&s, 1), Err(rated_step::STEP_CHANGED), "removed");
+    run(&s, "steps.add", json!({}));
+    let new = s.lock().unwrap().doc().document.job.steps[1].id.0;
+    assert_eq!(new, two, "the id is used again");
+    assert_eq!(found(&s, 1), Err(rated_step::STEP_CHANGED), "a new step");
+}
+
+#[test]
+fn a_step_with_another_material_name_or_tool_is_not_it() {
+    let (_dir, s, [one, _]) = two_sent();
+    for (change, back) in [
+        (json!({ "name": "Other" }), json!({ "name": "One" })),
+        (
+            json!({ "material_id": PAPER }),
+            json!({ "material_id": VINYL }),
+        ),
+        (json!({ "tool": "pen" }), json!({ "tool": "blade" })),
+    ] {
+        let set = |mut v: serde_json::Value| {
+            v["id"] = json!(one);
+            run(&s, "steps.set", v);
+        };
+        assert!(found(&s, 0).is_ok(), "{change}");
+        set(change.clone());
+        assert_eq!(found(&s, 0), Err(rated_step::STEP_CHANGED), "{change}");
+        set(back);
+    }
+    // Its speed and force may change: that is what the helper does.
+    run(&s, "job.set_overrides", json!({ "force": 5, "step": one }));
+    assert!(found(&s, 0).is_ok());
+}
+
+#[test]
+fn two_steps_with_one_name_are_told_apart_by_their_id() {
+    let (_dir, s, [one, two]) = two_sent();
+    for id in [one, two] {
+        run(&s, "steps.set", json!({ "id": id, "name": "Cut" }));
+    }
+    run(&s, "job.send", json!({}));
+    assert_eq!(found(&s, 0).map(|r| r.step), Ok(one));
+    assert_eq!(found(&s, 1).map(|r| r.step), Ok(two));
+}
+
+#[test]
+fn an_old_entry_without_a_step_id_is_not_guessed() {
+    let (_dir, s) = sent(VINYL);
+    let mut e = newest(&s);
+    e.steps[0].step_id = None;
+    let s = s.lock().unwrap();
+    assert_eq!(
+        rated_step::find(&s, &e, 0),
+        Err(rated_step::STEP_CHANGED),
+        "no id"
+    );
+    assert_eq!(
+        rated_step::find(&s, &e, 7),
+        Err(rated_step::STEP_CHANGED),
+        "no such step"
+    );
 }

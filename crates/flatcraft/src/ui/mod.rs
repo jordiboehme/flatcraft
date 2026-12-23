@@ -60,6 +60,7 @@ pub mod picks;
 pub mod prepare;
 pub mod profiles_window;
 pub mod rails;
+pub mod rated_step;
 pub mod recall;
 pub mod recipes;
 pub mod report;
