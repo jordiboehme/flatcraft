@@ -22,7 +22,7 @@ use kurbo::{Rect, Vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::cutlog::CutEntry;
+use crate::cutlog::{CutEntry, CutLanguage};
 use crate::job::{JobInput, JobObject};
 use crate::patterns::{PEEL_SQUARE_MM, peel_page};
 use crate::report::{self, Code, Fix};
@@ -203,6 +203,9 @@ pub struct LastGood {
     pub passes: u32,
     /// The person's note on it (may be empty).
     pub note: String,
+    /// "hpgl" when that cutter was sent no force and no speed of these.
+    #[serde(default, skip_serializing_if = "CutLanguage::is_gpgl")]
+    pub language: CutLanguage,
 }
 
 impl LastGood {
@@ -220,6 +223,7 @@ impl LastGood {
                 .as_ref()
                 .map(|r| r.note.clone())
                 .unwrap_or_default(),
+            language: e.language,
         }
     }
 }
@@ -438,7 +442,8 @@ fn blocked(label: &str, reason: String) -> Blocked {
 }
 
 /// The checklist for `symptom` on this job. `last_good` is the newest cut
-/// with this material rated good ([`crate::cutlog::CutLog::last_good`]).
+/// with this material rated good on the job's machine
+/// ([`Session::last_good_cut`](crate::Session::last_good_cut)).
 pub fn checklist(input: &JobInput, symptom: Symptom, last_good: Option<&CutEntry>) -> Checklist {
     let set = settings(input);
     let last_good = last_good.map(LastGood::of);
@@ -529,19 +534,20 @@ fn notes(input: &JobInput) -> Option<Item> {
 }
 
 fn last_good_item(set: &Settings, g: &LastGood) -> Item {
-    // A simulator imitates its plotter: a good cut on that plotter is "on
-    // this plotter".
-    let on = if g.plotter_id == flatcraft_device::imitated_or_self(&set.plotter_id) {
-        String::new()
+    // An HPGL cutter gets neither the force nor the speed: only the passes
+    // are known, and only they can go back.
+    let hpgl = g.language == CutLanguage::Hpgl;
+    let values = if hpgl {
+        passes_text(g.passes)
     } else {
-        format!(" (on {})", g.plotter)
+        format!(
+            "force {}, {}, speed {}",
+            g.force,
+            passes_text(g.passes),
+            g.speed
+        )
     };
-    let mut message = format!(
-        "Last good cut with this material: force {}, {}, speed {}{on}.",
-        g.force,
-        passes_text(g.passes),
-        g.speed
-    );
+    let mut message = format!("Last good cut with this material: {values}.");
     if !g.note.trim().is_empty() {
         message.push_str(&format!(" You noted: {}", g.note.trim()));
     }
@@ -549,14 +555,13 @@ fn last_good_item(set: &Settings, g: &LastGood) -> Item {
     let label = "Use these settings";
     let (s, f, p) = (u32::from(g.speed), u32::from(g.force), g.passes);
     let within = |v: u32, r: [u32; 2]| v >= r[0] && v <= r[1];
-    if s == set.speed && f == set.force && p == set.passes {
+    if p == set.passes && (hpgl || (s == set.speed && f == set.force)) {
         it.blocked.push(blocked(
             label,
             "This job already cuts with these settings.".into(),
         ));
-    } else if !(within(s, set.speed_range)
-        && within(f, set.force_range)
-        && within(p, set.passes_range))
+    } else if !(within(p, set.passes_range)
+        && (hpgl || (within(s, set.speed_range) && within(f, set.force_range))))
     {
         it.blocked.push(blocked(
             label,
@@ -572,15 +577,22 @@ fn last_good_item(set: &Settings, g: &LastGood) -> Item {
             ),
         ));
     } else {
+        let (to, args) = if hpgl {
+            (passes_text(p), json!({ "passes": p }))
+        } else {
+            (
+                format!("speed {s}, force {f} and {}", passes_text(p)),
+                json!({ "speed": s, "force": f, "passes": p }),
+            )
+        };
         it.fixes.push(Fix {
             label: label.into(),
             description: format!(
-                "Sets this job to speed {s}, force {f} and {}, as in your last good cut with {}. {OVERRIDE_TAIL}",
-                passes_text(p),
+                "Sets this job to {to}, as in your last good cut with {}. {OVERRIDE_TAIL}",
                 set.material
             ),
             command: "job.set_overrides".into(),
-            args: json!({ "speed": s, "force": f, "passes": p }),
+            args,
         });
     }
     it
@@ -1215,4 +1227,4 @@ fn test_cut(input: &JobInput) -> Option<Item> {
 
 /// The card of the "Last good cut" item: where it comes from, and where
 /// a cut is rated.
-pub const LAST_GOOD_CARD: &str = "From the cut log on this computer: the newest cut with this material that you rated as good. Rate a cut with Rate this cut in Prepare, under Cut values in Layout or with Rate... in Jobs.";
+pub const LAST_GOOD_CARD: &str = "From the cut log on this computer: the newest cut with this material on this machine that you rated as good. Rate a cut with Rate this cut in Prepare, under Cut values in Layout or with Rate... in Jobs.";

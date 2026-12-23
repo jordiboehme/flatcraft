@@ -22,9 +22,13 @@ use flatcraft_device::{Media, MediaKind, PlotterProfile, PresetInfo};
 use flatcraft_engine::auto_group::copies;
 use flatcraft_engine::commands::{placed_bounds, sources};
 use flatcraft_engine::cutgeom::CutGeometry;
+use flatcraft_engine::cutlog::Here;
+use flatcraft_engine::destination::Goes;
 use flatcraft_engine::job::JobInput;
+use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::start::{OnRoll, Stay};
 use flatcraft_materials::MaterialProfile;
+use flatcraft_materials::facts::CutIntent;
 use serde_json::json;
 
 use super::arrange::{self, ArrangePanel};
@@ -428,6 +432,8 @@ pub struct PrepareState {
     /// [`Snapshot::on_roll`], worked out once per document state, profiles
     /// and plotter: it measures every object's cut box.
     pub on_roll_cache: Option<(super::cut::PlaceKey, Option<OnRoll>)>,
+    /// Whose cuts count for the last snapshot's job, and the last good one.
+    pub good_cache: GoodCache,
     pub fields: Fields,
     /// The search hits stay open (see `ribbon::search_box`).
     pub search_open: bool,
@@ -764,6 +770,7 @@ impl Default for PrepareState {
             fills: Default::default(),
             keep_pick: None,
             on_roll_cache: None,
+            good_cache: GoodCache::default(),
             sheet_kept: false,
             stencil_told: Default::default(),
             fields: Fields::default(),
@@ -1856,8 +1863,8 @@ pub struct Snapshot {
     /// ended and while it can be rated: the Plan panel's "Rate this cut"
     /// (`cut::rate_offer`).
     pub rate_now: Option<flatcraft_engine::cutlog::CutEntry>,
-    /// The newest cut with the document's material rated good (see
-    /// `CutLog::last_good`), for the "It didn't cut right..." helper.
+    /// The newest cut with the active step's material rated good on the
+    /// machine the job goes to (`Session::last_good_cut`), for the "It didn't cut right..." helper.
     pub last_good: Option<flatcraft_engine::cutlog::CutEntry>,
     /// What differs from the last good cut of the active step's material
     /// on the machine a send goes to (`choice`), in the Prepare workspace only
@@ -2545,6 +2552,71 @@ pub fn media_rect(m: &Media) -> kurbo::Rect {
     )
 }
 
+/// What [`Here`] was worked out from: the profiles' revision, where the job
+/// goes, whose values it uses and the machines in the list.
+type HereKey = (u64, Goes, Option<MachineId>, Vec<MachineId>);
+/// What the last good cut was looked up with: the materials revision (the
+/// cut log's is in it), the material and its cut intent.
+type GoodKey = (u64, String, Option<CutIntent>);
+
+/// The machine of the last snapshot's job as the cut log knows it, and the
+/// last good cut on it: worked out again only when what they read changed.
+#[derive(Debug, Clone, Default)]
+pub struct GoodCache {
+    here: Option<(HereKey, Option<Here>)>,
+    cut: Option<(GoodKey, Option<flatcraft_engine::cutlog::CutEntry>)>,
+    /// How often each was worked out (for tests).
+    pub builds: (u64, u64),
+}
+
+impl GoodCache {
+    /// Works out whose cuts count, when that changed. Returns whether it did.
+    fn at(
+        &mut self,
+        s: &flatcraft_engine::Session,
+        plotter: Option<&PlotterProfile>,
+        goes: &Goes,
+        values: Option<&MachineId>,
+    ) -> bool {
+        let list = s.machines.list.iter().map(|m| m.id.clone()).collect();
+        let key = (s.profiles.revision(), goes.clone(), values.cloned(), list);
+        if self.here.as_ref().is_some_and(|(k, _)| *k == key) {
+            return false;
+        }
+        self.builds.0 += 1;
+        self.here = Some((key, plotter.and_then(|p| s.cuts_of(p, values))));
+        self.cut = None;
+        true
+    }
+
+    fn here(&self) -> Option<&Here> {
+        self.here.as_ref()?.1.as_ref()
+    }
+
+    /// The last good cut of the material `id` there.
+    fn last_good(
+        &mut self,
+        revision: u64,
+        id: &str,
+        intent: Option<CutIntent>,
+        log: &flatcraft_engine::cutlog::CutLog,
+    ) -> Option<flatcraft_engine::cutlog::CutEntry> {
+        let key = (revision, id.to_string(), intent);
+        if let Some((k, found)) = &self.cut
+            && *k == key
+        {
+            return found.clone();
+        }
+        self.builds.1 += 1;
+        let here = self.here();
+        let found = here
+            .and_then(|h| log.last_good_here(id, h, intent))
+            .cloned();
+        self.cut = Some((key, found.clone()));
+        found
+    }
+}
+
 /// Takes the snapshot. The lock is held only to copy what is needed;
 /// shapes that changed are rebuilt after it is released.
 pub fn snapshot(app: &mut FlatCraftApp, ctx: &egui::Context) -> Snapshot {
@@ -2564,11 +2636,13 @@ fn recall_now(
     s: &flatcraft_engine::Session,
     step: &flatcraft_core::document::Step,
     choice: &super::cut_bar::MachineChoice,
+    here: Option<&Here>,
     log: &flatcraft_engine::cutlog::CutLog,
 ) -> Vec<flatcraft_engine::recall::StepRecall> {
     use flatcraft_device::{Protocol, TransportSpec};
     use flatcraft_engine::cutlog::CutLanguage;
-    let (Some(machine), Some(profile)) = (&choice.machine, &choice.cut_plotter) else {
+    let (Some(machine), Some(profile), Some(here)) = (&choice.machine, &choice.cut_plotter, here)
+    else {
         return Vec::new();
     };
     if step.tool == flatcraft_core::document::Tool::Pen
@@ -2603,7 +2677,7 @@ fn recall_now(
             .blade(id)
             .map_or_else(|| id.to_string(), |b| b.name.clone())
     };
-    flatcraft_engine::recall::recall(log, &profile.id, &machine.id, &[now], &name)
+    flatcraft_engine::recall::recall(log, here, &[now], &name)
 }
 
 /// [`snapshot`], plus the job input when `want_job` is true. Shapes with
@@ -2619,7 +2693,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let cached = app.ui.cut.machine_cache.take();
     let place_cached = app.ui.cut.place_cache.take();
     let on_roll_cached = app.ui.prepare.on_roll_cache.take();
-    let recall_cached = app.ui.cut.recall_cache.take();
+    let mut recall_cached = app.ui.cut.recall_cache.take();
     // A choice made under the lock whose jobs are still to be read.
     let mut fresh_choice = None;
     let runner;
@@ -3023,6 +3097,16 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             }
             _ => None,
         };
+        let good = &mut app.ui.prepare.good_cache;
+        if good.at(&s, plotter.as_ref(), &goes, values.as_ref()) {
+            recall_cached = None;
+        }
+        let last_good = good.last_good(
+            s.materials_revision(),
+            &step_material_id,
+            material.as_ref().map(|m| m.cut_intent),
+            &cut_log,
+        );
         // What differs from the last good cut: worked out again only when
         // what it reads changed.
         let recall = if in_cut {
@@ -3038,7 +3122,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             );
             let recall = match recall_cached {
                 Some((k, r)) if k == key => r,
-                _ => recall_now(&s, active_step, &choice, &cut_log),
+                _ => recall_now(&s, active_step, &choice, good.here(), &cut_log),
             };
             app.ui.cut.recall_cache = Some((key, recall.clone()));
             recall
@@ -3335,7 +3419,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             to_rate: cut_log.to_rate(&step_material_id).cloned(),
             // Filled in below, off the lock.
             rate_now: None,
-            last_good: cut_log.last_good(&step_material_id).cloned(),
+            last_good,
             recall,
             cut: None,
             nothing_cut: HashMap::new(),

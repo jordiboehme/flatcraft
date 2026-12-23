@@ -13,13 +13,15 @@
 //! ([`crate::commands::knife_of`]): a machine that gets another preset
 //! changes no design.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
 use flatcraft_core::document::Document;
-use flatcraft_device::{PlotterProfile, TransportSpec};
+use flatcraft_device::{PlotterProfile, Protocol, TransportSpec};
+use flatcraft_materials::facts::CutIntent;
 
 use crate::commands::profile_error;
+use crate::cutlog::{CutEntry, CutLanguage, Here};
 use crate::in_use::{BladeIn, Limits};
 use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
 use crate::session::{CommandError, Session};
@@ -197,6 +199,55 @@ impl Session {
     /// of the plotter it plays.
     pub fn values_machine(&self, doc_id: u64) -> Option<MachineId> {
         self.goes_to(doc_id).values
+    }
+
+    /// What tells the cuts of the person's `machine` with the preset
+    /// `plotter` in the cut log. A simulator plays as its plotter would cut.
+    /// `None` on an export: the other app sets the values.
+    pub fn cuts_of(&self, plotter: &PlotterProfile, machine: Option<&MachineId>) -> Option<Here> {
+        let language = match plotter.protocol {
+            Protocol::Export { .. } => return None,
+            Protocol::Hpgl { .. } => CutLanguage::Hpgl,
+            _ => CutLanguage::Gpgl,
+        };
+        let id = flatcraft_device::imitated_or_self(&plotter.id);
+        let mut presets: BTreeSet<String> = machines::family_root(&self.profiles, id)
+            .map(|root| machines::usb_family(&self.profiles, &root))
+            .into_iter()
+            .flatten()
+            .map(|p| p.id)
+            .collect();
+        presets.insert(id.to_string());
+        let played = self.profiles.plotter(id);
+        let transport = played.map_or_else(|_| plotter.transport.clone(), |p| p.transport);
+        let others = self.machines.list.iter().map(|m| &m.id);
+        Some(Here {
+            others: others.filter(|m| Some(*m) != machine).cloned().collect(),
+            machine: machine.cloned(),
+            presets,
+            model: crate::materials::material_machine_of(&self.profiles, id).unwrap_or_default(),
+            language,
+            file: matches!(transport, TransportSpec::File { .. }),
+            speed: plotter.speed_range,
+            force: plotter.force_range,
+            passes: plotter.passes_range,
+        })
+    }
+
+    /// The last good cut of the material `material_id` on the machine the job
+    /// of the open design `doc_id` goes to ([`CutLog::last_good_here`]).
+    ///
+    /// [`CutLog::last_good_here`]: crate::cutlog::CutLog::last_good_here
+    pub fn last_good_cut(
+        &self,
+        doc_id: u64,
+        material_id: &str,
+        intent: Option<CutIntent>,
+    ) -> Option<CutEntry> {
+        let to = self.destination(doc_id).ok()?;
+        let here = self.cuts_of(&to.plotter, self.values_machine(doc_id).as_ref())?;
+        let log = self.cut_log();
+        log.last_good_here(material_id, &here, intent).cloned()
     }
 
     /// The machine a design on `plotter_id` goes to with the pick `pick`.

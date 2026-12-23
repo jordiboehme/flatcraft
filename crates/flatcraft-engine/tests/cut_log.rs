@@ -1775,9 +1775,21 @@ fn worked_felt(id: &str, plotter: &str, intent: Option<&str>, date: &str) -> [St
     [cut.to_string(), result.to_string()]
 }
 
-/// The machine [`LINE_0_1_0`] names.
-fn here() -> flatcraft_engine::machines::MachineId {
-    flatcraft_engine::machines::MachineId("m-0123456789abcdef".into())
+/// The machine [`LINE_0_1_0`] names, a Cameo 2 on the preset `preset`, with
+/// one more machine in the list.
+fn on(preset: &str) -> cutlog::Here {
+    let id = |id: &str| flatcraft_engine::machines::MachineId(id.into());
+    cutlog::Here {
+        machine: Some(id("m-0123456789abcdef")),
+        others: [id("m-there")].into(),
+        presets: [preset.to_string()].into(),
+        model: "silhouette-cameo-2".into(),
+        language: cutlog::CutLanguage::Gpgl,
+        file: false,
+        speed: [1, 10],
+        force: [1, 33],
+        passes: [1, 20],
+    }
 }
 
 /// Two machines of one preset: the newest good cut of the other one is not
@@ -1805,7 +1817,7 @@ fn last_good_here_is_of_this_machine() {
         write_text_lines(&dir, lines);
         let log = cutlog::read(dir.path());
         assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
-        log.last_good_here("felt", "cameo-2", &here(), None)
+        log.last_good_here("felt", &on("cameo-2"), None)
             .map(|e| e.id.clone())
     };
     assert_eq!(of(&lines).as_deref(), Some("mine"));
@@ -1819,7 +1831,87 @@ fn last_good_here_is_of_this_machine() {
     assert_eq!(of(&export), None, "an export's values were the other app's");
     cut["language"] = json!("hpgl");
     let hpgl = [cut.to_string(), result.to_string()];
-    assert_eq!(of(&hpgl).as_deref(), Some("mine"));
+    assert_eq!(of(&hpgl), None, "another language");
+    let log = cutlog::read(dir.path());
+    let cutter = cutlog::Here {
+        model: String::new(),
+        language: cutlog::CutLanguage::Hpgl,
+        // It gets no force, so its range counts for nothing.
+        force: [30, 33],
+        ..on("cameo-2")
+    };
+    let found = log.last_good_here("felt", &cutter, None);
+    assert_eq!(found.unwrap().id, "mine");
+}
+
+/// The preset of the machine may be another one by now, also one that is
+/// gone: a cut of this machine counts by its model. A cut of a machine that
+/// is not in the list any more counts by its model, too.
+#[test]
+fn last_good_here_outlives_a_preset_and_a_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let cut_on = |machine: &str, preset: &str, model: &str| {
+        let [cut, result] = worked_felt("a", preset, None, "2026-12-01T10:00:00Z");
+        let mut cut: Value = serde_json::from_str(&cut).unwrap();
+        cut["machine_id"] = json!(machine);
+        cut["target"] = json!({ "kind": "usb" });
+        let mut result: Value = serde_json::from_str(&result).unwrap();
+        result["record"]["machine"] = json!(model);
+        write_text_lines(&dir, &[cut.to_string(), result.to_string()]);
+        let log = cutlog::read(dir.path());
+        assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+        log
+    };
+    let (me, cameo) = ("m-0123456789abcdef", "silhouette-cameo-2");
+    let found = |log: &cutlog::CutLog, here| log.last_good_here("felt", &here, None).is_some();
+    assert!(found(&cut_on(me, "an-old-preset", cameo), on("mine")));
+    assert!(!found(&cut_on(me, "an-old-preset", "cameo-4"), on("mine")));
+    assert!(found(&cut_on("m-gone", "an-old-preset", cameo), on("mine")));
+    assert!(!found(
+        &cut_on("m-gone", "an-old-preset", "cameo-4"),
+        on("mine")
+    ));
+    let file = cutlog::Here {
+        file: true,
+        ..on("mine")
+    };
+    assert!(
+        !found(&cut_on("m-gone", "an-old-preset", cameo), file),
+        "no file machine"
+    );
+    assert!(!found(&cut_on("m-there", "mine", cameo), on("mine")));
+}
+
+/// A value the preset does not take now is not offered: an older good cut
+/// that fits is.
+#[test]
+fn last_good_here_fits_the_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lines = Vec::new();
+    for (id, force, day) in [("old", 12, 1), ("new", 30, 2)] {
+        let date = format!("2026-12-0{day}T10:00:00Z");
+        let [cut, result] = worked_felt(id, "cameo-2", None, &date);
+        let mut cut: Value = serde_json::from_str(&cut).unwrap();
+        cut["force"] = json!(force);
+        lines.extend([cut.to_string(), result]);
+    }
+    write_text_lines(&dir, &lines);
+    let log = cutlog::read(dir.path());
+    let id = |here| {
+        log.last_good_here("felt", &here, None)
+            .map(|e| e.id.clone())
+    };
+    assert_eq!(id(on("cameo-2")).as_deref(), Some("new"));
+    let gentle = cutlog::Here {
+        force: [1, 20],
+        ..on("cameo-2")
+    };
+    assert_eq!(id(gentle).as_deref(), Some("old"));
+    let no_passes = cutlog::Here {
+        passes: [2, 20],
+        ..on("cameo-2")
+    };
+    assert_eq!(id(no_passes), None);
 }
 
 #[test]
@@ -1833,19 +1925,21 @@ fn last_good_here_needs_the_same_plotter() {
     assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
     assert_eq!(log.last_good("felt").unwrap().id, "a");
     assert_eq!(
-        log.last_good_here("felt", "cameo-2", &here(), None)
-            .unwrap()
-            .id,
+        log.last_good_here("felt", &on("cameo-2"), None).unwrap().id,
         "a"
     );
     assert!(
-        log.last_good_here("felt", "cameo-4", &here(), None)
-            .is_none()
+        log.last_good_here(
+            "felt",
+            &cutlog::Here {
+                model: "cameo-4".into(),
+                ..on("cameo-4")
+            },
+            None
+        )
+        .is_none()
     );
-    assert!(
-        log.last_good_here("vinyl", "cameo-2", &here(), None)
-            .is_none()
-    );
+    assert!(log.last_good_here("vinyl", &on("cameo-2"), None).is_none());
 }
 
 #[test]
@@ -1867,13 +1961,13 @@ fn last_good_here_matches_the_cut_intent() {
     write_text_lines(&dir, &lines);
     let log = cutlog::read(dir.path());
     assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
-    let on = |intent| {
-        log.last_good_here("felt", "cameo-2", &here(), intent)
+    let of = |intent| {
+        log.last_good_here("felt", &on("cameo-2"), intent)
             .map(|e| e.id.clone())
     };
-    assert_eq!(on(Some(CutIntent::Kiss)).as_deref(), Some("kiss"));
-    assert_eq!(on(Some(CutIntent::Through)).as_deref(), Some("through"));
-    assert_eq!(on(None).as_deref(), Some("through"));
+    assert_eq!(of(Some(CutIntent::Kiss)).as_deref(), Some("kiss"));
+    assert_eq!(of(Some(CutIntent::Through)).as_deref(), Some("through"));
+    assert_eq!(of(None).as_deref(), Some("through"));
 
     // An entry without a cut intent matches any intent.
     let dir = tempfile::tempdir().unwrap();
@@ -1892,10 +1986,10 @@ fn last_good_here_matches_the_cut_intent() {
     ));
     write_text_lines(&dir, &lines);
     let log = cutlog::read(dir.path());
-    let on = |intent| {
-        log.last_good_here("felt", "cameo-2", &here(), intent)
+    let of = |intent| {
+        log.last_good_here("felt", &on("cameo-2"), intent)
             .map(|e| e.id.clone())
     };
-    assert_eq!(on(Some(CutIntent::Through)).as_deref(), Some("plain"));
-    assert_eq!(on(Some(CutIntent::Kiss)).as_deref(), Some("plain"));
+    assert_eq!(of(Some(CutIntent::Through)).as_deref(), Some("plain"));
+    assert_eq!(of(Some(CutIntent::Kiss)).as_deref(), Some("plain"));
 }

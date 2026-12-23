@@ -1745,9 +1745,11 @@ fn the_check_compares_with_a_cut_of_this_machine() {
         let s = session(&dir);
         import_square(&s);
         let own = test_machine(&s);
+        let other = common::held::add_machine(&s, "test-machine", "Other test", None);
+        let doc = s.lock().unwrap().doc().id();
+        s.lock().unwrap().pick_machine(doc, Some(own.clone()));
         set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
-        let machine = if here { own.0.as_str() } else { "another" };
-        let extra = json!({ "machine_id": machine });
+        let extra = json!({ "machine_id": if here { own.0 } else { other.0 } });
         good_cut(dir.path(), "good", "test-machine", 14, 1, extra);
         let (h, _clock) = sent(&dir, &s, "Send to Workbench test");
         open_job(&h);
@@ -2425,9 +2427,14 @@ fn the_recall_card_sits_between_the_hand_actions_and_the_machine_changes() {
         language: flatcraft_engine::cutlog::CutLanguage::Gpgl,
         hpgl_speed: None,
     };
-    let here = flatcraft_engine::machines::MachineId("m-1".into());
+    let here = {
+        let g = session(&dir);
+        let g = g.lock().unwrap();
+        g.cuts_of(&g.profiles.plotter("test-machine").unwrap(), None)
+            .unwrap()
+    };
     let blade = |b: &str| b.to_string();
-    let recalls = flatcraft_engine::recall::recall(&log, "test-machine", &here, &[now], &blade);
+    let recalls = flatcraft_engine::recall::recall(&log, &here, &[now], &blade);
     assert_eq!(recalls.len(), 1);
     let mut c = check(CheckReason::Start, ToolLine::Blade { setting: None });
     c.hand_actions = vec!["Peel off the pen lines.".into()];

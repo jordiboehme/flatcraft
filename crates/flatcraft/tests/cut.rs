@@ -2970,6 +2970,39 @@ fn the_plan_panel_compares_with_a_cut_of_this_machine() {
     assert!(h.query_by_label(recall::HEADING).is_none());
 }
 
+/// The last good cut is looked up again only when something it reads
+/// changed: a machine that goes from the list does, a frame does not.
+#[test]
+fn the_last_good_cut_is_not_looked_up_on_every_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let cameo = "silhouette-cameo-2";
+    let kitchen = common::held::add_machine(&s, cameo, "Kitchen", None);
+    let garage = common::held::add_machine(&s, cameo, "Garage", None);
+    import_square(&s);
+    run(&s, "job.set_plotter", json!({ "id": cameo }));
+    card_at(&s, 18);
+    let extra = json!({ "machine_id": kitchen.0 });
+    good_cut(dir.path(), "good", cameo, 14, 1, extra);
+    let doc = s.lock().unwrap().doc().id();
+    s.lock().unwrap().pick_machine(doc, Some(garage));
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    assert!(h.query_by_label(recall::HEADING).is_none());
+    let builds = |h: &AppHarness| app(h).ui.prepare.good_cache.builds;
+    let before = builds(&h);
+    assert!(before.0 >= 1 && before.1 >= 1, "{before:?}");
+    for i in 0..10 {
+        h.hover_at(egui::pos2(400.0 + 20.0 * i as f32, 400.0));
+        h.step();
+    }
+    assert_eq!(builds(&h), before);
+    s.lock().unwrap().machines.remove(&kitchen);
+    h.run_plan();
+    assert_eq!(builds(&h), (before.0 + 1, before.1 + 1));
+    h.get_by_label("Force 18 (last good: 14)");
+}
+
 /// A cutter over USB that speaks HPGL gets no force and no speed: only the
 /// passes are compared. FlatCraft has no material machine for it.
 #[test]
@@ -3027,9 +3060,9 @@ fn the_send_button_does_not_move_for_the_card() {
 }
 
 #[test]
-fn another_machine_of_another_plotter_shows_no_line() {
-    // A copy of the Cameo 2 preset with a machine of its own: a send to it
-    // plans with the copy, and the good cut was on the Cameo 2 preset.
+fn another_machine_of_the_same_model_shows_no_line() {
+    // A copy of the Cameo 2 preset with a machine of its own: the good cut
+    // was on the other Cameo.
     let dir = tempfile::tempdir().unwrap();
     let plotters = dir.path().join("profiles").join("plotters");
     std::fs::create_dir_all(&plotters).unwrap();
@@ -3064,7 +3097,8 @@ fn another_machine_of_another_plotter_shows_no_line() {
     let copy = machine(&s, "copy", "Copy", false);
     run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
     card_at(&s, 18);
-    good_cut(dir.path(), "good", "silhouette-cameo-2", 14, 1, json!({}));
+    let extra = json!({ "machine_id": cameo.0 });
+    good_cut(dir.path(), "good", "silhouette-cameo-2", 14, 1, extra);
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
     let doc = s.lock().unwrap().doc().id();

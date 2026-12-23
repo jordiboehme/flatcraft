@@ -473,12 +473,9 @@ async fn an_agent_troubleshoots_like_the_window() {
     let want = {
         let s = f.session.lock().unwrap();
         let input = flatcraft_engine::job::JobInput::of(&s).unwrap();
-        let log = s.cut_log();
-        checklist(
-            &input,
-            Symptom::NotThrough,
-            log.last_good(&input.job.primary().material_id),
-        )
+        let material = &input.job.primary().material_id;
+        let good = s.last_good_cut(s.doc().id(), material, None);
+        checklist(&input, Symptom::NotThrough, good.as_ref())
     };
     // The command adds what the material database knows (your setting,
     // the suggestion, its range, the source and a force ladder fix); the
