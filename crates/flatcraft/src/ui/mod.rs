@@ -2491,7 +2491,7 @@ impl FlatCraftApp {
                 "The new machine works for now, but FlatCraft could not save it: {e}"
             )));
         }
-        self.pick_machine(doc_id, Some(id), &preset_id);
+        self.pick_machine(doc_id, Some(id), preset_id);
     }
 
     /// A pick in the Machine list ([`Action::PickMachine`]): the machine
