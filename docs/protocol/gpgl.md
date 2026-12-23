@@ -230,7 +230,7 @@ Rules for FlatCraft (FlatCraft rule, not provisional):
 
 - The emitter has no way to build `FB` or `TB72`.
 - The safety check rejects any job that contains a command starting with `FB` or `TB72`.
-- Scale errors are corrected in software (a scale factor in the plotter profile), never with `FB`.
+- Scale errors are corrected in software (a scale factor in the plotter preset), never with `FB`.
   Scale errors of about 0.5 mm were reported on a Cameo 1 (#388). [1] R, #388
 
 ## 7. Quirks

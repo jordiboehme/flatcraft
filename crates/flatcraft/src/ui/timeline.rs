@@ -130,6 +130,8 @@ pub fn show(ui: &mut Ui, tl: &mut Timeline, empty: bool, t: &Tokens) -> bool {
                 egui::Slider::new(&mut index, 0..=tl.total.max(1)).show_value(false),
             );
             set_name(ui, &resp, "Toolpath");
+            let why = (!has).then_some(PLAN_NOTHING);
+            super::groups::card(&resp, "Toolpath", PLAN_SLIDER_CARD, why, false);
             if resp.changed() {
                 tl.index = index.min(tl.total);
                 tl.playing = None;
@@ -146,7 +148,9 @@ pub const STOP_CARD: &str =
     "Stops the playback where it is. Only the picture stops: a job that runs goes on.";
 /// The hover card of Play under the cut plan.
 pub const PLAN_PLAY_CARD: &str = "Plays the cut order: the paths show one after the other, the way the knife cuts them. It starts over when it is at the end.";
-/// Why Play under the cut plan is dimmed.
+/// The hover card of the slider under the cut plan.
+pub const PLAN_SLIDER_CARD: &str = "Shows the plan up to one path: drag it to see what is cut when. The number beside it counts the paths.";
+/// Why Play and the slider under the cut plan are dimmed.
 pub const PLAN_NOTHING: &str = "Nothing to play yet: there is no path to cut.";
 
 /// Head travel per second of playback at 1x when the run has no usable

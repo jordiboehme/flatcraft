@@ -1720,7 +1720,7 @@ fn lines_with(phrases: &[&str], allowed: impl Fn(&std::path::Path, &str) -> bool
 
 /// Ways to say where the presets, the mats, the machines and the materials
 /// were before they got the workspaces Machines and Materials.
-const OLD_PLACES: [&str; 12] = [
+const OLD_PLACES: [&str; 13] = [
     "under Profiles",
     "in Profiles",
     "Settings, Plotters",
@@ -1733,6 +1733,7 @@ const OLD_PLACES: [&str; 12] = [
     "Open Settings to fix",
     "Materials window",
     "Use in this job",
+    "in the plotter profile",
 ];
 
 /// The guides under `dir`, but for the plans.

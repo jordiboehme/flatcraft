@@ -66,7 +66,7 @@ pub const SERIES_TO_SIMULATOR: &str = "The offset series cannot go to a simulato
 
 /// The refusal for a plotter profile without host compensation.
 pub const NEEDS_HOST: &str =
-    "The offset series needs host knife compensation in the plotter profile.";
+    "The offset series needs host knife compensation in the plotter preset.";
 
 /// The tile's star tips: apex angle (degrees), apex and leg length, mm in
 /// the tile, y down. The apex points up.

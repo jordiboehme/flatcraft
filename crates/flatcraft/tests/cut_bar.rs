@@ -523,6 +523,31 @@ fn playback_always_present_in_cut() {
     assert!(bar.top() >= canvas.bottom());
 }
 
+/// The slider under the plan says what it does, and on an empty design why
+/// it is dimmed.
+#[test]
+fn the_slider_under_the_plan_has_a_card() {
+    use flatcraft::ui::timeline::{PLAN_NOTHING, PLAN_SLIDER_CARD};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s.clone(), false);
+    no_tooltip_delay(&mut h);
+    to_cut(&mut h);
+    let says = |h: &mut AppHarness, text: &str| {
+        let slider = h.get_by_role_and_label(Role::Slider, "Toolpath");
+        let at = slider.rect().center();
+        h.hover_at(at);
+        h.run_plan();
+        h.run_plan();
+        h.query_by_label_contains(text).is_some()
+    };
+    assert!(says(&mut h, PLAN_SLIDER_CARD) && says(&mut h, PLAN_NOTHING));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    import_square(&s);
+    h.run_plan();
+    assert!(says(&mut h, PLAN_SLIDER_CARD) && !says(&mut h, PLAN_NOTHING));
+}
+
 /// Opens the list of the group `g` from its footer.
 fn open_list(h: &mut AppHarness, g: BarGroup) {
     h.get_by_label(&cut_bar::footer_name(g)).click();
