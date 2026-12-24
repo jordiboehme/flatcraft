@@ -113,4 +113,5 @@ mod tool_cards;
 mod troubleshoot;
 mod ui_shell;
 mod usb_machines;
+mod words_box;
 mod workspace_switcher;

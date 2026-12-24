@@ -107,7 +107,7 @@ pub const MIXED_FONTS: &str =
     "The selected texts use different fonts. Pick one font for all of them first.";
 
 /// The rows of the Words field.
-const WORDS_ROWS: usize = 3;
+const WORDS_ROWS: usize = metrics::TEXT_LINES;
 
 /// The Trim branches choices: Auto, then a share of the size.
 const TRIMS: [f64; 5] = [5.0, 10.0, 20.0, 30.0, 50.0];
@@ -630,7 +630,8 @@ pub(super) fn unit_width(ui: &Ui, unit: &str) -> f32 {
         .ceil()
 }
 
-/// A row with a field of several lines.
+/// A field of several lines: the label has a row of its own, and the box
+/// goes over the whole width of the panel, the reset slot too.
 pub(super) struct WordsField<'a> {
     pub id: egui::Id,
     pub label: &'a str,
@@ -644,56 +645,99 @@ pub(super) struct WordsField<'a> {
     pub why: Option<&'a str>,
 }
 
-/// Draws the row of `f` with `words`.
+/// The most lines a Words box shows in a panel that shows `height`, with
+/// lines `line` tall.
+fn most_lines(height: f32, line: f32) -> usize {
+    let fit = (height * metrics::WORDS_SHARE / line).floor() as usize;
+    fit.clamp(metrics::WORDS_MIN_LINES, metrics::WORDS_MAX_LINES)
+}
+
+/// Scrolls the words along while a selection in `r` is pulled over the
+/// edge of the box, the faster the further.
+fn pull(ui: &Ui, r: &egui::Response) {
+    let area = ui.clip_rect();
+    let Some(at) = r.interact_pointer_pos().filter(|_| r.dragged()) else {
+        return;
+    };
+    let over = (at.y - area.top()).min(0.0) + (at.y - area.bottom()).max(0.0);
+    if over != 0.0 {
+        // Points a second, ten for each point over the edge.
+        let time = ui.input(|i| i.stable_dt).min(0.1);
+        let by = vec2(0.0, -over * 10.0 * time);
+        ui.scroll_with_delta_animation(by, egui::style::ScrollAnimation::none());
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Draws `f` with `words`.
 pub(super) fn words_field(ui: &mut Ui, f: &WordsField<'_>, words: &mut String) -> egui::Response {
-    let dim = Tokens::of(ui.visuals()).text_dim;
-    let label_w = blocks::label_width(ui, f.label);
-    let pad = (metrics::ROW - metrics::CONTROL) / 2.0;
-    let r = ui
-        .horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let (lr, lresp) = ui.allocate_exact_size(
-                vec2(label_w + metrics::DOT_SLOT, metrics::ROW),
-                egui::Sense::hover(),
-            );
-            ui.painter().text(
-                egui::pos2(lr.left(), lr.center().y),
-                egui::Align2::LEFT_CENTER,
-                f.label,
-                metrics::body(),
-                dim,
-            );
-            groups::card(&lresp, f.label, f.card, f.why, false);
-            let w =
-                (ui.available_width() - metrics::CONTROL - metrics::SPACE_4).max(metrics::CONTROL);
-            ui.vertical(|ui| {
-                ui.add_space(pad);
-                // Long words scroll inside the field, so the rows below
-                // stay in reach.
-                let r = egui::ScrollArea::vertical()
-                    .id_salt(f.id.with("scroll"))
-                    .max_height(metrics::LINES_FIELD_MAX_H)
-                    .show(ui, |ui| {
-                        ui.add_enabled(
-                            f.why.is_none(),
-                            egui::TextEdit::multiline(words)
-                                .id(f.id)
-                                .desired_rows(f.rows)
-                                .desired_width(w)
-                                .char_limit(f.max_chars)
-                                .margin(egui::Margin::symmetric(
-                                    metrics::FIELD_MARGIN.x as i8,
-                                    metrics::FIELD_MARGIN.y as i8,
-                                )),
-                        )
-                    })
-                    .inner;
-                ui.add_space(pad);
-                r
-            })
-            .inner
-        })
-        .inner;
+    let width = ui.available_width();
+    let (label, over) = ui.allocate_exact_size(vec2(width, metrics::ROW), egui::Sense::hover());
+    ui.painter().text(
+        label.left_center(),
+        egui::Align2::LEFT_CENTER,
+        f.label,
+        metrics::body(),
+        Tokens::of(ui.visuals()).text_dim,
+    );
+    groups::card(&over, f.label, f.card, f.why, false);
+
+    // Whole lines, so none is cut in half at the edge. What the panel
+    // shows of itself is the clip of its scroll area.
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    let most = most_lines(ui.clip_rect().height(), line);
+    let margin = metrics::FIELD_MARGIN;
+    let visuals = ui.visuals().clone();
+    let faded = |c: egui::Color32| match f.why {
+        Some(_) => visuals.disable(c),
+        None => c,
+    };
+    // The frame stays while the words scroll in it, so it is drawn here
+    // and not by the text field.
+    let shown = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(0, margin.y as i8))
+        .corner_radius(visuals.widgets.inactive.corner_radius)
+        .fill(faded(visuals.text_edit_bg_color()))
+        .show(ui, |ui| {
+            // The scroll bar has the margin at the right.
+            ui.spacing_mut().scroll.bar_outer_margin = metrics::SPACE_2;
+            egui::ScrollArea::vertical()
+                .id_salt(f.id.with("scroll"))
+                .max_height(most as f32 * line)
+                .show(ui, |ui| {
+                    let inside = egui::Margin {
+                        left: margin.x as i8,
+                        right: metrics::SPACE_12 as i8,
+                        ..egui::Margin::ZERO
+                    };
+                    let r = ui.add_enabled(
+                        f.why.is_none(),
+                        egui::TextEdit::multiline(words)
+                            .id(f.id)
+                            .desired_rows(f.rows.min(most))
+                            .desired_width(width)
+                            .char_limit(f.max_chars)
+                            .frame(egui::Frame::new().inner_margin(inside)),
+                    );
+                    pull(ui, &r);
+                    r
+                })
+                .inner
+        });
+    let r = shown.inner;
+    let look = visuals.widgets.style(&r);
+    let stroke = if r.has_focus() {
+        visuals.selection.stroke
+    } else {
+        look.bg_stroke
+    };
+    ui.painter().rect_stroke(
+        shown.response.rect,
+        look.corner_radius,
+        egui::Stroke::new(stroke.width, faded(stroke.color)),
+        egui::StrokeKind::Inside,
+    );
+    ui.add_space(metrics::ROW_GAP);
     set_name(ui, &r, f.name);
     groups::card(&r, f.name, f.card, f.why, false);
     r
@@ -750,5 +794,18 @@ fn words_row(
                 json!({ "id": id, "text": words, "coalesce_key": e.key }),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_words_box_leaves_room_below_but_shows_four_lines() {
+        assert_eq!(most_lines(2000.0, 17.0), metrics::WORDS_MAX_LINES);
+        assert_eq!(most_lines(480.0, 17.0), 10);
+        assert_eq!(most_lines(100.0, 17.0), metrics::WORDS_MIN_LINES);
+        assert_eq!(most_lines(0.0, 17.0), metrics::WORDS_MIN_LINES);
     }
 }

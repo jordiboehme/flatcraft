@@ -123,7 +123,7 @@ pub const PASTE_CUT: &str =
 pub const CUT_SHORT: &str = "The field shows only the first 20000 characters. If you change them and click Apply, the rest is gone. Undo brings it back.";
 
 /// The rows of the Words field.
-const WORDS_ROWS: usize = 3;
+const WORDS_ROWS: usize = metrics::HANDWRITING_LINES;
 
 /// How wide the progress is in the app bar.
 pub const PROGRESS_W: f32 = 64.0;
