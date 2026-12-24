@@ -18,7 +18,8 @@ use flatcraft_materials::{Materials, own};
 
 use super::{ladder_in_range, material_machine_of, plotter_for, worked_here};
 use crate::cutlog::{self, BladeAngle, CutEntry, LoggedStep};
-use crate::machines::MachineId;
+use crate::machine_tools::MachineTool;
+use crate::machines::{MachineId, blade_id};
 use crate::session::Session;
 
 /// Did the cut go through the material?
@@ -346,6 +347,28 @@ impl Session {
         let result = cutlog::append_results(&self.config_dir, angles, lines);
         self.note_result_lines();
         result.map_err(|e| format!("The cut log could not be written: {e}"))
+    }
+
+    /// Writes the angle of the blade `tool` that was just removed from
+    /// `machine`, when it is known and the log does not have it: its cuts can
+    /// still be lent then, also one that is rated only later. Best effort: the
+    /// blade is gone already.
+    pub(crate) fn keep_blade_angle(&mut self, machine: &MachineId, tool: &MachineTool) {
+        let file = (self.machines.get(machine))
+            .and_then(|m| material_machine_of(&self.profiles, &m.profile_id))
+            .and_then(|model| self.materials.data.machine(&model));
+        let (Some(file), Some(angle_deg), true) = (file, tool.angle_deg, tool.is_blade()) else {
+            return;
+        };
+        let a = BladeAngle {
+            machine_id: machine.0.clone(),
+            blade: blade_id(&tool.id, file).to_string(),
+            angle_deg,
+        };
+        if self.cut_log().blade_angle(&a.machine_id, &a.blade) != Some(angle_deg) {
+            let _ = cutlog::append_results(&self.config_dir, vec![a], &[]);
+            self.note_result_lines();
+        }
     }
 
     /// The record of a saved or added result: the material, the machine's

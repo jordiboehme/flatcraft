@@ -395,7 +395,10 @@ fn a_corrected_angle_counts_for_every_cut_of_the_blade() {
     assert_eq!(forces(&s), [14, 10]);
     write_line(&d, &angle_line(&m, &old, 45.0));
     assert_eq!(forces(&s), [14, 10], "the list has the blade");
+    // What the list says when the blade goes is the last line.
     s.remove_tool(&m, &old).unwrap();
+    assert_eq!(forces(&s), [14, 10]);
+    write_line(&d, &angle_line(&m, &old, 45.0));
     assert_eq!(forces(&s), [10, 14]);
     // Another machine's blade of that name is another blade.
     write_line(&d, &angle_line(&MachineId("other".into()), &old, 60.0));
@@ -1001,4 +1004,37 @@ fn a_lent_setting_has_its_note_when_its_cut_is_left_out() {
         set["suggestion"]["based_on"],
         "From your setting with another 60° blade."
     );
+}
+
+/// The angle of a blade is written when it goes too: it may have been rated
+/// before the angle was in the log, or be rated only later.
+#[test]
+fn a_removed_blade_leaves_its_angle() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let old = add_blade(&mut s, &m, 60.0, "Old");
+    let line = old_line("r1", &m, 14, "worked").replace(RATCHET, &old);
+    let line = line.replace(r#""blade_depth":2,"#, "");
+    std::fs::write(d.config.path().join("cut-log.jsonl"), line).unwrap();
+    let new = add_blade(&mut s, &m, 60.0, "New");
+    assert!(angle_lines(&d).is_empty());
+    let gone = s.remove_tool(&m, &old).unwrap();
+    let angle = angle_line(&m, &old, 60.0);
+    assert_eq!(angle_lines(&d), [&*angle]);
+    let got = with(&s, &m, &new);
+    assert_eq!((got.force, got.note.as_deref()), (14, Some(SAME_60)));
+    // Once is enough.
+    s.put_tool_back(&m, gone).unwrap();
+    s.remove_tool(&m, &old).unwrap();
+    assert_eq!(angle_lines(&d), [&*angle]);
+    // Nobody knows the angle of the ratchet blade, and a pen has none.
+    let pen = NewTool::Pen {
+        name: "Pen".into(),
+        speed: 5,
+        force: 5,
+    };
+    let pen = s.add_tool(&m, pen, None).unwrap();
+    s.remove_tool(&m, &pen).unwrap();
+    s.remove_tool(&m, RATCHET).unwrap();
+    assert_eq!(angle_lines(&d), [&*angle]);
 }

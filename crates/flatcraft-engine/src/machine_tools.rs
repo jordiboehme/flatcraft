@@ -483,9 +483,10 @@ impl Session {
     }
 
     /// Removes a tool, but never the last blade. When it was in the
-    /// machine, the first blade counts as in. Its cuts stay in the journal.
+    /// machine, the first blade counts as in. Its cuts stay in the journal,
+    /// and the angle of a blade in the cut log.
     pub fn remove_tool(&mut self, machine: &MachineId, tool: &str) -> Result<RemovedTool, String> {
-        self.update_machine(machine, |_, m| {
+        let removed = self.update_machine(machine, |_, m| {
             let blade = usable(&mut m.tools, tool)?.is_blade();
             if blade && m.tools.iter().filter(|t| t.is_blade()).count() == 1 {
                 return Err("A machine needs a blade, so its last one stays.".into());
@@ -508,7 +509,9 @@ impl Session {
                 before,
                 after: ToolIn::of(m),
             })
-        })
+        })?;
+        self.keep_blade_angle(machine, &removed.tool);
+        Ok(removed)
     }
 
     /// Undoes [`Session::remove_tool`]: the tool is back in its place with
