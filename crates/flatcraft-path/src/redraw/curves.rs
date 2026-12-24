@@ -596,6 +596,7 @@ fn thinned(line: &[Point], w: f64) -> Vec<Point> {
 mod tests {
     use super::super::tests::{again, circle, letter, outline};
     use super::*;
+    use crate::redraw::Edges;
 
     type Ring = Vec<[f64; 2]>;
 
@@ -781,6 +782,23 @@ mod tests {
         assert_eq!(all.len(), 1);
         let low = all[0].iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
         assert!(low > 0.95, "{low}: {all:?}");
+    }
+
+    #[test]
+    fn a_junction_does_not_leave_its_bowls() {
+        // An "8" of two heavy flat rings: the junction would have far to go.
+        let (old, rings, w) = letter(vec![
+            outline("M2.942,4.758 A3.615,2.19 0 1 1 -2.942,4.758 A4.305,2.75 0 1 1 2.942,4.758 Z"),
+            outline("M1.845,6.03 A1.845,0.53 0 1 0 -1.845,6.03 A1.845,0.53 0 1 0 1.845,6.03 Z"),
+            outline("M2.535,2.75 A2.535,1.09 0 1 0 -2.535,2.75 A2.535,1.09 0 1 0 2.535,2.75 Z"),
+        ]);
+        let edges = Edges::of(&rings, w);
+        for b in again(&old, &rings, w).branches {
+            for [x, y] in b.points {
+                let deep = edges.depth(Point::new(x, y));
+                assert!(deep > 0.3 * w, "{} at {x},{y}", deep / w);
+            }
+        }
     }
 
     #[test]
