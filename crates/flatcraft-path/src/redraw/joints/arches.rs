@@ -241,15 +241,12 @@ impl Net<'_> {
             {
                 joint = end;
             }
-            // It must lead away from the stem, and the new line goes over
-            // into it gently.
-            let away = arch.p - line.foot(arch.p);
+            // The new line goes over into it gently.
             let direct = Line {
                 p: arch.p,
                 u: (arch.p - joint).normalize(),
             };
-            (arch.u.dot(away) > 0.0
-                && turn(direct.u, arch.u) < GENTLE_DEG.to_radians()
+            (turn(direct.u, arch.u) < GENTLE_DEG.to_radians()
                 && self.only_leaves_out_a_dent(way, (left, at), &direct, &arch, line, width)
                 && self.clear(joint, arch.p))
             .then_some((joint, arch, at))
