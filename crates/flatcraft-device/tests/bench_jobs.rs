@@ -1056,14 +1056,15 @@ fn t17_rows_differ_only_in_the_shape_of_the_lead_in() {
         (4.0, down),
         (6.0, Vec2::new(1.0, 0.0)),
         (PI / 2.0 * 1.5 + 4.0, Vec2::new(1.0, 0.0)),
-        (PI + 3.0, -down),
+        (0.75 * PI * 1.25 + 3.0, Vec2::new(1.0, -1.0)),
         (0.0, down),
     ];
     for (row, (len, begins)) in shapes.into_iter().enumerate() {
         for off in [180.0, 170.0] {
             let turner = at.next().unwrap();
             assert_eq!(turner.points.len(), 2);
-            assert!((length_mm(&turner.points) - 5.0).abs() < 0.05);
+            // A slanted line gets up to a diagonal of a unit longer.
+            assert!((length_mm(&turner.points) - 5.0).abs() < 0.075);
             let away = angle_deg(heading(turner), begins);
             assert!((away - off).abs() < 0.5, "row {row}: {away}");
             let lead = (len > 0.0).then(|| at.next().unwrap());

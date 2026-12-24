@@ -620,7 +620,7 @@ pub const JOBS: &[Spec] = &[
     vinyl_4(spec(
         "t17-lead-in",
         "T17 lead-in",
-        "ten 10 mm squares, the blade 180 or 170 degrees off, then a lead-in: straight, L, quarter arc, half circle or none",
+        "ten 10 mm squares, the blade 180 or 170 degrees off, then a lead-in: straight, L, quarter arc, C or none",
         B,
         "The arcs turn the blade from every direction. The straight cut may leave it backwards.",
         "With a loupe: the top-left corner of each square and the first 3 mm of the left edge below it. A bulge to the left, a tail, or a piece of edge that is not cut.",
@@ -1183,7 +1183,7 @@ fn t17_lead_ins() -> Vec<(Vec2, Vec<Mm>)> {
         (down, vec![(0.0, -4.0), (0.0, 0.0)]),
         (right, vec![(-1.0, -5.0), (0.0, -5.0), (0.0, 0.0)]),
         (right, arc(1.5, std::f64::consts::FRAC_PI_2, 4.0)),
-        (-down, arc(1.0, std::f64::consts::PI, 3.0)),
+        (right - down, arc(1.25, 0.75 * std::f64::consts::PI, 3.0)),
         (down, vec![]),
     ]
 }
@@ -1200,6 +1200,7 @@ fn t17_body() -> Option<Vec<Cmd>> {
             let by = (T12_PITCH.0 * col as f64, T12_PITCH.1 * row as f64);
             let (x, y) = (T17_AT.0 + by.0, T17_AT.1 + by.1);
             let (sin, cos) = off.to_radians().sin_cos();
+            let begins = begins.normalize();
             let half = Vec2::new(
                 begins.x * cos - begins.y * sin,
                 begins.x * sin + begins.y * cos,
@@ -1585,7 +1586,7 @@ fn notes(name: &str) -> Vec<String> {
         ],
         "t17-lead-in" => &[
             "The straight line at speed 1 comes first. It only gives the plotter time to take in the job.",
-            "Rows, top to bottom: 4 mm straight, L of 1 and 5 mm, quarter arc (radius 1.5 mm) and 4 mm, half circle (radius 1 mm) and 3 mm, none.",
+            "Rows, top to bottom: 4 mm straight, L of 1 and 5 mm, quarter arc (radius 1.5 mm) and 4 mm, C (3/8 of a circle, radius 1.25 mm) and 3 mm, none.",
             "Left column: the blade points exactly backwards before it. Right column: 170 degrees away.",
         ],
         "t13-change" => {

@@ -782,7 +782,7 @@ directions. How much friction there is we do not know, so the last column has tw
 | 1 | 4 mm straight (FlatCraft does this today) | 4 mm | 3.3 %, 8.9 % |
 | 2 | L: 1 mm, corner, 5 mm | 6 mm | 0.7 %, 2.4 % |
 | 3 | quarter arc with a radius of 1.5 mm, then 4 mm | 6.4 mm | 0.0 %, 0.1 % |
-| 4 | half circle with a radius of 1 mm, then 3 mm | 6.1 mm | 0.0 %, 0.1 % |
+| 4 | C: 3/8 of a circle with a radius of 1.25 mm, then 3 mm | 5.9 mm | 0.0 %, 0.1 % |
 | 5 | none | | |
 
 - Row 1 bad on the left and rows 3 and 4 clean: the arc is worth it. Take the one that is cleaner. If they are equal, take
