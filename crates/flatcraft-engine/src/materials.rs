@@ -204,6 +204,14 @@ pub fn invented_values(step: &Step, m: &MaterialProfile) -> bool {
 /// Why "Save as my setting" is dimmed while [`invented_values`] holds.
 pub const NOTHING_TO_SAVE: &str = "FlatCraft knows nothing about this material on this machine yet, so there are no values to save. Cut a test or a force ladder first, or type the force that works in the cut values.";
 
+/// Why "Save as my setting" is dimmed while the values of a step were typed
+/// for another blade ([`Session::values_of_other_blade`]).
+pub fn save_other_blade_why(was: &str, now: &str) -> String {
+    format!(
+        "The values of this step were typed for {was}, and it cuts with {now}. Saved, they would count as a setting of the wrong blade. Type the force that works with {now}, then save it."
+    )
+}
+
 /// The line of a suggestion for a blade without cuts that is only the start
 /// value the material has for another blade.
 pub const OTHER_BLADE_GUESS: &str = "A first guess, made for another blade. Try a small test cut.";
@@ -216,7 +224,7 @@ pub fn same_angle_guess(deg: f64) -> String {
 }
 
 /// The name of a blade the person added and removed since.
-const REMOVED_BLADE: &str = "a blade you removed";
+pub(crate) const REMOVED_BLADE: &str = "a blade you removed";
 
 /// The name of a blade of another machine that is called like the one here.
 const OTHER_MACHINES_BLADE: &str = "a blade of another machine";
@@ -226,6 +234,7 @@ const OTHER_MACHINES_BLADE: &str = "a blade of another machine";
 pub fn step_depth(step: &Step, m: &MaterialProfile) -> Option<u8> {
     match step.tool {
         Tool::Pen => None,
+        Tool::Blade if m.no_cap => None,
         Tool::Blade => step.blade_setting.or(m.blade_depth),
     }
 }
@@ -462,6 +471,17 @@ impl Session {
         Some(t)
     }
 
+    /// Whether the blade `blade` of `machine` has no cap to turn: then the
+    /// cap setting a step has is left alone, and nothing of a job uses it.
+    /// Only on a machine with a list of tools, where a step can change its
+    /// blade.
+    fn without_cap(&self, machine: Option<&MachineId>, blade: &str) -> bool {
+        let listed = machine.and_then(|id| self.machines.get(id));
+        let capped = self.materials.data.blade(blade);
+        listed.is_some_and(|m| !m.tools.is_empty())
+            && capped.is_none_or(|b| b.depth_range.is_none())
+    }
+
     /// The name of the blade `blade` (a blade id of a cut) for people: that
     /// of the tool of `machine`, else the shipped one. The id of a blade that
     /// was added says nothing to anybody.
@@ -695,7 +715,8 @@ impl Session {
             material,
             machine_id: &machine.0,
             blade,
-            step_depth: step.and_then(|s| s.blade_setting),
+            step_depth: (step.and_then(|s| s.blade_setting))
+                .filter(|_| !self.without_cap(Some(machine), blade)),
             step_passes: step.and_then(|s| s.passes),
         };
         flatcraft_materials::setting::your_setting(&self.materials.data, &setting_records(&log), &q)
@@ -886,7 +907,12 @@ impl Session {
                 return hit.clone();
             }
         }
-        let got = self.resolve_uncached(step, plotter, machine);
+        let mut got = self.resolve_uncached(step, plotter, machine);
+        if let (Ok(m), Some((own, blade))) = (&mut got, &key.7)
+            && self.without_cap(own.as_ref(), blade)
+        {
+            (m.no_cap, m.blade_depth) = (true, None);
+        }
         lock().insert(key, got.clone());
         got
     }
@@ -944,7 +970,10 @@ impl Session {
             return Ok(MaterialProfile::new(data, &m, values, ranges));
         };
 
-        let key = self.pool_of(&m, &t, step.blade_setting, step.passes);
+        let depth = step
+            .blade_setting
+            .filter(|_| !self.without_cap(t.own.as_ref(), &t.blade));
+        let key = self.pool_of(&m, &t, depth, step.passes);
         if let Some(own) = &t.own
             && let SettingState::Active(s) = self.setting_with(&m.id, own, &t.blade, Some(step))
         {
@@ -965,7 +994,7 @@ impl Session {
             (s, note)
         });
         if shown.is_none()
-            && (step.blade_setting.is_some() || step.passes.is_some())
+            && (depth.is_some() || step.passes.is_some())
             && let Some(start) = start_of(&m, t.file, &t.blade)
         {
             // The step's pool knows nothing: that pool starts from the start

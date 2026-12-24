@@ -1135,6 +1135,12 @@ fn mat_combo(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<String> {
     picked
 }
 
+/// The step's own cap setting, while its blade has a cap.
+fn step_cap(snap: &Snapshot) -> Option<u8> {
+    let capless = snap.material.as_ref().is_some_and(|m| m.no_cap);
+    snap.step().blade_setting.filter(|_| !capless)
+}
+
 /// The blade depth the Material group shows: the step's own setting, else
 /// the depth the material resolved to, only for a plotter whose blade depth is set by
 /// hand (no automatic blade). A pen step shows it dimmed
@@ -1144,8 +1150,7 @@ pub fn blade_text(snap: &Snapshot) -> Option<String> {
     if p.capabilities.auto_blade {
         return None;
     }
-    let step = snap.step();
-    if let Some(n) = step.blade_setting {
+    if let Some(n) = step_cap(snap) {
         return Some(n.to_string());
     }
     let m = snap.material.as_ref()?;
@@ -1172,7 +1177,7 @@ pub const BLADE_STEP_CARD: &str = "How deep to set the blade by hand on this plo
 
 /// The card of the Blade line: whose number it shows.
 pub fn blade_card(snap: &Snapshot) -> &'static str {
-    if snap.step().blade_setting.is_some() {
+    if step_cap(snap).is_some() {
         BLADE_STEP_CARD
     } else {
         BLADE_CARD

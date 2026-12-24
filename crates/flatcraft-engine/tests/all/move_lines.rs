@@ -11,6 +11,7 @@ use flatcraft_core::document::{Object, ObjectId, StepId, Tool};
 use flatcraft_core::line_style::LineStyle;
 use flatcraft_engine::commands::steps::PEN_FORCE;
 use flatcraft_engine::line_styles::{LINE_RESET_KEY, cut_elsewhere, cut_nowhere, style_of_ring};
+use flatcraft_engine::machine_tools::NewTool;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_engine::shapes::view::index_now;
 use serde_json::{Value, json};
@@ -776,4 +777,60 @@ fn deleting_the_original_takes_its_member_along() {
     run(&mut s, "edit.undo", json!({}));
     assert!(exists(&s, id) && exists(&s, p));
     assert_eq!(obj(&s, p).projection.map(|x| x.source), Some(ObjectId(id)));
+}
+
+/// The one line `ring` of a folded net moved into a step of its own.
+fn move_to_new_step(s: &mut Session, id: u64) -> u32 {
+    let shapes = refs(s, id, &FOLDS[..1]);
+    let r = run(
+        s,
+        "shape.move_to_step",
+        json!({ "id": id, "shapes": shapes, "new_step": true }),
+    );
+    r["step"].as_u64().unwrap() as u32
+}
+
+/// A folded net on File Output with the pen "Gel" (speed 3, force 7) as the
+/// last one used, and step 1 a pen step.
+fn drawn_net(s: &mut Session) -> (u64, String) {
+    let id = folded_net(s);
+    let gpgl = "file-output-gpgl-cameo2";
+    let m = s.machines.for_profile(gpgl).unwrap().id.clone();
+    run(s, "job.set_plotter", json!({ "id": gpgl }));
+    run(s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    let pen = NewTool::Pen {
+        name: "Gel".into(),
+        speed: 3,
+        force: 7,
+    };
+    let gel = s.add_tool(&m, pen, None).unwrap();
+    s.put_tool_in(&m, &gel).unwrap();
+    (id, gel)
+}
+
+#[test]
+fn a_new_step_from_an_unnamed_pen_takes_the_last_pen() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (id, gel) = drawn_net(&mut s);
+    let new = move_to_new_step(&mut s, id);
+    let step = s.doc().document.job.step(StepId(new)).unwrap();
+    assert_eq!(step.tool_id.as_deref(), Some(&*gel));
+    assert_eq!((step.speed, step.force), (Some(3), Some(7)));
+}
+
+#[test]
+fn a_new_step_from_a_picked_pen_keeps_its_speed_and_force() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (id, gel) = drawn_net(&mut s);
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "tool_id": gel, "speed": 2, "force": 15 }),
+    );
+    let new = move_to_new_step(&mut s, id);
+    let step = s.doc().document.job.step(StepId(new)).unwrap();
+    assert_eq!(step.tool_id.as_deref(), Some(&*gel));
+    assert_eq!((step.speed, step.force), (Some(2), Some(15)));
 }

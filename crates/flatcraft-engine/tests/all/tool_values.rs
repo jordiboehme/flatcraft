@@ -1171,3 +1171,54 @@ fn a_ladder_project_keeps_the_picked_blade() {
     assert_eq!(s.docs.len(), 2);
     assert_eq!(first(&s).tool_id.as_deref(), Some(&*sixty));
 }
+
+/// The first step keeps its cap setting 3 while the blade has no cap, and
+/// nothing of the job uses it.
+#[test]
+fn a_blade_without_a_cap_has_no_cap_setting() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60° blade");
+    run(&mut s, "steps.set", json!({ "id": 1, "blade_setting": 3 }));
+    let none = |s: &mut Session, what: &str| {
+        assert_eq!(cuts(s).blade_depth, None, "{what}");
+        let row = run(s, "steps.list", json!({}))["steps"][0].clone();
+        assert_eq!(row["blade_setting"], 3, "the step keeps it: {row}");
+        run(s, "job.send", json!({}));
+        let log = s.cut_log();
+        let step = &log.entries.last().unwrap().steps[0];
+        assert_eq!(step.blade_depth, None, "{what}: {step:?}");
+        assert!(
+            !format!("{:?}", step.tool).contains('3'),
+            "{what}: {:?}",
+            step.tool
+        );
+    };
+    run(&mut s, "steps.set", json!({ "id": 1, "tool_id": sixty }));
+    none(&mut s, "picked");
+    // A blade of another computer, like the 60 degree one.
+    let step = &mut s.doc_mut().document.job.steps[0];
+    step.tool_id = Some("blade-of-another-computer".into());
+    step.tool_like = Some(ToolLike {
+        angle_deg: Some(60.0),
+        ..ToolLike::default()
+    });
+    none(&mut s, "similar");
+    s.put_tool_in(&m, &sixty).unwrap();
+    s.doc_mut().document.job.steps[0].forget_tool();
+    none(&mut s, "Automatic");
+    // The way back.
+    run(&mut s, "steps.set", json!({ "id": 1, "tool_id": RATCHET }));
+    assert_eq!(cuts(&s).blade_depth, Some(3));
+}
+
+#[test]
+fn a_left_over_cap_setting_hides_no_cut_of_the_blade() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60° blade");
+    s.put_tool_in(&m, &sixty).unwrap();
+    cut(&mut s, &sixty, 17, Through::Yes);
+    run(&mut s, "steps.set", json!({ "id": 1, "blade_setting": 3 }));
+    assert_eq!(cuts(&s).force, 17);
+}

@@ -2244,3 +2244,46 @@ fn the_usb_job_of_another_window_keeps_the_tools_too() {
     lock.unlock().unwrap();
     b.s.remove_tool(&m, &sixty).unwrap();
 }
+
+#[test]
+fn a_job_start_remembers_the_pen_used_last() {
+    let mut b = bench(JINKA);
+    let gel = b.pen("Gel");
+    let step = b.step_mut(1);
+    step.tool = Tool::Pen;
+    step.tool_id = Some(gel.clone());
+    step.tool_name = "Gel".into();
+    assert_eq!(b.saved().remembered.pen, None);
+    b.run(b.frozen());
+    assert_eq!(b.saved().remembered.pen, Some(gel));
+}
+
+/// The step draws with a pen of another computer, known by its name.
+fn pen_of_elsewhere(b: &mut Bench, name: &str) {
+    let step = b.step_mut(1);
+    step.tool = Tool::Pen;
+    step.tool_id = Some("pen-of-another-computer".into());
+    step.tool_name = name.into();
+}
+
+#[test]
+fn a_pen_known_by_name_is_remembered_after_a_job() {
+    let mut b = bench(JINKA);
+    b.blade(60.0, 0.38);
+    pen_of_elsewhere(&mut b, "Fineliner 0.4");
+    assert!(b.asks().is_some());
+    b.run(b.frozen());
+    assert_eq!(b.asks(), None, "{:?}", b.saved().remembered);
+    // Capitals and spaces aside.
+    pen_of_elsewhere(&mut b, "fineliner   0.4");
+    assert_eq!(b.asks(), None);
+    pen_of_elsewhere(&mut b, "Biro");
+    assert_eq!(
+        b.asks().as_deref(),
+        Some("Take out Fineliner 0.4 and put in Biro.")
+    );
+    // The blade goes back in.
+    let first = b.first();
+    b.s.put_tool_in(&b.m.clone(), &first).unwrap();
+    assert_eq!(b.saved().remembered.gone, None);
+}

@@ -2174,7 +2174,13 @@ fn null_clears_one_override() {
         json!({ "speed": 5, "force": 10, "passes": 2 }),
     );
     let r = run(&mut s, "job.set_overrides", json!({ "force": null }));
-    assert_eq!(r, json!({ "speed": 5, "force": null, "passes": 2 }));
+    assert_eq!(
+        r,
+        json!({
+            "speed": 5, "force": null, "passes": 2,
+            "values_for": null, "values_note": null,
+        })
+    );
     let job = &s.doc().document.job;
     assert_eq!(
         (
@@ -2186,7 +2192,13 @@ fn null_clears_one_override() {
     );
     // A missing field stays as it is.
     let r = run(&mut s, "job.set_overrides", json!({ "passes": 3 }));
-    assert_eq!(r, json!({ "speed": 5, "force": null, "passes": 3 }));
+    assert_eq!(
+        r,
+        json!({
+            "speed": 5, "force": null, "passes": 3,
+            "values_for": null, "values_note": null,
+        })
+    );
 }
 
 #[test]

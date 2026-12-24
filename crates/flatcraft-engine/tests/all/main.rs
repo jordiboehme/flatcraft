@@ -117,6 +117,7 @@ mod thin_strips;
 mod tool_jobs;
 mod tool_offsets;
 mod tool_values;
+mod tool_walk;
 mod troubleshoot;
 mod unlocked;
 mod usb_send;

@@ -819,6 +819,10 @@ fn job_context(
             let (shown, step) = s.two_blades((machine, &shown), (machine, &step))?;
             Some(text::other_blade(&shown, &step))
         }),
+        save_why: s.destination(doc_id).ok().and_then(|to| {
+            let (was, now) = s.values_of_other_blade(st, &to.plotter, to.machine_id())?;
+            Some(materials::save_other_blade_why(&was, &now))
+        }),
         machine: doc_machine,
         values: CutValues {
             speed: st.speed.unwrap_or(m.speed),

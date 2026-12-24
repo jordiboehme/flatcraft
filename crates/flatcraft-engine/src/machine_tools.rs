@@ -425,7 +425,11 @@ pub fn back_on_the_list(m: &mut Machine, was: RemovedTool) -> Result<(), String>
     let still = ToolIn::of(m) == was.after;
     let back = was.tool.id.clone();
     m.tools.insert(was.place.min(m.tools.len()), was.tool);
-    if m.remembered.gone.as_ref().is_some_and(|t| t.id == back) {
+    if m.remembered
+        .gone
+        .as_ref()
+        .is_some_and(|t| t.id.as_deref() == Some(back.as_str()))
+    {
         // An old job put it in meanwhile.
         m.remembered.gone = None;
         if m.tool(&back).is_some_and(MachineTool::is_pen) {
@@ -490,7 +494,10 @@ pub fn setup_is_in(m: &mut Machine, setup: &Setup) {
     let id = setup.tool_id.clone();
     let listed = id.as_deref().and_then(|id| m.tool(id));
     let listed = listed.map(|t| t.id.clone());
-    m.remembered.gone = id.filter(|_| listed.is_none()).map(|id| GoneTool {
+    // A pen of another computer has no id here, only its name.
+    let by_name = setup.tool == Some(Tool::Pen) && setup.tool_name.is_some();
+    let apart = listed.is_none() && (id.is_some() || by_name);
+    m.remembered.gone = apart.then(|| GoneTool {
         id,
         name: setup.tool_name.clone(),
     });

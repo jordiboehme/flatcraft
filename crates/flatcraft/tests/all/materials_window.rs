@@ -5681,3 +5681,50 @@ fn use_this_never_puts_the_force_of_another_blade_on_a_step() {
     h.run_plan();
     assert!(!disabled_button(&h, text::HIGHER));
 }
+
+/// Values typed for one blade are no setting of another: "Save as my
+/// setting" rests, in the window and on the Job card, and says what to do.
+#[test]
+fn values_of_another_blade_are_not_saved_as_my_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let m = file_output(&s);
+    let sixty = {
+        let mut g = s.lock().unwrap();
+        let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            angle_deg: 60.0,
+            offset_mm: 0.4,
+            name: "60° blade".into(),
+        };
+        g.add_tool(&m, new, None).unwrap()
+    };
+    run_cmd(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    set_material(&s, "copy-paper");
+    run_cmd(&s, "job.set_overrides", json!({ "force": 12 }));
+    let mut h = tall(&dir, &s);
+    select_none(&s);
+    to_layout(&mut h);
+    h.run_plan();
+    quick_cards(&mut h);
+    press(&mut h, "Advanced");
+    assert!(!disabled_button(&h, text::SAVE_SETTING), "Job card");
+    run_cmd(&s, "steps.set", json!({ "id": 1, "tool_id": sixty }));
+    h.run_plan();
+    let why =
+        flatcraft_engine::materials::save_other_blade_why("the Ratchet blade", "the 60° blade");
+    assert!(disabled_button(&h, text::SAVE_SETTING), "Job card");
+    assert!(card_says(&mut h, Role::Button, text::SAVE_SETTING, &why));
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    assert!(disabled_button(&h, text::SAVE_SETTING), "Materials");
+    assert!(card_says(&mut h, Role::Button, text::SAVE_SETTING, &why));
+    // Typed with the blade: they are its values.
+    run_cmd(&s, "job.set_overrides", json!({ "force": 14 }));
+    h.run_plan();
+    assert!(!disabled_button(&h, text::SAVE_SETTING), "Materials");
+}

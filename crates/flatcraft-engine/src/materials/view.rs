@@ -677,7 +677,8 @@ pub fn add_force_ladder(
     step.force = None;
     step.passes = None;
     step.blade_setting = None;
-    step.values_for = None;
+    // The speed is FlatCraft's own for the ladder's blade.
+    step.values_for = s.typed_for(&step).filter(|_| step.speed.is_some());
     let step_id = step.id;
     let active = doc.active_step();
     let st = s.doc_mut();

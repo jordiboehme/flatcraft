@@ -133,7 +133,9 @@ pub struct Remembered {
 /// A tool that is not in the list of its machine any more.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoneTool {
-    pub id: String,
+    /// `None` for a pen of another computer, known by its name only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// `None` for a job from before the list: it names no blade.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -246,11 +248,19 @@ impl Machine {
             name: Some(t.name.clone()),
         };
         if let Some(gone) = &self.remembered.gone {
-            return Some(match self.tool(&gone.id) {
+            let back = match &gone.id {
+                Some(id) => self.tool(id),
+                None => (self.tools.iter()).find(|t| {
+                    let plain = crate::step_tools::plain;
+                    let name = gone.name.as_deref().map(plain);
+                    t.is_pen() && name == Some(plain(&t.name))
+                }),
+            };
+            return Some(match back {
                 Some(back) => listed(back),
                 None => Held {
                     tool: self.remembered.tool.unwrap_or(Tool::Blade),
-                    id: Some(gone.id.clone()),
+                    id: gone.id.clone(),
                     name: gone.name.clone(),
                 },
             });

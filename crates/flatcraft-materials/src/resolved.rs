@@ -80,6 +80,10 @@ pub struct MaterialProfile {
     /// One quiet line for the Job card: the material was not found, the
     /// step's pool has no cuts, or there is no data yet.
     pub note: Option<String>,
+    /// The blade it was resolved for has no cap to turn, so a cap setting
+    /// of a step counts for nothing with it.
+    #[serde(skip)]
+    pub no_cap: bool,
 }
 
 /// The values part of a [`MaterialProfile`].
@@ -143,6 +147,7 @@ impl MaterialProfile {
             .collect();
         let clip = (!lines.is_empty()).then(|| lines.join(" "));
         MaterialProfile {
+            no_cap: false,
             id: material.id.clone(),
             name: material.display_name(),
             type_id: material.type_id.clone(),

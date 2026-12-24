@@ -349,6 +349,20 @@ impl Session {
             }
             step.settle_values_for();
         }
+        // A picked pen takes its own value again: what stands there as
+        // before was not left out.
+        gone.retain(|name| {
+            state
+                .document
+                .job
+                .steps
+                .iter()
+                .zip(&whole)
+                .any(|(now, was)| {
+                    let of = |s| values_of(s).find(|v| v.0 == *name).map(|v| v.1);
+                    of(now) != of(was)
+                })
+        });
         let order = ["speed", "force", "passes"];
         gone.sort_by_key(|n| order.iter().position(|o| o == n));
         state.in_use.left_out = (!gone.is_empty()).then(|| LeftOut {

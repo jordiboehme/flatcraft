@@ -9,6 +9,7 @@ use flatcraft_device::{KnifeCompensation, PlotterProfile};
 
 use crate::machine_tools::MachineTool;
 use crate::machines::{Machine, MachineId};
+use crate::materials::REMOVED_BLADE;
 use crate::session::{CommandError, Session};
 
 /// The tool a step uses.
@@ -57,7 +58,7 @@ pub(crate) fn same_angle(a: f64, b: f64) -> bool {
 }
 
 /// `name` for a comparison: capitals and spaces do not matter.
-fn plain(name: &str) -> String {
+pub(crate) fn plain(name: &str) -> String {
     let words: Vec<&str> = name.split_whitespace().collect();
     words.join(" ").to_lowercase()
 }
@@ -172,6 +173,29 @@ pub fn tool_named<'a>(m: &'a Machine, kind: Tool, wanted: &str) -> Result<&'a Ma
 /// Why no tool can be picked for a step of a machine without a list.
 pub const NO_LIST: &str = "This machine has no tools to pick. Only the person adds them, on the Machine tab with \"Add tool...\". Until then a step uses the blade in the machine, or any pen.";
 
+/// The blade the typed values of a blade step are of ([`Session::values_note`]).
+enum TypedBlade {
+    /// A pen step, or nothing to say.
+    Nothing,
+    /// They name no blade, on a machine with several; it cuts with `now`.
+    Unknown { now: String },
+    /// They are of the blade it cuts with.
+    Fits { was: String },
+    /// Of another one. `now` is `None` on a machine without a list.
+    Other {
+        was: String,
+        article: &'static str,
+        now: Option<String>,
+    },
+}
+
+/// "a 45° blade".
+fn a_blade(angle_deg: f64) -> String {
+    let name = crate::machine_tools::blade_name(angle_deg);
+    let article = if name.starts_with('8') { "an" } else { "a" };
+    format!("{article} {name}")
+}
+
 /// The offset FlatCraft steers the blade with on `plotter`.
 fn steered_mm(plotter: &PlotterProfile) -> Option<f64> {
     match plotter.knife_compensation {
@@ -259,11 +283,20 @@ impl Session {
                     (angle, here.and_then(|t| t.angle_deg)),
                     (Some(a), Some(b)) if !same_angle(a, b)
                 );
-                (plain(wanted) != plain(name) || other_angle)
-                    .then(|| format!("This project used {wanted}. {name} is the closest one here."))
+                let angles = angle.zip(here.and_then(|t| t.angle_deg));
+                match angles.filter(|_| other_angle && plain(wanted) == plain(name)) {
+                    Some((was, is)) => Some(format!(
+                        "This project used {} called {wanted}. The {name} here is {}, and this step cuts with it.",
+                        a_blade(was),
+                        a_blade(is)
+                    )),
+                    None => (plain(wanted) != plain(name) || other_angle).then(|| {
+                        format!("This project used {wanted}. {name} is the closest one here.")
+                    }),
+                }
             }
             ToolWhy::NotHere => Some(format!(
-                "This machine has no pen like {name}. The step draws with its own speed and force. Ask the person to put in {name}."
+                "This machine has no pen like {name}. The step draws with its own speed and force."
             )),
             // A picked blade that nothing here is like.
             ToolWhy::InMachine | ToolWhy::OnlyOne
@@ -274,7 +307,7 @@ impl Session {
                 ))
             }
             ToolWhy::InMachine => Some(format!(
-                "No blade is picked for this step, so it cuts with the {name}, the one that was last in the machine. The start check names it, and asks for it when another tool is in then. Tell the person which blade that is."
+                "No blade is picked for this step, so it cuts with the {name}, the one that was last in the machine. The start check names it, and asks for it when another tool is in then."
             )),
             ToolWhy::Worked { day } => Some(format!(
                 "This material was cut well with the {name} on {day}."
@@ -284,29 +317,15 @@ impl Session {
     }
 
     /// The name of the blade the typed speed, force and passes of `step` are
-    /// for, and what to say when the step cuts with another one.
+    /// for, and what to say when the step cuts with another one, or when
+    /// they name no blade on a machine with several. Facts only: each place
+    /// adds what to do about them.
     pub fn values_note(
         &self,
         step: &Step,
         plotter: &PlotterProfile,
         machine: Option<&MachineId>,
     ) -> (Option<String>, Option<String>) {
-        let Some(typed) = step
-            .values_for
-            .as_deref()
-            .filter(|_| step.tool == Tool::Blade)
-        else {
-            return (None, None);
-        };
-        let own = self.own_machine(plotter, machine);
-        let listed = own
-            .as_ref()
-            .and_then(|id| self.machines.get(id)?.tool(typed));
-        let was = listed.map_or_else(|| self.blade_name(own.as_ref(), typed), |t| t.name.clone());
-        let now = self.tool_of(step, plotter, machine);
-        let (Some(id), Some(name)) = (now.id, now.name) else {
-            return (Some(was), None);
-        };
         let set: Vec<&str> = [
             step.speed.map(|_| "speed"),
             step.force.map(|_| "force"),
@@ -315,24 +334,126 @@ impl Session {
         .into_iter()
         .flatten()
         .collect();
-        if id == typed || set.is_empty() {
-            return (Some(was), None);
+        let what = match set.as_slice() {
+            [] => String::new(),
+            [one] => (*one).to_string(),
+            [first @ .., last] => format!("{} and {last}", first.join(", ")),
+        };
+        let verb = |one: &'static str, many: &'static str| {
+            if set.len() > 1 || set == ["passes"] {
+                many
+            } else {
+                one
+            }
+        };
+        match self.typed_blade(step, plotter, machine) {
+            TypedBlade::Nothing => (None, None),
+            TypedBlade::Unknown { now } => {
+                let note = (!set.is_empty()).then(|| {
+                    format!(
+                        "The {what} of this step {} set by hand, and FlatCraft does not know for which blade. The step cuts with the {now}.",
+                        verb("was", "were")
+                    )
+                });
+                (None, note)
+            }
+            TypedBlade::Fits { was } => (Some(was), None),
+            TypedBlade::Other { was, article, now } => {
+                let cuts = match &now {
+                    Some(now) => format!("the step cuts with the {now}"),
+                    None => "this machine cuts with another blade".into(),
+                };
+                let note = (!set.is_empty()).then(|| {
+                    format!(
+                        "The {what} of this step {} set for {article}{was}, and {cuts}.",
+                        verb("was", "were")
+                    )
+                });
+                (Some(was), note)
+            }
         }
-        let (what, many) = match set.as_slice() {
-            [one] => ((*one).to_string(), *one == "passes"),
-            [first @ .., last] => (format!("{} and {last}", first.join(", ")), true),
-            [] => unreachable!("checked above"),
+    }
+
+    /// The blade the values of `step` were typed for and the one it cuts
+    /// with, as they stand in a sentence, when they are two blades: the
+    /// values of one are no setting of the other.
+    pub fn values_of_other_blade(
+        &self,
+        step: &Step,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> Option<(String, String)> {
+        self.values_note(step, plotter, machine).1?;
+        match self.typed_blade(step, plotter, machine) {
+            TypedBlade::Other { was, article, now } => Some((
+                format!("{article}{was}"),
+                now.map_or_else(|| "another blade".into(), |now| format!("the {now}")),
+            )),
+            _ => None,
+        }
+    }
+
+    /// Which blade the typed values of `step` are of, next to the one it
+    /// cuts with.
+    fn typed_blade(
+        &self,
+        step: &Step,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> TypedBlade {
+        if step.tool != Tool::Blade {
+            return TypedBlade::Nothing;
+        }
+        let own = self.own_machine(plotter, machine);
+        let m = own.as_ref().and_then(|id| self.machines.get(id));
+        let now = self.tool_of(step, plotter, machine);
+        let Some(typed) = step.values_for.as_deref() else {
+            let several = m.is_some_and(|m| m.tools.iter().filter(|t| t.is_blade()).count() > 1);
+            return match now.name {
+                Some(now) if several => TypedBlade::Unknown { now },
+                _ => TypedBlade::Nothing,
+            };
         };
-        let (verb, it) = if many {
-            ("were", "them")
+        let listed = m.and_then(|m| m.tool(typed));
+        // The step still has the pick the values were typed for.
+        let picked = step.tool_id.as_deref() == Some(typed);
+        let in_file = Some(step.tool_name.as_str()).filter(|n| picked && !n.is_empty());
+        let kept = own
+            .as_ref()
+            .and_then(|id| self.cut_log().blade_angle(&id.0, typed));
+        let (was, article) = match (listed, kept, in_file) {
+            (Some(tool), ..) => (tool.name.clone(), "the "),
+            (None, Some(_), _) => (REMOVED_BLADE.to_string(), ""),
+            (None, None, Some(name)) => (name.to_string(), "the "),
+            (None, None, None) if crate::machine_tools::is_added_blade(typed) => {
+                ("another blade".to_string(), "")
+            }
+            (None, None, None) => (self.blade_name(own.as_ref(), typed), "the "),
+        };
+        let same = match &now.id {
+            Some(id) => id == typed,
+            None => self.blade_of_cut(step, plotter, machine).as_deref() == Some(typed),
+        };
+        // A blade of the same name and angle is that blade to the person.
+        let name = listed.map(|t| t.name.as_str()).or(in_file);
+        let angle = listed
+            .and_then(|t| t.angle_deg)
+            .or_else(|| step.tool_like.as_ref()?.angle_deg.filter(|_| picked))
+            .or(kept);
+        let here = now.id.as_deref().and_then(|id| m?.tool(id)?.angle_deg);
+        let alike = name
+            .map(plain)
+            .is_some_and(|n| Some(n) == now.name.as_deref().map(plain))
+            && matches!((angle, here), (Some(a), Some(b)) if same_angle(a, b));
+        if same || alike {
+            TypedBlade::Fits { was }
         } else {
-            ("was", "it")
-        };
-        let article = if listed.is_some() { "the " } else { "" };
-        let note = format!(
-            "The {what} of this step {verb} set for {article}{was}, and the step cuts with the {name}. Tell the person, and try a small test cut. To get a suggestion for this blade, remove {it} with null."
-        );
-        (Some(was), Some(note))
+            TypedBlade::Other {
+                was,
+                article,
+                now: now.name.filter(|_| now.id.is_some()),
+            }
+        }
     }
 
     /// Whose values the person types for `step` of the active document now:

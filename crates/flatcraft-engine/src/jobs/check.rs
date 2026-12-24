@@ -1,6 +1,7 @@
 //! The start check of a step: what the person does by hand, what
 //! FlatCraft changes on its own, and its lines.
 
+use crate::step_tools::plain;
 use flatcraft_core::colour;
 use flatcraft_core::document::{CutStrategy, Step, Tool};
 
@@ -250,14 +251,15 @@ fn another_tool(before: &Setup, next: &Next<'_>) -> bool {
     if before.tool != Some(tool) {
         return false;
     }
+    let other_name = || {
+        let is_in = before.tool_name.as_deref().map(plain);
+        (next.tool.name()).is_none_or(|n| is_in != Some(plain(n)))
+    };
     match (before.tool_id.as_deref(), next.tool_id) {
         (Some(is_in), Some(wanted)) => is_in != wanted,
-        (None, Some(_)) => tool == Tool::Pen,
+        (None, Some(_)) => tool == Tool::Pen && other_name(),
         // A pen of another computer, known by its name only.
-        (_, None) => {
-            tool == Tool::Pen
-                && (next.tool.name()).is_some_and(|n| before.tool_name.as_deref() != Some(n))
-        }
+        (_, None) => tool == Tool::Pen && next.tool.name().is_some() && other_name(),
     }
 }
 

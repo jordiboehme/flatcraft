@@ -863,3 +863,14 @@ fn instructions_name_journal_note() {
     );
     assert!(!text.contains('\u{2014}'));
 }
+
+#[test]
+fn instructions_say_how_tools_work() {
+    let text = flatcraft_mcp::server::INSTRUCTIONS;
+    assert!(text.contains("blades and pens"), "{text}");
+    assert!(text.contains("tool_id"), "{text}");
+    assert!(
+        text.contains("only the person adds or changes them"),
+        "{text}"
+    );
+}

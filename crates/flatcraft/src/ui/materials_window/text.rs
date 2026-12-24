@@ -358,7 +358,7 @@ pub fn other_material(name: &str) -> String {
 }
 pub fn other_blade(shown: &str, step: &str) -> String {
     format!(
-        "These numbers are for the {shown}, and this step cuts with the {step}. The force of one blade does not fit another. To see the numbers of the {step}, say on the Machine tab that it is in the machine."
+        "These numbers are for the {shown}, and this step cuts with the {step}. The force of one blade does not fit another. The Job card in Prepare shows the numbers of the {step}."
     )
 }
 pub fn other_machine(machine: &str, job_machine: &str) -> String {

@@ -302,10 +302,10 @@ fn tool_and_material(
         .map(|to| s.tool_of(step, &to.plotter, to.machine_id()));
     let (id, name) = tool.map_or((None, None), |t| (t.id, t.name));
     let (depth, material) = match s.resolve_step(doc, step) {
-        Ok(m) => (m.blade_depth, m.name),
-        Err(_) => (None, step.material_id.clone()),
+        Ok(m) => (crate::materials::step_depth(step, &m), m.name),
+        Err(_) => (step.blade_setting, step.material_id.clone()),
     };
-    let line = ToolLine::of(step.tool, step.blade_setting, depth).named(name);
+    let line = ToolLine::of(step.tool, None, depth).named(name);
     (line, id, material)
 }
 

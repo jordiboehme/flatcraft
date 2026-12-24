@@ -276,7 +276,8 @@ pub fn freeze(
         )?;
         let source = crate::materials::source_against(step, &material, &plain);
         let tool = StepsTool::of(s, step, &profile, machine);
-        let line = ToolLine::of(step.tool, step.blade_setting, material.blade_depth);
+        let depth = crate::materials::step_depth(step, &material);
+        let line = ToolLine::of(step.tool, None, depth);
         let blade_on = step.tool == Tool::Blade;
         let mut built = None;
         let mut sim = None;
@@ -870,7 +871,12 @@ pub fn freeze_built(
         name.unwrap_or_else(|| job::display_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME)));
     let tool = StepsTool::of(s, &step, &profile, machine);
     let mut frozen = FrozenStep {
-        tool: ToolLine::of(step.tool, step.blade_setting, material.blade_depth).named(tool.name),
+        tool: ToolLine::of(
+            step.tool,
+            None,
+            crate::materials::step_depth(&step, &material),
+        )
+        .named(tool.name),
         tool_id: tool.id,
         offset_mm: tool.offset_mm,
         blade_cut_m: None,

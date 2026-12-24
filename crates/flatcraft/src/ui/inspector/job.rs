@@ -1468,7 +1468,8 @@ fn job_buttons(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 .is_none()
                 .then_some(flatcraft_engine::materials::ADD_NEEDS_MACHINE))
             .or(flatcraft_engine::materials::invented_values(step, m)
-                .then_some(flatcraft_engine::materials::NOTHING_TO_SAVE));
+                .then_some(flatcraft_engine::materials::NOTHING_TO_SAVE))
+            .or(snap.save_why.as_deref());
         let r = ui.add_enabled(save_why.is_none(), egui::Button::new(text::SAVE_SETTING));
         groups::card(
             &r,

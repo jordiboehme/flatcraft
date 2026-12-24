@@ -786,9 +786,18 @@ impl Step {
         self.tool_like = None;
     }
 
-    /// Forgets the blade speed, force and passes were typed for once none
-    /// of them is left. Whoever takes one away calls it.
+    /// Settles the step once a speed, force or passes was taken away:
+    /// whoever takes one away calls it. A pen the person picked brings its
+    /// own speed and force back, so it never draws with a material's. The
+    /// blade the values were typed for is forgotten once none is left.
     pub fn settle_values_for(&mut self) {
+        if self.tool == Tool::Pen
+            && self.tool_id.is_some()
+            && let Some(like) = &self.tool_like
+        {
+            self.speed = self.speed.or(like.speed);
+            self.force = self.force.or(like.force);
+        }
         if self.speed.is_none() && self.force.is_none() && self.passes.is_none() {
             self.values_for = None;
         }

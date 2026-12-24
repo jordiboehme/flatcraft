@@ -55,6 +55,9 @@ pub struct JobContext {
     /// Why the numbers shown cannot go on the step: they are of the blade
     /// in the machine, and the step cuts with another one.
     pub other_blade: Option<String>,
+    /// Why "Save as my setting" is dimmed: the step's values were typed for
+    /// another blade than it cuts with.
+    pub save_why: Option<String>,
     /// What the active step cuts with now: its material's values with the
     /// step's overrides over them.
     pub values: CutValues,
@@ -646,11 +649,13 @@ fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
                 let save_why = if p.export {
                     Some(materials::ADD_NEEDS_MACHINE.to_string())
                 } else {
-                    job_why(p).or_else(|| {
-                        p.job
-                            .filter(|j| j.invented)
-                            .map(|_| materials::NOTHING_TO_SAVE.to_string())
-                    })
+                    job_why(p)
+                        .or_else(|| {
+                            p.job
+                                .filter(|j| j.invented)
+                                .map(|_| materials::NOTHING_TO_SAVE.to_string())
+                        })
+                        .or_else(|| p.job.and_then(|j| j.save_why.clone()))
                 };
                 let named = (text::SAVE_SETTING, text::SAVE_SETTING_HINT);
                 job_button(ui, p, named, save_why.as_deref(), Do::SaveSetting, out);
