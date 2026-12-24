@@ -334,6 +334,23 @@ pub fn kept_old(face: &Face, gid: u32, trim: Trim, cap_units: f64) -> bool {
     glyph_outline(face, gid).is_some_and(|o| kept(&o, trim, cap_units))
 }
 
+/// The line of glyph `gid` of `face` as its skeletons draw it, as it was up
+/// to 0.4.0, for the sheets that show both. Test instrumentation: only with
+/// the `build-counters` feature.
+#[cfg(feature = "build-counters")]
+pub fn skeleton_line(face: &Face, gid: u32, trim: Trim, cap_units: f64) -> GlyphLine {
+    let Some(outline) = glyph_outline(face, gid) else {
+        return GlyphLine::Lines(Vec::new());
+    };
+    match pieces_of(&outline, trim, cap_units) {
+        Some(pieces) => {
+            let lines = pieces.into_iter().flat_map(|p| p.old).collect();
+            GlyphLine::Lines(drawable(lines, units_per_nominal(cap_units)))
+        }
+        None => GlyphLine::Wide,
+    }
+}
+
 /// The lines with something to draw (at least two points: a line a pen
 /// end shrank to one point draws nothing), scaled by `by`.
 fn drawable(lines: Vec<Vec<[f64; 2]>>, by: f64) -> Vec<Vec<[f64; 2]>> {
