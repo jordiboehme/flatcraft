@@ -601,8 +601,8 @@ impl<'a> Net<'a> {
             let meeting = self.joint_at(j);
             self.add_meeting(meeting);
         }
-        for b in 0..self.of_branch.len() {
-            let pieces = self.of_branch[b].clone();
+        let (mut sides, mut corners) = (Vec::new(), Vec::new());
+        for (b, pieces) in self.of_branch.iter().enumerate() {
             let mut pairs: Vec<(usize, usize)> = pieces
                 .windows(2)
                 .map(|p| (2 * p[0] + 1, 2 * p[1]))
@@ -613,14 +613,20 @@ impl<'a> Net<'a> {
             for (p, q) in pairs {
                 if !self.gone[b]
                     && self.linked[p].is_none()
-                    && let Some(at) = self.corner(p, q)
+                    && let Some(corner) = self.corner(p, q)
                 {
-                    self.add_meeting(Meeting {
-                        sides: vec![p, q],
-                        at,
-                        junction: None,
-                    });
+                    sides.push(vec![p, q]);
+                    corners.push(corner);
                 }
+            }
+        }
+        for (corner, sides) in corners.iter().zip(sides) {
+            if corner.holds(&corners) {
+                self.add_meeting(Meeting {
+                    sides,
+                    at: corner.at,
+                    junction: None,
+                });
             }
         }
     }
@@ -743,6 +749,7 @@ mod tests {
     };
     use super::super::{redraw, trace};
     use super::*;
+    use crate::grid::segment_distance;
 
     type Ring = Vec<[f64; 2]>;
 
@@ -1514,6 +1521,82 @@ mod tests {
             let j = Point::new(j[0], j[1]);
             assert!(u.cross(j.to_vec2()).abs() < 0.05, "{deg}: {j:?}");
         }
+    }
+
+    /// How far the line of a letter that is its own mirror image, `wide`
+    /// wide, lies from that of its mirror image.
+    fn uneven(s: &Skeleton, wide: f64) -> f64 {
+        let point = |p: &[f64; 2]| Point::new(p[0], p[1]);
+        let ways = || s.branches.iter().flat_map(|b| b.points.windows(2));
+        let off = |p: &[f64; 2]| {
+            let mirrored = Point::new(wide - p[0], p[1]);
+            ways()
+                .map(|q| segment_distance(mirrored, point(&q[0]), point(&q[1])))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let points = s.branches.iter().flat_map(|b| &b.points);
+        points.map(off).fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn both_shoulders_of_an_m_are_pointed_or_neither() {
+        // The limits of a corner lie between the two: the pixels of the
+        // skeleton make one a little wider than the other.
+        let ring = outline(
+            "M0,0 L1.4,0 L1.4,7.8 L3.37,0 L4.63,0 L6.6,7.8 L6.6,0 L8,0 L8,10 L5.76,10 \
+             L4,2.6 L2.24,10 L0,10 Z",
+        );
+        let (s, _, w) = drawn(vec![ring]);
+        assert!(uneven(&s, 8.0) < 0.1 * w, "{s:?}");
+    }
+
+    #[test]
+    fn a_wide_shoulder_of_an_m_is_no_point_because_another_one_is() {
+        // How high the line goes on the left and on the right.
+        let tops = |ring: &str, middle: f64| {
+            let (s, ..) = drawn(vec![outline(ring)]);
+            let top = |left: bool| {
+                let points = s.branches.iter().flat_map(|b| &b.points);
+                let side = points.filter(|p| (p[0] < middle) == left);
+                side.map(|p| p[1]).fold(0.0, f64::max)
+            };
+            [top(true), top(false)]
+        };
+        // The right stem is wider: a little, then a lot.
+        let m = |wide: f64| {
+            format!(
+                "M0,0 L1.4,0 L1.4,7.8 L3.37,0 L4.63,0 L6.6,7.8 L6.6,0 L{wide},0 L{wide},10 \
+                 L5.76,10 L4,2.6 L2.24,10 L0,10 Z"
+            )
+        };
+        let [left, right] = tops(&m(8.5), 4.0);
+        assert!(left > 9.4 && right > 9.4, "{left} {right}");
+        let [left, right] = tops(&m(9.1), 4.0);
+        assert!(left > 9.4 && right < 9.0, "{left} {right}");
+        // Two shoulders just too wide. Only the foot is a point, and that
+        // is another kind of corner.
+        let [left, right] = tops(
+            "M0,0 L1.4,0 L1.4,7.8 L3.12,0 L4.38,0 L6.1,7.8 L6.1,0 L7.5,0 L7.5,10 L5.26,10 \
+             L3.75,2.6 L2.24,10 L0,10 Z",
+            3.75,
+        );
+        assert!(left < 9.0 && right < 9.0, "{left} {right}");
+    }
+
+    #[test]
+    fn a_round_corner_beside_a_square_one_stays_round() {
+        let u = outline(
+            "M0,0 L4.4,0 C5.3,0 6,0.7 6,1.6 L6,8 L5,8 L5,1.6 C5,1.3 4.7,1 4.4,1 L1,1 L1,8 \
+             L0,8 Z",
+        );
+        let (s, ..) = drawn(vec![u]);
+        let near = |to: Point| {
+            let points = s.branches.iter().flat_map(|b| &b.points);
+            let far = points.map(|p| Point::new(p[0], p[1]).distance(to));
+            far.fold(f64::INFINITY, f64::min)
+        };
+        assert!(near(Point::new(0.5, 0.5)) < 0.01, "{s:?}");
+        assert!(near(Point::new(5.5, 0.5)) > 0.15, "{s:?}");
     }
 
     #[test]

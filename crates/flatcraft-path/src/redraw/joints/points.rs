@@ -34,6 +34,31 @@ const INSIDE: f64 = 0.35;
 /// less: no place in a hairline is deeper than half its width.
 const INSIDE_THIN: f64 = 0.45;
 
+/// A corner that goes beyond its limits by at most this factor is one when
+/// an equal corner of the letter is: the shoulders of an "M" look the same.
+const NEARLY: f64 = 1.3;
+
+/// Corners are equal when their strokes turn alike, to this many degrees.
+const EQUAL_DEG: f64 = 3.0;
+
+/// Where two strokes that follow each other can have a corner.
+pub(super) struct Corner {
+    pub at: Point,
+    /// How far it goes to its limits: above 1 beyond them.
+    strain: f64,
+    /// The angle between its strokes, radians.
+    turn: f64,
+}
+
+impl Corner {
+    /// Whether it is a corner, alone or because an equal one of `all` is.
+    pub fn holds(&self, all: &[Self]) -> bool {
+        let equal = |o: &Self| (self.turn - o.turn).abs() <= EQUAL_DEG.to_radians();
+        self.strain <= 1.0
+            || self.strain <= NEARLY && all.iter().any(|o| o.strain <= 1.0 && equal(o))
+    }
+}
+
 impl Net<'_> {
     /// How badly the stroke at `side` misses the point `at` of `sides`:
     /// more than 1 when it is more than [`MEETS`] times `w` beside its line
@@ -64,8 +89,8 @@ impl Net<'_> {
     }
 
     /// The corner between the sides `a` and `b` of pieces that follow each
-    /// other, when there is one.
-    pub(super) fn corner(&self, a: usize, b: usize) -> Option<Point> {
+    /// other, when there can be one.
+    pub(super) fn corner(&self, a: usize, b: usize) -> Option<Corner> {
         let sides = [a, b];
         let (l, m) = (self.straight(a).line, self.straight(b).line);
         let (out_a, out_b) = (self.out(a, &l), self.out(b, &m));
@@ -79,7 +104,9 @@ impl Net<'_> {
                 }
             }
         }
-        if sides.iter().any(|s| self.misses(*s, &sides, cross) > 1.0) {
+        let far = sides.map(|s| self.misses(s, &sides, cross));
+        let far = far[0].max(far[1]);
+        if far > NEARLY {
             return None;
         }
         let at = self.point_of(&sides, None)?;
@@ -107,11 +134,14 @@ impl Net<'_> {
         }
         let (wide, p, q) = tip?;
         let one_edge = |e: &(Point, Point)| *e == (p, q) || *e == (q, p);
-        (wide <= flat
-            || wide <= FLAT_WIDER * self.w
-                && at.distance(cross) <= FLAT_BACK * self.w
-                && self.edges.ends.iter().any(one_edge))
-        .then_some(at)
+        if at.distance(cross) <= FLAT_BACK * self.w && self.edges.ends.iter().any(one_edge) {
+            flat = flat.max(FLAT_WIDER * self.w);
+        }
+        Some(Corner {
+            at,
+            strain: far.max(wide / flat),
+            turn: turn(out_a, out_b),
+        })
     }
 
     /// The edges on the left (0) or right (1) of the piece of `side`: that
