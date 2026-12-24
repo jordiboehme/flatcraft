@@ -597,20 +597,24 @@ impl Machines {
         current: &Machines,
         change: impl FnOnce(&mut Machines),
     ) -> (Machines, io::Result<()>) {
-        let Ok(((), fresh, written)) = Self::try_update(config_dir, current, |all| {
+        let changed = Self::try_update(config_dir, current, |all| {
             change(all);
             Ok::<_, std::convert::Infallible>(())
         });
-        (fresh, written)
+        match changed {
+            Ok(((), fresh, written)) => (fresh, written),
+            Err((never, _)) => match never {},
+        }
     }
 
     /// Like [`Machines::update`], for a `change` that can refuse: then
-    /// nothing is written and its reason comes back.
+    /// nothing is written, and its reason comes back with the machines as
+    /// the file has them.
     pub(crate) fn try_update<T, E>(
         config_dir: &Path,
         current: &Machines,
         change: impl FnOnce(&mut Machines) -> Result<T, E>,
-    ) -> Result<(T, Machines, io::Result<()>), E> {
+    ) -> Result<(T, Machines, io::Result<()>), (E, Machines)> {
         let _one_at_a_time = WRITE_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -628,7 +632,11 @@ impl Machines {
             Some(Err(e)) => (current.clone(), Some(e)),
             None => (current.clone(), None),
         };
-        let done = change(&mut fresh)?;
+        let before = fresh.clone();
+        let done = match change(&mut fresh) {
+            Ok(done) => done,
+            Err(reason) => return Err((reason, before)),
+        };
         let written = match broken {
             Some(e) => Err(io::Error::other(format!(
                 "{}, so FlatCraft does not write over it. Fix the file, or move it away to start a new one.",

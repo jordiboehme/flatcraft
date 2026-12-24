@@ -1484,3 +1484,54 @@ fn the_report_lists_the_tools_without_the_names_a_person_typed() {
     assert_eq!(tools[4]["kind"], json!("roller"));
     assert_eq!(tools[4]["not_read"], json!(["note"]));
 }
+
+/// A tool may be called like a key or a word of the report itself.
+#[test]
+fn a_tool_called_like_a_word_of_the_report_garbles_nothing() {
+    use flatcraft_engine::machine_tools::NewTool;
+    let build = |names: [&str; 4]| {
+        let mut r = usb_rig(SERIAL);
+        let m = r.machine.clone();
+        for name in names {
+            let pen = NewTool::Pen {
+                name: name.into(),
+                speed: 3,
+                force: 7,
+            };
+            r.s.add_tool(&m, pen, None).unwrap();
+        }
+        let zip = report(&r.s, ReportOptions::default()).to_zip().unwrap();
+        let mine = report_json(&zip)["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == json!(m.0))
+            .unwrap()
+            .clone();
+        mine
+    };
+    /// Keys and strings of `v`, without ids, which differ in every rig.
+    fn words(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => out.push(s.clone()),
+            Value::Array(a) => a.iter().for_each(|v| words(v, out)),
+            Value::Object(o) => o.iter().filter(|(k, _)| *k != "id").for_each(|(k, v)| {
+                out.push(k.clone());
+                words(v, out);
+            }),
+            _ => {}
+        }
+    }
+    let of = |names| {
+        let mut out = Vec::new();
+        words(&build(names), &mut out);
+        out
+    };
+    let plain = of(["Annas one", "Annas two", "Annas three", "Annas four"]);
+    let odd = of(["speed", "pen", "usb", "name"]);
+    assert!(plain.contains(&"own tool 4".to_string()));
+    assert_eq!(
+        odd, plain,
+        "only the typed names are swapped, by their number"
+    );
+}

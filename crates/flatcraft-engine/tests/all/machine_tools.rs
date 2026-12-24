@@ -749,3 +749,46 @@ fn another_blade_remembers_the_values_of_the_one_before() {
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(force(&s), Some(19), "19 was in use with the ratchet blade");
 }
+
+/// Window B removes a blade that window A still lists. The refusal shows A
+/// what the file has, without writing it.
+#[test]
+fn a_refusal_shows_what_another_window_changed() {
+    let d = dirs();
+    let mut a = ready(&d);
+    let m = jinka();
+    let sixty = a.add_tool(&m, blade_60(), None).unwrap();
+    let mut b = again(&d);
+    b.remove_tool(&m, &sixty).unwrap();
+    // A comment a write would drop.
+    let text = format!("# Mine.\n{}", file(d.config.path()));
+    std::fs::write(d.config.path().join(FILE_NAME), &text).unwrap();
+    let before = a.materials.revision;
+    let offset = || ToolChange::Offset(0.3);
+    let error = a.change_tool(&m, &sixty, offset()).unwrap_err();
+    assert_eq!(error, "That tool is gone.");
+    assert_eq!(a.machines, b.machines, "A has the list of the file now");
+    assert!(a.materials.revision > before);
+    assert_eq!(file(d.config.path()), text, "nothing is written");
+    // Nothing new in the file: nothing to work out again.
+    let before = a.materials.revision;
+    a.change_tool(&m, &sixty, offset()).unwrap_err();
+    assert_eq!(a.materials.revision, before);
+}
+
+/// The window says different things about the two.
+#[test]
+fn a_damaged_tool_is_told_apart_from_one_of_a_newer_flatcraft() {
+    let d = dirs();
+    for (entry, damaged, newer) in [
+        ("id = \"r\"\nkind = \"roller\"\nname = \"R\"", false, true),
+        ("id = 7\nkind = \"roller\"\nname = \"R\"", true, false),
+        ("id = \"b\"\nkind = \"blade\"", true, false),
+        ("id = \"b\"\nkind = \"blade\"\nname = \"B\"", false, false),
+    ] {
+        let s = session_with(&d, &with_tool(entry));
+        let t = &s.machines.get(&jinka()).unwrap().tools[0];
+        let got = (t.is_damaged(), t.needs_newer(), t.is_known());
+        assert_eq!(got, (damaged, newer, !damaged && !newer), "{entry}");
+    }
+}

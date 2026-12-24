@@ -106,22 +106,28 @@ impl From<toml::Table> for MachineTool {
 
 impl MachineTool {
     pub fn is_blade(&self) -> bool {
-        self.is_whole() && self.kind == BLADE
+        !self.is_damaged() && self.kind == BLADE
     }
 
     pub fn is_pen(&self) -> bool {
-        self.is_whole() && self.kind == PEN
+        !self.is_damaged() && self.kind == PEN
     }
 
-    /// False for a kind of a newer FlatCraft and for a damaged tool: it is
-    /// kept, never used.
+    /// False for a kind of a newer FlatCraft ([`Self::needs_newer`]) and for
+    /// a damaged tool ([`Self::is_damaged`]): it is kept, never used.
     pub fn is_known(&self) -> bool {
         self.is_blade() || self.is_pen()
     }
 
-    /// Whether it has what every tool has.
-    fn is_whole(&self) -> bool {
-        !(self.id.is_empty() || self.kind.is_empty() || self.name.is_empty())
+    /// True for a tool that lost its id, its kind or its name in the
+    /// machines file (a hand edit).
+    pub fn is_damaged(&self) -> bool {
+        self.id.is_empty() || self.kind.is_empty() || self.name.is_empty()
+    }
+
+    /// True for a whole tool of a kind only a newer FlatCraft knows.
+    pub fn needs_newer(&self) -> bool {
+        !self.is_damaged() && !self.is_known()
     }
 
     /// Speed and force of a pen, each only when `preset` allows it.
@@ -283,8 +289,8 @@ fn tool_id(kind: &str) -> String {
 fn usable<'a>(tools: &'a mut [MachineTool], id: &str) -> Result<&'a mut MachineTool, String> {
     match tools.iter_mut().find(|t| t.id == id && !id.is_empty()) {
         None => Err(TOOL_GONE.into()),
-        Some(t) if !t.is_whole() => Err(DAMAGED.into()),
-        Some(t) if !t.is_known() => Err(NEEDS_NEWER.into()),
+        Some(t) if t.is_damaged() => Err(DAMAGED.into()),
+        Some(t) if t.needs_newer() => Err(NEEDS_NEWER.into()),
         Some(t) => Ok(t),
     }
 }
@@ -358,7 +364,8 @@ fn checked_new(new: NewTool, preset: &PlotterProfile) -> Result<(MachineTool, St
 impl Session {
     /// Changes the person's `machine` in the machines file. `change` works
     /// on the machine as the file has it now, so two windows lose nothing.
-    /// When it refuses, nothing is written and nothing changes here.
+    /// When it refuses, nothing is written, and the session takes what the
+    /// file has: another window may have changed it, which is often why.
     fn update_machine<T>(
         &mut self,
         machine: &MachineId,
@@ -368,11 +375,20 @@ impl Session {
             return Err(MACHINE_GONE.into());
         }
         self.note_in_use();
-        let (done, fresh, written) =
-            Machines::try_update(&self.config_dir, &self.machines, |ms| {
-                let m = ms.list.iter_mut().find(|m| &m.id == machine);
-                change(self, m.ok_or(MACHINE_GONE)?)
-            })?;
+        let changed = Machines::try_update(&self.config_dir, &self.machines, |ms| {
+            let m = ms.list.iter_mut().find(|m| &m.id == machine);
+            change(self, m.ok_or(MACHINE_GONE)?)
+        });
+        let (done, fresh, written) = match changed {
+            Ok(changed) => changed,
+            Err((reason, fresh)) => {
+                if fresh != self.machines {
+                    self.machines = fresh;
+                    self.materials.revision += 1;
+                }
+                return Err(reason);
+            }
+        };
         self.machines = fresh;
         self.materials.revision += 1;
         written.map_err(|e| format!("The machines could not be saved: {e}"))?;

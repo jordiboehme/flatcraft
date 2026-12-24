@@ -194,7 +194,10 @@ impl Names {
     }
 
     /// The name of a tool as the report writes it: as it is when FlatCraft
-    /// gave it, else "own tool <n>", with the name as a needle.
+    /// gave it, else "own tool <n>". The name is a needle for other texts
+    /// only when it has more than one word: "speed" or "pen" are also keys
+    /// and words of the report itself, so each field that holds the name of
+    /// a tool is written through here.
     pub fn tool(&mut self, name: &str, given: bool) -> String {
         if given || name.is_empty() {
             return name.to_string();
@@ -207,7 +210,9 @@ impl Names {
             }
         };
         let label = format!("own tool {n}");
-        self.redactor.replace(name, &label);
+        if name.trim().contains(char::is_whitespace) {
+            self.redactor.replace(name, &label);
+        }
         label
     }
 
