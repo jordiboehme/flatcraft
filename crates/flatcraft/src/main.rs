@@ -90,7 +90,7 @@ fn load_session(config_dir: PathBuf, has_ui: bool) -> anyhow::Result<SharedSessi
     let exe = std::env::current_exe().ok();
     let model = std::env::var_os("FLATCRAFT_HANDWRITING_MODEL");
     let model = flatcraft::handwriting_model::handwriting_model(exe.as_deref(), model);
-    session.handwriter = Arc::new(model.map_or_else(Handwriter::none, Handwriter::from_file));
+    session.set_handwriter(model.map_or_else(Handwriter::none, Handwriter::from_file));
     if let Some(w) = warning {
         // Already on stderr in full (never stdout, the MCP channel).
         session.note_prefs_warning(w);

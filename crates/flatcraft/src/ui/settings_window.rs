@@ -34,6 +34,7 @@ use super::calc;
 use super::icons::{self, Icon};
 use super::profiles_window;
 use super::settings::set_name;
+use super::settings_handwriting as hand;
 use super::theme::{self, Tokens};
 use super::tools::Setting;
 use super::{Action, FlatCraftApp, Toast, fonts, help, lock};
@@ -72,16 +73,18 @@ pub enum Page {
     Appearance,
     Panels,
     Cutting,
+    Handwriting,
     Agents,
     Shortcuts,
 }
 
 impl Page {
-    pub const ALL: [Page; 6] = [
+    pub const ALL: [Page; 7] = [
         Page::General,
         Page::Appearance,
         Page::Panels,
         Page::Cutting,
+        Page::Handwriting,
         Page::Agents,
         Page::Shortcuts,
     ];
@@ -92,6 +95,7 @@ impl Page {
             Page::Appearance => "Appearance",
             Page::Panels => "Panels",
             Page::Cutting => "Jobs",
+            Page::Handwriting => "Handwriting",
             Page::Agents => "Agents",
             Page::Shortcuts => "Shortcuts",
         }
@@ -102,7 +106,7 @@ impl Page {
         match self {
             Page::General => "GENERAL",
             Page::Appearance | Page::Panels => "LOOK",
-            Page::Cutting | Page::Agents => "WORK",
+            Page::Cutting | Page::Handwriting | Page::Agents => "WORK",
             Page::Shortcuts => "INPUT",
         }
     }
@@ -122,6 +126,7 @@ impl Page {
             Page::Appearance => Icon::Palette,
             Page::Panels => Icon::Panels,
             Page::Cutting => Icon::Jobs,
+            Page::Handwriting => Icon::Handwriting,
             Page::Agents => Icon::Bot,
             Page::Shortcuts => Icon::Keyboard,
         }
@@ -140,6 +145,7 @@ impl Page {
             Page::Cutting => {
                 "What new documents start with, how arranging treats a selection, how dragging snaps, and how a job starts."
             }
+            Page::Handwriting => hand::PURPOSE,
             Page::Agents => {
                 "Let an AI agent drive FlatCraft over MCP, and decide how far it may go."
             }
@@ -239,7 +245,7 @@ pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves betwee
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 31] = [
+pub const ROWS: [Row; 34] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -486,6 +492,30 @@ pub const ROWS: [Row; 31] = [
         "save file project journal unsaved changes copy new file before send start offer",
     ),
     pref(
+        "handwriting",
+        Page::Handwriting,
+        hand::MODEL,
+        hand::MODEL,
+        Card::Text(hand::MODEL_CARD),
+        hand::SEARCH,
+    ),
+    other(
+        "handwriting_file",
+        Page::Handwriting,
+        hand::MODEL,
+        hand::FILE,
+        Card::Text(hand::FILE_CARD),
+        hand::SEARCH,
+    ),
+    other(
+        "handwriting_sample",
+        Page::Handwriting,
+        hand::MODEL,
+        hand::SAMPLE,
+        Card::Text(hand::SAMPLE_CARD),
+        hand::SEARCH,
+    ),
+    pref(
         "allow_agent_cuts",
         Page::Agents,
         "Agent jobs",
@@ -599,6 +629,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "mat_color_light" => to.mat_color_light = from.mat_color_light,
         "mat_color_dark" => to.mat_color_dark = from.mat_color_dark,
         "roll_start_gap_mm" => to.roll_start_gap_mm = from.roll_start_gap_mm,
+        "handwriting" => to.handwriting.clone_from(&from.handwriting),
         "snap" => to.snap.distance_px = from.snap.distance_px,
         _ => {}
     }
@@ -640,9 +671,18 @@ pub fn merge(draft: &Preferences, base: &Preferences, into: &mut Preferences) {
     }
 }
 
+/// What Restore page defaults gives in place of `d`. The model the person
+/// picked stays, only the built-in one writes again: they may not have the
+/// original file any more.
+fn defaults_for(d: &Preferences) -> Preferences {
+    let mut def = Preferences::default();
+    def.handwriting.model.clone_from(&d.handwriting.model);
+    def
+}
+
 /// Whether any preference of `page` differs from the defaults.
 fn page_differs(page: Page, d: &Preferences) -> bool {
-    let def = Preferences::default();
+    let def = defaults_for(d);
     ROWS.iter()
         .filter(|r| r.page == page)
         .filter_map(|r| r.field)
@@ -651,7 +691,7 @@ fn page_differs(page: Page, d: &Preferences) -> bool {
 
 /// Puts the preferences of `page` back to their defaults in `d`.
 pub fn restore_page(page: Page, d: &mut Preferences) {
-    let def = Preferences::default();
+    let def = defaults_for(d);
     for f in ROWS
         .iter()
         .filter(|r| r.page == page)
@@ -691,6 +731,8 @@ pub struct SettingsState {
     collapsed: BTreeSet<String>,
     /// The staged theme, shown while the window is open.
     pub preview_theme: Option<Theme>,
+    /// The Handwriting page: the file it checks and its sample.
+    pub handwriting: hand::HandwritingPage,
     focus_search: bool,
 }
 
@@ -716,9 +758,11 @@ impl SettingsState {
     fn reset(&mut self) {
         let page = self.page;
         let collapsed = std::mem::take(&mut self.collapsed);
+        let handwriting = std::mem::take(&mut self.handwriting);
         *self = Self {
             page,
             collapsed,
+            handwriting,
             ..Self::default()
         };
     }
@@ -757,6 +801,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let choices = profiles_window::choices(app);
     if app.ui.settings.draft.is_none() {
         let p = lock(&app.session).prefs.clone();
+        app.ui.settings.handwriting.follow(&app.config_dir, &p);
         app.ui.settings.base = Some(p.clone());
         app.ui.settings.draft = Some(p);
     }
@@ -771,6 +816,10 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let idle = ctx.memory(|m| m.focused().is_none())
         && !egui::Popup::is_any_open(ctx)
         && calc::editing(ctx).is_none();
+    let env = hand::Env {
+        config_dir: &app.config_dir,
+        handwriter: std::sync::Arc::clone(&lock(&app.session).handwriter),
+    };
     let st = &mut app.ui.settings;
     let active = st
         .highlight
@@ -781,6 +830,8 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let lit = active.map(|(id, _)| id);
 
     let mut draft = st.draft.take().unwrap_or_default();
+    st.handwriting.poll(ctx, env.config_dir, &mut draft);
+    let checking = st.handwriting.checking();
     let base = st.base.clone().unwrap_or_default();
     let dirty = fields().any(|f| differs(f, &draft, &base));
     let size = window_size(ctx.content_rect().size());
@@ -820,13 +871,13 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                 |ui| {
                     ui.set_clip_rect(content);
                     if st.search.trim().is_empty() {
-                        page_ui(ui, st, &mut draft, &choices, lit, &t, actions);
+                        page_ui(ui, st, &mut draft, &choices, &env, lit, &t, actions);
                     } else {
                         results(ui, st, now, &t);
                     }
                 },
             );
-            footer = footer_ui(ui, foot, st.page, &draft, dirty, &t);
+            footer = footer_ui(ui, foot, st.page, &draft, dirty, checking, &t);
         });
     // The staged theme shows while the window is open.
     st.preview_theme = (draft.theme != base.theme).then_some(draft.theme);
@@ -871,6 +922,7 @@ fn finish(app: &mut FlatCraftApp, ctx: &egui::Context, apply: bool) {
 }
 
 fn close(app: &mut FlatCraftApp) {
+    app.ui.settings.handwriting.close(&app.config_dir);
     app.ui.settings.reset();
     app.ui.show_settings = false;
 }
@@ -893,6 +945,14 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) {
     };
     if result.is_ok() && differs("jobs_list", &draft, &base) {
         super::sweep_recent_jobs(app.config_dir.clone());
+    }
+    if result.is_ok() {
+        // The model that was picked is in use now, and the one before is not
+        // needed any more.
+        st.handwriting.follow(&app.config_dir, &fresh);
+        if differs("handwriting", &draft, &base) {
+            hand::sweep(app.config_dir.clone());
+        }
     }
     st.draft = Some(fresh.clone());
     st.base = Some(fresh.clone());
@@ -1105,6 +1165,7 @@ fn footer_ui(
     page: Page,
     draft: &Preferences,
     dirty: bool,
+    checking: bool,
     t: &Tokens,
 ) -> Option<Footer> {
     let mut out = None;
@@ -1137,7 +1198,8 @@ fn footer_ui(
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (fill, ink) = t.prepare_button();
-                let ok = ui.add(
+                let ok = ui.add_enabled(
+                    !checking,
                     egui::Button::new(RichText::new("OK").color(ink).strong())
                         .fill(fill)
                         .min_size(vec2(metrics::BUTTON_MIN_W, 0.0)),
@@ -1146,7 +1208,7 @@ fn footer_ui(
                     &ok,
                     "OK",
                     "Store your changes and close Settings.",
-                    None,
+                    checking.then_some(hand::OK_WAITS),
                     false,
                 );
                 if calc::click(ui, &ok) {
@@ -1184,8 +1246,8 @@ fn footer_ui(
 // ---------------------------------------------------------------- pages
 
 /// What a preference page draws with.
-struct Cx<'a> {
-    t: &'a Tokens,
+pub(super) struct Cx<'a> {
+    pub(super) t: &'a Tokens,
     page: Page,
     lit: Option<&'static str>,
     scroll_to: &'a mut Option<&'static str>,
@@ -1200,6 +1262,7 @@ fn page_ui(
     st: &mut SettingsState,
     draft: &mut Preferences,
     choices: &profiles_window::Choices,
+    env: &hand::Env<'_>,
     lit: Option<&'static str>,
     t: &Tokens,
     actions: &mut Vec<Action>,
@@ -1241,6 +1304,9 @@ fn page_ui(
                 Page::Appearance => appearance(ui, &mut cx, draft),
                 Page::Panels => panels(ui, &mut cx, draft),
                 Page::Cutting => cutting(ui, &mut cx, draft, choices, actions),
+                Page::Handwriting => {
+                    hand::page(ui, &mut cx, &mut st.handwriting, draft, env, actions)
+                }
                 Page::Agents => agents(ui, &mut cx, draft),
                 _ => shortcuts(ui, &mut cx),
             }
@@ -1248,7 +1314,12 @@ fn page_ui(
 }
 
 /// A section: an uppercase heading with a rule, folded with its chevron.
-fn section(ui: &mut Ui, cx: &mut Cx<'_>, title: &str, add: impl FnOnce(&mut Ui, &mut Cx<'_>)) {
+pub(super) fn section(
+    ui: &mut Ui,
+    cx: &mut Cx<'_>,
+    title: &str,
+    add: impl FnOnce(&mut Ui, &mut Cx<'_>),
+) {
     let key = format!("{}/{title}", cx.page.name());
     let open = !cx.collapsed.contains(&key);
     let t = cx.t;
@@ -1305,7 +1376,7 @@ fn section(ui: &mut Ui, cx: &mut Cx<'_>, title: &str, add: impl FnOnce(&mut Ui, 
 
 /// A row: the label with its ⓘ on the left, the control on the right. The
 /// control's response gets the row's card.
-fn row_ui(
+pub(super) fn row_ui(
     ui: &mut Ui,
     cx: &mut Cx<'_>,
     id: &'static str,
@@ -1412,6 +1483,19 @@ fn segmented<T: Copy + PartialEq>(
     options: &[(T, &str, &str)],
     explain: bool,
 ) {
+    segmented_with(ui, t, row, value, options, explain, None);
+}
+
+/// [`segmented`] with one option that cannot be picked now, and why.
+pub(super) fn segmented_with<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    t: &Tokens,
+    row: &Row,
+    value: &mut T,
+    options: &[(T, &str, &str)],
+    explain: bool,
+    dimmed: Option<(T, &str)>,
+) {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let widths: Vec<f32> = options
         .iter()
@@ -1429,17 +1513,21 @@ fn segmented<T: Copy + PartialEq>(
     for (i, ((v, label, _), w)) in options.iter().zip(&widths).enumerate() {
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, rect.height()));
         x += w;
-        let resp = ui.interact(
-            r,
-            egui::Id::unique(("flatcraft-segment", row.id, i)),
-            Sense::click(),
-        );
+        let why = dimmed.filter(|(d, _)| d == v).map(|(_, why)| why);
+        let sense = match why {
+            Some(_) => Sense::hover(),
+            None => Sense::click(),
+        };
+        let id = egui::Id::unique(("flatcraft-segment", row.id, i));
+        let resp = ui.interact(r, id, sense);
         let on = *value == *v;
         let name = format!("{}: {label}", row.label);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &name));
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::RadioButton, why.is_none(), on, &name)
+        });
         let fill = if on {
             t.accent_layout.gamma_multiply(0.25)
-        } else if resp.hovered() {
+        } else if resp.hovered() && why.is_none() {
             t.surface
         } else {
             Color32::TRANSPARENT
@@ -1450,14 +1538,18 @@ fn segmented<T: Copy + PartialEq>(
             ui.painter()
                 .vline(r.left(), r.y_range(), egui::Stroke::new(1.0, t.border));
         }
-        let ink = if on { t.text } else { t.text_dim };
+        let ink = match why {
+            Some(_) => ui.visuals().disable(t.text_dim),
+            None if on => t.text,
+            None => t.text_dim,
+        };
         let f = if on {
             fonts::semibold(font.size)
         } else {
             font.clone()
         };
         paint(ui, r.center(), egui::Align2::CENTER_CENTER, label, f, ink);
-        super::groups::card(&resp, row.label, row.card.text(), None, false);
+        super::groups::card(&resp, row.label, row.card.text(), why, false);
         if resp.clicked() {
             *value = *v;
         }
@@ -2093,10 +2185,20 @@ fn results(ui: &mut Ui, st: &mut SettingsState, now: Instant, t: &Tokens) {
 mod tests {
     use super::*;
 
+    fn own_model() -> flatcraft_engine::prefs::OwnModel {
+        flatcraft_engine::prefs::OwnModel {
+            file: "0123456789ab.fchw".into(),
+            name: "mine".into(),
+            passed: 37,
+            tries: 40,
+        }
+    }
+
     /// Every key of the preferences file, from the defaults with every
     /// optional field set.
     fn pref_keys() -> Vec<String> {
-        let p = Preferences::default();
+        let mut p = Preferences::default();
+        p.handwriting.model = Some(own_model());
         let table: toml::Table = toml::from_str(&toml::to_string(&p).unwrap()).unwrap();
         table.keys().cloned().collect()
     }
@@ -2180,6 +2282,10 @@ mod tests {
             offer_save: false,
             last_save_folder: None,
             roll_start_gap_mm: 12.0,
+            handwriting: flatcraft_engine::prefs::HandwritingPrefs {
+                own: true,
+                model: Some(own_model()),
+            },
         };
         for f in fields() {
             assert!(differs(f, &other, &def), "{f} is not copied");

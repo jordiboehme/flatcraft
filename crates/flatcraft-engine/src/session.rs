@@ -996,7 +996,7 @@ pub struct Session {
     /// session, for the next new one, like `last_text`.
     pub(crate) last_handwriting: Option<crate::handwriting::HandwritingDefaults>,
     /// Who writes by hand: the model and whose turn it is. A new session
-    /// has no model; the app gives it one.
+    /// has no model; the app gives it one ([`Session::set_handwriter`]).
     pub handwriter: Arc<crate::handwriting::Handwriter>,
     /// The documents the window has words for handwriting for that are not
     /// written yet.
@@ -1632,6 +1632,7 @@ impl Session {
                 w.stamp = stamp;
                 w.warned = None;
                 self.prefs = prefs;
+                self.follow_hand();
                 true
             }
             Err(e) => {
@@ -1649,6 +1650,19 @@ impl Session {
         }
     }
 
+    /// Gives the session its hand. When the person chose their own model,
+    /// that one writes.
+    pub fn set_handwriter(&mut self, handwriter: crate::handwriting::Handwriter) {
+        self.handwriter = Arc::new(handwriter);
+        self.follow_hand();
+    }
+
+    /// The next line is written with the model the preferences name.
+    fn follow_hand(&self) {
+        let own = self.prefs.handwriting.chosen();
+        self.handwriter.use_own(&self.config_dir, own);
+    }
+
     /// Changes the preferences and stores them: re-reads the file, applies
     /// `change` to the fresh copy and writes it (see
     /// [`Preferences::update`]), so a change another FlatCraft process
@@ -1657,6 +1671,7 @@ impl Session {
     pub fn update_prefs(&mut self, change: impl FnOnce(&mut Preferences)) -> std::io::Result<()> {
         let (fresh, written) = Preferences::update(&self.config_dir, &self.prefs, change);
         self.prefs = fresh;
+        self.follow_hand();
         if let Some(w) = &mut self.prefs_watch {
             // Our own write is no news.
             w.stamp = Preferences::stamp(&self.config_dir);

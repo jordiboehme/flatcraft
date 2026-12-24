@@ -71,6 +71,7 @@ pub mod rng;
 pub mod save_offer;
 pub mod sends;
 pub mod settings;
+pub mod settings_handwriting;
 pub mod settings_window;
 pub mod shape_tool;
 pub mod simulate;
@@ -859,6 +860,8 @@ pub enum Action {
     ShowShortcuts,
     /// Open a link in the browser.
     OpenUrl(String),
+    /// Pick a file for the Handwriting page of Settings.
+    PickHandwritingModel,
     /// A macOS menu item that needs the snapshot or the keyboard focus.
     Menu(menu_model::Cmd),
     /// Quit; asks first when a document has unsaved changes.
@@ -1031,7 +1034,7 @@ pub(crate) fn sweep_recent_jobs(config_dir: PathBuf) {
 impl FlatCraftApp {
     /// Installs the fonts and the theme of the preferences on `ctx`, and
     /// lets go of the data of jobs Recent does not show any more
-    /// ([`sweep_recent_jobs`]).
+    /// ([`sweep_recent_jobs`]) and of handwriting models nobody uses.
     pub fn new(ctx: &egui::Context, session: SharedSession, config_dir: PathBuf) -> Self {
         let (theme, rotate_each, colours, snapping, cards, panels, sections, tips, seen) = {
             let s = lock(&session);
@@ -1048,6 +1051,7 @@ impl FlatCraftApp {
             )
         };
         sweep_recent_jobs(config_dir.clone());
+        settings_handwriting::sweep(config_dir.clone());
         inspector::blocks::seed(ctx, sections);
         inspector::blocks::seed_tips(ctx, tips);
         let tokens = Tokens::for_theme(theme, ctx.system_theme());
@@ -4299,6 +4303,7 @@ impl FlatCraftApp {
                 }
                 self.ui.troubleshoot.open();
             }
+            Action::PickHandwritingModel => settings_handwriting::pick(self, ctx),
             Action::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
             // The jobs are stopping for a quit: it goes on by itself.
             Action::Quit if self.ui.quit_after_stop.is_some() => {}
@@ -7084,6 +7089,7 @@ impl eframe::App for FlatCraftApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Nothing is stored after this; its thread is not waited for.
         self.ui.prepare.handwriting.worker.stop();
+        self.ui.settings.handwriting.close(&self.config_dir);
         // The system may end FlatCraft without a close request.
         self.save_typed_notes(&mut Vec::new());
         self.autosave.exit();

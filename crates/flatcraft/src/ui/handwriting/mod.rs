@@ -434,7 +434,7 @@ pub fn open_words(st: &mut PrepareState, id: u64) {
 }
 
 /// Why something was refused, as the section says it.
-fn reason(e: &CommandError) -> String {
+pub(super) fn reason(e: &CommandError) -> String {
     match e {
         CommandError::InvalidParams(why) => why.clone(),
         e => super::person_text(e),

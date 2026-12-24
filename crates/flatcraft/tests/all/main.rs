@@ -86,6 +86,7 @@ mod rotate;
 mod samples;
 mod save_offer;
 mod send_selected;
+mod settings_handwriting;
 mod settings_window;
 mod shapes;
 mod simple_path;

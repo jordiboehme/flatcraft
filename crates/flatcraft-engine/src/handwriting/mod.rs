@@ -8,6 +8,7 @@
 
 mod build;
 mod layout;
+pub mod own;
 pub(crate) mod write;
 mod writer;
 
@@ -15,7 +16,9 @@ use std::sync::Arc;
 
 pub use build::{kept_box, set, size_now, size_of, strokes_of};
 pub use layout::{Placed, Seat, on_mat, place};
-pub use write::{Ask, HandwritingDefaults, Job, Pace, Target, Written, begin, plan, store, write};
+pub use write::{
+    Ask, HandwritingDefaults, Job, Pace, Target, Written, begin, plan, sample, store, write,
+};
 pub use writer::{Handwriter, LineWriter, Ready, Turn};
 
 /// The distance of two baselines in letter heights at line spacing 1.0.

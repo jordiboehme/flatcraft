@@ -43,6 +43,23 @@ fn held_gap(mm: f64) -> f64 {
     }
 }
 
+/// The hand this version knows, else the built-in one: a broken value never
+/// resets every other preference, and never names a file outside the
+/// folder of the models.
+fn lenient_handwriting<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<HandwritingPrefs, D::Error> {
+    let value = toml::Value::deserialize(d)?;
+    let known = |h: &HandwritingPrefs| match &h.model {
+        Some(m) => crate::handwriting::own::is_model_file(&m.file),
+        None => !h.own,
+    };
+    Ok(HandwritingPrefs::deserialize(value)
+        .ok()
+        .filter(known)
+        .unwrap_or_default())
+}
+
 /// The range of the distance from the edge on a roll, mm.
 pub const ROLL_START_GAP_MM: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 
@@ -284,6 +301,49 @@ pub struct Preferences {
     /// [`Preferences::roll_start_gap`].
     #[serde(deserialize_with = "lenient_gap")]
     pub roll_start_gap_mm: f64,
+    /// Which hand FlatCraft writes with. Only the Settings window writes
+    /// it; no registry command reads or changes it. A file without the key
+    /// (0.1.0 to 0.4.0) or with a broken value gets the built-in one.
+    #[serde(
+        deserialize_with = "lenient_handwriting",
+        skip_serializing_if = "HandwritingPrefs::is_default"
+    )]
+    pub handwriting: HandwritingPrefs,
+}
+
+/// The choice between the built-in handwriting model and the person's own.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HandwritingPrefs {
+    /// Their own model writes, not the built-in one.
+    pub own: bool,
+    /// The model they picked. It stays while the built-in one writes, so
+    /// they can switch back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<OwnModel>,
+}
+
+impl HandwritingPrefs {
+    /// The own model that writes; `None` for the built-in one.
+    pub fn chosen(&self) -> Option<&OwnModel> {
+        self.model.as_ref().filter(|_| self.own)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A model the person picked ([`crate::handwriting::own`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnModel {
+    /// Its file in `<config dir>/handwriting`.
+    pub file: String,
+    /// The name of the file it was made from, without the ending.
+    pub name: String,
+    /// How many of the test words could be read, of how many.
+    pub passed: u32,
+    pub tries: u32,
 }
 
 /// The range of the snap distance, in screen pixels.
@@ -576,6 +636,7 @@ impl Default for Preferences {
             offer_save: true,
             last_save_folder: None,
             roll_start_gap_mm: DEFAULT_ROLL_START_GAP_MM,
+            handwriting: HandwritingPrefs::default(),
         }
     }
 }

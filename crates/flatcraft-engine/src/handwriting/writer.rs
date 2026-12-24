@@ -6,12 +6,15 @@
 //! taken with or without the session lock.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gargot::{Control, Model, Options, WriteError};
 
-use super::{BROKEN, BUSY_AGENT, BUSY_WINDOW, MISSING, Pace, Strokes};
+use super::own::{self, Hold};
+use super::{BROKEN, BUSY_AGENT, BUSY_WINDOW, MISSING, OWN_BROKEN, Pace, Strokes};
+use crate::prefs::OwnModel;
 use crate::session::{CommandError, Origin};
 
 /// Writes one line: its words, the neatness from 0 (wild) to 1 (neat), a
@@ -42,11 +45,45 @@ enum Pen {
     Not(Ready),
 }
 
+/// The model that ships with the program.
+enum BuiltIn {
+    /// Its file, `None` when there is none to look for.
+    File(Option<PathBuf>),
+    /// Made up, for tests.
+    MadeUp(String, LineWriter),
+}
+
+impl BuiltIn {
+    /// The pen before anything is loaded. It only looks whether the file is
+    /// there.
+    fn pen(&self) -> Pen {
+        match self {
+            Self::File(Some(file)) if file.is_file() => Pen::Not(Ready::NotLoaded),
+            Self::File(_) => Pen::Not(Ready::Missing),
+            Self::MadeUp(model, writer) => Pen::Loaded(model.clone(), Arc::clone(writer)),
+        }
+    }
+}
+
+/// The person's own model, kept in its folder while this lives.
+struct Own {
+    file: PathBuf,
+    _hold: Option<Hold>,
+}
+
+/// The model that counts.
+struct InUse {
+    /// `None` for the built-in one.
+    own: Option<Arc<Own>>,
+    pen: Pen,
+}
+
 /// Writes lines by hand for everybody who shares the session.
 pub struct Handwriter {
-    /// The model file, `None` when there is none to look for.
-    file: Option<PathBuf>,
-    pen: Mutex<Pen>,
+    built_in: BuiltIn,
+    /// The file of the built-in model was read and is no model.
+    built_in_broken: AtomicBool,
+    in_use: Mutex<InUse>,
     /// Who writes, with its stop and progress.
     turn: Mutex<Option<(Origin, Arc<Pace>)>>,
 }
@@ -65,39 +102,109 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Handwriter {
-    fn new(file: Option<PathBuf>, pen: Pen) -> Self {
+    fn new(built_in: BuiltIn) -> Self {
+        let in_use = InUse {
+            own: None,
+            pen: built_in.pen(),
+        };
         Self {
-            file,
-            pen: Mutex::new(pen),
+            built_in,
+            built_in_broken: AtomicBool::new(false),
+            in_use: Mutex::new(in_use),
             turn: Mutex::default(),
         }
     }
 
     /// No model: nothing can be written.
     pub fn none() -> Self {
-        Self::new(None, Pen::Not(Ready::Missing))
+        Self::new(BuiltIn::File(None))
     }
 
     /// The model in the file `path`. It only looks whether the file is
     /// there; the first line loads it.
     pub fn from_file(path: PathBuf) -> Self {
-        let ready = if path.is_file() {
-            Ready::NotLoaded
-        } else {
-            Ready::Missing
-        };
-        Self::new(Some(path), Pen::Not(ready))
+        Self::new(BuiltIn::File(Some(path)))
     }
 
     /// A made-up model called `model`, for tests.
     pub fn made_up(model: &str, writer: LineWriter) -> Self {
-        Self::new(None, Pen::Loaded(model.into(), writer))
+        Self::new(BuiltIn::MadeUp(model.into(), writer))
+    }
+
+    /// The next [`Turn`] writes with the model `own` in the config dir,
+    /// `None` for the built-in one. Who writes now goes on with the hand it
+    /// began with. Nothing happens when that model is loaded already; one
+    /// that could not be used is looked at again.
+    pub fn use_own(&self, config_dir: &Path, own: Option<&OwnModel>) {
+        let file = own.map(|m| own::path(config_dir, m));
+        {
+            let now = lock(&self.in_use);
+            let same = now.own.as_ref().map(|o| &o.file) == file.as_ref();
+            if same && matches!(now.pen, Pen::Loaded(..)) {
+                return;
+            }
+        }
+        let next = match (own, file) {
+            (Some(own), Some(file)) => InUse {
+                pen: Pen::Not(match file.is_file() {
+                    true => Ready::NotLoaded,
+                    false => Ready::OwnBroken(NOT_THERE.into()),
+                }),
+                own: Some(Arc::new(Own {
+                    file,
+                    _hold: own::hold(config_dir, &own.file),
+                })),
+            },
+            _ => InUse {
+                own: None,
+                pen: self.built_in.pen(),
+            },
+        };
+        let old = std::mem::replace(&mut *lock(&self.in_use), next);
+        // A model is large: it goes when nobody waits for the lock.
+        drop(old);
+    }
+
+    /// The file of the built-in model. `None` when it is not there, or was
+    /// read and is damaged.
+    pub fn built_in(&self) -> Option<&Path> {
+        match &self.built_in {
+            BuiltIn::File(Some(file)) => Some(&**file)
+                .filter(|f| f.is_file() && !self.built_in_broken.load(Ordering::Relaxed)),
+            _ => None,
+        }
+    }
+
+    /// Reads the model file `own`, or the built-in one. Else what to say
+    /// about it, short and as a refusal.
+    fn read(&self, own: Option<&Path>) -> Result<(String, LineWriter), (Ready, &'static str)> {
+        let file = match (own, &self.built_in) {
+            (Some(own), _) => Some(own),
+            (None, BuiltIn::MadeUp(model, writer)) => {
+                return Ok((model.clone(), Arc::clone(writer)));
+            }
+            (None, BuiltIn::File(file)) => file.as_deref(),
+        };
+        let found = file.map_or(Err(None), read);
+        if own.is_none() {
+            let broken = matches!(found, Err(Some(_)));
+            self.built_in_broken.store(broken, Ordering::Relaxed);
+        }
+        let model = found.map_err(|why| match (own, why) {
+            (Some(_), why) => (
+                Ready::OwnBroken(why.unwrap_or_else(|| NOT_THERE.into())),
+                OWN_BROKEN,
+            ),
+            (None, Some(why)) => (Ready::Broken(why), BROKEN),
+            (None, None) => (Ready::Missing, MISSING),
+        })?;
+        Ok((model.name().to_owned(), writer_of(model)))
     }
 
     /// Whether it can write. Reads no file, so a window may ask in every
     /// frame.
     pub fn ready(&self) -> Ready {
-        match &*lock(&self.pen) {
+        match &lock(&self.in_use).pen {
             Pen::Loaded(model, _) => Ready::Yes {
                 model: model.clone(),
             },
@@ -176,28 +283,57 @@ impl Turn {
     ///
     /// There is no model file, or it cannot be used.
     pub fn load(&self) -> Result<(String, LineWriter), CommandError> {
-        if let Pen::Loaded(model, writer) = &*lock(&self.of.pen) {
-            return Ok((model.clone(), Arc::clone(writer)));
-        }
-        // Only the holder of the turn loads, so nobody loads it twice.
-        let (ready, why) = match self.of.file.as_ref().map(read) {
-            Some(Ok(model)) => {
-                let name = model.name().to_owned();
-                let writer = writer_of(model);
-                *lock(&self.of.pen) = Pen::Loaded(name.clone(), Arc::clone(&writer));
-                return Ok((name, writer));
+        let own = {
+            let now = lock(&self.of.in_use);
+            if let Pen::Loaded(model, writer) = &now.pen {
+                return Ok((model.clone(), Arc::clone(writer)));
             }
-            Some(Err(Some(why))) => (Ready::Broken(why), BROKEN),
-            Some(Err(None)) | None => (Ready::Missing, MISSING),
+            now.own.clone()
         };
-        *lock(&self.of.pen) = Pen::Not(ready);
-        Err(CommandError::Refused(why.into()))
+        // Only the holder of the turn loads, so nobody loads it twice.
+        let found = self.of.read(own.as_ref().map(|o| &*o.file));
+        let mut now = lock(&self.of.in_use);
+        // The person may have switched to another one meanwhile.
+        let same = now.own.as_ref().map(Arc::as_ptr) == own.as_ref().map(Arc::as_ptr);
+        match found {
+            Ok((model, writer)) => {
+                if same {
+                    now.pen = Pen::Loaded(model.clone(), Arc::clone(&writer));
+                }
+                Ok((model, writer))
+            }
+            Err((ready, why)) => {
+                if same {
+                    now.pen = Pen::Not(ready);
+                }
+                Err(CommandError::Refused(why.into()))
+            }
+        }
+    }
+
+    /// The writer of the model file `own`, `None` for the built-in one, also
+    /// when another one is in use. That stays as it is.
+    pub(super) fn load_this(&self, own: Option<&Path>) -> Result<LineWriter, CommandError> {
+        let in_use = {
+            let now = lock(&self.of.in_use);
+            now.own.as_ref().map(|o| &*o.file) == own
+        };
+        if in_use {
+            return Ok(self.load()?.1);
+        }
+        let found = self.of.read(own);
+        found
+            .map(|(_, writer)| writer)
+            .map_err(|(_, why)| CommandError::Refused(why.into()))
     }
 }
 
+/// Why the person's own model cannot be used.
+const NOT_THERE: &str = "the file is not there";
+
 /// The model in the file `path`; else why it cannot be used, `None` when
 /// there is no such file.
-fn read(path: &PathBuf) -> Result<Model, Option<String>> {
+fn read(path: &Path) -> Result<Model, Option<String>> {
     let bytes = std::fs::read(path)
         .map_err(|e| (e.kind() != std::io::ErrorKind::NotFound).then(|| e.to_string()))?;
     Model::from_bytes(&bytes).map_err(|e| Some(e.to_string()))

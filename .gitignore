@@ -5,8 +5,10 @@
 /.superpowers/
 /crates/flatcraft/tests/zz_readme_shots.rs
 /site/assets/shots/.frames/
-# Handwriting models are fetched, never kept in git. The tiny one is random
+# Handwriting models are fetched, never kept in git. The tiny ones are random
 # numbers for tests.
 *.fchw
 *.pth
 !/crates/flatcraft-engine/tests/fixtures/tiny.fchw
+!/crates/flatcraft-engine/tests/fixtures/writer.pth
+!/crates/flatcraft-engine/tests/fixtures/reader.pth

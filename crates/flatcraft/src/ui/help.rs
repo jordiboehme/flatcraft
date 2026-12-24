@@ -110,6 +110,17 @@ pub fn bug_url() -> String {
     )
 }
 
+/// [`bug_url`] for a handwriting model that was refused with `why`.
+pub fn model_url(why: &str) -> String {
+    let what = format!("FlatCraft refused my own handwriting model: {why}");
+    format!(
+        "{}&title={}&what={}",
+        bug_url(),
+        encode("My handwriting model is refused"),
+        encode(&what)
+    )
+}
+
 /// The Help popup's items. Draws them into `ui` and collects the actions.
 pub fn menu(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     for item in HelpItem::ALL {

@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::hash::BuildHasher as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -843,4 +844,36 @@ impl Command for Store {
     fn run(&self, s: &mut Session, _: Value, _: Origin) -> Result<Value, CommandError> {
         self.job.land(s, &self.written)
     }
+}
+
+/// How a sample is written: always the same, so two hands can be compared.
+const SAMPLE_NEATNESS: f64 = 0.5;
+const SAMPLE_SEED: u64 = 7;
+
+/// Writes the line `words` for nobody but the eye, with the model file
+/// `own`, `None` for the built-in one, whichever is in use. It takes
+/// seconds: never call it with the session lock. The [`Pace`] of `turn`
+/// stops it.
+///
+/// # Errors
+///
+/// It was stopped, the model cannot be used, or it cannot write a
+/// character.
+pub fn sample(turn: &Turn, own: Option<&Path>, words: &str) -> Result<Strokes, CommandError> {
+    let stopped = || CommandError::Refused(STOPPED_FIRST.into());
+    let broken = |_| internal_error("handwriting sample");
+    let pace = turn.pace();
+    if pace.is_stopped() {
+        return Err(stopped());
+    }
+    let writer = catch_unwind(AssertUnwindSafe(|| turn.load_this(own))).map_err(broken)??;
+    let control = pace.next(0, 0, 1);
+    let line = catch_unwind(AssertUnwindSafe(|| {
+        writer(words, SAMPLE_NEATNESS, SAMPLE_SEED, &control)
+    }));
+    line.map_err(broken)?.map_err(|e| match e {
+        WriteError::Cancelled => stopped(),
+        WriteError::Unsupported(signs) => cannot_write(&signs),
+        other => CommandError::Failed(other.to_string()),
+    })
 }

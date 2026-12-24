@@ -208,7 +208,8 @@ pub fn settle(h: &mut AppHarness) {
 /// The workers that still run, by name: the source check, the shape
 /// worker, the Cut plan, the simulation, the kept mask, a long command,
 /// the object inspector's hints, the canvas's cut geometry, the stencil
-/// check, the Offset card's preview, the bridge preview, the handwriting, Home's pictures,
+/// check, the Offset card's preview, the bridge preview, the handwriting,
+/// the check and the sample of a handwriting model, Home's pictures,
 /// the clipboard worker, the look for the last save folder, the reads of
 /// the stored jobs in Recent, the look for the project file of a job in
 /// the Journal and the pictures of jobs. Each one asks for a frame when it ends (the
@@ -230,6 +231,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("offset preview", app.ui.prepare.offset_preview.busy()),
         ("bridge preview", app.ui.prepare.bridge_preview.busy()),
         ("handwriting", app.ui.prepare.handwriting.worker.busy()),
+        ("own handwriting", app.ui.settings.handwriting.busy()),
         ("home pictures", app.ui.home.busy()),
         ("clipboard", app.sysclip.busy()),
         ("save folder", app.ui.start_check.looking()),
