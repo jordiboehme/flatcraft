@@ -71,6 +71,8 @@ rustix = { version = "=1.1.7", default-features = false, features = ["fs", "std"
 embed-resource = "=3.0.12"
 # USB access on macOS and Linux, without libusb. Windows uses usbprint.
 nusb = "=0.2.9"
+# Writes a line of words by hand, as pen strokes.
+gargot = "=0.1.0"
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # Line tables give file and line in a panic and a backtrace. Full debug data

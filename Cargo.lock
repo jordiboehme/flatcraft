@@ -1585,6 +1585,7 @@ dependencies = [
  "flatcraft-path",
  "flatcraft-sim",
  "flate2",
+ "gargot",
  "i_overlay",
  "image",
  "jiff",
@@ -1890,6 +1891,20 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "gargot"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca49f497f4ca16383f246d4279c50d597ebdfde06849b3cd1f9e0ca063026869"
+dependencies = [
+ "kurbo",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]
