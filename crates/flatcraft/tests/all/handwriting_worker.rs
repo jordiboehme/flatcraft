@@ -576,12 +576,8 @@ fn the_end_is_one_undo_step() {
     assert_eq!(d.words(id), "ab\ncd");
 }
 
-#[test]
-fn a_long_writing_stays_until_its_shape_is_built() {
-    // More points than a frame builds itself.
-    let mut d = desk_with(3000);
-    let id = d.card(&["ab"]);
-    let old = d.strokes(id);
+/// Big shapes are not built until the sender is dropped.
+fn hold_shapes(d: &mut Desk) -> Sender<()> {
     let (go, gate) = mpsc::channel::<()>();
     let gate = Mutex::new(gate);
     let cache = &mut app_mut(&mut d.h).ui.prepare.cache;
@@ -589,6 +585,16 @@ fn a_long_writing_stays_until_its_shape_is_built() {
         let _ = gate.lock().unwrap().recv();
         prepare::build_shape(input)
     });
+    go
+}
+
+#[test]
+fn a_long_writing_stays_until_its_shape_is_built() {
+    // More points than a frame builds itself.
+    let mut d = desk_with(3000);
+    let id = d.card(&["ab"]);
+    let old = d.strokes(id);
+    let go = hold_shapes(&mut d);
     d.write(id, &["xyz"]);
     d.pen.begins("xyz");
     d.pen.finish();
@@ -603,6 +609,114 @@ fn a_long_writing_stays_until_its_shape_is_built() {
     drop(go);
     d.show();
     assert!(d.preview().is_none());
+}
+
+#[test]
+fn a_change_right_after_it_is_stored_keeps_the_lines() {
+    let mut d = desk_with(3000);
+    let id = d.card(&["ab"]);
+    let old = d.strokes(id);
+    let go = hold_shapes(&mut d);
+    // Asked for a size: after it is stored the box says how large it is.
+    d.pen.hold();
+    let ask = Ask {
+        size_mm: Some(20.0),
+        ..words_for(id, &["xyz"])
+    };
+    d.start(ask).unwrap();
+    d.pen.begins("xyz");
+    d.pen.finish();
+    d.end().unwrap();
+    d.run(
+        "object.move",
+        json!({ "ids": [id], "dx_mm": 5.0, "dy_mm": 0.0 }),
+    );
+    d.run(
+        "object.scale",
+        json!({ "ids": [id], "factor": 0.5, "keep_aspect": true }),
+    );
+    d.h.step();
+    assert_eq!(d.painted(&old), 0, "the old shape is not drawn");
+    let p = d.preview().expect("its lines stand in");
+    let (there, now) = (bounds(&p.strokes(&p.spots[0], 0)), bounds(&d.strokes(id)));
+    assert!(
+        (there.x0 - now.x0).abs() < 1e-2 && (there.y1 - now.y1).abs() < 1e-2,
+        "{there:?} is not {now:?}"
+    );
+    // Undo takes the move, the size and then the writing itself back.
+    d.run("edit.undo", json!({}));
+    d.run("edit.undo", json!({}));
+    assert!(d.preview().is_some());
+    d.run("edit.undo", json!({}));
+    assert_eq!(d.words(id), "ab");
+    assert!(d.preview().is_none(), "the writing is gone");
+    drop(go);
+    d.show();
+}
+
+#[test]
+fn a_skipped_one_is_dashed_in_its_own_colour() {
+    let mut d = desk();
+    let id = d.card(&["ab", "cd"]);
+    d.write(id, &["ab", "xy"]);
+    d.pen.begins("xy");
+    d.lines_show(1);
+    let kept = {
+        let p = d.preview().unwrap();
+        p.strokes(&p.spots[0], 0)
+    };
+    assert_eq!(d.painted(&kept), 2, "whole lines while it is cut");
+    d.run("object.set_cut", json!({ "ids": [id], "cut": false }));
+    d.h.step();
+    d.h.step();
+    assert_eq!(d.painted(&kept), 0, "no whole line");
+    let near = bounds(&kept).inflate(0.5, 0.5);
+    let dashes = |d: &Desk| {
+        let view = app(&d.h).ui.prepare.view;
+        let mut colours = Vec::new();
+        for shape in painted(&d.h) {
+            if let egui::Shape::LineSegment { points, stroke } = shape
+                && points.iter().all(|p| near.contains(view.screen_to_mm(*p)))
+                && stroke.width == 1.25
+            {
+                colours.push(stroke.color);
+            }
+        }
+        colours.dedup();
+        colours
+    };
+    let writing = dashes(&d);
+    d.stop();
+    d.pen.finish();
+    assert_eq!(d.end(), refused(STOPPED));
+    d.h.step();
+    assert_eq!(writing.len(), 1, "{writing:?}");
+    assert_eq!(writing, dashes(&d), "as the object itself");
+}
+
+#[test]
+fn the_waste_is_not_hatched_while_it_writes() {
+    let mut d = desk();
+    let id = d.card(&["ab", "cd"]);
+    app_mut(&mut d.h).ui.prepare.show_kept_waste = true;
+    d.show();
+    let hatched = |d: &Desk| {
+        let id = app(&d.h).ui.cut.kept.texture_id().expect("a mask");
+        painted(&d.h)
+            .iter()
+            .any(|s| matches!(s, egui::Shape::Mesh(m) if m.texture_id == id))
+    };
+    assert!(hatched(&d));
+    d.write(id, &["ab", "xy"]);
+    d.pen.begins("xy");
+    d.lines_show(1);
+    d.h.step();
+    assert!(!hatched(&d), "it would be that of the old writing");
+    d.stop();
+    d.h.step();
+    assert!(hatched(&d));
+    d.pen.finish();
+    assert_eq!(d.end(), refused(STOPPED));
 }
 
 // ---------------------------------------------------------------- stop
@@ -730,6 +844,35 @@ fn a_stop_that_comes_too_late_keeps_the_new_writing() {
     assert!(d.toasts().is_empty());
     d.run("edit.undo", json!({}));
     assert_eq!(d.words(id), "ab");
+}
+
+#[test]
+fn a_stop_that_comes_too_late_shows_no_old_strokes() {
+    let mut d = desk_with(3000);
+    let id = d.card(&["ab"]);
+    let (rev, old) = (d.rev(), d.strokes(id));
+    let go = hold_shapes(&mut d);
+    d.write(id, &["xyz"]);
+    d.pen.begins("xyz");
+    d.pen.finish();
+    let start = Instant::now();
+    while d.rev() == rev {
+        assert!(start.elapsed() < WORKER_TIMEOUT);
+        std::thread::yield_now();
+    }
+    d.stop();
+    let look = |d: &mut Desk| {
+        d.h.step();
+        assert_eq!(d.painted(&old), 0, "the old shape is not drawn");
+        let p = d.preview().expect("its lines stand in");
+        assert_eq!(p.strokes(&p.spots[0], 0).len(), 3);
+    };
+    look(&mut d);
+    d.end().unwrap();
+    look(&mut d);
+    drop(go);
+    d.show();
+    assert!(d.preview().is_none());
 }
 
 // ---------------------------------------------------------------- other ends

@@ -1763,6 +1763,9 @@ pub fn show(
         ..r
     });
     let (mat_rgb, contrast) = draw_mat(&painter, rect, snap, roll, &view, st.show_grid, t);
+    // The finished lines of the handwriting being written stand in for the
+    // old writing and its outline.
+    let writing = st.handwriting.preview(snap);
     // The keep picker shows what a click under the pointer would keep,
     // whatever the View toggle says.
     if let (Some(pick), Some(job), Some(area)) = (&mut st.keep_pick, cut.job(), snap.area) {
@@ -1779,9 +1782,11 @@ pub fn show(
         );
     } else if !picking
         // The plan is rebuilt only without a drag or a nudge burst, so the
-        // overlay waits for them to end. Without a plan the picker's bar
+        // overlay waits for them to end, and it is that of the old writing
+        // while handwriting is written. Without a plan the picker's bar
         // says why.
         && st.show_kept_waste
+        && writing.is_none()
         && st.drag.is_none()
         && st.nudge.is_none()
         && let (Some(job), Some(area)) = (cut.job(), snap.area)
@@ -1811,9 +1816,6 @@ pub fn show(
     // The copies a frame resize will remove, faint while it lasts.
     uncut.extend(auto_group::copies_going(snap));
     let layer = ObjectLayer::Prepare(snap.cut.as_deref());
-    // The finished lines of the handwriting being written stand in for the
-    // old writing and its outline.
-    let writing = st.handwriting.preview(snap);
     let mut hidden = writing.as_ref().map_or_else(Vec::new, |w| w.hidden.clone());
     let strengths = Strengths::new(snap, t, layer, &uncut, |id| {
         // An outline left out takes no weld with it, as one that is
@@ -2672,47 +2674,87 @@ fn draw_roll(
     ));
 }
 
-/// The colours under object `o`, moved by `drag`, which its lines contrast
-/// with: the mat's. Around a roll that is only a guide the canvas
-/// background's when it lies wholly beside it, and both when it sticks out.
-fn grounds_of(
-    snap: &Snapshot,
-    o: &ObjView,
-    drag: Option<kurbo::Affine>,
-    t: &Tokens,
+/// The colours under an object, which its lines contrast with.
+#[derive(Clone, Copy)]
+pub(crate) struct Ground {
     mat_rgb: [u8; 3],
-) -> ([u8; 3], Option<[u8; 3]>) {
-    let (Some(roll), Some(b)) = (snap.roll.filter(|_| snap.roll_is_guide()), o.bounds()) else {
-        return (mat_rgb, None);
-    };
-    let b = drag.map_or(b, |a| a.transform_rect_bbox(b));
-    let [red, green, blue, _] = t.bg.to_array();
-    let canvas = [red, green, blue];
-    if b.x1 <= 0.0 || b.x0 >= roll.width_mm || b.y1 <= 0.0 {
-        (canvas, None)
-    } else if b.x0 < 0.0 || b.x1 > roll.width_mm || b.y0 < 0.0 {
-        (mat_rgb, Some(canvas))
-    } else {
-        (mat_rgb, None)
+    beside: Option<[u8; 3]>,
+}
+
+/// The tints of colours that have to read on two grounds, each worked out
+/// once for all objects of a frame.
+#[derive(Default)]
+pub(crate) struct Tints(std::cell::RefCell<Vec<([[u8; 3]; 3], Color32)>>);
+
+impl Ground {
+    /// The ground of `o`, moved by `drag`: the mat. Around a roll that is
+    /// only a guide the canvas background when it lies wholly beside it, and
+    /// both when it sticks out.
+    pub(crate) fn of(
+        snap: &Snapshot,
+        o: &ObjView,
+        drag: Option<kurbo::Affine>,
+        t: &Tokens,
+        mat_rgb: [u8; 3],
+    ) -> Self {
+        let on = |mat_rgb, beside| Self { mat_rgb, beside };
+        let (Some(roll), Some(b)) = (snap.roll.filter(|_| snap.roll_is_guide()), o.bounds()) else {
+            return on(mat_rgb, None);
+        };
+        let b = drag.map_or(b, |a| a.transform_rect_bbox(b));
+        let [red, green, blue, _] = t.bg.to_array();
+        let canvas = [red, green, blue];
+        if b.x1 <= 0.0 || b.x0 >= roll.width_mm || b.y1 <= 0.0 {
+            on(canvas, None)
+        } else if b.x0 < 0.0 || b.x1 > roll.width_mm || b.y0 < 0.0 {
+            on(mat_rgb, Some(canvas))
+        } else {
+            on(mat_rgb, None)
+        }
+    }
+
+    /// `c` so that it reads here: a line that leaves the roll reads on both
+    /// sides of its edge.
+    fn reads(&self, c: [u8; 3], tints: &Tints) -> Color32 {
+        let Some(canvas) = self.beside else {
+            return rgb(c);
+        };
+        let key = [c, self.mat_rgb, canvas];
+        let mut tints = tints.0.borrow_mut();
+        if let Some((_, tint)) = tints.iter().find(|(k, _)| *k == key) {
+            return *tint;
+        }
+        let tint = rgb(reads_on_all(c, &[self.mat_rgb, canvas]));
+        tints.push((key, tint));
+        tint
+    }
+
+    /// The colour of a line of `o`, the one rule for [`draw_objects`] and
+    /// for handwriting while it is written: its step's when it is `cut`,
+    /// else the line's `own`.
+    pub(crate) fn line_colour(
+        &self,
+        snap: &Snapshot,
+        o: &ObjView,
+        t: &Tokens,
+        tints: &Tints,
+        cut: bool,
+        own: Option<[u8; 3]>,
+    ) -> Color32 {
+        let colour = if cut {
+            let step = step_rgb(t, snap.step_colour(o.step), self.mat_rgb);
+            let [red, green, blue, _] = step.to_array();
+            [red, green, blue]
+        } else {
+            object_colour(own, self.mat_rgb)
+        };
+        self.reads(colour, tints)
     }
 }
 
-/// The colour the cut lines of `o` are drawn in, moved by `drag`: its
-/// step's, so that it reads on what lies under it.
-pub(crate) fn line_colour(
-    snap: &Snapshot,
-    o: &ObjView,
-    drag: Option<kurbo::Affine>,
-    t: &Tokens,
-    mat_rgb: [u8; 3],
-) -> Color32 {
-    let (ground, beside) = grounds_of(snap, o, drag, t, mat_rgb);
-    let colour = step_rgb(t, snap.step_colour(o.step), ground);
-    let [red, green, blue, _] = colour.to_array();
-    match beside {
-        Some(canvas) => rgb(reads_on_all([red, green, blue], &[ground, canvas])),
-        None => colour,
-    }
+/// An open line of an object that is not cut: dashed.
+pub(crate) fn uncut_line(pts: &[Pos2], stroke: Stroke) -> Vec<egui::Shape> {
+    egui::Shape::dashed_line(pts, stroke, 5.0, 4.0)
 }
 
 /// Whether object `id` is not drawn with the others now: a drag moves it,
@@ -2784,10 +2826,7 @@ pub(crate) fn draw_objects(
         cut_colour: cut_rgb,
         ..Default::default()
     };
-    // The tint of a colour that has to read on two grounds, worked out once
-    // for all objects of this frame.
-    type Tint = ([[u8; 3]; 3], Color32);
-    let tints: std::cell::RefCell<Vec<Tint>> = Default::default();
+    let tints = Tints::default();
     // A bridge cuts nothing of its own: the Layout canvas draws its band
     // (`bridge_tool::draw_bridges`), the cut view the bridged cuts.
     for o in in_step_order(snap)
@@ -2798,23 +2837,8 @@ pub(crate) fn draw_objects(
             continue;
         }
         let drag = extra(o.id);
-        let (mat_rgb, beside) = grounds_of(snap, o, drag, t, mat_rgb);
-        // A line that leaves the roll reads on both sides of its edge.
-        let reads = |c: [u8; 3]| match beside {
-            Some(canvas) => {
-                let key = [c, mat_rgb, canvas];
-                let mut tints = tints.borrow_mut();
-                if let Some((_, tint)) = tints.iter().find(|(k, _)| *k == key) {
-                    return *tint;
-                }
-                let tint = rgb(reads_on_all(c, &[mat_rgb, canvas]));
-                tints.push((key, tint));
-                tint
-            }
-            None => rgb(c),
-        };
-        let [red, green, blue, _] = step_rgb(t, snap.step_colour(o.step), mat_rgb).to_array();
-        let cut_rgb = reads([red, green, blue]);
+        let ground = Ground::of(snap, o, drag, t, mat_rgb);
+        let cut_rgb = ground.line_colour(snap, o, t, &tints, true, None);
         // The colour of the last line: most lines of an object share one.
         let mut own: Option<(Option<[u8; 3]>, Color32)> = None;
         let strength = strengths.of(o);
@@ -2920,7 +2944,7 @@ pub(crate) fn draw_objects(
                 match own {
                     Some((of, c)) if of == line.colour => c,
                     _ => {
-                        let c = reads(object_colour(line.colour, mat_rgb));
+                        let c = ground.line_colour(snap, o, t, &tints, false, line.colour);
                         own = Some((line.colour, c));
                         c
                     }
@@ -2960,7 +2984,7 @@ pub(crate) fn draw_objects(
                 {
                     pts.push(first);
                 }
-                painter.extend(egui::Shape::dashed_line(&pts, stroke, 5.0, 4.0));
+                painter.extend(uncut_line(&pts, stroke));
             } else {
                 painter.add(super::lines::line(pts, line.closed, stroke));
             }

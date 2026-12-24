@@ -113,12 +113,13 @@ fn family(snap: &Snapshot, id: u64) -> (Vec<&ObjView>, Vec<u64>) {
 
 /// What the canvas draws of `run` now. `None` until its first line is
 /// finished or kept, in another document, and once `snap` has the stored
-/// writing with its shape.
+/// writing with its shape. Until then it follows what else happens to the
+/// object; something else in its place, after an undo for example, ends it.
 pub fn preview(run: &Running<'_>, snap: &Snapshot, cache: &mut Cache) -> Option<Preview> {
     if run.doc_id != snap.doc_id || run.done.iter().all(Option::is_none) {
         return None;
     }
-    let landed = run.landed.map(|l| l.object);
+    let landed = run.landed.as_ref().map(|l| l.object);
     let (views, outlines) = match run.object.or(landed) {
         Some(id) => family(snap, id),
         None => Default::default(),
@@ -127,20 +128,25 @@ pub fn preview(run: &Running<'_>, snap: &Snapshot, cache: &mut Cache) -> Option<
     let mut hidden: Vec<u64> = ids.collect();
     hidden.sort_unstable();
     hidden.dedup();
-    if let Some(l) = run.landed {
+    // The object has it already, only its shape is still built.
+    let stored = run.landed.as_ref().filter(|l| snap.doc_rev >= l.doc_rev);
+    if let Some(l) = stored {
         let builds = |id: &u64| snap.object(*id).is_some_and(|o| o.shapes_pending);
-        if snap.doc_rev > l.doc_rev || (snap.doc_rev == l.doc_rev && !hidden.iter().any(builds)) {
+        let same = |o: &ObjView| Arc::ptr_eq(&o.geometry, &l.geometry);
+        if !snap.object(l.object).is_some_and(same) || !hidden.iter().any(builds) {
             return None;
         }
     }
 
-    let (seats, fit, line_spacing, align) = match (run.object, run.at) {
+    let object = run.object.or(stored.map(|l| l.object));
+    let (seats, fit, line_spacing, align) = match (object, run.at) {
         (Some(id), _) => {
             let o = object_of(snap.object(id)?);
             let h = o.handwriting.as_ref()?;
             let fit = match run.size_mm {
-                Some(size) => Fit::Size(size),
-                None => {
+                Some(size) if stored.is_none() => Fit::Size(size),
+                // Once it is stored, its box says how large it is.
+                _ => {
                     let (width, height) = kept_box(&o);
                     Fit::Box { width, height }
                 }
@@ -186,19 +192,30 @@ pub fn preview(run: &Running<'_>, snap: &Snapshot, cache: &mut Cache) -> Option<
     })
 }
 
-/// How strong the lines at the place of `o` are drawn: as its own, but in
-/// full when an outline greys it, as that one is hidden for them.
-fn strength(snap: &Snapshot, t: &Tokens, o: &ObjView) -> f32 {
+/// How the lines at the place of `o` are drawn.
+struct Look {
+    /// In the colour of its step and whole; else in its own and dashed.
+    cut: bool,
+    strength: f32,
+}
+
+/// As `o` itself is drawn, but in full when an outline greys it, as that
+/// one is hidden for them.
+fn look(snap: &Snapshot, t: &Tokens, o: &ObjView) -> Look {
     let waits = snap.inside.as_ref().is_some_and(|v| v.id != o.id);
-    let own = match (waits, o.is_cut() || o.is_greyed()) {
+    let cut = o.is_cut() || (o.is_greyed() && !o.overflow);
+    let own = match (waits, cut) {
         (true, _) => 0.35,
         (false, true) => 1.0,
         (false, false) => 0.6,
     };
-    own * canvas::step_alpha(snap, t, o)
+    Look {
+        cut: cut && !waits,
+        strength: own * canvas::step_alpha(snap, t, o),
+    }
 }
 
-/// Draws `p` in the colour of each object's step, moved by the drag of the
+/// Draws `p` as each object is drawn, moved by the drag of the
 /// object that `extra` gives.
 pub(crate) fn draw(
     painter: &egui::Painter,
@@ -209,26 +226,35 @@ pub(crate) fn draw(
     p: &Preview,
     extra: impl Fn(u64) -> Option<Affine>,
 ) {
+    let tints = canvas::Tints::default();
     for spot in &p.spots {
         let drag = spot.object.and_then(&extra);
-        let colour: Color32 = match spot.object.and_then(|id| snap.object(id)) {
+        let (colour, whole): (Color32, bool) = match spot.object.and_then(|id| snap.object(id)) {
             Some(o) => {
-                canvas::line_colour(snap, o, drag, t, mat_rgb).gamma_multiply(strength(snap, t, o))
+                let look = look(snap, t, o);
+                let own = o.shape.lines.first().and_then(|l| l.colour);
+                let ground = canvas::Ground::of(snap, o, drag, t, mat_rgb);
+                let colour = ground.line_colour(snap, o, t, &tints, look.cut, own);
+                (colour.gamma_multiply(look.strength), look.cut)
             }
             // A new one goes into the active step.
-            None => canvas::step_rgb(t, snap.step_colour(snap.active_step.0), mat_rgb),
+            None => {
+                let step = snap.step_colour(snap.active_step.0);
+                (canvas::step_rgb(t, step, mat_rgb), true)
+            }
         };
+        let line = Stroke::new(1.25, colour);
         let place = drag.unwrap_or(Affine::IDENTITY) * spot.place;
         for stroke in p.placed.lines.iter().flatten() {
             let pts: Vec<Pos2> = stroke
                 .iter()
                 .map(|p| view.mm_to_screen(place * Point::new(p[0], p[1])))
                 .collect();
-            painter.add(crate::ui::lines::line(
-                pts,
-                false,
-                Stroke::new(1.25, colour),
-            ));
+            if whole {
+                painter.add(crate::ui::lines::line(pts, false, line));
+            } else {
+                painter.extend(canvas::uncut_line(&pts, line));
+            }
         }
     }
 }

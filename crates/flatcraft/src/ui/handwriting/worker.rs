@@ -7,6 +7,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use flatcraft_core::document::ObjectId;
+use flatcraft_core::geometry::CutPath;
 use flatcraft_core::text::Align;
 use flatcraft_engine::CommandError;
 use flatcraft_engine::handwriting::{
@@ -33,11 +34,13 @@ enum Told {
     End(Result<Value, CommandError>),
 }
 
-/// What was stored: the document's revision with it, and the object.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What was stored: the document's revision with it, the object and its
+/// new geometry, shared with the document.
+#[derive(Debug, Clone)]
 pub struct Landed {
     pub doc_rev: u64,
     pub object: u64,
+    pub geometry: Arc<Vec<CutPath>>,
 }
 
 /// One writing as the window draws it.
@@ -62,7 +65,27 @@ struct Writing {
 
 impl Writing {
     fn landed(&self) -> Option<Landed> {
-        *self.landed.lock().unwrap_or_else(PoisonError::into_inner)
+        let landed = self.landed.lock();
+        landed.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Takes each line that came, and the last word of the thread when it
+    /// is there: an error when the thread died without one.
+    fn take(&mut self, rx: &Receiver<Told>) -> Option<Result<Value, CommandError>> {
+        loop {
+            match rx.try_recv() {
+                Ok(Told::Line(i, strokes)) => {
+                    if let Some(line) = self.done.get_mut(i) {
+                        *line = Some(strokes);
+                    }
+                }
+                Ok(Told::End(result)) => return Some(result),
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => {
+                    return Some(Err(CommandError::Failed(CRASHED.into())));
+                }
+            }
+        }
     }
 
     fn run(&self, pace: Option<&Pace>) -> Running<'_> {
@@ -97,8 +120,7 @@ struct Live {
 
 /// A stopped writing whose thread still has to give up its line.
 struct Ending {
-    doc_id: u64,
-    object: Option<u64>,
+    writing: Writing,
     rx: Receiver<Told>,
     /// Its end is still to be told: the person stopped it.
     tell: bool,
@@ -117,7 +139,7 @@ pub struct Worker {
 }
 
 /// What is written now.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Running<'a> {
     pub doc_id: u64,
     /// The object it changes; `None` for a new one.
@@ -272,7 +294,6 @@ impl Worker {
     /// the stop came too late, the writing was stored already and
     /// [`poll`](Self::poll) says so.
     pub fn stop(&mut self) {
-        self.landed = None;
         if let Some(live) = self.live.take() {
             stop(&live.session, &live.pace);
             self.end(live, true);
@@ -283,8 +304,7 @@ impl Worker {
     fn end(&mut self, live: Live, tell: bool) {
         live.ctx.request_repaint();
         self.ending = Some(Ending {
-            doc_id: live.writing.doc_id,
-            object: live.writing.object,
+            writing: live.writing,
             rx: live.rx,
             tell,
         });
@@ -307,10 +327,14 @@ impl Worker {
         self.live.is_some() || self.ending.is_some()
     }
 
-    /// What the preview draws: the writing at work, or the one just stored.
+    /// What the preview draws: the writing at work, or the one just stored,
+    /// also when a stop came too late for it.
     pub(super) fn shown(&self) -> Option<Running<'_>> {
+        let late = || self.ending.as_ref().map(|e| e.writing.run(None));
         let landed = || Some(self.landed.as_ref()?.run(None));
-        self.running().or_else(landed)
+        self.running()
+            .or_else(|| late().filter(|run| run.landed.is_some()))
+            .or_else(landed)
     }
 
     /// The stored writing is drawn by its object now.
@@ -322,31 +346,23 @@ impl Worker {
     /// its object is gone. Every frame calls it before it looks at the
     /// document, whatever workspace shows. Never waits.
     pub fn poll(&mut self) -> Option<Ended> {
-        if let Some(ending) = &self.ending
-            && let Some(result) = last_word(&ending.rx, |_, _| ())
-            && let Some(Ending {
-                doc_id,
-                object,
-                tell: true,
-                ..
-            }) = self.ending.take()
+        if let Some(ending) = &mut self.ending
+            && let Some(result) = ending.writing.take(&ending.rx)
+            && let Some(Ending { writing, tell, .. }) = self.ending.take()
+            && tell
         {
-            return Some(Ended {
-                doc_id,
-                object,
+            let ended = Ended {
+                doc_id: writing.doc_id,
+                object: writing.object,
                 // Whatever ended it, the person stopped it. An Ok was
                 // faster than the stop.
                 result: result.map_err(|_| CommandError::Refused(STOPPED.into())),
-            });
+            };
+            self.landed = ended.result.is_ok().then_some(writing);
+            return Some(ended);
         }
         let live = self.live.as_mut()?;
-        let done = &mut live.writing.done;
-        let end = last_word(&live.rx, |i, strokes| {
-            if let Some(line) = done.get_mut(i) {
-                *line = Some(strokes);
-            }
-        });
-        let (over, gone) = match end {
+        let (over, gone) = match live.writing.take(&live.rx) {
             Some(result) => (result, false),
             None => match live.gone() {
                 Some(why) => (Err(CommandError::Refused(why.into())), true),
@@ -368,24 +384,6 @@ impl Worker {
             self.landed = Some(live.writing);
         }
         Some(ended)
-    }
-}
-
-/// Gives each line that came to `line`, and the last word of the thread
-/// when it is there: an error when the thread died without one.
-fn last_word(
-    rx: &Receiver<Told>,
-    mut line: impl FnMut(usize, Strokes),
-) -> Option<Result<Value, CommandError>> {
-    loop {
-        match rx.try_recv() {
-            Ok(Told::Line(i, strokes)) => line(i, strokes),
-            Ok(Told::End(result)) => return Some(result),
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => {
-                return Some(Err(CommandError::Failed(CRASHED.into())));
-            }
-        }
     }
 }
 
@@ -444,10 +442,13 @@ impl Work {
         let reply = handwriting::store(&mut s, job, written, Origin::User)?;
         if let Ok(i) = s.doc_index(self.doc_id)
             && let Some(object) = reply["id"].as_u64()
+            && let Some(o) = s.docs[i].document.get(ObjectId(object))
         {
-            let doc_rev = s.docs[i].revision();
-            *self.landed.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some(Landed { doc_rev, object });
+            *self.landed.lock().unwrap_or_else(PoisonError::into_inner) = Some(Landed {
+                doc_rev: s.docs[i].revision(),
+                object,
+                geometry: Arc::clone(&o.geometry),
+            });
         }
         Ok(reply)
     }
