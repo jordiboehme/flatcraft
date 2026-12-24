@@ -58,7 +58,7 @@ impl Net<'_> {
     }
 
     /// Whether the strokes at the sides `a` and `b` make a sharp point.
-    fn sharp(&self, a: usize, b: usize) -> bool {
+    pub(super) fn sharp(&self, a: usize, b: usize) -> bool {
         let out = |side: usize| self.out(side, &self.straight(side).line);
         a != b && turn(out(a), out(b)) < SHARP_DEG.to_radians()
     }

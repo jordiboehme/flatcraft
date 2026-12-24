@@ -4,9 +4,12 @@
 //! how they hang together, but its line follows pixels, so a stem wobbles
 //! by a fraction of one. This module keeps the strokes and draws them from
 //! the letter's edges: where a stroke lies between two straight edges, its
-//! line is exactly the middle of the two. Where such strokes meet, they
-//! meet in one point (`redraw/joints.rs`). Every other part keeps the
-//! points of the skeleton.
+//! line is exactly the middle of the two. A stem beside an arch is known
+//! from its flat end (`redraw/stems.rs`). Where strokes meet, they meet in
+//! one point (`redraw/joints.rs`), and an arch leaves its stem in its own
+//! direction (`redraw/joints/arches.rs`). What lies between the straight
+//! strokes is smoothed (`redraw/curves.rs`). A dot that is longer than wide
+//! has a line of its own ([`dash()`]).
 //!
 //! All lengths are shares of `w`, the mean stroke width of the letter, so
 //! a letter gives the same line at every size. The result depends only on
@@ -17,7 +20,12 @@ use kurbo::{Point, Vec2};
 use crate::grid::{SegmentGrid, segment_distance};
 use crate::skeleton::{Branch, End, Skeleton};
 
+mod curves;
+mod dash;
 mod joints;
+mod stems;
+
+pub use dash::dash;
 
 use joints::Traced;
 
@@ -168,6 +176,11 @@ struct Edges {
     ends: Vec<(Point, Point)>,
     /// Whether each is a piece of a curve, not a straight edge.
     curved: Vec<bool>,
+    /// The edges before and after each in its ring.
+    beside: Vec<[usize; 2]>,
+    /// For the long side of a stem with a flat end: how wide the stem is
+    /// there. An arch can take its other side away.
+    stem: Vec<Option<f64>>,
     /// The same edges, to find those near a point; the tag is the index.
     grid: SegmentGrid,
 }
@@ -177,6 +190,8 @@ impl Edges {
         let mut edges = Self {
             ends: Vec::new(),
             curved: Vec::new(),
+            beside: Vec::new(),
+            stem: Vec::new(),
             grid: SegmentGrid::default(),
         };
         for ring in rings {
@@ -226,6 +241,13 @@ impl Edges {
         }
         let curved = curved(&self.ends[begin..], w);
         self.curved.extend(curved);
+        let m = self.ends.len() - begin;
+        self.beside
+            .extend((0..m).map(|k| [begin + (k + m - 1) % m, begin + (k + 1) % m]));
+        self.stem.resize(self.ends.len(), None);
+        for k in begin..self.ends.len() {
+            self.find_stem(k, w);
+        }
     }
 
     /// How far inside the letter `p` lies: its distance to the edge,
@@ -273,7 +295,12 @@ impl Edges {
                 u: if u.dot(heading) < 0.0 { -u } else { u },
             })
         };
-        let (l, r) = (line(left)?, line(right)?);
+        let (l, r) = match (line(left), line(right)) {
+            (Some(l), Some(r)) => (l, r),
+            (Some(l), None) => (l, self.other_side(left, &l, p, w)?),
+            (None, Some(r)) => (self.other_side(right, &r, p, w)?, r),
+            (None, None) => return None,
+        };
         if l.u.dot(r.u) < TAPER_DEG.to_radians().cos() {
             return None;
         }
@@ -529,8 +556,14 @@ fn trace(b: &Branch, edges: &Edges, w: f64) -> Option<Traced> {
         path = path.begun_at(at);
         found = samples(&path, closed, edges, w)?;
     }
-    let runs = runs(&found, w);
-    Some(Traced { path, runs })
+    let mut found = runs(&found, w);
+    // A loop with a straight part begins with it, so that every way from
+    // one part to the next is in one piece but the last.
+    if closed && let Some(at) = found.first().map(|r| r.from).filter(|at| *at > 0.0) {
+        path = path.begun_at(at);
+        found = runs(&samples(&path, closed, edges, w)?, w);
+    }
+    Some(Traced { path, runs: found })
 }
 
 /// Where a straight part of a loop first begins, when the loop starts in
@@ -754,6 +787,27 @@ mod tests {
         ))
     }
 
+    /// Whether the only branch of `r` is a calm curve near that of `s`.
+    pub(super) fn stays_a_curve(r: &Skeleton, s: &Skeleton, w: f64) {
+        assert_eq!((r.branches.len(), s.branches.len()), (1, 1), "{r:?}");
+        let (new, old) = (&r.branches[0], &s.branches[0]);
+        assert_eq!((new.start, new.end), (old.start, old.end));
+        let point = |p: &[f64; 2]| Point::new(p[0], p[1]);
+        let old: Vec<Point> = old.points.iter().map(point).collect();
+        let new: Vec<Point> = new.points.iter().map(point).collect();
+        for p in &new {
+            let off = old
+                .windows(2)
+                .map(|q| segment_distance(*p, q[0], q[1]))
+                .fold(f64::INFINITY, f64::min);
+            assert!(off < 0.12 * w, "{off}, {w}: {p:?}");
+        }
+        for p in new.windows(3) {
+            let turn = turn(p[1] - p[0], p[2] - p[1]).to_degrees();
+            assert!(turn < 10.0, "{turn}: {p:?}");
+        }
+    }
+
     #[test]
     fn a_thin_oval_has_no_straight_strokes() {
         // The pieces of its curves are longer than a thin stroke is wide.
@@ -763,7 +817,7 @@ mod tests {
                 hole.reverse();
                 let (s, rings, w) = letter(vec![oval(a, b, full), hole]);
                 assert_eq!(runs_of(&s, &rings, w), 0, "{a} {b} {full}: {stroke}");
-                assert_eq!(redraw(&s, &rings, w), Some(s));
+                stays_a_curve(&redraw(&s, &rings, w).unwrap(), &s, w);
             }
         }
     }
@@ -782,7 +836,7 @@ mod tests {
             ));
             let (s, rings, w) = letter(vec![ring]);
             assert_eq!(runs_of(&s, &rings, w), 0, "{t}");
-            assert_eq!(redraw(&s, &rings, w), Some(s));
+            stays_a_curve(&redraw(&s, &rings, w).unwrap(), &s, w);
         }
     }
 

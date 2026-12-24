@@ -11,12 +11,15 @@
 //! where straights meet is a [`Meeting`]; the straights are aimed at their
 //! meetings; the branches are drawn from that.
 
+mod arches;
+mod drawing;
 mod points;
 
+use arches::Arch;
 use kurbo::{Point, Vec2};
 
-use super::{Edges, Line, MAX_SAMPLES, Path, Run, SAME_DEG, SAME_POINT, STEP, turn};
-use crate::skeleton::{Branch, End, Skeleton};
+use super::{Edges, Line, Path, Run, SAME_DEG, SAME_POINT, turn};
+use crate::skeleton::{End, Skeleton};
 
 /// A sharp corner lies at most this many `w` from its runs: the edges
 /// between two strokes meet far from the tip...
@@ -100,6 +103,8 @@ struct Meeting {
 #[derive(Clone, Copy)]
 struct Arm {
     branch: usize,
+    /// Whether it is the beginning of the branch.
+    at_start: bool,
     /// The side of the piece that ends near the junction.
     side: Option<usize>,
 }
@@ -116,6 +121,7 @@ pub(super) fn draw(s: &Skeleton, traced: &[Traced], edges: &Edges, w: f64) -> Sk
         net.meet();
         net.aim();
         if !net.remove_backward_bridge() {
+            net.find_arches();
             return net.drawn();
         }
     }
@@ -133,6 +139,8 @@ pub(super) fn draw(s: &Skeleton, traced: &[Traced], edges: &Edges, w: f64) -> Sk
 /// - `aim`: the lines of the straights and the points of the meetings, moved
 /// - `remove_backward_bridge`: `joint` and `gone` again; then the steps from
 ///   `link` on begin anew
+/// - `find_arches`: `arches`, `stops` and `resumes`, and the points of the
+///   meetings that arches move
 struct Net<'a> {
     s: &'a Skeleton,
     traced: &'a [Traced],
@@ -154,6 +162,13 @@ struct Net<'a> {
     meetings: Vec<Meeting>,
     /// Per side its meeting.
     meeting_of: Vec<Option<usize>>,
+    /// Per side the arch that leaves the stem there.
+    arches: Vec<Option<Arch>>,
+    /// Per side the flat end the stroke runs straight to.
+    stops: Vec<Option<Point>>,
+    /// Per branch, for its beginning and its end, from where on the
+    /// skeleton is drawn when it is an arch on a stem that runs through.
+    resumes: Vec<[Option<f64>; 2]>,
 }
 
 impl<'a> Net<'a> {
@@ -171,6 +186,9 @@ impl<'a> Net<'a> {
             straights: Vec::new(),
             meetings: Vec::new(),
             meeting_of: Vec::new(),
+            arches: Vec::new(),
+            stops: Vec::new(),
+            resumes: vec![[None; 2]; traced.len()],
         };
         for (b, t) in traced.iter().enumerate() {
             for run in &t.runs {
@@ -242,6 +260,7 @@ impl<'a> Net<'a> {
                 };
                 arms.push(Arm {
                     branch: b,
+                    at_start,
                     side: nearest.filter(reaches),
                 });
             }
@@ -688,195 +707,6 @@ impl<'a> Net<'a> {
             u: if u.dot(straight.line.u) < 0.0 { -u } else { u },
         })
     }
-
-    /// The branches that are left, drawn, and the junctions that are left.
-    fn drawn(&self) -> Skeleton {
-        let mut index = vec![0; self.joint.len()];
-        let mut junctions = Vec::new();
-        for (j, joint) in self.joint.iter().enumerate() {
-            // A joint keeps the number of its first junction.
-            if *joint == j {
-                index[j] = junctions.len();
-                junctions.push([self.meetings[j].at.x, self.meetings[j].at.y]);
-            }
-        }
-        let end = |e: End| match e {
-            End::Junction(j) => End::Junction(index[self.joint[j]]),
-            e => e,
-        };
-        Skeleton {
-            branches: (0..self.s.branches.len())
-                .filter(|b| !self.gone[*b])
-                .map(|b| Branch {
-                    points: self.drawn_branch(b),
-                    start: end(self.s.branches[b].start),
-                    end: end(self.s.branches[b].end),
-                })
-                .collect(),
-            junctions,
-        }
-    }
-
-    /// Adds the points to `out` a stroke needs between its ends `a` and `z`
-    /// to stay inside the letter. A stroke that leans over to a corner on a
-    /// stem can cut the inner corner beside it: there it goes round that
-    /// corner as closely as [`CLEAR`] says, on the side of `own`, the middle
-    /// of its edges. Then `again` times for both parts: a stroke can have
-    /// such a corner at each end.
-    fn keep_inside(&self, a: Point, z: Point, own: &Line, again: usize, out: &mut Vec<Point>) {
-        let leans = |p: Point| own.foot(p).distance(p) > SAME_POINT * self.w;
-        if !(leans(a) || leans(z)) {
-            return;
-        }
-        let steps = (4.0 * a.distance(z) / (STEP * self.w))
-            .ceil()
-            .min(MAX_SAMPLES);
-        // Halfway is near enough: a corner the stroke went round already is
-        // no reason to go round it again.
-        let mut worst = (CLEAR / 2.0 * self.w, None);
-        for k in 1..steps as usize {
-            let p = a.lerp(z, k as f64 / steps);
-            let deep = self.edges.depth(p);
-            if deep < worst.0 {
-                worst = (deep, Some(p));
-            }
-        }
-        let Some(p) = worst.1 else { return };
-        let corner = self
-            .edges
-            .ends
-            .iter()
-            .map(|(c, _)| *c)
-            .min_by(|c, d| c.distance(p).total_cmp(&d.distance(p)));
-        let back = own.foot(p) - p;
-        let (Some(corner), true) = (corner, back.hypot() > 0.0) else {
-            return;
-        };
-        let q = corner + back.normalize() * (CLEAR * self.w);
-        if self.edges.depth(q) <= worst.0 {
-            return;
-        }
-        if again > 0 {
-            self.keep_inside(a, q, own, again - 1, out);
-        }
-        out.push(q);
-        if again > 0 {
-            self.keep_inside(q, z, own, again - 1, out);
-        }
-    }
-
-    /// The points of the branch `b`: its pieces from meeting to meeting.
-    /// Where a piece has none, it goes over into the points of the
-    /// skeleton. None of those lies nearer than one step to a piece: they
-    /// lie beside its line by a fraction of a pixel, which would give a
-    /// tiny hook. A piece that runs into a junction it does not meet stops
-    /// one step before it, so the line bends towards it gently.
-    fn drawn_branch(&self, b: usize) -> Vec<[f64; 2]> {
-        let branch = &self.s.branches[b];
-        let path = &self.traced[b].path;
-        // The junction at an end, and how far from it the branch ended.
-        let joint = |e: End| match e {
-            End::Junction(j) => {
-                let at = self.meetings[self.joint[j]].at;
-                let [x, y] = self.s.junctions[j];
-                Some((at, at.distance(Point::new(x, y))))
-            }
-            _ => None,
-        };
-        let (start, end) = (joint(branch.start), joint(branch.end));
-        let moved = |e: Option<(Point, f64)>| e.map_or(0.0, |(_, by)| by);
-        let pieces = &self.of_branch[b];
-        if branch.points.len() < 2 || pieces.is_empty() && moved(start) + moved(end) == 0.0 {
-            return branch.points.clone();
-        }
-        let step = STEP * self.w;
-        let total = path.length();
-        let mut out: Vec<Point> = Vec::new();
-        // The points of the skeleton between two places on the path.
-        let between = |from: f64, to: f64, out: &mut Vec<Point>| {
-            for (p, at) in path.points.iter().zip(&path.at) {
-                if *at > from + step && *at < to - step {
-                    out.push(*p);
-                }
-            }
-        };
-        // Up to where the path is drawn.
-        let mut done = f64::NEG_INFINITY;
-        match (start, pieces.first()) {
-            (Some((at, by)), _) => {
-                out.push(at);
-                done = by;
-            }
-            (None, Some(p)) if self.pieces[*p].run.from <= 0.0 => {}
-            // The corner of a loop lies where it begins.
-            (None, Some(p)) if self.meeting_of[2 * p].is_some() => {}
-            _ => {
-                out.push(path.points[0]);
-                done = 0.0;
-            }
-        }
-        // Where the stroke at hand begins in `out`.
-        let mut begins = 0;
-        for p in pieces {
-            let run = &self.pieces[*p].run;
-            let line = self.straights[self.pieces[*p].straight].line;
-            for side in [2 * p, 2 * p + 1] {
-                let at_start = is_start(side);
-                if let Some(m) = self.meeting_of[side] {
-                    out.push(self.meetings[m].at);
-                } else if self.linked[side].is_some() {
-                    // It goes on in the next piece of this branch.
-                    continue;
-                } else {
-                    let at = if at_start {
-                        between(done, run.from, &mut out);
-                        run.from.max(if start.is_some() { step } else { 0.0 })
-                    } else {
-                        run.to.min(if end.is_some() { total - step } else { total })
-                    };
-                    out.push(line.foot(path.point(at)));
-                }
-                if at_start {
-                    begins = out.len() - 1;
-                } else if let Some(z) = out.pop() {
-                    self.keep_inside(out[begins], z, &run.line, 1, &mut out);
-                    out.push(z);
-                }
-            }
-            done = run.to;
-        }
-        let last = pieces.last().map(|p| 2 * p + 1);
-        let meets = last.is_some_and(|side| self.meeting_of[side].is_some());
-        match (end, branch.end) {
-            (Some((at, by)), _) => {
-                if !meets {
-                    between(done, total - by, &mut out);
-                }
-                out.push(at);
-            }
-            (None, End::Loop) => {
-                if !meets {
-                    between(done, total, &mut out);
-                }
-                out.push(out[0]);
-            }
-            _ if done < total => {
-                between(done, total, &mut out);
-                out.push(path.points[path.points.len() - 1]);
-            }
-            _ => {}
-        }
-        // The end stays exactly where it is, on its junction or on the
-        // first point of its loop, also when the point before it goes.
-        let tip = out[out.len() - 1];
-        out.dedup_by(|b, a| a.distance(*b) <= SAME_POINT * self.w);
-        if out.len() < 2 {
-            out.push(tip);
-        } else if let Some(p) = out.last_mut() {
-            *p = tip;
-        }
-        out.into_iter().map(|p| [p.x, p.y]).collect()
-    }
 }
 
 /// Whether `side` is the beginning of its piece.
@@ -890,7 +720,7 @@ fn is_upright(line: &Line) -> bool {
 }
 
 /// Where two lines cross, `None` when they run almost side by side.
-fn crossing(l: &Line, m: &Line) -> Option<Point> {
+pub(super) fn crossing(l: &Line, m: &Line) -> Option<Point> {
     let square = l.u.cross(m.u);
     (square.abs() > SAME_DEG.to_radians().sin())
         .then(|| l.p + l.u * ((m.p - l.p).cross(m.u) / square))
@@ -899,7 +729,7 @@ fn crossing(l: &Line, m: &Line) -> Option<Point> {
 #[cfg(test)]
 mod tests {
     use super::super::redraw;
-    use super::super::tests::{along_across, circle, letter, outline, turned};
+    use super::super::tests::{along_across, circle, letter, outline, stays_a_curve, turned};
     use super::*;
 
     type Ring = Vec<[f64; 2]>;
@@ -1385,9 +1215,9 @@ mod tests {
     }
 
     #[test]
-    fn a_ring_without_strokes_keeps_its_line() {
+    fn a_ring_without_strokes_stays_a_curve() {
         let (s, rings, w) = letter(vec![circle(4.0, 60, 1.0), circle(3.0, 60, -1.0)]);
-        assert_eq!(redraw(&s, &rings, w), Some(s));
+        stays_a_curve(&redraw(&s, &rings, w).unwrap(), &s, w);
     }
 
     #[test]
