@@ -32,6 +32,7 @@ mod debug_report;
 mod destination;
 mod export;
 mod groups;
+mod handwriting_layout;
 mod host_jobs;
 mod hpgl_jobs;
 mod jinka_roll;
