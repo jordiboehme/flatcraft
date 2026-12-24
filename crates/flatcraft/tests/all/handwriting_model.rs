@@ -3,7 +3,10 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use flatcraft::handwriting_model::handwriting_model;
+/// The model for a program that knows where it is.
+fn handwriting_model(exe: &Path, env: Option<OsString>) -> PathBuf {
+    flatcraft::handwriting_model::handwriting_model(Some(exe), env).unwrap()
+}
 
 const NAME: &str = "handwriting/ductus-base-1.fchw";
 
@@ -63,5 +66,17 @@ fn a_debug_build_looks_in_the_repository_at_last() {
         assert!(!found.starts_with(&dir));
     } else {
         assert_eq!(found, model);
+    }
+}
+
+#[test]
+fn a_program_that_does_not_know_its_place_has_no_model() {
+    use flatcraft::handwriting_model::handwriting_model;
+    for exe in [None, Some(""), Some("flatcraft"), Some("bin/flatcraft")] {
+        let exe = exe.map(Path::new);
+        assert_eq!(handwriting_model(exe, None), None, "{exe:?}");
+        // The variable still names one.
+        let named = handwriting_model(exe, Some("/some/model.fchw".into()));
+        assert_eq!(named, Some("/some/model.fchw".into()));
     }
 }

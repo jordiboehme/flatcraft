@@ -87,11 +87,10 @@ fn load_session(config_dir: PathBuf, has_ui: bool) -> anyhow::Result<SharedSessi
     session.set_fonts(flatcraft_import::text::library::FontLibrary::shipped_and_system());
     session.fonts().start_loading();
     // Only looks whether the file is there; the first line loads it.
-    let exe = std::env::current_exe().unwrap_or_default();
+    let exe = std::env::current_exe().ok();
     let model = std::env::var_os("FLATCRAFT_HANDWRITING_MODEL");
-    session.handwriter = Arc::new(Handwriter::from_file(
-        flatcraft::handwriting_model::handwriting_model(&exe, model),
-    ));
+    let model = flatcraft::handwriting_model::handwriting_model(exe.as_deref(), model);
+    session.handwriter = Arc::new(model.map_or_else(Handwriter::none, Handwriter::from_file));
     if let Some(w) = warning {
         // Already on stderr in full (never stdout, the MCP channel).
         session.note_prefs_warning(w);
