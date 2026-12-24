@@ -9,10 +9,12 @@
 //! In steps: each run is a [`Piece`]; the short bridges in the middle of an
 //! "X" go; pieces on one line are linked into a [`Straight`]; every place
 //! where straights meet is a [`Meeting`]; the straights are aimed at their
-//! meetings; the branches are drawn from that.
+//! meetings; the branches are drawn from that, and a leg with slight kinks
+//! becomes one line (`joints/legs.rs`).
 
 mod arches;
 mod drawing;
+mod legs;
 mod points;
 
 use arches::Arch;

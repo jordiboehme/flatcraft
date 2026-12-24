@@ -1167,15 +1167,14 @@ mod tests {
         }
     }
 
-    /// The lines of letter `c` of the default font with Auto.
+    /// The lines of the letter `c` of `face` with Auto.
+    fn auto(face: &Face, c: char) -> Vec<Vec<[f64; 2]>> {
+        lines_of(centre_line(face, gid(face, c), Trim::Auto, cap_units(face)))
+    }
+
+    /// The same in the default font.
     fn plex(c: char) -> Vec<Vec<[f64; 2]>> {
-        let face = semibold();
-        lines_of(centre_line(
-            &face,
-            gid(&face, c),
-            Trim::Auto,
-            cap_units(&face),
-        ))
+        auto(&semibold(), c)
     }
 
     /// The lines of every piece as the skeleton draws them.
@@ -1227,6 +1226,35 @@ mod tests {
         for (a, b) in [(l[0], l[1]), (l[n - 2], l[n - 1])] {
             assert!((a[0] - b[0]).abs() < 1e-6, "a stem that leans: {l:?}");
             assert!((a[1] - b[1]).abs() > 0.8 * cap_units(&semibold()), "{l:?}");
+        }
+    }
+
+    /// The weights of IBM Plex Sans that FlatCraft ships, by name.
+    fn shipped() -> Vec<(String, Face)> {
+        let lib = FontLibrary::shipped();
+        let families = lib.families_now();
+        let styles = families.iter().flat_map(|f| &f.styles);
+        let faces: Vec<_> = styles
+            .map(|s| match lib.try_find(&s.id) {
+                Lookup::Found(face) => (s.id.style.to_string(), face),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(faces.len(), 3);
+        faces
+    }
+
+    #[test]
+    fn the_legs_of_plex_n_m_and_v_are_straight() {
+        // Each edge of their legs turns by about 2 degrees half way.
+        for (weight, face) in shipped() {
+            // The diagonal of the "4" keeps its bend at the top: straight on
+            // it would leave the letter beside the stem.
+            for (c, points) in [('N', 4), ('M', 5), ('V', 3), ('v', 3), ('4', 7)] {
+                let lines = auto(&face, c);
+                assert_eq!(lines.len(), 1, "{weight} {c}: {lines:?}");
+                assert_eq!(lines[0].len(), points, "{weight} {c}: {lines:?}");
+            }
         }
     }
 

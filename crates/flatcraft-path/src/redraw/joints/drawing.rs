@@ -3,7 +3,7 @@
 use kurbo::Point;
 
 use super::super::curves::{self, Dot, Stroke};
-use super::{CLEAR, Net, is_start};
+use super::{CLEAR, Net, is_start, legs};
 use crate::grid::segment_distance;
 use crate::redraw::check::BESIDE;
 use crate::redraw::{Line, MAX_SAMPLES, SAME_POINT, STEP};
@@ -62,6 +62,7 @@ impl Net<'_> {
         }
         strokes.extend(added);
         remove_doubled_ends(&mut strokes, &mut junctions, self.w);
+        legs::straighten(&mut strokes, self.edges, self.w);
         curves::smooth(&mut strokes, &mut junctions, self.w);
         let point = |p: Point| [p.x, p.y];
         Skeleton {
