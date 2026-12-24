@@ -8,6 +8,7 @@ pub mod device_grid;
 pub mod document;
 pub mod fsio;
 pub mod geometry;
+pub mod handwriting;
 pub mod limits;
 pub mod line_style;
 pub mod nodes;

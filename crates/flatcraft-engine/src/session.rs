@@ -850,6 +850,7 @@ fn same_except_links_and(a: &Document, b: &Document, burst_end: bool) -> bool {
                 && x.offset == y.offset
                 && x.test_pattern == y.test_pattern
                 && x.text == y.text
+                && x.handwriting == y.handwriting
                 && x.bridge == y.bridge
                 && x.basic_shape == y.basic_shape
                 && x.shapes == y.shapes
@@ -3161,6 +3162,38 @@ mod tests {
             crossing: vec![],
         }));
         assert!(same_except_links(&a, &c), "the basis is not a change");
+    }
+
+    #[test]
+    fn a_change_of_the_handwriting_alone_is_a_change() {
+        use flatcraft_core::handwriting::{Handwriting, Line};
+        let mut a = Document::new(JobSettings::single("p", "m", "x"));
+        a.add(
+            "a".into(),
+            Source::Svg {
+                name: "handwriting.svg".into(),
+                bytes: Vec::new().into(),
+            },
+            Vec::new(),
+        );
+        a.objects[0].handwriting = Some(Handwriting {
+            lines: vec![Line {
+                words: "Hi".into(),
+                strokes: 0,
+                model: "m".into(),
+                hard_to_read: false,
+            }],
+            size_mm: 8.0,
+            line_spacing: 1.0,
+            align: flatcraft_core::text::Align::Left,
+            neatness: 0.5,
+            baseline: [0.0, 8.0],
+        });
+        let mut b = a.clone();
+        b.objects[0].handwriting.as_mut().unwrap().neatness = 0.6;
+        assert!(!same_document(&a, &b));
+        assert!(!same_except_links(&a, &b));
+        assert!(!same_document_but_next_id(&a, &b));
     }
 
     #[test]
