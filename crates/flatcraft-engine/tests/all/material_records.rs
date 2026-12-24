@@ -671,6 +671,8 @@ fn add_result_is_refused_for_an_export_machine() {
         remembered: Remembered::default(),
         blade: None,
         new_blade_at: None,
+        tools: Vec::new(),
+        pen_in: None,
         serial: None,
         needs_reset: false,
         eject: None,
@@ -797,7 +799,7 @@ fn the_new_blade_mark_starts_the_blade_age_again() {
     let m = machine(&s);
     let blade_m = |s: &Session| blade_cut_m(&s.cut_log(), s.machines.get(&m).unwrap());
     assert_eq!(blade_m(&s), None, "no mark yet: the age is not known");
-    s.mark_new_blade(&m).unwrap();
+    s.mark_new_blade(&m, None).unwrap();
     let mark = s.machines.get(&m).unwrap().new_blade_at.clone().unwrap();
     assert!(mark.parse::<Timestamp>().is_ok(), "{mark}");
     let stored = Machines::read(d.config.path()).unwrap();
@@ -824,7 +826,7 @@ fn the_new_blade_mark_starts_the_blade_age_again() {
     assert_eq!(blade_m(&s), Some(0.0));
     assert!(first.blade_cut_m.is_some());
     let unknown = MachineId("m-gone".into());
-    assert!(s.mark_new_blade(&unknown).is_err());
+    assert!(s.mark_new_blade(&unknown, None).is_err());
     // A mark that cannot be noted after the rating was written: the rating
     // is saved, with a warning.
     run(&mut s, "job.send", json!({}));
@@ -861,7 +863,7 @@ fn a_second_blade_can_be_picked_only_from_the_machine_file() {
         .push("silhouette-premium".into());
     let own = s.materials.data.own.clone();
     s.replace_materials(Materials::new(vec![Arc::new(db)], own));
-    assert!(s.set_machine_blade(&m, "kitchen-knife").is_err());
+    assert!(s.put_tool_in(&m, "kitchen-knife").is_err());
     assert_eq!(s.machines.get(&m).unwrap().blade, None);
     assert_eq!(s.machine_blade(&m).as_deref(), Some(RATCHET));
     let v = CutValues {
@@ -880,7 +882,7 @@ fn a_second_blade_can_be_picked_only_from_the_machine_file() {
     assert_eq!(active(&s, VINYL).1, 9);
     // The other blade: the setting was made with the ratchet blade, so it
     // is no setting for this one, and the job resolves without it.
-    s.set_machine_blade(&m, "silhouette-premium").unwrap();
+    s.put_tool_in(&m, "silhouette-premium").unwrap();
     assert_eq!(
         Machines::read(d.config.path())
             .unwrap()
@@ -908,7 +910,7 @@ fn a_second_blade_can_be_picked_only_from_the_machine_file() {
     assert_eq!(records(&s)[1].record.blade, "silhouette-premium");
     assert_eq!(active(&s, VINYL).1, 7);
     // The ratchet blade back in: its own setting again.
-    s.set_machine_blade(&m, RATCHET).unwrap();
+    s.put_tool_in(&m, RATCHET).unwrap();
     assert_eq!(active(&s, VINYL).1, 9);
     assert_eq!(resolved(&s), ValueSource::Setting);
 }
@@ -1126,11 +1128,11 @@ fn a_worked_rating_keeps_overrides_of_another_material_or_blade() {
     // The vinyl again, but another blade in the machine.
     run(&mut s, "job.set_material", json!({ "id": VINYL }));
     run(&mut s, "job.set_overrides", json!({ "force": 12 }));
-    s.set_machine_blade(&m, "silhouette-premium").unwrap();
+    s.put_tool_in(&m, "silhouette-premium").unwrap();
     s.record_rating(&e.id, &worked, "", false).unwrap();
     assert_eq!(force(&s), Some(12));
     // The ratchet blade back: the override goes.
-    s.set_machine_blade(&m, RATCHET).unwrap();
+    s.put_tool_in(&m, RATCHET).unwrap();
     s.record_rating(&e.id, &worked, "", false).unwrap();
     assert_eq!(force(&s), None);
     // A depth the ratchet blade does not have is refused.

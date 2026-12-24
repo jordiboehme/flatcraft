@@ -332,7 +332,7 @@ impl ManageState {
 
     /// The metres machine `m` cut since its new-blade mark, by `log`.
     fn metres_of(&mut self, log: &Arc<CutLog>, m: &machines::Machine) -> Option<f64> {
-        let mark = m.new_blade_at.as_deref()?;
+        let mark = m.new_blade_mark()?;
         if let Some(x) = &self.metres
             && Arc::ptr_eq(&x.log, log)
             && x.machine == m.id
@@ -776,7 +776,7 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
             .ui
             .manage
             .metres_of(&log, m)
-            .zip(m.new_blade_at.as_deref())
+            .zip(m.new_blade_mark())
             .map(|(metres, at)| (metres, super::outcome::day(at)));
     }
     // The Plotter choices: the plotters of each machine's model plugged in
@@ -1735,13 +1735,13 @@ impl FlatCraftApp {
                 Do::SaveFor(id) => self.save_for(&id),
                 Do::Format(id, preset) => self.pick_format(&id, &preset),
                 Do::NewBlade(id) => {
-                    let done = lock(&self.session).mark_new_blade(&id);
+                    let done = lock(&self.session).mark_new_blade(&id, None);
                     if let Err(e) = done {
                         self.toast(Toast::error(e));
                     }
                 }
                 Do::PickBlade(id, blade) => {
-                    let done = lock(&self.session).set_machine_blade(&id, &blade);
+                    let done = lock(&self.session).put_tool_in(&id, &blade);
                     if let Err(e) = done {
                         self.toast(Toast::error(e));
                     }

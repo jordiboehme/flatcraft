@@ -301,7 +301,7 @@ pub(crate) fn machine(
         "modified_fields": c.modified_fields,
         "serial": m.serial.as_ref().filter(|_| serials),
         "blade": m.blade,
-        "new_blade_at": m.new_blade_at,
+        "new_blade_at": m.new_blade_mark(),
         "folder": folder,
         "marks": {
             "needs_reset": m.needs_reset,

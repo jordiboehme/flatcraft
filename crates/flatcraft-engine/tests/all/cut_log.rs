@@ -1498,7 +1498,7 @@ fn a_removed_job_keeps_its_blade_metres() {
     let mut s = ready(&dir);
     run(&mut s, "job.send", json!({}));
     let m = s.cut_log().entries[0].machine_id.clone().unwrap();
-    s.mark_new_blade(&m).unwrap();
+    s.mark_new_blade(&m, None).unwrap();
     run(&mut s, "job.send", json!({}));
     run(&mut s, "job.send", json!({}));
     let first = s.cut_log().entries[1].id.clone();

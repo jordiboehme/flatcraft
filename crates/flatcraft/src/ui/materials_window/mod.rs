@@ -703,7 +703,7 @@ fn detail_key(s: &Session, id: String, f: &Frame) -> DetailKey {
             .machine
             .as_ref()
             .and_then(|m| s.machines.get(m))
-            .and_then(|m| m.new_blade_at.clone()),
+            .and_then(|m| m.new_blade_mark().map(str::to_string)),
     }
 }
 

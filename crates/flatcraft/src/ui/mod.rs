@@ -1950,7 +1950,7 @@ impl FlatCraftApp {
                     None => s.cut_log().get(entry).and_then(|e| e.machine_id.clone()),
                 };
                 if let Some(m) = machine
-                    && let Err(e) = s.mark_new_blade(&m)
+                    && let Err(e) = s.mark_new_blade(&m, None)
                 {
                     warnings.push(format!("The new blade was not noted: {e}"));
                 }

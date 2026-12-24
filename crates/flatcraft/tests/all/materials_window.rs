@@ -3126,6 +3126,7 @@ fn two_blades(s: &SharedSession) {
             id: "silhouette-premium".into(),
             name: "Premium blade".into(),
             depth_range: None,
+            ..Default::default()
         },
     );
     let own = g.materials.data.own.clone();

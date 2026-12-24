@@ -406,7 +406,7 @@ fn undo_is_as_it_always_was_on_one_machine() {
             for _ in 0..40 {
                 if next(6) == 0 {
                     match s.machines.for_profile(CAMEO).map(|m| m.id.clone()) {
-                        Some(id) => s.mark_new_blade(&id).unwrap(),
+                        Some(id) => s.mark_new_blade(&id, None).unwrap(),
                         None if first => {
                             add(&mut s, CAMEO, "First");
                             s.machines.save(d.config.path()).unwrap();

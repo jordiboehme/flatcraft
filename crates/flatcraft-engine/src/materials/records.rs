@@ -1,8 +1,9 @@
 //! What only the person does with the material data, in the window: rate a
 //! cut, rate a force ladder, save a setting, add a result made elsewhere,
-//! remove one, leave points out of the fit, and say which blade is in a
-//! machine and when it was new (spec Parts 4, 5 and 5b). None of these is a
-//! registry command: agents read the data, they never write it.
+//! remove one and leave points out of the fit (spec Parts 4, 5 and 5b).
+//! Which blade is in a machine and when it was new is in
+//! [`crate::machine_tools`]. None of these is a registry command: agents
+//! read the data, they never write it.
 
 use flatcraft_core::document::{StepId, Tool};
 use flatcraft_core::test_pattern::Ladder;
@@ -17,7 +18,7 @@ use flatcraft_materials::{Materials, own};
 
 use super::{ladder_in_range, material_machine_of, plotter_for, worked_here};
 use crate::cutlog::{self, CutEntry, LoggedStep};
-use crate::machines::{MachineId, Machines};
+use crate::machines::MachineId;
 use crate::session::Session;
 
 /// Did the cut go through the material?
@@ -560,55 +561,6 @@ impl Session {
         Ok(())
     }
 
-    /// Notes that a new blade went into the person's `machine` now
-    /// (`new_blade_at`, in `machines.toml`): the blade's age counts again
-    /// from here.
-    pub fn mark_new_blade(&mut self, machine: &MachineId) -> Result<(), String> {
-        if self.machines.get(machine).is_none() {
-            return Err("That machine is gone.".into());
-        }
-        let now = cutlog::now();
-        self.note_in_use();
-        let (fresh, written) = Machines::update(&self.config_dir, &self.machines, |ms| {
-            if let Some(m) = ms.list.iter_mut().find(|m| &m.id == machine) {
-                m.new_blade_at = Some(now.clone());
-            }
-        });
-        self.machines = fresh;
-        written.map_err(|e| format!("The machines could not be saved: {e}"))
-    }
-
-    /// Says which blade is in the person's `machine`: one of the blades of
-    /// its machine file. "Your setting" counts only for the blade in the
-    /// machine, so the values a job resolves to may change.
-    pub fn set_machine_blade(&mut self, machine: &MachineId, blade: &str) -> Result<(), String> {
-        self.note_in_use();
-        let m = self
-            .machines
-            .get(machine)
-            .ok_or_else(|| "That machine is gone.".to_string())?;
-        let file = material_machine_of(&self.profiles, &m.profile_id)
-            .and_then(|model| self.materials.data.machine(&model))
-            .ok_or_else(|| {
-                "FlatCraft does not drive this machine, so it has no blade to pick.".to_string()
-            })?;
-        if !file.blades.iter().any(|b| b == blade) {
-            return Err(format!(
-                "{} takes these blades: {}.",
-                file.short_name(),
-                file.blades.join(", ")
-            ));
-        }
-        let (fresh, written) = Machines::update(&self.config_dir, &self.machines, |ms| {
-            if let Some(m) = ms.list.iter_mut().find(|m| &m.id == machine) {
-                m.blade = Some(blade.to_string());
-            }
-        });
-        self.machines = fresh;
-        self.materials.revision += 1;
-        written.map_err(|e| format!("The machines could not be saved: {e}"))
-    }
-
     /// The entry `entry`, if the person can rate it
     /// ([`CutEntry::rateable`]): a cut of a design (no calibration, no
     /// test machine job) that ended done, with a blade step. The log's
@@ -810,7 +762,7 @@ impl Session {
         }
         // The rating is saved by now: a blade mark that fails is a warning.
         let warning = match &e.machine_id {
-            Some(machine) if new_blade => self.mark_new_blade(machine).err(),
+            Some(machine) if new_blade => self.mark_new_blade(machine, None).err(),
             _ => None,
         };
         Ok(RatingSaved {

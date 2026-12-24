@@ -12,6 +12,8 @@ use flatcraft_device::{PlotterProfile, PresetInfo, ProfileStore, Protocol, Trans
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::machine_tools::MachineTool;
+
 /// File name of the machines inside the config dir.
 pub const FILE_NAME: &str = "machines.toml";
 
@@ -115,7 +117,7 @@ pub struct Remembered {
     pub blade: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Machine {
     pub id: MachineId,
     pub name: String,
@@ -127,14 +129,24 @@ pub struct Machine {
     pub save_to: Option<SaveTo>,
     #[serde(default)]
     pub remembered: Remembered,
-    /// The blade in the machine, by blade id; `None` means the machine
+    /// The blade that was last in the machine, by blade id; `None` means
+    /// the first blade of [`Machine::tools`], or without a list the machine
     /// file's first blade.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blade: Option<String>,
     /// When the person put in a new blade, RFC 3339 (UTC, as the cut log
-    /// writes its dates, so the two compare as text).
+    /// writes its dates, so the two compare as text). A machine with a list
+    /// of tools keeps it with each blade, so read
+    /// [`Machine::new_blade_mark`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_blade_at: Option<String>,
+    /// The tools of the machine, in the order they were added. Empty (and
+    /// then not written) for a machine with one blade without a name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<MachineTool>,
+    /// The id of the pen in the machine; `None` when a blade is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pen_in: Option<String>,
     /// The serial number of the USB plotter this machine belongs to. Once
     /// saved it is binding: FlatCraft never cuts on another plotter. `None`
     /// for a machine that is not USB, or one added before it was set.
@@ -179,11 +191,40 @@ pub fn saves_files(profile: &PlotterProfile) -> bool {
 }
 
 impl Machine {
-    /// The blade id in the machine: the one set, else the machine file's
-    /// first blade.
+    /// The tool of the list with this id.
+    pub fn tool(&self, id: &str) -> Option<&MachineTool> {
+        self.tools.iter().find(|t| t.id == id)
+    }
+
+    /// The blade of the list that was last in the machine: the one set,
+    /// else the first one. `None` without a list.
+    pub fn blade_tool(&self) -> Option<&MachineTool> {
+        let mut blades = self.tools.iter().filter(|t| t.is_blade());
+        let set = |t: &&MachineTool| Some(&t.id) == self.blade.as_ref();
+        blades.clone().find(set).or_else(|| blades.next())
+    }
+
+    /// The tool of the list that is in the machine: the pen, else the
+    /// blade. `None` without a list.
+    pub fn tool_in(&self) -> Option<&MachineTool> {
+        let pen = self.pen_in.as_deref().and_then(|id| self.tool(id));
+        pen.filter(|t| t.is_pen()).or_else(|| self.blade_tool())
+    }
+
+    /// When the blade that was last in the machine was new.
+    pub fn new_blade_mark(&self) -> Option<&str> {
+        match self.blade_tool() {
+            Some(t) => t.new_blade_at.as_deref(),
+            None => self.new_blade_at.as_deref(),
+        }
+    }
+
+    /// The blade id in the machine: that of the list, else the one set,
+    /// else the machine file's first blade.
     pub fn blade_of(&self, machine_file: &flatcraft_materials::model::MachineFile) -> String {
-        self.blade
-            .clone()
+        self.blade_tool()
+            .map(|t| t.id.clone())
+            .or_else(|| self.blade.clone())
             .or_else(|| machine_file.blades.first().cloned())
             .unwrap_or_default()
     }
@@ -219,7 +260,7 @@ impl Machine {
 /// times, never as text.
 pub fn blade_cut_m(log: &crate::cutlog::CutLog, machine: &Machine) -> Option<f64> {
     use flatcraft_materials::Timestamp;
-    let since: Timestamp = machine.new_blade_at.as_deref()?.parse().ok()?;
+    let since: Timestamp = machine.new_blade_mark()?.parse().ok()?;
     Some(
         log.entries
             .iter()
@@ -455,7 +496,7 @@ pub fn needs_a_pick(machine: &Machine) -> bool {
 static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The machines of an installation.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Machines {
     #[serde(rename = "machine")]
@@ -475,6 +516,8 @@ impl Machines {
             remembered: Remembered::default(),
             blade: None,
             new_blade_at: None,
+            tools: Vec::new(),
+            pen_in: None,
             serial: None,
             needs_reset: false,
             eject: None,
@@ -617,6 +660,8 @@ impl Machines {
             remembered: Remembered::default(),
             blade: None,
             new_blade_at: None,
+            tools: Vec::new(),
+            pen_in: None,
             serial,
             needs_reset: false,
             eject: None,

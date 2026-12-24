@@ -1804,7 +1804,7 @@ fn undo_puts_no_value_on_something_else() {
             g.machines = fresh;
         }),
         ("a new blade in the machine", true, |s, _, id| {
-            s.lock().unwrap().mark_new_blade(id).unwrap();
+            s.lock().unwrap().mark_new_blade(id, None).unwrap();
         }),
         ("set by hand and cleared again", false, |s, _, _| {
             for v in [json!(12), json!(null)] {
