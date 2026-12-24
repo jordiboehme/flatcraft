@@ -1,12 +1,12 @@
 # Bench checklist: corner speed on the Cameo 2
 
 This is the checklist for the bench tests of `docs/protocol/research/corner-speed-cutters.md`
-section 6.1 (issue #66), plus two large circle jobs that Jordi added and T9 to T16, which followed from
+section 6.1 (issue #66), plus two large circle jobs that Jordi added and T9 to T17, which followed from
 the results. The jobs come from the
 developer tool `crates/flatcraft-device/examples/cameo_bench.rs`. The app has no button for these
 test jobs.
 
-**Next session:** go to [T12 to T16](#t12-to-t16-the-next-session-vinyl-4-with-the-blade-then-paper-3-with-the-pen). It
+**Next session:** go to [T12 to T17](#t12-to-t17-the-next-session-vinyl-4-with-the-blade-then-paper-3-with-the-pen). It
 is written so that you need nothing else on this page.
 
 ## How to use the tool
@@ -29,7 +29,7 @@ cargo run -p flatcraft-device --example cameo_bench -- send t1
 - Options: `--tool pen|blade` (pen sends `FC0`, blade sends `FC18`) and `--force <n>` (1 to 33).
   T5 fixes the tool (blade). T8 fixes the tool and the forces. The tool refuses these options there.
 - Default forces: pen 10, blade 10 (good for vinyl, raise it for cardstock). T8 runs at speed 5.
-- T12 to T16 fix the tool and send `FC0`. The blade jobs of them send force 8 when you give none.
+- T12 to T17 fix the tool and send `FC0`. The blade jobs of them send force 8 when you give none.
 
 The tool sends through the library's own path: the safety check (`check_safe`, Cameo12 allowlist),
 a `CheckedJob` and `MachineTransport`, which runs `gpgl_driver` for Cameo12. So the pre-send status
@@ -69,7 +69,7 @@ top left of the mat, at 0,0.
 - **Vinyl piece 2** (a fresh piece, same place and size): the T9 host compensation jobs.
 - **Vinyl piece 3** (a fresh piece at the top left): `t10-offsets`, the blade offset calibration.
 - **Vinyl piece 4** (a fresh piece of A4 size, 21 x 29.7 cm, portrait, at the top left): `t12-align`,
-  `t13-change`, `t14-corners`, `t14-small` and `t16-travel`. All lie inside x 10 to 200 and y 10 to
+  `t13-change`, `t14-corners`, `t14-small`, `t16-travel` and `t17-lead-in`. All lie inside x 10 to 200 and y 10 to
   287 mm, and no two of them overlap.
 - **A4 paper sheet 3**: `t15-pen`.
 - `tests/bench_jobs.rs` checks both: every job lies on its paper or vinyl, and no two jobs of one
@@ -119,6 +119,7 @@ top left of the mat, at 0,0.
 | `t14-corners` | vinyl 4 | y 14 to 105, x 72 to 153 (three rows, 28 mm apart) |
 | `t14-small` | vinyl 4 | y 108 to 164, x 72 to 172 (three rows, 13 mm apart) |
 | `t16-travel` | vinyl 4 | y 222 to 268, x 13 to 197 (cuts at x 15 and 195) |
+| `t17-lead-in` | vinyl 4 | y 112 to 208, x 12 to 64 (ten 10 mm squares) |
 | `t15-pen` | A4 paper 3 | y 17 to 109, x 16 to 96 (three rows, 30 mm apart) |
 
 ## How the jobs are built
@@ -147,7 +148,8 @@ top left of the mat, at 0,0.
    and `t6-dense-s3` on A4 paper 1.
 6. Then T9 on vinyl 2: `t9-host-a`, `t9-host-b` and `t9-host-ref`.
 7. Then T10 on vinyl 3: `t10-offsets`, to find the blade offset.
-8. Then vinyl 4 with the blade: `t16-travel`, `t12-align`, `t13-change`, `t14-corners`, `t14-small`.
+8. Then vinyl 4 with the blade: `t16-travel`, `t12-align`, `t17-lead-in`, `t13-change`, `t14-corners`,
+   `t14-small`.
 9. Then paper 3 with the pen: `t15-pen`.
 
 ## Circle passes and circle quarters (A4 paper 2, pen)
@@ -485,7 +487,7 @@ the offset and not from starting at a corner. It is more than a blemish: in colu
 the cut misses the line, so the shape stays open at its seam. The lap of columns 2 and 3 differs
 too (0.5 and 1.0 mm), but the lap comes at the end of the cut and cannot make the spur at its start.
 
-## T12 to T16: the next session (vinyl 4 with the blade, then paper 3 with the pen)
+## T12 to T17: the next session (vinyl 4 with the blade, then paper 3 with the pen)
 
 Not cut yet, so all results are empty.
 
@@ -494,8 +496,8 @@ Not cut yet, so all results are empty.
 > - **Have ready:** one fresh A4 size piece of vinyl (21 x 29.7 cm), a small leftover of the same vinyl, the mat,
 >   the original Silhouette blade, one A4 sheet of paper, a fine pen, a loupe, tweezers, scissors, a phone on a
 >   stand.
-> - **Order:** find the blade depth on the leftover. Then `t16-travel`, `t12-align`, `t13-change`, `t14-corners`,
->   `t14-small` on the vinyl. Then look at the vinyl. Then `t15-pen` on the paper.
+> - **Order:** find the blade depth on the leftover. Then `t16-travel`, `t12-align`, `t17-lead-in`, `t13-change`,
+>   `t14-corners`, `t14-small` on the vinyl. Then look at the vinyl. Then `t15-pen` on the paper.
 > - **Time:** the plotter moves for about 5 minutes in all, by our time model. With loading and looking plan
 >   about an hour (a guess).
 > - **Stop:** press pause on the plotter's touchscreen, then cancel. Then press Eject.
@@ -549,7 +551,7 @@ or when something sounds wrong:
 5. Go on with the next job. Do not send the cancelled job again on this vinyl: it would cut into its own cuts. It needs
    a fresh piece.
 
-`t12-align`, `t14-corners`, `t14-small` and `t15-pen` begin with one to four slow straight lines. They are not part of the
+`t12-align`, `t17-lead-in`, `t14-corners`, `t14-small` and `t15-pen` begin with one to four slow straight lines. They are not part of the
 test. While the plotter cuts them it takes in the rest of the job, so that it never has to wait for data later.
 
 ### Step 2: `t16-travel`
@@ -584,6 +586,17 @@ cargo run -p flatcraft-device --example cameo_bench -- send t12-align --tool bla
 
 - It cuts ten 10 mm squares in five rows and two columns, with some short lines beside them.
 - There is nothing to time. You look at the squares in step 7.
+
+Then the second one, below the first:
+
+```sh
+cargo run -p flatcraft-device --example cameo_bench -- send t17-lead-in --tool blade --force 8
+```
+
+Question: which shape of the warm-up cut turns the blade best?
+
+- It cuts ten 10 mm squares again. The cuts beside them have different shapes.
+- There is nothing to time here either.
 
 ### Step 4: `t13-change`
 
@@ -648,6 +661,18 @@ All blade jobs are done now. Press Eject and take the vinyl off the mat. Do not 
 2. Look for a bulge to the left, a tail, or a piece of edge that is not cut.
 3. Write down for each square: clean, bulge, tail or not cut.
 4. Now weed the squares, one after the other. Does one hang on at that place? Write it down too.
+
+| Row | Left square | Right square | Notes |
+|---|---|---|---|
+| 1 (top) | | | |
+| 2 | | | |
+| 3 | | | |
+| 4 | | | |
+| 5 (bottom) | | | |
+
+**The ten squares of `t17-lead-in`**
+
+Look at them in the same way.
 
 | Row | Left square | Right square | Notes |
 |---|---|---|---|
@@ -746,6 +771,24 @@ right. Then came the warm-up cut.
 - If row 4 is not clean, pick no length: then our model of the blade is wrong.
 - If row 5 is clean too, the test says nothing about the length. Then the blade does not keep its direction while it
   is up (question 15 of `gpgl.md`), or the tail of T10 has another cause.
+
+**`t17-lead-in`.** Before each square a 5 mm line turned the blade the wrong way: exactly backwards on the left, 170 degrees off on
+the right. Then came one of four shapes. All of them end straight down at the same place. An ideal blade that points exactly
+backwards stays like that on a straight cut. A real one has friction, and then it can stay backwards from some more
+directions. How much friction there is we do not know, so the last column has two guesses.
+
+| Row | Shape | Length | Directions from which the blade ends more than 2 degrees off, with 5 and 15 degrees of friction |
+|---|---|---|---|
+| 1 | 4 mm straight (FlatCraft does this today) | 4 mm | 3.3 %, 8.9 % |
+| 2 | L: 1 mm, corner, 5 mm | 6 mm | 0.7 %, 2.4 % |
+| 3 | quarter arc with a radius of 1.5 mm, then 4 mm | 6.4 mm | 0.0 %, 0.1 % |
+| 4 | half circle with a radius of 1 mm, then 3 mm | 6.1 mm | 0.0 %, 0.1 % |
+| 5 | none | | |
+
+- Row 1 bad on the left and rows 3 and 4 clean: the arc is worth it. Take the one that is cleaner. If they are equal, take
+  row 3, it is the simpler shape.
+- Row 1 as clean as the others in both columns: the straight cut stays.
+- Row 5 clean too: the test says nothing, as with `t12-align`.
 
 **`t13-change`.** All three lines are made of the same 51 pieces at speed 10. Line 1 has no speed command between them. Line 2
 has 50 times `!10`, which changes nothing. Line 3 has 50 real changes between `!9` and `!10`.
