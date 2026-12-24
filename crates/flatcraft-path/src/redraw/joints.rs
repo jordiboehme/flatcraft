@@ -95,7 +95,8 @@ struct Meeting {
     /// The point they share. That of a corner is added on purpose: it goes
     /// further into a tip than the skeleton.
     at: Point,
-    /// The junction as the skeleton has it, `None` for a corner.
+    /// The junction as the skeleton has it, or the middle of those that
+    /// became one. `None` for a corner.
     junction: Option<Point>,
 }
 
@@ -401,6 +402,7 @@ impl<'a> Net<'a> {
                 if self.runs_on(2 * p + 1, 2 * q).is_some()
                     && !self.kinks(2 * p + 1, 2 * q)
                     && self.stays_near(b, p, from, to, ALONG)
+                    && self.on_one_line(2 * p + 1, 2 * q)
                 {
                     self.link_sides(2 * p + 1, 2 * q);
                 }
@@ -605,12 +607,18 @@ impl<'a> Net<'a> {
         self.meetings.push(meeting);
     }
 
-    /// The junction `j`: the strokes that reach it, and their point.
+    /// The junction `j`: the strokes that reach it, and their point. Where a
+    /// bridge went, it is looked for from the middle of the junctions that
+    /// are one now: from one of them the strokes of the other would bend.
     fn joint_at(&self, j: usize) -> Meeting {
-        let junction = {
-            let [x, y] = self.s.junctions[j];
-            Point::new(x, y)
-        };
+        let (mut sum, mut count) = (Vec2::ZERO, 0.0);
+        for (k, [x, y]) in self.s.junctions.iter().enumerate() {
+            if k == j || self.joint[k] == j {
+                sum += Vec2::new(*x, *y);
+                count += 1.0;
+            }
+        }
+        let junction = (sum / count).to_point();
         let mut meeting = Meeting {
             sides: self.arms(j).iter().filter_map(|a| a.side).collect(),
             at: junction,
@@ -1520,6 +1528,90 @@ mod tests {
         let (_, lines, w) = drawn(rings.to_vec());
         for line in &lines {
             assert!(least_depth(line, &rings, w) > 0.0, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_softly_bent_stroke_stays_on_its_middle() {
+        // Two arms and an arc between them, 6 long, that turns so little
+        // that the arms look like one straight stroke.
+        for deg in [4.0_f64, 5.0] {
+            for long in [6.0, 12.0] {
+                for by in [0.0, 20.0] {
+                    let bend = deg.to_radians();
+                    let r = 6.0 / bend;
+                    let mut middle = vec![(Point::new(-long, 0.0), Vec2::new(0.0, 1.0))];
+                    middle.extend((0..=12).map(|k| {
+                        let n = Vec2::from_angle(bend * f64::from(k) / 12.0).turn_90();
+                        (Point::new(0.0, -r) + n * r, n)
+                    }));
+                    // The arc turns to the right.
+                    for (p, n) in &mut middle[1..] {
+                        (p.x, n.x) = (-p.x, -n.x);
+                    }
+                    let (p, n) = middle[middle.len() - 1];
+                    middle.push((p - n.turn_90() * long, n));
+                    let side = |by: f64| middle.iter().map(move |(p, n)| *p + *n * by);
+                    let mut ring: Vec<Point> = side(-0.5).collect();
+                    ring.extend(side(0.5).collect::<Vec<_>>().into_iter().rev());
+                    let ring: Ring = ring.iter().map(|p| [p.x, p.y]).collect();
+                    let ring = turned(&ring, by);
+                    let (_, lines, w) = drawn(vec![ring.clone()]);
+                    assert_eq!(lines.len(), 1, "{lines:?}");
+                    let deep = least_depth(&lines[0], &[ring], w);
+                    // The middle is half a stroke deep.
+                    assert!(deep > 0.4, "{deg}, {long}, {by}: {deep}: {lines:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_heavy_slanted_x_does_not_bend_in_its_middle() {
+        // The inner edges of its thick stroke are slightly curved, so its
+        // arms have no straight part; the two junctions become one.
+        let ring = outline(
+            "M1.357,0.000 L2.322,0.000 L3.784,2.167 L3.955,1.816 L4.117,1.461 L4.268,1.102 L4.408,0.739 \
+             L4.539,0.372 L4.659,0.000 L6.169,0.000 L4.725,3.574 L6.950,7.000 L5.996,7.000 L4.359,4.480 \
+             L4.164,4.889 L3.979,5.303 L3.804,5.721 L3.639,6.143 L3.485,6.570 L3.341,7.000 L1.831,7.000 \
+             L3.422,3.062 Z",
+        );
+        let (r, lines, _) = drawn(vec![ring]);
+        assert_eq!((r.branches.len(), r.junctions.len()), (4, 1), "{r:?}");
+        let to = |a: [f64; 2], b: [f64; 2]| Vec2::new(b[0] - a[0], b[1] - a[1]);
+        for p in lines.iter().flat_map(|l| l.windows(3)) {
+            let deg = turn(to(p[0], p[1]), to(p[1], p[2])).to_degrees();
+            let middle = (p[1][1] - 3.5).abs() < 1.5;
+            assert!(!middle || deg < 6.0, "{deg} at {:?}: {lines:?}", p[1]);
+        }
+    }
+
+    #[test]
+    fn the_diagonals_of_a_heavy_frame_stay_inside() {
+        // A frame 8 x 10 with bars 2 thick and two diagonals as thick. At
+        // the corners the skeleton lies far beside their lines.
+        let m = 9.6 / 7.6;
+        let h = 1.0_f64.hypot(m);
+        let (x, y) = (h / m, (3.0 - h) / m);
+        let rings = vec![
+            vec![[0.0, 0.0], [8.0, 0.0], [8.0, 10.0], [0.0, 10.0]],
+            vec![[4.0, 5.0 + h], [4.0 - y, 8.0], [4.0 + y, 8.0]],
+            vec![[4.0, 5.0 - h], [4.0 + y, 2.0], [4.0 - y, 2.0]],
+            vec![
+                [4.0 - x, 5.0],
+                [2.0, 5.0 - 2.0 * m + h],
+                [2.0, 5.0 + 2.0 * m - h],
+            ],
+            vec![
+                [4.0 + x, 5.0],
+                [6.0, 5.0 + 2.0 * m - h],
+                [6.0, 5.0 - 2.0 * m + h],
+            ],
+        ];
+        let (_, lines, w) = drawn(rings.clone());
+        for line in &lines {
+            let deep = least_depth(line, &rings, w);
+            assert!(deep > 0.2, "{deep}: {lines:?}");
         }
     }
 }
