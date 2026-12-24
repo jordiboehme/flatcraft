@@ -1157,4 +1157,22 @@ mod tests {
         bad.branches[0].points = vec![[0.0, 0.0], [f64::NAN, 1.0]];
         assert_eq!(redraw(&bad, &rings, w), None);
     }
+
+    #[test]
+    fn a_branch_ends_exactly_on_its_junction() {
+        // A plus whose arms end a rounding error beside their junction. The
+        // short arm has no straight part, so it is not drawn again.
+        let arm = |x: f64, y: f64| Branch {
+            points: vec![[x, y], [5.0_f64.next_up(), 5.0_f64.next_down()]],
+            start: End::Free,
+            end: End::Junction(0),
+        };
+        let s = Skeleton {
+            branches: vec![arm(0.5, 5.0), arm(9.5, 5.0), arm(5.0, 5.3)],
+            junctions: vec![[5.0, 5.0]],
+        };
+        let bar = vec![[0.0, 4.5], [10.0, 4.5], [10.0, 5.5], [0.0, 5.5]];
+        let new = again(&s, &[bar], 1.0);
+        assert_eq!(new.branches.len(), 3, "{new:?}");
+    }
 }

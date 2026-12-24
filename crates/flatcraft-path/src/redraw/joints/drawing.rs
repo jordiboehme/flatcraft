@@ -163,11 +163,19 @@ impl Net<'_> {
         if branch.points.len() < 2
             || pieces.is_empty() && moved(start) + moved(end) == 0.0 && resumes == [None; 2]
         {
-            let dots = branch
+            let mut dots: Vec<Dot> = branch
                 .points
                 .iter()
-                .map(|p| Dot::curve(Point::new(p[0], p[1])));
-            return (dots.collect(), Vec::new());
+                .map(|p| Dot::curve(Point::new(p[0], p[1])))
+                .collect();
+            // The skeleton can end a rounding error beside its junction.
+            if let (Some((at, _)), Some(first)) = (start, dots.first_mut()) {
+                first.at = at;
+            }
+            if let (Some((at, _)), Some(last)) = (end, dots.last_mut()) {
+                last.at = at;
+            }
+            return (dots, Vec::new());
         }
         let step = STEP * self.w;
         let total = path.length();
