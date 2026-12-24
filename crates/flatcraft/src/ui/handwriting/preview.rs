@@ -258,3 +258,43 @@ pub(crate) fn draw(
         }
     }
 }
+
+/// The kept box is shown when it is larger than the ink by more than this,
+/// in mm and as a share of the ink.
+const ROOM_MM: f64 = 1.0;
+const ROOM_SHARE: f64 = 1.05;
+
+/// Draws the box the selected handwriting is fitted into, dashed, where its
+/// ink does not fill it: the next words get that room. Nothing to grab.
+/// `drag` is where a running drag has an object.
+pub fn draw_kept_box(
+    painter: &egui::Painter,
+    snap: &Snapshot,
+    view: &CanvasView,
+    t: &Tokens,
+    drag: impl Fn(u64) -> Option<Affine>,
+) {
+    let stroke = Stroke::new(1.0, t.text_dim);
+    for o in snap
+        .selected()
+        .filter(|o| o.shown() && o.handwriting.is_some())
+    {
+        let object = object_of(o);
+        let (width, height) = kept_box(&object);
+        let ink = o.local_bounds;
+        let more = |kept: f64, ink: f64| kept > ink + ROOM_MM && kept > ink * ROOM_SHARE;
+        if !more(width, ink.width() * o.transform.scale_x.abs())
+            && !more(height, ink.height() * o.transform.scale_y.abs())
+        {
+            continue;
+        }
+        let place = drag(o.id).unwrap_or_default() * o.transform.affine(o.local_bounds);
+        let b = object.anchor_frame();
+        let corners = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)]
+            .map(|p| view.mm_to_screen(place * Point::from(p)));
+        for i in 0..4 {
+            let side = [corners[i], corners[(i + 1) % 4]];
+            painter.extend(canvas::uncut_line(&side, stroke));
+        }
+    }
+}

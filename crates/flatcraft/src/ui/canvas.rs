@@ -1979,6 +1979,12 @@ pub fn show(
         rgb(selection_colour(mat_rgb)),
         &hidden,
     );
+    // The box handwriting is fitted into, where its ink leaves it free.
+    if !picking && writing.is_none() {
+        super::handwriting::preview::draw_kept_box(&painter, snap, &view, t, |id| {
+            drag_preview(st.drag.as_ref(), snap, id)
+        });
+    }
     // The handles of the selection would look draggable while picking.
     if !picking && let Some(r) = draw_selection(&painter, snap, st, rgb(selection_colour(mat_rgb)))
     {
@@ -4822,6 +4828,18 @@ fn click_at(
             super::text_edit::start_on(st, snap, id, [at.x, at.y], actions);
             return;
         }
+        // One on handwriting goes to its words in the inspector.
+        let written = match hit {
+            Hit::Object(id) => Some(id),
+            _ => super::handwriting::under(snap, at),
+        }
+        .filter(|id| edits_handwriting(snap, st, *id));
+        if let Some(id) = written {
+            actions.push(Action::run(doc_id, "object.select", json!({ "ids": [id] })));
+            activate_step_of(snap, id, actions);
+            super::handwriting::open_words(st, id);
+            return;
+        }
         match hit {
             Hit::Object(id) if goes_inside(snap, st, id) => {
                 actions.push(Action::run(doc_id, "object.select", json!({ "ids": [id] })));
@@ -4876,6 +4894,14 @@ fn edits_words(snap: &Snapshot, st: &PrepareState, id: u64) -> bool {
     let parent = snap.tree.parent(ObjectId(id)).map(|g| g.0);
     (parent.is_none() || parent == entered(snap, st))
         && snap.object(id).is_some_and(|o| o.text.is_some())
+}
+
+/// A double-click on object `id` goes to its words in the inspector: it is
+/// handwriting in no group, or in the group entered.
+fn edits_handwriting(snap: &Snapshot, st: &PrepareState, id: u64) -> bool {
+    let parent = snap.tree.parent(ObjectId(id)).map(|g| g.0);
+    (parent.is_none() || parent == entered(snap, st))
+        && snap.object(id).is_some_and(|o| o.handwriting.is_some())
 }
 
 /// A double-click on object `id` goes inside it: it is in no group, or

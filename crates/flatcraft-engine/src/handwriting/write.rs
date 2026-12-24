@@ -338,14 +338,33 @@ fn matched<'a>(old: &[Option<&'a str>], new: &[Option<&'a str>]) -> Vec<Option<u
 pub fn begin(s: &Session, doc_id: u64, ask: Ask) -> Result<Job, CommandError> {
     let doc = &s.docs[s.doc_index(doc_id)?].document;
     let mut ask = ask;
+    let mut old = None;
     if let Target::Change(id) = &mut ask.target {
         check_exists(doc, *id)?;
         *id = redirect_one(doc, *id);
+        old = doc.get(*id);
     }
+    plan(doc_id, old, s.handwriting_defaults(), ask)
+}
+
+/// What [`begin`] checks and plans, without a session: for `old`, the
+/// object of [`Target::Change`] as it is, and the settings a new one starts
+/// with. The window asks it whether something can be written.
+///
+/// # Errors
+///
+/// As [`begin`].
+pub fn plan(
+    doc_id: u64,
+    old: Option<&Object>,
+    defaults: HandwritingDefaults,
+    ask: Ask,
+) -> Result<Job, CommandError> {
+    let mut ask = ask;
     let old = match ask.target {
         Target::New { .. } => None,
         Target::Change(id) => {
-            let o = doc.get(id).ok_or_else(|| internal_error(CHANGE))?;
+            let o = old.ok_or_else(|| internal_error(CHANGE))?;
             let h = o
                 .handwriting
                 .as_ref()
@@ -357,7 +376,6 @@ pub fn begin(s: &Session, doc_id: u64, ask: Ask) -> Result<Job, CommandError> {
     if let Some((o, _)) = old {
         ask.size_mm = ask.size_mm.filter(|size| *size != size_now(o));
     }
-    let defaults = s.handwriting_defaults();
     if old.is_none() {
         ask.size_mm = ask.size_mm.or(Some(defaults.size_mm));
     }

@@ -15,6 +15,7 @@ pub mod basic_shape;
 pub mod blocks;
 pub mod bridge;
 pub mod font_picker;
+pub mod handwriting;
 pub mod job;
 pub mod object;
 pub mod offset;
@@ -59,6 +60,7 @@ pub fn follow_selection(st: &mut PrepareState, snap: &Snapshot) {
         st.inspector = InspectorView::Selection;
         st.inspector_key = Some(key);
     }
+    st.handwriting.follow(snap);
 }
 
 /// The line under "Job": nothing selected, and over a selection (the

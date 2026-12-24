@@ -486,6 +486,15 @@ pub enum Action {
     /// window pastes what it found when the answer comes
     /// ([`FlatCraftApp::pump_clipboard`]).
     PasteFromClipboard(sysclip::PasteRequest),
+    /// Write by hand what the Handwriting section asks for, on the worker.
+    WriteByHand {
+        doc_id: u64,
+        ask: flatcraft_engine::handwriting::Ask,
+    },
+    /// Stop the handwriting the window writes.
+    StopWriting,
+    /// Stop the handwriting an agent writes.
+    StopAgentWriting,
     /// A registry command, as `Origin::User`, on the document it was made
     /// for. If another document became active meanwhile (an agent opened
     /// one), it is not run.
@@ -2711,25 +2720,14 @@ impl FlatCraftApp {
     }
 
     /// Takes the finished lines of the handwriting, says why it did not
-    /// work, and looks whether an agent writes. Every frame calls it before
-    /// its snapshot, so the frame that hears of the end already has the new
-    /// writing. Never waits for the session.
+    /// work where the Handwriting section does not, and looks whether an
+    /// agent writes. Every frame calls it before its snapshot, so the frame
+    /// that hears of the end already has the new writing. Never waits for
+    /// the session.
     pub fn pump_handwriting(&mut self, ctx: &egui::Context) {
         let st = &mut self.ui.prepare.handwriting;
         st.look_at_agent(ctx, &self.session);
-        let Some(ended) = st.worker.poll() else {
-            return;
-        };
-        // The person did these two and knows.
-        let known = [
-            flatcraft_engine::handwriting::STOPPED,
-            flatcraft_engine::handwriting::CLOSED,
-        ]
-        .map(|why| CommandError::Refused(why.into()));
-        let why = ended.result.as_ref().err().filter(|e| !known.contains(e));
-        let why = why.map(person_text);
-        st.ended = Some(ended);
-        if let Some(why) = why {
+        if let Some(why) = st.poll() {
             self.toast(Toast::warning(why));
         }
     }
@@ -3985,6 +3983,17 @@ impl FlatCraftApp {
                     None => self.ui.unsaved = Some(Unsaved::Close(doc_id)),
                     Some(Ok(_)) => {}
                     Some(Err(e)) => self.toast(Toast::error(person_text(&e))),
+                }
+            }
+            Action::WriteByHand { doc_id, ask } => {
+                let session = self.session.clone();
+                let st = &mut self.ui.prepare.handwriting;
+                st.write(ctx, &session, doc_id, ask);
+            }
+            Action::StopWriting => self.ui.prepare.handwriting.worker.stop(),
+            Action::StopAgentWriting => {
+                if let Some(agent) = &self.ui.prepare.handwriting.agent {
+                    agent.stop();
                 }
             }
             // Where the design does not show (Home, Jobs, the Journal) the key and a
@@ -6787,8 +6796,9 @@ fn prepare_keys(
     // A whole Auto-arrange group of one object is named by its id.
     let named = auto_group::named_ids(snap, &ids);
     // Enter goes inside the one selected object (Edit shapes), or types
-    // in the one selected text with the caret at the end. Not while a
-    // text field had the keys last frame: its Enter only commits it.
+    // in the one selected text or handwriting with the caret at the end.
+    // Not while a text field had the keys last frame: its Enter only
+    // commits it.
     if st.inside.is_none()
         && st.panel.is_none()
         && !st.text_focus_elsewhere
@@ -6797,6 +6807,8 @@ fn prepare_keys(
     {
         if snap.object(ids[0]).is_some_and(|o| o.text.is_some()) {
             text_edit::start_at_end(st, snap, ids[0], actions);
+        } else if snap.object(ids[0]).is_some_and(|o| o.handwriting.is_some()) {
+            handwriting::open_words(st, ids[0]);
         } else if let Ok(id) = inside::can_enter(snap, &ids) {
             inside::enter(st, snap.doc_id, id, Vec::new());
         }

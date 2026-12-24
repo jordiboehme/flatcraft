@@ -1057,11 +1057,8 @@ fn handwriting_under_a_blade(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<
                 severity: Severity::Info,
                 object_ids,
                 paths: 0,
-                message: "Handwriting is made for a pen. A blade only cuts along the strokes."
-                    .into(),
-                hint:
-                    "To cut the words out of vinyl, use Offset: it gives the strokes a thickness."
-                        .into(),
+                message: crate::handwriting::FOR_A_PEN.into(),
+                hint: crate::handwriting::VINYL_NEEDS_OFFSET.into(),
                 fixes: Vec::new(),
             })
         })

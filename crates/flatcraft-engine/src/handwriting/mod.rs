@@ -13,9 +13,9 @@ mod writer;
 
 use std::sync::Arc;
 
-pub use build::{kept_box, set, size_now, strokes_of};
+pub use build::{kept_box, set, size_now, size_of, strokes_of};
 pub use layout::{Placed, Seat, on_mat, place};
-pub use write::{Ask, HandwritingDefaults, Job, Pace, Target, Written, begin, store, write};
+pub use write::{Ask, HandwritingDefaults, Job, Pace, Target, Written, begin, plan, store, write};
 pub use writer::{Handwriter, LineWriter, Ready, Turn};
 
 /// The distance of two baselines in letter heights at line spacing 1.0.
@@ -45,6 +45,11 @@ pub const CHANGED: &str =
     "The words were changed while FlatCraft wrote, so the new writing was not used. Try again.";
 pub const CLOSED: &str = "The project was closed while FlatCraft wrote, so nothing was changed.";
 pub const STOPPED: &str = "Stopped. The old writing stays.";
+/// Why a knife is not its tool, and what to do. The check and the window
+/// say the same.
+pub const FOR_A_PEN: &str = "Handwriting is made for a pen. A blade only cuts along the strokes.";
+pub const VINYL_NEEDS_OFFSET: &str =
+    "To cut the words out of vinyl, use Offset: it gives the strokes a thickness.";
 /// What handwriting does not take, and why.
 pub const CUT_FIXED: &str = "Handwriting is drawn once along its strokes, so its line mode and strokes stay as they are. Convert it to paths to change them.";
 pub const NO_SHAPES: &str = "Handwriting has no shapes to edit. Convert it to paths first.";

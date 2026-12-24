@@ -142,7 +142,7 @@ pub fn summary(texts: &[(u64, &Text)]) -> String {
     }
 }
 
-fn align_name(a: Align) -> &'static str {
+pub(super) fn align_name(a: Align) -> &'static str {
     match a {
         Align::Left => "Left",
         Align::Centre => "Centre",
@@ -560,7 +560,7 @@ fn font_param(f: &flatcraft_core::text::FontId) -> Value {
 /// A combo row of `choices` showing `now` ("Mixed" when the texts
 /// differ); the picked choice when it differs.
 #[allow(clippy::too_many_arguments)]
-fn choice_row<T: Clone + PartialEq>(
+pub(super) fn choice_row<T: Clone + PartialEq>(
     ui: &mut Ui,
     label: &str,
     card: &str,
@@ -621,13 +621,82 @@ fn mm_row(
 }
 
 /// How wide `unit` is after a field.
-fn unit_width(ui: &Ui, unit: &str) -> f32 {
+pub(super) fn unit_width(ui: &Ui, unit: &str) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());
     ui.painter()
         .layout_no_wrap(unit.into(), font, egui::Color32::PLACEHOLDER)
         .size()
         .x
         .ceil()
+}
+
+/// A row with a field of several lines.
+pub(super) struct WordsField<'a> {
+    pub id: egui::Id,
+    pub label: &'a str,
+    /// The accessible name of the field.
+    pub name: &'a str,
+    pub card: &'a str,
+    /// How many lines it has room for before it grows.
+    pub rows: usize,
+    pub max_chars: usize,
+    /// Why it is dimmed.
+    pub why: Option<&'a str>,
+}
+
+/// Draws the row of `f` with `words`.
+pub(super) fn words_field(ui: &mut Ui, f: &WordsField<'_>, words: &mut String) -> egui::Response {
+    let dim = Tokens::of(ui.visuals()).text_dim;
+    let label_w = blocks::label_width(ui, f.label);
+    let pad = (metrics::ROW - metrics::CONTROL) / 2.0;
+    let r = ui
+        .horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (lr, lresp) = ui.allocate_exact_size(
+                vec2(label_w + metrics::DOT_SLOT, metrics::ROW),
+                egui::Sense::hover(),
+            );
+            ui.painter().text(
+                egui::pos2(lr.left(), lr.center().y),
+                egui::Align2::LEFT_CENTER,
+                f.label,
+                metrics::body(),
+                dim,
+            );
+            groups::card(&lresp, f.label, f.card, f.why, false);
+            let w =
+                (ui.available_width() - metrics::CONTROL - metrics::SPACE_4).max(metrics::CONTROL);
+            ui.vertical(|ui| {
+                ui.add_space(pad);
+                // Long words scroll inside the field, so the rows below
+                // stay in reach.
+                let r = egui::ScrollArea::vertical()
+                    .id_salt(f.id.with("scroll"))
+                    .max_height(metrics::LINES_FIELD_MAX_H)
+                    .show(ui, |ui| {
+                        ui.add_enabled(
+                            f.why.is_none(),
+                            egui::TextEdit::multiline(words)
+                                .id(f.id)
+                                .desired_rows(f.rows)
+                                .desired_width(w)
+                                .char_limit(f.max_chars)
+                                .margin(egui::Margin::symmetric(
+                                    metrics::FIELD_MARGIN.x as i8,
+                                    metrics::FIELD_MARGIN.y as i8,
+                                )),
+                        )
+                    })
+                    .inner;
+                ui.add_space(pad);
+                r
+            })
+            .inner
+        })
+        .inner;
+    set_name(ui, &r, f.name);
+    groups::card(&r, f.name, f.card, f.why, false);
+    r
 }
 
 /// The Words field of the one text `id`: several lines, the same words
@@ -643,58 +712,18 @@ fn words_row(
     actions: &mut Vec<Action>,
 ) {
     let doc_id = snap.doc_id;
-    let tk = Tokens::of(ui.visuals());
-    let label_w = blocks::label_width(ui, WORDS);
     let edit_id = egui::Id::unique(("flatcraft-text-words", doc_id, id));
     let mut words = t.string.clone();
-    let pad = (metrics::ROW - metrics::CONTROL) / 2.0;
-    let r = ui
-        .horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let (lr, lresp) = ui.allocate_exact_size(
-                vec2(label_w + metrics::DOT_SLOT, metrics::ROW),
-                egui::Sense::hover(),
-            );
-            ui.painter().text(
-                egui::pos2(lr.left(), lr.center().y),
-                egui::Align2::LEFT_CENTER,
-                WORDS,
-                metrics::body(),
-                tk.text_dim,
-            );
-            groups::card(&lresp, WORDS, WORDS_CARD, why, false);
-            let w =
-                (ui.available_width() - metrics::CONTROL - metrics::SPACE_4).max(metrics::CONTROL);
-            ui.vertical(|ui| {
-                ui.add_space(pad);
-                // Long words scroll inside the field, so the rows below
-                // stay in reach.
-                let r = egui::ScrollArea::vertical()
-                    .id_salt(("flatcraft-text-words-scroll", doc_id, id))
-                    .max_height(metrics::LINES_FIELD_MAX_H)
-                    .show(ui, |ui| {
-                        ui.add_enabled(
-                            why.is_none(),
-                            egui::TextEdit::multiline(&mut words)
-                                .id(edit_id)
-                                .desired_rows(WORDS_ROWS)
-                                .desired_width(w)
-                                .char_limit(MAX_CHARS)
-                                .margin(egui::Margin::symmetric(
-                                    metrics::FIELD_MARGIN.x as i8,
-                                    metrics::FIELD_MARGIN.y as i8,
-                                )),
-                        )
-                    })
-                    .inner;
-                ui.add_space(pad);
-                r
-            })
-            .inner
-        })
-        .inner;
-    set_name(ui, &r, WORDS);
-    groups::card(&r, WORDS, WORDS_CARD, why, false);
+    let field = WordsField {
+        id: edit_id,
+        label: WORDS,
+        name: WORDS,
+        card: WORDS_CARD,
+        rows: WORDS_ROWS,
+        max_chars: MAX_CHARS,
+        why,
+    };
+    let r = words_field(ui, &field, &mut words);
     // The edit lives in Layout's state: it ends first in a frame where
     // the field has no keys, however it went away.
     if r.has_focus() && edit.as_ref().is_none_or(|e| e.field != edit_id) {

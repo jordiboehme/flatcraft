@@ -35,6 +35,7 @@ mod fresh_look;
 mod groups;
 mod handwriting_model;
 mod handwriting_rest;
+mod handwriting_section;
 mod handwriting_worker;
 mod help;
 mod home;

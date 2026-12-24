@@ -28,16 +28,16 @@ use serde_json::{Value, json};
 
 /// The pen. While it is `held`, it says which line it begins and waits
 /// until the test lets it finish. It waits no longer once the test ended.
-struct Pen {
-    held: Arc<AtomicBool>,
-    begun: Receiver<String>,
-    finish: Sender<()>,
+pub(crate) struct Pen {
+    pub(crate) held: Arc<AtomicBool>,
+    pub(crate) begun: Receiver<String>,
+    pub(crate) finish: Sender<()>,
 }
 
 impl Pen {
     /// Gives `s` the pen. Each line has one zigzag per letter with `points`
     /// points, and no two lines are the same.
-    fn new(s: &SharedSession, points: usize) -> Self {
+    pub(crate) fn new(s: &SharedSession, points: usize) -> Self {
         let held = Arc::new(AtomicBool::new(false));
         let (begun_tx, begun) = mpsc::channel();
         let (finish, finish_rx) = mpsc::channel::<()>();
@@ -60,22 +60,22 @@ impl Pen {
         }
     }
 
-    fn hold(&self) {
+    pub(crate) fn hold(&self) {
         self.held.store(true, Ordering::SeqCst);
     }
 
     /// Waits until it begins the line `words`.
-    fn begins(&self, words: &str) {
+    pub(crate) fn begins(&self, words: &str) {
         assert_eq!(self.begun.recv_timeout(WORKER_TIMEOUT).unwrap(), words);
     }
 
     /// Lets it finish the line it is at.
-    fn finish(&self) {
+    pub(crate) fn finish(&self) {
         self.finish.send(()).unwrap();
     }
 }
 
-fn zigzags(words: &str, nth: usize, points: usize) -> Strokes {
+pub(crate) fn zigzags(words: &str, nth: usize, points: usize) -> Strokes {
     let low = 0.05 + 0.01 * (nth % 20) as f64;
     let n = words.chars().count();
     let letter = |i: usize| {
@@ -89,25 +89,25 @@ fn zigzags(words: &str, nth: usize, points: usize) -> Strokes {
     Strokes {
         paths: Arc::new((0..n).map(letter).collect()),
         width: n as f64 * 0.7 - 0.2,
-        hard_to_read: false,
+        hard_to_read: words.contains("hard"),
     }
 }
 
 // ---------------------------------------------------------------- the window
 
 /// A window with a pen, not held yet, in Layout.
-struct Desk {
-    pen: Pen,
-    s: SharedSession,
-    h: AppHarness,
-    dir: tempfile::TempDir,
+pub(crate) struct Desk {
+    pub(crate) pen: Pen,
+    pub(crate) s: SharedSession,
+    pub(crate) h: AppHarness,
+    pub(crate) dir: tempfile::TempDir,
 }
 
-fn desk() -> Desk {
+pub(crate) fn desk() -> Desk {
     desk_with(4)
 }
 
-fn desk_with(points: usize) -> Desk {
+pub(crate) fn desk_with(points: usize) -> Desk {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let pen = Pen::new(&s, points);
@@ -117,13 +117,13 @@ fn desk_with(points: usize) -> Desk {
 }
 
 impl Desk {
-    fn run(&self, id: &str, params: Value) -> Value {
+    pub(crate) fn run(&self, id: &str, params: Value) -> Value {
         let mut s = self.s.lock().unwrap();
         s.execute(id, params, Origin::User).unwrap()
     }
 
     /// Writes `lines` at (60, 60), 10 mm high, and shows them.
-    fn card(&mut self, lines: &[&str]) -> u64 {
+    pub(crate) fn card(&mut self, lines: &[&str]) -> u64 {
         let id = self.run(
             "object.handwriting",
             json!({ "lines": lines, "at": { "x": 60.0, "y": 60.0 }, "size_mm": 10.0 }),
@@ -135,51 +135,51 @@ impl Desk {
     }
 
     /// Lets the window show what the document has.
-    fn show(&mut self) {
+    pub(crate) fn show(&mut self) {
         wait_until(&mut self.h, |app| {
             workers(app).iter().any(|w| *w != "handwriting")
         });
     }
 
-    fn doc_id(&self) -> u64 {
+    pub(crate) fn doc_id(&self) -> u64 {
         self.s.lock().unwrap().doc().id()
     }
 
-    fn rev(&self) -> u64 {
+    pub(crate) fn rev(&self) -> u64 {
         self.s.lock().unwrap().doc().revision()
     }
 
-    fn object(&self, id: u64) -> Object {
+    pub(crate) fn object(&self, id: u64) -> Object {
         let s = self.s.lock().unwrap();
         s.doc().document.get(ObjectId(id)).unwrap().clone()
     }
 
-    fn words(&self, id: u64) -> String {
+    pub(crate) fn words(&self, id: u64) -> String {
         self.object(id).handwriting.unwrap().words()
     }
 
-    fn start(&mut self, ask: Ask) -> Result<(), CommandError> {
+    pub(crate) fn start(&mut self, ask: Ask) -> Result<(), CommandError> {
         let (ctx, s, doc) = (self.h.ctx.clone(), self.s.clone(), self.doc_id());
         let app = app_mut(&mut self.h);
         app.ui.prepare.handwriting.worker.start(&ctx, s, doc, ask)
     }
 
     /// Holds the pen and asks for the words `lines` in the object `id`.
-    fn write(&mut self, id: u64, lines: &[&str]) {
+    pub(crate) fn write(&mut self, id: u64, lines: &[&str]) {
         self.pen.hold();
         self.start(words_for(id, lines)).unwrap();
     }
 
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         app_mut(&mut self.h).ui.prepare.handwriting.worker.stop();
     }
 
-    fn busy(&self) -> bool {
+    pub(crate) fn busy(&self) -> bool {
         app(&self.h).ui.prepare.handwriting.worker.busy()
     }
 
     /// Runs frames until `n` lines are there.
-    fn lines_show(&mut self, n: usize) {
+    pub(crate) fn lines_show(&mut self, n: usize) {
         self.frames(|d| {
             let run = app(&d.h).ui.prepare.handwriting.worker.running();
             run.is_some_and(|r| r.done.iter().flatten().count() == n)
@@ -187,7 +187,7 @@ impl Desk {
     }
 
     /// Runs frames until `there`. Every step of the worker asks for one.
-    fn frames(&mut self, there: impl Fn(&Self) -> bool) {
+    pub(crate) fn frames(&mut self, there: impl Fn(&Self) -> bool) {
         let start = Instant::now();
         while !there(self) {
             assert!(start.elapsed() < WORKER_TIMEOUT, "it never came");
@@ -198,7 +198,7 @@ impl Desk {
 
     /// Runs frames until the thread ended and two more, and keeps what
     /// each painted.
-    fn frames_kept(&mut self, kept: &mut Vec<Vec<egui::Shape>>) {
+    pub(crate) fn frames_kept(&mut self, kept: &mut Vec<Vec<egui::Shape>>) {
         let start = Instant::now();
         let mut after = 0;
         while after < 2 {
@@ -210,16 +210,16 @@ impl Desk {
     }
 
     /// Runs frames until the thread ended, and says how.
-    fn end(&mut self) -> Result<Value, CommandError> {
+    pub(crate) fn end(&mut self) -> Result<Value, CommandError> {
         self.frames(|d| !d.busy());
         self.ended().expect("the end was told").result
     }
 
-    fn ended(&mut self) -> Option<Ended> {
+    pub(crate) fn ended(&mut self) -> Option<Ended> {
         app_mut(&mut self.h).ui.prepare.handwriting.ended.take()
     }
 
-    fn preview(&mut self) -> Option<Preview> {
+    pub(crate) fn preview(&mut self) -> Option<Preview> {
         let ctx = self.h.ctx.clone();
         let app = app_mut(&mut self.h);
         let snap = prepare::snapshot(app, &ctx);
@@ -227,7 +227,7 @@ impl Desk {
     }
 
     /// The strokes of the object `id` on the mat, as the document has them.
-    fn strokes(&self, id: u64) -> Vec<Vec<Point>> {
+    pub(crate) fn strokes(&self, id: u64) -> Vec<Vec<Point>> {
         let o = self.object(id);
         let a = o.transform.affine(o.local_bounds);
         let points = |p: &kurbo::BezPath| {
@@ -241,12 +241,12 @@ impl Desk {
     }
 
     /// How many of `strokes` the canvas of Layout painted last frame.
-    fn painted(&self, strokes: &[Vec<Point>]) -> usize {
+    pub(crate) fn painted(&self, strokes: &[Vec<Point>]) -> usize {
         self.among(&painted(&self.h), strokes)
     }
 
     /// How many of `strokes` are among `shapes`, painted in Layout.
-    fn among(&self, shapes: &[egui::Shape], strokes: &[Vec<Point>]) -> usize {
+    pub(crate) fn among(&self, shapes: &[egui::Shape], strokes: &[Vec<Point>]) -> usize {
         let view = app(&self.h).ui.prepare.view;
         let there = |stroke: &&Vec<Point>| {
             shapes.iter().any(|shape| match shape {
@@ -264,28 +264,28 @@ impl Desk {
     }
 
     /// Whether anybody has the turn to write.
-    fn turn(&self) -> Option<Origin> {
+    pub(crate) fn turn(&self) -> Option<Origin> {
         self.s.lock().unwrap().handwriter.busy()
     }
 
-    fn toasts(&self) -> Vec<String> {
+    pub(crate) fn toasts(&self) -> Vec<String> {
         let toasts = app(&self.h).ui.toasts.iter();
         toasts.map(|t| t.text.clone()).collect()
     }
 }
 
-fn words_for(id: u64, lines: &[&str]) -> Ask {
+pub(crate) fn words_for(id: u64, lines: &[&str]) -> Ask {
     Ask {
         lines: Some(lines.iter().map(|l| (*l).to_owned()).collect()),
         ..Ask::new(Target::Change(ObjectId(id)))
     }
 }
 
-fn refused(why: &str) -> Result<Value, CommandError> {
+pub(crate) fn refused(why: &str) -> Result<Value, CommandError> {
     Err(CommandError::Refused(why.into()))
 }
 
-fn bounds(strokes: &[Vec<Point>]) -> Rect {
+pub(crate) fn bounds(strokes: &[Vec<Point>]) -> Rect {
     let points = strokes.iter().flatten();
     points
         .map(|p| Rect::from_points(*p, *p))
@@ -293,7 +293,7 @@ fn bounds(strokes: &[Vec<Point>]) -> Rect {
         .unwrap()
 }
 
-fn moved(strokes: &[Vec<Point>], by: kurbo::Vec2) -> Vec<Vec<Point>> {
+pub(crate) fn moved(strokes: &[Vec<Point>], by: kurbo::Vec2) -> Vec<Vec<Point>> {
     let stroke = |s: &Vec<Point>| s.iter().map(|p| *p + by).collect();
     strokes.iter().map(stroke).collect()
 }

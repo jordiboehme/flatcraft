@@ -35,6 +35,7 @@ use flatcraft_engine::report::Issue;
 use serde_json::json;
 
 use super::super::context_menu::{self, Item};
+use super::super::handwriting::picked;
 use super::super::icons::Icon;
 use super::super::line_style::{self, Choice};
 use super::super::prepare::{FieldPlace, ObjView, PrepareState, SizeField, Snapshot};
@@ -47,6 +48,7 @@ use super::super::{Action, canvas, groups, keep_pick, metrics, report, ribbon};
 use super::auto_group;
 use super::basic_shape;
 use super::blocks::{self, HintButton, SourceValue};
+use super::handwriting;
 use super::job;
 use super::offset;
 use super::pattern;
@@ -56,6 +58,7 @@ use flatcraft_core::basic_shape::BasicKind;
 use flatcraft_engine::basic_shape::LINE_CUT_FIXED;
 use flatcraft_engine::commands::group::ReorderTo;
 use flatcraft_engine::commands::object::PATTERN_CUT_FIXED;
+use flatcraft_engine::handwriting::CUT_FIXED;
 use flatcraft_engine::text::CENTRE_CUT_FIXED;
 
 /// The accessible name of the Arrange section's header: the ribbon has
@@ -105,6 +108,23 @@ pub const TEXT_SETTINGS: [(&str, &str); 11] = [
     (text::SECTION, text::ROWS[8]),
     (text::SECTION, text::ROWS[9]),
     (text::SECTION, text::ROWS[10]),
+];
+
+/// The section of handwriting, shown while one is selected alone: (id,
+/// accessible name of its header).
+pub const HANDWRITING_SECTIONS: [(&str, &str); 1] = [(handwriting::SECTION, handwriting::NAME)];
+
+/// The rows and buttons of the Handwriting section, for the reachability
+/// test.
+pub const HANDWRITING_SETTINGS: [(&str, &str); 8] = [
+    (handwriting::SECTION, handwriting::LINES_NAME),
+    (handwriting::SECTION, handwriting::ROWS[1]),
+    (handwriting::SECTION, handwriting::ROWS[2]),
+    (handwriting::SECTION, handwriting::ROWS[3]),
+    (handwriting::SECTION, handwriting::ROWS[4]),
+    (handwriting::SECTION, handwriting::APPLY),
+    (handwriting::SECTION, handwriting::AGAIN),
+    (handwriting::SECTION, handwriting::CONVERT),
 ];
 
 /// The section of a basic shape, shown while the selection is only
@@ -457,6 +477,10 @@ pub fn panel(
     if text::shows(snap, &ids) {
         text::section(ui, &mut st.words_edit, snap, &ids, actions);
     }
+    // One handwriting: what it says and how, right before Lines.
+    if picked(snap).is_some() {
+        handwriting::section(ui, st, snap, t, actions);
+    }
     // Only basic shapes of one kind: their settings come right before Lines.
     if basic_shape::shows(snap, &ids) {
         basic_shape::section(ui, &mut st.keep_regular, snap, &ids, actions);
@@ -556,8 +580,8 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
         .then_some(flatcraft_engine::commands::bridge::NO_CUT);
 
     // A test pattern is always cut with All lines, a line (it has no
-    // inside) and a linked outline along their line: their cut mode and
-    // strokes stay as they are.
+    // inside) and a linked outline along their line, handwriting along its
+    // strokes: their cut mode and strokes stay as they are.
     let fixed = bridges_only
         .or_else(|| {
             // With other objects the engine passes the lines by and the
@@ -580,6 +604,11 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
             snap.selected()
                 .any(ObjView::is_outline)
                 .then_some(OUTLINE_CUT)
+        })
+        .or_else(|| {
+            snap.selected()
+                .any(|o| o.handwriting.is_some())
+                .then_some(CUT_FIXED)
         });
     // A Centre line text is cut along its lines (All lines).
     let mode_why = fixed.or_else(|| {

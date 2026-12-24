@@ -350,6 +350,17 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                             .interact(egui::Sense::hover());
                         card(&r, &note, super::long::NOTE_CARD, None, false);
                     }
+                    // An agent writes by hand, in any project: Stop is in
+                    // reach in every workspace.
+                    if let Some(agent) = &app.ui.prepare.handwriting.agent {
+                        use super::inspector::handwriting::{AGENT_CARD, agent_note, stop_agent};
+                        hot_right.push(stop_agent(ui, agent, actions).rect);
+                        ui.add_space(metrics::SPACE_4);
+                        let note = agent_note(agent);
+                        let r = ui.label(RichText::new(note.as_str()).color(t.text_dim));
+                        hot_right.push(r.rect);
+                        card(&r, &note, AGENT_CARD, None, false);
+                    }
                     if let Some(status) = agent {
                         let color = if status == super::AGENT_CONNECTED {
                             t.layout_ink

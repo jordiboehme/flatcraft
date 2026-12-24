@@ -3,21 +3,27 @@
 //! window state: no command, save, undo step, export or job can see a line
 //! before the whole writing is stored.
 
+pub mod draft;
 pub mod preview;
 pub mod worker;
 
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
-use flatcraft_engine::Session;
-use flatcraft_engine::handwriting::Pace;
+use flatcraft_core::geometry::CutPath;
+use flatcraft_engine::handwriting::{Ask, Pace, Target, plan};
 use flatcraft_engine::session::Origin;
+use flatcraft_engine::{CommandError, Session};
 use flatcraft_mcp::SharedSession;
 
+pub use draft::{Draft, Of, picked};
 pub use preview::Preview;
 pub use worker::{Ended, Running, Worker};
 
-use super::prepare::Snapshot;
+use super::inspector::InspectorView;
+use super::offset_card::object_of;
+use super::prepare::{ObjView, PrepareState, Snapshot};
+use super::rails::SidePanel;
 
 /// How often the window looks how far the writing is.
 const LOOK: Duration = Duration::from_millis(100);
@@ -31,8 +37,56 @@ pub struct HandwritingState {
     pub agent: Option<AgentWriting>,
     /// How the last writing of the window ended, until somebody takes it.
     pub ended: Option<Ended>,
+    /// What the person changed in the Handwriting section and did not
+    /// write yet.
+    pub draft: Option<Draft>,
+    /// Put the cursor behind the words of this object, once the section
+    /// shows it.
+    pub to_words: Option<Of>,
+    /// The section showed the fields that are written in this frame.
+    section_shows: bool,
+    /// What the worker writes for the section.
+    sent: Option<Sent>,
+    /// A draft that was not written, until its object shows again.
+    back: Option<Draft>,
+    /// The size a writing got from its box.
+    fitted: Option<Fitted>,
+    checked: Vec<Checked>,
     placed: preview::Cache,
 }
+
+/// A draft the worker writes: the fields show it until the end, and it
+/// comes back when nothing was stored.
+#[derive(Debug)]
+struct Sent {
+    draft: Draft,
+    /// The size of the object before, when no size was asked for.
+    size_before: Option<f64>,
+}
+
+/// The letters got another size to fit into their box.
+#[derive(Debug)]
+struct Fitted {
+    doc_id: u64,
+    object: u64,
+    bigger: bool,
+    /// The size and the strokes it is about, once the window has them. Any
+    /// change of them ends the note.
+    of: Option<(f64, Arc<Vec<CutPath>>)>,
+}
+
+/// Whether an ask can be written: worked out once for each.
+#[derive(Debug)]
+struct Checked {
+    doc_id: u64,
+    doc_rev: u64,
+    ask: Ask,
+    /// Whether it has lines for the network, or why it is refused.
+    result: Result<bool, String>,
+}
+
+/// A size that changed by more than this is worth a note.
+const FITTED: f64 = 1.1;
 
 /// A copy has neither the worker nor what it writes.
 impl Clone for HandwritingState {
@@ -74,6 +128,289 @@ impl HandwritingState {
         if self.agent.is_some() {
             ctx.request_repaint_after(LOOK);
         }
+    }
+}
+
+/// The section and its draft.
+impl HandwritingState {
+    /// The draft for `of`; an empty one when nothing changed. While it is
+    /// written, that is what the worker got.
+    pub fn draft_of(&self, snap: &Snapshot, of: Of) -> Draft {
+        let is = |d: &&Draft| d.doc_id == snap.doc_id && same(snap, d.of, of);
+        let sent = self.sent.as_ref().map(|s| &s.draft).filter(is);
+        let own = self.draft.as_ref().filter(is);
+        let draft = match self.writes(snap, of) {
+            true => sent.or(own),
+            false => own.or(sent),
+        };
+        match draft {
+            Some(d) => Draft { of, ..d.clone() },
+            None => Draft::new(snap.doc_id, of),
+        }
+    }
+
+    /// Whether the worker writes lines for `of` now, or for a linked copy
+    /// of it. Not while it only moves lines, which takes a moment.
+    pub fn writes(&self, snap: &Snapshot, of: Of) -> bool {
+        self.worker.running().is_some_and(|run| {
+            let for_it = match (run.object, run.at) {
+                (Some(id), _) => same(snap, Of::Object(id), of),
+                (None, at) => matches!(of, Of::New { at: there } if Some(there) == at),
+            };
+            run.doc_id == snap.doc_id && run.new_lines && for_it
+        })
+    }
+
+    /// The section shows its fields for `of` in this frame: it is where a
+    /// failure of its writing is told.
+    pub fn shows_fields(&mut self, snap: &Snapshot, of: Of) {
+        let is = |s: &Sent| s.draft.doc_id == snap.doc_id && same(snap, s.draft.of, of);
+        self.section_shows = self.sent.as_ref().is_some_and(is);
+    }
+
+    /// Whether `ask` has lines the network writes, for `o` or a new one;
+    /// else why it cannot be written.
+    pub fn check(
+        &mut self,
+        snap: &Snapshot,
+        o: Option<&ObjView>,
+        ask: &Ask,
+    ) -> Result<bool, String> {
+        let now = |c: &Checked| c.doc_id == snap.doc_id && c.doc_rev == snap.doc_rev;
+        self.checked.retain(now);
+        if let Some(c) = self.checked.iter().find(|c| c.ask == *ask) {
+            return c.result.clone();
+        }
+        let original = o.map(|o| o.projection.and_then(|id| snap.object(id)).unwrap_or(o));
+        let old = original.map(object_of);
+        let job = plan(
+            snap.doc_id,
+            old.as_ref(),
+            snap.handwriting_defaults,
+            ask.clone(),
+        );
+        let result = match job {
+            Ok(job) => Ok(!job.new_lines().is_empty()),
+            Err(e) => Err(reason(&e)),
+        };
+        // One for each button.
+        self.checked.retain(|c| c.ask.again != ask.again);
+        self.checked.push(Checked {
+            doc_id: snap.doc_id,
+            doc_rev: snap.doc_rev,
+            ask: ask.clone(),
+            result: result.clone(),
+        });
+        result
+    }
+
+    /// Whether the letters of `o` got bigger (true) or smaller to fit into
+    /// their box; `None` when they did not or something changed since.
+    pub fn fitted(&self, snap: &Snapshot, o: &ObjView) -> Option<bool> {
+        let f = self.fitted.as_ref()?;
+        (f.doc_id == snap.doc_id && f.object == o.id).then_some(f.bigger)
+    }
+
+    /// Lets the draft follow the selection of `snap`: it belongs to one
+    /// object of one document and is dropped with another one. One that was
+    /// not written comes back with its object. Layout calls it once per
+    /// frame, before the section.
+    pub fn follow(&mut self, snap: &Snapshot) {
+        let now = picked(snap).map(|o| Of::Object(o.id));
+        let shows = |d: &Draft| {
+            let here = match d.of {
+                Of::New { .. } => snap.selection.is_empty(),
+                Of::Object(_) => now.is_some_and(|now| same(snap, d.of, now)),
+            };
+            d.doc_id == snap.doc_id && here
+        };
+        self.draft = self.draft.take().filter(shows);
+        if self.back.as_ref().is_some_and(shows)
+            && let Some(back) = self.back.take()
+        {
+            match &mut self.draft {
+                // Typed on while the worker gave up.
+                Some(d) => d.failed = back.failed,
+                None => self.draft = Some(back),
+            }
+        }
+        if let (Some(d), Some(o)) = (&mut self.draft, picked(snap)) {
+            d.of = Of::Object(o.id);
+            d.settle(o);
+        }
+        // Written, or taken back by hand: nothing is left of it.
+        self.draft = self.draft.take().filter(|d| {
+            let empty = Draft::new(d.doc_id, d.of);
+            matches!(d.of, Of::New { .. }) || *d != empty
+        });
+        if self.to_words.is_some_and(|of| match of {
+            Of::New { .. } => !snap.selection.is_empty(),
+            Of::Object(_) => now != Some(of),
+        }) {
+            self.to_words = None;
+        }
+        if let Some(f) = &mut self.fitted
+            && f.doc_id == snap.doc_id
+        {
+            let is = snap.object(f.object).and_then(|o| {
+                let h = o.handwriting.as_ref()?;
+                let size = flatcraft_engine::handwriting::size_of(h, &o.transform);
+                Some((size, Arc::clone(&o.geometry)))
+            });
+            let same = match (&f.of, &is) {
+                (None, Some(_)) => true,
+                (Some((a, x)), Some((b, y))) => a == b && Arc::ptr_eq(x, y),
+                _ => false,
+            };
+            match same {
+                true => f.of = is,
+                false => self.fitted = None,
+            }
+        }
+    }
+
+    /// Starts to write `ask`, which the section asked for.
+    pub(super) fn write(
+        &mut self,
+        ctx: &egui::Context,
+        session: &SharedSession,
+        doc_id: u64,
+        ask: Ask,
+    ) {
+        let of = match ask.target {
+            Target::New { at } => Of::New { at },
+            Target::Change(id) => Of::Object(id.0),
+        };
+        let mut draft = match &self.draft {
+            Some(d) if d.doc_id == doc_id && d.of == of => d.clone(),
+            _ => Draft::new(doc_id, of),
+        };
+        draft.failed = None;
+        let size_before = match (ask.target, ask.size_mm) {
+            (Target::Change(id), None) => {
+                let s = super::lock(session);
+                let doc = s.doc_index(doc_id).ok().map(|i| &s.docs[i].document);
+                doc.and_then(|d| d.get(id))
+                    .map(flatcraft_engine::handwriting::size_now)
+            }
+            _ => None,
+        };
+        match self.worker.start(ctx, Arc::clone(session), doc_id, ask) {
+            Ok(()) => {
+                if let Some(d) = &mut self.draft {
+                    d.failed = None;
+                }
+                self.fitted = None;
+                self.back = None;
+                self.sent = Some(Sent { draft, size_before });
+            }
+            Err(e) => {
+                draft.failed = Some(reason(&e));
+                self.draft = Some(draft);
+            }
+        }
+    }
+
+    /// A new frame: the last writing's end, when there is one.
+    pub(super) fn poll(&mut self) -> Option<String> {
+        let ended = self.worker.poll();
+        let why = ended.as_ref().and_then(|e| self.finished(e));
+        self.section_shows = false;
+        if ended.is_some() {
+            self.ended = ended;
+        }
+        why
+    }
+
+    /// What the end of a writing means for the draft. Gives a reason that
+    /// nobody would see in the section.
+    fn finished(&mut self, ended: &Ended) -> Option<String> {
+        use flatcraft_engine::handwriting::{CLOSED, STOPPED};
+        let shown = self.section_shows;
+        let sent = self.sent.take();
+        match &ended.result {
+            Ok(reply) => {
+                let sent = sent?;
+                // What was typed while it was stored stays.
+                if let Some(d) = &self.draft
+                    && *d == sent.draft
+                {
+                    self.draft = None;
+                }
+                if let (Some(before), Some(now), Some(object)) = (
+                    sent.size_before,
+                    reply["size_mm"].as_f64(),
+                    reply["id"].as_u64(),
+                ) && (now > before * FITTED || before > now * FITTED)
+                {
+                    self.fitted = Some(Fitted {
+                        doc_id: ended.doc_id,
+                        object,
+                        bigger: now > before,
+                        of: None,
+                    });
+                }
+                None
+            }
+            Err(e) => {
+                let why = reason(e);
+                // The person did these two and knows.
+                let known = why == STOPPED || why == CLOSED;
+                let mut seen = false;
+                if let Some(Sent { mut draft, .. }) = sent {
+                    seen = shown;
+                    draft.failed = Some(why.clone());
+                    self.back = Some(draft);
+                }
+                (!known && !seen).then_some(why)
+            }
+        }
+    }
+}
+
+/// The handwriting on top whose box holds `mm`, also between its letters.
+pub fn under(snap: &Snapshot, mm: kurbo::Point) -> Option<u64> {
+    let written = snap
+        .objects
+        .iter()
+        .rev()
+        .filter(|o| o.shown() && o.handwriting.is_some());
+    let mut hit = written.filter(|o| {
+        let at = o.transform.affine(o.local_bounds).inverse() * mm;
+        o.local_bounds.contains(at)
+    });
+    hit.next().map(|o| o.id)
+}
+
+/// Shows the section of the handwriting `id`, which is or gets selected,
+/// with the cursor behind its words.
+pub fn open_words(st: &mut PrepareState, id: u64) {
+    st.panel = None;
+    st.panels.set_collapsed(SidePanel::Settings, false);
+    st.inspector = InspectorView::Selection;
+    st.handwriting.to_words = Some(Of::Object(id));
+}
+
+/// Why something was refused, as the section says it.
+fn reason(e: &CommandError) -> String {
+    match e {
+        CommandError::InvalidParams(why) => why.clone(),
+        e => super::person_text(e),
+    }
+}
+
+/// Whether `a` and `b` are the same writing: also a linked copy or a
+/// projection of it.
+fn same(snap: &Snapshot, a: Of, b: Of) -> bool {
+    match (a, b) {
+        (Of::Object(a), Of::Object(b)) if a != b => {
+            // Of the original of a projection.
+            let source = |id: u64| snap.object(id).and_then(|o| o.projection).unwrap_or(id);
+            let (a, b) = (source(a), source(b));
+            let group = |id: u64| snap.object(id).and_then(|o| o.link_group);
+            a == b || (group(a).is_some() && group(a) == group(b))
+        }
+        (a, b) => a == b,
     }
 }
 

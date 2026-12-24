@@ -6,6 +6,7 @@ use flatcraft_core::document::{CutMode, Document, Object, ObjectId, Source, Stro
 use flatcraft_core::geometry::bounds;
 use flatcraft_core::handwriting::Handwriting;
 use flatcraft_core::text::auto_name;
+use flatcraft_core::transform::Transform;
 use kurbo::{BezPath, PathEl, Point, Rect};
 
 use super::{Fit, LINE_PITCH, Placed, SOURCE_NAME, Seat, Strokes, on_mat};
@@ -44,8 +45,13 @@ pub fn kept_box(o: &Object) -> (f64, f64) {
 /// The height of a capital letter of `o` on the mat, rounded to 0.1 mm and
 /// at least that; 0.1 for an object without handwriting.
 pub fn size_now(o: &Object) -> f64 {
-    let written = o.handwriting.as_ref().map_or(0.0, |h| h.size_mm);
-    let tenths = (written * o.transform.scale_y.abs() * 10.0).round();
+    let size = o.handwriting.as_ref().map(|h| size_of(h, &o.transform));
+    size.unwrap_or(0.1)
+}
+
+/// [`size_now`] of the handwriting `h` placed with `transform`.
+pub fn size_of(h: &Handwriting, transform: &Transform) -> f64 {
+    let tenths = (h.size_mm * transform.scale_y.abs() * 10.0).round();
     tenths.max(1.0) / 10.0
 }
 

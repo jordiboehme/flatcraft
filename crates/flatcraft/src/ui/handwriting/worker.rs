@@ -98,6 +98,7 @@ impl Writing {
             lines: self.words.len(),
             progress: pace.map_or(1.0, Pace::progress),
             loading: self.new_lines && pace.is_some() && line == 0,
+            new_lines: self.new_lines,
             done: &self.done,
             words: &self.words,
             size_mm: self.size_mm,
@@ -154,6 +155,8 @@ pub struct Running<'a> {
     pub progress: f64,
     /// It has not begun to write: the model loads.
     pub loading: bool,
+    /// It has lines the network writes; else it only moves lines.
+    pub new_lines: bool,
     /// The lines there are, by index: the kept ones at once, each new one
     /// when it is finished. An empty line never is.
     pub done: &'a [Option<Strokes>],

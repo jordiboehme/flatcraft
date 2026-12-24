@@ -484,11 +484,37 @@ pub fn section_live(
     default_open: bool,
     body: impl FnOnce(&mut Ui),
 ) -> bool {
-    section_kind(
+    section_live_named(
         ui,
         id,
         title,
         title,
+        card,
+        summary,
+        live,
+        default_open,
+        body,
+    )
+}
+
+/// [`section_live`] whose header has the accessible name `name`.
+#[allow(clippy::too_many_arguments)]
+pub fn section_live_named(
+    ui: &mut Ui,
+    id: &str,
+    title: &str,
+    name: &str,
+    card: &str,
+    summary: &str,
+    live: &str,
+    default_open: bool,
+    body: impl FnOnce(&mut Ui),
+) -> bool {
+    section_kind(
+        ui,
+        id,
+        title,
+        name,
         card,
         summary,
         default_open,
