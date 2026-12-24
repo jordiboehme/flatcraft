@@ -289,6 +289,7 @@ struct MachineFacts {
     model: String,
     mapping: String,
     blade: String,
+    angle_deg: Option<f64>,
 }
 
 impl Session {
@@ -305,11 +306,13 @@ impl Session {
             .data
             .machine(&model)
             .ok_or_else(|| ADD_NEEDS_MACHINE.to_string())?;
+        let blade = m.blade_of(file);
         Ok(MachineFacts {
             machine: machine.clone(),
             plotter,
             mapping: file.mapping.clone(),
-            blade: m.blade_of(file),
+            angle_deg: self.angle_of(m, &blade),
+            blade,
             model,
         })
     }
@@ -368,6 +371,7 @@ impl Session {
                 at: cutlog::now(),
                 note: String::new(),
                 same_cut_as: None,
+                angle_deg: f.angle_deg,
             },
         }
     }
@@ -389,8 +393,27 @@ impl Session {
         v: CutValues,
         from: SaveFrom,
     ) -> Result<String, String> {
+        self.save_step_setting(material, machine, None, v, from)
+    }
+
+    /// [`Session::save_as_my_setting`] for the blade a step cuts with, by
+    /// the id its cuts have ([`Session::blade_of_step`]). `None` is the
+    /// blade in the machine.
+    pub fn save_step_setting(
+        &mut self,
+        material: &str,
+        machine: &MachineId,
+        blade: Option<&str>,
+        v: CutValues,
+        from: SaveFrom,
+    ) -> Result<String, String> {
         let m = self.material_here(material)?;
-        let f = self.machine_facts(machine)?;
+        let mut f = self.machine_facts(machine)?;
+        if let Some(blade) = blade {
+            let own = self.machines.get(machine);
+            f.angle_deg = own.and_then(|m| self.angle_of(m, blade));
+            f.blade = blade.to_string();
+        }
         check_values(&f.plotter, v.speed, v.force, v.passes)?;
         check_depth(&self.materials.data, &f.blade, v.blade_depth)?;
         if from == (SaveFrom::Job { force_typed: false }) && self.nothing_known(material, &f) {
@@ -423,12 +446,21 @@ impl Session {
     /// `f`: no setting and no suggestion, so a job there cuts with the
     /// plotter's lowest values.
     fn nothing_known(&self, material: &str, f: &MachineFacts) -> bool {
-        !matches!(
-            self.your_setting(material, &f.machine, None),
-            flatcraft_materials::setting::SettingState::Active(_)
-        ) && self
-            .suggestion(material, Some(&f.machine), &f.plotter, None)
-            .is_none()
+        let Some(mut t) = self.target(&f.plotter, Some(&f.machine)) else {
+            return true;
+        };
+        t.blade.clone_from(&f.blade);
+        t.angle_deg = f.angle_deg;
+        let setting = self.setting_with(material, &f.machine, &f.blade, None);
+        let suggestion = self.fit_material(material).and_then(|m| {
+            let key = self.pool_of(&m, &t, None, None);
+            self.suggestion_in(&m, &t, &key)
+        });
+        suggestion.is_none()
+            && !matches!(
+                setting,
+                flatcraft_materials::setting::SettingState::Active(_)
+            )
     }
 
     /// "Add a result": a cut made outside FlatCraft on one of the person's
@@ -607,14 +639,16 @@ impl Session {
             .unwrap_or_default();
         let (product, type_id, intent) =
             record_material(data, &step.material_id, &step.material_type);
-        let id = self
-            .cut_log()
-            .records()
-            .iter()
-            .find(|r| {
-                r.local.entry.as_deref() == Some(e.id.as_str()) && r.local.step == Some(index)
-            })
-            .map_or_else(cutlog::new_id, |r| r.local.id.clone());
+        let log = self.cut_log();
+        let before = log.records().iter().find(|r| {
+            r.local.entry.as_deref() == Some(e.id.as_str()) && r.local.step == Some(index)
+        });
+        let id = before.map_or_else(cutlog::new_id, |r| r.local.id.clone());
+        let blade = step.blade.clone().unwrap_or_default();
+        // A blade that was removed since has the angle of the earlier rating.
+        let angle_deg = (e.machine_id.as_ref())
+            .and_then(|m| self.angle_of(self.machines.get(m)?, &blade))
+            .or_else(|| before?.local.angle_deg);
         OwnRecord {
             record: ResultRecord {
                 schema: flatcraft_materials::SCHEMA,
@@ -624,7 +658,7 @@ impl Session {
                 reported_as: step.material.clone(),
                 machine,
                 mapping,
-                blade: step.blade.clone().unwrap_or_default(),
+                blade,
                 blade_depth,
                 blade_age: BladeAge::from_metres(e.blade_cut_m),
                 cut_intent: step.cut_intent.or(intent).unwrap_or(CutIntent::Kiss),
@@ -645,6 +679,7 @@ impl Session {
                 at: at.to_string(),
                 note: String::new(),
                 same_cut_as: None,
+                angle_deg,
             },
         }
     }
@@ -757,8 +792,7 @@ impl Session {
         }
         self.append_results(&lines)?;
         if let Some(path) = &e.path {
-            let blade = e.machine_id.as_ref().and_then(|m| self.machine_blade(m));
-            self.clear_rated_overrides(path, &worked, blade.as_deref());
+            self.clear_rated_overrides(path, &worked, e.machine_id.as_ref());
         }
         // The rating is saved by now: a blade mark that fails is a warning.
         let warning = match &e.machine_id {
@@ -774,15 +808,22 @@ impl Session {
     /// Clears, in the open document saved at `path`, the speed, force and
     /// passes overrides of the rated steps that still hold the rated
     /// values, as one undo step. Overrides changed since stay, and so do
-    /// those of a step that cuts another material now, or of a machine
-    /// with another blade in it now (`blade`): the rated values are no
-    /// setting there.
+    /// those of a step that cuts another material now, or with another blade
+    /// of `machine` now: the rated values are no setting there.
     fn clear_rated_overrides(
         &mut self,
         path: &std::path::Path,
         rated: &[Rated],
-        blade: Option<&str>,
+        machine: Option<&MachineId>,
     ) {
+        let Some(open) = self.docs.iter().find(|d| d.path.as_deref() == Some(path)) else {
+            return;
+        };
+        let preset = machine
+            .and_then(|id| self.machines.get(id))
+            .and_then(|m| self.profiles.plotter(&m.profile_id).ok());
+        let blade = |step| self.blade_of_step(step, preset.as_ref()?, machine);
+        let blades: Vec<Option<String>> = open.document.job.steps.iter().map(blade).collect();
         let data = &self.materials.data;
         let Some(state) = self
             .docs
@@ -795,18 +836,13 @@ impl Session {
         let mut changed = false;
         for r in rated {
             let Some(id) = r.step_id else { continue };
-            if r.blade.as_deref() != blade {
-                continue;
-            }
-            let Some(step) = state
-                .document
-                .job
-                .steps
-                .iter_mut()
-                .find(|s| s.id == StepId(id))
-            else {
+            let mut steps = state.document.job.steps.iter_mut().zip(&blades);
+            let Some((step, blade)) = steps.find(|(s, _)| s.id == StepId(id)) else {
                 continue;
             };
+            if r.blade != *blade {
+                continue;
+            }
             if data.canonical(&step.material_id) != data.canonical(&r.material) {
                 continue;
             }
@@ -822,6 +858,7 @@ impl Session {
                 step.passes = None;
                 changed = true;
             }
+            step.settle_values_for();
         }
         if changed {
             state.undo.record(before);

@@ -806,6 +806,8 @@ fn job_context(
                     .plotter(&id)
                     .map_or_else(|_| id.clone(), |p| p.name.clone())
             }),
+        blade: (s.destination(doc_id).ok())
+            .and_then(|to| s.blade_of_step(st, &to.plotter, to.machine_id())),
         machine: doc_machine,
         values: CutValues {
             speed: st.speed.unwrap_or(m.speed),
@@ -1164,7 +1166,13 @@ impl FlatCraftApp {
                         let from = materials::SaveFrom::Job {
                             force_typed: j.force_typed,
                         };
-                        let r = lock(&self.session).save_as_my_setting(id, m, j.values, from);
+                        let r = lock(&self.session).save_step_setting(
+                            id,
+                            m,
+                            j.blade.as_deref(),
+                            j.values,
+                            from,
+                        );
                         actions.push(match r {
                             Ok(_) => Action::Info(text::saved_setting(name)),
                             Err(e) => Action::Error(e),

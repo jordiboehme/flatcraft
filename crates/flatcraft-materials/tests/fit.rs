@@ -651,6 +651,7 @@ fn own_record(id: &str, material: &str, cuts: Vec<RecordCut>) -> OwnRecord {
             at: NOW.into(),
             note: String::new(),
             same_cut_as: None,
+            angle_deg: None,
         },
     }
 }

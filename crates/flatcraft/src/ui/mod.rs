@@ -830,6 +830,8 @@ pub enum Action {
         material: String,
         name: String,
         machine: flatcraft_engine::machines::MachineId,
+        /// The blade of the step, by the id its cuts have.
+        blade: Option<String>,
         values: flatcraft_engine::materials::CutValues,
         /// The person typed the step's force (see
         /// [`flatcraft_engine::materials::SaveFrom`]).
@@ -4164,11 +4166,14 @@ impl FlatCraftApp {
                 material,
                 name,
                 machine,
+                blade,
                 values,
                 force_typed,
             } => {
                 let from = flatcraft_engine::materials::SaveFrom::Job { force_typed };
-                let r = lock(&self.session).save_as_my_setting(&material, &machine, values, from);
+                let blade = blade.as_deref();
+                let r =
+                    lock(&self.session).save_step_setting(&material, &machine, blade, values, from);
                 match r {
                     Ok(_) => self.toast(Toast::info(materials_window::text::saved_setting(&name))),
                     Err(e) => self.toast(Toast::error(e)),

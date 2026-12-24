@@ -592,6 +592,65 @@ fn lower_standard_higher_and_save_as_my_setting_sit_in_advanced() {
     ));
 }
 
+/// Two steps with the same material and two blades: the lines, the picker
+/// and "Save as my setting" are about the blade of the step on the card.
+#[test]
+fn the_card_follows_the_blade_of_its_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let m = file_output(&s);
+    let sixty = {
+        let mut g = s.lock().unwrap();
+        let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            angle_deg: 60.0,
+            offset_mm: 0.4,
+            name: "60".into(),
+        };
+        let sixty = g.add_tool(&m, new, None).unwrap();
+        let v = CutValues {
+            speed: 5,
+            force: 17,
+            passes: 1,
+            blade_depth: None,
+        };
+        let from = engine_materials::SaveFrom::Job { force_typed: false };
+        g.save_step_setting("copy-paper", &m, Some(&sixty), v, from)
+            .unwrap();
+        sixty
+    };
+    run(&s, "steps.add", json!({}));
+    s.lock().unwrap().doc_mut().document.job.steps[1].tool_id = Some(sixty.clone());
+    let show = |id: u32| run(&s, "steps.show", json!({ "id": id, "active": true }));
+    let mut cache = materials::CardsCache::default();
+    let mut paper = || {
+        let g = s.lock().unwrap();
+        let doc = &g.doc().document;
+        let plotter = g.profiles.plotter(&doc.job.plotter_id).unwrap();
+        let step = doc.job.step(doc.active_step()).unwrap();
+        let log = g.cut_log();
+        let lines = cache.lines(&g, step, Some(&plotter), Some(&m), &log);
+        let cards = cache.get(&g, Some(&plotter), Some(&m), &log);
+        let card = cards.iter().find(|c| c.id == "copy-paper").unwrap();
+        let set = matches!(lines.setting, SettingState::Active(_));
+        (set, card.profile.as_ref().unwrap().force)
+    };
+    for _ in 0..2 {
+        show(1);
+        assert_eq!(paper(), (false, 10));
+        show(2);
+        assert_eq!(paper(), (true, 17));
+    }
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    press(&mut h, "Advanced");
+    press(&mut h, text::SAVE_SETTING);
+    h.run_plan();
+    let log = s.lock().unwrap().cut_log();
+    assert_eq!(log.records().len(), 2);
+    assert_eq!(log.records()[1].record.blade, sixty);
+    assert_eq!(log.records()[1].record.cut[0].force, 17);
+}
+
 #[test]
 fn the_picker_shows_recent_and_tried_only_when_not_empty() {
     let dir = tempfile::tempdir().unwrap();

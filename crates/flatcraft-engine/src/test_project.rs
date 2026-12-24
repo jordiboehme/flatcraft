@@ -243,6 +243,7 @@ fn take_values(step: &mut Step, from: &Step) {
     step.speed = from.speed;
     step.force = from.force;
     step.passes = from.passes;
+    step.values_for.clone_from(&from.values_for);
 }
 
 /// Runs `command`, which adds the test, in the active document.

@@ -720,6 +720,11 @@ pub struct Step {
     /// The values of the tool `tool_id`, for the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_like: Option<ToolLike>,
+    /// The id of the blade `speed`, `force` and `passes` were typed for, on
+    /// a machine with several. New in 0.5.0, not written while unset (older
+    /// versions read the file and drop it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values_for: Option<String>,
 }
 
 /// The values of the tool a person picked for a step: angle and offset of a
@@ -760,6 +765,15 @@ impl Step {
             tool_id: None,
             tool_name: String::new(),
             tool_like: None,
+            values_for: None,
+        }
+    }
+
+    /// Forgets the blade speed, force and passes were typed for once none
+    /// of them is left. Whoever takes one away calls it.
+    pub fn settle_values_for(&mut self) {
+        if self.speed.is_none() && self.force.is_none() && self.passes.is_none() {
+            self.values_for = None;
         }
     }
 }
@@ -908,6 +922,7 @@ impl JobSettings {
         step.speed = from.speed;
         step.force = from.force;
         step.passes = from.passes;
+        step.values_for.clone_from(&from.values_for);
         step.blade_setting = from.blade_setting;
         step.colour = self.next_colour();
         step

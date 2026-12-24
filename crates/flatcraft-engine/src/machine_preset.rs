@@ -120,6 +120,10 @@ impl Session {
             if passes {
                 step.passes = was.passes;
             }
+            if speed && force && passes {
+                step.values_for.clone_from(&was.values_for);
+            }
+            step.settle_values_for();
         }
         if *job != document.job {
             // With the plotter in one step, when that changed.

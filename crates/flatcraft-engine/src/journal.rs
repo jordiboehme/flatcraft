@@ -537,7 +537,7 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
             && step.blade_setting.is_some()
             && let (Some(blade), Some(depth)) = (&l.blade, l.blade_depth)
         {
-            if s.materials.data.blade(blade).is_none() {
+            if !s.knows_blade(blade) {
                 left_out.push(format!("blade {blade} (not there any more)"));
             } else if (1..=10).contains(&depth) {
                 item.insert("blade_setting".into(), depth.into());

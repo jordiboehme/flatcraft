@@ -92,6 +92,7 @@ fn run_set_plotter(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, Com
             step.passes = None;
             clear[2] = true;
         }
+        step.settle_values_for();
     }
     for (name, on) in ["speed", "force", "passes"].into_iter().zip(clear) {
         if on {
@@ -194,6 +195,7 @@ pub(crate) fn put_material(step: &mut Step, m: &MaterialLabel) -> Vec<&'static s
     if step.passes.take().is_some() {
         cleared.push("passes");
     }
+    step.settle_values_for();
     cleared
 }
 
@@ -213,8 +215,14 @@ fn run_set_material(s: &mut Session, p: MaterialParams, _: Origin) -> Result<Val
     // undo step and leaves the revision alone.
     let cleared = put_material(step_mut(s, id)?, &material);
     let to = s.destination(s.doc().id())?;
-    let (setting, suggestion) =
-        crate::materials::setting_and_suggestion(s, &material.id, &to.plotter, to.machine_id());
+    let step = step_mut(s, id)?.clone();
+    let (setting, suggestion) = crate::materials::setting_and_suggestion(
+        s,
+        &material.id,
+        &step,
+        &to.plotter,
+        to.machine_id(),
+    );
     Ok(json!({
         "material_id": material.id,
         "cleared_overrides": cleared,
@@ -469,7 +477,19 @@ impl Overrides {
         })
     }
 
-    pub(crate) fn apply(&self, step: &mut Step) {
+    /// Puts the values into step `id` of the active document. What the
+    /// person types is for the blade the step has now.
+    pub(crate) fn apply(&self, s: &mut Session, id: StepId) -> Result<(), CommandError> {
+        let typed = self.speed.flatten().is_some()
+            || self.force.flatten().is_some()
+            || self.passes.flatten().is_some();
+        let blade = typed
+            .then(|| s.typed_for(s.doc().document.job.step(id)?))
+            .flatten();
+        let step = step_mut(s, id)?;
+        if typed {
+            step.values_for = blade;
+        }
         if let Some(v) = self.speed {
             step.speed = v;
         }
@@ -479,6 +499,8 @@ impl Overrides {
         if let Some(v) = self.passes {
             step.passes = v;
         }
+        step.settle_values_for();
+        Ok(())
     }
 }
 
@@ -494,8 +516,10 @@ fn run_set_overrides(
         step.speed = None;
         step.force = None;
         step.passes = None;
+        step.settle_values_for();
     }
-    overrides.apply(step);
+    overrides.apply(s, id)?;
+    let step = step_mut(s, id)?;
     Ok(json!({ "speed": step.speed, "force": step.force, "passes": step.passes }))
 }
 

@@ -2949,6 +2949,41 @@ fn the_cut_panel_names_what_differs_for_the_picked_machine() {
     assert!(reached, "Tab never reaches Use those");
 }
 
+/// The blade of the step counts, by the name the person gave it, and an id
+/// is never shown.
+#[test]
+fn the_plan_panel_names_an_added_blade() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let cameo = "silhouette-cameo-2";
+    let kitchen = common::held::add_machine(&s, cameo, "Kitchen", None);
+    import_square(&s);
+    run(&s, "job.set_plotter", json!({ "id": cameo }));
+    card_at(&s, 14);
+    let [flock, old] = ["Flock", "Old"].map(|name| {
+        let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            angle_deg: 60.0,
+            offset_mm: 0.4,
+            name: name.into(),
+        };
+        let mut s = s.lock().unwrap();
+        s.add_tool(&kitchen, new, None).unwrap()
+    });
+    s.lock().unwrap().remove_tool(&kitchen, &old).unwrap();
+    s.lock().unwrap().doc_mut().document.job.steps[0].tool_id = Some(flock);
+    let mut h = harness(&dir, s.clone(), false);
+    let good = |id: &str, blade: &str| {
+        let extra = json!({ "machine_id": kitchen.0, "blade": blade });
+        good_cut(dir.path(), id, cameo, 14, 1, extra);
+    };
+    good("a", "silhouette-ratchet");
+    to_cut(&mut h);
+    h.get_by_label("Blade Flock (last good: Ratchet blade)");
+    good("b", &old);
+    h.run_plan();
+    h.get_by_label("Blade Flock (last good: a blade you removed)");
+}
+
 /// Two Cameo 2: the last good cut of one says nothing about the other.
 #[test]
 fn the_plan_panel_compares_with_a_cut_of_this_machine() {

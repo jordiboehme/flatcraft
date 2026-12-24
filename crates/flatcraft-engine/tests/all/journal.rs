@@ -1113,6 +1113,18 @@ fn the_blade_setting_goes_only_where_the_step_has_one() {
     assert_eq!(plan.left_out, ["blade gone-blade (not there any more)"]);
     assert!(plan.params["steps"][0].get("blade_setting").is_none());
 
+    // One the person added to a machine is there.
+    let new = flatcraft_engine::machine_tools::NewTool::Blade {
+        angle_deg: 60.0,
+        offset_mm: 0.4,
+        name: "Flock".into(),
+    };
+    let machine = s.machines.list[0].id.clone();
+    e.steps[0].blade = Some(s.add_tool(&machine, new, None).unwrap());
+    let plan = journal::use_plan(&s, &e).unwrap();
+    assert!(plan.left_out.is_empty(), "{:?}", plan.left_out);
+    assert_eq!(plan.params["steps"][0]["blade_setting"], 3);
+
     // A pen step takes no blade setting.
     e.steps[0].blade = Some(blade.into());
     run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));

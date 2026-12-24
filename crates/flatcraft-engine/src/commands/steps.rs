@@ -139,6 +139,7 @@ pub(crate) fn start_pen(step: &mut flatcraft_core::document::Step) {
     step.speed = Some(PEN_SPEED);
     step.passes = None;
     step.blade_setting = None;
+    step.values_for = None;
 }
 
 /// "material_colour must look like #RRGGBB."
@@ -371,7 +372,8 @@ fn run_set(s: &mut Session, p: SetParams, _: Origin) -> Result<Value, CommandErr
             start_pen(step);
         }
     }
-    overrides.apply(step);
+    overrides.apply(s, id)?;
+    let step = step_mut(s, id)?;
     if let Some(b) = blade {
         step.blade_setting = b;
     }

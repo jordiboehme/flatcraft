@@ -1537,12 +1537,7 @@ impl super::FlatCraftApp {
         }
         let s = super::lock(&self.session);
         let log = s.cut_log();
-        let name = |id: &str| {
-            s.materials
-                .data
-                .blade(id)
-                .map_or_else(|| id.to_string(), |b| b.name.clone())
-        };
+        let name = |id: &str| s.blade_name(Some(&job.machine), id);
         if let Some(here) = s.cuts_of(&job.profile, Some(&job.machine)) {
             check.recall = flatcraft_engine::recall::recall(&log, &here, &now, &name);
         }

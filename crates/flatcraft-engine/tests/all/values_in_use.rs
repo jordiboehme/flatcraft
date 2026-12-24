@@ -8,6 +8,7 @@ use common::*;
 use flatcraft_device::PresetInfo;
 use flatcraft_engine::Origin;
 use flatcraft_engine::Session;
+use flatcraft_engine::machine_tools::NewTool;
 use flatcraft_engine::machines::MachineId;
 use serde_json::{Value, json};
 
@@ -114,6 +115,38 @@ fn a_force_comes_back_with_its_blade() {
         }
         agent(&mut s, "edit.undo");
         assert_eq!(values(&s).1, back, "{again}");
+    }
+}
+
+/// A step with a blade of its own: what is in the machine does not matter,
+/// and once its blade is gone the value was for another one.
+#[test]
+fn undo_brings_a_force_back_only_with_its_blade() {
+    for (gone, back) in [(false, Some(19)), (true, None)] {
+        let d = dirs();
+        let (mut s, _, ids) = two(&d);
+        s.machines.save(d.config.path()).unwrap();
+        let mut add = |angle_deg: f64| {
+            let new = NewTool::Blade {
+                angle_deg,
+                offset_mm: 0.4,
+                name: angle_deg.to_string(),
+            };
+            s.add_tool(&ids[0], new, None).unwrap()
+        };
+        let [mine, other] = [60.0, 45.0].map(&mut add);
+        s.doc_mut().document.job.steps[0].tool_id = Some(mine.clone());
+        set(&mut s, json!({ "force": 19 }));
+        set(&mut s, json!({ "force": 5 }));
+        s.put_tool_in(&ids[0], &other).unwrap();
+        if gone {
+            s.remove_tool(&ids[0], &mine).unwrap();
+        }
+        let reply = agent(&mut s, "edit.undo");
+        assert_eq!(values(&s).1, back, "{gone}");
+        assert_eq!(reply["cleared_overrides"] == json!(["force"]), gone);
+        let whose = s.doc().document.job.steps[0].values_for.clone();
+        assert_eq!(whose, back.map(|_| mine));
     }
 }
 

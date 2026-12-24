@@ -1,0 +1,486 @@
+//! The speed and force of a step belong to its blade: "Your setting", the
+//! suggestion and the values the person typed.
+
+use crate::common;
+
+use common::{Dirs, dirs, import_svg, own_type, run, session};
+use flatcraft_core::document::{Step, StepId, ToolLike};
+use flatcraft_device::ProfileStore;
+use flatcraft_engine::Preferences;
+use flatcraft_engine::cutlog::CutEntry;
+use flatcraft_engine::jobs::freeze;
+use flatcraft_engine::machine_tools::NewTool;
+use flatcraft_engine::machines::{MachineId, blade_cut_m};
+use flatcraft_engine::materials::{
+    Backing, CutValues, OTHER_BLADE_GUESS, SaveFrom, StepAnswer, Through, job_card_lines,
+};
+use flatcraft_engine::session::{CommandError, Session};
+use flatcraft_materials::resolved::NO_DATA;
+use flatcraft_materials::setting::SettingState;
+use flatcraft_materials::{MaterialProfile, ValueSource};
+use serde_json::{Value, json};
+
+const GPGL: &str = "file-output-gpgl-cameo2";
+const JINKA: &str = "jinka-xl-pro-721";
+const RATCHET: &str = "silhouette-ratchet";
+const PAPER: &str = "copy-paper";
+const SAME_60: &str = "From your cuts with another 60° blade. Try a small test cut.";
+const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50"><rect width="50" height="50"/></svg>"#;
+
+/// File Output, a Cameo 2 to the material data, and a square of copy paper
+/// on it.
+fn ready(d: &Dirs) -> (Session, MachineId) {
+    let mut s = session(d);
+    let m = s.machines.for_profile(GPGL).unwrap().id.clone();
+    import_svg(&mut s, "square", SQUARE);
+    run(&mut s, "job.set_plotter", json!({ "id": GPGL }));
+    run(&mut s, "job.set_material", json!({ "id": PAPER }));
+    (s, m)
+}
+
+/// Another FlatCraft on the same config dir.
+fn again(d: &Dirs) -> Session {
+    let dir = d.config.path().to_path_buf();
+    let profiles = ProfileStore::load(&dir).unwrap();
+    Session::new(profiles, Preferences::default(), false, dir)
+}
+
+fn add_blade(s: &mut Session, m: &MachineId, angle_deg: f64, name: &str) -> String {
+    let new = NewTool::Blade {
+        angle_deg,
+        offset_mm: 0.4,
+        name: name.into(),
+    };
+    s.add_tool(m, new, None).unwrap()
+}
+
+/// The person picks the tool `id` for the step at `i`.
+fn pick(s: &mut Session, i: usize, id: &str) {
+    s.doc_mut().document.job.steps[i].tool_id = Some(id.into());
+}
+
+fn first(s: &Session) -> &Step {
+    s.doc().document.job.primary()
+}
+
+/// What the first step cuts with.
+fn cuts(s: &Session) -> MaterialProfile {
+    s.resolve_step(&s.doc().document, first(s)).unwrap()
+}
+
+/// Copy paper cut with the tool `blade`.
+fn with(s: &Session, m: &MachineId, blade: &str) -> MaterialProfile {
+    let mut step = Step::new(StepId(1), "a", PAPER);
+    step.tool_id = Some(blade.into());
+    let preset = s.profiles.plotter(GPGL).unwrap();
+    s.resolve_material(&step, &preset, Some(m)).unwrap()
+}
+
+fn set(s: &mut Session, v: Value) {
+    run(s, "job.set_overrides", v);
+}
+
+/// Cuts the design with the tool `blade` at `force`, and rates it.
+fn cut(s: &mut Session, blade: &str, force: u8, through: Through) -> CutEntry {
+    pick(s, 0, blade);
+    set(s, json!({ "force": force }));
+    run(s, "job.send", json!({}));
+    let entry = s.cut_log().entries.last().unwrap().clone();
+    let answer = StepAnswer {
+        step: 0,
+        through,
+        backing: (through == Through::Yes).then_some(Backing::No),
+        something_else: false,
+        blade_depth: None,
+    };
+    s.record_rating(&entry.id, &[answer], "", false).unwrap();
+    set(s, json!({ "clear": true }));
+    entry
+}
+
+#[test]
+fn a_new_blade_can_cut_every_shipped_material() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60");
+    let machine = s.machines.get(&m).unwrap().clone();
+    let data = &s.materials.data;
+    let mut all = data.types();
+    all.extend(data.products());
+    all.retain(|x| x.start.iter().any(|v| v.machine == "silhouette-cameo-2"));
+    assert!(all.len() > 10, "{}", all.len());
+    for x in all {
+        run(&mut s, "job.set_material", json!({ "id": x.id }));
+        pick(&mut s, 0, &sixty);
+        let start = (x.start.iter())
+            .find(|v| v.machine == "silhouette-cameo-2")
+            .unwrap();
+        let got = cuts(&s);
+        assert_eq!(
+            (got.speed, got.force, got.passes, got.source),
+            (
+                start.speed,
+                start.force,
+                start.passes,
+                ValueSource::Suggestion
+            ),
+            "{}",
+            x.id
+        );
+        assert_eq!(got.note.as_deref(), Some(OTHER_BLADE_GUESS), "{}", x.id);
+        assert_eq!(got.blade_depth, None, "{}: no cap setting", x.id);
+        let job = freeze(&s, s.doc().id(), &machine, None, None);
+        let job = job.unwrap_or_else(|e| panic!("{}: {e}", x.id));
+        assert_eq!(job.steps[0].blade.as_deref(), Some(&*sixty));
+        assert_eq!(job.steps[0].force, start.force);
+        // With the first blade nothing changes.
+        pick(&mut s, 0, RATCHET);
+        let ratchet = cuts(&s);
+        assert_eq!((ratchet.force, ratchet.note), (start.force, None));
+        assert_eq!(ratchet.blade_depth, start.blade_depth);
+    }
+}
+
+/// A cap setting or passes of the step ask for another pool: it is a first
+/// guess all the same.
+#[test]
+fn a_new_blade_keeps_its_guess_with_values_of_the_step() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60");
+    pick(&mut s, 0, &sixty);
+    s.doc_mut().document.job.steps[0].blade_setting = Some(4);
+    set(&mut s, json!({ "passes": 2 }));
+    let got = cuts(&s);
+    assert_eq!((got.force, got.passes), (10, 2));
+    assert_eq!(got.source, ValueSource::Suggestion);
+    assert_eq!(got.note.as_deref(), Some(OTHER_BLADE_GUESS));
+}
+
+#[test]
+fn another_angle_never_lends_its_cuts() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    // The same name says nothing about the angle.
+    let other = add_blade(&mut s, &m, 45.0, "Flock blade");
+    let sixty = add_blade(&mut s, &m, 60.0, "60");
+    let before = with(&s, &m, &sixty);
+    // The ratchet blade has no angle.
+    for blade in [&*other, RATCHET] {
+        for (force, through) in [
+            (12, Through::No),
+            (14, Through::Yes),
+            (15, Through::Yes),
+            (16, Through::Yes),
+        ] {
+            cut(&mut s, blade, force, through);
+        }
+        assert_eq!(with(&s, &m, blade).force, 16);
+        assert_eq!(with(&s, &m, &sixty), before, "{blade}");
+    }
+    s.remove_tool(&m, &other).unwrap();
+    assert_eq!(with(&s, &m, &sixty), before);
+}
+
+#[test]
+fn a_blade_of_the_same_angle_lends_its_cuts() {
+    for removed in [false, true] {
+        let d = dirs();
+        let (mut s, m) = ready(&d);
+        let old = add_blade(&mut s, &m, 60.0, "Old");
+        cut(&mut s, &old, 12, Through::No);
+        cut(&mut s, &old, 14, Through::Yes);
+        let new = add_blade(&mut s, &m, 60.0, "New");
+        if removed {
+            s.remove_tool(&m, &old).unwrap();
+            s = again(&d);
+            run(&mut s, "job.set_plotter", json!({ "id": GPGL }));
+            run(&mut s, "job.set_material", json!({ "id": PAPER }));
+            import_svg(&mut s, "square", SQUARE);
+        }
+        let got = with(&s, &m, &new);
+        assert_eq!(
+            (got.speed, got.force, got.source),
+            (5, 14, ValueSource::Suggestion),
+            "{removed}"
+        );
+        assert_eq!(got.note.as_deref(), Some(SAME_60));
+        assert_eq!(got.blade_depth, None);
+        // The Job card says the same, and calls it no setting.
+        let mut step = Step::new(StepId(1), "a", PAPER);
+        step.tool_id = Some(new.clone());
+        let preset = s.profiles.plotter(GPGL).unwrap();
+        let lines = job_card_lines(&s, &step, &preset, Some(&m));
+        assert_eq!(lines.setting, SettingState::None);
+        assert_eq!(lines.suggestion.unwrap().force, 14);
+        // The knife is new, whatever the other one cut.
+        s.put_tool_in(&m, &new).unwrap();
+        s.mark_new_blade(&m, Some(&new)).unwrap();
+        let metres = blade_cut_m(&s.cut_log(), s.machines.get(&m).unwrap());
+        assert_eq!(metres, Some(0.0));
+        // From its own first rating on only its own count: 14 is no more.
+        cut(&mut s, &new, 20, Through::No);
+        let own = with(&s, &m, &new);
+        assert_ne!(own.force, 14);
+        assert_eq!(own.note, None, "from its own cut");
+        cut(&mut s, &new, 25, Through::Yes);
+        let own = with(&s, &m, &new);
+        assert_eq!((own.force, own.source), (25, ValueSource::Setting));
+        if !removed {
+            assert_eq!(with(&s, &m, &old).force, 14);
+        }
+    }
+}
+
+/// The ratings alone, without one that makes a setting, count too.
+#[test]
+fn a_rating_without_a_setting_is_lent_too() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let old = add_blade(&mut s, &m, 60.0, "Old");
+    let new = add_blade(&mut s, &m, 60.0, "New");
+    cut(&mut s, &old, 14, Through::No);
+    let got = with(&s, &m, &new);
+    assert_eq!(got.force, with(&s, &m, &old).force);
+    assert!(got.force > 10, "{}", got.force);
+    assert_eq!(got.note.as_deref(), Some(SAME_60));
+}
+
+/// 0.4.0 wrote no angle: such an entry has that of its blade in the list,
+/// and none when the blade is not there.
+#[test]
+fn an_entry_without_an_angle_has_that_of_its_blade() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let line = |blade: &str, id: &str| {
+        json!({
+            "kind": "result",
+            "record": {
+                "schema": 1, "app": "0.4.0", "type": PAPER,
+                "machine": "silhouette-cameo-2", "mapping": "2026-11-30", "blade": blade,
+                "blade_depth": 2, "cut_intent": "through", "date": "2026-12",
+                "origin": "saved",
+                "cut": [{ "speed": 5, "force": 14, "passes": 1, "result": "worked" }],
+            },
+            "local": {
+                "id": id, "machine_id": m.0, "material": PAPER,
+                "at": "2026-12-01T10:00:00Z",
+            },
+        })
+    };
+    let text = format!("{}\n{}\n", line(RATCHET, "r1"), line("gone", "r2"));
+    std::fs::write(d.config.path().join("cut-log.jsonl"), &text).unwrap();
+    assert_eq!(s.cut_log().records().len(), 2);
+    assert!(s.cut_log().diagnostics.is_empty());
+    assert_eq!(cuts(&s).source, ValueSource::Setting);
+    // The person knows the angle of the blade that is there.
+    let new = NewTool::Blade {
+        angle_deg: 60.0,
+        offset_mm: 0.4,
+        name: "New".into(),
+    };
+    let new = s.add_tool(&m, new, Some(60.0)).unwrap();
+    let got = with(&s, &m, &new);
+    assert_eq!((got.force, got.note.as_deref()), (14, Some(SAME_60)));
+    assert_eq!(got.blade_depth, None, "the cap is one of the ratchet blade");
+    let seventy = add_blade(&mut s, &m, 70.0, "70");
+    assert_eq!(with(&s, &m, &seventy).force, 10);
+}
+
+#[test]
+fn ratings_with_an_own_blade_count_for_it() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60");
+    let suggested = |s: &Session| {
+        let mut step = Step::new(StepId(1), "a", PAPER);
+        step.tool_id = Some(sixty.clone());
+        let preset = s.profiles.plotter(GPGL).unwrap();
+        let lines = job_card_lines(s, &step, &preset, Some(&m));
+        lines.suggestion.unwrap().force
+    };
+    assert_eq!(suggested(&s), 10);
+    let entry = cut(&mut s, &sixty, 14, Through::Yes);
+    assert_eq!(entry.steps[0].blade.as_deref(), Some(&*sixty));
+    for s in [&s, &again(&d)] {
+        assert!(suggested(s) > 10, "{}", suggested(s));
+        assert_eq!(with(s, &m, &sixty).force, 14);
+        assert_eq!(with(s, &m, RATCHET).force, 10);
+        let log = s.cut_log();
+        let r = &log.records()[0];
+        assert_eq!(r.record.blade, sixty);
+        assert_eq!(r.local.angle_deg, Some(60.0));
+    }
+}
+
+/// A rating that worked is the setting of its blade: the typed force of a
+/// step with that blade goes, whatever blade is in the machine.
+#[test]
+fn a_rated_force_leaves_the_step_of_its_blade() {
+    for (blade_now, left) in [(0, None), (1, Some(14))] {
+        let d = dirs();
+        let (mut s, m) = ready(&d);
+        let blades = [60.0, 45.0].map(|a| add_blade(&mut s, &m, a, &a.to_string()));
+        pick(&mut s, 0, &blades[0]);
+        set(&mut s, json!({ "force": 14 }));
+        let path = d.out.path().join("rated.flatcraft");
+        run(&mut s, "project.save", json!({ "path": path }));
+        run(&mut s, "job.send", json!({}));
+        let entry = s.cut_log().entries.last().unwrap().id.clone();
+        pick(&mut s, 0, &blades[blade_now]);
+        common::rate_all(&mut s, &entry, true, "").unwrap();
+        assert_eq!(first(&s).force, left, "{blade_now}");
+        assert_eq!(first(&s).values_for.is_some(), left.is_some());
+    }
+}
+
+#[test]
+fn a_saved_setting_belongs_to_the_blade_of_the_step() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60");
+    let v = CutValues {
+        speed: 5,
+        force: 17,
+        passes: 1,
+        blade_depth: None,
+    };
+    let from = SaveFrom::Job { force_typed: false };
+    s.save_step_setting(PAPER, &m, Some(&sixty), v, from)
+        .unwrap();
+    assert_eq!(with(&s, &m, &sixty).source, ValueSource::Setting);
+    assert_eq!(with(&s, &m, &sixty).force, 17);
+    assert_eq!(with(&s, &m, RATCHET).force, 10);
+    assert_eq!(s.cut_log().records()[0].local.angle_deg, Some(60.0));
+}
+
+#[test]
+fn no_start_value_is_still_refused() {
+    let d = dirs();
+    own_type(d.config.path(), PAPER, "own-foil", "Foil", |t| {
+        t.split("[[start]]").next().unwrap().to_string()
+    });
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60");
+    run(&mut s, "job.set_material", json!({ "id": "own-foil" }));
+    pick(&mut s, 0, &sixty);
+    let got = cuts(&s);
+    assert_eq!(got.source, ValueSource::NoData);
+    assert_eq!(got.note.as_deref(), Some(NO_DATA));
+    let machine = s.machines.get(&m).unwrap().clone();
+    let error = freeze(&s, s.doc().id(), &machine, None, None).unwrap_err();
+    assert_eq!(error, CommandError::Refused(NO_DATA.into()));
+}
+
+#[test]
+fn a_plotter_without_material_data_keeps_its_values() {
+    let d = dirs();
+    let (mut s, _) = ready(&d);
+    let info = s.profiles.plotters().into_iter().find(|p| p.id == JINKA);
+    let m = s.machines.add(&info.unwrap(), false);
+    s.machines.save(d.config.path()).unwrap();
+    run(&mut s, "job.set_plotter", json!({ "id": JINKA }));
+    let before = cuts(&s);
+    let blades = [45.0, 60.0].map(|a| add_blade(&mut s, &m, a, &a.to_string()));
+    for blade in &blades {
+        pick(&mut s, 0, blade);
+        assert_eq!(cuts(&s), before);
+    }
+}
+
+/// The same material in both steps: a suggestion kept from one never
+/// answers for the other.
+#[test]
+fn two_steps_two_blades_two_suggestions() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60");
+    cut(&mut s, &sixty, 14, Through::Yes);
+    let other = import_svg(&mut s, "other", SQUARE);
+    run(&mut s, "steps.add", json!({ "ids": [other] }));
+    pick(&mut s, 0, RATCHET);
+    pick(&mut s, 1, &sixty);
+    for _ in 0..2 {
+        let doc = &s.doc().document;
+        let force = |i: usize| s.resolve_step(doc, &doc.job.steps[i]).unwrap().force;
+        assert_eq!([force(0), force(1)], [10, 14]);
+    }
+    let machine = s.machines.get(&m).unwrap().clone();
+    let job = freeze(&s, s.doc().id(), &machine, None, None).unwrap();
+    let got: Vec<_> = (job.steps.iter())
+        .map(|x| (x.blade.as_deref(), x.force))
+        .collect();
+    assert_eq!(got, [(Some(RATCHET), 10), (Some(&*sixty), 14)]);
+}
+
+#[test]
+fn typed_values_remember_their_blade() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let file = |s: &Session| serde_json::to_string(first(s)).unwrap();
+    set(&mut s, json!({ "force": 14 }));
+    assert!(!file(&s).contains("values_for"), "with one blade");
+    let sixty = add_blade(&mut s, &m, 60.0, "60");
+    let whose = |s: &Session| first(s).values_for.clone();
+    assert_eq!(whose(&s), None, "nobody typed anything");
+    set(&mut s, json!({ "force": 15 }));
+    assert_eq!(whose(&s).as_deref(), Some(RATCHET));
+    pick(&mut s, 0, &sixty);
+    // The value stays with another blade, and so does whose it is.
+    assert_eq!(first(&s).force, Some(15));
+    set(&mut s, json!({ "speed": null }));
+    assert_eq!(whose(&s).as_deref(), Some(RATCHET));
+    run(&mut s, "steps.set", json!({ "id": 1, "speed": 4 }));
+    assert_eq!(whose(&s), Some(sixty.clone()));
+    // A new step takes over the values, and whose they are.
+    let new = run(&mut s, "steps.add", json!({}))["id"].as_u64().unwrap();
+    let new = s.doc().document.job.step(StepId(new as u32)).unwrap();
+    assert_eq!((new.speed, &new.values_for), (Some(4), &Some(sixty)));
+    set(&mut s, json!({ "speed": null }));
+    assert!(whose(&s).is_some(), "the force is still there");
+    set(&mut s, json!({ "force": null }));
+    assert_eq!(whose(&s), None);
+    for clear in [
+        ("job.set_overrides", json!({ "clear": true })),
+        ("job.set_material", json!({ "id": "cardstock-light" })),
+        (
+            "steps.set",
+            json!({ "id": 1, "speed": null, "force": null, "passes": null }),
+        ),
+    ] {
+        set(&mut s, json!({ "speed": 4, "force": 9, "passes": 2 }));
+        assert!(whose(&s).is_some());
+        run(&mut s, clear.0, clear.1);
+        assert_eq!(whose(&s), None, "{}", clear.0);
+        assert!(!file(&s).contains("values_for"));
+    }
+}
+
+/// A step as 0.1.0 and 0.4.0 write it.
+#[test]
+fn a_step_of_an_older_flatcraft_loads() {
+    let old = r##"{"id":1,"name":"Cut","tool":"blade","material_id":"copy-paper","speed":5,"force":14,"passes":null,"strategy":"quality"}"##;
+    let step: Step = serde_json::from_str(old).unwrap();
+    assert_eq!((step.force, step.values_for.as_deref()), (Some(14), None));
+    let now = serde_json::to_string(&step).unwrap();
+    assert_eq!(now, old);
+}
+
+#[test]
+fn a_blade_of_another_computer() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60");
+    cut(&mut s, &sixty, 14, Through::Yes);
+    let step = &mut s.doc_mut().document.job.steps[0];
+    step.tool_id = Some("blade-of-another".into());
+    step.tool_name = "Theirs".into();
+    step.tool_like = Some(ToolLike {
+        angle_deg: Some(60.0),
+        ..ToolLike::default()
+    });
+    assert_eq!(cuts(&s), with(&s, &m, &sixty));
+    assert_eq!([cuts(&s).force, with(&s, &m, RATCHET).force], [14, 10]);
+    let preset = s.profiles.plotter(GPGL).unwrap();
+    assert_eq!(s.tool_of(first(&s), &preset, Some(&m)).offset_mm, Some(0.4));
+}

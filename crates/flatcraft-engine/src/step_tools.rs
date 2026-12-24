@@ -45,6 +45,11 @@ const SAME_ANGLE_DEG: f64 = 0.1;
 /// Float noise in a comparison of angles and offsets.
 const NOISE: f64 = 1e-9;
 
+/// Whether two blades have the same angle.
+pub(crate) fn same_angle(a: f64, b: f64) -> bool {
+    (a - b).abs() <= SAME_ANGLE_DEG + NOISE
+}
+
 /// `name` for a comparison: capitals and spaces do not matter.
 fn plain(name: &str) -> String {
     let words: Vec<&str> = name.split_whitespace().collect();
@@ -97,10 +102,7 @@ pub fn find_tool<'a>(
             };
             of_kind
                 .into_iter()
-                .filter(|t| {
-                    t.angle_deg
-                        .is_some_and(|a| (a - angle).abs() <= SAME_ANGLE_DEG + NOISE)
-                })
+                .filter(|t| t.angle_deg.is_some_and(|a| same_angle(a, angle)))
                 .reduce(|a, b| if apart(b) < apart(a) - NOISE { b } else { a })
         }
         Tool::Pen => {
@@ -168,6 +170,21 @@ impl Session {
                 of(tool, why)
             }),
         }
+    }
+
+    /// Whose values the person types for `step` of the active document now:
+    /// the id of its blade when its machine has several, else `None`.
+    pub(crate) fn typed_for(&self, step: &Step) -> Option<String> {
+        if step.tool != Tool::Blade {
+            return None;
+        }
+        let to = self.destination(self.doc().id()).ok()?;
+        let own = self.own_machine(&to.plotter, to.machine_id())?;
+        let m = self.machines.get(&own)?;
+        let several = m.tools.iter().filter(|t| t.is_blade()).count() > 1;
+        several
+            .then(|| self.tool_of(step, &to.plotter, to.machine_id()).id)
+            .flatten()
     }
 
     /// `plotter` as `step` cuts with it: with the offset of its blade.

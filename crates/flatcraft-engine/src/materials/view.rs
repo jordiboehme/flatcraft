@@ -454,7 +454,8 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
     let main = s.pool_of(&fm, &t, None, None);
     d.pools
         .push((main.clone(), s.suggestion_in(&fm, &t, &main)));
-    let input = s.fit_input(&log, &t);
+    let known = s.known(&log, &fm, &t);
+    let input = s.fit_input(&known, &t);
     for (key, _) in pool_weights(&input, &fm, &t.blade, fm.facts.cut_intent) {
         if key != main {
             let sug = s.suggestion_in(&fm, &t, &key);
@@ -463,7 +464,7 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
     }
     let ctx = ObsContext {
         materials: data,
-        own: log.records(),
+        own: &known.records,
         hidden: &data.own.hidden,
         this_machine_id: own_id,
         this_model: &t.file.id,
@@ -516,9 +517,10 @@ pub fn envelopes(s: &Session, machine: Option<&MachineId>) -> Vec<(String, Vec<(
                     let fm = s.fit_material(&m.id)?;
                     let key = s.pool_of(&fm, &t, None, None);
                     let sug = s.suggestion_in(&fm, &t, &key)?;
+                    let known = s.known(&log, &fm, &t);
                     let ctx = ObsContext {
                         materials: data,
-                        own: log.records(),
+                        own: &known.records,
                         hidden: &data.own.hidden,
                         this_machine_id: own_id,
                         this_model: &t.file.id,
@@ -669,6 +671,7 @@ pub fn add_force_ladder(
     step.force = None;
     step.passes = None;
     step.blade_setting = None;
+    step.values_for = None;
     let step_id = step.id;
     let active = doc.active_step();
     let st = s.doc_mut();
@@ -760,6 +763,8 @@ pub struct JobCardLines {
     /// The person's machine of `plotter`; `None` on a plotter FlatCraft
     /// does not drive (an export) or without a machine.
     pub machine: Option<MachineId>,
+    /// The blade of the step there, by the id its cuts have.
+    pub blade: Option<String>,
 }
 
 /// [`JobCardLines`] of `step` on `plotter`, resolved as
@@ -777,17 +782,19 @@ pub fn job_card_lines(
         suggestion: None,
         type_hint: None,
         machine: None,
+        blade: None,
     };
     let Some(m) = crate::materials::step_material(data, step, &s.prefs.default_material) else {
         return out;
     };
-    let Some(t) = s.target(plotter, machine) else {
+    let Some(t) = s.target_of(step, plotter, machine) else {
         return out;
     };
     out.machine = t.own.clone();
+    out.blade = t.own.as_ref().map(|_| t.blade.clone());
     let plain = crate::materials::plain_step(step);
     if let Some(own) = &t.own {
-        out.setting = s.your_setting(&m.id, own, Some(&plain));
+        out.setting = s.setting_with(&m.id, own, &t.blade, Some(&plain));
     }
     let key = s.pool_of(&m, &t, None, None);
     out.suggestion = s.suggestion_in(&m, &t, &key);
@@ -808,23 +815,28 @@ pub fn job_card_lines(
 }
 
 /// "Your setting" (only while it is active) and the suggestion (main pool)
-/// of the material `id` on the person's `machine`, else the machine of
-/// `plotter`. Both `None` on a plotter without a material machine.
+/// of the material `id` with the blade of `step` on the person's `machine`,
+/// else the machine of `plotter`. Both `None` on a plotter without a material machine.
 pub fn setting_and_suggestion(
     s: &Session,
     id: &str,
+    step: &Step,
     plotter: &PlotterProfile,
     machine: Option<&MachineId>,
 ) -> (Option<Setting>, Option<Suggestion>) {
-    let Some(t) = s.target(plotter, machine) else {
+    let Some(t) = s.target_of(step, plotter, machine) else {
         return (None, None);
     };
     let setting = t
         .own
         .as_ref()
-        .and_then(|o| match s.your_setting(id, o, None) {
+        .and_then(|o| match s.setting_with(id, o, &t.blade, None) {
             SettingState::Active(set) => Some(set),
             _ => None,
         });
-    (setting, s.suggestion(id, machine, plotter, None))
+    let suggestion = s.fit_material(id).and_then(|m| {
+        let key = s.pool_of(&m, &t, None, None);
+        s.suggestion_in(&m, &t, &key)
+    });
+    (setting, suggestion)
 }

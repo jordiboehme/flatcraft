@@ -99,6 +99,7 @@ fn own_cut(id: &str, force: u8, result: CutResult) -> OwnRecord {
             at: "2026-12-01T10:00:00Z".into(),
             note: String::new(),
             same_cut_as: None,
+            angle_deg: None,
         },
     }
 }

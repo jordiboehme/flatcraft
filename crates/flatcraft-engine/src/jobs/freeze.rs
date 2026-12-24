@@ -202,7 +202,6 @@ pub fn freeze(
     };
     let step_seed = whole.clone().or_else(|| seed.clone());
     let run = with_ladder(&doc, run, profile.force_range)?;
-    let blade = s.blade_for(&profile, Some(&machine.id));
     // Every step shares one sheet. A selection, or a run of a force ladder,
     // cuts something else than the document has: the rest of the document
     // lies on the sheet all the same, and may be cut already. A blade the
@@ -401,7 +400,9 @@ pub fn freeze(
             force: summary.force,
             passes: summary.passes,
             source,
-            blade: blade.clone().filter(|_| blade_on),
+            blade: s
+                .blade_of_step(step, &profile, Some(&machine.id))
+                .filter(|_| blade_on),
             blade_depth: crate::materials::step_depth(step, &material),
             cut_intent: blade_on.then_some(material.cut_intent),
             tool,
@@ -793,7 +794,7 @@ pub fn freeze_built(
             tool: ToolLine::of(step.tool, step.blade_setting, material.blade_depth),
             source,
             blade: s
-                .blade_for(&profile, Some(&machine.id))
+                .blade_of_step(&step, &profile, Some(&machine.id))
                 .filter(|_| blade_on),
             blade_depth: crate::materials::step_depth(&step, &material),
             cut_intent: blade_on.then_some(material.cut_intent),

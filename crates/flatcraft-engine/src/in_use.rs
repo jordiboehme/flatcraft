@@ -12,6 +12,7 @@
 use flatcraft_core::document::{Document, JobSettings, Step, Tool};
 use flatcraft_device::PlotterProfile;
 
+use crate::destination::Goes;
 use crate::machines::{self, MachineId};
 use crate::session::{DocState, Session};
 
@@ -154,6 +155,27 @@ impl Session {
         })
     }
 
+    /// The blade each step of `job` cuts with where the design goes: the one
+    /// the person picked for it or one like it, else the one in the machine.
+    fn blades_in_use(&self, job: &JobSettings, goes: &Goes) -> Vec<Option<BladeIn>> {
+        let picked = |s: &Step| s.tool == Tool::Blade && s.tool_id.is_some();
+        let own = (goes.values.as_ref()).and_then(|id| self.machines.get(id));
+        let plotter = (job.steps.iter().any(picked))
+            .then(|| self.profiles.plotter_unchecked(&goes.preset).ok())
+            .flatten();
+        let blade = |step: &Step| {
+            let (m, plotter) = own.zip(plotter.as_ref()).filter(|_| picked(step))?;
+            let id = self.tool_of(step, plotter, Some(&m.id)).id?;
+            let new_at = m.tool(&id)?.new_blade_at.clone();
+            Some(BladeIn {
+                id: Some(id),
+                new_at,
+            })
+        };
+        let of = |step| blade(step).or_else(|| goes.blade.clone());
+        job.steps.iter().map(of).collect()
+    }
+
     /// The open design `doc_id` got a pick and takes the preset of it in the
     /// very next command: between the two its values are in use nowhere.
     pub fn on_the_way(&mut self, doc_id: u64) {
@@ -184,8 +206,9 @@ impl Session {
             let goes = self.goes_to(doc.id());
             let on = goes.values.as_ref().and_then(|id| self.machines.get(id));
             let on = on.map(|m| m.name.clone());
+            let blades = self.blades_in_use(&doc.document.job, &goes);
             let doc = &mut self.docs[i];
-            for step in &doc.document.job.steps {
+            for (step, blade) in doc.document.job.steps.iter().zip(&blades) {
                 for (name, value) in values_of(step) {
                     let v = Value {
                         name,
@@ -194,7 +217,7 @@ impl Session {
                         tool: step.tool,
                         blade_setting: step.blade_setting,
                         machine: goes.values.clone(),
-                        blade: goes.blade.clone(),
+                        blade: blade.clone(),
                         allowed: goes.limits.is_none_or(|l| l.allow(name, value)),
                         plotter: doc.document.job.plotter_id.clone(),
                         on: on.clone(),
@@ -274,6 +297,7 @@ impl Session {
         let goes = self.goes_to(doc_id);
         let on = goes.values.as_ref().and_then(|id| self.machines.get(id));
         let on = on.map(|m| m.name.clone());
+        let blades = self.blades_in_use(&self.docs[i].document.job, &goes);
         let state = &mut self.docs[i];
         let plotter_id = state.document.job.plotter_id.clone();
         let mut from = None;
@@ -281,7 +305,7 @@ impl Session {
         let mut gone: Vec<&'static str> = Vec::new();
         let known = &state.in_use.values;
         let whole = state.document.job.steps.clone();
-        for step in &mut state.document.job.steps {
+        for (step, blade) in state.document.job.steps.iter_mut().zip(&blades) {
             let cut = step.clone();
             for (name, value) in values_of(&cut) {
                 let same = |v: &&Value| {
@@ -292,7 +316,7 @@ impl Session {
                         && v.blade_setting == cut.blade_setting
                 };
                 let here = |v: &Value| {
-                    v.machine == goes.values && BladeIn::same(v.blade.as_ref(), goes.blade.as_ref())
+                    v.machine == goes.values && BladeIn::same(v.blade.as_ref(), blade.as_ref())
                 };
                 // Without a machine a value was for no other one, unless it
                 // was in use on another one too.
@@ -323,6 +347,7 @@ impl Session {
                     gone.push(name);
                 }
             }
+            step.settle_values_for();
         }
         let order = ["speed", "force", "passes"];
         gone.sort_by_key(|n| order.iter().position(|o| o == n));

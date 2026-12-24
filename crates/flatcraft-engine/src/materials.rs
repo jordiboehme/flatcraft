@@ -1,6 +1,7 @@
 //! Material data glue: which material machine a plotter profile uses, the
 //! material database the session holds, and what a job step cuts with.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
@@ -8,12 +9,14 @@ use std::sync::{Mutex, PoisonError};
 use flatcraft_core::document::{Document, Step, Tool};
 use flatcraft_device::profile::{GpglDialect, PlotterProfile, Protocol, imitated_or_self};
 use flatcraft_device::store::ProfileStore;
-use flatcraft_materials::layers::MaterialRef;
+use flatcraft_materials::layers::{Kind, MaterialRef};
+use flatcraft_materials::mapping::Mapping;
 use flatcraft_materials::model::MachineFile;
 use flatcraft_materials::observe::PoolKey;
+use flatcraft_materials::record::{CutResult, OwnRecord};
 use flatcraft_materials::resolved::{
-    FitInput, NO_DATA, Ranges, Values, join_notes, pool_weights, start_key, start_of,
-    suggestion_for, suggestion_from_start,
+    FitInput, NO_DATA, Ranges, Values, join_notes, pool_weights, start_is_of_another_blade,
+    start_key, start_of, suggestion_for, suggestion_from_start,
 };
 use flatcraft_materials::setting::{SettingQuery, SettingState, choose_pool, other_pool_note};
 use flatcraft_materials::suggest::Suggestion;
@@ -21,8 +24,11 @@ use flatcraft_materials::{
     Database, MaterialProfile, Materials, OwnLayer, Timestamp, ValueSource, mapping,
 };
 
-use crate::machines::MachineId;
+use crate::cutlog::CutLog;
+use crate::machine_tools::MachineTool;
+use crate::machines::{Machine, MachineId, blade_id};
 use crate::session::{CommandError, CutLogKey, Session};
+use crate::step_tools::same_angle;
 
 mod own_materials;
 mod records;
@@ -49,9 +55,12 @@ pub fn material_machine_of(profiles: &ProfileStore, plotter_id: &str) -> Option<
 /// sees only the log: an HPGL entry rated through `record_rating_loaded`
 /// after it was archived still counts. A compaction keeps rated HPGL cuts
 /// in the log, so no other one does.
-pub(crate) fn setting_records(
-    log: &crate::cutlog::CutLog,
-) -> std::borrow::Cow<'_, [flatcraft_materials::record::OwnRecord]> {
+pub(crate) fn setting_records(log: &CutLog) -> Cow<'_, [OwnRecord]> {
+    setting_records_of(log, Cow::Borrowed(log.records()))
+}
+
+/// [`setting_records`] of `records`, which come from `log`.
+fn setting_records_of<'a>(log: &CutLog, records: Cow<'a, [OwnRecord]>) -> Cow<'a, [OwnRecord]> {
     let hpgl: std::collections::HashSet<&str> = log
         .entries
         .iter()
@@ -59,10 +68,10 @@ pub(crate) fn setting_records(
         .map(|e| e.id.as_str())
         .collect();
     if hpgl.is_empty() {
-        return std::borrow::Cow::Borrowed(log.records());
+        return records;
     }
-    std::borrow::Cow::Owned(
-        log.records()
+    Cow::Owned(
+        records
             .iter()
             .filter(|r| r.local.entry.as_deref().is_none_or(|e| !hpgl.contains(e)))
             .cloned()
@@ -195,6 +204,20 @@ pub fn invented_values(step: &Step, m: &MaterialProfile) -> bool {
 /// Why "Save as my setting" is dimmed while [`invented_values`] holds.
 pub const NOTHING_TO_SAVE: &str = "FlatCraft knows nothing about this material on this machine yet, so there are no values to save. Cut a test or a force ladder first, or type the force that works in the cut values.";
 
+/// The line of a suggestion for a blade without cuts that is only the start
+/// value the material has for another blade.
+pub const OTHER_BLADE_GUESS: &str = "A first guess, made for another blade. Try a small test cut.";
+
+/// The line of a suggestion for a blade without cuts that comes from the
+/// person's cuts with another blade of the angle `deg`.
+pub fn same_angle_guess(deg: f64) -> String {
+    let blade = crate::machine_tools::blade_name(deg);
+    format!("From your cuts with another {blade}. Try a small test cut.")
+}
+
+/// The name of a blade the person added and removed since.
+const REMOVED_BLADE: &str = "a blade you removed";
+
 /// The depth a step cuts at: its own blade setting, else the resolved
 /// depth of its material. A pen has none.
 pub fn step_depth(step: &Step, m: &MaterialProfile) -> Option<u8> {
@@ -212,7 +235,7 @@ pub(crate) type FitKey = (CutLogKey, u64, String, String, PoolKey);
 /// What a resolved step was computed from: the materials revision
 /// ([`Session::materials_revision`]), the profiles revision, the default
 /// material, the step's material id, type, name, blade setting and passes,
-/// the plotter, and the person's machine with its blade.
+/// the plotter, and the person's machine with the blade of the step.
 type ResolveKey = (
     u64,
     u64,
@@ -266,11 +289,21 @@ impl Clone for MaterialsState {
     }
 }
 
-/// The person's machine a fit is for, the material machine, and the blade.
+/// The person's machine a fit is for, the material machine, and the blade
+/// with its angle, when it is known.
 struct Target<'a> {
     own: Option<MachineId>,
     file: &'a MachineFile,
     blade: String,
+    angle_deg: Option<f64>,
+}
+
+/// The own records a fit of one material with one blade reads.
+struct Known<'a> {
+    records: Cow<'a, [OwnRecord]>,
+    /// The blade has no cuts of its own: `records` has those of blades with
+    /// the same angle as if they were its own.
+    lent: bool,
 }
 
 impl Session {
@@ -311,6 +344,18 @@ impl Session {
     ) -> Result<MaterialProfile, CommandError> {
         let to = self.destination_for(doc)?;
         self.resolve_material(step, &to.plotter, to.machine_id())
+    }
+
+    /// The blade id the cuts of `step` have in a job on `plotter`: that of
+    /// the blade the step uses ([`Session::tool_of`]), else as
+    /// [`Session::blade_for`] gives it.
+    pub fn blade_of_step(
+        &self,
+        step: &Step,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> Option<String> {
+        self.target_of(step, plotter, machine).map(|t| t.blade)
     }
 
     /// The blade a job on `plotter` cuts with (the person's `machine`, else
@@ -363,14 +408,148 @@ impl Session {
             .or_else(|| plotter.material_machine.clone())?;
         let file = self.materials.data.machine(&model)?;
         let own = self.own_machine(plotter, machine);
-        let blade = own
-            .as_ref()
-            .and_then(|id| self.machines.get(id))
-            .map_or_else(
-                || file.blades.first().cloned().unwrap_or_default(),
-                |m| m.blade_of(file),
-            );
-        Some(Target { own, file, blade })
+        let m = own.as_ref().and_then(|id| self.machines.get(id));
+        let blade = m.map_or_else(
+            || file.blades.first().cloned().unwrap_or_default(),
+            |m| m.blade_of(file),
+        );
+        let angle_deg = m.and_then(|m| m.blade_tool()?.angle_deg);
+        Some(Target {
+            own,
+            file,
+            blade,
+            angle_deg,
+        })
+    }
+
+    /// [`Session::target`] with the blade of `step`. A pen step has the one
+    /// of the machine.
+    fn target_of(
+        &self,
+        step: &Step,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> Option<Target<'_>> {
+        let mut t = self.target(plotter, machine)?;
+        if step.tool == Tool::Blade
+            && let Some(id) = self.tool_of(step, plotter, machine).id
+            && let Some(m) = t.own.as_ref().and_then(|own| self.machines.get(own))
+        {
+            t.blade = blade_id(&id, t.file).to_string();
+            t.angle_deg = m.tool(&id).and_then(|tool| tool.angle_deg);
+        }
+        Some(t)
+    }
+
+    /// The name of the blade `blade` (a blade id of a cut) for people: that
+    /// of the tool of `machine`, else the shipped one. The id of a blade that
+    /// was added says nothing to anybody.
+    pub fn blade_name(&self, machine: Option<&MachineId>, blade: &str) -> String {
+        let m = machine.and_then(|id| self.machines.get(id));
+        if let Some(tool) = m.and_then(|m| self.blade_tool_of(m, blade)) {
+            return tool.name.clone();
+        }
+        match self.materials.data.blade(blade) {
+            Some(b) => b.name.clone(),
+            None if crate::machine_tools::is_added_blade(blade) => REMOVED_BLADE.into(),
+            None => blade.to_string(),
+        }
+    }
+
+    /// Whether the blade `blade` (a blade id of a cut) is a shipped one or
+    /// one of the person's machines has it.
+    pub fn knows_blade(&self, blade: &str) -> bool {
+        self.materials.data.blade(blade).is_some()
+            || (self.machines.list.iter()).any(|m| self.blade_tool_of(m, blade).is_some())
+    }
+
+    /// The angle of the blade `blade` (a blade id of a cut) of `m`.
+    fn angle_of(&self, m: &Machine, blade: &str) -> Option<f64> {
+        self.blade_tool_of(m, blade)?.angle_deg
+    }
+
+    /// The tool of `m` whose cuts have the blade id `blade`.
+    fn blade_tool_of<'m>(&self, m: &'m Machine, blade: &str) -> Option<&'m MachineTool> {
+        let file = material_machine_of(&self.profiles, &m.profile_id)
+            .and_then(|model| self.materials.data.machine(&model));
+        let id = |t: &MachineTool| {
+            file.map_or(t.id.as_str(), |f| blade_id(&t.id, f))
+                .to_string()
+        };
+        let mut blades = m.tools.iter().filter(|t| t.is_blade());
+        blades.find(|t| id(t) == blade)
+    }
+
+    /// The own records for a fit of `m` on `t`. The person's cuts of `m` with
+    /// this very blade come first. While it has none, those of the blades
+    /// with the same angle on this machine count for it, also of one that was
+    /// removed. A blade with another angle, or with none that is known, never
+    /// lends any.
+    fn known<'l>(&self, log: &'l CutLog, m: &MaterialRef, t: &Target) -> Known<'l> {
+        let own = Known {
+            records: Cow::Borrowed(log.records()),
+            lent: false,
+        };
+        let machine = t.own.as_ref().and_then(|id| self.machines.get(id));
+        let Some((machine, angle)) = machine.zip(t.angle_deg) else {
+            return own;
+        };
+        let data = &self.materials.data;
+        let about = |r: &OwnRecord| {
+            let picked = data.canonical(&r.local.material);
+            picked == m.id
+                || m.kind == Kind::Type
+                    && (r.record.type_id == m.id
+                        || data.material_ref(picked).is_some_and(|x| x.type_id == m.id))
+        };
+        let says = |r: &OwnRecord| r.record.cut.iter().any(|c| c.result != CutResult::Other);
+        let here = |r: &&OwnRecord| r.local.machine_id == machine.id.0;
+        if (log.records().iter().filter(here))
+            .any(|r| r.record.blade == t.blade && says(r) && about(r))
+        {
+            return own;
+        }
+        let mut angles: HashMap<&str, Option<f64>> = HashMap::new();
+        let mut lends = |r: &'l OwnRecord| {
+            let blade = r.record.blade.as_str();
+            let of = r.local.angle_deg.or_else(|| {
+                *(angles.entry(blade)).or_insert_with(|| self.angle_of(machine, blade))
+            });
+            here(&r) && blade != t.blade && of.is_some_and(|a| same_angle(a, angle))
+        };
+        let lent: Vec<bool> = log.records().iter().map(&mut lends).collect();
+        if !lent.contains(&true) {
+            return own;
+        }
+        // A cap setting says nothing about a blade without that cap.
+        let has_cap = |id: &str| data.blade(id).is_some_and(|b| b.depth_range.is_some());
+        let records = log.records().iter().zip(lent).map(|(r, lent)| {
+            let mut r = r.clone();
+            if lent {
+                if has_cap(&r.record.blade) && !has_cap(&t.blade) {
+                    r.record.blade_depth = None;
+                }
+                r.record.blade.clone_from(&t.blade);
+            }
+            r
+        });
+        Known {
+            records: Cow::Owned(records.collect()),
+            lent: true,
+        }
+    }
+
+    /// The quiet line for the suggestion `s` of `m` on `t`: whose values it
+    /// has while the blade has no cuts of its own.
+    fn blade_note(&self, m: &MaterialRef, t: &Target, s: &Suggestion) -> Option<String> {
+        let other = start_is_of_another_blade(m, t.file, &t.blade);
+        let has_start = || start_of(m, t.file, &t.blade).is_some();
+        if s.counts.total == 0 && other {
+            return Some(OTHER_BLADE_GUESS.into());
+        }
+        let lent = self.known(&self.cut_log(), m, t).lent;
+        let theirs = lent && (s.counts.own > 0 || !has_start());
+        t.angle_deg.filter(|_| theirs).map(same_angle_guess)
     }
 
     /// The material an id names here, for the fit: the canonical id (a
@@ -393,22 +572,39 @@ impl Session {
     }
 
     /// "Your setting" for `material` on the person's `machine` with the
-    /// blade in it now, limited to the pool of `step` when it sets its
-    /// blade or passes. None on a machine FlatCraft does not drive.
+    /// blade in it now, or with that of `step`, limited to the pool of `step`
+    /// when it sets its cap or passes. None on a machine FlatCraft does not
+    /// drive.
     pub fn your_setting(
         &self,
         material: &str,
         machine: &MachineId,
         step: Option<&Step>,
     ) -> SettingState {
-        let Some(blade) = self.machine_blade(machine) else {
+        let of_step = step.and_then(|step| {
+            let m = self.machines.get(machine)?;
+            let preset = self.profiles.plotter(&m.profile_id).ok()?;
+            self.blade_of_step(step, &preset, Some(machine))
+        });
+        let Some(blade) = of_step.or_else(|| self.machine_blade(machine)) else {
             return SettingState::None;
         };
+        self.setting_with(material, machine, &blade, step)
+    }
+
+    /// "Your setting" for `material` on `machine` with `blade`.
+    fn setting_with(
+        &self,
+        material: &str,
+        machine: &MachineId,
+        blade: &str,
+        step: Option<&Step>,
+    ) -> SettingState {
         let log = self.cut_log();
         let q = SettingQuery {
             material,
             machine_id: &machine.0,
-            blade: &blade,
+            blade,
             step_depth: step.and_then(|s| s.blade_setting),
             step_passes: step.and_then(|s| s.passes),
         };
@@ -454,26 +650,27 @@ impl Session {
             step_depth,
             step_passes,
         };
+        let known = self.known(&log, m, t);
         let setting = if t.own.is_some() {
             flatcraft_materials::setting::your_setting(
                 &self.materials.data,
-                &setting_records(&log),
+                &setting_records_of(&log, Cow::Borrowed(&known.records)),
                 &q,
             )
         } else {
             SettingState::None
         };
         let intent = m.facts.cut_intent;
-        let input = self.fit_input(&log, t);
+        let input = self.fit_input(&known, t);
         let pools = pool_weights(&input, m, &t.blade, intent);
         let start = start_key(m, t.file, &t.blade, intent);
         choose_pool(&q, &setting, &pools, start.as_ref(), &t.blade, intent)
     }
 
-    fn fit_input<'a>(&'a self, log: &'a crate::cutlog::CutLog, t: &'a Target) -> FitInput<'a> {
+    fn fit_input<'a>(&'a self, known: &'a Known, t: &'a Target) -> FitInput<'a> {
         FitInput {
             materials: &self.materials.data,
-            own: log.records(),
+            own: &known.records,
             machine_id: t.own.as_ref().map_or("", |id| id.0.as_str()),
             machine: t.file,
             now: Timestamp::now(),
@@ -503,13 +700,56 @@ impl Session {
         if let Some(hit) = lock(&self.materials.cache) {
             return hit;
         }
-        let got = suggestion_for(&self.fit_input(&log, t), m, key);
+        let known = self.known(&log, m, t);
+        let mut got = suggestion_for(&self.fit_input(&known, t), m, key);
+        if let Some(s) = got.as_mut().filter(|_| known.lent) {
+            self.take_lent_setting(s, m, t, key, &setting_records_of(&log, known.records));
+        }
         self.materials
             .cache
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(fit_key, got.clone());
         got
+    }
+
+    /// The setting the person has with a blade of the same angle, as the
+    /// suggestion `s` for this one: it worked, so it is a better start than
+    /// what the fit makes of the cuts.
+    fn take_lent_setting(
+        &self,
+        s: &mut Suggestion,
+        m: &MaterialRef,
+        t: &Target,
+        key: &PoolKey,
+        lent: &[OwnRecord],
+    ) {
+        let q = SettingQuery {
+            material: &m.id,
+            machine_id: t.own.as_ref().map_or("", |id| id.0.as_str()),
+            blade: &t.blade,
+            step_depth: key.depth,
+            step_passes: Some(key.passes),
+        };
+        let state = flatcraft_materials::setting::your_setting(&self.materials.data, lent, &q);
+        let SettingState::Active(set) = state else {
+            return;
+        };
+        if set.blade_depth != key.depth {
+            return;
+        }
+        s.speed = set.speed;
+        s.force = set.force;
+        s.range = (s.range.0.min(set.force), s.range.1.max(set.force));
+        s.clip = None;
+        let speed = t.file.speed.as_ref().and_then(|a| Mapping::speed(a).ok());
+        if let Some(map) = speed {
+            s.speed_mm_s = Some(map.forward(f64::from(set.speed)).value);
+        }
+        let force = t.file.force.as_ref().and_then(|a| Mapping::force(a).ok());
+        if let Some(map) = force {
+            s.grams = map.forward(f64::from(set.force)).value;
+        }
     }
 
     /// What `step` cuts with on `plotter` (the person's `machine`, else the
@@ -536,7 +776,8 @@ impl Session {
             step.blade_setting,
             step.passes,
             plotter.id.clone(),
-            self.target(plotter, machine).map(|t| (t.own, t.blade)),
+            self.target_of(step, plotter, machine)
+                .map(|t| (t.own, t.blade)),
         );
         let lock = || {
             self.materials
@@ -592,7 +833,7 @@ impl Session {
         };
         let missing = found.missing;
 
-        let Some(t) = self.target(plotter, machine) else {
+        let Some(t) = self.target_of(step, plotter, machine) else {
             // No material machine (an export): the start value as written,
             // whatever machine it is for, else the plotter's lowest values.
             let values = match m.start.first() {
@@ -612,7 +853,7 @@ impl Session {
 
         let key = self.pool_of(&m, &t, step.blade_setting, step.passes);
         if let Some(own) = &t.own
-            && let SettingState::Active(s) = self.your_setting(&m.id, own, Some(step))
+            && let SettingState::Active(s) = self.setting_with(&m.id, own, &t.blade, Some(step))
         {
             let values = Values {
                 speed: s.speed,
@@ -626,7 +867,10 @@ impl Session {
             return Ok(MaterialProfile::new(data, &m, values, ranges));
         }
 
-        let mut shown = self.suggestion_in(&m, &t, &key).map(|s| (s, None));
+        let mut shown = self.suggestion_in(&m, &t, &key).map(|s| {
+            let note = self.blade_note(&m, &t, &s);
+            (s, note)
+        });
         if shown.is_none()
             && (step.blade_setting.is_some() || step.passes.is_some())
             && let Some(start) = start_of(&m, t.file, &t.blade)
@@ -641,8 +885,13 @@ impl Session {
             };
             if start_pool != key {
                 let log = self.cut_log();
-                let note = other_pool_note(&key, &start_pool);
-                shown = suggestion_from_start(&self.fit_input(&log, &t), &m, &key, start)
+                let note = if start_is_of_another_blade(&m, t.file, &t.blade) {
+                    OTHER_BLADE_GUESS.to_string()
+                } else {
+                    other_pool_note(&key, &start_pool)
+                };
+                let known = self.known(&log, &m, &t);
+                shown = suggestion_from_start(&self.fit_input(&known, &t), &m, &key, &start)
                     .map(|s| (s, Some(note)));
             }
         }

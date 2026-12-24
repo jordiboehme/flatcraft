@@ -50,6 +50,8 @@ pub struct JobContext {
     /// plotter's).
     pub machine: Option<MachineId>,
     pub machine_name: String,
+    /// The blade of the active step, by the id its cuts have.
+    pub blade: Option<String>,
     /// What the active step cuts with now: its material's values with the
     /// step's overrides over them.
     pub values: CutValues,

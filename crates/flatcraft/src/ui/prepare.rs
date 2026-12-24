@@ -1758,6 +1758,8 @@ pub struct Snapshot {
     /// the step's passes and blade setting), on the machine of the
     /// plotter: the Job card's first line.
     pub setting: flatcraft_materials::setting::SettingState,
+    /// The blade of the active step, by the id its cuts have.
+    pub blade: Option<String>,
     /// FlatCraft's suggestion for the same: the Job card's second line,
     /// whose values [`Snapshot::material_default`] holds without a
     /// setting.
@@ -2691,18 +2693,13 @@ fn recall_now(
         speed: step.speed.unwrap_or(m.speed),
         force: step.force.unwrap_or(m.force),
         passes: step.passes.unwrap_or(m.passes),
-        blade: s.blade_for(profile, Some(&machine.id)),
+        blade: s.blade_of_step(step, profile, Some(&machine.id)),
         blade_depth: flatcraft_engine::materials::step_depth(step, &m),
         cut_intent: Some(m.cut_intent),
         language,
         hpgl_speed,
     };
-    let name = |id: &str| {
-        s.materials
-            .data
-            .blade(id)
-            .map_or_else(|| id.to_string(), |b| b.name.clone())
-    };
+    let name = |id: &str| s.blade_name(Some(&machine.id), id);
     flatcraft_engine::recall::recall(log, here, &[now], &name)
 }
 
@@ -3412,6 +3409,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             material_cards: cards_cache.get(&s, plotter.as_ref(), values.as_ref(), &cut_log),
             picks: cards_cache.picks(&s, values.as_ref(), &cut_log),
             setting: job_lines.setting,
+            blade: job_lines.blade,
             suggestion: job_lines.suggestion,
             type_hint: job_lines.type_hint,
             machine: job_lines.machine,

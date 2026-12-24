@@ -285,6 +285,13 @@ fn tool_id(kind: &str) -> String {
     format!("{kind}-{}", cutlog::new_id())
 }
 
+/// Whether `id` is that of a blade the person added ([`tool_id`]).
+pub(crate) fn is_added_blade(id: &str) -> bool {
+    id.strip_prefix(BLADE)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|rest| rest.contains('-'))
+}
+
 /// The tool `id` of `tools`, if this FlatCraft can use it.
 fn usable<'a>(tools: &'a mut [MachineTool], id: &str) -> Result<&'a mut MachineTool, String> {
     match tools.iter_mut().find(|t| t.id == id && !id.is_empty()) {
