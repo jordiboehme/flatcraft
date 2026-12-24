@@ -829,7 +829,7 @@ fn every_command_that_takes_object_ids_takes_a_group_id() {
             // group the caller gave.
             Err(CommandError::InvalidParams(why))
                 if c.id() == "object.text_to_paths"
-                    && why == format!("{g} is not a text or a shape") => {}
+                    && why == format!("{g} is not a text, handwriting or a shape") => {}
             Err(e) => {
                 let text = e.to_string();
                 assert!(

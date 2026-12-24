@@ -34,6 +34,7 @@ mod export;
 mod groups;
 mod handwriting;
 mod handwriting_layout;
+mod handwriting_rest;
 mod host_jobs;
 mod hpgl_jobs;
 mod jinka_roll;

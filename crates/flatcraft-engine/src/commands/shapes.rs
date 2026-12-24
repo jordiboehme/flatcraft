@@ -100,8 +100,8 @@ pub fn out_of_range(name: &str, r: ShapeRef, index: &ShapeIndex) -> String {
 }
 
 /// The object `id` and the view of its shapes, for a command that works on
-/// them. Refused for a group, a test pattern, a linked outline, a text, a
-/// basic shape, a picture not traced yet and an object without lines; `NotFound` when there is no
+/// them. Refused for a group, a test pattern, a linked outline, a text,
+/// handwriting, a basic shape, a picture not traced yet and an object without lines; `NotFound` when there is no
 /// such object.
 pub fn target(s: &Session, id: u64) -> Result<(ObjectId, ShapesView), CommandError> {
     target_with(s, id, false)
@@ -137,6 +137,9 @@ fn target_with(
     }
     if o.text.is_some() {
         return Err(CommandError::Refused(crate::text::TEXT_NO_SHAPES.into()));
+    }
+    if o.handwriting.is_some() {
+        return Err(CommandError::Refused(crate::handwriting::NO_SHAPES.into()));
     }
     if o.basic_shape.is_some() && !basic_shape {
         return Err(CommandError::Refused(
@@ -916,6 +919,7 @@ fn run_break_apart(s: &mut Session, p: BreakApartParams, _: Origin) -> Result<Va
     let mut skipped: Vec<(ObjectId, String)> = Vec::new();
     let mut planned = Vec::new();
     let mut broke_text = false;
+    let mut broke_writing = false;
     for id in given {
         let o = s
             .doc()
@@ -930,6 +934,7 @@ fn run_break_apart(s: &mut Session, p: BreakApartParams, _: Origin) -> Result<Va
         match breakable(o) {
             Ok(parts) => {
                 broke_text |= o.text.is_some();
+                broke_writing |= o.handwriting.is_some();
                 planned.push(plan(o, parts)?);
             }
             Err(why) => skipped.push((id, why)),
@@ -962,8 +967,15 @@ fn run_break_apart(s: &mut Session, p: BreakApartParams, _: Origin) -> Result<Va
         .map(|(id, why)| json!({ "id": id.0, "why": why }))
         .collect();
     let mut out = json!({ "broken": broken, "skipped": skipped });
-    if broke_text {
-        out["note"] = crate::text::BROKE_TEXT.into();
+    let notes: Vec<&str> = [
+        broke_text.then_some(crate::text::BROKE_TEXT),
+        broke_writing.then_some(crate::handwriting::BROKE),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !notes.is_empty() {
+        out["note"] = notes.join(" ").into();
     }
     Ok(out)
 }
@@ -975,5 +987,5 @@ command!(
     mutates: true,
     params: BreakApartParams,
     run: run_break_apart,
-    description: "Splits objects into separate objects, one per shape (as object.shapes lists them), in one undo step (the window's Break apart). ids are objects or groups (a group stands for every object in it, at any depth); an empty list means the current selection. Each object breaks into its own new group named after it, which takes the object's place: in its group, if it had one, and in the drawing order. A part is a shape with its holes and keeps the line styles of its lines (see object.set_line_style): one style for all its lines becomes the part's own, else it takes the object's style and its other lines keep theirs; an island in a hole is a part of its own; outer lines of one path that cross stay one part. Shape changes are kept in the parts. Hidden shapes are left out and counted; a hidden hole stays filled. Parts are named \"<name> 1\" to \"<name> n\" in reading order on the mat (top to bottom, then left to right), sit in the group in the file's order, and keep the object's cut options, keep mode, visibility and Skip. They are plain shapes: no file link, no linked copies, no shape changes, and a retrace or reload no longer applies. A text (see object.text) breaks into one object per letter shape (the dot of an i is a part of its own), or, drawn as a centre line, one per line; the parts are plain shapes that cut the same lines, and the reply has note \"The text became shapes, one object per letter.\". Only the given linked copies break; the others stay linked. An outline that follows the object follows all its parts. The parts become the selection. An object that cannot be broken is left as it is and listed in skipped: a test pattern, a linked outline (detach it first), a basic shape (see object.add_basic_shape; \"Convert to paths to move parts of a shape.\": convert it with object.text_to_paths first), a picture not traced yet, an object without lines, an object with only one shape, one with more than 500 shapes, and an object with a projection or one that is a projection, as after Move lines to step (see shape.move_to_step; \"Some lines of this object are cut in another step. Move them back first, then break it apart.\"). Refused, and nothing changes, when none of them can be broken, with the first one's reason. Returns {broken: [{from (the object's id, now gone), group (the new group), parts: [id] (in the file's order), dropped_hidden (hidden shapes left out)}], skipped: [{id, why}]}, plus note when a text was broken. Breaking apart anything in an Auto-copy group (see group.auto_copy), a copy, an object of one or the whole group, is refused with \"Break apart does not work inside an Auto-copy group. Turn the group into a normal group first.\" (see group.make_plain).",
+    description: "Splits objects into separate objects, one per shape (as object.shapes lists them), in one undo step (the window's Break apart). ids are objects or groups (a group stands for every object in it, at any depth); an empty list means the current selection. Each object breaks into its own new group named after it, which takes the object's place: in its group, if it had one, and in the drawing order. A part is a shape with its holes and keeps the line styles of its lines (see object.set_line_style): one style for all its lines becomes the part's own, else it takes the object's style and its other lines keep theirs; an island in a hole is a part of its own; outer lines of one path that cross stay one part. Shape changes are kept in the parts. Hidden shapes are left out and counted; a hidden hole stays filled. Parts are named \"<name> 1\" to \"<name> n\" in reading order on the mat (top to bottom, then left to right), sit in the group in the file's order, and keep the object's cut options, keep mode, visibility and Skip. They are plain shapes: no file link, no linked copies, no shape changes, and a retrace or reload no longer applies. A text (see object.text) breaks into one object per letter shape (the dot of an i is a part of its own), or, drawn as a centre line, one per line; the parts are plain shapes that cut the same lines, and the reply has note \"The text became shapes, one object per letter.\". A handwriting (see object.handwriting) breaks into one object per stroke, with note \"The handwriting became shapes, one object per stroke.\". Only the given linked copies break; the others stay linked. An outline that follows the object follows all its parts. The parts become the selection. An object that cannot be broken is left as it is and listed in skipped: a test pattern, a linked outline (detach it first), a basic shape (see object.add_basic_shape; \"Convert to paths to move parts of a shape.\": convert it with object.text_to_paths first), a picture not traced yet, an object without lines, an object with only one shape, one with more than 500 shapes, and an object with a projection or one that is a projection, as after Move lines to step (see shape.move_to_step; \"Some lines of this object are cut in another step. Move them back first, then break it apart.\"). Refused, and nothing changes, when none of them can be broken, with the first one's reason. Returns {broken: [{from (the object's id, now gone), group (the new group), parts: [id] (in the file's order), dropped_hidden (hidden shapes left out)}], skipped: [{id, why}]}, plus note when a text or a handwriting was broken. Breaking apart anything in an Auto-copy group (see group.auto_copy), a copy, an object of one or the whole group, is refused with \"Break apart does not work inside an Auto-copy group. Turn the group into a normal group first.\" (see group.make_plain).",
 );

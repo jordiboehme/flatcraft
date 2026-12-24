@@ -822,7 +822,10 @@ fn convert_to_paths_names_a_text_or_a_shape() {
         Origin::User,
     ) {
         Err(CommandError::InvalidParams(why)) => {
-            assert_eq!(why, format!("{square} is not a text or a shape"));
+            assert_eq!(
+                why,
+                format!("{square} is not a text, handwriting or a shape")
+            );
         }
         other => panic!("{other:?}"),
     }

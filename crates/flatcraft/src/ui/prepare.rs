@@ -1521,6 +1521,8 @@ pub struct ObjView {
     pub shape_edits: bool,
     /// The words and their settings when it is a text.
     pub text: Option<flatcraft_core::text::Text>,
+    /// The words and their settings when it is handwriting.
+    pub handwriting: Option<flatcraft_core::handwriting::Handwriting>,
     /// The bridge when it is one: it cuts nothing of its own, and
     /// Arrange once never packs it.
     pub bridge: Option<flatcraft_core::bridge::Bridge>,
@@ -2981,6 +2983,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 shapes_pending,
                 shape_edits: o.shapes.is_some(),
                 text: o.text.clone(),
+                handwriting: o.handwriting.clone(),
                 bridge: o.bridge.clone(),
                 basic_shape: o.basic_shape.clone(),
                 step: o.step.0,

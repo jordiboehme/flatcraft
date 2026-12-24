@@ -1543,6 +1543,10 @@ impl Tool {
             Act::Reload if ribbon::reload_ids(snap).is_none() && all_texts(snap, ids) => {
                 Some(flatcraft_engine::text::TEXT_NO_FILE)
             }
+            // Nor has handwriting.
+            Act::Reload if ribbon::reload_ids(snap).is_none() && all_handwriting(snap, ids) => {
+                Some(flatcraft_engine::handwriting::NO_FILE)
+            }
             // Nor has a selection of basic shapes only.
             Act::Reload if ribbon::reload_ids(snap).is_none() && all_shapes(snap, ids) => {
                 Some(flatcraft_engine::commands::basic_shape::SHAPES_HAVE_NO_FILE)
@@ -1983,6 +1987,14 @@ pub fn all_shapes(snap: &Snapshot, ids: &[u64]) -> bool {
 pub fn all_texts(snap: &Snapshot, ids: &[u64]) -> bool {
     let mut leaves = ids.iter().flat_map(|id| snap.leaves_of(*id)).peekable();
     leaves.peek().is_some() && leaves.all(|l| snap.object(l).is_some_and(|o| o.text.is_some()))
+}
+
+/// Whether `ids` holds objects and every one of them (in groups too) is
+/// handwriting.
+pub fn all_handwriting(snap: &Snapshot, ids: &[u64]) -> bool {
+    let mut leaves = ids.iter().flat_map(|id| snap.leaves_of(*id)).peekable();
+    leaves.peek().is_some()
+        && leaves.all(|l| snap.object(l).is_some_and(|o| o.handwriting.is_some()))
 }
 
 /// The `object.break_apart` of Break apart on `ids`.

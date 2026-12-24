@@ -45,6 +45,12 @@ pub const CHANGED: &str =
     "The words were changed while FlatCraft wrote, so the new writing was not used. Try again.";
 pub const CLOSED: &str = "The project was closed while FlatCraft wrote, so nothing was changed.";
 pub const STOPPED: &str = "Stopped. The old writing stays.";
+/// What handwriting does not take, and why.
+pub const CUT_FIXED: &str = "Handwriting is drawn once along its strokes, so its line mode and strokes stay as they are. Convert it to paths to change them.";
+pub const NO_SHAPES: &str = "Handwriting has no shapes to edit. Convert it to paths first.";
+pub const NO_FILE: &str = "Handwriting has no file to reload.";
+/// The note of a break apart.
+pub const BROKE: &str = "The handwriting became shapes, one object per stroke.";
 
 /// How wide a letter not written yet is, in letter heights.
 const ESTIMATED_LETTER: f64 = 0.7;

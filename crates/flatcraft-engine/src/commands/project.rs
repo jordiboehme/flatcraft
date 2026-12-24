@@ -1090,6 +1090,35 @@ fn plain_broken_auto_groups(
     }
 }
 
+/// Handwriting with shape changes, which only an edit of the file by hand
+/// can make, becomes a plain drawing: what is seen stays, and the next
+/// writing cannot mix with the changes.
+fn plain_edited_handwriting(
+    document: &mut flatcraft_core::document::Document,
+    warnings: &mut Vec<String>,
+) {
+    let mut told: Vec<GroupId> = Vec::new();
+    for o in &mut document.objects {
+        if o.shapes.is_none() || o.handwriting.take().is_none() {
+            continue;
+        }
+        if let Source::Svg { name, .. } = &mut o.source {
+            *name = format!("{}.svg", o.name);
+        }
+        let first = o.link_group.is_none_or(|g| {
+            let first = !told.contains(&g);
+            told.push(g);
+            first
+        });
+        if first {
+            warnings.push(format!(
+                "'{}' had both handwriting and shape changes, so it is now a plain drawing with those changes.",
+                o.name
+            ));
+        }
+    }
+}
+
 /// What [`rebuild_loaded`] says about a loaded document: the warnings
 /// and the objects whose shape edits were not found again.
 #[derive(Debug, Default)]
@@ -1134,6 +1163,7 @@ fn rebuild_loaded(
     // cannot be is a plain shape from here on and rebuilt from its bytes.
     crate::offset::links::detach_broken_on_open(document, &mut warnings);
     keep_usable_edits(document, &mut warnings);
+    plain_edited_handwriting(document, &mut warnings);
     drop_damaged_bridges(document, &mut warnings);
     // Linked copies share one source: it is rebuilt once per group, and the
     // members share the geometry `Arc`. The first member's shape edits are
@@ -1171,6 +1201,12 @@ fn rebuild_loaded(
             if t.draw == flatcraft_core::text::Draw::CentreLine {
                 o.cut.mode = flatcraft_core::document::CutMode::AllLines;
             }
+        }
+        if o.handwriting.is_some() {
+            // Its strokes are drawn once, whatever the file says.
+            o.cut.mode = flatcraft_core::document::CutMode::AllLines;
+            o.cut.strokes = StrokeMode::CentreLine;
+            o.cut.auto_threshold_mm = None;
         }
         if o.offset.is_some() {
             // Built from its sources below, never from its cache SVG.
@@ -1290,11 +1326,13 @@ fn rebuild_loaded(
         // fonts give other shapes. A PDF's text arrives as outlines, so it
         // needs no fonts and is left out. A test pattern is made of paths only,
         // from its tests, and a text object's source holds its outlines as
-        // paths. A member unlinked on load was edited by hand; its saved
+        // paths, as handwriting holds its strokes. A member unlinked on load was edited by hand; its saved
         // bounds may belong to another source. The saved bounds are those
         // of the edited shapes.
-        let svg =
-            matches!(o.source, Source::Svg { .. }) && o.test_pattern.is_none() && o.text.is_none();
+        let svg = matches!(o.source, Source::Svg { .. })
+            && o.test_pattern.is_none()
+            && o.text.is_none()
+            && o.handwriting.is_none();
         if fonts_check
             && first
             && svg

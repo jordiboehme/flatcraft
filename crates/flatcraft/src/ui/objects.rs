@@ -50,6 +50,8 @@ fn badge_with(ui: &mut Ui, icon: Icon, name: &str, card: &str, colour: egui::Col
 pub fn kind_of(o: &ObjView) -> (Icon, &'static str) {
     if o.text.is_some() {
         (Icon::Text, "Text")
+    } else if o.handwriting.is_some() {
+        (Icon::SvgFile, "Handwriting")
     } else if o.is_bridge() {
         (Icon::Bridge, "Bridge")
     } else if let Some(shape) = &o.basic_shape {

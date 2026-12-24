@@ -152,10 +152,10 @@ pub(crate) fn ring_id(o: &Object, index: &ShapeIndex, ring: usize) -> RingId {
 }
 
 /// The style of ring `ring` of `o` as replies give it: its exception's
-/// `{kind, ...}`, or `"object"` when it has the object's style. A text has
-/// the object's style only.
+/// `{kind, ...}`, or `"object"` when it has the object's style. A text and
+/// handwriting have the object's style only.
 pub(crate) fn ring_style_json(o: &Object, index: &ShapeIndex, ring: usize) -> Value {
-    if o.text.is_some() {
+    if o.text.is_some() || o.handwriting.is_some() {
         return json!("object");
     }
     o.line_styles
@@ -176,9 +176,9 @@ pub(crate) fn style_json(style: &LineStyle) -> Value {
 
 /// The exceptions of `o` for `document.state`: `[{shape: {shape, hole?},
 /// style}]`, in the order they were set. One whose ring is not there is
-/// left out; a text has none.
+/// left out; a text and handwriting have none.
 pub(crate) fn exceptions_json(o: &Object) -> Value {
-    if o.line_styles.is_empty() || o.text.is_some() {
+    if o.line_styles.is_empty() || o.text.is_some() || o.handwriting.is_some() {
         return json!([]);
     }
     let index = index_now(o);

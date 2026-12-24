@@ -1306,12 +1306,16 @@ pub fn item_why(
         .iter()
         .any(|o| o.link.is_some() && !st.sources.broken(o.id));
     let menu = || item.why(snap, st, ids);
-    // A text has no file to read again, reconnect or trace.
+    // A text or handwriting has no file to read again, reconnect or trace.
+    let written = !objs.is_empty() && objs.iter().all(|o| o.handwriting.is_some());
     let texts = !objs.is_empty() && objs.iter().all(|o| o.text.is_some());
     let shapes = !objs.is_empty() && objs.iter().all(|o| o.basic_shape.is_some());
     match item {
         Item::Reload | Item::Reconnect | Item::TraceAgain if texts => {
             Some(flatcraft_engine::text::TEXT_NO_FILE)
+        }
+        Item::Reload | Item::Reconnect | Item::TraceAgain if written => {
+            Some(flatcraft_engine::handwriting::NO_FILE)
         }
         // Nor has a basic shape.
         Item::Reload | Item::Reconnect | Item::TraceAgain if shapes => {

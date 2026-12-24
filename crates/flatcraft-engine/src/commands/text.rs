@@ -744,14 +744,15 @@ fn run_text_to_paths(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, 
     let given = resolve_ids(s, &p.ids)?;
     let doc = &mut s.doc_mut().document;
     // Drawings among them (a selection or a group may hold some) are
-    // passed by; only when there is no text or basic shape at all is it
-    // refused.
+    // passed by; only when there is no text, handwriting or basic shape at
+    // all is it refused.
     let texts: Vec<ObjectId> = given
         .iter()
         .copied()
         .filter(|id| {
-            doc.get(*id)
-                .is_some_and(|o| o.text.is_some() || o.basic_shape.is_some())
+            doc.get(*id).is_some_and(|o| {
+                o.text.is_some() || o.handwriting.is_some() || o.basic_shape.is_some()
+            })
         })
         .collect();
     if given
@@ -787,6 +788,7 @@ fn run_text_to_paths(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, 
         // their middle (strokes centre_line), now as a plain choice that
         // object.set_cut_options can change.
         o.text = None;
+        o.handwriting = None;
         // The source of a basic shape is its path on a page; an open
         // anchors a plain object by that page, so the frame becomes it
         // (a line's page is as high as its stroke). The place stays.
@@ -797,7 +799,7 @@ fn run_text_to_paths(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, 
         crate::offset::object::take_black(o);
         // Its lines are named by key from now on, as in any drawing.
         crate::line_styles::index_to_ring(o);
-        // Its linked copies stay texts or shapes.
+        // Its linked copies stay what they are.
         o.link_group = None;
         let Source::Svg { name, .. } = &mut o.source else {
             return Err(CommandError::Failed(format!(
@@ -823,7 +825,7 @@ command!(
     mutates: true,
     params: IdsParams,
     run: run_text_to_paths,
-    description: "Makes text objects (see object.text) and basic shapes (see object.add_basic_shape) plain SVG objects, in one undo step (the window's Convert to paths): each keeps its geometry, place, size and cut options, so it cuts the same lines as before, but its words, font and settings (a shape's width, height, corners, sides, points or depth) can no longer change. Its source keeps the letters' outlines or the shape's path and is named \"<name>.svg\". From then on it is an object like any imported drawing: the shape commands (object.shapes, shape.*) and object.break_apart work on it, a resize changes its scale, and object.set_cut_options can change its strokes and line mode (a text's paths stay cut once along their middle, strokes centre_line, and a line stays in all_lines with strokes centre_line, until that changes). Nothing is shaped, so the font need not be installed and FlatCraft need not have found the fonts of this computer yet. ids: objects or groups (a group stands for every object in it); an empty list means the current selection. Objects that are neither texts nor basic shapes are passed by; refused with \"{id} is not a text or a shape\" when none of them is one. A linked copy (see object.copies) leaves its set of linked copies: the others stay texts or shapes and stay linked to each other. A projection (see object.project) follows its original's shape, so one among them is refused with \"A projection follows its original's shape, so it cannot be converted to paths. Convert the original, or detach the projection from it first.\". A text or shape in an Auto-copy group (see group.auto_copy) is refused with \"The copies of an Auto-copy group stay linked. Turn it into a normal group or ungroup it first to unlink them.\". Returns {ids: [the objects converted]}.",
+    description: "Makes text objects (see object.text), handwriting (see object.handwriting) and basic shapes (see object.add_basic_shape) plain SVG objects, in one undo step (the window's Convert to paths): each keeps its geometry, place, size and cut options, so it cuts the same lines as before, but its words, font and settings (a handwriting's words, size, spacing, align and neatness, a shape's width, height, corners, sides, points or depth) can no longer change. Its source keeps the letters' outlines, the strokes of the handwriting or the shape's path and is named \"<name>.svg\". From then on it is an object like any imported drawing: the shape commands (object.shapes, shape.*) and object.break_apart work on it, a resize changes its scale, and object.set_cut_options can change its strokes and line mode (a text's paths stay cut once along their middle, strokes centre_line, and a line stays in all_lines with strokes centre_line, until that changes). Nothing is shaped, so the font need not be installed and FlatCraft need not have found the fonts of this computer yet. ids: objects or groups (a group stands for every object in it); an empty list means the current selection. Objects that are no text, handwriting or basic shape are passed by; refused with \"{id} is not a text, handwriting or a shape\" when none of them is one. A linked copy (see object.copies) leaves its set of linked copies: the others stay texts or shapes and stay linked to each other. A projection (see object.project) follows its original's shape, so one among them is refused with \"A projection follows its original's shape, so it cannot be converted to paths. Convert the original, or detach the projection from it first.\". A text or shape in an Auto-copy group (see group.auto_copy) is refused with \"The copies of an Auto-copy group stay linked. Turn it into a normal group or ungroup it first to unlink them.\". Returns {ids: [the objects converted]}.",
 );
 
 // ---------------------------------------------------------------- fonts.list

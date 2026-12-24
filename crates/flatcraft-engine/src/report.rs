@@ -836,8 +836,11 @@ fn measure(input: &JobInput, o: &JobObject, options: &CutOptions, min_feature: f
         // has area: a filled straight line is a line.
         let filled = p.paint.fill.is_some() && with_area.contains(&i);
         let (open, gaps) = open_count(cut.clone(), filled, gap_limit);
-        m.open += open + gaps;
-        m.gaps += gaps;
+        // A pen stroke that ends near its start is no open shape.
+        if !o.handwriting {
+            m.open += open + gaps;
+            m.gaps += gaps;
+        }
         for s in cut.flat_map(subs) {
             m.total += 1;
             if s.closed {
@@ -1672,7 +1675,9 @@ fn find_cut_nowhere(doc: &flatcraft_core::document::Document) -> Vec<NowhereIssu
         let whole = family.iter().all(|&m| {
             fam.get(doc, m).is_none_or(|x| {
                 x.line_style == LineStyle::None
-                    && (x.text.is_some() || x.line_styles.list.is_empty())
+                    && (x.text.is_some()
+                        || x.handwriting.is_some()
+                        || x.line_styles.list.is_empty())
             })
         });
         let name = quoted(&o.name);
@@ -1688,7 +1693,11 @@ fn find_cut_nowhere(doc: &flatcraft_core::document::Document) -> Vec<NowhereIssu
                 command: "object.set_line_style".into(),
                 args: json!({ "ids": [o.id.0], "style": "cut" }),
             })
-        } else if o.text.is_none() && o.offset.is_none() && o.test_pattern.is_none() {
+        } else if o.text.is_none()
+            && o.handwriting.is_none()
+            && o.offset.is_none()
+            && o.test_pattern.is_none()
+        {
             let index = crate::shapes::view::index_now(o);
             let shapes: Vec<_> = rings.iter().map(|&r| index.ref_of(r)).collect();
             let style = if o.line_style == LineStyle::None {
@@ -1915,9 +1924,9 @@ pub const THIN_TEXT_STRIPS_HINT: &str = "Both edges of such a strip are cut, but
 
 /// Whether the window can go inside `o` to edit its shapes, as
 /// `commands::shapes::target` allows: not a test pattern, not a linked
-/// outline, not a text, not a basic shape.
+/// outline, not a text or handwriting, not a basic shape.
 fn can_edit_shapes(o: &JobObject) -> bool {
-    o.test_pattern.is_none() && o.outline.is_none() && !o.text && !o.basic_shape
+    o.test_pattern.is_none() && o.outline.is_none() && !o.text && !o.handwriting && !o.basic_shape
 }
 
 /// The thin strips between two shapes of `o` ([`thin_strips`]), on the
