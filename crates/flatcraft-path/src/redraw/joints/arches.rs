@@ -22,7 +22,7 @@
 
 use kurbo::{Point, Vec2};
 
-use super::{Arm, CLEAR, Net, SHARP_REACH, crossing, is_start};
+use super::{Arm, CLEAR, MEETS, Net, SHARP_REACH, crossing, is_start};
 use crate::grid::segment_distance;
 use crate::redraw::{Line, Path, RUN, STEP, TAPER_DEG, turn};
 use crate::skeleton::End;
@@ -57,6 +57,10 @@ const FLARE: f64 = 0.15;
 /// skeleton leaves the stem.
 const REACHES: f64 = 1.2;
 
+/// The line of an arch that bends into the top of a stem goes at least this
+/// many `w` over the joint there.
+const OVER: f64 = 0.5;
+
 /// A new line from a junction to its arch that has more than this share of
 /// its direction along the stem can slant across the stem...
 const SLANTS: f64 = 0.42;
@@ -77,7 +81,7 @@ const CAP: f64 = 0.85;
 
 /// A stroke that leaves its stem at least this far from it, degrees, is a
 /// bar: the two make a corner...
-const BAR_DEG: f64 = 72.0;
+pub(super) const BAR_DEG: f64 = 72.0;
 
 /// ...and it turns less than this from the cap of that stem, degrees: the
 /// cap is its outer edge.
@@ -444,6 +448,9 @@ impl Net<'_> {
         for j in 0..self.joint.len() {
             if self.joint[j] == j {
                 self.move_to_arch(j);
+                if self.bows {
+                    self.find_arch_at_shoulder(j);
+                }
             }
         }
     }
@@ -476,6 +483,44 @@ impl Net<'_> {
             if self.clear(at, f.begins) {
                 self.resumes[f.branch][f.end] = Some(f.from);
             }
+        }
+    }
+
+    /// Finds the second arch of an "m". Its stem does not run through the
+    /// joint `j`: the first arch ends there and bends into it. The line of
+    /// that one, read beside the stem, still goes far over the joint, and
+    /// that of the second one leads to it.
+    fn find_arch_at_shoulder(&mut self, j: usize) {
+        let &[side] = &self.meetings[j].sides[..] else {
+            return;
+        };
+        let (line, width) = (self.straight(side).line, self.straight(side).width);
+        // A bar is no stem: the waist of a "B" has two equal bowls.
+        if line.u.x.abs() > line.u.y.abs() {
+            return;
+        }
+        let (at, out) = (self.meetings[j].at, self.out(side, &line));
+        let arms = self.arms(j);
+        let read = arms.iter().filter(|a| a.side.is_none()).map(|arm| {
+            let way = self.way_of(arm);
+            let (joint, arch, d) = self.arch_line(&way, &line, width, None)?;
+            Some((arm, way, arch, d, (joint - at).dot(out) / self.w))
+        });
+        let Some([a, b]) = read
+            .collect::<Option<Vec<_>>>()
+            .and_then(|r| <[_; 2]>::try_from(r).ok())
+        else {
+            return;
+        };
+        let (shoulder, (arm, way, arch, d, over)) = if a.4 > b.4 { (a, b) } else { (b, a) };
+        if shoulder.4 >= OVER
+            && over.abs() <= MEETS
+            && arch.u.dot(out) >= BAR_DEG.to_radians().cos()
+            && line.u.cross(shoulder.2.u) * line.u.cross(arch.u) < 0.0
+            && d <= self.room(arm, &way, arch.u)
+            && self.clear(at, arch.p)
+        {
+            self.resumes[arm.branch][usize::from(!arm.at_start)] = Some(self.place(&way, d));
         }
     }
 

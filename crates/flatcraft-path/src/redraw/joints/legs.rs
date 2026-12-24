@@ -48,7 +48,7 @@ fn end_of_leg(dots: &[Dot], from: usize) -> usize {
             p: dots[k].at,
             u: way(k).normalize(),
         };
-        dots[k].straight && !is_upright(&line)
+        dots[k].is_straight() && !is_upright(&line)
     };
     let mut to = from + 1;
     while slanted(to)

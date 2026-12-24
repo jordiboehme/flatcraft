@@ -10,9 +10,11 @@
 //! "X" go; pieces on one line are linked into a [`Straight`]; every place
 //! where straights meet is a [`Meeting`]; the straights are aimed at their
 //! meetings; the branches are drawn from that, and a leg with slight kinks
-//! becomes one line (`joints/legs.rs`).
+//! becomes one line (`joints/legs.rs`) and an arch leaves its stem in a curve
+//! (`joints/bows.rs`).
 
 mod arches;
+mod bows;
 mod drawing;
 mod legs;
 mod points;
@@ -113,16 +115,18 @@ struct Arm {
 
 /// The skeleton `s`, whose branches are `traced`, with its strokes drawn
 /// straight from meeting to meeting. Also gives the points added on purpose,
-/// which the skeleton does not reach.
+/// which the skeleton does not reach. With `bows` every arch leaves its stem
+/// in a curve; `None` when one of them has no room for it.
 pub(super) fn draw(
     s: &Skeleton,
     traced: &[Traced],
     edges: &Edges,
     w: f64,
     lost_ends: bool,
-) -> (Skeleton, Vec<[f64; 2]>) {
+    bows: bool,
+) -> Option<(Skeleton, Vec<[f64; 2]>)> {
     let mut net = Net::of(s, traced, edges, w);
-    net.lost_ends = lost_ends;
+    (net.lost_ends, net.bows) = (lost_ends, bows);
     net.remove_bridges();
     net.continue_over_bridges();
     loop {
@@ -132,7 +136,7 @@ pub(super) fn draw(
         net.aim();
         if !net.remove_backward_bridge() {
             net.find_arches();
-            return (net.drawn(), net.added());
+            return Some((net.drawn()?, net.added()));
         }
     }
 }
@@ -158,6 +162,8 @@ struct Net<'a> {
     w: f64,
     /// Whether stems get back an end the skeleton has lost.
     lost_ends: bool,
+    /// Whether arches leave their stems in a curve.
+    bows: bool,
     pieces: Vec<Piece>,
     /// Per branch the indices of its pieces.
     of_branch: Vec<Vec<usize>>,
@@ -191,6 +197,7 @@ impl<'a> Net<'a> {
             edges,
             w,
             lost_ends: true,
+            bows: true,
             pieces: Vec::new(),
             of_branch: vec![Vec::new(); traced.len()],
             joint: (0..s.junctions.len()).collect(),

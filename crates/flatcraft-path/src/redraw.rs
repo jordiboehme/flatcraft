@@ -6,11 +6,12 @@
 //! the letter's edges: where a stroke lies between two straight edges, its
 //! line is exactly the middle of the two. A stem beside an arch is known
 //! from its flat end (`redraw/stems.rs`). Where strokes meet, they meet in
-//! one point (`redraw/joints.rs`), and an arch leaves its stem in its own
-//! direction (`redraw/joints/arches.rs`). What lies between the straight
-//! strokes is smoothed (`redraw/curves.rs`). A dot that is longer than wide
-//! has a line of its own ([`dash()`]). In the end the new line is compared
-//! with the old one (`redraw/check.rs`): where it is in doubt, the old one
+//! one point (`redraw/joints.rs`), and an arch leaves its stem in a curve
+//! (`redraw/joints/arches.rs` and `redraw/joints/bows.rs`). What lies
+//! between the straight strokes is smoothed (`redraw/curves.rs`). A dot that
+//! is longer than wide has a line of its own ([`dash()`]). In the end the
+//! new line is compared with the old one (`redraw/check.rs`): where it is in
+//! doubt, the arches go straight to their stems, and then the old one
 //! is the better choice.
 //!
 //! All lengths are shares of `w`, the mean stroke width of the letter, so
@@ -134,11 +135,21 @@ fn draw_again<R: AsRef<[[f64; 2]]>>(
         .iter()
         .map(|b| trace(b, &edges, w))
         .collect::<Option<Vec<_>>>()?;
-    let (new, ends) = joints::draw(s, &traced, &edges, w, lost_ends);
-    let finite = |p: &[f64; 2]| p[0].is_finite() && p[1].is_finite();
-    let all_finite = new.junctions.iter().all(finite)
-        && new.branches.iter().all(|b| b.points.iter().all(finite));
-    (all_finite && check::fault(s, &new, &edges.grid, w, &ends).is_none()).then_some(new)
+    let draw = |bows| joints::draw(s, &traced, &edges, w, lost_ends, bows);
+    let good = |(new, ends): &(Skeleton, Vec<[f64; 2]>)| {
+        let finite = |p: &[f64; 2]| p[0].is_finite() && p[1].is_finite();
+        new.junctions.iter().all(finite)
+            && new.branches.iter().all(|b| b.points.iter().all(finite))
+            && check::fault(s, new, &edges.grid, w, ends).is_none()
+    };
+    curved_or_straight(draw, good).map(|(new, _)| new)
+}
+
+/// A letter whose arches leave their stems in a curve (`draw(true)`), or
+/// go straight to them where that is not `good`.
+fn curved_or_straight<T>(draw: impl Fn(bool) -> Option<T>, good: impl Fn(&T) -> bool) -> Option<T> {
+    let drawn = |bows| draw(bows).filter(&good);
+    drawn(true).or_else(|| drawn(false))
 }
 
 /// A straight line without ends.
@@ -707,6 +718,18 @@ mod tests {
             line.reverse();
         }
         line
+    }
+
+    #[test]
+    fn a_letter_refused_with_curves_keeps_its_straight_arches() {
+        let draw = |bows: bool| Some(if bows { "curved" } else { "straight" });
+        let but = |bad: &'static [&str]| curved_or_straight(draw, |s| !bad.contains(s));
+        assert_eq!(but(&[]), Some("curved"));
+        assert_eq!(but(&["curved"]), Some("straight"));
+        assert_eq!(but(&["curved", "straight"]), None);
+        // An arch without room for a curve.
+        let no_room = |bows: bool| (!bows).then_some("straight");
+        assert_eq!(curved_or_straight(no_room, |_| true), Some("straight"));
     }
 
     #[test]

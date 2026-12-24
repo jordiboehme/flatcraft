@@ -3,7 +3,7 @@
 use kurbo::Point;
 
 use super::super::curves::{self, Dot, Stroke};
-use super::{CLEAR, Net, is_start, legs};
+use super::{CLEAR, Net, bows, is_start, legs};
 use crate::grid::segment_distance;
 use crate::redraw::check::BESIDE;
 use crate::redraw::{Line, MAX_SAMPLES, SAME_POINT, STEP};
@@ -13,7 +13,8 @@ impl Net<'_> {
     /// The branches that are left, drawn, and the junctions that are left.
     /// Where a stem has an end beyond its arch, their joint is a new
     /// junction and the way to that end a new branch, both after the others.
-    pub(super) fn drawn(&self) -> Skeleton {
+    /// `None` when an arch should leave its stem in a curve and cannot.
+    pub(super) fn drawn(&self) -> Option<Skeleton> {
         let mut index = vec![0; self.joint.len()];
         let mut junctions = Vec::new();
         for (j, joint) in self.joint.iter().enumerate() {
@@ -63,9 +64,12 @@ impl Net<'_> {
         strokes.extend(added);
         remove_doubled_ends(&mut strokes, &mut junctions, self.w);
         legs::straighten(&mut strokes, self.edges, self.w);
+        if self.bows && !bows::bow(&mut strokes, &mut junctions, self.edges, self.w) {
+            return None;
+        }
         curves::smooth(&mut strokes, &mut junctions, self.w);
         let point = |p: Point| [p.x, p.y];
-        Skeleton {
+        Some(Skeleton {
             branches: strokes
                 .into_iter()
                 .map(|s| Branch {
@@ -75,7 +79,7 @@ impl Net<'_> {
                 })
                 .collect(),
             junctions: junctions.into_iter().map(point).collect(),
-        }
+        })
     }
 
     /// Adds the points to `out` a stroke needs between its ends `a` and `z`
@@ -199,7 +203,7 @@ impl Net<'_> {
                 out.push(Dot::curve(at));
                 done = by;
                 if let Some(from) = resumes[0] {
-                    out.push(Dot::straight(path.point(from)));
+                    out.push(Dot::arch(path.point(from)));
                     done = from;
                 }
             }
@@ -242,7 +246,7 @@ impl Net<'_> {
                     } else {
                         between(done, arch.from, &mut out);
                         out.push(Dot::curve(path.point(arch.from)));
-                        out.push(Dot::straight(arch.joint));
+                        out.push(Dot::arch(arch.joint));
                     }
                     tips.extend(arch.end.map(|end| (arch.joint, end)));
                 } else {
@@ -272,7 +276,7 @@ impl Net<'_> {
             }
             done = run.to;
             if let Some(arch) = self.arches[2 * p + 1] {
-                out.push(Dot::straight(path.point(arch.from)));
+                out.push(Dot::arch(path.point(arch.from)));
                 done = arch.from;
             }
         }
@@ -284,7 +288,7 @@ impl Net<'_> {
                 if let Some(from) = resumes[1] {
                     between(done, from, &mut out);
                     out.push(Dot::curve(path.point(from)));
-                    out.push(Dot::straight(at));
+                    out.push(Dot::arch(at));
                 } else {
                     if !meets {
                         between(done, total - by, &mut out);
@@ -296,7 +300,7 @@ impl Net<'_> {
                 if let Some(from) = into_loop {
                     between(done, from, &mut out);
                     out.push(Dot::curve(path.point(from)));
-                    out.push(Dot::straight(out[0].at));
+                    out.push(Dot::arch(out[0].at));
                 } else {
                     if !meets {
                         between(done, total, &mut out);

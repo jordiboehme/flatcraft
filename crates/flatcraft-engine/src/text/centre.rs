@@ -1259,6 +1259,50 @@ mod tests {
     }
 
     #[test]
+    fn the_arches_of_plex_leave_their_stems_in_a_curve() {
+        for (weight, face) in shipped() {
+            let stroke = crossings(&face, 'l', 400.0);
+            let stroke = stroke[1] - stroke[0];
+            for (letters, arches) in [("nuhrG", 1), ("bdpqm", 2)] {
+                for c in letters.chars() {
+                    let lines = auto(&face, c);
+                    // The lines that end on another one, from there on.
+                    let mut found = 0;
+                    for (n, l) in lines.iter().enumerate() {
+                        let mut others = lines.clone();
+                        others.remove(n);
+                        for back in [false, true] {
+                            let mut l = l.clone();
+                            if back {
+                                l.reverse();
+                            }
+                            if off(l[0], &others) > 1e-6 {
+                                continue;
+                            }
+                            found += 1;
+                            // It bends evenly, over a stroke and a half.
+                            let way = |k: usize| {
+                                Point::from((l[k][0], l[k][1]))
+                                    - Point::from((l[k - 1][0], l[k - 1][1]))
+                            };
+                            let (mut k, mut long, mut sum) = (2, way(1).hypot(), 0.0);
+                            while k < l.len() && long < 1.5 * stroke {
+                                let turn = way(k - 1).cross(way(k)).atan2(way(k - 1).dot(way(k)));
+                                assert!(turn.abs().to_degrees() < 10.0, "{weight} {c}: {l:?}");
+                                sum += turn.to_degrees();
+                                long += way(k).hypot();
+                                k += 1;
+                            }
+                            assert!(sum.abs() > 10.0, "{weight} {c}: {sum}: {l:?}");
+                        }
+                    }
+                    assert_eq!(found, arches, "{weight} {c}: {lines:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn plex_k_has_straight_arms() {
         // Today the stem is dented where the arm and the leg join it.
         let lines = plex('K');

@@ -55,20 +55,43 @@ const THIN_DEG: f64 = 7.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Dot {
     pub at: Point,
-    /// Whether the way to it from the point before is a straight stroke.
-    pub straight: bool,
+    /// What the way to it from the point before is.
+    pub way: Way,
+}
+
+/// What lies between two points of a drawn branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Way {
+    /// A piece of a curve.
+    Curve,
+    /// A straight stroke.
+    Straight,
+    /// The straight way of an arch to the middle of its stem.
+    Arch,
 }
 
 impl Dot {
     pub fn curve(at: Point) -> Self {
         Self {
             at,
-            straight: false,
+            way: Way::Curve,
         }
     }
 
     pub fn straight(at: Point) -> Self {
-        Self { at, straight: true }
+        Self {
+            at,
+            way: Way::Straight,
+        }
+    }
+
+    pub fn arch(at: Point) -> Self {
+        Self { at, way: Way::Arch }
+    }
+
+    /// Whether the way to it is no curve.
+    pub fn is_straight(&self) -> bool {
+        self.way != Way::Curve
     }
 }
 
@@ -98,7 +121,7 @@ impl Stroke {
     pub fn begin_at(&mut self, at: usize, j: usize) {
         // The way back to the first point belongs to the last one.
         if let Some(last) = self.dots.pop() {
-            self.dots[0].straight = last.straight;
+            self.dots[0].way = last.way;
         }
         self.dots.rotate_left(at);
         self.dots.push(self.dots[0]);
@@ -124,14 +147,14 @@ impl Stroke {
     }
 
     /// The points from one end, `true` for the start.
-    fn seen_from(&self, start: bool) -> Vec<Dot> {
+    pub fn seen_from(&self, start: bool) -> Vec<Dot> {
         if start {
             return self.dots.clone();
         }
         let mut dots: Vec<Dot> = self.dots.iter().rev().copied().collect();
         // A way belongs to its later point.
         for k in (1..dots.len()).rev() {
-            dots[k].straight = dots[k - 1].straight;
+            dots[k].way = dots[k - 1].way;
         }
         dots
     }
@@ -176,7 +199,7 @@ fn through(
             }
         }
     }
-    let straight = |a: &(usize, bool, Vec<Dot>)| a.2[1].straight;
+    let straight = |a: &(usize, bool, Vec<Dot>)| a.2[1].is_straight();
     let heads: Vec<Vec2> = arms
         .iter()
         .map(|a| {
@@ -246,7 +269,7 @@ fn through(
 
 /// The points of the curve `dots` begins with.
 fn curve_from(dots: &[Dot]) -> Vec<Point> {
-    let n = dots[1..].iter().take_while(|d| !d.straight).count();
+    let n = dots[1..].iter().take_while(|d| !d.is_straight()).count();
     dots[..=n].iter().map(|d| d.at).collect()
 }
 
@@ -309,13 +332,13 @@ fn smooth_stroke(s: &mut Stroke, directions: [Option<Vec2>; 2], w: f64) {
     let mut out: Vec<Dot> = vec![s.dots[0]];
     let mut k = 1;
     while k < n {
-        if s.dots[k].straight {
+        if s.dots[k].is_straight() {
             out.push(s.dots[k]);
             k += 1;
             continue;
         }
         let first = k - 1;
-        while k < n && !s.dots[k].straight {
+        while k < n && !s.dots[k].is_straight() {
             k += 1;
         }
         let points: Vec<Point> = s.dots[first..k].iter().map(|d| d.at).collect();
