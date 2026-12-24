@@ -592,7 +592,7 @@ mod tests {
 
     /// The other way: how far along and across a point of the [`turned`]
     /// shape lies.
-    fn along_across(p: [f64; 2], deg: f64) -> [f64; 2] {
+    pub(super) fn along_across(p: [f64; 2], deg: f64) -> [f64; 2] {
         let (sin, cos) = deg.to_radians().sin_cos();
         let (x, y) = (p[0] - 3.0, p[1] - 2.0);
         [x * cos + y * sin, y * cos - x * sin]

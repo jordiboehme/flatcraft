@@ -52,8 +52,17 @@ const UPRIGHT_DEG: f64 = 2.0;
 /// bridge in the middle of an "X" or a "K".
 const BRIDGE: f64 = 1.9;
 
-/// Lines that pass a point nearer than this many `w` meet there.
+/// The middles of strokes that pass a point nearer than this many `w` meet
+/// there.
 const MEETS: f64 = 0.35;
+
+/// A corner moved back into a tip lies at most this many `w` beside the
+/// strokes that lean over to it.
+const LEANS: f64 = 1.0;
+
+/// Where a stroke runs on, through a junction or over a bridge, the skeleton
+/// lies at most this many `w` beside its line.
+const ALONG: f64 = 0.35;
 
 /// Between a run and the junction it reaches, the skeleton stays this near
 /// to its line, in `w`. Where it does not, a curve lies between them.
@@ -68,6 +77,10 @@ const ONE_STROKE_DEG: f64 = 6.0;
 
 /// ...and lie at most this many `w` beside each other.
 const ONE_STROKE_OFF: f64 = 0.15;
+
+/// The pieces of a stroke that runs through junctions end at most this many
+/// `w` beside its line. Over a long arm a slight bend adds up to more.
+const ONE_STROKE_END: f64 = 0.1;
 
 /// A branch with its straight parts.
 pub(super) struct Traced {
@@ -120,11 +133,15 @@ pub(super) fn draw(s: &Skeleton, traced: &[Traced], edges: &Edges, w: f64) -> Sk
     let mut net = Net::of(s, traced, edges, w);
     net.remove_bridges();
     net.continue_over_bridges();
-    net.link();
-    net.make_straights();
-    net.meet();
-    net.aim();
-    net.drawn()
+    loop {
+        net.link();
+        net.make_straights();
+        net.meet();
+        net.aim();
+        if !net.remove_backward_bridge() {
+            return net.drawn();
+        }
+    }
 }
 
 struct Net<'a> {
@@ -267,30 +284,62 @@ impl<'a> Net<'a> {
             .into_iter()
             .find(|(b, j, k)| self.crosses_at_bridge(*b, *j, *k))
         {
-            self.gone[b] = true;
-            for joint in &mut self.joint {
-                if *joint == k {
-                    *joint = j;
-                }
+            self.remove_bridge(b, j, k);
+        }
+    }
+
+    /// Takes out the bridge `b`: the joint `k` becomes part of `j`.
+    fn remove_bridge(&mut self, b: usize, j: usize, k: usize) {
+        self.gone[b] = true;
+        for joint in &mut self.joint {
+            if *joint == k {
+                *joint = j;
             }
         }
+    }
+
+    /// Takes out a bridge that would run backwards, because the points at
+    /// its two ends changed places: in the middle of a heavy "X" it would
+    /// draw a small triangle. Its strokes share one point instead. Whether
+    /// there was one: the strokes must be put together again then.
+    fn remove_backward_bridge(&mut self) -> bool {
+        let backward = |(b, j, k): &(usize, usize, usize)| {
+            let points = &self.traced[*b].path.points;
+            let was = points[points.len() - 1] - points[0];
+            let is = self.meetings[*k].at - self.meetings[*j].at;
+            was.dot(is) < 0.0 && !self.is_loop(*b, *j, *k)
+        };
+        let Some((b, j, k)) = self.bridges().into_iter().find(backward) else {
+            return false;
+        };
+        self.remove_bridge(b, j, k);
+        true
+    }
+
+    /// The branch ends at the joints `j` and `k` without those of the
+    /// bridge `b` between them.
+    fn arms_beside(&self, b: usize, j: usize, k: usize) -> Vec<Arm> {
+        [j, k]
+            .iter()
+            .flat_map(|j| self.arms(*j))
+            .filter(|a| a.branch != b)
+            .collect()
+    }
+
+    /// Whether another branch connects the two joints of the bridge `b`
+    /// too: a loop, which must stay.
+    fn is_loop(&self, b: usize, j: usize, k: usize) -> bool {
+        let arms = self.arms_beside(b, j, k);
+        arms.iter()
+            .enumerate()
+            .any(|(n, a)| arms[..n].iter().any(|o| o.branch == a.branch))
     }
 
     /// Whether the strokes at the joints `j` and `k` of the bridge `b` all
     /// cross in one place near it.
     fn crosses_at_bridge(&self, b: usize, j: usize, k: usize) -> bool {
-        let arms: Vec<Arm> = [j, k]
-            .iter()
-            .flat_map(|j| self.arms(*j))
-            .filter(|a| a.branch != b)
-            .collect();
-        // A second branch between the two is a loop, which must stay.
-        let twice = arms
-            .iter()
-            .enumerate()
-            .any(|(n, a)| arms[..n].iter().any(|o| o.branch == a.branch));
-        let sides: Option<Vec<usize>> = arms.iter().map(|a| a.side).collect();
-        let (false, Some(sides)) = (twice, sides) else {
+        let sides: Option<Vec<usize>> = self.arms_beside(b, j, k).iter().map(|a| a.side).collect();
+        let (false, Some(sides)) = (self.is_loop(b, j, k), sides) else {
             return false;
         };
         let lines: Vec<Line> = sides.iter().map(|s| self.own(*s).0).collect();
@@ -333,7 +382,7 @@ impl<'a> Net<'a> {
                 let line = self.own(side).0;
                 let off = |p: Point| line.foot(p).distance(p);
                 let far = off(from).max(off(to));
-                if far <= MEETS * self.w && best.is_none_or(|(f, _)| far < f) {
+                if far <= ALONG * self.w && best.is_none_or(|(f, _)| far < f) {
                     best = Some((far, side));
                 }
             }
@@ -352,13 +401,14 @@ impl<'a> Net<'a> {
     /// Links the sides where one stroke goes on: within a branch and
     /// through a junction.
     fn link(&mut self) {
+        self.linked.fill(None);
         for b in 0..self.of_branch.len() {
             for n in 1..self.of_branch[b].len() {
                 let (p, q) = (self.of_branch[b][n - 1], self.of_branch[b][n]);
                 let (from, to) = (self.pieces[p].run.to, self.pieces[q].run.from);
                 if self.runs_on(2 * p + 1, 2 * q).is_some()
                     && !self.kinks(2 * p + 1, 2 * q)
-                    && self.stays_near(b, p, from, to, MEETS)
+                    && self.stays_near(b, p, from, to, ALONG)
                 {
                     self.link_sides(2 * p + 1, 2 * q);
                 }
@@ -371,7 +421,7 @@ impl<'a> Net<'a> {
                 .filter_map(|a| a.side.map(|side| (a.branch, side)))
                 .filter(|(b, side)| {
                     let (from, to) = self.gap(*b, *side);
-                    self.stays_near(*b, side / 2, from, to, MEETS)
+                    self.stays_near(*b, side / 2, from, to, ALONG)
                 })
                 .map(|(_, side)| side)
                 .collect();
@@ -382,6 +432,7 @@ impl<'a> Net<'a> {
                     for m in 0..n {
                         if let Some(t) = self.runs_on(open[m], open[n])
                             && best.is_none_or(|(b, ..)| t < b)
+                            && self.on_one_line(open[m], open[n])
                         {
                             best = Some((t, m, n));
                         }
@@ -411,6 +462,33 @@ impl<'a> Net<'a> {
             .then_some(t)
     }
 
+    /// Whether the strokes that the sides `a` and `b` belong to are one
+    /// stroke together: every piece begins and ends near the line it gets.
+    fn on_one_line(&self, a: usize, b: usize) -> bool {
+        let mut members = self.members(a / 2);
+        members.extend(self.members(b / 2));
+        members.sort_unstable();
+        let sides = || members.iter().flat_map(|m| [2 * m, 2 * m + 1]);
+        let mut line = self.longest(&members).line;
+        // A slanted stroke is aimed from its one end to the other.
+        let outer: Vec<Point> = sides()
+            .filter(|s| self.linked[*s].is_none() && *s != a && *s != b)
+            .map(|s| self.own(s).1)
+            .collect();
+        if let [p, q] = outer[..]
+            && !is_upright(&line)
+            && p != q
+        {
+            line = Line {
+                p,
+                u: (q - p).normalize(),
+            };
+        }
+        sides()
+            .map(|s| self.own(s).1)
+            .all(|p| line.foot(p).distance(p) <= ONE_STROKE_END * self.w)
+    }
+
     /// Whether the lines at two sides that face each other on a branch cross
     /// between them: a slight kink, which stays one.
     fn kinks(&self, a: usize, b: usize) -> bool {
@@ -431,48 +509,61 @@ impl<'a> Net<'a> {
             .all(|(p, _)| line.foot(*p).distance(*p) <= off * self.w)
     }
 
+    /// The pieces linked to `piece` and itself, by number.
+    fn members(&self, piece: usize) -> Vec<usize> {
+        let mut members = vec![piece];
+        let mut n = 0;
+        while n < members.len() {
+            for side in [2 * members[n], 2 * members[n] + 1] {
+                if let Some(next) = self.linked[side].map(|s| s / 2)
+                    && !members.contains(&next)
+                {
+                    members.push(next);
+                }
+            }
+            n += 1;
+        }
+        members.sort_unstable();
+        members
+    }
+
+    /// The longest of `members`, the first of equal ones: its line is that
+    /// of the stroke.
+    fn longest(&self, members: &[usize]) -> &Run {
+        let mut longest = &self.pieces[members[0]].run;
+        for m in members {
+            let run = &self.pieces[*m].run;
+            if run.to - run.from > longest.to - longest.from {
+                longest = run;
+            }
+        }
+        longest
+    }
+
     /// The linked pieces as one straight each.
     fn make_straights(&mut self) {
+        self.straights.clear();
         let mut seen = vec![false; self.pieces.len()];
         for first in 0..self.pieces.len() {
             if seen[first] {
                 continue;
             }
-            let mut members = vec![first];
-            seen[first] = true;
-            let mut n = 0;
-            while n < members.len() {
-                for side in [2 * members[n], 2 * members[n] + 1] {
-                    if let Some(next) = self.linked[side].map(|s| s / 2)
-                        && !seen[next]
-                    {
-                        seen[next] = true;
-                        members.push(next);
-                    }
-                }
-                n += 1;
-            }
-            members.sort_unstable();
-            let runs = members.iter().map(|m| &self.pieces[*m].run);
-            let long = |r: &Run| r.to - r.from;
-            let mut longest = &self.pieces[first].run;
+            let members = self.members(first);
+            let line = self.longest(&members).line;
             let (mut width, mut length) = (f64::INFINITY, 0.0);
-            for r in runs {
-                width = width.min(r.width);
-                length += long(r);
-                if long(r) > long(longest) {
-                    longest = r;
-                }
+            for m in &members {
+                let run = &self.pieces[*m].run;
+                width = width.min(run.width);
+                length += run.to - run.from;
             }
-            let off = UPRIGHT_DEG.to_radians().sin();
-            let u = longest.line.u;
             let straight = Straight {
-                line: longest.line,
+                line,
                 width,
                 length,
-                fixed: u.x.abs().min(u.y.abs()) <= off,
+                fixed: is_upright(&line),
             };
             for m in members {
+                seen[m] = true;
                 self.pieces[m].straight = self.straights.len();
             }
             self.straights.push(straight);
@@ -485,6 +576,8 @@ impl<'a> Net<'a> {
 
     /// Finds the meetings: the junctions, then the corners.
     fn meet(&mut self) {
+        self.meetings.clear();
+        self.meeting_of.fill(None);
         for j in 0..self.joint.len() {
             let meeting = self.joint_at(j);
             self.add_meeting(meeting);
@@ -540,7 +633,7 @@ impl<'a> Net<'a> {
             };
             let mut worst = (1.0, None);
             for (n, side) in meeting.sides.iter().enumerate() {
-                let far = self.misses(*side, &meeting.sides, at);
+                let far = self.misses(*side, &meeting.sides, at, MEETS);
                 if far > worst.0 {
                     worst = (far, Some(n));
                 }
@@ -559,9 +652,9 @@ impl<'a> Net<'a> {
     }
 
     /// How badly the stroke at `side` misses the point `at` of `sides`:
-    /// more than 1 when it is too far off its line or beyond its reach, or
-    /// when the point lies behind the whole piece.
-    fn misses(&self, side: usize, sides: &[usize], at: Point) -> f64 {
+    /// more than 1 when it is more than `off` times `w` beside its line or
+    /// beyond its reach, or when the point lies behind the whole piece.
+    fn misses(&self, side: usize, sides: &[usize], at: Point, off: f64) -> f64 {
         // It runs through: the point is put on its line.
         if self.linked[side].is_some() {
             return 0.0;
@@ -573,14 +666,17 @@ impl<'a> Net<'a> {
         if (at - other).dot(out) <= 0.0 {
             return f64::INFINITY;
         }
-        let sharp = sides.iter().any(|o| {
-            let l = self.straight(*o).line;
-            *o != side && turn(out, self.out(*o, &l)) < SHARP_DEG.to_radians()
-        });
+        let sharp = sides.iter().any(|o| self.sharp(side, *o));
         let reach = if sharp { SHARP_REACH } else { REACH };
         let far = end.distance(line.foot(at)) / (reach * self.w);
-        let off = line.foot(at).distance(at) / (MEETS * self.w);
-        far.max(off)
+        let beside = line.foot(at).distance(at) / (off * self.w);
+        far.max(beside)
+    }
+
+    /// Whether the strokes at the sides `a` and `b` make a sharp point.
+    fn sharp(&self, a: usize, b: usize) -> bool {
+        let out = |side: usize| self.out(side, &self.straight(side).line);
+        a != b && turn(out(a), out(b)) < SHARP_DEG.to_radians()
     }
 
     /// The corner between the sides `a` and `b` of pieces that follow each
@@ -590,9 +686,8 @@ impl<'a> Net<'a> {
         let (l, m) = (self.straight(a).line, self.straight(b).line);
         let (out_a, out_b) = (self.out(a, &l), self.out(b, &m));
         let cross = crossing(&l, &m)?;
-        let sharp = turn(out_a, out_b) < SHARP_DEG.to_radians();
         let mut flat = FLAT * self.w;
-        if sharp {
+        if self.sharp(a, b) {
             // The end of an upright stem is wide itself.
             for side in sides {
                 if self.straight(side).fixed {
@@ -600,10 +695,12 @@ impl<'a> Net<'a> {
                 }
             }
         }
-        if sides.iter().any(|s| self.misses(*s, &sides, cross) > 1.0) {
+        let at = self.point_of(&sides, None)?;
+        let reached =
+            |p: Point, off: f64| sides.iter().all(|s| self.misses(*s, &sides, p, off) <= 1.0);
+        if !reached(cross, MEETS) || !reached(at, LEANS) {
             return None;
         }
-        let at = self.point_of(&sides, None)?;
         // The edges on the outer side of the turn reach the corner, or end
         // at its flat tip. A curve between them is longer than that.
         let outer = usize::from(out_a.cross(-out_b) > 0.0);
@@ -708,7 +805,10 @@ impl<'a> Net<'a> {
     }
 
     /// `at`, moved along `back` until it lies far enough inside the letter.
-    /// `None` when it never does within reach.
+    /// `None` when it never does within reach, or only beyond a gap in
+    /// another stroke. A corner that is not sharp stays where it is when
+    /// that is inside: `back` leads across the strokes there, not along
+    /// them.
     fn pulled(&self, at: Point, back: Vec2, sides: &[usize]) -> Option<Point> {
         let thin = sides
             .iter()
@@ -719,17 +819,26 @@ impl<'a> Net<'a> {
         if inside(at) {
             return Some(at);
         }
+        let mut entered = self.edges.depth(at) >= 0.0;
+        let sharp = |n: usize| sides[..n].iter().any(|s| self.sharp(*s, sides[n]));
+        if entered && !(1..sides.len()).any(sharp) {
+            return Some(at);
+        }
         if back.hypot() < 1e-6 {
             return None;
         }
         let back = back.normalize();
         // Out first in steps, then to the exact place.
         let step = self.w / 32.0;
-        let steps = (SHARP_REACH * 32.0) as usize;
-        let mut far = (1..=steps)
-            .map(|k| k as f64 * step)
-            .find(|by| inside(at + back * *by))?;
-        let mut near = far - step;
+        let (mut near, mut far) = (0.0, step);
+        while !inside(at + back * far) {
+            let deep = self.edges.depth(at + back * far);
+            if entered && deep < 0.0 || far >= SHARP_REACH * self.w {
+                return None;
+            }
+            entered |= deep >= 0.0;
+            (near, far) = (far, far + step);
+        }
         for _ in 0..40 {
             let mid = (near + far) / 2.0;
             if inside(at + back * mid) {
@@ -742,7 +851,8 @@ impl<'a> Net<'a> {
     }
 
     /// Aims every slanted stroke straight at its two ends, where a meeting
-    /// moved off its line, and moves the meetings along with the strokes.
+    /// moved off its line, and moves the meetings along with the strokes. A
+    /// meeting stays where it is when a stroke would miss the new place.
     fn aim(&mut self) {
         for s in 0..self.straights.len() {
             if let Some(line) = self.aimed(s) {
@@ -751,7 +861,15 @@ impl<'a> Net<'a> {
         }
         for m in 0..self.meetings.len() {
             let meeting = &self.meetings[m];
-            if let Some(at) = self.point_of(&meeting.sides, meeting.junction) {
+            let sides = &meeting.sides;
+            let off = if meeting.junction.is_some() {
+                MEETS
+            } else {
+                LEANS
+            };
+            if let Some(at) = self.point_of(sides, meeting.junction)
+                && sides.iter().all(|s| self.misses(*s, sides, at, off) <= 1.0)
+            {
                 self.meetings[m].at = at;
             }
         }
@@ -868,11 +986,12 @@ impl<'a> Net<'a> {
     fn drawn_branch(&self, b: usize) -> Vec<[f64; 2]> {
         let branch = &self.s.branches[b];
         let path = &self.traced[b].path;
-        // The junction at an end, and how far it moved.
+        // The junction at an end, and how far from it the branch ended.
         let joint = |e: End| match e {
             End::Junction(j) => {
-                let m = &self.meetings[self.joint[j]];
-                Some((m.at, m.junction.map_or(0.0, |p| p.distance(m.at))))
+                let at = self.meetings[self.joint[j]].at;
+                let [x, y] = self.s.junctions[j];
+                Some((at, at.distance(Point::new(x, y))))
             }
             _ => None,
         };
@@ -977,6 +1096,11 @@ fn is_start(side: usize) -> bool {
     side.is_multiple_of(2)
 }
 
+/// Whether `line` is upright or level.
+fn is_upright(line: &Line) -> bool {
+    line.u.x.abs().min(line.u.y.abs()) <= UPRIGHT_DEG.to_radians().sin()
+}
+
 /// Where two lines cross, `None` when they run almost side by side.
 fn crossing(l: &Line, m: &Line) -> Option<Point> {
     let square = l.u.cross(m.u);
@@ -1010,7 +1134,7 @@ fn nearest_to_all(lines: &[Line]) -> Option<Point> {
 #[cfg(test)]
 mod tests {
     use super::super::redraw;
-    use super::super::tests::{circle, letter, outline, turned};
+    use super::super::tests::{along_across, circle, letter, outline, turned};
     use super::*;
 
     type Ring = Vec<[f64; 2]>;
@@ -1499,5 +1623,133 @@ mod tests {
     fn a_ring_without_strokes_keeps_its_line() {
         let (s, rings, w) = letter(vec![circle(4.0, 60, 1.0), circle(3.0, 60, -1.0)]);
         assert_eq!(redraw(&s, &rings, w), Some(s));
+    }
+
+    #[test]
+    fn a_slight_kink_at_a_waist_stays_in_its_stroke() {
+        // A "U" whose left arm narrows to its middle and turns there. No
+        // place at the waist is as deep as a point should be, but the right
+        // arm, 1.2 beside it, is.
+        for waist in [0.3, 0.4, 0.5, 0.6] {
+            for deg in [8.0_f64, 14.0] {
+                let mid = 6.0 * (deg / 2.0).to_radians().tan();
+                // The left edge of the left arm at the top of the base.
+                let share = 5.3 / 6.0;
+                let low = |waist: f64, end: f64| waist + (end - waist) * share;
+                let x = mid + 0.5 + 1.2;
+                let ring = vec![
+                    [-0.3, -0.3],
+                    [x + 1.0, -0.3],
+                    [x + 1.0, 12.0],
+                    [x, 12.0],
+                    [x, 0.7],
+                    [low(waist / 2.0, mid + 0.5), 0.7],
+                    [waist / 2.0, 6.0],
+                    [mid + 0.5, 12.0],
+                    [mid - 0.5, 12.0],
+                    [-waist / 2.0, 6.0],
+                    [low(-waist / 2.0, mid - 0.5), 0.7],
+                    [-0.3, 0.7],
+                ];
+                let (_, lines, w) = drawn(vec![ring.clone()]);
+                for line in &lines {
+                    let deep = least_depth(line, std::slice::from_ref(&ring), w);
+                    assert!(deep > 0.1, "{waist}, {deg}: {deep}: {lines:?}");
+                }
+                // The kink is one point, where the middles cross.
+                let at_kink = |p: &&[f64; 2]| (p[1] - 6.0).abs() < 1.0;
+                let kink: Vec<_> = lines[0].iter().filter(at_kink).collect();
+                assert_eq!(kink.len(), 1, "{waist}, {deg}: {lines:?}");
+                assert!(
+                    near(*kink[0], [0.0, 6.0], 0.05),
+                    "{waist}, {deg}: {lines:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_arms_of_a_bent_t_stay_on_their_middle() {
+        // The top turns 3 degrees at the stem: over long arms that is no
+        // straight stroke any more.
+        let s = 1.5_f64.to_radians().tan();
+        for long in [10.0, 12.0, 16.0, 20.0] {
+            for deg in [0.0, 20.0] {
+                let ring = [
+                    [-0.5, -6.0],
+                    [0.5, -6.0],
+                    [0.5, -0.5 - 0.5 * s],
+                    [long, -0.5 - long * s],
+                    [long, 0.5 - long * s],
+                    [0.0, 0.5],
+                    [-long, 0.5 - long * s],
+                    [-long, -0.5 - long * s],
+                    [-0.5, -0.5 - 0.5 * s],
+                ];
+                let (r, _, w) = drawn(vec![turned(&ring, deg)]);
+                assert_eq!((r.branches.len(), r.junctions.len()), (3, 1), "{r:?}");
+                for b in &r.branches {
+                    for p in b.points.iter().map(|p| along_across(*p, deg)) {
+                        let arm = (p[1] + p[0].abs() * s).abs();
+                        let off = if p[1] < -1.0 { p[0].abs() } else { arm };
+                        assert!(off <= 0.05 * w, "{long}, {deg}: {off}: {r:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_heavy_x_has_no_triangle_in_its_middle() {
+        // The "X" of IBM Plex Mono Bold: its upper strokes cross below the
+        // place where its lower ones do.
+        let ring = outline(
+            "M5.659,5.143 L8.467,0 L6.017,0 L4.986,1.991 L4.284,3.567 L4.155,3.567 L3.438,1.991 \
+             L2.378,0 L0.129,0 L2.937,5.172 L0.315,10 L2.765,10 L3.582,8.41 L4.312,6.805 \
+             L4.427,6.805 L5.172,8.41 L6.032,10 L8.281,10 Z",
+        );
+        for deg in [0.0, 20.0] {
+            let (r, _, w) = drawn(vec![turned(&ring, deg)]);
+            assert_eq!((r.branches.len(), r.junctions.len()), (4, 1), "{r:?}");
+            let middle = turned(&[[4.29, 5.16]], deg)[0];
+            assert!(near(r.junctions[0], middle, 0.15 * w), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn a_blunt_tip_does_not_jump_over_the_gap_behind_it() {
+        // A "V" cut off where the middles of its legs cross, and a thicker
+        // one inside it, joined to it by a bar at the top. In the outer tip
+        // no place is deep enough, but in the inner one there is.
+        let (sin, cos) = 39.0_f64.to_radians().sin_cos();
+        let tan = sin / cos;
+        // The right edges of the outer legs, of the gap between the two and
+        // of the inner legs, at a height.
+        let outer = |y: f64| y * tan + 0.5 / cos;
+        let inner = |y: f64| y * tan - 0.5 / cos;
+        let notch = 0.5 / sin;
+        let second = |y: f64| (y - notch - 0.3) * tan;
+        let deepest = notch + 0.3 + 1.8 / sin;
+        let third = |y: f64| (y - deepest) * tan;
+        let ring = vec![
+            [-outer(0.0), 0.0],
+            [outer(0.0), 0.0],
+            [outer(11.0), 11.0],
+            [-outer(11.0), 11.0],
+        ];
+        let hole = vec![
+            [0.0, notch],
+            [-inner(10.0), 10.0],
+            [-second(10.0), 10.0],
+            [0.0, notch + 0.3],
+            [second(10.0), 10.0],
+            [inner(10.0), 10.0],
+        ];
+        let middle = vec![[0.0, deepest], [-third(10.0), 10.0], [third(10.0), 10.0]];
+        let rings = [ring, hole, middle];
+        let (_, lines, w) = drawn(rings.to_vec());
+        for line in &lines {
+            assert!(least_depth(line, &rings, w) > 0.0, "{lines:?}");
+        }
     }
 }
