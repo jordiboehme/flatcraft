@@ -1412,10 +1412,30 @@ fn segmented<T: Copy + PartialEq>(
     options: &[(T, &str, &str)],
     explain: bool,
 ) {
+    let choices: Vec<(T, &str)> = options.iter().map(|(v, label, _)| (*v, *label)).collect();
+    segments(ui, t, row.label, row.card.text(), value, &choices);
+    if !explain {
+        return;
+    }
+    if let Some((_, _, why)) = options.iter().find(|(v, _, _)| *v == *value) {
+        ui.add(egui::Label::new(RichText::new(*why).color(t.text_dim)).wrap());
+    }
+}
+
+/// The buttons of [`segmented`] alone, named "<name>: <option>", each with
+/// the card `hint`. True while one of them has the keyboard focus.
+pub(crate) fn segments<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    t: &Tokens,
+    name: &str,
+    hint: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+) -> bool {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let widths: Vec<f32> = options
         .iter()
-        .map(|(_, label, _)| {
+        .map(|(_, label)| {
             ui.painter()
                 .layout_no_wrap(label.to_string(), font.clone(), t.text)
                 .size()
@@ -1426,17 +1446,23 @@ fn segmented<T: Copy + PartialEq>(
     let total: f32 = widths.iter().sum();
     let (rect, _) = ui.allocate_exact_size(vec2(total, metrics::CONTROL), Sense::hover());
     let mut x = rect.left();
-    for (i, ((v, label, _), w)) in options.iter().zip(&widths).enumerate() {
+    let mut focused = false;
+    let mut ring = None;
+    for (i, ((v, label), w)) in options.iter().zip(&widths).enumerate() {
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, rect.height()));
         x += w;
         let resp = ui.interact(
             r,
-            egui::Id::unique(("flatcraft-segment", row.id, i)),
+            egui::Id::unique(("flatcraft-segment", name, i)),
             Sense::click(),
         );
         let on = *value == *v;
-        let name = format!("{}: {label}", row.label);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &name));
+        let full = format!("{name}: {label}");
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &full));
+        focused |= resp.has_focus();
+        if resp.has_focus() {
+            ring = Some(r);
+        }
         let fill = if on {
             t.accent_layout.gamma_multiply(0.25)
         } else if resp.hovered() {
@@ -1457,7 +1483,7 @@ fn segmented<T: Copy + PartialEq>(
             font.clone()
         };
         paint(ui, r.center(), egui::Align2::CENTER_CENTER, label, f, ink);
-        super::groups::card(&resp, row.label, row.card.text(), None, false);
+        super::groups::card(&resp, name, hint, None, false);
         if resp.clicked() {
             *value = *v;
         }
@@ -1468,12 +1494,16 @@ fn segmented<T: Copy + PartialEq>(
         egui::Stroke::new(1.0, t.border),
         egui::StrokeKind::Inside,
     );
-    if !explain {
-        return;
+    // The keyboard sees where it is.
+    if let Some(r) = ring {
+        ui.painter().rect_stroke(
+            r,
+            t.ribbon_radius,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
     }
-    if let Some((_, _, why)) = options.iter().find(|(v, _, _)| *v == *value) {
-        ui.add(egui::Label::new(RichText::new(*why).color(t.text_dim)).wrap());
-    }
+    focused
 }
 
 fn general(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {

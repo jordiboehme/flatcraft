@@ -48,6 +48,7 @@ mod lasso;
 mod layout_tab;
 mod licenses;
 mod line_styles;
+mod machine_tools;
 mod machines;
 mod machines_panel;
 mod manage_machines;

@@ -144,6 +144,8 @@ pub struct Dialog {
     /// `(reason, line)`: while the primary action is blocked for `reason`,
     /// `line` says so under the footer's buttons (its card gives `reason`).
     pub blocked_line: Option<(String, String)>,
+    /// How wide the dialog is: [`WIDTH`], or less for a short form.
+    pub width: f32,
 }
 
 /// The layer of the dialog `id` (see [`Dialog::id`]).
@@ -182,6 +184,7 @@ impl Dialog {
             keyboard_primary: false,
             title_marker: None,
             blocked_line: None,
+            width: WIDTH,
         }
     }
 
@@ -368,7 +371,7 @@ impl Dialog {
         let modal = egui::Modal::new(layer_of(self.id).id)
             .frame(frame)
             .show(ctx, |ui| {
-                ui.set_width(WIDTH);
+                ui.set_width(self.width);
                 egui::Frame::new()
                     .inner_margin(egui::Margin::same(PAD as i8))
                     .show(ui, |ui| {
@@ -376,7 +379,7 @@ impl Dialog {
                             badge(ui, self.kind, t);
                             ui.add_space(metrics::SPACE_12);
                             ui.vertical(|ui| {
-                                ui.set_width(WIDTH - 2.0 * PAD - BADGE - metrics::SPACE_12);
+                                ui.set_width(self.width - 2.0 * PAD - BADGE - metrics::SPACE_12);
                                 // The title leaves room at the right for the ×.
                                 ui.scope(|ui| {
                                     ui.set_max_width(
@@ -456,7 +459,7 @@ impl Dialog {
                 let footer = egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(PAD as i8, metrics::SPACE_12 as i8))
                     .show(ui, |ui| {
-                        ui.set_width(WIDTH - 2.0 * PAD);
+                        ui.set_width(self.width - 2.0 * PAD);
                         let (left, right) = egui::Sides::new().show(
                             ui,
                             |ui| {

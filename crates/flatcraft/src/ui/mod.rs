@@ -6106,6 +6106,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // dialog closes, so it does not fade unread.
     let behind = app.ui.materials.form_open()
         || app.ui.manage.remove.is_some()
+        || app.ui.manage.add_tool.is_some()
         || profiles_window::asking(&app.ui.profiles);
     for t in &mut app.ui.toasts {
         t.set_behind(behind, now);
@@ -6191,6 +6192,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 if let Err(e) = put {
                     app.toast(Toast::error(format!("{}{e}", journal::PUT_BACK_FAILED)));
                 }
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::ToolBack { machine, was, .. }) => {
+                app.put_tool_back(id, &machine, *was);
                 ctx.request_repaint();
             }
             toasts::Event::Action(id, back @ toasts::ToastAction::PresetBack { .. }) => {
@@ -6289,6 +6294,7 @@ fn modal_dialog_open(ui: &UiState) -> bool {
         || ui.outcome.is_some()
         || ui.machines.stop.is_some()
         || ui.manage.remove.is_some()
+        || ui.manage.add_tool.is_some()
         || ui.materials.form_open()
         || ui.home.discard.is_some()
         || profiles_window::asking(&ui.profiles)

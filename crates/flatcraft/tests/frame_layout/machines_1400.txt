@@ -23,9 +23,10 @@ Tab	Mats	400 152 453 180
 TextInput	Name	368 252 608 277
 ComboBox	Format	368 309 608 334
 Button	I put in a new blade	368 361 499 386
-RadioButton	Always ask	368 409 451 429
-RadioButton	In this folder	368 431 461 451
-Button	Choose...	368 472 438 497
+Button	Add tool...	368 411 444 436
+RadioButton	Always ask	368 440 451 460
+RadioButton	In this folder	368 462 461 482
+Button	Choose...	368 503 438 528
 canvas.prepare	inf inf -inf -inf
 canvas.cut	inf inf -inf -inf
 canvas.jobs	none
