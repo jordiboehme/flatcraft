@@ -12,10 +12,9 @@
 use crate::ui::metrics;
 use egui::{RichText, Ui};
 use flatcraft_core::document::Tool;
-use flatcraft_engine::cutlog::CutEntry;
 use flatcraft_engine::patterns::peel_page;
 use flatcraft_engine::test_project::{TestRoom, room_for};
-use flatcraft_engine::troubleshoot::{self, Check, Checklist, Item, Symptom};
+use flatcraft_engine::troubleshoot::{self, Check, Checklist, Item, LastGood, Symptom};
 
 use super::Action;
 use super::dialog::{Dialog, Kind};
@@ -64,7 +63,7 @@ struct Key {
     step: u32,
     plotter: Option<flatcraft_device::PlotterProfile>,
     material: Option<flatcraft_materials::MaterialProfile>,
-    last_good: Option<CutEntry>,
+    last_good: Option<LastGood>,
 }
 
 impl Key {

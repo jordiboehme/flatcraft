@@ -449,7 +449,7 @@ pub fn cutting_steps(doc: &Document) -> Vec<StepId> {
 /// document's step has one (never on a pen step). An HPGL job's speed and
 /// force are never put back: the cutter's panel sets them. Nor are those of
 /// a step the job ran with the other tool, and of a force ladder the force:
-/// it had several. Speed, force and blade setting of another blade than the
+/// it had several. Speed, force, passes and blade setting of another blade than the
 /// step has now stay out too, as in [`crate::recall::use_params`].
 /// Everything left out gets a line that names it.
 ///
@@ -497,14 +497,10 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
             .then(|| s.blade_of_step(step, &plotter, machine.as_ref()))
             .flatten()
             .zip(l.blade.as_ref())
-            .filter(|(now, was)| now != *was)
-            .map(|(now, was)| {
-                format!(
-                    "the job cut with {}, this step cuts with {}",
-                    s.blade_name(entry.machine_id.as_ref(), was),
-                    s.blade_name(machine.as_ref(), &now)
-                )
-            });
+            .and_then(|(now, was)| {
+                s.two_blades((entry.machine_id.as_ref(), was), (machine.as_ref(), &now))
+            })
+            .map(|(was, now)| format!("the job cut with {was}, this step cuts with {now}"));
         let depth = l
             .blade_depth
             .filter(|_| step.tool != Tool::Pen && step.blade_setting.is_some())
@@ -524,8 +520,8 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
             left_out.push(format!("speed and force on step {} ({tools})", l.name));
         } else if let Some(blades) = &blades {
             let what = match depth {
-                Some(_) => "speed, force and blade setting",
-                None => "speed and force",
+                Some(_) => "speed, force, passes and blade setting",
+                None => "speed, force and passes",
             };
             left_out.push(format!("{what} on step {} ({blades})", l.name));
         } else {
@@ -549,7 +545,18 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
                 );
             }
         }
-        put("passes", l.passes, passes_range, &mut left_out);
+        match &blades {
+            None => put("passes", l.passes, passes_range, &mut left_out),
+            // Named with speed and force, which an HPGL job has not.
+            Some(blades) if hpgl => {
+                let what = match depth {
+                    Some(_) => "passes and blade setting",
+                    None => "passes",
+                };
+                left_out.push(format!("{what} on step {} ({blades})", l.name));
+            }
+            Some(_) => {}
+        }
         if !l.material_id.is_empty() {
             if s.materials.data.material_ref(&l.material_id).is_some() {
                 item.insert("material_id".into(), l.material_id.clone().into());
@@ -562,13 +569,8 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
                 left_out.push(format!("material {name} (not there any more)"));
             }
         }
-        if let Some(depth) = depth {
-            if let Some(blades) = &blades {
-                // Named with speed and force, which an HPGL job has not.
-                if hpgl {
-                    left_out.push(format!("blade setting on step {} ({blades})", l.name));
-                }
-            } else if (1..=10).contains(&depth) {
+        if let Some(depth) = depth.filter(|_| blades.is_none()) {
+            if (1..=10).contains(&depth) {
                 item.insert("blade_setting".into(), depth.into());
             } else {
                 left_out.push(format!(

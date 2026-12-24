@@ -925,3 +925,57 @@ fn a_built_job_has_the_blade_of_its_step() {
         assert_eq!(job.steps[0].force, 14);
     }
 }
+
+/// The troubleshooter does not offer the values of another blade.
+#[test]
+fn the_last_good_cut_of_another_blade_has_no_fix() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let forty = add_blade(&mut s, &m, 45.0, "Old 45");
+    let sixty = add_blade(&mut s, &m, 60.0, "60");
+    cut(&mut s, &forty, 25, Through::Yes);
+    set(&mut s, json!({ "force": 9 }));
+    let ask = |s: &mut Session| {
+        let got = run(s, "job.troubleshoot", json!({ "symptom": "not_through" }));
+        let items = got["items"].as_array().unwrap();
+        let item = items.iter().find(|i| i["check"] == "last_good").unwrap();
+        (got["last_good"].clone(), item.clone())
+    };
+    let values = "Last good cut with this material: force 25, 1 pass, speed 5.";
+
+    pick(&mut s, 0, &sixty);
+    let (good, item) = ask(&mut s);
+    assert_eq!(
+        (&good["force"], &good["blade"]),
+        (&json!(25), &json!("Old 45"))
+    );
+    assert_eq!(item["fixes"], json!([]));
+    let why = "The job cut with Old 45, this step cuts with 60. The values of one blade do not fit another.";
+    assert_eq!(
+        item["blocked"],
+        json!([{ "label": "Use these settings", "reason": why }])
+    );
+    let message = format!("{values} That was with Old 45.");
+    assert_eq!(item["message"], message);
+
+    // The same values as the step has now are none of its blade either.
+    set(&mut s, json!({ "speed": 5, "force": 25, "passes": 1 }));
+    assert_eq!(ask(&mut s).1["blocked"][0]["reason"], why);
+    set(&mut s, json!({ "clear": true, "force": 9 }));
+
+    // With its own blade all is as before.
+    pick(&mut s, 0, &forty);
+    let (good, item) = ask(&mut s);
+    assert_eq!(good["blade"], "Old 45");
+    assert_eq!(item["message"], values);
+    assert_eq!(item["fixes"][0]["args"]["force"], 25);
+    assert_eq!(item["blocked"], json!([]));
+
+    pick(&mut s, 0, &sixty);
+    s.remove_tool(&m, &forty).unwrap();
+    let (good, item) = ask(&mut s);
+    assert_eq!(good["blade"], "a blade you removed");
+    assert_eq!(item["fixes"], json!([]));
+    let text = flatcraft_engine::registry::get("job.troubleshoot").unwrap();
+    assert!(text.description().contains("blade (the name of the blade"));
+}

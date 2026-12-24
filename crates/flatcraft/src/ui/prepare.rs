@@ -1869,7 +1869,7 @@ pub struct Snapshot {
     pub rate_now: Option<flatcraft_engine::cutlog::CutEntry>,
     /// The newest cut with the active step's material rated good on the
     /// machine the job goes to (`Session::last_good_cut`), for the "It didn't cut right..." helper.
-    pub last_good: Option<flatcraft_engine::cutlog::CutEntry>,
+    pub last_good: Option<flatcraft_engine::troubleshoot::LastGood>,
     /// What differs from the last good cut of the active step's material
     /// on the machine a send goes to (`choice`), in the Prepare workspace only
     /// ([`recall_now`]). Empty elsewhere, on an export machine (that app
@@ -3137,6 +3137,10 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             material.as_ref().map(|m| m.cut_intent),
             &cut_log,
         );
+        // With the names of the blades, which may change any time.
+        let last_good = last_good
+            .zip(plotter.as_ref())
+            .map(|(cut, p)| s.last_good_of(&cut, active_step, p, values.as_ref()));
         // What differs from the last good cut: worked out again only when
         // what it reads changed.
         let recall = if in_cut {

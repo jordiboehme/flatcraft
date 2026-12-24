@@ -218,6 +218,9 @@ pub fn same_angle_guess(deg: f64) -> String {
 /// The name of a blade the person added and removed since.
 const REMOVED_BLADE: &str = "a blade you removed";
 
+/// The name of a blade of another machine that is called like the one here.
+const OTHER_MACHINES_BLADE: &str = "a blade of another machine";
+
 /// The depth a step cuts at: its own blade setting, else the resolved
 /// depth of its material. A pen has none.
 pub fn step_depth(step: &Step, m: &MaterialProfile) -> Option<u8> {
@@ -454,6 +457,27 @@ impl Session {
             None if crate::machine_tools::is_added_blade(blade) => REMOVED_BLADE.into(),
             None => blade.to_string(),
         }
+    }
+
+    /// The names of the blade `was` of a logged cut and of the blade `now` of
+    /// a step, each with its machine, when they are two blades: the values of
+    /// one do not carry over to the other.
+    pub(crate) fn two_blades(
+        &self,
+        was: (Option<&MachineId>, &str),
+        now: (Option<&MachineId>, &str),
+    ) -> Option<(String, String)> {
+        if was.1 == now.1 {
+            return None;
+        }
+        let [then, today] = [was, now].map(|(machine, blade)| self.blade_name(machine, blade));
+        let then = match then == today {
+            false => then,
+            // Two blades of one machine never have one name: this one is gone.
+            true if was.0 == now.0 => REMOVED_BLADE.into(),
+            true => OTHER_MACHINES_BLADE.into(),
+        };
+        Some((then, today))
     }
 
     /// The angle of the blade `blade` (a blade id of a cut) of `m`.

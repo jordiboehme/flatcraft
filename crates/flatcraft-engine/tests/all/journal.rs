@@ -1176,7 +1176,8 @@ fn use_plan_leaves_speed_and_force_of_the_other_tool_out() {
     );
 }
 
-/// Force, speed and cap setting of one blade do not carry over to another.
+/// Force, speed, passes and cap setting of one blade do not carry over to
+/// another.
 #[test]
 fn use_plan_leaves_the_values_of_another_blade_out() {
     use flatcraft_engine::machine_tools::NewTool;
@@ -1205,13 +1206,12 @@ fn use_plan_leaves_the_values_of_another_blade_out() {
             "{what} on step Cut (the job cut with {was}, this step cuts with {now})"
         )]
     };
-    let all = "speed, force and blade setting";
+    let all = "speed, force, passes and blade setting";
     let nothing = |plan: &journal::UsePlan| {
         let item = &plan.params["steps"][0];
-        for value in ["speed", "force", "blade_setting"] {
+        for value in ["speed", "force", "passes", "blade_setting"] {
             assert!(item.get(value).is_none(), "{value}: {item}");
         }
-        assert_eq!(item["passes"], 2);
         assert_eq!(item["material_id"], VINYL);
     };
 
@@ -1220,18 +1220,22 @@ fn use_plan_leaves_the_values_of_another_blade_out() {
     assert!(plan.left_out.is_empty(), "{:?}", plan.left_out);
     assert_eq!(plan.params["steps"][0]["blade_setting"], 3);
     assert_eq!(plan.params["steps"][0]["force"], 12);
+    assert_eq!(plan.params["steps"][0]["passes"], 2);
 
     pick(&mut s, &flock);
     let plan = journal::use_plan(&s, &e).unwrap();
     nothing(&plan);
     assert_eq!(plan.left_out, left(&ratchet, "Flock", all));
 
-    // An HPGL job never puts speed and force back: only the cap is named.
+    // An HPGL job never puts speed and force back: only the rest is named.
     e.language = cutlog::CutLanguage::Hpgl;
     let plan = journal::use_plan(&s, &e).unwrap();
     nothing(&plan);
     assert_eq!(plan.left_out.len(), 2);
-    assert_eq!(plan.left_out[1..], left(&ratchet, "Flock", "blade setting"));
+    assert_eq!(
+        plan.left_out[1..],
+        left(&ratchet, "Flock", "passes and blade setting")
+    );
     e.language = cutlog::CutLanguage::Gpgl;
 
     // The other way round, with a step that has no cap setting.
@@ -1242,15 +1246,36 @@ fn use_plan_leaves_the_values_of_another_blade_out() {
     s.doc_mut().document.job.steps[0].blade_setting = None;
     let plan = journal::use_plan(&s, &e).unwrap();
     nothing(&plan);
-    assert_eq!(plan.left_out, left("Flock", &ratchet, "speed and force"));
+    let rest = "speed, force and passes";
+    assert_eq!(plan.left_out, left("Flock", &ratchet, rest));
 
     // A blade that was removed has a name for people, not its id.
     s.remove_tool(&machine, &flock).unwrap();
     let plan = journal::use_plan(&s, &e).unwrap();
     nothing(&plan);
+    assert_eq!(plan.left_out, left("a blade you removed", &ratchet, rest));
+
+    // Two blades of one name on two machines: the name alone tells nothing.
+    let info = s.profiles.plotters().into_iter();
+    let info = info.clone().find(|p| p.id == "file-output-gpgl-cameo2");
+    let other = s.machines.add(&info.unwrap(), false);
+    s.machines.save(d.config.path()).unwrap();
+    let [theirs, ours] = [&other, &machine].map(|m| {
+        let new = NewTool::Blade {
+            angle_deg: 60.0,
+            offset_mm: 0.4,
+            name: "Flock".into(),
+        };
+        s.add_tool(m, new, None).unwrap()
+    });
+    e.machine_id = Some(other);
+    e.steps[0].blade = Some(theirs);
+    pick(&mut s, &ours);
+    let plan = journal::use_plan(&s, &e).unwrap();
+    nothing(&plan);
     assert_eq!(
         plan.left_out,
-        left("a blade you removed", &ratchet, "speed and force")
+        left("a blade of another machine", "Flock", rest)
     );
 }
 
