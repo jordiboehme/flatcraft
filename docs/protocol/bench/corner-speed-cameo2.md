@@ -763,7 +763,7 @@ right. Then came the warm-up cut.
 |---|---|---|
 | 1 | 2 mm | left: about 0.1 mm too far left at the corner. Right: clean |
 | 2 | 3 mm | clean |
-| 3 | 4 mm (FlatCraft does this today) | clean |
+| 3 | 4 mm (FlatCraft did this up to 0.4.0) | clean |
 | 4 | 5 mm | clean |
 | 5 | none | the cut begins 0.45 mm left of the edge and comes back to it. On the left square it is farthest out about 1.5 mm below the corner, on the right one about 0.5 mm below it. A piece of the edge there is not cut |
 
@@ -779,10 +779,10 @@ directions. How much friction there is we do not know, so the last column has tw
 
 | Row | Shape | Length | Directions from which the blade ends more than 2 degrees off, with 5 and 15 degrees of friction |
 |---|---|---|---|
-| 1 | 4 mm straight (FlatCraft does this today) | 4 mm | 3.3 %, 8.9 % |
+| 1 | 4 mm straight (FlatCraft did this up to 0.4.0) | 4 mm | 3.3 %, 8.9 % |
 | 2 | L: 1 mm, corner, 5 mm | 6 mm | 0.7 %, 2.4 % |
 | 3 | quarter arc with a radius of 1.5 mm, then 4 mm | 6.4 mm | 0.0 %, 0.1 % |
-| 4 | C: 3/8 of a circle with a radius of 1.25 mm, then 3 mm | 5.9 mm | 0.0 %, 0.1 % |
+| 4 | C: 3/8 of a circle with a radius of 1.25 mm, then 3 mm (FlatCraft does this today) | 5.9 mm | 0.0 %, 0.1 % |
 | 5 | none | | |
 
 - Row 1 bad on the left and rows 3 and 4 clean: the arc is worth it. Take the one that is cleaner. If they are equal, take
@@ -803,7 +803,7 @@ has 50 times `!10`, which changes nothing. Line 3 has 50 real changes between `!
 |---|---|---|
 | 1 | 10 throughout | 2.7 s |
 | 2 | slower at the corners, as FlatCraft plans it | 14.2 s, of that 3.8 s for 38 changes |
-| 3 | 2 throughout | 13.4 s |
+| 3 | 2 throughout | 13.5 s |
 
 - Row 2 no better than row 1: then it is in question whether "Slow down at corners" should be on by default.
 - Row 3 better than row 2: slow down more, or for longer. Lower `V90_MM_S` or raise `EASE_MM`.
@@ -817,11 +817,11 @@ has 50 times `!10`, which changes nothing. Line 3 has 50 real changes between `!
 |---|---|---|
 | 1 | 10 throughout | 2.5 s |
 | 2 | slower at the corners | 18.5 s, of that 2.2 s for 22 changes |
-| 3 | 2 throughout | 12.3 s |
+| 3 | 2 throughout | 12.4 s |
 
 - Each row lifts the knife 13 times, and that is not in the model times. So compare the difference between two rows, where the lifts cancel
   out.
-- Row 3 minus row 1 is 9.8 s in the model. Much less means that the plotter brakes by itself in small text at speed 10.
+- Row 3 minus row 1 is 9.9 s in the model. Much less means that the plotter brakes by itself in small text at speed 10.
   T6 with its small circles points that way.
 - Then the times FlatCraft shows for small text are wrong, and slower corners cost less there than it thinks.
 

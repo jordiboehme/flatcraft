@@ -283,12 +283,7 @@ pub(crate) fn invalid_value(s: &PipelineSettings) -> Option<f64> {
 
 /// The toolpath of an alignment stroke: one open waste move.
 fn stroke_toolpath(stroke: &AlignmentStroke, source: PathRef) -> Toolpath {
-    let dir = unit_or(stroke.direction, ASSUMED_START_HEADING);
-    let mut t = Toolpath::new(
-        vec![stroke.start, stroke.start + stroke.length_mm * dir],
-        false,
-        source,
-    );
+    let mut t = Toolpath::new(stroke.points(), false, source);
     t.kind = ToolpathKind::Alignment;
     t
 }
@@ -966,6 +961,7 @@ mod tests {
                 start: p(5.0, 5.0),
                 direction: Vec2::new(0.0, 1.0),
                 length_mm: 5.0,
+                arc: None,
             }),
             ..PipelineSettings::with_defaults(area(), Point::ZERO)
         };
@@ -988,6 +984,7 @@ mod tests {
                 start: p(5.0, 5.0),
                 direction: Vec2::new(0.0, 2.0),
                 length_mm: 5.0,
+                arc: None,
             }),
             ..host(0.0)
         };
@@ -1097,6 +1094,7 @@ mod tests {
                 start: p(5.0, 5.0),
                 direction: Vec2::ZERO,
                 length_mm: 5.0,
+                arc: None,
             }),
             ..host(0.0)
         };

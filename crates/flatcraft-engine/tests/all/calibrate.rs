@@ -216,13 +216,14 @@ fn the_series_turns_the_blade_once() {
                 continue;
             }
             assert_eq!(r.plan.toolpaths[0].kind, ToolpathKind::Alignment);
-            let [a, b] = r.plan.toolpaths[0].points[..] else {
-                panic!("{what}: one straight cut")
-            };
+            let cut = &r.plan.toolpaths[0].points;
             let top = series.tiles[0].bounds_mm.y0;
             let band = |y: f64| (y / flatcraft_path::feed::BAND_MM).floor();
-            for k in 0..=40 {
-                let p = a.lerp(b, f64::from(k) / 40.0);
+            let along = |w: &[kurbo::Point]| {
+                let (a, b) = (w[0], w[1]);
+                (0..=40).map(move |k| a.lerp(b, f64::from(k) / 40.0))
+            };
+            for p in cut.windows(2).flat_map(along) {
                 assert!(area.inset(-1.0).contains(p), "{what}: {p:?}");
                 assert!(
                     !roll || band(p.y) == band(top),

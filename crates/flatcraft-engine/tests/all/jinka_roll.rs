@@ -44,20 +44,27 @@ fn job(s: &mut flatcraft_engine::Session) -> flatcraft_engine::job::JobResult {
 /// final `PU0,0` are left out.
 fn written(bytes: &[u8]) -> Vec<(i64, i64)> {
     let text = String::from_utf8_lossy(bytes);
-    let mut points: Vec<(i64, i64)> = text
-        .split(';')
-        .filter_map(|c| c.strip_prefix("PU").or_else(|| c.strip_prefix("PD")))
-        .filter_map(|p| {
-            let (a, b) = p.split_once(',')?;
-            Some((a.parse().ok()?, b.parse().ok()?))
-        })
-        .collect();
-    assert_eq!(points.pop(), Some((0, 0)), "{text}");
-    // It is 4 mm long, 40 units per mm.
-    let (a, b) = (points[0], points[1]);
-    let units = ((a.0 - b.0) as f64).hypot((a.1 - b.1) as f64);
-    assert!((units - 160.0).abs() < 1.5, "{text}");
-    points.split_off(2)
+    let mut runs: Vec<Vec<(i64, i64)>> = Vec::new();
+    for c in text.split(';') {
+        let up = c.strip_prefix("PU");
+        let Some(p) = up.or_else(|| c.strip_prefix("PD")) else {
+            continue;
+        };
+        let Some((a, b)) = p.split_once(',') else {
+            continue;
+        };
+        if up.is_some() {
+            runs.push(Vec::new());
+        }
+        let point = (a.parse().unwrap(), b.parse().unwrap());
+        runs.last_mut().expect("a move first").push(point);
+    }
+    assert_eq!(runs.pop(), Some(vec![(0, 0)]), "{text}");
+    // The warm-up cut is under 4 mm long, 40 units per mm.
+    let long = |w: &[(i64, i64)]| ((w[0].0 - w[1].0) as f64).hypot((w[0].1 - w[1].1) as f64);
+    let units: f64 = runs[0].windows(2).map(long).sum();
+    assert!((120.0..165.0).contains(&units), "{units} {text}");
+    runs[1..].concat()
 }
 
 /// A design on the right of the canvas: a square at the top right and one

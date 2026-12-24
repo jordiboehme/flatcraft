@@ -73,11 +73,12 @@ fn an_hpgl_host_job_has_an_alignment_cut_too() {
     let cut = &result.plan.toolpaths[0];
     assert_eq!(cut.kind, ToolpathKind::Alignment);
     check_safe(&result.job.bytes, HpglVariant::Plain).unwrap();
-    // 40 units per mm: 4 mm, and the first line of the job.
-    let [a, b] = cut.points[..] else {
-        panic!("one line")
-    };
-    assert!((a.distance(b) - 4.0).abs() < 1e-9);
+    // The first line of the job, in the size its blade offset of 0.25 mm asks for.
+    let mm: f64 = cut.points.windows(2).map(|w| w[0].distance(w[1])).sum();
+    assert!(
+        (mm - flatcraft_path::align::arc_cut_mm(0.25)).abs() < 0.02,
+        "{mm}"
+    );
     let notes: Vec<&str> = result.job.listing.iter().map(|l| &*l.note).collect();
     let at = |what: &str| notes.iter().position(|n| n.starts_with(what)).unwrap();
     assert!(at("warm-up cut") < at("object "), "{notes:?}");
@@ -519,7 +520,7 @@ fn job_send_names_the_preset_it_planned_with() {
 /// [`SQUARE_50`] at `VS20` without corner speed: the alignment cut, and then
 /// the bytes of f4d8adc1 without the arc at the start of the square, since
 /// the blade is turned already.
-const PLAIN_SQUARE: &str = "IN;VS20;PU;PA743,697;PD;PA743,857;PU;PA800,810;PD;PA800,2810,802,2810,803,2809,805,2809,806,2808,808,2806,809,2805,809,2803,810,2802,810,2800,2810,2800,2810,2798,2809,2797,2809,2795,2808,2794,2806,2792;PA2805,2791,2803,2791,2802,2790,2800,2790,2800,790,2798,790,2797,791,2795,791,2794,792,2792,794,2791,795,2791,797,2790,798,2790,800,790,800,790,802;PA791,803,791,805,792,806,794,808,795,809,797,809,798,810,800,810,800,830;PU0,0; ";
+const PLAIN_SQUARE: &str = "IN;VS20;PU;PA696,757;PD;PA703,751,712,749,722,749,730,753,737,759,742,767,743,777,743,857;PU;PA800,810;PD;PA800,2810,802,2810,803,2809,805,2809,806,2808,808,2806,809,2805,809,2803,810,2802,810,2800,2810,2800,2810,2798,2809,2797,2809,2795,2808,2794,2806,2792;PA2805,2791,2803,2791,2802,2790,2800,2790,2800,790,2798,790,2797,791,2795,791,2794,792,2792,794,2791,795,2791,797,2790,798,2790,800,790,800,790,802;PA791,803,791,805,792,806,794,808,795,809,797,809,798,810,800,810,800,830;PU0,0; ";
 
 const SQUARE_50: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="50" height="50"/></svg>"#;
 

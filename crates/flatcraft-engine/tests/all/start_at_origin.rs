@@ -705,8 +705,11 @@ fn a_mat_refuses_it() {
 /// way home after them.
 fn written(bytes: &[u8], swapped: bool) -> Vec<Vec<(i64, i64)>> {
     let mut paths = all_written(bytes, swapped);
-    // The warm-up cut is the one line that comes first.
-    if !bytes.starts_with(b"\x1b") && paths[0].len() == 2 {
+    // The warm-up cut comes first and is at most 4 mm long here, 40 units per
+    // mm and scaled by 1.5 at most. No design of these tests is that short.
+    let long = |w: &[(i64, i64)]| ((w[0].0 - w[1].0) as f64).hypot((w[0].1 - w[1].1) as f64);
+    let first: f64 = paths[0].windows(2).map(long).sum();
+    if !bytes.starts_with(b"\x1b") && first < 250.0 {
         paths.remove(0);
     }
     paths
@@ -1073,7 +1076,7 @@ fn steps_that_lie_beside_the_roll_fit_each_other() {
 /// Taken from 0.4.0 before Start at the origin was there.
 #[test]
 fn off_cuts_as_before() {
-    let jinka_before = "IN;PU440,3520;PD600,3520;PU609,3600;PD1409,3600;PD1409,3602;PD1409,3603;PD1408,3605;PD1407,3606;PD1406,3607;PD1405,3608;PD1403,3609;PD1402,3609;PD1400,3609;PD1400,4409;PD1398,4409;PD1397,4409;PD1395,4408;PD1394,4407;PD1393,4406;PD1392,4405;PD1391,4403;PD1391,4402;PD1391,4400;PD591,4400;PD591,4398;PD591,4397;PD592,4395;PD593,4394;PD594,4393;PD595,4392;PD597,4391;PD598,4391;PD600,4391;PD600,3591;PD602,3591;PD603,3591;PD605,3592;PD606,3593;PD607,3594;PD608,3595;PD609,3597;PD609,3598;PD609,3600;PD629,3600;PU0,0;PG;\r\n";
+    let jinka_before = "IN;PU502,3476;PD497,3483;PD494,3491;PD495,3500;PD498,3508;PD504,3514;PD511,3519;PD520,3520;PD600,3520;PU609,3600;PD1409,3600;PD1409,3602;PD1409,3603;PD1408,3605;PD1407,3606;PD1406,3607;PD1405,3608;PD1403,3609;PD1402,3609;PD1400,3609;PD1400,4409;PD1398,4409;PD1397,4409;PD1395,4408;PD1394,4407;PD1393,4406;PD1392,4405;PD1391,4403;PD1391,4402;PD1391,4400;PD591,4400;PD591,4398;PD591,4397;PD592,4395;PD593,4394;PD594,4393;PD595,4392;PD597,4391;PD598,4391;PD600,4391;PD600,3591;PD602,3591;PD603,3591;PD605,3592;PD606,3593;PD607,3594;PD608,3595;PD609,3597;PD609,3598;PD609,3600;PD629,3600;PU0,0;PG;\r\n";
     let cameo_before = "\u{1b}\u{4}!5\u{3}FX10\u{3}FC18\u{3}FY1\u{3}FN0\u{3}TB50,0\u{3}\\0,0\u{3}Z60000,6096\u{3}L0\u{3}FE0,0\u{3}FF0,0,0\u{3}M10000,2000\u{3}D10400,2000,10400,2400,10000,2400,10000,2000,10010,2000\u{3}H\u{3}";
     let d = dirs();
     let mut s = jinka(&d);

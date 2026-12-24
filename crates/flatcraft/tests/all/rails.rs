@@ -302,7 +302,8 @@ fn no_room_for_the_warm_up_cut_is_a_fact_and_no_warning() {
     run(&s, "object.delete", json!({ "ids": [around] }));
     h.run_plan();
     assert!(h.query_by_label(NO_WARM_UP).is_none());
-    hover(&mut h, "4.0 mm");
+    // The arc for a blade offset of 0.45 mm.
+    hover(&mut h, "6.0 mm");
     assert!(has(&h, WARM_UP_CARD));
 
     // The simulation has the same name for it.

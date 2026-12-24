@@ -1297,6 +1297,7 @@ fn unknown_start_heading_only_affects_the_first_path() {
                 start: p(270.0, 280.0),
                 direction: Vec2::new(1.0, 0.0),
                 length_mm: 10.0,
+                arc: None,
             }),
             ..settings(d, Knob::pinned())
         };
