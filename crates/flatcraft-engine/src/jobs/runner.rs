@@ -32,8 +32,8 @@ use super::state::{
 };
 use super::stored::{self, Logged};
 use crate::cutlog::{self, BladeAngle, CutEntry, CutLanguage, JobEnd, JobSize, LoggedStep, Target};
-use crate::machine_tools::ToolIn;
-use crate::machines::{self, GoneTool, Machine, MachineId, MachineKind, Machines};
+use crate::machine_tools::{ToolIn, setup_is_in};
+use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
 use crate::session::{CommandError, Origin};
 
 /// Refusal of a start, a next step or a resume by an agent while "Allow
@@ -47,6 +47,10 @@ pub const NOT_WAITING: &str = "This job is not waiting for a start.";
 /// than the one that was shown.
 pub const OTHER_CHECK: &str =
     "This job now waits at another check. Look at it again before you start.";
+
+/// Refusal of an agent's start without the number of the check
+/// ([`JobRunner::start_numbered`]) when the job asks again.
+pub const ASKS_AGAIN: &str = "This machine changed while the check was open, so the job asks again. Read its new check with jobs.get, tell the person what it says, and start it with the number of that check.";
 
 /// Refusal of a plain start while [`super::state::Check::changed_since`]
 /// has lines, whoever asks, and of [`JobRunner::start_as_then`] from an
@@ -267,6 +271,10 @@ struct Entry {
     pause: bool,
     /// The start check that waits now was confirmed.
     go: bool,
+    /// The step of the last start check the worker asked.
+    asked: Option<usize>,
+    /// The check that waits now replaced another one of the same step.
+    asks_again: bool,
     /// What changed since the job this one repeats, as the person
     /// accepted it with [`JobRunner::start_as_then`], line by line.
     accepted: Vec<String>,
@@ -382,6 +390,8 @@ impl Entry {
 #[derive(Default)]
 struct Inner {
     next_id: u64,
+    /// The number of the last check ([`super::state::Check::number`]).
+    last_check: u64,
     jobs: Vec<Entry>,
     /// Machines with a live worker.
     workers: HashSet<MachineId>,
@@ -407,6 +417,12 @@ struct Inner {
 impl Inner {
     fn entry(&mut self, id: JobId) -> Option<&mut Entry> {
         self.jobs.iter_mut().find(|e| e.id == id)
+    }
+
+    /// The number of a new check.
+    fn next_check(&mut self) -> u64 {
+        self.last_check += 1;
+        self.last_check
     }
 }
 
@@ -684,6 +700,8 @@ impl JobRunner {
             stop: false,
             pause: false,
             go: false,
+            asked: None,
+            asks_again: false,
             accepted: Vec::new(),
             picked_folder: None,
             saved: None,
@@ -817,30 +835,49 @@ impl JobRunner {
         origin: Origin,
         allow_agent_cuts: bool,
     ) -> Result<(), CommandError> {
-        self.start_checked(id, None, None, origin, allow_agent_cuts)
+        self.start_numbered(id, None, origin, allow_agent_cuts)
+    }
+
+    /// [`Self::start`] of the check `number` ([`super::state::Check::number`]):
+    /// another one is refused with [`OTHER_CHECK`]. Without a number an
+    /// agent's start of a job that asks again, because its machine changed
+    /// while its check was open, is refused with [`ASKS_AGAIN`]: the agent
+    /// may only know the check of before.
+    pub fn start_numbered(
+        &self,
+        id: JobId,
+        number: Option<u64>,
+        origin: Origin,
+        allow_agent_cuts: bool,
+    ) -> Result<(), CommandError> {
+        self.start_checked(id, number, None, None, origin, allow_agent_cuts)
     }
 
     /// [`Self::start`], only while job `id` still waits at the check of
-    /// step `step` (0-based) for `reason`: the check that was shown. A job
+    /// step `step` (0-based) for `reason`, the check `number` that was
+    /// shown. A job
     /// that waits at another check is refused with [`OTHER_CHECK`], so a
     /// click on a check that is out of date never starts the next step.
     pub fn start_if(
         &self,
         id: JobId,
+        number: u64,
         step: usize,
         reason: &CheckReason,
         origin: Origin,
         allow_agent_cuts: bool,
     ) -> Result<(), CommandError> {
-        self.start_checked(id, Some((step, reason)), None, origin, allow_agent_cuts)
+        let shown = Some((step, reason));
+        self.start_checked(id, Some(number), shown, None, origin, allow_agent_cuts)
     }
 
-    /// The person's "Run it as then" on the check that showed `lines`
+    /// The person's "Run it as then" on the check `number` that showed `lines`
     /// ([`super::state::Check::changed_since`]) for step `step` (0-based)
     /// and `reason`.
     pub fn start_as_then(
         &self,
         id: JobId,
+        number: u64,
         step: usize,
         reason: &CheckReason,
         lines: &[String],
@@ -849,7 +886,8 @@ impl JobRunner {
         if origin == Origin::Agent {
             return Err(CommandError::Refused(CHANGED_START.into()));
         }
-        self.start_checked(id, Some((step, reason)), Some(lines), origin, false)
+        let shown = Some((step, reason));
+        self.start_checked(id, Some(number), shown, Some(lines), origin, false)
     }
 
     /// The one way past a check. `as_then` are the lines the person
@@ -858,6 +896,7 @@ impl JobRunner {
     fn start_checked(
         &self,
         id: JobId,
+        number: Option<u64>,
         shown: Option<(usize, &CheckReason)>,
         as_then: Option<&[String]>,
         origin: Origin,
@@ -870,12 +909,26 @@ impl JobRunner {
         let mut held = Ok(());
         {
             let mut g = self.lock();
+            // For a check that asks again.
+            let next = g.next_check();
             let e = g
                 .entry(id)
                 .ok_or_else(|| CommandError::NotFound(format!("job {}", id.0)))?;
             let JobState::Waiting(check) = &e.state else {
                 return Err(CommandError::Refused(NOT_WAITING.into()));
             };
+            if number.is_some_and(|n| n != check.number) {
+                return Err(CommandError::Refused(OTHER_CHECK.into()));
+            }
+            // An agent may only know the check of before. The lines of a
+            // changed preset are the person's to decide, and say so below.
+            if number.is_none()
+                && origin == Origin::Agent
+                && e.asks_again
+                && check.changed_since.is_empty()
+            {
+                return Err(CommandError::Refused(ASKS_AGAIN.into()));
+            }
             if let Some((step, reason)) = shown
                 && (check.step_index != step || check.reason != *reason)
             {
@@ -918,6 +971,8 @@ impl JobRunner {
                         if now != check.changed_since && (knife || !now.is_empty()) {
                             let mut c = check.clone();
                             c.changed_since = now;
+                            c.number = next;
+                            e.asks_again = true;
                             e.state = JobState::Waiting(c);
                             held = Err(CommandError::Refused(OTHER_CHECK.into()));
                         }
@@ -1128,7 +1183,7 @@ impl JobRunner {
         let setup = check::setup_after(job, i);
         let (_, written) = Machines::update(dir, &current, |all| {
             if let Some(m) = all.list.iter_mut().find(|m| m.id == job.machine) {
-                holds_now(m, &setup);
+                setup_is_in(m, &setup);
             }
         });
         if let Err(e) = written {
@@ -1295,6 +1350,7 @@ impl JobRunner {
         };
         {
             let mut g = self.lock();
+            let number = g.next_check();
             let Some(e) = g.entry(id) else { return Ok(()) };
             if !matches!(e.state, JobState::Paused { .. }) {
                 return Ok(());
@@ -1326,6 +1382,8 @@ impl JobRunner {
                 c.machine_changes.clear();
                 c.info.clear();
                 c.changed_since = changed;
+                c.number = number;
+                e.asks_again = false;
                 e.state = JobState::Waiting(c);
             } else {
                 e.pause = false;
@@ -1587,6 +1645,15 @@ impl JobRunner {
         })
     }
 
+    /// True while a step of a job runs on `machine` or is paused in the
+    /// middle. A job that waits at its start check does not count.
+    pub fn cutting_on(&self, machine: &MachineId) -> bool {
+        self.lock().jobs.iter().any(|e| {
+            &e.machine == machine
+                && matches!(e.state, JobState::Running { .. } | JobState::Paused { .. })
+        })
+    }
+
     /// True while a job is preparing, queued, waiting, running or paused.
     pub fn busy(&self) -> bool {
         self.lock().jobs.iter().any(|e| e.state.is_active())
@@ -1774,11 +1841,18 @@ impl JobRunner {
         let blade = (machine.as_ref())
             .and_then(|m| m.tool(step.tool_id.as_deref()?))
             .filter(|t| t.is_blade());
-        let offset_now = blade.map_or(step.offset_mm, |t| t.offset_mm);
+        let mut offset_now = blade.map_or(step.offset_mm, |t| t.offset_mm);
         let then = Then {
             profile: repeat.then.profile.with_blade_offset(step.offset_mm),
             media: repeat.then.media.clone(),
         };
+        // The blade has its own words, those of the preset are for the preset.
+        let offset = (offset_now != step.offset_mm)
+            .then(|| again::blade_offset(&then.profile, &now.with_blade_offset(offset_now)))
+            .flatten();
+        if let Some((was, _)) = &offset {
+            offset_now = Some(*was);
+        }
         let of_step = now.with_blade_offset(offset_now);
         let lines = again::differences(&then, &of_step, &job.mat_id, i, tool, step.bounds)
             .and_then(|lines| match &step.payload {
@@ -1788,7 +1862,8 @@ impl JobRunner {
                 Payload::Export(_) | Payload::Simulate(_) => Ok(lines),
             })
             .map_err(|m| m.text(when))?;
-        let lines = gone.into_iter().chain(lines).collect();
+        let offset = offset.and_then(|(_, line)| line);
+        let lines = gone.into_iter().chain(offset).chain(lines).collect();
         // The plotter is opened for the first step and held from then on:
         // that open would refuse a preset with another id after the person
         // decided.
@@ -1936,9 +2011,14 @@ impl JobRunner {
             if job.again.is_some() && !machines::kind(&job.profile).moves_a_knife() {
                 c.hand_actions.clear();
             }
+            c.number = g.next_check();
             let Some(e) = g.entry(id) else {
                 return Ok(Go::Cancelled);
             };
+            e.asks_again = !folder && e.asked == Some(i);
+            if !folder {
+                e.asked = Some(i);
+            }
             e.state = JobState::Waiting(c);
         }
         self.changed();
@@ -2592,7 +2672,7 @@ impl JobRunner {
                     } else if let Some(said) = &unwritten
                         && said.as_ref().is_none_or(|said| *said == ToolIn::of(m))
                     {
-                        holds_now(m, &setup);
+                        setup_is_in(m, &setup);
                         noted = true;
                     }
                     let r = &mut m.remembered;
@@ -2609,27 +2689,6 @@ impl JobRunner {
                     .fetch_add(1, std::sync::atomic::Ordering::Release);
             }
         }
-    }
-}
-
-/// Notes in `m`, which has a list of tools, that the tool of `setup` is in it
-/// now. One that is not in the list any more is remembered apart.
-fn holds_now(m: &mut Machine, setup: &Setup) {
-    let id = setup.tool_id.clone();
-    let listed = id.as_deref().and_then(|id| m.tool(id));
-    let listed = listed.map(|t| t.id.clone());
-    m.remembered.gone = id.filter(|_| listed.is_none()).map(|id| GoneTool {
-        id,
-        name: setup.tool_name.clone(),
-    });
-    m.remembered.tool = setup.tool;
-    m.remembered.blade.clone_from(&setup.blade);
-    m.remembered.tool_at = Some(cutlog::now());
-    if setup.tool == Some(Tool::Pen) {
-        m.pen_in = listed;
-    } else {
-        m.pen_in = None;
-        m.blade = listed.or_else(|| m.blade.take());
     }
 }
 

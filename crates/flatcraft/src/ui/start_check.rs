@@ -123,11 +123,11 @@ pub const TICK_HINT: &str = "Tick it once this is right on your machine. Ticking
 /// again ran ([`Check::changed_since`]).
 pub const CHANGED: &str = "Changed since then";
 /// The hover card of [`CHANGED`].
-pub const CHANGED_CARD: &str = "The settings of your plotter or its mat are not the way they were when this job ran. Run it as then keeps the old ones, which is fine if that is what you want. To have the job planned for the machine as it is now, press Use these settings instead. That works only while no part of the job has run.";
+pub const CHANGED_CARD: &str = "The settings of your plotter, its mat or its blades are not the way they were when this job ran. Run it as then keeps the old ones, which is fine if that is what you want. To have the job planned for the machine as it is now, press Use these settings instead. That works only while no part of the job has run.";
 /// The start button of a job on a changed machine.
 pub const AS_THEN: &str = "Run it as then";
 /// The hover card of [`AS_THEN`].
-pub const AS_THEN_CARD: &str = "Runs the job exactly as it was sent then, with the old settings of the plotter and its mat. On a plotter it moves right away.";
+pub const AS_THEN_CARD: &str = "Runs the job exactly as it was sent then, with the old settings of the plotter, its mat and its blades. On a plotter it moves right away.";
 /// The other way for such a job.
 pub const USE_INSTEAD: &str = "Use these settings instead";
 /// The hover card of [`USE_INSTEAD`].
@@ -263,8 +263,8 @@ pub fn is_start_check(c: &Check) -> bool {
 }
 
 /// Which check of a job: the same job waits again at a later step or a
-/// resume, and that check shows again. The same check with other lines
-/// ([`Check::changed_since`]) has the same key but gets a new card.
+/// resume, and that check shows again. A job that asks again at the same
+/// step has the same key but another [`Check::number`], and gets a new card.
 pub type Key = (JobId, usize, &'static str);
 
 pub(crate) fn key(id: JobId, c: &Check) -> Key {
@@ -1768,9 +1768,10 @@ impl super::FlatCraftApp {
                 .into_iter()
                 .map(|(id, c)| {
                     let k = key(id, &c);
-                    // With other lines it is another check: what the person
-                    // saw and did on the card belongs to the old one.
-                    let same = |o: &StartCheck| o.check.changed_since == c.changed_since;
+                    // The job asks again, because its preset or the tool in
+                    // the machine changed: what the person saw and did on the
+                    // card belongs to the check of before.
+                    let same = |o: &StartCheck| o.check.number == c.number;
                     old.remove(&k).filter(same).unwrap_or_else(|| {
                         new.push(k);
                         self.build_check(&runner, id, c)
@@ -1985,6 +1986,7 @@ impl super::FlatCraftApp {
         if let Some(target) = card.offer.as_ref().and_then(OfferState::target) {
             let after = After::Start {
                 job,
+                number: c.number,
                 step_index: c.step_index,
                 reason: c.reason.clone(),
             };
@@ -2013,24 +2015,31 @@ impl super::FlatCraftApp {
                 job.0
             );
         }
-        self.start_job(runner, job, c.step_index, &c.reason, &c.changed_since);
+        self.start_job(
+            runner,
+            job,
+            (c.number, c.step_index),
+            &c.reason,
+            &c.changed_since,
+        );
     }
 
-    /// The person's start of job `job` at its check `step_index`, `reason`
+    /// The person's start of job `job` at its check `number` of the step
+    /// `step_index` for `reason`
     /// that showed `lines` of what changed on the machine: with other lines
     /// by now nothing starts and the new card shows.
     pub(in crate::ui) fn start_job(
         &mut self,
         runner: &JobRunner,
         job: JobId,
-        step_index: usize,
+        (number, step_index): (u64, usize),
         reason: &CheckReason,
         lines: &[String],
     ) {
         let started = if lines.is_empty() {
-            runner.start_if(job, step_index, reason, Origin::User, false)
+            runner.start_if(job, number, step_index, reason, Origin::User, false)
         } else {
-            runner.start_as_then(job, step_index, reason, lines, Origin::User)
+            runner.start_as_then(job, number, step_index, reason, lines, Origin::User)
         };
         match started {
             // Gone at once: no second press reaches it before the next
@@ -2066,9 +2075,10 @@ impl super::FlatCraftApp {
         match after {
             After::Start {
                 job,
+                number,
                 step_index,
                 reason,
-            } => self.saved_for_start(job, step_index, &reason, saved),
+            } => self.saved_for_start(job, (number, step_index), &reason, saved),
             After::Send { doc_id, material } => self.saved_for_send(ctx, doc_id, material, saved),
         }
         ctx.request_repaint();
@@ -2146,7 +2156,7 @@ impl super::FlatCraftApp {
     fn saved_for_start(
         &mut self,
         job: JobId,
-        step_index: usize,
+        at: (u64, usize),
         reason: &CheckReason,
         saved: Saved,
     ) {
@@ -2174,7 +2184,7 @@ impl super::FlatCraftApp {
                 }
                 if go {
                     // A job with a design to save repeats none.
-                    self.start_job(&runner, job, step_index, reason, &[]);
+                    self.start_job(&runner, job, at, reason, &[]);
                 }
             }
             Err(e) => {

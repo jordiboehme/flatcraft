@@ -1354,9 +1354,14 @@ impl Bench {
     }
 
     fn as_then(&self, id: JobId, c: &Check) -> Result<(), CommandError> {
-        self.s
-            .jobs
-            .start_as_then(id, c.step_index, &c.reason, &c.changed_since, Origin::User)
+        self.s.jobs.start_as_then(
+            id,
+            c.number,
+            c.step_index,
+            &c.reason,
+            &c.changed_since,
+            Origin::User,
+        )
     }
 
     /// Over a short while the job stays in `state` and nothing is sent
@@ -1510,7 +1515,10 @@ fn start_and_start_if_refuse_a_changed_job() {
         for allow in [false, true] {
             for (how, got) in [
                 ("start", r.start(id, origin, allow)),
-                ("start_if", r.start_if(id, 0, &c.reason, origin, allow)),
+                (
+                    "start_if",
+                    r.start_if(id, c.number, 0, &c.reason, origin, allow),
+                ),
             ] {
                 if got != refused(CHANGED_START) {
                     bad.push((how, origin, allow, got));
@@ -1524,7 +1532,7 @@ fn start_and_start_if_refuse_a_changed_job() {
     // The person's own way needs the card as it is.
     let other = ["Something else.".to_string()];
     let go = |step, reason: &CheckReason, l: &[String]| {
-        r.start_as_then(id, step, reason, l, Origin::User)
+        r.start_as_then(id, c.number, step, reason, l, Origin::User)
     };
     let lines = &c.changed_since;
     let shown = [
@@ -1566,11 +1574,11 @@ fn an_agent_never_starts_a_changed_job() {
             ("start", r.start(id, Origin::Agent, true)),
             (
                 "start_if",
-                r.start_if(id, step, reason, Origin::Agent, true),
+                r.start_if(id, c.number, step, reason, Origin::Agent, true),
             ),
             (
                 "start_as_then",
-                r.start_as_then(id, step, reason, lines, Origin::Agent),
+                r.start_as_then(id, c.number, step, reason, lines, Origin::Agent),
             ),
             ("jobs.start", command.map(|_| ())),
         ];
@@ -2995,7 +3003,14 @@ impl Recent {
                 let _ = if c.changed_since.is_empty() {
                     jobs.start(id, Origin::User, false)
                 } else {
-                    jobs.start_as_then(id, c.step_index, &c.reason, &c.changed_since, Origin::User)
+                    jobs.start_as_then(
+                        id,
+                        c.number,
+                        c.step_index,
+                        &c.reason,
+                        &c.changed_since,
+                        Origin::User,
+                    )
                 };
             }
             !s.is_active()

@@ -628,6 +628,8 @@ pub fn build(
             .collect()
     };
     Check {
+        // The runner counts.
+        number: 0,
         reason,
         job: job.name.clone(),
         machine: machine.to_string(),

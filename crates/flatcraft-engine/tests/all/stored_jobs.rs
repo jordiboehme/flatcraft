@@ -1900,7 +1900,7 @@ fn a_job_run_again_logs_where_it_came_from() {
                 return false;
             };
             s.jobs
-                .start_as_then(id, 0, &c.reason, &c.changed_since, Origin::User)
+                .start_as_then(id, c.number, 0, &c.reason, &c.changed_since, Origin::User)
                 .unwrap();
             true
         });

@@ -10,6 +10,7 @@ use flatcraft_device::profile::imitated_or_self;
 use serde::{Deserialize, Serialize};
 
 use crate::cutlog;
+use crate::jobs::Setup;
 use crate::machines::{self, GoneTool, Machine, MachineId, MachineKind, Machines};
 use crate::materials::material_machine_of;
 use crate::session::Session;
@@ -24,6 +25,8 @@ const BLADE: &str = "blade";
 const PEN: &str = "pen";
 
 const MACHINE_GONE: &str = "That machine is gone.";
+/// Refusal of a change of the list while a job cuts.
+const JOB_RUNS: &str = "A job is running on this machine. Change its tools when it is done.";
 const TOOL_GONE: &str = "That tool is gone.";
 const NEEDS_NEWER: &str = "This tool needs a newer FlatCraft.";
 const DAMAGED: &str = "This tool is damaged in the machines file.";
@@ -380,6 +383,127 @@ fn checked_new(new: NewTool, preset: &PlotterProfile) -> Result<(MachineTool, St
     })
 }
 
+/// The part of [`Session::remove_tool`] in the machine `m`, without a file.
+pub fn take_off_the_list(m: &mut Machine, tool: &str) -> Result<RemovedTool, String> {
+    let blade = usable(&mut m.tools, tool)?.is_blade();
+    if blade && m.tools.iter().filter(|t| t.is_blade()).count() == 1 {
+        return Err("A machine needs a blade, so its last one stays.".into());
+    }
+    // A pen of no name or a tool gone from the list may be in.
+    let was_in = m.holds().is_some_and(|t| t.id.as_deref() == Some(tool));
+    let was_blade = m.blade_tool().is_some_and(|t| t.id == tool);
+    let before = ToolIn::of(m);
+    let place = m.tools.iter().position(|t| t.id == tool);
+    let place = place.ok_or(TOOL_GONE)?;
+    let tool = m.tools.remove(place);
+    if was_in {
+        m.pen_in = None;
+        m.remembered.tool = Some(Tool::Blade);
+    }
+    if was_blade && m.remembered.gone.is_none() {
+        // The setting of its cap.
+        m.remembered.blade = None;
+    }
+    if was_in || was_blade {
+        m.blade = m.tools.iter().find(|t| t.is_blade()).map(|t| t.id.clone());
+    }
+    Ok(RemovedTool {
+        tool,
+        place,
+        before,
+        after: ToolIn::of(m),
+    })
+}
+
+/// The part of [`Session::put_tool_back`] in the machine `m`, without a file.
+pub fn back_on_the_list(m: &mut Machine, was: RemovedTool) -> Result<(), String> {
+    let name = &was.tool.name;
+    if m.tool(&was.tool.id).is_some() {
+        return Err(format!("Another tool took the place of {name}."));
+    }
+    checked_name(&m.tools, name, None)?;
+    let still = ToolIn::of(m) == was.after;
+    let back = was.tool.id.clone();
+    m.tools.insert(was.place.min(m.tools.len()), was.tool);
+    if m.remembered.gone.as_ref().is_some_and(|t| t.id == back) {
+        // An old job put it in meanwhile.
+        m.remembered.gone = None;
+        if m.tool(&back).is_some_and(MachineTool::is_pen) {
+            m.pen_in = Some(back);
+        } else {
+            m.blade = Some(back);
+        }
+        return Ok(());
+    }
+    // Another window may have removed the tool that was in.
+    let ToolIn {
+        blade,
+        pen,
+        kind,
+        cap,
+        at,
+        gone,
+    } = was.before;
+    let there = |id: &Option<String>| id.as_ref().is_none_or(|id| m.tool(id).is_some());
+    let (blade_there, pen_there) = (there(&blade), there(&pen));
+    if still && blade_there && pen_there {
+        (m.remembered.tool, m.remembered.blade) = (kind, cap);
+        (m.remembered.tool_at, m.remembered.gone) = (at, gone);
+    }
+    if still && blade_there {
+        m.blade = blade;
+    }
+    if still && pen_there {
+        m.pen_in = pen;
+    }
+    Ok(())
+}
+
+/// The person says that `tool` of its list is in the machine `m`: the part of
+/// [`Session::put_tool_in`] without a file.
+pub fn is_in_now(m: &mut Machine, tool: &str) -> Result<(), String> {
+    let is_pen = usable(&mut m.tools, tool)?.is_pen();
+    m.remembered.tool_at = Some(cutlog::now());
+    if m.remembered.gone.take().is_some() {
+        // The setting of its cap.
+        m.remembered.blade = None;
+    }
+    if is_pen {
+        m.pen_in = Some(tool.to_string());
+        m.remembered.tool = Some(Tool::Pen);
+        return Ok(());
+    }
+    if m.blade_tool().is_some_and(|t| t.id != tool) {
+        // The setting of the cap of the blade before.
+        m.remembered.blade = None;
+    }
+    m.blade = Some(tool.to_string());
+    m.pen_in = None;
+    m.remembered.tool = Some(Tool::Blade);
+    Ok(())
+}
+
+/// Notes in `m`, which has a list of tools, that the tool of `setup` is in it
+/// now. One that is not in the list any more is remembered apart.
+pub fn setup_is_in(m: &mut Machine, setup: &Setup) {
+    let id = setup.tool_id.clone();
+    let listed = id.as_deref().and_then(|id| m.tool(id));
+    let listed = listed.map(|t| t.id.clone());
+    m.remembered.gone = id.filter(|_| listed.is_none()).map(|id| GoneTool {
+        id,
+        name: setup.tool_name.clone(),
+    });
+    m.remembered.tool = setup.tool;
+    m.remembered.blade.clone_from(&setup.blade);
+    m.remembered.tool_at = Some(cutlog::now());
+    if setup.tool == Some(Tool::Pen) {
+        m.pen_in = listed;
+    } else {
+        m.pen_in = None;
+        m.blade = listed.or_else(|| m.blade.take());
+    }
+}
+
 impl Session {
     /// Changes the person's `machine` in the machines file. `change` works
     /// on the machine as the file has it now, so two windows lose nothing.
@@ -414,6 +538,15 @@ impl Session {
         Ok(done)
     }
 
+    /// Refuses while a job cuts on `machine`, here or over USB in another
+    /// window: the tool it cuts with stays in the list. A job that only
+    /// waits at its check is frozen and does not count here.
+    fn no_job_cuts(&self, machine: &MachineId) -> Result<(), String> {
+        let cuts = self.jobs.cutting_on(machine)
+            || crate::locks::sending_elsewhere(&self.config_dir, machine);
+        if cuts { Err(JOB_RUNS.into()) } else { Ok(()) }
+    }
+
     /// Adds a tool to the person's `machine` and returns its id. It is not
     /// in the machine yet. The first tool brings the blade that is there
     /// into the list; `first_angle_deg` is the angle of that blade, when
@@ -434,6 +567,7 @@ impl Session {
             let mut tools = m.tools.clone();
             let first = !tools.iter().any(MachineTool::is_blade);
             if first {
+                s.no_job_cuts(machine)?;
                 tools.insert(0, blade_there(s, m, first_angle));
             }
             tool.name = checked_name(&tools, &name, None)?;
@@ -502,35 +636,10 @@ impl Session {
     /// machine, the first blade counts as in. Its cuts stay in the journal,
     /// and the angle of a blade in the cut log.
     pub fn remove_tool(&mut self, machine: &MachineId, tool: &str) -> Result<RemovedTool, String> {
-        let removed = self.update_machine(machine, |_, m| {
-            let blade = usable(&mut m.tools, tool)?.is_blade();
-            if blade && m.tools.iter().filter(|t| t.is_blade()).count() == 1 {
-                return Err("A machine needs a blade, so its last one stays.".into());
-            }
-            // A pen of no name or a tool gone from the list may be in.
-            let was_in = m.holds().is_some_and(|t| t.id.as_deref() == Some(tool));
-            let was_blade = m.blade_tool().is_some_and(|t| t.id == tool);
-            let before = ToolIn::of(m);
-            let place = m.tools.iter().position(|t| t.id == tool);
-            let place = place.ok_or(TOOL_GONE)?;
-            let tool = m.tools.remove(place);
-            if was_in {
-                m.pen_in = None;
-                m.remembered.tool = Some(Tool::Blade);
-            }
-            if was_blade && m.remembered.gone.is_none() {
-                // The setting of its cap.
-                m.remembered.blade = None;
-            }
-            if was_in || was_blade {
-                m.blade = m.tools.iter().find(|t| t.is_blade()).map(|t| t.id.clone());
-            }
-            Ok(RemovedTool {
-                tool,
-                place,
-                before,
-                after: ToolIn::of(m),
-            })
+        let removed = self.update_machine(machine, |s, m| {
+            usable(&mut m.tools, tool)?;
+            s.no_job_cuts(machine)?;
+            take_off_the_list(m, tool)
         })?;
         self.keep_blade_angle(machine, &removed.tool);
         Ok(removed)
@@ -540,47 +649,9 @@ impl Session {
     /// its values, and in the machine when it was, unless another tool went
     /// in meanwhile. A tool that is gone by then is not named as in.
     pub fn put_tool_back(&mut self, machine: &MachineId, was: RemovedTool) -> Result<(), String> {
-        self.update_machine(machine, |_, m| {
-            let name = &was.tool.name;
-            if m.tool(&was.tool.id).is_some() {
-                return Err(format!("Another tool took the place of {name}."));
-            }
-            checked_name(&m.tools, name, None)?;
-            let still = ToolIn::of(m) == was.after;
-            let back = was.tool.id.clone();
-            m.tools.insert(was.place.min(m.tools.len()), was.tool);
-            if m.remembered.gone.as_ref().is_some_and(|t| t.id == back) {
-                // An old job put it in meanwhile.
-                m.remembered.gone = None;
-                if m.tool(&back).is_some_and(MachineTool::is_pen) {
-                    m.pen_in = Some(back);
-                } else {
-                    m.blade = Some(back);
-                }
-                return Ok(());
-            }
-            // Another window may have removed the tool that was in.
-            let ToolIn {
-                blade,
-                pen,
-                kind,
-                cap,
-                at,
-                gone,
-            } = was.before;
-            let there = |id: &Option<String>| id.as_ref().is_none_or(|id| m.tool(id).is_some());
-            let (blade_there, pen_there) = (there(&blade), there(&pen));
-            if still && blade_there && pen_there {
-                (m.remembered.tool, m.remembered.blade) = (kind, cap);
-                (m.remembered.tool_at, m.remembered.gone) = (at, gone);
-            }
-            if still && blade_there {
-                m.blade = blade;
-            }
-            if still && pen_there {
-                m.pen_in = pen;
-            }
-            Ok(())
+        self.update_machine(machine, |s, m| {
+            s.no_job_cuts(machine)?;
+            back_on_the_list(m, was)
         })
     }
 
@@ -602,30 +673,15 @@ impl Session {
                         file.blades.join(", ")
                     ));
                 }
-            } else {
-                let is_pen = usable(&mut m.tools, tool)?.is_pen();
-                m.remembered.tool_at = Some(cutlog::now());
-                if m.remembered.gone.take().is_some() {
-                    // The setting of its cap.
-                    m.remembered.blade = None;
+                m.blade = Some(tool.to_string());
+                m.pen_in = None;
+                // Without a list the last job knows best, as before.
+                if !m.tools.is_empty() {
+                    m.remembered.tool = Some(Tool::Blade);
                 }
-                if is_pen {
-                    m.pen_in = Some(tool.to_string());
-                    m.remembered.tool = Some(Tool::Pen);
-                    return Ok(());
-                }
+                return Ok(());
             }
-            if m.blade_tool().is_some_and(|t| t.id != tool) {
-                // The setting of the cap of the blade before.
-                m.remembered.blade = None;
-            }
-            m.blade = Some(tool.to_string());
-            m.pen_in = None;
-            // Without a list the last job knows best, as before.
-            if !m.tools.is_empty() {
-                m.remembered.tool = Some(Tool::Blade);
-            }
-            Ok(())
+            is_in_now(m, tool)
         })
     }
 

@@ -748,7 +748,29 @@ pub(super) fn blade_gone(step: &FrozenStep, machine: &Machine) -> Option<String>
         && machine.blade_tool().is_some()
         && machine.tool(id).is_none();
     let name = step.tool.name().unwrap_or("blade");
-    gone.then(|| format!("The {name} of this job is not in the list of tools any more."))
+    gone.then(|| format!("The {name} of this job is not in the list of tools any more. Put it in to run the job as it was, or press Use these settings instead."))
+}
+
+/// The offset a blade had `then`, and the line that it has another one `now`
+/// (`None` when that is the same number). `None` when FlatCraft does not
+/// correct the blade itself then or now.
+pub(super) fn blade_offset(
+    then: &PlotterProfile,
+    now: &PlotterProfile,
+) -> Option<(f64, Option<String>)> {
+    let mm = |p: &PlotterProfile| match p.knife_compensation {
+        KnifeCompensation::Host { offset_mm, .. } => Some(offset_mm),
+        _ => None,
+    };
+    let (was, is) = (mm(then)?, mm(now)?);
+    let mut words = (format!("{was:.2}"), format!("{is:.2}"));
+    if words.0 == words.1 {
+        words = (was.to_string(), is.to_string());
+    }
+    let (a, b) = words;
+    let line = (was != is)
+        .then(|| format!("The blade offset was {a} mm and is {b} mm now. This job keeps {a} mm."));
+    Some((was, line))
 }
 
 fn medium_of<'a>(profile: &'a PlotterProfile, id: &str) -> Option<&'a Media> {

@@ -112,6 +112,10 @@ pub const WAITING_FOR_FOLDER: &str = "Waiting for you: pick a folder";
 /// same content.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Check {
+    /// Which check this is, counted in this session: a job that asks again
+    /// because its machine changed waits at a check with another number. A
+    /// go for one never starts the other.
+    pub number: u64,
     pub reason: CheckReason,
     pub job: String,
     pub machine: String,

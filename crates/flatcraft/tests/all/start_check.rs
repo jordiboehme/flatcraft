@@ -223,6 +223,7 @@ fn beside(h: &AppHarness, tick: &str, text: &str) {
 /// A hand-made check, shown by a card alone.
 fn check(reason: CheckReason, tool: ToolLine) -> Check {
     Check {
+        number: 0,
         reason,
         job: "Rocket tags".into(),
         machine: "Workbench test".into(),
