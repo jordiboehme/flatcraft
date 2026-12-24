@@ -497,10 +497,11 @@ impl Session {
         let mut angles: HashMap<(&str, &str), Option<f64>> = HashMap::new();
         let mut same = |r: &'l OwnRecord| {
             let of = (r.local.machine_id.as_str(), r.record.blade.as_str());
-            let known = r.local.angle_deg.or_else(|| {
-                *(angles.entry(of)).or_insert_with(|| {
-                    self.angle_of(self.machines.get(&MachineId(of.0.into()))?, of.1)
-                })
+            // The list knows it best: the log has it for a blade that is gone.
+            let known = *angles.entry(of).or_insert_with(|| {
+                let machine = self.machines.get(&MachineId(of.0.into()));
+                (machine.and_then(|m| self.angle_of(m, of.1)))
+                    .or_else(|| log.blade_angle(of.0, of.1))
             });
             known.map(|a| same_angle(a, angle))
         };

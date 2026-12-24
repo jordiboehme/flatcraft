@@ -128,11 +128,6 @@ pub struct Local {
     /// While that record is there the fit counts the cut once, from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_cut_as: Option<String>,
-    /// The angle of the blade, degrees, when it is known: the cuts of a
-    /// blade that is gone still count for one with the same angle. New in
-    /// 0.5.0.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub angle_deg: Option<f64>,
 }
 
 /// An own result: the record and its local envelope.

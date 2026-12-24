@@ -346,6 +346,14 @@ pub struct JournalNote {
     pub text: String,
 }
 
+/// The angle of a blade ([`CutLog::blade_angle`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct BladeAngle {
+    pub machine_id: String,
+    pub blade: String,
+    pub angle_deg: f64,
+}
+
 /// One line of the log file.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -356,6 +364,12 @@ enum Line {
         record: Box<ResultRecord>,
         local: Box<Local>,
     },
+    /// The angle of the blade `blade` (the id its cuts have) of a machine,
+    /// for when that blade is gone: its cuts still count for one with the
+    /// same angle. New in 0.5.0, and a line of its own: 0.4.0 refuses a
+    /// result with a field it does not know. The first blade has the same
+    /// id on every machine of a model, so the machine is in it.
+    BladeAngle(BladeAngle),
     /// The person removed the result with this `local.id`.
     ResultRemoved {
         id: String,
@@ -406,9 +420,10 @@ impl Line {
 
 /// The `kind` of every line this version reads, the old thumbs too. A line
 /// of another kind comes from a newer FlatCraft ([`newer_lines`]).
-const KNOWN_KINDS: [&str; 10] = [
+const KNOWN_KINDS: [&str; 11] = [
     "cut",
     "result",
+    "blade_angle",
     "result_removed",
     "entry_removed",
     "entry_restored",
@@ -443,6 +458,9 @@ pub struct CutLog {
     /// ended yet (or one that never wrote its entry), by entry id, oldest
     /// first. Notes of a removed entry are not here.
     pub loose_notes: std::collections::HashMap<String, Vec<JournalNote>>,
+    /// The angle of each blade that has one, by machine id and blade id:
+    /// that of the last line for it.
+    pub blade_angles: std::collections::HashMap<(String, String), f64>,
     /// One text per skipped line, like "cut-log.jsonl line 3: ...", with
     /// the reason in detail, for the window.
     pub diagnostics: Vec<String>,
@@ -612,6 +630,14 @@ impl Here {
 }
 
 impl CutLog {
+    /// The angle the blade `blade` (a blade id of a cut) of the machine
+    /// `machine_id` had when it was last rated, when it was known. A blade
+    /// that is still there has the one in the machine's list.
+    pub fn blade_angle(&self, machine_id: &str, blade: &str) -> Option<f64> {
+        let key = (machine_id.to_string(), blade.to_string());
+        self.blade_angles.get(&key).copied()
+    }
+
     /// The own results, oldest first.
     pub fn records(&self) -> &[OwnRecord] {
         &self.records
@@ -1012,6 +1038,11 @@ impl Reader {
                         });
                     }
                 }
+                // In line order over every file, so a corrected angle wins.
+                Ok(Line::BladeAngle(a)) => {
+                    log.blade_angles
+                        .insert((a.machine_id, a.blade), a.angle_deg);
+                }
                 Ok(Line::ResultRemoved { id }) => {
                     self.removed_results.insert(id);
                 }
@@ -1249,7 +1280,7 @@ fn read_tail(file: &Path) -> std::io::Result<Option<String>> {
 /// logged) stay.
 ///
 /// What stays: result lines that `read` counts (also when their cut goes),
-/// the last removal or restore line of each entry (superseded ones go
+/// the angles of the blades, the last removal or restore line of each entry (superseded ones go
 /// nowhere: `read` must know every removed entry, archived or not), and a
 /// line this version cannot read. Lines of the old thumbs
 /// (`"kind":"outcome"`) go nowhere. The kept lines stay in their order and
@@ -1494,7 +1525,8 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
             // Moved with their dropped cut above.
             Some(l) if l.journal_entry().is_some_and(|id| drop.contains(id)) => Fate::Nowhere,
             Some(
-                Line::Recipe { .. }
+                Line::BladeAngle(_)
+                | Line::Recipe { .. }
                 | Line::RecipeRemoved { .. }
                 | Line::Note { .. }
                 | Line::NoteRemoved { .. },
@@ -1715,17 +1747,21 @@ pub fn append(config_dir: &Path, entry: &CutEntry) -> std::io::Result<()> {
     append_line(config_dir, &Line::Cut(Box::new(entry.clone())))
 }
 
-/// Appends own result lines, all in one write. Not reachable from the
+/// Appends own result lines, with the `angles` of their blades that the log
+/// does not have yet in front, all in one write. Not reachable from the
 /// command registry: only the person rates cuts and records results, in
 /// the window ([`crate::session::Session::record_rating`] and its kin).
-pub(crate) fn append_results(config_dir: &Path, recs: &[OwnRecord]) -> std::io::Result<()> {
-    let lines: Vec<Line> = recs
-        .iter()
-        .map(|rec| Line::Result {
-            record: Box::new(rec.record.clone()),
-            local: Box::new(rec.local.clone()),
-        })
-        .collect();
+pub(crate) fn append_results(
+    config_dir: &Path,
+    angles: Vec<BladeAngle>,
+    recs: &[OwnRecord],
+) -> std::io::Result<()> {
+    let results = recs.iter().map(|rec| Line::Result {
+        record: Box::new(rec.record.clone()),
+        local: Box::new(rec.local.clone()),
+    });
+    let angles = angles.into_iter().map(Line::BladeAngle);
+    let lines: Vec<Line> = angles.chain(results).collect();
     append_lines(config_dir, &lines)
 }
 
@@ -2260,7 +2296,6 @@ mod tests {
             at: "2026-12-01T10:00:00Z".into(),
             note: String::new(),
             same_cut_as: None,
-            angle_deg: None,
         };
         let record = || -> Box<ResultRecord> {
             Box::new(
@@ -2397,6 +2432,46 @@ mod tests {
             let (before, after, _) = compacted(lines);
             assert_eq!(before, after, "sequence {n}");
         }
+    }
+
+    /// The angles stay in the log, in their order, and one that an archive
+    /// has counts too, before those of the log.
+    #[test]
+    fn compaction_and_archives_keep_the_angles_of_blades() {
+        let angle = |blade: &str, angle_deg: f64| {
+            line(Line::BladeAngle(BladeAngle {
+                machine_id: "m".into(),
+                blade: blade.into(),
+                angle_deg,
+            }))
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = vec![
+            angle("b", 60.0),
+            result_json("a", Some(("u1", 0)), 1),
+            angle("b", 45.0),
+        ];
+        old.extend(cuts("u", 4500, "adhesive-vinyl-permanent", 2000, Y2025));
+        let angles = [old[0].clone(), old[2].clone()];
+        write_raw(dir.path(), &old);
+        append(dir.path(), &now_line()).unwrap();
+        let mut archive = archived(dir.path(), 2025);
+        assert!(!archive.is_empty(), "it compacted");
+        let mut kept = log_lines(dir.path());
+        kept.retain(|l| angles.contains(l));
+        assert_eq!(kept, angles);
+        for log in [read(dir.path()), read_all(dir.path())] {
+            assert_eq!(log.blade_angle("m", "b"), Some(45.0));
+            assert_eq!(log.blade_angle("m2", "b"), None);
+            assert!(log.diagnostics.is_empty());
+        }
+        archive.extend([angle("b", 30.0), angle("gone", 70.0)]);
+        let file = archive_path(dir.path(), 2025);
+        std::fs::write(file, archive.join("\n") + "\n").unwrap();
+        let log = read_all(dir.path());
+        assert_eq!(log.blade_angle("m", "gone"), Some(70.0));
+        assert_eq!(log.blade_angle("m", "b"), Some(45.0));
+        assert!(log.diagnostics.is_empty());
     }
 
     #[test]
@@ -2993,6 +3068,11 @@ mod tests {
         let lines = [
             Line::Cut(Box::new(entry("a", "felt", 10))),
             result,
+            Line::BladeAngle(BladeAngle {
+                machine_id: "m".into(),
+                blade: "b".into(),
+                angle_deg: 60.0,
+            }),
             Line::ResultRemoved { id: "a".into() },
             Line::EntryRemoved { id: "a".into() },
             Line::EntryRestored { id: "a".into() },
@@ -3018,6 +3098,7 @@ mod tests {
             let expected = match l {
                 Line::Cut(_) => "cut",
                 Line::Result { .. } => "result",
+                Line::BladeAngle(_) => "blade_angle",
                 Line::ResultRemoved { .. } => "result_removed",
                 Line::EntryRemoved { .. } => "entry_removed",
                 Line::EntryRestored { .. } => "entry_restored",

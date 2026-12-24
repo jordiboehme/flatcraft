@@ -17,7 +17,7 @@ use flatcraft_materials::record::{
 use flatcraft_materials::{Materials, own};
 
 use super::{ladder_in_range, material_machine_of, plotter_for, worked_here};
-use crate::cutlog::{self, CutEntry, LoggedStep};
+use crate::cutlog::{self, BladeAngle, CutEntry, LoggedStep};
 use crate::machines::MachineId;
 use crate::session::Session;
 
@@ -289,7 +289,6 @@ struct MachineFacts {
     model: String,
     mapping: String,
     blade: String,
-    angle_deg: Option<f64>,
 }
 
 impl Session {
@@ -306,13 +305,11 @@ impl Session {
             .data
             .machine(&model)
             .ok_or_else(|| ADD_NEEDS_MACHINE.to_string())?;
-        let blade = m.blade_of(file);
         Ok(MachineFacts {
             machine: machine.clone(),
             plotter,
             mapping: file.mapping.clone(),
-            angle_deg: self.angle_of(m, &blade),
-            blade,
+            blade: m.blade_of(file),
             model,
         })
     }
@@ -326,9 +323,27 @@ impl Session {
 
     /// Appends `lines` to the cut log in one write: all of them or none.
     /// The next read sees them: "Your setting" and the fit follow, and
-    /// the job plans again.
+    /// the job plans again. The angle of a blade goes in front of its cuts,
+    /// once: when the log has none for it, or another one.
     fn append_results(&mut self, lines: &[OwnRecord]) -> Result<(), String> {
-        let result = cutlog::append_results(&self.config_dir, lines);
+        let log = self.cut_log();
+        let mut angles: Vec<BladeAngle> = Vec::new();
+        for r in lines {
+            let (machine_id, blade) = (&r.local.machine_id, &r.record.blade);
+            let machine = self.machines.get(&MachineId(machine_id.clone()));
+            let Some(angle_deg) = machine.and_then(|m| self.angle_of(m, blade)) else {
+                continue;
+            };
+            let a = BladeAngle {
+                machine_id: machine_id.clone(),
+                blade: blade.clone(),
+                angle_deg,
+            };
+            if log.blade_angle(machine_id, blade) != Some(angle_deg) && !angles.contains(&a) {
+                angles.push(a);
+            }
+        }
+        let result = cutlog::append_results(&self.config_dir, angles, lines);
         self.note_result_lines();
         result.map_err(|e| format!("The cut log could not be written: {e}"))
     }
@@ -371,7 +386,6 @@ impl Session {
                 at: cutlog::now(),
                 note: String::new(),
                 same_cut_as: None,
-                angle_deg: f.angle_deg,
             },
         }
     }
@@ -410,8 +424,6 @@ impl Session {
         let m = self.material_here(material)?;
         let mut f = self.machine_facts(machine)?;
         if let Some(blade) = blade {
-            let own = self.machines.get(machine);
-            f.angle_deg = own.and_then(|m| self.angle_of(m, blade));
             f.blade = blade.to_string();
         }
         check_values(&f.plotter, v.speed, v.force, v.passes)?;
@@ -450,7 +462,8 @@ impl Session {
             return true;
         };
         t.blade.clone_from(&f.blade);
-        t.angle_deg = f.angle_deg;
+        let machine = self.machines.get(&f.machine);
+        t.angle_deg = machine.and_then(|m| self.angle_of(m, &f.blade));
         let setting = self.setting_with(material, &f.machine, &f.blade, None);
         let suggestion = self.fit_material(material).and_then(|m| {
             let key = self.pool_of(&m, &t, None, None);
@@ -644,11 +657,6 @@ impl Session {
             r.local.entry.as_deref() == Some(e.id.as_str()) && r.local.step == Some(index)
         });
         let id = before.map_or_else(cutlog::new_id, |r| r.local.id.clone());
-        let blade = step.blade.clone().unwrap_or_default();
-        // A blade that was removed since has the angle of the earlier rating.
-        let angle_deg = (e.machine_id.as_ref())
-            .and_then(|m| self.angle_of(self.machines.get(m)?, &blade))
-            .or_else(|| before?.local.angle_deg);
         OwnRecord {
             record: ResultRecord {
                 schema: flatcraft_materials::SCHEMA,
@@ -658,7 +666,7 @@ impl Session {
                 reported_as: step.material.clone(),
                 machine,
                 mapping,
-                blade,
+                blade: step.blade.clone().unwrap_or_default(),
                 blade_depth,
                 blade_age: BladeAge::from_metres(e.blade_cut_m),
                 cut_intent: step.cut_intent.or(intent).unwrap_or(CutIntent::Kiss),
@@ -679,7 +687,6 @@ impl Session {
                 at: at.to_string(),
                 note: String::new(),
                 same_cut_as: None,
-                angle_deg,
             },
         }
     }

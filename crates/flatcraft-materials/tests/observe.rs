@@ -93,7 +93,6 @@ fn own(
             at: at.into(),
             note: String::new(),
             same_cut_as: None,
-            angle_deg: None,
         },
     }
 }

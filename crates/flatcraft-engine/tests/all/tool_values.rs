@@ -307,10 +307,117 @@ fn ratings_with_an_own_blade_count_for_it() {
         assert_eq!(with(s, &m, &sixty).force, 14);
         assert_eq!(with(s, &m, RATCHET).force, 10);
         let log = s.cut_log();
-        let r = &log.records()[0];
-        assert_eq!(r.record.blade, sixty);
-        assert_eq!(r.local.angle_deg, Some(60.0));
+        assert_eq!(log.records()[0].record.blade, sixty);
     }
+    // The angle is written once, whatever is rated with the blade.
+    let angle = angle_line(&m, &sixty, 60.0);
+    assert_eq!(angle_lines(&d), [&*angle]);
+    cut(&mut s, &sixty, 15, Through::Yes);
+    cut(&mut s, RATCHET, 11, Through::Yes);
+    assert_eq!(angle_lines(&d), [&*angle]);
+}
+
+/// The line that says what angle the blade `blade` of `m` has.
+fn angle_line(m: &MachineId, blade: &str, deg: f64) -> String {
+    format!(
+        r#"{{"kind":"blade_angle","machine_id":"{}","blade":"{blade}","angle_deg":{deg:?}}}"#,
+        m.0
+    )
+}
+
+fn log_text(d: &Dirs) -> String {
+    std::fs::read_to_string(d.config.path().join("cut-log.jsonl")).unwrap()
+}
+
+fn angle_lines(d: &Dirs) -> Vec<String> {
+    let text = log_text(d);
+    let angles = text.lines().filter(|l| l.contains("angle_deg"));
+    angles.map(str::to_string).collect()
+}
+
+/// Adds `line` to the log as another FlatCraft would.
+fn write_line(d: &Dirs, line: &str) {
+    let text = log_text(d) + line + "\n";
+    std::fs::write(d.config.path().join("cut-log.jsonl"), text).unwrap();
+}
+
+/// FlatCraft 0.4.0 refuses a result line with a field it does not know, and
+/// skips a line of a kind it does not know: it reads every rating.
+#[test]
+fn an_older_flatcraft_reads_every_rating() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let blades = [60.0, 45.0].map(|a| add_blade(&mut s, &m, a, &a.to_string()));
+    for blade in &blades {
+        cut(&mut s, blade, 12, Through::No);
+        cut(&mut s, blade, 14, Through::Yes);
+    }
+    let records = s.cut_log().records().to_vec();
+    assert_eq!(records.len(), 4);
+    assert_eq!(angle_lines(&d).len(), 2);
+    let known = [
+        "id",
+        "machine_id",
+        "material",
+        "entry",
+        "step",
+        "at",
+        "note",
+        "same_cut_as",
+    ];
+    for line in log_text(&d).lines() {
+        let line: Value = serde_json::from_str(line).unwrap();
+        for key in line["local"].as_object().into_iter().flatten() {
+            assert!(known.contains(&&**key.0), "{line}");
+        }
+    }
+    // A reader that has no such kind.
+    let text = log_text(&d).replace("\"blade_angle\"", "\"kind_of_tomorrow\"");
+    std::fs::write(d.config.path().join("cut-log.jsonl"), text).unwrap();
+    let log = again(&d).cut_log();
+    assert_eq!(log.records(), records);
+    let newer = flatcraft_engine::cutlog::newer_lines("cut-log.jsonl", 2);
+    assert_eq!(log.plain_diagnostics, [newer]);
+}
+
+/// The angle is one of the blade, not of its cuts: when it is corrected all
+/// of them have the new one. The last line counts, and before any line the
+/// list of the machine.
+#[test]
+fn a_corrected_angle_counts_for_every_cut_of_the_blade() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let old = add_blade(&mut s, &m, 60.0, "Old");
+    cut(&mut s, &old, 14, Through::Yes);
+    let sixty = add_blade(&mut s, &m, 60.0, "60");
+    let forty = add_blade(&mut s, &m, 45.0, "45");
+    let forces = |s: &Session| [&sixty, &forty].map(|b| with(s, &m, b).force);
+    assert_eq!(forces(&s), [14, 10]);
+    write_line(&d, &angle_line(&m, &old, 45.0));
+    assert_eq!(forces(&s), [14, 10], "the list has the blade");
+    s.remove_tool(&m, &old).unwrap();
+    assert_eq!(forces(&s), [10, 14]);
+    // Another machine's blade of that name is another blade.
+    write_line(&d, &angle_line(&MachineId("other".into()), &old, 60.0));
+    assert_eq!(forces(&s), [10, 14]);
+    write_line(&d, &angle_line(&m, &old, 60.0));
+    assert_eq!(forces(&s), [14, 10]);
+    assert!(s.cut_log().diagnostics.is_empty());
+}
+
+/// Rating a cut again with a blade that is gone does not lose its angle.
+#[test]
+fn a_removed_blade_keeps_its_angle_when_it_is_rated_again() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let old = add_blade(&mut s, &m, 60.0, "Old");
+    let entry = cut(&mut s, &old, 14, Through::No);
+    let new = add_blade(&mut s, &m, 60.0, "New");
+    s.remove_tool(&m, &old).unwrap();
+    common::rate_all(&mut s, &entry.id, true, "").unwrap();
+    assert_eq!(s.cut_log().records().len(), 1);
+    let got = with(&s, &m, &new);
+    assert_eq!((got.force, got.note.as_deref()), (14, Some(SAME_60)));
 }
 
 /// A rating that worked is the setting of its blade: the typed force of a
@@ -351,7 +458,7 @@ fn a_saved_setting_belongs_to_the_blade_of_the_step() {
     assert_eq!(with(&s, &m, &sixty).source, ValueSource::Setting);
     assert_eq!(with(&s, &m, &sixty).force, 17);
     assert_eq!(with(&s, &m, RATCHET).force, 10);
-    assert_eq!(s.cut_log().records()[0].local.angle_deg, Some(60.0));
+    assert_eq!(angle_lines(&d), [angle_line(&m, &sixty, 60.0)]);
 }
 
 #[test]
