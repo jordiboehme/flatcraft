@@ -129,6 +129,7 @@ fn the_menus_and_their_items_come_in_order() {
             "-",
             "Import...",
             "Text",
+            "Handwriting",
             "Test pattern",
             "Bridge",
             "Auto bridges...",
@@ -1438,7 +1439,8 @@ fn convert_to_paths_and_split_by_colour_follow_break_apart_and_create_follows_im
     let file = shape.iter().position(|s| s == "[file").unwrap();
     assert!(at("import") > file);
     assert_eq!(at("text"), at("import") + 1);
-    assert_eq!(at("test_pattern"), at("import") + 2);
+    assert_eq!(at("handwriting"), at("import") + 2);
+    assert_eq!(at("test_pattern"), at("import") + 3);
     // A square: Convert to paths is dimmed, Text and Test pattern work.
     let m = model_of(&mut h, &[]);
     let enabled = |id: &'static str| {

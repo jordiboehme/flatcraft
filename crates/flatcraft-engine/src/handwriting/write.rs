@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::hash::BuildHasher as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use flatcraft_core::document::{Document, Object, ObjectId};
 use flatcraft_core::handwriting::{Handwriting, Line, MAX_LINES, SIZE_MM};
@@ -511,6 +511,8 @@ fn line(words: &str, strokes: usize) -> Line {
 pub struct Pace {
     stopped: AtomicBool,
     at: Mutex<At>,
+    /// The document it writes in, once that is known.
+    doc: OnceLock<u64>,
 }
 
 /// The line at work.
@@ -528,6 +530,17 @@ impl Pace {
     /// A new one, for one job.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Says that the job is for the document `doc`: no open takes the place
+    /// of that document while it writes ([`Session::may_be_replaced`]).
+    pub fn set_document(&self, doc: u64) {
+        let _ = self.doc.set(doc);
+    }
+
+    /// The document it writes in.
+    pub fn document(&self) -> Option<u64> {
+        self.doc.get().copied()
     }
 
     fn at(&self) -> std::sync::MutexGuard<'_, At> {

@@ -1168,6 +1168,41 @@ fn another_tab_stays_the_active_one() {
 }
 
 #[test]
+fn an_open_keeps_an_untouched_project_somebody_writes_in() {
+    let d = dirs();
+    let (mut s, _) = with_pen(&d);
+    let path = d.out.path().join("a.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let saved = s.doc().id();
+    run(&mut s, "document.new", json!({}));
+    let mine = s.doc().id();
+    run(&mut s, "document.close", json!({ "doc_id": saved }));
+    let (s, gate) = gated(s);
+    let ask = json!({ "lines": ["two"], "at": { "x": 5.0, "y": 60.0 } });
+    let job = agent(&s, "object.handwriting", ask);
+    gate.wait();
+    assert!(!s.lock().unwrap().may_be_replaced());
+    run(
+        &mut s.lock().unwrap(),
+        "project.open",
+        json!({ "path": path }),
+    );
+    gate.go();
+    job.join().unwrap().unwrap();
+    let mut s = s.lock().unwrap();
+    let i = s.doc_index(mine).unwrap();
+    assert_eq!(s.docs[i].document.objects.len(), 1);
+    // Words that wait in the window count too, and only for their project.
+    run(&mut s, "document.new", json!({}));
+    let fresh = s.doc().id();
+    assert!(s.may_be_replaced());
+    s.unwritten = [mine].into();
+    assert!(s.may_be_replaced());
+    s.unwritten = [fresh].into();
+    assert!(!s.may_be_replaced());
+}
+
+#[test]
 fn one_at_a_time() {
     let d = dirs();
     let (mut s, _) = with_pen(&d);

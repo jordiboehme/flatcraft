@@ -195,6 +195,8 @@ fn scroll(
                 if st.bridge_tool.is_some() && snap.selection.is_empty() {
                     bridge::new_bridges(ui, snap, actions);
                 }
+                // A new handwriting that waits at its marker comes first.
+                handwriting::section(ui, st, snap, t, actions);
                 job::panel(ui, st, snap, t, actions);
             }
             // Room under the last row, so it scrolls clear of Go to Prepare.

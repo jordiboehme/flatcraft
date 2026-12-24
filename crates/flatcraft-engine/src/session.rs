@@ -998,6 +998,9 @@ pub struct Session {
     /// Who writes by hand: the model and whose turn it is. A new session
     /// has no model; the app gives it one.
     pub handwriter: Arc<crate::handwriting::Handwriter>,
+    /// The documents the window has words for handwriting for that are not
+    /// written yet.
+    pub unwritten: BTreeSet<u64>,
     /// Tests only: runs in the write step of every save, without the
     /// session lock, with the file the save replaces.
     #[doc(hidden)]
@@ -1176,6 +1179,7 @@ impl Session {
             last_text: None,
             last_handwriting: None,
             handwriter: Arc::new(crate::handwriting::Handwriter::none()),
+            unwritten: BTreeSet::new(),
             save_write_hook: None,
             journal_reader: JournalReader::default(),
             unlocked_hook: None,
@@ -1224,6 +1228,7 @@ impl Session {
             last_text: self.last_text.clone(),
             last_handwriting: self.last_handwriting,
             handwriter: Arc::clone(&self.handwriter),
+            unwritten: BTreeSet::new(),
             save_write_hook: None,
             journal_reader: self.journal_reader.clone(),
             unlocked_hook: None,
@@ -1419,6 +1424,16 @@ impl Session {
         self.clipboard
             .as_ref()
             .map(crate::clipboard::Clipboard::info)
+    }
+
+    /// Whether an open or a new project may take the place of the active
+    /// document: nobody has touched it, nobody writes in it, and the window
+    /// has no words for it that are not written.
+    pub fn may_be_replaced(&self) -> bool {
+        let doc = self.doc();
+        let writes = self.handwriter.at_work();
+        let writes = writes.is_some_and(|(_, pace)| pace.document() == Some(doc.id()));
+        doc.is_pristine() && !writes && !self.unwritten.contains(&doc.id())
     }
 
     pub fn doc(&self) -> &DocState {

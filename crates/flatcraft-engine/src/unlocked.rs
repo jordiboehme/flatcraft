@@ -405,7 +405,9 @@ fn by_hand(
         let mut s = lock(session);
         begin(&mut s, origin);
         let index = target(&s, doc, id)?;
-        let job = hand::begin(&s, s.docs[index].id(), ask)?;
+        let doc_id = s.docs[index].id();
+        let job = hand::begin(&s, doc_id, ask)?;
+        pace.set_document(doc_id);
         let turn = match job.new_lines().is_empty() {
             true => None,
             false => Some(s.handwriter.take_with(origin, pace)?),

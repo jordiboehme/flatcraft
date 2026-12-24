@@ -583,6 +583,9 @@ pub struct PrepareState {
     /// canvas shows its hint and the text cursor
     /// (`super::text_edit::TEXT_HINT`).
     pub text_tool: bool,
+    /// The Handwriting tool is on: a click on the mat sets where the first
+    /// line starts (`super::handwriting::tool`).
+    pub handwriting_tool: bool,
     /// The Bridge tool and the line it draws; `None` while it is off
     /// (`super::bridge_tool`).
     pub bridge_tool: Option<super::bridge_tool::Drawing>,
@@ -834,6 +837,7 @@ impl Default for PrepareState {
             related_outlined: Vec::new(),
             frame_tool: None,
             text_tool: false,
+            handwriting_tool: false,
             bridge_tool: None,
             shape_tool: None,
             keep_regular: None,
@@ -1922,6 +1926,8 @@ pub struct Snapshot {
     pub handwriting_defaults: flatcraft_engine::handwriting::HandwritingDefaults,
     /// Whether FlatCraft can write by hand now.
     pub handwriter: flatcraft_engine::handwriting::Ready,
+    /// The objects with changed words or settings that are not written.
+    pub unwritten: Vec<u64>,
     /// Who writes by hand right now, in any document: the window or an
     /// agent. A stopped writing counts until its last line gave up.
     pub busy_by: Option<flatcraft_engine::session::Origin>,
@@ -2788,6 +2794,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     if !ask_cut {
         app.ui.prepare.frame_tool = None;
         app.ui.prepare.text_tool = false;
+        app.ui.prepare.handwriting_tool = false;
+        app.ui.prepare.handwriting.forget_unused(None);
         app.ui.prepare.shape_tool = None;
     }
     let cut_view = &mut app.ui.prepare.cut_view;
@@ -3482,6 +3490,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             text_defaults: s.text_defaults(),
             handwriting_defaults: s.handwriting_defaults(),
             handwriter: s.handwriter.ready(),
+            unwritten: app.ui.prepare.handwriting.drafts.changed(st.id()),
             busy_by: s.handwriter.busy(),
             scan: if want_scan {
                 Some(s.font_scan())

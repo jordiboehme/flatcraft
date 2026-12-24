@@ -542,6 +542,9 @@ fn moving_a_member_is_dimmed_with_the_reason() {
     for f in [SizeField::X, SizeField::Y] {
         assert_eq!(ribbon::field_why(f, &sn), Some(MEMBER_PLACED));
     }
+    // Wide enough for the buttons of Arrange.
+    h.set_size(egui::vec2(1560.0, 900.0));
+    h.run_plan();
     assert!(common::prepare::disabled(
         &h,
         &tools::by_act(Act::ArrangeOnce).button_name()

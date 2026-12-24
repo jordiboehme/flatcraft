@@ -14,12 +14,12 @@ use flatcraft_core::document::Tool;
 use flatcraft_core::handwriting::{Handwriting, LINE_SPACING, SIZE_MM};
 use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_core::text::Align;
-use flatcraft_engine::handwriting::{
-    Ask, BROKEN, FOR_A_PEN, MISSING, OWN_BROKEN, Ready, STOPPED, Target, VINYL_NEEDS_OFFSET,
-};
+use flatcraft_engine::handwriting::{Ask, FOR_A_PEN, STOPPED, Target, VINYL_NEEDS_OFFSET};
 
 use super::super::calc::{self, Number};
 use super::super::handwriting::draft::{Fields, MAX_SHOWN};
+use super::super::handwriting::no_model;
+use super::super::handwriting::tool::MARKER_CARD;
 use super::super::handwriting::{
     AgentWriting, Draft, HandwritingState as State, Of, Running, picked,
 };
@@ -43,20 +43,11 @@ pub const NAME: &str = "Handwriting section";
 pub const SECTION_CARD: &str = "The words FlatCraft writes by hand and how it writes them. Change what you like, then click Apply: until then nothing changes on the mat. Each Apply is one step to undo.";
 
 /// The labels of the section's rows, in their order.
-pub const ROWS: [&str; 5] = [LINES, "Size", "Line spacing", "Align", NEATNESS];
+pub const ROWS: [&str; 5] = [WORDS, "Size", "Line spacing", "Align", NEATNESS];
 
-/// What the field with the words is called: changed here, it is changed
-/// everywhere.
-macro_rules! words_label {
-    () => {
-        "Lines"
-    };
-}
-/// The label of the field with the words. The section below is named
-/// "Lines" too, so its accessible name is [`LINES_NAME`].
-pub const LINES: &str = words_label!();
-/// The accessible name of the field with the words.
-pub const LINES_NAME: &str = concat!(words_label!(), " to write");
+/// The label of the field with the words, as in the Text section.
+pub use super::text::WORDS;
+
 /// The label of the slider.
 pub const NEATNESS: &str = "Neatness";
 /// The accessible name of the field beside the slider.
@@ -78,7 +69,7 @@ pub const DISCARD: &str = "Discard changes";
 pub const STOP_OWN: &str = "Stop writing";
 
 /// The rows' cards.
-pub const LINES_CARD: &str = "The words to write. Enter starts a new line, FlatCraft never breaks one for you. Nothing changes on the mat until you click Apply.";
+pub const WORDS_CARD: &str = "The words to write. Enter starts a new line, FlatCraft never breaks one for you. Nothing changes on the mat until you click Apply.";
 pub const SIZE_CARD: &str = "The height of a capital letter. A new Size gives the letters exactly that height and keeps the starting point in place. All other changes fit the writing into the box it has, so this number can change by itself.";
 pub const LINE_SPACING_CARD: &str = "How far the lines are apart. 1.0 is two letter heights. The letters stay the same, they only move.";
 pub const ALIGN_CARD: &str =
@@ -94,6 +85,9 @@ pub const AGENT_CARD: &str = "An AI agent writes by hand in one of your projects
 pub const CONVERT_CARD: &str = "Turns the handwriting into plain strokes you can edit one by one. The words cannot be changed after that.";
 
 pub const DISCARD_CARD: &str = "Forgets what you changed here and shows the writing as it is.";
+/// The same for a new handwriting.
+pub const DISCARD_NEW_CARD: &str =
+    "Forgets these words and takes the marker off the mat. Nothing was written yet.";
 pub const STOP_OWN_CARD: &str =
     "Stops writing. The old writing comes back, and your words wait in the Handwriting section.";
 pub const OWN_CARD: &str = "FlatCraft writes your words by hand. You can go on working. Select the handwriting to see its words.";
@@ -128,8 +122,8 @@ pub const PASTE_CUT: &str =
 /// The field cannot show all the words of the object.
 pub const CUT_SHORT: &str = "The field shows only the first 20000 characters. If you change them and click Apply, the rest is gone. Undo brings it back.";
 
-/// The rows of the Lines field.
-const LINES_ROWS: usize = 3;
+/// The rows of the Words field.
+const WORDS_ROWS: usize = 3;
 
 /// How wide the progress is in the app bar.
 pub const PROGRESS_W: f32 = 64.0;
@@ -230,11 +224,10 @@ pub fn section(
 ) {
     let state = &mut st.handwriting;
     let o = picked(snap);
-    let new = || state.drafts.new_one(snap.doc_id).map(|d| d.of);
     let of = match o {
         Some(o) => Of::Object(o.id),
-        None => match new().filter(|_| snap.selection.is_empty()) {
-            Some(of) => of,
+        None => match state.waiting(snap) {
+            Some(d) => d.of,
             None => return,
         },
     };
@@ -248,6 +241,8 @@ pub fn section(
     let linked = o.and_then(|o| o.link_group);
     let card = if linked.is_some_and(|g| snap.group_size(g) > 1) {
         format!("{SECTION_CARD} {}", text::LINKED_CARD)
+    } else if o.is_none() {
+        MARKER_CARD.to_string()
     } else {
         SECTION_CARD.to_string()
     };
@@ -290,7 +285,7 @@ fn body(
     let this = (snap.doc_id, draft.of);
 
     let to_words = state.to_words.take_if(|w| *w == draft.of).is_some();
-    let (words, cut) = lines_row(ui, salt(LINES), &fields.words, wait, to_words);
+    let (words, cut) = words_row(ui, salt(WORDS), &fields.words, wait, to_words);
     if cut {
         state.too_long = Some(this);
     } else if words.is_some() {
@@ -426,7 +421,11 @@ fn discard(ui: &mut Ui, state: &mut State, draft: &Draft) {
     blocks::actions_row(ui, "", SECTION_CARD, |ui| {
         let r = ui.link(DISCARD);
         set_name(ui, &r, DISCARD);
-        groups::card(&r, DISCARD, DISCARD_CARD, None, false);
+        let card = match draft.of {
+            Of::New { .. } => DISCARD_NEW_CARD,
+            Of::Object(_) => DISCARD_CARD,
+        };
+        groups::card(&r, DISCARD, card, None, false);
         // A number that is still typed is left first, then all of it goes.
         if calc::click(ui, &r) {
             state.drafts.discard(draft.doc_id, draft.of);
@@ -589,12 +588,7 @@ fn why_not(
     if !new_lines {
         return None;
     }
-    let model = match &snap.handwriter {
-        Ready::Yes { .. } | Ready::NotLoaded => None,
-        Ready::Missing => Some(MISSING),
-        Ready::Broken(_) => Some(BROKEN),
-        Ready::OwnBroken(_) => Some(OWN_BROKEN),
-    };
+    let model = no_model(&snap.handwriter);
     let agent = || state.agent.is_some().then_some(AGENT_WRITES);
     let why = model.or_else(agent)?;
     Some(why.replace("{button}", button))
@@ -757,7 +751,7 @@ fn neatness_row(ui: &mut Ui, salt: Salt, value: f64, why: Option<&str>, t: &Toke
 
 /// The field with the words; what it holds when that changed, and whether
 /// the end of what was typed or pasted did not fit. With `to_words` it gets the keys, the cursor after the last word.
-fn lines_row(
+fn words_row(
     ui: &mut Ui,
     salt: Salt,
     words: &str,
@@ -768,10 +762,10 @@ fn lines_row(
     let mut words = words.to_owned();
     let field = text::WordsField {
         id: egui::Id::unique(salt),
-        label: LINES,
-        name: LINES_NAME,
-        card: LINES_CARD,
-        rows: LINES_ROWS,
+        label: WORDS,
+        name: WORDS,
+        card: WORDS_CARD,
+        rows: WORDS_ROWS,
         max_chars: MAX_SHOWN,
         why,
     };

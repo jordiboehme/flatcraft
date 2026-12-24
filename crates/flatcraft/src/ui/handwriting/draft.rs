@@ -53,6 +53,12 @@ impl Draft {
         }
     }
 
+    /// Whether there are words that would be lost.
+    pub fn has_words(&self) -> bool {
+        let words = self.words.as_deref();
+        words.is_some_and(|w| !w.trim().is_empty())
+    }
+
     /// Whether the person changed a field.
     pub fn has_changes(&self) -> bool {
         self.words.is_some()

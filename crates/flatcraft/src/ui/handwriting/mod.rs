@@ -6,13 +6,14 @@
 pub mod draft;
 pub mod drafts;
 pub mod preview;
+pub mod tool;
 pub mod worker;
 
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
 use flatcraft_core::geometry::CutPath;
-use flatcraft_engine::handwriting::{Ask, Pace, Target, plan};
+use flatcraft_engine::handwriting::{Ask, BROKEN, MISSING, OWN_BROKEN, Pace, Ready, Target, plan};
 use flatcraft_engine::session::Origin;
 use flatcraft_engine::{CommandError, Session};
 use flatcraft_mcp::SharedSession;
@@ -52,6 +53,11 @@ pub struct HandwritingState {
     showed: Option<(u64, Of)>,
     /// What the worker writes for the section.
     sent: Option<Sent>,
+    /// The projects the person closed.
+    closed: Vec<u64>,
+    /// Where the canvas drew the marker of a new handwriting in the last
+    /// frame, mm (tests).
+    pub marker: Option<[f64; 2]>,
     /// When it began, in the time of the window.
     began: f64,
     /// The size a writing got from its box.
@@ -117,13 +123,20 @@ impl HandwritingState {
 
     /// Looks whether an agent writes now, and lets the drafts follow their
     /// objects. While somebody else has the
-    /// session it stays as it was, and a later frame looks.
-    pub fn look_at_agent(&mut self, ctx: &egui::Context, session: &SharedSession) {
-        let Some(s) = try_lock(session) else {
+    /// session it stays as it was, and a later frame looks. True when
+    /// somebody else closed a project with words that were not written.
+    pub fn look_at_agent(&mut self, ctx: &egui::Context, session: &SharedSession) -> bool {
+        let Some(mut s) = try_lock(session) else {
             ctx.request_repaint_after(LOOK);
-            return;
+            return false;
         };
-        self.drafts.follow(&s);
+        let closed = self.drafts.follow(&s);
+        let lost = closed.iter().any(|doc| !self.closed.contains(doc));
+        // No open may take the place of a project with such words.
+        s.unwritten = (self.drafts.iter())
+            .filter(|d| d.has_words())
+            .map(|d| d.doc_id)
+            .collect();
         let at_work = s.handwriter.at_work();
         drop(s);
         self.agent = match at_work {
@@ -136,6 +149,7 @@ impl HandwritingState {
         if self.agent.is_some() {
             ctx.request_repaint_after(LOOK);
         }
+        lost
     }
 }
 
@@ -171,6 +185,12 @@ impl HandwritingState {
         let sent = self.sent.as_ref().map(|s| &s.draft);
         let sent = sent.filter(|d| d.doc_id == snap.doc_id && same(snap, d.of, of));
         self.shows = Some((snap.doc_id, sent.map_or(of, |d| d.of)));
+    }
+
+    /// The person closed this project: the end of its writing and of its
+    /// drafts is no news.
+    pub fn person_closed(&mut self, doc_id: u64) {
+        self.closed.push(doc_id);
     }
 
     /// The section showed what is written now in the last frame.
@@ -238,6 +258,8 @@ impl HandwritingState {
     /// is no change any more. Layout calls it once per frame, before the
     /// section.
     pub fn follow(&mut self, snap: &Snapshot) {
+        let shows = snap.selection.is_empty().then_some(snap.doc_id);
+        self.forget_unused(shows);
         let picked = picked(snap);
         let now = picked.map(|o| Of::Object(o.id));
         if let (Some(o), Some(of)) = (picked, now) {
@@ -357,8 +379,9 @@ impl HandwritingState {
             }
             Err(e) => {
                 let why = reason(e);
-                // The person did these two and knows.
-                let known = why == STOPPED || why == CLOSED;
+                // What the person did is no news.
+                let closed = why == CLOSED && self.closed.contains(&ended.doc_id);
+                let known = why == STOPPED || closed;
                 let mut seen = false;
                 if let Some(Sent { draft, .. }) = sent {
                     seen = shown;
@@ -367,6 +390,16 @@ impl HandwritingState {
                 (!known && !seen).then_some(why)
             }
         }
+    }
+}
+
+/// Why no line can be written: there is no model.
+pub fn no_model(ready: &Ready) -> Option<&'static str> {
+    match ready {
+        Ready::Yes { .. } | Ready::NotLoaded => None,
+        Ready::Missing => Some(MISSING),
+        Ready::Broken(_) => Some(BROKEN),
+        Ready::OwnBroken(_) => Some(OWN_BROKEN),
     }
 }
 

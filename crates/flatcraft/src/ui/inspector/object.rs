@@ -117,7 +117,7 @@ pub const HANDWRITING_SECTIONS: [(&str, &str); 1] = [(handwriting::SECTION, hand
 /// The rows and buttons of the Handwriting section, for the reachability
 /// test.
 pub const HANDWRITING_SETTINGS: [(&str, &str); 8] = [
-    (handwriting::SECTION, handwriting::LINES_NAME),
+    (handwriting::SECTION, handwriting::WORDS),
     (handwriting::SECTION, handwriting::ROWS[1]),
     (handwriting::SECTION, handwriting::ROWS[2]),
     (handwriting::SECTION, handwriting::ROWS[3]),

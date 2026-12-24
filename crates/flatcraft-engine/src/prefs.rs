@@ -181,6 +181,10 @@ pub struct Preferences {
     /// writes it (a UI preference); no registry command reads or changes it.
     /// A file without the key gets [`default_ribbon_pins`].
     pub ribbon_pins: Vec<String>,
+    /// Which new buttons [`ribbon_pins`](Self::ribbon_pins) has seen, see
+    /// [`PINS_VERSION`]. A file without the key has seen none.
+    #[serde(default)]
+    pub ribbon_pins_version: u32,
     /// The values the window's tool cards last ran with, by
     /// "command parameter" ("arrange.auto spacing_mm", "object.copies
     /// layout.grid.columns") or by a card's own field ("pattern.rectangular
@@ -375,12 +379,13 @@ impl Preferences {
 /// Every id `ribbon_pins` can hold, in the order of the ribbon's table
 /// (`flatcraft::ui::tools::TOOLS`). An Align id carries what it lines up
 /// with: `align.left.selection` and `align.left.area` are two pins.
-pub const RIBBON_PIN_IDS: [&str; 70] = [
+pub const RIBBON_PIN_IDS: [&str; 71] = [
     "import",
     "trace",
     "reload",
     "export",
     "text",
+    "handwriting",
     "shapes",
     "shapes.menu",
     "shape.line",
@@ -454,11 +459,12 @@ pub const RIBBON_PIN_IDS: [&str; 70] = [
 /// for the Arrange group. The Files group shows Import, Trace and Reload;
 /// Export waits in its list. The Create group shows Text, the Shapes
 /// split button, Test pattern and Bridge; the six shapes wait in its list.
-const DEFAULT_PINS: [&str; 27] = [
+const DEFAULT_PINS: [&str; 28] = [
     "import",
     "trace",
     "reload",
     "text",
+    "handwriting",
     "shapes",
     "test_pattern",
     "bridge",
@@ -489,6 +495,22 @@ const DEFAULT_PINS: [&str; 27] = [
 /// arrange and Group.
 pub fn default_ribbon_pins() -> Vec<String> {
     DEFAULT_PINS.map(String::from).to_vec()
+}
+
+/// Rises with a new button that is pinned for people who have preferences
+/// already: 1 is Handwriting.
+pub const PINS_VERSION: u32 = 1;
+
+/// Pins the buttons that are new since the `version` of `pins`, once: who
+/// takes one off again keeps it off. Handwriting comes after Text, for
+/// everybody who has that one.
+fn pin_new_buttons(pins: &mut Vec<String>, version: u32) {
+    if version < 1
+        && !pins.iter().any(|p| p == "handwriting")
+        && let Some(at) = pins.iter().position(|p| p == "text")
+    {
+        pins.insert(at + 1, "handwriting".into());
+    }
 }
 
 /// Pins of earlier versions whose button left the ribbon: dropped
@@ -533,6 +555,7 @@ impl Default for Preferences {
             rotate_each: false,
             show_material_colours: true,
             ribbon_pins: default_ribbon_pins(),
+            ribbon_pins_version: PINS_VERSION,
             tool_cards: std::collections::BTreeMap::new(),
             panel_objects: PanelUser::None,
             panel_settings: PanelUser::None,
@@ -605,6 +628,8 @@ impl Preferences {
         let table: toml::Table = toml::from_str(&text).map_err(broken)?;
         let mut prefs: Self = Self::deserialize(table).map_err(broken)?;
         prefs.ribbon_pins = clean_ribbon_pins(&prefs.ribbon_pins);
+        pin_new_buttons(&mut prefs.ribbon_pins, prefs.ribbon_pins_version);
+        prefs.ribbon_pins_version = PINS_VERSION;
         Ok(prefs)
     }
 

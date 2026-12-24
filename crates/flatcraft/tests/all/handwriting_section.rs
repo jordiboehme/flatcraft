@@ -27,20 +27,20 @@ use serde_json::json;
 
 /// What a person does and sees in the section.
 impl Desk {
-    fn has(&self, name: &str) -> bool {
+    pub(crate) fn has(&self, name: &str) -> bool {
         self.h.query_by_label(name).is_some()
     }
 
-    fn on(&self, name: &str) -> bool {
+    pub(crate) fn on(&self, name: &str) -> bool {
         !self.h.get_by_label(name).accesskit_node().is_disabled()
     }
 
-    fn text(&self, name: &str) -> String {
+    pub(crate) fn text(&self, name: &str) -> String {
         field_text(&self.h, name)
     }
 
     /// Clicks into the field `name` and types `text` in place of what it has.
-    fn type_in(&mut self, name: &str, text: &str) {
+    pub(crate) fn type_in(&mut self, name: &str, text: &str) {
         self.h.get_by_label(name).focus();
         self.h.step();
         self.h.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -54,14 +54,14 @@ impl Desk {
     }
 
     /// Types a number and leaves the field.
-    fn set(&mut self, name: &str, text: &str) {
+    pub(crate) fn set(&mut self, name: &str, text: &str) {
         self.type_in(name, text);
         self.h.key_press(Key::Tab);
         self.h.step();
         self.h.step();
     }
 
-    fn click(&mut self, name: &str) {
+    pub(crate) fn click(&mut self, name: &str) {
         let at = self.h.get_by_label(name).rect().center();
         self.h.drag_at(at);
         self.h.step();
@@ -70,7 +70,7 @@ impl Desk {
     }
 
     /// The hover card of `name` says `text`.
-    fn card_says(&mut self, name: &str, text: &str) -> bool {
+    pub(crate) fn card_says(&mut self, name: &str, text: &str) -> bool {
         self.h.hover_at(egui::pos2(1.0, 1.0));
         self.h.step();
         self.h.step();
@@ -88,7 +88,7 @@ impl Desk {
     }
 
     /// `name` is dimmed and its card says why.
-    fn dimmed(&mut self, name: &str, why: &str) {
+    pub(crate) fn dimmed(&mut self, name: &str, why: &str) {
         assert!(!self.on(name), "{name} is not dimmed");
         assert!(self.card_says(name, why), "{name} does not say: {why}");
     }
@@ -106,7 +106,7 @@ impl Desk {
         self.h.step();
     }
 
-    fn select(&mut self, ids: &[u64]) {
+    pub(crate) fn select(&mut self, ids: &[u64]) {
         self.run("object.select", json!({ "ids": ids }));
         self.show();
     }
@@ -117,7 +117,7 @@ impl Desk {
     }
 
     /// Runs frames until the worker is done and the window shows it.
-    fn done(&mut self) {
+    pub(crate) fn done(&mut self) {
         self.frames(|d| !d.busy());
         self.show();
     }
@@ -161,12 +161,12 @@ fn pen_note() -> String {
 fn typing_changes_nothing() {
     let mut d = desk();
     let id = d.card(&["ab", "cd"]);
-    assert_eq!(d.text(LINES_NAME), "ab\ncd");
+    assert_eq!(d.text(WORDS), "ab\ncd");
     assert!(!d.has(NOT_WRITTEN));
     let rev = d.rev();
-    d.type_in(LINES_NAME, "ab\nxy");
+    d.type_in(WORDS, "ab\nxy");
     d.set("Size", "12");
-    assert_eq!(d.text(LINES_NAME), "ab\nxy");
+    assert_eq!(d.text(WORDS), "ab\nxy");
     assert_eq!((d.rev(), d.words(id)), (rev, "ab\ncd".into()));
     assert!(d.has(NOT_WRITTEN));
     assert!(d.on(APPLY));
@@ -179,22 +179,22 @@ fn apply_waits_for_a_change() {
     d.card(&["ab"]);
     d.dimmed(APPLY, NOTHING_CHANGED);
     assert!(d.on(AGAIN));
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     assert!(d.on(APPLY));
     d.dimmed(AGAIN, APPLY_FIRST);
-    d.type_in(LINES_NAME, "ab");
+    d.type_in(WORDS, "ab");
     d.dimmed(APPLY, NOTHING_CHANGED);
     assert!(!d.has(NOT_WRITTEN));
     // What cannot be written says why.
-    d.type_in(LINES_NAME, "");
+    d.type_in(WORDS, "");
     d.dimmed(APPLY, EMPTY);
-    d.type_in(LINES_NAME, "\u{42f}");
+    d.type_in(WORDS, "\u{42f}");
     d.dimmed(
         APPLY,
         "These characters cannot be written by hand yet: \u{42f}",
     );
     // Every setting counts as a change, and back is none.
-    d.type_in(LINES_NAME, "ab");
+    d.type_in(WORDS, "ab");
     d.set(NEATNESS_VALUE, "80");
     assert!(d.on(APPLY));
     d.set(NEATNESS_VALUE, "50");
@@ -209,7 +209,7 @@ fn apply_writes_and_clears_the_draft() {
     let mut d = desk();
     let id = d.card(&["ab"]);
     let undo = undo_len(&d.s);
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     d.set("Line spacing", "1.5");
     d.click(APPLY);
     d.done();
@@ -222,7 +222,7 @@ fn apply_writes_and_clears_the_draft() {
     // Undo shows the old words in the field.
     d.run("edit.undo", json!({}));
     d.show();
-    assert_eq!(d.text(LINES_NAME), "ab");
+    assert_eq!(d.text(WORDS), "ab");
 }
 
 #[test]
@@ -255,29 +255,29 @@ fn unsent_words_wait_for_their_object() {
     let a = d.card(&["ab"]);
     let b = d.card(&["cd"]);
     d.select(&[a]);
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     let waits = |d: &mut Desk, how: &str| {
         d.select(&[a]);
-        assert_eq!(d.text(LINES_NAME), "xy", "{how}");
+        assert_eq!(d.text(WORDS), "xy", "{how}");
         assert!(d.has(NOT_WRITTEN), "{how}");
     };
     // Each object has its own.
     d.select(&[b]);
-    assert_eq!(d.text(LINES_NAME), "cd");
-    d.type_in(LINES_NAME, "vw");
+    assert_eq!(d.text(WORDS), "cd");
+    d.type_in(WORDS, "vw");
     waits(&mut d, "another object");
     d.select(&[b]);
-    assert_eq!(d.text(LINES_NAME), "vw");
+    assert_eq!(d.text(WORDS), "vw");
     // Several at once have no section.
     d.select(&[a, b]);
-    assert!(!d.has(LINES_NAME));
+    assert!(!d.has(WORDS));
     d.select(&[]);
     waits(&mut d, "nothing selected");
     d.as_agent("object.select", json!({ "ids": [b] }));
     waits(&mut d, "an agent selected something else");
     d.run("object.duplicate", json!({ "ids": [a] }));
     d.show();
-    assert_eq!(d.text(LINES_NAME), "ab", "the copy has none");
+    assert_eq!(d.text(WORDS), "ab", "the copy has none");
     waits(&mut d, "a duplicate");
     d.run("object.delete", json!({ "ids": [a] }));
     d.show();
@@ -297,21 +297,21 @@ fn unsent_words_wait_for_their_object() {
     assert_eq!(d.words(a), "xy");
     assert!(!d.has(NOT_WRITTEN));
     d.select(&[b]);
-    assert_eq!(d.text(LINES_NAME), "vw");
+    assert_eq!(d.text(WORDS), "vw");
 }
 
 #[test]
 fn unsent_words_never_show_on_another_object() {
     let mut d = desk();
     let a = d.card(&["ab"]);
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     d.h.step();
     // Undo takes the object away, and the next one gets its id.
     d.run("edit.undo", json!({}));
     d.show();
     let b = d.card(&["cd"]);
     assert_eq!(a, b, "ids come back after an undo");
-    assert_eq!(d.text(LINES_NAME), "cd");
+    assert_eq!(d.text(WORDS), "cd");
     assert!(!d.has(NOT_WRITTEN));
 }
 
@@ -319,13 +319,13 @@ fn unsent_words_never_show_on_another_object() {
 fn an_undone_object_comes_back_with_its_words() {
     let mut d = desk();
     let a = d.card(&["ab"]);
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     d.h.step();
     d.run("edit.undo", json!({}));
     d.show();
     d.run("edit.redo", json!({}));
     d.select(&[a]);
-    assert_eq!(d.text(LINES_NAME), "xy");
+    assert_eq!(d.text(WORDS), "xy");
 }
 
 #[test]
@@ -342,27 +342,27 @@ fn an_undone_copy_leaves_its_words_to_the_others() {
         ids.max().unwrap()
     };
     d.select(&[copy]);
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     d.h.step();
     d.run("edit.undo", json!({}));
     d.select(&[a]);
-    assert_eq!(d.text(LINES_NAME), "xy", "they share the words");
+    assert_eq!(d.text(WORDS), "xy", "they share the words");
 }
 
 #[test]
 fn a_draft_knows_its_object_at_once() {
     let mut d = desk();
     let id = d.card(&["ab"]);
-    d.h.get_by_label(LINES_NAME).focus();
+    d.h.get_by_label(WORDS).focus();
     d.h.step();
     // The frame of the first letter, and an agent right after it.
-    d.h.get_by_label(LINES_NAME).type_text("!");
+    d.h.get_by_label(WORDS).type_text("!");
     d.h.step();
     d.run("object.delete", json!({ "ids": [id] }));
     d.show();
     d.run("edit.undo", json!({}));
     d.select(&[id]);
-    assert_eq!(d.text(LINES_NAME), "ab!");
+    assert_eq!(d.text(WORDS), "ab!");
 }
 
 #[test]
@@ -372,7 +372,7 @@ fn a_closed_project_takes_its_drafts_along() {
     d.run("document.new", json!({}));
     let doc = d.doc_id();
     d.card(&["ab"]);
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     assert!(d.draft().is_some());
     d.run(
         "project.save",
@@ -380,6 +380,10 @@ fn a_closed_project_takes_its_drafts_along() {
     );
     let ctx = d.h.ctx.clone();
     app_mut(&mut d.h).apply(&ctx, vec![Action::Close(doc)]);
+    d.show();
+    // It asks first: no save keeps the words.
+    d.h.get_by_role_and_label(egui::accesskit::Role::Button, flatcraft::ui::CLOSE_ANYWAY)
+        .click();
     d.show();
     assert_eq!(d.doc_id(), first);
     assert!(d.draft().is_none());
@@ -390,7 +394,7 @@ fn discard_changes_shows_the_writing_as_it_is() {
     let mut d = desk();
     let id = d.card(&["ab"]);
     assert!(!d.has(DISCARD));
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     d.set("Neatness value", "80");
     assert!(d.card_says(DISCARD, DISCARD_CARD));
     let rev = d.rev();
@@ -399,10 +403,7 @@ fn discard_changes_shows_the_writing_as_it_is() {
     d.click(DISCARD);
     d.h.step();
     d.h.step();
-    assert_eq!(
-        (d.text(LINES_NAME), d.text("Size")),
-        ("ab".into(), "10".into())
-    );
+    assert_eq!((d.text(WORDS), d.text("Size")), ("ab".into(), "10".into()));
     assert_eq!(d.text(NEATNESS_VALUE), "50");
     assert!(!d.has(DISCARD) && !d.has(NOT_WRITTEN));
     assert_eq!((d.rev(), d.words(id)), (rev, "ab".into()));
@@ -413,7 +414,7 @@ fn convert_waits_for_apply() {
     let mut d = desk();
     d.card(&["ab"]);
     assert!(d.on(CONVERT));
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     d.dimmed(CONVERT, APPLY_FIRST);
 }
 
@@ -439,7 +440,7 @@ fn a_paste_that_is_cut_says_so() {
     let mut d = desk();
     d.card(&["ab"]);
     let paste = |d: &mut Desk, n: usize| {
-        d.h.get_by_label(LINES_NAME).focus();
+        d.h.get_by_label(WORDS).focus();
         d.h.step();
         d.h.key_press_modifiers(Modifiers::COMMAND, Key::A);
         d.h.step();
@@ -451,9 +452,9 @@ fn a_paste_that_is_cut_says_so() {
     paste(&mut d, MAX_SHOWN);
     assert!(!d.has(PASTE_CUT), "all of it is there");
     paste(&mut d, MAX_SHOWN + 1);
-    assert_eq!(d.text(LINES_NAME).chars().count(), MAX_SHOWN);
+    assert_eq!(d.text(WORDS).chars().count(), MAX_SHOWN);
     assert!(d.has(PASTE_CUT));
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     assert!(!d.has(PASTE_CUT));
 }
 
@@ -469,7 +470,7 @@ fn the_size_shown_follows_a_resize() {
     d.show();
     assert_eq!(d.text("Size"), "16");
     d.dimmed(APPLY, NOTHING_CHANGED);
-    d.type_in(LINES_NAME, "xyz");
+    d.type_in(WORDS, "xyz");
     let ctx = d.h.ctx.clone();
     let snap = prepare::snapshot(app_mut(&mut d.h), &ctx);
     let ask = d.draft().unwrap().ask(snap.object(id)).unwrap();
@@ -480,13 +481,13 @@ fn the_size_shown_follows_a_resize() {
 fn an_agents_change_shows_in_untouched_fields() {
     let mut d = desk();
     let id = d.card(&["ab"]);
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     d.as_agent(
         "object.set_handwriting",
         json!({ "id": id, "align": "right", "line_spacing": 2.0 }),
     );
     assert_eq!(d.text("Line spacing"), "2.0");
-    assert_eq!(d.text(LINES_NAME), "xy", "the words stay");
+    assert_eq!(d.text(WORDS), "xy", "the words stay");
     d.click(APPLY);
     d.done();
     let h = d.object(id).handwriting.unwrap();
@@ -503,21 +504,18 @@ fn stop_and_a_failure_keep_the_words() {
     let mut d = desk();
     let id = d.card(&["ab"]);
     d.pen.hold();
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     d.click(APPLY);
     d.pen.begins("xy");
     d.click(STOP);
     // It gives up its line; the words are there meanwhile.
     d.h.step();
-    assert_eq!(d.text(LINES_NAME), "xy");
+    assert_eq!(d.text(WORDS), "xy");
     d.dimmed(APPLY, STOPPING);
     d.pen.finish();
     d.done();
     assert!(d.has(STOPPED));
-    assert_eq!(
-        (d.text(LINES_NAME), d.words(id)),
-        ("xy".into(), "ab".into())
-    );
+    assert_eq!((d.text(WORDS), d.words(id)), ("xy".into(), "ab".into()));
     assert!(d.on(APPLY));
 
     // Somebody changed the words meanwhile.
@@ -533,9 +531,9 @@ fn stop_and_a_failure_keep_the_words() {
         "the section says it: {:?}",
         d.toasts()
     );
-    assert_eq!(d.text(LINES_NAME), "xy");
+    assert_eq!(d.text(WORDS), "xy");
     // The reason was that of the last try.
-    d.type_in(LINES_NAME, "xyz");
+    d.type_in(WORDS, "xyz");
     assert!(!d.has(CHANGED));
 }
 
@@ -558,18 +556,18 @@ fn the_words_come_back_with_their_object() {
     let b = d.card(&["cd"]);
     d.select(&[a]);
     d.pen.hold();
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     d.click(APPLY);
     d.pen.begins("xy");
     d.select(&[b]);
-    assert_eq!(d.text(LINES_NAME), "cd");
+    assert_eq!(d.text(WORDS), "cd");
     d.dimmed(AGAIN, &OTHER_WRITES.replace("{button}", AGAIN));
     d.pen_free_agent(a, "abab");
     d.pen.finish();
     d.done();
     assert_eq!(d.toasts(), [CHANGED], "nobody would see it in the section");
     d.select(&[a]);
-    assert_eq!(d.text(LINES_NAME), "xy");
+    assert_eq!(d.text(WORDS), "xy");
     let says = d.h.query_all_by_label(CHANGED).count();
     assert_eq!(says, 2, "the section and the notice");
 }
@@ -581,13 +579,13 @@ fn fields_are_dimmed_while_it_writes() {
     let b = d.card(&["ef"]);
     d.select(&[a]);
     d.pen.hold();
-    d.type_in(LINES_NAME, "gh\ncd\nij");
+    d.type_in(WORDS, "gh\ncd\nij");
     d.click(APPLY);
     d.pen.begins("gh");
     let writes = |d: &mut Desk, line: usize| {
         d.note(&writing_note(line, 2));
-        assert_eq!(d.text(LINES_NAME), "gh\ncd\nij", "what is written");
-        for name in [LINES_NAME, "Size", "Line spacing", "Align", NEATNESS] {
+        assert_eq!(d.text(WORDS), "gh\ncd\nij", "what is written");
+        for name in [WORDS, "Size", "Line spacing", "Align", NEATNESS] {
             d.dimmed(name, FIELDS_WAIT);
         }
         assert!(d.on(STOP));
@@ -606,7 +604,7 @@ fn fields_are_dimmed_while_it_writes() {
     d.pen.finish();
     d.done();
     assert_eq!(d.words(a), "gh\ncd\nij");
-    assert!(d.on(LINES_NAME) && d.has(APPLY));
+    assert!(d.on(WORDS) && d.has(APPLY));
 }
 
 #[test]
@@ -616,7 +614,7 @@ fn a_double_click_on_apply_writes() {
         let id = d.card(&["ab"]);
         d.pen.hold();
         if button == APPLY {
-            d.type_in(LINES_NAME, "xy");
+            d.type_in(WORDS, "xy");
         }
         let words = if button == APPLY { "xy" } else { "ab" };
         let at = d.h.get_by_label(button).rect().center();
@@ -639,7 +637,7 @@ fn fast_clicks_stop_it_after_half_a_second() {
     let mut d = desk();
     let id = d.card(&["ab"]);
     d.pen.hold();
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     // Every click belongs to a double or a triple click.
     d.h.ctx
         .options_mut(|o| o.input_options.max_double_click_delay = 1.0);
@@ -662,7 +660,7 @@ fn a_held_key_does_not_stop_it() {
         let mut d = desk();
         d.card(&["ab"]);
         d.pen.hold();
-        d.type_in(LINES_NAME, "xy");
+        d.type_in(WORDS, "xy");
         d.h.get_by_label(APPLY).focus();
         d.h.step();
         let press = |d: &mut Desk, pressed: bool| {
@@ -697,7 +695,7 @@ fn the_bar_shows_your_writing_when_the_section_does_not() {
     let mut d = desk();
     let id = d.card(&["ab"]);
     d.pen.hold();
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     d.click(APPLY);
     d.pen.begins("xy");
     d.h.step();
@@ -720,10 +718,7 @@ fn the_bar_shows_your_writing_when_the_section_does_not() {
     assert!(!d.has(STOP_OWN));
     app_mut(&mut d.h).apply(&ctx, vec![Action::SetWorkspace(Workspace::Layout)]);
     d.select(&[id]);
-    assert_eq!(
-        (d.text(LINES_NAME), d.words(id)),
-        ("xy".into(), "ab".into())
-    );
+    assert_eq!((d.text(WORDS), d.words(id)), ("xy".into(), "ab".into()));
     assert!(d.has(STOPPED));
     // The next change of the project ends that note, not the words.
     d.run(
@@ -732,7 +727,7 @@ fn the_bar_shows_your_writing_when_the_section_does_not() {
     );
     d.show();
     assert!(!d.has(STOPPED));
-    assert_eq!(d.text(LINES_NAME), "xy");
+    assert_eq!(d.text(WORDS), "xy");
 }
 
 #[test]
@@ -742,7 +737,7 @@ fn the_bar_names_the_project_of_your_writing() {
     let doc = d.doc_id();
     let name = app(&d.h).doc_name(doc);
     d.pen.hold();
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     d.click(APPLY);
     d.pen.begins("xy");
     d.run("document.new", json!({}));
@@ -766,7 +761,7 @@ fn it_says_that_the_model_loads() {
             let _ = gate.lock().unwrap().recv();
         },
     )));
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     d.click(APPLY);
     d.note(LOADING);
     drop(go);
@@ -844,7 +839,7 @@ fn notes_say_how_it_turned_out() {
     let hard = "Line 2 may be hard to read. Write it again for another try.";
     assert!(d.has("Lines 2 and 4 may be hard to read. Write it again for another try."));
     assert!(d.has(PEN_ONLY));
-    d.type_in(LINES_NAME, "ab\nhard");
+    d.type_in(WORDS, "ab\nhard");
     // They are about the old writing.
     assert!(
         !d.h.query_all_by_label_contains("hard to read")
@@ -862,7 +857,7 @@ fn notes_say_how_it_turned_out() {
     );
     d.show();
     assert!(d.has(BIGGER), "a move is none of the letters");
-    d.type_in(LINES_NAME, "ab ab ab ab ab ab ab ab ab ab");
+    d.type_in(WORDS, "ab ab ab ab ab ab ab ab ab ab");
     assert!(!d.has(BIGGER));
     d.click(APPLY);
     d.done();
@@ -892,12 +887,12 @@ fn a_line_of_another_model_is_named_with_the_hard_ones() {
         d.s.lock().unwrap().handwriter = Arc::new(writer);
     };
     other(&mut d);
-    d.type_in(LINES_NAME, "ab\nhard\nq");
+    d.type_in(WORDS, "ab\nhard\nq");
     d.click(APPLY);
     d.done();
     assert!(d.has("Line 2 may be hard to read, and the lines come from different models. Write it again for another try."));
     assert!(!d.has(TWO_HANDS));
-    d.type_in(LINES_NAME, "ab\nq");
+    d.type_in(WORDS, "ab\nq");
     d.click(APPLY);
     d.done();
     assert!(d.has(TWO_HANDS));
@@ -911,12 +906,12 @@ fn a_double_click_goes_to_the_words() {
     let id = d.card(&["ab"]);
     let ends = |d: &mut Desk, how: &str| {
         d.show();
-        let field = d.h.get_by_label(LINES_NAME);
-        assert!(field.is_focused(), "{how}: Lines has the keys");
+        let field = d.h.get_by_label(WORDS);
+        assert!(field.is_focused(), "{how}: Words has the keys");
         // The cursor is behind the last word.
-        d.h.get_by_label(LINES_NAME).type_text("!");
+        d.h.get_by_label(WORDS).type_text("!");
         d.h.step();
-        assert_eq!(d.text(LINES_NAME), "ab!", "{how}");
+        assert_eq!(d.text(WORDS), "ab!", "{how}");
         assert_eq!(d.words(id), "ab");
         d.click(DISCARD);
         d.select(&[]);
@@ -963,7 +958,7 @@ fn the_kept_box_shows() {
         })
     };
     assert!(!frame(&d), "the ink fills it");
-    d.type_in(LINES_NAME, "a\nb");
+    d.type_in(WORDS, "a\nb");
     d.click(APPLY);
     d.done();
     assert!(frame(&d), "short lines in a wide box");
@@ -980,10 +975,10 @@ fn no_model_still_moves_lines() {
     d.s.lock().unwrap().handwriter = Arc::new(Handwriter::none());
     d.show();
     d.dimmed(AGAIN, MISSING);
-    d.type_in(LINES_NAME, "xy\nc");
+    d.type_in(WORDS, "xy\nc");
     d.dimmed(APPLY, MISSING);
-    assert_eq!(d.text(LINES_NAME), "xy\nc");
-    d.type_in(LINES_NAME, "ab\nc");
+    assert_eq!(d.text(WORDS), "xy\nc");
+    d.type_in(WORDS, "ab\nc");
     d.set(NEATNESS_VALUE, "80");
     d.dimmed(APPLY, MISSING);
     d.set(NEATNESS_VALUE, "50");
@@ -1010,10 +1005,10 @@ fn copies_change_together() {
     d.select(&[copy]);
     assert!(d.card_says(NAME, section_linked()));
     let undo = undo_len(&d.s);
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     // They share the words, so they share the draft.
     d.select(&[id]);
-    assert_eq!(d.text(LINES_NAME), "xy");
+    assert_eq!(d.text(WORDS), "xy");
     d.select(&[copy]);
     d.click(APPLY);
     d.done();
@@ -1021,12 +1016,12 @@ fn copies_change_together() {
     assert_eq!(undo_len(&d.s), undo + 1);
     // While one is written, the section of the other shows it too.
     d.pen.hold();
-    d.type_in(LINES_NAME, "vw");
+    d.type_in(WORDS, "vw");
     d.click(APPLY);
     d.pen.begins("vw");
     d.select(&[id]);
     assert!(d.has(STOP));
-    assert_eq!(d.text(LINES_NAME), "vw");
+    assert_eq!(d.text(WORDS), "vw");
     d.pen.finish();
     d.done();
 }
@@ -1042,7 +1037,7 @@ fn convert_to_paths_ends_the_words() {
     d.click(CONVERT);
     d.show();
     assert!(d.object(id).handwriting.is_none());
-    assert!(!d.has(LINES_NAME));
+    assert!(!d.has(WORDS));
 }
 
 #[test]
@@ -1067,7 +1062,7 @@ fn a_very_long_line_is_not_shown_whole() {
         json!({ "ids": [id], "dx_mm": 1.0, "dy_mm": 0.0 }),
     );
     d.show();
-    assert_eq!(d.text(LINES_NAME).chars().count(), MAX_SHOWN);
+    assert_eq!(d.text(WORDS).chars().count(), MAX_SHOWN);
     assert!(d.has(CUT_SHORT));
     d.dimmed(APPLY, NOTHING_CHANGED);
     // Another setting leaves the words alone.
@@ -1076,7 +1071,7 @@ fn a_very_long_line_is_not_shown_whole() {
     d.done();
     assert_eq!(d.words(id).len(), long.len());
     // New words are the words that are there.
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(WORDS, "xy");
     assert!(!d.has(CUT_SHORT));
     d.click(APPLY);
     d.done();

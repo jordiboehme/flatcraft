@@ -74,9 +74,20 @@ impl Kept {
 
     fn is_for(&self, of: Of) -> bool {
         match of {
-            Of::New { .. } => self.draft.of == of,
+            // A document has one new handwriting at most.
+            Of::New { .. } => matches!(self.draft.of, Of::New { .. }),
             Of::Object(id) => self.members.iter().any(|m| m.here && m.id == id),
         }
+    }
+
+    fn is_for_something(&self) -> bool {
+        matches!(self.draft.of, Of::New { .. }) || self.members.iter().any(|m| m.here)
+    }
+
+    /// The object that has it now.
+    fn shown_of(&self) -> Of {
+        let here = self.members.iter().find(|m| m.here);
+        here.map_or(self.draft.of, |m| Of::Object(m.id))
     }
 
     fn fail(&mut self, why: Option<String>) {
@@ -150,6 +161,41 @@ impl Drafts {
         self.iter().find(new)
     }
 
+    /// Sets where the new handwriting of the document starts. Its words and
+    /// settings stay.
+    pub fn place(&mut self, doc_id: u64, at: [f64; 2]) {
+        let of = Of::New { at };
+        match self.find(doc_id, of) {
+            Some(k) => k.draft.of = of,
+            None => self.0.push(Kept::new(Draft::new(doc_id, of))),
+        }
+    }
+
+    /// Forgets the new handwritings without words, but the one of the
+    /// document `keep`.
+    pub(super) fn forget_unused(&mut self, keep: Option<u64>) {
+        self.0.retain(|k| {
+            let d = &k.draft;
+            !matches!(d.of, Of::New { .. }) || d.has_words() || Some(d.doc_id) == keep
+        });
+    }
+
+    /// The handwritings of the document with words that are lost when it
+    /// closes. Those of a deleted object are lost already.
+    pub fn with_words(&self, doc_id: u64) -> Vec<Of> {
+        let there =
+            |k: &&Kept| k.draft.doc_id == doc_id && k.draft.has_words() && k.is_for_something();
+        self.0.iter().filter(there).map(Kept::shown_of).collect()
+    }
+
+    /// The objects of the document with changes that are not written.
+    pub fn changed(&self, doc_id: u64) -> Vec<u64> {
+        let kept = self.0.iter();
+        let mine = kept.filter(|k| k.draft.doc_id == doc_id && k.draft.has_changes());
+        let here = mine.flat_map(|k| k.members.iter().filter(|m| m.here));
+        here.map(|m| m.id).collect()
+    }
+
     /// Keeps `draft` in place of the one there is. `strokes` are those of
     /// its object as the window shows it: by them the draft finds it again
     /// after a delete and an undo.
@@ -211,10 +257,14 @@ impl Drafts {
     }
 
     /// Follows the documents of `s`: a closed one takes its drafts along,
-    /// and objects go and come back.
-    pub(super) fn follow(&mut self, s: &Session) {
+    /// and objects go and come back. Gives the closed ones that had words.
+    pub(super) fn follow(&mut self, s: &Session) -> Vec<u64> {
+        let mut closed = Vec::new();
         self.0.retain_mut(|k| {
             let Ok(i) = s.doc_index(k.draft.doc_id) else {
+                if k.draft.has_words() && k.is_for_something() {
+                    closed.push(k.draft.doc_id);
+                }
                 return false;
             };
             let rev = s.docs[i].revision();
@@ -232,5 +282,6 @@ impl Drafts {
             true
         });
         self.drop_empty();
+        closed
     }
 }

@@ -2110,7 +2110,8 @@ mod tests {
             // the panels, changed by a click on them; the tool card values
             // are what the cards last ran with, kept by the cards themselves;
             // the snapping switches are kept by the ribbon; the last save
-            // folder is where a save went (history).
+            // folder is where a save went (history); the pins' version says
+            // which new buttons they have seen.
             if matches!(
                 key.as_str(),
                 "recent_projects"
@@ -2118,6 +2119,7 @@ mod tests {
                     | "panel_sections"
                     | "tool_cards"
                     | "last_save_folder"
+                    | "ribbon_pins_version"
             ) {
                 continue;
             }
@@ -2154,6 +2156,7 @@ mod tests {
             rotate_each: true,
             show_material_colours: false,
             ribbon_pins: Vec::new(),
+            ribbon_pins_version: 1,
             tool_cards: Default::default(),
             panel_objects: PanelUser::Open,
             panel_settings: PanelUser::Collapsed,

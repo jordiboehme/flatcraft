@@ -980,7 +980,7 @@ pub(crate) fn install_open(
     let objects = document.objects.len();
     let mut st = DocState::new(document);
     st.path = path.clone();
-    if s.doc().is_pristine() {
+    if s.may_be_replaced() {
         *s.doc_mut() = st;
     } else {
         s.docs.push(st);

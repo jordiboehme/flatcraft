@@ -13,8 +13,8 @@ use common::RunPlan;
 use common::prepare::selection;
 use common::prepare::{linked_copies, select, width};
 use common::{
-    AppHarness, app, app_mut, harness, import_square, painted, painted_texts, session, snapping_on,
-    to_layout,
+    AppHarness, app, app_mut, harness, harness_sized, import_square, painted, painted_texts,
+    session, snapping_on, to_layout,
 };
 use egui::accesskit::Role;
 use egui::{Modifiers, Pos2, Vec2};
@@ -55,7 +55,8 @@ fn near(a: f64, b: f64) -> bool {
 /// Prepare on the Layout tab, with 1 mm = 2 pt and `mm` at the canvas
 /// centre.
 fn rig(dir: &tempfile::TempDir, s: SharedSession, mm: kurbo::Point) -> (AppHarness, CanvasView) {
-    let mut h = harness(dir, s, false);
+    // Wide enough for the Snap switch.
+    let mut h = harness_sized(dir, s, [1440.0, 900.0], 4, |a| a);
     to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();

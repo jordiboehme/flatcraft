@@ -233,6 +233,7 @@ impl Worker {
         };
         let (line_spacing, align) = (ask.line_spacing, ask.align);
         let pace = Arc::new(Pace::new());
+        pace.set_document(doc_id);
         let (job, turn, hook) = {
             let s = lock(&session);
             let job = handwriting::begin(&s, doc_id, ask)?;
@@ -459,7 +460,17 @@ impl Work {
         if self.pace.is_stopped() {
             return Err(CommandError::Refused(STOPPED.into()));
         }
+        // A new object gets selected, unless the person selected something
+        // else meanwhile: then they work there.
+        let selected = s.doc_index(self.doc_id).ok();
+        let selected = selected.map(|i| s.docs[i].selection.clone());
+        let new = job.object().is_none();
         let reply = handwriting::store(&mut s, job, written, Origin::User)?;
+        if let Some(selected) = selected.filter(|x| new && !x.is_empty())
+            && let Ok(i) = s.doc_index(self.doc_id)
+        {
+            s.docs[i].selection = selected;
+        }
         if let Ok(i) = s.doc_index(self.doc_id)
             && let Some(object) = reply["id"].as_u64()
             && let Some(o) = s.docs[i].document.get(ObjectId(object))

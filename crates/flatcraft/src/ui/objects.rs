@@ -51,7 +51,7 @@ pub fn kind_of(o: &ObjView) -> (Icon, &'static str) {
     if o.text.is_some() {
         (Icon::Text, "Text")
     } else if o.handwriting.is_some() {
-        (Icon::SvgFile, "Handwriting")
+        (Icon::Handwriting, "Handwriting")
     } else if o.is_bridge() {
         (Icon::Bridge, "Bridge")
     } else if let Some(shape) = &o.basic_shape {

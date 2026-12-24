@@ -47,7 +47,7 @@ fn rect(h: &AppHarness, label: &str) -> egui::Rect {
     let c = app(h).ui.prepare.canvas_rect;
     let found: Vec<_> = h
         .query_all_by_label(label)
-        .filter(|n| n.rect().left() >= c.right())
+        .filter(|n| n.rect().left() >= c.right() && n.rect().top() >= c.top())
         .map(|n| n.rect())
         .collect();
     assert_eq!(found.len(), 1, "{label} in the inspector");

@@ -1540,6 +1540,7 @@ pub fn show(
         // Text tool.
         st.drag = None;
         super::text_edit::end_tool(st);
+        st.handwriting_tool = false;
     }
     if st.fit_pending {
         if let Some(m) = &snap.mat {
@@ -1579,6 +1580,7 @@ pub fn show(
     // picker) ends the Text tool: only one waits for the click.
     if st.frame_tool.is_some() || st.keep_pick.is_some() {
         super::text_edit::end_tool(st);
+        super::handwriting::tool::leave(st);
         super::bridge_tool::end(st);
         super::shape_tool::end(st);
     }
@@ -1591,16 +1593,18 @@ pub fn show(
     {
         canvas_snap::forget(st);
     }
-    // The Text tool (its button while typing) starts afresh: the typing
-    // ends first.
-    if st.text_tool && st.typing.is_some() {
+    // The Text tool (its button while typing) and the Handwriting tool
+    // start afresh: the typing ends first.
+    if (st.text_tool || st.handwriting_tool) && st.typing.is_some() {
         super::text_edit::stop(st, snap, actions);
     }
     let framing = st.frame_tool.is_some();
     let typing_tool = st.text_tool;
     let bridging = st.bridge_tool.is_some();
     let shaping = st.shape_tool.is_some();
-    let picking = st.keep_pick.is_some() || framing || typing_tool || bridging || shaping;
+    let writing_tool = st.handwriting_tool;
+    let picking =
+        st.keep_pick.is_some() || framing || typing_tool || writing_tool || bridging || shaping;
     if shaping {
         // A shape tool owns the pointer: a drag draws the shape, a click
         // drops one; the view still pans and zooms.
@@ -1639,6 +1643,18 @@ pub fn show(
         });
         scroll(&resp, &mut st.view, wheels, zoom, hover);
         super::text_edit::tool_pointer(ui, &resp, snap, st, actions);
+    } else if writing_tool {
+        // The Handwriting tool owns the pointer: a click sets where the
+        // first line starts; the view still pans and zooms.
+        let (wheels, zoom, hover) = ui.input(|i| {
+            (
+                wheel_events(&i.raw.events),
+                i.zoom_delta(),
+                i.pointer.hover_pos(),
+            )
+        });
+        scroll(&resp, &mut st.view, wheels, zoom, hover);
+        super::handwriting::tool::pointer(ui, &resp, snap, st, actions);
     } else if framing {
         // The frame tool owns the pointer: a drag draws the frame, a
         // click takes the suggestion; the view still pans and zooms.
@@ -1801,6 +1817,7 @@ pub fn show(
         // same corner: only one shows.
         && st.frame_tool.is_none()
         && !st.text_tool
+        && !st.handwriting_tool
     {
         painter.text(
             rect.left_top() + Vec2::splat(RULER + metrics::SPACE_8),
@@ -1997,6 +2014,8 @@ pub fn show(
         auto_group::draw_tool(&painter, rect, &view, tool, t);
     } else if st.text_tool {
         super::text_edit::draw_hint(&painter, rect, t);
+    } else if st.handwriting_tool {
+        super::handwriting::tool::draw_hint(&painter, rect, t);
     } else if st.bridge_tool.is_some() {
         let hover = super::bridge_tool::pointer_mm(ui, snap, st, &view);
         if let Some(d) = &st.bridge_tool {
@@ -2015,6 +2034,12 @@ pub fn show(
             }
             super::shape_tool::draw_hint(&painter, rect, d.kind, t);
         }
+    }
+    // The first line takes the place of the marker.
+    if writing.is_none() {
+        super::handwriting::tool::draw_marker(&painter, snap, st, &view, t, mat_rgb);
+    } else {
+        st.handwriting.marker = None;
     }
     // The words being typed: caret, selection and composition, over the
     // objects.
@@ -4838,6 +4863,9 @@ fn click_at(
             actions.push(Action::run(doc_id, "object.select", json!({ "ids": [id] })));
             activate_step_of(snap, id, actions);
             super::handwriting::open_words(st, id);
+            return;
+        }
+        if hit == Hit::Nothing && super::handwriting::tool::double_click(st, snap, p) {
             return;
         }
         match hit {
