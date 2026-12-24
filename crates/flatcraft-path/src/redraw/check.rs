@@ -35,7 +35,7 @@ const TAIL: f64 = 1.25;
 const TOO_FAR: f64 = 0.95;
 
 /// Lines nearer than this many `w` are in one stroke...
-const BESIDE: f64 = 0.2;
+pub(super) const BESIDE: f64 = 0.2;
 
 /// ...and side by side when they stay so for more than this many `w`. Two
 /// strokes that meet in a narrow corner part sooner.

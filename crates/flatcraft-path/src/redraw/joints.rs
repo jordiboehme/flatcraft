@@ -747,9 +747,9 @@ mod tests {
     use super::super::tests::{
         again, along_across, circle, letter, outline, stays_a_curve, turned,
     };
-    use super::super::{redraw, trace};
     use super::*;
     use crate::grid::segment_distance;
+    use crate::skeleton::Branch;
 
     type Ring = Vec<[f64; 2]>;
 
@@ -1600,33 +1600,33 @@ mod tests {
     }
 
     #[test]
-    fn a_stroke_does_not_run_past_its_moved_junction() {
-        // A narrow "N": its diagonal has its own end beside the right stem,
-        // and the corner of the two lies far below the junction.
-        for wide in [3.4, 3.8] {
+    fn a_narrow_n_is_drawn_once() {
+        // The skeleton gives its diagonal an end of its own beside each
+        // stem, and the corner of the two lies far beyond the junction: that
+        // end would lie on the diagonal.
+        for wide in [3.6, 3.8] {
             let ring = outline(&format!(
                 "M0,0 L1,0 L1,6.5 L{},0 L{wide},0 L{wide},10 L{x},10 L{x},3.5 L1.1,10 L0,10 Z",
                 wide - 1.1,
                 x = wide - 1.0,
             ));
-            // Its own end lies double on the diagonal, so the check refuses
-            // the letter. This looks at the line before that.
-            let (old, rings, w) = letter(vec![ring]);
-            assert_eq!(redraw(&old, &rings, w), None, "{wide}");
-            let edges = Edges::of(&rings, w);
-            let traced: Vec<_> = old.branches.iter().map(|b| trace(b, &edges, w)).collect();
-            let traced: Vec<_> = traced.into_iter().flatten().collect();
-            let (s, _) = draw(&old, &traced, &edges, w);
-            let corner = |p: &[f64; 2]| p[0] > wide - 1.3 && p[1] < 1.0;
-            let short: Vec<_> = s
-                .branches
-                .iter()
-                .filter(|b| b.points.first().is_some_and(corner))
-                .filter(|b| b.points.last().is_some_and(corner))
-                .collect();
-            assert_eq!(short.len(), 1, "{wide}: {s:?}");
-            let high = short[0].points.iter().all(|p| p[1] < 1.2);
-            assert!(high, "{wide}: {:?}", short[0].points);
+            let (s, lines, _) = drawn(vec![ring]);
+            let line = &lines[0];
+            assert_eq!((lines.len(), line.len()), (1, 4), "{wide}: {s:?}");
+            let turns = [line[1], line[2]];
+            for (x, high) in [(0.5, true), (wide - 0.5, false)] {
+                let at = |p: &&[f64; 2]| (p[0] - x).abs() < 1e-6 && (p[1] > 5.0) == high;
+                assert_eq!(turns.iter().filter(at).count(), 1, "{wide}: {line:?}");
+            }
         }
+    }
+
+    #[test]
+    fn a_free_end_that_leaves_its_neighbour_stays() {
+        // The leg of a "λ" begins near the stem and ends far from it.
+        let ring = outline("M0,0 L1,0 L1,4.2 L3.4,0 L4.6,0 L1,6.3 L1,10 L0,10 Z");
+        let (s, ..) = drawn(vec![ring]);
+        let free = |b: &&Branch| b.start == End::Free || b.end == End::Free;
+        assert_eq!(s.branches.iter().filter(free).count(), 3, "{s:?}");
     }
 }

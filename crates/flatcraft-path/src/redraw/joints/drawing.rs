@@ -4,6 +4,8 @@ use kurbo::Point;
 
 use super::super::curves::{self, Dot, Stroke};
 use super::{CLEAR, Net, is_start};
+use crate::grid::segment_distance;
+use crate::redraw::check::BESIDE;
 use crate::redraw::{Line, MAX_SAMPLES, SAME_POINT, STEP};
 use crate::skeleton::{Branch, End, Skeleton};
 
@@ -59,6 +61,7 @@ impl Net<'_> {
             strokes.push(stroke);
         }
         strokes.extend(added);
+        remove_doubled_ends(&mut strokes, &mut junctions, self.w);
         curves::smooth(&mut strokes, &mut junctions, self.w);
         let point = |p: Point| [p.x, p.y];
         Skeleton {
@@ -328,5 +331,146 @@ impl Net<'_> {
             })
             .collect();
         (out, tips)
+    }
+}
+
+/// Takes out every stroke with a free end that lies in the other strokes
+/// from its junction to that end. The corner of a narrow "N" lies far beyond
+/// the junction of the skeleton, and the end the skeleton had there lies on
+/// the diagonal then.
+fn remove_doubled_ends(strokes: &mut Vec<Stroke>, junctions: &mut Vec<Point>, w: f64) {
+    let mut k = 0;
+    while k < strokes.len() {
+        if let Some(j) = doubled_end(strokes, k, w) {
+            strokes.remove(k);
+            if ends_at(strokes, j) == 2 {
+                dissolve(strokes, junctions, j);
+            }
+            // The strokes have new numbers now.
+            k = 0;
+        } else {
+            k += 1;
+        }
+    }
+}
+
+/// How many ends of `strokes` the junction `j` has.
+fn ends_at(strokes: &[Stroke], j: usize) -> usize {
+    let ends = strokes.iter().flat_map(|s| [s.start, s.end]);
+    ends.filter(|e| *e == End::Junction(j)).count()
+}
+
+/// The junction of the stroke `k`, when its other end is free and lies in
+/// another stroke, with the whole way to it.
+fn doubled_end(strokes: &[Stroke], k: usize, w: f64) -> Option<usize> {
+    let stroke = &strokes[k];
+    let ((End::Free, End::Junction(j)) | (End::Junction(j), End::Free)) =
+        (stroke.start, stroke.end)
+    else {
+        return None;
+    };
+    let ways = || stroke.dots.windows(2).map(|d| (d[0].at, d[1].at));
+    // A shorter one is near the others whatever its direction.
+    let long: f64 = ways().map(|(a, b)| a.distance(b)).sum();
+    if long <= 2.0 * BESIDE * w {
+        return None;
+    }
+    let covered = |p: Point| {
+        let others = strokes.iter().enumerate().filter(|(o, _)| *o != k);
+        others
+            .flat_map(|(_, s)| s.dots.windows(2))
+            .any(|d| segment_distance(p, d[0].at, d[1].at) <= BESIDE * w)
+    };
+    ways()
+        .all(|(a, b)| {
+            let steps = (a.distance(b) / (STEP * w)).ceil().clamp(1.0, MAX_SAMPLES);
+            (0..=steps as usize).all(|n| covered(a.lerp(b, n as f64 / steps)))
+        })
+        .then_some(j)
+}
+
+/// Makes one stroke of the two that meet at the junction `j`, or a loop of
+/// the only one, and takes the junction out.
+fn dissolve(strokes: &mut Vec<Stroke>, junctions: &mut Vec<Point>, j: usize) {
+    let here = End::Junction(j);
+    let meets = |s: &Stroke| s.start == here || s.end == here;
+    let Some(first) = strokes.iter().position(meets) else {
+        return;
+    };
+    match strokes.iter().rposition(meets) {
+        Some(last) if last != first => {
+            let next = strokes.remove(last);
+            strokes[first] = strokes[first].clone().join(&next, j);
+        }
+        _ => (strokes[first].start, strokes[first].end) = (End::Loop, End::Loop),
+    }
+    junctions.remove(j);
+    for end in strokes.iter_mut().flat_map(|s| [&mut s.start, &mut s.end]) {
+        if let End::Junction(k) = end
+            && *k > j
+        {
+            *k -= 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stroke(points: &[(f64, f64)], start: End, end: End) -> Stroke {
+        Stroke {
+            dots: points.iter().map(|p| Dot::straight((*p).into())).collect(),
+            start,
+            end,
+        }
+    }
+
+    /// What is left of `strokes` that are 1 wide: their points and ends, and
+    /// the number of junctions.
+    fn left(mut strokes: Vec<Stroke>, junctions: &[(f64, f64)]) -> (Vec<Stroke>, usize) {
+        let mut junctions = junctions.iter().map(|p| (*p).into()).collect();
+        remove_doubled_ends(&mut strokes, &mut junctions, 1.0);
+        (strokes, junctions.len())
+    }
+
+    #[test]
+    fn a_short_end_stays() {
+        // The top of a stem beyond its bar: all of it is near the bar.
+        let j = End::Junction(0);
+        let cross = |top: (f64, f64)| {
+            vec![
+                stroke(&[(0.0, 0.0), (0.0, 8.0)], End::Free, j),
+                stroke(&[(-2.0, 8.0), (0.0, 8.0)], End::Free, j),
+                stroke(&[(0.0, 8.0), (2.0, 8.0)], j, End::Free),
+                stroke(&[(0.0, 8.0), top], j, End::Free),
+            ]
+        };
+        let at = &[(0.0, 8.0)];
+        assert_eq!(left(cross((0.0, 8.15)), at), (cross((0.0, 8.15)), 1));
+        assert_eq!(left(cross((0.0, 9.0)), at), (cross((0.0, 9.0)), 1));
+        // One that lies along the bar goes, the junction keeps three.
+        let (strokes, junctions) = left(cross((1.0, 8.1)), at);
+        assert_eq!((strokes.len(), junctions), (3, 1));
+    }
+
+    #[test]
+    fn two_strokes_left_at_a_junction_become_one() {
+        // A loop and a corner, each with a spur, and what hangs on them.
+        let (j, k) = (End::Junction(0), End::Junction(1));
+        let square = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0), (0.0, 0.0)];
+        let strokes = vec![
+            stroke(&square, j, j),
+            stroke(&[(1.0, 0.1), (0.0, 0.0)], End::Free, j),
+            stroke(&[(9.0, 0.0), (9.0, 8.0)], k, End::Free),
+            stroke(&[(9.0, 0.0), (9.1, 1.0)], k, End::Free),
+            stroke(&[(9.0, 0.0), (6.0, 8.0)], k, End::Free),
+        ];
+        let corner = [(9.0, 8.0), (9.0, 0.0), (6.0, 8.0)];
+        let wanted = vec![
+            stroke(&square, End::Loop, End::Loop),
+            stroke(&corner, End::Free, End::Free),
+        ];
+        assert_eq!(left(strokes, &[(0.0, 0.0), (9.0, 0.0)]), (wanted, 0));
     }
 }

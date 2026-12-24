@@ -96,10 +96,12 @@ const SAME_POINT: f64 = 1e-6;
 /// The skeleton `s` of the letter `rings` (closed rings, even-odd rule)
 /// drawn again from its edges. `w` is the letter's mean stroke width
 /// (`2 x area / perimeter`). The branches and junctions come in the order
-/// they had, with two changes. The short bridges in the middle of an "X" or
-/// a "K" go, and their two junctions are one. And a stem can get back an end
+/// they had, with three changes. The short bridges in the middle of an "X" or
+/// a "K" go, and their two junctions are one. A stem can get back an end
 /// that its skeleton has lost, as in the "n": the new junction and the new
 /// branches come after the old ones, and a loop becomes open branches then.
+/// And a free end that would lie on another stroke goes, as in a narrow "N":
+/// the two branches left at its junction are one then.
 ///
 /// `None` when the old line is the better one: the new one leaves the
 /// letter, misses a part of it, goes too far, has other loops or pieces, or

@@ -105,6 +105,24 @@ impl Stroke {
         (self.start, self.end) = (End::Junction(j), End::Junction(j));
     }
 
+    /// Goes on with `next`: this stroke ends where `next` begins or ends,
+    /// at the junction `j`.
+    pub fn join(self, next: &Self, j: usize) -> Self {
+        let here = End::Junction(j);
+        let (mut dots, start) = if self.end == here {
+            (self.dots, self.start)
+        } else {
+            (self.seen_from(false), self.end)
+        };
+        let (more, end) = if next.start == here {
+            (next.seen_from(true), next.end)
+        } else {
+            (next.seen_from(false), next.start)
+        };
+        dots.extend(&more[1..]);
+        Self { dots, start, end }
+    }
+
     /// The points from one end, `true` for the start.
     fn seen_from(&self, start: bool) -> Vec<Dot> {
         if start {
