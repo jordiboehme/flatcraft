@@ -1624,8 +1624,8 @@ mod tests {
                 assert_eq!(turns.iter().filter(at).count(), 1, "{wide}: {line:?}");
             }
         }
-        // At 3.3 the corner is too narrow (about 14 degrees): its two
-        // strokes are side by side for too long, so the old line stays.
+        // At 3.3 (about 14 degrees) one of the two corners is not found and
+        // the line would get a hook, so the old line stays.
         let ring =
             outline("M0,0 L1,0 L1,6.5 L2.2,0 L3.3,0 L3.3,10 L2.3,10 L2.3,3.5 L1.1,10 L0,10 Z");
         let (s, rings, w) = letter(vec![ring]);

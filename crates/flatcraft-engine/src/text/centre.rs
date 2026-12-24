@@ -15,7 +15,7 @@ use flatcraft_import::text::library::{Face, FaceKey};
 use flatcraft_path::redraw::{dash, redraw, redraw_trimmed};
 use flatcraft_path::skeleton::{SkeletonError, SkeletonOptions, skeleton};
 use i_overlay::core::overlay_rule::OverlayRule;
-use kurbo::{Affine, BezPath, Line, ParamCurveNearest as _, PathEl, Point};
+use kurbo::{Affine, BezPath, Line, ParamCurveNearest as _, PathEl, Point, Rect};
 
 use crate::cutgeom::Contour;
 use crate::offset::overlay;
@@ -55,7 +55,7 @@ const HEAVY: f64 = 0.19;
 const HALF_WIDTH_OF_MEAN: f64 = 1.5;
 
 /// Pixels across a stroke: a letter scaled large keeps its centre line
-/// on the middle of a curve to about 0.3 % of the cap height.
+/// on the middle of a curve to about 0.5 % of the cap height.
 const PIXELS_PER_WIDTH: f64 = 32.0;
 
 /// The note for `n` letters too bold for a centre line.
@@ -300,23 +300,23 @@ fn pieces_of(outline: &BezPath, trim: Trim, cap_units: f64) -> Option<Vec<Piece>
 /// of it, so it is the same with every trim. At the nominal size.
 fn mark(shape: &[Contour], lines: &[Vec<[f64; 2]>]) -> Option<Vec<[f64; 2]>> {
     let [outer] = shape else { return None };
-    let (w, h) = size(shape);
+    let around = box_of(shape);
     let open = |l: &Vec<[f64; 2]>| l.len() < 2 || l.first() != l.last();
     let simple = lines.len() <= 1 && lines.iter().all(open);
-    if !simple || w.max(h) >= NOMINAL_CAP_MM / 2.0 {
+    if !simple || around.width().max(around.height()) >= NOMINAL_CAP_MM / 2.0 {
         return None;
     }
     dash(outer).map(|line| line.to_vec())
 }
 
-/// The width and height of the box around `shape`.
-fn size(shape: &[Contour]) -> (f64, f64) {
+/// The box around `shape`.
+fn box_of(shape: &[Contour]) -> Rect {
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     for p in shape.iter().flatten() {
         (x0, y0) = (x0.min(p[0]), y0.min(p[1]));
         (x1, y1) = (x1.max(p[0]), y1.max(p[1]));
     }
-    (x1 - x0, y1 - y0)
+    Rect::new(x0, y0, x1, y1)
 }
 
 /// Whether the letter `outline` has a piece that is better as its skeleton
@@ -352,12 +352,8 @@ fn drawable(lines: Vec<Vec<[f64; 2]>>, by: f64) -> Vec<Vec<[f64; 2]>> {
 /// stroke (the mean width of the piece), at least a tenth of the box.
 /// At the nominal size.
 fn dot(shape: &[Contour], lines: &[Vec<[f64; 2]>]) -> Option<Vec<[f64; 2]>> {
-    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for p in shape.iter().flatten() {
-        (x0, y0) = (x0.min(p[0]), y0.min(p[1]));
-        (x1, y1) = (x1.max(p[0]), y1.max(p[1]));
-    }
-    let (w, h) = size(shape);
+    let around = box_of(shape);
+    let (w, h) = (around.width(), around.height());
     let long: f64 = lines.iter().map(|l| polyline_length(l)).sum();
     let is_dot = lines.len() <= 1
         && w < 1.5 * h
@@ -371,8 +367,8 @@ fn dot(shape: &[Contour], lines: &[Vec<[f64; 2]>]) -> Option<Vec<[f64; 2]>> {
     });
     let mean_width = 2.0 * area.abs() / edge;
     let len = (w - mean_width).max(0.1 * w);
-    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-    Some(vec![[cx - len / 2.0, cy], [cx + len / 2.0, cy]])
+    let c = around.center();
+    Some(vec![[c.x - len / 2.0, c.y], [c.x + len / 2.0, c.y]])
 }
 
 /// The closed contours of `path` under `at`, flattened to
@@ -440,7 +436,7 @@ mod tests {
     use super::*;
     use flatcraft_import::text::layout::cap_units;
     use flatcraft_import::text::library::{FontLibrary, Lookup};
-    use kurbo::{ParamCurve as _, Rect, Shape as _};
+    use kurbo::{ParamCurve as _, Shape as _};
 
     /// IBM Plex Sans SemiBold, the default font.
     fn semibold() -> Face {
@@ -723,6 +719,8 @@ mod tests {
         // under the flat end of the stem.
         let by_hand = line(Trim::Percent(1.0));
         assert_eq!(by_hand.len(), auto.len(), "{by_hand:?}");
+        let counts = |l: &[Vec<[f64; 2]>]| l.iter().map(Vec::len).collect::<Vec<_>>();
+        assert_eq!(counts(&by_hand), counts(&auto), "{by_hand:?} {auto:?}");
         for (p, q) in by_hand.iter().flatten().zip(auto.iter().flatten()) {
             assert!((p[0] - q[0]).hypot(p[1] - q[1]) < 0.5, "{p:?} {q:?}");
         }
@@ -1276,8 +1274,9 @@ mod tests {
         }
     }
 
-    /// An "N" 10 tall with stems 1 wide, so narrow that drawing it again
-    /// gives a doubled line: its old line stays.
+    /// An "N" 10 tall with stems 1 wide, so narrow (about 14 degrees) that
+    /// one of its two corners is not found and the line would get a hook:
+    /// its old line stays.
     fn narrow_n(at: f64) -> BezPath {
         let p = |x: f64, y: f64| [x + at, y];
         ring(&[
