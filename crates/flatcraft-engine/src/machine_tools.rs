@@ -25,8 +25,9 @@ const BLADE: &str = "blade";
 const PEN: &str = "pen";
 
 const MACHINE_GONE: &str = "That machine is gone.";
-/// Refusal of a change of the list while a job cuts.
-const JOB_RUNS: &str = "A job is running on this machine. Change its tools when it is done.";
+/// Refusal of a change of the list while a job cuts. The window dims the
+/// tools with it.
+pub const JOB_RUNS: &str = "A job is running on this machine. Change its tools when it is done.";
 const TOOL_GONE: &str = "That tool is gone.";
 const NEEDS_NEWER: &str = "This tool needs a newer FlatCraft.";
 const DAMAGED: &str = "This tool is damaged in the machines file.";
@@ -199,6 +200,28 @@ pub enum ToolChange {
     Force(u8),
 }
 
+/// The value of a new tool that is not right ([`Session::new_tool_problem`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolField {
+    /// The angle of the blade that is there.
+    FirstAngle,
+    Angle,
+    Offset,
+    Name,
+    Speed,
+    Force,
+}
+
+impl Machine {
+    /// Whether nothing says yet which blade is there: no blade of the list
+    /// has an angle, and the person added none. The first blade that is
+    /// added asks for it.
+    pub fn asks_first_blade(&self) -> bool {
+        (self.tools.iter().filter(|t| t.is_blade()))
+            .all(|t| t.angle_deg.is_none() && !is_added_blade(&t.id))
+    }
+}
+
 /// An offset a manual names, and the line that says which one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NamedOffset {
@@ -350,6 +373,36 @@ fn blade_there(s: &Session, m: &Machine, angle_deg: Option<f64>) -> MachineTool 
         new_blade_at: m.new_blade_at.clone(),
         ..MachineTool::default()
     }
+}
+
+/// The list of `m` as a new tool finds it: with the blade that is there when
+/// the list has none. `first_angle` is the angle of that blade, when the
+/// person knows it; `for_blade` says that the new tool is a blade, which
+/// also names a blade that a pen brought into the list.
+fn list_before(
+    s: &Session,
+    m: &Machine,
+    first_angle: Option<f64>,
+    for_blade: bool,
+) -> Vec<MachineTool> {
+    let mut tools = m.tools.clone();
+    if !tools.iter().any(MachineTool::is_blade) {
+        tools.insert(0, blade_there(s, m, first_angle));
+    } else if let Some(deg) = first_angle
+        && for_blade
+        && m.asks_first_blade()
+        && let Some(at) = tools.iter().position(MachineTool::is_blade)
+    {
+        let name = blade_name(deg);
+        let there = &tools[at];
+        if there.has_given_name(&s.materials.data)
+            && checked_name(&tools, &name, Some(&there.id)).is_ok()
+        {
+            tools[at].name = name;
+        }
+        tools[at].angle_deg = Some(deg);
+    }
+    tools
 }
 
 /// The tool `new` without its name, checked against the preset of its
@@ -577,12 +630,11 @@ impl Session {
                 return Err("FlatCraft does not drive this machine, so it has no tools.".into());
             }
             let (mut tool, name) = checked_new(new, &preset)?;
-            let mut tools = m.tools.clone();
-            let first = !tools.iter().any(MachineTool::is_blade);
+            let first = !m.tools.iter().any(MachineTool::is_blade);
             if first {
                 s.no_job_cuts(machine)?;
-                tools.insert(0, blade_there(s, m, first_angle));
             }
+            let tools = list_before(s, m, first_angle, tool.kind == BLADE);
             tool.name = checked_name(&tools, &name, None)?;
             if tool.is_blade() {
                 // Its metres count from here.
@@ -770,6 +822,96 @@ impl Session {
             doc.touch();
         }
         Ok(())
+    }
+
+    /// What [`Session::add_tool`] would refuse of `new`, and which value of
+    /// it: the dialog says so before anybody presses a button. Nothing is
+    /// written. A job that runs is not asked about here.
+    pub fn new_tool_problem(
+        &self,
+        machine: &MachineId,
+        new: &NewTool,
+        first_angle_deg: Option<f64>,
+    ) -> Option<(ToolField, String)> {
+        let gone = || Some((ToolField::Name, MACHINE_GONE.to_string()));
+        let Some(m) = self.machines.get(machine) else {
+            return gone();
+        };
+        let preset = match preset_of(self, m) {
+            Ok(p) => p,
+            Err(why) => return Some((ToolField::Name, why)),
+        };
+        if let Some(Err(why)) = first_angle_deg.map(checked_angle) {
+            return Some((ToolField::FirstAngle, why));
+        }
+        let (values, name) = match new {
+            NewTool::Blade {
+                angle_deg,
+                offset_mm,
+                name,
+            } => (
+                [
+                    (ToolField::Angle, checked_angle(*angle_deg).err()),
+                    (ToolField::Offset, checked_offset(*offset_mm).err()),
+                ],
+                name,
+            ),
+            NewTool::Pen { name, speed, force } => (
+                [
+                    (
+                        ToolField::Speed,
+                        checked_range("speed", *speed, preset.speed_range).err(),
+                    ),
+                    (
+                        ToolField::Force,
+                        checked_range("force", *force, preset.force_range).err(),
+                    ),
+                ],
+                name,
+            ),
+        };
+        let wrong = values.into_iter().find_map(|(f, why)| Some((f, why?)));
+        wrong.or_else(|| {
+            let for_blade = matches!(new, NewTool::Blade { .. });
+            let tools = list_before(self, m, first_angle_deg, for_blade);
+            let why = checked_name(&tools, name, None).err()?;
+            Some((ToolField::Name, why))
+        })
+    }
+
+    /// `base`, or "`base` 2" and on: a name no tool of `machine` has once a
+    /// new one is added. The other values are those of
+    /// [`Session::new_tool_problem`].
+    pub fn free_tool_name(
+        &self,
+        machine: &MachineId,
+        base: &str,
+        for_blade: bool,
+        first_angle_deg: Option<f64>,
+    ) -> String {
+        let Some(m) = self.machines.get(machine) else {
+            return base.to_string();
+        };
+        let tools = list_before(self, m, first_angle_deg, for_blade);
+        std::iter::once(base.to_string())
+            .chain((2..).map(|n| format!("{base} {n}")))
+            .find(|name| checked_name(&tools, name, None).is_ok())
+            .unwrap_or_default()
+    }
+
+    /// Whether no blade cuts with the offset of the preset `preset` any
+    /// more: machines are on it or on a copy of it, and every blade of each
+    /// has an offset of its own.
+    pub fn preset_offset_unused(&self, preset: &str) -> bool {
+        let infos = self.profiles.plotters();
+        let mut on = (self.machines.list.iter())
+            .filter(|m| machines::follows(&infos, imitated_or_self(&m.profile_id), preset))
+            .peekable();
+        on.peek().is_some()
+            && on.all(|m| {
+                let mut blades = m.tools.iter().filter(|t| t.is_blade()).peekable();
+                blades.peek().is_some() && blades.all(|t| t.offset_mm.is_some())
+            })
     }
 
     /// The offset a manual names for a blade of `angle_deg` on the plotter

@@ -9,7 +9,7 @@ use std::path::Path;
 use common::{Dirs, dirs, run, session};
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::Preferences;
-use flatcraft_engine::machine_tools::{FIRST_BLADE, MachineTool, NewTool, ToolChange};
+use flatcraft_engine::machine_tools::{FIRST_BLADE, MachineTool, NewTool, ToolChange, ToolField};
 use flatcraft_engine::machines::{FILE_NAME, Machine, MachineId, Machines};
 use flatcraft_engine::session::Session;
 use serde_json::json;
@@ -815,4 +815,102 @@ fn a_damaged_tool_is_told_apart_from_one_of_a_newer_flatcraft() {
         let got = (t.is_damaged(), t.needs_newer(), t.is_known());
         assert_eq!(got, (damaged, newer, !damaged && !newer), "{entry}");
     }
+}
+
+/// The question about the blade that is there comes with the first added
+/// blade, also when a pen brought that blade into the list.
+#[test]
+fn the_first_blade_is_named_also_after_a_pen() {
+    for (m, unknown) in [(cameo(), "Ratchet blade"), (jinka(), "First blade")] {
+        let d = dirs();
+        let mut s = ready(&d);
+        s.add_tool(&m, pen("Fineliner"), None).unwrap();
+        assert!(stored(&d, &m).asks_first_blade());
+        assert_eq!(stored(&d, &m).tools[0].name, unknown);
+        s.add_tool(&m, blade_60(), Some(45.0)).unwrap();
+        let there = &stored(&d, &m).tools[0];
+        assert_eq!(there.name, "45° blade");
+        assert_eq!((there.angle_deg, there.offset_mm), (Some(45.0), None));
+        assert!(!stored(&d, &m).asks_first_blade(), "asked once");
+        // A later angle of that blade changes nothing.
+        s.add_tool(&m, blade(30.0, 0.2, "30° blade"), Some(60.0))
+            .unwrap();
+        assert_eq!(stored(&d, &m).tools[0].angle_deg, Some(45.0));
+    }
+    // A name the person typed stays.
+    let d = dirs();
+    let mut s = ready(&d);
+    let m = cameo();
+    s.add_tool(&m, pen("Fineliner"), None).unwrap();
+    s.change_tool(&m, RATCHET, ToolChange::Name("Old one".into()))
+        .unwrap();
+    s.add_tool(&m, blade_60(), Some(45.0)).unwrap();
+    let there = &stored(&d, &m).tools[0];
+    assert_eq!(
+        (there.name.as_str(), there.angle_deg),
+        ("Old one", Some(45.0))
+    );
+}
+
+/// What a dialog asks before it adds: the same rules, nothing written.
+#[test]
+fn a_new_tool_is_checked_without_adding_it() {
+    let d = dirs();
+    let mut s = ready(&d);
+    let m = cameo();
+    s.add_tool(&m, blade_60(), None).unwrap();
+    let before = file(d.config.path());
+    let problem = |s: &Session, new: NewTool, first| s.new_tool_problem(&m, &new, first);
+    assert_eq!(problem(&s, blade(45.0, 0.3, "45° blade"), None), None);
+    assert_eq!(
+        problem(&s, blade(60.0, 0.3, "60° blade"), None),
+        Some((
+            ToolField::Name,
+            "Another tool is already called 60° blade.".into()
+        ))
+    );
+    assert_eq!(
+        problem(&s, blade(95.0, 0.3, "A"), None).map(|p| p.0),
+        Some(ToolField::Angle)
+    );
+    assert_eq!(
+        problem(&s, blade(45.0, 0.0, "A"), None).map(|p| p.0),
+        Some(ToolField::Offset)
+    );
+    let fast = NewTool::Pen {
+        name: "P".into(),
+        speed: 40,
+        force: 99,
+    };
+    assert_eq!(problem(&s, fast, None).map(|p| p.0), Some(ToolField::Speed));
+    assert_eq!(file(d.config.path()), before);
+    assert_eq!(s.free_tool_name(&m, "60° blade", true, None), "60° blade 2");
+    assert_eq!(s.free_tool_name(&m, "Pen", false, None), "Pen");
+    // The blade that is there takes its name first.
+    let j = jinka();
+    assert_eq!(
+        s.free_tool_name(&j, "60° blade", true, Some(60.0)),
+        "60° blade 2"
+    );
+    assert_eq!(
+        s.free_tool_name(&j, "First blade", false, None),
+        "First blade 2"
+    );
+}
+
+#[test]
+fn a_preset_offset_is_unused_only_when_every_blade_has_its_own() {
+    let d = dirs();
+    let mut s = ready(&d);
+    let m = cameo();
+    assert!(!s.preset_offset_unused(CAMEO));
+    s.add_tool(&m, blade_60(), None).unwrap();
+    assert!(!s.preset_offset_unused(CAMEO), "the first blade follows it");
+    s.change_tool(&m, RATCHET, ToolChange::Offset(0.4)).unwrap();
+    assert!(s.preset_offset_unused(CAMEO));
+    assert!(!s.preset_offset_unused(JINKA), "the Jinka has no list");
+    assert!(
+        !s.preset_offset_unused("silhouette-cameo"),
+        "no machine on it"
+    );
 }
