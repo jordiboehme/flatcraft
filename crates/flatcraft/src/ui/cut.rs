@@ -203,8 +203,9 @@ pub type EstimateKey = (u64, u64, u64, u64, u64, Goes);
 /// What the place of a cut is worked out from: the document, its revision
 /// (the mirror answer is in it), the profiles' revision, the materials
 /// revision (which materials are cut from the back), the default distance
-/// on a roll ([`Snapshot::roll_gap`]) and the plotter.
-pub type PlaceKey = (u64, u64, u64, u64, u64, String);
+/// on a roll ([`Snapshot::roll_gap`]) and where the job goes
+/// ([`Snapshot::goes`]: the blades of the machine say how much room it needs).
+pub type PlaceKey = (u64, u64, u64, u64, u64, Goes);
 
 /// What the Plan panel's "what differs from the last good cut" was worked
 /// out from: the document, its revision, the profiles' revision, the

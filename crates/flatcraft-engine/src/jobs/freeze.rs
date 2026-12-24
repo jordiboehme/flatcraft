@@ -249,7 +249,8 @@ pub fn freeze(
         let plain = JobInput::for_step_on(doc, step.id, plotter, &material, sheet.as_ref())
             .with_roll_end(roll_end)
             .with_seed(step_seed.clone())
-            .with_mirror(facts.clone());
+            .with_mirror(facts.clone())
+            .in_job_on(&placing);
         // The start check's drawing shows the design the right way round,
         // at its place on the roll.
         let drawing = thumbnail.is_none().then(|| plain.clone());

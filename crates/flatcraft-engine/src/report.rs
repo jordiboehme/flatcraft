@@ -919,7 +919,9 @@ impl Limits {
             step.is_some_and(|s| s.tool == Tool::Blade)
         };
         let blade = input.objects.iter().any(is_blade);
-        let largest = crate::start::largest(&input.plotter, &input.job, blade);
+        // The room is the one of the whole job, whatever the blade here is.
+        let placing = input.plotter.with_blade_offset(input.placing_offset_mm);
+        let largest = crate::start::largest(&placing, &input.job, blade);
         let by_size = largest.map(|l| Rect::new(0.0, 0.0, l.width_mm, l.height_mm));
         let in_place = || {
             crate::commands::effective_media(&input.plotter, &input.job)

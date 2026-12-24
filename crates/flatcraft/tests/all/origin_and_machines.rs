@@ -1177,3 +1177,78 @@ fn prepare_shows_the_cut_of_the_blade() {
     let (bytes, ..) = sent(&s, &m);
     assert!(bytes == plan, "the bytes are those of the plan");
 }
+
+/// Two machines on one preset, one with another blade in: a pick in the bar
+/// changes neither the design nor the presets, and still the cut starts where
+/// the blade of the picked machine needs it.
+fn the_start_follows_the_pick(wide_first: bool) {
+    use flatcraft_engine::job::JobInput;
+    use flatcraft_engine::machine_tools::NewTool;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let narrow = add_machine(&s, JINKA, "Narrow", None);
+    let wide = add_machine(&s, JINKA, "Wide", None);
+    on_the_roll(&s, JINKA, "roll");
+    run(
+        &s,
+        "job.set_start_at_origin",
+        json!({ "on": true, "distance_mm": 0 }),
+    );
+    {
+        let mut s = s.lock().unwrap();
+        let new = NewTool::Blade {
+            angle_deg: 45.0,
+            offset_mm: 0.38,
+            name: "Wide".into(),
+        };
+        let blade = s.add_tool(&wide, new, None).unwrap();
+        s.put_tool_in(&wide, &blade).unwrap();
+    }
+    let doc_id = s.lock().unwrap().doc().id();
+    let mut order = [(&narrow, "Narrow", 0.28), (&wide, "Wide", 0.43)];
+    if wide_first {
+        order.reverse();
+    }
+    let first = order[0].0.clone();
+    s.lock().unwrap().pick_machine(doc_id, Some(first));
+    let mut h = prepare(&dir, &s, WIDE);
+    // There and back again.
+    for (id, name, ahead) in [order[0], order[1], order[0]] {
+        let ctx = h.ctx.clone();
+        let pick = Action::PickMachine {
+            doc_id,
+            machine: Some(id.clone()),
+            plotter_id: JINKA.into(),
+        };
+        app_mut(&mut h).apply(&ctx, vec![pick]);
+        h.run_plan();
+        wait_for_workers(&mut h);
+        let sn = snap(&mut h);
+        assert_eq!(sn.goes.machine.as_ref(), Some(id));
+        let shown = sn.step_input.as_ref().unwrap().as_ref().unwrap();
+        let start = shown.start.expect("moved to the origin");
+        assert!((start.ahead_mm - ahead).abs() < 1e-9, "{name}: {start:?}");
+        {
+            let s = s.lock().unwrap();
+            let step = s.doc().document.job.primary().id;
+            assert!(*shown == JobInput::of_step(&s, step).unwrap(), "{name}");
+            assert_eq!(sn.on_roll, flatcraft_engine::start::on_roll_now(&s));
+        }
+        let plan = app(&h).ui.cut.job().expect("a plan").job.bytes.clone();
+        let send = format!("Send to {name}");
+        let send = h.get_by_role_and_label(Role::Button, &send);
+        assert!(!send.accesskit_node().is_disabled(), "{name}");
+        let (bytes, ..) = sent(&s, id);
+        assert!(bytes == plan, "{name}: the bytes are those of the plan");
+    }
+}
+
+#[test]
+fn the_start_follows_the_pick_of_a_wider_blade() {
+    the_start_follows_the_pick(false);
+}
+
+#[test]
+fn the_start_follows_the_pick_of_a_narrower_blade() {
+    the_start_follows_the_pick(true);
+}

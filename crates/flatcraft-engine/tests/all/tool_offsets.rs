@@ -645,3 +645,134 @@ fn the_step_keeps_the_tool_it_asked_for() {
     s.put_tool_back(&m, was).unwrap();
     assert_eq!(offset(&s), 0.38);
 }
+
+/// The Jinka with a 0.38 blade picked in the first of two steps, on a roll
+/// with the start at the edge. Returns the second step too.
+fn wide_first(d: &Dirs, second: &str) -> (Session, MachineId, u64) {
+    let (mut s, m) = on(d, JINKA);
+    run(
+        &mut s,
+        "job.set_start_at_origin",
+        json!({ "distance_mm": 0 }),
+    );
+    let wide = s.add_tool(&m, blade(45.0, 0.38, "45"), None).unwrap();
+    let two = run(&mut s, "steps.add", json!({ "tool": second }))["id"]
+        .as_u64()
+        .unwrap();
+    values(&mut s, 1, "blade");
+    values(&mut s, two, second);
+    pick(&mut s, 0, &wide);
+    (s, m, two)
+}
+
+/// A step that cuts nothing takes no room from the others, in the job and in
+/// what a check says.
+#[test]
+fn an_empty_step_does_not_make_the_roll_narrower() {
+    let d = dirs();
+    let (mut s, m, two) = wide_first(&d, "blade");
+    let preset = s.profiles.plotter(JINKA).unwrap();
+    let width = |mm: f64| {
+        let p = preset.with_blade_offset(Some(mm));
+        let largest = start::largest(&p, &s.doc().document.job, true);
+        largest.unwrap().width_mm
+    };
+    let (narrow, broad) = (width(0.38), width(0.23));
+    assert!(narrow < broad - 0.1, "{narrow} {broad}");
+    let rect = json!({
+        "kind": "rectangle",
+        "settings": { "width_mm": (narrow + broad) / 2.0, "height_mm": 20.0 },
+        "center_mm": [300.0, 100.0],
+    });
+    let id = run(&mut s, "object.add_basic_shape", rect)["id"].clone();
+    let to = json!({ "ids": [id], "step": two });
+    run(&mut s, "object.set_step", to);
+    let too_large = |s: &mut Session| {
+        let report = run(s, "document.check", json!({}));
+        let codes = report["issues"].as_array().unwrap().iter();
+        let mut codes = codes.map(|i| i["code"].as_str().unwrap().to_string());
+        codes.any(|c| c == "larger_than_area" || c == "job_too_large")
+    };
+    frozen(&s, &m);
+    assert!(!too_large(&mut s), "the job goes, so the check says so");
+    // Something the wide blade cuts takes the room.
+    star(&mut s, 20.0, 200.0);
+    let job = freeze(&s, s.doc().id(), s.machines.get(&m).unwrap(), None, None);
+    assert!(job.is_err());
+    assert!(too_large(&mut s));
+}
+
+/// All of `job` lies on the roll, all steps with the same move.
+fn lies_on_the_roll(job: &FrozenJob) {
+    let start = |i: usize| job.steps[i].result.as_ref().unwrap().start.unwrap();
+    for (i, step) in job.steps.iter().enumerate() {
+        let r = step.result.as_ref().unwrap();
+        assert_eq!(start(i).by, start(0).by, "step {i}");
+        assert!((start(i).ahead_mm - 0.43).abs() < 1e-9, "step {i}");
+        assert_eq!(r.plan.dropped_weed_boxes, 0, "step {i}");
+        let area = start(i).area.inflate(1e-6, 1e-6);
+        let mut points = r.plan.toolpaths.iter().flat_map(|t| &t.points);
+        assert!(points.all(|p| area.contains(*p)), "step {i}");
+    }
+}
+
+/// The plan of each step, as Prepare has it, sends the bytes of the job.
+fn plans_are_the_job(s: &Session, m: &MachineId, steps: &[u64]) {
+    let sent = payloads(s, m);
+    assert_eq!(sent.len(), steps.len());
+    for (step, bytes) in steps.iter().zip(sent) {
+        let input = JobInput::of_step(s, StepId(*step as u32)).unwrap();
+        assert!(
+            job::build_input(&input).unwrap().job.bytes == bytes,
+            "{step}"
+        );
+    }
+}
+
+#[test]
+fn two_offsets_with_weed_boxes_lie_on_the_roll() {
+    for margin in [1.0, 8.0, 30.0] {
+        let d = dirs();
+        let (mut s, m, two) = wide_first(&d, "blade");
+        star(&mut s, 20.0, 20.0);
+        let other = star(&mut s, 220.0, 20.0);
+        let to = json!({ "ids": [other], "step": two });
+        run(&mut s, "object.set_step", to);
+        for step in [1, two] {
+            let weed = json!({ "step": step, "box": true, "margin_mm": margin });
+            run(&mut s, "job.set_weeding", weed);
+        }
+        let job = frozen(&s, &m);
+        lies_on_the_roll(&job);
+        for (step, offset) in job.steps.iter().zip([0.38, 0.23]) {
+            let r = step.result.as_ref().unwrap();
+            assert_eq!(offset_of(&r.built_for), (offset, Some(offset)));
+            let kinds = r.plan.toolpaths.iter().map(|t| t.kind);
+            let weeds = kinds.filter(|k| *k == ToolpathKind::Weed).count();
+            assert!(weeds > 0, "margin {margin}: no weed box");
+        }
+        plans_are_the_job(&s, &m, &[1, two]);
+    }
+}
+
+#[test]
+fn a_pen_beside_a_blade_with_its_own_offset() {
+    let d = dirs();
+    let (mut s, m, two) = wide_first(&d, "pen");
+    star(&mut s, 20.0, 20.0);
+    let other = star(&mut s, 220.0, 20.0);
+    let to = json!({ "ids": [other], "step": two });
+    run(&mut s, "object.set_step", to);
+    let job = frozen(&s, &m);
+    lies_on_the_roll(&job);
+    // In the order they are cut: the pen has no blade, so its preset stays.
+    let mut order = Vec::new();
+    for step in &job.steps {
+        let pen = step.step.tool == Tool::Pen;
+        let offset = step.result.as_ref().unwrap().built_for.blade_offset_mm;
+        assert_eq!(offset, if pen { 0.23 } else { 0.38 });
+        order.push(u64::from(step.step.id.0));
+    }
+    assert_eq!(order.len(), 2);
+    plans_are_the_job(&s, &m, &order);
+}

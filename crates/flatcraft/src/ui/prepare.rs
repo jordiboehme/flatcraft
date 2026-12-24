@@ -431,7 +431,9 @@ pub struct PrepareState {
     pub keep_pick: Option<super::keep_pick::KeepPick>,
     /// [`Snapshot::on_roll`], worked out once per document state, profiles
     /// and plotter: it measures every object's cut box.
-    pub on_roll_cache: Option<(super::cut::PlaceKey, Option<OnRoll>)>,
+    /// With the preset of the whole job it was worked out with
+    /// (`Session::plotter_of_job`).
+    pub on_roll_cache: Option<(super::cut::PlaceKey, Option<OnRoll>, PlotterProfile)>,
     /// Whose cuts count for the last snapshot's job, and the last good one.
     pub good_cache: GoodCache,
     pub fields: Fields,
@@ -3176,54 +3178,51 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         // Worked out once per document state, profiles and plotter: it
         // measures every object's cut box.
         let roll_gap = s.prefs.roll_start_gap().to_bits();
-        let cut_place = match &plotter {
-            Some(p) if want_job && in_cut && !exports => {
-                let key = (
-                    doc_id,
-                    st.revision(),
-                    s.profiles.revision(),
-                    s.materials_revision(),
-                    roll_gap,
-                    p.id.clone(),
-                );
+        let place_key: super::cut::PlaceKey = (
+            doc_id,
+            st.revision(),
+            s.profiles.revision(),
+            s.materials_revision(),
+            roll_gap,
+            goes.clone(),
+        );
+        let (on_roll, placing) = match &plotter {
+            Some(p) => {
+                let (found, placing) = match on_roll_cached {
+                    Some((k, found, placing)) if k == place_key => (found, placing),
+                    _ => {
+                        let placing = s.plotter_of_job(&st.document, p, pick);
+                        let found = flatcraft_engine::start::on_roll(
+                            &st.document,
+                            &placing,
+                            flatcraft_engine::commands::knife_of_plotter(p),
+                            s.prefs.roll_start_gap(),
+                        );
+                        (found, placing)
+                    }
+                };
+                let kept = (place_key.clone(), found.clone(), placing.clone());
+                app.ui.prepare.on_roll_cache = Some(kept);
+                (found, Some(placing))
+            }
+            None => (None, None),
+        };
+        let cut_place = match (&plotter, &placing) {
+            (Some(p), Some(placing)) if want_job && in_cut && !exports => {
                 let place = match place_cached {
-                    Some((k, place)) if k == key => place,
+                    Some((k, place)) if k == place_key => place,
                     _ => flatcraft_engine::start::cut_place(
                         &st.document,
                         &mirror,
-                        &s.plotter_of_job(&st.document, p, pick),
+                        placing,
                         flatcraft_engine::commands::knife_of_plotter(p),
                         s.prefs.roll_start_gap(),
                     ),
                 };
-                app.ui.cut.place_cache = Some((key, place.clone()));
+                app.ui.cut.place_cache = Some((place_key, place.clone()));
                 place
             }
             _ => Default::default(),
-        };
-        let on_roll = match &plotter {
-            Some(p) => {
-                let key = (
-                    doc_id,
-                    st.revision(),
-                    s.profiles.revision(),
-                    s.materials_revision(),
-                    roll_gap,
-                    p.id.clone(),
-                );
-                let found = match on_roll_cached {
-                    Some((k, found)) if k == key => found,
-                    _ => flatcraft_engine::start::on_roll(
-                        &st.document,
-                        &s.plotter_of_job(&st.document, p, pick),
-                        flatcraft_engine::commands::knife_of_plotter(p),
-                        s.prefs.roll_start_gap(),
-                    ),
-                };
-                app.ui.prepare.on_roll_cache = Some((key, found.clone()));
-                found
-            }
-            None => None,
         };
         let start_stay = match &on_roll {
             _ if roll.is_none() => Some(Stay::Mat),
@@ -3259,7 +3258,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         } else {
             0
         };
-        let for_cut = |input: JobInput| input.with_mirror(mirror.clone()).placed(&plan_place);
+        let in_job = |input: JobInput| match &placing {
+            Some(placing) => input.in_job_on(placing),
+            None => input,
+        };
+        let for_cut =
+            |input: JobInput| in_job(input.with_mirror(mirror.clone())).placed(&plan_place);
         // What lies on the sheets, for the alignment cut of a blade that
         // FlatCraft steers: read once per document state, and all steps
         // share it.
@@ -3280,6 +3284,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 let input = JobInput::from_parts_on(&st.document, blade, m, sheet.as_ref())
                     .with_seed(st.cached_cut_geometry())
                     .with_mirror(mirror.clone());
+                let input = in_job(input);
                 Ok(if on_its_preset {
                     input.shared(cut_key)
                 } else {

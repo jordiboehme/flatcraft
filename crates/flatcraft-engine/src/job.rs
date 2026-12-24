@@ -847,6 +847,9 @@ pub struct JobInput {
     /// Set once [`JobInput::moved`] moved the objects to the origin of the
     /// roll. Such an input is the cut's, never the document's.
     pub start: Option<Start>,
+    /// The blade offset the room of the whole job on a roll is worked out
+    /// with ([`JobInput::in_job_on`]), `None` for that of `plotter`.
+    pub placing_offset_mm: Option<f64>,
     /// The whole job is larger than the roll, so no part of it is built.
     pub too_large: Option<Oversize>,
 }
@@ -1439,7 +1442,8 @@ impl JobInput {
         let plotter = session.plotter_of_step(step, &to.plotter, to.machine_id());
         Ok(Self::from_parts(doc, plotter, &material)
             .with_seed(st.cached_cut_geometry())
-            .with_mirror(crate::mirror::MirrorFacts::from_session(doc, session)))
+            .with_mirror(crate::mirror::MirrorFacts::from_session(doc, session))
+            .in_job_on(&session.plotter_of_job(doc, &to.plotter, to.machine_id())))
     }
 
     /// This input of a whole design about its step `step`, which cuts with
@@ -1643,6 +1647,7 @@ impl JobInput {
             roll_end_mm: self.roll_end_mm,
             sheet: Sheet::default(),
             start: self.start,
+            placing_offset_mm: self.placing_offset_mm,
             too_large: self.too_large.clone(),
         }
     }
@@ -1701,6 +1706,7 @@ impl JobInput {
             roll_end_mm,
             sheet: Sheet::default(),
             start: None,
+            placing_offset_mm: None,
             too_large: None,
         }
     }
@@ -1709,6 +1715,16 @@ impl JobInput {
     /// its snapshot, worked out with every step's material).
     pub fn with_mirror(mut self, facts: crate::mirror::MirrorFacts) -> Self {
         self.mirror = facts;
+        self
+    }
+
+    /// The input in a job whose room on a roll is that of `placing`, the
+    /// preset of the whole job ([`Session::plotter_of_job`]).
+    pub fn in_job_on(mut self, placing: &PlotterProfile) -> Self {
+        self.placing_offset_mm = match placing.knife_compensation {
+            KnifeCompensation::Host { offset_mm, .. } => Some(offset_mm),
+            _ => None,
+        };
         self
     }
 
@@ -1790,7 +1806,9 @@ impl JobInput {
         default_mm: f64,
     ) -> Self {
         let place = crate::start::cut_place(doc, facts, placing, self.knife(), default_mm);
-        self.with_mirror(facts.clone()).placed(&place)
+        self.with_mirror(facts.clone())
+            .in_job_on(placing)
+            .placed(&place)
     }
 
     /// What a free spot keeps clear of: the cut-aware box of every object

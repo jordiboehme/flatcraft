@@ -2967,7 +2967,12 @@ impl FlatCraftApp {
                         material,
                         Some(&Default::default()),
                     )
-                    .with_seed(st.cached_cut_geometry()),
+                    .with_seed(st.cached_cut_geometry())
+                    .in_job_on(&s.plotter_of_job(
+                        &st.document,
+                        plotter,
+                        snap.goes.machine.as_ref(),
+                    )),
                 )
             }
             _ => None,
