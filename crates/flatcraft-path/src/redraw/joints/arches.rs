@@ -5,6 +5,20 @@
 //! top at all: the "n", the "u", the "b". The edges tell more. The arch
 //! goes on in its own direction until it meets the middle of the stem, and
 //! a stem whose edge runs on to a flat end runs on to that end too.
+//!
+//! ```text
+//!      cap
+//!    +-----+   ______
+//!    |  x  |  /      \     x  end: half a stroke under the cap
+//!    |  |  | /  ____  \
+//!    |  o-----./    \  \   o  joint: the arch meets the middle of the stem
+//!    |  |  |  |      |  |  .  where the arch is read: from here on the
+//!    |  |  |  |      |  |     skeleton is drawn
+//!    | stem|
+//! ```
+//!
+//! A bar is an arch that leaves the stem level at its end: joint and end
+//! are one corner there.
 
 use kurbo::{Point, Vec2};
 
@@ -218,40 +232,60 @@ impl Net<'_> {
     ) -> Option<(Point, Line, f64)> {
         let left = self.leaves(way, line, LEFT * self.w, 0.0, f64::INFINITY)?;
         let reach = left + ARCH_REACH * self.w;
-        let closed = self.s.branches[way.branch].start == End::Loop;
         ARCH_AT.iter().find_map(|at| {
             let at = self.leaves(way, line, at * width, left, reach)?;
-            let place = self.place(way, at);
-            let u = self.path(way).heading(place, closed, self.w)? * way.dir;
-            let p = self.path(way).point(place);
-            // Beside a straight edge that begins at the stem it is a bar and
-            // runs like that edge.
-            let u = self.bar_beside(p, u, line, width).unwrap_or(u);
-            // It must lead away from the stem.
-            let away = p - line.foot(p);
-            let arch = Line { p, u };
+            let arch = self.arch_read_at(way, at, line, width)?;
             let mut joint = crossing(line, &arch)?;
             if let Some((end, out)) = end
                 && (end - joint).dot(out) < AT_END * self.w
             {
                 joint = end;
             }
-            // The new line leaves out the dent beside the stem, not the
-            // top of the arch, and the arch goes over into it gently.
+            // It must lead away from the stem, and the new line goes over
+            // into it gently.
+            let away = arch.p - line.foot(arch.p);
             let direct = Line {
-                p,
-                u: (p - joint).normalize(),
+                p: arch.p,
+                u: (arch.p - joint).normalize(),
             };
-            let gentle = turn(direct.u, u) < GENTLE_DEG.to_radians();
-            let outside = line.u * u.dot(line.u).signum();
-            let steps = ((at - left) / (STEP * self.w)).ceil() as usize;
-            let near = (0..steps).all(|k| {
-                let q = self.point(way, left + k as f64 * STEP * self.w);
-                let by = (q - direct.foot(q)).dot(outside) / self.w;
-                line.foot(q).distance(q) < 0.8 * width || -DENT <= by && by <= BULGE
-            });
-            (u.dot(away) > 0.0 && gentle && near && self.clear(joint, p))
-                .then_some((joint, arch, at))
+            (arch.u.dot(away) > 0.0
+                && turn(direct.u, arch.u) < GENTLE_DEG.to_radians()
+                && self.only_leaves_out_a_dent(way, (left, at), &direct, &arch, line, width)
+                && self.clear(joint, arch.p))
+            .then_some((joint, arch, at))
+        })
+    }
+
+    /// The line of the arch along `way`, read `at` that far along it.
+    /// Beside a straight edge that begins at the stem it is a bar and runs
+    /// like that edge.
+    fn arch_read_at(&self, way: &Way, at: f64, line: &Line, width: f64) -> Option<Line> {
+        let place = self.place(way, at);
+        let closed = self.s.branches[way.branch].start == End::Loop;
+        let u = self.path(way).heading(place, closed, self.w)? * way.dir;
+        let p = self.path(way).point(place);
+        let u = self.bar_beside(p, u, line, width).unwrap_or(u);
+        Some(Line { p, u })
+    }
+
+    /// Whether the skeleton `from` one place along `way` to another lies
+    /// near the new line `direct` of `arch`: that leaves out the dent beside
+    /// the stem, not the top of the arch.
+    fn only_leaves_out_a_dent(
+        &self,
+        way: &Way,
+        (from, to): (f64, f64),
+        direct: &Line,
+        arch: &Line,
+        line: &Line,
+        width: f64,
+    ) -> bool {
+        let outside = line.u * arch.u.dot(line.u).signum();
+        let steps = ((to - from) / (STEP * self.w)).ceil() as usize;
+        (0..steps).all(|k| {
+            let q = self.point(way, from + k as f64 * STEP * self.w);
+            let by = (q - direct.foot(q)).dot(outside) / self.w;
+            line.foot(q).distance(q) < 0.8 * width || (-DENT..=BULGE).contains(&by)
         })
     }
 
@@ -288,62 +322,70 @@ impl Net<'_> {
     }
 
     /// The flat end of the stem at `side` beyond its piece, in the
-    /// direction `out` of its middle `line`.
+    /// direction `out` of its middle `line`: the furthest one that an edge
+    /// of the stem leads to.
     fn flat_end(&self, side: usize, line: &Line, out: Vec2) -> Option<FlatEnd> {
         let run = &self.pieces[side / 2].run;
+        let own = self.pieces[side / 2].ends[side % 2];
         let mut best: Option<FlatEnd> = None;
         for e in run.end_edges[side % 2].into_iter().chain(run.edges) {
-            let (a, b) = self.edges.ends[e];
-            let along = (b - a).normalize();
-            if along.dot(out).abs() < TAPER_DEG.to_radians().cos() {
-                continue;
-            }
-            // The corner at its far end, the cap from there and what
-            // follows the cap.
-            let forward = along.dot(out) > 0.0;
-            let next = |e: usize| self.edges.beside[e][usize::from(forward)];
-            let end = |e: usize| {
-                let (a, b) = self.edges.ends[e];
-                if forward { (a, b) } else { (b, a) }
-            };
-            // A slight kink is no corner: many a stem is a little wider at
-            // its end.
-            let mut e = e;
-            let edge = Line { p: a, u: along };
-            for _ in 0..self.edges.ends.len() {
-                let ((a, b), (c, d)) = (end(e), end(next(e)));
-                if turn(b - a, d - c) > TAPER_DEG.to_radians()
-                    || edge.foot(d).distance(d) > FLARE * self.w
-                {
-                    break;
-                }
-                e = next(e);
-            }
-            let corner = end(e).1;
-            let (from, to) = end(next(e));
-            let cap = (to - from).normalize();
-            let inward = line.foot(corner) - corner;
-            let beyond = to - line.foot(to);
-            // It crosses the whole stem.
-            if beyond.dot(inward) <= 0.0 || beyond.hypot() < 0.25 * run.width {
-                continue;
-            }
-            let Some(tip) = crossing(line, &Line { p: from, u: cap }) else {
+            let Some(flat) = self.cap_after(e, line, out, run.width) else {
                 continue;
             };
-            let (c, d) = end(next(next(e)));
             // Another stroke on the same line has an end of its own.
-            let own = self.pieces[side / 2].ends[side % 2];
-            if !self.clear(line.foot(own), tip - out * (run.width / 2.0)) {
-                continue;
-            }
-            let returns = beyond.hypot() <= CAP * run.width
-                && (d - c).normalize().dot(out) < -CAP_DEG.to_radians().cos();
-            if best.as_ref().is_none_or(|b| (tip - b.tip).dot(out) > 0.0) {
-                best = Some(FlatEnd { cap, tip, returns });
+            if self.clear(line.foot(own), flat.tip - out * (run.width / 2.0))
+                && best
+                    .as_ref()
+                    .is_none_or(|b| (flat.tip - b.tip).dot(out) > 0.0)
+            {
+                best = Some(flat);
             }
         }
         best
+    }
+
+    /// The flat end that edge `e` of a stem `width` wide leads to, in the
+    /// direction `out` of its middle `line`.
+    fn cap_after(&self, e: usize, line: &Line, out: Vec2, width: f64) -> Option<FlatEnd> {
+        let (a, b) = self.edges.ends[e];
+        let along = (b - a).normalize();
+        if along.dot(out).abs() < TAPER_DEG.to_radians().cos() {
+            return None;
+        }
+        // Edges are looked at in the direction `out`: the corner at the far
+        // end, the cap from there and what follows the cap.
+        let forward = along.dot(out) > 0.0;
+        let next = |e: usize| self.edges.beside[e][usize::from(forward)];
+        let ends = |e: usize| {
+            let (a, b) = self.edges.ends[e];
+            if forward { (a, b) } else { (b, a) }
+        };
+        // A slight kink is no corner: many a stem is a little wider at its
+        // end.
+        let mut last = e;
+        let edge = Line { p: a, u: along };
+        for _ in 0..self.edges.ends.len() {
+            let ((a, b), (c, d)) = (ends(last), ends(next(last)));
+            if turn(b - a, d - c) > TAPER_DEG.to_radians()
+                || edge.foot(d).distance(d) > FLARE * self.w
+            {
+                break;
+            }
+            last = next(last);
+        }
+        let (corner, to) = ends(next(last));
+        let cap = (to - corner).normalize();
+        // It crosses the whole stem.
+        let inward = line.foot(corner) - corner;
+        let beyond = to - line.foot(to);
+        if beyond.dot(inward) <= 0.0 || beyond.hypot() < 0.25 * width {
+            return None;
+        }
+        let tip = crossing(line, &Line { p: corner, u: cap })?;
+        let (c, d) = ends(next(next(last)));
+        let returns = beyond.hypot() <= CAP * width
+            && (d - c).normalize().dot(out) < -CAP_DEG.to_radians().cos();
+        Some(FlatEnd { cap, tip, returns })
     }
 
     /// The way along the branch of `arm`, away from its junction, to the
@@ -400,69 +442,85 @@ impl Net<'_> {
     /// Moves the joint `j` on a stem that runs through it to where its
     /// arch meets the stem.
     fn move_to_arch(&mut self, j: usize) {
-        let sides = &self.meetings[j].sides;
-        let &[a, b] = &sides[..] else { return };
-        let line = |s: usize| self.straight(s).line;
-        let (out_a, out_b) = (self.out(a, &line(a)), self.out(b, &line(b)));
-        if turn(out_a, -out_b) > TAPER_DEG.to_radians() {
+        let Some((line, width)) = self.stem_through(j) else {
+            return;
+        };
+        let found = self.leaving(j, &line, width);
+        let Some(first) = found.first() else { return };
+        if self.crosses(j, &line, width, first.begins) {
             return;
         }
-        // A stem that gets wider at its end is two pieces.
-        let long = |s: usize| (self.straight(s).fixed, self.straight(s).length);
-        let stem = if long(a) >= long(b) { a } else { b };
-        let (line, width) = (line(stem), self.straight(stem).width);
         let old = self.meetings[j].at;
-        let mut found: Vec<Leaving> = Vec::new();
-        for arm in self.arms(j).iter().filter(|a| a.side.is_none()) {
-            let way = self.way_of(arm);
-            if let Some((q, arch, at)) = self.arch_line(&way, &line, width, None)
-                && at <= self.room(arm, &way, arch.u)
-            {
-                found.push(Leaving {
-                    branch: arm.branch,
-                    end: usize::from(!arm.at_start),
-                    from: self.place(&way, at),
-                    begins: arch.p,
-                    joint: q,
-                });
-            }
-        }
-        if found.is_empty() {
-            return;
-        }
-        // A curve that crosses the stem is no arch, also when the skeleton
-        // has two junctions there.
-        let left = |p: Point| line.u.cross(p - line.p) > 0.0;
-        let one_side = left(found[0].begins);
-        let beside = self.bridges().into_iter().filter_map(|(_, i, k)| match j {
-            _ if i == j => Some(k),
-            _ if k == j => Some(i),
-            _ => None,
-        });
-        let crosses = std::iter::once(j).chain(beside).any(|j| {
-            self.arms(j).iter().filter(|a| a.side.is_none()).any(|arm| {
-                let way = self.way_of(arm);
-                self.leaves(&way, &line, width, 0.0, ARCH_REACH * self.w)
-                    .is_some_and(|d| left(self.point(&way, d)) != one_side)
-            })
-        });
-        if crosses {
-            return;
-        }
         let sum = found
             .iter()
             .fold(Vec2::ZERO, |sum, f| sum + (f.joint - line.p));
-        let at = line.p + sum / found.len() as f64;
         let good = found
             .iter()
             .all(|f| f.joint.distance(old) <= REACHES * self.w.max(width));
-        let at = if good { at } else { old };
+        let at = if good {
+            line.p + sum / found.len() as f64
+        } else {
+            old
+        };
         self.meetings[j].at = at;
         for f in found {
             if self.clear(at, f.begins) {
                 self.resumes[f.branch][f.end] = Some(f.from);
             }
         }
+    }
+
+    /// The middle and the width of the stem that runs through the joint
+    /// `j`.
+    fn stem_through(&self, j: usize) -> Option<(Line, f64)> {
+        let &[a, b] = &self.meetings[j].sides[..] else {
+            return None;
+        };
+        let line = |s: usize| self.straight(s).line;
+        let (out_a, out_b) = (self.out(a, &line(a)), self.out(b, &line(b)));
+        if turn(out_a, -out_b) > TAPER_DEG.to_radians() {
+            return None;
+        }
+        // A stem that gets wider at its end is two pieces.
+        let long = |s: usize| (self.straight(s).fixed, self.straight(s).length);
+        let stem = if long(a) >= long(b) { a } else { b };
+        Some((line(stem), self.straight(stem).width))
+    }
+
+    /// The arches that leave the stem `width` wide with the middle `line`
+    /// at the joint `j`.
+    fn leaving(&self, j: usize, line: &Line, width: f64) -> Vec<Leaving> {
+        let arms = self.arms(j);
+        let arches = arms.iter().filter(|a| a.side.is_none()).filter_map(|arm| {
+            let way = self.way_of(arm);
+            let (joint, arch, at) = self.arch_line(&way, line, width, None)?;
+            (at <= self.room(arm, &way, arch.u)).then(|| Leaving {
+                branch: arm.branch,
+                end: usize::from(!arm.at_start),
+                from: self.place(&way, at),
+                begins: arch.p,
+                joint,
+            })
+        });
+        arches.collect()
+    }
+
+    /// Whether a curve beside `p` crosses the stem at the joint `j`: then it
+    /// is no arch, also when the skeleton has two junctions there.
+    fn crosses(&self, j: usize, line: &Line, width: f64, p: Point) -> bool {
+        let left = |p: Point| line.u.cross(p - line.p) > 0.0;
+        let beside = self.bridges().into_iter().filter_map(|(_, i, k)| match j {
+            _ if i == j => Some(k),
+            _ if k == j => Some(i),
+            _ => None,
+        });
+        std::iter::once(j).chain(beside).any(|j| {
+            self.arms(j).iter().filter(|a| a.side.is_none()).any(|arm| {
+                let way = self.way_of(arm);
+                self.leaves(&way, line, width, 0.0, ARCH_REACH * self.w)
+                    .is_some_and(|d| left(self.point(&way, d)) != left(p))
+            })
+        })
     }
 
     /// How much of `way`, which begins at the junction of `arm`, an arch in
