@@ -8,6 +8,10 @@ use kurbo::{Point, Vec2};
 use super::{Line, MEETS, Net, REACH, SHARP_REACH, crossing, turn};
 use crate::redraw::SAME_DEG;
 
+/// A corner moved back into a tip lies at most this many `w` beside the
+/// strokes that lean over to it. A good one of Hoefler Text lies 0.94 beside.
+const LEANS: f64 = 1.0;
+
 /// Two strokes whose directions differ by less than this at their point make
 /// it a sharp one, degrees (the "Z", not the "L").
 const SHARP_DEG: f64 = 80.0;
@@ -79,6 +83,14 @@ impl Net<'_> {
             return None;
         }
         let at = self.point_of(&sides, None)?;
+        // Pulled back along a leg that is nearly upright, it can end far
+        // beside the other one: that leg would lie along its own edge.
+        if [l, m]
+            .iter()
+            .any(|line| line.foot(at).distance(at) > LEANS * self.w)
+        {
+            return None;
+        }
         // The edges on the outer side of the turn reach the corner, or end
         // at its flat tip. A curve between them is longer than that.
         let outer = usize::from(out_a.cross(-out_b) > 0.0);

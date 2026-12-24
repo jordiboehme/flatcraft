@@ -1601,4 +1601,29 @@ mod tests {
             assert!(deep > 0.2, "{deep}: {lines:?}");
         }
     }
+
+    #[test]
+    fn a_blunt_tip_is_not_pulled_off_the_thick_leg() {
+        // The left leg is nearly upright and counts as upright: pulled back
+        // along it, the point would lie far beside the right leg.
+        let ring = outline("M1.17,10 L0,10 L0.68,0 L1.72,0 L5.96,10 L5.07,10 L1.17,1.76 Z");
+        let (_, lines, w) = drawn(vec![ring.clone()]);
+        for line in &lines {
+            let deep = least_depth(line, std::slice::from_ref(&ring), w);
+            assert!(deep > 0.25, "{deep}: {lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_stroke_across_a_joint_keeps_its_end() {
+        // Three bars over each other; the end of the short one looks out
+        // just beside the place where two junctions became one.
+        let rings = vec![outline(
+            "M3.880,-1.050 L6.008,3.695 L6.450,3.840 L6.313,4.255 L8.380,3.910 L8.610,5.290 L6.854,5.583 L7.050,6.020 L5.780,6.600 L5.430,5.821 L0.290,6.680 L0.060,5.300 L4.265,4.597 L3.480,4.340 L3.910,3.010 L4.212,3.109 L2.600,-0.480 Z",
+        )];
+        let (_, lines, _) = drawn(rings);
+        let ends = lines.iter().flat_map(|l| [l[0], l[l.len() - 1]]);
+        let mut found = ends.filter(|p| near(*p, [6.135, 5.572], 0.1));
+        assert!(found.next().is_some(), "{lines:?}");
+    }
 }
