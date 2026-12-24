@@ -782,4 +782,28 @@ mod tests {
         let low = all[0].iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
         assert!(low > 0.95, "{low}: {all:?}");
     }
+
+    #[test]
+    fn a_stem_under_a_bow_does_not_dent_it() {
+        // A bow, 80 degrees of a ring, with a stem on its inner side.
+        for (r, b, t) in [(13.0, 1.2, 1.6), (14.0, 0.7, 0.9)] {
+            let on = |r: f64, deg: f64| {
+                let u = Vec2::from_angle((90.0 - deg).to_radians());
+                [r * u.x, r * u.y]
+            };
+            let part = |from: f64, to: f64, r: f64| {
+                (0..=20).map(move |k| on(r, from + (to - from) * f64::from(k) / 20.0))
+            };
+            let beside = (t / 2.0_f64 / r).asin().to_degrees();
+            let mut ring: Ring = part(40.0, -40.0, r + b).collect();
+            ring.extend(part(-40.0, -beside, r));
+            ring.extend([[-t / 2.0, r - 9.0], [t / 2.0, r - 9.0]]);
+            ring.extend(part(beside, 40.0, r));
+            let (old, rings, w) = letter(vec![ring]);
+            let s = again(&old, &rings, w);
+            let [x, y] = s.junctions[0];
+            let off = (x.hypot(y) - r - b / 2.0).abs();
+            assert!(off < 0.1 * b, "{r}: {off} {s:?}");
+        }
+    }
 }
