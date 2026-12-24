@@ -110,8 +110,14 @@ struct Arm {
 }
 
 /// The skeleton `s`, whose branches are `traced`, with its strokes drawn
-/// straight from meeting to meeting.
-pub(super) fn draw(s: &Skeleton, traced: &[Traced], edges: &Edges, w: f64) -> Skeleton {
+/// straight from meeting to meeting. Also gives the points added on purpose,
+/// which the skeleton does not reach.
+pub(super) fn draw(
+    s: &Skeleton,
+    traced: &[Traced],
+    edges: &Edges,
+    w: f64,
+) -> (Skeleton, Vec<[f64; 2]>) {
     let mut net = Net::of(s, traced, edges, w);
     net.remove_bridges();
     net.continue_over_bridges();
@@ -122,7 +128,7 @@ pub(super) fn draw(s: &Skeleton, traced: &[Traced], edges: &Edges, w: f64) -> Sk
         net.aim();
         if !net.remove_backward_bridge() {
             net.find_arches();
-            return net.drawn();
+            return (net.drawn(), net.added());
         }
     }
 }
@@ -196,6 +202,19 @@ impl<'a> Net<'a> {
             }
         }
         net
+    }
+
+    /// The points the strokes go to on purpose: corners, and where stems
+    /// and arches meet and end.
+    fn added(&self) -> Vec<[f64; 2]> {
+        let corners = self.meetings.iter().filter(|m| m.junction.is_none());
+        let arches = self.arches.iter().flatten();
+        corners
+            .map(|m| m.at)
+            .chain(arches.flat_map(|a| [Some(a.joint), a.end]).flatten())
+            .chain(self.stops.iter().copied().flatten())
+            .map(|p| [p.x, p.y])
+            .collect()
     }
 
     fn add_piece(&mut self, branch: usize, run: Run) {
@@ -722,6 +741,7 @@ mod tests {
     use super::super::tests::{
         again, along_across, circle, letter, outline, stays_a_curve, turned,
     };
+    use super::super::{redraw, trace};
     use super::*;
 
     type Ring = Vec<[f64; 2]>;
@@ -1506,7 +1526,14 @@ mod tests {
                 wide - 1.1,
                 x = wide - 1.0,
             ));
-            let (s, ..) = drawn(vec![ring]);
+            // Its own end lies double on the diagonal, so the check refuses
+            // the letter. This looks at the line before that.
+            let (old, rings, w) = letter(vec![ring]);
+            assert_eq!(redraw(&old, &rings, w), None, "{wide}");
+            let edges = Edges::of(&rings, w);
+            let traced: Vec<_> = old.branches.iter().map(|b| trace(b, &edges, w)).collect();
+            let traced: Vec<_> = traced.into_iter().flatten().collect();
+            let (s, _) = draw(&old, &traced, &edges, w);
             let corner = |p: &[f64; 2]| p[0] > wide - 1.3 && p[1] < 1.0;
             let short: Vec<_> = s
                 .branches

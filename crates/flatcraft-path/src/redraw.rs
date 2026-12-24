@@ -9,7 +9,9 @@
 //! one point (`redraw/joints.rs`), and an arch leaves its stem in its own
 //! direction (`redraw/joints/arches.rs`). What lies between the straight
 //! strokes is smoothed (`redraw/curves.rs`). A dot that is longer than wide
-//! has a line of its own ([`dash()`]).
+//! has a line of its own ([`dash()`]). In the end the new line is compared
+//! with the old one (`redraw/check.rs`): where it is in doubt, the old one
+//! is the better choice.
 //!
 //! All lengths are shares of `w`, the mean stroke width of the letter, so
 //! a letter gives the same line at every size. The result depends only on
@@ -20,6 +22,7 @@ use kurbo::{Point, Vec2};
 use crate::grid::{SegmentGrid, segment_distance};
 use crate::skeleton::{Branch, End, Skeleton};
 
+mod check;
 mod curves;
 mod dash;
 mod joints;
@@ -97,8 +100,12 @@ const SAME_POINT: f64 = 1e-6;
 /// a "K" go, and their two junctions are one. And a stem can get back an end
 /// that its skeleton has lost, as in the "n": the new junction and the new
 /// branches come after the old ones, and a loop becomes open branches then.
-/// `None` when there is nothing to draw: no branch, a `w` that is not a
-/// positive number or does not fit the letter, or a point that is not finite.
+///
+/// `None` when the old line is the better one: the new one leaves the
+/// letter, misses a part of it, goes too far, has other loops or pieces, or
+/// has doubled lines or hooks the old one has not. Also when there is
+/// nothing to draw: no branch, a `w` that is not a positive number or does
+/// not fit the letter, or a point that is not finite.
 pub fn redraw<R: AsRef<[[f64; 2]]>>(s: &Skeleton, rings: &[R], w: f64) -> Option<Skeleton> {
     if s.branches.is_empty() || !(w.is_finite() && w > 0.0) {
         return None;
@@ -109,11 +116,11 @@ pub fn redraw<R: AsRef<[[f64; 2]]>>(s: &Skeleton, rings: &[R], w: f64) -> Option
         .iter()
         .map(|b| trace(b, &edges, w))
         .collect::<Option<Vec<_>>>()?;
-    let new = joints::draw(s, &traced, &edges, w);
+    let (new, ends) = joints::draw(s, &traced, &edges, w);
     let finite = |p: &[f64; 2]| p[0].is_finite() && p[1].is_finite();
     let all_finite = new.junctions.iter().all(finite)
         && new.branches.iter().all(|b| b.points.iter().all(finite));
-    all_finite.then_some(new)
+    (all_finite && check::fault(s, &new, &edges.grid, w, &ends).is_none()).then_some(new)
 }
 
 /// A straight line without ends.
