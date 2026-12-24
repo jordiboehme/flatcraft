@@ -120,7 +120,9 @@ impl Session {
             if passes {
                 step.passes = was.passes;
             }
-            if speed && force && passes {
+            // They are those of the blade of the force, or without one of
+            // the blade of all that is left.
+            if force && (was.force.is_some() || speed && passes) {
                 step.values_for.clone_from(&was.values_for);
             }
             step.settle_values_for();

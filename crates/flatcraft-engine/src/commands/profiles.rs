@@ -478,7 +478,9 @@ impl Overrides {
     }
 
     /// Puts the values into step `id` of the active document. What the
-    /// person types is for the blade the step has now.
+    /// person types is for the blade the step has now. The force decides:
+    /// speed or passes typed next to a force leave it to the blade that force
+    /// was typed for.
     pub(crate) fn apply(&self, s: &mut Session, id: StepId) -> Result<(), CommandError> {
         let typed = self.speed.flatten().is_some()
             || self.force.flatten().is_some()
@@ -487,9 +489,6 @@ impl Overrides {
             .then(|| s.typed_for(s.doc().document.job.step(id)?))
             .flatten();
         let step = step_mut(s, id)?;
-        if typed {
-            step.values_for = blade;
-        }
         if let Some(v) = self.speed {
             step.speed = v;
         }
@@ -498,6 +497,9 @@ impl Overrides {
         }
         if let Some(v) = self.passes {
             step.passes = v;
+        }
+        if typed && (self.force.is_some() || step.force.is_none()) {
+            step.values_for = blade;
         }
         step.settle_values_for();
         Ok(())

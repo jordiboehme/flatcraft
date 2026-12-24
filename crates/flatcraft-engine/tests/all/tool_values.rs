@@ -537,12 +537,25 @@ fn typed_values_remember_their_blade() {
     assert_eq!(first(&s).force, Some(15));
     set(&mut s, json!({ "speed": null }));
     assert_eq!(whose(&s).as_deref(), Some(RATCHET));
+    // Neither does a typed speed or number of passes take the force over.
     run(&mut s, "steps.set", json!({ "id": 1, "speed": 4 }));
-    assert_eq!(whose(&s), Some(sixty.clone()));
+    assert_eq!(whose(&s).as_deref(), Some(RATCHET));
+    set(&mut s, json!({ "passes": 2 }));
+    assert_eq!(whose(&s).as_deref(), Some(RATCHET));
+    set(&mut s, json!({ "passes": null }));
     // A new step takes over the values, and whose they are.
     let new = run(&mut s, "steps.add", json!({}))["id"].as_u64().unwrap();
     let new = s.doc().document.job.step(StepId(new as u32)).unwrap();
-    assert_eq!((new.speed, &new.values_for), (Some(4), &Some(sixty)));
+    let ratchet = Some(RATCHET.to_string());
+    assert_eq!((new.speed, &new.values_for), (Some(4), &ratchet));
+    // A force typed now is for the blade of now, and so is a speed when
+    // there is no force.
+    set(&mut s, json!({ "force": 16 }));
+    assert_eq!(whose(&s).as_deref(), Some(&*sixty));
+    pick(&mut s, 0, RATCHET);
+    set(&mut s, json!({ "force": null, "speed": 5 }));
+    assert_eq!(whose(&s).as_deref(), Some(RATCHET));
+    set(&mut s, json!({ "force": 16 }));
     set(&mut s, json!({ "speed": null }));
     assert!(whose(&s).is_some(), "the force is still there");
     set(&mut s, json!({ "force": null }));
@@ -726,5 +739,189 @@ fn a_suggestion_says_that_it_is_from_another_blade() {
         let text = flatcraft_engine::registry::get(id).unwrap().description();
         assert!(text.contains("note"), "{id}");
         assert!(text.contains("another blade"), "{id}");
+    }
+}
+
+/// The same angle on another machine says nothing: it is another blade in
+/// another plotter.
+#[test]
+fn another_machine_never_lends_its_cuts() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let info = s.profiles.plotters().into_iter().find(|p| p.id == GPGL);
+    let other = s.machines.add(&info.unwrap(), false);
+    s.machines.save(d.config.path()).unwrap();
+    let theirs = add_blade(&mut s, &other, 60.0, "60");
+    let ours = add_blade(&mut s, &m, 60.0, "60");
+    let line = old_line("r1", &other, 14, "worked").replace(RATCHET, &theirs);
+    let line = line.replace(r#""blade_depth":2,"#, "");
+    std::fs::write(d.config.path().join("cut-log.jsonl"), line).unwrap();
+    assert_eq!(with(&s, &other, &theirs).force, 14);
+    let got = with(&s, &m, &ours);
+    assert_eq!(
+        (got.force, got.note.as_deref()),
+        (10, Some(OTHER_BLADE_GUESS))
+    );
+}
+
+/// "Something else went wrong" says nothing about the force: it is no cut,
+/// neither to lend nor to stop borrowing.
+#[test]
+fn a_cut_that_went_wrong_otherwise_does_not_count() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let old = add_blade(&mut s, &m, 60.0, "Old");
+    let new = add_blade(&mut s, &m, 60.0, "New");
+    let wrong = |s: &mut Session, blade: &str| {
+        pick(s, 0, blade);
+        run(s, "job.send", json!({}));
+        let entry = s.cut_log().entries.last().unwrap().id.clone();
+        let answer = StepAnswer {
+            step: 0,
+            through: Through::Yes,
+            backing: Some(Backing::No),
+            something_else: true,
+            blade_depth: None,
+        };
+        s.record_rating(&entry, &[answer], "", false).unwrap();
+    };
+    wrong(&mut s, &old);
+    assert_eq!(with(&s, &m, &new).note.as_deref(), Some(OTHER_BLADE_GUESS));
+    cut(&mut s, &old, 14, Through::Yes);
+    wrong(&mut s, &new);
+    let got = with(&s, &m, &new);
+    assert_eq!((got.force, got.note.as_deref()), (14, Some(SAME_60)));
+}
+
+/// A blade borrows for each material on its own: its cuts of one say
+/// nothing about another.
+#[test]
+fn a_blade_borrows_per_material() {
+    const CARD: &str = "cardstock-light";
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let old = add_blade(&mut s, &m, 60.0, "Old");
+    let new = add_blade(&mut s, &m, 60.0, "New");
+    let note = |s: &mut Session, id: &str| {
+        run(s, "job.set_material", json!({ "id": id }));
+        pick(s, 0, &new);
+        cuts(s).note
+    };
+    cut(&mut s, &old, 14, Through::Yes);
+    assert_eq!(note(&mut s, PAPER).as_deref(), Some(SAME_60));
+    assert_eq!(note(&mut s, CARD).as_deref(), Some(OTHER_BLADE_GUESS));
+    // Its own cut of the card does not end what it borrows for the paper.
+    cut(&mut s, &new, 25, Through::Yes);
+    assert_eq!(note(&mut s, CARD), None);
+    assert_eq!(note(&mut s, PAPER).as_deref(), Some(SAME_60));
+}
+
+/// Whose values they are is only a question with several blades: a pen is
+/// none, and the values of a pen step are for no blade.
+#[test]
+fn a_blade_and_a_pen_write_no_blade_for_the_values() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let pen = NewTool::Pen {
+        name: "Pen".into(),
+        speed: 5,
+        force: 5,
+    };
+    s.add_tool(&m, pen, None).unwrap();
+    set(&mut s, json!({ "force": 14 }));
+    assert_eq!(first(&s).values_for, None, "one blade and a pen");
+    add_blade(&mut s, &m, 60.0, "60");
+    run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    set(&mut s, json!({ "force": 9 }));
+    assert_eq!((first(&s).force, &first(&s).values_for), (Some(9), &None));
+    run(&mut s, "steps.set", json!({ "id": 1, "tool": "blade" }));
+    set(&mut s, json!({ "force": 9 }));
+    assert_eq!(first(&s).values_for.as_deref(), Some(RATCHET));
+}
+
+/// The values a preset change took come back with whose they are: that goes
+/// with the force, whatever the person typed since.
+#[test]
+fn the_design_back_brings_back_whose_the_force_is() {
+    // What was typed for the ratchet blade, what for the other one after
+    // the change, and whose the values are in the end.
+    for (was, since, theirs) in [
+        (json!({ "force": 14 }), Value::Null, false),
+        (json!({ "force": 14 }), json!({ "speed": 4 }), false),
+        (json!({ "force": 14 }), json!({ "force": 9 }), true),
+        (json!({ "speed": 3 }), Value::Null, false),
+        (json!({ "speed": 3 }), json!({ "speed": 4 }), true),
+    ] {
+        let d = dirs();
+        let (mut s, m) = ready(&d);
+        let sixty = add_blade(&mut s, &m, 60.0, "60");
+        set(&mut s, was.clone());
+        let before = s.doc().document.job.clone();
+        set(&mut s, json!({ "clear": true }));
+        let after = s.doc().document.job.clone();
+        assert_eq!(first(&s).values_for, None);
+        if !since.is_null() {
+            pick(&mut s, 0, &sixty);
+            set(&mut s, since.clone());
+            pick(&mut s, 0, RATCHET);
+        }
+        let doc = s.doc().id();
+        s.design_back(doc, &before, &after).unwrap();
+        let whose = if theirs { &*sixty } else { RATCHET };
+        assert_eq!(
+            first(&s).values_for.as_deref(),
+            Some(whose),
+            "{was} {since}"
+        );
+    }
+}
+
+/// The peel test in a new project cuts with the values of the design, and
+/// they stay those of their blade.
+#[test]
+fn a_test_project_takes_over_whose_the_values_are() {
+    use flatcraft_engine::test_project::{MatTest, open};
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60");
+    pick(&mut s, 0, &sixty);
+    set(&mut s, json!({ "force": 14 }));
+    open(&mut s, &MatTest::Peel).unwrap();
+    assert_eq!(s.docs.len(), 2);
+    let step = first(&s);
+    assert_eq!(
+        (step.force, step.values_for.as_deref()),
+        (Some(14), Some(&*sixty))
+    );
+}
+
+/// A job built before it is frozen, like the offset series, is one of the
+/// blade of its step too, whatever blade is in the machine.
+#[test]
+fn a_built_job_has_the_blade_of_its_step() {
+    use flatcraft_engine::jobs::freeze::freeze_built;
+    let d = dirs();
+    // The offset series needs a preset that steers the knife.
+    let dir = d.config.path().join("plotters");
+    std::fs::create_dir_all(&dir).unwrap();
+    let preset = format!(
+        "id = \"mine\"\nname = \"mine\"\ninherits = \"{GPGL}\"\n\
+         knife_compensation = {{ Host = {{ offset_mm = 0.45, pivot_threshold_deg = 0.0 }} }}\n"
+    );
+    std::fs::write(dir.join("mine.toml"), preset).unwrap();
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60");
+    let list = &mut s.machines.list;
+    list.iter_mut().find(|x| x.id == m).unwrap().profile_id = "mine".into();
+    let machine = s.machines.get(&m).unwrap().clone();
+    run(&mut s, "job.set_plotter", json!({ "id": "mine" }));
+    for blade in [&*sixty, RATCHET] {
+        pick(&mut s, 0, blade);
+        set(&mut s, json!({ "force": 14 }));
+        let series = flatcraft_engine::calibrate::offset_series(&s, &[0.3, 0.5]).unwrap();
+        let job = freeze_built(&s, s.doc().id(), &machine, series.into(), None).unwrap();
+        assert_eq!(job.steps[0].blade.as_deref(), Some(blade));
+        assert_eq!(job.steps[0].step.values_for.as_deref(), Some(blade));
+        assert_eq!(job.steps[0].force, 14);
     }
 }
