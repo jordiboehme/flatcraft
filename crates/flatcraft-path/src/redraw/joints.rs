@@ -22,7 +22,7 @@ mod points;
 use arches::Arch;
 use kurbo::{Point, Vec2};
 
-use super::{Edges, Line, Path, Run, SAME_DEG, SAME_POINT, turn};
+use super::{Edges, Line, MAX_SAMPLES, Path, Run, SAME_DEG, SAME_POINT, STEP, turn};
 use crate::skeleton::{End, Skeleton};
 
 /// A sharp corner lies at most this many `w` from its runs: the edges
@@ -742,6 +742,18 @@ impl<'a> Net<'a> {
 /// Whether `side` is the beginning of its piece.
 fn is_start(side: usize) -> bool {
     side.is_multiple_of(2)
+}
+
+/// How far the straight way from `a` to `z` lies inside the letter where it
+/// is nearest to the edge. It is asked at every quarter of a step, so the tip
+/// of a notch between two of those points makes no difference.
+fn least_depth(edges: &Edges, a: Point, z: Point, w: f64) -> f64 {
+    let steps = (4.0 * a.distance(z) / (STEP * w))
+        .ceil()
+        .clamp(1.0, MAX_SAMPLES) as usize;
+    let at = |k: usize| a.lerp(z, k as f64 / steps as f64);
+    let depths = (0..=steps).map(|k| edges.depth(at(k)));
+    depths.fold(f64::INFINITY, f64::min)
 }
 
 /// Whether `line` is upright or level.

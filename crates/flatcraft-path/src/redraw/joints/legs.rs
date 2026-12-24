@@ -8,9 +8,9 @@
 use kurbo::Point;
 
 use super::super::curves::{Dot, Stroke};
-use super::{CLEAR, is_upright};
+use super::{CLEAR, is_upright, least_depth};
 use crate::grid::segment_distance;
-use crate::redraw::{Edges, Line, MAX_SAMPLES, STEP, turn};
+use crate::redraw::{Edges, Line, turn};
 
 /// A leg turns less than this at each of its kinks, degrees...
 const KINK_DEG: f64 = 15.0;
@@ -65,12 +65,7 @@ fn end_of_leg(dots: &[Dot], from: usize) -> usize {
 fn is_straight(leg: &[Dot], edges: &Edges, w: f64) -> bool {
     let (a, z) = (leg[0].at, leg[leg.len() - 1].at);
     let kinks = &leg[1..leg.len() - 1];
-    let depth = |a: Point, z: Point| {
-        let steps = (a.distance(z) / (STEP * w)).ceil().clamp(1.0, MAX_SAMPLES) as usize;
-        let at = |k: usize| a.lerp(z, k as f64 / steps as f64);
-        let depths = (0..=steps).map(|k| edges.depth(at(k)));
-        depths.fold(f64::INFINITY, f64::min)
-    };
+    let depth = |a: Point, z: Point| least_depth(edges, a, z, w);
     !kinks.is_empty()
         && kinks
             .iter()
@@ -152,6 +147,19 @@ mod tests {
             let bent = along(&[(4.0, 40.0), (4.0, 40.0 + deg)]);
             assert_eq!(left(&bent).len(), points, "{deg}");
         }
+    }
+
+    #[test]
+    fn one_kink_too_far_off_is_enough() {
+        // The first kink lies 0.17 beside the straight line, the second one
+        // 0.34. The straight line may leave out neither.
+        let bent = along(&[(2.0, 40.0), (2.0, 40.0), (2.0, 54.0)]);
+        let line = |p: [f64; 2]| {
+            let [a, z] = [bent[0], bent[3]].map(|p| Point::new(p[0], p[1]));
+            segment_distance(Point::new(p[0], p[1]), a, z)
+        };
+        assert!(line(bent[1]) < KINK_OFF && line(bent[2]) > KINK_OFF);
+        assert_eq!(left(&bent), bent);
     }
 
     #[test]

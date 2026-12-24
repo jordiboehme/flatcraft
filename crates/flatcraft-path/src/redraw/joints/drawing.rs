@@ -64,10 +64,15 @@ impl Net<'_> {
         strokes.extend(added);
         remove_doubled_ends(&mut strokes, &mut junctions, self.w);
         legs::straighten(&mut strokes, self.edges, self.w);
-        if self.bows && !bows::bow(&mut strokes, &mut junctions, self.edges, self.w) {
+        let bows = if self.bows {
+            bows::bow(&mut strokes, &mut junctions, self.w)?
+        } else {
+            Vec::new()
+        };
+        curves::smooth(&mut strokes, &mut junctions, self.w);
+        if !bows::are_inside(&bows, &strokes, self.edges, self.w) {
             return None;
         }
-        curves::smooth(&mut strokes, &mut junctions, self.w);
         let point = |p: Point| [p.x, p.y];
         Some(Skeleton {
             branches: strokes

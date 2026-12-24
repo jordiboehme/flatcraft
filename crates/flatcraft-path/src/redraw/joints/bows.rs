@@ -16,10 +16,10 @@
 //! All arches of a piece do that or none, so the two joints of a "b" and
 //! the arches of an "m" look alike.
 
-use kurbo::{ParamCurve as _, Point, QuadBez};
+use kurbo::{ParamCurve as _, Point, QuadBez, Vec2};
 
 use super::super::curves::{Dot, Stroke, Way};
-use super::{CLEAR, arches::BAR_DEG};
+use super::{CLEAR, arches::BAR_DEG, least_depth};
 use crate::redraw::{Edges, SAME_DEG};
 use crate::skeleton::End;
 
@@ -33,6 +33,26 @@ const ROOM: f64 = 0.5;
 /// degrees.
 const PIECES: usize = 10;
 
+/// A stroke that leaves its stem as flat as a bar is an arch when it turns
+/// at least this far towards the stem, degrees...
+const FLAT_TURN_DEG: f64 = 10.0;
+
+/// ...within this many `w` behind its first way. The bar of an "E" goes
+/// straight on or ends before that.
+const TURNS_WITHIN: f64 = 3.0;
+
+/// A stem leans at most this far from upright, or a level one from level,
+/// degrees. A stroke that leans more is the arm of a "K" or an "&".
+pub(super) const LEAN_DEG: f64 = 25.0;
+
+/// The way of a stroke from a joint that slid to its arch.
+pub(super) struct Bow {
+    stroke: usize,
+    at_start: bool,
+    /// How far the arch begins from the joint.
+    long: f64,
+}
+
 /// A stroke at a junction.
 struct Arm {
     stroke: usize,
@@ -41,47 +61,87 @@ struct Arm {
     next: Dot,
 }
 
-/// Lets every arch leave its stem in a curve. `false` when one has no room
-/// for that: then `strokes` and `junctions` are no longer of use.
-pub(super) fn bow(strokes: &mut [Stroke], junctions: &mut [Point], edges: &Edges, w: f64) -> bool {
-    (0..junctions.len()).all(|j| bow_at(strokes, j, &mut junctions[j], edges, w))
+/// Lets every arch leave its stem in a curve and gives those curves.
+/// `None` when one has no room for that: then `strokes` and `junctions` are
+/// no longer of use.
+pub(super) fn bow(strokes: &mut [Stroke], junctions: &mut [Point], w: f64) -> Option<Vec<Bow>> {
+    let mut bows = Vec::new();
+    for (j, joint) in junctions.iter_mut().enumerate() {
+        bows.extend(bow_at(strokes, j, joint, w)?);
+    }
+    Some(bows)
 }
 
-/// The same at the junction `j`, which lies at `joint`.
-fn bow_at(strokes: &mut [Stroke], j: usize, joint: &mut Point, edges: &Edges, w: f64) -> bool {
+/// Whether all `bows` stay inside the letter as they are drawn at the end.
+pub(super) fn are_inside(bows: &[Bow], strokes: &[Stroke], edges: &Edges, w: f64) -> bool {
+    bows.iter().all(|bow| {
+        let dots = strokes[bow.stroke].seen_from(bow.at_start);
+        let mut left = bow.long;
+        dots.windows(2).all(|way| {
+            let (a, z) = (way[0].at, way[1].at);
+            let long = a.distance(z);
+            let z = if long > left {
+                a.lerp(z, left / long)
+            } else {
+                z
+            };
+            let inside = left <= 0.0 || least_depth(edges, a, z, w) >= CLEAR * w;
+            left -= long;
+            inside
+        })
+    })
+}
+
+/// Lets the arches at the junction `j` do that, which lies at `joint`.
+fn bow_at(strokes: &mut [Stroke], j: usize, joint: &mut Point, w: f64) -> Option<Vec<Bow>> {
     let arms = arms(strokes, j);
     let old = *joint;
     let u = |a: &Arm| (a.next.at - old).normalize();
     let of_way = |way: Way| arms.iter().filter(move |a| a.next.way == way);
     // The part of the stem on the side each arch comes from. A bar comes
-    // from none: it is square to its stem or, in a letter that leans, level.
+    // from none: it is square to its stem or, in a letter that leans, level,
+    // and goes on like that.
     let square = BAR_DEG.to_radians().cos();
     let comes_from = |arch: &Arm| {
-        let behind = |a: &&Arm| u(a).dot(u(arch)) < -square;
-        let stem = of_way(Way::Straight).find(behind).map(|a| a.next.at);
-        stem.filter(|_| u(arch).y.abs() > square)
+        let out = u(arch);
+        let with = |a: &&Arm| u(a).dot(out);
+        let stem = of_way(Way::Straight).min_by(|a, b| with(a).total_cmp(&with(b)))?;
+        let (along, back) = (u(stem), -with(&stem));
+        let leans = along.x.abs().min(along.y.abs()) > LEAN_DEG.to_radians().sin();
+        if leans || back <= 0.0 {
+            return None;
+        }
+        let flat = back <= square || out.y.abs() <= square;
+        let bar = flat && {
+            let line = strokes[arch.stroke].seen_from(arch.at_start);
+            turns_to(&line, along, w) < FLAT_TURN_DEG.to_radians()
+        };
+        (!bar).then_some(stem.next.at)
     };
     let mut stems = of_way(Way::Arch).map(comes_from);
     let Some(Some(stem)) = stems.next() else {
-        return true;
+        return Some(Vec::new());
     };
     // Arches from two sides cross here.
     if stems.any(|s| s != Some(stem)) {
-        return true;
+        return Some(Vec::new());
     }
     if stem.distance(old) < (SLIDE + ROOM) * w {
-        return false;
+        return None;
     }
     let along = (stem - old).normalize();
     let new = old + along * (SLIDE * w);
+    let mut bows = Vec::new();
     for arm in &arms {
         let mut over = Vec::new();
         if arm.next.way == Way::Arch {
             let curve = QuadBez::new(new, old.midpoint(arm.next.at), arm.next.at);
             over.extend((1..PIECES).map(|k| curve.eval(k as f64 / PIECES as f64)));
-            if over.iter().any(|p| edges.depth(*p) < CLEAR * w) {
-                return false;
-            }
+            bows.push(Bow {
+                stroke: arm.stroke,
+                at_start: arm.at_start,
+                long: new.distance(arm.next.at),
+            });
         } else if !(arm.next.is_straight() && along.cross(u(arm)).abs() < SAME_DEG.to_radians()) {
             // It bends into the stem and goes on along it.
             over.push(old);
@@ -89,7 +149,25 @@ fn bow_at(strokes: &mut [Stroke], j: usize, joint: &mut Point, edges: &Edges, w:
         end_at(&mut strokes[arm.stroke], arm.at_start, new, &over);
     }
     *joint = new;
-    true
+    Some(bows)
+}
+
+/// How far the stroke with the points `line` turns towards the side `side`
+/// behind its first way: from that way to where it is [`TURNS_WITHIN`] `w`
+/// later.
+fn turns_to(line: &[Dot], side: Vec2, w: f64) -> f64 {
+    let first = line[1].at - line[0].at;
+    let (mut at, mut left) = (line[1].at, TURNS_WITHIN * w);
+    for dot in &line[2..] {
+        let long = at.distance(dot.at);
+        if long >= left {
+            at = at.lerp(dot.at, left / long);
+            break;
+        }
+        (at, left) = (dot.at, left - long);
+    }
+    let on = at - line[1].at;
+    first.cross(on).atan2(first.dot(on)) * first.cross(side).signum()
 }
 
 /// The strokes that end at the junction `j`.
@@ -132,7 +210,6 @@ mod tests {
     use super::*;
     use crate::redraw::redraw;
     use crate::skeleton::Skeleton;
-    use kurbo::Vec2;
 
     type Ring = Vec<[f64; 2]>;
 
@@ -290,6 +367,132 @@ mod tests {
         }
     }
 
+    /// A stem 1 wide with a flat bowl on its right side, a "p" of a made-up
+    /// font: the hollow of the bowl begins `low` and `high` from its lower
+    /// and upper edge.
+    fn flat_p(low: f64, high: f64) -> Vec<Ring> {
+        let outer = outline(&format!(
+            "M0,-4 L1,-4 L1,{b} C1.5,0.1 2.2,0 3,0 C4.7,0 6,1.3 6,3 L6,5 C6,6.7 4.7,8 3,8 \
+             C2.2,8 1.5,7.9 1,{t} L1,12 L0,12 Z",
+            b = low - 1.0,
+            t = 9.0 - high,
+        ));
+        let hole = outline(&format!(
+            "M1,{low} L1,{t} C1.5,6.9 2.2,7 3,7 C4.1,7 5,6.1 5,5 L5,3 C5,1.9 4.1,1 3,1 \
+             C2.2,1 1.5,1.1 1,{low} Z",
+            t = 8.0 - high,
+        ));
+        vec![outer, hole]
+    }
+
+    /// The "h" of that font.
+    fn flat_h(high: f64) -> Ring {
+        outline(&format!(
+            "M0,0 L1,0 L1,{t} C1.5,6.9 2.2,7 3,7 C4.1,7 5,6.1 5,5 L5,0 L6,0 L6,5 \
+             C6,6.7 4.7,8 3,8 C2.2,8 1.5,7.9 1,{o} L1,12 L0,12 Z",
+            t = 8.0 - high,
+            o = 9.0 - high,
+        ))
+    }
+
+    /// "h", "b", "d", "p" and "q" of one font, whose bowls leave their stem
+    /// nearly level.
+    #[test]
+    fn the_flat_bowls_of_a_font_bow_alike() {
+        let letters = [
+            vec![flat_h(1.4)],
+            flat_p(1.4, 1.4),
+            // One joint is flat and the other is not.
+            flat_p(1.4, 1.6),
+            flat_p(1.6, 1.4),
+        ];
+        for rings in letters {
+            let round: Vec<_> = rings.iter().map(turned_round).collect();
+            for rings in [rings, round] {
+                let (straight, bowed, w) = both(&rings);
+                let bowed = bowed.expect("room for curves");
+                for (j, was) in straight.junctions.iter().enumerate() {
+                    let slid = (was[1] - bowed.junctions[j][1]).abs() / w;
+                    assert!((slid - SLIDE).abs() < 1e-6, "{j}: {slid}: {bowed:?}");
+                }
+            }
+        }
+    }
+
+    /// An "m" with strokes 2 wide, whose arches lie flat on its middle
+    /// stem.
+    fn bold_m() -> Ring {
+        outline(
+            "M0,0 L2,0 L2,5 C2,5.8 2.4,6.2 3.3,6.2 C4.2,6.2 4.5,5.8 4.5,5 L4.5,0 L6.5,0 \
+             L6.5,5.6 C6.8,6.1 7.3,6.2 7.8,6.2 C8.7,6.2 9,5.8 9,5 L9,0 L11,0 L11,5.4 \
+             C11,7.1 10,8 8.4,8 C7.4,8 6.6,7.8 6,7.4 C5.5,7.6 4.8,8 3.9,8 C3,8 2.4,7.7 2,7.2 \
+             L2,8 L0,8 Z",
+        )
+    }
+
+    #[test]
+    fn the_second_arch_of_a_bold_m_leaves_its_stem_too() {
+        let (_, bowed, w) = both(&[bold_m()]);
+        let bowed = bowed.expect("room for curves");
+        let middle = |j: &usize| (4.5..6.5).contains(&bowed.junctions[*j][0]);
+        let j = (0..bowed.junctions.len()).find(middle).expect("a joint");
+        let angle = leaves_right(&bowed, j, w);
+        assert!(angle < 50.0, "{angle}: {bowed:?}");
+    }
+
+    /// A "9" whose tail bends to the left beside its bowl.
+    #[test]
+    fn a_tail_that_bends_is_a_stem_for_the_bowl_beside_it() {
+        let outer = outline(
+            "M6,8 L6,2 C6,-0.75 5,-3 2.5,-3 L1,-3 L1,-2 L2.5,-2 C4.2,-2 5,-0.45 5,1 \
+             C4.5,0.1 3.8,0 3,0 C1.3,0 0,1.3 0,3 L0,5 C0,6.7 1.3,8 3,8 C3.8,8 4.5,7.9 5,7 L5,8 Z",
+        );
+        let hole = outline(
+            "M5,6 C4.5,6.9 3.8,7 3,7 C1.9,7 1,6.1 1,5 L1,3 C1,1.9 1.9,1 3,1 \
+             C3.8,1 4.5,1.1 5,2 Z",
+        );
+        let (straight, bowed, w) = both(&[outer, hole]);
+        let bowed = bowed.expect("room for curves");
+        assert_eq!(bowed.junctions.len(), 2, "{bowed:?}");
+        for (was, is) in straight.junctions.iter().zip(&bowed.junctions) {
+            let slid = (was[1] - is[1]).abs() / w;
+            assert!((slid - SLIDE).abs() < 0.05, "{slid}: {bowed:?}");
+        }
+    }
+
+    /// The curved arm that hangs from the shoulder of an "n".
+    #[test]
+    fn an_arm_that_hangs_from_a_shoulder_is_no_arch() {
+        let ring = outline(
+            "M0,0 L1,0 L1,5 C1,6.6 1.9,7 3,7 C4.1,7 5,6.1 5,5 L5,0 L6,0 L6,5 \
+             C7,4.7 8.2,3.8 9,0 L10,0.5 C9,5 7.5,6 5.8,6.1 C5.3,7.4 4.6,8 3,8 \
+             C1.8,8 1.3,7.7 1,7.2 L1,8 L0,8 Z",
+        );
+        let (straight, bowed, _) = both(&[ring]);
+        let bowed = bowed.expect("room for curves");
+        // The arm stays as it is, and so does its joint.
+        let arm = |s: &Skeleton| {
+            let far = |b: &&crate::skeleton::Branch| b.points.iter().any(|p| p[0] > 7.0);
+            s.branches.iter().find(far).expect("an arm").points.clone()
+        };
+        assert_eq!(arm(&bowed), arm(&straight));
+    }
+
+    /// An "m" that is turned lies like the bowls of a "B" and the "&".
+    #[test]
+    fn a_stroke_that_leans_too_far_is_no_stem() {
+        let turned = |deg: f64| -> Ring {
+            let (sin, cos) = deg.to_radians().sin_cos();
+            let turn = |p: &[f64; 2]| [cos * p[0] - sin * p[1], sin * p[0] + cos * p[1]];
+            m(8.0, 0.0).iter().map(turn).collect()
+        };
+        for deg in [24.0, -24.0, 26.0, -26.0, 40.0] {
+            let (straight, bowed, _) = both(&[turned(deg)]);
+            let same = bowed == Some(straight);
+            assert_eq!(same, deg.abs() > 25.0, "{deg}: {bowed:?}");
+        }
+    }
+
     /// The angle to an upright line at which a stroke leaves the junction
     /// `j` of `s` to the right.
     fn leaves_right(s: &Skeleton, j: usize, w: f64) -> f64 {
@@ -358,11 +561,72 @@ mod tests {
         }));
         let mut junctions = [o];
         let edges = Edges::of(std::slice::from_ref(ring), 1.0);
-        bow(&mut strokes, &mut junctions, &edges, 1.0).then_some((strokes, junctions[0]))
+        let bows = bow(&mut strokes, &mut junctions, 1.0)?;
+        are_inside(&bows, &strokes, &edges, 1.0).then_some((strokes, junctions[0]))
     }
 
     fn sheet() -> Ring {
         vec![[-9.0, -9.0], [9.0, -9.0], [9.0, 9.0], [-9.0, 9.0]]
+    }
+
+    /// Whether the joint of a stem that leans by `stem` degrees slides when
+    /// a stroke leaves it to the right, `first` degrees above level. That
+    /// goes 1 wide on and then turns down: `on` are its next ways, how long
+    /// and how much further down in degrees.
+    fn slides(stem: f64, first: f64, on: &[(f64, f64)]) -> bool {
+        let (o, here) = (Point::ORIGIN, End::Junction(0));
+        let up = Vec2::from_angle((90.0 - stem).to_radians()) * 5.0;
+        let mut dots = vec![Dot::curve(o)];
+        let (mut at, mut deg) = (o, first);
+        for (k, (long, down)) in [(1.0, 0.0)].iter().chain(on).enumerate() {
+            deg -= down;
+            at += Vec2::from_angle(deg.to_radians()) * *long;
+            dots.push(if k == 0 {
+                Dot::arch(at)
+            } else {
+                Dot::curve(at)
+            });
+        }
+        let ways = [
+            vec![Dot::curve(o), Dot::straight(o + up)],
+            vec![Dot::curve(o), Dot::straight(o - up)],
+            dots,
+        ];
+        let mut strokes = ways.map(|dots| Stroke {
+            dots,
+            start: here,
+            end: End::Free,
+        });
+        let mut junctions = [o];
+        assert!(bow(&mut strokes, &mut junctions, 1.0).is_some());
+        junctions[0] != o
+    }
+
+    #[test]
+    fn a_flat_stroke_that_goes_on_turning_is_no_bar() {
+        // Nearly square to its stem, and level on a stem that leans.
+        for (stem, first) in [(0.0, 10.0), (0.0, 2.0), (17.0, 0.0), (17.0, 10.0)] {
+            let bar = |down: f64| !slides(stem, first, &[(1.5, down), (1.5, down)]);
+            // Three stroke widths further on it has turned by one and a
+            // half times that.
+            assert!(bar(0.0) && bar(6.0), "{stem} {first}");
+            assert!(!bar(7.5) && !bar(30.0), "{stem} {first}");
+            // The other way round it does not come from this side.
+            assert!(bar(-30.0), "{stem} {first}");
+        }
+        // The hook at the end of a long bar.
+        assert!(!slides(0.0, 5.0, &[(3.0, 0.0), (3.0, 60.0)]));
+        assert!(slides(0.0, 5.0, &[(2.0, 0.0), (3.0, 60.0)]));
+        // A stroke that leaves its stem at a slant may turn as it likes.
+        assert!(slides(0.0, 30.0, &[(3.0, -20.0)]));
+    }
+
+    /// The leg of a "K" that begins on its arm.
+    #[test]
+    fn an_arm_that_leans_is_no_stem() {
+        for (lean, moves) in [(0.0, true), (24.0, true), (26.0, false), (45.0, false)] {
+            assert_eq!(slides(lean, 45.0 - lean, &[(1.0, 0.0)]), moves, "{lean}");
+        }
     }
 
     #[test]
@@ -383,28 +647,11 @@ mod tests {
     /// level.
     #[test]
     fn a_level_bar_on_a_stem_that_leans_stays() {
-        let lean = |deg: f64| {
-            let (o, u) = (Point::ORIGIN, Vec2::from_angle(deg.to_radians()));
-            let out = |dots: Vec<Dot>| Stroke {
-                dots,
-                start: End::Junction(0),
-                end: End::Free,
-            };
-            let mut strokes = vec![
-                out(vec![Dot::curve(o), Dot::straight(Point::new(2.0, 5.0))]),
-                out(vec![Dot::curve(o), Dot::straight(Point::new(-2.0, -5.0))]),
-                out(vec![
-                    Dot::curve(o),
-                    Dot::arch(o + u),
-                    Dot::curve(o + u * 2.0),
-                ]),
-            ];
-            let mut junctions = [o];
-            let edges = Edges::of(&[sheet()], 1.0);
-            assert!(bow(&mut strokes, &mut junctions, &edges, 1.0));
-            junctions[0] != o
-        };
-        assert_eq!([0.0, 17.0, 19.0].map(lean), [false, false, true]);
+        let on = [(1.0, 0.0)];
+        let moved = [0.0, 17.0, 19.0].map(|deg| slides(21.8, deg, &on));
+        assert_eq!(moved, [false, false, true]);
+        // Square to that stem, but not level.
+        assert!(!slides(21.8, -19.0, &on));
     }
 
     #[test]
@@ -418,6 +665,16 @@ mod tests {
         };
         let deep = |x: f64| bowed(&notch([x, 0.355]), &[[2.0, 2.0]]).is_some();
         assert!(deep(0.7) && !deep(0.62));
+        // The line lies nearer to the tip than any of its points.
+        let curve = QuadBez::new((0.0, -SLIDE), (1.0, 1.0), (2.0, 2.0));
+        let [a, b] = [3.0, 4.0].map(|k| curve.eval(k / PIECES as f64));
+        let across = (b - a).normalize();
+        let between = |by: f64| {
+            let tip = a.midpoint(b) + Vec2::new(across.y, -across.x) * by;
+            assert!(tip.distance(a).min(tip.distance(b)) > CLEAR);
+            bowed(&notch([tip.x, tip.y]), &[[2.0, 2.0]]).is_some()
+        };
+        assert!(between(0.07) && !between(0.03));
     }
 
     #[test]
@@ -441,12 +698,7 @@ mod tests {
             },
         ];
         let mut junctions = [o];
-        assert!(bow(
-            &mut strokes,
-            &mut junctions,
-            &Edges::of(&[sheet()], 1.0),
-            1.0
-        ));
+        assert!(bow(&mut strokes, &mut junctions, 1.0).is_some());
         let new = Point::new(0.0, -SLIDE);
         assert_eq!(junctions, [new]);
         let bend = [

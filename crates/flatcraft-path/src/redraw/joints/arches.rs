@@ -22,9 +22,9 @@
 
 use kurbo::{Point, Vec2};
 
-use super::{Arm, CLEAR, MEETS, Net, SHARP_REACH, crossing, is_start};
+use super::{Arm, CLEAR, Net, SHARP_REACH, bows::LEAN_DEG, crossing, is_start};
 use crate::grid::segment_distance;
-use crate::redraw::{Line, Path, RUN, STEP, TAPER_DEG, turn};
+use crate::redraw::{Line, Path, RUN, SAME_DEG, STEP, TAPER_DEG, turn};
 use crate::skeleton::End;
 
 /// The direction of an arch is read this many stem widths beside the stem:
@@ -488,15 +488,16 @@ impl Net<'_> {
 
     /// Finds the second arch of an "m". Its stem does not run through the
     /// joint `j`: the first arch ends there and bends into it. The line of
-    /// that one, read beside the stem, still goes far over the joint, and
-    /// that of the second one leads to it.
+    /// that one, read beside the stem, still goes far over the joint. The
+    /// second one may meet the stem where it likes and as flat as it likes:
+    /// it bows from the joint anyway.
     fn find_arch_at_shoulder(&mut self, j: usize) {
         let &[side] = &self.meetings[j].sides[..] else {
             return;
         };
         let (line, width) = (self.straight(side).line, self.straight(side).width);
-        // A bar is no stem: the waist of a "B" has two equal bowls.
-        if line.u.x.abs() > line.u.y.abs() {
+        // Neither the waist of a "B" nor the leg of an "&" is a stem.
+        if line.u.x.abs() > LEAN_DEG.to_radians().sin() {
             return;
         }
         let (at, out) = (self.meetings[j].at, self.out(side, &line));
@@ -512,14 +513,10 @@ impl Net<'_> {
         else {
             return;
         };
-        let (shoulder, (arm, way, arch, d, over)) = if a.4 > b.4 { (a, b) } else { (b, a) };
-        if shoulder.4 >= OVER
-            && over.abs() <= MEETS
-            && arch.u.dot(out) >= BAR_DEG.to_radians().cos()
-            && line.u.cross(shoulder.2.u) * line.u.cross(arch.u) < 0.0
-            && d <= self.room(arm, &way, arch.u)
-            && self.clear(at, arch.p)
-        {
+        let (shoulder, (arm, way, arch, d, _)) = if a.4 > b.4 { (a, b) } else { (b, a) };
+        // An arch rises from its stem. A stroke that goes back beside it hangs
+        // from the shoulder: the leg of a "K", the tail of a "y".
+        if shoulder.4 >= OVER && arch.u.dot(out) > SAME_DEG.to_radians().sin() {
             self.resumes[arm.branch][usize::from(!arm.at_start)] = Some(self.place(&way, d));
         }
     }
