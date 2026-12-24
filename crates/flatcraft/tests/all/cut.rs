@@ -3956,3 +3956,54 @@ fn the_cut_panel_scrolls_its_last_row_clear_of_send() {
         "the last row {last:?} and the Send block at {block}"
     );
 }
+
+/// Prepare shows the job that a send makes: the weed box of a step is that
+/// of its own blade, also for the alignment cut of the step before it.
+#[test]
+fn prepare_plans_each_step_with_the_blades_of_all() {
+    use flatcraft_engine::machine_tools::NewTool;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    steer(&dir, &s);
+    let m = common::held::add_machine(&s, "steered", "Steered", None);
+    let ring = |x: f64, y: f64, w: f64, h: f64| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="{x}" y="{y}" width="{w}" height="{h}" fill="none" stroke="black"/></svg>"#
+        )
+    };
+    let import = |svg: String| {
+        let new = json!({ "svg": svg, "name": "ring" });
+        run(&s, "object.import_svg", new)["id"].clone()
+    };
+    let wide = import(ring(7.0, 7.0, 84.0, 24.0));
+    let two = run(&s, "steps.add", json!({ "tool": "blade" }))["id"].clone();
+    run(&s, "object.set_step", json!({ "ids": [wide], "step": two }));
+    let weed = json!({ "step": two, "box": true, "margin_mm": 5.0 });
+    run(&s, "job.set_weeding", weed);
+    {
+        let mut s = s.lock().unwrap();
+        let new = NewTool::Blade {
+            angle_deg: 60.0,
+            offset_mm: 1.8,
+            name: "Wide".into(),
+        };
+        let id = s.add_tool(&m, new, Some(45.0)).unwrap();
+        s.doc_mut().document.job.steps[0].tool_id = Some(id);
+    }
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    for y in 36..46 {
+        let small = import(ring(40.0, f64::from(y), 6.0, 6.0));
+        run(&s, "object.set_step", json!({ "ids": [small], "step": 1 }));
+        run(&s, "steps.show", json!({ "id": 1, "active": true }));
+        h.run_plan();
+        let shown = app(&h).ui.cut.job().unwrap();
+        let g = s.lock().unwrap();
+        let m = g.machines.get(&m).unwrap().clone();
+        let job = flatcraft_engine::jobs::freeze(&g, g.doc().id(), &m, None, None).unwrap();
+        let sent = job.steps[0].result.as_ref().unwrap();
+        assert_eq!(shown.job.bytes, sent.job.bytes, "{y}");
+        drop(g);
+        run(&s, "object.delete", json!({ "ids": [small] }));
+    }
+}

@@ -37,6 +37,7 @@ use super::stored::{self, StoredJob, Unusable};
 use super::{drawn, freeze, send};
 use crate::cutlog::CutEntry;
 use crate::job::{display_name, slowest_corner, slows_at_corners};
+use crate::machine_tools::FIRST_BLADE;
 use crate::machines::{self, Machine, SaveTo};
 use crate::roll::mirrors_on_roll;
 use crate::session::{CommandError, Origin, Session};
@@ -716,16 +717,38 @@ pub fn rebuild(
 
 /// `step` with the blade of `machine` it was cut with, for a job from before
 /// the machine had a list of tools: the start check then asks for it when
-/// another one is in. A step that names its tool keeps it.
-fn with_its_blade(mut step: FrozenStep, machine: &Machine) -> FrozenStep {
-    if step.tool_id.is_none()
-        && step.tool.tool() == Tool::Blade
-        && let Some(blade) = machines::blade_of_cuts(machine, step.blade.as_deref())
-    {
-        step.tool_id = Some(blade.id.clone());
-        step.tool = step.tool.named(Some(blade.name.clone()));
+/// another one is in. A blade that is not in the list any more has its old id
+/// and no name. A step that names its tool keeps it.
+pub(super) fn with_its_blade(mut step: FrozenStep, machine: &Machine) -> FrozenStep {
+    if !lacks_its_blade(&step, machine) {
+        return step;
+    }
+    match machines::blade_of_cuts(machine, step.blade.as_deref()) {
+        Some(blade) => {
+            step.tool_id = Some(blade.id.clone());
+            step.tool = step.tool.named(Some(blade.name.clone()));
+        }
+        None => {
+            let id = step.blade.clone();
+            step.tool_id = Some(id.unwrap_or_else(|| FIRST_BLADE.into()));
+        }
     }
     step
+}
+
+/// Whether [`with_its_blade`] has something to say of `step`.
+pub(super) fn lacks_its_blade(step: &FrozenStep, machine: &Machine) -> bool {
+    step.tool_id.is_none() && step.tool.tool() == Tool::Blade && machine.blade_tool().is_some()
+}
+
+/// The line of a step whose blade is not in the list of `machine` any more.
+pub(super) fn blade_gone(step: &FrozenStep, machine: &Machine) -> Option<String> {
+    let id = step.tool_id.as_deref()?;
+    let gone = step.tool.tool() == Tool::Blade
+        && machine.blade_tool().is_some()
+        && machine.tool(id).is_none();
+    let name = step.tool.name().unwrap_or("blade");
+    gone.then(|| format!("The {name} of this job is not in the list of tools any more."))
 }
 
 fn medium_of<'a>(profile: &'a PlotterProfile, id: &str) -> Option<&'a Media> {

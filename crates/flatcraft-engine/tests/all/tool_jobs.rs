@@ -3,6 +3,7 @@
 
 use crate::common;
 
+use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,7 +24,7 @@ use flatcraft_engine::jobs::{
     Check, FrozenJob, JobId, JobState, Payload, Setup, StepState, ToolLine, TransportFactory,
     freeze,
 };
-use flatcraft_engine::machine_tools::{FIRST_BLADE, NewTool, ToolChange};
+use flatcraft_engine::machine_tools::{FIRST_BLADE, NewTool, RemovedTool, ToolChange};
 use flatcraft_engine::machines::{Machine, MachineId, Machines, blade_cut_m};
 use flatcraft_engine::materials::{Backing, StepAnswer, Through};
 use flatcraft_engine::session::{Origin, Session};
@@ -110,7 +111,7 @@ impl TransportFactory for Fake {
 }
 
 struct Bench {
-    d: Dirs,
+    d: Rc<Dirs>,
     s: Session,
     m: MachineId,
     fake: Fake,
@@ -128,8 +129,15 @@ fn bench(id: &str) -> Bench {
         s.machines.add(&preset.unwrap(), false)
     };
     s.machines.save(d.config.path()).unwrap();
+    window(Rc::new(d), s, m)
+}
+
+/// A window with the session `s`: transports that open nothing, and a design
+/// of one square for the machine `m`.
+fn window(d: Rc<Dirs>, mut s: Session, m: MachineId) -> Bench {
     let fake = Fake::default();
     s.use_transports(Box::new(fake.clone()));
+    let id = s.machines.get(&m).unwrap().profile_id.clone();
     let mut b = Bench { d, s, m, fake };
     run(&mut b.s, "job.set_plotter", json!({ "id": id }));
     import_svg(&mut b.s, "square", SQUARE);
@@ -138,6 +146,45 @@ fn bench(id: &str) -> Bench {
 }
 
 impl Bench {
+    /// Another window on the same machines, or this one after a restart.
+    fn window(&self) -> Bench {
+        let dir = self.d.config.path().to_path_buf();
+        let profiles = ProfileStore::load(&dir).unwrap();
+        let s = Session::new(profiles, Preferences::default(), false, dir);
+        window(Rc::clone(&self.d), s, self.m.clone())
+    }
+
+    /// The step of the design draws with a pen of no name.
+    fn any_pen(&mut self) {
+        let step = self.step_mut(1);
+        step.tool = Tool::Pen;
+        step.forget_tool();
+    }
+
+    /// The step of the design cuts with the blade `id`.
+    fn cuts_with(&mut self, id: &str) {
+        self.step_mut(1).tool = Tool::Blade;
+        self.pick(1, id);
+    }
+
+    /// [`Bench::window`] with this design's cap setting, cutting with `id`.
+    fn window_like(&self, id: &str) -> Bench {
+        let setting = self.s.doc().document.job.primary().blade_setting;
+        let mut b = self.window();
+        b.cuts_with(id);
+        b.step_mut(1).blade_setting = setting;
+        b
+    }
+
+    /// What the check of the design asks to take out and put in, now.
+    fn asks(&self) -> Option<String> {
+        let id = self.s.jobs.submit(self.frozen());
+        let c = self.check(id, 0);
+        self.s.jobs.cancel(id);
+        self.until("cancelled", id, |s| *s == JobState::Cancelled);
+        swap(&c.hand_actions).map(str::to_string)
+    }
+
     fn values(&mut self, step: u32) {
         let what = json!({ "id": step, "speed": 5, "force": 10, "passes": 1 });
         run(&mut self.s, "steps.set", what);
@@ -251,8 +298,15 @@ impl Bench {
         let id = self.s.jobs.submit(job);
         let mut checks = Vec::new();
         for i in 0..n {
-            checks.push(self.check(id, i));
-            self.start(id);
+            let c = self.check(id, i);
+            if c.changed_since.is_empty() {
+                self.start(id);
+            } else {
+                let jobs = &self.s.jobs;
+                jobs.start_as_then(id, i, &c.reason, &c.changed_since, Origin::User)
+                    .unwrap();
+            }
+            checks.push(c);
         }
         assert_eq!(self.ended(id), JobState::Done);
         checks
@@ -632,10 +686,8 @@ fn a_job_with_two_offsets_runs_again() {
             (b.offset_mm, &b.tool_id, &b.tool)
         );
     }
-    // What the tool is now changes nothing of it.
+    // Its name of now changes nothing of it.
     let m = b.m.clone();
-    b.s.change_tool(&m, &sixty, ToolChange::Offset(0.9))
-        .unwrap();
     b.s.change_tool(&m, &sixty, ToolChange::Name("Sharp one".into()))
         .unwrap();
     let checks = run_again(&b);
@@ -977,7 +1029,8 @@ fn a_new_blade_in_a_rating_is_that_of_the_step() {
     b.s.remove_tool(&b.m.clone(), &sixty).unwrap();
     let was = marks(&b);
     let saved = b.s.record_rating(&e.id, &[answer(1)], "", true).unwrap();
-    assert!(saved.warning.unwrap().contains("not noted"));
+    let warning = saved.warning.unwrap();
+    assert_eq!(warning.matches("The new blade was not noted:").count(), 1);
     assert_eq!(marks(&b), was);
 }
 
@@ -1124,4 +1177,708 @@ fn a_new_session_knows_what_is_in_the_machine() {
         ),
         (before.tool, before.tool_id, before.tool_name)
     );
+}
+
+// -------------------------------------------------- what is in the machine
+
+const FORTY_IN: &str = "Take out the pen and put in the 45° blade.";
+const SIXTY_OUT: &str = "Take out the 60° blade and put in the 45° blade.";
+const SIXTY_IN: &str = "Take out the 45° blade and put in the 60° blade.";
+
+/// A pen of no name stays in when a blade goes out of the list.
+#[test]
+fn a_removed_blade_leaves_the_pen_in() {
+    let mut b = bench(JINKA);
+    let sixty = b.blade(60.0, 0.38);
+    let first = b.first();
+    b.cuts_with(&sixty);
+    b.run(b.frozen());
+    b.any_pen();
+    b.run(b.frozen());
+    b.s.remove_tool(&b.m.clone(), &sixty).unwrap();
+    b.cuts_with(&first);
+    assert_eq!(b.asks().as_deref(), Some(FORTY_IN));
+}
+
+/// Another window drew with a pen of no name.
+#[test]
+fn the_pen_of_another_window_is_seen() {
+    let mut b = bench(JINKA);
+    b.blade(60.0, 0.38);
+    let first = b.first();
+    b.cuts_with(&first);
+    b.run(b.frozen());
+    let mut other = b.window();
+    other.any_pen();
+    other.run(other.frozen());
+    assert_eq!(b.asks().as_deref(), Some(FORTY_IN));
+}
+
+/// The person took the pen out and says so on the Machine tab.
+#[test]
+fn a_blade_the_person_put_in_after_a_pen_is_in() {
+    let mut b = bench(JINKA);
+    b.blade(60.0, 0.38);
+    let first = b.first();
+    b.cuts_with(&first);
+    b.run(b.frozen());
+    b.any_pen();
+    b.run(b.frozen());
+    b.cuts_with(&first);
+    assert_eq!(b.asks().as_deref(), Some(FORTY_IN));
+    b.s.put_tool_in(&b.m.clone(), &first).unwrap();
+    assert_eq!(b.asks(), None);
+}
+
+/// Undo of "Remove tool" brings the blade back into the list. It is in the
+/// machine only while nothing else went in, or was said to be in.
+#[test]
+fn an_undo_after_another_tool_went_in_leaves_that_one_in() {
+    for by_a_job in [true, false] {
+        let mut b = bench(JINKA);
+        let sixty = b.blade(60.0, 0.38);
+        let (m, first) = (b.m.clone(), b.first());
+        b.cuts_with(&sixty);
+        b.run(b.frozen());
+        let was = b.s.remove_tool(&m, &sixty).unwrap();
+        b.cuts_with(&first);
+        if by_a_job {
+            b.run(b.frozen());
+        } else {
+            b.s.put_tool_in(&m, &first).unwrap();
+        }
+        b.s.put_tool_back(&m, was).unwrap();
+        assert_eq!(b.asks(), None, "by a job: {by_a_job}");
+        b.cuts_with(&sixty);
+        assert_eq!(b.asks().as_deref(), Some(SIXTY_IN));
+    }
+}
+
+/// An old job ran again with a blade that is not in the list any more: after
+/// a restart it is still in the machine.
+#[test]
+fn a_blade_gone_from_the_list_is_in_after_a_restart() {
+    let (mut b, _, sixty) = kept();
+    let first = b.first();
+    b.s.remove_tool(&b.m.clone(), &sixty).unwrap();
+    run_again(&b);
+    let mut b = b.window();
+    b.cuts_with(&first);
+    assert_eq!(b.asks().as_deref(), Some(SIXTY_OUT));
+    // The next tool wins.
+    b.run(b.frozen());
+    let text = std::fs::read_to_string(b.d.config.path().join("machines.toml")).unwrap();
+    assert!(!text.contains(&sixty), "{text}");
+    let mut b = b.window();
+    b.cuts_with(&first);
+    assert_eq!(b.asks(), None);
+}
+
+/// What the steps of a walk do. `1` and `2` are two windows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Do {
+    /// A job of a window with a tool.
+    Job(usize, &'static str),
+    /// "It is in the machine" on the Machine tab of a window.
+    Tab(usize, &'static str),
+    Remove,
+    Undo,
+    Restart,
+    /// "Run it again" of a job that cut with the 60° blade.
+    Again,
+}
+
+const FORTY: &str = "the 45° blade";
+const SIXTY: &str = "the 60° blade";
+const FINE: &str = "Fineliner 0.4";
+const PEN: &str = "the pen";
+
+struct Walk {
+    windows: Vec<Bench>,
+    ids: [(&'static str, String); 3],
+    /// What really is in the machine.
+    is_in: &'static str,
+    listed: bool,
+    /// The removed blade, what was in before, and whether nothing was put in
+    /// since.
+    removed: Option<(RemovedTool, &'static str, bool)>,
+}
+
+impl Walk {
+    fn new() -> Self {
+        let mut b = bench(JINKA);
+        let sixty = b.blade(60.0, 0.38);
+        b.cuts_with(&sixty);
+        write(&b, &b.frozen());
+        let fine = b.pen(FINE);
+        let first = b.first();
+        Self {
+            windows: vec![b.window(), b.window()],
+            ids: [(FORTY, first), (SIXTY, sixty), (FINE, fine)],
+            is_in: FORTY,
+            listed: true,
+            removed: None,
+        }
+    }
+
+    fn id(&self, tool: &str) -> String {
+        let one = self.ids.iter().find(|(name, _)| *name == tool);
+        one.unwrap().1.clone()
+    }
+
+    fn now_in(&mut self, tool: &'static str) {
+        self.is_in = tool;
+        if let Some((_, _, untouched)) = &mut self.removed {
+            *untouched = false;
+        }
+    }
+
+    /// What the check has to ask before `tool`.
+    fn wants(&self, tool: &str) -> Option<String> {
+        let same = self.is_in == tool || (tool == PEN && self.is_in == FINE);
+        (!same).then(|| format!("Take out {} and put in {tool}.", self.is_in))
+    }
+
+    fn design(&mut self, w: usize, tool: &str) {
+        if tool == PEN {
+            return self.windows[w - 1].any_pen();
+        }
+        let id = self.id(tool);
+        let b = &mut self.windows[w - 1];
+        b.step_mut(1).tool = if tool == FINE { Tool::Pen } else { Tool::Blade };
+        b.pick(1, &id);
+    }
+
+    /// `Ok(false)`: nobody can do this now. An error: the check was wrong.
+    fn step(&mut self, what: Do) -> Result<bool, String> {
+        let m = self.windows[0].m.clone();
+        let gone = |tool: &str| tool == SIXTY && !self.listed;
+        match what {
+            Do::Job(_, tool) | Do::Tab(_, tool) if gone(tool) => return Ok(false),
+            Do::Job(w, tool) => {
+                self.design(w, tool);
+                let b = &self.windows[w - 1];
+                let c = b.run(b.frozen()).remove(0);
+                self.right(tool, &c)?;
+                self.now_in(tool);
+            }
+            Do::Tab(w, tool) => {
+                let id = self.id(tool);
+                self.windows[w - 1].s.put_tool_in(&m, &id).unwrap();
+                self.now_in(tool);
+            }
+            Do::Remove if self.listed => {
+                let id = self.id(SIXTY);
+                let was = self.windows[0].s.remove_tool(&m, &id).unwrap();
+                self.removed = Some((was, self.is_in, true));
+                self.listed = false;
+                if self.is_in == SIXTY {
+                    // By the design the first blade counts as in.
+                    self.is_in = FORTY;
+                }
+            }
+            Do::Undo => {
+                let Some((was, before, untouched)) = self.removed.take() else {
+                    return Ok(false);
+                };
+                self.windows[0].s.put_tool_back(&m, was).unwrap();
+                self.listed = true;
+                if untouched {
+                    self.is_in = before;
+                }
+            }
+            Do::Restart => {
+                self.windows[0] = self.windows[0].window();
+                self.removed = None;
+            }
+            Do::Again => {
+                let c = run_again(&self.windows[0]).remove(0);
+                self.right(SIXTY, &c)?;
+                self.now_in(SIXTY);
+            }
+            Do::Remove => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn right(&self, tool: &str, c: &Check) -> Result<(), String> {
+        let (asked, wanted) = (swap(&c.hand_actions), self.wants(tool));
+        if asked == wanted.as_deref() {
+            return Ok(());
+        }
+        Err(format!("asked {asked:?}, not {wanted:?}"))
+    }
+
+    /// Both windows ask the right thing before both blades and the pen.
+    fn probe(&mut self) -> Result<(), String> {
+        for (w, tool) in [(1, FORTY), (2, FORTY), (1, PEN), (1, SIXTY)] {
+            if tool == SIXTY && !self.listed {
+                continue;
+            }
+            self.design(w, tool);
+            let (asked, wanted) = (self.windows[w - 1].asks(), self.wants(tool));
+            if asked != wanted {
+                return Err(format!("then window {w} asked {asked:?}, not {wanted:?}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whatever happened, the next check asks for what is really in the machine.
+#[test]
+fn the_check_knows_what_is_in_after_any_sequence() {
+    let all = [
+        Do::Job(1, FORTY),
+        Do::Job(1, SIXTY),
+        Do::Job(1, FINE),
+        Do::Job(1, PEN),
+        Do::Job(2, FORTY),
+        Do::Job(2, PEN),
+        Do::Tab(1, FORTY),
+        Do::Tab(1, SIXTY),
+        Do::Tab(1, FINE),
+        Do::Tab(2, FORTY),
+        Do::Remove,
+        Do::Undo,
+        Do::Restart,
+        Do::Again,
+    ];
+    let mut walks: Vec<Vec<Do>> = Vec::new();
+    for a in all {
+        for b in all {
+            walks.push(vec![a, b]);
+        }
+    }
+    // Around a removed blade, longer ones.
+    let first = [Do::Job(1, SIXTY), Do::Job(1, PEN), Do::Tab(1, FINE)];
+    let between = [
+        Do::Job(1, FORTY),
+        Do::Job(1, PEN),
+        Do::Job(2, PEN),
+        Do::Tab(1, FORTY),
+        Do::Tab(2, FORTY),
+        Do::Restart,
+        Do::Again,
+    ];
+    for a in first {
+        for b in between {
+            for last in [Do::Undo, Do::Restart, Do::Again, Do::Tab(1, FORTY)] {
+                walks.push(vec![a, Do::Remove, b, last]);
+            }
+        }
+    }
+    walks.push(vec![
+        Do::Job(1, SIXTY),
+        Do::Job(1, PEN),
+        Do::Remove,
+        Do::Undo,
+        Do::Again,
+        Do::Restart,
+    ]);
+    let next = Mutex::new(walks.iter());
+    let wrong = Mutex::new(Vec::new());
+    std::thread::scope(|threads| {
+        for _ in 0..4 {
+            threads.spawn(|| {
+                loop {
+                    let Some(walk) = next.lock().unwrap().next() else {
+                        return;
+                    };
+                    let mut w = Walk::new();
+                    let done = walk
+                        .iter()
+                        .try_fold(true, |on, what| if on { w.step(*what) } else { Ok(false) });
+                    let done = done.and_then(|on| if on { w.probe() } else { Ok(()) });
+                    if let Err(why) = done {
+                        wrong.lock().unwrap().push(format!("{walk:?}: {why}"));
+                    }
+                }
+            });
+        }
+    });
+    let mut wrong = wrong.into_inner().unwrap();
+    wrong.sort();
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The person changes the tool, or another window does, while a check is
+/// open: the go for the old check starts nothing.
+#[test]
+fn another_tool_while_the_check_is_open_asks_again() {
+    let mut b = bench(JINKA);
+    let sixty = b.blade(60.0, 0.38);
+    let first = b.first();
+    b.cuts_with(&first);
+    let id = b.s.jobs.submit(b.frozen());
+    assert_eq!(swap(&b.check(id, 0).hand_actions), None);
+    let mut other = b.window();
+    other.s.put_tool_in(&b.m, &sixty).unwrap();
+    b.start(id);
+    let asks = |s: &JobState| match s {
+        JobState::Waiting(c) => swap(&c.hand_actions) == Some(SIXTY_OUT),
+        _ => false,
+    };
+    b.until("the new check", id, asks);
+    assert!(b.sent().is_empty());
+    b.start(id);
+    assert_eq!(b.ended(id), JobState::Done);
+}
+
+/// The same while a step runs: the next one asks, also when it would start
+/// by itself, and what the person said stays after the job.
+#[test]
+fn another_tool_during_a_step_is_seen_by_the_next() {
+    // A send-only plotter waits before every step, the Cameo does not.
+    for (preset, pause) in [(JINKA, true), (JINKA, false), (CAMEO, true), (CAMEO, false)] {
+        let mut b = bench(preset);
+        let sixty = b.blade(60.0, 0.38);
+        let (m, first) = (b.m.clone(), b.first());
+        let name = b.saved().tools[0].name.clone();
+        let wanted = format!("Take out the 60° blade and put in the {name}.");
+        let two = b.step("blade");
+        b.pick(1, &first);
+        b.pick(two, &first);
+        b.step_mut(two).pause_before = pause;
+        b.fake.with(|s| s.hold = true);
+        let id = b.s.jobs.submit(b.frozen());
+        b.check(id, 0);
+        b.start(id);
+        let sends = |s: &JobState| matches!(s, JobState::Running { .. });
+        b.until("running", id, sends);
+        while b.sent().is_empty() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        b.s.put_tool_in(&m, &sixty).unwrap();
+        b.fake.with(|s| s.hold = false);
+        assert_eq!(swap(&b.check(id, 1).hand_actions), Some(&*wanted));
+        b.s.jobs.stop(id);
+        b.ended(id);
+        assert_eq!(
+            b.asks().as_deref(),
+            Some(&*wanted),
+            "{preset}, pause {pause}"
+        );
+    }
+}
+
+/// What the person says during the last step stays after the job.
+#[test]
+fn the_end_of_a_job_changes_no_tool() {
+    let mut b = bench(JINKA);
+    let sixty = b.blade(60.0, 0.38);
+    b.any_pen();
+    b.fake.with(|s| s.hold = true);
+    let id = b.s.jobs.submit(b.frozen());
+    b.check(id, 0);
+    b.start(id);
+    while b.sent().is_empty() {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    b.s.put_tool_in(&b.m.clone(), &sixty).unwrap();
+    b.fake.with(|s| s.hold = false);
+    assert_eq!(b.ended(id), JobState::Done);
+    b.cuts_with(&sixty);
+    assert_eq!(b.asks(), None);
+}
+
+/// A job that waits since before the machine had a list was made for the
+/// blade of then: with another one in, its check asks for that.
+#[test]
+fn a_job_from_before_the_list_asks_for_the_blade_of_then() {
+    let mut b = bench(JINKA);
+    let job = b.frozen();
+    assert_eq!(job.steps[0].tool_id, None);
+    let ahead = b.s.jobs.submit(job.clone());
+    let id = b.s.jobs.submit(job);
+    b.check(ahead, 0);
+    let sixty = b.blade(60.0, 0.38);
+    b.s.put_tool_in(&b.m.clone(), &sixty).unwrap();
+    b.s.jobs.cancel(ahead);
+    let c = b.check(id, 0);
+    assert_eq!(swap(&c.hand_actions), Some(SIXTY_OUT));
+    b.start(id);
+    assert_eq!(b.ended(id), JobState::Done);
+    assert_eq!(b.saved().blade.as_deref(), Some(FIRST_BLADE));
+}
+
+/// machines.toml cannot be read or written while a step starts: this window
+/// knows all the same what is in, until the person says something else.
+#[test]
+fn a_failed_write_does_not_forget_the_tool() {
+    use std::os::unix::fs::PermissionsExt;
+    for broken in [true, false] {
+        for later in [true, false] {
+            let mut b = bench(JINKA);
+            let sixty = b.blade(60.0, 0.38);
+            let (m, first) = (b.m.clone(), b.first());
+            b.cuts_with(&sixty);
+            let job = b.frozen();
+            let dir = b.d.config.path().to_path_buf();
+            let file = dir.join("machines.toml");
+            let good = std::fs::read(&file).unwrap();
+            let rights = |mode| {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            let mend = || {
+                rights(0o755);
+                std::fs::write(&file, &good).unwrap();
+            };
+            b.fake.with(|s| s.hold = true);
+            let id = b.s.jobs.submit(job);
+            b.check(id, 0);
+            if broken {
+                std::fs::write(&file, "[[machine").unwrap();
+            } else {
+                rights(0o555);
+            }
+            b.start(id);
+            while b.sent().is_empty() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if !later {
+                mend();
+            }
+            b.fake.with(|s| s.hold = false);
+            assert_eq!(b.ended(id), JobState::Done);
+            if later {
+                mend();
+            } else {
+                // The end of the job wrote it down after all.
+                let saved = b.saved().blade;
+                assert_eq!(saved.as_deref(), Some(&*sixty), "broken {broken}");
+            }
+            b.cuts_with(&first);
+            let what = format!("broken {broken}, later {later}");
+            assert_eq!(b.asks().as_deref(), Some(SIXTY_OUT), "{what}");
+            b.s.put_tool_in(&m, &first).unwrap();
+            assert_eq!(b.asks(), None, "{what}");
+        }
+    }
+}
+
+/// The setting of a cap belongs to its blade.
+#[test]
+fn the_cap_of_another_blade_is_not_named() {
+    let cap = |b: &Bench| {
+        let id = b.s.jobs.submit(b.frozen());
+        let lines = b.check(id, 0).hand_actions;
+        b.s.jobs.cancel(id);
+        b.until("cancelled", id, |s| *s == JobState::Cancelled);
+        lines.into_iter().find(|l| l.contains("blade cap"))
+    };
+    let turned = Some("Turn the blade cap from 3 to 5.".to_string());
+    // The job ran before the machine had a list.
+    let mut b = bench(JINKA);
+    b.step_mut(1).blade_setting = Some(3);
+    b.run(b.frozen());
+    b.step_mut(1).blade_setting = Some(5);
+    assert_eq!(cap(&b), turned);
+    let sixty = b.blade(60.0, 0.38);
+    let (m, first) = (b.m.clone(), b.first());
+    b.cuts_with(&first);
+    assert_eq!(cap(&b), turned, "the same blade");
+    b.s.put_tool_in(&m, &sixty).unwrap();
+    b.cuts_with(&sixty);
+    assert_eq!(cap(&b), None, "put in on the Machine tab");
+    b.s.put_tool_in(&m, &sixty).unwrap();
+    // The same after a job with the list, and for a removed blade.
+    b.step_mut(1).blade_setting = Some(3);
+    b.run(b.frozen());
+    b.step_mut(1).blade_setting = Some(5);
+    assert_eq!(cap(&b), turned);
+    assert_eq!(cap(&b.window_like(&sixty)), turned, "after a restart");
+    b.s.remove_tool(&m, &sixty).unwrap();
+    b.cuts_with(&first);
+    assert_eq!(cap(&b), None, "removed");
+    assert_eq!(cap(&b.window_like(&first)), None, "removed, restart");
+}
+
+#[test]
+fn a_blade_step_takes_the_pen_out() {
+    let mut b = bench(JINKA);
+    let fine = b.pen("Fineliner 0.4");
+    let first = b.first();
+    b.any_pen();
+    b.pick(1, &fine);
+    b.run(b.frozen());
+    assert_eq!(b.saved().pen_in.as_deref(), Some(&*fine));
+    b.cuts_with(&first);
+    b.run(b.frozen());
+    assert_eq!(b.saved().pen_in, None);
+}
+
+#[test]
+fn a_renamed_tool_goes_by_its_new_name() {
+    let mut b = bench(JINKA);
+    let sixty = b.blade(60.0, 0.38);
+    let (m, first) = (b.m.clone(), b.first());
+    b.cuts_with(&sixty);
+    b.run(b.frozen());
+    let name = ToolChange::Name("Sharp one".into());
+    b.s.change_tool(&m, &sixty, name).unwrap();
+    b.cuts_with(&first);
+    assert_eq!(
+        b.asks().as_deref(),
+        Some("Take out the Sharp one and put in the 45° blade.")
+    );
+}
+
+/// The blade of a kept job has another offset now: the job keeps its own,
+/// and its check says so once, for the step with that blade.
+#[test]
+fn run_it_again_names_the_changed_offset_of_its_blade() {
+    let (mut b, job, sixty) = kept();
+    let m = b.m.clone();
+    b.s.change_tool(&m, &sixty, ToolChange::Offset(0.9))
+        .unwrap();
+    let checks = run_again(&b);
+    assert_eq!(checks[0].changed_since, Vec::<String>::new());
+    assert_eq!(
+        checks[1].changed_since,
+        [
+            "Blade compensation was FlatCraft's (0.38 mm) and is FlatCraft's (0.90 mm) now. This job keeps FlatCraft's (0.38 mm)."
+        ]
+    );
+    assert_eq!(b.sent(), bytes(&job));
+    // The first blade got an offset of its own since.
+    let first = b.first();
+    b.s.change_tool(&m, &sixty, ToolChange::Offset(0.38))
+        .unwrap();
+    b.s.change_tool(&m, &first, ToolChange::Offset(0.5))
+        .unwrap();
+    let checks = run_again(&b);
+    assert_eq!(checks[0].changed_since.len(), 1, "{checks:?}");
+    assert_eq!(checks[1].changed_since, Vec::<String>::new());
+    assert_eq!(b.sent()[2..], bytes(&job));
+}
+
+/// The blade of a kept job is not in the list any more.
+#[test]
+fn run_it_again_says_that_its_blade_is_gone() {
+    let (mut b, job, sixty) = kept();
+    let m = b.m.clone();
+    b.s.remove_tool(&m, &sixty).unwrap();
+    let checks = run_again(&b);
+    assert_eq!(checks[0].changed_since, Vec::<String>::new());
+    assert_eq!(
+        checks[1].changed_since,
+        ["The 60° blade of this job is not in the list of tools any more."]
+    );
+    assert_eq!(b.sent(), bytes(&job));
+
+    // A job from before the list names no blade.
+    let mut b = bench(JINKA);
+    write(&b, &b.frozen());
+    let sixty = b.blade(60.0, 0.38);
+    let m = b.m.clone();
+    b.s.remove_tool(&m, FIRST_BLADE).unwrap();
+    b.s.put_tool_in(&m, &sixty).unwrap();
+    let c = run_again(&b).remove(0);
+    assert_eq!(
+        c.changed_since,
+        ["The blade of this job is not in the list of tools any more."]
+    );
+    assert_eq!(
+        swap(&c.hand_actions),
+        Some("Take out the 60° blade and put in the blade.")
+    );
+}
+
+/// An entry of 0.4.0 of a job that only drew wears no blade.
+#[test]
+fn an_old_pen_job_counts_no_metres() {
+    let mut b = bench(JINKA);
+    b.blade(60.0, 0.38);
+    let first = b.first();
+    let mut e = sample(&b);
+    mark(&mut b, &[&first]);
+    let from = b.metres(Some(&first)).unwrap();
+    log_old(&b, &e, None, 5.0);
+    near(b.metres(Some(&first)), from + 5.0);
+    for s in &mut e.steps {
+        s.tool = Tool::Pen;
+    }
+    log_old(&b, &e, None, 7.0);
+    near(b.metres(Some(&first)), from + 5.0);
+}
+
+/// The preset got a material machine file after the list was made: the
+/// first blade still has its old id there, and its cuts that of the file.
+#[test]
+fn the_first_blade_has_the_id_of_the_machine_file_in_the_log() {
+    let mut b = bench(CAMEO);
+    b.blade(60.0, 0.38);
+    let of_the_file = b.first();
+    assert_ne!(of_the_file, FIRST_BLADE);
+    let mut all = Machines::read(b.d.config.path()).unwrap();
+    let m = all.list.iter_mut().find(|m| m.id == b.m).unwrap();
+    m.tools[0].id = FIRST_BLADE.into();
+    m.tools[0].new_blade_at = Some("2026-01-01T00:00:00Z".into());
+    m.blade = Some(FIRST_BLADE.into());
+    all.save(b.d.config.path()).unwrap();
+    let mut b = b.window();
+    b.cuts_with(FIRST_BLADE);
+    b.run(b.frozen());
+    let log = b.s.cut_log();
+    let e = log.entries.last().unwrap().clone();
+    assert_eq!(e.steps[0].blade.as_deref(), Some(&*of_the_file));
+    assert_eq!(log.blade_angle(&b.m.0, &of_the_file), Some(45.0));
+    near(b.metres(Some(FIRST_BLADE)), e.size.cut_mm / 1000.0);
+    let mark = |b: &Bench| b.saved().tools[0].new_blade_at.clone();
+    let was = mark(&b);
+    b.s.record_rating(&e.id, &[answer(0)], "", true).unwrap();
+    assert_ne!(mark(&b), was);
+}
+
+/// Several blades were rated and none of them is in: the last one is new.
+#[test]
+fn of_several_rated_blades_the_last_one_is_new() {
+    let (mut b, e, _) = two_blades();
+    let m = b.m.clone();
+    let third = b.blade(30.0, 0.3);
+    b.s.put_tool_in(&m, &third).unwrap();
+    let marks = |b: &Bench| -> Vec<Option<String>> {
+        let tools = b.saved().tools;
+        tools.iter().map(|t| t.new_blade_at.clone()).collect()
+    };
+    let was = marks(&b);
+    b.s.record_rating(&e.id, &[answer(0), answer(1)], "", true)
+        .unwrap();
+    let is = marks(&b);
+    let changed: Vec<usize> = (0..3).filter(|i| was[*i] != is[*i]).collect();
+    assert_eq!(changed, [1]);
+}
+
+/// A force ladder is made for the blade in the machine.
+#[test]
+fn a_force_ladder_takes_no_picked_tool() {
+    let mut b = bench(GPGL);
+    let sixty = b.blade(60.0, 0.38);
+    b.cuts_with(&sixty);
+    b.step_mut(1).tool_name = "60° blade".into();
+    run(
+        &mut b.s,
+        "materials.force_ladder",
+        json!({ "id": "copy-paper" }),
+    );
+    let step = b.s.doc().document.job.steps.last().unwrap();
+    assert_ne!(step.id, StepId(1));
+    assert_eq!((step.tool_id.as_deref(), &*step.tool_name), (None, ""));
+}
+
+/// machines.toml keeps its shape while no tool is gone from the list.
+#[test]
+fn a_machine_without_tools_is_written_as_before() {
+    let b = bench(JINKA);
+    b.run(b.frozen());
+    let text = std::fs::read_to_string(b.d.config.path().join("machines.toml")).unwrap();
+    for new in ["gone", "tool_at", "pen_in", "tools"] {
+        assert!(!text.contains(new), "{new}: {text}");
+    }
 }

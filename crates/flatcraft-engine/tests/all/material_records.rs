@@ -841,7 +841,10 @@ fn the_new_blade_mark_starts_the_blade_age_again() {
         )
         .unwrap();
     assert!(saved.worked);
-    assert_eq!(saved.warning.as_deref(), Some("That machine is gone."));
+    assert_eq!(
+        saved.warning.as_deref(),
+        Some("The new blade was not noted: That machine is gone.")
+    );
     assert!(
         records(&s)
             .iter()

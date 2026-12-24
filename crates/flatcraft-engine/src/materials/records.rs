@@ -831,7 +831,9 @@ impl Session {
         let warning = match &e.machine_id {
             Some(_) if new_blade => {
                 let rated: Vec<u32> = blocks.iter().map(|b| b.step).collect();
-                self.mark_new_blade_of(&e, &rated).err()
+                self.mark_new_blade_of(&e, &rated)
+                    .err()
+                    .map(|e| format!("The new blade was not noted: {e}"))
             }
             _ => None,
         };
@@ -871,10 +873,7 @@ impl Session {
         }
         match blades.into_iter().flatten().next_back() {
             Some(id) => self.mark_new_blade(&machine, Some(&id)),
-            None => Err(format!(
-                "The new blade was not noted: {} does not have that blade any more.",
-                m.name
-            )),
+            None => Err(format!("{} does not have that blade any more.", m.name)),
         }
     }
 

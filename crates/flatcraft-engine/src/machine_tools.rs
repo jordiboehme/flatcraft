@@ -10,7 +10,7 @@ use flatcraft_device::profile::imitated_or_self;
 use serde::{Deserialize, Serialize};
 
 use crate::cutlog;
-use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
+use crate::machines::{self, GoneTool, Machine, MachineId, MachineKind, Machines};
 use crate::materials::material_machine_of;
 use crate::session::Session;
 
@@ -203,23 +203,29 @@ pub struct NamedOffset {
     pub source: String,
 }
 
-/// What a machine says about the tool in it: `Machine.blade` and `pen_in`,
-/// and what the last job left there.
+/// All a machine says about the tool in it: `Machine.blade` and `pen_in`,
+/// and what is remembered of it. It differs after every job step and every
+/// "It is in the machine" ([`crate::machines::Remembered::tool_at`]), also
+/// with the same tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ToolIn {
+pub(crate) struct ToolIn {
     blade: Option<String>,
     pen: Option<String>,
     kind: Option<Tool>,
     cap: Option<String>,
+    at: Option<String>,
+    gone: Option<GoneTool>,
 }
 
 impl ToolIn {
-    fn of(m: &Machine) -> Self {
+    pub(crate) fn of(m: &Machine) -> Self {
         Self {
             blade: m.blade.clone(),
             pen: m.pen_in.clone(),
             kind: m.remembered.tool,
             cap: m.remembered.blade.clone(),
+            at: m.remembered.tool_at.clone(),
+            gone: m.remembered.gone.clone(),
         }
     }
 }
@@ -501,19 +507,18 @@ impl Session {
             if blade && m.tools.iter().filter(|t| t.is_blade()).count() == 1 {
                 return Err("A machine needs a blade, so its last one stays.".into());
             }
-            let is = |t: Option<&MachineTool>| t.is_some_and(|t| t.id == tool);
-            let (was_in, was_blade) = (is(m.tool_in()), is(m.blade_tool()));
+            // A pen of no name or a tool gone from the list may be in.
+            let was_in = m.holds().is_some_and(|t| t.id.as_deref() == Some(tool));
+            let was_blade = m.blade_tool().is_some_and(|t| t.id == tool);
             let before = ToolIn::of(m);
             let place = m.tools.iter().position(|t| t.id == tool);
             let place = place.ok_or(TOOL_GONE)?;
             let tool = m.tools.remove(place);
             if was_in {
                 m.pen_in = None;
-            }
-            if was_in && m.remembered.tool == Some(Tool::Pen) {
                 m.remembered.tool = Some(Tool::Blade);
             }
-            if was_blade {
+            if was_blade && m.remembered.gone.is_none() {
                 // The setting of its cap.
                 m.remembered.blade = None;
             }
@@ -542,18 +547,32 @@ impl Session {
             }
             checked_name(&m.tools, name, None)?;
             let still = ToolIn::of(m) == was.after;
+            let back = was.tool.id.clone();
             m.tools.insert(was.place.min(m.tools.len()), was.tool);
+            if m.remembered.gone.as_ref().is_some_and(|t| t.id == back) {
+                // An old job put it in meanwhile.
+                m.remembered.gone = None;
+                if m.tool(&back).is_some_and(MachineTool::is_pen) {
+                    m.pen_in = Some(back);
+                } else {
+                    m.blade = Some(back);
+                }
+                return Ok(());
+            }
             // Another window may have removed the tool that was in.
             let ToolIn {
                 blade,
                 pen,
                 kind,
                 cap,
+                at,
+                gone,
             } = was.before;
             let there = |id: &Option<String>| id.as_ref().is_none_or(|id| m.tool(id).is_some());
             let (blade_there, pen_there) = (there(&blade), there(&pen));
             if still && blade_there && pen_there {
                 (m.remembered.tool, m.remembered.blade) = (kind, cap);
+                (m.remembered.tool_at, m.remembered.gone) = (at, gone);
             }
             if still && blade_there {
                 m.blade = blade;
@@ -583,10 +602,18 @@ impl Session {
                         file.blades.join(", ")
                     ));
                 }
-            } else if usable(&mut m.tools, tool)?.is_pen() {
-                m.pen_in = Some(tool.to_string());
-                m.remembered.tool = Some(Tool::Pen);
-                return Ok(());
+            } else {
+                let is_pen = usable(&mut m.tools, tool)?.is_pen();
+                m.remembered.tool_at = Some(cutlog::now());
+                if m.remembered.gone.take().is_some() {
+                    // The setting of its cap.
+                    m.remembered.blade = None;
+                }
+                if is_pen {
+                    m.pen_in = Some(tool.to_string());
+                    m.remembered.tool = Some(Tool::Pen);
+                    return Ok(());
+                }
             }
             if m.blade_tool().is_some_and(|t| t.id != tool) {
                 // The setting of the cap of the blade before.

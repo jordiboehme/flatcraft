@@ -735,27 +735,19 @@ pub(super) fn age_for_the_job(
     }
 }
 
-/// `setup` with the tool that `machine` says is in it. Its cap setting stays
-/// only for the same tool. Without a list of tools nothing changes: the last
-/// job says it.
+/// `setup` with the tool that `machine` says is in it, and the cap setting
+/// of that one. Without a list of tools nothing changes: the last job says
+/// it.
 pub(super) fn with_tool_in(setup: Setup, machine: &Machine) -> Setup {
-    // A pen of no name is not in the list: only the last job knows of it.
-    let any_pen = machine.pen_in.is_none() && machine.remembered.tool == Some(Tool::Pen);
-    let Some(is_in) = machine.tool_in() else {
+    let Some(is_in) = machine.holds() else {
         return setup;
     };
-    let is_in = (!any_pen).then_some(is_in);
-    let tool = match is_in {
-        Some(t) if t.is_blade() => Tool::Blade,
-        _ => Tool::Pen,
-    };
-    let id = is_in.map(|t| t.id.clone());
-    let same = setup.tool == Some(tool) && (setup.tool_id.is_none() || setup.tool_id == id);
+    let cap = machine.remembered.blade.clone();
     Setup {
-        tool: Some(tool),
-        tool_id: id,
-        tool_name: is_in.map(|t| t.name.clone()),
-        blade: setup.blade.filter(|_| same),
+        tool: Some(is_in.tool),
+        blade: cap.filter(|_| is_in.tool == Tool::Blade),
+        tool_id: is_in.id,
+        tool_name: is_in.name,
         ..setup
     }
 }

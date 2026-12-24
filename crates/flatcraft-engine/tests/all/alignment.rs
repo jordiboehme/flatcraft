@@ -1134,3 +1134,56 @@ fn the_runs_of_a_job_count_besides_the_document() {
         check(&format!("a selection, {x}"), plans[0], &plans, &[]);
     }
 }
+
+/// Step 1 cuts with a wide blade of its own offset. The weed box of step 2
+/// is that of its own blade all the same, also for the cut that turns the
+/// blade of step 1. The Simulator and the plan of a step show the job.
+#[test]
+fn the_cut_keeps_clear_of_the_weed_box_of_another_blade() {
+    use flatcraft_core::document::StepId;
+    use flatcraft_engine::machine_tools::NewTool;
+    use flatcraft_engine::simulate::{self, SimGrid};
+    let (d, mut s) = cameo();
+    s.machines.save(d.config.path()).unwrap();
+    let m = s.machines.list[0].id.clone();
+    let wide = NewTool::Blade {
+        angle_deg: 60.0,
+        offset_mm: 1.8,
+        name: "Wide".into(),
+    };
+    let wide = s.add_tool(&m, wide, Some(45.0)).unwrap();
+    // The room of a wide blade ends inside this shape.
+    let near_the_edge = draw(&mut s, "wide", &ring(Rect::new(7.0, 7.0, 90.0, 30.0)));
+    let two = step(&mut s, "blade", &[near_the_edge]);
+    let weed = json!({ "step": two, "box": true, "margin_mm": 5.0 });
+    run(&mut s, "job.set_weeding", weed);
+    s.doc_mut().document.job.steps[0].tool_id = Some(wide);
+    for x in [12.0, 40.0, 70.0] {
+        for y in 0..12 {
+            let y = 36.0 + f64::from(y);
+            let small = draw(&mut s, "small", &ring(Rect::new(x, y, x + 6.0, y + 6.0)));
+            run(
+                &mut s,
+                "object.set_step",
+                json!({ "ids": [small], "step": 1 }),
+            );
+            let job = frozen(&s, None);
+            let plans = plans(&job);
+            let what = format!("{x}, {y}");
+            let kinds = plans[1].plan.toolpaths.iter().map(|t| t.kind);
+            assert!(kinds.filter(|k| *k == ToolpathKind::Weed).count() > 0);
+            if cut(plans[0]).is_some() {
+                check(&what, plans[0], &plans, &[]);
+            }
+            for (id, plan) in [1, two].iter().zip(&plans) {
+                let step = StepId(*id as u32);
+                let input = JobInput::of_step(&s, step).unwrap();
+                assert_eq!(job::build_input(&input).unwrap().job.bytes, plan.job.bytes);
+                let sim = simulate::snapshot_step(&s, None, SimGrid::Device, Some(step));
+                let sim = job::build_input(&sim.unwrap().input).unwrap();
+                assert_eq!(sim.job.bytes, plan.job.bytes, "{what}: Simulator");
+            }
+            run(&mut s, "object.delete", json!({ "ids": [small] }));
+        }
+    }
+}

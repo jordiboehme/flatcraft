@@ -113,8 +113,35 @@ pub struct Remembered {
     pub material_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool: Option<Tool>,
+    /// The setting of the cap of the blade.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blade: Option<String>,
+    /// When a job or the person put in the tool, on a machine with a list of
+    /// tools. New in 0.5.0, as `gone`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_at: Option<String>,
+    /// The tool in the machine, when it is not in its list any more: an old
+    /// job ran again with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gone: Option<GoneTool>,
+}
+
+/// A tool that is not in the list of its machine any more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoneTool {
+    pub id: String,
+    /// `None` for a job from before the list: it names no blade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// What is in a machine with a list of tools ([`Machine::holds`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub tool: Tool,
+    /// `None`: a pen of no name, which is in no list.
+    pub id: Option<String>,
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -202,6 +229,37 @@ impl Machine {
         let mut blades = self.tools.iter().filter(|t| t.is_blade());
         let set = |t: &&MachineTool| Some(&t.id) == self.blade.as_ref();
         blades.clone().find(set).or_else(|| blades.next())
+    }
+
+    /// What is in the machine, as far as FlatCraft knows: the start check
+    /// asks to take it out. Unlike [`Machine::tool_in`] it knows a pen of no
+    /// name and a tool that is gone from the list. `None` without a list.
+    pub fn holds(&self) -> Option<Held> {
+        let last_blade = self.blade_tool()?;
+        let listed = |t: &MachineTool| Held {
+            tool: if t.is_pen() { Tool::Pen } else { Tool::Blade },
+            id: Some(t.id.clone()),
+            name: Some(t.name.clone()),
+        };
+        if let Some(gone) = &self.remembered.gone {
+            return Some(match self.tool(&gone.id) {
+                Some(back) => listed(back),
+                None => Held {
+                    tool: self.remembered.tool.unwrap_or(Tool::Blade),
+                    id: Some(gone.id.clone()),
+                    name: gone.name.clone(),
+                },
+            });
+        }
+        let is_in = self.tool_in().unwrap_or(last_blade);
+        if is_in.is_blade() && self.remembered.tool == Some(Tool::Pen) {
+            return Some(Held {
+                tool: Tool::Pen,
+                id: None,
+                name: None,
+            });
+        }
+        Some(listed(is_in))
     }
 
     /// The tool of the list that is in the machine: the pen, else the
