@@ -3,18 +3,21 @@
 
 use crate::common;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use common::{Dirs, dirs, session};
+use common::{Dirs, dirs, run, session};
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::Preferences;
 use flatcraft_engine::machine_tools::{FIRST_BLADE, MachineTool, NewTool, ToolChange};
 use flatcraft_engine::machines::{FILE_NAME, Machine, MachineId, Machines};
 use flatcraft_engine::session::Session;
+use serde_json::json;
 
 const RATCHET: &str = "silhouette-ratchet";
 const CAMEO: &str = "silhouette-cameo-2";
 const JINKA: &str = "jinka-xl-pro-721";
+const PAPER: &str = "cardstock-light";
 const MARK: &str = "2026-12-03T10:00:00Z";
 
 /// The machines file as 0.4.0 writes it: a Cameo 2 with its blade and the
@@ -170,18 +173,24 @@ fn a_first_blade_gets_its_angle_only_when_told() {
     }
 }
 
+/// An id is never used again: a project or a cut could mean the old tool.
 #[test]
-fn blade_ids_go_by_angle() {
+fn every_added_blade_has_its_own_id() {
     let d = dirs();
     let mut s = ready(&d);
-    let mut add = |deg, name: &str| s.add_tool(&jinka(), blade(deg, 0.3, name), None).unwrap();
-    assert_eq!(add(60.0, "A"), "blade-60");
-    assert_eq!(add(60.0, "B"), "blade-60-2");
-    assert_eq!(add(52.5, "C"), "blade-52.5");
-    // A pen's id is never used again: a project could mean the old pen.
-    let one = s.add_tool(&jinka(), pen("P"), None).unwrap();
-    s.remove_tool(&jinka(), &one).unwrap();
-    assert_ne!(s.add_tool(&jinka(), pen("P"), None).unwrap(), one);
+    let m = jinka();
+    let one = s.add_tool(&m, blade(60.0, 0.3, "A"), None).unwrap();
+    let two = s.add_tool(&m, blade(60.0, 0.3, "B"), None).unwrap();
+    assert_ne!(one, two);
+    let was = s.remove_tool(&m, &one).unwrap();
+    let three = s.add_tool(&m, blade(60.0, 0.3, "C"), None).unwrap();
+    assert!(three != one && three != two);
+    // The Undo brings the old one back, with its id.
+    s.put_tool_back(&m, was).unwrap();
+    assert_eq!(ids(&stored(&d, &m)), [FIRST_BLADE, &one, &two, &three]);
+    let pen_1 = s.add_tool(&m, pen("P"), None).unwrap();
+    s.remove_tool(&m, &pen_1).unwrap();
+    assert_ne!(s.add_tool(&m, pen("P"), None).unwrap(), pen_1);
 }
 
 #[test]
@@ -343,7 +352,8 @@ fn the_last_blade_stays() {
     assert_eq!(stored(&d, &m).tools.len(), 2);
 
     let sixty = s.add_tool(&m, blade_60(), None).unwrap();
-    s.add_tool(&m, blade(45.0, 0.38, "45° blade"), None)
+    let forty = s
+        .add_tool(&m, blade(45.0, 0.38, "45° blade"), None)
         .unwrap();
     s.mark_new_blade(&m, Some(&sixty)).unwrap();
     // The blade that is in, the pen that is in, the first blade, and one
@@ -352,7 +362,7 @@ fn the_last_blade_stays() {
         (sixty.as_str(), sixty.as_str(), FIRST_BLADE),
         (&pen, &pen, FIRST_BLADE),
         (FIRST_BLADE, FIRST_BLADE, &sixty),
-        ("blade-45", &sixty, &sixty),
+        (&forty, &sixty, &sixty),
     ] {
         s.put_tool_in(&m, inside).unwrap();
         let before = stored(&d, &m);
@@ -374,7 +384,7 @@ fn the_last_blade_stays() {
     // Back twice, or with its name taken: refused.
     assert!(s.put_tool_back(&m, was).is_err());
     let was = s.remove_tool(&m, &sixty).unwrap();
-    s.change_tool(&m, "blade-45", ToolChange::Name("60° Blade".into()))
+    s.change_tool(&m, &forty, ToolChange::Name("60° Blade".into()))
         .unwrap();
     assert!(s.put_tool_back(&m, was).is_err());
 }
@@ -397,7 +407,7 @@ teeth = 12
     let d = dirs();
     let mut s = session_with(&d, &format!("{FILE_0_4_0}{ROLLER}"));
     let m = jinka();
-    s.add_tool(&m, blade_60(), None).unwrap();
+    let sixty = s.add_tool(&m, blade_60(), None).unwrap();
     let check = |t: &MachineTool| {
         assert_eq!((t.kind.as_str(), t.name.as_str()), ("roller", "Creaser"));
         assert!(!t.is_known());
@@ -407,7 +417,7 @@ teeth = 12
         assert_eq!(t.rest["wheel"]["teeth"].as_integer(), Some(12));
     };
     let got = stored(&d, &m);
-    assert_eq!(ids(&got), [FIRST_BLADE, "roller-1", "blade-60"]);
+    assert_eq!(ids(&got), [FIRST_BLADE, "roller-1", &sixty]);
     check(got.tool("roller-1").unwrap());
     assert!(file(d.config.path()).contains("radius_mm = 1.5"));
     // It is never used.
@@ -420,11 +430,10 @@ teeth = 12
     // A field of a newer FlatCraft on a kind we know stays as well.
     let text = file(d.config.path()).replace("angle_deg = 60.0", "angle_deg = 60.0\ncoated = true");
     std::fs::write(d.config.path().join(FILE_NAME), text).unwrap();
-    s.change_tool(&m, "blade-60", ToolChange::Offset(0.3))
-        .unwrap();
+    s.change_tool(&m, &sixty, ToolChange::Offset(0.3)).unwrap();
     let got = stored(&d, &m);
     assert_eq!(
-        got.tool("blade-60").unwrap().rest["coated"].as_bool(),
+        got.tool(&sixty).unwrap().rest["coated"].as_bool(),
         Some(true)
     );
 }
@@ -445,6 +454,30 @@ fn two_windows_lose_nothing() {
     let got = stored(&d, &m);
     assert_eq!(in_it(&got), pen);
     assert_eq!(got.tool(&sixty).unwrap().offset_mm, Some(0.3));
+
+    // Each window works on what the other one stored, never on its own
+    // older copy.
+    let c = a.add_tool(&m, blade(45.0, 0.38, "C"), None).unwrap();
+    let was = b.remove_tool(&m, &sixty).unwrap();
+    a.mark_new_blade(&m, Some(&c)).unwrap();
+    assert!(a.mark_new_blade(&m, Some(&sixty)).is_err(), "it is gone");
+    let got = stored(&d, &m);
+    assert_eq!(ids(&got), [RATCHET, &pen, &c]);
+    let mark = got.tool(&c).unwrap().new_blade_at.clone();
+    assert!(mark.is_some());
+    a.change_tool(&m, &pen, ToolChange::Speed(3)).unwrap();
+    b.put_tool_back(&m, was).unwrap();
+    let got = stored(&d, &m);
+    assert_eq!(ids(&got), [RATCHET, &pen, &sixty, &c]);
+    assert_eq!(got.tool(&c).unwrap().new_blade_at, mark);
+    assert_eq!(got.tool(&pen).unwrap().speed, Some(3));
+    assert_eq!(got.tool(&sixty).unwrap().offset_mm, Some(0.3));
+    let was = a.remove_tool(&m, &pen).unwrap();
+    b.mark_new_blade(&m, None).unwrap();
+    a.put_tool_back(&m, was).unwrap();
+    let got = stored(&d, &m);
+    assert_eq!(in_it(&got), pen);
+    assert_ne!(got.new_blade_mark(), Some(MARK), "the mark of b stays");
 }
 
 #[test]
@@ -477,4 +510,242 @@ fn offsets_are_named_only_with_a_source() {
         assert_eq!(s.named_offset(CAMEO, deg), None);
         assert_eq!(s.named_offset("no-such-preset", deg), None);
     }
+}
+
+/// The fields of every tool of machine `i` in the file, as TOML text.
+fn raw_tools(d: &Dirs, i: usize) -> Vec<BTreeMap<String, String>> {
+    let all: toml::Table = file(d.config.path()).parse().unwrap();
+    let tools = all["machine"][i]["tools"].as_array().unwrap();
+    tools.iter().map(|t| raw(t.as_table().unwrap())).collect()
+}
+
+fn raw(t: &toml::Table) -> BTreeMap<String, String> {
+    t.iter().map(|(k, v)| (k.clone(), v.to_string())).collect()
+}
+
+/// The machines of 0.4.0 with one tool of the fields `fields` on the Jinka.
+fn with_tool(fields: &str) -> String {
+    format!("{FILE_0_4_0}\n[[machine.tools]]\n{fields}\n")
+}
+
+/// Loads a file with the tool `fields`, looks at it, changes other things
+/// and finds the entry in the file as it was.
+fn survives(fields: &str, look: impl Fn(&MachineTool)) {
+    let d = dirs();
+    let mut s = session_with(&d, &with_tool(fields));
+    assert_eq!(s.machines.list.len(), 2, "{fields}");
+    assert_eq!(s.machines.get(&cameo()).unwrap().name, "Kitchen");
+    look(&s.machines.get(&jinka()).unwrap().tools[0]);
+    let was = raw(&fields.parse::<toml::Table>().unwrap());
+    s.add_tool(&jinka(), pen("Another"), None).unwrap();
+    s.mark_new_blade(&cameo(), None).unwrap();
+    let now = raw_tools(&d, 1);
+    assert!(now.contains(&was), "{was:?} is not in {now:?}");
+    assert!(
+        stored(&d, &jinka())
+            .tools
+            .iter()
+            .any(|t| t.name == "Another")
+    );
+}
+
+#[test]
+fn a_damaged_value_counts_as_not_set_and_stays() {
+    let blade = "id = \"b\"\nkind = \"blade\"\nname = \"B\"";
+    let pen = "id = \"p\"\nkind = \"pen\"\nname = \"P\"";
+    for bad in [
+        "offset_mm = \"0.23\"",
+        "offset_mm = nan",
+        "offset_mm = 50",
+        "offset_mm = 0.0",
+        "angle_deg = 400.0",
+        "angle_deg = [45]",
+        "new_blade_at = true",
+        "new_blade_at = \"new blade, yay\"",
+    ] {
+        survives(&format!("{blade}\n{bad}"), |t| {
+            assert!(t.is_blade(), "{bad}");
+            assert_eq!((t.offset_mm, t.angle_deg), (None, None), "{bad}");
+            assert_eq!(t.new_blade_at, None, "{bad}");
+        });
+    }
+    for bad in ["speed = 300", "speed = 0", "force = \"hard\"", "force = -1"] {
+        survives(&format!("{pen}\n{bad}"), |t| {
+            assert!(t.is_pen(), "{bad}");
+            assert_eq!((t.speed, t.force), (None, None), "{bad}");
+        });
+    }
+}
+
+#[test]
+fn a_damaged_tool_is_kept_and_never_used() {
+    for bad in [
+        "id = 7\nkind = \"blade\"\nname = \"B\"\noffset_mm = 0.3",
+        "id = 7\nkind = \"roller\"\nname = \"R\"",
+        "id = \"\"\nkind = \"blade\"\nname = \"B\"",
+        "kind = \"pen\"\nname = \"P\"",
+        "id = \"x\"\nkind = \"blade\"",
+        "id = \"x\"\nkind = \"pen\"\nname = \" \"",
+        "id = \"x\"\nkind = \"blade\"\nname = 5",
+        "id = \"x\"\nname = \"B\"",
+        "id = \"x\"\nkind = 5\nname = \"B\"",
+    ] {
+        survives(bad, |t| {
+            assert!(!t.is_blade() && !t.is_pen() && !t.is_known(), "{bad}");
+        });
+        let d = dirs();
+        let mut s = session_with(&d, &with_tool(bad));
+        assert_eq!(s.machines.get(&jinka()).unwrap().tool_in(), None);
+        for id in ["", "7", "x"] {
+            let m = jinka();
+            assert!(s.put_tool_in(&m, id).is_err(), "{bad}");
+            let name = ToolChange::Name("N".into());
+            assert!(s.change_tool(&m, id, name).is_err(), "{bad}");
+            assert!(s.remove_tool(&m, id).is_err(), "{bad}");
+            assert!(s.mark_new_blade(&m, Some(id)).is_err(), "{bad}");
+        }
+    }
+}
+
+/// A right value takes the place of the damaged one: never both.
+#[test]
+fn a_damaged_value_can_be_set_again() {
+    let d = dirs();
+    let blade = "id = \"b\"\nkind = \"blade\"\nname = \"B\"\noffset_mm = 50\nnew_blade_at = 3\n";
+    let pen =
+        "\n[[machine.tools]]\nid = \"p\"\nkind = \"pen\"\nname = \"P\"\nspeed = 300\nforce = 0\n";
+    let mut s = session_with(&d, &format!("{}{pen}", with_tool(blade)));
+    let m = jinka();
+    s.change_tool(&m, "b", ToolChange::Offset(0.3)).unwrap();
+    s.mark_new_blade(&m, Some("b")).unwrap();
+    s.change_tool(&m, "p", ToolChange::Speed(4)).unwrap();
+    s.change_tool(&m, "p", ToolChange::Force(9)).unwrap();
+    let got = stored(&d, &m);
+    let (b, p) = (got.tool("b").unwrap(), got.tool("p").unwrap());
+    assert_eq!(b.offset_mm, Some(0.3));
+    assert!(b.new_blade_at.is_some());
+    assert_eq!((p.speed, p.force), (Some(4), Some(9)));
+    assert!(b.rest.is_empty() && p.rest.is_empty());
+}
+
+/// The limits of a pen are those of the preset, which the file does not know.
+#[test]
+fn a_pen_gives_only_values_its_preset_allows() {
+    let d = dirs();
+    let pen = "id = \"p\"\nkind = \"pen\"\nname = \"P\"\nspeed = 20\nforce = 33";
+    let s = session_with(&d, &with_tool(pen));
+    let preset = s.profiles.plotter(JINKA).unwrap();
+    let pen = s.machines.get(&jinka()).unwrap().tool("p").unwrap();
+    assert_eq!(pen.pen_values(&preset), (None, Some(33)));
+}
+
+/// 0.4.0 does not know the list and drops it at its next write, but it
+/// keeps `blade`. The blade it names is then no blade of the machine.
+#[test]
+fn a_blade_without_its_list_counts_as_unset() {
+    let text = FILE_0_4_0
+        .replace(
+            "blade = \"silhouette-ratchet\"\nnew_blade_at",
+            "blade = \"blade-18f41ef32b938588-2\"\nnew_blade_at",
+        )
+        .replace(
+            "profile_id = \"jinka-xl-pro-721\"\n",
+            "profile_id = \"jinka-xl-pro-721\"\nblade = \"blade-18f41ef32b938588-2\"\n",
+        );
+    assert_eq!(
+        text.matches("blade = \"blade-18f41ef32b938588-2\"").count(),
+        2
+    );
+    for (m, first) in [(cameo(), RATCHET), (jinka(), FIRST_BLADE)] {
+        for new in [pen("Fineliner"), blade_60()] {
+            let d = dirs();
+            let mut s = session_with(&d, &text);
+            assert_eq!(s.machine_blade(&cameo()).as_deref(), Some(RATCHET));
+            assert_ne!(
+                s.blade_in(&m).unwrap().id.as_deref(),
+                Some("blade-18f41ef32b938588-2")
+            );
+            let id = s.add_tool(&m, new, None).unwrap();
+            let got = stored(&d, &m);
+            assert_eq!(ids(&got), [first, &id]);
+            assert_eq!((got.blade.as_deref(), in_it(&got)), (None, first));
+        }
+    }
+}
+
+#[test]
+fn an_undo_brings_back_no_tool_that_is_gone() {
+    let d = dirs();
+    let mut a = ready(&d);
+    let m = jinka();
+    let sixty = a.add_tool(&m, blade_60(), None).unwrap();
+    let pen = a.add_tool(&m, pen("Fineliner"), None).unwrap();
+    a.put_tool_in(&m, &sixty).unwrap();
+    a.put_tool_in(&m, &pen).unwrap();
+    let mut b = again(&d);
+    let was = a.remove_tool(&m, &pen).unwrap();
+    b.remove_tool(&m, &sixty).unwrap();
+    a.put_tool_back(&m, was).unwrap();
+    let got = stored(&d, &m);
+    assert_eq!(in_it(&got), pen);
+    assert_eq!(got.blade.as_deref(), Some(FIRST_BLADE));
+    a.add_tool(&m, blade_60(), None).unwrap();
+    let got = stored(&d, &m);
+    assert_eq!(got.blade_tool().unwrap().id, FIRST_BLADE);
+}
+
+#[test]
+fn a_refused_change_writes_nothing() {
+    let d = dirs();
+    let text = format!(
+        "# My two plotters.\n{}",
+        with_tool("id = \"b\"\nkind = \"blade\"\nname = \"B\"")
+    );
+    let mut s = session_with(&d, &text);
+    let m = jinka();
+    let before = s.materials.revision;
+    assert!(s.add_tool(&m, blade(60.0, 0.0, "C"), None).is_err());
+    assert!(s.add_tool(&m, pen("b"), None).is_err());
+    assert!(s.change_tool(&m, "b", ToolChange::Offset(9.0)).is_err());
+    assert!(s.remove_tool(&m, "b").is_err());
+    assert!(s.put_tool_in(&m, "gone").is_err());
+    assert!(s.mark_new_blade(&m, Some("gone")).is_err());
+    assert_eq!(file(d.config.path()), text);
+    assert_eq!(s.materials.revision, before);
+    // One that is taken does both.
+    s.put_tool_in(&m, "b").unwrap();
+    assert!(!file(d.config.path()).contains('#'));
+    assert!(s.materials.revision > before);
+}
+
+#[test]
+fn the_blade_in_the_list_is_the_blade_of_the_job() {
+    let d = dirs();
+    let mut s = ready(&d);
+    let m = cameo();
+    let sixty = s.add_tool(&m, blade_60(), None).unwrap();
+    assert_eq!(s.machine_blade(&m).as_deref(), Some(RATCHET));
+    s.put_tool_in(&m, &sixty).unwrap();
+    assert_eq!(s.machine_blade(&m), Some(sixty.clone()));
+    let preset = s.profiles.plotter(CAMEO).unwrap();
+    assert_eq!(s.blade_for(&preset, Some(&m)), Some(sixty));
+}
+
+/// A force belongs to the blade that was in when it was typed, also when
+/// nothing else happened before the blade was changed.
+#[test]
+fn another_blade_remembers_the_values_of_the_one_before() {
+    let d = dirs();
+    let mut s = ready(&d);
+    let m = cameo();
+    let sixty = s.add_tool(&m, blade_60(), None).unwrap();
+    run(&mut s, "job.set_plotter", json!({ "id": CAMEO }));
+    run(&mut s, "job.set_material", json!({ "id": PAPER }));
+    let force = |s: &Session| s.doc().document.job.steps[0].force;
+    run(&mut s, "job.set_overrides", json!({ "force": 19 }));
+    s.put_tool_in(&m, &sixty).unwrap();
+    run(&mut s, "job.set_overrides", json!({ "force": 5 }));
+    s.put_tool_in(&m, RATCHET).unwrap();
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(force(&s), Some(19), "19 was in use with the ratchet blade");
 }

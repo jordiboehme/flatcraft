@@ -16,6 +16,7 @@ use crate::session::Session;
 /// The id of the blade that is there on a plotter without a material
 /// machine file, where cuts have no blade id.
 pub const FIRST_BLADE: &str = "first-blade";
+const FIRST_BLADE_NAME: &str = "First blade";
 
 /// The kinds of tools this FlatCraft knows.
 const BLADE: &str = "blade";
@@ -24,15 +25,27 @@ const PEN: &str = "pen";
 const MACHINE_GONE: &str = "That machine is gone.";
 const TOOL_GONE: &str = "That tool is gone.";
 const NEEDS_NEWER: &str = "This tool needs a newer FlatCraft.";
+const DAMAGED: &str = "This tool is damaged in the machines file.";
 
-/// One tool. The fields of another kind stay `None`. A kind or a field this
-/// FlatCraft does not know is kept in `rest` and written back.
+// The fields a right value takes from the raw ones, see `MachineTool::rest`.
+const OFFSET: &str = "offset_mm";
+const NEW_AT: &str = "new_blade_at";
+const SPEED: &str = "speed";
+const FORCE: &str = "force";
+
+/// One tool. The fields of another kind stay `None`. Reading one never
+/// fails: a kind or a field this FlatCraft does not know, and a value that
+/// is no right one, is kept in `rest` and written back. A tool without a
+/// right id, kind or name has that field empty here.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "toml::Table")]
+#[serde(from = "toml::Table")]
 pub struct MachineTool {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub id: String,
     /// "blade", "pen", or a kind of a newer FlatCraft.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub angle_deg: Option<f64>,
@@ -42,6 +55,8 @@ pub struct MachineTool {
     /// When this blade was new, RFC 3339 (UTC).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_blade_at: Option<String>,
+    /// The speed of a pen. The file does not know the limits of the preset:
+    /// read [`MachineTool::pen_values`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speed: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,50 +65,103 @@ pub struct MachineTool {
     pub rest: toml::Table,
 }
 
-/// Takes the field `key` out of `t`.
+/// Takes the field `key` out of `t` when it is a right one; else it stays.
 fn take<T: serde::de::DeserializeOwned>(
     t: &mut toml::Table,
     key: &str,
-) -> Result<Option<T>, toml::de::Error> {
-    t.remove(key).map(toml::Value::try_into).transpose()
+    right: impl Fn(&T) -> bool,
+) -> Option<T> {
+    let value: T = t.get(key)?.clone().try_into().ok()?;
+    right(&value).then(|| {
+        t.remove(key);
+        value
+    })
 }
 
-impl TryFrom<toml::Table> for MachineTool {
-    type Error = toml::de::Error;
-
-    /// Of an unknown kind only id, kind and name are read: its other fields
-    /// may share a name with ours and hold something else.
-    fn try_from(mut t: toml::Table) -> Result<Self, Self::Error> {
+impl From<toml::Table> for MachineTool {
+    /// Of a tool this FlatCraft cannot use only id, kind and name are read:
+    /// the other fields of another kind may share a name with ours and hold
+    /// something else.
+    fn from(mut t: toml::Table) -> Self {
+        let mut text = |key| take(&mut t, key, |s: &String| !s.trim().is_empty());
         let mut tool = Self {
-            id: take(&mut t, "id")?.unwrap_or_default(),
-            kind: take(&mut t, "kind")?.unwrap_or_default(),
-            name: take(&mut t, "name")?.unwrap_or_default(),
+            id: text("id").unwrap_or_default(),
+            kind: text("kind").unwrap_or_default(),
+            name: text("name").unwrap_or_default(),
             ..Self::default()
         };
         if tool.is_known() {
-            tool.angle_deg = take(&mut t, "angle_deg")?;
-            tool.offset_mm = take(&mut t, "offset_mm")?;
-            tool.new_blade_at = take(&mut t, "new_blade_at")?;
-            tool.speed = take(&mut t, "speed")?;
-            tool.force = take(&mut t, "force")?;
+            tool.angle_deg = take(&mut t, "angle_deg", |v| checked_angle(*v).is_ok());
+            tool.offset_mm = take(&mut t, OFFSET, |v| checked_offset(*v).is_ok());
+            tool.new_blade_at = take(&mut t, NEW_AT, |v: &String| {
+                v.parse::<flatcraft_materials::Timestamp>().is_ok()
+            });
+            tool.speed = take(&mut t, SPEED, |v| *v > 0);
+            tool.force = take(&mut t, FORCE, |v| *v > 0);
         }
         tool.rest = t;
-        Ok(tool)
+        tool
     }
 }
 
 impl MachineTool {
     pub fn is_blade(&self) -> bool {
-        self.kind == BLADE
+        self.is_whole() && self.kind == BLADE
     }
 
     pub fn is_pen(&self) -> bool {
-        self.kind == PEN
+        self.is_whole() && self.kind == PEN
     }
 
-    /// False for a kind of a newer FlatCraft: it is kept, never used.
+    /// False for a kind of a newer FlatCraft and for a damaged tool: it is
+    /// kept, never used.
     pub fn is_known(&self) -> bool {
         self.is_blade() || self.is_pen()
+    }
+
+    /// Whether it has what every tool has.
+    fn is_whole(&self) -> bool {
+        !(self.id.is_empty() || self.kind.is_empty() || self.name.is_empty())
+    }
+
+    /// Speed and force of a pen, each only when `preset` allows it.
+    pub fn pen_values(&self, preset: &PlotterProfile) -> (Option<u8>, Option<u8>) {
+        let within = |v: Option<u8>, [lo, hi]: [u8; 2]| v.filter(|v| (lo..=hi).contains(v));
+        (
+            within(self.speed, preset.speed_range),
+            within(self.force, preset.force_range),
+        )
+    }
+
+    // A right value takes the place of a damaged one: never both.
+
+    fn set_offset(&mut self, mm: f64) {
+        self.rest.remove(OFFSET);
+        self.offset_mm = Some(mm);
+    }
+
+    fn set_speed(&mut self, v: u8) {
+        self.rest.remove(SPEED);
+        self.speed = Some(v);
+    }
+
+    fn set_force(&mut self, v: u8) {
+        self.rest.remove(FORCE);
+        self.force = Some(v);
+    }
+
+    fn set_new_at(&mut self, at: String) {
+        self.rest.remove(NEW_AT);
+        self.new_blade_at = Some(at);
+    }
+
+    /// Whether FlatCraft gave the tool its name, not the person: the name
+    /// of a blade of the material tree, or one by its angle.
+    pub(crate) fn has_given_name(&self, data: &flatcraft_materials::Materials) -> bool {
+        self.is_blade()
+            && (self.name == FIRST_BLADE_NAME
+                || self.angle_deg.is_some_and(|a| self.name == blade_name(a))
+                || data.blade(&self.id).is_some_and(|b| b.name == self.name))
     }
 }
 
@@ -205,22 +273,17 @@ fn checked_name(tools: &[MachineTool], name: &str, except: Option<&str>) -> Resu
     Ok(name.to_string())
 }
 
-/// The id of a new blade: by its angle, with a number behind a second one.
-fn blade_id(tools: &[MachineTool], angle_deg: f64) -> String {
-    let base = format!("blade-{angle_deg}");
-    let mut id = base.clone();
-    let mut n = 2;
-    while tools.iter().any(|t| t.id == id) {
-        id = format!("{base}-{n}");
-        n += 1;
-    }
-    id
+/// The id of a new tool of this kind. Never the same twice, on any
+/// computer: a project or a cut must not take another tool for its own.
+fn tool_id(kind: &str) -> String {
+    format!("{kind}-{}", cutlog::new_id())
 }
 
 /// The tool `id` of `tools`, if this FlatCraft can use it.
 fn usable<'a>(tools: &'a mut [MachineTool], id: &str) -> Result<&'a mut MachineTool, String> {
-    match tools.iter_mut().find(|t| t.id == id) {
+    match tools.iter_mut().find(|t| t.id == id && !id.is_empty()) {
         None => Err(TOOL_GONE.into()),
+        Some(t) if !t.is_whole() => Err(DAMAGED.into()),
         Some(t) if !t.is_known() => Err(NEEDS_NEWER.into()),
         Some(t) => Ok(t),
     }
@@ -248,7 +311,7 @@ fn blade_there(s: &Session, m: &Machine, angle_deg: Option<f64>) -> MachineTool 
     let name = match (angle_deg, s.materials.data.blade(&id)) {
         (Some(deg), _) => blade_name(deg),
         (None, Some(b)) => b.name.clone(),
-        (None, None) if id == FIRST_BLADE => "First blade".to_string(),
+        (None, None) if id == FIRST_BLADE => FIRST_BLADE_NAME.to_string(),
         (None, None) => id.clone(),
     };
     MachineTool {
@@ -261,8 +324,8 @@ fn blade_there(s: &Session, m: &Machine, angle_deg: Option<f64>) -> MachineTool 
     }
 }
 
-/// The tool `new` without its name, and for a blade without its id, checked
-/// against the preset of its machine; and the name it asks for.
+/// The tool `new` without its name, checked against the preset of its
+/// machine; and the name it asks for.
 fn checked_new(new: NewTool, preset: &PlotterProfile) -> Result<(MachineTool, String), String> {
     Ok(match new {
         NewTool::Blade {
@@ -271,6 +334,7 @@ fn checked_new(new: NewTool, preset: &PlotterProfile) -> Result<(MachineTool, St
             name,
         } => {
             let tool = MachineTool {
+                id: tool_id(BLADE),
                 kind: BLADE.into(),
                 angle_deg: Some(checked_angle(angle_deg)?),
                 offset_mm: Some(checked_offset(offset_mm)?),
@@ -280,9 +344,7 @@ fn checked_new(new: NewTool, preset: &PlotterProfile) -> Result<(MachineTool, St
         }
         NewTool::Pen { name, speed, force } => {
             let tool = MachineTool {
-                // Never the same twice, on any computer: a project must not
-                // take another pen for the one it was drawn with.
-                id: format!("pen-{}", cutlog::new_id()),
+                id: tool_id(PEN),
                 kind: PEN.into(),
                 speed: Some(checked_range("speed", speed, preset.speed_range)?),
                 force: Some(checked_range("force", force, preset.force_range)?),
@@ -296,7 +358,7 @@ fn checked_new(new: NewTool, preset: &PlotterProfile) -> Result<(MachineTool, St
 impl Session {
     /// Changes the person's `machine` in the machines file. `change` works
     /// on the machine as the file has it now, so two windows lose nothing.
-    /// It checks first: when it refuses, it must have changed nothing.
+    /// When it refuses, nothing is written and nothing changes here.
     fn update_machine<T>(
         &mut self,
         machine: &MachineId,
@@ -306,15 +368,13 @@ impl Session {
             return Err(MACHINE_GONE.into());
         }
         self.note_in_use();
-        let mut done = Err(MACHINE_GONE.to_string());
-        let (fresh, written) = Machines::update(&self.config_dir, &self.machines, |ms| {
-            if let Some(m) = ms.list.iter_mut().find(|m| &m.id == machine) {
-                done = change(self, m);
-            }
-        });
+        let (done, fresh, written) =
+            Machines::try_update(&self.config_dir, &self.machines, |ms| {
+                let m = ms.list.iter_mut().find(|m| &m.id == machine);
+                change(self, m.ok_or(MACHINE_GONE)?)
+            })?;
         self.machines = fresh;
         self.materials.revision += 1;
-        let done = done?;
         written.map_err(|e| format!("The machines could not be saved: {e}"))?;
         Ok(done)
     }
@@ -342,12 +402,13 @@ impl Session {
                 tools.insert(0, blade_there(s, m, first_angle));
             }
             tool.name = checked_name(&tools, &name, None)?;
-            if let (true, Some(deg)) = (tool.is_blade(), tool.angle_deg) {
-                tool.id = blade_id(&tools, deg);
-            }
             let id = tool.id.clone();
-            tools.push(tool);
             m.tools = tools;
+            // FlatCraft 0.4.0 drops the list and keeps `blade`: one that
+            // names no tool says nothing about the tools of now.
+            m.blade = m.blade.take().filter(|id| m.tool(id).is_some());
+            m.pen_in = m.pen_in.take().filter(|id| m.tool(id).is_some());
+            m.tools.push(tool);
             if first {
                 // From now on each blade has its own.
                 m.new_blade_at = None;
@@ -381,17 +442,17 @@ impl Session {
                 ToolChange::Offset(mm) => {
                     only(BLADE, "an offset")?;
                     let mm = checked_offset(mm)?;
-                    usable(&mut m.tools, tool)?.offset_mm = Some(mm);
+                    usable(&mut m.tools, tool)?.set_offset(mm);
                 }
                 ToolChange::Speed(v) => {
                     only(PEN, "a speed")?;
                     let v = checked_range("speed", v, preset_of(s, m)?.speed_range)?;
-                    usable(&mut m.tools, tool)?.speed = Some(v);
+                    usable(&mut m.tools, tool)?.set_speed(v);
                 }
                 ToolChange::Force(v) => {
                     only(PEN, "a force")?;
                     let v = checked_range("force", v, preset_of(s, m)?.force_range)?;
-                    usable(&mut m.tools, tool)?.force = Some(v);
+                    usable(&mut m.tools, tool)?.set_force(v);
                 }
             }
             Ok(())
@@ -429,7 +490,7 @@ impl Session {
 
     /// Undoes [`Session::remove_tool`]: the tool is back in its place with
     /// its values, and in the machine when it was, unless another tool went
-    /// in meanwhile.
+    /// in meanwhile. A tool that is gone by then is not named as in.
     pub fn put_tool_back(&mut self, machine: &MachineId, was: RemovedTool) -> Result<(), String> {
         self.update_machine(machine, |_, m| {
             let name = &was.tool.name;
@@ -437,11 +498,18 @@ impl Session {
                 return Err(format!("Another tool took the place of {name}."));
             }
             checked_name(&m.tools, name, None)?;
-            if ToolIn::of(m) == was.after {
-                m.blade = was.before.blade;
-                m.pen_in = was.before.pen;
-            }
+            let still = ToolIn::of(m) == was.after;
             m.tools.insert(was.place.min(m.tools.len()), was.tool);
+            // Another window may have removed the tool that was in.
+            let ToolIn { blade, pen } = was.before;
+            let there = |id: &Option<String>| id.as_ref().is_none_or(|id| m.tool(id).is_some());
+            let (blade_there, pen_there) = (there(&blade), there(&pen));
+            if still && blade_there {
+                m.blade = blade;
+            }
+            if still && pen_there {
+                m.pen_in = pen;
+            }
             Ok(())
         })
     }
@@ -453,10 +521,10 @@ impl Session {
     /// may change.
     pub fn put_tool_in(&mut self, machine: &MachineId, tool: &str) -> Result<(), String> {
         self.update_machine(machine, |s, m| {
-            if m.tools.is_empty() {
+            if m.blade_tool().is_none() && m.tool(tool).is_none() {
                 let file = material_machine_of(&s.profiles, &m.profile_id)
                     .and_then(|model| s.materials.data.machine(&model))
-                    .ok_or("This machine has one blade, so there is none to pick.")?;
+                    .ok_or(TOOL_GONE)?;
                 if !file.blades.iter().any(|b| b == tool) {
                     return Err(format!(
                         "{} takes these blades: {}.",
@@ -489,7 +557,7 @@ impl Session {
                 if !blade.is_blade() {
                     return Err("Only a blade can be new.".into());
                 }
-                blade.new_blade_at = Some(now);
+                blade.set_new_at(now);
             } else if tool.is_some_and(|id| id != blade_there_id(s, m)) {
                 return Err(TOOL_GONE.into());
             } else {

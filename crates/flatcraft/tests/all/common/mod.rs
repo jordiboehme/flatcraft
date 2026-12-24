@@ -970,3 +970,15 @@ pub fn dialog_button<'a>(
         .find(|n| n.accesskit_node().label().as_deref() == Some(name))
         .unwrap_or_else(|| panic!("no button {name} in {title}"))
 }
+
+/// Puts the blade `id` into `m`, as the only tool of its list.
+pub fn blade_in(m: &mut flatcraft_engine::machines::Machine, id: &str) {
+    m.tools = vec![flatcraft_engine::machine_tools::MachineTool {
+        id: id.into(),
+        kind: "blade".into(),
+        name: id.into(),
+        new_blade_at: m.new_blade_mark().map(str::to_string),
+        ..Default::default()
+    }];
+    m.blade = Some(id.into());
+}

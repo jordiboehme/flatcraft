@@ -1417,3 +1417,70 @@ fn the_report_commands_change_nothing() {
     );
     assert_eq!(after, before);
 }
+
+#[test]
+fn the_report_lists_the_tools_without_the_names_a_person_typed() {
+    use flatcraft_engine::machine_tools::NewTool;
+    let mut r = usb_rig(SERIAL);
+    let m = r.machine.clone();
+    let blade = |angle_deg, name: &str| NewTool::Blade {
+        angle_deg,
+        offset_mm: 0.4,
+        name: name.into(),
+    };
+    let sixty = r.s.add_tool(&m, blade(60.0, "60° blade"), None).unwrap();
+    r.s.add_tool(&m, blade(45.0, "Annas best knife"), None)
+        .unwrap();
+    let pen = NewTool::Pen {
+        name: "Bo".into(),
+        speed: 3,
+        force: 7,
+    };
+    let pen = r.s.add_tool(&m, pen, None).unwrap();
+    r.s.put_tool_in(&m, &sixty).unwrap();
+    r.s.put_tool_in(&m, &pen).unwrap();
+    // A tool of a newer FlatCraft: its own fields only by their names.
+    let path = r.h.config.join(flatcraft_engine::machines::FILE_NAME);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let roller = "\n[[machine.tools]]\nid = \"r-1\"\nkind = \"roller\"\nname = \"Annas roller\"\nnote = \"from Annas mother\"\n";
+    std::fs::write(&path, format!("{text}{roller}")).unwrap();
+    r.s.machines = Machines::read(&r.h.config).unwrap();
+    assert_eq!(r.s.machines.list.last().unwrap().id, m);
+
+    let zip = report(&r.s, ReportOptions::default()).to_zip().unwrap();
+    assert_nowhere(&zip, "Annas");
+    let j = report_json(&zip);
+    let mine = j["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == json!(m.0))
+        .unwrap();
+    assert_eq!(mine["blade"], json!(sixty));
+    assert_eq!(mine["tool_in"], json!(pen));
+    let tools = mine["tools"].as_array().unwrap();
+    let names: Vec<&Value> = tools.iter().map(|t| &t["name"]).collect();
+    assert_eq!(
+        json!(names),
+        json!([
+            "Ratchet blade",
+            "60° blade",
+            "own tool 1",
+            "own tool 2",
+            "own tool 3"
+        ])
+    );
+    let own: Vec<&Value> = tools.iter().map(|t| &t["default_name"]).collect();
+    assert_eq!(json!(own), json!([true, true, false, false, false]));
+    assert_eq!(tools[1]["kind"], json!("blade"));
+    assert_eq!(tools[1]["angle_deg"], json!(60.0));
+    assert_eq!(tools[1]["offset_mm"], json!(0.4));
+    assert_eq!(tools[1]["new_blade_at"], Value::Null);
+    assert_eq!(tools[3]["id"], json!(pen));
+    assert_eq!(
+        (&tools[3]["speed"], &tools[3]["force"]),
+        (&json!(3), &json!(7))
+    );
+    assert_eq!(tools[4]["kind"], json!("roller"));
+    assert_eq!(tools[4]["not_read"], json!(["note"]));
+}

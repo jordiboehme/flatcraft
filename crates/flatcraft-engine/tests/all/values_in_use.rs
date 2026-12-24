@@ -34,12 +34,8 @@ fn two(d: &Dirs) -> (Session, u64, [MachineId; 2]) {
     let mut s = session(d);
     let ids = ["Kitchen", "Garage"].map(|n| add(&mut s, CAMEO, n));
     for (id, blade) in ids.iter().zip(BLADES) {
-        s.machines
-            .list
-            .iter_mut()
-            .find(|m| &m.id == id)
-            .unwrap()
-            .blade = Some(blade.into());
+        let m = s.machines.list.iter_mut().find(|m| &m.id == id);
+        blade_in(m.unwrap(), blade);
     }
     run(&mut s, "job.set_plotter", json!({ "id": CAMEO }));
     run(&mut s, "job.set_media", json!({ "id": "no-mat" }));
@@ -110,7 +106,7 @@ fn a_force_comes_back_with_its_blade() {
         set(&mut s, json!({ "force": 5 }));
         let put = |s: &mut Session, blade: &str| {
             let m = s.machines.list.iter_mut().find(|m| m.id == ids[0]);
-            m.unwrap().blade = Some(blade.into());
+            blade_in(m.unwrap(), blade);
         };
         put(&mut s, BLADES[1]);
         if again {

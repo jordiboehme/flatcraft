@@ -193,7 +193,7 @@ pub fn saves_files(profile: &PlotterProfile) -> bool {
 impl Machine {
     /// The tool of the list with this id.
     pub fn tool(&self, id: &str) -> Option<&MachineTool> {
-        self.tools.iter().find(|t| t.id == id)
+        self.tools.iter().find(|t| t.id == id && !id.is_empty())
     }
 
     /// The blade of the list that was last in the machine: the one set,
@@ -220,11 +220,17 @@ impl Machine {
     }
 
     /// The blade id in the machine: that of the list, else the one set,
-    /// else the machine file's first blade.
+    /// else the machine file's first blade. Without a list the one set
+    /// counts only when the machine file has it: FlatCraft 0.4.0 drops the
+    /// list and keeps the id of a blade that was in it.
     pub fn blade_of(&self, machine_file: &flatcraft_materials::model::MachineFile) -> String {
         self.blade_tool()
             .map(|t| t.id.clone())
-            .or_else(|| self.blade.clone())
+            .or_else(|| {
+                self.blade
+                    .clone()
+                    .filter(|b| machine_file.blades.contains(b))
+            })
             .or_else(|| machine_file.blades.first().cloned())
             .unwrap_or_default()
     }
@@ -591,6 +597,20 @@ impl Machines {
         current: &Machines,
         change: impl FnOnce(&mut Machines),
     ) -> (Machines, io::Result<()>) {
+        let Ok(((), fresh, written)) = Self::try_update(config_dir, current, |all| {
+            change(all);
+            Ok::<_, std::convert::Infallible>(())
+        });
+        (fresh, written)
+    }
+
+    /// Like [`Machines::update`], for a `change` that can refuse: then
+    /// nothing is written and its reason comes back.
+    pub(crate) fn try_update<T, E>(
+        config_dir: &Path,
+        current: &Machines,
+        change: impl FnOnce(&mut Machines) -> Result<T, E>,
+    ) -> Result<(T, Machines, io::Result<()>), E> {
         let _one_at_a_time = WRITE_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -608,7 +628,7 @@ impl Machines {
             Some(Err(e)) => (current.clone(), Some(e)),
             None => (current.clone(), None),
         };
-        change(&mut fresh);
+        let done = change(&mut fresh)?;
         let written = match broken {
             Some(e) => Err(io::Error::other(format!(
                 "{}, so FlatCraft does not write over it. Fix the file, or move it away to start a new one.",
@@ -616,7 +636,7 @@ impl Machines {
             ))),
             None => fresh.save(config_dir),
         };
-        (fresh, written)
+        Ok((done, fresh, written))
     }
 
     /// True if a machine other than `except` is called `name`, ignoring case.

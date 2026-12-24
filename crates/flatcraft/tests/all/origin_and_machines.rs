@@ -441,7 +441,7 @@ fn shop(dir: &tempfile::TempDir) -> (SharedSession, Vec<MachineId>) {
         let (fresh, written) = Machines::update(&config, &g.machines.clone(), |all| {
             for (id, blade) in ids.iter().zip(BLADES) {
                 let m = all.list.iter_mut().find(|m| &m.id == id).unwrap();
-                m.blade = Some(blade.into());
+                common::blade_in(m, blade);
             }
         });
         written.unwrap();
@@ -855,7 +855,7 @@ fn any_order(from: u64, runs: u64) {
                     let config = g.config_dir.clone();
                     let (fresh, _) = Machines::update(&config, &g.machines.clone(), |all| {
                         if let Some(m) = all.list.iter_mut().find(|m| m.id == id) {
-                            m.blade = Some(blade.into());
+                            common::blade_in(m, blade);
                         }
                     });
                     g.machines = fresh;

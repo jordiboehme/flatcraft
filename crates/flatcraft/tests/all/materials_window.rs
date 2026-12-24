@@ -583,7 +583,7 @@ fn a_blade_change_builds_the_rows_again() {
     let builds = st(&h).builds();
     // Another blade in the machine (no revision of the material data):
     // the setting was made with the other one, so it does not count.
-    s.lock().unwrap().machines.list[0].blade = Some("another-blade".into());
+    common::blade_in(&mut s.lock().unwrap().machines.list[0], "another-blade");
     h.run_plan();
     assert!(st(&h).builds() > builds);
     assert_eq!(
@@ -1932,7 +1932,7 @@ fn a_ladder_square_of_another_blade_cannot_become_my_setting() {
     {
         let mut g = s.lock().unwrap();
         g.machines.list[0].new_blade_at = None;
-        g.machines.list[0].blade = Some("another-blade".into());
+        common::blade_in(&mut g.machines.list[0], "another-blade");
     }
     h.run_plan();
     let name = seven(&h);

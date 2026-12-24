@@ -149,9 +149,7 @@ impl Session {
         let m = self.machines.get(id)?;
         Some(BladeIn {
             // The one it comes with, while nobody picked one.
-            id: (m.blade_tool().map(|t| t.id.clone()))
-                .or_else(|| m.blade.clone())
-                .or_else(|| self.machine_blade(id)),
+            id: (m.blade_tool().map(|t| t.id.clone())).or_else(|| self.machine_blade(id)),
             new_at: m.new_blade_mark().map(str::to_string),
         })
     }

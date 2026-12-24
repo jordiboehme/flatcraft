@@ -1799,7 +1799,7 @@ fn undo_puts_no_value_on_something_else() {
             let mut g = s.lock().unwrap();
             let (fresh, _) = Machines::update(dir, &g.machines.clone(), |m| {
                 let m = m.list.iter_mut().find(|m| &m.id == id).unwrap();
-                m.blade = Some("another".into());
+                common::blade_in(m, "another");
             });
             g.machines = fresh;
         }),
@@ -2519,9 +2519,13 @@ fn put_blade(s: &SharedSession, id: &MachineId, new: bool) {
     let (fresh, _) = Machines::update(&dir, &g.machines.clone(), |all| {
         let m = all.list.iter_mut().find(|m| &m.id == id).unwrap();
         if new {
-            m.new_blade_at = Some("2026-12-23T08:00:00Z".into());
+            let at = Some("2026-12-23T08:00:00Z".into());
+            match m.tools.first_mut() {
+                Some(blade) => blade.new_blade_at = at,
+                None => m.new_blade_at = at,
+            }
         } else {
-            m.blade = Some("silhouette-premium".into());
+            common::blade_in(m, "silhouette-premium");
         }
     });
     g.machines = fresh;
