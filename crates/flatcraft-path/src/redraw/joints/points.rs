@@ -5,7 +5,7 @@
 
 use kurbo::{Point, Vec2};
 
-use super::{LEANS, Line, MEETS, Net, REACH, SHARP_REACH, crossing, turn};
+use super::{Line, MEETS, Net, REACH, SHARP_REACH, crossing, turn};
 use crate::redraw::SAME_DEG;
 
 /// Two strokes whose directions differ by less than this at their point make
@@ -32,9 +32,9 @@ const INSIDE_THIN: f64 = 0.45;
 
 impl Net<'_> {
     /// How badly the stroke at `side` misses the point `at` of `sides`:
-    /// more than 1 when it is more than `off` times `w` beside its line or
-    /// beyond its reach, or when the point lies behind the whole piece.
-    pub(super) fn misses(&self, side: usize, sides: &[usize], at: Point, off: f64) -> f64 {
+    /// more than 1 when it is more than [`MEETS`] times `w` beside its line
+    /// or beyond its reach, or when the point lies behind the whole piece.
+    pub(super) fn misses(&self, side: usize, sides: &[usize], at: Point) -> f64 {
         // It runs through: the point is put on its line.
         if self.linked[side].is_some() {
             return 0.0;
@@ -49,7 +49,7 @@ impl Net<'_> {
         let sharp = sides.iter().any(|o| self.sharp(side, *o));
         let reach = if sharp { SHARP_REACH } else { REACH };
         let far = end.distance(line.foot(at)) / (reach * self.w);
-        let beside = line.foot(at).distance(at) / (off * self.w);
+        let beside = line.foot(at).distance(at) / (MEETS * self.w);
         far.max(beside)
     }
 
@@ -75,12 +75,10 @@ impl Net<'_> {
                 }
             }
         }
-        let at = self.point_of(&sides, None)?;
-        let reached =
-            |p: Point, off: f64| sides.iter().all(|s| self.misses(*s, &sides, p, off) <= 1.0);
-        if !reached(cross, MEETS) || !reached(at, LEANS) {
+        if sides.iter().any(|s| self.misses(*s, &sides, cross) > 1.0) {
             return None;
         }
+        let at = self.point_of(&sides, None)?;
         // The edges on the outer side of the turn reach the corner, or end
         // at its flat tip. A curve between them is longer than that.
         let outer = usize::from(out_a.cross(-out_b) > 0.0);

@@ -36,10 +36,6 @@ const BRIDGE: f64 = 1.9;
 /// there.
 const MEETS: f64 = 0.35;
 
-/// A corner moved back into a tip lies at most this many `w` beside the
-/// strokes that lean over to it.
-const LEANS: f64 = 1.0;
-
 /// Where a stroke runs on, through a junction or over a bridge, the skeleton
 /// lies at most this many `w` beside its line.
 const ALONG: f64 = 0.35;
@@ -633,7 +629,7 @@ impl<'a> Net<'a> {
             };
             let mut worst = (1.0, None);
             for (n, side) in meeting.sides.iter().enumerate() {
-                let far = self.misses(*side, &meeting.sides, at, MEETS);
+                let far = self.misses(*side, &meeting.sides, at);
                 if far > worst.0 {
                     worst = (far, Some(n));
                 }
@@ -652,8 +648,7 @@ impl<'a> Net<'a> {
     }
 
     /// Aims every slanted stroke straight at its two ends, where a meeting
-    /// moved off its line, and moves the meetings along with the strokes. A
-    /// meeting stays where it is when a stroke would miss the new place.
+    /// moved off its line, and moves the meetings along with the strokes.
     fn aim(&mut self) {
         for s in 0..self.straights.len() {
             if let Some(line) = self.aimed(s) {
@@ -662,15 +657,7 @@ impl<'a> Net<'a> {
         }
         for m in 0..self.meetings.len() {
             let meeting = &self.meetings[m];
-            let sides = &meeting.sides;
-            let off = if meeting.junction.is_some() {
-                MEETS
-            } else {
-                LEANS
-            };
-            if let Some(at) = self.point_of(sides, meeting.junction)
-                && sides.iter().all(|s| self.misses(*s, sides, at, off) <= 1.0)
-            {
+            if let Some(at) = self.point_of(&meeting.sides, meeting.junction) {
                 self.meetings[m].at = at;
             }
         }
