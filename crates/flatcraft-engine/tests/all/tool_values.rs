@@ -12,9 +12,12 @@ use flatcraft_engine::jobs::freeze;
 use flatcraft_engine::machine_tools::NewTool;
 use flatcraft_engine::machines::{MachineId, blade_cut_m};
 use flatcraft_engine::materials::{
-    Backing, CutValues, OTHER_BLADE_GUESS, SaveFrom, StepAnswer, Through, job_card_lines,
+    Backing, CutValues, NarrowWhy, OTHER_BLADE_GUESS, SaveFrom, StepAnswer, Through,
+    job_card_lines, narrow_ladder,
 };
 use flatcraft_engine::session::{CommandError, Session};
+use flatcraft_engine::test_project::{self, MatTest};
+use flatcraft_materials::record::CutResult;
 use flatcraft_materials::resolved::NO_DATA;
 use flatcraft_materials::setting::SettingState;
 use flatcraft_materials::{MaterialProfile, ValueSource};
@@ -1037,4 +1040,134 @@ fn a_removed_blade_leaves_its_angle() {
     s.remove_tool(&m, &pen).unwrap();
     s.remove_tool(&m, RATCHET).unwrap();
     assert_eq!(angle_lines(&d), [&*angle]);
+}
+
+/// The id of the blade of the last step.
+fn last_step(s: &Session) -> Step {
+    s.doc().document.job.steps.last().unwrap().clone()
+}
+
+fn ladder(s: &mut Session) -> Value {
+    run(s, "materials.force_ladder", json!({ "id": PAPER }))
+}
+
+/// A force ladder is for the blade the person picked for the active step,
+/// not for the one that is in the machine.
+#[test]
+fn a_force_ladder_is_for_the_picked_blade() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60° blade");
+    // A cut with the 60 degree blade, far from the shipped value.
+    s.put_tool_in(&m, &sixty).unwrap();
+    cut(&mut s, &sixty, 20, Through::Yes);
+    s.doc_mut().document.job.steps[0].forget_tool();
+    let of_sixty = ladder(&mut s)["forces"].clone();
+    run(&mut s, "edit.undo", json!({}));
+    s.put_tool_in(&m, RATCHET).unwrap();
+    let of_ratchet = ladder(&mut s)["forces"].clone();
+    run(&mut s, "edit.undo", json!({}));
+    assert_ne!(of_sixty, of_ratchet);
+
+    run(&mut s, "steps.set", json!({ "id": 1, "tool_id": sixty }));
+    let r = ladder(&mut s);
+    assert_eq!(r["forces"], of_sixty, "{r}");
+    assert_eq!(r["blade"], "60° blade", "{r}");
+    let step = last_step(&s);
+    assert_eq!(step.tool_id.as_deref(), Some(&*sixty));
+
+    // Cut and rated, the result and "Your setting" are of that blade.
+    run(
+        &mut s,
+        "steps.remove",
+        json!({ "id": 1, "objects": "delete" }),
+    );
+    run(&mut s, "job.send", json!({}));
+    let entry = s.cut_log().entries.last().unwrap().clone();
+    assert_eq!(entry.steps[0].blade.as_deref(), Some(&*sixty));
+    let force = entry.steps[3].force;
+    s.record_ladder(&entry.id, 0, &[(force, Some(CutResult::Worked))], "")
+        .unwrap();
+    let record = s.cut_log().records().last().unwrap().record.clone();
+    assert_eq!(record.blade, sixty);
+}
+
+/// "Narrow it down" goes by the ladders of the same blade.
+#[test]
+fn narrow_it_down_is_for_the_picked_blade() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60° blade");
+    run(&mut s, "steps.set", json!({ "id": 1, "tool_id": sixty }));
+    ladder(&mut s);
+    run(
+        &mut s,
+        "steps.remove",
+        json!({ "id": 1, "objects": "delete" }),
+    );
+    run(&mut s, "job.send", json!({}));
+    let entry = s.cut_log().entries.last().unwrap().clone();
+    let answers: Vec<(u8, Option<CutResult>)> = (entry.steps.iter().enumerate())
+        .map(|(i, x)| {
+            let result = if i < 3 {
+                CutResult::TooShallow
+            } else {
+                CutResult::Worked
+            };
+            (x.force, Some(result))
+        })
+        .collect();
+    s.record_ladder(&entry.id, 0, &answers, "").unwrap();
+    // The send put it into the machine; take it out again.
+    s.put_tool_in(&m, RATCHET).unwrap();
+    assert!(
+        narrow_ladder(&s, PAPER, &m).is_ok(),
+        "the step has the blade"
+    );
+    let id = s.doc().document.job.primary().id.0;
+    run(&mut s, "steps.set", json!({ "id": id, "tool_id": null }));
+    assert_eq!(
+        narrow_ladder(&s, PAPER, &m),
+        Err(NarrowWhy::NoRatedLadder),
+        "the blade in the machine has none"
+    );
+}
+
+/// A pen step has no blade to make a ladder for.
+#[test]
+fn a_ladder_from_a_pen_step_takes_no_tool() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let pen = NewTool::Pen {
+        name: "Gel".into(),
+        speed: 3,
+        force: 7,
+    };
+    let gel = s.add_tool(&m, pen, None).unwrap();
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "tool": "pen", "tool_id": gel }),
+    );
+    ladder(&mut s);
+    let step = last_step(&s);
+    assert_eq!((step.tool_id.as_deref(), &*step.tool_name), (None, ""));
+}
+
+/// A ladder that goes into a project of its own keeps the blade of the
+/// design's step.
+#[test]
+fn a_ladder_project_keeps_the_picked_blade() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60° blade");
+    run(&mut s, "steps.set", json!({ "id": 1, "tool_id": sixty }));
+    let test = MatTest::Ladder {
+        material: PAPER.into(),
+        machine: Some(m),
+        narrow: false,
+    };
+    test_project::open(&mut s, &test).unwrap();
+    assert_eq!(s.docs.len(), 2);
+    assert_eq!(first(&s).tool_id.as_deref(), Some(&*sixty));
 }

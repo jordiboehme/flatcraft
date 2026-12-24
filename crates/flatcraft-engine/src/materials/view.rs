@@ -667,8 +667,12 @@ pub fn add_force_ladder(
     step.name = LADDER_STEP.into();
     crate::commands::profiles::put_label(&mut step, &label);
     step.tool = Tool::Blade;
-    // The ladder is planned for the blade in the machine.
-    step.forget_tool();
+    // The ladder is for the blade picked for the active step, else for
+    // the one in the machine.
+    match ladder_step_picked(s) {
+        Some(from) => step.take_tool(from),
+        None => step.forget_tool(),
+    }
     step.speed = speed;
     step.force = None;
     step.passes = None;
@@ -692,6 +696,34 @@ pub fn add_force_ladder(
     Ok((new, ladder))
 }
 
+/// The active step, when the person picked a blade for it: a force ladder
+/// is for that one.
+fn ladder_step_picked(s: &Session) -> Option<&Step> {
+    let doc = &s.doc().document;
+    let step = doc.job.step(doc.active_step())?;
+    (step.tool == Tool::Blade && step.tool_id.is_some()).then_some(step)
+}
+
+/// The blade id a force ladder of the active document on the person's
+/// `machine` is for. Caches of [`super::narrow_ladder`] key on it.
+pub fn ladder_blade(s: &Session, machine: &MachineId) -> Option<String> {
+    let plotter = s.plan_plotter().ok()?;
+    ladder_target(s, &plotter, Some(machine)).map(|t| t.blade)
+}
+
+/// Where a force ladder's values come from: the machine with the blade of
+/// [`ladder_step_picked`], else with the one in it.
+pub(super) fn ladder_target<'a>(
+    s: &'a Session,
+    plotter: &PlotterProfile,
+    machine: Option<&MachineId>,
+) -> Option<Target<'a>> {
+    match ladder_step_picked(s) {
+        Some(step) => s.target_of(step, plotter, machine),
+        None => s.target(plotter, machine),
+    }
+}
+
 /// The ladder for [`add_force_ladder`] and [`ladder_page`].
 fn plan_ladder(
     s: &Session,
@@ -703,7 +735,7 @@ fn plan_ladder(
     let plotter = ladder_plotter(s, machine)?;
     let goes = s.goes_to(s.doc().id());
     let machine = machine.or(goes.machine.as_ref());
-    let Some(t) = s.target(&plotter, machine) else {
+    let Some(t) = ladder_target(s, &plotter, machine) else {
         return Err(CommandError::Refused(LADDER_NEEDS_MACHINE.into()));
     };
     let force = t.file.force.as_ref().and_then(|a| Mapping::force(a).ok());
@@ -717,7 +749,11 @@ fn plan_ladder(
             .ok_or_else(|| CommandError::Refused(super::NOTHING_TO_NARROW.into()))?;
         (ladder, None)
     } else {
-        match (s.suggestion(&label.id, machine, &plotter, None), force) {
+        let suggestion = s.fit_material(&label.id).and_then(|m| {
+            let key = s.pool_of(&m, &t, None, None);
+            s.suggestion_in(&m, &t, &key)
+        });
+        match (suggestion, force) {
             (Some(sug), Some(map)) => {
                 let (lo, hi) = ladder_bounds(sug.grams.ln(), &map);
                 (

@@ -3,7 +3,7 @@
 //! instead ([`open`]), with the machine, the mat and the material of the
 //! design. The design itself is never changed, and nothing is sent.
 
-use flatcraft_core::document::{JobSettings, ObjectId, Step, StepColour};
+use flatcraft_core::document::{JobSettings, ObjectId, Step, StepColour, Tool};
 use flatcraft_device::PlotterProfile;
 use kurbo::{Rect, Vec2};
 use serde_json::json;
@@ -119,6 +119,9 @@ pub fn open(s: &mut Session, test: &MatTest) -> Result<TestProject, CommandError
     if *test == MatTest::Peel {
         take_label(&mut step, &from);
         take_values(&mut step, &from);
+    } else if from.tool == Tool::Blade {
+        // The ladder is for the blade picked in the design.
+        step.take_tool(&from);
     }
     let mirror = job.mirror;
     new.document.job = JobSettings {

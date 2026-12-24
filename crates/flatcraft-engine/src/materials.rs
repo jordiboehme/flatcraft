@@ -480,7 +480,7 @@ impl Session {
     /// The names of the blade `was` of a logged cut and of the blade `now` of
     /// a step, each with its machine, when they are two blades: the values of
     /// one do not carry over to the other.
-    pub(crate) fn two_blades(
+    pub fn two_blades(
         &self,
         was: (Option<&MachineId>, &str),
         now: (Option<&MachineId>, &str),

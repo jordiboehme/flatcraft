@@ -356,6 +356,11 @@ pub const NO_DOCUMENT: &str =
 pub fn other_material(name: &str) -> String {
     format!("The step named at the top cuts {name}. Press Use this material first.")
 }
+pub fn other_blade(shown: &str, step: &str) -> String {
+    format!(
+        "These numbers are for the {shown}, and this step cuts with the {step}. The force of one blade does not fit another. To see the numbers of the {step}, say on the Machine tab that it is in the machine."
+    )
+}
 pub fn other_machine(machine: &str, job_machine: &str) -> String {
     format!(
         "These numbers are for {machine}, but your job cuts on {job_machine}. Pick {machine} under Machine in Prepare first, or pick {job_machine} in the toolbar."

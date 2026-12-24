@@ -1127,7 +1127,7 @@ pub fn narrow_ladder(
 ) -> Result<Ladder, NarrowWhy> {
     let no_data = || NarrowWhy::NoData;
     let plotter = plotter_for(s, Some(machine)).map_err(|_| no_data())?;
-    let t = s.target(&plotter, Some(machine)).ok_or_else(no_data)?;
+    let t = super::view::ladder_target(s, &plotter, Some(machine)).ok_or_else(no_data)?;
     let own = t.own.clone().ok_or_else(no_data)?;
     let fm = s.fit_material(material).ok_or_else(no_data)?;
     let key = s.pool_of(&fm, &t, None, None);

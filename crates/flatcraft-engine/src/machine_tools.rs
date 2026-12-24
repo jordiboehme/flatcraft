@@ -3,7 +3,7 @@
 //! without a name, as before 0.5.0. Only the person changes the list, in
 //! the window; none of this is a registry command.
 
-use flatcraft_core::document::Tool;
+use flatcraft_core::document::{StepId, Tool};
 use flatcraft_core::limits::MAX_HOST_OFFSET_MM;
 use flatcraft_device::PlotterProfile;
 use flatcraft_device::profile::imitated_or_self;
@@ -470,6 +470,7 @@ pub fn is_in_now(m: &mut Machine, tool: &str) -> Result<(), String> {
     }
     if is_pen {
         m.pen_in = Some(tool.to_string());
+        m.remembered.pen = Some(tool.to_string());
         m.remembered.tool = Some(Tool::Pen);
         return Ok(());
     }
@@ -497,6 +498,9 @@ pub fn setup_is_in(m: &mut Machine, setup: &Setup) {
     m.remembered.blade.clone_from(&setup.blade);
     m.remembered.tool_at = Some(cutlog::now());
     if setup.tool == Some(Tool::Pen) {
+        if listed.is_some() {
+            m.remembered.pen.clone_from(&listed);
+        }
         m.pen_in = listed;
     } else {
         m.pen_in = None;
@@ -705,6 +709,44 @@ impl Session {
                 return Err(TOOL_GONE.into());
             } else {
                 m.new_blade_at = Some(now);
+            }
+            Ok(())
+        })
+    }
+
+    /// "Keep for this pen": the speed and force of the pen step `step` of
+    /// the open document `doc_id` become those of the pen it draws with. A
+    /// value the step does not set stays as the pen has it. The document
+    /// does not change. Only the window calls it: no command changes a tool.
+    pub fn keep_for_pen(&mut self, doc_id: u64, step: StepId) -> Result<(), String> {
+        const NO_PEN: &str = "This step draws with no pen of the list of this machine.";
+        let to = self.destination(doc_id).map_err(|e| e.to_string())?;
+        let doc = self.docs.iter().find(|d| d.id() == doc_id);
+        let step = doc.and_then(|d| d.document.job.step(step));
+        let step = step.ok_or("That step is gone.")?;
+        let machine = self.own_machine(&to.plotter, to.machine_id());
+        let pen = self.tool_of(step, &to.plotter, to.machine_id()).id;
+        let (Some(machine), Some(pen)) = (machine, pen.filter(|_| step.tool == Tool::Pen)) else {
+            return Err(NO_PEN.into());
+        };
+        let (speed, force) = (step.speed, step.force);
+        if speed.is_none() && force.is_none() {
+            return Err("This step has no speed or force of its own to keep.".into());
+        }
+        self.update_machine(&machine, |s, m| {
+            let preset = preset_of(s, m)?;
+            let speed = speed
+                .map(|v| checked_range("speed", v, preset.speed_range))
+                .transpose()?;
+            let force = force
+                .map(|v| checked_range("force", v, preset.force_range))
+                .transpose()?;
+            let tool = usable(&mut m.tools, &pen)?;
+            if let Some(v) = speed {
+                tool.set_speed(v);
+            }
+            if let Some(v) = force {
+                tool.set_force(v);
             }
             Ok(())
         })

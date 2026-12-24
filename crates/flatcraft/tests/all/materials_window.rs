@@ -1563,6 +1563,7 @@ fn every_detail_action_has_its_card() {
     for c in [
         text::other_material("Vellum"),
         text::other_machine("My Cameo", "File Output"),
+        text::other_blade("45° blade", "60° blade"),
         text::cut_elsewhere("My Cameo"),
         text::heading_hint("My Cameo"),
         text::setting_from(&text::day_words("2026-12-03")),
@@ -5631,4 +5632,52 @@ fn a_suggestion_from_another_blade_has_its_note() {
     let hint = flatcraft::ui::inspector::job::QUIET_NOTE_HINT;
     assert!(card_says(&mut h, Role::Label, note, hint));
     assert!(hint.contains("a blade without cuts of its own"), "{hint}");
+}
+
+/// The numbers shown are those of the blade in the machine: they do not go
+/// on a step that cuts with another one.
+#[test]
+fn use_this_never_puts_the_force_of_another_blade_on_a_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let m = file_output(&s);
+    let sixty = {
+        let mut g = s.lock().unwrap();
+        let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            angle_deg: 60.0,
+            offset_mm: 0.4,
+            name: "60° blade".into(),
+        };
+        g.add_tool(&m, new, None).unwrap()
+    };
+    let run = |id: &str, params: serde_json::Value| {
+        let mut g = s.lock().unwrap();
+        g.execute(id, params, Origin::User).unwrap();
+    };
+    run(
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    run("job.set_material", json!({ "id": "copy-paper" }));
+    let mut h = tall(&dir, &s);
+    select_none(&s);
+    to_layout(&mut h);
+    h.run_plan();
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    assert!(
+        !disabled_button(&h, text::HIGHER),
+        "the blade in the machine"
+    );
+    run("steps.set", json!({ "id": 1, "tool_id": sixty }));
+    h.run_plan();
+    assert!(disabled_button(&h, text::HIGHER));
+    assert!(disabled_button(&h, text::LOWER));
+    quick_cards(&mut h);
+    let why = text::other_blade("Ratchet blade", "60° blade");
+    assert!(card_says(&mut h, Role::Button, text::HIGHER, &why));
+    run("steps.set", json!({ "id": 1, "tool_id": null }));
+    h.run_plan();
+    assert!(!disabled_button(&h, text::HIGHER));
 }

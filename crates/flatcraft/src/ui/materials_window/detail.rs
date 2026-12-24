@@ -52,6 +52,9 @@ pub struct JobContext {
     pub machine_name: String,
     /// The blade of the active step, by the id its cuts have.
     pub blade: Option<String>,
+    /// Why the numbers shown cannot go on the step: they are of the blade
+    /// in the machine, and the step cuts with another one.
+    pub other_blade: Option<String>,
     /// What the active step cuts with now: its material's values with the
     /// step's overrides over them.
     pub values: CutValues,
@@ -571,8 +574,8 @@ fn suggested(ui: &mut Ui, p: &Panel, s: &Suggestion, hint: &str, t: &Tokens, out
         });
     }
     // The job's values: dimmed unless the job cuts this material on this
-    // machine (F11).
-    let why = job_why(p);
+    // machine (F11), with the blade these numbers are of.
+    let why = job_why(p).or_else(|| p.job.and_then(|j| j.other_blade.clone()));
     let lsh = lower_standard_higher(s, p.force_range);
     let now = p.job.map(|j| j.values.force);
     blocks::buttons_line(ui, |ui| {

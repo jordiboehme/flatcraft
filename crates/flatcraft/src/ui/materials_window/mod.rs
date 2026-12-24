@@ -244,6 +244,9 @@ struct DetailKey {
     blade: Option<String>,
     /// When the machine got its new blade.
     new_blade_at: Option<String>,
+    /// The blade a force ladder is for: that of the active step, when one
+    /// is picked there.
+    ladder_blade: Option<String>,
 }
 
 impl DetailKey {
@@ -704,6 +707,7 @@ fn detail_key(s: &Session, id: String, f: &Frame) -> DetailKey {
             .as_ref()
             .and_then(|m| s.machines.get(m))
             .and_then(|m| m.new_blade_mark().map(str::to_string)),
+        ladder_blade: (f.machine.as_ref()).and_then(|m| materials::ladder_blade(s, m)),
     }
 }
 
@@ -808,6 +812,13 @@ fn job_context(
             }),
         blade: (s.destination(doc_id).ok())
             .and_then(|to| s.blade_of_step(st, &to.plotter, to.machine_id())),
+        other_blade: s.destination(doc_id).ok().and_then(|to| {
+            let shown = s.blade_for(&to.plotter, doc_machine.as_ref())?;
+            let step = s.blade_of_step(st, &to.plotter, to.machine_id())?;
+            let machine = doc_machine.as_ref();
+            let (shown, step) = s.two_blades((machine, &shown), (machine, &step))?;
+            Some(text::other_blade(&shown, &step))
+        }),
         machine: doc_machine,
         values: CutValues {
             speed: st.speed.unwrap_or(m.speed),

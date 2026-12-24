@@ -1,5 +1,7 @@
 //! Machines: the saved things a person sends jobs to.
 
+use crate::common;
+
 use flatcraft_device::{PresetInfo, ProfileStore};
 use flatcraft_engine::machines::{
     FILE_NAME, MachineId, MachineKind, Machines, NeedsAsk, SEED_PROFILE, SaveTo, kind, save_folder,
@@ -367,4 +369,79 @@ fn blade_cut_m_sums_sends_since_the_new_blade_mark() {
     let m = flatcraft_engine::machines::blade_cut_m(&log, &machine, None);
     assert_eq!(m, None);
     assert_eq!(BladeAge::from_metres(m), BladeAge::Unknown);
+}
+
+#[test]
+fn machines_list_names_the_tools() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let m = s
+        .machines
+        .for_profile("file-output-gpgl-cameo2")
+        .unwrap()
+        .id
+        .clone();
+    let row = |s: &mut flatcraft_engine::Session| {
+        let r = common::run(s, "machines.list", serde_json::json!({}));
+        r["machines"][0].clone()
+    };
+    assert_eq!(row(&mut s)["tools"], serde_json::json!([]), "no list");
+    use flatcraft_engine::machine_tools::NewTool;
+    let pen = NewTool::Pen {
+        name: "Gel".into(),
+        speed: 3,
+        force: 7,
+    };
+    let gel = s.add_tool(&m, pen, Some(45.0)).unwrap();
+    let new = NewTool::Blade {
+        angle_deg: 60.0,
+        offset_mm: 0.25,
+        name: "60° blade".into(),
+    };
+    let sixty = s.add_tool(&m, new, None).unwrap();
+    s.put_tool_in(&m, &gel).unwrap();
+    let tool = |id: &str,
+                kind: &str,
+                name: &str,
+                values: [serde_json::Value; 4],
+                is_in: bool,
+                takes: bool| {
+        let [angle_deg, offset_mm, speed, force] = values;
+        serde_json::json!({
+            "id": id, "kind": kind, "name": name, "angle_deg": angle_deg,
+            "offset_mm": offset_mm, "speed": speed, "force": force,
+            "in_machine": is_in, "for_unpicked_step": takes,
+        })
+    };
+    use serde_json::{Value, json};
+    let none = Value::Null;
+    assert_eq!(
+        row(&mut s)["tools"],
+        json!([
+            tool(
+                "silhouette-ratchet",
+                "blade",
+                "45° blade",
+                [json!(45.0), none.clone(), none.clone(), none.clone()],
+                false,
+                true,
+            ),
+            tool(
+                &gel,
+                "pen",
+                "Gel",
+                [none.clone(), none.clone(), json!(3), json!(7)],
+                true,
+                false,
+            ),
+            tool(
+                &sixty,
+                "blade",
+                "60° blade",
+                [json!(60.0), json!(0.25), none.clone(), none.clone()],
+                false,
+                false,
+            ),
+        ])
+    );
 }

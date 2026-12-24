@@ -253,7 +253,11 @@ fn another_tool(before: &Setup, next: &Next<'_>) -> bool {
     match (before.tool_id.as_deref(), next.tool_id) {
         (Some(is_in), Some(wanted)) => is_in != wanted,
         (None, Some(_)) => tool == Tool::Pen,
-        (_, None) => false,
+        // A pen of another computer, known by its name only.
+        (_, None) => {
+            tool == Tool::Pen
+                && (next.tool.name()).is_some_and(|n| before.tool_name.as_deref() != Some(n))
+        }
     }
 }
 

@@ -124,6 +124,10 @@ pub struct Remembered {
     /// job ran again with it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gone: Option<GoneTool>,
+    /// The pen of the list that was last in the machine, also while a blade
+    /// is in: a new pen step takes it. New in 0.5.0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pen: Option<String>,
 }
 
 /// A tool that is not in the list of its machine any more.

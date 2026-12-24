@@ -2077,9 +2077,9 @@ fn of_several_rated_blades_the_last_one_is_new() {
     assert_eq!(changed, [1]);
 }
 
-/// A force ladder is made for the blade in the machine.
+/// A force ladder is made for the blade picked for the active step.
 #[test]
-fn a_force_ladder_takes_no_picked_tool() {
+fn a_force_ladder_takes_the_picked_blade() {
     let mut b = bench(GPGL);
     let sixty = b.blade(60.0, 0.38);
     b.cuts_with(&sixty);
@@ -2091,7 +2091,10 @@ fn a_force_ladder_takes_no_picked_tool() {
     );
     let step = b.s.doc().document.job.steps.last().unwrap();
     assert_ne!(step.id, StepId(1));
-    assert_eq!((step.tool_id.as_deref(), &*step.tool_name), (None, ""));
+    assert_eq!(
+        (step.tool_id.as_deref(), &*step.tool_name),
+        (Some(&*sixty), "60° blade")
+    );
 }
 
 /// machines.toml keeps its shape while no tool is gone from the list.

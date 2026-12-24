@@ -301,3 +301,65 @@ fn the_auto_arrange_params_have_labels_and_choices() {
         assert!(meta::fields_of(c).next().is_some(), "{c}");
     }
 }
+
+/// An agent picks tools for steps; only the person adds, changes and
+/// removes them, in the window.
+#[test]
+fn an_agent_cannot_change_tools() {
+    // Every command of the machines, and none that changes a tool.
+    let ids: Vec<&str> = registry::all().iter().map(|c| c.id()).collect();
+    let machines: Vec<&str> = (ids.iter().copied())
+        .filter(|id| id.starts_with("machines."))
+        .collect();
+    assert_eq!(machines, ["machines.list", "machines.set_folder"]);
+    for id in &ids {
+        for word in [
+            "add_tool",
+            "change_tool",
+            "remove_tool",
+            "keep_for_pen",
+            "new_blade",
+            "put_tool",
+        ] {
+            assert!(!id.contains(word), "{id}");
+        }
+    }
+    // Picking one leaves the file of the machines as it was.
+    let d = crate::common::dirs();
+    let mut s = crate::common::session(&d);
+    let m = s
+        .machines
+        .for_profile("file-output-gpgl-cameo2")
+        .unwrap()
+        .id
+        .clone();
+    let pen = flatcraft_engine::machine_tools::NewTool::Pen {
+        name: "Gel".into(),
+        speed: 3,
+        force: 7,
+    };
+    s.add_tool(&m, pen, None).unwrap();
+    let file = || std::fs::read_to_string(d.config.path().join("machines.toml")).unwrap();
+    let before = file();
+    let agent = flatcraft_engine::Origin::Agent;
+    for (id, params) in [
+        (
+            "job.set_plotter",
+            serde_json::json!({ "id": "file-output-gpgl-cameo2" }),
+        ),
+        (
+            "steps.set",
+            serde_json::json!({ "id": 1, "tool": "pen", "tool_id": "Gel", "force": 20 }),
+        ),
+        (
+            "steps.add",
+            serde_json::json!({ "tool": "pen", "tool_id": "Gel" }),
+        ),
+        ("steps.list", serde_json::json!({})),
+        ("machines.list", serde_json::json!({})),
+    ] {
+        s.execute(id, params, agent)
+            .unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+    assert_eq!(file(), before);
+}

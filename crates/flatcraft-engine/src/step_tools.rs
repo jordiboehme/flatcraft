@@ -33,6 +33,9 @@ pub enum ToolWhy {
     /// The machine does not have the tool the person picked, called
     /// `wanted`; this one is the most similar.
     Similar { wanted: String },
+    /// The machine has no pen like the one the person picked: the step
+    /// draws with its own speed and force, and the name is the file's.
+    NotHere,
     /// This material was cut well with it on that day.
     Worked { day: String },
     /// It is the one that was last in the machine.
@@ -116,6 +119,59 @@ pub fn find_tool<'a>(
     similar.map(|t| (t, false))
 }
 
+/// Whether the person picked a pen for `step` that has a name.
+fn picked_pen(step: &Step) -> bool {
+    step.tool_id.is_some() && !step.tool_name.is_empty()
+}
+
+/// The tool of `m` an agent means by `wanted`: the one with this id, else
+/// the one of the kind `kind` with this name (capitals and spaces do not
+/// matter). Refused when there is none, when the name fits two, when it is
+/// of the other kind, and when this FlatCraft cannot use it.
+pub fn tool_named<'a>(m: &'a Machine, kind: Tool, wanted: &str) -> Result<&'a MachineTool, String> {
+    let fits = |t: &MachineTool| match kind {
+        Tool::Blade => t.is_blade(),
+        Tool::Pen => t.is_pen(),
+    };
+    let by_id = m.tool(wanted);
+    let named: Vec<&MachineTool> = match by_id {
+        Some(t) => vec![t],
+        None => (m.tools.iter())
+            .filter(|t| !plain(wanted).is_empty() && plain(&t.name) == plain(wanted))
+            .collect(),
+    };
+    let of_kind: Vec<&MachineTool> = named.iter().copied().filter(|t| fits(t)).collect();
+    match (of_kind.as_slice(), named.first()) {
+        ([one], _) => Ok(one),
+        ([a, b, ..], _) => Err(format!(
+            "Two tools are called \"{}\": {} ({}) and {} ({}). Give the id of the one you mean.",
+            wanted.trim(),
+            a.name,
+            a.id,
+            b.name,
+            b.id
+        )),
+        ([], Some(t)) if t.is_blade() => Err(format!(
+            "{} is a blade, and this step draws with a pen. Set tool to blade, or give a pen.",
+            t.name
+        )),
+        ([], Some(t)) if t.is_pen() => Err(format!(
+            "{} is a pen, and this step cuts with a blade. Set tool to pen, or give a blade.",
+            t.name
+        )),
+        ([], Some(t)) if t.needs_newer() => Err(format!("{} needs a newer FlatCraft.", t.name)),
+        ([], Some(_)) => Err("That tool is damaged in the machines file.".into()),
+        ([], None) if m.tools.is_empty() => Err(NO_LIST.into()),
+        ([], None) => Err(format!(
+            "This machine has no tool \"{}\". machines.list names its tools.",
+            wanted.trim()
+        )),
+    }
+}
+
+/// Why no tool can be picked for a step of a machine without a list.
+pub const NO_LIST: &str = "This machine has no tools to pick. Only the person adds them, on the Machine tab with \"Add tool...\". Until then a step uses the blade in the machine, or any pen.";
+
 /// The offset FlatCraft steers the blade with on `plotter`.
 fn steered_mm(plotter: &PlotterProfile) -> Option<f64> {
     match plotter.knife_compensation {
@@ -129,7 +185,7 @@ impl Session {
     /// else on the machine of that plotter (a simulator plays as its plotter
     /// would cut). A blade step takes the blade the person picked or one like
     /// it, else the one that was last in; a pen step only the pen the person
-    /// picked or one like it.
+    /// picked or one like it, else one of no name, called as in the file.
     pub fn tool_of(
         &self,
         step: &Step,
@@ -162,6 +218,11 @@ impl Session {
                 let wanted = step.tool_name.clone();
                 of(tool, ToolWhy::Similar { wanted })
             }
+            (None, Tool::Pen) if picked_pen(step) => StepTool {
+                name: Some(step.tool_name.clone()),
+                why: ToolWhy::NotHere,
+                ..none
+            },
             (None, Tool::Pen) => none,
             (None, Tool::Blade) => m.blade_tool().map_or(none, |tool| {
                 let several = m.tools.iter().filter(|t| t.is_blade()).count() > 1;
@@ -173,6 +234,105 @@ impl Session {
                 of(tool, why)
             }),
         }
+    }
+
+    /// What to say about the tool of `step`, or `None` when nothing needs
+    /// saying: a similar tool was taken, the picked one is not here, or no
+    /// blade is picked while the machine has several.
+    pub fn tool_note(
+        &self,
+        step: &Step,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> Option<String> {
+        let tool = self.tool_of(step, plotter, machine);
+        let name = tool.name.as_deref()?;
+        let wanted = step.tool_name.as_str();
+        match &tool.why {
+            ToolWhy::Picked => None,
+            ToolWhy::Similar { .. } => {
+                let angle = step.tool_like.as_ref().and_then(|l| l.angle_deg);
+                let here = self
+                    .own_machine(plotter, machine)
+                    .and_then(|id| self.machines.get(&id)?.tool(tool.id.as_deref()?));
+                let other_angle = matches!(
+                    (angle, here.and_then(|t| t.angle_deg)),
+                    (Some(a), Some(b)) if !same_angle(a, b)
+                );
+                (plain(wanted) != plain(name) || other_angle)
+                    .then(|| format!("This project used {wanted}. {name} is the closest one here."))
+            }
+            ToolWhy::NotHere => Some(format!(
+                "This machine has no pen like {name}. The step draws with its own speed and force. Ask the person to put in {name}."
+            )),
+            // A picked blade that nothing here is like.
+            ToolWhy::InMachine | ToolWhy::OnlyOne
+                if step.tool_id.is_some() && !wanted.is_empty() =>
+            {
+                Some(format!(
+                    "This project used {wanted}. This machine has no blade like it, so the step cuts with the {name}."
+                ))
+            }
+            ToolWhy::InMachine => Some(format!(
+                "No blade is picked for this step, so it cuts with the {name}, the one that was last in the machine. The start check names it, and asks for it when another tool is in then. Tell the person which blade that is."
+            )),
+            ToolWhy::Worked { day } => Some(format!(
+                "This material was cut well with the {name} on {day}."
+            )),
+            ToolWhy::OnlyOne => None,
+        }
+    }
+
+    /// The name of the blade the typed speed, force and passes of `step` are
+    /// for, and what to say when the step cuts with another one.
+    pub fn values_note(
+        &self,
+        step: &Step,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> (Option<String>, Option<String>) {
+        let Some(typed) = step
+            .values_for
+            .as_deref()
+            .filter(|_| step.tool == Tool::Blade)
+        else {
+            return (None, None);
+        };
+        let own = self.own_machine(plotter, machine);
+        let listed = own
+            .as_ref()
+            .and_then(|id| self.machines.get(id)?.tool(typed));
+        let was = listed.map_or_else(|| self.blade_name(own.as_ref(), typed), |t| t.name.clone());
+        let now = self.tool_of(step, plotter, machine);
+        let (Some(id), Some(name)) = (now.id, now.name) else {
+            return (Some(was), None);
+        };
+        let set: Vec<&str> = [
+            step.speed.map(|_| "speed"),
+            step.force.map(|_| "force"),
+            step.passes.map(|_| "passes"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if id == typed || set.is_empty() {
+            return (Some(was), None);
+        }
+        let (what, many) = match set.as_slice() {
+            [one] => ((*one).to_string(), *one == "passes"),
+            [first @ .., last] => (format!("{} and {last}", first.join(", ")), true),
+            [] => unreachable!("checked above"),
+        };
+        let (verb, it) = if many {
+            ("were", "them")
+        } else {
+            ("was", "it")
+        };
+        let article = if listed.is_some() { "the " } else { "" };
+        let note = format!(
+            "The {what} of this step {verb} set for {article}{was}, and the step cuts with the {name}. Tell the person, and try a small test cut. To get a suggestion for this blade, remove {it} with null."
+        );
+        (Some(was), Some(note))
     }
 
     /// Whose values the person types for `step` of the active document now:
