@@ -4,6 +4,8 @@
 
 mod bench;
 
+use std::f64::consts::PI;
+
 use bench::{
     A4_VINYL, Area, BIG_PASSES, BIG_QUARTERS, BIG_R, BIG_TOL, Cmd, HOST_OFFSET_MM, Header, JOBS,
     Options, Sheet, T9_ROWS, T9_X, T10_OFFSETS, T10_SIDE, Tool, big_circle_points, build, emit,
@@ -624,9 +626,11 @@ fn every_job_lies_on_its_paper_or_vinyl() {
                 spec.name
             );
         }
-        let vinyl = ["t5", "t8", "t9", "t10", "t11", "t12", "t13", "t14", "t16"]
-            .iter()
-            .any(|p| spec.name.starts_with(p));
+        let vinyl = [
+            "t5", "t8", "t9", "t10", "t11", "t12", "t13", "t14", "t16", "t17",
+        ]
+        .iter()
+        .any(|p| spec.name.starts_with(p));
         assert_eq!(
             matches!(spec.sheet, Sheet::Vinyl(_)),
             vinyl,
@@ -830,13 +834,14 @@ fn t11_tiles_start_at_a_corner_and_in_the_middle_of_an_edge() {
     }
 }
 
-/// The jobs of T12 to T16.
-const BLADE_JOBS: [&str; 5] = [
+/// The jobs of T12 to T17.
+const BLADE_JOBS: [&str; 6] = [
     "t12-align",
     "t13-change",
     "t14-corners",
     "t14-small",
     "t16-travel",
+    "t17-lead-in",
 ];
 const PEN_JOB: &str = "t15-pen";
 
@@ -911,7 +916,7 @@ fn angle_deg(a: Vec2, b: Vec2) -> f64 {
 fn test_runs(name: &str) -> Vec<Run> {
     let mut all = runs(&build(name, &default()).unwrap().bytes);
     let lines = match name {
-        "t12-align" | PEN_JOB => 1,
+        "t12-align" | "t17-lead-in" | PEN_JOB => 1,
         "t14-corners" => 2,
         "t14-small" => 4,
         _ => 0,
@@ -1016,6 +1021,76 @@ fn they_fit_the_free_rows() {
             assert!(near.area() <= 0.0, "{a} {ra:?} and {b} {rb:?}");
         }
     }
+}
+
+/// Where a blade that trails `BLADE_OFFSET_MM` behind points after the run
+/// `r`, when it pointed along `was` before: the ideal blade of the simulator.
+fn trailed(r: &Run, was: Vec2) -> Vec2 {
+    let at = |p: (i64, i64)| Point::new(p.1 as f64 / 20.0, p.0 as f64 / 20.0);
+    let mut holder = at(r.points[0]);
+    let mut tip = holder - was.normalize() * bench::BLADE_OFFSET_MM;
+    for p in &r.points[1..] {
+        let (from, to) = (holder, at(*p));
+        for i in 1..=2000 {
+            holder = from.lerp(to, f64::from(i) / 2000.0);
+            tip = holder - (holder - tip).normalize() * bench::BLADE_OFFSET_MM;
+        }
+    }
+    holder - tip
+}
+
+/// Four shapes of the lead-in and none, each with the blade exactly
+/// backwards and 10 degrees beside it before. Every shape ends straight down
+/// at the same place beside the same square.
+#[test]
+fn t17_rows_differ_only_in_the_shape_of_the_lead_in() {
+    let all = test_runs("t17-lead-in");
+    assert_eq!(all.len(), 4 * 2 * 3 + 2 * 2);
+    assert!(all.iter().all(|r| r.speeds.iter().all(|s| *s == 10)));
+    let down = Vec2::new(0.0, 1.0);
+    let mut at = all.iter();
+    let mut squares = Vec::new();
+    let mut ends = Vec::new();
+    // The length of each lead-in, and how it begins.
+    let shapes = [
+        (4.0, down),
+        (6.0, Vec2::new(1.0, 0.0)),
+        (PI / 2.0 * 1.5 + 4.0, Vec2::new(1.0, 0.0)),
+        (PI + 3.0, -down),
+        (0.0, down),
+    ];
+    for (row, (len, begins)) in shapes.into_iter().enumerate() {
+        for off in [180.0, 170.0] {
+            let turner = at.next().unwrap();
+            assert_eq!(turner.points.len(), 2);
+            assert!((length_mm(&turner.points) - 5.0).abs() < 0.05);
+            let away = angle_deg(heading(turner), begins);
+            assert!((away - off).abs() < 0.5, "row {row}: {away}");
+            let lead = (len > 0.0).then(|| at.next().unwrap());
+            let square = at.next().unwrap();
+            if let Some(l) = lead {
+                assert!((length_mm(&l.points) - len).abs() < 0.1, "row {row}");
+                let [.., a, b] = l.points[..] else {
+                    panic!("row {row}: no line")
+                };
+                assert_eq!(a.1, b.1, "row {row}: ends straight down");
+                assert!(b.0 - a.0 >= 60, "row {row}: at least 3 mm");
+                let start = square.points[0];
+                ends.push((b.0 - start.0, b.1 - start.1));
+                // The model: only the straight cut leaves the blade
+                // backwards. The others end within a degree of "down".
+                let left = angle_deg(trailed(l, heading(turner)), down);
+                match (row, off < 175.0) {
+                    (0, false) => assert!(left > 90.0, "{left}"),
+                    _ => assert!(left < 1.0, "row {row}, {off}: {left}"),
+                }
+            }
+            squares.push(shape(std::slice::from_ref(square)));
+        }
+    }
+    assert!(at.next().is_none());
+    assert!(squares.windows(2).all(|w| w[0] == w[1]));
+    assert!(ends.windows(2).all(|w| w[0] == w[1]));
 }
 
 /// Five rows that differ in the length of one short cut only, each with the

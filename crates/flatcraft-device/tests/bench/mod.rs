@@ -617,6 +617,14 @@ pub const JOBS: &[Spec] = &[
         "If ! sets the travel speed too: about 18 s for each of the first four travels. If not: all eight alike.",
         "The head with the knife up: time of the first four travels and of the last four.",
     )),
+    vinyl_4(spec(
+        "t17-lead-in",
+        "T17 lead-in",
+        "ten 10 mm squares, the blade 180 or 170 degrees off, then a lead-in: straight, L, quarter arc, half circle or none",
+        B,
+        "The arcs turn the blade from every direction. The straight cut may leave it backwards.",
+        "With a loupe: the top-left corner of each square and the first 3 mm of the left edge below it. A bulge to the left, a tail, or a piece of edge that is not cut.",
+    )),
     paper_3(spec(
         "t15-pen",
         "T15 pen",
@@ -1151,6 +1159,64 @@ fn t12_body() -> Option<Vec<Cmd>> {
     Some(out)
 }
 
+/// The top-left corner of the first square of T17. The pitch is the one of T12.
+const T17_AT: Mm = (26.0, 119.0);
+
+/// The lead-ins of T17, top row to bottom row: how the blade should point
+/// when it begins, and its points. All end straight down at (0, 0).
+fn t17_lead_ins() -> Vec<(Vec2, Vec<Mm>)> {
+    let (right, down) = (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0));
+    // An arc of radius `r` that turns `turn` radians clockwise and ends
+    // pointing down at (0, -tail), then the tail.
+    let arc = |r: f64, turn: f64, tail: f64| -> Vec<Mm> {
+        let steps = (turn / (2.0 * (1.0 - 0.01 / r).acos())).ceil();
+        let mut out: Vec<Mm> = (0..=steps as usize)
+            .map(|i| {
+                let left = turn * (1.0 - i as f64 / steps);
+                (r * left.cos() - r, -tail - r * left.sin())
+            })
+            .collect();
+        out.push((0.0, 0.0));
+        out
+    };
+    vec![
+        (down, vec![(0.0, -4.0), (0.0, 0.0)]),
+        (right, vec![(-1.0, -5.0), (0.0, -5.0), (0.0, 0.0)]),
+        (right, arc(1.5, std::f64::consts::FRAC_PI_2, 4.0)),
+        (-down, arc(1.0, std::f64::consts::PI, 3.0)),
+        (down, vec![]),
+    ]
+}
+
+/// T17: the squares of T12 after four shapes of the lead-in and none. The
+/// line before each lead-in leaves the blade exactly backwards (left column)
+/// or 10 degrees beside that (right column).
+fn t17_body() -> Option<Vec<Cmd>> {
+    let mut out = fill("t17-lead-in");
+    out.push(Cmd::Speed(10));
+    let square = t12_square(0.0)?;
+    for (row, (begins, lead)) in t17_lead_ins().into_iter().enumerate() {
+        for (col, off) in [180f64, 170.0].into_iter().enumerate() {
+            let by = (T12_PITCH.0 * col as f64, T12_PITCH.1 * row as f64);
+            let (x, y) = (T17_AT.0 + by.0, T17_AT.1 + by.1);
+            let (sin, cos) = off.to_radians().sin_cos();
+            let half = Vec2::new(
+                begins.x * cos - begins.y * sin,
+                begins.x * sin + begins.y * cos,
+            ) * (T12_TURN_MM / 2.0);
+            let mid = Point::new(x - 9.5, y + 3.0);
+            let (from, to) = (mid - half, mid + half);
+            out.extend(path(&[(from.x, from.y), (to.x, to.y)]));
+            if !lead.is_empty() {
+                let at: Vec<Mm> = lead.iter().map(|p| (x - 3.0 + p.0, y + p.1)).collect();
+                out.extend(path(&at));
+            }
+            out.extend(shifted(&square, (x - T12_AT.0, y - T12_AT.1)));
+        }
+    }
+    Some(out)
+}
+
 /// `cmds` moved by whole millimetres, so the rounding stays the same.
 fn shifted(cmds: &[Cmd], by: Mm) -> Vec<Cmd> {
     let to = |p: &Mm| (p.0 + by.0, p.1 + by.1);
@@ -1316,6 +1382,7 @@ fn planned_row(paths: &[Toolpath], one: Option<u8>, sent: &mut u8) -> Option<Vec
 fn fill(name: &str) -> Vec<Cmd> {
     let (x0, x1, ys): (f64, f64, &[f64]) = match name {
         "t12-align" => (16.0, 56.0, &[104.0]),
+        "t17-lead-in" => (16.0, 56.0, &[206.0]),
         "t14-corners" => (84.0, 149.0, &[100.0, 103.0]),
         "t14-small" => (80.0, 170.0, &[111.0, 114.0, 117.0, 120.0]),
         "t15-pen" => (20.0, 90.0, &[107.0]),
@@ -1495,7 +1562,7 @@ fn row_notes(rows: &[(&str, Vec<Cmd>)]) -> Vec<String> {
 }
 
 /// The lines `print` shows for a job: the tile map of the T10 and T11 jobs,
-/// the rows of T12 to T16.
+/// the rows of T12 to T17.
 fn notes(name: &str) -> Vec<String> {
     if name == "t11-start" {
         return vec![
@@ -1515,6 +1582,11 @@ fn notes(name: &str) -> Vec<String> {
             "The straight line at speed 1 comes first. It only gives the plotter time to take in the job.",
             "Rows, top to bottom: the short cut is 2, 3, 4, 5 mm long, and none in row 5.",
             "Left column: the blade points 170 degrees away before it. Right column: 90 degrees.",
+        ],
+        "t17-lead-in" => &[
+            "The straight line at speed 1 comes first. It only gives the plotter time to take in the job.",
+            "Rows, top to bottom: 4 mm straight, L of 1 and 5 mm, quarter arc (radius 1.5 mm) and 4 mm, half circle (radius 1 mm) and 3 mm, none.",
+            "Left column: the blade points exactly backwards before it. Right column: 170 degrees away.",
         ],
         "t13-change" => {
             &["Lines, left to right: no ! inside, 50 times !10, 50 changes between !9 and !10."]
@@ -1870,13 +1942,19 @@ fn plan(name: &str) -> Option<Plan> {
                 T11_Y + T10_SIDE + 2.0,
             ),
         },
-        // Vinyl piece 4 (A4 size): T12 on the left, T14 in the middle, T13
+        // Vinyl piece 4 (A4 size): T12 on the left, T17 under it, T14 in the middle, T13
         // on the right, T16 below them.
         "t12-align" => Plan {
             speed: 1,
             force: None,
             body: t12_body()?,
             area: area(13.0, 64.0, 10.0, 106.0),
+        },
+        "t17-lead-in" => Plan {
+            speed: 1,
+            force: None,
+            body: t17_body()?,
+            area: area(12.0, 64.0, 112.0, 208.0),
         },
         "t13-change" => Plan {
             speed: 10,
