@@ -1574,6 +1574,22 @@ mod tests {
     }
 
     #[test]
+    fn a_slanted_x_with_a_slight_bend_is_two_straight_lines() {
+        // One stroke turns 1.5 degrees in the middle. From the line of its
+        // one half the other end is too far off, but not from the line
+        // that runs from end to end, and that is the one it gets.
+        for deg in [128.5, 131.5] {
+            let ring = star([6.0, 6.0], &[50.0, deg, 230.0, 310.0], 6.0);
+            let (r, lines, _) = drawn(vec![ring]);
+            assert_eq!((r.branches.len(), r.junctions.len()), (4, 1), "{r:?}");
+            assert_eq!(lines.len(), 2, "{deg}: {lines:?}");
+            for line in &lines {
+                assert_eq!(turns(line), Vec::<[f64; 2]>::new(), "{deg}: {line:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_diagonals_of_a_heavy_frame_stay_inside() {
         // A frame 8 x 10 with bars 2 thick and two diagonals as thick. At
         // the corners the skeleton lies far beside their lines.
