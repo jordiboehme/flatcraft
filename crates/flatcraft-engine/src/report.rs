@@ -137,11 +137,14 @@ pub enum Code {
     LineStylesUnused,
     /// Lines that are None in every step, so they are never cut.
     LinesCutNowhere,
+    /// Handwriting that is cut itself in a step with a blade: it is made
+    /// for a pen. One for all of them in a step. Information only.
+    HandwritingBlade,
 }
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 40] = [
+    pub const ALL: [Code; 41] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -182,6 +185,7 @@ impl Code {
         Code::DashTooShort,
         Code::LineStylesUnused,
         Code::LinesCutNowhere,
+        Code::HandwritingBlade,
     ];
 
     /// The code as agents see it, like `open_paths`.
@@ -227,6 +231,7 @@ impl Code {
             Code::DashTooShort => "dash_too_short",
             Code::LineStylesUnused => "line_styles_unused",
             Code::LinesCutNowhere => "lines_cut_nowhere",
+            Code::HandwritingBlade => "handwriting_blade",
         }
     }
 
@@ -273,6 +278,7 @@ impl Code {
             Code::DashTooShort => "Dashes too short",
             Code::LineStylesUnused => "Line styles not used",
             Code::LinesCutNowhere => "Lines cut in no step",
+            Code::HandwritingBlade => "Handwriting under a blade",
         }
     }
 
@@ -1027,7 +1033,39 @@ fn check_light_until(
         .issues
         .extend(pair_issues(input, ids, &limits, stop)?);
     report.issues.extend(nowhere_for(&input.cut_nowhere, ids));
+    report.issues.extend(handwriting_under_a_blade(input, ids));
     Some(report)
+}
+
+/// `handwriting_blade`: the handwriting among `ids` (all when `None`) that
+/// a blade cuts itself, one issue for each step. Not one that is skipped,
+/// hidden or left to its outline, and not one without a line to cut.
+fn handwriting_under_a_blade(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<Issue> {
+    let blades = input.job.steps.iter().filter(|s| s.tool == Tool::Blade);
+    blades
+        .filter_map(|step| {
+            let object_ids: Vec<u64> = input
+                .objects
+                .iter()
+                .filter(|o| o.handwriting && o.cut_enabled && o.step == step.id)
+                .filter(|o| ids.is_none_or(|ids| ids.contains(&o.id)))
+                .filter(|o| !input.cut_geometry().pieces(o.id).is_empty())
+                .map(|o| o.id.0)
+                .collect();
+            (!object_ids.is_empty()).then(|| Issue {
+                code: Code::HandwritingBlade,
+                severity: Severity::Info,
+                object_ids,
+                paths: 0,
+                message: "Handwriting is made for a pen. A blade only cuts along the strokes."
+                    .into(),
+                hint:
+                    "To cut the words out of vinyl, use Offset: it gives the strokes a thickness."
+                        .into(),
+                fixes: Vec::new(),
+            })
+        })
+        .collect()
 }
 
 /// [`check`] of the objects `ids` that builds the cut geometry only of the

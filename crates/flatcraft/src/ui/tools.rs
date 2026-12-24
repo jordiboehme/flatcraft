@@ -679,7 +679,7 @@ pub const TOOLS: [Tool; 70] = [
         Icon::CutToClipboard,
         G::Edit,
         Small,
-        "Take the selection off the mat and keep it on the clipboard, ready to paste here or in another project tab. Other apps get its cut lines too, as SVG, PDF and a picture, and the words of a text. Nothing is sent to the plotter. Undo brings it back.",
+        "Take the selection off the mat and keep it on the clipboard, ready to paste here or in another project tab. Other apps get its cut lines too, as SVG, PDF and a picture, and the words of a text or handwriting. Nothing is sent to the plotter. Undo brings it back.",
     ),
     tool(
         "copy",
@@ -688,7 +688,7 @@ pub const TOOLS: [Tool; 70] = [
         Icon::CopyToClipboard,
         G::Edit,
         Small,
-        "Keep a copy of the selection on the clipboard. Paste it here or in another project tab. Other apps get its cut lines too, as SVG, PDF and a picture, and the words of a text. The original stays put.",
+        "Keep a copy of the selection on the clipboard. Paste it here or in another project tab. Other apps get its cut lines too, as SVG, PDF and a picture, and the words of a text or handwriting. The original stays put.",
     ),
     tool(
         "paste",

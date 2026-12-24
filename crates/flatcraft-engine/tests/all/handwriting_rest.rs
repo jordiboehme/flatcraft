@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use common::{Dirs, dirs, run, session};
-use flatcraft_core::document::{CutMode, CutOptions, Object, ObjectId, StrokeMode};
+use flatcraft_core::document::{CutMode, CutOptions, Object, ObjectId, Source, StrokeMode};
 use flatcraft_core::line_style::{LineStyle, RingId};
 use flatcraft_core::project::Archive;
 use flatcraft_engine::handwriting::{Handwriter, LineWriter, Strokes, size_now};
@@ -623,6 +623,97 @@ fn a_stroke_that_nearly_closes_is_no_open_shape() {
     );
 }
 
+const FOR_A_PEN: &str = "Handwriting is made for a pen. A blade only cuts along the strokes.";
+const USE_OFFSET: &str =
+    "To cut the words out of vinyl, use Offset: it gives the strokes a thickness.";
+
+/// What the check says of handwriting under a blade: the objects of each
+/// finding.
+fn under_a_blade(s: &Session, ids: Option<&[ObjectId]>) -> Vec<Vec<u64>> {
+    let report = report::check(&JobInput::of(s).unwrap(), ids);
+    let found = report.issues.iter();
+    found
+        .filter(|i| i.code == Code::HandwritingBlade)
+        .map(|i| {
+            assert_eq!(i.severity, report::Severity::Info);
+            assert_eq!((&*i.message, &*i.hint), (FOR_A_PEN, USE_OFFSET));
+            i.object_ids.clone()
+        })
+        .collect()
+}
+
+#[test]
+fn a_blade_step_says_that_handwriting_is_for_a_pen() {
+    let d = dirs();
+    let mut s = with_pen(&d);
+    let a = write_at(&mut s, &["Anna"], 40.0, 60.0, 10.0);
+    let b = write_at(&mut s, &["Ben"], 40.0, 120.0, 10.0);
+    // One finding for both; a check of one object names that one.
+    assert_eq!(under_a_blade(&s, None), [vec![a, b]]);
+    assert_eq!(under_a_blade(&s, Some(&[ObjectId(b)])), [vec![b]]);
+    // The one in another step has its own.
+    let step = add_step(&mut s);
+    run(
+        &mut s,
+        "object.set_step",
+        json!({ "ids": [b], "step": step }),
+    );
+    assert_eq!(under_a_blade(&s, None), [vec![a], vec![b]]);
+    // It stops no send.
+    let preview = run(&mut s, "job.preview", json!({}));
+    assert_eq!(preview["ready"], true, "{preview}");
+    // A pen draws it as it is made.
+    run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    assert_eq!(under_a_blade(&s, None), [vec![b]]);
+    run(&mut s, "steps.set", json!({ "id": step, "tool": "pen" }));
+    assert_eq!(under_a_blade(&s, None), [[0; 0]; 0]);
+}
+
+#[test]
+fn handwriting_that_no_blade_cuts_gets_no_note() {
+    let d = dirs();
+    let mut s = with_pen(&d);
+    let id = write(&mut s, &["Anna"]);
+    let none = [[0; 0]; 0];
+    for key in ["visible", "cut_enabled"] {
+        flag(&mut s, id, key, false);
+        assert_eq!(under_a_blade(&s, None), none, "{key}");
+        flag(&mut s, id, key, true);
+    }
+    assert_eq!(under_a_blade(&s, None), [vec![id]]);
+    // An outline is cut in its place.
+    offset(&mut s, id, 2.0);
+    assert_eq!(under_a_blade(&s, None), none);
+}
+
+fn flag(s: &mut Session, id: u64, key: &str, on: bool) {
+    let o = obj_mut(s, id);
+    match key {
+        "visible" => o.visible = on,
+        _ => o.cut_enabled = on,
+    }
+}
+
+#[test]
+fn the_descriptions_name_handwriting() {
+    for id in [
+        "object.reload",
+        "object.shapes",
+        "shape.move",
+        "shape.scale",
+        "shape.rotate",
+        "shape.hide",
+        "shape.show",
+        "shape.reset",
+        "object.set_line_style",
+        "shape.set_line_style",
+        "shape.move_to_step",
+    ] {
+        let text = flatcraft_engine::registry::get(id).unwrap().description();
+        assert!(text.contains("handwriting"), "{id}");
+    }
+}
+
 // ---------------------------------------------------------------- elsewhere
 
 #[test]
@@ -791,6 +882,7 @@ fn handwriting_with_shape_changes_opens_as_a_drawing() {
         ]
     );
     assert!(obj(&s2, id).handwriting.is_none());
+    assert!(matches!(&obj(&s2, id).source, Source::Svg { name, .. } if name == "ab.svg"));
     near_box(ink(obj(&s2, id)), moved, 1e-4);
     run(&mut s2, "object.shapes", json!({ "id": id }));
 }
