@@ -14,7 +14,7 @@ use flatcraft_core::text::Align;
 use flatcraft_core::transform::Transform;
 use flatcraft_engine::handwriting::{
     Fit, LINE_PITCH, Placed, SOURCE_NAME, Seat, Strokes, estimate, kept_box, on_mat, place, set,
-    set_linked, size_now, strokes_of,
+    size_now, strokes_of,
 };
 use flatcraft_engine::session::Session;
 use kurbo::{PathEl, Point, Rect};
@@ -89,10 +89,20 @@ fn new_object(at: [f64; 2]) -> Object {
     doc.remove(id).unwrap()
 }
 
+/// [`set`] for the one object `o`, in a document of its own.
+fn put(o: &mut Object, h: Handwriting, placed: &Placed, fit: &Fit) -> Result<(), String> {
+    let mut doc = doc();
+    let id = o.id;
+    doc.objects.push(o.clone());
+    let done = set(&mut doc, id, h, placed, fit);
+    *o = doc.objects.remove(0);
+    done
+}
+
 /// Places `lines` and sets them in `o`.
 fn write(o: &mut Object, lines: &[Strokes], align: Align, fit: Fit) -> Placed {
     let placed = place(lines, 1.0, align, fit);
-    set(o, words_for(lines, align), &placed, &fit).unwrap();
+    put(o, words_for(lines, align), &placed, &fit).unwrap();
     placed
 }
 
@@ -323,13 +333,26 @@ fn each_copy_keeps_its_own_place() {
     for lead in [0, 1] {
         for align in [Align::Left, Align::Right] {
             let (mut doc, a, b) = copies();
+            // The same drawing and name, but no copy.
+            let bystander = add(&mut doc, [0.0, 0.0]);
+            let alone = Object {
+                id: bystander,
+                link_group: None,
+                ..doc.get(b).unwrap().clone()
+            };
+            *doc.get_mut(bystander).unwrap() = alone.clone();
             let id = [a, b][lead];
             let was = [a, b].map(|id| doc.get(id).unwrap().clone());
             let fit = boxed(&was[0]);
             let placed = place(&lines, 1.0, align, fit);
-            set_linked(&mut doc, id, words_for(&lines, align), &placed, &fit).unwrap();
+            let words = Handwriting {
+                align,
+                ..hand(&["Liebe Marta", "alles", "Gute"])
+            };
+            set(&mut doc, id, words, &placed, &fit).unwrap();
             for (id, was) in [a, b].into_iter().zip(&was) {
                 let o = doc.get(id).unwrap();
+                assert_eq!((&*was.name, &*o.name), ("word", "Liebe Marta"));
                 same_point(page_centre(o), page_centre(was), 1e-4);
                 near(kept_box(o).0, kept_box(was).0, 1e-4);
                 near(kept_box(o).1, kept_box(was).1, 1e-4);
@@ -342,13 +365,16 @@ fn each_copy_keeps_its_own_place() {
             let was = [a, b].map(|id| start(doc.get(id).unwrap()));
             let fit = Fit::Size(20.0);
             let placed = place(&lines, 1.0, align, fit);
-            set_linked(&mut doc, id, words_for(&lines, align), &placed, &fit).unwrap();
+            set(&mut doc, id, words_for(&lines, align), &placed, &fit).unwrap();
             for (id, was) in [a, b].into_iter().zip(was) {
                 let o = doc.get(id).unwrap();
                 same_point(start(o), was, 1e-4);
                 near(size_now(o), 20.0, 1e-9);
             }
             assert!(doc.get(a).unwrap().shares_with(doc.get(b).unwrap()));
+            let o = doc.get(bystander).unwrap();
+            assert!(o.shares_with(&alone));
+            assert_eq!((&o.name, o.transform), (&alone.name, alone.transform));
         }
     }
 }
@@ -362,7 +388,7 @@ fn a_refused_write_changes_no_copy() {
     let placed = place(&lines, 1.0, Align::Left, fit);
     let mut h = words_for(&lines, Align::Left);
     h.neatness = f64::NAN;
-    assert!(set_linked(&mut doc, a, h, &placed, &fit).is_err());
+    assert!(set(&mut doc, a, h, &placed, &fit).is_err());
     for (id, was) in [a, b].into_iter().zip(&was) {
         let o = doc.get(id).unwrap();
         assert!(o.shares_with(was) && o.transform == was.transform);
@@ -437,7 +463,7 @@ fn lone_signs_have_a_page() {
             let o = s.doc_mut().document.get_mut(id).unwrap();
             let fit = if fitted { boxed(o) } else { Fit::Size(8.0) };
             let placed = place(&lines, 1.0, Align::Left, fit);
-            set(o, hand(&[sign]), &placed, &fit).unwrap();
+            put(o, hand(&[sign]), &placed, &fit).unwrap();
             let was = o.clone();
             assert_eq!(was.geometry.len(), 1, "{sign}");
             assert!(was.frame.width() >= 1.0 - 1e-6, "{sign} {:?}", was.frame);
@@ -460,7 +486,8 @@ fn lone_signs_have_a_page() {
 #[test]
 fn a_point_becomes_a_short_line() {
     let placed = place(
-        &[ink(vec![vec![[0.0, 0.0]], vec![[2.0, 0.0]]])],
+        // Points that repeat are one point.
+        &[ink(vec![vec![[0.0, 0.0]], vec![[2.0, 0.0]; 3]])],
         1.0,
         Align::Left,
         Fit::Size(8.0),
@@ -486,7 +513,7 @@ fn strokes_come_back() {
         let fit = Fit::Size(8.0);
         let placed = place(&lines, 1.4, align, fit);
         let mut o = new_object([50.0, 60.0]);
-        set(&mut o, h, &placed, &fit).unwrap();
+        put(&mut o, h, &placed, &fit).unwrap();
         same_strokes(&strokes_of(&o).unwrap(), &lines);
         // A turn or a resize of the object changes nothing in it.
         o.transform.scale_x = 3.0;
@@ -577,13 +604,52 @@ fn the_name_follows_the_words() {
     let fit = Fit::Size(8.0);
     let placed = place(&lines, 1.0, Align::Left, fit);
     let mut o = new_object([50.0, 60.0]);
-    set(&mut o, hand(&["Liebe Marta"]), &placed, &fit).unwrap();
+    put(&mut o, hand(&["Liebe Marta"]), &placed, &fit).unwrap();
     assert_eq!(o.name, "Liebe Marta");
-    set(&mut o, hand(&["Liebe Nuria"]), &placed, &fit).unwrap();
+    put(&mut o, hand(&["Liebe Nuria"]), &placed, &fit).unwrap();
     assert_eq!(o.name, "Liebe Nuria");
     o.name = "Card".into();
-    set(&mut o, hand(&["Liebe Marta"]), &placed, &fit).unwrap();
+    put(&mut o, hand(&["Liebe Marta"]), &placed, &fit).unwrap();
     assert_eq!(o.name, "Card");
+}
+
+#[test]
+fn the_name_is_the_first_line_with_words() {
+    let lines = [Strokes::default(), word(4.0)];
+    let fit = Fit::Size(8.0);
+    let placed = place(&lines, 1.0, Align::Left, fit);
+    let mut o = new_object([50.0, 60.0]);
+    put(&mut o, hand(&[" ", "Liebe Marta"]), &placed, &fit).unwrap();
+    assert_eq!(o.name, "Liebe Marta");
+    // It is still the name its words gave it, so it follows new ones.
+    put(&mut o, hand(&["", "Liebe Nuria"]), &placed, &fit).unwrap();
+    assert_eq!(o.name, "Liebe Nuria");
+}
+
+/// Two lines at 8 mm and spacing 1.0 as a project holds them: baselines at
+/// 8 and 24 mm of the page. Never change these numbers, cards are saved
+/// with them.
+const SAVED: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="4mm" height="24mm" viewBox="0 0 4 24" fill="none" stroke="#000000"><path d="M0 0L4 8"/><path d="M0 16L4 24"/></svg>"##;
+
+#[test]
+fn a_saved_card_keeps_its_line_distance() {
+    let line = ink(vec![vec![[0.0, -1.0], [0.5, 0.0]]]);
+    let lines = [line.clone(), line];
+    let d = dirs();
+    let mut s = session(&d);
+    let id = common::import_svg(&mut s, "handwriting.svg", SAVED);
+    let mut h = hand(&["l", "l"]);
+    h.baseline = [0.0, 8.0];
+    h.lines[0].strokes = 1;
+    h.lines[1].strokes = 1;
+    let mut o = obj(&s, id).clone();
+    o.handwriting = Some(h);
+    same_strokes(&strokes_of(&o).unwrap(), &lines);
+    // Written today it gets the same distance.
+    let placed = place(&lines, 1.0, Align::Left, Fit::Size(8.0));
+    assert_eq!(placed.lines[0], [[[0.0, 0.0], [4.0, 8.0]]]);
+    assert_eq!(placed.lines[1], [[[0.0, 16.0], [4.0, 24.0]]]);
+    assert_eq!(placed.baseline, [0.0, 8.0]);
 }
 
 #[test]
@@ -594,7 +660,7 @@ fn broken_values_are_refused_before_anything_changes() {
     let placed = place(&lines, 1.0, Align::Left, fit);
     let refused = |h: Handwriting, placed: &Placed, why: &str| {
         let mut o = was.clone();
-        let got = set(&mut o, h, placed, &fit).unwrap_err();
+        let got = put(&mut o, h, placed, &fit).unwrap_err();
         assert!(got.contains(why), "{got}");
         assert!(o.shares_with(&was));
         assert_eq!((&o.name, o.transform), (&was.name, was.transform));
@@ -615,6 +681,10 @@ fn broken_values_are_refused_before_anything_changes() {
     // A stroke with a point that is no number.
     let mut bad = placed.clone();
     bad.lines[0][1][1][0] = f64::NAN;
+    refused(hand(&["word"]), &bad, "read back");
+    // A stroke without points is no path when it is read back.
+    let mut bad = placed.clone();
+    bad.lines[0].push(Vec::new());
     refused(hand(&["word"]), &bad, "read back");
 }
 
@@ -641,7 +711,7 @@ fn the_preview_sits_where_the_object_will() {
             at: None,
         };
         let shown = on_mat(seat, &placed, &fit);
-        set(&mut o, words_for(&lines, Align::Right), &placed, &fit).unwrap();
+        put(&mut o, words_for(&lines, Align::Right), &placed, &fit).unwrap();
         same_point(shown.center_mm, o.transform.center_mm, 1e-4);
         assert_eq!(shown.rotation_deg, 200.0);
         assert!(shown.mirror);
@@ -662,6 +732,14 @@ fn an_estimated_line_takes_its_room() {
     let placed = place(&[word(2.0), estimate("ten letters")], 1.0, Align::Left, fit);
     near(placed.size_mm, 70.0 / (11.0 * 0.7), 1e-9);
     assert!(placed.lines[1].is_empty());
+    // It is as high as a capital: from 1 above the first baseline to 0.33
+    // below the second.
+    let low = Fit::Box {
+        width: 500.0,
+        height: 20.0,
+    };
+    let placed = place(&[estimate("ten letters"), word(2.0)], 1.0, Align::Left, low);
+    near(placed.size_mm, 20.0 / 3.33, 1e-9);
     // Alone it has a page too.
     let placed = place(&[estimate("ten letters")], 1.0, Align::Left, fit);
     near(placed.size_mm, 70.0 / (11.0 * 0.7), 1e-9);

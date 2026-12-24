@@ -128,22 +128,17 @@ fn follow_name(o: &mut Object, old: Option<&str>, new: &str) {
     }
 }
 
+/// The name the words give an object: their first line that is not blank.
 fn name_of(h: &Handwriting) -> String {
-    auto_name(&h.words())
+    let mut words = h.lines.iter().map(|l| l.words.trim());
+    auto_name(words.find(|w| !w.is_empty()).unwrap_or(""))
 }
 
 /// Makes `o` the handwriting `h` with the strokes `placed`: its source,
 /// geometry, page, cut options, name and place ([`on_mat`]). The size, the
 /// starting point and the number of strokes of each line in `h` are taken
-/// from `placed`. An object without handwriting is a new one, its centre
-/// is the starting point. Linked copies: see [`set_linked`].
-///
-/// # Errors
-///
-/// The reason, as text for people, when `h` cannot be kept
-/// ([`Handwriting::check`]) or does not belong to `placed`. `o` is not
-/// changed then.
-pub fn set(o: &mut Object, mut h: Handwriting, placed: &Placed, fit: &Fit) -> Result<(), String> {
+/// from `placed`. Its linked copies are not touched: [`set`] does that.
+fn set_one(o: &mut Object, mut h: Handwriting, placed: &Placed, fit: &Fit) -> Result<(), String> {
     if h.lines.len() != placed.lines.len() {
         return Err(format!(
             "the handwriting has {} lines of words and {} lines of strokes",
@@ -188,13 +183,18 @@ pub fn set(o: &mut Object, mut h: Handwriting, placed: &Placed, fit: &Fit) -> Re
     Ok(())
 }
 
-/// [`set`] for the object `id` and its linked copies: all share the new
-/// strokes, and each keeps its own place, rotation and mirror.
+/// Makes the object `id` and its linked copies the handwriting `h` with the
+/// strokes `placed`: all share them, and each keeps its own place, rotation
+/// and mirror ([`on_mat`]). An object without handwriting is a new one, its
+/// centre is the starting point. `hard_to_read` and `model` of each line
+/// are taken from `h` as they are.
 ///
 /// # Errors
 ///
-/// As [`set`], or when there is no object `id`. Nothing is changed then.
-pub fn set_linked(
+/// The reason, as text for people, when `h` cannot be kept
+/// ([`Handwriting::check`]), does not belong to `placed`, or there is no
+/// object `id`. Nothing is changed then.
+pub fn set(
     doc: &mut Document,
     id: ObjectId,
     h: Handwriting,
@@ -214,7 +214,7 @@ pub fn set_linked(
         .map(|o| (o.id, on_mat(Seat::of(o), placed, fit)))
         .collect();
     if let Some(o) = doc.get_mut(id) {
-        set(o, h, placed, fit)?;
+        set_one(o, h, placed, fit)?;
     }
     doc.spread_shared(id);
     for (id, transform) in copies {

@@ -8,7 +8,7 @@ mod layout;
 
 use std::sync::Arc;
 
-pub use build::{kept_box, set, set_linked, size_now, strokes_of};
+pub use build::{kept_box, set, size_now, strokes_of};
 pub use layout::{Placed, Seat, on_mat, place};
 
 /// The distance of two baselines in letter heights at line spacing 1.0.
