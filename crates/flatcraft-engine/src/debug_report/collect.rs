@@ -200,6 +200,7 @@ impl Names {
     /// a tool is written through here.
     pub fn tool(&mut self, name: &str, given: bool) -> String {
         if given || name.is_empty() {
+            self.redactor.given_tool(name);
             return name.to_string();
         }
         let n = match self.tools.iter().position(|t| t == name) {
@@ -210,6 +211,7 @@ impl Names {
             }
         };
         let label = format!("own tool {n}");
+        self.redactor.typed_tool(name, &label);
         if name.trim().contains(char::is_whitespace) {
             self.redactor.replace(name, &label);
         }

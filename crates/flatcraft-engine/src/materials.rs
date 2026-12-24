@@ -334,7 +334,7 @@ impl Session {
     /// The person's machine: `machine` when it is one of theirs, else the
     /// machine of `plotter`. A simulator plays on a machine of its own
     /// that is never saved: it learns from the machine of its plotter.
-    fn own_machine(
+    pub(crate) fn own_machine(
         &self,
         plotter: &PlotterProfile,
         machine: Option<&MachineId>,

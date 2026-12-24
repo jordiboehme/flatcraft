@@ -3118,7 +3118,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 let no_sheet = Default::default();
                 Some(Err(JobInput::from_parts_on(
                     &st.document,
-                    p.clone(),
+                    s.plotter_of_step(st.document.job.primary(), p, None),
                     m,
                     Some(&no_sheet),
                 )
@@ -3191,7 +3191,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     _ => flatcraft_engine::start::cut_place(
                         &st.document,
                         &mirror,
-                        p,
+                        &s.plotter_of_job(&st.document, p, pick),
                         flatcraft_engine::commands::knife_of_plotter(p),
                         s.prefs.roll_start_gap(),
                     ),
@@ -3215,7 +3215,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     Some((k, found)) if k == key => found,
                     _ => flatcraft_engine::start::on_roll(
                         &st.document,
-                        p,
+                        &s.plotter_of_job(&st.document, p, pick),
                         flatcraft_engine::commands::knife_of_plotter(p),
                         s.prefs.roll_start_gap(),
                     ),
@@ -3276,7 +3276,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             // The canvas worker builds under the same key: one build
             // serves both, while both cut with the same knife.
             (Some(p), Some(m)) => {
-                let input = JobInput::from_parts_on(&st.document, p.clone(), m, sheet.as_ref())
+                let blade = s.plotter_of_step(st.document.job.primary(), p, pick);
+                let input = JobInput::from_parts_on(&st.document, blade, m, sheet.as_ref())
                     .with_seed(st.cached_cut_geometry())
                     .with_mirror(mirror.clone());
                 Ok(if on_its_preset {
@@ -3301,10 +3302,13 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         // A flipped or moved cut is not the document's either.
         let step_input = if several || pen || !plan_place.is_layout() {
             want_job.then(|| match (&plotter, &material) {
-                (Some(p), Some(m)) => Ok(for_cut(
-                    JobInput::for_step_on(&st.document, active, p.clone(), m, sheet.as_ref())
-                        .with_seed(st.cached_cut_geometry()),
-                )),
+                (Some(p), Some(m)) => {
+                    let blade = s.plotter_of_step(active_step, p, pick);
+                    Ok(for_cut(
+                        JobInput::for_step_on(&st.document, active, blade, m, sheet.as_ref())
+                            .with_seed(st.cached_cut_geometry()),
+                    ))
+                }
                 _ => JobInput::of_step(&s, active),
             })
         } else {
@@ -3335,7 +3339,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                                     JobInput::for_step_on(
                                         &st.document,
                                         step.id,
-                                        p.clone(),
+                                        s.plotter_of_step(step, p, pick),
                                         &m,
                                         sheet.as_ref(),
                                     )

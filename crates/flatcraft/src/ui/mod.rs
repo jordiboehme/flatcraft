@@ -2959,7 +2959,11 @@ impl FlatCraftApp {
                     // The hints plan nothing: no sheet to read.
                     flatcraft_engine::job::JobInput::from_parts_on(
                         &st.document,
-                        plotter.clone(),
+                        s.plotter_of_step(
+                            st.document.job.primary(),
+                            plotter,
+                            snap.goes.machine.as_ref(),
+                        ),
                         material,
                         Some(&Default::default()),
                     )
@@ -2988,7 +2992,11 @@ impl FlatCraftApp {
             }
             flatcraft_engine::job::JobInput::from_parts_on(
                 &st.document,
-                plotter.clone(),
+                s.plotter_of_step(
+                    st.document.job.primary(),
+                    plotter,
+                    snap.goes.machine.as_ref(),
+                ),
                 material,
                 Some(&Default::default()),
             )
@@ -3029,7 +3037,7 @@ impl FlatCraftApp {
                     material: job.primary().material_id.clone(),
                     input: flatcraft_engine::job::JobInput::from_parts_on(
                         &st.document,
-                        p,
+                        s.plotter_of_step(job.primary(), &p, None),
                         &m,
                         Some(&Default::default()),
                     )

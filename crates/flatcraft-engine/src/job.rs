@@ -1436,7 +1436,8 @@ impl JobInput {
         let doc = &st.document;
         let step = doc.job.primary();
         let material = session.resolve_material(step, &to.plotter, to.machine_id())?;
-        Ok(Self::from_parts(doc, to.plotter, &material)
+        let plotter = session.plotter_of_step(step, &to.plotter, to.machine_id());
+        Ok(Self::from_parts(doc, plotter, &material)
             .with_seed(st.cached_cut_geometry())
             .with_mirror(crate::mirror::MirrorFacts::from_session(doc, session)))
     }
@@ -1472,15 +1473,18 @@ impl JobInput {
             .step(step)
             .ok_or_else(|| crate::steps::missing(step))?;
         let facts = crate::mirror::MirrorFacts::from_session(doc, session);
+        let placing = session.placing_plotter()?;
+        let gap = session.prefs.roll_start_gap();
         if doc.job.steps.len() == 1 && own.tool == Tool::Blade {
-            return Ok(Self::of(session)?.for_cut(doc, &facts, session.prefs.roll_start_gap()));
+            return Ok(Self::of(session)?.for_cut(doc, &facts, &placing, gap));
         }
         let to = session.destination(st.id())?;
         let material = session.resolve_material(own, &to.plotter, to.machine_id())?;
         let whole = Self::of(session)?.cut_geometry();
-        Ok(Self::for_step(doc, step, to.plotter, &material)
+        let plotter = session.plotter_of_step(own, &to.plotter, to.machine_id());
+        Ok(Self::for_step(doc, step, plotter, &material)
             .with_seed(Some(whole))
-            .for_cut(doc, &facts, session.prefs.roll_start_gap()))
+            .for_cut(doc, &facts, &placing, gap))
     }
 
     /// The input of the step `step` of `doc` (the plotter of `doc.job`
@@ -1775,15 +1779,17 @@ impl JobInput {
     }
 
     /// The input as the cut of the whole document `doc` lies with the
-    /// mirror `facts` ([`crate::start::cut_place`]). `default_mm` is
+    /// mirror `facts` ([`crate::start::cut_place`]). `placing` is the preset
+    /// of the whole job ([`Session::plotter_of_job`]), `default_mm` is
     /// `Preferences::roll_start_gap()`.
     pub fn for_cut(
         self,
         doc: &Document,
         facts: &crate::mirror::MirrorFacts,
+        placing: &PlotterProfile,
         default_mm: f64,
     ) -> Self {
-        let place = crate::start::cut_place(doc, facts, &self.plotter, self.knife(), default_mm);
+        let place = crate::start::cut_place(doc, facts, placing, self.knife(), default_mm);
         self.with_mirror(facts.clone()).placed(&place)
     }
 

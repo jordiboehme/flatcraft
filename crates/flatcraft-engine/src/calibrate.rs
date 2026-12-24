@@ -190,12 +190,15 @@ pub fn prepare(
         return Err(CommandError::Refused(NEEDS_HOST.into()));
     }
     let material = s.resolve_material(doc.job.primary(), &plotter, machine.as_ref())?;
-    let input = JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry());
+    // The tiles are simulated for the blade of the step.
+    let blade = s.plotter_of_step(doc.job.primary(), &plotter, machine.as_ref());
+    let input = JobInput::from_parts(doc, blade, &material).with_seed(st.cached_cut_geometry());
     // The row lies beside the design where a cut puts it on the roll. It
     // is never mirrored, and neither is the design for it.
     let facts = crate::mirror::MirrorFacts::from_session(doc, s);
     let gap = s.prefs.roll_start_gap();
-    let start = crate::start::cut_place(doc, &facts, &input.plotter, input.knife(), gap).start;
+    let placing = s.plotter_of_job(doc, &plotter, machine.as_ref());
+    let start = crate::start::cut_place(doc, &facts, &placing, input.knife(), gap).start;
     Ok(SeriesInput {
         input: match start {
             Some(start) => input.moved(&start),

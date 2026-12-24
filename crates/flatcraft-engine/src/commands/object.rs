@@ -391,11 +391,13 @@ fn larger_than_area(s: &Session, id: ObjectId) -> Option<String> {
     let doc = &s.doc().document;
     let o = doc.get(id)?;
     let b = placed_bounds(o, mw)?;
-    let plotter = s.plan_plotter().ok()?;
-    let blade = doc
-        .job
-        .step(o.step)
-        .is_some_and(|step| step.tool == flatcraft_core::document::Tool::Blade);
+    let to = s.destination(s.doc().id()).ok()?;
+    let step = doc.job.step(o.step);
+    let plotter = step.map_or_else(
+        || to.plotter.clone(),
+        |step| s.plotter_of_step(step, &to.plotter, to.machine_id()),
+    );
+    let blade = step.is_some_and(|step| step.tool == flatcraft_core::document::Tool::Blade);
     if let Some(largest) = crate::start::largest(&plotter, &doc.job, blade) {
         let t = largest.too_large(b.size())?;
         return Some(format!("{} {}", t.of_object("The design"), t.advice()));
@@ -3515,7 +3517,7 @@ fn run_keep_at(s: &mut Session, p: KeepAtParams, _: Origin) -> Result<Value, Com
         let input = crate::job::JobInput::of(s)?;
         let gap = s.prefs.roll_start_gap();
         let doc = &s.doc().document;
-        match crate::start::place(doc, &input.plotter, input.knife(), gap, None) {
+        match crate::start::place(doc, &s.placing_plotter()?, input.knife(), gap, None) {
             Ok(start) => {
                 by = start.by;
                 crate::job::build_input(&input.moved(&start))

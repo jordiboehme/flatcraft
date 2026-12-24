@@ -707,6 +707,33 @@ pub struct Step {
         with = "crate::colour::hex_opt"
     )]
     pub material_colour: Option<[u8; 3]>,
+    /// The tool of the machine the person picked for this step, by its id.
+    /// It stays when a machine does not have that tool: a similar one steps
+    /// in there. New in 0.5.0, like the next two (older versions read the
+    /// file and drop them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_id: Option<String>,
+    /// The name of the tool `tool_id`, to find a similar one on another
+    /// machine.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool_name: String,
+    /// The values of the tool `tool_id`, for the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_like: Option<ToolLike>,
+}
+
+/// The values of the tool a person picked for a step: angle and offset of a
+/// blade, speed and force of a pen.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ToolLike {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force: Option<u8>,
 }
 
 impl Step {
@@ -730,6 +757,9 @@ impl Step {
             material_type: String::new(),
             material_name: String::new(),
             material_colour: None,
+            tool_id: None,
+            tool_name: String::new(),
+            tool_like: None,
         }
     }
 }

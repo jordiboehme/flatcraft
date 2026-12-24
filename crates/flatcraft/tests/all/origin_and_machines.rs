@@ -1137,3 +1137,43 @@ fn an_agent_never_moves_a_design() {
         assert_eq!(preview["machine"], "Kitchen");
     }
 }
+
+/// Prepare and the simulation cut with the blade of each step, and the plan
+/// a click sends is the one the engine makes.
+#[test]
+fn prepare_shows_the_cut_of_the_blade() {
+    use flatcraft_engine::job::JobInput;
+    use flatcraft_engine::machine_tools::NewTool;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, m) = jinka(&dir);
+    let blade = {
+        let mut s = s.lock().unwrap();
+        let config = s.config_dir.clone();
+        s.machines.save(&config).unwrap();
+        let new = NewTool::Blade {
+            angle_deg: 45.0,
+            offset_mm: 0.38,
+            name: "Wide".into(),
+        };
+        s.add_tool(&m, new, None).unwrap()
+    };
+    let mut h = prepare(&dir, &s, WIDE);
+    let offset = |input: &JobInput| input.plotter.blade_offset_mm;
+    let before = snap(&mut h).step_input.unwrap().unwrap();
+    assert_eq!(offset(&before), 0.23);
+    s.lock().unwrap().put_tool_in(&m, &blade).unwrap();
+    wait_for_workers(&mut h);
+    let sn = snap(&mut h);
+    let shown = sn.step_input.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(offset(shown), 0.38);
+    let canvas = sn.job_input.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(offset(canvas), 0.38);
+    {
+        let s = s.lock().unwrap();
+        let step = s.doc().document.job.primary().id;
+        assert!(*shown == JobInput::of_step(&s, step).unwrap());
+    }
+    let plan = app(&h).ui.cut.job().expect("a plan").job.bytes.clone();
+    let (bytes, ..) = sent(&s, &m);
+    assert!(bytes == plan, "the bytes are those of the plan");
+}

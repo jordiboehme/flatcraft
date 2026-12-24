@@ -204,7 +204,7 @@ pub fn render_png(s: &Session, kind: PreviewKind, max_px: u32) -> Result<Vec<u8>
             let place = crate::start::cut_place(
                 doc,
                 &facts,
-                &plotter,
+                &s.placing_plotter()?,
                 input.knife(),
                 s.prefs.roll_start_gap(),
             );

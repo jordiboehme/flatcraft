@@ -112,7 +112,8 @@ pub fn freeze(
     let facts = crate::mirror::MirrorFacts::from_session(&doc, s);
     let export = matches!(profile.protocol, Protocol::Export { .. });
     let gap = s.prefs.roll_start_gap();
-    let place = crate::start::cut_place(&doc, &facts, &profile, knife, gap);
+    let placing = s.plotter_of_job(&doc, &profile, Some(&machine.id));
+    let place = crate::start::cut_place(&doc, &facts, &placing, knife, gap);
 
     // On a mirroring roll every step, and a one-off send, mirrors across
     // the roll of the whole document, so a recut of a part lands where
@@ -132,7 +133,8 @@ pub fn freeze(
     };
     // Only a part of a job that is too large as a whole starts on its own.
     let (place, on_its_own) = if only.is_some() {
-        crate::start::part_place(place, &st.document, &doc, &profile, knife, gap)
+        let placing = s.plotter_of_job(&doc, &profile, Some(&machine.id));
+        crate::start::part_place(place, &st.document, &doc, &placing, knife, gap)
     } else {
         (place, false)
     };
@@ -241,7 +243,10 @@ pub fn freeze(
         // Nothing is known about this material and the step sets no force:
         // no force to cut with.
         crate::materials::refuse_no_data(step, &material)?;
-        let plain = JobInput::for_step_on(doc, step.id, profile.clone(), &material, sheet.as_ref())
+        let plotter = s.plotter_of_step(step, &profile, Some(&machine.id));
+        // The seed fits every blade: the limits, and with them the cut lines,
+        // do not follow the offset.
+        let plain = JobInput::for_step_on(doc, step.id, plotter, &material, sheet.as_ref())
             .with_roll_end(roll_end)
             .with_seed(step_seed.clone())
             .with_mirror(facts.clone());
@@ -708,7 +713,8 @@ pub fn freeze_built(
     if result.simulation_only {
         return Err(CommandError::Failed(job::SIMULATION_ONLY.into()));
     }
-    if result.built_for != profile {
+    let of_step = s.plotter_of_step(st.document.job.primary(), &profile, Some(&machine.id));
+    if result.built_for != of_step {
         return Err(CommandError::Failed(job::BUILT_FOR_OTHER_PLOTTER.into()));
     }
     let mut doc = st.document.clone();
@@ -732,7 +738,7 @@ pub fn freeze_built(
     let shapes = if result.calibration.is_some() || step.material_colour.is_none() {
         Vec::new()
     } else {
-        let input = JobInput::from_parts(&doc, profile.clone(), &material);
+        let input = JobInput::from_parts(&doc, of_step, &material);
         let place = crate::start::CutPlace {
             flip: result.cut_mirror.and_then(|_| {
                 let facts = crate::mirror::MirrorFacts::from_session(&doc, s);

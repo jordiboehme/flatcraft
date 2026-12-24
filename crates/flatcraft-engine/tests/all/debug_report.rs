@@ -1501,14 +1501,13 @@ fn a_tool_called_like_a_word_of_the_report_garbles_nothing() {
             r.s.add_tool(&m, pen, None).unwrap();
         }
         let zip = report(&r.s, ReportOptions::default()).to_zip().unwrap();
-        let mine = report_json(&zip)["machines"]
+        report_json(&zip)["machines"]
             .as_array()
             .unwrap()
             .iter()
             .find(|x| x["id"] == json!(m.0))
             .unwrap()
-            .clone();
-        mine
+            .clone()
     };
     /// Keys and strings of `v`, without ids, which differ in every rig.
     fn words(v: &Value, out: &mut Vec<String>) {
@@ -1534,4 +1533,36 @@ fn a_tool_called_like_a_word_of_the_report_garbles_nothing() {
         odd, plain,
         "only the typed names are swapped, by their number"
     );
+}
+
+/// The design names the tool of a step, also one that is no longer there.
+#[test]
+fn the_design_hides_the_name_of_a_tool_a_person_typed() {
+    use flatcraft_engine::machine_tools::NewTool;
+    let mut r = usb_rig(SERIAL);
+    let m = r.machine.clone();
+    let blade = |name: &str| NewTool::Blade {
+        angle_deg: 60.0,
+        offset_mm: 0.4,
+        name: name.into(),
+    };
+    r.s.add_tool(&m, blade("Annas"), None).unwrap();
+    r.s.add_tool(&m, blade("60° blade"), None).unwrap();
+    let named = |r: &mut Rig, name: &str| {
+        r.s.doc_mut().document.job.steps[0].tool_name = name.into();
+        let options = ReportOptions {
+            include_design: true,
+            ..ReportOptions::default()
+        };
+        let zip = report(&r.s, options).to_zip().unwrap();
+        assert_nowhere(&zip, "Annas");
+        assert_nowhere(&zip, "Berta");
+        let texts = all_texts(&zip);
+        let design = texts.iter().find(|(n, _)| n.ends_with("project.json"));
+        let design: Value = serde_json::from_str(&design.expect("a design").1).unwrap();
+        design["job"]["steps"][0]["tool_name"].clone()
+    };
+    assert_eq!(named(&mut r, "Annas"), json!("own tool 1"));
+    assert_eq!(named(&mut r, "Berta"), json!("own tool"));
+    assert_eq!(named(&mut r, "60° blade"), json!("60° blade"));
 }
