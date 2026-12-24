@@ -1,9 +1,14 @@
-//! The place for the alignment cut: a short straight cut in the waste,
-//! before the first path, that turns a drag blade into a known direction.
+//! The place for the alignment cut: a short cut in the waste, before the
+//! first path, that turns a drag blade into a known direction.
 //!
 //! The blade trails behind its holder, and nobody knows where it points
 //! when a job starts. Without this cut it turns on the first path and
 //! leaves a small tail there.
+//!
+//! The cut is an arc that runs into a straight line. A blade that points
+//! straight against a line can stay like that, pushed along by its own
+//! friction. On an arc the direction changes all the time, so it cannot.
+//! Where the arc has no room a short straight cut may still fit.
 //!
 //! The cut may only lie in material that is thrown away. So every rule
 //! here errs on that side: when no spot is surely free, or when looking
@@ -20,20 +25,101 @@ use crate::containment::{KeepMode, KeptMaterial, Regions};
 use crate::grid::{CELL_MM, SegmentGrid};
 use crate::knife::{self, Compensation, HostSettings};
 use crate::plan::{
-    self, ASSUMED_START_HEADING, AlignmentStroke, PathRef, PipelineSettings, PlacedPath, Toolpath,
+    self, ASSUMED_START_HEADING, AlignmentStroke, PathRef, PipelineSettings, PlacedPath, StrokeArc,
+    Toolpath,
 };
 use crate::quantize::DeviceGrid;
 use crate::weed;
 
-// The check of a stored job takes these three as its limits, and lets a cut
+// The check of a stored job takes these three and [`arc_cut_mm`] as its limits, and lets a cut
 // in the strip before the job ([`StartStrip`]) be farther away
 // (`jobs/again.rs` of flatcraft-engine). A shorter cut or reach, or more
 // free material, refuses the jobs people have on disk: give the check limits
 // of its own then.
 
-/// How long the cut is, mm. \[A\] After 4 mm a blade that pointed 170
-/// degrees wrong is off by 0.2.
+/// How long the straight cut is, mm. \[A\] After 4 mm a blade that pointed
+/// 170 degrees wrong is off by 0.2.
 pub const ALIGN_MM: f64 = 4.0;
+
+/// How far the arc turns: 3/8 of a circle. \[A\] More turns the blade no
+/// better, and up to here an arc from one of its two sides begins at most
+/// [`MAX_TURN_DEG`] from the assumed heading, wherever the cut ends.
+const ARC_TURN: f64 = 3.0 * FRAC_PI_4;
+
+/// The radius of the arc and the line after it, in blade offsets. \[A\] In
+/// the model only the length in offsets counts. With 5 and with 15 degrees of
+/// friction 1 of 1000 directions at most is left more than 2 degrees off,
+/// after the straight cut it is 3 and 9 of 100 for an offset of 0.45 mm.
+/// Bench job `t17-lead-in`.
+const ARC_RADIUS: f64 = 2.8;
+const ARC_TAIL: f64 = 6.7;
+
+/// The least of both, mm: what the plotter still draws as an arc, and the
+/// play of the blade in its holder.
+const MIN_ARC_RADIUS_MM: f64 = 0.5;
+const MIN_ARC_TAIL_MM: f64 = 2.0;
+
+/// The two alignment cuts with an arc that end in `direction` at `end`, for a
+/// blade offset of `offset_mm`: one from each side.
+pub fn arcs(offset_mm: f64, end: Point, direction: Vec2) -> [AlignmentStroke; 2] {
+    let length_mm = (ARC_TAIL * offset_mm).max(MIN_ARC_TAIL_MM);
+    let radius_mm = (ARC_RADIUS * offset_mm).max(MIN_ARC_RADIUS_MM);
+    [ARC_TURN, -ARC_TURN].map(|turn| AlignmentStroke {
+        start: end - length_mm * direction,
+        direction,
+        length_mm,
+        arc: Some(StrokeArc { radius_mm, turn }),
+    })
+}
+
+/// How long the cut with an arc is for a blade offset of `offset_mm`, mm.
+pub fn arc_cut_mm(offset_mm: f64) -> f64 {
+    let [s, _] = arcs(offset_mm, Point::ZERO, ASSUMED_START_HEADING);
+    s.length_mm + s.arc.map_or(0.0, |a| a.radius_mm * ARC_TURN)
+}
+
+/// Which alignment cut a search looks a spot for.
+#[derive(Debug, Clone, Copy)]
+enum Shape {
+    Straight,
+    /// With an arc, for this blade offset, mm.
+    Arc(f64),
+}
+
+impl Shape {
+    /// The cuts that end at `end` in `direction`, the first one preferred.
+    /// None begins farther than [`MAX_TURN_DEG`] from `heading`.
+    fn strokes(
+        self,
+        end: Point,
+        direction: Vec2,
+        heading: Vec2,
+    ) -> impl Iterator<Item = AlignmentStroke> {
+        let straight = || AlignmentStroke {
+            start: end - ALIGN_MM * direction,
+            direction,
+            length_mm: ALIGN_MM,
+            arc: None,
+        };
+        let all = match self {
+            Shape::Straight => [Some(straight()), None],
+            Shape::Arc(offset_mm) => arcs(offset_mm, end, direction).map(Some),
+        };
+        all.into_iter().flatten().filter(move |s| {
+            let begins = knife::rotate(direction, -s.arc.map_or(0.0, |a| a.turn));
+            let off = knife::signed_turn(heading, begins).abs().to_degrees();
+            off <= MAX_TURN_DEG + 1e-6
+        })
+    }
+
+    /// No point of the cut is farther from its end, mm.
+    fn reach_mm(self) -> f64 {
+        match self {
+            Shape::Straight => ALIGN_MM,
+            Shape::Arc(offset_mm) => arc_cut_mm(offset_mm),
+        }
+    }
+}
 
 /// Free material around the cut, mm: to every cut, open line and weed
 /// line, to kept material and to the edge of the cutting area.
@@ -57,7 +143,7 @@ const TURNS: [i32; 5] = [0, 1, -1, 2, -2];
 /// direction of the first path leaves the blade ready for it.
 const TURN_COST_MM: f64 = 2.0;
 
-/// The cut never turns farther than this from the assumed heading: the
+/// The cut never begins farther than this from the assumed heading: the
 /// rounding and the simulator would take a cut against it for a push
 /// ([`crate::model::PUSHED_DEG`], less what rounding a 4 mm cut turns it).
 const MAX_TURN_DEG: f64 = 135.0;
@@ -179,6 +265,7 @@ impl OtherStep {
 /// the first path, or 45 or 90 degrees to a side of it, where that is
 /// nearer. The distance and the turn are weighed against each other, and
 /// the first of equals wins, so the same design always gets the same spot.
+/// A straight cut is taken only when no cut with an arc fits anywhere.
 pub fn place(
     paths: &[Toolpath],
     kept: &KeptMaterial,
@@ -187,15 +274,17 @@ pub fn place(
     host: &HostSettings,
     heading: Vec2,
 ) -> Option<AlignmentStroke> {
-    search(
-        paths,
-        kept,
-        others,
-        area,
-        host,
-        heading,
-        &mut Work::default(),
-    )
+    shapes(host).into_iter().find_map(|shape| {
+        let mut work = Work::default();
+        search(paths, kept, others, area, host, heading, shape, &mut work)
+    })
+}
+
+/// The cuts to look a spot for, the best first. Each search has the whole
+/// bound of work, so a sheet too crowded for the arc still gets the straight
+/// cut.
+fn shapes(host: &HostSettings) -> [Shape; 2] {
+    [Shape::Arc(host.offset_mm), Shape::Straight]
 }
 
 /// The alignment stroke of a plan of `paths` with the settings `s`, and
@@ -215,9 +304,13 @@ pub(crate) fn stroke_for(
     let (others, area, heading) = (&s.other_steps, s.cutting_area, s.start_heading);
     let near = place(paths, kept, others, area, host, heading);
     let found = near.or_else(|| {
-        let mut work = Work::default();
         let strip = s.start_strip.as_ref()?;
-        search_strip(paths, kept, others, area, host, heading, strip, &mut work)
+        shapes(host).into_iter().find_map(|shape| {
+            let mut work = Work::default();
+            search_strip(
+                paths, kept, others, area, host, heading, strip, shape, &mut work,
+            )
+        })
     });
     match found {
         Some(stroke) => (Some(stroke), Alignment::Cut),
@@ -237,7 +330,11 @@ impl Work {
     }
 }
 
-/// [`place`], counting its work.
+/// [`place`] for one shape of the cut, counting its work.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "those of `place`, the shape and the work"
+)]
 fn search(
     paths: &[Toolpath],
     kept: &KeptMaterial,
@@ -245,6 +342,7 @@ fn search(
     area: Rect,
     host: &HostSettings,
     heading: Vec2,
+    shape: Shape,
     work: &mut Work,
 ) -> Option<AlignmentStroke> {
     let first = paths.first()?;
@@ -253,7 +351,7 @@ fn search(
     let heading = knife::unit_or(heading, ASSUMED_START_HEADING);
     let kept = all_kept(kept, others)?;
     let room = Room::of(area, host)?;
-    let reach = ALIGN_REACH_MM + ALIGN_MM + room.near;
+    let reach = ALIGN_REACH_MM + shape.reach_mm() + room.near;
     let window = Rect::from_center_size(start, (2.0 * reach, 2.0 * reach));
     let spot = Spot {
         inside: room.inside,
@@ -271,24 +369,20 @@ fn search(
             let end = start + ring * Vec2::from_angle(TAU * f64::from(k) / f64::from(PLACES));
             for turn in TURNS.map(f64::from) {
                 let cost = ring + TURN_COST_MM * turn.abs();
-                let direction = knife::rotate(along, FRAC_PI_4 * turn);
-                let off = knife::signed_turn(heading, direction).abs().to_degrees();
-                if beaten(&best, cost) || off > MAX_TURN_DEG + 1e-6 {
+                if beaten(&best, cost) {
                     continue;
                 }
-                let from = end - ALIGN_MM * direction;
-                let Some(free) = spot.is_free(from, end, work) else {
-                    // What was found so far is checked, only maybe not the
-                    // nearest.
-                    break 'search;
-                };
-                if free {
-                    let stroke = AlignmentStroke {
-                        start: from,
-                        direction,
-                        length_mm: ALIGN_MM,
+                let direction = knife::rotate(along, FRAC_PI_4 * turn);
+                for stroke in shape.strokes(end, direction, heading) {
+                    let Some(free) = spot.is_free(&stroke.points(), work) else {
+                        // What was found so far is checked, only maybe not
+                        // the nearest.
+                        break 'search;
                     };
-                    best = Some((cost, stroke));
+                    if free {
+                        best = Some((cost, stroke));
+                        break;
+                    }
                 }
             }
         }
@@ -314,6 +408,7 @@ fn search_strip(
     host: &HostSettings,
     heading: Vec2,
     strip: &StartStrip,
+    shape: Shape,
     work: &mut Work,
 ) -> Option<AlignmentStroke> {
     let along = first_direction(paths.first()?)?;
@@ -323,9 +418,7 @@ fn search_strip(
     let turn = |from: Vec2, to: Vec2| knife::signed_turn(from, to).abs().to_degrees();
     let mut directions: Vec<Vec2> = [(1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (-1.0, 0.0)]
         .map(Vec2::from)
-        .into_iter()
-        .filter(|d| turn(heading, *d) <= MAX_TURN_DEG + 1e-6)
-        .collect();
+        .into();
     directions.sort_by(|a, b| turn(along, *a).total_cmp(&turn(along, *b)));
 
     let mut best: Option<(f64, AlignmentStroke)> = None;
@@ -371,24 +464,30 @@ fn search_strip(
                 }
                 let (x, y) = if w >= h { (i, j) } else { (j, i) };
                 let near = from + Vec2::new(sx * f64::from(x), sy * f64::from(y));
-                for d in &directions {
-                    // The end nearest to the corner lies at `near`.
-                    let inwards = d.x * sx + d.y * sy > 0.0;
-                    let a = if inwards { near } else { near - ALIGN_MM * *d };
-                    let b = a + ALIGN_MM * *d;
-                    let cost = a.midpoint(b).distance(c);
+                let strokes = directions
+                    .iter()
+                    .flat_map(|d| shape.strokes(Point::ZERO, *d, heading));
+                for mut stroke in strokes {
+                    // Its corner nearest to the corner of the strip lies at
+                    // `near`.
+                    let mut points = stroke.points();
+                    let first = Rect::from_points(points[0], points[0]);
+                    let r = points.iter().fold(first, |r, q| r.union_pt(*q));
+                    let corner = Point::new(
+                        if sx > 0.0 { r.x0 } else { r.x1 },
+                        if sy > 0.0 { r.y0 } else { r.y1 },
+                    );
+                    let by = near - corner;
+                    let cost = (r.center() + by).distance(c);
                     if beaten(&best, cost) {
                         continue;
                     }
-                    let Some(is_free) = spot.is_free(a, b, work) else {
+                    stroke.start += by;
+                    points.iter_mut().for_each(|q| *q += by);
+                    let Some(is_free) = spot.is_free(&points, work) else {
                         break 'arm;
                     };
                     if is_free {
-                        let stroke = AlignmentStroke {
-                            start: a,
-                            direction: *d,
-                            length_mm: ALIGN_MM,
-                        };
                         best = Some((cost, stroke));
                     }
                 }
@@ -493,24 +592,29 @@ struct Spot<'a> {
 }
 
 impl Spot<'_> {
-    /// Whether the holder may cut from `a` to `b`. `None` when the work is
+    /// Whether the holder may cut along `points`. `None` when the work is
     /// used up.
-    fn is_free(&self, a: Point, b: Point, work: &mut Work) -> Option<bool> {
+    fn is_free(&self, points: &[Point], work: &mut Work) -> Option<bool> {
         let r = self.inside;
-        let inside = |q: Point| (r.x0..=r.x1).contains(&q.x) && (r.y0..=r.y1).contains(&q.y);
-        if !(inside(a) && inside(b)) {
+        let inside = |q: &Point| (r.x0..=r.x1).contains(&q.x) && (r.y0..=r.y1).contains(&q.y);
+        let (Some(&start), Some(&end)) = (points.first(), points.last()) else {
+            return Some(false);
+        };
+        if !points.iter().all(inside) || self.lines.is_near(start, self.near, |n| work.spend(n))? {
             return Some(false);
         }
-        let steps = (a.distance(b) / CHECK_STEP_MM).ceil().max(1.0) as u32;
-        for k in 0..=steps {
-            let q = a.lerp(b, f64::from(k) / f64::from(steps));
-            if self.lines.is_near(q, self.near, |n| work.spend(n))? {
-                return Some(false);
+        for (a, b) in segments(points) {
+            let steps = (a.distance(b) / CHECK_STEP_MM).ceil().max(1.0) as u32;
+            for k in 1..=steps {
+                let q = a.lerp(b, f64::from(k) / f64::from(steps));
+                if self.lines.is_near(q, self.near, |n| work.spend(n))? {
+                    return Some(false);
+                }
             }
         }
         // The cut crosses no edge, so it lies on one side of each.
         for kept in &self.kept {
-            for q in [a, b] {
+            for q in [start, end] {
                 work.spend(kept.work_of_is_kept(q))?;
                 if kept.is_kept(q) {
                     return Some(false);
@@ -625,33 +729,40 @@ mod tests {
     }
 
     /// The alignment cut of `plan` as it is sent.
-    fn cut_of(plan: &CutPlan) -> Option<(Point, Point)> {
+    fn cut_of(plan: &CutPlan) -> Option<Vec<Point>> {
         let first = &plan.toolpaths[0];
         let found = first.kind == ToolpathKind::Alignment;
         assert_eq!(found, plan.alignment == Alignment::Cut);
-        found.then(|| {
-            let run = &first.runs()[0].points;
-            assert_eq!(run.len(), 2);
-            (run[0], run[1])
-        })
+        found.then(|| first.runs()[0].points.clone())
     }
 
     /// The whole of `cut` lies in `r`, at least `margin` from its edge.
-    fn within(cut: (Point, Point), r: Rect, margin: f64) -> bool {
+    fn within(cut: &[Point], r: Rect, margin: f64) -> bool {
         let r = r.inset(-margin);
-        [cut.0, cut.1]
-            .iter()
+        cut.iter()
             .all(|q| q.x >= r.x0 && q.x <= r.x1 && q.y >= r.y0 && q.y <= r.y1)
     }
 
     /// No point of `cut` lies within `margin` of `r`.
-    fn off(cut: (Point, Point), r: Rect, margin: f64) -> bool {
-        (0..=100).all(|k| {
-            let q = cut.0.lerp(cut.1, f64::from(k) / 100.0);
+    fn off(cut: &[Point], r: Rect, margin: f64) -> bool {
+        let along = |w: &[Point]| {
+            let (a, b) = (w[0], w[1]);
+            (0..=100).map(move |k| a.lerp(b, f64::from(k) / 100.0))
+        };
+        cut.windows(2).flat_map(along).all(|q| {
             let dx = (r.x0 - q.x).max(q.x - r.x1).max(0.0);
             let dy = (r.y0 - q.y).max(q.y - r.y1).max(0.0);
             dx.hypot(dy) >= margin
         })
+    }
+
+    /// The last straight part of `cut`.
+    fn tail(cut: &[Point]) -> Vec2 {
+        cut[cut.len() - 1] - cut[cut.len() - 2]
+    }
+
+    fn length(cut: &[Point]) -> f64 {
+        cut.windows(2).map(|w| w[0].distance(w[1])).sum()
     }
 
     fn angle_deg(a: Vec2, b: Vec2) -> f64 {
@@ -663,12 +774,78 @@ mod tests {
         let out = planned(&[square(1, 100.0, 100.0, 20.0)], &settings());
         let cut = cut_of(&out).expect("a free sheet has room");
         let first = &out.toolpaths[1].points;
-        assert!(cut.1.distance(first[0]) <= 5.0, "{cut:?} {:?}", first[0]);
-        assert!((cut.0.distance(cut.1) - ALIGN_MM).abs() < 0.1);
+        let end = cut[cut.len() - 1];
+        assert!(end.distance(first[0]) <= 7.0, "{cut:?} {:?}", first[0]);
+        assert!((length(&cut) - arc_cut_mm(D)).abs() < 0.2, "{cut:?}");
         // Along the first line, which is what the blade needs next.
-        assert!(angle_deg(cut.1 - cut.0, first[1] - first[0]) < 1.0);
+        assert!(angle_deg(tail(&cut), first[1] - first[0]) < 1.0);
         let square = Rect::new(100.0, 100.0, 120.0, 120.0);
-        assert!(off(cut, square, ALIGN_CLEAR_MM + D), "{cut:?}");
+        assert!(off(&cut, square, ALIGN_CLEAR_MM + D), "{cut:?}");
+    }
+
+    /// The model of the blade knows no length, only how many offsets long a
+    /// cut is. So every blade gets the same shape in its own size.
+    #[test]
+    fn the_arc_grows_with_the_blade_offset() {
+        for d in [0.45, 0.9, 2.0] {
+            let [a, b] = arcs(d, p(100.0, 100.0), Vec2::new(1.0, 0.0));
+            for s in [a, b] {
+                let arc = s.arc.unwrap();
+                assert!((arc.radius_mm / d - 2.8).abs() < 1e-9);
+                assert!((s.length_mm / d - 6.7).abs() < 1e-9);
+                let points = s.points();
+                assert!((length(&points) - arc_cut_mm(d)).abs() < 0.01 * arc_cut_mm(d));
+                assert!(points[points.len() - 1].distance(p(100.0, 100.0)) < 1e-9);
+                assert!(angle_deg(tail(&points), Vec2::new(1.0, 0.0)) < 1e-9);
+                let begin = points[1] - points[0];
+                assert!(angle_deg(begin, Vec2::new(1.0, 0.0)) <= MAX_TURN_DEG);
+            }
+            // One on each side.
+            let mirrored = |q: &Point| p(q.x, 200.0 - q.y);
+            for (q, w) in a.points().iter().zip(b.points()) {
+                assert!(mirrored(q).distance(w) < 1e-9);
+            }
+        }
+        // The plotter has to draw it, and a blade has some play.
+        let [small, _] = arcs(0.1, p(0.0, 0.0), Vec2::new(1.0, 0.0));
+        assert_eq!((small.arc.unwrap().radius_mm, small.length_mm), (0.5, 2.0));
+    }
+
+    /// Wherever the blade points at first, also straight against the cut.
+    #[test]
+    fn the_arc_turns_a_blade_from_everywhere() {
+        for d in [0.23, 0.45, 0.9, 2.0] {
+            for s in arcs(d, p(100.0, 100.0), Vec2::new(1.0, 0.0)) {
+                let points = s.points();
+                let mut worst = 0.0f64;
+                for deg in 0..360 {
+                    let v = Vec2::from_angle(f64::from(deg).to_radians());
+                    let mut tip = points[0] - d * v;
+                    for w in points.windows(2) {
+                        tip = drag(w[0], w[1], tip, d);
+                    }
+                    worst = worst.max(angle_deg(points[points.len() - 1] - tip, s.direction));
+                }
+                assert!(worst < 2.0, "{d}: {worst}");
+            }
+        }
+    }
+
+    /// Where the arc does not fit, the short straight cut may.
+    #[test]
+    fn a_narrow_place_gets_the_straight_cut() {
+        // 3.4 mm between the line and the edge: enough for a line with 1.5 mm
+        // on both sides, not for an arc.
+        let y = 3.4;
+        let edge = Rect::new(0.0, 0.0, 200.0, y + 1.4);
+        let s = PipelineSettings {
+            cutting_area: edge,
+            ..settings()
+        };
+        let line = [path(1, &[p(100.0, y), p(120.0, y)], false)];
+        let cut = cut_of(&planned(&line, &s)).expect("a line has room");
+        assert_eq!(cut.len(), 2, "{cut:?}");
+        assert!((length(&cut) - ALIGN_MM).abs() < 0.1);
     }
 
     #[test]
@@ -676,7 +853,7 @@ mod tests {
         let big = Rect::new(60.0, 60.0, 110.0, 110.0);
         for (mode, shape, room) in [
             (KeepMode::Stencil, big, true),
-            // 5 mm: no 4 mm cut with room around it.
+            // 5 mm: no cut with room around it.
             (KeepMode::Stencil, Rect::new(60.0, 60.0, 65.0, 65.0), false),
             (KeepMode::Both, big, false),
         ] {
@@ -687,7 +864,7 @@ mod tests {
             let cut = cut_of(&planned(&[rect(1, shape)], &s));
             assert_eq!(cut.is_some(), room, "{mode:?} {shape:?}: {cut:?}");
             if let Some(cut) = cut {
-                assert!(within(cut, shape, ALIGN_CLEAR_MM + D), "{cut:?}");
+                assert!(within(&cut, shape, ALIGN_CLEAR_MM + D), "{cut:?}");
             }
         }
     }
@@ -773,10 +950,10 @@ mod tests {
             ASSUMED_START_HEADING,
         )
         .expect("the strip has room");
-        let cut = (stroke.start, stroke.start + ALIGN_MM * stroke.direction);
+        let cut = stroke.points();
         assert!((angle_deg(stroke.direction, Vec2::new(1.0, 0.0)) - 90.0).abs() < 1e-9);
-        assert!(within(cut, area(), ALIGN_CLEAR_MM + D), "{cut:?}");
-        assert!(off(cut, shape, ALIGN_CLEAR_MM + D), "{cut:?}");
+        assert!(within(&cut, area(), ALIGN_CLEAR_MM + D), "{cut:?}");
+        assert!(off(&cut, shape, ALIGN_CLEAR_MM + D), "{cut:?}");
     }
 
     #[test]
@@ -786,23 +963,30 @@ mod tests {
             let from = p(100.0, 100.0);
             let out = planned(&[path(1, &[from, from + 20.0 * dir], false)], &settings());
             let cut = cut_of(&out).expect("a free sheet has room");
-            let sent = cut.1 - cut.0;
-            // A degree for the rounding to the device units.
+            let begins = cut[1] - cut[0];
+            // A chord of the arc is short, so the rounding to the device units
+            // turns it more, but never into a push.
             assert!(
-                angle_deg(sent, ASSUMED_START_HEADING) <= MAX_TURN_DEG + 1.0,
-                "{k}: {sent:?}"
+                angle_deg(begins, ASSUMED_START_HEADING) < crate::model::PUSHED_DEG,
+                "{k}: {begins:?}"
             );
+            let sent = tail(&cut);
+            // Any direction of the first path can have its cut along it. The
+            // planner may start the line at its other end.
+            let first = &out.toolpaths[1].points;
+            let along = first[1] - first[0];
+            assert!(angle_deg(sent, along) < 1.5, "{k}: {sent:?}");
             assert_eq!(out.rounding.pushes_kept, 0, "{k}");
             let (_, after) = knife::end_state(&out.toolpaths[..1], out.home, ASSUMED_START_HEADING);
             assert!(angle_deg(after, sent) < 1.0, "{k}: {after:?} {sent:?}");
         }
     }
 
-    /// Two directions are left when the first path runs straight against
-    /// the assumed heading, and four when it is 135 degrees off.
+    /// An arc from one of its two sides never begins against the assumed
+    /// heading, so the cut can end along the first path wherever that goes.
     #[test]
     fn a_path_against_the_blade_still_gets_its_cut() {
-        for (deg, turn) in [(180.0f64, 45.0), (135.0, 0.0), (-135.0, 0.0), (150.0, 45.0)] {
+        for (deg, turn) in [(180.0f64, 0.0), (135.0, 0.0), (-135.0, 0.0), (150.0, 0.0)] {
             let dir = Vec2::from_angle(deg.to_radians());
             let from = p(100.0, 100.0);
             let t = Toolpath::new(
@@ -820,19 +1004,24 @@ mod tests {
                 (angle_deg(stroke.direction, dir) - turn).abs() < 1e-6,
                 "{deg}"
             );
-            assert!(angle_deg(stroke.direction, ASSUMED_START_HEADING) <= MAX_TURN_DEG + 1e-6);
+            let points = stroke.points();
+            let begins = points[1] - points[0];
+            assert!(angle_deg(begins, ASSUMED_START_HEADING) <= MAX_TURN_DEG + 1e-6);
         }
     }
 
     #[test]
     fn the_first_path_starts_with_the_new_heading() {
         let out = planned(&[square(1, 100.0, 100.0, 20.0)], &settings());
-        let (from, to) = cut_of(&out).expect("a free sheet has room");
-        let dir = (to - from).normalize();
-        for side in [170.0f64, -170.0] {
+        let cut = cut_of(&out).expect("a free sheet has room");
+        let dir = tail(&cut);
+        for side in [180.0f64, 170.0, -170.0] {
             let turned = Vec2::from_angle(dir.atan2() + side.to_radians());
-            let tip = drag(from, to, from - D * turned, D);
-            assert!(angle_deg(to - tip, dir) < 1.0);
+            let mut tip = cut[0] - D * turned;
+            for w in cut.windows(2) {
+                tip = drag(w[0], w[1], tip, D);
+            }
+            assert!(angle_deg(cut[cut.len() - 1] - tip, dir) < 1.0);
         }
     }
 
@@ -859,6 +1048,7 @@ mod tests {
             start: p(5.0, 5.0),
             direction: Vec2::new(0.0, 1.0),
             length_mm: 7.0,
+            arc: None,
         };
         for align in [false, true] {
             let s = PipelineSettings {
@@ -867,7 +1057,7 @@ mod tests {
                 ..settings()
             };
             let out = planned(&[square(1, 100.0, 100.0, 20.0)], &s);
-            assert_eq!(cut_of(&out), Some((p(5.0, 5.0), p(5.0, 12.0))));
+            assert_eq!(cut_of(&out), Some(vec![p(5.0, 5.0), p(5.0, 12.0)]));
             assert_eq!(out.toolpaths.len(), 2);
         }
     }
@@ -885,11 +1075,7 @@ mod tests {
     }
 
     /// The same step with and without the other step on the sheet.
-    fn beside(
-        design: &[PlacedPath],
-        other: &[PlacedPath],
-        tip: bool,
-    ) -> [Option<(Point, Point)>; 2] {
+    fn beside(design: &[PlacedPath], other: &[PlacedPath], tip: bool) -> [Option<Vec<Point>>; 2] {
         let mut s = settings();
         s.align = false;
         if tip {
@@ -919,10 +1105,10 @@ mod tests {
         ] {
             let [alone, with] = beside(&lines, &[rect(2, outline)], false);
             let alone = alone.expect("alone the step has room");
-            assert!(!off(alone, outline, 1e-9), "{alone:?}");
+            assert!(!off(&alone, outline, 1e-9), "{alone:?}");
             assert_eq!(with.is_some(), room, "{with:?}");
             if let Some(cut) = with {
-                assert!(off(cut, outline, ALIGN_CLEAR_MM + D), "{cut:?}");
+                assert!(off(&cut, outline, ALIGN_CLEAR_MM + D), "{cut:?}");
             }
         }
     }
@@ -933,14 +1119,14 @@ mod tests {
     fn a_drawing_of_another_step_is_never_scratched() {
         let design = [path(1, &[p(100.0, 100.0), p(120.0, 100.0)], false)];
         let [alone, _] = beside(&design, &design, true);
-        let (from, to) = alone.expect("alone the step has room");
+        let alone = alone.expect("alone the step has room");
         // A line right through the spot the step takes on its own.
-        let y = (from.y + to.y) / 2.0;
+        let y = alone[alone.len() - 1].y;
         let drawing = [path(2, &[p(80.0, y), p(130.0, y)], false)];
         let [_, with] = beside(&design, &drawing, true);
         let cut = with.expect("there is room beside the drawing");
         let line = Rect::new(80.0, y, 130.0, y);
-        assert!(off(cut, line, ALIGN_CLEAR_MM + D), "{cut:?}");
+        assert!(off(&cut, line, ALIGN_CLEAR_MM + D), "{cut:?}");
     }
 
     /// The blade tip can be `d` beside the holder, and the device units can
@@ -958,8 +1144,22 @@ mod tests {
             };
             let free = cut_of(&planned(&design, &s)).expect("a free sheet has room");
             // The free spot is planned here, below the first path.
-            let y = 100.0 + 2.0 * (TAU / 16.0 * 3.0).sin();
-            assert!((free.0.y - y).abs() < 0.051, "{free:?}");
+            let y = place(
+                &[Toolpath::new(
+                    vec![from, p(120.0, 100.0)],
+                    false,
+                    design[0].source,
+                )],
+                &KeptMaterial::from_toolpaths(&[], |_| KeepMode::Pieces, area()),
+                &[],
+                area(),
+                &host(units),
+                ASSUMED_START_HEADING,
+            )
+            .expect("a free sheet has room")
+            .points()
+            .iter()
+            .fold(0.0f64, |y, q| y.max(q.y));
             let need = ALIGN_CLEAR_MM + D + rounding;
             for (gap, same) in [(need - 0.01, false), (need + 0.01, true)] {
                 let line = path(2, &[p(80.0, y + gap), p(130.0, y + gap)], false);
@@ -969,7 +1169,11 @@ mod tests {
                     ..s.clone()
                 };
                 let with = cut_of(&planned(&design, &s));
-                assert_eq!(with == Some(free), same, "{units}, {gap}: {with:?}");
+                assert_eq!(
+                    with.as_ref() == Some(&free),
+                    same,
+                    "{units}, {gap}: {with:?}"
+                );
             }
         }
     }
@@ -1003,13 +1207,13 @@ mod tests {
         let free = cut_of(&planned(&design, &settings())).expect("a free sheet has room");
         // A strip across the middle of the free spot: both its ends lie in
         // the waste beside the strip.
-        let x = (free.0.x + free.1.x) / 2.0;
+        let x = free[free.len() - 1].midpoint(free[free.len() - 2]).x;
         let r = Rect::new(x - 0.2, 60.0, x + 0.2, 140.0);
         let strip = vec![p(r.x0, r.y0), p(r.x1, r.y0), p(r.x1, r.y1), p(r.x0, r.y1)];
         let regions = [(ObjectId(2), vec![strip])].into();
         let out = plan_with_regions(&design, &settings(), &regions).expect("it plans");
         let cut = cut_of(&out).expect("there is room beside the strip");
-        assert!(off(cut, r, ALIGN_CLEAR_MM + D), "{cut:?}");
+        assert!(off(&cut, r, ALIGN_CLEAR_MM + D), "{cut:?}");
     }
 
     /// A cut that ends 20 mm away can start farther out: lines there count.
@@ -1045,9 +1249,9 @@ mod tests {
             ASSUMED_START_HEADING,
         )
         .expect("the shape has room");
-        let cut = (stroke.start, stroke.start + ALIGN_MM * stroke.direction);
-        assert!(within(cut, shape, ALIGN_CLEAR_MM + D), "{cut:?}");
-        assert!(off(cut, slit, ALIGN_CLEAR_MM + D), "{cut:?}");
+        let cut = stroke.points();
+        assert!(within(&cut, shape, ALIGN_CLEAR_MM + D), "{cut:?}");
+        assert!(off(&cut, slit, ALIGN_CLEAR_MM + D), "{cut:?}");
     }
 
     /// `n` lines on top of each other, not near enough to a spot to rule
@@ -1070,7 +1274,17 @@ mod tests {
         let kept = KeptMaterial::from_toolpaths(paths, |_| KeepMode::Pieces, area());
         let mut work = Work::default();
         let heading = ASSUMED_START_HEADING;
-        let found = search(paths, &kept, &[], area(), &host(20.0), heading, &mut work);
+        let straight = Shape::Straight;
+        let found = search(
+            paths,
+            &kept,
+            &[],
+            area(),
+            &host(20.0),
+            heading,
+            straight,
+            &mut work,
+        );
         (found, work.0)
     }
 
@@ -1107,16 +1321,25 @@ mod tests {
         let with = |left: u64| {
             let mut work = Work(MAX_WORK - left);
             let heading = ASSUMED_START_HEADING;
-            search(paths, &kept, &[], area(), &host(20.0), heading, &mut work)
+            search(
+                paths,
+                &kept,
+                &[],
+                area(),
+                &host(20.0),
+                heading,
+                Shape::Straight,
+                &mut work,
+            )
         };
         let (best, all) = searched(paths);
         let mut found = Vec::new();
         for left in 0..=all {
             let stroke = with(left);
             if let Some(s) = stroke {
-                let cut = (s.start, s.start + ALIGN_MM * s.direction);
+                let cut = s.points();
                 for line in lines {
-                    assert!(off(cut, line, ALIGN_CLEAR_MM + D), "{left}: {cut:?}");
+                    assert!(off(&cut, line, ALIGN_CLEAR_MM + D), "{left}: {cut:?}");
                 }
             }
             if found.last() != Some(&stroke) {
@@ -1162,6 +1385,7 @@ mod tests {
                 area(),
                 &HostSettings::new(0.2, 0.0),
                 heading,
+                Shape::Arc(0.2),
                 &mut work,
             );
             assert_eq!(found.is_some(), room, "{mode:?}");
@@ -1197,7 +1421,16 @@ mod tests {
             let kept = kept.with_modes_of(|_, _| KeepMode::Stencil);
             let mut work = Work::default();
             let heading = ASSUMED_START_HEADING;
-            let found = search(&paths, &kept, &[], area(), &host(20.0), heading, &mut work);
+            let found = search(
+                &paths,
+                &kept,
+                &[],
+                area(),
+                &host(20.0),
+                heading,
+                Shape::Arc(D),
+                &mut work,
+            );
             assert_eq!(found, None);
             work.0
         };
@@ -1273,8 +1506,8 @@ mod tests {
             // The end the device does not get to is beside the shape.
             let at = if mirrored { 21.0 } else { 169.0 };
             let plan = planned(&[square(1, at, at, 10.0)], &s);
-            let (a, b) = cut_of(&plan).expect("room on the inner side");
-            for q in [a, b].map(|q| grid.to_units(q)) {
+            let cut = cut_of(&plan).expect("room on the inner side");
+            for q in cut.iter().map(|q| grid.to_units(*q)) {
                 for v in [q.x, q.y] {
                     assert!((0.0..=4000.0).contains(&v), "{q:?}, mirrored {mirrored}");
                 }

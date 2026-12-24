@@ -4432,6 +4432,15 @@ const HOST: &str = "knife_compensation = { Host = { offset_mm = 0.25, pivot_thre
 /// 15 mm left of [`square_at_40`].
 const BESIDE: &[Mm] = &[(21.0, 40.0), (25.0, 40.0)];
 
+/// The same end, with an arc before it: 3 mm long.
+const CURVED: &[Mm] = &[
+    (23.9, 38.7),
+    (23.4, 39.1),
+    (23.4, 39.6),
+    (23.8, 40.0),
+    (25.0, 40.0),
+];
+
 #[test]
 fn an_alignment_cut_beside_the_design_is_in_the_box() {
     let gpgl = "file-output-gpgl-cameo2";
@@ -4574,7 +4583,13 @@ fn an_alignment_cut_counts_for_the_drawn_length() {
             let got = r.each_edit(&entry, &want, cases);
             bad.extend(got.into_iter().map(|b| format!("{name}, {b}")));
         };
-        check(Try::Ran, &[("in all parts", turns_first(u, BESIDE))]);
+        check(
+            Try::Ran,
+            &[
+                ("in all parts, as up to 0.4.0", turns_first(u, BESIDE)),
+                ("in all parts, with an arc", turns_first(u, CURVED)),
+            ],
+        );
         check(
             damaged(),
             &[
@@ -4671,6 +4686,32 @@ fn an_alignment_cut_that_is_none_is_refused() {
             (
                 "a corner in it",
                 turns_first(u, &[(23.0, 38.0), (25.0, 38.0), (25.0, 40.0)]),
+            ),
+            // An arc cut is 3.3 mm long for this blade.
+            (
+                "an arc that is too long",
+                turns_first(u, &[(23.4, 38.5), (23.0, 39.2), (23.4, 40.0), (25.4, 40.0)]),
+            ),
+            (
+                "an arc through the edge",
+                turns_first(u, &[(40.5, 44.2), (39.8, 44.6), (39.0, 45.0), (38.0, 45.0)]),
+            ),
+            // Both ends agree, and the way between them does not.
+            (
+                "straight in the bytes, an arc in the plan",
+                edit(move |e| {
+                    bytes_first(e, u, &[CURVED[0], CURVED[4]]);
+                    plan_first(e, CURVED);
+                    card_more(e, u.mm(&[CURVED[0], CURVED[4]]));
+                }),
+            ),
+            (
+                "an arc in the bytes, straight in the plan",
+                edit(move |e| {
+                    bytes_first(e, u, CURVED);
+                    plan_first(e, &[CURVED[0], CURVED[4]]);
+                    card_more(e, u.mm(CURVED));
+                }),
             ),
             (
                 "two of them",

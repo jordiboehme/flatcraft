@@ -1297,12 +1297,9 @@ fn t14_small_is_the_same_text_at_three_speeds() {
 fn every_t14_row_starts_with_the_warm_up_cut() {
     for name in ["t14-corners", "t14-small"] {
         for row in rows(name, 3) {
-            assert_eq!(row[0].points.len(), 2, "{name}");
-            assert_eq!(
-                length_mm(&row[0].points),
-                flatcraft_path::align::ALIGN_MM,
-                "{name}"
-            );
+            let want = flatcraft_path::align::arc_cut_mm(bench::BLADE_OFFSET_MM);
+            let is = length_mm(&row[0].points);
+            assert!((is - want).abs() < 0.2, "{name}: {is} mm");
         }
     }
 }
@@ -1382,8 +1379,8 @@ fn the_knife_never_waits_for_data() {
 #[test]
 fn the_times_of_the_rows_count_the_speed_changes() {
     for (name, want) in [
-        ("t14-corners", [2.7, 14.2, 13.4]),
-        ("t14-small", [2.5, 18.5, 12.3]),
+        ("t14-corners", [2.7, 14.2, 13.5]),
+        ("t14-small", [2.5, 18.5, 12.4]),
         (PEN_JOB, [2.5, 14.4, 12.4]),
     ] {
         let notes = build(name, &default()).unwrap().notes;

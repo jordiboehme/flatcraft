@@ -203,12 +203,53 @@ pub enum ToolpathKind {
     Weed,
 }
 
-/// A short straight stroke that turns the blade to `direction` before the first cut.
+/// A short stroke that turns the blade to `direction` before the first cut:
+/// a straight line, with or without an arc that leads into it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AlignmentStroke {
+    /// Where the straight line starts. The arc, if any, ends here.
     pub start: Point,
     pub direction: Vec2,
     pub length_mm: f64,
+    pub arc: Option<StrokeArc>,
+}
+
+/// The arc before the straight line of an [`AlignmentStroke`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StrokeArc {
+    pub radius_mm: f64,
+    /// How far it turns, radians: from x towards y when positive. It ends in
+    /// the direction of the line.
+    pub turn: f64,
+}
+
+/// How far the chords of a [`StrokeArc`] may lie from it, mm.
+const STROKE_ARC_TOLERANCE_MM: f64 = 0.01;
+
+/// The largest radius of a [`StrokeArc`] `plan` takes, mm: more than the
+/// largest blade offset needs, and a bound for the number of its points.
+pub const MAX_STROKE_ARC_MM: f64 = 50.0;
+
+impl AlignmentStroke {
+    /// The way of the holder, from the first point to the last.
+    pub fn points(&self) -> Vec<Point> {
+        let dir = knife::unit_or(self.direction, ASSUMED_START_HEADING);
+        let mut out = Vec::new();
+        if let Some(arc) = self.arc {
+            let r = arc.radius_mm;
+            // From the centre to where the line starts.
+            let to_start = -arc.turn.signum() * r * Vec2::new(-dir.y, dir.x);
+            let centre = self.start - to_start;
+            let chord = 2.0 * (1.0 - (STROKE_ARC_TOLERANCE_MM / r).min(1.0)).acos();
+            let steps = (arc.turn.abs() / chord).ceil().max(1.0) as u32;
+            out.extend((0..steps).map(|i| {
+                let left = arc.turn * (1.0 - f64::from(i) / f64::from(steps));
+                centre + knife::rotate(to_start, -left)
+            }));
+        }
+        out.extend([self.start, self.start + self.length_mm * dir]);
+        out
+    }
 }
 
 /// The `seg` value of a deliberate waste move: a swivel, a lead-in, an
@@ -449,6 +490,15 @@ fn validate(s: &PipelineSettings) -> Result<(), PlanError> {
         }
         if !(a.length_mm.is_finite() && a.length_mm > 0.0) {
             return bad(F::AlignmentStroke, a.length_mm);
+        }
+        if let Some(arc) = a.arc {
+            if !(arc.radius_mm > 0.0 && arc.radius_mm <= MAX_STROKE_ARC_MM) {
+                return bad(F::AlignmentStroke, arc.radius_mm);
+            }
+            let turn = arc.turn.abs();
+            if !(turn > 0.0 && turn <= std::f64::consts::TAU) {
+                return bad(F::AlignmentStroke, arc.turn);
+            }
         }
     }
     let w = s.weed;

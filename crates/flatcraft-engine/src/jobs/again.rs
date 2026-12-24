@@ -27,7 +27,7 @@ use flatcraft_device::{
     KnifeCompensation, Media, PlotterProfile, Protocol,
 };
 use flatcraft_materials::ValueSource;
-use flatcraft_path::align::{ALIGN_CLEAR_MM, ALIGN_MM, ALIGN_REACH_MM};
+use flatcraft_path::align::{ALIGN_CLEAR_MM, ALIGN_MM, ALIGN_REACH_MM, arc_cut_mm};
 use flatcraft_path::{Toolpath, ToolpathKind};
 use kurbo::{Line, ParamCurveNearest, Point, Rect};
 
@@ -975,23 +975,49 @@ fn the_rest(
     let [cut, design @ ..] = paths else {
         return None;
     };
-    let d = drawn::least_host_offset_mm(s, then)?;
-    let [a, b] = aligns_well(cut, design, beside, d, m.is_roll().then_some(then))?;
+    let clear_of = drawn::least_host_offset_mm(s, then)?;
+    let size_of = drawn::host_offset_mm(s, then)?;
+    let roll = m.is_roll().then_some(then);
+    if !aligns_well(cut, design, beside, [clear_of, size_of], roll) {
+        return None;
+    }
     let line = f.first_line.as_ref()?;
-    // The planner puts an end on one of the units round it.
-    let is = |p: Point, (x, y): (u32, u32)| {
-        let off = grid.to_units(p) - Point::new(x.into(), y.into());
-        off.x.abs().max(off.y.abs()) <= 1.0 + drawn::MOVE_OFF_MM * grid.units_per_mm
+    let planned: Vec<Point> = cut.points.iter().map(|p| grid.to_units(*p)).collect();
+    let sent: Vec<Point> = line
+        .points
+        .iter()
+        .map(|(x, y)| Point::new((*x).into(), (*y).into()))
+        .collect();
+    // The planner puts a point on one of the units round it, and leaves out
+    // one that falls together with the next.
+    let off = 1.0 + drawn::MOVE_OFF_MM * grid.units_per_mm;
+    let same = |p: Option<&Point>, q: Option<&Point>| {
+        let (Some(p), Some(q)) = (p, q) else {
+            return false;
+        };
+        (p.x - q.x).abs().max((p.y - q.y).abs()) <= off
     };
-    line.rest.filter(|_| is(a, line.from) && is(b, line.to))
+    let along = |points: &[Point], way: &[Point]| {
+        points.iter().all(|p| {
+            way.windows(2)
+                .any(|w| Line::new(w[0], w[1]).nearest(*p, 0.0).distance_sq <= 2.0 * off * off)
+        })
+    };
+    line.rest.filter(|_| {
+        same(planned.first(), sent.first())
+            && same(planned.last(), sent.last())
+            && along(&planned, &sent)
+            && along(&sent, &planned)
+    })
 }
 
-/// The ends of the alignment cut `cut`, when it is one as
-/// `flatcraft_path::align` makes them before the paths `design` with a blade
-/// offset of `d` mm: one short straight cut near the first path and clear of
-/// every path, also of those `beside` it from other steps. On the roll of a
-/// preset (`roll`) it may lie anywhere before the job instead, where the cut
-/// starts ([`before_the_job`]).
+/// Whether `cut` is an alignment cut as `flatcraft_path::align` makes them
+/// before the paths `design`: one short cut, straight or with an arc, near the
+/// first path and clear of every path, also of those `beside` it from other
+/// steps. `offsets` are the smallest blade offset, which the room is measured
+/// with, and the largest, which gives an arc its size. On the roll of a preset
+/// (`roll`) it may lie anywhere before the job instead, where the cut starts
+/// ([`before_the_job`]).
 ///
 /// The file does not say which side of a line is kept. So a cut inside the
 /// finished piece passes when it is clear of the lines.
@@ -999,34 +1025,45 @@ fn aligns_well(
     cut: &Toolpath,
     design: &[Toolpath],
     beside: &[&Toolpath],
-    d: f64,
+    offsets: [f64; 2],
     roll: Option<&PlotterProfile>,
-) -> Option<[Point; 2]> {
-    let [a, b] = cut.points[..] else {
-        return None;
+) -> bool {
+    let (Some(first), Some(end)) = (
+        design.first().and_then(|t| t.points.first()),
+        cut.points.last(),
+    ) else {
+        return false;
     };
-    let first = design.first()?.points.first()?;
-    let clear = ALIGN_CLEAR_MM + d;
-    let good = cut.kind == ToolpathKind::Alignment
+    let moves = || cut.points.windows(2).map(|w| Line::new(w[0], w[1]));
+    let longest = match cut.points.len() {
+        2 => ALIGN_MM,
+        3..=MAX_ALIGN_POINTS => arc_cut_mm(offsets[1]),
+        _ => return false,
+    };
+    let clear = ALIGN_CLEAR_MM + offsets[0];
+    let long: f64 = moves().map(|l| l.p0.distance(l.p1)).sum();
+    cut.kind == ToolpathKind::Alignment
         && !cut.closed
         && cut.pass == 1
-        && a != b
-        && a.distance(b) <= ALIGN_MM + drawn::MOVE_OFF_MM
-        && (b.distance(*first) <= ALIGN_REACH_MM + drawn::MOVE_OFF_MM
-            || roll.is_some_and(|p| before_the_job([a, b], design, beside, p)))
+        && moves().all(|l| l.p0 != l.p1)
+        && long <= longest + drawn::MOVE_OFF_MM * moves().count() as f64
+        && (end.distance(*first) <= ALIGN_REACH_MM + drawn::MOVE_OFF_MM
+            || roll.is_some_and(|p| before_the_job(&cut.points, design, beside, p)))
         && design.iter().chain(beside.iter().copied()).all(|t| {
             t.kind != ToolpathKind::Alignment
                 && t.points
                     .windows(2)
-                    .all(|w| apart_mm(Line::new(a, b), Line::new(w[0], w[1])) >= clear)
-        });
-    good.then_some([a, b])
+                    .all(|w| moves().all(|l| apart_mm(l, Line::new(w[0], w[1])) >= clear))
+        })
 }
+
+/// No alignment cut has more points.
+const MAX_ALIGN_POINTS: usize = 64;
 
 /// Whether the line `cut` lies between a start edge of the roll of `then` and
 /// everything the job cuts (`flatcraft_path::StartStrip`).
 fn before_the_job(
-    [a, b]: [Point; 2],
+    cut: &[Point],
     design: &[Toolpath],
     beside: &[&Toolpath],
     then: &PlotterProfile,
@@ -1039,7 +1076,13 @@ fn before_the_job(
     else {
         return false;
     };
-    let cut = Rect::from_points(a, b);
+    let Some(cut) = cut
+        .iter()
+        .map(|p| Rect::from_points(*p, *p))
+        .reduce(|x, y| x.union(y))
+    else {
+        return false;
+    };
     let across = if then.axis.mirror_x {
         cut.x0 > job.x1
     } else {

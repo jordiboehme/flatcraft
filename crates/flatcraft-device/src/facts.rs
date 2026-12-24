@@ -25,8 +25,8 @@ pub struct JobFacts {
     /// How many separate lines that is: how often the tool goes down and
     /// then travels.
     pub strokes: usize,
-    /// The first line, when it is one straight draw: only an alignment cut is that and
-    /// nothing else, so what follows it can be told apart.
+    /// The first line, unless it has more points than an alignment cut: what follows it can
+    /// be told apart.
     pub first_line: Option<FirstLine>,
     /// Every speed in order (`!`, or `VS`); empty when the job sends none. The first is that
     /// of the setup, and a job that slows down at corners has more. It is not known whether
@@ -46,11 +46,16 @@ pub struct JobFacts {
     pub mat_code: Option<u8>,
 }
 
-/// The first line of a job, one straight draw, and the box of the rest. Points are (x, y).
+/// The most points a [`FirstLine`] has: more than the alignment cut with its arc
+/// (`flatcraft_path::align`), and a bound for what a long first line keeps in memory.
+const MAX_FIRST_LINE: usize = 64;
+
+/// The first line of a job, up to where the tool goes up, and the box of the rest. Points are
+/// (x, y).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FirstLine {
-    pub from: (u32, u32),
-    pub to: (u32, u32),
+    /// Its points in order, two at least and no two alike in a row.
+    pub points: Vec<(u32, u32)>,
     /// `x` and `y` of [`JobFacts`] without this line and the move to its start; `None` when
     /// nothing else moves.
     pub rest: Option<[[u32; 2]; 2]>,
@@ -79,8 +84,8 @@ fn widen(area: &mut Area, (x, y): (u32, u32)) {
 #[derive(Default)]
 struct Reader {
     area: Area,
-    /// The first line, from and to, while it is one draw.
-    first: Option<[(u32, u32); 2]>,
+    /// The first line, while it has no more than [`MAX_FIRST_LINE`] points.
+    first: Option<Vec<(u32, u32)>>,
     /// The box without the first draw and the move to its start.
     rest: Area,
     /// Where the last point was.
@@ -134,11 +139,13 @@ impl Reader {
         let far = f64::from(x.abs_diff(from.0)).hypot(f64::from(y.abs_diff(from.1)));
         if far > 0.0 {
             if self.strokes == 0 {
-                self.first = Some([from, to]);
-            } else {
-                if self.strokes == 1 && self.in_stroke {
-                    self.first = None;
+                self.first = Some(vec![from, to]);
+            } else if self.strokes == 1 && self.in_stroke {
+                match &mut self.first {
+                    Some(points) if points.len() < MAX_FIRST_LINE => points.push(to),
+                    first => *first = None,
                 }
+            } else {
                 widen(&mut self.rest, from);
                 widen(&mut self.rest, to);
             }
@@ -163,9 +170,8 @@ impl Reader {
             y,
             drawn: self.drawn,
             strokes: self.strokes,
-            first_line: self.first.map(|[from, to]| FirstLine {
-                from,
-                to,
+            first_line: self.first.map(|points| FirstLine {
+                points,
                 rest: self.rest,
             }),
             speeds: self.speeds,

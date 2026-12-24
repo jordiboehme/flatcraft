@@ -1129,6 +1129,7 @@ fn t12_square(length_mm: f64) -> Option<Vec<Cmd>> {
         start: Point::new(x - 3.0, y - length_mm),
         direction: down,
         length_mm,
+        arc: None,
     });
     let square = Rect::new(x, y, x + T12_SIDE, y + T12_SIDE);
     let shape = placed(1, vec![kurbo::Shape::to_path(&square, 0.01)]);

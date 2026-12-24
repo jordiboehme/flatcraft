@@ -767,6 +767,7 @@ fn alignment_stroke_is_first_run_and_sets_heading() {
             start: p(5.0, 5.0),
             direction: Vec2::new(0.0, 1.0),
             length_mm: 5.0,
+            arc: None,
         }),
         ..host(CornerMode::Arc)
     };

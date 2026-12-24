@@ -193,17 +193,22 @@ fn a_host_job_turns_the_blade_first() {
         .iter()
         .find(|l| l.command.starts_with('M'));
     assert_eq!(first.unwrap().note, "warm-up cut");
-    // 4 mm in device units, and then the design.
+    // An arc into a straight line, and then the design.
     let sent = sent_paths(&result.job.bytes);
     assert_eq!(sent.len(), 2);
-    let [(y0, x0), (y1, x1)] = sent[0][..] else {
-        panic!("one line: {:?}", sent[0])
-    };
-    let mm = ((x1 - x0) as f64).hypot((y1 - y0) as f64) / 20.0;
-    assert!((mm - 4.0).abs() < 0.08, "{mm}");
+    let cut = &sent[0];
+    let long = |w: &[(i64, i64)]| ((w[1].0 - w[0].0) as f64).hypot((w[1].1 - w[0].1) as f64) / 20.0;
+    assert!(cut.len() > 5, "{cut:?}");
+    let mm: f64 = cut.windows(2).map(long).sum();
+    assert!(
+        (mm - flatcraft_path::align::arc_cut_mm(0.45)).abs() < 0.2,
+        "{mm}"
+    );
+    let line = long(&cut[cut.len() - 2..]);
+    assert!((line - 6.7 * 0.45).abs() < 0.08, "{line}");
     // The square is 20 to 70 mm both ways.
     let inside = |v: i64| (400..=1400).contains(&v);
-    assert!(!(inside(y0) && inside(x0)) && !(inside(y1) && inside(x1)));
+    assert!(!cut.iter().any(|(y, x)| inside(*y) && inside(*x)));
 }
 
 /// What the card of the step says is the box of the design.
@@ -734,7 +739,7 @@ const SQUARE_50: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm"
 /// without corner speed: the alignment cut 1.85 mm beside the square, and
 /// then the bytes of f4d8adc1 without the arc at its start, since the blade
 /// is turned already.
-const HOST_SQUARE: &str = r"\u{1b}\u{4}!10\u{3}FX10\u{3}FC0\u{3}FY1\u{3}FN0\u{3}TB50,0\u{3}\\0,0\u{3}Z6604,6096\u{3}L0\u{3}FE0,0\u{3}FF0,0,0\u{3}M335,363\u{3}D415,363\u{3}M409,400\u{3}D1409,400,1409,402,1408,403,1408,405,1407,406,1406,407,1404,408,1403,408,1402,409,1400,409,1400,1409,1398,1409,1397,1408,1395,1408,1394,1407,1393,1406\u{3}D1392,1404,1392,1403,1391,1402,1391,1400,391,1400,391,1398,392,1397,392,1395,393,1394,394,1393,396,1392,397,1392,398,1391,400,1391,400,391,402,391\u{3}D403,392,405,392,406,393,407,394,408,396,408,397,409,398,409,400,419,400\u{3}H\u{3}";
+const HOST_SQUARE: &str = r"\u{1b}\u{4}!10\u{3}FX10\u{3}FC0\u{3}FY1\u{3}FN0\u{3}TB50,0\u{3}\\0,0\u{3}Z6604,6096\u{3}L0\u{3}FE0,0\u{3}FF0,0,0\u{3}M337,320\u{3}D334,325,331,330,330,336,330,342,332,347,335,353,339,357,344,360,349,362,355,363,415,363\u{3}M409,400\u{3}D1409,400,1409,402,1408,403,1408,405,1407,406,1406,407,1404,408,1403,408,1402,409,1400,409,1400,1409,1398,1409,1397,1408,1395,1408,1394,1407,1393,1406\u{3}D1392,1404,1392,1403,1391,1402,1391,1400,391,1400,391,1398,392,1397,392,1395,393,1394,394,1393,396,1392,397,1392,398,1391,400,1391,400,391,402,391\u{3}D403,392,405,392,406,393,407,394,408,396,408,397,409,398,409,400,419,400\u{3}H\u{3}";
 
 /// The job of `svg` at speed 10 on a preset with `body`.
 fn at_ten(body: &str, svg: &str) -> (JobInput, job::JobResult) {

@@ -1558,7 +1558,7 @@ const PLAN_ROW_CARDS: [&str; 4] = [
 /// the blade, with or without such a cut.
 pub const WARM_UP: &str = "Warm-up cut";
 /// Its card.
-pub const WARM_UP_CARD: &str = "A short cut in the waste, the part you throw away, right before the first shape. It gives the tip of the blade a chance to turn before the real work starts. It counts in Cut length, but not in Paths.";
+pub const WARM_UP_CARD: &str = "A short cut in the waste, the part you throw away, right before the first shape. It is a small curve, so the tip of the blade turns the right way before the real work starts, wherever it pointed. The larger the offset of the blade, the larger the curve. In a tight spot it is a short straight cut. It counts in Cut length, but not in Paths.";
 /// The value of that row when there is no such cut.
 pub const NO_WARM_UP: &str = "no free spot";
 /// What its card adds then.

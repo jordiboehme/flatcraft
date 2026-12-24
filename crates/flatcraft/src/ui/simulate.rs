@@ -2052,7 +2052,7 @@ pub const LEGEND_WASTE_MOVE: (&str, &str) = (
 );
 pub const LEGEND_ALIGNMENT: (&str, &str) = (
     super::cut::WARM_UP,
-    "The thick magenta line is the warm-up cut: a short first cut in the waste that gives the tip of the blade a chance to turn.",
+    "The thick magenta line is the warm-up cut: a short first cut in the waste, usually a small curve, that turns the tip of the blade the right way.",
 );
 pub const LEGEND_RING: (&str, &str) = (
     "Worst spot",

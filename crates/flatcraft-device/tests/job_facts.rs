@@ -51,6 +51,23 @@ fn box_of(paths: &[EmitPath], p: &PlotterProfile, media: &str) -> ([u32; 2], [u3
     (range(|p| p.x), range(|p| p.y))
 }
 
+/// The first of `paths` in device units, and the box of the rest, from the points and not from the
+/// bytes. `strokes` is how many paths there are.
+fn first_of(
+    paths: &[EmitPath],
+    p: &PlotterProfile,
+    media: &str,
+    strokes: usize,
+) -> Option<FirstLine> {
+    assert_eq!(paths.len(), strokes);
+    let grid = device_grid(p, p.media.iter().find(|m| m.id == media).unwrap());
+    let points = paths[0].points.iter().map(|p| grid.rounded_units(*p));
+    Some(FirstLine {
+        points: points.map(|p| (p.x as u32, p.y as u32)).collect(),
+        rest: (strokes > 1).then(|| box_of(&paths[1..], p, media).into()),
+    })
+}
+
 /// How far the tool travels down over `paths` in device units, from the points and not from the
 /// bytes.
 fn drawn_of(paths: &[EmitPath], p: &PlotterProfile, media: &str) -> f64 {
@@ -184,7 +201,7 @@ fn cameo_2_facts_are_what_was_emitted() {
         y,
         drawn: drawn_of(&paths, &p, "mat-12x12"),
         strokes: 1,
-        first_line: None,
+        first_line: first_of(&paths, &p, "mat-12x12", 1),
         speeds: vec![5],
         speeds_in_lines: 0,
         forces: vec![10],
@@ -218,7 +235,7 @@ fn cameo_3_and_4_facts_have_the_mat_code_and_the_last_fc() {
                     y,
                     drawn: drawn_of(&paths, &p, media),
                     strokes: 1,
-                    first_line: None,
+                    first_line: first_of(&paths, &p, media, 1),
                     speeds: vec![5],
                     speeds_in_lines: 0,
                     forces: forces.clone(),
@@ -250,7 +267,7 @@ fn every_hpgl_form_gives_the_same_box() {
                         y,
                         drawn: drawn_of(&paths, &p, "m"),
                         strokes: 2,
-                        first_line: None,
+                        first_line: first_of(&paths, &p, "m", 2),
                         speeds: speed.into_iter().collect(),
                         speeds_in_lines: 0,
                         forces: vec![],
@@ -452,14 +469,30 @@ fn in_every_language(moves: &str) -> Vec<(String, JobFacts)> {
 }
 
 #[test]
-fn a_first_line_of_one_draw_is_told_apart() {
+fn the_first_line_is_told_apart() {
     let mut bad = Vec::new();
-    let line = |from, to, rest| Some(FirstLine { from, to, rest });
+    let line = |from, to, rest| {
+        let points = vec![from, to];
+        Some(FirstLine { points, rest })
+    };
+    let bent = |points: &[(u32, u32)], rest| {
+        let points = points.to_vec();
+        Some(FirstLine { points, rest })
+    };
     for (moves, want) in [
         ("M10,20 D50,20", line((10, 20), (50, 20), None)),
-        // The way back is a second draw, so nothing is one line.
-        ("M10,20 D50,20 D10,20", None),
-        ("M10,20 D50,20 D50,60 M100,100 D110,110", None),
+        // Up to where the tool goes up, corners and a way back too.
+        (
+            "M10,20 D50,20 D10,20",
+            bent(&[(10, 20), (50, 20), (10, 20)], None),
+        ),
+        (
+            "M10,20 D50,20 D50,60 M100,100 D110,110",
+            bent(
+                &[(10, 20), (50, 20), (50, 60)],
+                Some([[100, 110], [100, 110]]),
+            ),
+        ),
         // The box of the rest begins at the next move.
         (
             "M10,20 D50,20 M100,101 D110,121",
@@ -498,6 +531,15 @@ fn a_first_line_of_one_draw_is_told_apart() {
             let got = cut_facts(c, d).unwrap().first_line;
             if got != line((10, 20), (50, 20), Some([[900, 900], [901, 901]])) {
                 bad.push(format!("{d:?} {c}: {got:?}"));
+            }
+        }
+    }
+    // An alignment cut has a few points, a long first line is none.
+    for (n, told) in [(63, true), (64, false), (5000, false)] {
+        let draws: String = (1..=n).map(|i| format!(" D{},20", 10 + i)).collect();
+        for (what, f) in in_every_language(&format!("M10,20{draws}")) {
+            if f.first_line.is_some() != told {
+                bad.push(format!("{what}: {n} draws"));
             }
         }
     }
@@ -576,8 +618,7 @@ fn each_gpgl_setting_is_known_and_adds_nothing_to_the_box() {
                 drawn: 800f64.sqrt(),
                 strokes: 1,
                 first_line: Some(FirstLine {
-                    from: (20, 10),
-                    to: (40, 30),
+                    points: vec![(20, 10), (40, 30)],
                     rest: None,
                 }),
                 speeds: vec![5],
