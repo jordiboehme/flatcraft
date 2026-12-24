@@ -992,6 +992,12 @@ pub struct Session {
     /// The settings of the last text made or changed in this session, for
     /// the next new text. Not part of any document: never saved or undone.
     pub(crate) last_text: Option<crate::text::TextDefaults>,
+    /// The settings of the last handwriting made or changed in this
+    /// session, for the next new one, like `last_text`.
+    pub(crate) last_handwriting: Option<crate::handwriting::HandwritingDefaults>,
+    /// Who writes by hand: the model and whose turn it is. A new session
+    /// has no model; the app gives it one.
+    pub handwriter: Arc<crate::handwriting::Handwriter>,
     /// Tests only: runs in the write step of every save, without the
     /// session lock, with the file the save replaces.
     #[doc(hidden)]
@@ -1168,6 +1174,8 @@ impl Session {
             fonts: Fonts(FontLibrary::shipped()),
             font_scan: None,
             last_text: None,
+            last_handwriting: None,
+            handwriter: Arc::new(crate::handwriting::Handwriter::none()),
             save_write_hook: None,
             journal_reader: JournalReader::default(),
             unlocked_hook: None,
@@ -1214,6 +1222,8 @@ impl Session {
             fonts: self.fonts.clone(),
             font_scan: self.font_scan.clone(),
             last_text: self.last_text.clone(),
+            last_handwriting: self.last_handwriting,
+            handwriter: Arc::clone(&self.handwriter),
             save_write_hook: None,
             journal_reader: self.journal_reader.clone(),
             unlocked_hook: None,
@@ -2121,12 +2131,15 @@ impl Session {
         // it was (and the settings of the next text): `object.cut` fills it before the checks after it.
         // Cheap: the shapes and sources are shared `Arc`s.
         let clipboard = self.clipboard.clone();
-        // The next text's settings, too: a refused text leaves them.
+        // The next text's settings, too: a refused text leaves them. The
+        // same for handwriting.
         let last_text = self.last_text.clone();
+        let last_handwriting = self.last_handwriting;
         let result = self.run_mutating(command, params, origin);
         if result.is_err() {
             self.clipboard = clipboard;
             self.last_text = last_text;
+            self.last_handwriting = last_handwriting;
         }
         result
     }

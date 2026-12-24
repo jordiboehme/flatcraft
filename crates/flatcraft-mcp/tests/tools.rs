@@ -863,3 +863,48 @@ fn instructions_name_journal_note() {
     );
     assert!(!text.contains('\u{2014}'));
 }
+
+/// Writing by hand takes seconds: the server answers other calls
+/// meanwhile, and refuses a second handwriting.
+#[tokio::test]
+async fn agents_write_off_the_lock() {
+    use flatcraft_engine::handwriting::{BUSY_AGENT, Handwriter, LineWriter, Strokes};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    const WAIT: Duration = Duration::from_secs(60);
+    let f = connect().await;
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let ends = Mutex::new((entered_tx, release_rx));
+    let pen: LineWriter = Arc::new(move |_, _, _, _| {
+        let ends = ends.lock().unwrap();
+        ends.0.send(()).unwrap();
+        let _ = ends.1.recv_timeout(WAIT);
+        Ok(Strokes {
+            paths: Arc::new(vec![vec![[0.0, -1.0], [2.0, 0.0]]]),
+            width: 2.0,
+            hard_to_read: false,
+        })
+    });
+    f.session.lock().unwrap().handwriter = Arc::new(Handwriter::made_up("pen", pen));
+    let args = json!({
+        "command": "object.handwriting",
+        "params": { "lines": ["Liebe Marta"], "at": { "x": 50.0, "y": 60.0 } },
+    });
+    let other = async {
+        tokio::task::spawn_blocking(move || entered.recv_timeout(WAIT))
+            .await
+            .unwrap()
+            .expect("it writes");
+        let version = call(&f, "version", json!({})).await;
+        assert_ne!(version.is_error, Some(true), "{}", text(&version));
+        let second = call(&f, "execute", args.clone()).await;
+        assert_eq!(second.is_error, Some(true));
+        assert!(text(&second).contains(BUSY_AGENT), "{}", text(&second));
+        release.send(()).unwrap();
+    };
+    let (written, ()) = tokio::join!(call(&f, "execute", args.clone()), other);
+    assert_ne!(written.is_error, Some(true), "{}", text(&written));
+    let reply: Value = serde_json::from_str(&text(&written)).unwrap();
+    assert_eq!(reply["written"], json!([1]));
+}

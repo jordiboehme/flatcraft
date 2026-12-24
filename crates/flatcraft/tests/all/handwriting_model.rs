@@ -1,0 +1,67 @@
+//! Where the program looks for the handwriting model.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use flatcraft::handwriting_model::handwriting_model;
+
+const NAME: &str = "handwriting/ductus-base-1.fchw";
+
+fn touch(path: PathBuf) -> PathBuf {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "").unwrap();
+    path
+}
+
+/// A program as it is installed on this system, in `dir`, and its model.
+fn installed(dir: &Path) -> (PathBuf, PathBuf) {
+    if cfg!(target_os = "macos") {
+        let app = dir.join("FlatCraft.app/Contents");
+        let exe = touch(app.join("MacOS/flatcraft"));
+        (exe, app.join("Resources").join(NAME))
+    } else {
+        (touch(dir.join("flatcraft")), dir.join(NAME))
+    }
+}
+
+#[test]
+fn the_model_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    // As the system names it: a temporary folder may be a link itself.
+    let dir = std::fs::canonicalize(dir.path()).unwrap();
+    let (exe, model) = installed(&dir);
+    touch(model.clone());
+    assert_eq!(handwriting_model(&exe, None), model);
+    // An empty variable names nothing.
+    assert_eq!(handwriting_model(&exe, Some(OsString::new())), model);
+    // The variable goes first, also when its file is not there.
+    let other = dir.join("other.fchw");
+    assert_eq!(handwriting_model(&exe, Some(other.clone().into())), other);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_program_finds_its_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(dir.path()).unwrap();
+    let (exe, model) = installed(&dir);
+    touch(model.clone());
+    let bin = dir.join("elsewhere/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(&exe, bin.join("flatcraft")).unwrap();
+    assert_eq!(handwriting_model(&bin.join("flatcraft"), None), model);
+}
+
+#[test]
+fn a_debug_build_looks_in_the_repository_at_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(dir.path()).unwrap();
+    let (exe, model) = installed(&dir);
+    let found = handwriting_model(&exe, None);
+    if cfg!(debug_assertions) {
+        assert!(found.ends_with(Path::new("target").join(NAME)), "{found:?}");
+        assert!(!found.starts_with(&dir));
+    } else {
+        assert_eq!(found, model);
+    }
+}

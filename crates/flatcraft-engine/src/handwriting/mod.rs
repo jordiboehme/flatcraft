@@ -2,14 +2,21 @@
 //! ([`place`]) and made the geometry and the `handwriting.svg` source of an
 //! object ([`set`]). The page is the box a person sees and resizes: new
 //! words are fitted into it, only a new size changes it.
+//!
+//! The words become strokes in three steps ([`begin`], [`write`],
+//! [`store`]), so nobody waits for the network with the session lock.
 
 mod build;
 mod layout;
+pub(crate) mod write;
+mod writer;
 
 use std::sync::Arc;
 
 pub use build::{kept_box, set, size_now, strokes_of};
 pub use layout::{Placed, Seat, on_mat, place};
+pub use write::{Ask, HandwritingDefaults, Job, Pace, Target, Written, begin, store, write};
+pub use writer::{Handwriter, LineWriter, Ready, Turn};
 
 /// The distance of two baselines in letter heights at line spacing 1.0.
 /// Saved objects rely on it: never change it.
@@ -17,6 +24,27 @@ pub const LINE_PITCH: f64 = 2.0;
 
 /// The name of a handwriting's source.
 pub const SOURCE_NAME: &str = "handwriting.svg";
+
+/// Refusals.
+pub const EMPTY: &str = "Type at least one character.";
+pub const UNSUPPORTED: &str = "These characters cannot be written by hand yet: {chars}";
+pub const TOO_LONG: &str = "Line {n} is too long. A line holds at most 200 characters.";
+pub const TOO_MANY_LINES: &str = "Handwriting holds at most 40 lines.";
+pub const SIZE_RANGE: &str = "The size of handwriting must stay between 1 and 500 mm.";
+pub const NOT_HANDWRITING: &str = "{id} is not handwriting";
+pub const MISSING: &str = "The handwriting model is not here, so FlatCraft cannot write by hand. Install FlatCraft again, or pick the two files from Ductus in Settings > Handwriting.";
+pub const BROKEN: &str = "The handwriting model is damaged, so FlatCraft cannot write by hand. Install FlatCraft again, or pick the two files from Ductus in Settings > Handwriting.";
+pub const OWN_BROKEN: &str = "Your own handwriting model cannot be read. Pick it again in Settings > Handwriting, or switch to Built-in there.";
+/// Somebody else writes: the window, or an agent.
+pub const BUSY_WINDOW: &str =
+    "FlatCraft is writing something else by hand. Try again when it is done.";
+pub const BUSY_AGENT: &str = "An agent is writing by hand right now. Try again when it is done.";
+/// What happened while it was written.
+pub const GONE: &str = "The handwriting was deleted while FlatCraft wrote, so nothing was changed.";
+pub const CHANGED: &str =
+    "The words were changed while FlatCraft wrote, so the new writing was not used. Try again.";
+pub const CLOSED: &str = "The project was closed while FlatCraft wrote, so nothing was changed.";
+pub const STOPPED: &str = "Stopped. The old writing stays.";
 
 /// How wide a letter not written yet is, in letter heights.
 const ESTIMATED_LETTER: f64 = 0.7;

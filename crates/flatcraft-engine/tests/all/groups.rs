@@ -779,6 +779,7 @@ fn every_command_that_takes_object_ids_takes_a_group_id() {
         "object.set_test_pattern",
         "object.set_offset",
         "object.set_text",
+        "object.set_handwriting",
         "object.shapes",
         "shape.move",
         "shape.scale",
@@ -861,6 +862,8 @@ fn one_object_commands_say_a_group_is_a_group() {
         "object.set_offset",
         json!({ "id": g, "distance_mm": 2.0 }),
     );
+    assert!(e.to_string().contains("is a group"), "{e}");
+    let e = fails(&mut s, "object.set_handwriting", json!({ "id": g }));
     assert!(e.to_string().contains("is a group"), "{e}");
 }
 

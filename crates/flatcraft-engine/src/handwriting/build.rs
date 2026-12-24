@@ -129,7 +129,7 @@ fn follow_name(o: &mut Object, old: Option<&str>, new: &str) {
 }
 
 /// The name the words give an object: their first line that is not blank.
-fn name_of(h: &Handwriting) -> String {
+pub(super) fn name_of(h: &Handwriting) -> String {
     let mut words = h.lines.iter().map(|l| l.words.trim());
     auto_name(words.find(|w| !w.is_empty()).unwrap_or(""))
 }

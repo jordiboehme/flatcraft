@@ -33,6 +33,7 @@ mod frame;
 mod frame_layout;
 mod fresh_look;
 mod groups;
+mod handwriting_model;
 mod help;
 mod home;
 mod import_dialog;
