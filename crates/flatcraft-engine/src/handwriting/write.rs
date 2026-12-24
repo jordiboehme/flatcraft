@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 
 use super::build::{name_of, set};
 use super::{
-    CHANGED, CLOSED, EMPTY, Fit, GONE, NOT_HANDWRITING, SIZE_RANGE, STOPPED, Strokes, TOO_LONG,
-    TOO_MANY_LINES, Turn, UNSUPPORTED, kept_box, place, size_now, strokes_of,
+    CHANGED, CLOSED, EMPTY, Fit, GONE, NOT_HANDWRITING, SIZE_RANGE, STOPPED, STOPPED_FIRST,
+    Strokes, TOO_LONG, TOO_MANY_LINES, Turn, UNSUPPORTED, kept_box, place, size_now, strokes_of,
 };
 use crate::commands::check_exists;
 use crate::commands::text::empty_object;
@@ -587,13 +587,6 @@ impl Pace {
         }
         control
     }
-
-    fn check(&self) -> Result<(), CommandError> {
-        match self.is_stopped() {
-            true => Err(CommandError::Refused(STOPPED.into())),
-            false => Ok(()),
-        }
-    }
 }
 
 /// The lines [`write`] made, for [`store`].
@@ -642,11 +635,11 @@ pub fn write(
     let broken = |_| internal_error(job.command());
     let turn = turn.ok_or_else(|| internal_error(job.command()))?;
     let pace = turn.pace();
-    pace.check()?;
+    job.goes_on(&pace)?;
     let (model, writer) = catch_unwind(AssertUnwindSafe(|| turn.load())).map_err(broken)??;
     written.model = model;
     for (done, i) in new.iter().enumerate() {
-        pace.check()?;
+        job.goes_on(&pace)?;
         still()?;
         let control = pace.next(*i, done, new.len());
         // Fresh keys for every line, so no two tries are the same.
@@ -655,13 +648,13 @@ pub fn write(
             writer(&job.words[*i], job.neatness, seed, &control)
         }));
         let strokes = line.map_err(broken)?.map_err(|e| match e {
-            WriteError::Cancelled => CommandError::Refused(STOPPED.into()),
+            WriteError::Cancelled => job.stopped(),
             // A model may know fewer characters than Gargot.
             WriteError::Unsupported(signs) => cannot_write(&signs),
             WriteError::TooLong(_) => too_long(*i),
             other => CommandError::Failed(other.to_string()),
         })?;
-        pace.check()?;
+        job.goes_on(&pace)?;
         on(*i, &strokes);
         written.lines.insert(*i, strokes);
     }
@@ -670,6 +663,22 @@ pub fn write(
 }
 
 impl Job {
+    /// The refusal when somebody stopped it.
+    pub fn stopped(&self) -> CommandError {
+        let why = match self.ask.target {
+            Target::New { .. } => STOPPED_FIRST,
+            Target::Change(_) => STOPPED,
+        };
+        CommandError::Refused(why.into())
+    }
+
+    fn goes_on(&self, pace: &Pace) -> Result<(), CommandError> {
+        match pace.is_stopped() {
+            true => Err(self.stopped()),
+            false => Ok(()),
+        }
+    }
+
     /// The command it is, for undo and errors.
     fn command(&self) -> &'static str {
         match self.ask.target {
@@ -797,7 +806,7 @@ pub fn store(
     origin: Origin,
 ) -> Result<Value, CommandError> {
     if let Some(pace) = &written.pace {
-        pace.check()?;
+        job.goes_on(pace)?;
     }
     let index = s
         .doc_index(job.doc_id)

@@ -352,7 +352,7 @@ impl HandwritingState {
     /// What the end of a writing means for the draft. Gives a reason that
     /// nobody would see in the section.
     fn finished(&mut self, ended: &Ended) -> Option<String> {
-        use flatcraft_engine::handwriting::{CLOSED, STOPPED};
+        use flatcraft_engine::handwriting::{CLOSED, was_stopped};
         let shown = self.section_has_it();
         let sent = self.sent.take();
         match &ended.result {
@@ -388,7 +388,7 @@ impl HandwritingState {
                 let why = reason(e);
                 // What the person did is no news.
                 let closed = why == CLOSED && self.closed.contains(&ended.doc_id);
-                let known = why == STOPPED || closed;
+                let known = was_stopped(&why) || closed;
                 let mut seen = false;
                 if let Some(Sent { draft, .. }) = sent {
                     seen = shown;

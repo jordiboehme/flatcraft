@@ -24,7 +24,9 @@ use flatcraft::ui::{
 };
 use flatcraft_core::document::ObjectId;
 use flatcraft_core::text::Align;
-use flatcraft_engine::handwriting::{CLOSED, Handwriter, MISSING, STOPPED, UNSUPPORTED};
+use flatcraft_engine::handwriting::{
+    CLOSED, Handwriter, MISSING, STOPPED, STOPPED_FIRST, UNSUPPORTED,
+};
 use flatcraft_engine::session::Origin;
 use kurbo::Point;
 use serde_json::json;
@@ -407,7 +409,7 @@ fn a_stopped_first_writing_keeps_marker_and_words() {
     assert_eq!((d.text(WORDS), d.objects()), ("Dear".into(), 0));
     assert!(d.at_marker(50.0, 60.0));
     assert!(d.has(STOPPED_NEW), "there is no old writing");
-    assert!(!d.has(STOPPED));
+    assert!(!d.has(STOPPED) && !d.has(STOPPED_FIRST));
 }
 
 #[test]

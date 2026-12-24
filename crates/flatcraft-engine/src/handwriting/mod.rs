@@ -45,6 +45,14 @@ pub const CHANGED: &str =
     "The words were changed while FlatCraft wrote, so the new writing was not used. Try again.";
 pub const CLOSED: &str = "The project was closed while FlatCraft wrote, so nothing was changed.";
 pub const STOPPED: &str = "Stopped. The old writing stays.";
+/// [`STOPPED`] for a first writing: there is no old one.
+pub const STOPPED_FIRST: &str = "Stopped. Nothing was written.";
+
+/// Whether `why` only says that somebody stopped the writing.
+pub fn was_stopped(why: &str) -> bool {
+    why == STOPPED || why == STOPPED_FIRST
+}
+
 /// Why a knife is not its tool, and what to do. The check and the window
 /// say the same.
 pub const FOR_A_PEN: &str = "Handwriting is made for a pen. A blade only cuts along the strokes.";

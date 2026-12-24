@@ -14,7 +14,7 @@ use flatcraft_core::document::Tool;
 use flatcraft_core::handwriting::{Handwriting, LINE_SPACING, SIZE_MM};
 use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_core::text::Align;
-use flatcraft_engine::handwriting::{Ask, FOR_A_PEN, STOPPED, Target, VINYL_NEEDS_OFFSET};
+use flatcraft_engine::handwriting::{Ask, FOR_A_PEN, Target, VINYL_NEEDS_OFFSET, was_stopped};
 
 use super::super::calc::{self, Number};
 use super::super::handwriting::draft::{Fields, MAX_SHOWN};
@@ -113,7 +113,7 @@ pub const FIELDS_WAIT: &str = "FlatCraft is writing. Click Stop to change someth
 pub const CONVERT_WAITS: &str = "Wait until the writing is done, or click Stop.";
 
 /// The notes.
-/// In place of `STOPPED` for a new handwriting.
+/// In place of the engine's `STOPPED_FIRST` for a new handwriting.
 pub const STOPPED_NEW: &str = "Stopped. Your words are still here.";
 pub const LOADING: &str = "Getting the pen ready...";
 pub const NOT_WRITTEN: &str = "Not written yet";
@@ -398,7 +398,7 @@ fn body(
     let mut shown: Vec<(String, egui::Color32)> = Vec::new();
     if let Some(why) = &draft.failed {
         // A stop is what the person wanted, no warning.
-        shown.push(match (why == STOPPED, o) {
+        shown.push(match (was_stopped(why), o) {
             (true, None) => (STOPPED_NEW.into(), dim),
             (true, Some(_)) => (why.clone(), dim),
             (false, _) => (why.clone(), t.warn_text),

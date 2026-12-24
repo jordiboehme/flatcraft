@@ -7,7 +7,7 @@ use std::sync::Arc;
 use flatcraft_core::document::{Document, Object, ObjectId};
 use flatcraft_core::geometry::CutPath;
 use flatcraft_engine::Session;
-use flatcraft_engine::handwriting::STOPPED;
+use flatcraft_engine::handwriting::was_stopped;
 
 use super::draft::{Draft, Of};
 
@@ -275,7 +275,8 @@ impl Drafts {
             // The person stopped it and went on. A reason with nothing typed
             // beside it goes too.
             let old = *k.failed_rev.get_or_insert(rev) != rev;
-            let passes = k.draft.failed.as_deref() == Some(STOPPED) || !k.draft.has_changes();
+            let passes =
+                k.draft.failed.as_deref().is_some_and(was_stopped) || !k.draft.has_changes();
             if old && passes {
                 k.fail(None);
             }

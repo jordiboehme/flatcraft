@@ -807,7 +807,11 @@ fn the_descriptions_say_how_long_it_takes() {
             about.contains("about 3 seconds for a short line, longer for a long one"),
             "{id}"
         );
-        assert!(about.contains(hand::STOPPED), "{id}");
+        let stopped = match id {
+            "object.handwriting" => "Stopped. Nothing was written.",
+            _ => hand::STOPPED,
+        };
+        assert!(about.contains(stopped), "{id}");
     }
 }
 
@@ -1354,6 +1358,42 @@ fn a_stop_before_it_is_stored_counts() {
     assert_eq!(r, Err(CommandError::Refused(hand::STOPPED.into())));
     assert_eq!(words(&s, id), "one");
     assert_eq!(undo_len(&s), steps);
+}
+
+/// There is no old writing that could stay.
+#[test]
+fn a_stopped_first_writing_says_that_nothing_was_written() {
+    let d = dirs();
+    let (s, _) = with_pen(&d);
+    let (s, gate) = gated(s);
+    let handwriter = s.lock().unwrap().handwriter.clone();
+    let ask = json!({ "lines": ["one"], "at": { "x": 20.0, "y": 60.0 } });
+    let job = agent(&s, "object.handwriting", ask);
+    assert_eq!(gate.wait(), "one");
+    handwriter.at_work().expect("an agent writes").1.stop();
+    gate.go();
+    let why = "Stopped. Nothing was written.";
+    assert_eq!(
+        job.join().unwrap(),
+        Err(CommandError::Refused(why.into())),
+        "while it writes"
+    );
+
+    // Stopped after the last line, before it is stored.
+    let mut s = s.lock().unwrap();
+    let writer: LineWriter = Arc::new(|words, _, _, _| Ok(scribble(words, 1)));
+    give(&mut s, "pen", writer);
+    let ask = Ask {
+        lines: Some(vec!["one".into()]),
+        ..Ask::new(Target::New { at: [20.0, 60.0] })
+    };
+    let job = hand::begin(&s, s.doc().id(), ask).unwrap();
+    let turn = s.handwriter.take(Origin::User).unwrap();
+    let written = hand::write(&job, Some(&turn), &|_, _| (), &|| Ok(())).unwrap();
+    turn.pace().stop();
+    let r = hand::store(&mut s, job, written, Origin::User);
+    assert_eq!(r, Err(CommandError::Refused(why.into())));
+    assert!(s.doc().document.objects.is_empty());
 }
 
 #[test]

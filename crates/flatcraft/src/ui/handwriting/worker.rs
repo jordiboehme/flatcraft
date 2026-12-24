@@ -11,7 +11,7 @@ use flatcraft_core::geometry::CutPath;
 use flatcraft_core::text::Align;
 use flatcraft_engine::CommandError;
 use flatcraft_engine::handwriting::{
-    self, Ask, BUSY_WINDOW, CLOSED, GONE, Job, Pace, STOPPED, Strokes, Target, Turn,
+    self, Ask, BUSY_WINDOW, CLOSED, GONE, Job, Pace, STOPPED, STOPPED_FIRST, Strokes, Target, Turn,
 };
 use flatcraft_engine::session::{Origin, UnlockedHook};
 use flatcraft_mcp::SharedSession;
@@ -364,12 +364,16 @@ impl Worker {
             && let Some(Ending { writing, tell, .. }) = self.ending.take()
             && tell
         {
+            let stopped = match writing.object {
+                Some(_) => STOPPED,
+                None => STOPPED_FIRST,
+            };
             let ended = Ended {
                 doc_id: writing.doc_id,
                 object: writing.object,
                 // Whatever ended it, the person stopped it. An Ok was
                 // faster than the stop.
-                result: result.map_err(|_| CommandError::Refused(STOPPED.into())),
+                result: result.map_err(|_| CommandError::Refused(stopped.into())),
             };
             self.landed = ended.result.is_ok().then_some(writing);
             return Some(ended);
@@ -458,7 +462,7 @@ impl Work {
         let mut s = lock(&self.session);
         // `store` asks this only for lines the network wrote.
         if self.pace.is_stopped() {
-            return Err(CommandError::Refused(STOPPED.into()));
+            return Err(job.stopped());
         }
         // A new object gets selected, unless the person selected something
         // else meanwhile: then they work there.
