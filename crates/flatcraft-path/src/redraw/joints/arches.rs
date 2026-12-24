@@ -10,7 +10,7 @@ use kurbo::{Point, Vec2};
 
 use super::{Arm, CLEAR, Net, SHARP_REACH, crossing, is_start};
 use crate::grid::segment_distance;
-use crate::redraw::{Line, Path, RUN, SAME_DEG, STEP, TAPER_DEG, turn};
+use crate::redraw::{Line, Path, RUN, STEP, TAPER_DEG, turn};
 use crate::skeleton::End;
 
 /// The direction of an arch is read this many stem widths beside the stem:
@@ -23,10 +23,6 @@ const DENT: f64 = 0.45;
 
 /// ...and this many outside it.
 const BULGE: f64 = 0.1;
-
-/// An arch whose direction has less than this share along its stem is
-/// level: neither side of it is the outer one.
-const LEVEL: f64 = 0.1;
 
 /// Where its new line begins, an arch turns less than this, degrees.
 const GENTLE_DEG: f64 = 20.0;
@@ -247,14 +243,12 @@ impl Net<'_> {
                 u: (p - joint).normalize(),
             };
             let gentle = turn(direct.u, u) < GENTLE_DEG.to_radians();
-            let slope = u.dot(line.u);
-            let outside = line.u * slope.signum();
-            let most = if slope.abs() < LEVEL { DENT } else { BULGE };
+            let outside = line.u * u.dot(line.u).signum();
             let steps = ((at - left) / (STEP * self.w)).ceil() as usize;
             let near = (0..steps).all(|k| {
                 let q = self.point(way, left + k as f64 * STEP * self.w);
                 let by = (q - direct.foot(q)).dot(outside) / self.w;
-                line.foot(q).distance(q) < 0.8 * width || -DENT <= by && by <= most
+                line.foot(q).distance(q) < 0.8 * width || -DENT <= by && by <= BULGE
             });
             (u.dot(away) > 0.0 && gentle && near && self.clear(joint, p))
                 .then_some((joint, arch, at))
@@ -459,9 +453,9 @@ impl Net<'_> {
             .iter()
             .fold(Vec2::ZERO, |sum, f| sum + (f.joint - line.p));
         let at = line.p + sum / found.len() as f64;
-        let good = found.iter().all(|f| {
-            f.joint.distance(old) <= REACHES * self.w.max(width) && self.clear(at, f.begins)
-        });
+        let good = found
+            .iter()
+            .all(|f| f.joint.distance(old) <= REACHES * self.w.max(width));
         let at = if good { at } else { old };
         self.meetings[j].at = at;
         for f in found {
@@ -512,9 +506,7 @@ impl Net<'_> {
         let end = flat.tip - out * (run.width / 2.0);
         // Else it is an arm that leaves the stem.
         let old = self.point(&way, way.length);
-        (line.foot(old).distance(old) <= run.width / 2.0
-            && self.clear(line.foot(self.point(&way, 0.0)), end))
-        .then_some(end)
+        (line.foot(old).distance(old) <= run.width / 2.0).then_some(end)
     }
 
     /// Where the bar `bar` at the flat end of a stem meets the middle of the
@@ -523,10 +515,6 @@ impl Net<'_> {
     /// bow of a heavy "D". `out` is the direction of the stem to its end and
     /// `joint` the place where the lines of the two cross.
     fn corner_under(&self, flat: &FlatEnd, bar: &Line, joint: Point, out: Vec2) -> Point {
-        let off = turn(flat.cap, bar.u).min(turn(flat.cap, -bar.u));
-        if off < SAME_DEG.to_radians() {
-            return joint;
-        }
         let deep = self.edges.depth(bar.p) / flat.cap.cross(out).abs();
         let under = flat.tip - out * deep;
         if self.clear(under, bar.p) {
@@ -835,6 +823,25 @@ mod tests {
             let least = least_depth(&s, &rings, w);
             assert!(least > 0.1 * w, "{deg}: {least} {s:?}");
         }
+        // Across a narrow gap the foot would lose its corner.
+        let long = |deg: f64| {
+            let (old, rings, w) = letter(leaning(vec![omega(0.4)], deg));
+            length(&again(&old, &rings, w)) / w
+        };
+        let upright = long(0.0);
+        for deg in [4.0, 7.0] {
+            let leans = long(deg);
+            assert!((leans - upright).abs() < 0.4, "{deg}: {leans} {upright}");
+        }
+    }
+
+    #[test]
+    fn an_arch_does_not_jump_the_notch_beside_its_stem() {
+        for (t, wide, below, deg) in [(1.0, 7.5, 2.0, 15.0), (1.2, 7.0, 1.5, 5.0)] {
+            let (old, rings, w) = letter(leaning(low_n(t, wide, below, 0.0), deg));
+            let least = least_depth(&again(&old, &rings, w), &rings, w);
+            assert!(least > -0.04 * w, "{t}: {least}");
+        }
     }
 
     #[test]
@@ -1126,6 +1133,73 @@ mod tests {
             let top = s.branches.iter().flat_map(|b| &b.points);
             let top = top.map(|p| p[1]).fold(0.0, f64::max);
             assert!(top > 9.2, "{top}: {s:?}");
+        }
+    }
+
+    /// A heavy soft sign that leans by 10 degrees: a stem and a bowl of
+    /// straight bars that begin to bend at `s`, as `[t, h, s, r, b]`, with
+    /// the stem `t` thick, the bowl `h` high, the bow `r` wide and the bars
+    /// `b` thick.
+    fn soft_sign([t, h, s, r, b]: [f64; 5]) -> Vec<Ring> {
+        let (z, y, q) = (s + r, h / 2.0, h / 2.0 - b);
+        let x = z - t;
+        let k = 0.55;
+        let outer = outline(&format!(
+            "M0,0 L{s},0 C{c},0 {z},{} {z},{y} C{z},{} {c},{h} {s},{h} L{t},{h} L{t},8.5 L0,8.5 Z",
+            (1.0 - k) * y,
+            h - (1.0 - k) * y,
+            c = s + k * r,
+        ));
+        let hole = outline(&format!(
+            "M{t},{b} L{t},{i} L{s},{i} C{c},{i} {x},{} {x},{y} C{x},{} {c},{b} {s},{b} Z",
+            y + k * q,
+            y - k * q,
+            i = h - b,
+            c = s + k * (x - s),
+        ));
+        leaning(vec![outer, hole], 10.0)
+    }
+
+    #[test]
+    fn a_bar_runs_like_its_straight_edges() {
+        // The bow begins so soon that the skeleton slopes where the bar
+        // still runs level.
+        for sign in [[2.2, 5.8, 3.4, 2.6, 1.8], [1.5, 4.8, 2.3, 1.8, 1.2]] {
+            let (old, rings, w) = letter(soft_sign(sign));
+            let s = again(&old, &rings, w);
+            let sharpest = s.branches.iter().flat_map(|b| turns(&b.points));
+            let sharpest = sharpest.map(|t| t.1).fold(0.0, f64::max);
+            assert!((sharpest - 100.0).abs() < 3.0, "{sharpest}: {s:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_arm_beside_a_heavy_stem_stays() {
+        // A heavy "r". Its arm begins with the stem and is no tail of it.
+        let (old, rings, w) = letter(leaning(
+            vec![outline(
+                "M0,0 L3.1,0 L3.1,5.5 C3.1,6 3.7,6.3 4.6,6.4 L5,8 C4,8 3.4,7.7 3.1,7.2 \
+                 L3.1,8 L0,8 Z",
+            )],
+            5.0,
+        ));
+        let s = again(&old, &rings, w);
+        assert!(length(&s) > length(&old) - 0.3 * w, "{s:?}");
+    }
+
+    #[test]
+    fn a_heavy_arch_keeps_its_distance_to_the_notch() {
+        for ring in [
+            // The arch rises beside the stem.
+            "M0,0 L2.3,0 L2.3,2.8 C2.3,3.2 2.6,4.1 3.49,4.2 C5.02,4.2 5.7,3.1 5.7,2 L5.7,0 \
+             L8,0 L8,2.8 C8,5.5 6.8,6.5 5.14,6.5 C3.2,6.5 2.7,7.1 2.3,6.6 L2.3,8 L0,8 Z",
+            // The other stem begins at once.
+            "M0,0 L2.4,0 L2.4,4.5 C2.4,4.9 2.7,4.3 3.66,4.4 C5.28,4.4 6,4.8 6,3.7 L6,0 \
+             L8.4,0 L8.4,4.5 C8.4,5.8 7.2,6.8 4.24,6.8 C3.3,6.8 2.8,7 2.4,6.5 L2.4,8 L0,8 Z",
+        ] {
+            let (old, rings, w) = letter(vec![outline(ring)]);
+            let least = least_depth(&again(&old, &rings, w), &rings, w);
+            assert!(least > 0.4 * w, "{least} {ring}");
         }
     }
 
