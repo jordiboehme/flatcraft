@@ -8,7 +8,7 @@ use flatcraft_engine::handwriting::{Ask, HandwritingDefaults, Target, size_of};
 use crate::ui::prepare::{ObjView, Snapshot};
 use flatcraft_core::document::ObjectId;
 
-/// The most characters the Lines field holds and shows. All that can be
+/// The most characters the Words field holds and shows. All that can be
 /// written fits; a line of a file may be longer, and laying out all of it
 /// would hold up the window.
 pub const MAX_SHOWN: usize = 20_000;

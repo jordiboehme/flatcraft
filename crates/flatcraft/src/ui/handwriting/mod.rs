@@ -179,6 +179,13 @@ impl HandwritingState {
         })
     }
 
+    /// The object of this document that is written now, on the person's
+    /// order.
+    pub fn written_now(&self, doc_id: u64) -> Option<u64> {
+        let run = self.worker.running()?;
+        (run.doc_id == doc_id && run.new_lines).then_some(run.object)?
+    }
+
     /// The section shows its fields for `of` in this frame: it is where a
     /// failure of its writing is told.
     pub fn shows_fields(&mut self, snap: &Snapshot, of: Of) {
@@ -436,7 +443,7 @@ fn reason(e: &CommandError) -> String {
 
 /// Whether `a` and `b` are the same writing: also a linked copy or a
 /// projection of it.
-fn same(snap: &Snapshot, a: Of, b: Of) -> bool {
+pub(super) fn same(snap: &Snapshot, a: Of, b: Of) -> bool {
     match (a, b) {
         (Of::Object(a), Of::Object(b)) if a != b => {
             // Of the original of a projection.

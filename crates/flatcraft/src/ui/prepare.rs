@@ -1928,6 +1928,8 @@ pub struct Snapshot {
     pub handwriter: flatcraft_engine::handwriting::Ready,
     /// The objects with changed words or settings that are not written.
     pub unwritten: Vec<u64>,
+    /// The object the person has written by hand right now.
+    pub written_now: Option<u64>,
     /// Who writes by hand right now, in any document: the window or an
     /// agent. A stopped writing counts until its last line gave up.
     pub busy_by: Option<flatcraft_engine::session::Origin>,
@@ -3491,6 +3493,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             handwriting_defaults: s.handwriting_defaults(),
             handwriter: s.handwriter.ready(),
             unwritten: app.ui.prepare.handwriting.drafts.changed(st.id()),
+            written_now: app.ui.prepare.handwriting.written_now(st.id()),
             busy_by: s.handwriter.busy(),
             scan: if want_scan {
                 Some(s.font_scan())

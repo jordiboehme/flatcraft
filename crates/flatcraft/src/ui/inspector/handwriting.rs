@@ -80,6 +80,8 @@ pub const NEATNESS_CARD: &str = "How careful the hand is. Wild is lively and har
 pub const APPLY_CARD: &str = "Writes what you changed. Only lines with new words are written again, the others keep their strokes. It takes a few seconds for each line, and you can go on working.";
 pub const AGAIN_CARD: &str = "Writes the same words once more. Every try looks a little different, like a real hand. Undo brings the old one back.";
 pub const STOP_CARD: &str = "Stops writing. The old writing comes back, your words stay here.";
+/// The same for a new handwriting, which has no old writing.
+pub const STOP_NEW_CARD: &str = "Stops writing. Your words stay here.";
 pub const STOP_AGENT_CARD: &str = "Stops the agent's writing. The old writing comes back.";
 pub const AGENT_CARD: &str = "An AI agent writes by hand in one of your projects. One handwriting is written at a time, so yours waits until this one is done. Stop ends it, and the old writing comes back.";
 pub const CONVERT_CARD: &str = "Turns the handwriting into plain strokes you can edit one by one. The words cannot be changed after that.";
@@ -90,7 +92,11 @@ pub const DISCARD_NEW_CARD: &str =
     "Forgets these words and takes the marker off the mat. Nothing was written yet.";
 pub const STOP_OWN_CARD: &str =
     "Stops writing. The old writing comes back, and your words wait in the Handwriting section.";
+/// The same for a new handwriting.
+pub const STOP_OWN_NEW_CARD: &str = "Stops writing. Your words wait in the Handwriting section.";
 pub const OWN_CARD: &str = "FlatCraft writes your words by hand. You can go on working. Select the handwriting to see its words.";
+/// The same for a new handwriting: only its marker is on the mat.
+pub const OWN_NEW_CARD: &str = "FlatCraft writes your words by hand. You can go on working. Click on the empty mat to see its words.";
 
 /// Why something is dimmed.
 pub const NOTHING_CHANGED: &str = "Nothing changed yet. Edit the words or a setting first.";
@@ -107,6 +113,8 @@ pub const FIELDS_WAIT: &str = "FlatCraft is writing. Click Stop to change someth
 pub const CONVERT_WAITS: &str = "Wait until the writing is done, or click Stop.";
 
 /// The notes.
+/// In place of `STOPPED` for a new handwriting.
+pub const STOPPED_NEW: &str = "Stopped. Your words are still here.";
 pub const LOADING: &str = "Getting the pen ready...";
 pub const NOT_WRITTEN: &str = "Not written yet";
 pub const SMALLER: &str = "The letters got smaller to fit the box. Set Size to make them bigger.";
@@ -237,7 +245,8 @@ pub fn section(
     let writes = state.writes(snap, of);
     let draft = state.draft_of(snap, of);
     let fields = Fields::of(o, snap.handwriting_defaults).with(&draft);
-    let differs = !writes && draft.ask(o).is_some();
+    // A fresh marker has nothing to write or to discard yet.
+    let differs = !writes && draft.has_changes() && draft.ask(o).is_some();
     let linked = o.and_then(|o| o.link_group);
     let card = if linked.is_some_and(|g| snap.group_size(g) > 1) {
         format!("{SECTION_CARD} {}", text::LINKED_CARD)
@@ -371,7 +380,7 @@ fn body(
     typing.neatness = typed.pending.or(typing.neatness);
 
     buttons(ui, state, snap, o, &draft, &typing, writes, actions);
-    let differs = !writes && typing.ask(o).is_some();
+    let differs = !writes && typing.has_changes() && typing.ask(o).is_some();
     if differs {
         ui.add_space(metrics::SPACE_8);
         discard(ui, state, &draft);
@@ -389,8 +398,11 @@ fn body(
     let mut shown: Vec<(String, egui::Color32)> = Vec::new();
     if let Some(why) = &draft.failed {
         // A stop is what the person wanted, no warning.
-        let colour = if why == STOPPED { dim } else { t.warn_text };
-        shown.push((why.clone(), colour));
+        shown.push(match (why == STOPPED, o) {
+            (true, None) => (STOPPED_NEW.into(), dim),
+            (true, Some(_)) => (why.clone(), dim),
+            (false, _) => (why.clone(), t.warn_text),
+        });
     }
     if state.too_long == Some(this) {
         shown.push((PASTE_CUT.into(), t.warn_text));
@@ -492,15 +504,19 @@ pub fn own_writing(
     let Some(run) = state.elsewhere() else {
         return Vec::new();
     };
-    let stop = stop_own(ui, state, STOP_OWN, STOP_OWN_CARD, actions);
+    let (stop_card, card) = match run.object {
+        Some(_) => (STOP_OWN_CARD, OWN_CARD),
+        None => (STOP_OWN_NEW_CARD, OWN_NEW_CARD),
+    };
+    let stop = stop_own(ui, state, STOP_OWN, stop_card, actions);
     ui.add_space(metrics::SPACE_4);
     let bar = progress_bar(ui, &run, PROGRESS_W, t);
     ui.add_space(metrics::SPACE_4);
     let text = line_note(&run);
     let note = ui.label(egui::RichText::new(text.as_str()).color(t.text_dim));
     let card = match other {
-        Some(name) => format!("{OWN_CARD} It is in the project {name}."),
-        None => OWN_CARD.to_owned(),
+        Some(name) => format!("{card} It is in the project {name}."),
+        None => card.to_owned(),
     };
     groups::card(&note, &text, &card, None, false);
     vec![stop.rect, bar.rect, note.rect]
@@ -529,7 +545,12 @@ fn buttons(
     let doc_id = snap.doc_id;
     if writes {
         blocks::actions_row(ui, "", SECTION_CARD, |ui| {
-            stop_own(ui, state, STOP, STOP_CARD, actions);
+            let card = if o.is_some() {
+                STOP_CARD
+            } else {
+                STOP_NEW_CARD
+            };
+            stop_own(ui, state, STOP, card, actions);
         });
         return;
     }

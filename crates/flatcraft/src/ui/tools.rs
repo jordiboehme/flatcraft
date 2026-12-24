@@ -1570,6 +1570,9 @@ impl Tool {
                 .then_some("Select an object imported from a file first. Only those have a file to read again."),
             // Drawings among the texts are passed by.
             Act::ConvertToPaths if !any_convertible(snap, ids) => Some(SELECT_A_TEXT),
+            Act::ConvertToPaths if written_now(snap, ids) => {
+                Some(super::inspector::handwriting::CONVERT_WAITS)
+            }
             // The words that are not written would go with the handwriting.
             Act::ConvertToPaths if unwritten(snap, ids) => {
                 Some(super::inspector::handwriting::APPLY_FIRST)
@@ -1993,6 +1996,17 @@ fn convertible(o: &ObjView) -> bool {
 fn unwritten(snap: &Snapshot, ids: &[u64]) -> bool {
     let mut leaves = ids.iter().flat_map(|id| snap.leaves_of(*id));
     leaves.any(|l| snap.unwritten.contains(&l))
+}
+
+/// Whether one of `ids` (in groups too), or a linked copy of it, is written
+/// by hand right now.
+fn written_now(snap: &Snapshot, ids: &[u64]) -> bool {
+    use super::handwriting::{Of, same};
+    let Some(now) = snap.written_now else {
+        return false;
+    };
+    let mut leaves = ids.iter().flat_map(|id| snap.leaves_of(*id));
+    leaves.any(|l| same(snap, Of::Object(now), Of::Object(l)))
 }
 
 /// Whether a text, handwriting or basic shape among `ids` (in groups too) is a

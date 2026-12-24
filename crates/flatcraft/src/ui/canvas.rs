@@ -2035,8 +2035,8 @@ pub fn show(
             super::shape_tool::draw_hint(&painter, rect, d.kind, t);
         }
     }
-    // The first line takes the place of the marker.
-    if writing.is_none() {
+    // The first line of a new handwriting takes the place of its marker.
+    if writing.is_none() || !st.handwriting.writes_new(snap.doc_id) {
         super::handwriting::tool::draw_marker(&painter, snap, st, &view, t, mat_rgb);
     } else {
         st.handwriting.marker = None;

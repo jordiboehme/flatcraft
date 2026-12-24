@@ -4693,7 +4693,11 @@ impl FlatCraftApp {
             }
             // Its project is gone, or the words are.
             Some(Unsaved::CloseWords(doc)) if self.words_left(*doc) == 0 => {
+                // The click on Close still counts: it asks what holds now
+                // (the writing may have ended meanwhile), or closes.
+                let doc = *doc;
                 self.ui.unsaved = None;
+                self.ui.close_queue.insert(0, doc);
                 self.close_next_queued();
                 return;
             }

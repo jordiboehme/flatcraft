@@ -13,6 +13,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::handwriting::tool::{self, HINT, MARKER_CARD, STILL_WRITING, WORDS_WAIT};
 use flatcraft::ui::handwriting::{Draft, Of};
 use flatcraft::ui::inspector::handwriting::*;
+use flatcraft::ui::long::BUSY_CARD;
 use flatcraft::ui::menu_model::{Cmd, MenuInput, MenuModel};
 use flatcraft::ui::prepare::{Snapshot, snapshot};
 use flatcraft::ui::rails::SidePanel;
@@ -23,7 +24,7 @@ use flatcraft::ui::{
 };
 use flatcraft_core::document::ObjectId;
 use flatcraft_core::text::Align;
-use flatcraft_engine::handwriting::{CLOSED, Handwriter, MISSING, UNSUPPORTED};
+use flatcraft_engine::handwriting::{CLOSED, Handwriter, MISSING, STOPPED, UNSUPPORTED};
 use flatcraft_engine::session::Origin;
 use kurbo::Point;
 use serde_json::json;
@@ -399,11 +400,108 @@ fn a_stopped_first_writing_keeps_marker_and_words() {
     d.escape();
     d.escape();
     assert!(d.marker().is_some(), "Esc is no Stop");
+    assert!(d.card_says(STOP, STOP_NEW_CARD));
     d.click(STOP);
     d.pen.finish();
     d.done();
     assert_eq!((d.text(WORDS), d.objects()), ("Dear".into(), 0));
     assert!(d.at_marker(50.0, 60.0));
+    assert!(d.has(STOPPED_NEW), "there is no old writing");
+    assert!(!d.has(STOPPED));
+}
+
+#[test]
+fn the_bar_tells_where_the_words_of_a_new_one_are() {
+    let mut d = desk();
+    let id = d.card(&["ab"]);
+    d.begin("Dear");
+    d.pen.hold();
+    d.click(APPLY);
+    d.pen.begins("Dear");
+    d.select(&[id]);
+    d.h.step();
+    assert!(d.card_says(&writing_note(1, 1), OWN_NEW_CARD));
+    assert!(d.card_says(STOP_OWN, STOP_OWN_NEW_CARD));
+    d.click_mat(200.0, 200.0);
+    d.h.step();
+    assert_eq!(d.text(WORDS), "Dear", "as the card says");
+    d.pen.finish();
+    d.done();
+}
+
+#[test]
+fn the_marker_shows_while_another_one_is_written() {
+    let mut d = desk();
+    let a = d.card(&["ab", "cd"]);
+    d.select(&[a]);
+    d.pen.hold();
+    d.type_in(WORDS, "ef\ngh");
+    d.click(APPLY);
+    d.pen.begins("ef");
+    d.pen.finish();
+    d.pen.begins("gh");
+    d.lines_show(1);
+    assert!(d.preview().is_some());
+    d.take_tool();
+    d.click_mat(120.0, 150.0);
+    assert!(d.at_marker(120.0, 150.0));
+    d.pen.finish();
+    d.done();
+    assert!(d.at_marker(120.0, 150.0));
+}
+
+#[test]
+fn a_fresh_marker_has_nothing_to_write_or_discard() {
+    let mut d = desk();
+    d.take_tool();
+    d.click_mat(50.0, 60.0);
+    assert!(d.marker().is_some() && d.has(WORDS));
+    assert!(!d.has(NOT_WRITTEN) && !d.has(DISCARD));
+    d.h.get_by_label(WORDS).type_text("Dear");
+    d.h.step();
+    d.h.step();
+    assert!(d.has(NOT_WRITTEN) && d.has(DISCARD));
+}
+
+#[test]
+fn another_tab_ends_the_tool() {
+    let mut d = desk();
+    let first = d.doc_id();
+    d.run("document.new", json!({}));
+    d.show();
+    d.take_tool();
+    d.act(Action::Switch(first));
+    assert_eq!(d.doc_id(), first);
+    assert!(!app(&d.h).ui.prepare.handwriting_tool);
+}
+
+#[test]
+fn the_button_waits_while_the_app_is_busy() {
+    let mut d = desk();
+    let id = d.card(&["ab"]);
+    let (go, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(gate);
+    app_mut(&mut d.h).long.set_runner(move |_, _| {
+        gate.lock().unwrap().recv_timeout(WORKER_TIMEOUT).unwrap();
+        Ok(json!({}))
+    });
+    let ctx = d.h.ctx.clone();
+    let split = tools::split_by_colour_action(d.doc_id(), &[id]);
+    app_mut(&mut d.h).apply(&ctx, vec![split]);
+    d.h.step();
+    d.h.step();
+    let t = tools::by_act(Act::Handwriting);
+    assert_eq!(t.blocked(&d.snap()), Some(BUSY_CARD));
+    let on = |d: &Desk| {
+        let b = d.h.get_by_role_and_label(Role::Button, tool::TITLE);
+        !b.accesskit_node().is_disabled()
+    };
+    assert!(!on(&d));
+    go.send(()).unwrap();
+    d.frames(|d| !app(&d.h).long.busy());
+    d.h.step();
+    d.h.step();
+    assert!(on(&d));
 }
 
 #[test]
@@ -509,6 +607,43 @@ fn convert_to_paths_is_offered_for_handwriting() {
 }
 
 #[test]
+fn convert_to_paths_waits_for_the_writing() {
+    let mut d = desk();
+    let id = d.card(&["ab"]);
+    let other = d.card(&["cd"]);
+    d.run(
+        "object.copies",
+        json!({ "id": id, "count": 1, "linked": true }),
+    );
+    let twin = {
+        let s = d.s.lock().unwrap();
+        let ids = s.doc().document.objects.iter().map(|o| o.id.0);
+        ids.max().unwrap()
+    };
+    d.select(&[id]);
+    d.type_in(WORDS, "xy");
+    d.pen.hold();
+    d.click(APPLY);
+    d.pen.begins("xy");
+    d.h.step();
+    let t = tools::by_act(Act::ConvertToPaths);
+    for id in [id, twin] {
+        assert_eq!(t.blocked_for(&d.snap(), &[id]), Some(CONVERT_WAITS));
+    }
+    assert_eq!(t.blocked_for(&d.snap(), &[other]), None);
+    d.pen.finish();
+    d.done();
+    assert_eq!(t.blocked_for(&d.snap(), &[id]), None);
+    // The same words once more: nothing is changed in the section.
+    d.pen.hold();
+    d.click(AGAIN);
+    d.pen.begins("xy");
+    assert_eq!(t.blocked_for(&d.snap(), &[id]), Some(CONVERT_WAITS));
+    d.pen.finish();
+    d.done();
+}
+
+#[test]
 fn convert_to_paths_waits_inside_an_auto_copy_group() {
     let mut d = desk();
     let id = d.card(&["ab"]);
@@ -589,6 +724,45 @@ fn closing_a_saved_project_asks_about_words() {
     assert_ne!(d.doc_id(), doc);
     d.h.step();
     assert!(d.toasts().is_empty(), "the person knows: {:?}", d.toasts());
+}
+
+#[test]
+fn a_writing_that_ends_under_the_close_question_asks_again() {
+    let mut d = desk();
+    let id = d.card(&["ab"]);
+    d.save("card.flatcraft");
+    let doc = d.doc_id();
+    d.select(&[id]);
+    d.type_in(WORDS, "xy");
+    d.pen.hold();
+    d.click(APPLY);
+    d.pen.begins("xy");
+    d.act(Action::Close(doc));
+    assert_eq!(d.asks(), Some(&Unsaved::CloseWords(doc)));
+    d.pen.finish();
+    d.frames(|d| !d.busy());
+    d.h.step();
+    d.h.step();
+    assert_eq!(d.words(id), "xy");
+    assert_eq!(d.asks(), Some(&Unsaved::Close(doc)), "it is not saved now");
+}
+
+#[test]
+fn a_close_question_with_nothing_left_to_ask_closes() {
+    let mut d = desk();
+    let id = d.card(&["ab"]);
+    d.save("card.flatcraft");
+    let doc = d.doc_id();
+    d.select(&[id]);
+    d.type_in(WORDS, "xy");
+    d.act(Action::Close(doc));
+    assert_eq!(d.asks(), Some(&Unsaved::CloseWords(doc)));
+    let drafts = &mut app_mut(&mut d.h).ui.prepare.handwriting.drafts;
+    drafts.discard(doc, Of::Object(id));
+    d.h.step();
+    d.h.step();
+    assert_eq!(d.asks(), None);
+    assert_ne!(d.doc_id(), doc);
 }
 
 #[test]
