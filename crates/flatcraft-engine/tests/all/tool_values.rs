@@ -979,3 +979,26 @@ fn the_last_good_cut_of_another_blade_has_no_fix() {
     let text = flatcraft_engine::registry::get("job.troubleshoot").unwrap();
     assert!(text.description().contains("blade (the name of the blade"));
 }
+
+/// The person left the cut of the other blade out of the fit, and its
+/// setting still gives the values: the note says so.
+#[test]
+fn a_lent_setting_has_its_note_when_its_cut_is_left_out() {
+    use flatcraft_engine::materials::HiddenPoint;
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let old = add_blade(&mut s, &m, 60.0, "Old");
+    let new = add_blade(&mut s, &m, 60.0, "New");
+    cut(&mut s, &old, 14, Through::Yes);
+    let record_id = s.cut_log().records()[0].local.id.clone();
+    let point = HiddenPoint::Own { record_id, cut: 0 };
+    s.set_hidden(point, true).unwrap();
+    let got = with(&s, &m, &new);
+    assert_eq!((got.force, got.note.as_deref()), (14, Some(SAME_60)));
+    pick(&mut s, 0, &new);
+    let set = run(&mut s, "job.set_material", json!({ "id": PAPER }));
+    assert_eq!(
+        set["suggestion"]["based_on"],
+        "From your setting with another 60° blade."
+    );
+}

@@ -584,7 +584,8 @@ impl Session {
 
     /// Says in the suggestion `s` of `m` on `t` whose values it has while the
     /// blade has no cuts of its own: a quiet line, and the cuts of another
-    /// blade named as such in what it is based on.
+    /// blade named as such in what it is based on. `taken`: the values are the
+    /// setting of the other blade ([`Session::take_lent_setting`]).
     fn name_other_blade(
         &self,
         s: &mut Suggestion,
@@ -592,8 +593,9 @@ impl Session {
         t: &Target,
         key: &PoolKey,
         known: &Known,
+        taken: bool,
     ) {
-        if s.counts.total == 0 && start_is_of_another_blade(m, t.file, &t.blade) {
+        if !taken && s.counts.total == 0 && start_is_of_another_blade(m, t.file, &t.blade) {
             s.note = Some(OTHER_BLADE_GUESS.into());
             return;
         }
@@ -607,8 +609,12 @@ impl Session {
                     .any(|c| c.passes == key.passes && c.result != CutResult::Other)
                 && self.is_about(r, m)
         };
-        if s.counts.own > 0 && known.records.iter().any(counts) {
-            let blade = crate::machine_tools::blade_name(deg);
+        let blade = crate::machine_tools::blade_name(deg);
+        if s.counts.own == 0 && taken {
+            // The person left the cut out of the fit: the setting stays.
+            s.based_on = format!("From your setting with another {blade}.");
+            s.note = Some(same_angle_guess(deg));
+        } else if s.counts.own > 0 && known.records.iter().any(counts) {
             let theirs = format!("of yours with another {blade}");
             s.based_on = s.based_on.replacen("of yours", &theirs, 1);
             s.note = Some(same_angle_guess(deg));
@@ -769,10 +775,9 @@ impl Session {
         let known = self.known(&log, m, t);
         let mut got = suggestion_for(&self.fit_input(&known, t), m, key);
         if let Some(s) = got.as_mut() {
-            self.name_other_blade(s, m, t, key, &known);
-            if !known.lent.is_empty() {
-                self.take_lent_setting(s, m, t, key, &setting_records_of(&log, known.records));
-            }
+            let lent = setting_records_of(&log, Cow::Borrowed(&known.records));
+            let taken = !known.lent.is_empty() && self.take_lent_setting(s, m, t, key, &lent);
+            self.name_other_blade(s, m, t, key, &known, taken);
         }
         self.materials
             .cache
@@ -784,7 +789,7 @@ impl Session {
 
     /// The setting the person has with a blade of the same angle, as the
     /// suggestion `s` for this one: it worked, so it is a better start than
-    /// what the fit makes of the cuts.
+    /// what the fit makes of the cuts. Returns whether it gave the values.
     fn take_lent_setting(
         &self,
         s: &mut Suggestion,
@@ -792,7 +797,7 @@ impl Session {
         t: &Target,
         key: &PoolKey,
         lent: &[OwnRecord],
-    ) {
+    ) -> bool {
         let q = SettingQuery {
             material: &m.id,
             machine_id: t.own.as_ref().map_or("", |id| id.0.as_str()),
@@ -802,10 +807,10 @@ impl Session {
         };
         let state = flatcraft_materials::setting::your_setting(&self.materials.data, lent, &q);
         let SettingState::Active(set) = state else {
-            return;
+            return false;
         };
         if set.blade_depth != key.depth {
-            return;
+            return false;
         }
         s.speed = set.speed;
         s.force = set.force;
@@ -819,6 +824,7 @@ impl Session {
         if let Some(map) = force {
             s.grams = map.forward(f64::from(set.force)).value;
         }
+        true
     }
 
     /// What `step` cuts with on `plotter` (the person's `machine`, else the
