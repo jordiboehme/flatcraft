@@ -2726,8 +2726,9 @@ impl FlatCraftApp {
     /// the session.
     pub fn pump_handwriting(&mut self, ctx: &egui::Context) {
         let st = &mut self.ui.prepare.handwriting;
+        let why = st.poll();
         st.look_at_agent(ctx, &self.session);
-        if let Some(why) = st.poll() {
+        if let Some(why) = why {
             self.toast(Toast::warning(why));
         }
     }

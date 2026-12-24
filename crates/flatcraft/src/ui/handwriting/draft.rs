@@ -53,6 +53,25 @@ impl Draft {
         }
     }
 
+    /// Whether the person changed a field.
+    pub fn has_changes(&self) -> bool {
+        self.words.is_some()
+            || self.size_mm.is_some()
+            || self.line_spacing.is_some()
+            || self.align.is_some()
+            || self.neatness.is_some()
+    }
+
+    /// Forgets the fields that are the same in `sent`, which was written.
+    pub(super) fn written(&mut self, sent: &Draft) {
+        self.words = self.words.take().filter(|w| Some(w) != sent.words.as_ref());
+        self.size_mm = self.size_mm.filter(|v| Some(*v) != sent.size_mm);
+        self.line_spacing = self.line_spacing.filter(|v| Some(*v) != sent.line_spacing);
+        self.align = self.align.filter(|v| Some(*v) != sent.align);
+        self.neatness = self.neatness.filter(|v| Some(*v) != sent.neatness);
+        self.failed = None;
+    }
+
     /// What Apply asks for: only what differs from `o`, the object it is
     /// for. `None` when nothing does. A new handwriting is always asked for.
     pub fn ask(&self, o: Option<&ObjView>) -> Option<Ask> {

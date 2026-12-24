@@ -23,6 +23,9 @@ use crate::ui::lock;
 /// The name of the worker thread.
 pub const WORKER: &str = "flatcraft-handwriting";
 
+/// What the unlocked hook hears between the store and the last word.
+pub const STORED: &str = "flatcraft-handwriting-stored";
+
 /// The thread died: nothing was stored.
 const CRASHED: &str = "FlatCraft hit an internal error, so this command changed nothing.";
 
@@ -55,8 +58,8 @@ struct Writing {
     size_mm: Option<f64>,
     line_spacing: Option<f64>,
     align: Option<Align>,
-    /// It has lines the network writes.
-    new_lines: bool,
+    /// The lines the network writes, by index.
+    new_lines: Vec<usize>,
     done: Vec<Option<Strokes>>,
     /// Set by the thread under the session lock that stored it, so a
     /// snapshot that has the new writing always finds it set.
@@ -97,8 +100,10 @@ impl Writing {
             line,
             lines: self.words.len(),
             progress: pace.map_or(1.0, Pace::progress),
-            loading: self.new_lines && pace.is_some() && line == 0,
-            new_lines: self.new_lines,
+            loading: !self.new_lines.is_empty() && pace.is_some() && line == 0,
+            new_lines: !self.new_lines.is_empty(),
+            new_line: self.new_lines.iter().filter(|i| **i < line).count(),
+            new_count: self.new_lines.len(),
             done: &self.done,
             words: &self.words,
             size_mm: self.size_mm,
@@ -157,6 +162,10 @@ pub struct Running<'a> {
     pub loading: bool,
     /// It has lines the network writes; else it only moves lines.
     pub new_lines: bool,
+    /// The number of the line at work among the new ones, from 1, and how
+    /// many new ones there are.
+    pub new_line: usize,
+    pub new_count: usize,
     /// The lines there are, by index: the kept ones at once, each new one
     /// when it is finished. An empty line never is.
     pub done: &'a [Option<Strokes>],
@@ -243,7 +252,7 @@ impl Worker {
             size_mm: job.size_mm(),
             line_spacing,
             align,
-            new_lines: turn.is_some(),
+            new_lines: job.new_lines(),
             done: vec![None; job.lines().len()],
             landed: Arc::default(),
         };
@@ -437,6 +446,14 @@ impl Work {
         };
         let still = || job.still_fits(&lock(&self.session));
         let written = handwriting::write(&job, turn.as_ref(), &on, &still)?;
+        let reply = self.store(job, written)?;
+        if let Some(hook) = &self.hook {
+            (hook.0)(STORED);
+        }
+        Ok(reply)
+    }
+
+    fn store(&self, job: Job, written: handwriting::Written) -> Result<Value, CommandError> {
         let mut s = lock(&self.session);
         // `store` asks this only for lines the network wrote.
         if self.pace.is_stopped() {

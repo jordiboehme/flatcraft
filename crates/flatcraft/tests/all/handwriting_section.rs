@@ -122,7 +122,8 @@ impl Desk {
     }
 
     fn draft(&self) -> Option<&Draft> {
-        app(&self.h).ui.prepare.handwriting.draft.as_ref()
+        let state = &app(&self.h).ui.prepare.handwriting;
+        state.drafts.iter().next()
     }
 
     /// An agent begins to write and holds the pen.
@@ -236,29 +237,195 @@ fn write_it_again_keeps_the_words() {
 }
 
 #[test]
-fn another_selection_drops_the_draft() {
+fn unsent_words_wait_for_their_object() {
     let mut d = desk();
     let a = d.card(&["ab"]);
     let b = d.card(&["cd"]);
     d.select(&[a]);
     d.type_in(LINES_NAME, "xy");
+    let waits = |d: &mut Desk, how: &str| {
+        d.select(&[a]);
+        assert_eq!(d.text(LINES_NAME), "xy", "{how}");
+        assert!(d.has(NOT_WRITTEN), "{how}");
+    };
+    // Each object has its own.
     d.select(&[b]);
     assert_eq!(d.text(LINES_NAME), "cd");
-    d.select(&[a]);
-    assert_eq!(d.text(LINES_NAME), "ab");
-    assert!(!d.has(NOT_WRITTEN));
-    // Another tab drops it too.
-    d.type_in(LINES_NAME, "xy");
+    d.type_in(LINES_NAME, "vw");
+    waits(&mut d, "another object");
+    d.select(&[b]);
+    assert_eq!(d.text(LINES_NAME), "vw");
+    // Several at once have no section.
+    d.select(&[a, b]);
+    assert!(!d.has(LINES_NAME));
+    d.select(&[]);
+    waits(&mut d, "nothing selected");
+    d.as_agent("object.select", json!({ "ids": [b] }));
+    waits(&mut d, "an agent selected something else");
+    d.run("object.duplicate", json!({ "ids": [a] }));
+    d.show();
+    assert_eq!(d.text(LINES_NAME), "ab", "the copy has none");
+    waits(&mut d, "a duplicate");
+    d.run("object.delete", json!({ "ids": [a] }));
+    d.show();
+    d.run("edit.undo", json!({}));
+    d.show();
+    waits(&mut d, "deleted and undone");
     let first = d.doc_id();
     d.run("document.new", json!({}));
     d.show();
     let ctx = d.h.ctx.clone();
     app_mut(&mut d.h).apply(&ctx, vec![Action::Switch(first)]);
     d.show();
-    assert_eq!(d.text(LINES_NAME), "ab");
-    // Several at once have no section.
-    d.select(&[a, b]);
-    assert!(!d.has(LINES_NAME));
+    waits(&mut d, "another tab");
+    // Applying one leaves the other.
+    d.click(APPLY);
+    d.done();
+    assert_eq!(d.words(a), "xy");
+    assert!(!d.has(NOT_WRITTEN));
+    d.select(&[b]);
+    assert_eq!(d.text(LINES_NAME), "vw");
+}
+
+#[test]
+fn unsent_words_never_show_on_another_object() {
+    let mut d = desk();
+    let a = d.card(&["ab"]);
+    d.type_in(LINES_NAME, "xy");
+    d.h.step();
+    // Undo takes the object away, and the next one gets its id.
+    d.run("edit.undo", json!({}));
+    d.show();
+    let b = d.card(&["cd"]);
+    assert_eq!(a, b, "ids come back after an undo");
+    assert_eq!(d.text(LINES_NAME), "cd");
+    assert!(!d.has(NOT_WRITTEN));
+}
+
+#[test]
+fn an_undone_object_comes_back_with_its_words() {
+    let mut d = desk();
+    let a = d.card(&["ab"]);
+    d.type_in(LINES_NAME, "xy");
+    d.h.step();
+    d.run("edit.undo", json!({}));
+    d.show();
+    d.run("edit.redo", json!({}));
+    d.select(&[a]);
+    assert_eq!(d.text(LINES_NAME), "xy");
+}
+
+#[test]
+fn an_undone_copy_leaves_its_words_to_the_others() {
+    let mut d = desk();
+    let a = d.card(&["ab"]);
+    d.run(
+        "object.copies",
+        json!({ "id": a, "count": 1, "linked": true }),
+    );
+    let copy = {
+        let s = d.s.lock().unwrap();
+        let ids = s.doc().document.objects.iter().map(|o| o.id.0);
+        ids.max().unwrap()
+    };
+    d.select(&[copy]);
+    d.type_in(LINES_NAME, "xy");
+    d.h.step();
+    d.run("edit.undo", json!({}));
+    d.select(&[a]);
+    assert_eq!(d.text(LINES_NAME), "xy", "they share the words");
+}
+
+#[test]
+fn a_closed_project_takes_its_drafts_along() {
+    let mut d = desk();
+    let first = d.doc_id();
+    d.run("document.new", json!({}));
+    let doc = d.doc_id();
+    d.card(&["ab"]);
+    d.type_in(LINES_NAME, "xy");
+    assert!(d.draft().is_some());
+    d.run(
+        "project.save",
+        json!({ "path": d.dir.path().join("a.flatcraft") }),
+    );
+    let ctx = d.h.ctx.clone();
+    app_mut(&mut d.h).apply(&ctx, vec![Action::Close(doc)]);
+    d.show();
+    assert_eq!(d.doc_id(), first);
+    assert!(d.draft().is_none());
+}
+
+#[test]
+fn discard_changes_shows_the_writing_as_it_is() {
+    let mut d = desk();
+    let id = d.card(&["ab"]);
+    assert!(!d.has(DISCARD));
+    d.type_in(LINES_NAME, "xy");
+    d.set("Neatness value", "80");
+    assert!(d.card_says(DISCARD, DISCARD_CARD));
+    let rev = d.rev();
+    // One click, also with a number that is still typed.
+    d.type_in("Size", "20");
+    d.click(DISCARD);
+    d.h.step();
+    d.h.step();
+    assert_eq!(
+        (d.text(LINES_NAME), d.text("Size")),
+        ("ab".into(), "10".into())
+    );
+    assert_eq!(d.text(NEATNESS_VALUE), "50");
+    assert!(!d.has(DISCARD) && !d.has(NOT_WRITTEN));
+    assert_eq!((d.rev(), d.words(id)), (rev, "ab".into()));
+}
+
+#[test]
+fn convert_waits_for_apply() {
+    let mut d = desk();
+    d.card(&["ab"]);
+    assert!(d.on(CONVERT));
+    d.type_in(LINES_NAME, "xy");
+    d.dimmed(CONVERT, APPLY_FIRST);
+}
+
+#[test]
+fn a_size_has_one_decimal() {
+    let mut d = desk();
+    let id = d.card(&["ab"]);
+    d.set("Size", "12.34");
+    assert_eq!(d.text("Size"), "12.3");
+    d.click(APPLY);
+    d.done();
+    let size = flatcraft_engine::handwriting::size_now(&d.object(id));
+    assert_eq!(size, 12.3);
+    assert!(!d.has(NOT_WRITTEN));
+    d.dimmed(APPLY, NOTHING_CHANGED);
+    // Rounded to what it has already, it is no change.
+    d.set("Size", "12.31");
+    assert!(!d.on(APPLY));
+}
+
+#[test]
+fn a_paste_that_is_cut_says_so() {
+    let mut d = desk();
+    d.card(&["ab"]);
+    let paste = |d: &mut Desk, n: usize| {
+        d.h.get_by_label(LINES_NAME).focus();
+        d.h.step();
+        d.h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        d.h.step();
+        d.h.input_mut()
+            .events
+            .push(egui::Event::Paste("a".repeat(n)));
+        d.h.step();
+    };
+    paste(&mut d, MAX_SHOWN);
+    assert!(!d.has(PASTE_CUT), "all of it is there");
+    paste(&mut d, MAX_SHOWN + 1);
+    assert_eq!(d.text(LINES_NAME).chars().count(), MAX_SHOWN);
+    assert!(d.has(PASTE_CUT));
+    d.type_in(LINES_NAME, "xy");
+    assert!(!d.has(PASTE_CUT));
 }
 
 #[test]
@@ -389,7 +556,7 @@ fn fields_are_dimmed_while_it_writes() {
     d.click(APPLY);
     d.pen.begins("gh");
     let writes = |d: &mut Desk, line: usize| {
-        d.note(&writing_note(line, 3));
+        d.note(&writing_note(line, 2));
         assert_eq!(d.text(LINES_NAME), "gh\ncd\nij", "what is written");
         for name in [LINES_NAME, "Size", "Line spacing", "Align", NEATNESS] {
             d.dimmed(name, FIELDS_WAIT);
@@ -406,11 +573,117 @@ fn fields_are_dimmed_while_it_writes() {
     writes(&mut d, 1);
     d.pen.finish();
     d.pen.begins("ij");
-    d.note(&writing_note(3, 3));
+    d.note(&writing_note(2, 2));
     d.pen.finish();
     d.done();
     assert_eq!(d.words(a), "gh\ncd\nij");
     assert!(d.on(LINES_NAME) && d.has(APPLY));
+}
+
+#[test]
+fn a_double_click_on_apply_writes() {
+    for button in [APPLY, AGAIN] {
+        let mut d = desk();
+        let id = d.card(&["ab"]);
+        d.pen.hold();
+        if button == APPLY {
+            d.type_in(LINES_NAME, "xy");
+        }
+        d.h.ctx
+            .options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+        let words = if button == APPLY { "xy" } else { "ab" };
+        let at = d.h.get_by_label(button).rect().center();
+        double_click_at(&mut d.h, at);
+        d.pen.begins(words);
+        d.h.step();
+        assert!(d.has(STOP), "{button}: it still writes");
+        // A click of its own stops it. The last one ages out first.
+        for _ in 0..10 {
+            d.h.step();
+        }
+        d.click(STOP);
+        assert!(!d.has(STOP), "{button}");
+        d.pen.finish();
+        d.done();
+        assert_eq!(d.words(id), "ab");
+    }
+}
+
+#[test]
+fn a_held_key_does_not_stop_it() {
+    for key in [Key::Enter, Key::Space] {
+        let mut d = desk();
+        d.card(&["ab"]);
+        d.pen.hold();
+        d.type_in(LINES_NAME, "xy");
+        d.h.get_by_label(APPLY).focus();
+        d.h.step();
+        let press = |d: &mut Desk, pressed: bool| {
+            d.h.input_mut().events.push(egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+            d.h.step();
+        };
+        // The key repeats for two seconds.
+        for _ in 0..8 {
+            press(&mut d, true);
+        }
+        d.pen.begins("xy");
+        assert!(d.has(STOP), "{key:?}: it still writes");
+        press(&mut d, false);
+        d.h.get_by_label(STOP).focus();
+        d.h.step();
+        press(&mut d, true);
+        d.h.step();
+        assert!(!d.has(STOP), "{key:?}: a press of its own stops it");
+        d.pen.finish();
+        d.done();
+    }
+}
+
+#[test]
+fn the_bar_shows_your_writing_when_the_section_does_not() {
+    let mut d = desk();
+    let id = d.card(&["ab"]);
+    d.pen.hold();
+    d.type_in(LINES_NAME, "xy");
+    d.click(APPLY);
+    d.pen.begins("xy");
+    d.h.step();
+    assert!(d.has(STOP) && !d.has(STOP_OWN), "the section has it");
+    d.run("object.select", json!({ "ids": [] }));
+    d.h.step();
+    d.h.step();
+    assert!(d.has(STOP_OWN) && d.has(&writing_note(1, 1)) && d.has(PROGRESS));
+    let ctx = d.h.ctx.clone();
+    app_mut(&mut d.h).apply(&ctx, vec![Action::SetWorkspace(Workspace::Prepare)]);
+    d.h.step();
+    d.h.step();
+    assert!(d.card_says(STOP_OWN, STOP_OWN_CARD));
+    d.click(STOP_OWN);
+    d.pen.finish();
+    d.frames(|d| !d.busy());
+    d.h.step();
+    assert!(!d.has(STOP_OWN));
+    app_mut(&mut d.h).apply(&ctx, vec![Action::SetWorkspace(Workspace::Layout)]);
+    d.select(&[id]);
+    assert_eq!(
+        (d.text(LINES_NAME), d.words(id)),
+        ("xy".into(), "ab".into())
+    );
+    assert!(d.has(STOPPED));
+    // The next change of the project ends that note, not the words.
+    d.run(
+        "object.move",
+        json!({ "ids": [id], "dx_mm": 5.0, "dy_mm": 0.0 }),
+    );
+    d.show();
+    assert!(!d.has(STOPPED));
+    assert_eq!(d.text(LINES_NAME), "xy");
 }
 
 #[test]
@@ -486,28 +759,35 @@ fn a_stopped_agent_shows_until_it_is_done() {
 fn notes_say_what_is_cut() {
     let mut d = desk();
     let id = d.card(&["ab"]);
-    assert!(d.has(&pen_note()), "a knife step");
+    assert!(d.card_says(PEN_ONLY, &pen_note()), "a knife step");
     d.pen_step();
-    assert!(!d.has(&pen_note()));
+    assert!(!d.has(PEN_ONLY));
     d.run("steps.set", json!({ "id": 1, "tool": "blade" }));
     d.run("object.offset", json!({ "ids": [id], "distance_mm": 2.0 }));
     d.select(&[id]);
     assert!(d.has(OUTLINE_ONLY));
-    assert!(!d.has(&pen_note()));
+    assert!(!d.has(PEN_ONLY));
 }
 
 #[test]
 fn notes_say_how_it_turned_out() {
     let mut d = desk();
     let id = d.card(&["ab", "hard", "cd", "hard x"]);
+    let hard = "Line 2 may be hard to read. Write it again for another try.";
     assert!(d.has("Lines 2 and 4 may be hard to read. Write it again for another try."));
+    assert!(d.has(PEN_ONLY));
     d.type_in(LINES_NAME, "ab\nhard");
+    // They are about the old writing.
+    assert!(
+        !d.h.query_all_by_label_contains("hard to read")
+            .next()
+            .is_some()
+    );
     d.click(APPLY);
     d.done();
-    assert!(d.has("Line 2 may be hard to read. Write it again for another try."));
-    // Two lines fill the box of four: they got bigger.
-    assert!(d.has(BIGGER));
-    // Until the next change.
+    // Two lines fill the box of four: they got bigger. Two notes at most.
+    assert!(d.has(hard) && d.has(BIGGER) && !d.has(PEN_ONLY));
+    // Until the next change of the letters.
     d.run(
         "object.move",
         json!({ "ids": [id], "dx_mm": 5.0, "dy_mm": 0.0 }),
@@ -515,27 +795,41 @@ fn notes_say_how_it_turned_out() {
     d.show();
     assert!(d.has(BIGGER), "a move is none of the letters");
     d.type_in(LINES_NAME, "ab ab ab ab ab ab ab ab ab ab");
+    assert!(!d.has(BIGGER));
     d.click(APPLY);
     d.done();
     assert!(d.has(SMALLER) && !d.has(BIGGER));
+    assert!(d.has(PEN_ONLY), "the next one comes");
     d.set("Size", "10");
     d.click(APPLY);
     d.done();
     assert!(!d.has(SMALLER));
-    // Another model writes the second line.
+}
+
+#[test]
+fn a_line_of_another_model_is_named_with_the_hard_ones() {
+    let mut d = desk();
+    d.card(&["ab", "hard"]);
+    let other = |d: &mut Desk| {
+        let writer = Handwriter::made_up(
+            "another",
+            Arc::new(|_, _, _, _| {
+                Ok(flatcraft_engine::handwriting::Strokes {
+                    paths: Arc::new(vec![vec![[0.0, -1.0], [0.5, 0.0]]]),
+                    width: 0.5,
+                    hard_to_read: false,
+                })
+            }),
+        );
+        d.s.lock().unwrap().handwriter = Arc::new(writer);
+    };
+    other(&mut d);
+    d.type_in(LINES_NAME, "ab\nhard\nq");
+    d.click(APPLY);
+    d.done();
+    assert!(d.has("Line 2 may be hard to read, and the lines come from different models. Write it again for another try."));
     assert!(!d.has(TWO_HANDS));
-    let writer = flatcraft_engine::handwriting::Handwriter::made_up(
-        "another",
-        Arc::new(|_, _, _, _| {
-            Ok(flatcraft_engine::handwriting::Strokes {
-                paths: Arc::new(vec![vec![[0.0, -1.0], [0.5, 0.0]]]),
-                width: 0.5,
-                hard_to_read: false,
-            })
-        }),
-    );
-    d.s.lock().unwrap().handwriter = Arc::new(writer);
-    d.type_in(LINES_NAME, "ab ab ab ab ab ab ab ab ab ab\nq");
+    d.type_in(LINES_NAME, "ab\nq");
     d.click(APPLY);
     d.done();
     assert!(d.has(TWO_HANDS));
@@ -556,7 +850,7 @@ fn a_double_click_goes_to_the_words() {
         d.h.step();
         assert_eq!(d.text(LINES_NAME), "ab!", "{how}");
         assert_eq!(d.words(id), "ab");
-        d.h.key_press(Key::Escape);
+        d.click(DISCARD);
         d.select(&[]);
     };
     blocks::set_open(&d.h.ctx, section::SECTION, false);
@@ -649,6 +943,10 @@ fn copies_change_together() {
     assert!(d.card_says(NAME, section_linked()));
     let undo = undo_len(&d.s);
     d.type_in(LINES_NAME, "xy");
+    // They share the words, so they share the draft.
+    d.select(&[id]);
+    assert_eq!(d.text(LINES_NAME), "xy");
+    d.select(&[copy]);
     d.click(APPLY);
     d.done();
     assert_eq!((d.words(id), d.words(copy)), ("xy".into(), "xy".into()));

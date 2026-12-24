@@ -20,7 +20,9 @@ use flatcraft_engine::handwriting::{
 
 use super::super::calc::{self, Number};
 use super::super::handwriting::draft::{Fields, MAX_SHOWN};
-use super::super::handwriting::{AgentWriting, Draft, HandwritingState as State, Of, picked};
+use super::super::handwriting::{
+    AgentWriting, Draft, HandwritingState as State, Of, Running, picked,
+};
 use super::super::prepare::{ObjView, PrepareState, Snapshot};
 use super::super::settings::set_name;
 use super::super::theme::Tokens;
@@ -43,11 +45,18 @@ pub const SECTION_CARD: &str = "The words FlatCraft writes by hand and how it wr
 /// The labels of the section's rows, in their order.
 pub const ROWS: [&str; 5] = [LINES, "Size", "Line spacing", "Align", NEATNESS];
 
+/// What the field with the words is called: changed here, it is changed
+/// everywhere.
+macro_rules! words_label {
+    () => {
+        "Lines"
+    };
+}
 /// The label of the field with the words. The section below is named
 /// "Lines" too, so its accessible name is [`LINES_NAME`].
-pub const LINES: &str = "Lines";
+pub const LINES: &str = words_label!();
 /// The accessible name of the field with the words.
-pub const LINES_NAME: &str = "Lines to write";
+pub const LINES_NAME: &str = concat!(words_label!(), " to write");
 /// The label of the slider.
 pub const NEATNESS: &str = "Neatness";
 /// The accessible name of the field beside the slider.
@@ -62,6 +71,11 @@ pub const STOP: &str = "Stop";
 /// The accessible name of the button that stops an agent.
 pub const STOP_AGENT: &str = "Stop the agent's writing";
 pub const CONVERT: &str = text::CONVERT;
+
+/// Next to "Not written yet": forgets the draft.
+pub const DISCARD: &str = "Discard changes";
+/// The accessible name of Stop in the app bar for the person's own writing.
+pub const STOP_OWN: &str = "Stop writing";
 
 /// The rows' cards.
 pub const LINES_CARD: &str = "The words to write. Enter starts a new line, FlatCraft never breaks one for you. Nothing changes on the mat until you click Apply.";
@@ -78,6 +92,11 @@ pub const STOP_CARD: &str = "Stops writing. The old writing comes back, your wor
 pub const STOP_AGENT_CARD: &str = "Stops the agent's writing. The old writing comes back.";
 pub const AGENT_CARD: &str = "An AI agent writes by hand in one of your projects. One handwriting is written at a time, so yours waits until this one is done. Stop ends it, and the old writing comes back.";
 pub const CONVERT_CARD: &str = "Turns the handwriting into plain strokes you can edit one by one. The words cannot be changed after that.";
+
+pub const DISCARD_CARD: &str = "Forgets what you changed here and shows the writing as it is.";
+pub const STOP_OWN_CARD: &str =
+    "Stops writing. The old writing comes back, and your words wait in the Handwriting section.";
+pub const OWN_CARD: &str = "FlatCraft writes your words by hand. You can go on working. Select the handwriting to see its words.";
 
 /// Why something is dimmed.
 pub const NOTHING_CHANGED: &str = "Nothing changed yet. Edit the words or a setting first.";
@@ -101,15 +120,30 @@ pub const BIGGER: &str = "The letters got bigger to fit the box. Set Size to mak
 pub const TWO_HANDS: &str = "These lines come from different handwriting models. Write it again gives them all the same hand.";
 pub const OUTLINE_ONLY: &str =
     "Only its outline is cut. The outline follows when you change the words.";
+/// The object itself is cut with a knife; the card says all of it.
+pub const PEN_ONLY: &str = "Made for a pen. To cut the words out of vinyl, use Offset.";
+/// More was typed or pasted than the field takes.
+pub const PASTE_CUT: &str =
+    "The field holds at most 20000 characters. The end of what you added is missing.";
 /// The field cannot show all the words of the object.
 pub const CUT_SHORT: &str = "The field shows only the first 20000 characters. If you change them and click Apply, the rest is gone. Undo brings it back.";
 
 /// The rows of the Lines field.
 const LINES_ROWS: usize = 3;
 
-/// "Writing line 2 of 3".
+/// How wide the progress is in the app bar.
+pub const PROGRESS_W: f32 = 64.0;
+
+/// Stop takes no click before the writing ran for so long, in seconds: it
+/// belongs to the click on Apply.
+const STOP_WAITS: f64 = 0.5;
+
+/// "Writing line 2 of 3", counting only the lines that are written.
 pub fn writing_note(line: usize, lines: usize) -> String {
-    format!("Writing line {line} of {lines}")
+    match lines {
+        1 => "Writing one line".into(),
+        _ => format!("Writing line {line} of {lines}"),
+    }
 }
 
 /// What an agent does: "An agent is writing by hand, line 2".
@@ -121,17 +155,22 @@ pub fn agent_note(agent: &AgentWriting) -> String {
     }
 }
 
-/// "Line 2 may be hard to read. Write it again for another try."
-fn hard_note(h: &Handwriting) -> Option<String> {
+/// "Line 2 may be hard to read. Write it again for another try.", with the
+/// models in it when they differ.
+fn hard_note(h: &Handwriting, models: bool) -> Option<String> {
     let lines = h.lines.iter().zip(1..).filter(|(l, _)| l.hard_to_read);
     let numbers: Vec<String> = lines.map(|(_, n)| n.to_string()).collect();
     let which = match numbers.as_slice() {
-        [] => return None,
+        [] => return models.then(|| TWO_HANDS.into()),
         [one] => format!("Line {one}"),
         [first @ .., last] => format!("Lines {} and {last}", first.join(", ")),
     };
+    let models = match models {
+        true => ", and the lines come from different models",
+        false => "",
+    };
     Some(format!(
-        "{which} may be hard to read. Write it again for another try."
+        "{which} may be hard to read{models}. Write it again for another try."
     ))
 }
 
@@ -144,24 +183,28 @@ pub fn cut_by_knife(o: &ObjView, snap: &Snapshot) -> bool {
     o.is_cut() && knife(o.step)
 }
 
-/// The notes on `o`, in their order.
-pub fn notes(state: &State, snap: &Snapshot, o: &ObjView) -> Vec<String> {
+/// How many notes show at once. The next one comes when the first is
+/// solved.
+const NOTES: usize = 2;
+
+/// The notes on `o`, in their order. Those about the writing it has are no
+/// help while something `differs`.
+pub fn notes(state: &State, snap: &Snapshot, o: &ObjView, differs: bool) -> Vec<String> {
     let Some(h) = &o.handwriting else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    out.extend(hard_note(h));
-    if let Some(bigger) = state.fitted(snap, o) {
-        out.push(if bigger { BIGGER } else { SMALLER }.into());
-    }
-    let mut models = h.lines.iter().map(|l| &l.model).filter(|m| !m.is_empty());
-    let first = models.next();
-    if models.any(|m| Some(m) != first) {
-        out.push(TWO_HANDS.into());
+    if !differs {
+        let mut models = h.lines.iter().map(|l| &l.model).filter(|m| !m.is_empty());
+        let first = models.next();
+        out.extend(hard_note(h, models.any(|m| Some(m) != first)));
+        if let Some(bigger) = state.fitted(snap, o) {
+            out.push(if bigger { BIGGER } else { SMALLER }.into());
+        }
     }
     let outline = o.greyed_by.and_then(|id| snap.object(id));
     if cut_by_knife(o, snap) {
-        out.push(format!("{FOR_A_PEN} {VINYL_NEEDS_OFFSET}"));
+        out.push(PEN_ONLY.into());
     } else if outline.is_some_and(|line| cut_by_knife(line, snap)) {
         out.push(OUTLINE_ONLY.into());
     }
@@ -187,10 +230,13 @@ pub fn section(
 ) {
     let state = &mut st.handwriting;
     let o = picked(snap);
-    let of = match (o, &state.draft) {
-        (Some(o), _) => Of::Object(o.id),
-        (None, Some(d)) if matches!(d.of, Of::New { .. }) => d.of,
-        (None, _) => return,
+    let new = || state.drafts.new_one(snap.doc_id).map(|d| d.of);
+    let of = match o {
+        Some(o) => Of::Object(o.id),
+        None => match new().filter(|_| snap.selection.is_empty()) {
+            Some(of) => of,
+            None => return,
+        },
     };
     if state.to_words == Some(of) {
         blocks::set_open(ui.ctx(), SECTION, true);
@@ -241,9 +287,16 @@ fn body(
         )
     };
     let own = Fields::of(o, snap.handwriting_defaults);
+    let this = (snap.doc_id, draft.of);
 
     let to_words = state.to_words.take_if(|w| *w == draft.of).is_some();
-    if let Some(words) = lines_row(ui, salt(LINES), &fields.words, wait, to_words) {
+    let (words, cut) = lines_row(ui, salt(LINES), &fields.words, wait, to_words);
+    if cut {
+        state.too_long = Some(this);
+    } else if words.is_some() {
+        state.too_long = None;
+    }
+    if let Some(words) = words {
         draft.words = (words != own.words).then_some(words);
     }
 
@@ -252,7 +305,7 @@ fn body(
             .positive()
             .range(*SIZE_MM.start(), *SIZE_MM.end()),
     )
-    .decimals(0, 2)
+    .decimals(0, 1)
     .unit("mm");
     let typed = number_row(
         ui,
@@ -263,10 +316,12 @@ fn body(
         size,
         wait,
     );
-    if let Some(v) = typed.done {
+    // The object says its size with one decimal too.
+    let tenths = |v: f64| (v * 10.0).round() / 10.0;
+    if let Some(v) = typed.done.map(tenths) {
         draft.size_mm = (v != own.size_mm).then_some(v);
     }
-    let pending = typed.pending;
+    let pending = typed.pending.map(tenths);
 
     let spacing = Number::new(
         Field::plain()
@@ -311,7 +366,7 @@ fn body(
     if draft != before {
         // The reason was that of the last try.
         draft.failed = None;
-        state.draft = Some(draft.clone());
+        state.drafts.keep(draft.clone());
     }
     // A number that is still typed counts already for the buttons.
     let mut typing = draft.clone();
@@ -320,6 +375,10 @@ fn body(
     typing.neatness = typed.pending.or(typing.neatness);
 
     buttons(ui, state, snap, o, &draft, &typing, writes, actions);
+    let differs = !writes && typing.ask(o).is_some();
+    if differs {
+        discard(ui, state, &draft);
+    }
     let dim = t.text_dim;
     if writes {
         progress(ui, state, t);
@@ -330,21 +389,109 @@ fn body(
             stop_agent(ui, agent, actions);
         });
     }
+    let mut shown: Vec<(String, egui::Color32)> = Vec::new();
     if let Some(why) = &draft.failed {
         // A stop is what the person wanted, no warning.
         let colour = if why == STOPPED { dim } else { t.warn_text };
-        blocks::note(ui, why, colour);
+        shown.push((why.clone(), colour));
+    }
+    if state.too_long == Some(this) {
+        shown.push((PASTE_CUT.into(), t.warn_text));
     }
     if fields.cut_short && draft.words.is_none() {
-        blocks::note(ui, CUT_SHORT, dim);
+        shown.push((CUT_SHORT.into(), dim));
     }
-    let Some(o) = o else { return };
-    if !writes {
-        for note in notes(state, snap, o) {
-            blocks::note(ui, &note, dim);
+    if let Some(o) = o.filter(|_| !writes) {
+        let notes = notes(state, snap, o, differs);
+        shown.extend(notes.into_iter().map(|n| (n, dim)));
+    }
+    for (i, (text, colour)) in shown.iter().take(NOTES).enumerate() {
+        if i > 0 {
+            ui.add_space(metrics::SPACE_4);
+        }
+        let r = blocks::note(ui, text, *colour);
+        if text == PEN_ONLY {
+            let all = format!("{FOR_A_PEN} {VINYL_NEEDS_OFFSET}");
+            groups::card(&r, TITLE, &all, None, false);
         }
     }
-    convert_row(ui, snap, o, writes, actions);
+    let Some(o) = o else { return };
+    convert_row(ui, snap, o, writes, differs, actions);
+}
+
+/// Throws away what was typed.
+fn discard(ui: &mut Ui, state: &mut State, draft: &Draft) {
+    blocks::actions_row(ui, "", SECTION_CARD, |ui| {
+        let r = ui.link(DISCARD);
+        set_name(ui, &r, DISCARD);
+        groups::card(&r, DISCARD, DISCARD_CARD, None, false);
+        // A number that is still typed is left first, then all of it goes.
+        if calc::click(ui, &r) {
+            state.drafts.discard(draft.doc_id, draft.of);
+            state.too_long = None;
+            ui.ctx().request_repaint();
+        }
+    });
+}
+
+/// The rest of a double-click, or a key that is held down: it belongs to
+/// what the first click did.
+fn repeats(ui: &Ui) -> bool {
+    let held = |e: &egui::Event| {
+        matches!(
+            e,
+            egui::Event::Key {
+                key: egui::Key::Enter | egui::Key::Space,
+                pressed: true,
+                repeat: true,
+                ..
+            }
+        )
+    };
+    let button = egui::PointerButton::Primary;
+    ui.input(|i| {
+        i.pointer.button_double_clicked(button)
+            || i.pointer.button_triple_clicked(button)
+            || i.events.iter().any(held)
+    })
+}
+
+/// The button that stops the person's own writing.
+fn stop_own(
+    ui: &mut Ui,
+    state: &State,
+    name: &str,
+    card: &str,
+    actions: &mut Vec<Action>,
+) -> egui::Response {
+    let r = ui.button(STOP);
+    set_name(ui, &r, name);
+    groups::card(&r, name, card, None, false);
+    if r.clicked() && !repeats(ui) && state.runs_for(ui.ctx()) >= STOP_WAITS {
+        actions.push(Action::StopWriting);
+    }
+    r
+}
+
+/// The person's own writing in the app bar, from right to left, while the
+/// section does not show it. Gives the places of its parts.
+pub fn own_writing(
+    ui: &mut Ui,
+    state: &State,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) -> Vec<egui::Rect> {
+    let Some(run) = state.elsewhere() else {
+        return Vec::new();
+    };
+    let stop = stop_own(ui, state, STOP_OWN, STOP_OWN_CARD, actions);
+    ui.add_space(metrics::SPACE_4);
+    let bar = progress_bar(ui, &run, PROGRESS_W, t);
+    ui.add_space(metrics::SPACE_4);
+    let text = line_note(&run);
+    let note = ui.label(egui::RichText::new(text.as_str()).color(t.text_dim));
+    groups::card(&note, &text, OWN_CARD, None, false);
+    vec![stop.rect, bar.rect, note.rect]
 }
 
 /// What tells the edits of two drafts apart.
@@ -370,12 +517,7 @@ fn buttons(
     let doc_id = snap.doc_id;
     if writes {
         blocks::actions_row(ui, "", SECTION_CARD, |ui| {
-            let r = ui.button(STOP);
-            set_name(ui, &r, STOP);
-            groups::card(&r, STOP, STOP_CARD, None, false);
-            if r.clicked() {
-                actions.push(Action::StopWriting);
-            }
+            stop_own(ui, state, STOP, STOP_CARD, actions);
         });
         return;
     }
@@ -401,7 +543,8 @@ fn buttons(
             set_name(ui, &r, name);
             groups::card(&r, name, card, why.as_deref(), false);
             // A number that is still typed counts first.
-            if calc::click(ui, &r)
+            if !(r.clicked() && repeats(ui))
+                && calc::click(ui, &r)
                 && let Some(ask) = ask
             {
                 actions.push(Action::WriteByHand { doc_id, ask });
@@ -449,19 +592,28 @@ fn progress(ui: &mut Ui, state: &State, t: &Tokens) {
     let Some(run) = state.worker.running() else {
         return;
     };
-    let text = match run.loading {
-        true => LOADING.into(),
-        false => writing_note(run.line, run.lines),
-    };
-    blocks::note(ui, &text, t.text_dim);
+    blocks::note(ui, &line_note(&run), t.text_dim);
     ui.add_space(metrics::SPACE_4);
+    progress_bar(ui, &run, ui.available_width(), t);
+    ui.add_space(metrics::SPACE_4);
+}
+
+/// The line at work, or that the model loads.
+fn line_note(run: &Running<'_>) -> String {
+    match run.loading {
+        true => LOADING.into(),
+        false => writing_note(run.new_line, run.new_count),
+    }
+}
+
+fn progress_bar(ui: &mut Ui, run: &Running<'_>, width: f32, t: &Tokens) -> egui::Response {
     let bar = egui::ProgressBar::new(run.progress as f32)
-        .desired_width(ui.available_width())
+        .desired_width(width)
         .desired_height(metrics::SPACE_4)
         .fill(t.accent_layout);
     let r = ui.add(bar);
     set_name(ui, &r, PROGRESS);
-    ui.add_space(metrics::SPACE_4);
+    r
 }
 
 /// The button that stops an agent, here and in the app bar.
@@ -477,11 +629,19 @@ pub fn stop_agent(ui: &mut Ui, agent: &AgentWriting, actions: &mut Vec<Action>) 
     r
 }
 
-fn convert_row(ui: &mut Ui, snap: &Snapshot, o: &ObjView, writes: bool, actions: &mut Vec<Action>) {
+fn convert_row(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    o: &ObjView,
+    writes: bool,
+    differs: bool,
+    actions: &mut Vec<Action>,
+) {
     let ids = [o.id];
     let act = tools::Act::ConvertToPaths;
     let why = writes
         .then_some(CONVERT_WAITS)
+        .or(differs.then_some(APPLY_FIRST))
         .or_else(|| super::super::auto_group::auto_refusal_for(snap, act, &ids))
         .or_else(|| {
             let projected = o.projection.is_some();
@@ -582,15 +742,16 @@ fn neatness_row(ui: &mut Ui, salt: Salt, value: f64, why: Option<&str>, t: &Toke
     out
 }
 
-/// The field with the words; what it holds when that changed. With
-/// `to_words` it gets the keys, the cursor after the last word.
+/// The field with the words; what it holds when that changed, and whether
+/// the end of what was typed or pasted did not fit. With `to_words` it gets the keys, the cursor after the last word.
 fn lines_row(
     ui: &mut Ui,
     salt: Salt,
     words: &str,
     why: Option<&str>,
     to_words: bool,
-) -> Option<String> {
+) -> (Option<String>, bool) {
+    let before = words.chars().count();
     let mut words = words.to_owned();
     let field = text::WordsField {
         id: egui::Id::unique(salt),
@@ -601,7 +762,20 @@ fn lines_row(
         max_chars: MAX_SHOWN,
         why,
     };
+    let picked = egui::TextEdit::load_state(ui.ctx(), field.id)
+        .and_then(|s| s.cursor.char_range())
+        .map_or(0, |c| {
+            let range = c.as_sorted_char_range();
+            range.end.0 - range.start.0
+        });
     let r = text::words_field(ui, &field, &mut words);
+    let added = |e: &egui::Event| match e {
+        egui::Event::Paste(s) | egui::Event::Text(s) => s.chars().count(),
+        egui::Event::Ime(egui::ImeEvent::Commit(s)) => s.chars().count(),
+        _ => 0,
+    };
+    let added: usize = ui.input(|i| i.events.iter().map(added).sum());
+    let cut = r.has_focus() && added > 0 && before.saturating_sub(picked) + added > MAX_SHOWN;
     if to_words && why.is_none() {
         let mut state = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
         let end = egui::text::CCursor::new(words.chars().count());
@@ -611,5 +785,5 @@ fn lines_row(
         r.request_focus();
         r.scroll_to_me(None);
     }
-    r.changed().then_some(words)
+    (r.changed().then_some(words), cut)
 }

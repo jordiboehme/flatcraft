@@ -847,6 +847,42 @@ fn a_stop_that_comes_too_late_keeps_the_new_writing() {
 }
 
 #[test]
+fn a_stop_before_the_last_word_shows_no_old_strokes() {
+    use flatcraft::ui::handwriting::worker::STORED;
+    let mut d = desk_with(3000);
+    let id = d.card(&["ab"]);
+    let old = d.strokes(id);
+    let shapes = hold_shapes(&mut d);
+    let (at, stored) = mpsc::channel();
+    let (go, gate) = mpsc::channel::<()>();
+    let (at, gate) = (Mutex::new(at), Mutex::new(gate));
+    d.s.lock().unwrap().unlocked_hook = Some(UnlockedHook(Arc::new(move |name| {
+        if name == STORED {
+            let _ = at.lock().unwrap().send(());
+            let _ = gate.lock().unwrap().recv();
+        }
+    })));
+    d.write(id, &["xyz"]);
+    d.pen.begins("xyz");
+    d.pen.finish();
+    // It is stored and the thread has not said so.
+    stored.recv_timeout(WORKER_TIMEOUT).unwrap();
+    d.stop();
+    for _ in 0..3 {
+        d.h.step();
+        assert!(app(&d.h).ui.prepare.handwriting.worker.stopping());
+        assert_eq!(d.painted(&old), 0, "the old shape is not drawn");
+        let p = d.preview().expect("its lines stand in");
+        assert_eq!(p.strokes(&p.spots[0], 0).len(), 3);
+    }
+    go.send(()).unwrap();
+    d.end().unwrap();
+    drop(shapes);
+    d.show();
+    assert!(d.preview().is_none());
+}
+
+#[test]
 fn a_stop_that_comes_too_late_shows_no_old_strokes() {
     let mut d = desk_with(3000);
     let id = d.card(&["ab"]);

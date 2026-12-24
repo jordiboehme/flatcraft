@@ -4,6 +4,7 @@
 //! before the whole writing is stored.
 
 pub mod draft;
+pub mod drafts;
 pub mod preview;
 pub mod worker;
 
@@ -17,6 +18,7 @@ use flatcraft_engine::{CommandError, Session};
 use flatcraft_mcp::SharedSession;
 
 pub use draft::{Draft, Of, picked};
+pub use drafts::Drafts;
 pub use preview::Preview;
 pub use worker::{Ended, Running, Worker};
 
@@ -38,25 +40,27 @@ pub struct HandwritingState {
     /// How the last writing of the window ended, until somebody takes it.
     pub ended: Option<Ended>,
     /// What the person changed in the Handwriting section and did not
-    /// write yet.
-    pub draft: Option<Draft>,
+    /// write yet, for each handwriting.
+    pub drafts: Drafts,
     /// Put the cursor behind the words of this object, once the section
     /// shows it.
     pub to_words: Option<Of>,
-    /// The section showed the fields that are written in this frame.
-    section_shows: bool,
+    /// What was added to the words of this one did not fit in whole.
+    pub too_long: Option<(u64, Of)>,
+    /// Whose fields the section shows in this frame, and in the last one.
+    shows: Option<(u64, Of)>,
+    showed: Option<(u64, Of)>,
     /// What the worker writes for the section.
     sent: Option<Sent>,
-    /// A draft that was not written, until its object shows again.
-    back: Option<Draft>,
+    /// When it began, in the time of the window.
+    began: f64,
     /// The size a writing got from its box.
     fitted: Option<Fitted>,
     checked: Vec<Checked>,
     placed: preview::Cache,
 }
 
-/// A draft the worker writes: the fields show it until the end, and it
-/// comes back when nothing was stored.
+/// A draft the worker writes: the fields show it until the end.
 #[derive(Debug)]
 struct Sent {
     draft: Draft,
@@ -111,13 +115,17 @@ impl HandwritingState {
         self.placed.made
     }
 
-    /// Looks whether an agent writes now. While somebody else has the
+    /// Looks whether an agent writes now, and lets the drafts follow their
+    /// objects. While somebody else has the
     /// session it stays as it was, and a later frame looks.
     pub fn look_at_agent(&mut self, ctx: &egui::Context, session: &SharedSession) {
-        let Some(at_work) = try_lock(session).map(|s| s.handwriter.at_work()) else {
+        let Some(s) = try_lock(session) else {
             ctx.request_repaint_after(LOOK);
             return;
         };
+        self.drafts.follow(&s);
+        let at_work = s.handwriter.at_work();
+        drop(s);
         self.agent = match at_work {
             Some((Origin::Agent, pace)) => Some(AgentWriting {
                 session: Arc::clone(session),
@@ -137,13 +145,9 @@ impl HandwritingState {
     /// written, that is what the worker got.
     pub fn draft_of(&self, snap: &Snapshot, of: Of) -> Draft {
         let is = |d: &&Draft| d.doc_id == snap.doc_id && same(snap, d.of, of);
-        let sent = self.sent.as_ref().map(|s| &s.draft).filter(is);
-        let own = self.draft.as_ref().filter(is);
-        let draft = match self.writes(snap, of) {
-            true => sent.or(own),
-            false => own.or(sent),
-        };
-        match draft {
+        let sent = self.sent.as_ref().map(|s| &s.draft);
+        let sent = sent.filter(|d| self.writes(snap, of) && is(d));
+        match sent.or_else(|| self.drafts.get(snap.doc_id, of)) {
             Some(d) => Draft { of, ..d.clone() },
             None => Draft::new(snap.doc_id, of),
         }
@@ -164,8 +168,27 @@ impl HandwritingState {
     /// The section shows its fields for `of` in this frame: it is where a
     /// failure of its writing is told.
     pub fn shows_fields(&mut self, snap: &Snapshot, of: Of) {
-        let is = |s: &Sent| s.draft.doc_id == snap.doc_id && same(snap, s.draft.of, of);
-        self.section_shows = self.sent.as_ref().is_some_and(is);
+        let sent = self.sent.as_ref().map(|s| &s.draft);
+        let sent = sent.filter(|d| d.doc_id == snap.doc_id && same(snap, d.of, of));
+        self.shows = Some((snap.doc_id, sent.map_or(of, |d| d.of)));
+    }
+
+    /// The section showed what is written now in the last frame.
+    fn section_has_it(&self) -> bool {
+        let sent = self.sent.as_ref().map(|s| (s.draft.doc_id, s.draft.of));
+        sent.is_some() && sent == self.showed
+    }
+
+    /// What the person has written now, when the section does not show it.
+    /// Not while it only moves lines.
+    pub fn elsewhere(&self) -> Option<Running<'_>> {
+        let run = self.worker.running().filter(|run| run.new_lines)?;
+        (!self.section_has_it()).then_some(run)
+    }
+
+    /// How long the writing runs, in seconds.
+    pub fn runs_for(&self, ctx: &egui::Context) -> f64 {
+        ctx.input(|i| i.time) - self.began
     }
 
     /// Whether `ask` has lines the network writes, for `o` or a new one;
@@ -211,38 +234,15 @@ impl HandwritingState {
         (f.doc_id == snap.doc_id && f.object == o.id).then_some(f.bigger)
     }
 
-    /// Lets the draft follow the selection of `snap`: it belongs to one
-    /// object of one document and is dropped with another one. One that was
-    /// not written comes back with its object. Layout calls it once per
-    /// frame, before the section.
+    /// Compares the shown draft with its object: what the object has by now
+    /// is no change any more. Layout calls it once per frame, before the
+    /// section.
     pub fn follow(&mut self, snap: &Snapshot) {
-        let now = picked(snap).map(|o| Of::Object(o.id));
-        let shows = |d: &Draft| {
-            let here = match d.of {
-                Of::New { .. } => snap.selection.is_empty(),
-                Of::Object(_) => now.is_some_and(|now| same(snap, d.of, now)),
-            };
-            d.doc_id == snap.doc_id && here
-        };
-        self.draft = self.draft.take().filter(shows);
-        if self.back.as_ref().is_some_and(shows)
-            && let Some(back) = self.back.take()
-        {
-            match &mut self.draft {
-                // Typed on while the worker gave up.
-                Some(d) => d.failed = back.failed,
-                None => self.draft = Some(back),
-            }
+        let picked = picked(snap);
+        let now = picked.map(|o| Of::Object(o.id));
+        if let (Some(o), Some(of)) = (picked, now) {
+            self.drafts.change(snap.doc_id, of, |d| d.settle(o));
         }
-        if let (Some(d), Some(o)) = (&mut self.draft, picked(snap)) {
-            d.of = Of::Object(o.id);
-            d.settle(o);
-        }
-        // Written, or taken back by hand: nothing is left of it.
-        self.draft = self.draft.take().filter(|d| {
-            let empty = Draft::new(d.doc_id, d.of);
-            matches!(d.of, Of::New { .. }) || *d != empty
-        });
         if self.to_words.is_some_and(|of| match of {
             Of::New { .. } => !snap.selection.is_empty(),
             Of::Object(_) => now != Some(of),
@@ -281,10 +281,10 @@ impl HandwritingState {
             Target::New { at } => Of::New { at },
             Target::Change(id) => Of::Object(id.0),
         };
-        let mut draft = match &self.draft {
-            Some(d) if d.doc_id == doc_id && d.of == of => d.clone(),
-            _ => Draft::new(doc_id, of),
-        };
+        let mut draft = Draft::new(doc_id, of);
+        if let Some(d) = self.drafts.get(doc_id, of) {
+            draft = Draft { of, ..d.clone() };
+        }
         draft.failed = None;
         let size_before = match (ask.target, ask.size_mm) {
             (Target::Change(id), None) => {
@@ -297,25 +297,23 @@ impl HandwritingState {
         };
         match self.worker.start(ctx, Arc::clone(session), doc_id, ask) {
             Ok(()) => {
-                if let Some(d) = &mut self.draft {
-                    d.failed = None;
-                }
+                self.drafts.change(doc_id, of, |d| d.failed = None);
                 self.fitted = None;
-                self.back = None;
                 self.sent = Some(Sent { draft, size_before });
+                self.began = ctx.input(|i| i.time);
             }
             Err(e) => {
                 draft.failed = Some(reason(&e));
-                self.draft = Some(draft);
+                self.drafts.keep(draft);
             }
         }
     }
 
     /// A new frame: the last writing's end, when there is one.
     pub(super) fn poll(&mut self) -> Option<String> {
+        self.showed = self.shows.take();
         let ended = self.worker.poll();
         let why = ended.as_ref().and_then(|e| self.finished(e));
-        self.section_shows = false;
         if ended.is_some() {
             self.ended = ended;
         }
@@ -326,16 +324,21 @@ impl HandwritingState {
     /// nobody would see in the section.
     fn finished(&mut self, ended: &Ended) -> Option<String> {
         use flatcraft_engine::handwriting::{CLOSED, STOPPED};
-        let shown = self.section_shows;
+        let shown = self.section_has_it();
         let sent = self.sent.take();
         match &ended.result {
             Ok(reply) => {
                 let sent = sent?;
                 // What was typed while it was stored stays.
-                if let Some(d) = &self.draft
-                    && *d == sent.draft
+                let (doc_id, of) = (sent.draft.doc_id, sent.draft.of);
+                self.drafts.change(doc_id, of, |d| d.written(&sent.draft));
+                if matches!(of, Of::New { .. })
+                    && self
+                        .drafts
+                        .get(doc_id, of)
+                        .is_some_and(|d| !d.has_changes())
                 {
-                    self.draft = None;
+                    self.drafts.discard(doc_id, of);
                 }
                 if let (Some(before), Some(now), Some(object)) = (
                     sent.size_before,
@@ -357,10 +360,9 @@ impl HandwritingState {
                 // The person did these two and knows.
                 let known = why == STOPPED || why == CLOSED;
                 let mut seen = false;
-                if let Some(Sent { mut draft, .. }) = sent {
+                if let Some(Sent { draft, .. }) = sent {
                     seen = shown;
-                    draft.failed = Some(why.clone());
-                    self.back = Some(draft);
+                    self.drafts.fail(draft.doc_id, draft.of, why.clone());
                 }
                 (!known && !seen).then_some(why)
             }

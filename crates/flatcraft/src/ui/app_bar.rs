@@ -361,6 +361,14 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                         hot_right.push(r.rect);
                         card(&r, &note, AGENT_CARD, None, false);
                     }
+                    // So does the person's own, where the section does not
+                    // show it.
+                    hot_right.extend(super::inspector::handwriting::own_writing(
+                        ui,
+                        &app.ui.prepare.handwriting,
+                        &t,
+                        actions,
+                    ));
                     if let Some(status) = agent {
                         let color = if status == super::AGENT_CONNECTED {
                             t.layout_ink
