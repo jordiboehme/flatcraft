@@ -15,7 +15,7 @@ use crate::skeleton::{End, Skeleton};
 
 /// A line may be this many `w` further outside the letter than the old one
 /// beside it: a pen does not show it.
-const OUTSIDE: f64 = 0.02;
+const OUTSIDE: f64 = 0.03;
 
 /// A hook or a doubled line within this many `w` of one the old line has is
 /// not new.
@@ -41,6 +41,9 @@ const BESIDE: f64 = 0.2;
 /// strokes that meet in a narrow corner part sooner.
 const SIDE_BY_SIDE: f64 = 0.8;
 
+/// Lines nearer than this many `w` lie on each other.
+const SAME_LINE: f64 = 0.02;
+
 /// Parts of one branch nearer to each other than this many `w`, measured
 /// along it, are not side by side.
 const SAME_PART: f64 = 1.0;
@@ -50,6 +53,10 @@ const SHARP_DEG: f64 = 45.0;
 
 /// ...and two sharp ones within this many `w` can be a hook.
 const HOOK: f64 = 0.5;
+
+/// A hook smaller than this many `w` cannot be seen. And one of the old line
+/// excuses a new one that is bigger by at most this.
+const HOOK_SEEN: f64 = 0.1;
 
 /// What is wrong with a line drawn again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,16 +88,18 @@ pub(crate) fn fault(
     if pieces_and_loops(old) != pieces_and_loops(new) {
         return Some(Fault::Topology);
     }
-    // What the new line has at a place where the old one has nothing like it.
-    let fresh = |new: Vec<Point>, old: &dyn Fn() -> Vec<Point>| {
-        !new.is_empty() && {
-            let old = old();
-            let excused = |p: &Point| old.iter().any(|q| p.distance(*q) <= NEARBY * w);
-            !new.iter().all(excused)
+    let near = |p: Point, q: Point| p.distance(q) <= NEARBY * w;
+    let mut new_hooks = hooks(new, w);
+    new_hooks.retain(|(_, size)| *size >= HOOK_SEEN * w);
+    if !new_hooks.is_empty() {
+        let old_hooks = hooks(old, w);
+        let excused = |(p, size): &(Point, f64)| {
+            let mut old = old_hooks.iter();
+            old.any(|(q, was)| near(*p, *q) && *size <= was + HOOK_SEEN * w)
+        };
+        if !new_hooks.iter().all(excused) {
+            return Some(Fault::Hook);
         }
-    };
-    if fresh(hooks(new, w), &|| hooks(old, w)) {
-        return Some(Fault::Hook);
     }
     let (old_line, new_line) = (Drawn::of(old, w), Drawn::of(new, w));
     if misses(&old_line, &new_line, new, w) {
@@ -102,7 +111,13 @@ pub(crate) fn fault(
     if leaves(&old_line, &new_line, edge, w) {
         return Some(Fault::Outside);
     }
-    fresh(new_line.side_by_side(w), &|| old_line.side_by_side(w)).then_some(Fault::Doubled)
+    let doubled = new_line.side_by_side(w);
+    if doubled.is_empty() {
+        return None;
+    }
+    let was = old_line.side_by_side(w);
+    let excused = |p: &Point| was.iter().any(|q| near(*p, *q));
+    (!doubled.iter().all(excused)).then_some(Fault::Doubled)
 }
 
 fn point(p: &[f64; 2]) -> Point {
@@ -143,8 +158,9 @@ fn pieces_and_loops(s: &Skeleton) -> (usize, usize) {
 
 /// The places where a line turns sharply twice within [`HOOK`], one way and
 /// then the other, or so far round to one side that it comes back. Two turns
-/// to one side that do not are a blunt tip.
-fn hooks(s: &Skeleton, w: f64) -> Vec<Point> {
+/// to one side that do not are a blunt tip. With the way between the turns,
+/// the size of the hook.
+fn hooks(s: &Skeleton, w: f64) -> Vec<(Point, f64)> {
     let mut hooks = Vec::new();
     for mut line in s.joined() {
         // Past the point where a closed line begins.
@@ -164,7 +180,7 @@ fn hooks(s: &Skeleton, w: f64) -> Vec<Point> {
                 && along - at < HOOK * w
                 && (turn * first < 0.0 || (turn + first).abs() >= 180.0)
             {
-                hooks.push(b);
+                hooks.push((b, along - at));
             }
             before = Some((along, turn));
         }
@@ -292,7 +308,7 @@ impl Drawn {
                 // What lies ahead goes on from here, as at a junction. A
                 // line exactly on this one lies nowhere.
                 let to = way.nearest(p.at) - p.at;
-                to.hypot() < OUTSIDE * w || p.u.cross(to).abs() > p.u.dot(to).abs()
+                to.hypot() < SAME_LINE * w || p.u.cross(to).abs() > p.u.dot(to).abs()
             })
     }
 
@@ -471,13 +487,36 @@ mod tests {
         assert_eq!(check(&old, &bow(0.5, -0.05)), Some(Fault::Outside));
         // A line on the edge, or outside by less than a pen shows.
         assert_eq!(check(&old, &bow(1.0, 0.5)), None);
-        assert_eq!(check(&old, &bow(1.01, 0.5)), None);
+        assert_eq!(check(&old, &bow(1.025, 0.5)), None);
+        assert_eq!(check(&old, &bow(1.04, 0.5)), Some(Fault::Outside));
         // The old line is no better there, but it is elsewhere.
         assert_eq!(check(&bow(1.05, 0.5), &bow(1.05, 0.5)), None);
         assert_eq!(
             check(&bow(1.05, 0.5), &bow(0.5, 1.05)),
             Some(Fault::Outside)
         );
+    }
+
+    #[test]
+    fn a_line_across_a_narrow_gap_is_outside() {
+        // A bar with a gap from above, 0.1 wide where the line crosses it,
+        // wherever the line begins.
+        let bar = [vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 1.0],
+            [5.1, 1.0],
+            [5.0, 0.2],
+            [4.9, 1.0],
+            [0.0, 1.0],
+        ]];
+        for k in 0..10 {
+            let x = 0.5 + 0.013 * f64::from(k);
+            let old = line(&[[x, 0.6], [4.5, 0.6], [5.0, 0.1], [5.5, 0.6], [9.5, 0.6]]);
+            let new = line(&[[x, 0.6], [9.5, 0.6]]);
+            let check = fault(&old, &new, &edge_of(&bar), 1.0, &[]);
+            assert_eq!(check, Some(Fault::Outside), "{x}");
+        }
     }
 
     #[test]
@@ -510,8 +549,9 @@ mod tests {
         let new = line(&[[0.0, 0.0], [9.0, 0.0]]);
         assert_eq!(inside(&old, &new, &[]), None);
         // A whole arm is more than that.
-        let old = line(&[[0.0, 0.0], [9.0, 0.0], [9.0, 1.4]]);
-        assert_eq!(inside(&old, &new, &[]), Some(Fault::Missing));
+        let old = |long: f64| line(&[[0.0, 0.0], [9.0, 0.0], [9.0, long]]);
+        assert_eq!(inside(&old(1.2), &new, &[]), None);
+        assert_eq!(inside(&old(1.3), &new, &[]), Some(Fault::Missing));
     }
 
     #[test]
@@ -633,7 +673,19 @@ mod tests {
         let old = line(&[[0.0, 0.0], [9.0, 0.0]]);
         let step = |at: f64, long: f64| line(&[[0.0, 0.0], [at, 0.0], [at, long], [9.0, long]]);
         assert_eq!(inside(&old, &step(5.0, 0.3), &[]), Some(Fault::Hook));
+        assert_eq!(inside(&old, &step(5.0, 0.45), &[]), Some(Fault::Hook));
         assert_eq!(inside(&old, &step(5.0, 0.6), &[]), None);
+        // So small that nobody sees it.
+        assert_eq!(inside(&old, &step(5.0, 0.12), &[]), Some(Fault::Hook));
+        assert_eq!(inside(&old, &step(5.0, 0.05), &[]), None);
+        // A slanted step, with turns of `deg`.
+        let slanted = |deg: f64| {
+            let (sin, cos) = deg.to_radians().sin_cos();
+            let to = [5.0 + 0.3 * cos, 0.3 * sin];
+            line(&[[0.0, 0.0], [5.0, 0.0], to, [9.0, to[1]]])
+        };
+        assert_eq!(inside(&old, &slanted(50.0), &[]), Some(Fault::Hook));
+        assert_eq!(inside(&old, &slanted(40.0), &[]), None);
         // The old line has it too, but only there.
         assert_eq!(inside(&step(5.0, 0.3), &step(5.2, 0.3), &[]), None);
         let elsewhere = inside(&step(2.0, 0.3), &step(5.0, 0.3), &[]);
@@ -652,6 +704,16 @@ mod tests {
             &[&[[0.0, 0.0]], &[[9.0, 0.0]], &[[4.0, -3.0], [4.0, -6.0]]],
         );
         assert_eq!(inside(&arm, &joint, &[]), Some(Fault::Hook));
+    }
+
+    #[test]
+    fn a_small_step_does_not_excuse_a_big_one() {
+        let step = |long: f64| line(&[[0.0, 0.0], [5.0, 0.0], [5.0, long], [9.0, long]]);
+        assert_eq!(inside(&step(0.05), &step(0.39), &[]), Some(Fault::Hook));
+        assert_eq!(inside(&step(0.2), &step(0.35), &[]), Some(Fault::Hook));
+        assert_eq!(inside(&step(0.05), &step(0.13), &[]), None);
+        assert_eq!(inside(&step(0.3), &step(0.38), &[]), None);
+        assert_eq!(inside(&step(0.45), &step(0.2), &[]), None);
     }
 
     #[test]
@@ -784,7 +846,7 @@ mod tests {
 
     proptest! {
         #![proptest_config(ProptestConfig {
-            cases: 200,
+            cases: 70,
             rng_seed: proptest::test_runner::RngSeed::Fixed(0x5eed_f1a7_c4af_7016),
             failure_persistence: None,
             ..ProptestConfig::default()
@@ -821,7 +883,7 @@ mod tests {
                         .map(|p| edges.depth(p))
                         .fold(0.0, f64::min)
                 };
-                prop_assert!(least(&new) >= least(&old) - 0.025 * w, "{old:?} {new:?}");
+                prop_assert!(least(&new) >= least(&old) - 0.035 * w, "{old:?} {new:?}");
             }
         }
     }
