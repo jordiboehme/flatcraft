@@ -10,7 +10,7 @@ use kurbo::{Point, Vec2};
 
 use super::{Arm, CLEAR, Net, SHARP_REACH, crossing, is_start};
 use crate::grid::segment_distance;
-use crate::redraw::{Line, Path, RUN, STEP, TAPER_DEG, turn};
+use crate::redraw::{Line, Path, RUN, SAME_DEG, STEP, TAPER_DEG, turn};
 use crate::skeleton::End;
 
 /// The direction of an arch is read this many stem widths beside the stem:
@@ -43,9 +43,6 @@ const AT_END: f64 = 0.8;
 /// A stem can get this many `w` wider on each side towards its end.
 const FLARE: f64 = 0.15;
 
-/// An arch nearer to its stem than this, degrees, does not reach its end.
-const STEEP_DEG: f64 = 30.0;
-
 /// The joint of an arch lies at most this many `w` from the place where the
 /// skeleton leaves the stem.
 const REACHES: f64 = 1.2;
@@ -59,14 +56,22 @@ const CAP_DEG: f64 = 35.0;
 const CAP: f64 = 0.85;
 
 /// A stroke that leaves its stem at least this far from it, degrees, is a
-/// bar: the two make a corner.
+/// bar: the two make a corner...
 const BAR_DEG: f64 = 72.0;
+
+/// ...and it turns less than this from the cap of that stem, degrees: the
+/// cap is its outer edge.
+const OFF_CAP_DEG: f64 = 35.0;
+
+/// A stroke that turns less than this from an arch, degrees, runs on into it.
+const SAME_WAY_DEG: f64 = 40.0;
 
 /// An arch is at most this many times as wide as its stem where it is read.
 const THIN: f64 = 1.4;
 
-/// An arch that ends free within this many `w` is a serif or a foot.
-const SERIF: f64 = 2.5;
+/// A stem has its end already when the skeleton ends within this many `w`
+/// of it.
+const HAS_END: f64 = 0.5;
 
 /// The skeleton of a stroke with a wide flat end turns off to one of its
 /// corners over at most this many `w`.
@@ -100,6 +105,8 @@ struct Leaving {
 
 /// The flat end of a stem.
 struct FlatEnd {
+    /// The direction of the cap.
+    cap: Vec2,
     /// Where the middle of the stem crosses the cap.
     tip: Point,
     /// Whether the letter goes back along the stem after the cap.
@@ -308,11 +315,11 @@ impl Net<'_> {
             // A slight kink is no corner: many a stem is a little wider at
             // its end.
             let mut e = e;
-            let side = Line { p: a, u: along };
+            let edge = Line { p: a, u: along };
             for _ in 0..self.edges.ends.len() {
                 let ((a, b), (c, d)) = (end(e), end(next(e)));
                 if turn(b - a, d - c) > TAPER_DEG.to_radians()
-                    || side.foot(d).distance(d) > FLARE * self.w
+                    || edge.foot(d).distance(d) > FLARE * self.w
                 {
                     break;
                 }
@@ -322,9 +329,6 @@ impl Net<'_> {
             let (from, to) = end(next(e));
             let cap = (to - from).normalize();
             let inward = line.foot(corner) - corner;
-            if cap.dot(out).abs() > CAP_DEG.to_radians().cos() {
-                continue;
-            }
             let beyond = to - line.foot(to);
             // It crosses the whole stem.
             if beyond.dot(inward) <= 0.0 || beyond.hypot() < 0.25 * run.width {
@@ -334,10 +338,15 @@ impl Net<'_> {
                 continue;
             };
             let (c, d) = end(next(next(e)));
+            // Another stroke on the same line has an end of its own.
+            let own = self.pieces[side / 2].ends[side % 2];
+            if !self.clear(line.foot(own), tip - out * (run.width / 2.0)) {
+                continue;
+            }
             let returns = beyond.hypot() <= CAP * run.width
                 && (d - c).normalize().dot(out) < -CAP_DEG.to_radians().cos();
             if best.as_ref().is_none_or(|b| (tip - b.tip).dot(out) > 0.0) {
-                best = Some(FlatEnd { tip, returns });
+                best = Some(FlatEnd { cap, tip, returns });
             }
         }
         best
@@ -412,12 +421,8 @@ impl Net<'_> {
         let mut found: Vec<Leaving> = Vec::new();
         for arm in self.arms(j).iter().filter(|a| a.side.is_none()) {
             let way = self.way_of(arm);
-            // An arch from one stem to the next one is shared by both.
-            let b = &self.s.branches[arm.branch];
-            let far = if arm.at_start { b.end } else { b.start };
-            let most = if far == End::Free { 1.0 } else { 0.5 };
             if let Some((q, arch, at)) = self.arch_line(&way, &line, width, None)
-                && at <= most * way.length
+                && at <= self.room(arm, &way, arch.u)
             {
                 found.push(Leaving {
                     branch: arm.branch,
@@ -466,6 +471,27 @@ impl Net<'_> {
         }
     }
 
+    /// How much of `way`, which begins at the junction of `arm`, an arch in
+    /// the direction `u` may take: one between two stems is shared by both.
+    fn room(&self, arm: &Arm, way: &Way, u: Vec2) -> f64 {
+        let b = &self.s.branches[arm.branch];
+        let pieces = &self.of_branch[arm.branch];
+        let (next, far) = if arm.at_start {
+            (pieces.first(), b.end)
+        } else {
+            (pieces.last(), b.start)
+        };
+        let alone = match next {
+            // The arch only leads to the stroke it belongs to.
+            Some(p) => {
+                let v = self.pieces[*p].run.line.u;
+                turn(u, v).min(turn(u, -v)) < SAME_WAY_DEG.to_radians()
+            }
+            None => far == End::Free,
+        };
+        if alone { way.length } else { way.length / 2.0 }
+    }
+
     /// Where the stroke at `side` runs straight to a flat end and the
     /// skeleton only turns off to a corner of it: that end.
     fn stop_at(&self, side: usize) -> Option<Point> {
@@ -491,12 +517,43 @@ impl Net<'_> {
         .then_some(end)
     }
 
+    /// Where the bar `bar` at the flat end of a stem meets the middle of the
+    /// stem. The cap is the outer edge of the bar too, so its middle lies
+    /// half its thickness under it, also when it soon bends down like the
+    /// bow of a heavy "D". `out` is the direction of the stem to its end and
+    /// `joint` the place where the lines of the two cross.
+    fn corner_under(&self, flat: &FlatEnd, bar: &Line, joint: Point, out: Vec2) -> Point {
+        let off = turn(flat.cap, bar.u).min(turn(flat.cap, -bar.u));
+        if off < SAME_DEG.to_radians() {
+            return joint;
+        }
+        let deep = self.edges.depth(bar.p) / flat.cap.cross(out).abs();
+        let under = flat.tip - out * deep;
+        if self.clear(under, bar.p) {
+            under
+        } else {
+            joint
+        }
+    }
+
+    /// Whether the skeleton has a free end near `p`.
+    fn has_end(&self, p: Point) -> bool {
+        self.s.branches.iter().any(|b| {
+            [(b.start, b.points.first()), (b.end, b.points.last())]
+                .iter()
+                .any(|(end, q)| {
+                    *end == End::Free
+                        && q.is_some_and(|q| Point::new(q[0], q[1]).distance(p) < HAS_END * self.w)
+                })
+        })
+    }
+
     /// The arch or bar that leaves the stem at `side` where its piece ends.
     fn arch_at(&self, side: usize) -> Option<Arch> {
         if self.linked[side].is_some() || self.meeting_of[side].is_some() {
             return None;
         }
-        let (way, free) = self.way_from(side)?;
+        let (way, _) = self.way_from(side)?;
         // Two strokes with a sharp corner between them are no arch, also
         // where the corner is too wide for a point.
         if way.length < SHARP_REACH * self.w
@@ -514,23 +571,18 @@ impl Net<'_> {
         let limit = flat.returns.then_some((end, out));
         let (joint, arch, at) = self.arch_line(&way, &line, run.width, limit)?;
         let from = self.place(&way, at);
-        let bar = arch.u.dot(out).abs() < BAR_DEG.to_radians().cos();
-        if free && way.length < SERIF * self.w && !flat.returns {
-            return None;
-        }
+        let bar = arch.u.dot(out).abs() < BAR_DEG.to_radians().cos()
+            && turn(flat.cap, arch.u).min(turn(flat.cap, -arch.u)) < OFF_CAP_DEG.to_radians();
         let at_end = (end - joint).dot(out) < AT_END * self.w;
-        if at_end && arch.u.dot(out).abs() > STEEP_DEG.to_radians().cos() {
-            return None;
-        }
         // The bar of a serif is thinner than the stem it leads to.
         let thin = self.edges.depth(arch.p) <= THIN / 2.0 * run.width;
         let (joint, end) = if at_end && flat.returns {
             (end, None)
         } else if at_end && bar {
             // A bar at the end makes a corner with the stem.
-            (joint, None)
+            (self.corner_under(&flat, &arch, joint, out), None)
         } else if flat.returns && !bar && thin {
-            (joint, Some(end))
+            (joint, Some(end).filter(|end| !self.has_end(*end)))
         } else {
             return None;
         };
@@ -546,15 +598,15 @@ impl Net<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::redraw::tests::{letter, outline};
-    use crate::redraw::{Edges, redraw};
+    use crate::redraw::Edges;
+    use crate::redraw::tests::{again, letter, outline};
     use crate::skeleton::Skeleton;
 
     type Ring = Vec<[f64; 2]>;
 
     fn drawn(rings: Vec<Ring>) -> Skeleton {
         let (s, rings, w) = letter(rings);
-        redraw(&s, &rings, w).unwrap()
+        again(&s, &rings, w)
     }
 
     /// The free ends of `s`, from the bottom up.
@@ -730,17 +782,163 @@ mod tests {
         let s = drawn(bowl(1.0, 0.0, 6.0));
         let ends = free_ends(&s);
         assert_eq!((ends.len(), s.junctions.len()), (2, 2), "{s:?}");
+        // The bowl, the stem between its joints and the two ends.
+        assert_eq!(s.branches.len(), 4, "{s:?}");
         assert!(near(ends[0], [0.5, 0.5], 1e-6), "{ends:?}");
         assert!(near(ends[1], [0.5, 5.5], 1e-6), "{ends:?}");
         assert!(s.branches.iter().all(|b| b.start != End::Loop), "{s:?}");
+    }
+
+    /// The lowest place of the line of `s` inside the letter `rings`.
+    fn least_depth(s: &Skeleton, rings: &[Ring], w: f64) -> f64 {
+        let edges = Edges::of(rings, w);
+        let mut least = f64::INFINITY;
         for b in &s.branches {
-            for (end, p) in [
-                (b.start, b.points[0]),
-                (b.end, b.points[b.points.len() - 1]),
-            ] {
-                if let End::Junction(j) = end {
-                    assert_eq!(p, s.junctions[j], "{s:?}");
+            for p in b.points.windows(2) {
+                let (a, z) = (Point::new(p[0][0], p[0][1]), Point::new(p[1][0], p[1][1]));
+                for k in 0..=20 {
+                    least = least.min(edges.depth(a.lerp(z, f64::from(k) / 20.0)));
                 }
+            }
+        }
+        least
+    }
+
+    fn length(s: &Skeleton) -> f64 {
+        s.branches.iter().map(|b| b.length()).sum()
+    }
+
+    /// An "Ω": a ring that is open at the bottom, with two feet on one line
+    /// and `gap` between them.
+    fn omega(gap: f64) -> Ring {
+        let g = gap / 2.0;
+        let on = |r: f64, deg: f64| {
+            let u = Vec2::from_angle(deg.to_radians());
+            [r * u.x, 4.2 + r * u.y]
+        };
+        let a = (g / 3.0).asin().to_degrees();
+        // Where the outer edge reaches the top of a foot.
+        let b = (3.2_f64 / 4.0).acos().to_degrees();
+        let share = |k: i32| f64::from(k) / 60.0;
+        let mut ring = vec![[g, 0.0], [4.0, 0.0], [4.0, 1.0]];
+        ring.extend((0..=60).map(|k| on(4.0, b - 90.0 + (360.0 - 2.0 * b) * share(k))));
+        ring.extend([[-4.0, 1.0], [-4.0, 0.0], [-g, 0.0]]);
+        ring.extend((0..=60).map(|k| on(3.0, 270.0 - a - (360.0 - 2.0 * a) * share(k))));
+        ring
+    }
+
+    #[test]
+    fn a_foot_does_not_reach_across_a_gap() {
+        for deg in [6.0, 10.0] {
+            let (old, rings, w) = letter(leaning(vec![omega(1.0)], deg));
+            let s = again(&old, &rings, w);
+            let least = least_depth(&s, &rings, w);
+            assert!(least > 0.1 * w, "{deg}: {least} {s:?}");
+        }
+    }
+
+    #[test]
+    fn two_arches_share_the_way_between_their_stems() {
+        // A heavy "μ" with stems 2.2 thick and only 1.8 between them.
+        let ring = outline(
+            "M0,-3 L2.2,-3 L2.2,0.05 C2.5,-0.15 2.8,-0.25 3.1,-0.25 C3.5,-0.25 3.8,-0.1 4,0.1 \
+             L4,0 L6.2,0 L6.2,7.5 L4,7.5 L4,2.6 C3.8,1.9 3.5,1.6 3.1,1.6 C2.5,1.6 2.2,2 2.2,2.8 \
+             L2.2,7.5 L0,7.5 Z",
+        );
+        let (old, rings, w) = letter(vec![ring]);
+        let s = again(&old, &rings, w);
+        // From stem to stem the line only goes on to the right.
+        for b in &s.branches {
+            let mut way = b.points.clone();
+            if way[0][0] > way[way.len() - 1][0] {
+                way.reverse();
+            }
+            let back = way.windows(2).any(|p| p[1][0] < p[0][0] - 1e-6);
+            assert!(!back, "{way:?}");
+        }
+    }
+
+    /// A "ф" with strokes `t` thick: a stem with a bowl on each side.
+    fn phi(t: f64) -> Vec<Ring> {
+        let right = bowl(t, -3.0, 9.0);
+        let mirrored =
+            |r: &[[f64; 2]]| -> Ring { r.iter().rev().map(|p| [t - p[0], p[1]]).collect() };
+        // Without the left side of the stem.
+        let side = &right[0][1..right[0].len() - 1];
+        vec![
+            [side.to_vec(), mirrored(side)].concat(),
+            right[1].clone(),
+            mirrored(&right[1]),
+        ]
+    }
+
+    /// An "n" with strokes `t` thick, `wide` and 8 high, that leans by 12
+    /// degrees. Its arch is half a circle and leaves the stem, which begins
+    /// at `foot`, `below` strokes under the top.
+    fn low_n(t: f64, wide: f64, below: f64, foot: f64) -> Vec<Ring> {
+        let (r, x) = (wide / 2.0, wide - t);
+        let q = r - t;
+        let ring = outline(&format!(
+            "M0,{foot} L{t},{foot} L{t},{y} C{t},{} {},{i} {r},{i} C{},{i} {x},{} {x},{y} L{x},0 \
+             L{wide},0 L{wide},{y} C{wide},{} {},8 {r},8 C{},8 {},{} {t},{} L{t},8 L0,8 Z",
+            8.0 - t - 0.45 * q,
+            r - 0.55 * q,
+            r + 0.55 * q,
+            8.0 - t - 0.45 * q,
+            8.0 - 0.45 * r,
+            wide - 0.45 * r,
+            0.6 * r,
+            1.2 * t,
+            8.0 - 0.3 * below * t,
+            8.0 - below * t,
+            y = 8.0 - r,
+            i = 8.0 - t,
+        ));
+        leaning(vec![ring], 12.0)
+    }
+
+    #[test]
+    fn a_stem_is_drawn_once() {
+        // The skeleton of these has all ends of their stems already: an "n"
+        // that leans, its arch leaves low, and a "ф". Its own junction is
+        // better than a joint far down on the stem.
+        for (k, rings) in [
+            low_n(0.7, 9.0, 2.2, -3.0),
+            low_n(0.45, 5.0, 1.5, -3.0),
+            low_n(0.3, 8.0, 2.8, 0.0),
+            low_n(0.6, 5.0, 2.8, 0.0),
+            low_n(1.05, 8.0, 2.7, 0.0),
+            phi(0.4),
+            phi(1.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (old, rings, w) = letter(rings);
+            let s = again(&old, &rings, w);
+            assert_eq!(free_ends(&s).len(), free_ends(&old).len(), "{k}: {s:?}");
+            let by = (length(&s) - length(&old)) / w;
+            assert!(by < 0.8, "{k}: {by} {s:?}");
+        }
+    }
+
+    #[test]
+    fn a_gap_between_two_bars_is_no_stem() {
+        for gap in [0.6, 1.0, 1.6] {
+            // Two bars on a stem; their far edges are slightly curved.
+            let b = 2.4 + gap;
+            let ring = outline(&format!(
+                "M0,0 L1,0 L1,1.4 C2.5,1.2 4.5,1.2 6,1.4 L6,2.4 L1,2.4 L1,{b} L6,{b} L6,{c} \
+                 C4.5,{d} 2.5,{d} 1,{c} L1,10 L0,10 Z",
+                c = b + 1.0,
+                d = b + 1.2,
+            ));
+            let (old, rings, w) = letter(vec![ring]);
+            let s = again(&old, &rings, w);
+            // Each bar still ends in its own middle.
+            for y in [1.9, b + 0.5] {
+                let there = |p: &[f64; 2]| p[0] > 4.0 && (p[1] - y).abs() < 0.1;
+                assert!(free_ends(&s).iter().any(there), "{gap} {y}: {s:?}");
             }
         }
     }
@@ -749,7 +947,7 @@ mod tests {
     fn an_arch_stays_inside_a_letter_that_leans() {
         for (t, leaves) in [(1.0, 7.0), (1.0, 6.4), (0.6, 6.7), (1.6, 6.4)] {
             let (old, rings, w) = letter(leaning(vec![n(t, leaves, 8.0)], 12.0));
-            let s = redraw(&old, &rings, w).unwrap();
+            let s = again(&old, &rings, w);
             // Its joint stays near where the skeleton has it.
             let [j] = s.junctions[..] else {
                 panic!("{t} {leaves}: {s:?}")
@@ -810,16 +1008,157 @@ mod tests {
         }
     }
 
+    /// A "D" with strokes `t` thick, 8 high. Its bars run straight on up to
+    /// `s`, then the bow begins, `r` wide.
+    fn d(t: f64, s: f64, r: f64) -> Vec<Ring> {
+        let half = |x: f64, y: f64, dir: f64| {
+            let (k, j) = (0.5523 * x, 0.5523 * y);
+            outline(&format!(
+                "M{a},{} L{s},{} C{},{} {z},{} {z},4 C{z},{} {},{} {s},{} L{a},{} Z",
+                4.0 - y,
+                4.0 - y,
+                s + k,
+                4.0 - y,
+                4.0 - j,
+                4.0 + j,
+                s + k,
+                4.0 + y,
+                4.0 + y,
+                4.0 + y,
+                a = if dir > 0.0 { 0.0 } else { t },
+                z = s + x,
+            ))
+        };
+        let mut hole = half(r - t, 4.0 - t, -1.0);
+        hole.reverse();
+        vec![half(r, 4.0, 1.0), hole]
+    }
+
     #[test]
-    fn a_serif_is_no_lost_end() {
-        for foot in [1.5, 2.0] {
-            // A stem 1 wide that turns into a short foot.
+    fn a_bar_that_bends_at_once_is_level() {
+        // Beside the stem the bars begin to bend, but they are no slanted
+        // strokes.
+        for (t, s) in [(1.7, 2.2), (2.0, 2.5), (2.0, 2.8)] {
+            for deg in [0.0, 10.0] {
+                let line = drawn(leaning(d(t, s, 4.0), deg)).branches[0].points.clone();
+                let slopes = line.windows(2).filter_map(|p| {
+                    let (x, y) = (p[1][0] - p[0][0], p[1][1] - p[0][1]);
+                    // The long pieces but for the stem.
+                    (x.abs() > 0.6 * t && y.abs() < x.abs()).then_some(y / x)
+                });
+                let slopes: Vec<f64> = slopes.collect();
+                assert!(!slopes.is_empty(), "{t} {s} {deg}: {line:?}");
+                let level = slopes.iter().all(|s| s.abs() < 0.1);
+                assert!(level, "{t} {s} {deg}: {slopes:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_thin_bar_stays_at_the_end_of_a_heavy_stem() {
+        // A "D" whose bars are half as thick as its stem. The cap of the
+        // stem is their outer edge, and no edge goes back down after it.
+        for (t, h, s) in [(1.8, 0.9, 2.2), (1.6, 0.8, 2.0)] {
+            let bow = |x: f64, y: f64, left: f64| {
+                let (k, j) = (0.5523 * x, 0.5523 * y);
+                let (low, high) = (4.0 - y, 4.0 + y);
+                outline(&format!(
+                    "M{left},{low} L{s},{low} C{a},{low} {z},{} {z},4 \
+                     C{z},{} {a},{high} {s},{high} L{left},{high} Z",
+                    4.0 - j,
+                    4.0 + j,
+                    a = s + k,
+                    z = s + x,
+                ))
+            };
+            let mut hole = bow(3.5 - t, 4.0 - h, t);
+            hole.reverse();
+            let line = &drawn(vec![bow(3.5, 4.0, 0.0), hole]).branches[0].points;
+            for y in [h / 2.0, 8.0 - h / 2.0] {
+                let corner = line.iter().any(|p| near(*p, [t / 2.0, y], 0.05));
+                assert!(corner, "{t} {y}: {line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_stems_do_not_both_claim_a_wide_tip() {
+        // The top of an "A" is too wide for a corner of its two legs. It is
+        // the end of both of them, but no arch leads from one to the other.
+        for (x, a, b, tip) in [(4.1, 1.18, 6.55, 8.2), (5.1, 1.1, 7.15, 8.5)] {
             let ring = outline(&format!(
-                "M0,10 L0,1 C0,0.3 0.4,0 1,0 L{x},0 L{x},0.8 L1.3,0.8 C1.1,0.8 1,0.9 1,1.2 L1,10 Z",
-                x = 1.0 + foot
+                "M-{x},0 L-1.1,10 L1.1,10 L{x},0 L{i},0 L{a},{b} Q{c},{d} 0,{tip} \
+                 Q-{c},{d} -{a},{b} L-{i},0 Z",
+                i = x - 1.0,
+                c = a / 2.0,
+                d = (b + tip) / 2.0,
             ));
             let s = drawn(vec![ring]);
             assert_eq!((s.branches.len(), s.junctions.len()), (1, 0), "{s:?}");
+            let back = turns(&s.branches[0].points).iter().any(|(_, t)| *t > 100.0);
+            assert!(!back, "{x}: {s:?}");
+        }
+    }
+
+    #[test]
+    fn a_loop_begins_with_a_straight_part() {
+        // The skeleton of a "D" can begin in the middle of its bow. The way
+        // from the last straight part to the first is one curve all the same.
+        for (t, s, r, deg) in [(1.8, 2.5, 2.5, 4.0), (1.4, 1.9, 3.5, 11.0)] {
+            let (old, rings, w) = letter(leaning(d(t, s, r), deg));
+            let s = again(&old, &rings, w);
+            let by = (length(&s) - length(&old)).abs() / w;
+            assert!(by < 0.5, "{t}: {by} {s:?}");
+            assert!(least_depth(&s, &rings, w) > 0.35 * w, "{t}: {s:?}");
+        }
+    }
+
+    #[test]
+    fn a_steep_stroke_meets_its_stem_at_the_top() {
+        // One half of a heavy "M", with rounded edges between its strokes.
+        for ring in [
+            "M0,0 L0,10 L1.2,10 L4.2,0 L2.6,0 L1.625,4.875 Q1.4625,6.1875 1.1,7.5 \
+             Q1,6.45 1,5.4 L1,0 Z",
+            "M0,0 L0,10 L1.2,10 L5.2,0 L3.7,0 L2.11,4.68 Q1.78,5.94 1.25,7.2 \
+             Q1,6.65 1,6.1 L1,0 Z",
+        ] {
+            let s = drawn(vec![outline(ring)]);
+            let top = s.branches.iter().flat_map(|b| &b.points);
+            let top = top.map(|p| p[1]).fold(0.0, f64::max);
+            assert!(top > 9.2, "{top}: {s:?}");
+        }
+    }
+
+    #[test]
+    fn a_leg_that_falls_away_from_a_flat_tip_is_no_bar() {
+        // A heavy circumflex: with a corner in one of its legs the line
+        // would cut the notch between them.
+        for ring in [
+            "M-4.6,0 L-0.5,3.5 L1.9,3.5 L4.6,0 L0.9,0 L0.35,1.7 L-0.9,0 Z",
+            "M-4.4,0 L-0.6,3.1 L1.8,3.1 L4.4,0 L1,0 L0.3,1.7 L-1,0 Z",
+        ] {
+            let (old, rings, w) = letter(vec![outline(ring)]);
+            let least = least_depth(&again(&old, &rings, w), &rings, w);
+            assert!(least > 0.35 * w, "{least} {ring}");
+        }
+    }
+
+    #[test]
+    fn a_serif_is_no_lost_end() {
+        // A stem 1 wide on a short foot with a square heel: the cap under
+        // both is too wide to be the end of the stem.
+        for (foot, high) in [(0.5, 1.0), (0.6, 1.0), (0.8, 0.8), (1.0, 0.8)] {
+            let x = 1.0 + foot;
+            let ring = outline(&format!("M0,10 L0,0 L{x},0 L{x},{high} L1,{high} L1,10 Z"));
+            let s = drawn(vec![ring]);
+            assert_eq!((s.branches.len(), s.junctions.len()), (1, 0), "{s:?}");
+            let line = &s.branches[0].points;
+            // The foot is still there, and it makes a corner with the stem
+            // as soon as it is longer than half a stroke.
+            let ends = free_ends(&s);
+            assert!(near(ends[0], [x - 0.5, high / 2.0], 0.11), "{ends:?}");
+            let corner = line.iter().any(|p| near(*p, [0.5, high / 2.0], 0.05));
+            assert!(corner || foot <= 0.5, "{foot}: {line:?}");
         }
     }
 
@@ -832,9 +1171,11 @@ mod tests {
         );
         let s = drawn(vec![ring]);
         assert_eq!((s.branches.len(), s.junctions.len()), (3, 1), "{s:?}");
+        // Each arm goes along the bar and ends in its serif.
+        let ends = free_ends(&s);
+        assert!(ends[1..].iter().all(|p| p[1] < 9.0), "{ends:?}");
         for arm in beside(&s, 3.5) {
-            let sharp = turns(&arm).iter().any(|(_, t)| *t > 40.0);
-            assert!(!sharp, "{arm:?}");
+            assert!(turns(&arm).len() <= 1, "{arm:?}");
         }
     }
 
@@ -872,7 +1213,7 @@ mod tests {
              C1.4,10 0,8.9 0,7 Z",
         );
         let (old, rings, w) = letter(vec![ring]);
-        let s = redraw(&old, &rings, w).unwrap();
+        let s = again(&old, &rings, w);
         assert_eq!(s.branches.len(), old.branches.len(), "{s:?}");
         assert_eq!(free_ends(&s).len(), 3, "{s:?}");
         for line in s.joined() {

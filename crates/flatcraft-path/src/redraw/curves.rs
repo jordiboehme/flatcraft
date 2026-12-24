@@ -285,6 +285,9 @@ fn crossing_curve(
 /// leaves its two ends.
 fn smooth_stroke(s: &mut Stroke, directions: [Option<Vec2>; 2], w: f64) {
     let n = s.dots.len();
+    if n < 2 {
+        return;
+    }
     let mut out: Vec<Dot> = vec![s.dots[0]];
     let mut k = 1;
     while k < n {
@@ -567,13 +570,18 @@ fn thinned(line: &[Point], w: f64) -> Vec<Point> {
     let mut out = vec![line[0]];
     let mut from = 0;
     while from + 1 < line.len() {
+        let a = line[from];
+        let first = line[from + 1] - a;
+        // Signed, seen from the first point that may go.
+        let angle = |p: Point| first.cross(p - a).atan2(first.dot(p - a));
+        // The directions from `a` that pass all points so far near enough.
+        let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
         let mut to = from + 1;
         while to + 1 < line.len() {
-            let (a, b) = (line[from], line[to + 1]);
-            let chord = b - a;
-            let bends = turn(line[from + 1] - a, b - line[to]) > THIN_DEG.to_radians();
-            let off = |p: &Point| chord.cross(*p - a).abs() > THIN * w * chord.hypot();
-            if bends || line[from + 1..=to].iter().any(off) {
+            let (p, b) = (line[to], line[to + 1]);
+            let reach = (THIN * w / a.distance(p)).min(1.0).asin();
+            (low, high) = (low.max(angle(p) - reach), high.min(angle(p) + reach));
+            if turn(first, b - p) > THIN_DEG.to_radians() || !(low..=high).contains(&angle(b)) {
                 break;
             }
             to += 1;
@@ -586,8 +594,7 @@ fn thinned(line: &[Point], w: f64) -> Vec<Point> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::redraw;
-    use super::super::tests::{circle, letter, outline};
+    use super::super::tests::{again, circle, letter, outline};
     use super::*;
 
     type Ring = Vec<[f64; 2]>;
@@ -595,7 +602,7 @@ mod tests {
     /// The lines of a letter drawn again, as text joins them.
     fn lines(rings: Vec<Ring>) -> Vec<Ring> {
         let (s, rings, w) = letter(rings);
-        redraw(&s, &rings, w).unwrap().joined()
+        again(&s, &rings, w).joined()
     }
 
     /// The biggest turn of `line`, degrees; at the join too when it closes.
@@ -701,7 +708,7 @@ mod tests {
              C3.3,7.4 4.6,9 6,9 L6,10 C4,10 2.3,8 2.1,5.5 L0,5.5 Z",
         );
         let (s, rings, w) = letter(vec![ring]);
-        let s = redraw(&s, &rings, w).unwrap();
+        let s = again(&s, &rings, w);
         assert_eq!(s.junctions.len(), 1, "{s:?}");
         let j = s.junctions[0];
         assert!((j[1] - 5.0).abs() < 1e-6, "{j:?}");
@@ -731,16 +738,29 @@ mod tests {
 
     #[test]
     fn a_tight_turn_stays_in_its_stroke() {
-        // Two stems 1 thick, 0.6 apart, and the half circle between them:
-        // smoothing alone would cut it.
-        let ring = outline(
-            "M0,8 L0,1.3 C0,0.582 0.582,0 1.3,0 C2.018,0 2.6,0.582 2.6,1.3 L2.6,8 L1.6,8 \
-             L1.6,1.3 C1.6,1.134 1.466,1 1.3,1 C1.134,1 1,1.134 1,1.3 L1,8 Z",
-        );
-        let all = lines(vec![ring]);
+        // A ring 1 wide with a middle radius of 0.55: smoothing alone would
+        // make it smaller.
+        let (s, rings, w) = letter(vec![circle(1.05, 60, 1.0), circle(0.05, 60, -1.0)]);
+        let all = again(&s, &rings, w).joined();
         assert_eq!(all.len(), 1, "{all:?}");
-        let low = all[0].iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
-        assert!((low - 0.5).abs() < 0.12, "{low} {all:?}");
+        for p in &all[0] {
+            let r = (p[0] - 5.0).hypot(p[1] - 5.0);
+            assert!((r - 0.55).abs() < 0.1 * w, "{r} {all:?}");
+        }
+    }
+
+    #[test]
+    fn a_stroke_without_points_stays_as_it_is() {
+        for n in 0..3 {
+            let stroke = Stroke {
+                dots: vec![Dot::curve(Point::new(1.0, 2.0)); n],
+                start: End::Free,
+                end: End::Free,
+            };
+            let mut strokes = [stroke.clone()];
+            smooth(&mut strokes, &mut [], 1.0);
+            assert_eq!(strokes, [stroke]);
+        }
     }
 
     #[test]

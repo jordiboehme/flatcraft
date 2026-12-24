@@ -41,10 +41,15 @@ impl Edges {
             && u.cross(c) * c.cross(v) > 0.0;
         let side = edge(long);
         let width = c.cross(side.normalize()).abs();
+        // The gap between two strokes looks the same, but lies outside.
+        let (a, b) = self.ends[cap];
+        let out = if long == before { side } else { -side };
+        let inside = a.midpoint(b) - out.normalize() * (width / 2.0);
         if back
             && !self.curved[long]
             && (STEM_WIDTH[0] * w..STEM_WIDTH[1] * w).contains(&width)
             && side.hypot() > STEM_LONG * width
+            && self.depth(inside) > 0.0
         {
             self.stem[long] = Some(width);
         }

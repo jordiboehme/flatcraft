@@ -8,13 +8,18 @@ use kurbo::{Point, Vec2};
 /// A piece at least this many times as long as wide is a line, else a dot.
 const LONG: f64 = 1.3;
 
+/// A straight piece fills at least this much of the shape a rubber band
+/// around it would have. A tilde, a circumflex or a breve leaves more free.
+const FULL: f64 = 0.92;
+
 /// Edges at most this far from the main axis of a piece, degrees, are its
 /// long sides and say how it lies: its tips can be cut at a slant.
 const SIDE_DEG: f64 = 30.0;
 
 /// The line along the piece with the outline `ring`, half its width short
-/// of both tips. `None` when it is about as wide as long, like a round or a
-/// square dot.
+/// of both tips. `None` when a straight line does not draw it: a round or a
+/// square dot, however it is turned, because it is about as wide as long,
+/// and a bent piece like a tilde, a circumflex or a breve.
 pub fn dash(ring: &[[f64; 2]]) -> Option<[[f64; 2]; 2]> {
     let points: Vec<Point> = ring.iter().map(|p| Point::new(p[0], p[1])).collect();
     let edges = || {
@@ -75,15 +80,43 @@ pub fn dash(ring: &[[f64; 2]]) -> Option<[[f64; 2]; 2]> {
         middle + u * (from + width / 2.0),
         middle + u * (to - width / 2.0),
     ];
+    let straight = area.abs() >= FULL * area_around(&points);
     // Not true either when the numbers say nothing.
-    (to - from >= LONG * width && width > 0.0 && ends.iter().all(|p| p.is_finite()))
+    (to - from >= LONG * width && width > 0.0 && straight && ends.iter().all(|p| p.is_finite()))
         .then(|| ends.map(|p| [p.x, p.y]))
+}
+
+/// The area of the smallest shape without hollows around `points`, what a
+/// rubber band around them would hold.
+fn area_around(points: &[Point]) -> f64 {
+    let mut sorted = points.to_vec();
+    sorted.sort_by(|p, q| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
+    // The lower side from left to right, then the upper side back. A point
+    // where the band would turn the wrong way lies inside it.
+    let side = |points: &mut dyn Iterator<Item = &Point>| {
+        let mut band: Vec<Point> = Vec::new();
+        for &p in points {
+            while let [.., a, b] = band[..]
+                && (b - a).cross(p - b) <= 0.0
+            {
+                band.pop();
+            }
+            band.push(p);
+        }
+        band
+    };
+    let mut band = side(&mut sorted.iter());
+    band.extend(side(&mut sorted.iter().rev()));
+    let first = band[0];
+    let part = |p: &[Point]| (p[0] - first).cross(p[1] - first) / 2.0;
+    band.windows(2).map(part).sum()
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::tests::{along_across, circle, turned};
     use super::*;
+    use std::f64::consts::FRAC_PI_2;
 
     /// `ring` turned by `deg` gives the line from `a` to `b` before the turn.
     fn is_line(ring: &[[f64; 2]], deg: f64, a: [f64; 2], b: [f64; 2]) {
@@ -140,6 +173,27 @@ mod tests {
             .map(|p| [1.2 * p[0], p[1]])
             .collect();
         assert_eq!(dash(&oval), None);
+    }
+
+    #[test]
+    fn a_bent_piece_is_no_dash() {
+        // A band 1 thick across, 4 long, whose middle runs along `y`.
+        let band = |y: &dyn Fn(f64) -> f64| -> Vec<[f64; 2]> {
+            let at = |i: u32| f64::from(i) / 10.0;
+            let below = (0..=40).map(|i| [at(i), y(at(i)) - 0.5]);
+            let above = (0..=40).rev().map(|i| [at(i), y(at(i)) + 0.5]);
+            below.chain(above).collect()
+        };
+        let tilde = band(&|x| 0.3 * (x * FRAC_PI_2).sin());
+        let circumflex = band(&|x| 0.6 * (1.0 - (x - 2.0).abs() / 2.0));
+        let breve = band(&|x| 0.15 * (x - 2.0).powi(2));
+        for ring in [tilde, circumflex, breve] {
+            for deg in [0.0, 20.0, 90.0] {
+                assert_eq!(dash(&turned(&ring, deg)), None, "{deg}: {ring:?}");
+            }
+        }
+        // An outline that is only a little uneven still has its line.
+        assert!(dash(&band(&|x| 0.02 * (x * FRAC_PI_2).sin())).is_some());
     }
 
     #[test]

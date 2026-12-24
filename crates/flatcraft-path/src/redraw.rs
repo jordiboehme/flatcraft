@@ -92,11 +92,13 @@ const SAME_POINT: f64 = 1e-6;
 
 /// The skeleton `s` of the letter `rings` (closed rings, even-odd rule)
 /// drawn again from its edges. `w` is the letter's mean stroke width
-/// (`2 x area / perimeter`). The branches and junctions stay the same ones,
-/// in the same order, but for the short bridges in the middle of an "X" or
-/// a "K": they go, and their two junctions are one. `None` when there is
-/// nothing to draw: no branch, a `w` that is not a positive number or does
-/// not fit the letter, or a point that is not finite.
+/// (`2 x area / perimeter`). The branches and junctions come in the order
+/// they had, with two changes. The short bridges in the middle of an "X" or
+/// a "K" go, and their two junctions are one. And a stem can get back an end
+/// that its skeleton has lost, as in the "n": the new junction and the new
+/// branches come after the old ones, and a loop becomes open branches then.
+/// `None` when there is nothing to draw: no branch, a `w` that is not a
+/// positive number or does not fit the letter, or a point that is not finite.
 pub fn redraw<R: AsRef<[[f64; 2]]>>(s: &Skeleton, rings: &[R], w: f64) -> Option<Skeleton> {
     if s.branches.is_empty() || !(w.is_finite() && w > 0.0) {
         return None;
@@ -200,6 +202,11 @@ impl Edges {
         for (k, &(a, b)) in edges.ends.iter().enumerate() {
             edges.grid.insert(a, b, k);
         }
+        // This looks for the inside of the letter, so with all rings.
+        edges.stem = vec![None; edges.ends.len()];
+        for cap in 0..edges.ends.len() {
+            edges.find_stem(cap, w);
+        }
         edges
     }
 
@@ -244,10 +251,6 @@ impl Edges {
         let m = self.ends.len() - begin;
         self.beside
             .extend((0..m).map(|k| [begin + (k + m - 1) % m, begin + (k + 1) % m]));
-        self.stem.resize(self.ends.len(), None);
-        for k in begin..self.ends.len() {
-            self.find_stem(k, w);
-        }
     }
 
     /// How far inside the letter `p` lies: its distance to the edge,
@@ -613,6 +616,31 @@ mod tests {
         (skeleton(&rings, &options).unwrap(), rings, w)
     }
 
+    /// The skeleton `s` of a letter drawn again. It keeps what the docs of
+    /// [`Skeleton`] promise.
+    pub(super) fn again(s: &Skeleton, rings: &[Vec<[f64; 2]>], w: f64) -> Skeleton {
+        let new = redraw(s, rings, w).unwrap();
+        let mut arms = vec![0; new.junctions.len()];
+        for b in &new.branches {
+            let last = b.points.len() - 1;
+            assert_eq!(b.start == End::Loop, b.end == End::Loop, "{new:?}");
+            if b.start == End::Loop {
+                assert_eq!(b.points[0], b.points[last], "{new:?}");
+            }
+            for (end, p) in [(b.start, b.points[0]), (b.end, b.points[last])] {
+                if let End::Junction(j) = end {
+                    assert_eq!(p, new.junctions[j], "{new:?}");
+                    arms[j] += 1;
+                }
+            }
+            for p in &b.points[1..last.max(1)] {
+                assert!(!new.junctions.contains(p), "through {p:?}: {new:?}");
+            }
+        }
+        assert!(arms.iter().all(|n| *n > 2), "{arms:?}: {new:?}");
+        new
+    }
+
     /// `points` (x along, y across) turned by `deg` about 0,0 and moved
     /// off it.
     pub(super) fn turned(points: &[[f64; 2]], deg: f64) -> Vec<[f64; 2]> {
@@ -662,7 +690,7 @@ mod tests {
         for deg in [20.0, 0.0, 7.0, 45.0, 71.0, 90.0, 133.0] {
             let ring = turned(&[[0.0, -0.5], [10.0, -0.5], [10.0, 0.5], [0.0, 0.5]], deg);
             let (s, rings, w) = letter(vec![ring]);
-            let line = only_line(&redraw(&s, &rings, w).unwrap(), deg);
+            let line = only_line(&again(&s, &rings, w), deg);
             assert_eq!(line.len(), 2, "{deg}: {line:?}");
             for p in &line {
                 assert!(p[1].abs() < 1e-6, "{deg}: {line:?}");
@@ -680,7 +708,7 @@ mod tests {
         let (a, b) = (0.4, 0.4 + 10.0 * slope);
         let ring = turned(&[[0.0, -a], [10.0, -b], [10.0, b], [0.0, a]], 20.0);
         let (s, rings, w) = letter(vec![ring]);
-        let line = only_line(&redraw(&s, &rings, w).unwrap(), 20.0);
+        let line = only_line(&again(&s, &rings, w), 20.0);
         assert_eq!(line.len(), 2, "{line:?}");
         for p in &line {
             assert!(p[1].abs() < 1e-6, "{line:?}");
@@ -704,7 +732,7 @@ mod tests {
             20.0,
         );
         let (s, rings, w) = letter(vec![ring]);
-        let line = only_line(&redraw(&s, &rings, w).unwrap(), 20.0);
+        let line = only_line(&again(&s, &rings, w), 20.0);
         assert_eq!(line.len(), 2, "{line:?}");
         assert!(line.iter().all(|p| p[1].abs() < 1e-4), "{line:?}");
     }
@@ -715,7 +743,7 @@ mod tests {
         // a degree each, but together they are no straight edge.
         for n in [60, 1000] {
             let (s, rings, w) = letter(vec![circle(4.0, n, 1.0), circle(3.0, n, -1.0)]);
-            let r = redraw(&s, &rings, w).unwrap();
+            let r = again(&s, &rings, w);
             assert_eq!(r.branches.len(), 1, "{r:?}");
             assert!(r.junctions.is_empty());
             assert_eq!(runs_of(&s, &rings, w), 0, "{n}");
@@ -817,7 +845,7 @@ mod tests {
                 hole.reverse();
                 let (s, rings, w) = letter(vec![oval(a, b, full), hole]);
                 assert_eq!(runs_of(&s, &rings, w), 0, "{a} {b} {full}: {stroke}");
-                stays_a_curve(&redraw(&s, &rings, w).unwrap(), &s, w);
+                stays_a_curve(&again(&s, &rings, w), &s, w);
             }
         }
     }
@@ -836,7 +864,7 @@ mod tests {
             ));
             let (s, rings, w) = letter(vec![ring]);
             assert_eq!(runs_of(&s, &rings, w), 0, "{t}");
-            stays_a_curve(&redraw(&s, &rings, w).unwrap(), &s, w);
+            stays_a_curve(&again(&s, &rings, w), &s, w);
         }
     }
 
@@ -880,7 +908,7 @@ mod tests {
         for t in [0.6, 0.4, 0.2] {
             let ring = turned(&[[0.0, 0.0], [10.0, 0.0], [10.0, t], [0.0, t]], 20.0);
             let (s, rings, w) = letter(vec![ring]);
-            let line = only_line(&redraw(&s, &rings, w).unwrap(), 20.0);
+            let line = only_line(&again(&s, &rings, w), 20.0);
             assert_eq!(line.len(), 2, "{line:?}");
             assert!(line.iter().all(|p| (p[1] - t / 2.0).abs() < 1e-6));
         }
@@ -908,7 +936,7 @@ mod tests {
             ));
             let (s, rings, w) = letter(vec![ring]);
             assert_eq!(runs_of(&s, &rings, w), 1, "J {t}");
-            let j = redraw(&s, &rings, w).unwrap();
+            let j = again(&s, &rings, w);
             assert!(has_stem(&j, 6.0 - t / 2.0, 6.0), "J {t}: {j:?}");
             // An "n": the arch leaves the left stem and becomes the right.
             let ring = outline(&format!(
@@ -920,7 +948,7 @@ mod tests {
             let (s, rings, w) = letter(vec![ring]);
             let runs = all_runs(&s, &rings, w);
             assert!(straight_at(&runs, 90.0) > 9.0, "n {t}: {runs:?}");
-            let n = redraw(&s, &rings, w).unwrap();
+            let n = again(&s, &rings, w);
             assert!(has_stem(&n, t / 2.0, 4.0), "n {t}: {n:?}");
             assert!(has_stem(&n, 6.0 - t / 2.0, 4.0), "n {t}: {n:?}");
         }
@@ -999,7 +1027,7 @@ mod tests {
         let outer = vec![[0.0, 0.0], [8.0, 0.0], [8.0, 10.0], [0.0, 10.0]];
         let hole = vec![[1.0, 1.0], [1.0, 9.0], [7.0, 9.0], [7.0, 1.0]];
         let (s, rings, w) = letter(vec![outer, hole]);
-        let r = redraw(&s, &rings, w).unwrap();
+        let r = again(&s, &rings, w);
         assert_eq!(r.branches.len(), 1, "{r:?}");
         let points = &r.branches[0].points;
         assert_eq!(points.first(), points.last());
@@ -1029,7 +1057,7 @@ mod tests {
             [0.0, 10.0],
         ];
         let (s, rings, w) = letter(vec![ring]);
-        let r = redraw(&s, &rings, w).unwrap();
+        let r = again(&s, &rings, w);
         assert_eq!((r.branches.len(), r.junctions.len()), (3, 1), "{r:?}");
         for b in &r.branches {
             for (end, p) in [

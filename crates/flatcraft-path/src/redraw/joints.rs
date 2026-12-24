@@ -39,7 +39,7 @@ const BRIDGE: f64 = 1.9;
 /// there.
 const MEETS: f64 = 0.35;
 
-/// Where a stroke runs on, through a junction or over a bridge, the skeleton
+/// Where a stroke runs on, within a branch or over a bridge, the skeleton
 /// lies at most this many `w` beside its line.
 const ALONG: f64 = 0.35;
 
@@ -424,16 +424,7 @@ impl<'a> Net<'a> {
             }
         }
         for j in 0..self.joint.len() {
-            let mut open: Vec<usize> = self
-                .arms(j)
-                .iter()
-                .filter_map(|a| a.side.map(|side| (a.branch, side)))
-                .filter(|(b, side)| {
-                    let (from, to) = self.gap(*b, *side);
-                    self.stays_near(*b, side / 2, from, to, ALONG)
-                })
-                .map(|(_, side)| side)
-                .collect();
+            let mut open: Vec<usize> = self.arms(j).iter().filter_map(|a| a.side).collect();
             // The straightest pair first.
             loop {
                 let mut best: Option<(f64, usize, usize)> = None;
@@ -728,8 +719,9 @@ pub(super) fn crossing(l: &Line, m: &Line) -> Option<Point> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::redraw;
-    use super::super::tests::{along_across, circle, letter, outline, stays_a_curve, turned};
+    use super::super::tests::{
+        again, along_across, circle, letter, outline, stays_a_curve, turned,
+    };
     use super::*;
 
     type Ring = Vec<[f64; 2]>;
@@ -738,7 +730,7 @@ mod tests {
     /// the mean stroke width.
     fn drawn(rings: Vec<Ring>) -> (Skeleton, Vec<Ring>, f64) {
         let (s, rings, w) = letter(rings);
-        let r = redraw(&s, &rings, w).unwrap();
+        let r = again(&s, &rings, w);
         for b in &r.branches {
             for (end, p) in [
                 (b.start, b.points[0]),
@@ -1217,7 +1209,7 @@ mod tests {
     #[test]
     fn a_ring_without_strokes_stays_a_curve() {
         let (s, rings, w) = letter(vec![circle(4.0, 60, 1.0), circle(3.0, 60, -1.0)]);
-        stays_a_curve(&redraw(&s, &rings, w).unwrap(), &s, w);
+        stays_a_curve(&again(&s, &rings, w), &s, w);
     }
 
     #[test]
@@ -1471,5 +1463,60 @@ mod tests {
         let ends = lines.iter().flat_map(|l| [l[0], l[l.len() - 1]]);
         let mut found = ends.filter(|p| near(*p, [6.135, 5.572], 0.1));
         assert!(found.next().is_some(), "{lines:?}");
+    }
+
+    #[test]
+    fn a_slanted_stroke_runs_on_past_a_heavy_bar() {
+        // The bar leaves the stroke with a wide inner curve, so the skeleton
+        // has its junction far beside the stroke.
+        for deg in [47.0_f64, 55.0] {
+            let u = Vec2::from_angle(deg.to_radians());
+            let side = Vec2::new(u.y, -u.x) / 2.0;
+            let at = |along: f64, k: f64| {
+                let p = u * along + side * k;
+                format!("{},{}", p.x, p.y)
+            };
+            // Where the right edge of the stroke is 2 high.
+            let x = 2.0 * u.x / u.y + 0.5 / u.y;
+            let ring = outline(&format!(
+                "M{} L{} L{} C{} 1.68,0 4.36,0 L6,0 L6,2 L{x},2 L{} L{} Z",
+                at(-3.0, -1.0),
+                at(-3.0, 1.0),
+                at(-2.8, 1.0),
+                at(-0.84, 1.0),
+                at(9.0, 1.0),
+                at(9.0, -1.0),
+            ));
+            let (s, ..) = drawn(vec![ring]);
+            let [j] = s.junctions[..] else {
+                panic!("{deg}: {s:?}")
+            };
+            let j = Point::new(j[0], j[1]);
+            assert!(u.cross(j.to_vec2()).abs() < 0.05, "{deg}: {j:?}");
+        }
+    }
+
+    #[test]
+    fn a_stroke_does_not_run_past_its_moved_junction() {
+        // A narrow "N": its diagonal has its own end beside the right stem,
+        // and the corner of the two lies far below the junction.
+        for wide in [3.4, 3.8] {
+            let ring = outline(&format!(
+                "M0,0 L1,0 L1,6.5 L{},0 L{wide},0 L{wide},10 L{x},10 L{x},3.5 L1.1,10 L0,10 Z",
+                wide - 1.1,
+                x = wide - 1.0,
+            ));
+            let (s, ..) = drawn(vec![ring]);
+            let corner = |p: &[f64; 2]| p[0] > wide - 1.3 && p[1] < 1.0;
+            let short: Vec<_> = s
+                .branches
+                .iter()
+                .filter(|b| b.points.first().is_some_and(corner))
+                .filter(|b| b.points.last().is_some_and(corner))
+                .collect();
+            assert_eq!(short.len(), 1, "{wide}: {s:?}");
+            let high = short[0].points.iter().all(|p| p[1] < 1.2);
+            assert!(high, "{wide}: {:?}", short[0].points);
+        }
     }
 }

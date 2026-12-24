@@ -37,7 +37,9 @@ impl Net<'_> {
                 end: end(branch.end),
             };
             // From the last joint to the first, so the places stay right.
-            for (n, (at, tip)) in tips.into_iter().enumerate().rev() {
+            let mut moved = 0;
+            for (at, tip) in tips.into_iter().rev() {
+                let at = at + moved;
                 let (j, joint) = (junctions.len(), stroke.dots[at].at);
                 junctions.push(joint);
                 added.push(Stroke {
@@ -46,9 +48,10 @@ impl Net<'_> {
                     end: End::Free,
                 });
                 if stroke.start == End::Loop {
-                    if n == 0 {
-                        stroke.begin_at(at, j);
-                    }
+                    // It begins and ends at its last joint now, and the
+                    // points before that come later.
+                    stroke.begin_at(at, j);
+                    moved = stroke.dots.len() - 1 - at;
                 } else {
                     added.push(stroke.split(at, j));
                 }
@@ -117,6 +120,19 @@ impl Net<'_> {
         if again > 0 {
             self.keep_inside(q, z, own, again - 1, out);
         }
+    }
+
+    /// The end `at` of the piece of `side` on its `line`, or one step before
+    /// the junction `joint` when that moved back along the piece: past it,
+    /// the line would go there and back again.
+    fn short_of(&self, joint: Point, side: usize, line: &Line, at: Point) -> Point {
+        let out = self.out(side, line);
+        let past = (at - joint).dot(out);
+        if past <= 0.0 {
+            return at;
+        }
+        let other = line.foot(self.pieces[side / 2].ends[1 - side % 2]);
+        at - out * (past + STEP * self.w).min((at - other).dot(out)).max(0.0)
     }
 
     /// The points of the branch `b`: its pieces from meeting to meeting.
@@ -218,13 +234,20 @@ impl Net<'_> {
                     }
                     tips.extend(arch.end.map(|end| (arch.joint, end)));
                 } else {
-                    let at = if at_start {
+                    // Whether it runs up to the junction itself.
+                    let (at, joint) = if at_start {
                         between(done, run.from, &mut out);
-                        run.from.max(if start.is_some() { step } else { 0.0 })
+                        let near = start.filter(|_| run.from <= step);
+                        (run.from.max(near.map_or(0.0, |_| step)), near)
                     } else {
-                        run.to.min(if end.is_some() { total - step } else { total })
+                        let near = end.filter(|_| run.to >= total - step);
+                        (run.to.min(near.map_or(total, |_| total - step)), near)
                     };
-                    out.push(dot(line.foot(path.point(at))));
+                    let at = line.foot(path.point(at));
+                    out.push(dot(match joint {
+                        Some((joint, _)) => self.short_of(joint, side, &line, at),
+                        None => at,
+                    }));
                 }
                 if at_start {
                     begins = out.len() - 1;
