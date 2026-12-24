@@ -589,7 +589,7 @@ impl Net<'_> {
         let line = self.straight(side).line;
         let out = self.out(side, &line);
         let run = &self.pieces[side / 2].run;
-        if !free || way.length > TAIL * self.w {
+        if !self.lost_ends || !free || way.length > TAIL * self.w {
             return None;
         }
         let flat = self.flat_end(side, &line, out).filter(|f| f.returns)?;
@@ -646,7 +646,9 @@ impl Net<'_> {
         let run = &self.pieces[side / 2].run;
         let flat = self.flat_end(side, &line, out)?;
         let end = flat.tip - out * (run.width / 2.0);
-        let limit = flat.returns.then_some((end, out));
+        // The stem of a flat end runs on to it, beyond the skeleton.
+        let lost = flat.returns && self.lost_ends;
+        let limit = lost.then_some((end, out));
         let (joint, arch, at) = self.arch_line(&way, &line, run.width, limit)?;
         let from = self.place(&way, at);
         let bar = arch.u.dot(out).abs() < BAR_DEG.to_radians().cos()
@@ -654,13 +656,14 @@ impl Net<'_> {
         let at_end = (end - joint).dot(out) < AT_END * self.w;
         // The bar of a serif is thinner than the stem it leads to.
         let thin = self.edges.depth(arch.p) <= THIN / 2.0 * run.width;
-        let (joint, end) = if at_end && flat.returns {
+        let (joint, end) = if at_end && lost {
             (end, None)
         } else if at_end && bar {
             // A bar at the end makes a corner with the stem.
             (self.corner_under(&flat, &arch, joint, out), None)
         } else if flat.returns && !bar && thin {
-            (joint, Some(end).filter(|end| !self.has_end(*end)))
+            let back = self.lost_ends && !self.has_end(end);
+            (joint, back.then_some(end))
         } else {
             return None;
         };
@@ -791,6 +794,21 @@ mod tests {
             assert_eq!(arch.len(), 1, "{t} {leaves}: {s:?}");
             assert!(turns(&arch[0]).is_empty(), "{t} {leaves}: {arch:?}");
         }
+    }
+
+    #[test]
+    fn a_trimmed_letter_gets_no_stem_end_back() {
+        let (s, rings, w) = letter(vec![n(1.0, 7.0, 8.0)]);
+        let top = |s: &Skeleton| {
+            let on = s.branches.iter().flat_map(|b| &b.points);
+            let ys = on.filter(|p| p[0] < 1.0).map(|p| p[1]);
+            ys.fold(f64::MIN, f64::max)
+        };
+        let with = crate::redraw::redraw(&s, &rings, w).unwrap();
+        let without = crate::redraw::redraw_trimmed(&s, &rings, w).unwrap();
+        assert!((top(&with) - 7.5).abs() < 1e-6, "{with:?}");
+        // The stem goes no further up than the skeleton, but for a pixel.
+        assert!(top(&without) < top(&s) + 0.1 * w, "{without:?}");
     }
 
     #[test]

@@ -117,8 +117,10 @@ pub(super) fn draw(
     traced: &[Traced],
     edges: &Edges,
     w: f64,
+    lost_ends: bool,
 ) -> (Skeleton, Vec<[f64; 2]>) {
     let mut net = Net::of(s, traced, edges, w);
+    net.lost_ends = lost_ends;
     net.remove_bridges();
     net.continue_over_bridges();
     loop {
@@ -152,6 +154,8 @@ struct Net<'a> {
     traced: &'a [Traced],
     edges: &'a Edges,
     w: f64,
+    /// Whether stems get back an end the skeleton has lost.
+    lost_ends: bool,
     pieces: Vec<Piece>,
     /// Per branch the indices of its pieces.
     of_branch: Vec<Vec<usize>>,
@@ -184,6 +188,7 @@ impl<'a> Net<'a> {
             traced,
             edges,
             w,
+            lost_ends: true,
             pieces: Vec::new(),
             of_branch: vec![Vec::new(); traced.len()],
             joint: (0..s.junctions.len()).collect(),
@@ -1619,6 +1624,12 @@ mod tests {
                 assert_eq!(turns.iter().filter(at).count(), 1, "{wide}: {line:?}");
             }
         }
+        // At 3.3 the corner is too narrow (about 14 degrees): its two
+        // strokes are side by side for too long, so the old line stays.
+        let ring =
+            outline("M0,0 L1,0 L1,6.5 L2.2,0 L3.3,0 L3.3,10 L2.3,10 L2.3,3.5 L1.1,10 L0,10 Z");
+        let (s, rings, w) = letter(vec![ring]);
+        assert_eq!(crate::redraw::redraw(&s, &rings, w), None);
     }
 
     #[test]

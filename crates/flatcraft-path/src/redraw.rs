@@ -109,6 +109,22 @@ const SAME_POINT: f64 = 1e-6;
 /// nothing to draw: no branch, a `w` that is not a positive number or does
 /// not fit the letter, or a point that is not finite.
 pub fn redraw<R: AsRef<[[f64; 2]]>>(s: &Skeleton, rings: &[R], w: f64) -> Option<Skeleton> {
+    draw_again(s, rings, w, true)
+}
+
+/// [`redraw`] for a skeleton whose side branches a person trimmed by hand:
+/// no stem gets an end back that the skeleton has lost, so nothing that was
+/// trimmed away comes back.
+pub fn redraw_trimmed<R: AsRef<[[f64; 2]]>>(s: &Skeleton, rings: &[R], w: f64) -> Option<Skeleton> {
+    draw_again(s, rings, w, false)
+}
+
+fn draw_again<R: AsRef<[[f64; 2]]>>(
+    s: &Skeleton,
+    rings: &[R],
+    w: f64,
+    lost_ends: bool,
+) -> Option<Skeleton> {
     if s.branches.is_empty() || !(w.is_finite() && w > 0.0) {
         return None;
     }
@@ -118,7 +134,7 @@ pub fn redraw<R: AsRef<[[f64; 2]]>>(s: &Skeleton, rings: &[R], w: f64) -> Option
         .iter()
         .map(|b| trace(b, &edges, w))
         .collect::<Option<Vec<_>>>()?;
-    let (new, ends) = joints::draw(s, &traced, &edges, w);
+    let (new, ends) = joints::draw(s, &traced, &edges, w, lost_ends);
     let finite = |p: &[f64; 2]| p[0].is_finite() && p[1].is_finite();
     let all_finite = new.junctions.iter().all(finite)
         && new.branches.iter().all(|b| b.points.iter().all(finite));
