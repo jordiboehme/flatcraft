@@ -399,6 +399,8 @@ pub fn take_off_the_list(m: &mut Machine, tool: &str) -> Result<RemovedTool, Str
     if was_in {
         m.pen_in = None;
         m.remembered.tool = Some(Tool::Blade);
+        // A pen known only by the name of this one.
+        m.remembered.gone = None;
     }
     if was_blade && m.remembered.gone.is_none() {
         // The setting of its cap.
@@ -725,11 +727,11 @@ impl Session {
     /// the open document `doc_id` become those of the pen it draws with. A
     /// value the step does not set stays as the pen has it. The document
     /// does not change. Only the window calls it: no command changes a tool.
-    pub fn keep_for_pen(&mut self, doc_id: u64, step: StepId) -> Result<(), String> {
+    pub fn keep_for_pen(&mut self, doc_id: u64, step_id: StepId) -> Result<(), String> {
         const NO_PEN: &str = "This step draws with no pen of the list of this machine.";
         let to = self.destination(doc_id).map_err(|e| e.to_string())?;
         let doc = self.docs.iter().find(|d| d.id() == doc_id);
-        let step = doc.and_then(|d| d.document.job.step(step));
+        let step = doc.and_then(|d| d.document.job.step(step_id));
         let step = step.ok_or("That step is gone.")?;
         let machine = self.own_machine(&to.plotter, to.machine_id());
         let pen = self.tool_of(step, &to.plotter, to.machine_id()).id;
@@ -756,7 +758,18 @@ impl Session {
                 tool.set_force(v);
             }
             Ok(())
-        })
+        })?;
+        // What null brings back for this step is what was kept. The values
+        // of the step stay, so there is nothing to undo.
+        if let Some(doc) = self.docs.iter_mut().find(|d| d.id() == doc_id)
+            && let Some(step) = doc.document.job.step_mut(step_id)
+        {
+            let like = step.tool_like.get_or_insert_default();
+            like.speed = speed.or(like.speed);
+            like.force = force.or(like.force);
+            doc.touch();
+        }
+        Ok(())
     }
 
     /// The offset a manual names for a blade of `angle_deg` on the plotter

@@ -11,7 +11,8 @@ use flatcraft_core::numexpr::{Field, Kind};
 use serde_json::{Value, json};
 
 use flatcraft_device::PlotterProfile;
-use flatcraft_engine::materials::{CutValues, set_by_hand, step_depth};
+use flatcraft_engine::materials::{CutValues, NO_NUMBERED_CAP, set_by_hand, step_depth};
+use flatcraft_engine::step_tools::UnsettledValues;
 use flatcraft_materials::setting::{Setting as YourSetting, SettingState};
 use flatcraft_materials::suggest::{Suggestion, lower_standard_higher};
 use flatcraft_materials::{MaterialProfile, ValueSource};
@@ -631,6 +632,8 @@ fn values(
                 let eleven = which == Override::Speed && eleven_shown(st, snap);
                 let mut v = f64::from(value);
                 let mut typed = false;
+                // Typed again, the same number says whose it is.
+                let again = snap.unsettled.is_some() && set.is_some();
                 // A typed speed (a number or a calculation) above the
                 // maximum is clamped, and the reader notes the attempt.
                 // Force and passes refuse a value outside their range.
@@ -644,7 +647,7 @@ fn values(
                     Some(source),
                     |ui| {
                         let field = Field::plain().integer().range(f64::from(range[0]), max);
-                        let spec = Number::new(field).width(ui.available_width());
+                        let spec = Number::new(field).width(ui.available_width()).again(again);
                         let spec = if which == Override::Speed {
                             spec.clamp()
                         } else {
@@ -676,7 +679,7 @@ fn values(
                 }
                 if typed {
                     let n = v.round() as u32;
-                    if n != value {
+                    if n != value || again {
                         run(
                             actions,
                             snap,
@@ -1415,6 +1418,42 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
     job_buttons(ui, snap, actions);
 }
 
+/// The note for values that name no blade, and the button that says they
+/// are for the one the step cuts with.
+fn unknown_blade(ui: &mut Ui, snap: &Snapshot, blade: &str, actions: &mut Vec<Action>) {
+    let t = Tokens::of(ui.visuals());
+    blocks::note(ui, VALUES_OF_NO_BLADE, t.warn_text);
+    let label = these_are_for(blade);
+    let r = ui.add(egui::Button::new(&label).small());
+    groups::card(&r, &label, THESE_ARE_CARD, None, false);
+    if r.clicked() {
+        // Giving the values again says whose they are.
+        let step = snap.step();
+        let mut values = json!({});
+        if let Some(v) = step.speed {
+            values["speed"] = json!(v);
+        }
+        if let Some(v) = step.force {
+            values["force"] = json!(v);
+        }
+        if let Some(v) = step.passes {
+            values["passes"] = json!(v);
+        }
+        run(actions, snap, "job.set_overrides", with_step(snap, values));
+    }
+}
+
+/// The note above [`these_are_for`].
+pub const VALUES_OF_NO_BLADE: &str = "FlatCraft does not know which blade these values are for.";
+
+/// The button that says which blade typed values are for.
+pub fn these_are_for(blade: &str) -> String {
+    format!("These are for the {blade}")
+}
+
+/// Its card.
+pub const THESE_ARE_CARD: &str = "FlatCraft then knows which blade this speed and force are for and can keep them as your setting.";
+
 /// Lower / Standard / Higher (the suggestion's range, force only; speed
 /// and passes are the suggestion's) and "Save as my setting" (the values
 /// this step cuts with now, for the machine of the plotter). Each is
@@ -1462,6 +1501,10 @@ fn job_buttons(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 );
             }
         }
+        if let Some(UnsettledValues::Unknown { now }) = &snap.unsettled {
+            unknown_blade(ui, snap, now, actions);
+        }
+        let unsettled = snap.unsettled.as_ref().map(UnsettledValues::save_why);
         let save_why = pen
             .or(snap
                 .machine
@@ -1469,7 +1512,7 @@ fn job_buttons(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 .then_some(flatcraft_engine::materials::ADD_NEEDS_MACHINE))
             .or(flatcraft_engine::materials::invented_values(step, m)
                 .then_some(flatcraft_engine::materials::NOTHING_TO_SAVE))
-            .or(snap.save_why.as_deref());
+            .or(unsettled.as_deref());
         let r = ui.add_enabled(save_why.is_none(), egui::Button::new(text::SAVE_SETTING));
         groups::card(
             &r,
@@ -2102,8 +2145,11 @@ fn blade_setting_row(
     let mut cards = vec![from_material_card(hint.as_deref())];
     cards.extend((1..=10u8).map(blade_setting_choice_card));
     let cards: Vec<&str> = cards.iter().map(String::as_str).collect();
-    // A pen has no blade: the row stays, dimmed, and says why.
-    let why = (step.tool == Tool::Pen).then_some(PEN_NO_BLADE);
+    // A pen has no blade, and not every blade has a cap: the row stays,
+    // dimmed, and says why.
+    let why = (step.tool == Tool::Pen)
+        .then_some(PEN_NO_BLADE)
+        .or(material.no_cap.then_some(NO_NUMBERED_CAP));
     let shown = match step.blade_setting {
         Some(n) => blade_setting_choice(n),
         None => from_material,

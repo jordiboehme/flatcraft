@@ -493,8 +493,10 @@ fn a_plotter_without_material_data_keeps_its_values() {
     let m = s.machines.add(&info.unwrap(), false);
     s.machines.save(d.config.path()).unwrap();
     run(&mut s, "job.set_plotter", json!({ "id": JINKA }));
-    let before = cuts(&s);
+    let mut before = cuts(&s);
     let blades = [45.0, 60.0].map(|a| add_blade(&mut s, &m, a, &a.to_string()));
+    // An added blade has no numbered cap.
+    (before.no_cap, before.blade_depth) = (true, None);
     for blade in &blades {
         pick(&mut s, 0, blade);
         assert_eq!(cuts(&s), before);
@@ -1219,6 +1221,26 @@ fn a_left_over_cap_setting_hides_no_cut_of_the_blade() {
     let sixty = add_blade(&mut s, &m, 60.0, "60° blade");
     s.put_tool_in(&m, &sixty).unwrap();
     cut(&mut s, &sixty, 17, Through::Yes);
-    run(&mut s, "steps.set", json!({ "id": 1, "blade_setting": 3 }));
+    // Left over from a blade with a cap.
+    s.doc_mut().document.job.steps[0].blade_setting = Some(3);
     assert_eq!(cuts(&s).force, 17);
+}
+
+#[test]
+fn a_left_over_cap_setting_changes_no_suggestion() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60° blade");
+    s.put_tool_in(&m, &sixty).unwrap();
+    cut(&mut s, &sixty, 17, Through::No);
+    let plain = cuts(&s);
+    assert_eq!(plain.source, ValueSource::Suggestion);
+    run(&mut s, "steps.set", json!({ "id": 1, "tool_id": RATCHET }));
+    run(&mut s, "steps.set", json!({ "id": 1, "blade_setting": 3 }));
+    run(&mut s, "steps.set", json!({ "id": 1, "tool_id": sixty }));
+    let left = cuts(&s);
+    assert_eq!(
+        (left.speed, left.force, left.passes, left.note),
+        (plain.speed, plain.force, plain.passes, plain.note)
+    );
 }

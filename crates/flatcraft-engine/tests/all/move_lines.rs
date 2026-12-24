@@ -834,3 +834,21 @@ fn a_new_step_from_a_picked_pen_keeps_its_speed_and_force() {
     assert_eq!(step.tool_id.as_deref(), Some(&*gel));
     assert_eq!((step.speed, step.force), (Some(2), Some(15)));
 }
+
+/// The new step draws with the same pen and nothing else of a blade.
+#[test]
+fn a_new_step_from_a_picked_pen_takes_no_blade_values() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (id, gel) = drawn_net(&mut s);
+    run(&mut s, "steps.set", json!({ "id": 1, "tool_id": gel }));
+    let from = &mut s.doc_mut().document.job.steps[0];
+    (from.passes, from.blade_setting) = (Some(2), Some(3));
+    from.values_for = Some("silhouette-ratchet".into());
+    let new = move_to_new_step(&mut s, id);
+    let step = s.doc().document.job.step(StepId(new)).unwrap();
+    assert_eq!(
+        (step.passes, step.blade_setting, &step.values_for),
+        (None, None, &None)
+    );
+}

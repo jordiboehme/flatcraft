@@ -172,7 +172,12 @@ impl Session {
                 new_at,
             })
         };
-        let of = |step| blade(step).or_else(|| goes.blade.clone());
+        // Which blade is in has nothing to do with a pen.
+        let of = |step: &Step| {
+            let cuts = step.tool == Tool::Blade;
+            cuts.then(|| blade(step).or_else(|| goes.blade.clone()))
+                .flatten()
+        };
         job.steps.iter().map(of).collect()
     }
 

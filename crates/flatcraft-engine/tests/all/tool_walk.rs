@@ -5,9 +5,9 @@
 use crate::common;
 
 use common::{dirs, run, session};
-use flatcraft_core::document::{Step, Tool};
+use flatcraft_core::document::{Step, StepId, Tool};
 use flatcraft_device::PlotterProfile;
-use flatcraft_engine::machine_tools::{NewTool, is_in_now};
+use flatcraft_engine::machine_tools::{NewTool, ToolChange, is_in_now};
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::session::{Origin, Session};
 use serde_json::{Value, json};
@@ -17,9 +17,12 @@ const GPGL: &str = "file-output-gpgl-cameo2";
 /// The forces say where they come from.
 const PICKED_PEN: u8 = 7;
 const LAST_PEN: u8 = 9;
+const PICKED_SPEED: u8 = 3;
+const LAST_SPEED: u8 = 4;
 const TYPED_FOR_A: u8 = 21;
 const TYPED_FOR_B: u8 = 22;
 const TYPED_FOR_PEN: u8 = 23;
+const KEPT: u8 = 27;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Do {
@@ -34,6 +37,8 @@ enum Do {
     Material,
     Undo,
     OtherBlade,
+    /// A force typed for the picked pen, then "Keep for this pen".
+    Keep,
 }
 
 const ALL: [Do; 11] = [
@@ -51,6 +56,9 @@ const ALL: [Do; 11] = [
 ];
 
 struct Walk {
+    /// The pen "Keep for this pen" kept [`KEPT`] for since the last
+    /// [`Walk::fresh`], with its force of before.
+    kept: Option<(String, u8)>,
     s: Session,
     m: MachineId,
     a: String,
@@ -65,6 +73,10 @@ impl Walk {
     /// A new design with one blade step of copy paper, and blade A in the
     /// machine.
     fn fresh(&mut self) {
+        if let Some((pen, force)) = self.kept.take() {
+            let force = ToolChange::Force(force);
+            self.s.change_tool(&self.m, &pen, force).unwrap();
+        }
         if std::mem::take(&mut self.other_in) {
             self.put_in(&self.a.clone());
         }
@@ -130,6 +142,25 @@ impl Walk {
                 self.set(json!({ "force": force }));
             }
             Do::Null => self.set(json!({ "force": null })),
+            Do::Keep => {
+                let step = self.step();
+                let Some(pen) = step.tool_id.filter(|_| step.tool == Tool::Pen) else {
+                    return;
+                };
+                self.set(json!({ "force": KEPT }));
+                let force = if pen == self.pen {
+                    PICKED_PEN
+                } else {
+                    LAST_PEN
+                };
+                let doc = self.s.doc().id();
+                self.s.keep_for_pen(doc, StepId(1)).unwrap();
+                self.kept = Some((pen, force));
+                // Keeping reads the machines file again.
+                if self.other_in {
+                    self.put_in(&self.b.clone());
+                }
+            }
             Do::Material => {
                 run(
                     &mut self.s,
@@ -147,6 +178,28 @@ impl Walk {
         }
     }
 
+    /// What `what` did to the step `before` that it must not.
+    fn broke(&self, what: Do, before: &Step) -> Option<String> {
+        let now = self.step();
+        let picked = |s: &Step| s.tool == Tool::Pen && s.tool_id.is_some();
+        let of = |s: &Step| (s.speed, s.force);
+        if what == Do::Material && picked(before) && of(&now) != of(before) {
+            return Some(format!(
+                "a material changed a picked pen from {:?} to {:?}",
+                of(before),
+                of(&now)
+            ));
+        }
+        // The speed of the other pen is never taken along.
+        let speed = if now.tool_id.as_ref() == Some(&self.pen) {
+            PICKED_SPEED
+        } else {
+            LAST_SPEED
+        };
+        (picked(&now) && now.speed != Some(speed))
+            .then(|| format!("a picked pen with speed {:?}", now.speed))
+    }
+
     /// What is wrong with the step now.
     fn wrong(&mut self) -> Option<String> {
         let step = self.step();
@@ -155,12 +208,13 @@ impl Walk {
         if step.tool == Tool::Pen {
             let fits = match (force, picked) {
                 (Some(TYPED_FOR_PEN), _) => true,
+                (Some(KEPT), Some(id)) => self.kept.as_ref().is_some_and(|k| k.0 == id),
                 (Some(f), Some(id)) if id == self.pen => f == PICKED_PEN,
                 (Some(f), Some(_)) => f == LAST_PEN,
                 (None, Some(_)) => false,
                 // A pen nobody picked: its own value, or the material's
                 // when the person asks for that.
-                (Some(f), None) => [PICKED_PEN, LAST_PEN, 10].contains(&f),
+                (Some(f), None) => [PICKED_PEN, LAST_PEN, KEPT, 10].contains(&f),
                 (None, None) => true,
             };
             let speed_missing = picked.is_some() && step.speed.is_none();
@@ -193,16 +247,16 @@ fn walk() -> (common::Dirs, Walk) {
     };
     let b = s.add_tool(&m, blade, Some(45.0)).unwrap();
     let a = s.machines.get(&m).unwrap().tools[0].id.clone();
-    let mut add_pen = |name: &str, force| {
+    let mut add_pen = |name: &str, speed, force| {
         let pen = NewTool::Pen {
             name: name.into(),
-            speed: 3,
+            speed,
             force,
         };
         s.add_tool(&m, pen, None).unwrap()
     };
-    let pen = add_pen("Gel", PICKED_PEN);
-    let last = add_pen("Fineliner", LAST_PEN);
+    let pen = add_pen("Gel", PICKED_SPEED, PICKED_PEN);
+    let last = add_pen("Fineliner", LAST_SPEED, LAST_PEN);
     s.put_tool_in(&m, &last).unwrap();
     s.put_tool_in(&m, &a).unwrap();
     let preset = s.profiles.plotter(GPGL).unwrap();
@@ -214,46 +268,68 @@ fn walk() -> (common::Dirs, Walk) {
         pen,
         preset,
         other_in: false,
+        kept: None,
     };
     (d, walk)
 }
 
-/// Every sequence of four things.
+/// Every sequence of four things, and of three with "Keep for this pen",
+/// which writes the machines file each time.
 #[test]
 fn no_sequence_leaves_a_step_with_the_force_of_another_tool() {
+    let mut with_keep = ALL.to_vec();
+    with_keep.push(Do::Keep);
     let wrong: Vec<String> = std::thread::scope(|scope| {
-        let parts: Vec<_> = (ALL.chunks(3))
-            .map(|firsts| scope.spawn(|| sequences(firsts)))
-            .collect();
+        let four = (ALL.chunks(3)).map(|firsts| scope.spawn(|| sequences(firsts, &ALL, 4)));
+        let mut parts: Vec<_> = four.collect();
+        parts.push(scope.spawn(|| sequences(&with_keep, &with_keep, 3)));
         (parts.into_iter())
             .flat_map(|p| p.join().unwrap())
             .collect()
     });
+    // One line for each kind of fault.
+    let mut kinds: Vec<&String> = Vec::new();
+    for line in &wrong {
+        let why = |l: &str| l.split_once(": ").map(|x| x.1.to_string());
+        if !kinds.iter().any(|k| why(k) == why(line)) {
+            kinds.push(line);
+        }
+    }
     assert!(
         wrong.is_empty(),
-        "{} sequences, of each part the first of a kind:\n{}",
+        "{} sequences:\n{}",
         wrong.len(),
-        wrong
+        kinds
             .iter()
             .take(30)
-            .cloned()
+            .map(|l| l.as_str())
             .collect::<Vec<_>>()
             .join("\n")
     );
 }
 
-/// The faults of every sequence that starts with one of `firsts`.
-fn sequences(firsts: &[Do]) -> Vec<String> {
+/// The faults of every sequence of `length` of `actions` that starts with
+/// one of `firsts`. With "Keep for this pen" among them only the sequences
+/// that have it, the others are walked without.
+fn sequences(firsts: &[Do], actions: &[Do], length: u32) -> Vec<String> {
     let (_d, mut w) = walk();
     let mut wrong = Vec::new();
+    let keeps = actions.contains(&Do::Keep);
     for &first in firsts {
-        for n in 0..ALL.len().pow(3) {
-            let k = ALL.len();
-            let did = [first, ALL[n / (k * k)], ALL[n / k % k], ALL[n % k]];
+        for mut n in 0..actions.len().pow(length - 1) {
+            let mut did = vec![first];
+            for _ in 1..length {
+                did.push(actions[n % actions.len()]);
+                n /= actions.len();
+            }
+            if keeps && !did.contains(&Do::Keep) {
+                continue;
+            }
             w.fresh();
-            for (i, what) in did.into_iter().enumerate() {
+            for (i, &what) in did.iter().enumerate() {
+                let before = w.step();
                 w.apply(what);
-                if let Some(why) = w.wrong() {
+                if let Some(why) = w.broke(what, &before).or_else(|| w.wrong()) {
                     wrong.push(format!("{:?}: {why}", &did[..=i]));
                     break;
                 }

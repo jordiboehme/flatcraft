@@ -1342,8 +1342,10 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                     (Some(rows), None) => {
                         let (name, key, setting, value, preset, range) = rows[i];
                         let note = (setting == Setting::Speed).then_some(eleven).flatten();
-                        let n =
-                            bar_number(ui, name, setting, (value, unset(i)), preset, range, note);
+                        // Typed again, the same number says whose it is.
+                        let again = snap.unsettled.is_some() && value.is_some();
+                        let value = (value, unset(i), again);
+                        let n = bar_number(ui, name, setting, value, preset, range, note);
                         if let Some(v) = n.set {
                             set.push((key, v));
                         }
@@ -1426,7 +1428,7 @@ pub struct BarNumber {
 /// A number field of the bar: its label, the field, and the change dot
 /// while `value` differs from the material's `preset`. Unset, the field
 /// shows `unset` when given (what the step cuts with), else `preset`.
-/// `note` is a line
+/// With `again`, the number typed again counts as typed. `note` is a line
 /// the card adds in the warning colour (the clamped speed). The field's card
 /// says what it does and its range; while it is changed, the card also
 /// has a button that puts the preset back.
@@ -1434,7 +1436,7 @@ pub fn bar_number(
     ui: &mut Ui,
     label_text: &str,
     setting: Setting,
-    (value, unset): (Option<f64>, Option<f64>),
+    (value, unset, again): (Option<f64>, Option<f64>, bool),
     preset: f64,
     (lo, hi): (f64, f64),
     note: Option<&str>,
@@ -1455,7 +1457,7 @@ pub fn bar_number(
         let field = Field::plain().integer().range(lo, hi);
         let width = super::ribbon::field_width(ui, &format!("{}", shown.round()))
             .max(super::ribbon::field_width(ui, WIDEST_NUMBER));
-        let spec = Number::new(field).width(width);
+        let spec = Number::new(field).width(width).again(again);
         let spec = if setting == Setting::Speed {
             spec.clamp()
         } else {
@@ -1479,7 +1481,7 @@ pub fn bar_number(
             label_text.to_string()
         };
         set_name(ui, &r, &name);
-        if typed && v.round() != shown.round() {
+        if typed && (v.round() != shown.round() || again) {
             out = Some(Some(v.round()));
         }
         change_dot(ui, changed);

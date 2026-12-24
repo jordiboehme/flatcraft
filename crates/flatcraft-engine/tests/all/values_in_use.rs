@@ -481,3 +481,57 @@ fn undo_is_as_it_always_was_on_one_machine() {
         }
     }
 }
+
+/// The pen "Gel" (speed 3, force 7) of Kitchen, picked for the step.
+fn gel_on_the_step(s: &mut Session, kitchen: &MachineId) -> String {
+    let pen = NewTool::Pen {
+        name: "Gel".into(),
+        speed: 3,
+        force: 7,
+    };
+    // A tool is added to the machines file.
+    let dir = s.config_dir.clone();
+    s.machines.save(&dir).unwrap();
+    let gel = s.add_tool(kitchen, pen, None).unwrap();
+    run(
+        s,
+        "steps.set",
+        json!({ "id": 1, "tool": "pen", "tool_id": gel }),
+    );
+    gel
+}
+
+/// Which blade is in has nothing to do with what a pen draws with.
+#[test]
+fn another_blade_takes_no_value_from_a_pen() {
+    let d = dirs();
+    let (mut s, _, ids) = two(&d);
+    gel_on_the_step(&mut s, &ids[0]);
+    set(&mut s, json!({ "speed": 2, "force": 15 }));
+    set(&mut s, json!({ "force": 16 }));
+    let sixty = NewTool::Blade {
+        angle_deg: 60.0,
+        offset_mm: 0.4,
+        name: "60° blade".into(),
+    };
+    let sixty = s.add_tool(&ids[0], sixty, Some(45.0)).unwrap();
+    s.put_tool_in(&ids[0], &sixty).unwrap();
+    let reply = agent(&mut s, "edit.undo");
+    assert_eq!((values(&s).0, values(&s).1), (Some(2), Some(15)), "{reply}");
+}
+
+/// A value that is left out and comes back as the pen's own, the same, was
+/// not left out.
+#[test]
+fn a_pen_value_that_comes_back_the_same_is_not_said_to_be_left_out() {
+    let d = dirs();
+    let (mut s, doc, ids) = two(&d);
+    gel_on_the_step(&mut s, &ids[0]);
+    set(&mut s, json!({ "force": 19 }));
+    s.pick_machine(doc, Some(ids[1].clone()));
+    // Back to the pen's 7, which was only in use in Kitchen.
+    let reply = agent(&mut s, "edit.undo");
+    assert_eq!(values(&s).1, Some(7), "{reply}");
+    assert_eq!(reply["cleared_overrides"], Value::Null, "{reply}");
+    assert!(s.take_left_out().is_empty());
+}

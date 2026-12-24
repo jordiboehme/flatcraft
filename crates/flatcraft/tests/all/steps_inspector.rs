@@ -955,3 +955,80 @@ fn a_swatch_click_wins_over_the_open_picker() {
         assert_eq!(undo_len(&s), undo + steps, "{name}");
     }
 }
+
+/// File Output with a second blade, "60° blade".
+fn second_blade(s: &SharedSession) -> String {
+    let mut g = s.lock().unwrap();
+    let m = g.machines.list[0].id.clone();
+    let new = flatcraft_engine::machine_tools::NewTool::Blade {
+        angle_deg: 60.0,
+        offset_mm: 0.4,
+        name: "60° blade".into(),
+    };
+    let sixty = g.add_tool(&m, new, None).unwrap();
+    drop(g);
+    exec(
+        s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    sixty
+}
+
+#[test]
+fn a_blade_without_a_cap_dims_the_blade_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    two_steps(&s);
+    let sixty = second_blade(&s);
+    let mut h = prepare(&dir, &s);
+    let off = |h: &AppHarness| {
+        h.get_by_label(job::BLADE_SETTING)
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(!off(&h), "the ratchet blade has a cap");
+    exec(&s, "steps.set", json!({ "id": 2, "tool_id": sixty }));
+    h.run_plan();
+    assert!(off(&h));
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.get_by_label(job::BLADE_SETTING).hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_by_label_contains(flatcraft_engine::materials::NO_NUMBERED_CAP)
+            .is_some()
+    );
+}
+
+/// A force typed for one blade and typed again, the same number, is said
+/// for the blade of now; and nothing happens when it is that already.
+#[test]
+fn the_same_number_typed_again_is_for_the_blade_of_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    two_steps(&s);
+    let sixty = second_blade(&s);
+    exec(&s, "steps.set", json!({ "id": 2, "force": 21 }));
+    exec(&s, "steps.set", json!({ "id": 2, "tool_id": sixty }));
+    let mut h = prepare(&dir, &s);
+    for bar in [false, true] {
+        exec(&s, "steps.set", json!({ "id": 2, "force": 21 }));
+        s.lock().unwrap().doc_mut().document.job.steps[1].values_for = None;
+        if bar {
+            to_cut(&mut h);
+        }
+        h.run_plan();
+        let undo = undo_len(&s);
+        type_into(&mut h, "Force (modified)", "21");
+        assert_eq!(
+            step(&s, 2).values_for.as_deref(),
+            Some(&*sixty),
+            "bar: {bar}"
+        );
+        assert_eq!(undo_len(&s), undo + 1, "bar: {bar}");
+        type_into(&mut h, "Force (modified)", "21");
+        assert_eq!(undo_len(&s), undo + 1, "nothing left to say, bar: {bar}");
+    }
+}

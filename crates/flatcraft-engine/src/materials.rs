@@ -204,6 +204,18 @@ pub fn invented_values(step: &Step, m: &MaterialProfile) -> bool {
 /// Why "Save as my setting" is dimmed while [`invented_values`] holds.
 pub const NOTHING_TO_SAVE: &str = "FlatCraft knows nothing about this material on this machine yet, so there are no values to save. Cut a test or a force ladder first, or type the force that works in the cut values.";
 
+/// Why a step takes no cap setting while FlatCraft knows of no numbered cap
+/// on its blade ([`Session::numbered_cap`]).
+pub const NO_NUMBERED_CAP: &str = "FlatCraft does not know a numbered cap for this blade. Set it by hand and write it in the step's note.";
+
+/// Why "Save as my setting" is dimmed while the values of a step name no
+/// blade and the machine has several.
+pub fn save_unknown_blade_why(now: &str) -> String {
+    format!(
+        "FlatCraft does not know which blade the values of this step are for. Press \"These are for the {now}\" on the Job card in Prepare, or type them again."
+    )
+}
+
 /// Why "Save as my setting" is dimmed while the values of a step were typed
 /// for another blade ([`Session::values_of_other_blade`]).
 pub fn save_other_blade_why(was: &str, now: &str) -> String {
@@ -224,6 +236,8 @@ pub fn same_angle_guess(deg: f64) -> String {
 }
 
 /// The name of a blade the person added and removed since.
+/// A blade FlatCraft has no name for.
+pub(crate) const ANOTHER_BLADE: &str = "another blade";
 pub(crate) const REMOVED_BLADE: &str = "a blade you removed";
 
 /// The name of a blade of another machine that is called like the one here.
@@ -257,6 +271,7 @@ type ResolveKey = (
     Option<u32>,
     String,
     Option<(Option<MachineId>, String)>,
+    bool,
 );
 
 /// The material database of a session.
@@ -477,9 +492,39 @@ impl Session {
     /// blade.
     fn without_cap(&self, machine: Option<&MachineId>, blade: &str) -> bool {
         let listed = machine.and_then(|id| self.machines.get(id));
-        let capped = self.materials.data.blade(blade);
-        listed.is_some_and(|m| !m.tools.is_empty())
-            && capped.is_none_or(|b| b.depth_range.is_none())
+        // Today the material machine's blade alone says whether it has one.
+        let file = self.materials.data.blade(blade);
+        listed.is_some_and(|m| !m.tools.is_empty()) && file.is_none_or(|b| b.depth_range.is_none())
+    }
+
+    /// Whether a cap setting of `step` counts in a job on `plotter` (the
+    /// person's `machine`): false for a blade FlatCraft knows no numbered cap
+    /// of. It goes by the blade the step uses, also on a plotter without
+    /// material data. A machine without a list of tools stays as it was.
+    pub fn numbered_cap(
+        &self,
+        step: &Step,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> bool {
+        if step.tool != Tool::Blade {
+            return true;
+        }
+        let own = self.own_machine(plotter, machine);
+        let Some(m) = own.as_ref().and_then(|id| self.machines.get(id)) else {
+            return true;
+        };
+        let Some(tool) = self.tool_of(step, plotter, machine).id else {
+            return true;
+        };
+        let file = material_machine_of(&self.profiles, &m.profile_id)
+            .and_then(|model| self.materials.data.machine(&model));
+        match file {
+            Some(f) => !self.without_cap(own.as_ref(), blade_id(&tool, f)),
+            // No file to ask: the plotter's own blade keeps its cap, as
+            // without a list, and an added one has none.
+            None => !crate::machine_tools::is_added_blade(&tool),
+        }
     }
 
     /// The name of the blade `blade` (a blade id of a cut) for people: that
@@ -493,7 +538,7 @@ impl Session {
         match self.materials.data.blade(blade) {
             Some(b) => b.name.clone(),
             None if crate::machine_tools::is_added_blade(blade) => REMOVED_BLADE.into(),
-            None => blade.to_string(),
+            None => ANOTHER_BLADE.into(),
         }
     }
 
@@ -892,6 +937,7 @@ impl Session {
             plotter.id.clone(),
             self.target_of(step, plotter, machine)
                 .map(|t| (t.own, t.blade)),
+            !self.numbered_cap(step, plotter, machine),
         );
         let lock = || {
             self.materials
@@ -908,8 +954,8 @@ impl Session {
             }
         }
         let mut got = self.resolve_uncached(step, plotter, machine);
-        if let (Ok(m), Some((own, blade))) = (&mut got, &key.7)
-            && self.without_cap(own.as_ref(), blade)
+        if let Ok(m) = &mut got
+            && key.8
         {
             (m.no_cap, m.blade_depth) = (true, None);
         }

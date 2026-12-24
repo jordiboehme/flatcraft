@@ -362,10 +362,7 @@ fn the_check_names_the_tool() {
     };
     assert_eq!(line(1), "Take out the 45° blade and put in the 60° blade.");
     assert_eq!(line(2), "Take out the 60° blade and put in Fineliner 0.4.");
-    assert_eq!(
-        line(3),
-        "Take out Fineliner 0.4 and put in the 60° blade (set to 3)."
-    );
+    assert_eq!(line(3), "Take out Fineliner 0.4 and put in the 60° blade.");
     // The machine knows what is in it before the first step.
     assert_eq!(swap(&hand_actions(&job.previous, &job, 0)), None);
     b.s.put_tool_in(&b.m.clone(), &fine).unwrap();
@@ -474,17 +471,16 @@ fn the_swap_comes_after_the_note_and_before_the_cap() {
         got[..2],
         [
             "Mind the cat.",
-            "Take out the 45° blade and put in the 60° blade (set to 3)."
+            "Take out the 45° blade and put in the 60° blade."
         ]
     );
     assert!(got[2].starts_with("Load "), "{got:?}");
     assert!(got[3].starts_with("Unload the mat"), "{got:?}");
     assert_eq!(got.len(), 4);
+    // The added blade has no numbered cap to turn.
     let got = lines(2);
-    assert_eq!(
-        got[..2],
-        ["Mind the cat.", "Turn the blade cap from 3 to 5."]
-    );
+    assert_eq!(got[0], "Mind the cat.");
+    assert!(got[1].starts_with("Load "), "{got:?}");
 }
 
 #[test]
@@ -1901,17 +1897,19 @@ fn the_cap_of_another_blade_is_not_named() {
     b.s.put_tool_in(&m, &sixty).unwrap();
     b.cuts_with(&sixty);
     assert_eq!(cap(&b), None, "put in on the Machine tab");
-    b.s.put_tool_in(&m, &sixty).unwrap();
-    // The same after a job with the list, and for a removed blade.
+    b.s.put_tool_in(&m, &first).unwrap();
+    b.cuts_with(&first);
+    // The same after a job with the list.
     b.step_mut(1).blade_setting = Some(3);
     b.run(b.frozen());
     b.step_mut(1).blade_setting = Some(5);
     assert_eq!(cap(&b), turned);
-    assert_eq!(cap(&b.window_like(&sixty)), turned, "after a restart");
-    b.s.remove_tool(&m, &sixty).unwrap();
-    b.cuts_with(&first);
-    assert_eq!(cap(&b), None, "removed");
-    assert_eq!(cap(&b.window_like(&first)), None, "removed, restart");
+    assert_eq!(cap(&b.window_like(&first)), turned, "after a restart");
+    // An added blade has no numbered cap to turn.
+    b.cuts_with(&sixty);
+    b.s.put_tool_in(&m, &sixty).unwrap();
+    assert_eq!(cap(&b), None);
+    assert_eq!(cap(&b.window_like(&sixty)), None, "restart");
 }
 
 #[test]
@@ -2285,5 +2283,18 @@ fn a_pen_known_by_name_is_remembered_after_a_job() {
     // The blade goes back in.
     let first = b.first();
     b.s.put_tool_in(&b.m.clone(), &first).unwrap();
+    assert_eq!(b.saved().remembered.gone, None);
+}
+
+#[test]
+fn removing_the_pen_known_by_name_forgets_it_too() {
+    let mut b = bench(JINKA);
+    b.blade(60.0, 0.38);
+    pen_of_elsewhere(&mut b, "Fineliner 0.4");
+    b.run(b.frozen());
+    let listed = b.pen("Fineliner 0.4");
+    b.s.remove_tool(&b.m.clone(), &listed).unwrap();
+    let held = b.saved().holds().unwrap();
+    assert_eq!((held.tool, held.id), (Tool::Blade, Some(b.first())));
     assert_eq!(b.saved().remembered.gone, None);
 }

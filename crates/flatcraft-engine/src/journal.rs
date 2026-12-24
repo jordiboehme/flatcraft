@@ -506,6 +506,7 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
         let depth = l
             .blade_depth
             .filter(|_| step.tool != Tool::Pen && step.blade_setting.is_some())
+            .filter(|_| s.numbered_cap(step, &plotter, machine.as_ref()))
             .filter(|_| l.blade.is_some());
         if hpgl {
             // The VS belongs to the preset, and the step's speed is

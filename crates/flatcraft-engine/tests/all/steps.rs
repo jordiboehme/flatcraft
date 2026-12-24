@@ -1350,7 +1350,11 @@ fn keep_for_this_pen() {
     s.keep_for_pen(doc, StepId(1)).unwrap();
     let tool = |s: &Session| s.machines.get(&m).unwrap().tool(&gel).cloned().unwrap();
     assert_eq!((tool(&s).speed, tool(&s).force), (Some(2), Some(15)));
-    assert_eq!(s.doc().document.job, job);
+    // Nothing of the step changes but what null brings back.
+    let mut kept = job.clone();
+    let like = kept.steps[0].tool_like.as_mut().unwrap();
+    (like.speed, like.force) = (Some(2), Some(15));
+    assert_eq!(s.doc().document.job, kept);
     assert_eq!(s.doc().undo.undo_len(), undo);
     // It is in the file.
     let file = Machines::read(d.config.path()).unwrap();
@@ -1359,7 +1363,7 @@ fn keep_for_this_pen() {
     run(&mut s, "steps.set", json!({ "id": 1, "force": null }));
     run(&mut s, "steps.set", json!({ "id": 1, "speed": 4 }));
     s.keep_for_pen(doc, StepId(1)).unwrap();
-    assert_eq!((tool(&s).speed, tool(&s).force), (Some(4), Some(7)));
+    assert_eq!((tool(&s).speed, tool(&s).force), (Some(4), Some(15)));
     // Out of the range of the machine: nothing is kept.
     s.doc_mut().document.job.steps[0].force = Some(38);
     assert!(
@@ -1367,7 +1371,7 @@ fn keep_for_this_pen() {
             .unwrap_err()
             .contains("force")
     );
-    assert_eq!(tool(&s).force, Some(7));
+    assert_eq!(tool(&s).force, Some(15));
     // Only for a pen step with a pen of the list.
     run(
         &mut s,
@@ -1943,4 +1947,125 @@ fn a_preview_of_nothing_still_names_the_tool() {
     let r = run(&mut s, "job.preview", json!({}));
     assert_eq!(r["ready"], false, "{r}");
     assert_eq!(r["tool"]["id"], json!(sixty), "{r}");
+}
+
+#[test]
+fn a_material_leaves_the_values_of_a_picked_pen() {
+    let d = dirs();
+    let (mut s, m) = file_output(&d);
+    let gel = pen(&mut s, &m, "Gel", 3, 7);
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "tool": "pen", "tool_id": gel, "speed": 2, "force": 15 }),
+    );
+    let r = run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "cardstock-heavy" }),
+    );
+    assert_eq!(r["cleared_overrides"], json!([]), "{r}");
+    assert_eq!(own(&s, 0), (Some(2), Some(15)));
+    // Kept for the pen, null gives them back.
+    let doc = s.doc().id();
+    let undo = s.doc().undo.undo_len();
+    s.keep_for_pen(doc, StepId(1)).unwrap();
+    assert_eq!(s.doc().undo.undo_len(), undo, "no undo step");
+    let r = run(
+        &mut s,
+        "job.set_overrides",
+        json!({ "speed": null, "force": null }),
+    );
+    assert_eq!((&r["speed"], &r["force"]), (&json!(2), &json!(15)), "{r}");
+    // Passes are the material's matter also for a pen step.
+    run(&mut s, "job.set_overrides", json!({ "passes": 2 }));
+    let r = run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
+    assert_eq!(r["cleared_overrides"], json!(["passes"]), "{r}");
+}
+
+/// The same number given again says which blade it is for.
+#[test]
+fn a_value_given_again_is_of_the_blade_of_now() {
+    let d = dirs();
+    let (mut s, m) = file_output(&d);
+    blade(&mut s, &m, 60.0, "60° blade");
+    for command in ["job.set_overrides", "steps.set"] {
+        let step = &mut s.doc_mut().document.job.steps[0];
+        step.force = Some(20);
+        step.values_for = None;
+        assert!(row(&mut s, 1)["values_note"].is_string());
+        let mut what = json!({ "force": 20 });
+        if command == "steps.set" {
+            what["id"] = json!(1);
+        }
+        run(&mut s, command, what);
+        let r = row(&mut s, 1);
+        assert_eq!(r["values_for"], "Ratchet blade", "{command}: {r}");
+        assert_eq!(r["values_note"], Value::Null, "{command}: {r}");
+    }
+}
+
+#[test]
+fn a_blade_without_a_cap_takes_no_cap_setting() {
+    let d = dirs();
+    let (mut s, m) = file_output(&d);
+    let sixty = blade(&mut s, &m, 60.0, "60° blade");
+    run(&mut s, "steps.set", json!({ "id": 1, "blade_setting": 3 }));
+    run(&mut s, "steps.set", json!({ "id": 1, "tool_id": sixty }));
+    let before = s.doc().document.job.clone();
+    let why = "FlatCraft does not know a numbered cap for this blade. Set it by hand and write it in the step's note.";
+    for (command, what) in [
+        ("steps.set", json!({ "id": 1, "blade_setting": 4 })),
+        (
+            "steps.apply",
+            json!({ "steps": [{ "id": 1, "blade_setting": 4 }] }),
+        ),
+    ] {
+        assert_eq!(refused(&mut s, command, what), why);
+    }
+    assert_eq!(s.doc().document.job, before, "it stays for the way back");
+    // Picked in the same call counts.
+    assert_eq!(
+        refused(
+            &mut s,
+            "steps.set",
+            json!({ "id": 1, "tool_id": sixty, "blade_setting": 4 })
+        ),
+        why
+    );
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "tool_id": "silhouette-ratchet", "blade_setting": 4 }),
+    );
+    run(&mut s, "steps.set", json!({ "id": 1, "tool_id": sixty }));
+    let r = run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "blade_setting": null }),
+    );
+    assert_eq!(r["blade_setting"], Value::Null, "{r}");
+}
+
+#[test]
+fn the_hand_actions_turn_no_cap_a_blade_does_not_have() {
+    let d = dirs();
+    let (mut s, m) = file_output(&d);
+    let sixty = blade(&mut s, &m, 60.0, "60° blade");
+    run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    let id = run(&mut s, "steps.add", json!({ "after": 1, "tool": "blade" }))["id"].clone();
+    let n = id.as_u64().unwrap() as u32;
+    let step = s.doc_mut().document.job.step_mut(StepId(n)).unwrap();
+    step.blade_setting = Some(3);
+    step.tool_id = Some(sixty);
+    let lines = row(&mut s, n.into())["hand_actions"].to_string();
+    assert!(lines.contains("put in the 60° blade."), "{lines}");
+    assert!(!lines.contains("set to"), "{lines}");
+}
+
+#[test]
+fn a_blade_nobody_knows_has_no_raw_id() {
+    let d = dirs();
+    let (s, m) = file_output(&d);
+    assert_eq!(s.blade_name(Some(&m), "first-blade"), "another blade");
 }

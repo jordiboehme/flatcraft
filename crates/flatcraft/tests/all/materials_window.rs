@@ -5728,3 +5728,52 @@ fn values_of_another_blade_are_not_saved_as_my_setting() {
     h.run_plan();
     assert!(!disabled_button(&h, text::SAVE_SETTING), "Materials");
 }
+
+/// Values that name no blade are no setting either while the machine has
+/// several: the person says which blade they are for.
+#[test]
+fn values_of_no_blade_are_saved_once_the_person_says_the_blade() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let m = file_output(&s);
+    run_cmd(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    set_material(&s, "copy-paper");
+    run_cmd(&s, "job.set_overrides", json!({ "force": 12 }));
+    {
+        let mut g = s.lock().unwrap();
+        let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            angle_deg: 60.0,
+            offset_mm: 0.4,
+            name: "60° blade".into(),
+        };
+        g.add_tool(&m, new, None).unwrap();
+    }
+    let mut h = tall(&dir, &s);
+    select_none(&s);
+    to_layout(&mut h);
+    h.run_plan();
+    quick_cards(&mut h);
+    press(&mut h, "Advanced");
+    let why = flatcraft_engine::materials::save_unknown_blade_why("Ratchet blade");
+    assert!(disabled_button(&h, text::SAVE_SETTING));
+    assert!(card_says(&mut h, Role::Button, text::SAVE_SETTING, &why));
+    let button = "These are for the Ratchet blade";
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        button,
+        "FlatCraft then knows which blade this speed and force are for and can keep them as your setting."
+    ));
+    let undo = s.lock().unwrap().doc().undo.undo_len();
+    press(&mut h, button);
+    assert_eq!(s.lock().unwrap().doc().undo.undo_len(), undo + 1);
+    let step = active_step(&s);
+    assert_eq!((step.force, step.values_for.is_some()), (Some(12), true));
+    assert!(!disabled_button(&h, text::SAVE_SETTING));
+    assert!(h.query_by_label(button).is_none());
+}

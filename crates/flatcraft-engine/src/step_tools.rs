@@ -9,7 +9,7 @@ use flatcraft_device::{KnifeCompensation, PlotterProfile};
 
 use crate::machine_tools::MachineTool;
 use crate::machines::{Machine, MachineId};
-use crate::materials::REMOVED_BLADE;
+use crate::materials::{ANOTHER_BLADE, REMOVED_BLADE};
 use crate::session::{CommandError, Session};
 
 /// The tool a step uses.
@@ -172,6 +172,26 @@ pub fn tool_named<'a>(m: &'a Machine, kind: Tool, wanted: &str) -> Result<&'a Ma
 
 /// Why no tool can be picked for a step of a machine without a list.
 pub const NO_LIST: &str = "This machine has no tools to pick. Only the person adds them, on the Machine tab with \"Add tool...\". Until then a step uses the blade in the machine, or any pen.";
+
+/// What [`Session::unsettled_values`] finds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnsettledValues {
+    /// Typed for another blade; both as they stand in a sentence.
+    Other { was: String, now: String },
+    /// They name no blade while the machine has several. `now` is the name
+    /// of the blade the step cuts with.
+    Unknown { now: String },
+}
+
+impl UnsettledValues {
+    /// Why "Save as my setting" is dimmed.
+    pub fn save_why(&self) -> String {
+        match self {
+            Self::Other { was, now } => crate::materials::save_other_blade_why(was, now),
+            Self::Unknown { now } => crate::materials::save_unknown_blade_why(now),
+        }
+    }
+}
 
 /// The blade the typed values of a blade step are of ([`Session::values_note`]).
 enum TypedBlade {
@@ -374,22 +394,22 @@ impl Session {
         }
     }
 
-    /// The blade the values of `step` were typed for and the one it cuts
-    /// with, as they stand in a sentence, when they are two blades: the
-    /// values of one are no setting of the other.
-    pub fn values_of_other_blade(
+    /// Why the typed values of `step` are no setting of the blade it cuts
+    /// with yet, when [`Session::values_note`] says something.
+    pub fn unsettled_values(
         &self,
         step: &Step,
         plotter: &PlotterProfile,
         machine: Option<&MachineId>,
-    ) -> Option<(String, String)> {
+    ) -> Option<UnsettledValues> {
         self.values_note(step, plotter, machine).1?;
         match self.typed_blade(step, plotter, machine) {
-            TypedBlade::Other { was, article, now } => Some((
-                format!("{article}{was}"),
-                now.map_or_else(|| "another blade".into(), |now| format!("the {now}")),
-            )),
-            _ => None,
+            TypedBlade::Other { was, article, now } => Some(UnsettledValues::Other {
+                was: format!("{article}{was}"),
+                now: now.map_or_else(|| ANOTHER_BLADE.into(), |now| format!("the {now}")),
+            }),
+            TypedBlade::Unknown { now } => Some(UnsettledValues::Unknown { now }),
+            TypedBlade::Nothing | TypedBlade::Fits { .. } => None,
         }
     }
 
@@ -425,8 +445,9 @@ impl Session {
             (Some(tool), ..) => (tool.name.clone(), "the "),
             (None, Some(_), _) => (REMOVED_BLADE.to_string(), ""),
             (None, None, Some(name)) => (name.to_string(), "the "),
-            (None, None, None) if crate::machine_tools::is_added_blade(typed) => {
-                ("another blade".to_string(), "")
+            // No name for it anywhere.
+            (None, None, None) if self.materials.data.blade(typed).is_none() => {
+                (ANOTHER_BLADE.to_string(), "")
             }
             (None, None, None) => (self.blade_name(own.as_ref(), typed), "the "),
         };

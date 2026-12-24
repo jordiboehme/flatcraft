@@ -183,19 +183,21 @@ pub(crate) fn put_label(step: &mut Step, m: &MaterialLabel) {
 }
 
 /// Gives `step` the material `m` and clears its speed, force and passes
-/// overrides, which were meant for the old one. Returns the names of the
-/// overrides it cleared, in the order speed, force, passes. The same
-/// material again changes nothing.
+/// overrides, which were meant for the old one. A picked pen keeps its speed
+/// and force, typed ones too: it draws the same on every material. Returns
+/// the names of the overrides it cleared, in the order speed, force, passes.
+/// The same material again changes nothing.
 pub(crate) fn put_material(step: &mut Step, m: &MaterialLabel) -> Vec<&'static str> {
     let mut cleared = Vec::new();
     if step.material_id == m.id {
         return cleared;
     }
     put_label(step, m);
-    if step.speed.take().is_some() {
+    let pen = step.tool == flatcraft_core::document::Tool::Pen && step.tool_id.is_some();
+    if !pen && step.speed.take().is_some() {
         cleared.push("speed");
     }
-    if step.force.take().is_some() {
+    if !pen && step.force.take().is_some() {
         cleared.push("force");
     }
     if step.passes.take().is_some() {
@@ -244,7 +246,7 @@ command!(
     mutates: true,
     params: MaterialParams,
     run: run_set_material,
-    description: "Sets the material of a step of the active document: step (an id from steps.list), default the active step. The material gives speed, force and passes unless job.set_overrides overrides them. A different material clears the speed, force and passes overrides, in the same undo step; the same material again changes nothing. id is a type, a product or one of the person's own materials (see materials.list). Returns {material_id, cleared_overrides: [name] (in the order speed, force, passes), your_setting (the person's own values that worked last time on the job's machine: {speed, force, passes, blade_depth, record_id, at, month}, or null), suggestion (FlatCraft's suggestion on that machine, as materials.list shows it, with its note when the values are from another blade, or null; both null on an export plotter)}. Without overrides the step cuts with your setting, else the suggestion.",
+    description: "Sets the material of a step of the active document: step (an id from steps.list), default the active step. The material gives speed, force and passes unless job.set_overrides overrides them. A different material clears the speed, force and passes overrides, in the same undo step; the same material again changes nothing. A step with a picked pen keeps its speed and force: a pen draws the same on every material. id is a type, a product or one of the person's own materials (see materials.list). Returns {material_id, cleared_overrides: [name] (in the order speed, force, passes), your_setting (the person's own values that worked last time on the job's machine: {speed, force, passes, blade_depth, record_id, at, month}, or null), suggestion (FlatCraft's suggestion on that machine, as materials.list shows it, with its note when the values are from another blade, or null; both null on an export plotter)}. Without overrides the step cuts with your setting, else the suggestion.",
 );
 
 fn run_set_media(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, CommandError> {
@@ -546,7 +548,7 @@ command!(
     mutates: true,
     params: OverridesParams,
     run: run_set_overrides,
-    description: "Overrides the material's speed, force or passes for a step of the active document: step (an id from steps.list), default the active step. Values are checked against the plotter's speed_range, force_range and passes_range (Cameo 2: speed 1-10, force 1-33, passes 1-20). Fields you leave out stay as they are; a field set to null removes that override, so the material value applies again; clear: true first removes all overrides. A step with a picked pen never has an empty speed or force: null and clear give the pen's own values back. Returns {speed, force, passes, values_for (null, or the name of the blade the values were typed for), values_note (null, or that they are of another blade than the step cuts with, or of no blade FlatCraft knows: tell the person)}, where a null value means the material value.",
+    description: "Overrides the material's speed, force or passes for a step of the active document: step (an id from steps.list), default the active step. Values are checked against the plotter's speed_range, force_range and passes_range (Cameo 2: speed 1-10, force 1-33, passes 1-20). Fields you leave out stay as they are; a value given again, the same number too, is said for the blade the step cuts with now (values_for); a field set to null removes that override, so the material value applies again; clear: true first removes all overrides. A step with a picked pen never has an empty speed or force: null and clear give the pen's own values back. Returns {speed, force, passes, values_for (null, or the name of the blade the values were typed for), values_note (null, or that they are of another blade than the step cuts with, or of no blade FlatCraft knows: tell the person)}, where a null value means the material value.",
 );
 
 #[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]

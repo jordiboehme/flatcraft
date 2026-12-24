@@ -820,8 +820,8 @@ fn job_context(
             Some(text::other_blade(&shown, &step))
         }),
         save_why: s.destination(doc_id).ok().and_then(|to| {
-            let (was, now) = s.values_of_other_blade(st, &to.plotter, to.machine_id())?;
-            Some(materials::save_other_blade_why(&was, &now))
+            let unsettled = s.unsettled_values(st, &to.plotter, to.machine_id())?;
+            Some(unsettled.save_why())
         }),
         machine: doc_machine,
         values: CutValues {

@@ -1760,9 +1760,9 @@ pub struct Snapshot {
     pub setting: flatcraft_materials::setting::SettingState,
     /// The blade of the active step, by the id its cuts have.
     pub blade: Option<String>,
-    /// Why "Save as my setting" is dimmed: the step's values were typed for
-    /// another blade than it cuts with.
-    pub save_why: Option<String>,
+    /// The active step's typed values are of another blade than it cuts
+    /// with, or of none that is known.
+    pub unsettled: Option<flatcraft_engine::step_tools::UnsettledValues>,
     /// FlatCraft's suggestion for the same: the Job card's second line,
     /// whose values [`Snapshot::material_default`] holds without a
     /// setting.
@@ -2903,12 +2903,10 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         rate_log = Arc::clone(&cut_log);
         let job_lines =
             cards_cache.lines(&s, active_step, plotter.as_ref(), values.as_ref(), &cut_log);
-        let save_why = s.destination(st.id()).ok().and_then(|to| {
-            let (was, now) = s.values_of_other_blade(active_step, &to.plotter, to.machine_id())?;
-            Some(flatcraft_engine::materials::save_other_blade_why(
-                &was, &now,
-            ))
-        });
+        let unsettled = s
+            .destination(st.id())
+            .ok()
+            .and_then(|to| s.unsettled_values(active_step, &to.plotter, to.machine_id()));
         let mat_warning = mat_warning.flatten();
         let trace_source_changed = trace.as_mut().is_some_and(|d| {
             d.doc_id == st.id()
@@ -3430,7 +3428,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             picks: cards_cache.picks(&s, values.as_ref(), &cut_log),
             setting: job_lines.setting,
             blade: job_lines.blade,
-            save_why,
+            unsettled,
             suggestion: job_lines.suggestion,
             type_hint: job_lines.type_hint,
             machine: job_lines.machine,
