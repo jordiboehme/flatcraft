@@ -731,6 +731,30 @@ fn the_blade_in_the_list_is_the_blade_of_the_job() {
     assert_eq!(s.blade_for(&preset, Some(&m)), Some(sixty));
 }
 
+/// The list keeps `first-blade` when File Output writes another format from
+/// now on: there it is the first blade of the machine file.
+#[test]
+fn the_first_blade_is_that_of_the_new_format() {
+    let d = dirs();
+    let mut s = session(&d);
+    let m = s.machines.file_output(&s.profiles).unwrap().id.clone();
+    s.machines.put_profile(&m, "file-output-hpgl");
+    s.machines.save(d.config.path()).unwrap();
+    s.add_tool(&m, pen("Fineliner"), None).unwrap();
+    assert_eq!(in_it(s.machines.get(&m).unwrap()), FIRST_BLADE);
+    assert_eq!(s.machine_blade(&m), None);
+    let gpgl = "file-output-gpgl-cameo2";
+    s.machines.put_profile(&m, gpgl);
+    run(&mut s, "job.set_plotter", json!({ "id": gpgl }));
+    run(&mut s, "job.set_material", json!({ "id": PAPER }));
+    assert_eq!(s.machine_blade(&m).as_deref(), Some(RATCHET));
+    let doc = &s.doc().document;
+    let cuts = s.resolve_step(doc, doc.job.primary()).unwrap();
+    assert_eq!(cuts.source, flatcraft_materials::ValueSource::Suggestion);
+    // The tool itself stays the same one.
+    assert_eq!(in_it(s.machines.get(&m).unwrap()), FIRST_BLADE);
+}
+
 /// A force belongs to the blade that was in when it was typed, also when
 /// nothing else happened before the blade was changed.
 #[test]

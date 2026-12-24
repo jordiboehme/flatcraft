@@ -222,10 +222,12 @@ impl Machine {
     /// The blade id in the machine: that of the list, else the one set,
     /// else the machine file's first blade. Without a list the one set
     /// counts only when the machine file has it: FlatCraft 0.4.0 drops the
-    /// list and keeps the id of a blade that was in it.
+    /// list and keeps the id of a blade that was in it. The first blade of
+    /// a machine without a machine file is the first one of the file when
+    /// its preset has one now ([`blade_id`]).
     pub fn blade_of(&self, machine_file: &flatcraft_materials::model::MachineFile) -> String {
         self.blade_tool()
-            .map(|t| t.id.clone())
+            .map(|t| blade_id(&t.id, machine_file).to_string())
             .or_else(|| {
                 self.blade
                     .clone()
@@ -255,6 +257,21 @@ impl Machine {
     /// mark included.
     pub fn has_mark(&self) -> bool {
         self.mark().is_some()
+    }
+}
+
+/// The blade id the cuts of the tool `id` have on a machine with
+/// `machine_file`: its own, but [`FIRST_BLADE`] is the first blade of the
+/// file. File Output keeps it from a format without a machine file.
+///
+/// [`FIRST_BLADE`]: crate::machine_tools::FIRST_BLADE
+pub(crate) fn blade_id<'a>(
+    id: &'a str,
+    machine_file: &'a flatcraft_materials::model::MachineFile,
+) -> &'a str {
+    match machine_file.blades.first() {
+        Some(first) if id == crate::machine_tools::FIRST_BLADE => first,
+        _ => id,
     }
 }
 
