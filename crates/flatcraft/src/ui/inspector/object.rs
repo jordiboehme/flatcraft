@@ -1429,8 +1429,16 @@ fn source(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec
 // ---------------------------------------------------------------- hints
 
 /// What the hints are checked for: the document, its revision, the
-/// profiles' revision, the selection and where the job goes.
-type HintKey = (u64, u64, u64, Vec<u64>, flatcraft_engine::destination::Goes);
+/// profiles' revision, the selection, where the job goes and the materials'
+/// revision (it covers the offset of the blade).
+type HintKey = (
+    u64,
+    u64,
+    u64,
+    Vec<u64>,
+    flatcraft_engine::destination::Goes,
+    u64,
+);
 
 /// Checks objects of a job input: `report::check_selection_until`, which
 /// gives up (`None`) when its third argument says stop; tests replace it
@@ -1569,6 +1577,7 @@ impl Hints {
             snap.profiles_rev,
             snap.selection.iter().copied().collect(),
             snap.goes.clone(),
+            snap.materials_rev,
         )
     }
 

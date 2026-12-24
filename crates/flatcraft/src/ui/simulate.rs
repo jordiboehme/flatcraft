@@ -109,9 +109,10 @@ type Compared = (CompareKey, Runs);
 type Simulated = (SimKey, Result<SimRun, CommandError>);
 
 /// The document state a strategy comparison is valid for: the document,
-/// its revision, the profiles' revision, the default distance on a roll, the
-/// step it simulates and where the job goes.
-type CompareKey = (u64, u64, u64, u64, u32, Goes);
+/// its revision, the profiles' and the materials' revision (it covers the
+/// offset of the blade), the default distance on a roll, the step it simulates
+/// and where the job goes.
+type CompareKey = (u64, u64, u64, u64, u64, u32, Goes);
 
 /// A worst spot as the window shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -322,6 +323,7 @@ fn compare_key(snap: &Snapshot) -> CompareKey {
         snap.doc_id,
         snap.doc_rev,
         snap.profiles_rev,
+        snap.materials_rev,
         snap.roll_gap,
         snap.active_step.0,
         snap.goes.clone(),

@@ -982,3 +982,26 @@ pub fn blade_in(m: &mut flatcraft_engine::machines::Machine, id: &str) {
     }];
     m.blade = Some(id.into());
 }
+
+/// Two squares, one in the other, and one beside them.
+pub const SQUARES: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="10" y="10" width="40" height="40"/><rect x="20" y="20" width="10" height="10"/><rect x="80" y="10" width="20" height="20"/></svg>"#;
+
+/// A Jinka the active design goes to, with a second blade of `offset_mm` in
+/// it: the machine and that blade.
+pub fn jinka_with_blade(
+    s: &SharedSession,
+    offset_mm: f64,
+) -> (flatcraft_engine::machines::MachineId, String) {
+    const JINKA: &str = "jinka-xl-pro-1351";
+    let machine = held::add_machine(s, JINKA, "Jinka", None);
+    held::run(s, "job.set_plotter", json!({ "id": JINKA }));
+    let mut s = s.lock().unwrap();
+    let new = flatcraft_engine::machine_tools::NewTool::Blade {
+        angle_deg: 45.0,
+        offset_mm,
+        name: "Wide".into(),
+    };
+    let blade = s.add_tool(&machine, new, None).unwrap();
+    s.put_tool_in(&machine, &blade).unwrap();
+    (machine, blade)
+}
