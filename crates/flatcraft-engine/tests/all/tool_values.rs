@@ -216,7 +216,7 @@ fn a_blade_of_the_same_angle_lends_its_cuts() {
         // The knife is new, whatever the other one cut.
         s.put_tool_in(&m, &new).unwrap();
         s.mark_new_blade(&m, Some(&new)).unwrap();
-        let metres = blade_cut_m(&s.cut_log(), s.machines.get(&m).unwrap());
+        let metres = blade_cut_m(&s.cut_log(), s.machines.get(&m).unwrap(), None);
         assert_eq!(metres, Some(0.0));
         // From its own first rating on only its own count: 14 is no more.
         cut(&mut s, &new, 20, Through::No);

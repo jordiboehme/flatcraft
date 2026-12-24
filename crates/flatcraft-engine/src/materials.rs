@@ -361,6 +361,24 @@ impl Session {
         self.target_of(step, plotter, machine).map(|t| t.blade)
     }
 
+    /// The blade id the log gives the cuts of `step`: that of
+    /// [`Session::blade_of_step`]. On a plotter without a material machine
+    /// file it is the id of the tool, on a machine with a list, so that its
+    /// blades are told apart. `None` for an export.
+    pub fn blade_of_cut(
+        &self,
+        step: &Step,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> Option<String> {
+        self.blade_of_step(step, plotter, machine).or_else(|| {
+            let drives = crate::machines::kind(plotter) != crate::machines::MachineKind::Export;
+            (drives && step.tool == Tool::Blade)
+                .then(|| self.tool_of(step, plotter, machine).id)
+                .flatten()
+        })
+    }
+
     /// The blade a job on `plotter` cuts with (the person's `machine`, else
     /// the machine of the active document's plotter): the machine's blade,
     /// else the first blade of its material machine. `None` for a plotter
@@ -486,7 +504,7 @@ impl Session {
     }
 
     /// The tool of `m` whose cuts have the blade id `blade`.
-    fn blade_tool_of<'m>(&self, m: &'m Machine, blade: &str) -> Option<&'m MachineTool> {
+    pub(crate) fn blade_tool_of<'m>(&self, m: &'m Machine, blade: &str) -> Option<&'m MachineTool> {
         let file = material_machine_of(&self.profiles, &m.profile_id)
             .and_then(|model| self.materials.data.machine(&model));
         let id = |t: &MachineTool| {

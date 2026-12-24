@@ -170,6 +170,26 @@ pub struct LoggedStep {
         with = "flatcraft_core::colour::hex_opt"
     )]
     pub material_colour: Option<[u8; 3]>,
+    /// The cut length of the step, mm: the metres of a machine's blades
+    /// count by it ([`crate::machines::blade_cut_m`]). It is the whole step,
+    /// also when it did not end. Missing on lines before 0.5.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_mm: Option<f64>,
+    /// Metres the step's blade had cut since it was new, before this job.
+    /// Missing on lines before 0.5.0 ([`CutEntry::blade_cut_m`] says it for
+    /// the job), for a pen and for a blade nobody marked as new.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blade_cut_m: Option<f64>,
+}
+
+impl LoggedStep {
+    /// How far the blade of this step of the job `e` had cut before it.
+    pub(crate) fn age_of_blade(&self, e: &CutEntry) -> Option<f64> {
+        match self.cut_mm {
+            Some(_) => self.blade_cut_m,
+            None => e.blade_cut_m,
+        }
+    }
 }
 
 /// What a calibration cut tested. Such a cut is not a cut of a design:
@@ -284,7 +304,8 @@ pub struct CutEntry {
     pub blade_depth: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut_intent: Option<CutIntent>,
-    /// Metres the machine had cut since its new-blade mark, before this cut.
+    /// Metres the blade of the first step (or the one in the machine) had cut
+    /// since its new-blade mark, before this cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blade_cut_m: Option<f64>,
     /// The document had a file and changes that were not saved when it
@@ -631,7 +652,7 @@ impl Here {
 
 impl CutLog {
     /// The angle the blade `blade` (a blade id of a cut) of the machine
-    /// `machine_id` had when it was last rated, when it was known. A blade
+    /// `machine_id` had when it last cut or was rated, when it was known. A blade
     /// that is still there has the one in the machine's list.
     pub fn blade_angle(&self, machine_id: &str, blade: &str) -> Option<f64> {
         let key = (machine_id.to_string(), blade.to_string());
@@ -1744,7 +1765,19 @@ fn append_lines(config_dir: &Path, lines: &[Line]) -> std::io::Result<()> {
 
 /// Appends a completed send.
 pub fn append(config_dir: &Path, entry: &CutEntry) -> std::io::Result<()> {
-    append_line(config_dir, &Line::Cut(Box::new(entry.clone())))
+    append_cut(config_dir, Vec::new(), entry)
+}
+
+/// [`append`], with the `angles` of its blades that the log does not have
+/// yet in front, all in one write.
+pub(crate) fn append_cut(
+    config_dir: &Path,
+    angles: Vec<BladeAngle>,
+    entry: &CutEntry,
+) -> std::io::Result<()> {
+    let mut lines: Vec<Line> = angles.into_iter().map(Line::BladeAngle).collect();
+    lines.push(Line::Cut(Box::new(entry.clone())));
+    append_lines(config_dir, &lines)
 }
 
 /// Appends own result lines, with the `angles` of their blades that the log

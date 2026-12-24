@@ -479,8 +479,14 @@ fn new_step_after(doc: &mut Document, id: ObjectId) -> Result<StepId, CommandErr
     let after = super::object_mut(doc, id)?.step;
     let mut step = doc.job.new_step(after);
     if let Some(from) = doc.job.step(after) {
-        step.tool = from.tool;
-        if step.tool == Tool::Pen {
+        if from.tool == Tool::Pen && from.tool_id.is_some() {
+            // The same pen, with the speed and force it draws with.
+            step.take_tool(from);
+            step.passes = None;
+            step.blade_setting = None;
+            step.values_for = None;
+        } else if from.tool == Tool::Pen {
+            step.tool = Tool::Pen;
             super::steps::start_pen(&mut step);
         }
     }

@@ -557,6 +557,8 @@ pub(crate) fn is_of(stored: &StoredJob, entry: &CutEntry) -> bool {
                     == (s.tool.tool(), s.speed, s.force, s.passes)
                 && is(&l.material_id, &s.step.material_id)
                 && (l.blade_depth.is_none() || l.blade_depth == s.blade_depth)
+                && l.cut_mm
+                    .is_none_or(|mm| (mm - s.summary.cut_mm).abs() <= 0.001)
                 && (l.bounds.is_none() || same_box(l.bounds, s.bounds))
         })
 }
@@ -568,6 +570,8 @@ pub struct Today {
     pub profile: PlotterProfile,
     pub previous: Setup,
     pub blade_cut_m: Option<f64>,
+    /// The metres of the blade of each step of the stored job.
+    pub steps_cut_m: Vec<Option<f64>>,
 }
 
 /// The machine of `stored` with its preset as they are now. Refused when
@@ -587,9 +591,12 @@ pub fn today(s: &Session, stored: &StoredJob, origin: Origin) -> Result<Today, C
     // not have speaks of the open project.
     fits(stored, &profile)?;
     let machine = send::refusals(s, Some(machine.clone()), &profile, &job.mat_id, origin)?;
+    let log = s.cut_log();
+    let age = |step| freeze::age_of_blade(&log, &machine, step);
     Ok(Today {
         previous: freeze::previous_setup(s, &machine, &profile),
-        blade_cut_m: machines::blade_cut_m(&s.cut_log(), &machine),
+        blade_cut_m: freeze::age_for_the_job(&log, &machine, &job.steps),
+        steps_cut_m: job.steps.iter().map(age).collect(),
         machine,
         profile,
     })
@@ -640,14 +647,25 @@ pub fn rebuild(
             )));
         }
     };
-    let steps = &was.steps[run.clone()];
-    for s in steps {
+    let steps: Vec<FrozenStep> = was.steps[run.clone()]
+        .iter()
+        .zip(run.clone())
+        .map(|(s, i)| FrozenStep {
+            blade_cut_m: today.steps_cut_m.get(i).copied().flatten(),
+            ..with_its_blade(s.clone(), &today.machine)
+        })
+        .collect();
+    for s in &steps {
         if let Payload::Commands(c) = &s.payload {
             runs_on(c, &was.profile, &today.profile, &was.mat_id)
                 .map_err(|m| refused(&m.text(When::First)))?;
         }
     }
     let alone = only.is_some() && several;
+    let blade_cut_m = match &steps[0] {
+        first if first.tool.tool() == Tool::Blade => first.blade_cut_m,
+        _ => today.blade_cut_m,
+    };
     let name = if alone {
         format!("{} - {}", was.name, steps[0].step.name)
     } else {
@@ -661,7 +679,7 @@ pub fn rebuild(
         thumbnail: was.thumbnail.clone(),
         mat_id: was.mat_id.clone(),
         mat: was.mat.clone(),
-        steps: steps.to_vec(),
+        steps,
         origin: Origin::User,
         folder: match today.machine.saving() {
             SaveTo::Remember(folder) => folder,
@@ -678,7 +696,7 @@ pub fn rebuild(
             was.left_out.clone()
         },
         mirrored_twice: if alone { 0 } else { was.mirrored_twice },
-        blade_cut_m: today.blade_cut_m,
+        blade_cut_m,
         at_click: None,
         roll_width_mm: was.roll_width_mm,
         again: Some(Again {
@@ -694,6 +712,20 @@ pub fn rebuild(
         part_of_a_job: false,
         without_a_test: false,
     })
+}
+
+/// `step` with the blade of `machine` it was cut with, for a job from before
+/// the machine had a list of tools: the start check then asks for it when
+/// another one is in. A step that names its tool keeps it.
+fn with_its_blade(mut step: FrozenStep, machine: &Machine) -> FrozenStep {
+    if step.tool_id.is_none()
+        && step.tool.tool() == Tool::Blade
+        && let Some(blade) = machines::blade_of_cuts(machine, step.blade.as_deref())
+    {
+        step.tool_id = Some(blade.id.clone());
+        step.tool = step.tool.named(Some(blade.name.clone()));
+    }
+    step
 }
 
 fn medium_of<'a>(profile: &'a PlotterProfile, id: &str) -> Option<&'a Media> {

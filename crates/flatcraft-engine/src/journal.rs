@@ -188,6 +188,8 @@ pub fn logged_steps(e: &CutEntry) -> Vec<LoggedStep> {
             material_type: String::new(),
             bounds: None,
             material_colour: None,
+            cut_mm: None,
+            blade_cut_m: None,
         }];
     }
     let mut seen: Vec<u32> = Vec::new();
@@ -494,7 +496,7 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
         let range = |r: [u8; 2]| [u32::from(r[0]), u32::from(r[1])];
         // The values of one blade do not carry over to another.
         let blades = (l.tool == Tool::Blade && step.tool == Tool::Blade)
-            .then(|| s.blade_of_step(step, &plotter, machine.as_ref()))
+            .then(|| s.blade_of_cut(step, &plotter, machine.as_ref()))
             .flatten()
             .zip(l.blade.as_ref())
             .and_then(|(now, was)| {

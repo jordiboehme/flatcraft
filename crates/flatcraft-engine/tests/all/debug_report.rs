@@ -1475,7 +1475,10 @@ fn the_report_lists_the_tools_without_the_names_a_person_typed() {
     assert_eq!(tools[1]["kind"], json!("blade"));
     assert_eq!(tools[1]["angle_deg"], json!(60.0));
     assert_eq!(tools[1]["offset_mm"], json!(0.4));
-    assert_eq!(tools[1]["new_blade_at"], Value::Null);
+    assert!(
+        tools[1]["new_blade_at"].is_string(),
+        "an added blade is new"
+    );
     assert_eq!(tools[3]["id"], json!(pen));
     assert_eq!(
         (&tools[3]["speed"], &tools[3]["force"]),

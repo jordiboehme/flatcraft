@@ -325,7 +325,7 @@ fn pointer(at: egui::Pos2, pressed: bool) -> egui::Event {
 #[test]
 fn a_press_that_began_in_the_quiet_moment_does_not_count_after_it() {
     let card = || {
-        let mut c = next_step(ToolLine::Pen);
+        let mut c = next_step(ToolLine::Pen { name: None });
         c.changed_since = vec!["The blade offset is another one.".into()];
         StartCheck::new(JobId(7), c, None)
     };
@@ -415,7 +415,7 @@ fn a_key_held_since_the_quiet_moment_takes_no_click_away() {
         ),
     ] {
         let what = format!("{key:?} held, {focus:?} focused, a click on {click}");
-        let c = next_step(ToolLine::Pen);
+        let c = next_step(ToolLine::Pen { name: None });
         let start = start_check::start_label(&c);
         let click = if want == CardAnswer::Start {
             &start
@@ -453,7 +453,7 @@ fn a_key_held_since_the_quiet_moment_takes_no_click_away() {
 #[test]
 fn a_new_press_in_the_frame_the_old_one_ends_counts() {
     let mut h = in_quiet(
-        StartCheck::new(JobId(7), next_step(ToolLine::Pen), None),
+        StartCheck::new(JobId(7), next_step(ToolLine::Pen { name: None }), None),
         false,
     );
     let stop = h.get_by_role_and_label(Role::Button, start_check::STOP_JOB);
@@ -509,7 +509,10 @@ fn pause_card_says_the_cut_is_mirrored() {
         (Mirror::Layout, flatcraft_engine::mirror::LINE_LAYOUT),
         (Mirror::EachGroup, flatcraft_engine::mirror::LINE_EACH_GROUP),
     ] {
-        let mut c = next_step(ToolLine::Blade { setting: None });
+        let mut c = next_step(ToolLine::Blade {
+            setting: None,
+            name: None,
+        });
         c.mirror = Some(m);
         let h = dialog(c);
         assert!(
@@ -517,7 +520,10 @@ fn pause_card_says_the_cut_is_mirrored() {
             "{line} on the material line"
         );
     }
-    let h = dialog(next_step(ToolLine::Blade { setting: None }));
+    let h = dialog(next_step(ToolLine::Blade {
+        setting: None,
+        name: None,
+    }));
     assert!(h.query_by_label_contains("Cut mirrored").is_none());
 }
 
@@ -525,6 +531,7 @@ fn pause_card_says_the_cut_is_mirrored() {
 fn pause_card_shows_both_lists() {
     let mut c = next_step(ToolLine::Blade {
         setting: Some("3".into()),
+        name: None,
     });
     c.hand_actions = vec![
         "Peel off the pen lines.".into(),
@@ -573,6 +580,7 @@ fn pause_card_shows_both_lists() {
     // A step that asks nothing and changes nothing shows neither heading.
     let plain = dialog(next_step(ToolLine::Blade {
         setting: Some("3".into()),
+        name: None,
     }));
     plain.get_by_label("Step 2 of 2 - Cut out");
     assert!(plain.query_by_label(start_check::DO_THIS_NOW).is_none());
@@ -604,7 +612,8 @@ fn pause_card_head_uses_the_step_colour() {
     let t = Tokens::dark();
     for colour in [0u8, 3, 8] {
         let h = dialog_of(
-            StartCheck::new(JobId(7), next_step(ToolLine::Pen), None).with_colour(Some(colour)),
+            StartCheck::new(JobId(7), next_step(ToolLine::Pen { name: None }), None)
+                .with_colour(Some(colour)),
         );
         assert!(
             has_dot(&h, t.step_colours[usize::from(colour)]),
@@ -613,7 +622,7 @@ fn pause_card_head_uses_the_step_colour() {
         assert_eq!(text_colour(&h, "Step 2 of 2 - Cut out"), Some(t.text));
     }
     // A check of a job without step colours has no dot.
-    let h = dialog(check(CheckReason::Start, ToolLine::Pen));
+    let h = dialog(check(CheckReason::Start, ToolLine::Pen { name: None }));
     assert!(!t.step_colours.iter().any(|c| has_dot(&h, *c)));
 }
 
@@ -658,6 +667,7 @@ fn a_long_material_name_keeps_the_square_at_its_last_word() {
     let red = [0xD6, 0x28, 0x28];
     let mut c = next_step(ToolLine::Blade {
         setting: Some("3".into()),
+        name: None,
     });
     c.material_colour = Some(red);
     for n in 0..40 {
@@ -680,6 +690,7 @@ fn the_check_shows_the_sheet_colour() {
     let red = [0xD6, 0x28, 0x28];
     let mut c = next_step(ToolLine::Blade {
         setting: Some("3".into()),
+        name: None,
     });
     let plain = dialog(c.clone());
     plain.get_by_label("Cardstock");
@@ -697,7 +708,7 @@ fn the_check_shows_the_sheet_colour() {
 #[test]
 fn the_check_shows_the_pen_colour() {
     let red = [0xD6, 0x28, 0x28];
-    let mut c = next_step(ToolLine::Pen);
+    let mut c = next_step(ToolLine::Pen { name: None });
     let plain = dialog(c.clone());
     assert!(plain.query_by_label_contains("Colour:").is_none());
     c.material_colour = Some(red);
@@ -711,20 +722,23 @@ fn the_check_shows_the_pen_colour() {
 
 #[test]
 fn pen_step_button_says_start_drawing() {
-    let h = dialog(next_step(ToolLine::Pen));
+    let h = dialog(next_step(ToolLine::Pen { name: None }));
     h.get_by_role_and_label(Role::Button, "Start drawing");
     assert!(
         h.query_by_role_and_label(Role::Button, "Start step 2")
             .is_none()
     );
     // A blade step names the step.
-    let h = dialog(next_step(ToolLine::Blade { setting: None }));
+    let h = dialog(next_step(ToolLine::Blade {
+        setting: None,
+        name: None,
+    }));
     h.get_by_role_and_label(Role::Button, "Start step 2");
 }
 
 #[test]
 fn a_pen_step_says_put_the_pen_in_and_start_drawing() {
-    let h = dialog(check(CheckReason::Start, ToolLine::Pen));
+    let h = dialog(check(CheckReason::Start, ToolLine::Pen { name: None }));
     h.get_by_role_and_label(Role::CheckBox, "Pen");
     h.get_by_label(start_check::PEN_LINE);
     assert!(h.query_by_role_and_label(Role::CheckBox, "Blade").is_none());
@@ -743,6 +757,7 @@ fn between_steps_the_check_leads_with_the_hand_actions_and_the_machine_changes()
         CheckReason::NextStep,
         ToolLine::Blade {
             setting: Some("3".into()),
+            name: None,
         },
     );
     c.step_index = 1;
@@ -790,13 +805,16 @@ fn between_steps_the_check_leads_with_the_hand_actions_and_the_machine_changes()
     assert_eq!(h.state().answers, vec![CardAnswer::Stop]);
     // A resume and a failure before it can stop the job too; a first
     // start cannot.
-    let resume = dialog(check(CheckReason::Resume, ToolLine::Pen));
+    let resume = dialog(check(CheckReason::Resume, ToolLine::Pen { name: None }));
     resume.get_by_label("Resume \"Rocket tags\" on Workbench test?");
     resume.get_by_label(start_check::LEAD);
     resume.get_by_role_and_label(Role::Button, start_check::STOP_JOB);
     let failed = dialog(check(
         CheckReason::AfterFailure("The cable came loose.".into()),
-        ToolLine::Blade { setting: None },
+        ToolLine::Blade {
+            setting: None,
+            name: None,
+        },
     ));
     failed.get_by_role_and_label(Role::Button, start_check::STOP_JOB);
     failed.get_by_label_contains("The cable came loose.");
@@ -1551,6 +1569,7 @@ fn a_rebuilt_check_drops_the_start_buttons_focus() {
                 CheckReason::Start,
                 ToolLine::Blade {
                     setting: Some("3".into()),
+                    name: None,
                 },
             ),
             None,
@@ -1574,6 +1593,7 @@ fn a_rebuilt_check_drops_the_start_buttons_focus() {
         CheckReason::NextStep,
         ToolLine::Blade {
             setting: Some("3".into()),
+            name: None,
         },
     );
     next.step_index = 1;
@@ -2436,7 +2456,13 @@ fn the_recall_card_sits_between_the_hand_actions_and_the_machine_changes() {
     let blade = |b: &str| b.to_string();
     let recalls = flatcraft_engine::recall::recall(&log, &here, &[now], &blade);
     assert_eq!(recalls.len(), 1);
-    let mut c = check(CheckReason::Start, ToolLine::Blade { setting: None });
+    let mut c = check(
+        CheckReason::Start,
+        ToolLine::Blade {
+            setting: None,
+            name: None,
+        },
+    );
     c.hand_actions = vec!["Peel off the pen lines.".into()];
     c.machine_changes = vec![Change {
         what: ChangeKind::Force,
@@ -3428,6 +3454,7 @@ fn what_changed_stands_first_on_every_kind_of_check() {
     let mut wrong = Vec::new();
     let blade = || ToolLine::Blade {
         setting: Some("3".into()),
+        name: None,
     };
     for (what, reason, tool) in [
         ("start", CheckReason::Start, blade()),
@@ -3438,7 +3465,7 @@ fn what_changed_stands_first_on_every_kind_of_check() {
             CheckReason::AfterFailure("Jam.".into()),
             blade(),
         ),
-        ("pen", CheckReason::Start, ToolLine::Pen),
+        ("pen", CheckReason::Start, ToolLine::Pen { name: None }),
     ] {
         let mut c = check(reason, tool);
         c.hand_actions = vec!["Load the mat again.".into()];
@@ -3494,7 +3521,7 @@ fn a_picture_over_the_limits_is_not_drawn() {
     };
     // In the card's first frames, decoded or not.
     let shows = |png: Vec<u8>| {
-        let c = check(CheckReason::Start, ToolLine::Pen);
+        let c = check(CheckReason::Start, ToolLine::Pen { name: None });
         let h = dialog_of(StartCheck::new(JobId(7), c, Some(Arc::new(png))));
         h.query_by_role_and_label(Role::Image, start_check::DRAWING_NAME)
             .is_some()

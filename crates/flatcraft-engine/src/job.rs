@@ -1443,6 +1443,7 @@ impl JobInput {
         Ok(Self::from_parts(doc, plotter, &material)
             .with_seed(st.cached_cut_geometry())
             .with_mirror(crate::mirror::MirrorFacts::from_session(doc, session))
+            .with_offsets_of(&session.offsets_of_steps(doc, &to.plotter, to.machine_id()))
             .in_job_on(&session.plotter_of_job(doc, &to.plotter, to.machine_id())))
     }
 
@@ -1488,6 +1489,7 @@ impl JobInput {
         let plotter = session.plotter_of_step(own, &to.plotter, to.machine_id());
         Ok(Self::for_step(doc, step, plotter, &material)
             .with_seed(Some(whole))
+            .with_offsets_of(&session.offsets_of_steps(doc, &to.plotter, to.machine_id()))
             .for_cut(doc, &facts, &placing, gap))
     }
 
@@ -1611,6 +1613,14 @@ impl JobInput {
         if !self.pen() {
             self.sheet = sheet.clone();
         }
+        self
+    }
+
+    /// The input in a job whose blade steps are cut with `offsets`
+    /// ([`Session::offsets_of_steps`]), for what the other steps have on the
+    /// sheet. Call it once the input has its sheet.
+    pub fn with_offsets_of(mut self, offsets: &crate::step_tools::StepOffsets) -> Self {
+        self.sheet = self.sheet.with_offsets(offsets);
         self
     }
 

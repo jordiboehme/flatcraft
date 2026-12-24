@@ -227,7 +227,7 @@ pub fn start_label(c: &Check) -> String {
         return AS_THEN.into();
     }
     match (&c.reason, &c.tool) {
-        (_, ToolLine::Pen) => "Start drawing".into(),
+        (_, ToolLine::Pen { .. }) => "Start drawing".into(),
         (CheckReason::NextStep, _) => format!("Start step {}", c.step_index + 1),
         _ => "Start cutting".into(),
     }
@@ -239,7 +239,7 @@ pub fn start_hint(c: &Check) -> &'static str {
         return AS_THEN_CARD;
     }
     match c.tool {
-        ToolLine::Pen => {
+        ToolLine::Pen { .. } => {
             "Sends this to the machine: the pen starts drawing now. Check the lines above first."
         }
         ToolLine::Blade { .. } => {
@@ -1277,7 +1277,7 @@ pub(crate) fn body(
             let swatch = c.material_colour.map(Swatch::named);
             let (sheet, pen) = match c.tool {
                 ToolLine::Blade { .. } => (swatch, None),
-                ToolLine::Pen => (None, swatch),
+                ToolLine::Pen { .. } => (None, swatch),
             };
             // A mirrored cut says so, for material cut from the back.
             let numbers = match (values, flatcraft_engine::mirror::line(c.mirror)) {
@@ -1295,7 +1295,7 @@ pub(crate) fn body(
                 |_| {},
             );
             match &c.tool {
-                ToolLine::Pen => {
+                ToolLine::Pen { .. } => {
                     let colour = pen.as_ref().map(|s| format!("Colour: {}", s.material));
                     line_with(
                         ui,
@@ -1307,7 +1307,7 @@ pub(crate) fn body(
                         |_| {},
                     );
                 }
-                ToolLine::Blade { setting } => {
+                ToolLine::Blade { setting, .. } => {
                     let value = match setting {
                         Some(n) => format!("Set to {n}"),
                         None => BLADE_ANY.to_string(),

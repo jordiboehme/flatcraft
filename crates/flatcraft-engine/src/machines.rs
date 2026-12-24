@@ -275,15 +275,65 @@ pub(crate) fn blade_id<'a>(
     }
 }
 
-/// Metres this machine has cut since its new-blade mark: the sum of
-/// `size.cut_mm / 1000` of its sends that are not test runs and are not older
-/// than the mark. A job removed from the journal counts too
-/// ([`crate::cutlog::CutLog::removed_entries`]): the knife cut it. `None` without a mark, and for a mark that is not a time
-/// (a hand edit): the blade's age is then not known. Times are compared as
-/// times, never as text.
-pub fn blade_cut_m(log: &crate::cutlog::CutLog, machine: &Machine) -> Option<f64> {
+/// The blade of the list of `machine` whose cuts have the blade id `blade` in
+/// the log. Every blade the person added has an id of its own. The one that
+/// was there before the list has that of the machine file, or none on a
+/// plotter without one, so cuts without an id are of it.
+pub(crate) fn blade_of_cuts<'m>(
+    machine: &'m Machine,
+    blade: Option<&str>,
+) -> Option<&'m MachineTool> {
+    use crate::machine_tools::{FIRST_BLADE, is_added_blade};
+    let mut blades = machine.tools.iter().filter(|t| t.is_blade());
+    if let Some(id) = blade
+        && let Some(same) = blades.clone().find(|t| t.id == id)
+    {
+        return Some(same);
+    }
+    let first = blades.find(|t| !is_added_blade(&t.id))?;
+    let of_it = match blade {
+        None | Some(FIRST_BLADE) => true,
+        // The preset got a machine file since: its blades have ids there.
+        Some(id) => first.id == FIRST_BLADE && !is_added_blade(id),
+    };
+    of_it.then_some(first)
+}
+
+/// Metres the blade `blade` of `machine` (its id in the list, or the one its
+/// cuts have; `None` is the blade that was last in) has cut since it was new.
+/// Counted are the sends of the machine that are not test runs and not older
+/// than the mark, and jobs removed from the journal too
+/// ([`crate::cutlog::CutLog::removed_entries`]): the knife cut them.
+///
+/// Each step counts for its own blade with the length the log has of it. A
+/// step that was stopped or failed counts in full, since nobody knows how far
+/// it came; one that never began counts nothing. An entry of FlatCraft 0.4.0
+/// or older has no length of its steps and counts in full for the one blade
+/// it had. A machine without a list has one blade, and all it cut is that
+/// one's.
+///
+/// `None` without a mark, for a mark that is not a time (a hand edit) and for
+/// a blade the machine does not have: its age is then not known. Times are
+/// compared as times, never as text.
+pub fn blade_cut_m(
+    log: &crate::cutlog::CutLog,
+    machine: &Machine,
+    blade: Option<&str>,
+) -> Option<f64> {
     use flatcraft_materials::Timestamp;
-    let since: Timestamp = machine.new_blade_mark()?.parse().ok()?;
+    let last_in = machine.blade_tool();
+    let own = match blade {
+        Some(id) if last_in.is_some() => Some(blade_of_cuts(machine, Some(id))?),
+        _ => last_in,
+    };
+    let mark = match own {
+        Some(t) => t.new_blade_at.as_deref(),
+        None => machine.new_blade_at.as_deref(),
+    };
+    let since: Timestamp = mark?.parse().ok()?;
+    let of_it = |blade: Option<&str>| {
+        own.is_none_or(|own| blade_of_cuts(machine, blade).is_some_and(|t| t.id == own.id))
+    };
     Some(
         log.entries
             .iter()
@@ -293,9 +343,38 @@ pub fn blade_cut_m(log: &crate::cutlog::CutLog, machine: &Machine) -> Option<f64
                     && !e.is_test()
                     && e.date.parse::<Timestamp>().is_ok_and(|at| at >= since)
             })
-            .map(|e| e.size.cut_mm / 1000.0)
-            .sum(),
+            .map(|e| cut_mm_of(e, own.is_some(), &of_it) / 1000.0)
+            // The sum of nothing would be -0.0, and the log would say so.
+            .fold(0.0, |all, m| all + m),
     )
+}
+
+/// What the entry `e` cut with the blade `of_it` says yes to, mm. `by_step`
+/// is false for a machine with one blade: it takes the whole job.
+fn cut_mm_of(
+    e: &crate::cutlog::CutEntry,
+    by_step: bool,
+    of_it: &impl Fn(Option<&str>) -> bool,
+) -> f64 {
+    use crate::jobs::StepState;
+    if by_step && e.steps.iter().any(|s| s.cut_mm.is_some()) {
+        return e
+            .steps
+            .iter()
+            .filter(|s| s.tool == Tool::Blade && s.state != StepState::Pending)
+            .filter(|s| of_it(s.blade.as_deref()))
+            .filter_map(|s| s.cut_mm)
+            .sum();
+    }
+    if by_step && !e.steps.is_empty() && e.steps.iter().all(|s| s.tool == Tool::Pen) {
+        return 0.0;
+    }
+    let of_a_step = e.steps.iter().find_map(|s| s.blade.as_deref());
+    if of_it(e.blade.as_deref().or(of_a_step)) {
+        e.size.cut_mm
+    } else {
+        0.0
+    }
 }
 
 /// What a machine is, by the profile it points at.

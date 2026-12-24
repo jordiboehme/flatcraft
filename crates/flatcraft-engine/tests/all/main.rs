@@ -114,6 +114,7 @@ mod test_project;
 mod text;
 mod theme_pref;
 mod thin_strips;
+mod tool_jobs;
 mod tool_offsets;
 mod tool_values;
 mod troubleshoot;

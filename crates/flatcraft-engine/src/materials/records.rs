@@ -19,7 +19,7 @@ use flatcraft_materials::{Materials, own};
 use super::{ladder_in_range, material_machine_of, plotter_for, worked_here};
 use crate::cutlog::{self, BladeAngle, CutEntry, LoggedStep};
 use crate::machine_tools::MachineTool;
-use crate::machines::{MachineId, blade_id};
+use crate::machines::{self, MachineId, blade_id};
 use crate::session::Session;
 
 /// Did the cut go through the material?
@@ -357,12 +357,14 @@ impl Session {
         let file = (self.machines.get(machine))
             .and_then(|m| material_machine_of(&self.profiles, &m.profile_id))
             .and_then(|model| self.materials.data.machine(&model));
-        let (Some(file), Some(angle_deg), true) = (file, tool.angle_deg, tool.is_blade()) else {
+        let (Some(angle_deg), true) = (tool.angle_deg, tool.is_blade()) else {
             return;
         };
         let a = BladeAngle {
             machine_id: machine.0.clone(),
-            blade: blade_id(&tool.id, file).to_string(),
+            blade: file
+                .map_or(tool.id.as_str(), |f| blade_id(&tool.id, f))
+                .to_string(),
             angle_deg,
         };
         if self.cut_log().blade_angle(&a.machine_id, &a.blade) != Some(angle_deg) {
@@ -691,7 +693,7 @@ impl Session {
                 mapping,
                 blade: step.blade.clone().unwrap_or_default(),
                 blade_depth,
-                blade_age: BladeAge::from_metres(e.blade_cut_m),
+                blade_age: BladeAge::from_metres(step.age_of_blade(e)),
                 cut_intent: step.cut_intent.or(intent).unwrap_or(CutIntent::Kiss),
                 date: month_of(&e.date),
                 origin,
@@ -723,7 +725,8 @@ impl Session {
     /// open (found by its file), all in one undo step: the values are the
     /// setting now. An HPGL entry clears no override and is no setting: it
     /// never sent its force, and its speed only as the preset's VS (ruling
-    /// X2). `new_blade` marks a new blade in the entry's machine.
+    /// X2). `new_blade` marks the blade of the rated step as new
+    /// ([`Session::mark_new_blade_of`]).
     ///
     /// Refused: an entry that is not in the log, a calibration cut, a test
     /// machine job, a job that did not finish, no answers, a step that is
@@ -826,13 +829,53 @@ impl Session {
         }
         // The rating is saved by now: a blade mark that fails is a warning.
         let warning = match &e.machine_id {
-            Some(machine) if new_blade => self.mark_new_blade(machine, None).err(),
+            Some(_) if new_blade => {
+                let rated: Vec<u32> = blocks.iter().map(|b| b.step).collect();
+                self.mark_new_blade_of(&e, &rated).err()
+            }
             _ => None,
         };
         Ok(RatingSaved {
             worked: !worked.is_empty(),
             warning,
         })
+    }
+
+    /// Notes that the blade the steps `rated` (0-based) of the cut `e` were
+    /// cut with is new ([`Session::mark_new_blade`]). Only one blade went in,
+    /// so of several it is the one in the machine now, else the last one of
+    /// them. The machine of an older cut without a blade id had one blade.
+    pub fn mark_new_blade_of(&mut self, e: &CutEntry, rated: &[u32]) -> Result<(), String> {
+        let Some(machine) = e.machine_id.clone() else {
+            return Ok(());
+        };
+        let Some(m) = self.machines.get(&machine) else {
+            return self.mark_new_blade(&machine, None);
+        };
+        let Some(last_in) = m.blade_tool().map(|t| t.id.clone()) else {
+            return self.mark_new_blade(&machine, None);
+        };
+        let blades: Vec<Option<String>> = rated
+            .iter()
+            .filter_map(|i| e.steps.get(*i as usize))
+            .map(|step| match &step.blade {
+                Some(id) => self
+                    .blade_tool_of(m, id)
+                    .or_else(|| machines::blade_of_cuts(m, Some(id))),
+                None => machines::blade_of_cuts(m, None),
+            })
+            .map(|t| t.map(|t| t.id.clone()))
+            .collect();
+        if blades.is_empty() || blades.iter().flatten().any(|id| *id == last_in) {
+            return self.mark_new_blade(&machine, Some(&last_in));
+        }
+        match blades.into_iter().flatten().next_back() {
+            Some(id) => self.mark_new_blade(&machine, Some(&id)),
+            None => Err(format!(
+                "The new blade was not noted: {} does not have that blade any more.",
+                m.name
+            )),
+        }
     }
 
     /// Clears, in the open document saved at `path`, the speed, force and
@@ -852,7 +895,7 @@ impl Session {
         let preset = machine
             .and_then(|id| self.machines.get(id))
             .and_then(|m| self.profiles.plotter(&m.profile_id).ok());
-        let blade = |step| self.blade_of_step(step, preset.as_ref()?, machine);
+        let blade = |step| self.blade_of_cut(step, preset.as_ref()?, machine);
         let blades: Vec<Option<String>> = open.document.job.steps.iter().map(blade).collect();
         let data = &self.materials.data;
         let Some(state) = self

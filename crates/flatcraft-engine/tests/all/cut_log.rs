@@ -1502,7 +1502,7 @@ fn a_removed_job_keeps_its_blade_metres() {
     run(&mut s, "job.send", json!({}));
     run(&mut s, "job.send", json!({}));
     let first = s.cut_log().entries[1].id.clone();
-    let blade_m = |s: &Session| blade_cut_m(&s.cut_log(), s.machines.get(&m).unwrap());
+    let blade_m = |s: &Session| blade_cut_m(&s.cut_log(), s.machines.get(&m).unwrap(), None);
     let before = blade_m(&s).unwrap();
     assert!(before > 0.0);
     s.remove_cut_entries(std::slice::from_ref(&first)).unwrap();

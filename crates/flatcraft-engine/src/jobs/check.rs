@@ -63,6 +63,8 @@ pub fn setup_after(job: &FrozenJob, i: usize) -> Setup {
     let s = &job.steps[i];
     Setup {
         tool: Some(s.tool.tool()),
+        tool_id: s.tool_id.clone(),
+        tool_name: s.tool.name().map(str::to_string),
         blade: s.tool.setting().map(str::to_string),
         material_id: Some(s.step.material_id.clone()),
         material: Some(s.material.clone()),
@@ -80,6 +82,8 @@ pub fn setup_after(job: &FrozenJob, i: usize) -> Setup {
 pub(crate) struct Next<'a> {
     pub note: &'a str,
     pub tool: &'a ToolLine,
+    /// The id of that tool in the list of the machine.
+    pub tool_id: Option<&'a str>,
     pub material_id: &'a str,
     /// The material's name.
     pub material: &'a str,
@@ -196,7 +200,8 @@ fn says(text: &str, name: &str) -> bool {
 pub enum ActionKind {
     /// The step's note.
     Note,
-    /// The pen and the blade swap places.
+    /// Another tool goes in: the pen and the blade swap places, or another
+    /// blade or pen of the machine is the step's.
     Tool,
     /// The blade cap turns to another setting.
     BladeCap,
@@ -237,9 +242,36 @@ pub fn pause_reason(actions: &[(ActionKind, String)]) -> Option<String> {
     ))
 }
 
+/// Whether the step needs another tool of the same kind than the one that is
+/// in. Nothing is said about a blade nobody knows; a pen without a name is
+/// any pen, so a step that needs a certain one asks for it.
+fn another_tool(before: &Setup, next: &Next<'_>) -> bool {
+    let tool = next.tool.tool();
+    if before.tool != Some(tool) {
+        return false;
+    }
+    match (before.tool_id.as_deref(), next.tool_id) {
+        (Some(is_in), Some(wanted)) => is_in != wanted,
+        (None, Some(_)) => tool == Tool::Pen,
+        (_, None) => false,
+    }
+}
+
+/// A tool inside a sentence: "the 60° blade", "Fineliner 0.4", and without a
+/// name "the blade" or "the pen".
+fn called(tool: Tool, name: Option<&str>) -> String {
+    match (tool, name) {
+        (Tool::Blade, Some(name)) => format!("the {name}"),
+        (Tool::Blade, None) => "the blade".to_string(),
+        (Tool::Pen, Some(name)) => name.to_string(),
+        (Tool::Pen, None) => "the pen".to_string(),
+    }
+}
+
 /// The hand actions of `next` after `before`, in order, each with its
 /// kind: the note as written, the tool swap, the blade cap or another pen,
-/// the material and the mat. Only those that apply; nothing is said about what
+/// the material and the mat. A blade that goes in says its cap setting with
+/// the swap: the cap line is for the blade that stays. Only those that apply; nothing is said about what
 /// `before` does not know.
 pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<(ActionKind, String)> {
     let mut out = Vec::new();
@@ -248,7 +280,7 @@ pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<(ActionKind, Strin
         out.push((ActionKind::Note, note.to_string()));
     }
     let tool = next.tool.tool();
-    let tool_changed = before.tool.is_some_and(|t| t != tool);
+    let tool_changed = before.tool.is_some_and(|t| t != tool) || another_tool(before, next);
     let swap = &next.swap;
     // The colour of what is in now, of the sheet or of the pen.
     let is_in = before.material_colour.filter(|_| before.tool == Some(tool));
@@ -263,15 +295,20 @@ pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<(ActionKind, Strin
         _ => "the pen".to_string(),
     };
     if tool_changed {
-        let text = match next.tool {
-            ToolLine::Blade { setting: Some(n) } => {
-                format!("Take out the pen and put in the blade (set to {n}).")
+        let out_goes = called(before.tool.unwrap_or(tool), before.tool_name.as_deref());
+        let goes_in = match next.tool {
+            ToolLine::Blade { setting, name } => {
+                let blade = called(Tool::Blade, name.as_deref());
+                match setting {
+                    Some(n) => format!("{blade} (set to {n})"),
+                    None => blade,
+                }
             }
-            ToolLine::Blade { setting: None } => {
-                "Take out the pen and put in the blade.".to_string()
-            }
-            ToolLine::Pen => format!("Take out the blade and put in {}.", pen()),
+            // The name says which pen, and the colour what to expect of it.
+            ToolLine::Pen { name: Some(name) } => in_colour(name, next.material_colour),
+            ToolLine::Pen { name: None } => pen(),
         };
+        let text = format!("Take out {out_goes} and put in {goes_in}.");
         out.push((ActionKind::Tool, text));
     }
     if !tool_changed
@@ -381,6 +418,7 @@ fn kinds(before: &Setup, job: &FrozenJob, i: usize) -> Vec<(ActionKind, String)>
         &Next {
             note: &step.step.note,
             tool: &step.tool,
+            tool_id: step.tool_id.as_deref(),
             material_id: &step.step.material_id,
             material: &step.material,
             material_colour: step.step.material_colour,

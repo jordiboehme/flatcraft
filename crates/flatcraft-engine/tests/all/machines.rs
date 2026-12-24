@@ -349,22 +349,22 @@ fn blade_cut_m_sums_sends_since_the_new_blade_mark() {
     let log = cutlog::read(dir.path());
     assert_eq!(log.diagnostics, Vec::<String>::new());
     assert_eq!(
-        flatcraft_engine::machines::blade_cut_m(&log, &machine),
+        flatcraft_engine::machines::blade_cut_m(&log, &machine, None),
         None
     );
     machine.new_blade_at = Some("2026-12-02T00:00:00Z".into());
-    let m = flatcraft_engine::machines::blade_cut_m(&log, &machine);
+    let m = flatcraft_engine::machines::blade_cut_m(&log, &machine, None);
     assert_eq!(m, Some(8.0));
     assert_eq!(BladeAge::from_metres(m), BladeAge::Under10);
     // A mark with an offset is the same moment: compared as a time, not
     // as text (one hour east of UTC is 23:00 UTC the day before).
     machine.new_blade_at = Some("2026-12-03T10:30:00+01:00".into());
-    let m = flatcraft_engine::machines::blade_cut_m(&log, &machine);
+    let m = flatcraft_engine::machines::blade_cut_m(&log, &machine, None);
     assert_eq!(m, Some(8.0));
     // A mark a hand edit broke says nothing: the blade's age is not known,
     // never "new" (as text it would sort after every date).
     machine.new_blade_at = Some("new blade, yay".into());
-    let m = flatcraft_engine::machines::blade_cut_m(&log, &machine);
+    let m = flatcraft_engine::machines::blade_cut_m(&log, &machine, None);
     assert_eq!(m, None);
     assert_eq!(BladeAge::from_metres(m), BladeAge::Unknown);
 }

@@ -22,12 +22,13 @@ use flatcraft_device::{
 
 use super::again::{self, Misfit, When};
 use super::check;
+use super::freeze;
 use super::log::{JobMarker, LogRow, MarkerEdge, MarkerEnd, SessionLog};
 use super::state::{
-    CheckReason, FrozenJob, JobId, JobPhase, JobState, JobView, Payload, Setup, StepState,
+    CheckReason, FrozenJob, JobId, JobPhase, JobState, JobView, Payload, Setup, StepState, Then,
 };
 use super::stored::{self, Logged};
-use crate::cutlog::{self, CutEntry, CutLanguage, JobEnd, JobSize, LoggedStep, Target};
+use crate::cutlog::{self, BladeAngle, CutEntry, CutLanguage, JobEnd, JobSize, LoggedStep, Target};
 use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
 use crate::session::{CommandError, Origin};
 
@@ -385,6 +386,9 @@ struct Inner {
     after_failure: HashMap<MachineId, String>,
     /// What each machine holds after the last step that ran on it.
     setups: HashMap<MachineId, Setup>,
+    /// What `machines.toml` said about the tool in each machine after that
+    /// step began. Another answer now is the person's.
+    tools_in: HashMap<MachineId, ToolIn>,
     /// Machines whose last step ended without the plotter saying it was
     /// done (`SendReport::end_confirmed` false), on every kind of machine:
     /// the knife may still move, so their next check asks first
@@ -421,6 +425,9 @@ pub struct JobRunner {
     /// where each job starts and ends. Shared with the sink of each step's
     /// byte log, which adds rows while the transport runs. Memory only.
     byte_log: Arc<Mutex<SessionLog>>,
+    /// How often a job changed the tool in a machine
+    /// ([`JobRunner::tools_put_in`]).
+    tools_put_in: std::sync::atomic::AtomicU64,
     /// The clock of the time left ([`JobRunner::set_clock`]).
     clock: Mutex<Clock>,
     me: Weak<JobRunner>,
@@ -560,6 +567,7 @@ impl JobRunner {
             folder_hook: Mutex::default(),
             config_dir,
             byte_log: Arc::default(),
+            tools_put_in: std::sync::atomic::AtomicU64::new(0),
             clock: Mutex::new(Arc::new(Instant::now)),
             me: me.clone(),
         })
@@ -1089,6 +1097,94 @@ impl JobRunner {
                 eprintln!("warning: cannot remember the folder: {e}");
             }
         }
+    }
+
+    /// Notes in `machines.toml` that the tool of step `i` of `job` is in its
+    /// machine: the step begins, so the person put it in. Only on a machine
+    /// with a list of tools, and only a tool that is still in it. An export
+    /// is cut by another app.
+    fn put_tool_in(&self, job: &FrozenJob, i: usize) {
+        let Some(dir) = &self.config_dir else { return };
+        if machines::kind(&job.profile) == MachineKind::Export {
+            return;
+        }
+        let Ok(current) = Machines::read(dir) else {
+            return;
+        };
+        let Some(was) = current.get(&job.machine).filter(|m| !m.tools.is_empty()) else {
+            return;
+        };
+        let setup = check::setup_after(job, i);
+        let put = |m: &mut Machine| {
+            let id = setup.tool_id.as_deref();
+            let there = id.and_then(|id| m.tool(id)).map(|t| t.id.clone());
+            m.remembered.tool = setup.tool;
+            m.remembered.blade.clone_from(&setup.blade);
+            if setup.tool == Some(flatcraft_core::document::Tool::Pen) {
+                m.pen_in = there;
+            } else {
+                m.pen_in = None;
+                m.blade = there.or_else(|| m.blade.take());
+            }
+        };
+        let mut now = was.clone();
+        put(&mut now);
+        if now != *was {
+            let (_, written) = Machines::update(dir, &current, |all| {
+                if let Some(m) = all.list.iter_mut().find(|m| m.id == job.machine) {
+                    put(m);
+                    now = m.clone();
+                }
+            });
+            if let Err(e) = written {
+                eprintln!("warning: cannot note the tool in the machine: {e}");
+                return;
+            }
+            self.tools_put_in
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
+        let is_in = tool_in(&now);
+        self.lock().tools_in.insert(job.machine.clone(), is_in);
+    }
+
+    /// How often a job of this process changed the tool in a machine: a
+    /// session reads `machines.toml` again when it grew
+    /// ([`crate::session::Session::follow_tools`]).
+    pub fn tools_put_in(&self) -> u64 {
+        self.tools_put_in.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The angles of the blades that `entry` cut with, those the log does not
+    /// have yet: once such a blade is gone, its cuts still count for one with
+    /// the same angle.
+    fn new_angles(&self, job: &FrozenJob, entry: &CutEntry) -> Vec<BladeAngle> {
+        let Some(m) = self.machine(&job.machine) else {
+            return Vec::new();
+        };
+        let mut angles: Vec<BladeAngle> = Vec::new();
+        for (s, logged) in job.steps.iter().zip(&entry.steps) {
+            if logged.state == StepState::Pending {
+                continue;
+            }
+            let tool = s.tool_id.as_deref().and_then(|id| m.tool(id));
+            let angle = tool.filter(|t| t.is_blade()).and_then(|t| t.angle_deg);
+            let (Some(angle_deg), Some(blade)) = (angle, &logged.blade) else {
+                continue;
+            };
+            let a = BladeAngle {
+                machine_id: m.id.0.clone(),
+                blade: blade.clone(),
+                angle_deg,
+            };
+            if !angles.contains(&a) {
+                angles.push(a);
+            }
+        }
+        if let (false, Some(dir)) = (angles.is_empty(), &self.config_dir) {
+            let log = cutlog::read(dir);
+            angles.retain(|a| log.blade_angle(&a.machine_id, &a.blade) != Some(a.angle_deg));
+        }
+        angles
     }
 
     /// Whether job `id` may be paused: not a job on a USB plotter
@@ -1626,7 +1722,14 @@ impl JobRunner {
         };
         let step = &job.steps[i];
         let tool = step.tool.tool();
-        let lines = again::differences(&repeat.then, &now, &job.mat_id, i, tool, step.bounds)
+        // A blade with an offset of its own: that of the preset is not in
+        // the bytes, whatever it is now.
+        let then = Then {
+            profile: repeat.then.profile.with_blade_offset(step.offset_mm),
+            media: repeat.then.media.clone(),
+        };
+        let of_step = now.with_blade_offset(step.offset_mm);
+        let lines = again::differences(&then, &of_step, &job.mat_id, i, tool, step.bounds)
             .and_then(|lines| match &step.payload {
                 Payload::Commands(c) => {
                     again::runs_on(c, &repeat.then.profile, &now, &job.mat_id).map(|()| lines)
@@ -1703,6 +1806,8 @@ impl JobRunner {
             && i > 0
             && machines::kind(&job.profile) == MachineKind::Usb
             && self.transports.eject_mark(&job.machine).is_some();
+        // Read before the state lock too.
+        let machine_now = (i == 0).then(|| self.machine(&job.machine)).flatten();
         let unconfirmed;
         let failure;
         {
@@ -1725,6 +1830,10 @@ impl JobRunner {
                 .get(&job.machine)
                 .cloned()
                 .unwrap_or_else(|| job.previous.clone());
+            let before = match &machine_now {
+                Some(m) => what_is_in(before, m, g.tools_in.get(&job.machine)),
+                None => before,
+            };
             let Some(e) = g.entry(id) else {
                 return Ok(Go::Cancelled);
             };
@@ -1968,6 +2077,7 @@ impl JobRunner {
                     g.setups
                         .insert(job.machine.clone(), check::setup_after(job, i));
                 }
+                self.put_tool_in(job, i);
                 self.changed();
                 ran = true;
                 last = i;
@@ -2338,6 +2448,8 @@ impl JobRunner {
                     material_type: s.step.material_type.clone(),
                     bounds: s.bounds,
                     material_colour: s.step.material_colour,
+                    cut_mm: Some(s.summary.cut_mm),
+                    blade_cut_m: s.blade_cut_m,
                 })
                 .collect(),
             thumbnail: None,
@@ -2365,7 +2477,12 @@ impl JobRunner {
         // happens to its data. A crash between the two leaves an entry
         // without data ([`stored::Unusable::Missing`]).
         let kept = stored::not_kept(job).is_none();
-        let (appended, not_stored) = log_then_store(dir, &entry, kept, || store(dir, job, &entry));
+        let angles = match kind {
+            MachineKind::Test => Vec::new(),
+            _ => self.new_angles(job, &entry),
+        };
+        let (appended, not_stored) =
+            log_then_store(dir, angles, &entry, kept, || store(dir, job, &entry));
         let logged = match appended {
             Ok(()) => Ok(entry.id.clone()),
             Err(e) => {
@@ -2406,6 +2523,29 @@ impl JobRunner {
     }
 }
 
+/// What a machine says about the tool in it: `Machine::blade` and `pen_in`.
+type ToolIn = (Option<String>, Option<String>);
+
+fn tool_in(m: &Machine) -> ToolIn {
+    (m.blade.clone(), m.pen_in.clone())
+}
+
+/// What is in the machine `m` before a job, with `before` what the job
+/// before it left there and `then` what `machines.toml` said of its tool
+/// then. When it says the same now, `before` knows best, also of a tool that
+/// is gone from the list. Else the person put in another one meanwhile.
+fn what_is_in(before: Setup, m: &Machine, then: Option<&ToolIn>) -> Setup {
+    if then != Some(&tool_in(m)) {
+        return freeze::with_tool_in(before, m);
+    }
+    let name = before.tool_id.as_deref().and_then(|id| m.tool(id));
+    let tool_name = name.map(|t| t.name.clone()).or(before.tool_name);
+    Setup {
+        tool_name,
+        ..before
+    }
+}
+
 /// Keeps what `job`, logged as `entry`, needs to run again. Returns why it
 /// could not; `None` when it did. A crash in there is a reason like any other: the
 /// job ran, and how it ended stays.
@@ -2437,11 +2577,12 @@ fn not_stored(why: impl std::fmt::Display) -> String {
 /// is no data.
 fn log_then_store(
     dir: &Path,
+    angles: Vec<BladeAngle>,
     entry: &CutEntry,
     kept: bool,
     store: impl FnOnce() -> Option<String>,
 ) -> (std::io::Result<()>, Option<String>) {
-    let appended = cutlog::append(dir, entry);
+    let appended = cutlog::append_cut(dir, angles, entry);
     let why = match &appended {
         _ if !kept => None,
         Ok(()) => store(),
@@ -2649,7 +2790,7 @@ mod tests {
     fn the_entry_is_in_the_log_when_the_data_is_written() {
         let dir = tempfile::tempdir().unwrap();
         let mut called = false;
-        let (appended, why) = log_then_store(dir.path(), &entry(), true, || {
+        let (appended, why) = log_then_store(dir.path(), Vec::new(), &entry(), true, || {
             called = true;
             assert_eq!(cutlog::read(dir.path()).entries, [entry()]);
             Some("no room".into())
@@ -2665,7 +2806,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(cutlog::path(dir.path())).unwrap();
         for kept in [true, false] {
-            let (appended, why) = log_then_store(dir.path(), &entry(), kept, || {
+            let (appended, why) = log_then_store(dir.path(), Vec::new(), &entry(), kept, || {
                 panic!("the data was written");
             });
             assert!(appended.is_err());

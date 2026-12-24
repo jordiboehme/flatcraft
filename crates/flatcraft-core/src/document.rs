@@ -769,6 +769,23 @@ impl Step {
         }
     }
 
+    /// Takes the tool the person picked for `from`: the kind, and the one of
+    /// the machine's list. Speed and force belong to it, so they go along.
+    pub fn take_tool(&mut self, from: &Self) {
+        self.tool = from.tool;
+        self.tool_id.clone_from(&from.tool_id);
+        self.tool_name.clone_from(&from.tool_name);
+        self.tool_like.clone_from(&from.tool_like);
+    }
+
+    /// Forgets which tool of the machine's list the person picked: the step
+    /// uses the blade in the machine, or any pen.
+    pub fn forget_tool(&mut self) {
+        self.tool_id = None;
+        self.tool_name.clear();
+        self.tool_like = None;
+    }
+
     /// Forgets the blade speed, force and passes were typed for once none
     /// of them is left. Whoever takes one away calls it.
     pub fn settle_values_for(&mut self) {
@@ -906,7 +923,8 @@ impl JobSettings {
     /// A new step for the end of the job: named "Step n" with the smallest
     /// free n, with the material (id, type and name), speed, force, passes
     /// and blade setting of
-    /// step `after` (the first step when `after` is unknown).
+    /// step `after` (the first step when `after` is unknown). It is a blade
+    /// step, with the blade the person picked for that one.
     pub fn new_step(&self, after: StepId) -> Step {
         let from = self.step(after).unwrap_or_else(|| self.primary());
         let n = (1..)
@@ -924,6 +942,9 @@ impl JobSettings {
         step.passes = from.passes;
         step.values_for.clone_from(&from.values_for);
         step.blade_setting = from.blade_setting;
+        if from.tool == step.tool {
+            step.take_tool(from);
+        }
         step.colour = self.next_colour();
         step
     }

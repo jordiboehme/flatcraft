@@ -284,7 +284,7 @@ impl Session {
         if let Some(was) = &cut.blade {
             let from = cut.machine_id.as_ref();
             good.blade = Some(self.blade_name(from, was));
-            let now = self.blade_of_step(step, plotter, machine);
+            let now = self.blade_of_cut(step, plotter, machine);
             let two = now.and_then(|now| self.two_blades((from, was), (machine, &now)));
             if let Some((was, now)) = two {
                 good.blade = Some(was);

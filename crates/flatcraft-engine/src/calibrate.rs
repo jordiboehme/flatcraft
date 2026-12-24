@@ -192,7 +192,9 @@ pub fn prepare(
     let material = s.resolve_material(doc.job.primary(), &plotter, machine.as_ref())?;
     // The tiles are simulated for the blade of the step.
     let blade = s.plotter_of_step(doc.job.primary(), &plotter, machine.as_ref());
-    let input = JobInput::from_parts(doc, blade, &material).with_seed(st.cached_cut_geometry());
+    let input = JobInput::from_parts(doc, blade, &material)
+        .with_seed(st.cached_cut_geometry())
+        .with_offsets_of(&s.offsets_of_steps(doc, &plotter, machine.as_ref()));
     // The row lies beside the design where a cut puts it on the roll. It
     // is never mirrored, and neither is the design for it.
     let facts = crate::mirror::MirrorFacts::from_session(doc, s);

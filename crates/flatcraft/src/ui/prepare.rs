@@ -2693,7 +2693,7 @@ fn recall_now(
         speed: step.speed.unwrap_or(m.speed),
         force: step.force.unwrap_or(m.force),
         passes: step.passes.unwrap_or(m.passes),
-        blade: s.blade_of_step(step, profile, Some(&machine.id)),
+        blade: s.blade_of_cut(step, profile, Some(&machine.id)),
         blade_depth: flatcraft_engine::materials::step_depth(step, &m),
         cut_intent: Some(m.cut_intent),
         language,
@@ -3259,9 +3259,16 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         } else {
             0
         };
-        let in_job = |input: JobInput| match &placing {
-            Some(placing) => input.in_job_on(placing),
-            None => input,
+        let offsets = match &plotter {
+            Some(p) if want_job => s.offsets_of_steps(&st.document, p, pick),
+            _ => Default::default(),
+        };
+        let in_job = |input: JobInput| {
+            let input = input.with_offsets_of(&offsets);
+            match &placing {
+                Some(placing) => input.in_job_on(placing),
+                None => input,
+            }
         };
         let for_cut =
             |input: JobInput| in_job(input.with_mirror(mirror.clone())).placed(&plan_place);

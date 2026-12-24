@@ -4,7 +4,7 @@
 //! [`Session::plotter_of_step`]. A machine without a list of tools gets its
 //! preset back unchanged.
 
-use flatcraft_core::document::{Document, Step, Tool, ToolLike};
+use flatcraft_core::document::{Document, Step, StepId, Tool, ToolLike};
 use flatcraft_device::{KnifeCompensation, PlotterProfile};
 
 use crate::machine_tools::MachineTool;
@@ -38,6 +38,9 @@ pub enum ToolWhy {
     /// It is the one that was last in the machine.
     InMachine,
 }
+
+/// The blade offset of each blade step of a job, mm.
+pub type StepOffsets = std::collections::BTreeMap<StepId, f64>;
 
 /// Two angles that are the same for a blade, degrees.
 const SAME_ANGLE_DEG: f64 = 0.1;
@@ -195,6 +198,33 @@ impl Session {
         machine: Option<&MachineId>,
     ) -> PlotterProfile {
         plotter.with_blade_offset(self.tool_of(step, plotter, machine).offset_mm)
+    }
+
+    /// The offsets the blade steps of `doc` are cut with in a job on
+    /// `plotter`, for [`JobInput::with_offsets_of`]: empty while FlatCraft
+    /// steers no blade, and while all have that of the preset.
+    ///
+    /// [`JobInput::with_offsets_of`]: crate::job::JobInput::with_offsets_of
+    pub fn offsets_of_steps(
+        &self,
+        doc: &Document,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> StepOffsets {
+        let Some(preset) = steered_mm(plotter) else {
+            return StepOffsets::default();
+        };
+        let blades = doc.job.steps.iter().filter(|s| s.tool == Tool::Blade);
+        let offsets: StepOffsets = blades
+            .filter_map(|s| {
+                let own = steered_mm(&self.plotter_of_step(s, plotter, machine))?;
+                Some((s.id, own))
+            })
+            .collect();
+        if offsets.values().all(|mm| *mm == preset) {
+            return StepOffsets::default();
+        }
+        offsets
     }
 
     /// `plotter` for the place of the whole job of `doc` on a roll

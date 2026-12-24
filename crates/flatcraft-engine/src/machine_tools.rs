@@ -3,6 +3,7 @@
 //! without a name, as before 0.5.0. Only the person changes the list, in
 //! the window; none of this is a registry command.
 
+use flatcraft_core::document::Tool;
 use flatcraft_core::limits::MAX_HOST_OFFSET_MM;
 use flatcraft_device::PlotterProfile;
 use flatcraft_device::profile::imitated_or_self;
@@ -202,11 +203,14 @@ pub struct NamedOffset {
     pub source: String,
 }
 
-/// What a machine says about the tool in it: `Machine.blade` and `pen_in`.
+/// What a machine says about the tool in it: `Machine.blade` and `pen_in`,
+/// and what the last job left there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ToolIn {
     blade: Option<String>,
     pen: Option<String>,
+    kind: Option<Tool>,
+    cap: Option<String>,
 }
 
 impl ToolIn {
@@ -214,6 +218,8 @@ impl ToolIn {
         Self {
             blade: m.blade.clone(),
             pen: m.pen_in.clone(),
+            kind: m.remembered.tool,
+            cap: m.remembered.blade.clone(),
         }
     }
 }
@@ -425,6 +431,10 @@ impl Session {
                 tools.insert(0, blade_there(s, m, first_angle));
             }
             tool.name = checked_name(&tools, &name, None)?;
+            if tool.is_blade() {
+                // Its metres count from here.
+                tool.set_new_at(cutlog::now());
+            }
             let id = tool.id.clone();
             m.tools = tools;
             // FlatCraft 0.4.0 drops the list and keeps `blade`: one that
@@ -500,6 +510,13 @@ impl Session {
             if was_in {
                 m.pen_in = None;
             }
+            if was_in && m.remembered.tool == Some(Tool::Pen) {
+                m.remembered.tool = Some(Tool::Blade);
+            }
+            if was_blade {
+                // The setting of its cap.
+                m.remembered.blade = None;
+            }
             if was_in || was_blade {
                 m.blade = m.tools.iter().find(|t| t.is_blade()).map(|t| t.id.clone());
             }
@@ -527,9 +544,17 @@ impl Session {
             let still = ToolIn::of(m) == was.after;
             m.tools.insert(was.place.min(m.tools.len()), was.tool);
             // Another window may have removed the tool that was in.
-            let ToolIn { blade, pen } = was.before;
+            let ToolIn {
+                blade,
+                pen,
+                kind,
+                cap,
+            } = was.before;
             let there = |id: &Option<String>| id.as_ref().is_none_or(|id| m.tool(id).is_some());
             let (blade_there, pen_there) = (there(&blade), there(&pen));
+            if still && blade_there && pen_there {
+                (m.remembered.tool, m.remembered.blade) = (kind, cap);
+            }
             if still && blade_there {
                 m.blade = blade;
             }
@@ -560,10 +585,19 @@ impl Session {
                 }
             } else if usable(&mut m.tools, tool)?.is_pen() {
                 m.pen_in = Some(tool.to_string());
+                m.remembered.tool = Some(Tool::Pen);
                 return Ok(());
+            }
+            if m.blade_tool().is_some_and(|t| t.id != tool) {
+                // The setting of the cap of the blade before.
+                m.remembered.blade = None;
             }
             m.blade = Some(tool.to_string());
             m.pen_in = None;
+            // Without a list the last job knows best, as before.
+            if !m.tools.is_empty() {
+                m.remembered.tool = Some(Tool::Blade);
+            }
             Ok(())
         })
     }

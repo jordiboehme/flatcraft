@@ -1947,12 +1947,13 @@ impl FlatCraftApp {
                 }
             }
             if !blade_marked && new_blade && saved > 0 {
-                let machine = match loaded {
-                    Some(e) => e.machine_id.clone(),
-                    None => s.cut_log().get(entry).and_then(|e| e.machine_id.clone()),
+                let cut = match loaded {
+                    Some(e) => Some(e.clone()),
+                    None => s.cut_log().get(entry).cloned(),
                 };
-                if let Some(m) = machine
-                    && let Err(e) = s.mark_new_blade(&m, None)
+                let rated: Vec<u32> = ladders.iter().map(|(run, _)| *run).collect();
+                if let Some(cut) = cut
+                    && let Err(e) = s.mark_new_blade_of(&cut, &rated)
                 {
                     warnings.push(format!("The new blade was not noted: {e}"));
                 }
@@ -6882,6 +6883,8 @@ impl eframe::App for FlatCraftApp {
         self.quit_when_stopped(ctx);
         self.pump_awake();
         self.pump_os_quit(ctx);
+        // A job may have put another tool into its machine.
+        lock(&self.session).follow_tools();
         // Also while the window is hidden.
         autosave::pump(self, ctx);
         // While the window is covered or minimized, eframe runs only this,

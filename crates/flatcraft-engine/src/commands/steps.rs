@@ -133,13 +133,15 @@ pub const PEN_FORCE: u8 = 10;
 pub const PEN_SPEED: u8 = 5;
 
 /// Makes `step` a new pen step: force [`PEN_FORCE`], speed [`PEN_SPEED`],
-/// no passes override (a pen draws each line once) and no blade setting.
+/// no passes override (a pen draws each line once), no blade setting, and no
+/// pen of the machine's list.
 pub(crate) fn start_pen(step: &mut flatcraft_core::document::Step) {
     step.force = Some(PEN_FORCE);
     step.speed = Some(PEN_SPEED);
     step.passes = None;
     step.blade_setting = None;
     step.values_for = None;
+    step.forget_tool();
 }
 
 /// "material_colour must look like #RRGGBB."
@@ -364,6 +366,10 @@ fn run_set(s: &mut Session, p: SetParams, _: Origin) -> Result<Value, CommandErr
     if let Some(t) = p.tool {
         let was = step.tool;
         step.tool = t.into();
+        if step.tool != was {
+            // The tool the person picked was one of the other kind.
+            step.forget_tool();
+        }
         if was == Tool::Blade
             && step.tool == Tool::Pen
             && step.speed.is_none()

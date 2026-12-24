@@ -287,20 +287,26 @@ pub(crate) fn guard(before: &Document, after: &Document) -> Result<(), String> {
     }
 }
 
-/// The tool line and the material's name of `step` of `doc`, as a job
-/// would freeze them: the step's blade setting, else the resolved depth
-/// of its material. A material that cannot be resolved goes by its id.
-fn tool_and_material(s: &Session, doc: &Document, step: &Step) -> (ToolLine, String) {
-    match s.resolve_step(doc, step) {
-        Ok(m) => (
-            ToolLine::of(step.tool, step.blade_setting, m.blade_depth),
-            m.name,
-        ),
-        Err(_) => (
-            ToolLine::of(step.tool, step.blade_setting, None),
-            step.material_id.clone(),
-        ),
-    }
+/// The tool line, the id of the tool and the material's name of `step` of
+/// `doc`, as a job would freeze them: the step's blade setting, else the
+/// resolved depth of its material. A material that cannot be resolved goes
+/// by its id.
+fn tool_and_material(
+    s: &Session,
+    doc: &Document,
+    step: &Step,
+) -> (ToolLine, Option<String>, String) {
+    let tool = s
+        .destination_for(doc)
+        .ok()
+        .map(|to| s.tool_of(step, &to.plotter, to.machine_id()));
+    let (id, name) = tool.map_or((None, None), |t| (t.id, t.name));
+    let (depth, material) = match s.resolve_step(doc, step) {
+        Ok(m) => (m.blade_depth, m.name),
+        Err(_) => (None, step.material_id.clone()),
+    };
+    let line = ToolLine::of(step.tool, step.blade_setting, depth).named(name);
+    (line, id, material)
 }
 
 /// What the person does by hand before step `id` of `doc`, against the
@@ -330,9 +336,11 @@ fn kinds_of(s: &Session, doc: &Document, id: StepId) -> Vec<(ActionKind, String)
     let earlier = steps_before(doc, i);
     let before = match earlier.last() {
         Some(prev) => {
-            let (tool, material) = tool_and_material(s, doc, prev);
+            let (tool, tool_id, material) = tool_and_material(s, doc, prev);
             Setup {
                 tool: Some(tool.tool()),
+                tool_id,
+                tool_name: tool.name().map(str::to_string),
                 blade: tool.setting().map(str::to_string),
                 material_id: Some(prev.material_id.clone()),
                 material: Some(material),
@@ -342,7 +350,7 @@ fn kinds_of(s: &Session, doc: &Document, id: StepId) -> Vec<(ActionKind, String)
         }
         None => Setup::default(),
     };
-    let (tool, material) = tool_and_material(s, doc, step);
+    let (tool, tool_id, material) = tool_and_material(s, doc, step);
     let mat_kept = earlier.last().map(|prev| prev.mat_stays_loaded);
     // The mat's name is said only when the mat comes out.
     let mat = if mat_kept == Some(false) {
@@ -362,6 +370,7 @@ fn kinds_of(s: &Session, doc: &Document, id: StepId) -> Vec<(ActionKind, String)
         &Next {
             note: &step.note,
             tool: &tool,
+            tool_id: tool_id.as_deref(),
             material_id: &step.material_id,
             material: &material,
             material_colour: step.material_colour,

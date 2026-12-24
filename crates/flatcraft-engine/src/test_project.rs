@@ -238,7 +238,7 @@ fn take_label(step: &mut Step, from: &Step) {
 
 /// The values the design's step cuts with.
 fn take_values(step: &mut Step, from: &Step) {
-    step.tool = from.tool;
+    step.take_tool(from);
     step.blade_setting = from.blade_setting;
     step.speed = from.speed;
     step.force = from.force;

@@ -667,6 +667,8 @@ pub fn add_force_ladder(
     step.name = LADDER_STEP.into();
     crate::commands::profiles::put_label(&mut step, &label);
     step.tool = Tool::Blade;
+    // The ladder is planned for the blade in the machine.
+    step.forget_tool();
     step.speed = speed;
     step.force = None;
     step.passes = None;

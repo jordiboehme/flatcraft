@@ -330,21 +330,24 @@ impl ManageState {
         self.metres = None;
     }
 
-    /// The metres machine `m` cut since its new-blade mark, by `log`.
+    /// The metres the blade in machine `m` cut since it was new, by `log`.
     fn metres_of(&mut self, log: &Arc<CutLog>, m: &machines::Machine) -> Option<f64> {
         let mark = m.new_blade_mark()?;
+        let blade = m.blade_tool().map(|t| t.id.clone());
         if let Some(x) = &self.metres
             && Arc::ptr_eq(&x.log, log)
             && x.machine == m.id
+            && x.blade == blade
             && x.mark == mark
         {
             return x.metres;
         }
         self.walks += 1;
-        let metres = machines::blade_cut_m(log, m);
+        let metres = machines::blade_cut_m(log, m, blade.as_deref());
         self.metres = Some(Metres {
             log: Arc::clone(log),
             machine: m.id.clone(),
+            blade,
             mark: mark.to_string(),
             metres,
         });
@@ -357,6 +360,8 @@ impl ManageState {
 struct Metres {
     log: Arc<CutLog>,
     machine: MachineId,
+    /// The blade in it, on a machine with a list of tools.
+    blade: Option<String>,
     mark: String,
     metres: Option<f64>,
 }

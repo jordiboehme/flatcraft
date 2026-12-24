@@ -3062,6 +3062,7 @@ impl Recent {
             for (l, s) in line["steps"].as_array_mut().unwrap().iter_mut().zip(steps) {
                 l["bounds"] = s["bounds"].clone();
                 l["passes"] = s["passes"].clone();
+                l["cut_mm"] = json!(cut(s));
             }
         });
         let readable = stored::read(self.config(), entry).is_ok();
@@ -3447,7 +3448,7 @@ fn a_pen_job_runs_again_with_its_pen() {
     let r = Recent::new(b);
     let entry = r.ran("Bench");
     let id = r.run(&entry, None).unwrap();
-    assert_eq!(r.check(id).tool, ToolLine::Pen);
+    assert_eq!(r.check(id).tool, ToolLine::Pen { name: None });
     r.finish(id);
     let sent = r.shop.sent();
     assert_eq!(sent[0], sent[1]);
@@ -4970,7 +4971,7 @@ fn a_file_that_differs_from_its_log_entry_is_refused() {
     let entry = r.ran("Bench");
     let depth = r.s().cut_log().get(&entry).unwrap().steps[0].blade_depth;
     assert!(depth.is_some(), "the case below needs one");
-    let other: [(&str, Change); 7] = [
+    let other: [(&str, Change); 8] = [
         ("mat", |v| v["mat_id"] = json!("mat-12x24")),
         ("material", |v| {
             v["steps"][1]["material_id"] = json!("cardstock-heavy");
@@ -4978,14 +4979,22 @@ fn a_file_that_differs_from_its_log_entry_is_refused() {
         ("blade depth", |v| v["steps"][0]["blade_depth"] = json!(9)),
         ("box", |v| v["steps"][1]["bounds"]["x1"] = json!(99.0)),
         ("cut length", |v| v["size"]["cut_mm"] = json!(1.0)),
+        ("cut length of a step", |v| {
+            v["steps"][0]["cut_mm"] = json!(1.0);
+        }),
         ("a little less", |v| {
             let mm = v["size"]["cut_mm"].as_f64().unwrap();
             v["size"]["cut_mm"] = json!(mm - 0.1);
         }),
         ("force", |v| v["steps"][0]["force"] = json!(33)),
     ];
-    let less: [(&str, Change); 4] = [
+    let less: [(&str, Change); 5] = [
         ("nothing", |_| {}),
+        ("no cut length of the steps", |v| {
+            for s in v["steps"].as_array_mut().unwrap() {
+                s.as_object_mut().unwrap().remove("cut_mm");
+            }
+        }),
         ("no box", |v| {
             for s in v["steps"].as_array_mut().unwrap() {
                 s.as_object_mut().unwrap().remove("bounds");
@@ -5330,6 +5339,7 @@ fn a_job_in_another_language_than_the_plotter_is_refused() {
         profile: shipped(HPGL),
         previous: Setup::default(),
         blade_cut_m: None,
+        steps_cut_m: Vec::new(),
     };
     let got = repeat::rebuild(&kept, today, None);
     assert_eq!(got.map(|_| ()), refused(OTHER_PLOTTER));
@@ -5511,7 +5521,7 @@ fn the_repeat_counts_for_the_blade_and_not_for_the_last_good_cut() {
     assert_eq!(b.blade_cut_m, Some(one));
     let s = r.s();
     let m = s.machines.list.iter().find(|m| m.name == "Cameo").unwrap();
-    let after = flatcraft_engine::machines::blade_cut_m(&log, m).unwrap();
+    let after = flatcraft_engine::machines::blade_cut_m(&log, m, None).unwrap();
     assert!((after - 2.0 * one).abs() < 1e-9, "{after}");
     drop(s);
 

@@ -321,7 +321,7 @@ fn pen_step_sends_fc0_and_no_overcut() {
     let job = frozen(&s, None);
     let sent = bytes(&job.steps[1]);
     assert!(sent.windows(4).any(|w| w == b"FC0\x03"));
-    assert_eq!(job.steps[1].tool, ToolLine::Pen);
+    assert_eq!(job.steps[1].tool, ToolLine::Pen { name: None });
 }
 
 #[test]
@@ -362,7 +362,8 @@ fn blade_setting_of_the_step_wins() {
     assert_eq!(
         job.steps[0].tool,
         ToolLine::Blade {
-            setting: Some("3".into())
+            setting: Some("3".into()),
+            name: None,
         }
     );
     let first = s.doc().document.job.steps[0].id.0;
@@ -375,7 +376,8 @@ fn blade_setting_of_the_step_wins() {
     assert_eq!(
         job.steps[0].tool,
         ToolLine::Blade {
-            setting: Some("6".into())
+            setting: Some("6".into()),
+            name: None,
         }
     );
 }

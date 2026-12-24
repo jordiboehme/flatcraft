@@ -694,6 +694,8 @@ mod tests {
             material_type: String::new(),
             bounds: None,
             material_colour: colour,
+            cut_mm: None,
+            blade_cut_m: None,
         }
     }
 

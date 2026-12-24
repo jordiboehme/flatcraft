@@ -1667,6 +1667,8 @@ fn bladed(mut e: CutEntry) -> CutEntry {
         material_type: e.material_id.clone(),
         bounds: None,
         material_colour: None,
+        cut_mm: None,
+        blade_cut_m: None,
     }];
     e
 }

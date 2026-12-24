@@ -797,7 +797,7 @@ fn the_new_blade_mark_starts_the_blade_age_again() {
     let d = dirs();
     let mut s = ready(&d);
     let m = machine(&s);
-    let blade_m = |s: &Session| blade_cut_m(&s.cut_log(), s.machines.get(&m).unwrap());
+    let blade_m = |s: &Session| blade_cut_m(&s.cut_log(), s.machines.get(&m).unwrap(), None);
     assert_eq!(blade_m(&s), None, "no mark yet: the age is not known");
     s.mark_new_blade(&m, None).unwrap();
     let mark = s.machines.get(&m).unwrap().new_blade_at.clone().unwrap();
