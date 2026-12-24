@@ -46,14 +46,14 @@ impl Member {
         }
     }
 
-    fn knows(&self, o: &Object) -> bool {
-        self.seen.iter().any(|g| Arc::ptr_eq(g, &o.geometry))
+    fn knows(&self, strokes: &Arc<Vec<CutPath>>) -> bool {
+        self.seen.iter().any(|g| Arc::ptr_eq(g, strokes))
     }
 
-    fn see(&mut self, o: &Object) {
+    fn see(&mut self, strokes: &Arc<Vec<CutPath>>) {
         self.here = true;
-        if !self.knows(o) {
-            self.seen.push(Arc::clone(&o.geometry));
+        if !self.knows(strokes) {
+            self.seen.push(Arc::clone(strokes));
         }
     }
 }
@@ -88,8 +88,8 @@ impl Kept {
     fn look(&mut self, doc: &Document) {
         for m in &mut self.members {
             let o = doc.get(ObjectId(m.id));
-            match o.filter(|o| o.handwriting.is_some() && (m.here || m.knows(o))) {
-                Some(o) => m.see(o),
+            match o.filter(|o| o.handwriting.is_some() && (m.here || m.knows(&o.geometry))) {
+                Some(o) => m.see(&o.geometry),
                 None => m.here = false,
             }
         }
@@ -107,10 +107,10 @@ impl Kept {
         let written = doc.objects.iter().filter(|o| o.handwriting.is_some());
         for o in written.filter(|o| shares(o)) {
             match self.members.iter_mut().find(|m| m.id == o.id.0) {
-                Some(m) => m.see(o),
+                Some(m) => m.see(&o.geometry),
                 None => {
                     let mut m = Member::new(o.id.0);
-                    m.see(o);
+                    m.see(&o.geometry);
                     self.members.push(m);
                 }
             }
@@ -150,8 +150,11 @@ impl Drafts {
         self.iter().find(new)
     }
 
-    /// Keeps `draft` in place of the one there is.
-    pub fn keep(&mut self, draft: Draft) {
+    /// Keeps `draft` in place of the one there is. `strokes` are those of
+    /// its object as the window shows it: by them the draft finds it again
+    /// after a delete and an undo.
+    pub fn keep(&mut self, draft: Draft, strokes: Option<&Arc<Vec<CutPath>>>) {
+        let (doc_id, of) = (draft.doc_id, draft.of);
         match self.find(draft.doc_id, draft.of) {
             Some(k) => {
                 if k.draft.failed != draft.failed {
@@ -161,6 +164,11 @@ impl Drafts {
                 k.draft = Draft { of, ..draft };
             }
             None => self.0.push(Kept::new(draft)),
+        }
+        if let (Some(k), Some(strokes), Of::Object(id)) = (self.find(doc_id, of), strokes, of) {
+            for m in k.members.iter_mut().filter(|m| m.id == id) {
+                m.see(strokes);
+            }
         }
         self.drop_empty();
     }

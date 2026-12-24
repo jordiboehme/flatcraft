@@ -93,6 +93,19 @@ impl Desk {
         assert!(self.card_says(name, why), "{name} does not say: {why}");
     }
 
+    /// Presses and releases within one frame.
+    fn quick_click(&mut self, at: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let events = [egui::Event::PointerMoved(at), button(true), button(false)];
+        self.h.input_mut().events.extend(events);
+        self.h.step();
+    }
+
     fn select(&mut self, ids: &[u64]) {
         self.run("object.select", json!({ "ids": ids }));
         self.show();
@@ -334,6 +347,22 @@ fn an_undone_copy_leaves_its_words_to_the_others() {
     d.run("edit.undo", json!({}));
     d.select(&[a]);
     assert_eq!(d.text(LINES_NAME), "xy", "they share the words");
+}
+
+#[test]
+fn a_draft_knows_its_object_at_once() {
+    let mut d = desk();
+    let id = d.card(&["ab"]);
+    d.h.get_by_label(LINES_NAME).focus();
+    d.h.step();
+    // The frame of the first letter, and an agent right after it.
+    d.h.get_by_label(LINES_NAME).type_text("!");
+    d.h.step();
+    d.run("object.delete", json!({ "ids": [id] }));
+    d.show();
+    d.run("edit.undo", json!({}));
+    d.select(&[id]);
+    assert_eq!(d.text(LINES_NAME), "ab!");
 }
 
 #[test]
@@ -589,24 +618,42 @@ fn a_double_click_on_apply_writes() {
         if button == APPLY {
             d.type_in(LINES_NAME, "xy");
         }
-        d.h.ctx
-            .options_mut(|o| o.input_options.max_double_click_delay = 2.0);
         let words = if button == APPLY { "xy" } else { "ab" };
         let at = d.h.get_by_label(button).rect().center();
-        double_click_at(&mut d.h, at);
+        // Two frames are a quarter of a second apart.
+        d.quick_click(at);
+        d.quick_click(at);
         d.pen.begins(words);
-        d.h.step();
         assert!(d.has(STOP), "{button}: it still writes");
-        // A click of its own stops it. The last one ages out first.
-        for _ in 0..10 {
-            d.h.step();
-        }
+        d.h.step();
         d.click(STOP);
         assert!(!d.has(STOP), "{button}");
         d.pen.finish();
         d.done();
         assert_eq!(d.words(id), "ab");
     }
+}
+
+#[test]
+fn fast_clicks_stop_it_after_half_a_second() {
+    let mut d = desk();
+    let id = d.card(&["ab"]);
+    d.pen.hold();
+    d.type_in(LINES_NAME, "xy");
+    // Every click belongs to a double or a triple click.
+    d.h.ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 1.0);
+    let at = d.h.get_by_label(APPLY).rect().center();
+    d.quick_click(at);
+    d.pen.begins("xy");
+    d.quick_click(at);
+    assert!(d.has(STOP), "a quarter of a second");
+    d.quick_click(at);
+    d.h.step();
+    assert!(!d.has(STOP), "half a second");
+    d.pen.finish();
+    d.done();
+    assert_eq!(d.words(id), "ab");
 }
 
 #[test]
@@ -658,6 +705,8 @@ fn the_bar_shows_your_writing_when_the_section_does_not() {
     d.run("object.select", json!({ "ids": [] }));
     d.h.step();
     d.h.step();
+    assert!(d.card_says(&writing_note(1, 1), OWN_CARD));
+    assert!(!d.card_says(&writing_note(1, 1), "It is in the project"));
     assert!(d.has(STOP_OWN) && d.has(&writing_note(1, 1)) && d.has(PROGRESS));
     let ctx = d.h.ctx.clone();
     app_mut(&mut d.h).apply(&ctx, vec![Action::SetWorkspace(Workspace::Prepare)]);
@@ -684,6 +733,25 @@ fn the_bar_shows_your_writing_when_the_section_does_not() {
     d.show();
     assert!(!d.has(STOPPED));
     assert_eq!(d.text(LINES_NAME), "xy");
+}
+
+#[test]
+fn the_bar_names_the_project_of_your_writing() {
+    let mut d = desk();
+    d.card(&["ab"]);
+    let doc = d.doc_id();
+    let name = app(&d.h).doc_name(doc);
+    d.pen.hold();
+    d.type_in(LINES_NAME, "xy");
+    d.click(APPLY);
+    d.pen.begins("xy");
+    d.run("document.new", json!({}));
+    d.h.step();
+    d.h.step();
+    let says = format!("It is in the project {name}.");
+    assert!(d.card_says(&writing_note(1, 1), &says));
+    d.pen.finish();
+    d.done();
 }
 
 #[test]

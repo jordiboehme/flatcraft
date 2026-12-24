@@ -304,7 +304,7 @@ impl HandwritingState {
             }
             Err(e) => {
                 draft.failed = Some(reason(&e));
-                self.drafts.keep(draft);
+                self.drafts.keep(draft, None);
             }
         }
     }

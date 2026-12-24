@@ -135,7 +135,7 @@ const LINES_ROWS: usize = 3;
 pub const PROGRESS_W: f32 = 64.0;
 
 /// Stop takes no click before the writing ran for so long, in seconds: it
-/// belongs to the click on Apply.
+/// belongs to the click on Apply. Longer than a double-click takes.
 const STOP_WAITS: f64 = 0.5;
 
 /// "Writing line 2 of 3", counting only the lines that are written.
@@ -366,7 +366,8 @@ fn body(
     if draft != before {
         // The reason was that of the last try.
         draft.failed = None;
-        state.drafts.keep(draft.clone());
+        state.drafts.keep(draft.clone(), o.map(|o| &o.geometry));
+        ui.ctx().request_repaint();
     }
     // A number that is still typed counts already for the buttons.
     let mut typing = draft.clone();
@@ -377,6 +378,7 @@ fn body(
     buttons(ui, state, snap, o, &draft, &typing, writes, actions);
     let differs = !writes && typing.ask(o).is_some();
     if differs {
+        ui.add_space(metrics::SPACE_8);
         discard(ui, state, &draft);
     }
     let dim = t.text_dim;
@@ -434,9 +436,8 @@ fn discard(ui: &mut Ui, state: &mut State, draft: &Draft) {
     });
 }
 
-/// The rest of a double-click, or a key that is held down: it belongs to
-/// what the first click did.
-fn repeats(ui: &Ui) -> bool {
+/// A key that is held down: it belongs to its first press.
+fn held(ui: &Ui) -> bool {
     let held = |e: &egui::Event| {
         matches!(
             e,
@@ -448,12 +449,17 @@ fn repeats(ui: &Ui) -> bool {
             }
         )
     };
+    ui.input(|i| i.events.iter().any(held))
+}
+
+/// The rest of a double-click or a held key: it belongs to what the first
+/// click did.
+fn repeats(ui: &Ui) -> bool {
     let button = egui::PointerButton::Primary;
-    ui.input(|i| {
-        i.pointer.button_double_clicked(button)
-            || i.pointer.button_triple_clicked(button)
-            || i.events.iter().any(held)
-    })
+    let clicks = ui.input(|i| {
+        i.pointer.button_double_clicked(button) || i.pointer.button_triple_clicked(button)
+    });
+    clicks || held(ui)
 }
 
 /// The button that stops the person's own writing.
@@ -467,17 +473,20 @@ fn stop_own(
     let r = ui.button(STOP);
     set_name(ui, &r, name);
     groups::card(&r, name, card, None, false);
-    if r.clicked() && !repeats(ui) && state.runs_for(ui.ctx()) >= STOP_WAITS {
+    // Not `repeats`: somebody who clicks fast wants it to stop.
+    if r.clicked() && !held(ui) && state.runs_for(ui.ctx()) >= STOP_WAITS {
         actions.push(Action::StopWriting);
     }
     r
 }
 
 /// The person's own writing in the app bar, from right to left, while the
-/// section does not show it. Gives the places of its parts.
+/// section does not show it. `other` is its project when another one is
+/// shown. Gives the places of its parts.
 pub fn own_writing(
     ui: &mut Ui,
     state: &State,
+    other: Option<&str>,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) -> Vec<egui::Rect> {
@@ -490,7 +499,11 @@ pub fn own_writing(
     ui.add_space(metrics::SPACE_4);
     let text = line_note(&run);
     let note = ui.label(egui::RichText::new(text.as_str()).color(t.text_dim));
-    groups::card(&note, &text, OWN_CARD, None, false);
+    let card = match other {
+        Some(name) => format!("{OWN_CARD} It is in the project {name}."),
+        None => OWN_CARD.to_owned(),
+    };
+    groups::card(&note, &text, &card, None, false);
     vec![stop.rect, bar.rect, note.rect]
 }
 

@@ -363,9 +363,13 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                     }
                     // So does the person's own, where the section does not
                     // show it.
+                    let writing = &app.ui.prepare.handwriting;
+                    let doc = writing.elsewhere().map(|run| run.doc_id);
+                    let other = tabs.iter().find(|tab| Some(tab.id) == doc && tab.id != active);
                     hot_right.extend(super::inspector::handwriting::own_writing(
                         ui,
-                        &app.ui.prepare.handwriting,
+                        writing,
+                        other.map(|tab| tab.name.as_str()),
                         &t,
                         actions,
                     ));
