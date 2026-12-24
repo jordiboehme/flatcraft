@@ -45,7 +45,7 @@ const TURNS_WITHIN: f64 = 3.0;
 /// degrees. A stroke that leans more is the arm of a "K" or an "&".
 pub(super) const LEAN_DEG: f64 = 25.0;
 
-/// The way of a stroke from a joint that slid to its arch.
+/// The way of a stroke from its joint to its arch, bowed or straight.
 pub(super) struct Bow {
     stroke: usize,
     at_start: bool,
@@ -61,7 +61,8 @@ struct Arm {
     next: Dot,
 }
 
-/// Lets every arch leave its stem in a curve and gives those curves.
+/// Lets every arch leave its stem in a curve and gives the ways of all
+/// arches: a bar and strokes that cross stay straight.
 /// `None` when one has no room for that: then `strokes` and `junctions` are
 /// no longer of use.
 pub(super) fn bow(strokes: &mut [Stroke], junctions: &mut [Point], w: f64) -> Option<Vec<Bow>> {
@@ -118,30 +119,33 @@ fn bow_at(strokes: &mut [Stroke], j: usize, joint: &mut Point, w: f64) -> Option
         };
         (!bar).then_some(stem.next.at)
     };
+    let ways = |from: Point| {
+        let ways = of_way(Way::Arch).map(|arm| Bow {
+            stroke: arm.stroke,
+            at_start: arm.at_start,
+            long: from.distance(arm.next.at),
+        });
+        ways.collect::<Vec<_>>()
+    };
     let mut stems = of_way(Way::Arch).map(comes_from);
     let Some(Some(stem)) = stems.next() else {
-        return Some(Vec::new());
+        return Some(ways(old));
     };
     // Arches from two sides cross here.
     if stems.any(|s| s != Some(stem)) {
-        return Some(Vec::new());
+        return Some(ways(old));
     }
     if stem.distance(old) < (SLIDE + ROOM) * w {
         return None;
     }
     let along = (stem - old).normalize();
     let new = old + along * (SLIDE * w);
-    let mut bows = Vec::new();
+    let bows = ways(new);
     for arm in &arms {
         let mut over = Vec::new();
         if arm.next.way == Way::Arch {
             let curve = QuadBez::new(new, old.midpoint(arm.next.at), arm.next.at);
             over.extend((1..PIECES).map(|k| curve.eval(k as f64 / PIECES as f64)));
-            bows.push(Bow {
-                stroke: arm.stroke,
-                at_start: arm.at_start,
-                long: new.distance(arm.next.at),
-            });
         } else if !(arm.next.is_straight() && along.cross(u(arm)).abs() < SAME_DEG.to_radians()) {
             // It bends into the stem and goes on along it.
             over.push(old);
@@ -675,6 +679,29 @@ mod tests {
             bowed(&notch([tip.x, tip.y]), &[[2.0, 2.0]]).is_some()
         };
         assert!(between(0.07) && !between(0.03));
+    }
+
+    /// Strokes from two sides cross at the stem of an "X" with thin arms:
+    /// they stay straight, but not outside the letter.
+    #[test]
+    fn a_straight_way_too_near_to_the_edge_is_refused_too() {
+        let notch = |by: f64| {
+            let mut ring = sheet();
+            // Its tip lies `by` below the way at 1,1.
+            ring.splice(2..2, [[9.0, -0.5], [1.0, 1.0 - by], [9.0, -0.4]]);
+            ring
+        };
+        let crossing = [[2.0, 2.0], [-2.0, -2.0]];
+        let (_, joint) = bowed(&notch(0.2), &crossing).expect("inside");
+        assert_eq!(joint, Point::ORIGIN);
+        assert!(bowed(&notch(0.02), &crossing).is_none());
+        // A bar as well.
+        let bar = |by: f64| {
+            let mut ring = sheet();
+            ring.splice(2..2, [[9.0, -0.5], [1.0, -by], [9.0, -0.4]]);
+            bowed(&ring, &[[2.0, 0.0]]).is_some()
+        };
+        assert!(bar(0.2) && !bar(0.02));
     }
 
     #[test]
