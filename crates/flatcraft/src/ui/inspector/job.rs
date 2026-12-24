@@ -1634,7 +1634,7 @@ pub const ENDED_TITLE: &str = "Setting ended";
 pub const ENDED_HINT: &str = "A cut with your setting went wrong, so FlatCraft stopped using it and suggests new values from all your cuts. Rate your next cut: if it works, it becomes your setting.";
 /// The card of a quiet note under the lines.
 pub const QUIET_NOTE_TITLE: &str = "Note";
-pub const QUIET_NOTE_HINT: &str = "Why the values are what they are: a material that is not on this computer, or a blade setting or number of passes nobody has cut with yet.";
+pub const QUIET_NOTE_HINT: &str = "Why the values are what they are: a material that is not on this computer, a blade setting or number of passes nobody has cut with yet, or a blade without cuts of its own, which starts from the values of another blade.";
 /// Why Lower / Standard / Higher are dimmed without a suggestion.
 pub const NO_SUGGESTION_WHY: &str = "FlatCraft has no suggestion for this material on this machine: the machine cuts from its own app, or nothing is known yet. Set the values by hand in the cut values instead.";
 /// Why the job's value buttons are dimmed on a pen step.
@@ -1663,7 +1663,8 @@ fn card_line(ui: &mut Ui, text: &str, ink: egui::Color32, title: &str, card: &st
 ///   (always there; dimmed without a suggestion, or without a setting:
 ///   the job cuts with the suggestion then)
 ///   and the clip warning mark;
-/// - the material's note (another pool, a missing material), quiet.
+/// - the material's note (another pool, another blade, a missing
+///   material), quiet.
 pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     use super::super::materials_window::text;
     let (Some(m), Some(base)) = (&snap.material, &snap.material_default) else {

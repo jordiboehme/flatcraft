@@ -5602,3 +5602,33 @@ fn a_wide_list_shows_the_type_names_whole() {
         .collect();
     assert!(cut.is_empty(), "{cut:?}");
 }
+
+/// The values of a blade without cuts of its own say whose they are, here
+/// as on the Job card.
+#[test]
+fn a_suggestion_from_another_blade_has_its_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let m = file_output(&s);
+    save_setting(&s, "copy-paper", 14);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    let note = flatcraft_engine::materials::OTHER_BLADE_GUESS;
+    assert!(!shows(&h, note), "from the blade's own cut");
+    {
+        let mut g = s.lock().unwrap();
+        let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            angle_deg: 60.0,
+            offset_mm: 0.4,
+            name: "60".into(),
+        };
+        let sixty = g.add_tool(&m, new, None).unwrap();
+        g.put_tool_in(&m, &sixty).unwrap();
+    }
+    h.run_plan();
+    assert!(shows(&h, note));
+    let hint = flatcraft::ui::inspector::job::QUIET_NOTE_HINT;
+    assert!(card_says(&mut h, Role::Label, note, hint));
+    assert!(hint.contains("a blade without cuts of its own"), "{hint}");
+}

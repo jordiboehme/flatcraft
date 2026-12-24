@@ -2,7 +2,7 @@
 //! material database the session holds, and what a job step cuts with.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -301,9 +301,9 @@ struct Target<'a> {
 /// The own records a fit of one material with one blade reads.
 struct Known<'a> {
     records: Cow<'a, [OwnRecord]>,
-    /// The blade has no cuts of its own: `records` has those of blades with
-    /// the same angle as if they were its own.
-    lent: bool,
+    /// The blade has no cuts of its own: `records` has these ones (their
+    /// `local.id`) of blades with the same angle as if they were its own.
+    lent: HashSet<String>,
 }
 
 impl Session {
@@ -456,13 +456,6 @@ impl Session {
         }
     }
 
-    /// Whether the blade `blade` (a blade id of a cut) is a shipped one or
-    /// one of the person's machines has it.
-    pub fn knows_blade(&self, blade: &str) -> bool {
-        self.materials.data.blade(blade).is_some()
-            || (self.machines.list.iter()).any(|m| self.blade_tool_of(m, blade).is_some())
-    }
-
     /// The angle of the blade `blade` (a blade id of a cut) of `m`.
     fn angle_of(&self, m: &Machine, blade: &str) -> Option<f64> {
         self.blade_tool_of(m, blade)?.angle_deg
@@ -484,72 +477,120 @@ impl Session {
     /// this very blade come first. While it has none, those of the blades
     /// with the same angle on this machine count for it, also of one that was
     /// removed. A blade with another angle, or with none that is known, never
-    /// lends any.
+    /// lends any, and a blade with a cap takes none without a cap setting.
+    ///
+    /// The first blade has the same id on every machine of a model: its cuts
+    /// on another machine do not count when its angle there is another one.
     fn known<'l>(&self, log: &'l CutLog, m: &MaterialRef, t: &Target) -> Known<'l> {
         let own = Known {
             records: Cow::Borrowed(log.records()),
-            lent: false,
+            lent: HashSet::new(),
         };
         let machine = t.own.as_ref().and_then(|id| self.machines.get(id));
         let Some((machine, angle)) = machine.zip(t.angle_deg) else {
             return own;
         };
-        let data = &self.materials.data;
-        let about = |r: &OwnRecord| {
-            let picked = data.canonical(&r.local.material);
-            picked == m.id
-                || m.kind == Kind::Type
-                    && (r.record.type_id == m.id
-                        || data.material_ref(picked).is_some_and(|x| x.type_id == m.id))
-        };
         let says = |r: &OwnRecord| r.record.cut.iter().any(|c| c.result != CutResult::Other);
-        let here = |r: &&OwnRecord| r.local.machine_id == machine.id.0;
-        if (log.records().iter().filter(here))
-            .any(|r| r.record.blade == t.blade && says(r) && about(r))
-        {
-            return own;
-        }
-        let mut angles: HashMap<&str, Option<f64>> = HashMap::new();
-        let mut lends = |r: &'l OwnRecord| {
-            let blade = r.record.blade.as_str();
-            let of = r.local.angle_deg.or_else(|| {
-                *(angles.entry(blade)).or_insert_with(|| self.angle_of(machine, blade))
+        let here = |r: &OwnRecord| r.local.machine_id == machine.id.0;
+        let has_own = (log.records().iter())
+            .any(|r| here(r) && r.record.blade == t.blade && says(r) && self.is_about(r, m));
+        let mut angles: HashMap<(&str, &str), Option<f64>> = HashMap::new();
+        let mut same = |r: &'l OwnRecord| {
+            let of = (r.local.machine_id.as_str(), r.record.blade.as_str());
+            let known = r.local.angle_deg.or_else(|| {
+                *(angles.entry(of)).or_insert_with(|| {
+                    self.angle_of(self.machines.get(&MachineId(of.0.into()))?, of.1)
+                })
             });
-            here(&r) && blade != t.blade && of.is_some_and(|a| same_angle(a, angle))
+            known.map(|a| same_angle(a, angle))
         };
-        let lent: Vec<bool> = log.records().iter().map(&mut lends).collect();
-        if !lent.contains(&true) {
+        // A cap setting says nothing about a blade without that cap, and a
+        // blade with one needs it.
+        let data = &self.materials.data;
+        let has_cap = |id: &str| data.blade(id).is_some_and(|b| b.depth_range.is_some());
+        let capped = has_cap(&t.blade);
+        // The blade a record gets here, when that is another one.
+        let mut lent = HashSet::new();
+        let mut blade_here = |r: &'l OwnRecord| {
+            if r.record.blade == t.blade {
+                // No blade has an empty id: the cut stays among those of the
+                // material, and counts for none.
+                return (!here(r) && same(r) == Some(false)).then(String::new);
+            }
+            let lends = !has_own
+                && here(r)
+                && (!capped || r.record.blade_depth.is_some())
+                && same(r) == Some(true);
+            lends.then(|| {
+                lent.insert(r.local.id.clone());
+                t.blade.clone()
+            })
+        };
+        let blades: Vec<Option<String>> = log.records().iter().map(&mut blade_here).collect();
+        if blades.iter().all(Option::is_none) {
             return own;
         }
-        // A cap setting says nothing about a blade without that cap.
-        let has_cap = |id: &str| data.blade(id).is_some_and(|b| b.depth_range.is_some());
-        let records = log.records().iter().zip(lent).map(|(r, lent)| {
+        let records = log.records().iter().zip(blades).map(|(r, blade)| {
             let mut r = r.clone();
-            if lent {
-                if has_cap(&r.record.blade) && !has_cap(&t.blade) {
+            if let Some(blade) = blade {
+                if !capped && has_cap(&r.record.blade) {
                     r.record.blade_depth = None;
                 }
-                r.record.blade.clone_from(&t.blade);
+                r.record.blade = blade;
             }
             r
         });
         Known {
             records: Cow::Owned(records.collect()),
-            lent: true,
+            lent,
         }
     }
 
-    /// The quiet line for the suggestion `s` of `m` on `t`: whose values it
-    /// has while the blade has no cuts of its own.
-    fn blade_note(&self, m: &MaterialRef, t: &Target, s: &Suggestion) -> Option<String> {
-        let other = start_is_of_another_blade(m, t.file, &t.blade);
-        let has_start = || start_of(m, t.file, &t.blade).is_some();
-        if s.counts.total == 0 && other {
-            return Some(OTHER_BLADE_GUESS.into());
+    /// Whether `r` is a cut of `m`: of the product, or of any material of
+    /// the type.
+    fn is_about(&self, r: &OwnRecord, m: &MaterialRef) -> bool {
+        let data = &self.materials.data;
+        let picked = data.canonical(&r.local.material);
+        picked == m.id
+            || m.kind == Kind::Type
+                && (r.record.type_id == m.id
+                    || data.material_ref(picked).is_some_and(|x| x.type_id == m.id))
+    }
+
+    /// Says in the suggestion `s` of `m` on `t` whose values it has while the
+    /// blade has no cuts of its own: a quiet line, and the cuts of another
+    /// blade named as such in what it is based on.
+    fn name_other_blade(
+        &self,
+        s: &mut Suggestion,
+        m: &MaterialRef,
+        t: &Target,
+        key: &PoolKey,
+        known: &Known,
+    ) {
+        if s.counts.total == 0 && start_is_of_another_blade(m, t.file, &t.blade) {
+            s.note = Some(OTHER_BLADE_GUESS.into());
+            return;
         }
-        let lent = self.known(&self.cut_log(), m, t).lent;
-        let theirs = lent && (s.counts.own > 0 || !has_start());
-        t.angle_deg.filter(|_| theirs).map(same_angle_guess)
+        let Some(deg) = t.angle_deg.filter(|_| !known.lent.is_empty()) else {
+            return;
+        };
+        let counts = |r: &OwnRecord| {
+            known.lent.contains(&r.local.id)
+                && r.record.blade_depth == key.depth
+                && (r.record.cut.iter())
+                    .any(|c| c.passes == key.passes && c.result != CutResult::Other)
+                && self.is_about(r, m)
+        };
+        if s.counts.own > 0 && known.records.iter().any(counts) {
+            let blade = crate::machine_tools::blade_name(deg);
+            let theirs = format!("of yours with another {blade}");
+            s.based_on = s.based_on.replacen("of yours", &theirs, 1);
+            s.note = Some(same_angle_guess(deg));
+        } else if s.counts.total == 0 && start_of(m, t.file, &t.blade).is_none() {
+            // Nothing but cuts of other materials, and those are lent.
+            s.note = Some(same_angle_guess(deg));
+        }
     }
 
     /// The material an id names here, for the fit: the canonical id (a
@@ -702,8 +743,11 @@ impl Session {
         }
         let known = self.known(&log, m, t);
         let mut got = suggestion_for(&self.fit_input(&known, t), m, key);
-        if let Some(s) = got.as_mut().filter(|_| known.lent) {
-            self.take_lent_setting(s, m, t, key, &setting_records_of(&log, known.records));
+        if let Some(s) = got.as_mut() {
+            self.name_other_blade(s, m, t, key, &known);
+            if !known.lent.is_empty() {
+                self.take_lent_setting(s, m, t, key, &setting_records_of(&log, known.records));
+            }
         }
         self.materials
             .cache
@@ -868,7 +912,7 @@ impl Session {
         }
 
         let mut shown = self.suggestion_in(&m, &t, &key).map(|s| {
-            let note = self.blade_note(&m, &t, &s);
+            let note = s.note.clone();
             (s, note)
         });
         if shown.is_none()

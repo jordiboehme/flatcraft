@@ -550,6 +550,10 @@ fn suggested(ui: &mut Ui, p: &Panel, s: &Suggestion, hint: &str, t: &Tokens, out
     if !s.based_on.is_empty() {
         line(ui, &s.based_on, t.text_dim, text::SUGGESTS_TITLE, hint);
     }
+    if let Some(note) = &s.note {
+        use crate::ui::inspector::job::{QUIET_NOTE_HINT, QUIET_NOTE_TITLE};
+        line(ui, note, t.text_dim, QUIET_NOTE_TITLE, QUIET_NOTE_HINT);
+    }
     if let (Some(clip), Some(c)) = (&s.clip, p.conv) {
         let why = mapping::clip_text(clip, &c.short, &c.word, c.range);
         ui.horizontal(|ui| {

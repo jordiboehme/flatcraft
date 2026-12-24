@@ -484,3 +484,140 @@ fn a_blade_of_another_computer() {
     let preset = s.profiles.plotter(GPGL).unwrap();
     assert_eq!(s.tool_of(first(&s), &preset, Some(&m)).offset_mm, Some(0.4));
 }
+
+/// A blade with a cap has its own start values: cuts of a blade without one
+/// say nothing about its cap.
+#[test]
+fn a_blade_with_a_cap_borrows_nothing_without_a_cap_setting() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let new = NewTool::Blade {
+        angle_deg: 60.0,
+        offset_mm: 0.4,
+        name: "New".into(),
+    };
+    let new = s.add_tool(&m, new, Some(60.0)).unwrap();
+    let before = with(&s, &m, RATCHET);
+    assert_eq!((before.force, before.blade_depth), (10, Some(2)));
+    cut(&mut s, &new, 17, Through::No);
+    cut(&mut s, &new, 20, Through::Yes);
+    assert_eq!(with(&s, &m, RATCHET), before);
+}
+
+/// A result line of 0.4.0 for copy paper, cut with the ratchet blade.
+fn old_line(id: &str, machine: &MachineId, force: u8, result: &str) -> String {
+    json!({
+        "kind": "result",
+        "record": {
+            "schema": 1, "app": "0.4.0", "type": PAPER,
+            "machine": "silhouette-cameo-2", "mapping": "2026-11-30", "blade": RATCHET,
+            "blade_depth": 2, "cut_intent": "through", "date": "2026-12",
+            "origin": "saved",
+            "cut": [{ "speed": 5, "force": force, "passes": 1, "result": result }],
+        },
+        "local": {
+            "id": id, "machine_id": machine.0, "material": PAPER,
+            "at": "2026-12-01T10:00:00Z",
+        },
+    })
+    .to_string()
+        + "\n"
+}
+
+/// The first blade of two machines has one id: with two known angles they
+/// are two blades all the same.
+#[test]
+fn the_blade_of_another_machine_with_another_angle_does_not_count() {
+    // The angle here, the angle there, and whether its cuts count.
+    for (here, there, counts) in [
+        (Some(60.0), Some(45.0), false),
+        (Some(60.0), Some(60.0), true),
+        (Some(60.0), None, true),
+        (None, Some(45.0), true),
+        (None, None, true),
+    ] {
+        let d = dirs();
+        let (mut s, m) = ready(&d);
+        let info = s.profiles.plotters().into_iter().find(|p| p.id == GPGL);
+        let other = s.machines.add(&info.unwrap(), false);
+        s.machines.save(d.config.path()).unwrap();
+        for (machine, first) in [(&m, here), (&other, there)] {
+            let new = NewTool::Blade {
+                angle_deg: 30.0,
+                offset_mm: 0.4,
+                name: "30".into(),
+            };
+            s.add_tool(machine, new, first).unwrap();
+        }
+        let before = with(&s, &m, RATCHET);
+        let lines: String = [(17, "too_shallow"), (20, "worked"), (21, "worked")]
+            .map(|(f, r)| old_line(&format!("r{f}"), &other, f, r))
+            .concat();
+        std::fs::write(d.config.path().join("cut-log.jsonl"), lines).unwrap();
+        let case = format!("{here:?} {there:?}");
+        assert_eq!(with(&s, &m, RATCHET) != before, counts, "{case}");
+        // The person still sees them among the cuts of the material.
+        let got = run(
+            &mut s,
+            "materials.get",
+            json!({ "id": PAPER, "machine": m.0 }),
+        );
+        let cuts = got["cuts"].as_array().unwrap();
+        let theirs: Vec<bool> = (cuts.iter())
+            .filter(|c| c["own"] == true)
+            .map(|c| c["in_pool"] == true)
+            .collect();
+        assert_eq!(theirs, [counts; 3], "{case}");
+    }
+}
+
+/// What agents and the cards read says whose cuts a suggestion is from.
+#[test]
+fn a_suggestion_says_that_it_is_from_another_blade() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let old = add_blade(&mut s, &m, 60.0, "Old");
+    let forty = add_blade(&mut s, &m, 45.0, "45");
+    cut(&mut s, &old, 12, Through::No);
+    cut(&mut s, &old, 14, Through::Yes);
+    let new = add_blade(&mut s, &m, 60.0, "New");
+    let first = "From the starting guess.";
+    let own = "From 2 cuts: 2 of yours and the starting guess.";
+    let lent = "From 2 cuts: 2 of yours with another 60° blade and the starting guess.";
+    for (blade, note, based_on) in [
+        (&*new, json!(SAME_60), lent),
+        (&*forty, json!(OTHER_BLADE_GUESS), first),
+        (RATCHET, Value::Null, first),
+        (&*old, Value::Null, own),
+    ] {
+        pick(&mut s, 0, blade);
+        s.put_tool_in(&m, blade).unwrap();
+        let set = run(&mut s, "job.set_material", json!({ "id": PAPER }));
+        let wrong = json!({ "symptom": "not_through" });
+        let wrong = run(&mut s, "job.troubleshoot", wrong);
+        let get = run(&mut s, "materials.get", json!({ "id": PAPER }));
+        let list = run(&mut s, "materials.list", json!({ "type": PAPER }));
+        let row = (list["materials"].as_array().unwrap().iter()).find(|r| r["id"] == PAPER);
+        for (what, got) in [
+            ("job.set_material", &set["suggestion"]),
+            ("job.troubleshoot", &wrong["settings"]["suggestion"]),
+            ("materials.get", &get["pools"][0]["suggestion"]),
+            ("materials.list", &row.unwrap()["suggestion"]),
+        ] {
+            assert!(got["force"].is_u64(), "{what}: {got}");
+            assert_eq!(got["note"], note, "{what} {blade}");
+            assert_eq!(got["based_on"], based_on, "{what} {blade}");
+            assert_eq!(got.get("note").is_some(), !note.is_null(), "{what}");
+        }
+    }
+    for id in [
+        "job.set_material",
+        "job.troubleshoot",
+        "materials.get",
+        "materials.list",
+    ] {
+        let text = flatcraft_engine::registry::get(id).unwrap().description();
+        assert!(text.contains("note"), "{id}");
+        assert!(text.contains("another blade"), "{id}");
+    }
+}
