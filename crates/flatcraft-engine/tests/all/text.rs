@@ -2732,3 +2732,111 @@ fn linked_copies_join_one_step_in_any_order() {
     }
     assert_eq!(s.doc().undo.undo_len(), before + 1);
 }
+
+/// The `d` of every path of the text's source.
+fn source_paths(svg: &str) -> Vec<&str> {
+    svg.split(" d=\"")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect()
+}
+
+/// Changes the saved file at `path` as an older FlatCraft could have
+/// written it: the first line of its text has one more point, a little
+/// beside the line.
+fn bend_the_first_line(path: &std::path::Path) {
+    use sha2::{Digest as _, Sha256};
+    Archive::edit(path, |ar| {
+        let name = ar.project["objects"][0]["source"]
+            .as_object()
+            .and_then(|s| s.values().next())
+            .and_then(|s| s["file"].as_str())
+            .unwrap()
+            .to_owned();
+        let svg = String::from_utf8(ar.sources.remove(&name).unwrap().to_vec()).unwrap();
+        let d = source_paths(&svg)[0].to_owned();
+        let numbers: Vec<f64> = d
+            .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+            .filter(|n| !n.is_empty())
+            .map(|n| n.parse().unwrap())
+            .collect();
+        let mid = [
+            (numbers[0] + numbers[2]) / 2.0 + 0.2,
+            (numbers[1] + numbers[3]) / 2.0,
+        ];
+        let at = d.find('L').unwrap();
+        let bent = format!("{}L{} {} {}", &d[..at], mid[0], mid[1], &d[at..]);
+        let svg = svg.replacen(&d, &bent, 1);
+        let sha: String = Sha256::digest(svg.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let new = format!("sources/{sha}.svg");
+        for source in ar.project["objects"][0]["source"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            source["file"] = json!(new);
+        }
+        ar.sources.insert(new, svg.into_bytes().into());
+    })
+    .unwrap();
+}
+
+/// A saved centre line text "NAK" whose lines are not those FlatCraft draws
+/// today, with a linked outline. Returns the file, the text's id, the
+/// outline's and the number of points FlatCraft draws.
+fn old_centre_line_file(d: &common::Dirs) -> (std::path::PathBuf, u64, u64, usize) {
+    let mut s = text_session(d);
+    let id = text(&mut s, "NAK", json!({ "draw": "centre_line" }));
+    let fresh = points_of(&s, id);
+    let outline = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [id], "distance_mm": 1.0 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    let path = d.out.path().join("old.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    bend_the_first_line(&path);
+    (path, id, outline, fresh)
+}
+
+fn points_of(s: &Session, id: u64) -> usize {
+    paths_on_mat(s, id).iter().map(|(l, _)| l.len()).sum()
+}
+
+#[test]
+fn an_old_centre_line_text_opens_unchanged() {
+    let d = dirs();
+    let (path, id, outline, fresh) = old_centre_line_file(&d);
+    let mut s = text_session(&d);
+    let r = run(&mut s, "project.open", json!({ "path": path }));
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    // Exactly the lines of the file, one point more than drawn today.
+    assert_eq!(points_of(&s, id), fresh + 1);
+    let lines = paths_on_mat(&s, id);
+    let around = paths_on_mat(&s, outline);
+    assert!(!around.is_empty());
+
+    // Saved and opened again, both are still the same.
+    let again = d.out.path().join("again.flatcraft");
+    run(&mut s, "project.save", json!({ "path": again }));
+    run(&mut s, "project.open", json!({ "path": again }));
+    assert_eq!(paths_on_mat(&s, id), lines);
+    assert_eq!(paths_on_mat(&s, outline), around);
+}
+
+#[test]
+fn editing_the_words_draws_all_letters_again() {
+    let d = dirs();
+    let (path, id, _, fresh) = old_centre_line_file(&d);
+    let mut s = text_session(&d);
+    run(&mut s, "project.open", json!({ "path": path }));
+    assert_eq!(points_of(&s, id), fresh + 1);
+    set(&mut s, id, json!({ "text": "NAKA" }));
+    set(&mut s, id, json!({ "text": "NAK" }));
+    assert_eq!(points_of(&s, id), fresh);
+}
