@@ -566,6 +566,8 @@ pub struct PrepareState {
     pub stencil_check: super::stencil_check::StencilCheck,
     /// The Offset card's preview, and its worker.
     pub offset_preview: super::offset_preview::OffsetPreview,
+    /// The handwriting that is written now, and its worker.
+    pub handwriting: super::handwriting::HandwritingState,
     /// What the canvas drew last frame (tests).
     pub canvas_drawn: cutview::Drawn,
     /// "All steps" (Alt+0): the steps other than the active one are drawn
@@ -826,6 +828,7 @@ impl Default for PrepareState {
             cut_view: Default::default(),
             stencil_check: Default::default(),
             offset_preview: Default::default(),
+            handwriting: Default::default(),
             canvas_drawn: Default::default(),
             all_steps_shown: false,
             related_outlined: Vec::new(),
@@ -1502,6 +1505,9 @@ pub struct ObjView {
     pub geometry: Arc<Vec<CutPath>>,
     /// Its geometry's box in local mm (`Object::local_bounds`).
     pub local_bounds: kurbo::Rect,
+    /// The page it is read from, in local mm (`Object::frame`): the box
+    /// that handwriting keeps.
+    pub frame: kurbo::Rect,
     /// The tests, size and ladder when it is a test pattern.
     pub test_pattern: Option<flatcraft_core::test_pattern::TestPattern>,
     /// A test pattern's page on the mat (mm): the tests plus the border,
@@ -1911,6 +1917,14 @@ pub struct Snapshot {
     pub fonts: flatcraft_import::text::library::FontLibrary,
     /// The settings a new text starts with (`Session::text_defaults`).
     pub text_defaults: flatcraft_engine::text::TextDefaults,
+    /// The settings a new handwriting starts with
+    /// (`Session::handwriting_defaults`).
+    pub handwriting_defaults: flatcraft_engine::handwriting::HandwritingDefaults,
+    /// Whether FlatCraft can write by hand now.
+    pub handwriter: flatcraft_engine::handwriting::Ready,
+    /// Who writes by hand right now, in any document: the window or an
+    /// agent. A stopped writing counts until its last line gave up.
+    pub busy_by: Option<flatcraft_engine::session::Origin>,
     /// The session's single-line scan once something started it, with
     /// how many styles it checked, of how many. The open font picker
     /// starts it.
@@ -2973,6 +2987,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 },
                 geometry: o.geometry.clone(),
                 local_bounds: o.local_bounds,
+                frame: o.frame,
                 test_pattern: o.test_pattern.clone(),
                 page: o
                     .test_pattern
@@ -3465,6 +3480,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             copy_badge,
             fonts: s.fonts(),
             text_defaults: s.text_defaults(),
+            handwriting_defaults: s.handwriting_defaults(),
+            handwriter: s.handwriter.ready(),
+            busy_by: s.handwriter.busy(),
             scan: if want_scan {
                 Some(s.font_scan())
             } else {

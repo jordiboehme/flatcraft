@@ -208,6 +208,15 @@ impl Job {
             .collect()
     }
 
+    /// The object it changes: the original when a projection was asked for.
+    /// `None` for a new one.
+    pub fn object(&self) -> Option<ObjectId> {
+        match self.ask.target {
+            Target::New { .. } => None,
+            Target::Change(id) => Some(id),
+        }
+    }
+
     /// The words of all lines.
     pub fn lines(&self) -> &[String] {
         &self.words

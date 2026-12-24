@@ -1,0 +1,454 @@
+//! Writes by hand on a thread of its own, with the three steps of
+//! [`flatcraft_engine::handwriting`]: the window only plans the writing,
+//! takes the lines as they come and may stop it. A frame never waits for
+//! the thread.
+
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use flatcraft_core::document::ObjectId;
+use flatcraft_core::text::Align;
+use flatcraft_engine::CommandError;
+use flatcraft_engine::handwriting::{
+    self, Ask, BUSY_WINDOW, CLOSED, GONE, Job, Pace, STOPPED, Strokes, Target, Turn,
+};
+use flatcraft_engine::session::{Origin, UnlockedHook};
+use flatcraft_mcp::SharedSession;
+use serde_json::Value;
+
+use super::{LOOK, stop, try_lock};
+use crate::ui::lock;
+
+/// The name of the worker thread.
+pub const WORKER: &str = "flatcraft-handwriting";
+
+/// The thread died: nothing was stored.
+const CRASHED: &str = "FlatCraft hit an internal error, so this command changed nothing.";
+
+/// What the thread tells the window.
+enum Told {
+    /// The line at this index is finished, or kept as it was.
+    Line(usize, Strokes),
+    /// The last word. The turn to write is free again.
+    End(Result<Value, CommandError>),
+}
+
+/// What was stored: the document's revision with it, and the object.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Landed {
+    pub doc_rev: u64,
+    pub object: u64,
+}
+
+/// One writing as the window draws it.
+#[derive(Debug)]
+struct Writing {
+    /// Which one it is, for what is kept of it between frames.
+    number: u64,
+    doc_id: u64,
+    object: Option<u64>,
+    at: Option<[f64; 2]>,
+    words: Vec<String>,
+    size_mm: Option<f64>,
+    line_spacing: Option<f64>,
+    align: Option<Align>,
+    /// It has lines the network writes.
+    new_lines: bool,
+    done: Vec<Option<Strokes>>,
+    /// Set by the thread under the session lock that stored it, so a
+    /// snapshot that has the new writing always finds it set.
+    landed: Arc<Mutex<Option<Landed>>>,
+}
+
+impl Writing {
+    fn landed(&self) -> Option<Landed> {
+        *self.landed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn run(&self, pace: Option<&Pace>) -> Running<'_> {
+        let line = pace.map_or(0, Pace::line);
+        Running {
+            doc_id: self.doc_id,
+            object: self.object,
+            at: self.at,
+            line,
+            lines: self.words.len(),
+            progress: pace.map_or(1.0, Pace::progress),
+            loading: self.new_lines && pace.is_some() && line == 0,
+            done: &self.done,
+            words: &self.words,
+            size_mm: self.size_mm,
+            line_spacing: self.line_spacing,
+            align: self.align,
+            landed: self.landed(),
+            number: self.number,
+        }
+    }
+}
+
+/// The writing at work.
+struct Live {
+    writing: Writing,
+    session: SharedSession,
+    pace: Arc<Pace>,
+    rx: Receiver<Told>,
+    ctx: egui::Context,
+}
+
+/// A stopped writing whose thread still has to give up its line.
+struct Ending {
+    doc_id: u64,
+    object: Option<u64>,
+    rx: Receiver<Told>,
+    /// Its end is still to be told: the person stopped it.
+    tell: bool,
+}
+
+/// Writes one handwriting at a time. Its thread lives only while it
+/// writes.
+#[derive(Default)]
+pub struct Worker {
+    live: Option<Live>,
+    ending: Option<Ending>,
+    /// Stored, and drawn by the preview until the object's new shape is
+    /// built.
+    landed: Option<Writing>,
+    started: u64,
+}
+
+/// What is written now.
+#[derive(Debug, Clone, Copy)]
+pub struct Running<'a> {
+    pub doc_id: u64,
+    /// The object it changes; `None` for a new one.
+    pub object: Option<u64>,
+    /// The starting point of a new one, mm.
+    pub at: Option<[f64; 2]>,
+    /// The number of the line at work, from 1; 0 before the first.
+    pub line: usize,
+    /// How many lines it has, the kept and the empty ones too.
+    pub lines: usize,
+    /// How much of the new lines is written, from 0 to 1.
+    pub progress: f64,
+    /// It has not begun to write: the model loads.
+    pub loading: bool,
+    /// The lines there are, by index: the kept ones at once, each new one
+    /// when it is finished. An empty line never is.
+    pub done: &'a [Option<Strokes>],
+    /// The words of all lines.
+    pub words: &'a [String],
+    /// The letter size asked for; `None` when it is fitted into its box.
+    pub size_mm: Option<f64>,
+    /// The other settings that decide the places; `None` stays as it is.
+    pub line_spacing: Option<f64>,
+    pub align: Option<Align>,
+    /// It is stored already, only the thread's last word is missing.
+    pub landed: Option<Landed>,
+    /// Which writing it is.
+    pub number: u64,
+}
+
+/// How a writing ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ended {
+    pub doc_id: u64,
+    /// The object it was to change; `None` for a new one, whose id is in
+    /// `result`.
+    pub object: Option<u64>,
+    /// The reply of the command. A stop that came too late gives this too.
+    pub result: Result<Value, CommandError>,
+}
+
+impl std::fmt::Debug for Worker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Worker")
+            .field("running", &self.running())
+            .field("stopping", &self.stopping())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Nobody is left to see it: the window closed.
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Worker {
+    /// Starts to write `ask` in the document `doc_id`. What can be refused
+    /// at once is.
+    ///
+    /// # Errors
+    ///
+    /// Everything [`handwriting::begin`] refuses, and when something else
+    /// is written: also a stopped writing, until its thread gave up.
+    pub fn start(
+        &mut self,
+        ctx: &egui::Context,
+        session: SharedSession,
+        doc_id: u64,
+        ask: Ask,
+    ) -> Result<(), CommandError> {
+        if self.busy() {
+            return Err(CommandError::Refused(BUSY_WINDOW.into()));
+        }
+        let at = match ask.target {
+            Target::New { at } => Some(at),
+            Target::Change(_) => None,
+        };
+        let (line_spacing, align) = (ask.line_spacing, ask.align);
+        let pace = Arc::new(Pace::new());
+        let (job, turn, hook) = {
+            let s = lock(&session);
+            let job = handwriting::begin(&s, doc_id, ask)?;
+            let turn = match job.new_lines().is_empty() {
+                true => None,
+                false => Some(s.handwriter.take_with(Origin::User, Arc::clone(&pace))?),
+            };
+            (job, turn, s.unlocked_hook.clone())
+        };
+        self.started += 1;
+        let writing = Writing {
+            number: self.started,
+            doc_id,
+            object: job.object().map(|id| id.0),
+            at,
+            words: job.lines().to_vec(),
+            size_mm: job.size_mm(),
+            line_spacing,
+            align,
+            new_lines: turn.is_some(),
+            done: vec![None; job.lines().len()],
+            landed: Arc::default(),
+        };
+        let (tx, rx) = mpsc::channel();
+        let work = Work {
+            session: Arc::clone(&session),
+            doc_id,
+            pace: Arc::clone(&pace),
+            hook,
+            landed: Arc::clone(&writing.landed),
+            tx: tx.clone(),
+            ctx: ctx.clone(),
+        };
+        std::thread::Builder::new()
+            .name(WORKER.into())
+            .spawn(move || {
+                // Asks for a frame at the very end, also after a panic: the
+                // frame then finds the last word, or nobody at the other
+                // end.
+                struct Ask(egui::Context);
+                impl Drop for Ask {
+                    fn drop(&mut self) {
+                        self.0.request_repaint();
+                    }
+                }
+                let _ask = Ask(work.ctx.clone());
+                let tx = tx;
+                // Takes the turn with it, so it is free before the window
+                // hears of the end.
+                let result = work.run(job, turn);
+                let _ = tx.send(Told::End(result));
+            })
+            .map_err(|e| {
+                CommandError::Failed(format!("FlatCraft could not start to write: {e}"))
+            })?;
+        self.landed = None;
+        self.live = Some(Live {
+            writing,
+            session,
+            pace,
+            rx,
+            ctx: ctx.clone(),
+        });
+        ctx.request_repaint();
+        Ok(())
+    }
+
+    /// Stops the writing: its lines are gone from the next frame on. The
+    /// thread may need up to a second to give up its line
+    /// ([`stopping`](Self::stopping)); nothing of it is stored then. When
+    /// the stop came too late, the writing was stored already and
+    /// [`poll`](Self::poll) says so.
+    pub fn stop(&mut self) {
+        self.landed = None;
+        if let Some(live) = self.live.take() {
+            stop(&live.session, &live.pace);
+            self.end(live, true);
+        }
+    }
+
+    /// Lets a stopped writing give up on its own.
+    fn end(&mut self, live: Live, tell: bool) {
+        live.ctx.request_repaint();
+        self.ending = Some(Ending {
+            doc_id: live.writing.doc_id,
+            object: live.writing.object,
+            rx: live.rx,
+            tell,
+        });
+    }
+
+    /// What is written now; `None` also for a stopped writing.
+    pub fn running(&self) -> Option<Running<'_>> {
+        let live = self.live.as_ref()?;
+        Some(live.writing.run(Some(&live.pace)))
+    }
+
+    /// A stopped writing still has to give up its line: a new one waits
+    /// for that.
+    pub fn stopping(&self) -> bool {
+        self.ending.is_some()
+    }
+
+    /// Its thread runs.
+    pub fn busy(&self) -> bool {
+        self.live.is_some() || self.ending.is_some()
+    }
+
+    /// What the preview draws: the writing at work, or the one just stored.
+    pub(super) fn shown(&self) -> Option<Running<'_>> {
+        let landed = || Some(self.landed.as_ref()?.run(None));
+        self.running().or_else(landed)
+    }
+
+    /// The stored writing is drawn by its object now.
+    pub(super) fn forget_landed(&mut self) {
+        self.landed = None;
+    }
+
+    /// Takes what the thread told, and ends the work when its document or
+    /// its object is gone. Every frame calls it before it looks at the
+    /// document, whatever workspace shows. Never waits.
+    pub fn poll(&mut self) -> Option<Ended> {
+        if let Some(ending) = &self.ending
+            && let Some(result) = last_word(&ending.rx, |_, _| ())
+            && let Some(Ending {
+                doc_id,
+                object,
+                tell: true,
+                ..
+            }) = self.ending.take()
+        {
+            return Some(Ended {
+                doc_id,
+                object,
+                // Whatever ended it, the person stopped it. An Ok was
+                // faster than the stop.
+                result: result.map_err(|_| CommandError::Refused(STOPPED.into())),
+            });
+        }
+        let live = self.live.as_mut()?;
+        let done = &mut live.writing.done;
+        let end = last_word(&live.rx, |i, strokes| {
+            if let Some(line) = done.get_mut(i) {
+                *line = Some(strokes);
+            }
+        });
+        let (over, gone) = match end {
+            Some(result) => (result, false),
+            None => match live.gone() {
+                Some(why) => (Err(CommandError::Refused(why.into())), true),
+                None => {
+                    live.ctx.request_repaint_after(LOOK);
+                    return None;
+                }
+            },
+        };
+        let live = self.live.take()?;
+        let ended = Ended {
+            doc_id: live.writing.doc_id,
+            object: live.writing.object,
+            result: over,
+        };
+        if gone {
+            self.end(live, false);
+        } else if ended.result.is_ok() {
+            self.landed = Some(live.writing);
+        }
+        Some(ended)
+    }
+}
+
+/// Gives each line that came to `line`, and the last word of the thread
+/// when it is there: an error when the thread died without one.
+fn last_word(
+    rx: &Receiver<Told>,
+    mut line: impl FnMut(usize, Strokes),
+) -> Option<Result<Value, CommandError>> {
+    loop {
+        match rx.try_recv() {
+            Ok(Told::Line(i, strokes)) => line(i, strokes),
+            Ok(Told::End(result)) => return Some(result),
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => {
+                return Some(Err(CommandError::Failed(CRASHED.into())));
+            }
+        }
+    }
+}
+
+impl Live {
+    /// Why the writing has nowhere to go any more; it is stopped then.
+    /// `None` too while somebody else has the session: a later frame looks.
+    fn gone(&self) -> Option<&'static str> {
+        let s = try_lock(&self.session)?;
+        if self.writing.landed().is_some() {
+            return None;
+        }
+        let why = match s.doc_index(self.writing.doc_id) {
+            Err(_) => CLOSED,
+            Ok(i) => {
+                let id = ObjectId(self.writing.object?);
+                if s.docs[i].document.get(id).is_some() {
+                    return None;
+                }
+                GONE
+            }
+        };
+        self.pace.stop();
+        Some(why)
+    }
+}
+
+/// What the thread works with.
+struct Work {
+    session: SharedSession,
+    doc_id: u64,
+    pace: Arc<Pace>,
+    hook: Option<UnlockedHook>,
+    landed: Arc<Mutex<Option<Landed>>>,
+    tx: Sender<Told>,
+    ctx: egui::Context,
+}
+
+impl Work {
+    /// Writes `job` and stores it. The session is locked for a moment
+    /// before each line, and to store.
+    fn run(&self, job: Job, turn: Option<Turn>) -> Result<Value, CommandError> {
+        if let Some(hook) = &self.hook {
+            (hook.0)(WORKER);
+        }
+        let on = |i: usize, strokes: &Strokes| {
+            let _ = self.tx.send(Told::Line(i, strokes.clone()));
+            self.ctx.request_repaint();
+        };
+        let still = || job.still_fits(&lock(&self.session));
+        let written = handwriting::write(&job, turn.as_ref(), &on, &still)?;
+        let mut s = lock(&self.session);
+        // `store` asks this only for lines the network wrote.
+        if self.pace.is_stopped() {
+            return Err(CommandError::Refused(STOPPED.into()));
+        }
+        let reply = handwriting::store(&mut s, job, written, Origin::User)?;
+        if let Ok(i) = s.doc_index(self.doc_id)
+            && let Some(object) = reply["id"].as_u64()
+        {
+            let doc_rev = s.docs[i].revision();
+            *self.landed.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(Landed { doc_rev, object });
+        }
+        Ok(reply)
+    }
+}

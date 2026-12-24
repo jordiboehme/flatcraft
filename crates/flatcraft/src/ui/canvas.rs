@@ -1811,8 +1811,14 @@ pub fn show(
     // The copies a frame resize will remove, faint while it lasts.
     uncut.extend(auto_group::copies_going(snap));
     let layer = ObjectLayer::Prepare(snap.cut.as_deref());
+    // The finished lines of the handwriting being written stand in for the
+    // old writing and its outline.
+    let writing = st.handwriting.preview(snap);
+    let mut hidden = writing.as_ref().map_or_else(Vec::new, |w| w.hidden.clone());
     let strengths = Strengths::new(snap, t, layer, &uncut, |id| {
-        drag_preview(st.drag.as_ref(), snap, id).is_some()
+        // An outline left out takes no weld with it, as one that is
+        // dragged alone.
+        hidden_or_dragged(writing.as_ref(), st.drag.as_ref(), snap, id)
     });
     // The steps' material colours, over the mat and the overlay and under
     // every line. Not while the keep picker shows which part stays: a
@@ -1821,8 +1827,9 @@ pub fn show(
         Some(Drag::PatternSize { id, .. }) => Some(*id),
         _ => None,
     };
+    hidden.extend(sized);
     if st.show_material_colours && st.keep_pick.is_none() {
-        let fills = material_fills_of(snap, &strengths, sized, &mut st.fills, |id| {
+        let fills = material_fills_of(snap, &strengths, &hidden, &mut st.fills, |id| {
             drag_preview(st.drag.as_ref(), snap, id)
         });
         draw_material_fills(&painter, &view, &fills, &mut st.fills.painted);
@@ -1855,10 +1862,15 @@ pub fn show(
         1.0,
         layer,
         &strengths,
-        sized,
+        &hidden,
         |id| drag_preview(st.drag.as_ref(), snap, id),
         shape_drag.as_ref(),
     );
+    if let Some(w) = &writing {
+        super::handwriting::preview::draw(&painter, snap, &view, t, mat_rgb, w, |id| {
+            drag_preview(st.drag.as_ref(), snap, id)
+        });
+    }
     // The Auto bridges card's last plan for this document and selection
     // (an older one only while the next is made).
     let auto_plan = st.panel.as_ref().and_then(|p| {
@@ -1958,7 +1970,13 @@ pub fn show(
         t,
     );
     auto_group::draw_drop_target(&painter, snap, &view, st.drag.as_ref(), t);
-    st.related_outlined = draw_related(&painter, snap, &view, rgb(selection_colour(mat_rgb)));
+    st.related_outlined = draw_related(
+        &painter,
+        snap,
+        &view,
+        rgb(selection_colour(mat_rgb)),
+        &hidden,
+    );
     // The handles of the selection would look draggable while picking.
     if !picking && let Some(r) = draw_selection(&painter, snap, st, rgb(selection_colour(mat_rgb)))
     {
@@ -2327,11 +2345,11 @@ impl FillMeshes {
 /// finished piece; in document order within a step. `extra` places them
 /// like [`draw_objects`] does, and each is as strong as its lines there
 /// ([`Strengths`]). In Layout a hidden step is left out; Prepare fills
-/// every step. `hidden` is left out, as there.
+/// every step. `hidden` are left out, as there.
 pub(crate) fn material_fills_of(
     snap: &Snapshot,
     strengths: &Strengths<'_>,
-    hidden: Option<u64>,
+    hidden: &[u64],
     meshes: &mut FillMeshes,
     extra: impl Fn(u64) -> Option<kurbo::Affine>,
 ) -> Vec<MaterialFill> {
@@ -2350,7 +2368,7 @@ pub(crate) fn material_fills_of(
             .objects
             .iter()
             .filter(|o| o.step == step.id && o.is_cut() && !o.is_bridge())
-            .filter(|o| Some(o.id) != hidden && !(strengths.layout && o.step_hidden))
+            .filter(|o| !hidden.contains(&o.id) && !(strengths.layout && o.step_hidden))
         {
             let m = meshes.of(o);
             if m.mesh.vertices.is_empty() {
@@ -2679,6 +2697,35 @@ fn grounds_of(
     }
 }
 
+/// The colour the cut lines of `o` are drawn in, moved by `drag`: its
+/// step's, so that it reads on what lies under it.
+pub(crate) fn line_colour(
+    snap: &Snapshot,
+    o: &ObjView,
+    drag: Option<kurbo::Affine>,
+    t: &Tokens,
+    mat_rgb: [u8; 3],
+) -> Color32 {
+    let (ground, beside) = grounds_of(snap, o, drag, t, mat_rgb);
+    let colour = step_rgb(t, snap.step_colour(o.step), ground);
+    let [red, green, blue, _] = colour.to_array();
+    match beside {
+        Some(canvas) => rgb(reads_on_all([red, green, blue], &[ground, canvas])),
+        None => colour,
+    }
+}
+
+/// Whether object `id` is not drawn with the others now: a drag moves it,
+/// or the lines of `writing` stand in for it.
+fn hidden_or_dragged(
+    writing: Option<&super::handwriting::Preview>,
+    drag: Option<&Drag>,
+    snap: &Snapshot,
+    id: u64,
+) -> bool {
+    writing.is_some_and(|w| w.hidden.contains(&id)) || drag_preview(drag, snap, id).is_some()
+}
+
 /// Where [`draw_objects`] draws.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ObjectLayer<'a> {
@@ -2695,8 +2742,9 @@ pub(crate) enum ObjectLayer<'a> {
 /// extra affine (a drag preview). `alpha` fades them (the Prepare workspace
 /// draws toolpaths on top). An object that is skipped (not cut) is drawn
 /// dimmed with a dashed outline in its own colour (contrast rule), or not
-/// at all under the toolpaths. `hidden` is left out (a test pattern being
-/// sized: its tests are drawn where they go). `strengths` says how strong
+/// at all under the toolpaths. `hidden` are left out (a test pattern being
+/// sized: its tests are drawn where they go; handwriting while its new
+/// lines are drawn in its place). `strengths` says how strong
 /// each is, made for the same `layer`.
 /// `shape_drag` moves the lines of the given base rings of the object
 /// inside by its affine (a drag of picked shapes, see
@@ -2720,7 +2768,7 @@ pub(crate) fn draw_objects(
     alpha: f32,
     layer: ObjectLayer<'_>,
     strengths: &Strengths<'_>,
-    hidden: Option<u64>,
+    hidden: &[u64],
     extra: impl Fn(u64) -> Option<kurbo::Affine>,
     shape_drag: Option<&(Vec<usize>, kurbo::Affine)>,
 ) -> super::cutview::Drawn {
@@ -2744,7 +2792,7 @@ pub(crate) fn draw_objects(
     // (`bridge_tool::draw_bridges`), the cut view the bridged cuts.
     for o in in_step_order(snap)
         .filter(|o| o.visible && (cut_preview || !o.step_hidden))
-        .filter(|o| Some(o.id) != hidden && !o.is_bridge())
+        .filter(|o| !hidden.contains(&o.id) && !o.is_bridge())
     {
         if cut_preview && !o.is_cut() {
             continue;
@@ -3600,14 +3648,16 @@ pub fn related(snap: &Snapshot) -> Vec<u64> {
 
 /// Outlines the [`related`] objects of the selection faintly and dashed
 /// in the selection colour `pick`, so the person sees what follows what
-/// across steps. Returns their ids.
+/// across steps, but for the `hidden` ones. Returns their ids.
 fn draw_related(
     painter: &egui::Painter,
     snap: &Snapshot,
     view: &CanvasView,
     pick: Color32,
+    hidden: &[u64],
 ) -> Vec<u64> {
-    let ids = related(snap);
+    let mut ids = related(snap);
+    ids.retain(|id| !hidden.contains(id));
     let stroke = Stroke::new(1.0, pick.gamma_multiply(0.5));
     for o in ids.iter().filter_map(|id| snap.object(*id)) {
         let place = kurbo::Affine::translate(o.transform.center_mm.to_vec2());

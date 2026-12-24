@@ -1,0 +1,234 @@
+//! The finished lines of a handwriting that is written now, where they will
+//! be: placed as the engine places them, with an estimate for the lines
+//! that are still to come. Only drawn, in Layout; the document has the old
+//! writing until the whole new one is stored.
+
+use std::sync::Arc;
+
+use egui::{Color32, Pos2, Stroke};
+use flatcraft_core::text::Align;
+use flatcraft_core::transform::Transform;
+use flatcraft_engine::handwriting::{
+    Fit, Placed, Seat, Strokes, estimate, kept_box, on_mat, place,
+};
+use kurbo::{Affine, Point, Rect};
+
+use super::Running;
+use crate::ui::canvas::{self, CanvasView};
+use crate::ui::offset_card::object_of;
+use crate::ui::prepare::{ObjView, Snapshot};
+use crate::ui::theme::Tokens;
+
+/// What the canvas draws, and what it leaves out for it.
+#[derive(Debug, Clone)]
+pub struct Preview {
+    /// The strokes of each line on their page. A line still to come has
+    /// none.
+    pub placed: Arc<Placed>,
+    /// Where the page lies on the mat: once for the object, for each of its
+    /// linked copies and for the projections of them.
+    pub spots: Vec<Spot>,
+    /// The old writing at those places, and the outlines made from it.
+    pub hidden: Vec<u64>,
+}
+
+/// One place of the writing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    /// The object there; `None` for a new one.
+    pub object: Option<u64>,
+    /// From the page to the mat, mm.
+    pub place: Affine,
+}
+
+impl Preview {
+    /// The strokes of the line at `line` at `spot`, on the mat in mm.
+    pub fn strokes(&self, spot: &Spot, line: usize) -> Vec<Vec<Point>> {
+        let at = |p: &[f64; 2]| spot.place * Point::new(p[0], p[1]);
+        let strokes = self.placed.lines.get(line).into_iter().flatten();
+        strokes.map(|s| s.iter().map(at).collect()).collect()
+    }
+}
+
+/// What the places of the strokes on their page depend on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Key {
+    writing: u64,
+    done: usize,
+    fit: Fit,
+    line_spacing: f64,
+    align: Align,
+}
+
+/// The strokes as placed last: placed again only when a line is finished
+/// or the box or a setting changed.
+#[derive(Debug, Default)]
+pub struct Cache {
+    placed: Option<(Key, Arc<Placed>)>,
+    /// How many times they were placed.
+    pub(super) made: usize,
+}
+
+impl Cache {
+    fn placed(&mut self, key: Key, run: &Running<'_>) -> Arc<Placed> {
+        if let Some((k, placed)) = &self.placed
+            && *k == key
+        {
+            return Arc::clone(placed);
+        }
+        let lines = run.done.iter().zip(run.words);
+        let lines: Vec<Strokes> = lines
+            .map(|(done, words)| done.clone().unwrap_or_else(|| estimate(words)))
+            .collect();
+        let placed = Arc::new(place(&lines, key.line_spacing, key.align, key.fit));
+        self.made += 1;
+        self.placed = Some((key, Arc::clone(&placed)));
+        placed
+    }
+}
+
+/// The objects of `snap` that change with the handwriting `id`: itself, its
+/// linked copies and the projections of them; and those made from it: their
+/// outlines, with the projections of those.
+fn family(snap: &Snapshot, id: u64) -> (Vec<&ObjView>, Vec<u64>) {
+    let group = snap.object(id).and_then(|o| o.link_group);
+    let with_projections = |mut ids: Vec<u64>| {
+        for o in &snap.objects {
+            if o.projection.is_some_and(|p| ids.contains(&p)) && !ids.contains(&o.id) {
+                ids.push(o.id);
+            }
+        }
+        ids
+    };
+    let copies = snap.objects.iter().map(|o| (o.id, o.link_group));
+    let same = copies
+        .filter(|(o, g)| *o == id || (group.is_some() && *g == group))
+        .map(|(o, _)| o);
+    let same = with_projections(same.collect());
+    let outlines = same.iter().filter_map(|id| snap.links.by_source.get(id));
+    let outlines = with_projections(outlines.flatten().copied().collect());
+    let views = same.iter().filter_map(|id| snap.object(*id)).collect();
+    (views, outlines)
+}
+
+/// What the canvas draws of `run` now. `None` until its first line is
+/// finished or kept, in another document, and once `snap` has the stored
+/// writing with its shape.
+pub fn preview(run: &Running<'_>, snap: &Snapshot, cache: &mut Cache) -> Option<Preview> {
+    if run.doc_id != snap.doc_id || run.done.iter().all(Option::is_none) {
+        return None;
+    }
+    let landed = run.landed.map(|l| l.object);
+    let (views, outlines) = match run.object.or(landed) {
+        Some(id) => family(snap, id),
+        None => Default::default(),
+    };
+    let ids = views.iter().map(|o| o.id).chain(outlines);
+    let mut hidden: Vec<u64> = ids.collect();
+    hidden.sort_unstable();
+    hidden.dedup();
+    if let Some(l) = run.landed {
+        let builds = |id: &u64| snap.object(*id).is_some_and(|o| o.shapes_pending);
+        if snap.doc_rev > l.doc_rev || (snap.doc_rev == l.doc_rev && !hidden.iter().any(builds)) {
+            return None;
+        }
+    }
+
+    let (seats, fit, line_spacing, align) = match (run.object, run.at) {
+        (Some(id), _) => {
+            let o = object_of(snap.object(id)?);
+            let h = o.handwriting.as_ref()?;
+            let fit = match run.size_mm {
+                Some(size) => Fit::Size(size),
+                None => {
+                    let (width, height) = kept_box(&o);
+                    Fit::Box { width, height }
+                }
+            };
+            let shown = views.iter().filter(|o| o.shown());
+            let seats = shown.map(|o| (Some(o.id), Seat::of(&object_of(o))));
+            (seats.collect(), fit, h.line_spacing, h.align)
+        }
+        (None, Some(at)) => {
+            let seat = Seat {
+                transform: Transform::default(),
+                local_bounds: Rect::ZERO,
+                frame: Rect::ZERO,
+                baseline: None,
+                at: Some(at),
+            };
+            let d = snap.handwriting_defaults;
+            let fit = Fit::Size(run.size_mm.unwrap_or(d.size_mm));
+            (vec![(None, seat)], fit, d.line_spacing, d.align)
+        }
+        (None, None) => return None,
+    };
+    let key = Key {
+        writing: run.number,
+        done: run.done.iter().flatten().count(),
+        fit,
+        line_spacing: run.line_spacing.unwrap_or(line_spacing),
+        align: run.align.unwrap_or(align),
+    };
+    let placed = cache.placed(key, run);
+    let ink = placed.ink();
+    let spots = seats
+        .into_iter()
+        .map(|(object, seat)| Spot {
+            object,
+            place: on_mat(seat, &placed, &fit).affine(ink),
+        })
+        .collect();
+    Some(Preview {
+        placed,
+        spots,
+        hidden,
+    })
+}
+
+/// How strong the lines at the place of `o` are drawn: as its own, but in
+/// full when an outline greys it, as that one is hidden for them.
+fn strength(snap: &Snapshot, t: &Tokens, o: &ObjView) -> f32 {
+    let waits = snap.inside.as_ref().is_some_and(|v| v.id != o.id);
+    let own = match (waits, o.is_cut() || o.is_greyed()) {
+        (true, _) => 0.35,
+        (false, true) => 1.0,
+        (false, false) => 0.6,
+    };
+    own * canvas::step_alpha(snap, t, o)
+}
+
+/// Draws `p` in the colour of each object's step, moved by the drag of the
+/// object that `extra` gives.
+pub(crate) fn draw(
+    painter: &egui::Painter,
+    snap: &Snapshot,
+    view: &CanvasView,
+    t: &Tokens,
+    mat_rgb: [u8; 3],
+    p: &Preview,
+    extra: impl Fn(u64) -> Option<Affine>,
+) {
+    for spot in &p.spots {
+        let drag = spot.object.and_then(&extra);
+        let colour: Color32 = match spot.object.and_then(|id| snap.object(id)) {
+            Some(o) => {
+                canvas::line_colour(snap, o, drag, t, mat_rgb).gamma_multiply(strength(snap, t, o))
+            }
+            // A new one goes into the active step.
+            None => canvas::step_rgb(t, snap.step_colour(snap.active_step.0), mat_rgb),
+        };
+        let place = drag.unwrap_or(Affine::IDENTITY) * spot.place;
+        for stroke in p.placed.lines.iter().flatten() {
+            let pts: Vec<Pos2> = stroke
+                .iter()
+                .map(|p| view.mm_to_screen(place * Point::new(p[0], p[1])))
+                .collect();
+            painter.add(crate::ui::lines::line(
+                pts,
+                false,
+                Stroke::new(1.25, colour),
+            ));
+        }
+    }
+}

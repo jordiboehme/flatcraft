@@ -28,6 +28,7 @@ pub mod files;
 pub mod fonts;
 pub mod frame;
 pub mod groups;
+pub mod handwriting;
 pub mod help;
 pub mod home;
 pub mod icons;
@@ -2707,6 +2708,30 @@ impl FlatCraftApp {
     pub fn frame_deadline(&self) -> Instant {
         self.frame_deadline
             .unwrap_or_else(|| Instant::now() + long::LONG_WAIT)
+    }
+
+    /// Takes the finished lines of the handwriting, says why it did not
+    /// work, and looks whether an agent writes. Every frame calls it before
+    /// its snapshot, so the frame that hears of the end already has the new
+    /// writing. Never waits for the session.
+    pub fn pump_handwriting(&mut self, ctx: &egui::Context) {
+        let st = &mut self.ui.prepare.handwriting;
+        st.look_at_agent(ctx, &self.session);
+        let Some(ended) = st.worker.poll() else {
+            return;
+        };
+        // The person did these two and knows.
+        let known = [
+            flatcraft_engine::handwriting::STOPPED,
+            flatcraft_engine::handwriting::CLOSED,
+        ]
+        .map(|why| CommandError::Refused(why.into()));
+        let why = ended.result.as_ref().err().filter(|e| !known.contains(e));
+        let why = why.map(person_text);
+        st.ended = Some(ended);
+        if let Some(why) = why {
+            self.toast(Toast::warning(why));
+        }
     }
 
     /// Queues a long command and runs what is ready (see [`long`]).
@@ -5629,6 +5654,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if app.ui.workspace == Workspace::Jobs {
         app.follow_sim_pick();
     }
+    app.pump_handwriting(&ctx);
     app.pump_start_checks(&ctx);
     // A simulator send ends on a worker: its fold comes here.
     app.fold_sent(&ctx);
@@ -5773,7 +5799,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         || rail_dot
         || report_check;
     let snap = document.then(|| prepare::snapshot_with(app, &ctx, wants_job));
-    // The workers' results are taken on every frame, whatever shows: a
+    // The workers' results are taken on every frame, whatever shows (that
+    // of the handwriting before the snapshot, see `pump_handwriting`): a
     // check, plan or simulation that runs when the person goes Home or to
     // Jobs ends there (and Home's pictures behind the other workspaces),
     // so no worker stays busy until its workspace shows again.
@@ -6884,6 +6911,8 @@ impl eframe::App for FlatCraftApp {
     /// A normal exit: every document was saved or thrown away, so this
     /// window's recovery folder goes.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Nothing is stored after this; its thread is not waited for.
+        self.ui.prepare.handwriting.worker.stop();
         // The system may end FlatCraft without a close request.
         self.save_typed_notes(&mut Vec::new());
         self.autosave.exit();
