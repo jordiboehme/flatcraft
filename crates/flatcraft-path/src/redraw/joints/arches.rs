@@ -57,6 +57,16 @@ const FLARE: f64 = 0.15;
 /// skeleton leaves the stem.
 const REACHES: f64 = 1.2;
 
+/// A new line from a junction to its arch that has more than this share of
+/// its direction along the stem can slant across the stem...
+const SLANTS: f64 = 0.42;
+
+/// ...and does when it lies less than this many `w` inside the letter...
+const SHALLOW: f64 = 0.15;
+
+/// ...and at least this many `w` less than the line from the old junction.
+const DEEPER: f64 = 0.2;
+
 /// The cap of a flat end turns this far from the stem at least, degrees: a
 /// slanted stem ends level too.
 const CAP_DEG: f64 = 35.0;
@@ -372,7 +382,9 @@ impl Net<'_> {
         }
         let (corner, to) = ends(next(last));
         let cap = (to - corner).normalize();
-        // It crosses the whole stem.
+        // It crosses the whole stem. That it ends beyond the middle has no
+        // test: no made-up letter shows it, but without it the "E" of some
+        // fonts with flared strokes loses its corners.
         let inward = line.foot(corner) - corner;
         let beyond = to - line.foot(to);
         if beyond.dot(inward) <= 0.0 || beyond.hypot() < 0.25 * width {
@@ -491,6 +503,9 @@ impl Net<'_> {
         let arches = arms.iter().filter(|a| a.side.is_none()).filter_map(|arm| {
             let way = self.way_of(arm);
             let (joint, arch, at) = self.arch_line(&way, line, width, None)?;
+            if self.slants(joint, arch.p, self.meetings[j].at, line) {
+                return None;
+            }
             (at <= self.room(arm, &way, arch.u)).then(|| Leaving {
                 branch: arm.branch,
                 end: usize::from(!arm.at_start),
@@ -500,6 +515,26 @@ impl Net<'_> {
             })
         });
         arches.collect()
+    }
+
+    /// Whether the line from `joint` on a stem with the middle `line` to its
+    /// arch at `p` slants across the stem, near an edge, while the one from
+    /// the `old` junction does not: the bar of a heavy "P" bends so soon that
+    /// its direction is read in the bend.
+    fn slants(&self, joint: Point, p: Point, old: Point, line: &Line) -> bool {
+        let least = |from: Point| {
+            let steps = 40;
+            (0..=steps)
+                .map(|k| {
+                    self.edges
+                        .depth(from.lerp(p, f64::from(k) / f64::from(steps)))
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        (p - joint).normalize().dot(line.u).abs() > SLANTS && {
+            let new = least(joint);
+            new < SHALLOW * self.w && new + DEEPER * self.w <= least(old)
+        }
     }
 
     /// Whether a curve beside `p` crosses the stem at the joint `j`: then it
@@ -1270,6 +1305,63 @@ mod tests {
             let least = least_depth(&again(&old, &rings, w), &rings, w);
             assert!(least > 0.35 * w, "{least} {ring}");
         }
+    }
+
+    #[test]
+    fn the_bar_of_a_heavy_bowl_does_not_slant_across_its_stem() {
+        // A heavy "P" with a small counter.
+        let (old, rings, w) = letter(vec![
+            outline("M0,0 L3,0 L3,3.6 L3.8,3.6 A3.2,3.2 0 0 1 7,6.8 A3.2,3.2 0 0 1 3.8,10 L0,10 Z"),
+            outline("M3,6.2 L3,7.4 L3.8,7.4 A0.5,0.6 0 0 0 4.3,6.8 A0.5,0.6 0 0 0 3.8,6.2 Z"),
+        ]);
+        let least = least_depth(&again(&old, &rings, w), &rings, w);
+        assert!(least > 0.35 * w, "{}", least / w);
+    }
+
+    #[test]
+    fn two_strokes_at_an_angle_are_no_stem() {
+        // A thin "R": its bar and its leg meet beside the bowl.
+        let (old, rings, w) = letter(vec![
+            outline(
+                "M0,0 L0.86,0 L0.86,4.62 L1.396,4.62 L3.981,-0.203 L4.739,0.203 L2.372,4.62 \
+                 A2.69,2.69 0 0 1 5.03,7.31 A2.69,2.69 0 0 1 2.34,10 L0,10 Z",
+            ),
+            outline(
+                "M0.86,5.41 L0.86,9.21 L2.34,9.21 A1.9,1.9 0 0 0 4.24,7.31 \
+                 A1.9,1.9 0 0 0 2.34,5.41 Z",
+            ),
+        ]);
+        let least = least_depth(&again(&old, &rings, w), &rings, w);
+        assert!(least > 0.4 * w, "{}", least / w);
+    }
+
+    #[test]
+    fn a_stem_stays_upright_where_a_leg_begins_near_it() {
+        // A heavy "R" whose leg starts close to the stem.
+        let (old, rings, w) = letter(vec![
+            outline(
+                "M0,0 L1.809,0 L1.809,4.047 L4.23,-0.43 L5.821,0.43 L3.357,4.987 \
+                 A2.601,2.601 0 0 1 4.986,7.399 A2.601,2.601 0 0 1 2.385,10 L0,10 Z",
+            ),
+            outline(
+                "M1.809,6.562 L1.809,8.236 L2.385,8.236 A0.837,0.837 0 0 0 3.222,7.399 \
+                 A0.837,0.837 0 0 0 2.385,6.562 Z",
+            ),
+        ]);
+        let least = least_depth(&again(&old, &rings, w), &rings, w);
+        assert!(least > 0.37 * w, "{}", least / w);
+    }
+
+    #[test]
+    fn a_serif_is_not_the_end_of_a_wide_stem() {
+        // A heavy "z" whose bars have upright serifs with a round inner
+        // side: the serif is much higher than the bar it stands on.
+        let half = outline("M0,1.3 L0,0 L7,0 L7,2.8 L5.2,2.8 Q5.1,1.3 3.9,1.3 L2.9,1.3 Z");
+        let mut z = half.clone();
+        z.extend(half.iter().map(|p| [7.0 - p[0], 7.0 - p[1]]));
+        let (old, rings, w) = letter(vec![z]);
+        let least = least_depth(&again(&old, &rings, w), &rings, w);
+        assert!(least > 0.3 * w, "{}", least / w);
     }
 
     #[test]

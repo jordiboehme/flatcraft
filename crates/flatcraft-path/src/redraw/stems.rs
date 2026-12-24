@@ -26,6 +26,11 @@ const STEM_WIDTH: [f64; 2] = [0.4, 1.8];
 /// ...and its long side at least this many times as long as it is wide.
 const STEM_LONG: f64 = 2.0;
 
+/// Halfway along its long side its middle still lies this many times its
+/// width inside the letter. Else its end is a serif, higher than the bar it
+/// stands on.
+const STEM_DEEP: f64 = 0.2;
+
 impl Edges {
     /// When the edge `cap` is the flat end of a stem, the longer one of the
     /// two edges that go back from it is the side of the stem.
@@ -45,11 +50,13 @@ impl Edges {
         let (a, b) = self.ends[cap];
         let out = if long == before { side } else { -side };
         let inside = a.midpoint(b) - out.normalize() * (width / 2.0);
+        let halfway = a.midpoint(b) - out / 2.0;
         if back
             && !self.curved[long]
             && (STEM_WIDTH[0] * w..STEM_WIDTH[1] * w).contains(&width)
             && side.hypot() > STEM_LONG * width
             && self.depth(inside) > 0.0
+            && self.depth(halfway) > STEM_DEEP * width
         {
             self.stem[long] = Some(width);
         }
