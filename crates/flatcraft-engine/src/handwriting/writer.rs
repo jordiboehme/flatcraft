@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gargot::{Control, Model, Options, WriteError};
 
-use super::{BROKEN, BUSY_AGENT, BUSY_WINDOW, MISSING, Strokes};
+use super::{BROKEN, BUSY_AGENT, BUSY_WINDOW, MISSING, Pace, Strokes};
 use crate::session::{CommandError, Origin};
 
 /// Writes one line: its words, the neatness from 0 (wild) to 1 (neat), a
@@ -47,7 +47,8 @@ pub struct Handwriter {
     /// The model file, `None` when there is none to look for.
     file: Option<PathBuf>,
     pen: Mutex<Pen>,
-    turn: Mutex<Option<Origin>>,
+    /// Who writes, with its stop and progress.
+    turn: Mutex<Option<(Origin, Arc<Pace>)>>,
 }
 
 impl fmt::Debug for Handwriter {
@@ -106,7 +107,13 @@ impl Handwriter {
 
     /// Who writes right now.
     pub fn busy(&self) -> Option<Origin> {
-        *lock(&self.turn)
+        self.at_work().map(|(who, _)| who)
+    }
+
+    /// Who writes right now, with how far it is and the way to stop it. A
+    /// stopped writing changes nothing.
+    pub fn at_work(&self) -> Option<(Origin, Arc<Pace>)> {
+        lock(&self.turn).clone()
     }
 
     /// The turn to write, for `who`. Dropping it lets the next one write.
@@ -115,17 +122,28 @@ impl Handwriter {
     ///
     /// Somebody else writes.
     pub fn take(self: &Arc<Self>, who: Origin) -> Result<Turn, CommandError> {
+        self.take_with(who, Arc::default())
+    }
+
+    /// [`take`](Self::take) with a `pace` the caller has already, so it can
+    /// stop the work before it starts.
+    ///
+    /// # Errors
+    ///
+    /// Somebody else writes.
+    pub fn take_with(self: &Arc<Self>, who: Origin, pace: Arc<Pace>) -> Result<Turn, CommandError> {
         let mut turn = lock(&self.turn);
-        if let Some(other) = *turn {
+        if let Some((other, _)) = *turn {
             let why = match other {
                 Origin::User => BUSY_WINDOW,
                 Origin::Agent => BUSY_AGENT,
             };
             return Err(CommandError::Refused(why.into()));
         }
-        *turn = Some(who);
+        *turn = Some((who, Arc::clone(&pace)));
         Ok(Turn {
             of: Arc::clone(self),
+            pace,
         })
     }
 }
@@ -134,6 +152,7 @@ impl Handwriter {
 #[derive(Debug)]
 pub struct Turn {
     of: Arc<Handwriter>,
+    pace: Arc<Pace>,
 }
 
 impl Drop for Turn {
@@ -143,6 +162,12 @@ impl Drop for Turn {
 }
 
 impl Turn {
+    /// Stop and progress of this turn, the same as
+    /// [`Handwriter::at_work`] gives.
+    pub fn pace(&self) -> Arc<Pace> {
+        Arc::clone(&self.pace)
+    }
+
     /// The model's name and its writer. The first call reads the file,
     /// which takes a moment: call it without the session lock. A file that
     /// could not be used is read again on the next call.

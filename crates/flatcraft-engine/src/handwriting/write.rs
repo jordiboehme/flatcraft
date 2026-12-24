@@ -27,6 +27,7 @@ use super::{
 };
 use crate::commands::check_exists;
 use crate::commands::text::empty_object;
+use crate::projection::redirect_one;
 use crate::registry::Command;
 use crate::session::{CommandError, Origin, Session, internal_error};
 use crate::text::snap_size;
@@ -118,25 +119,46 @@ enum Plan {
     New,
 }
 
-/// What an object said when [`begin`] looked. Is it something else at the
-/// end, the result is not used.
+/// How far a point may be off, in letter heights, and still be the same:
+/// strokes are taken back from a file with a millionth of a millimetre,
+/// at any size.
+const SAME_POINT: f64 = 1e-3;
+
+/// What an object said when [`begin`] looked, and how it was written. Is it
+/// something else at the end, the result is not used. Its place, size,
+/// align and line distance may change meanwhile.
 #[derive(Debug, Clone, PartialEq)]
 struct Seen {
     words: Vec<String>,
     hard_to_read: Vec<bool>,
     neatness: f64,
+    strokes: Option<Vec<Strokes>>,
 }
 
 impl Seen {
-    fn of(h: &Handwriting) -> Self {
+    fn of(h: &Handwriting, strokes: Option<Vec<Strokes>>) -> Self {
         Self {
             words: h.lines.iter().map(|l| l.words.clone()).collect(),
             hard_to_read: h.lines.iter().map(|l| l.hard_to_read).collect(),
             neatness: h.neatness,
+            strokes,
         }
     }
 
-    fn is(&self, h: &Handwriting) -> bool {
+    /// Whether `o` still is what was seen: also another try at the same
+    /// words is something else.
+    fn is(&self, o: &Object) -> bool {
+        let same_words = o.handwriting.as_ref().is_some_and(|h| self.says(h));
+        same_words
+            && match (&self.strokes, &strokes_of(o)) {
+                (Some(a), Some(b)) => {
+                    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_strokes(a, b))
+                }
+                (a, b) => a.is_none() && b.is_none(),
+            }
+    }
+
+    fn says(&self, h: &Handwriting) -> bool {
         self.neatness == h.neatness
             && self.words.len() == h.lines.len()
             && self
@@ -146,6 +168,17 @@ impl Seen {
                 .zip(&h.lines)
                 .all(|((words, hard), l)| *hard == l.hard_to_read && *words == l.words)
     }
+}
+
+fn same_strokes(a: &Strokes, b: &Strokes) -> bool {
+    let near = |(p, q): (&[f64; 2], &[f64; 2])| {
+        (p[0] - q[0]).abs() <= SAME_POINT && (p[1] - q[1]).abs() <= SAME_POINT
+    };
+    a.paths.len() == b.paths.len()
+        && a.paths
+            .iter()
+            .zip(b.paths.iter())
+            .all(|(a, b)| a.len() == b.len() && a.iter().zip(b).all(near))
 }
 
 /// One handwriting to write, checked and planned ([`begin`]).
@@ -181,13 +214,14 @@ impl Job {
     }
 
     /// The letter size that was asked for. `None` for an object whose
-    /// writing is fitted into its box.
+    /// writing is fitted into its box, also when the size asked for is the
+    /// one it has.
     pub fn size_mm(&self) -> Option<f64> {
         self.ask.size_mm
     }
 
     /// Whether the result can still be stored: the document is open and
-    /// the object has the words [`begin`] saw.
+    /// the object has the words and the strokes [`begin`] saw.
     ///
     /// # Errors
     ///
@@ -206,9 +240,9 @@ impl Job {
         let o = doc
             .get(id)
             .ok_or_else(|| CommandError::Refused(GONE.into()))?;
-        match &o.handwriting {
-            Some(h) if seen.is(h) => Ok(()),
-            _ => Err(CommandError::Refused(CHANGED.into())),
+        match seen.is(o) {
+            true => Ok(()),
+            false => Err(CommandError::Refused(CHANGED.into())),
         }
     }
 }
@@ -285,7 +319,8 @@ fn matched<'a>(old: &[Option<&'a str>], new: &[Option<&'a str>]) -> Vec<Option<u
 /// Checks `ask` for the document `doc_id` and plans which lines are
 /// written: those without the same words in the object as it is; all with
 /// `again`, with another neatness, or when its strokes cannot be told apart.
-/// Changes nothing.
+/// For a projection its original is changed. The size an object has already
+/// ([`size_now`]) is no new size: its box stays. Changes nothing.
 ///
 /// # Errors
 ///
@@ -293,10 +328,14 @@ fn matched<'a>(old: &[Option<&'a str>], new: &[Option<&'a str>]) -> Vec<Option<u
 /// characters, ranges, the document and the object.
 pub fn begin(s: &Session, doc_id: u64, ask: Ask) -> Result<Job, CommandError> {
     let doc = &s.docs[s.doc_index(doc_id)?].document;
+    let mut ask = ask;
+    if let Target::Change(id) = &mut ask.target {
+        check_exists(doc, *id)?;
+        *id = redirect_one(doc, *id);
+    }
     let old = match ask.target {
         Target::New { .. } => None,
         Target::Change(id) => {
-            check_exists(doc, id)?;
             let o = doc.get(id).ok_or_else(|| internal_error(CHANGE))?;
             let h = o
                 .handwriting
@@ -305,8 +344,10 @@ pub fn begin(s: &Session, doc_id: u64, ask: Ask) -> Result<Job, CommandError> {
             Some((o, h))
         }
     };
-    let mut ask = ask;
     ask.size_mm = ask.size_mm.map(snap_size);
+    if let Some((o, _)) = old {
+        ask.size_mm = ask.size_mm.filter(|size| *size != size_now(o));
+    }
     let defaults = s.handwriting_defaults();
     if old.is_none() {
         ask.size_mm = ask.size_mm.or(Some(defaults.size_mm));
@@ -409,7 +450,7 @@ pub fn begin(s: &Session, doc_id: u64, ask: Ask) -> Result<Job, CommandError> {
     Ok(Job {
         doc_id,
         neatness: wanted.neatness,
-        seen: old.map(|(_, h)| Seen::of(h)),
+        seen: old.map(|(_, h)| Seen::of(h, strokes)),
         ask,
         words,
         plan,
@@ -437,7 +478,8 @@ fn line(words: &str, strokes: usize) -> Line {
     }
 }
 
-/// Stop and progress of one job, shared with whoever watches it.
+/// Stop and progress of one job, shared with whoever watches it
+/// ([`Turn::pace`], [`Handwriter::at_work`](super::Handwriter::at_work)).
 #[derive(Debug, Default)]
 pub struct Pace {
     stopped: AtomicBool,
@@ -517,6 +559,8 @@ impl Pace {
 /// The lines [`write`] made, for [`store`].
 #[derive(Debug)]
 pub struct Written {
+    /// A stop counts until it is stored. `None` without new lines.
+    pace: Option<Arc<Pace>>,
     /// The name of the model.
     model: String,
     /// The new lines, by index.
@@ -529,7 +573,8 @@ pub struct Written {
 ///
 /// `on` gets the kept lines first (at once, before the model is loaded),
 /// then each finished one, with its index. `still` is asked before each
-/// line and stops the work with its error.
+/// line and stops the work with its error. The [`Pace`] of `turn` stops it
+/// too.
 ///
 /// # Errors
 ///
@@ -539,11 +584,11 @@ pub struct Written {
 pub fn write(
     job: &Job,
     turn: Option<&Turn>,
-    pace: &Pace,
     on: &dyn Fn(usize, &Strokes),
     still: &dyn Fn() -> Result<(), CommandError>,
 ) -> Result<Written, CommandError> {
     let mut written = Written {
+        pace: None,
         model: String::new(),
         lines: HashMap::new(),
     };
@@ -555,8 +600,9 @@ pub fn write(
         return Ok(written);
     }
     let broken = |_| internal_error(job.command());
-    pace.check()?;
     let turn = turn.ok_or_else(|| internal_error(job.command()))?;
+    let pace = turn.pace();
+    pace.check()?;
     let (model, writer) = catch_unwind(AssertUnwindSafe(|| turn.load())).map_err(broken)??;
     written.model = model;
     for (done, i) in new.iter().enumerate() {
@@ -579,6 +625,7 @@ pub fn write(
         on(*i, &strokes);
         written.lines.insert(*i, strokes);
     }
+    written.pace = Some(pace);
     Ok(written)
 }
 
@@ -701,14 +748,17 @@ pub(crate) fn hard_lines(h: &Handwriting) -> Vec<usize> {
 ///
 /// # Errors
 ///
-/// The document was closed, the object is gone, or its words changed since
-/// [`begin`]. Nothing is changed then.
+/// It was stopped, the document was closed, the object is gone, or its
+/// words or strokes changed since [`begin`]. Nothing is changed then.
 pub fn store(
     s: &mut Session,
     job: Job,
     written: Written,
     origin: Origin,
 ) -> Result<Value, CommandError> {
+    if let Some(pace) = &written.pace {
+        pace.check()?;
+    }
     let index = s
         .doc_index(job.doc_id)
         .map_err(|_| CommandError::Refused(CLOSED.into()))?;

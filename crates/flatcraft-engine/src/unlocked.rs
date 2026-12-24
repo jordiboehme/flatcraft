@@ -194,7 +194,20 @@ pub fn execute(
     params: Value,
     origin: Origin,
 ) -> Result<Value, CommandError> {
-    execute_on(session, None, id, params, origin)
+    execute_on(session, None, id, params, origin, None)
+}
+
+/// [`execute`], and `pace` stops a command that writes by hand
+/// (`object.handwriting`, `object.set_handwriting`), also before it starts.
+/// Every other command runs to its end.
+pub fn execute_stoppable(
+    session: &Mutex<Session>,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    pace: std::sync::Arc<crate::handwriting::Pace>,
+) -> Result<Value, CommandError> {
+    execute_on(session, None, id, params, origin, Some(pace))
 }
 
 /// What [`execute_in`] says when the document is no longer the active one.
@@ -243,7 +256,7 @@ pub fn execute_in(
     params: Value,
     origin: Origin,
 ) -> Result<Value, CommandError> {
-    execute_on(session, Some(doc_id), id, params, origin)
+    execute_on(session, Some(doc_id), id, params, origin, None)
 }
 
 /// The index of the document a command runs in: `doc` while it is open,
@@ -261,6 +274,7 @@ fn execute_on(
     id: &str,
     params: Value,
     origin: Origin,
+    pace: Option<std::sync::Arc<crate::handwriting::Pace>>,
 ) -> Result<Value, CommandError> {
     if id == "job.send" {
         return send(session, doc, params, origin, None);
@@ -333,7 +347,7 @@ fn execute_on(
         return compute(id, hook, || prepared.finish());
     }
     if crate::commands::handwriting::writes(id) {
-        return by_hand(session, doc, id, params, origin);
+        return by_hand(session, doc, id, params, origin, pace.unwrap_or_default());
     }
     let Some(what) = stale_policy(id) else {
         return locked(session, doc, id, params, origin);
@@ -374,14 +388,16 @@ fn execute_on(
 
 /// Writes by hand ([`crate::handwriting`]): checked and planned under the
 /// lock, written off it, stored under it again in the document it was
-/// asked for, unless the words changed meanwhile. The turn is held to the
-/// end, so nobody else starts from words that are about to change.
+/// asked for, unless the words changed meanwhile or `pace` stopped it. The
+/// turn is held to the end, so nobody else starts from words that are about
+/// to change.
 fn by_hand(
     session: &Mutex<Session>,
     doc: Option<u64>,
     id: &str,
     params: Value,
     origin: Origin,
+    pace: std::sync::Arc<crate::handwriting::Pace>,
 ) -> Result<Value, CommandError> {
     use crate::handwriting as hand;
     let ask = crate::commands::handwriting::ask(id, params)?;
@@ -392,13 +408,13 @@ fn by_hand(
         let job = hand::begin(&s, s.docs[index].id(), ask)?;
         let turn = match job.new_lines().is_empty() {
             true => None,
-            false => Some(s.handwriter.take(origin)?),
+            false => Some(s.handwriter.take_with(origin, pace)?),
         };
         (job, turn, s.unlocked_hook.clone())
     };
     let still = || job.still_fits(&lock(session));
     let written = compute(id, hook, || {
-        hand::write(&job, turn.as_ref(), &hand::Pace::new(), &|_, _| (), &still)
+        hand::write(&job, turn.as_ref(), &|_, _| (), &still)
     })?;
     hand::store(&mut lock(session), job, written, origin)
 }

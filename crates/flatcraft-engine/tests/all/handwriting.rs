@@ -215,6 +215,55 @@ fn only_changed_lines_are_written() {
 }
 
 #[test]
+fn as_many_lines_as_possible_are_kept() {
+    let d = dirs();
+    let (mut s, calls) = with_pen(&d);
+    let id = make(&mut s, &["a", "b", "c"]);
+    let was = lines_of(&s, id);
+    taken(&calls);
+    // Keeping the c, which comes first, would cost two lines.
+    run(
+        &mut s,
+        "object.set_handwriting",
+        json!({ "id": id, "lines": ["c", "a", "b"] }),
+    );
+    assert_eq!(taken(&calls), ["c"]);
+    let now = lines_of(&s, id);
+    assert!(same(&now[1], &was[0]) && same(&now[2], &was[1]));
+}
+
+#[test]
+fn a_kept_line_stays_hard_to_read() {
+    let d = dirs();
+    let (mut s, calls) = with_pen(&d);
+    let id = make(&mut s, &["hard", "one"]);
+    taken(&calls);
+    let r = run(
+        &mut s,
+        "object.set_handwriting",
+        json!({ "id": id, "lines": ["two", "hard"] }),
+    );
+    assert_eq!(taken(&calls), ["two"]);
+    assert_eq!(r["hard_to_read"], json!([2]));
+}
+
+#[test]
+fn spaces_at_the_ends_are_nothing_to_write() {
+    let d = dirs();
+    let (mut s, calls) = with_pen(&d);
+    let id = make(&mut s, &["one", "two "]);
+    taken(&calls);
+    let r = run(
+        &mut s,
+        "object.set_handwriting",
+        json!({ "id": id, "lines": ["  one ", "two"] }),
+    );
+    assert!(taken(&calls).is_empty());
+    assert_eq!(r["written"], json!([]));
+    assert_eq!(words(&s, id), "  one \ntwo");
+}
+
+#[test]
 fn the_same_words_twice_are_matched_in_order() {
     let d = dirs();
     let (mut s, calls) = with_pen(&d);
@@ -243,7 +292,7 @@ fn size_align_and_spacing_write_nothing() {
         json!({ "id": id, "size_mm": 12.0 }),
         json!({ "id": id, "align": "right" }),
         json!({ "id": id, "line_spacing": 1.5 }),
-        json!({ "id": id, "align": "centre", "size_mm": 9.0, "line_spacing": 2.0 }),
+        json!({ "id": id, "align": "centre", "size_mm": 10.0, "line_spacing": 2.0 }),
     ]
     .into_iter()
     .enumerate()
@@ -263,7 +312,7 @@ fn size_align_and_spacing_write_nothing() {
     let h = obj(&s, id).handwriting.as_ref().unwrap();
     assert_eq!(
         (h.size_mm, h.line_spacing, h.align),
-        (9.0, 2.0, Align::Centre)
+        (10.0, 2.0, Align::Centre)
     );
 }
 
@@ -291,6 +340,44 @@ fn new_words_go_into_the_box_and_a_size_changes_it() {
     );
     assert_eq!(r["size_mm"], 8.0);
     near(kept_box(obj(&s, id)).1, 24.0, 1e-4);
+}
+
+#[test]
+fn the_size_it_has_is_no_new_size() {
+    let d = dirs();
+    let (mut s, _) = with_pen(&d);
+    let id = make(&mut s, &["Liebe Marta"]);
+    // Fitted into the box, so the size is no round number.
+    let fitted = json!({ "id": id, "lines": ["Liebe Marta", "alles Gute"] });
+    run(&mut s, "object.set_handwriting", fitted);
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [id], "factor": 1.7 }),
+    );
+    let last = s.handwriting_defaults();
+    let was = kept_box(obj(&s, id));
+    let state = run(&mut s, "document.state", json!({}));
+    let block = &state["objects"][0]["handwriting"];
+    // All settings back as they were read, with a third line.
+    let r = run(
+        &mut s,
+        "object.set_handwriting",
+        json!({
+            "id": id,
+            "lines": ["Liebe Marta", "alles Gute", "bis bald"],
+            "size_mm": block["size_mm"],
+            "line_spacing": block["line_spacing"],
+            "align": block["align"],
+            "neatness": block["neatness"],
+        }),
+    );
+    assert_eq!(r["written"], json!([3]));
+    let now = kept_box(obj(&s, id));
+    near(now.0, was.0, 1e-4);
+    near(now.1, was.1, 1e-4);
+    assert!(r["size_mm"].as_f64() < block["size_mm"].as_f64());
+    assert_eq!(s.handwriting_defaults(), last);
 }
 
 #[test]
@@ -637,6 +724,44 @@ fn linked_copies_change_together() {
 }
 
 #[test]
+fn a_projection_changes_its_original() {
+    let d = dirs();
+    let (mut s, calls) = with_pen(&d);
+    let id = make(&mut s, &["one"]);
+    let step = run(&mut s, "steps.add", json!({}))["id"].clone();
+    let r = run(
+        &mut s,
+        "object.project",
+        json!({ "ids": [id], "step": step }),
+    );
+    let projection = r["projections"][0].as_u64().unwrap();
+    assert!(obj(&s, projection).projection.is_some());
+    taken(&calls);
+    for (params, written, size) in [
+        (json!({ "lines": ["two"] }), vec!["two"], None),
+        (json!({ "size_mm": 12.0 }), vec![], Some(12.0)),
+        (json!({ "again": true }), vec!["two"], None),
+    ] {
+        let steps = undo_len(&s);
+        let was = lines_of(&s, id);
+        let mut params = params;
+        params["id"] = json!(projection);
+        let r = run(&mut s, "object.set_handwriting", params);
+        assert_eq!(r["id"], json!(id));
+        assert_eq!(taken(&calls), written);
+        assert_eq!(undo_len(&s), steps + 1);
+        assert_eq!(same(&lines_of(&s, id)[0], &was[0]), written.is_empty());
+        for id in [id, projection] {
+            assert_eq!(words(&s, id), "two");
+            let now = size_now(obj(&s, id));
+            assert_eq!(r["size_mm"], json!(now));
+            assert_eq!(size.unwrap_or(now), now);
+        }
+        assert!(same(&lines_of(&s, id)[0], &lines_of(&s, projection)[0]));
+    }
+}
+
+#[test]
 fn the_state_tells_what_it_is() {
     let d = dirs();
     let (mut s, _) = with_pen(&d);
@@ -672,6 +797,18 @@ fn the_state_tells_what_it_is() {
         state["objects"][0]["handwriting"]["hard_to_read"],
         json!([])
     );
+}
+
+#[test]
+fn the_descriptions_say_how_long_it_takes() {
+    for id in ["object.handwriting", "object.set_handwriting"] {
+        let about = flatcraft_engine::registry::get(id).unwrap().description();
+        assert!(
+            about.contains("about 3 seconds for a short line, longer for a long one"),
+            "{id}"
+        );
+        assert!(about.contains(hand::STOPPED), "{id}");
+    }
 }
 
 // ------------------------------------------------- off the session lock
@@ -889,6 +1026,45 @@ fn an_undo_meanwhile_wins() {
 }
 
 #[test]
+fn an_undo_of_another_try_wins() {
+    let d = dirs();
+    let (mut s, _) = with_pen(&d);
+    let id = make(&mut s, &["one"]);
+    let first = lines_of(&s, id);
+    let again = json!({ "id": id, "again": true });
+    run(&mut s, "object.set_handwriting", again.clone());
+    assert!(!same(&lines_of(&s, id)[0], &first[0]));
+    let (s, gate) = gated(s);
+    let job = agent(&s, "object.set_handwriting", again);
+    gate.wait();
+    // The words are the same, the strokes are those of before.
+    run(&mut s.lock().unwrap(), "edit.undo", json!({}));
+    gate.go();
+    let r = job.join().unwrap();
+    assert_eq!(r, Err(CommandError::Refused(hand::CHANGED.into())));
+    let s = s.lock().unwrap();
+    assert!(same(&lines_of(&s, id)[0], &first[0]));
+    assert!(s.doc().undo.can_redo());
+}
+
+#[test]
+fn a_very_small_size_meanwhile_is_fine() {
+    let d = dirs();
+    let (_, _, r) = meanwhile(&d, |s, id| {
+        for params in [
+            json!({ "id": id, "size_mm": 1.0, "align": "centre" }),
+            json!({ "id": id, "line_spacing": 3.0 }),
+        ] {
+            run(s, "object.set_handwriting", params);
+        }
+        run(s, "object.scale", json!({ "ids": [id], "factor": 0.3 }));
+        let align = json!({ "id": id, "align": "right" });
+        run(s, "object.set_handwriting", align);
+    });
+    assert_eq!(r.unwrap()["written"], json!([2]));
+}
+
+#[test]
 fn moved_and_resized_meanwhile_is_fine() {
     let d = dirs();
     let mut placed = None;
@@ -1069,13 +1245,13 @@ fn stop_reaches_the_line_at_work() {
     assert_eq!(job.new_lines(), [2, 3]);
     assert_eq!(job.lines(), ["one", "", "two", "three"]);
     assert_eq!(job.size_mm(), None);
-    let pace = Arc::new(Pace::new());
+    let pace = turn.pace();
     assert_eq!((pace.line(), pace.progress()), (0, 0.0));
     let shown = Mutex::new(Vec::new());
     let r = std::thread::scope(|t| {
         let writing = t.spawn(|| {
             let on = |i: usize, s: &Strokes| shown.lock().unwrap().push((i, s.paths.len()));
-            hand::write(&job, Some(&turn), &pace, &on, &|| Ok(()))
+            hand::write(&job, Some(&turn), &on, &|| Ok(()))
         });
         assert_eq!(gate.wait(), "two");
         // The kept line is shown before anything is written.
@@ -1093,7 +1269,7 @@ fn stop_reaches_the_line_at_work() {
     assert_eq!(r.err(), Some(CommandError::Refused(hand::STOPPED.into())));
     assert_eq!(shown.lock().unwrap().len(), 2);
     // Stopped before it starts, it does not start.
-    let r = hand::write(&job, Some(&turn), &pace, &|_, _| (), &|| Ok(()));
+    let r = hand::write(&job, Some(&turn), &|_, _| (), &|| Ok(()));
     assert_eq!(r.err(), Some(CommandError::Refused(hand::STOPPED.into())));
     assert!(gate.entered.try_recv().is_err());
     assert_eq!(words(&s.lock().unwrap(), id), "one");
@@ -1117,12 +1293,59 @@ fn a_stop_while_the_last_line_ends_counts() {
         ..change(id)
     };
     let job = hand::begin(&s, s.doc().id(), ask).unwrap();
-    let turn = s.handwriter.take(Origin::User).unwrap();
+    let turn = s.handwriter.take_with(Origin::User, pace).unwrap();
     let shown = Mutex::new(Vec::new());
     let on = |i: usize, _: &Strokes| shown.lock().unwrap().push(i);
-    let r = hand::write(&job, Some(&turn), &pace, &on, &|| Ok(()));
+    let r = hand::write(&job, Some(&turn), &on, &|| Ok(()));
     assert_eq!(r.err(), Some(CommandError::Refused(hand::STOPPED.into())));
     assert!(shown.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_stop_before_it_is_stored_counts() {
+    let d = dirs();
+    let (mut s, _) = with_pen(&d);
+    let id = make(&mut s, &["one"]);
+    let steps = undo_len(&s);
+    let ask = Ask {
+        lines: Some(vec!["two".into()]),
+        ..change(id)
+    };
+    let job = hand::begin(&s, s.doc().id(), ask).unwrap();
+    let turn = s.handwriter.take(Origin::User).unwrap();
+    let written = hand::write(&job, Some(&turn), &|_, _| (), &|| Ok(())).unwrap();
+    turn.pace().stop();
+    let r = hand::store(&mut s, job, written, Origin::User);
+    assert_eq!(r, Err(CommandError::Refused(hand::STOPPED.into())));
+    assert_eq!(words(&s, id), "one");
+    assert_eq!(undo_len(&s), steps);
+}
+
+#[test]
+fn the_window_can_stop_an_agent() {
+    let d = dirs();
+    let (mut s, _) = with_pen(&d);
+    let id = make(&mut s, &["one"]);
+    let (s, gate) = gated(s);
+    let handwriter = s.lock().unwrap().handwriter.clone();
+    assert!(handwriter.at_work().is_none());
+    let steps = undo_len(&s.lock().unwrap());
+    let ask = json!({ "id": id, "lines": ["two", "three"] });
+    let job = agent(&s, "object.set_handwriting", ask);
+    assert_eq!(gate.wait(), "two");
+    gate.go();
+    assert_eq!(gate.wait(), "three");
+    let (who, pace) = handwriter.at_work().expect("an agent writes");
+    assert_eq!(who, Origin::Agent);
+    assert_eq!((pace.line(), pace.progress()), (2, 0.5));
+    pace.stop();
+    gate.go();
+    let r = job.join().unwrap();
+    assert_eq!(r, Err(CommandError::Refused(hand::STOPPED.into())));
+    assert!(handwriter.at_work().is_none());
+    let s = s.lock().unwrap();
+    assert_eq!(words(&s, id), "one");
+    assert_eq!(undo_len(&s), steps);
 }
 
 #[test]
@@ -1153,6 +1376,8 @@ fn every_line_gets_a_seed_and_the_neatness() {
 
 // ------------------------------------------------- the model
 
+/// A model of random numbers from Gargot's own tests (MPL-2.0, like
+/// FlatCraft). It holds nothing of Ductus.
 fn tiny() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.fchw")
 }
@@ -1238,7 +1463,7 @@ fn the_kept_lines_show_before_the_model_loads() {
     let turn = s.handwriter.take(Origin::User).unwrap();
     let shown = Mutex::new(Vec::new());
     let on = |i: usize, _: &Strokes| shown.lock().unwrap().push(i);
-    let r = hand::write(&job, Some(&turn), &Pace::new(), &on, &|| Ok(()));
+    let r = hand::write(&job, Some(&turn), &on, &|| Ok(()));
     assert_eq!(r.err(), Some(CommandError::Refused(hand::MISSING.into())));
     assert_eq!(*shown.lock().unwrap(), [0]);
 }
