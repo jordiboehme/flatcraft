@@ -22,6 +22,17 @@ fn harness(dir: &tempfile::TempDir, s: &SharedSession) -> AppHarness {
     harness_steps(dir, s.clone(), 8, |app| app)
 }
 
+/// An own export preset "Cut file": a built-in one shows no values.
+fn own_export(dir: &tempfile::TempDir) {
+    let plotters = dir.path().join("profiles/plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("user-cut-file.toml"),
+        "id = \"user-cut-file\"\nname = \"Cut file\"\ninherits = \"cricut-design-space-svg\"\n",
+    )
+    .unwrap();
+}
+
 /// Goes to Machines and opens a tab there: "Plotters" is Presets. Every
 /// group and the whole list are open.
 fn to_tab(h: &mut AppHarness, tab: &str) {
@@ -1005,6 +1016,7 @@ fn controls_without_a_card(h: &mut AppHarness, anchor: &str) -> (usize, usize, V
 #[test]
 fn every_control_in_the_preset_pages_has_a_hover_card() {
     let dir = tempfile::tempdir().unwrap();
+    own_export(&dir);
     let s = session(&dir);
     // Tall enough that every control of a page is on screen to hover.
     let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 2400.0], 8, |app| app);
@@ -1036,12 +1048,15 @@ fn every_control_in_the_preset_pages_has_a_hover_card() {
         .get_by_label("Cancel")
         .click();
     h.run_plan();
-    // The mats of a built-in one, and an export, which is dimmed.
+    // The mats of a built-in one, and the exports: a sentence, and
+    // the values of an own one.
     page(&mut h, "Mats");
     check(&mut h, MAIN_VIEW, "Mats of a system preset");
     page(&mut h, "Plotters");
     click(&mut h, "Cricut Design Space (SVG)");
     check(&mut h, MAIN_VIEW, "an export");
+    click(&mut h, "Cut file");
+    check(&mut h, MAIN_VIEW, "an own export");
     click(&mut h, "File Output (HPGL)");
     // An own one with a changed value and a mat of its own: the save bar,
     // an arrow and Delete mat show.
@@ -1066,8 +1081,8 @@ fn every_control_in_the_preset_pages_has_a_hover_card() {
     h.get_by_label("Discard your changes?");
     check(&mut h, MAIN_VIEW, "the Discard question");
     // The counts catch a page that stopped showing its controls.
-    // 503 today, 48 of them dimmed.
-    assert!(seen >= 503 && dimmed >= 48, "{seen}, {dimmed}");
+    // 548 today, 28 of them dimmed.
+    assert!(seen >= 548 && dimmed >= 28, "{seen}, {dimmed}");
 }
 
 /// Moves the pointer away, then onto the control named `label` with
@@ -1309,15 +1324,16 @@ fn the_list_shows_short_names() {
     );
 }
 
-/// An export preset speaks no plotter language: its Protocol row says
+/// An own export preset speaks no plotter language: its Protocol row says
 /// Export, and there is no GPGL dialect to pick.
 #[test]
 fn an_export_preset_shows_its_protocol_with_a_card() {
     let dir = tempfile::tempdir().unwrap();
+    own_export(&dir);
     let s = session(&dir);
     let mut h = harness(&dir, &s);
     open(&mut h, "Plotters");
-    click(&mut h, "Cricut Design Space (SVG)");
+    click(&mut h, "Cut file");
     h.get_by_label("Units per mm").scroll_to_me();
     h.run_plan();
     assert!(
@@ -1752,12 +1768,13 @@ fn the_blade_offset_card_says_what_counts_from_it() {
 #[test]
 fn the_export_protocol_label_shows_its_card() {
     let dir = tempfile::tempdir().unwrap();
+    own_export(&dir);
     let s = session(&dir);
     let mut h = common::harness_sized(&dir, s.clone(), [1400.0, 2400.0], 8, |app| app);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     open(&mut h, "Plotters");
-    click(&mut h, "Cricut Design Space (SVG)");
+    click(&mut h, "Cut file");
     let at = h
         .get_by(|n| n.role() == Role::Label && n.label().as_deref() == Some("Protocol"))
         .rect()

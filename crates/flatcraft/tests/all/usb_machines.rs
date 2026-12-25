@@ -2610,7 +2610,18 @@ fn an_eject_mark_counts_as_waiting_for_you() {
     let (mut h, _clock) = window(&dir, &s);
     let counts = app(&h).indicator_counts();
     assert_eq!(counts.waiting, 1, "{counts:?}");
-    h.get_by_role_and_label(Role::Button, &panel::indicator_label(&counts));
+    // No job waits, so the click shows Jobs, where the machine is on top.
+    let label = panel::indicator_label(&counts);
+    assert!(card_says(
+        &mut h,
+        &label,
+        "No job waits, but Cameo needs you"
+    ));
+    h.get_by_role_and_label(Role::Button, &label).click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Jobs);
+    h.get_by_role_and_label(Role::Button, usb_ui::EJECT_BUTTON);
+    back_to_prepare(&mut h);
     // Cleared: nothing waits any more.
     open_panel(&mut h);
     h.get_by_role_and_label(Role::Button, usb_ui::EJECT_BUTTON)

@@ -481,6 +481,9 @@ pub enum Action {
     /// Open or fold the docked Machines panel (the indicator in the app
     /// bar).
     ToggleMachines,
+    /// Go to what waits for the person (the indicator while something
+    /// does).
+    ShowWaiting,
     /// Cut or Copy of `ids` in the document `doc_id` (`object.cut` or
     /// `object.copy`), which also gives other apps the objects through the
     /// system clipboard once the command worked.
@@ -4212,6 +4215,7 @@ impl FlatCraftApp {
                     Err(e) => self.toast(Toast::error(e)),
                 }
             }
+            Action::ShowWaiting => self.show_waiting(),
             Action::ToggleMachines => self.ui.prepare.panels.toggle(rails::SidePanel::Machines),
             Action::RememberEach(each) => {
                 let result = lock(&self.session).update_prefs(|p| p.rotate_each = each);
