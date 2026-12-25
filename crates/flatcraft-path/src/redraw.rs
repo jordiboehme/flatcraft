@@ -106,7 +106,9 @@ const SAME_POINT: f64 = 1e-6;
 ///
 /// `None` when the old line is the better one: the new one leaves the
 /// letter, misses a part of it, goes too far, has other loops or pieces, or
-/// has doubled lines or hooks the old one has not. Also when there is
+/// has doubled lines or hooks the old one has not. Or a straight leg of it
+/// bends to reach a point beside the leg, as in a "W", or it has a corner
+/// where the letter goes round, as in the foot of an "l". Also when there is
 /// nothing to draw: no branch, a `w` that is not a positive number or does
 /// not fit the letter, or a point that is not finite.
 pub fn redraw<R: AsRef<[[f64; 2]]>>(s: &Skeleton, rings: &[R], w: f64) -> Option<Skeleton> {

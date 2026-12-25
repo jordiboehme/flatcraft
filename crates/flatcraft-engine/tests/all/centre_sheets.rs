@@ -309,14 +309,17 @@ fn letters_the_new_rules_spoil_keep_their_line() {
         ),
         ("Menlo.ttc", "Menlo", "Bold Italic", 'l', "LEHT"),
     ] {
-        let dir = tempfile::tempdir().expect("a folder");
-        let copied = std::fs::copy(system.join(file), dir.path().join("font.ttc"));
-        let lib = FontLibrary::fixed_dirs(vec![dir.path().to_path_buf()]);
-        let face = copied.ok().and_then(|_| face_of(&lib, family, style));
-        let Some(face) = face else {
+        let font = system.join(file);
+        if !font.is_file() {
             eprintln!("{family} {style}: not on this computer, skipped");
             continue;
-        };
+        }
+        // Alone in a folder, so that no other font is read.
+        let dir = tempfile::tempdir().expect("a folder");
+        std::fs::copy(font, dir.path().join("font.ttc")).expect("a copy of the font");
+        let lib = FontLibrary::fixed_dirs(vec![dir.path().to_path_buf()]);
+        let face = face_of(&lib, family, style);
+        let face = face.unwrap_or_else(|| panic!("no {family} {style} in {file}"));
         let keeps = |c: char| {
             let gid = face.font.charmap().map_unicode(c).expect("the letter");
             kept_old(&face, gid.to_u32(), Trim::Auto, cap_units(&face))

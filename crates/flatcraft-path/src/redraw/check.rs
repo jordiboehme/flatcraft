@@ -63,15 +63,18 @@ const HOOK_SEEN: f64 = 0.1;
 /// foot of a "£", the leg of an "Ą" down to its hook.
 const LEG: f64 = 4.5;
 
-/// A leg with a free end that turns more than this in all, degrees, runs out
-/// in a curve: the tail of a script letter.
+/// A leg at an end of its line that turns more than this, degrees, runs out
+/// in a curve: the tail of a script letter. Turns to both sides add up, so a
+/// kink like an "S" in the last leg counts as such a curve too, and the
+/// letter keeps its new line then.
 const TAIL_DEG: f64 = 45.0;
 
 /// It is bent when it leaves the straight way between its ends by more than
 /// this many `w`...
 const BENT: f64 = 0.3;
 
-/// ...but not by more than this many: that is a bowl...
+/// ...but not by more than this many: that is a bowl with a straight side,
+/// as in the "Œ" of a narrow font...
 const BOWL: f64 = 1.0;
 
 /// ...where the old line is straight, within this many `w`...
@@ -458,9 +461,11 @@ fn bends_to_a_point(old: &Drawn, new: &Skeleton, w: f64) -> bool {
                 turn(k).is_some_and(|t| t > POINT_DEG)
                     && old.distance(line[k], NEW_POINT * w) >= NEW_POINT * w
             };
-            let has_free_end = cut[0] == 0 || cut[1] == last;
+            // The line ends there: at a free end, at a junction where no
+            // other branch runs on from it, or where a closed line begins.
+            let at_line_end = cut[0] == 0 || cut[1] == last;
             is_bent(leg, w)
-                && !(has_free_end && turns_in_all(leg) > TAIL_DEG)
+                && !(at_line_end && turns_in_all(leg) > TAIL_DEG)
                 && straight_beside(old, leg, w).is_some_and(|was| {
                     cut.iter().any(|&k| {
                         let aside = was.foot(line[k]).distance(line[k]);
@@ -970,20 +975,76 @@ mod tests {
         line(&[[0.0, 0.0], [0.0, 10.4 - below], [aside, 10.4], [5.0, 0.0]])
     }
 
+    /// Whether the line [`round_tip`] drawn as `new` has a bent leg.
+    fn is_bent_leg(old: &Skeleton, new: &Skeleton) -> bool {
+        let tip = new.branches[0].points[2];
+        match inside(old, new, &[tip]) {
+            Some(Fault::BentLeg) => true,
+            None => false,
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn a_leg_that_bends_to_a_point_beside_it() {
-        let check = |new: &Skeleton| inside(&round_tip(), new, &[[0.5, 10.4], [0.3, 10.4]]);
-        assert_eq!(check(&bent(0.5, 2.5)), Some(Fault::BentLeg));
-        // The point lies on the leg, or hardly beside it.
-        assert_eq!(check(&bent(0.0, 2.5)), None);
-        assert_eq!(check(&bent(0.3, 2.5)), None);
+        let check = |new: &Skeleton| is_bent_leg(&round_tip(), new);
+        assert!(check(&bent(0.5, 2.5)));
+        // The point lies on the leg.
+        assert!(!check(&bent(0.0, 2.5)));
         // The whole leg leans to the point and stays straight.
-        let leans = line(&[[0.0, 0.0], [0.5, 10.4], [5.0, 0.0]]);
-        assert_eq!(check(&leans), None);
+        let leans = line(&[[0.0, 0.0], [0.25, 5.2], [0.5, 10.4], [5.0, 0.0]]);
+        assert!(!check(&leans));
         // The nearer to the point the leg bends, the more it leaves the
-        // straight way.
-        assert_eq!(check(&bent(0.36, 0.6)), Some(Fault::BentLeg));
-        assert_eq!(check(&bent(0.36, 4.0)), None);
+        // straight way: 0.31 and 0.29 here.
+        assert!(check(&bent(0.5, 3.9)));
+        assert!(!check(&bent(0.5, 4.4)));
+        // Hardly beside the leg.
+        assert!(check(&bent(0.37, 0.6)));
+        assert!(!check(&bent(0.33, 0.6)));
+    }
+
+    #[test]
+    fn a_point_the_old_line_nearly_reaches_is_not_new() {
+        // The old line has the point too, `below` the new one.
+        let old = |below: f64| line(&[[0.0, 0.0], [0.0, 9.5], [0.5, 10.4 - below], [5.0, 0.0]]);
+        assert!(is_bent_leg(&old(0.105), &bent(0.5, 2.5)));
+        assert!(!is_bent_leg(&old(0.095), &bent(0.5, 2.5)));
+    }
+
+    #[test]
+    fn a_leg_the_old_line_bends_too_may_bend() {
+        // The old leg has a bow, `by` high.
+        let old = |by: f64| {
+            let bow = [[0.0, 0.0], [0.0, 3.0], [by, 5.0], [0.0, 7.0], [0.0, 9.4]];
+            let tip = [[0.2, 9.8], [0.6, 9.8], [5.0, 0.0]];
+            line(&[&bow[..], &tip[..]].concat())
+        };
+        assert!(is_bent_leg(&old(0.055), &bent(0.5, 2.5)));
+        assert!(!is_bent_leg(&old(0.06), &bent(0.5, 2.5)));
+        // The old line leaves the leg `before` its end: round the tip, or
+        // so early that the leg itself is not straight.
+        let old = |before: f64| {
+            let y = 10.4 - before;
+            line(&[[0.0, 0.0], [0.0, y], [0.6, y + 0.6], [5.0, 0.0]])
+        };
+        assert!(is_bent_leg(&old(1.05), &bent(0.5, 2.5)));
+        assert!(!is_bent_leg(&old(1.1), &bent(0.5, 2.5)));
+    }
+
+    #[test]
+    fn a_leg_may_bend_into_the_next_one() {
+        // At its end the line turns by `deg` into the next leg.
+        let next = |deg: f64| {
+            let (sin, cos) = (2.5_f64.atan2(0.5) - deg.to_radians()).sin_cos();
+            move |far: f64| [0.5 + far * cos, 10.4 + far * sin]
+        };
+        let new = |deg: f64| line(&[[0.0, 0.0], [0.0, 7.9], [0.5, 10.4], next(deg)(6.0)]);
+        let old = |deg: f64| {
+            let to = next(deg);
+            line(&[[0.0, 0.0], [0.0, 9.4], [0.2, 9.8], to(0.8), to(6.0)])
+        };
+        assert!(is_bent_leg(&old(93.0), &new(93.0)));
+        assert!(!is_bent_leg(&old(87.0), &new(87.0)));
     }
 
     #[test]
@@ -992,8 +1053,8 @@ mod tests {
         let old = |long: f64| line(&[[0.0, 0.0], [0.0, long - 1.0], [0.3, long - 0.6], [5.0, 0.0]]);
         let new = |long: f64| line(&[[0.0, 0.0], [0.0, long - 2.0], [0.6, long], [5.0, 0.0]]);
         let check = |long: f64| inside(&old(long), &new(long), &[[0.6, long]]);
-        assert_eq!(check(5.0), Some(Fault::BentLeg));
-        assert_eq!(check(4.2), None);
+        assert_eq!(check(4.6), Some(Fault::BentLeg));
+        assert_eq!(check(4.4), None);
     }
 
     #[test]
@@ -1010,22 +1071,41 @@ mod tests {
         assert_eq!(check(&[[0.0, 0.0]]), Some(Fault::BentLeg));
         let curl = [[0.7, 0.1], [0.4, 0.2], [0.15, 0.5], [0.0, 1.0]];
         assert_eq!(check(&curl), None);
+        // A single bend of `deg` there, besides the 11 degrees near the point.
+        let kink = |deg: f64| {
+            let (sin, cos) = deg.to_radians().sin_cos();
+            check(&[[1.5 * sin, 1.0 - 1.5 * cos], [0.0, 1.0]])
+        };
+        assert_eq!(kink(32.0), Some(Fault::BentLeg));
+        assert_eq!(kink(36.0), None);
     }
 
     #[test]
-    fn a_bowl_is_no_bent_leg() {
-        // A "G": the bar, a corner, and the bowl round to an end near it.
-        let g = |corner: &[[f64; 2]]| {
-            let bowl = (0..=60).map(|k| {
-                let (sin, cos) = (-5.2 * f64::from(k)).to_radians().sin_cos();
-                [5.0 * cos, 5.0 * sin]
-            });
-            let bar = [[2.0, 0.5]].into_iter().chain(corner.iter().copied());
-            line(&bar.chain(bowl).collect::<Vec<_>>())
+    fn a_bowl_with_a_straight_side_is_no_bent_leg() {
+        // The "O" of a narrow "Œ" between its two corners at the "E". Its
+        // left side is `wide` away from them.
+        let o = |wide: f64, corner: &[[f64; 2]]| {
+            let left = [
+                [0.33, 0.75],
+                [0.55, 0.75],
+                [0.85, 0.95],
+                [1.0, 1.45],
+                [1.0, 6.15],
+                [0.85, 6.65],
+                [0.55, 6.85],
+                [0.33, 6.85],
+            ];
+            let left = left.map(|[share, y]| [3.5 - share * wide, y]);
+            line(&[&[[3.5, 3.9], [3.5, 1.0]], &left[..], corner, &[[3.5, 8.5]]].concat())
         };
-        let old = g(&[[4.6, 0.5], [4.9, 0.3]]);
-        let new = g(&[[5.1, 0.5]]);
-        assert_eq!(inside(&old, &new, &[[5.1, 0.5]]), None);
+        let check = |wide: f64| {
+            let old = o(wide, &[[3.35, 6.93], [3.5, 7.2]]);
+            inside(&old, &o(wide, &[[3.5, 6.6]]), &[[3.5, 6.6]])
+        };
+        assert_eq!(check(2.6), None);
+        assert_eq!(check(1.04), None);
+        // Up to a stroke width it is a bend.
+        assert_eq!(check(0.96), Some(Fault::BentLeg));
     }
 
     #[test]
@@ -1045,9 +1125,10 @@ mod tests {
         assert_eq!(inside(&bent(0.5, 2.5), &bent(0.5, 2.5), &[]), None);
     }
 
-    /// A foot like that of an "l": down a stem and round to the right, the
-    /// strokes 1 wide. The outer edge has the radius `outer`, the inner one
-    /// `inner`, both round 0,0 .. of their own corners; 0 is a corner.
+    /// A foot like that of an "l": a stem down to 0,0 and an arm from there to
+    /// the right, both 1 wide. Where they meet, the outer edge is rounded off
+    /// with the radius `outer` and the inner edge, at 1,1, with `inner`. With
+    /// the radius 0 the edge has a corner there.
     fn foot(outer: f64, inner: f64) -> Ring {
         let round = |c: f64, r: f64| {
             (0..=12).map(move |k| {
@@ -1098,6 +1179,39 @@ mod tests {
         let mut cut_off = foot(1.2, 0.4);
         cut_off.retain(|p| !(p[1] < 0.15 && p[0] < 2.0));
         assert_eq!(check(&old, &new, cut_off), None);
+        // The old line passes the corner `by` away.
+        let passes = |by: f64| {
+            let cut = by * std::f64::consts::SQRT_2;
+            line(&[[0.5, 9.5], [0.5, 0.5 + cut], [0.5 + cut, 0.5], [5.5, 0.5]])
+        };
+        assert_eq!(check(&passes(0.16), &new, foot(1.2, 0.4)), round);
+        assert_eq!(check(&passes(0.14), &new, foot(1.2, 0.4)), None);
+        // The inner edge goes round by `deg` of the 90 degrees. It gets to
+        // the arm in a corner far off.
+        let partly = |deg: f64| {
+            let mut ring = foot(1.2, 0.0);
+            ring.retain(|p| *p != [1.0, 1.0]);
+            // Down the stem, a small curve, and on to the arm at 2,1.
+            let mut curve = vec![[0.0, 0.0]];
+            for k in 1..=3 {
+                let (sin, cos) = (deg * f64::from(k) / 4.0).to_radians().sin_cos();
+                let [x, y] = curve[curve.len() - 1];
+                curve.push([x + 0.05 * sin, y - 0.05 * cos]);
+            }
+            let [x, y] = curve[3];
+            let high = 1.0 - y + (1.0 - x) / deg.to_radians().tan();
+            let curve = curve.iter().map(|[x, y]| [1.0 + x, high + y]);
+            let top = ring.pop().expect("the top of the stem");
+            ring.push([2.0, 1.0]);
+            ring.extend(curve.rev());
+            ring.push(top);
+            ring
+        };
+        assert_eq!(check(&old, &new, partly(56.0)), round);
+        assert_eq!(check(&old, &new, partly(53.0)), None);
+        // The inner edge goes round so slowly that much of it is far away.
+        assert_eq!(check(&old, &new, foot(1.2, 1.2)), round);
+        assert_eq!(check(&old, &new, foot(1.2, 1.3)), None);
         // The line goes round as well.
         assert_eq!(check(&old, &old, foot(1.2, 0.4)), None);
         // The old line has the corner too.
@@ -1105,23 +1219,49 @@ mod tests {
     }
 
     #[test]
-    fn the_size_of_a_letter_does_not_matter() {
-        let old = line(&[[0.0, 0.0], [9.0, 0.0]]);
-        let new = line(&[[0.0, 0.0], [5.0, 0.0], [5.0, 0.3], [9.0, 0.3]]);
-        let plate = [[-9.0, -9.0], [19.0, -9.0], [19.0, 9.0], [-9.0, 9.0]];
-        for by in [1e-3, 1.0, 1e3] {
-            let grow = |s: &Skeleton| {
-                let mut s = s.clone();
-                for p in s.branches.iter_mut().flat_map(|b| &mut b.points) {
-                    *p = p.map(|v| v * by);
-                }
-                s
-            };
-            let ring: Ring = plate.iter().map(|p| [p[0] * by, p[1] * by]).collect();
-            let edge = edge_of(&[ring]);
-            let check = |new: &Skeleton| fault(&grow(&old), &grow(new), &edge, by, &[]);
-            assert_eq!(check(&new), Some(Fault::Hook), "{by}");
-            assert_eq!(check(&old), None, "{by}");
+    fn neither_size_nor_direction_of_a_letter_matters() {
+        let plate = vec![[-2.0, -2.0], [12.0, -2.0], [12.0, 12.0], [-2.0, 12.0]];
+        let step = [
+            line(&[[0.0, 0.0], [9.0, 0.0]]),
+            line(&[[0.0, 0.0], [5.0, 0.0], [5.0, 0.3], [9.0, 0.3]]),
+        ];
+        let leg = [round_tip(), bent(0.5, 2.5)];
+        let corner = [
+            line(&[[0.5, 9.5], [0.5, 1.0], [1.0, 0.5], [5.5, 0.5]]),
+            line(&[[0.5, 9.5], [0.5, 0.5], [5.5, 0.5]]),
+        ];
+        for ([old, new], ring, end, found) in [
+            (step, plate.clone(), [0.0, 0.0], Fault::Hook),
+            (leg, plate, [0.5, 10.4], Fault::BentLeg),
+            (corner, foot(1.2, 0.4), [0.5, 0.5], Fault::CornerInCurve),
+        ] {
+            for (by, side, deg) in [
+                (1e-3, 1.0, 0.0),
+                (1.0, 1.0, 0.0),
+                (1e2, 1.0, 0.0),
+                (1.0, -1.0, 0.0),
+                (1.0, 1.0, 37.0),
+                (1.0, 1.0, 90.0),
+                (1.0, -1.0, 200.0),
+            ] {
+                let (sin, cos) = f64::to_radians(deg).sin_cos();
+                // Mirrored by a `side` of -1, turned and scaled.
+                let put = |p: [f64; 2]| {
+                    let x = side * p[0];
+                    [by * (x * cos - p[1] * sin), by * (x * sin + p[1] * cos)]
+                };
+                let place = |s: &Skeleton| {
+                    let mut s = s.clone();
+                    for p in s.branches.iter_mut().flat_map(|b| &mut b.points) {
+                        *p = put(*p);
+                    }
+                    s
+                };
+                let edge = edge_of(&[ring.iter().map(|p| put(*p)).collect::<Ring>()]);
+                let check = |new| fault(&place(&old), &place(new), &edge, by, &[put(end)]);
+                assert_eq!(check(&new), Some(found), "{by} {side} {deg}");
+                assert_eq!(check(&old), None, "{found:?} {by} {side} {deg}");
+            }
         }
     }
 
