@@ -2830,6 +2830,29 @@ fn an_old_centre_line_text_opens_unchanged() {
 }
 
 #[test]
+fn a_scale_to_the_same_size_keeps_an_old_centre_line() {
+    let d = dirs();
+    let (path, id, outline, fresh) = old_centre_line_file(&d);
+    let mut s = text_session(&d);
+    run(&mut s, "project.open", json!({ "path": path }));
+    let (lines, around) = (paths_on_mat(&s, id), paths_on_mat(&s, outline));
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [id], "factor": 1.0 }),
+    );
+    assert_eq!(paths_on_mat(&s, id), lines);
+    assert_eq!(paths_on_mat(&s, outline), around);
+    // Another size draws the letters again.
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [id], "factor": 1.5 }),
+    );
+    assert_ne!(points_of(&s, id), fresh + 1);
+}
+
+#[test]
 fn editing_the_words_draws_all_letters_again() {
     let d = dirs();
     let (path, id, _, fresh) = old_centre_line_file(&d);

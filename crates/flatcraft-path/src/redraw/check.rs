@@ -1348,6 +1348,7 @@ mod tests {
 
         #[test]
         fn random_bars_give_no_line_outside(bars in bars()) {
+            let mut checked = false;
             for rings in united(&bars) {
                 let (area, around) = rings.iter().fold((0.0, 0.0), |(area, around), r| {
                     r.iter().zip(r.iter().cycle().skip(1)).fold((area, around), |(a, l), (p, q)| {
@@ -1378,7 +1379,11 @@ mod tests {
                         .fold(0.0, f64::min)
                 };
                 prop_assert!(least(&new) >= least(&old) - 0.035 * w, "{old:?} {new:?}");
+                checked = true;
             }
+            // Bars without a new line are drawn anew, and too many of them
+            // fail the test: it would check nothing then.
+            prop_assume!(checked);
         }
     }
 }
