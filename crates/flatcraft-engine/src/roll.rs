@@ -5,6 +5,8 @@
 //! "where is free room?". The used area (the same width, as long as the
 //! design plus [`ROLL_FEED_OUT_MM`]) is what is planned, shown and cut.
 
+use flatcraft_core::document::{Document, Step};
+use flatcraft_device::{JobEnd, Media, PlotterProfile, Protocol};
 use kurbo::Rect;
 
 use crate::session::Session;
@@ -207,4 +209,94 @@ pub fn mirror_end(
     }
     let bottom = document_bottom(doc, crate::commands::knife_of_plotter(plotter))?;
     Some(bottom + weed_reach(&doc.job))
+}
+
+/// Where a job on `media` ends that no later cut has to fit: behind its
+/// last cut on a roll, at the origin on a mat. A Silhouette plotter goes
+/// back to the origin of a roll too while the feed block is switched off
+/// ([`flatcraft_device::gpgl::FEED_BLOCK_ON_A_ROLL`]).
+pub fn behind_the_cut(plotter: &PlotterProfile, media: &Media) -> JobEnd {
+    free_end(plotter, media, flatcraft_device::gpgl::FEED_BLOCK_ON_A_ROLL)
+}
+
+/// [`behind_the_cut`] with the switch of the feed block as `feed_block`.
+fn free_end(plotter: &PlotterProfile, media: &Media, feed_block: bool) -> JobEnd {
+    let can = match plotter.protocol {
+        Protocol::Hpgl { .. } => true,
+        Protocol::Gpgl { .. } => feed_block,
+        Protocol::Export { .. } => false,
+    };
+    if can && media.is_roll() {
+        JobEnd::BehindLastCut
+    } else {
+        JobEnd::Origin
+    }
+}
+
+/// Whether the cut after `step` in the same job has to fit the cut of
+/// `step`: its sheet stays in. The person is told to leave it in the
+/// machine, so another material or colour of the next step changes nothing.
+pub(crate) fn next_must_fit(step: &Step) -> bool {
+    step.mat_stays_loaded
+}
+
+/// Where the part of a job of `doc` that cuts `step` ends on `plotter`:
+/// back at the origin when the next cut has to fit this one (the next step
+/// with something to cut, or the force ladder of the step), else behind
+/// the last cut ([`behind_the_cut`]).
+pub fn end_of_step(doc: &Document, step: &Step, plotter: &PlotterProfile) -> JobEnd {
+    let Ok((media, _)) = crate::commands::effective_media(plotter, &doc.job) else {
+        return JobEnd::Origin;
+    };
+    let end = behind_the_cut(plotter, media);
+    if end == JobEnd::Origin {
+        return end;
+    }
+    let left = crate::offset::links::left_out(doc);
+    let another_follows = doc
+        .job
+        .steps
+        .iter()
+        .skip_while(|s| s.id != step.id)
+        .skip(1)
+        .any(|s| crate::jobs::freeze::holds_a_cut(doc, &left, s));
+    if another_follows && next_must_fit(step)
+        || !crate::jobs::freeze::ladder_patterns(doc, &left, step).is_empty()
+    {
+        return JobEnd::Origin;
+    }
+    end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_roll_ends_behind_the_cut_and_a_silhouette_only_with_the_switch() {
+        let profiles = flatcraft_device::ProfileStore::system();
+        let mut seen = [0; 3];
+        for info in profiles.plotters() {
+            let plotter = &profiles.plotter(&info.id).unwrap();
+            for media in &plotter.media {
+                let on = free_end(plotter, media, true);
+                let off = free_end(plotter, media, false);
+                let want = |yes| {
+                    if yes && media.is_roll() {
+                        JobEnd::BehindLastCut
+                    } else {
+                        JobEnd::Origin
+                    }
+                };
+                let (kind, with, without) = match plotter.protocol {
+                    Protocol::Hpgl { .. } => (0, true, true),
+                    Protocol::Gpgl { .. } => (1, true, false),
+                    Protocol::Export { .. } => (2, false, false),
+                };
+                assert_eq!((on, off), (want(with), want(without)), "{}", plotter.id);
+                seen[kind] += usize::from(media.is_roll());
+            }
+        }
+        assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
+    }
 }

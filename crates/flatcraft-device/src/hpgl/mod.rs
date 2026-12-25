@@ -5,7 +5,7 @@ pub mod emit;
 pub mod safety;
 
 pub use command::{HpPoint, HpglCommand};
-pub use emit::emit_job;
+pub use emit::{emit_job, emit_job_ending};
 pub use safety::{check_safe, split_commands};
 
 use crate::profile::HpglVariant;

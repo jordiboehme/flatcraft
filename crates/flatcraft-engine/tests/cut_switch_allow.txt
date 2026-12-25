@@ -7,6 +7,7 @@
 flatcraft-core/src/document.rs | pub cut_enabled: bool, | 1 | The person's Cut switch itself (Skip cutting), saved in the project.
 flatcraft-core/src/document.rs | cut_enabled: true, | 2 | Struct literals: a new object starts with its Cut switch on.
 flatcraft-engine/src/calibrate.rs | cut_enabled: true, | 1 | Struct literal of a calibration tile JobObject: always cut, never greyed.
+flatcraft-engine/src/calibrate.rs | .any(|o| o.cut_enabled && !o.cut_alone); | 1 | Whether a design is cut after the series, so the series goes back to the origin: reads the derived JobObject value.
 flatcraft-engine/src/patterns/object.rs | cut_enabled: true, | 1 | Struct literal: a new test pattern object starts with its Cut switch on.
 flatcraft-engine/src/commands/text.rs | cut_enabled: true, | 1 | Struct literal: a new text object starts with its Cut switch on.
 flatcraft-engine/src/commands/object.rs | object_mut(doc, *id)?.cut_enabled = p.cut; | 1 | object.set_cut writes the person's switch.

@@ -46,12 +46,39 @@ pub const READY_HEAD_LEFT: &str = concat!(
 /// line already asks about Eject ([`EJECT_FIRST`], [`END_NOT_SEEN`]).
 pub const READY_HEAD_LEFT_PLAIN: &str = ready_head_left!();
 
+/// The text both ready lines of a send-only cutter share.
+macro_rules! ready_at_origin {
+    () => {
+        "Is the plotter ready, the media loaded and the knife or pen at the origin? This cutter never answers FlatCraft, so check it yourself: the last job is done and the knife or pen waits where this job starts."
+    };
+}
+
 /// The first hand action of every step on a send-only cutter (an HPGL
 /// cutter over USB, `driving-hpgl.md`): it never answers, so FlatCraft
 /// cannot see a job end or ask whether the cutter is ready. It is the only
 /// such line there: never [`READY_HEAD_LEFT`], [`END_NOT_SEEN`] or
 /// [`EJECT_FIRST`].
-pub const READY_AT_ORIGIN: &str = "Is the plotter ready, the media loaded and the knife or pen at the origin? This cutter never answers FlatCraft, so check it yourself: the last job is done and the knife or pen waits where this job starts.";
+pub const READY_AT_ORIGIN: &str = ready_at_origin!();
+
+/// [`READY_AT_ORIGIN`] before the first step of a job on a roll. The job
+/// before it stopped behind its last cut (hpgl.md section 5), and what the
+/// cutter takes as the origin then differs. A later step of the job may have
+/// to fit the one before it, so it must not say this.
+pub const READY_AT_ORIGIN_ROLL: &str = concat!(
+    ready_at_origin!(),
+    " On a roll, set the origin on the cutter again after each job. Some cutters go back to the old one."
+);
+
+/// The ready line of step `i` of `job` on a send-only cutter:
+/// [`READY_AT_ORIGIN_ROLL`] before the first step on a roll, else
+/// [`READY_AT_ORIGIN`].
+pub(crate) fn ready_at_origin(job: &FrozenJob, i: usize) -> &'static str {
+    if i == 0 && job.steps[i].media().is_some_and(|m| m.is_roll()) {
+        READY_AT_ORIGIN_ROLL
+    } else {
+        READY_AT_ORIGIN
+    }
+}
 
 /// The line of the check between the steps of a USB job: the job holds
 /// its connection across the steps, and a plotter switched off and on
