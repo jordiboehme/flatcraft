@@ -3376,6 +3376,15 @@ pub const LEGEND_CUT: (&str, &str) = (
     "Cut",
     "Solid lines are the cuts of your design. The blade goes down and cuts along them.",
 );
+/// The two rows that name the tool, for a pen step.
+pub const LEGEND_DRAWN: (&str, &str) = (
+    "Drawn",
+    "Solid lines are the lines of your design. The pen goes down and draws along them.",
+);
+pub const LEGEND_PEN_TRAVEL: (&str, &str) = (
+    "Travel",
+    "Dotted lines are where the pen moves up, from the end of one line to the start of the next. Nothing is drawn there.",
+);
 pub const LEGEND_WEED: (&str, &str) = (
     "Weed box and lines",
     "Dashed blue lines are the weed box and weed lines: extra cuts through the waste only, so it peels off easily after the cut. Change them in the Prepare bar's Weeding group.",
@@ -3450,16 +3459,15 @@ fn legend(ui: &mut Ui, snap: &Snapshot, job: &JobResult, t: &Tokens) {
     let mat = canvas::mat_rgb(snap);
     let contrast = canvas::rgb(canvas::contrast_colour(mat));
     let weed_why = weed_why(snap, job.plan.kept.sheet_kept_besides(|_| false));
+    let (line, travel) = match snap.step().tool {
+        flatcraft_core::document::Tool::Blade => (LEGEND_CUT, LEGEND_TRAVEL),
+        flatcraft_core::document::Tool::Pen => (LEGEND_DRAWN, LEGEND_PEN_TRAVEL),
+    };
     let rows = [
-        (
-            LEGEND_CUT,
-            S::Solid,
-            canvas::rgb(canvas::cut_colour(mat)),
-            None,
-        ),
+        (line, S::Solid, canvas::rgb(canvas::cut_colour(mat)), None),
         (LEGEND_WEED, S::Dashed, canvas::weed_rgb(mat, t), weed_why),
         (
-            LEGEND_TRAVEL,
+            travel,
             S::Dotted,
             plan_colour(plan_look(PlanLine::Travel), (contrast, contrast, contrast)),
             None,

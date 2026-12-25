@@ -1077,6 +1077,13 @@ fn one_step_can_be_drawn_with_a_pen() {
         n.accesskit_node().value().unwrap_or_default().to_string()
     };
     assert_eq!(shown(&h), "Blade");
+    // Nothing about a step before: there is none.
+    const CARD: &str = "What sits in the tool holder for this step. A blade cuts; a pen draws every line once, as it is.";
+    h.get_by_label(job::TOOL).hover();
+    h.run_plan();
+    assert!(has(&h, CARD));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
     let undo = undo_len(&s);
     h.get_by_label(job::TOOL).click();
     h.run_plan();

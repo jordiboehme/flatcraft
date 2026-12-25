@@ -1914,6 +1914,8 @@ pub const STEP_CARD: &str = "The settings of the step you work on: its name and 
 pub const NAME_CARD: &str = "The step's name, as the Objects list, the job and the pause card show it. Name it after what it does, like \"Pen lines\" or \"Kiss cut\". Enter keeps it, Esc keeps the old one.";
 /// The card of the Tool row.
 pub const TOOL_CARD: &str = "What sits in the tool holder for this step. A blade cuts; a pen draws every line once, as it is. When the tool changes from the step before, the job pauses so you can swap it.";
+/// The same in a project of one step: no step before it, no pause.
+pub const TOOL_CARD_ONE: &str = "What sits in the tool holder for this step. A blade cuts; a pen draws every line once, as it is.";
 /// The cards of the tools, in the order Blade, Pen.
 pub const TOOL_CARDS: [&str; 2] = [
     "Cuts the lines, with the material's overcut, the cut order and weeding.",
@@ -1971,7 +1973,12 @@ fn tool_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let step = snap.step();
     let tools = [Tool::Blade, Tool::Pen].map(|k| (k, tool_name(k).to_string()));
     let mut picked = None;
-    blocks::row(ui, TOOL, TOOL_CARD, None, |ui| {
+    let card = if several(snap) {
+        TOOL_CARD
+    } else {
+        TOOL_CARD_ONE
+    };
+    blocks::row(ui, TOOL, card, None, |ui| {
         let (r, p) = combo(
             ui,
             TOOL,

@@ -3106,7 +3106,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             s.profiles.revision(),
             s.materials.revision,
         );
-        wants_test_cut = !cut_log.has_cut(&s.materials.data, &step_material_id);
+        // A pen cuts nothing, so there is no cut to test.
+        wants_test_cut = active_step.tool == Tool::Blade
+            && !cut_log.has_cut(&s.materials.data, &step_material_id);
         ladder_page = material
             .as_ref()
             .filter(|_| wants_test_cut)
